@@ -1,0 +1,671 @@
+import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js';
+
+export const FIXED_DT = 1 / 240;
+
+export function puruXY(dt, out) {
+  out[0] = out[1] = 0;
+  if (dt < 0 || dt > 0.95) return;
+  const ANT = 0.04, SWELL = 0.082;
+  if (dt < ANT) { out[0] = out[1] = -smoother(dt / ANT) * 0.16; return; }
+  if (dt < ANT + SWELL) {
+    const e = smoother((dt - ANT) / SWELL);
+    out[0] = lerp(-0.16, 0.22, e);
+    out[1] = lerp(-0.16, 0.42, e);
+    return;
+  }
+  const bt = dt - (ANT + SWELL), decay = Math.exp(-bt * 4.2);
+  out[0] = decay * (Math.cos(TAU * bt * 4.0) * 0.78 + Math.sin(TAU * bt * 6.9 + 0.25) * 0.22) * 0.21;
+  out[1] = decay * (Math.cos(TAU * bt * 5.0 + 0.08) * 0.8 + Math.sin(TAU * bt * 8.3 + 0.65) * 0.2) * 0.39;
+}
+
+export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, user, q = new URLSearchParams()) {
+  const { HX, R0, S, TILT_Y0, SKIN, SHELL, pose, body, surfMap, pitchY, headPose, bodyT, clumpPose, hairPose } = head;
+
+  // High-inertia multi-clump profiles (zeta ~ 0.21-0.25) for weighty 25-42 deg sweeping momentum arcs.
+  const SWAY = {
+    bangs: { k: 205, c: 12.0, gain: 0.65, grav: 0.12, z: 1.0, turn: 1.0, drag: 0.38 },
+    side: { k: 92, c: 7.2, gain: 1.05, grav: 0.34, z: 0.75, turn: 1.7, drag: 1.1 },
+    back: { k: 60, c: 5.4, gain: 1.25, grav: 0.42, z: -0.8, turn: 1.8, drag: 1.25 },
+    tail: { k: 46, c: 4.4, gain: 1.5, grav: 0.52, z: -0.9, turn: 1.85, drag: 1.35 },
+    ahoge: { k: 145, c: 4.6, gain: 1.65, grav: 0.16, z: 0.5, turn: 1.25, drag: 0.65 },
+    ribbon: { k: 120, c: 8.5, gain: 0.8, grav: 0.24, z: -0.6, turn: 1.2, drag: 0.65 },
+  };
+  const CLUMP_SWAY = {
+    bangs: { k: 205, c: 8.2, gain: 0.78, grav: 0.11, z: 0.90, turn: 1.20, drag: 0.44, seed: 1.1, tipK: 0.72, tipC: 0.58, tipMul: 1.38 },
+    side: { k: 112, c: 5.6, gain: 1.32, grav: 0.28, z: 0.72, turn: 1.72, drag: 0.98, seed: 2.7, tipK: 0.66, tipC: 0.56, tipMul: 1.44 },
+    back: { k: 78, c: 4.8, gain: 1.55, grav: 0.36, z: -0.80, turn: 1.88, drag: 1.18, seed: 4.3, tipK: 0.62, tipC: 0.54, tipMul: 1.50 },
+  };
+  for (const k in SWAY) {
+    Object.assign(SWAY[k], { phi: 0, w: 0, phi2: 0, w2: 0, by: 0, wy: 0, seed: 1.7 + Object.keys(SWAY).indexOf(k) * 1.9, yv: 0, ys: 0, lenScale: 1 });
+  }
+
+  const SWAY_INST = [];
+  const swayByLayer = {};
+  const CLUMP_DEF = {};
+  const clumpResetters = [];
+
+  function swayInst(grp, clump = false, lenPx = 0, groupId = null) {
+    const g = (clump && CLUMP_SWAY[grp]) || SWAY[grp];
+    const i = SWAY_INST.length;
+    const refLen = (grp === 'bangs' ? 420 : grp === 'side' ? 760 : 960) * S;
+    const lenScale = lenPx > 1 ? clamp(Math.sqrt(refLen / lenPx), 0.72, 1.26) : 1;
+    const s = {
+      g, grp, clump, lenScale, groupId,
+      phi: 0, w: 0, phi2: 0, w2: 0, by: 0, wy: 0, yv: 0, ys: 0,
+      vk: Math.sin(i * 2.4 + 0.5),
+      vc: Math.sin(i * 4.1 + 1.1),
+      vg: Math.sin(i * 1.3 + 2.0),
+      ds: i * 1.9,
+      maxPeakDeg: 0,
+    };
+    SWAY_INST.push(s);
+    return s;
+  }
+
+  const PHYS_DEF = {
+    jelly: { k: 120, c: 6, gain: 1, grav: 0, tip: 1.6, squash: 1, pulse: 0, max: 0.35 },
+    cloth: { k: 96, c: 6.2, gain: 1.15, grav: 0.32, tip: 1.7, squash: 1, pulse: 0, max: 0.58 },
+    pendulum: { k: 68, c: 2.6, gain: 1.25, grav: 1, tip: 1.35, squash: 0, pulse: 0, max: 1.05 },
+    rigid: { k: 160, c: 9, gain: 0.5, grav: 0, tip: 1, squash: 0, pulse: 0, max: 0.08 },
+    sprout: { k: 90, c: 6.2, gain: 1.35, grav: 0.16, tip: 1.28, squash: 2.5, pulse: 0, max: 0.36 },
+  };
+  const PHYS = [];
+  const PHYS_BY_ID = {};
+  const PHYS_BY_LAYER = {};
+  for (const spec of model.physics || []) {
+    const base = byName[(spec.layers || [])[0]];
+    if (!base || !PHYS_DEF[spec.type]) continue;
+    const s = Object.assign({}, PHYS_DEF[spec.type], spec, { phi: 0, w: 0, phi2: 0, w2: 0, by: 0, wy: 0, seed: PHYS.length * 1.7, ug: 1 });
+    const pv = spec.pivot || [0.5, 0];
+    s.px = base.x + pv[0] * base.w;
+    s.py = base.y + pv[1] * base.h;
+    s.len = Math.max(8 * S, (typeof spec.len === 'number' ? spec.len : 1 - pv[1]) * base.h);
+    s.up = Math.max(8 * S, s.py - base.y);
+    s.hw = Math.max(8 * S, base.w / 2);
+    s.rad = Math.max(s.up, 0.9 * Math.max(s.px - base.x, base.x + base.w - s.px));
+    PHYS.push(s);
+    PHYS_BY_ID[s.id] = s;
+    for (const n of spec.layers) PHYS_BY_LAYER[n] = s;
+  }
+
+  const forcedSway = q.has('sway') ? +q.get('sway') : null;
+  const swaySpread = q.has('swaySpread') ? +q.get('swaySpread') : 0;
+  const forcedPhys = q.has('physPhi') ? +q.get('physPhi') : null;
+  const forcedPhysBy = q.has('physBy') ? +q.get('physBy') : 0;
+  const forcedPuru = q.has('puruT') ? +q.get('puruT') : null;
+  const HAIR_BEND = q.has('hairBend') ? +q.get('hairBend') : 1;
+  const HAIR_WRAP = clamp(q.has('hairWrap') ? +q.get('hairWrap') : (typeof model.hairWrap === 'number' ? model.hairWrap : 0), 0, 1);
+
+  let accum = 0;
+  let simTimeMs = 0;
+  let windX = 0, windY = 0;
+  let prevHx = null, prevHy = null, prevYawS = null, prevBx = null, prevBy = null;
+  let frameKinPrev = null;
+  let headVX = 0, headVY = 0, bodyVX = 0, bodyVY = 0;
+  let physPulse = 0;
+  let pendingKickX = 0, pendingKickY = 0;
+  const puruTmp = [0, 0];
+
+  function injectImpulse(kickX = 0, kickY = 0, bounceVel = 0) {
+    pendingKickX += kickX;
+    pendingKickY += kickY;
+    if (bounceVel !== 0) {
+      body.bounceV += bounceVel * S;
+      body.hemW += bounceVel * 0.0007;
+    }
+  }
+
+  function stepSub(h, state, kin) {
+    simTimeMs += h * 1000;
+    const { eyes, eyeRest, idle, exprName, dragAccX = 0, dragAccY = 0 } = state;
+    const inertia = typeof tune.inertia === 'number' ? tune.inertia : 1;
+    const swayGain = tune.sway * user.sway * inertia;
+
+    // Normalize kinematic displacements to chiwa-scale reference coordinates so inertia gain is identical across canvas resolutions.
+    const invS = 1 / Math.max(S, 1e-4);
+    const hx = kin.hx;
+    const hy = kin.hy;
+    const yawS = kin.yawS;
+
+    const vx = prevHx === null ? 0 : (hx - prevHx) / h;
+    prevHx = hx;
+    const dv = (vx - headVX) + dragAccX * h + pendingKickX;
+    headVX = vx;
+
+    const vy = prevHy === null ? 0 : (hy - prevHy) / h;
+    prevHy = hy;
+    const dvy = (vy - headVY) + dragAccY * h + pendingKickY;
+    headVY = vy;
+
+    const yawV = prevYawS === null ? 0 : (yawS - prevYawS) / h;
+    prevYawS = yawS;
+
+    pendingKickX = 0;
+    pendingKickY = 0;
+
+    // Grounded vertical body bounce + gown hem wave (underdamped elastic feel, zero belly warp).
+    body.bounceV += (-165 * body.bounceY - 11.5 * body.bounceV) * h;
+    body.bounceY = clamp(body.bounceY + body.bounceV * h, -52 * S, 64 * S);
+    body.hemW += (-58 * body.hemPhi - 3.6 * body.hemW - dv * 0.0011 * inertia) * h;
+    body.hemPhi = clamp(body.hemPhi + body.hemW * h, -0.55, 0.55);
+
+    const roll = kin.roll;
+    const ts = simTimeMs / 1000;
+    const follow = 1 - Math.exp(-h * 38);
+    const amt = swayGain / 1.5;
+
+    for (const key of ['R', 'L']) {
+      const e = eyes[key];
+      if (!e) continue;
+      const j = e.jig, late = key === 'L';
+      const op = Math.min(e.open, 1);
+      if (op < 0.4 * eyeRest) j.armed = true;
+      else if (j.armed && op >= 0.94 * eyeRest) { j.armed = false; j.t0 = ts + (late ? 0.026 : 0); }
+      if (forcedPuru !== null) {
+        puruXY(forcedPuru, puruTmp);
+        j.px = puruTmp[0]; j.py = puruTmp[1]; j.sh = 0;
+      } else {
+        puruXY(ts - j.t0, puruTmp);
+        j.px += (puruTmp[0] * (late ? 0.96 : 1) - j.px) * follow;
+        j.py += (puruTmp[1] * (late ? 0.96 : 1) - j.py) * follow;
+        const idx = late ? 1 : 0;
+        j.sh = idle ? Math.sin(TAU * (ts * 1.45 + idx * 0.17)) * 0.006 + Math.sin(TAU * (ts * 2.35 + idx * 0.31)) * 0.003 : 0;
+      }
+      if (forcedSway !== null) {
+        j.jx = j.jy = 0; j.pgx = e.gx; j.pgy = e.gy;
+      } else {
+        j.vx += (-(e.gx - j.pgx) * 20 * 9 - dv * 0.004) * amt;
+        j.vy += (-(e.gy - j.pgy) * 13 * 9 - dvy * 0.004) * amt;
+        j.pgx = e.gx; j.pgy = e.gy;
+        j.vx += (-260 * j.jx - 13 * j.vx) * h; j.jx += j.vx * h;
+        j.vy += (-260 * j.jy - 13 * j.vy) * h; j.jy += j.vy * h;
+        j.jx = clamp(j.jx, -9, 9);
+        j.jy = clamp(j.jy, -7, 7);
+      }
+    }
+
+    const bx = kin.bx, bvx = prevBx === null ? 0 : (bx - prevBx) / h;
+    prevBx = bx;
+    const dvB = bvx - bodyVX; bodyVX = bvx;
+    const byy = kin.byy - body.bounceY * invS, bvy = prevBy === null ? 0 : (byy - prevBy) / h;
+    prevBy = byy;
+    const dvyB = bvy - bodyVY; bodyVY = bvy;
+    physPulse = idle ? Math.sin(simTimeMs * 0.0023) : 0;
+
+    for (const s of PHYS) {
+      if (forcedPhys !== null || forcedSway !== null) {
+        s.phi = s.phi2 = forcedPhys !== null ? forcedPhys : forcedSway;
+        s.by = forcedPhysBy;
+        continue;
+      }
+      const onBody = s.attach === 'body';
+      const a = onBody ? dvB : dv;
+      const ay = onBody ? dvyB : dvy;
+      const exA = s.expr ? (s.expr[exprName] || 0) * DEG : 0;
+      const rest = -(onBody ? body.roll : roll) * s.grav * (s.type === 'pendulum' || s.type === 'sprout' ? -1 : 1) + 0.004 * Math.sin(simTimeMs * 0.0013 + s.seed) * (idle ? 1 : 0) + exA;
+      const sg = s.gain * user.sway * s.ug * inertia;
+      s.w -= (a * sg) / 520;
+      if (s.twitch && idle) {
+        const tw = s.twitch, ev = tw.every || [4, 9];
+        const rnd = (i) => { const v = Math.sin((s.seed + 1) * 12.9898 + i * 78.233) * 43758.5453; return v - Math.floor(v); };
+        if (s.twT === undefined) { s.twI = 0; s.twL = 0; s.twT = ev[0] + (ev[1] - ev[0]) * rnd(0); }
+        s.twT -= h;
+        if (s.twT <= 0) {
+          s.w += tw.kick; s.w2 += tw.kick * 1.3;
+          if (++s.twL < (tw.n || 1)) s.twT = tw.gap || 0.13;
+          else { s.twL = 0; s.twT = ev[0] + (ev[1] - ev[0]) * rnd(++s.twI); }
+        }
+      }
+      s.wy -= (ay * sg) / 1050 + (Math.abs(a) * sg) / 8500;
+      const sprout = s.type === 'sprout';
+      s.w += (-s.k * (s.phi - rest) - s.c * s.w) * h;
+      s.phi += s.w * h;
+      if (sprout) {
+        s.w2 += (-s.k * 1.8 * (s.phi2 - (rest + (s.phi - rest) * s.tip)) - s.c * 1.3 * s.w2) * h;
+        s.phi2 += s.w2 * h;
+        s.wy += (-s.k * 1.3 * s.by - s.c * 1.2 * s.wy) * h;
+      } else {
+        s.w2 += (-s.k * 0.55 * (s.phi2 - (rest + (s.phi - rest) * s.tip)) - s.c * 0.42 * s.w2) * h;
+        s.phi2 += s.w2 * h;
+        s.wy += (-s.k * 1.3 * s.by - s.c * 0.48 * s.wy) * h;
+      }
+      s.by += s.wy * h;
+      s.phi = clamp(s.phi, exA - s.max, exA + s.max);
+      s.phi2 = clamp(s.phi2, exA - s.max * 1.6, exA + s.max * 1.6);
+      s.by = clamp(s.by, -0.11, 0.11);
+      if (s.stiff) { s.phi2 = s.phi; s.w2 = s.w; }
+    }
+
+    const oneSway = (s, g, K, C, G, seed) => {
+      if (forcedSway !== null) {
+        s.phi = s.phi2 = forcedSway;
+        s.by = q.has('swayBy') ? +q.get('swayBy') : 0;
+        return;
+      }
+      const refR0 = R0 * invS;
+      const yv = yawV * (g.z * g.turn - 150 / Math.max(refR0, 1)) * tune.turn * user.sway * inertia;
+      const dyv = yv - s.yv;
+      s.yv = yv;
+      s.ys += (yv - s.ys) * (1 - Math.exp(-h * 12));
+      const flow = clamp(s.ys * 0.00028 * g.drag * swayGain / 1.5, -0.26, 0.26);
+      const rest = -roll * g.grav - flow + windX * 0.012 * g.drag * user.sway + 0.008 * Math.sin(simTimeMs * 0.0011 + seed) * (idle ? 1 : 0);
+
+      s.w -= ((dv + dyv) * G * swayGain) / 760;
+      s.wy -= (dvy * G * swayGain) / 1300;
+
+      s.w += (-K * (s.phi - rest) - C * s.w) * h;
+      s.phi += s.w * h;
+      if (s.clump) {
+        const tK = g.tipK || 0.65, tC = g.tipC || 0.46, tM = g.tipMul || 1.42;
+        s.w2 += (-K * tK * (s.phi2 - s.phi * tM) - C * tC * s.w2) * h;
+      } else {
+        s.w2 += (-K * 0.52 * (s.phi2 - s.phi * 1.72) - C * 0.42 * s.w2) * h;
+      }
+      s.phi2 += s.w2 * h;
+      s.wy += (-K * 1.25 * s.by - C * 0.46 * s.wy) * h;
+      s.by += s.wy * h;
+
+      s.phi = clamp(s.phi, -0.68, 0.68);
+      s.phi2 = clamp(s.phi2, -1.12, 1.12);
+      s.by = clamp(s.by, -0.14, 0.14);
+    };
+
+    for (const key in SWAY) {
+      const s = SWAY[key];
+      oneSway(s, s, s.k, s.c, s.gain, s.seed);
+    }
+    const sv = tune.strand;
+    const dampScale = clamp(1 / Math.sqrt(Math.max(0.5, inertia)), 0.72, 1.3);
+    for (const s of SWAY_INST) {
+      const g = s.g, v = s.field ? sv * 0.5 : sv;
+      const K = g.k * s.lenScale * (1 + 0.18 * s.vk * v);
+      const C = g.c * dampScale * (s.field ? 0.76 : 1) * (1 + 0.16 * s.vc * v);
+      const G = g.gain * (1 + 0.16 * s.vg * v);
+      oneSway(s, g, K, C, G, g.seed + s.ds * sv);
+    }
+    // Elastic cohesion among sub-ribbons of the same ponytail/twin-tail lobe prevents internal seam tears during hard whips.
+    const coh = {};
+    for (const s of SWAY_INST) {
+      if (!s.groupId) continue;
+      const e = coh[s.groupId] || (coh[s.groupId] = { n: 0, phi: 0, phi2: 0, by: 0 });
+      e.n++; e.phi += s.phi; e.phi2 += s.phi2; e.by += s.by;
+    }
+    const cohPull = 1 - Math.exp(-h * 22);
+    for (const s of SWAY_INST) {
+      const e = s.groupId && coh[s.groupId];
+      if (!e || e.n < 2) continue;
+      s.phi += (e.phi / e.n - s.phi) * cohPull * 0.72;
+      s.phi2 += (e.phi2 / e.n - s.phi2) * cohPull * 0.58;
+      s.by += (e.by / e.n - s.by) * cohPull * 0.65;
+    }
+  }
+
+  function sampleKin() {
+    const invS = 1 / Math.max(S, 1e-4);
+    const roll = pose.headRollDelta + body.roll;
+    const srDyn = Math.sin(roll);
+    return {
+      hx: (pose.sinY * 150 * S + pose.ox - srDyn * 420 * S) * invS,
+      hy: (pose.oy + pose.sinP * 260 * S + Math.abs(srDyn) * 60 * S) * invS,
+      yawS: pose.sinY * (R0 * invS),
+      bx: body.sway,
+      byy: -body.breath * 7,
+      roll,
+    };
+  }
+
+  function step(dt, state) {
+    if (dt <= 0) return;
+    const curK = sampleKin();
+    const prevK = frameKinPrev || curK;
+    accum += Math.min(dt, 0.1);
+    const nSub = Math.floor((accum + 1e-9) / FIXED_DT);
+    if (nSub <= 0) {
+      frameKinPrev = curK;
+      return;
+    }
+    // Interpolate frame-level head/body kinematics across 240Hz substeps so 30-240Hz head turns produce identical hair momentum.
+    const kin = { hx: 0, hy: 0, yawS: 0, bx: 0, byy: 0, roll: 0 };
+    for (let i = 1; i <= nSub; i++) {
+      const f = i / nSub;
+      kin.hx = lerp(prevK.hx, curK.hx, f);
+      kin.hy = lerp(prevK.hy, curK.hy, f);
+      kin.yawS = lerp(prevK.yawS, curK.yawS, f);
+      kin.bx = lerp(prevK.bx, curK.bx, f);
+      kin.byy = lerp(prevK.byy, curK.byy, f);
+      kin.roll = lerp(prevK.roll, curK.roll, f);
+      stepSub(FIXED_DT, state, kin);
+      accum -= FIXED_DT;
+    }
+    frameKinPrev = curK;
+  }
+
+  const CL_N = 24;
+  function makeStrandCurve(st) {
+    const back = st.g === 'back';
+    const rx = st.root[0], ry = st.root[1];
+    const tx = st.tip[0], ty = st.tip[1];
+    const dx0 = tx - rx, dy0 = ty - ry;
+    const len = Math.max(40 * S, Math.hypot(dx0, dy0));
+    const ux = dx0 / len, uy = dy0 / len, wx = uy, wy = -ux;
+    const grp = SWAY[st.g] ? st.g : 'bangs';
+    const s = st.shared ? SWAY[grp] : swayInst(grp, true, len, st.groupId || null);
+    const u = clamp((tx - HX) / (1.15 * R0), -1, 1);
+    const t0 = back ? 0.07 : 0.18;
+    const ph = SWAY_INST.length * 1.3;
+    const span = len * 1.35, stepLen = span / CL_N;
+    const AMAX = st.g === 'bangs' ? 0.34 : st.g === 'side' ? 0.56 : 0.72;
+    const IN_MAX = 0.12;
+    const sgIn = st.g === 'side' ? (u < 0 ? -1 : 1) : 0;
+    const tab = new Float32Array((CL_N + 1) * 3);
+    let lastTipDeg = 0;
+
+    const update = (frameT, idle) => {
+      const f = tune.fluff;
+      const sp = forcedSway !== null ? 1 + swaySpread * (s.vk || 0) : 1;
+      const lag = 0.024 * u * (1 + 0.5 * f);
+      const wind = forcedSway !== null ? 0 : f * (idle ? 1 : 0.35) * 0.011 * Math.sin(frameT * 0.00125 + u * 2.2 + ph);
+      const phi = (s.phi - s.w * lag) * sp + wind;
+      const phi2 = (s.phi2 - s.w2 * lag * 1.45) * sp + wind * 1.5;
+      const by = s.by * u * 1.45;
+      let X = 0, Y = 0, a0 = 0;
+      tab[0] = 0; tab[1] = 0; tab[2] = 0;
+      for (let i = 1; i <= CL_N; i++) {
+        const tt = clamp((i * stepLen / len - t0) / (1 - t0), 0, 1.3);
+        let a = HAIR_BEND * (phi * Math.pow(tt, 1.48) + phi2 * 0.82 * Math.pow(tt, 2.25) + by * tt * tt);
+        a = AMAX * Math.tanh(a / AMAX);
+        if (sgIn && a * sgIn < 0) a = -sgIn * IN_MAX * Math.tanh(-a * sgIn / IN_MAX);
+        const am = (a + a0) / 2;
+        X += Math.cos(am) * stepLen;
+        Y += Math.sin(am) * stepLen;
+        a0 = a;
+        tab[i * 3] = X; tab[i * 3 + 1] = Y; tab[i * 3 + 2] = a;
+      }
+      lastTipDeg = Math.abs(tab[CL_N * 3 + 2]) / DEG;
+      if (lastTipDeg > s.maxPeakDeg) s.maxPeakDeg = lastTipDeg;
+    };
+
+    const disp = (x, y, outD) => {
+      const a = (x - rx) * ux + (y - ry) * uy;
+      if (a <= 0) { outD[0] = 0; outD[1] = 0; return; }
+      const n = (x - rx) * wx + (y - ry) * wy;
+      const fi = Math.min(a / stepLen, CL_N - 1e-3), i = Math.floor(fi), fr = fi - i, j = i * 3;
+      const th = tab[j + 2] + (tab[j + 5] - tab[j + 2]) * fr;
+      const c = Math.cos(th), sn = Math.sin(th);
+      const ex = a - Math.min(a, span);
+      const X = tab[j] + (tab[j + 3] - tab[j]) * fr + ex * c - n * sn;
+      const Y = tab[j + 1] + (tab[j + 4] - tab[j + 1]) * fr + ex * sn + n * c;
+      outD[0] = (rx + ux * X + wx * Y) - x;
+      outD[1] = (ry + uy * X + wy * Y) - y;
+    };
+
+    return { rx, ry, tx, ty, len, s, update, disp, getTipDeg: () => lastTipDeg };
+  }
+
+  function clumpPart(L, k, getFrameT) {
+    const back = k.g === 'back';
+    const Sh = back ? SHELL.clumpBack : SHELL.clumpFront;
+    const wcx = L.x + L.w / 2 - HX;
+    const wz = -0.5 * R0 * Math.sqrt(Math.max(0, 1 - (wcx / (1.75 * R0)) ** 2));
+    const wrap = back && !k.shared ? HAIR_WRAP : 0;
+    const tmpD = [0, 0];
+
+    if (k.field && Array.isArray(k.strands) && k.strands.length) {
+      const strands = k.strands.map((st) => makeStrandCurve(st));
+      swayByLayer[L.name] = strands[Math.floor(strands.length / 2)].s;
+      const rxs = strands.map((st) => st.rx).sort((a, b) => a - b);
+      let avgSp = Math.max(80 * S, L.w / Math.max(1, strands.length));
+      if (rxs.length >= 2) {
+        let sumSp = 0;
+        for (let i = 1; i < rxs.length; i++) sumSp += rxs[i] - rxs[i - 1];
+        avgSp = Math.max(54 * S, sumSp / (rxs.length - 1));
+      }
+      const sigmaX = Math.max(64 * S, avgSp * 1.05);
+      const sigmaY = 140 * S;
+      let stamp = -1;
+      clumpResetters.push(() => { stamp = -1; });
+      const part = {
+        cell: Math.max(12, Math.round(22 * S)),
+        clump: strands[0].s,
+        getTipDeg: () => Math.max(...strands.map((st) => st.getTipDeg())),
+        deform: (x, y, out) => {
+          const stF = getFrameT();
+          if (stamp !== stF.time) {
+            stamp = stF.time;
+            for (let i = 0; i < strands.length; i++) strands[i].update(stF.time, stF.idle);
+          }
+          let sumW = 0, accX = 0, accY = 0;
+          for (let i = 0; i < strands.length; i++) {
+            const st = strands[i];
+            const fracY = clamp((y - st.ry) / Math.max(1, st.ty - st.ry), 0, 1);
+            const cx = lerp(st.rx, st.tx, fracY);
+            const dx = (x - cx) / sigmaX;
+            const overY = Math.max(0, y - (st.ty + 48 * S)) / sigmaY;
+            const w = Math.exp(-(dx * dx + overY * overY)) + 1e-6;
+            st.disp(x, y, tmpD);
+            sumW += w;
+            accX += w * tmpD[0];
+            accY += w * tmpD[1];
+          }
+          const sx = x + accX / sumW;
+          const sy = y + accY / sumW;
+          surfMap(Sh, sx, sy, out);
+          if (wrap > 0) {
+            const z = wz * tune.depth;
+            out[0] = lerp(out[0], sx + wcx * (pose.cosY - 1) + z * pose.sinY + pose.tiltT * (sy - TILT_Y0), wrap);
+            out[1] = lerp(out[1], pitchY(sy, z * pose.cosY), wrap);
+          }
+          clumpPose(sx, sy, out);
+        },
+      };
+      CLUMP_DEF[L.name] = part.deform;
+      return part;
+    }
+
+    const sc = makeStrandCurve(k);
+    swayByLayer[L.name] = sc.s;
+    let stamp = -1;
+    clumpResetters.push(() => { stamp = -1; });
+    const part = {
+      cell: Math.max(12, Math.round(24 * S)),
+      clump: sc.s,
+      getTipDeg: () => sc.getTipDeg(),
+      deform: (x, y, out) => {
+        const st = getFrameT();
+        if (stamp !== st.time) { stamp = st.time; sc.update(st.time, st.idle); }
+        sc.disp(x, y, tmpD);
+        const sx = x + tmpD[0], sy = y + tmpD[1];
+        surfMap(Sh, sx, sy, out);
+        if (wrap > 0) {
+          const z = wz * tune.depth;
+          out[0] = lerp(out[0], sx + wcx * (pose.cosY - 1) + z * pose.sinY + pose.tiltT * (sy - TILT_Y0), wrap);
+          out[1] = lerp(out[1], pitchY(sy, z * pose.cosY), wrap);
+        }
+        clumpPose(sx, sy, out);
+      },
+    };
+    CLUMP_DEF[L.name] = part.deform;
+    return part;
+  }
+
+  function hairPart(L, grp, Sh, root, len, amp = 1) {
+    let s = !SWAY[grp] ? null : grp === 'bangs' ? (swayByLayer['#bangs'] || (swayByLayer['#bangs'] = swayInst(grp))) : swayInst(grp, false, Math.abs(len));
+    if (s && L.w > 900 * S && (grp === 'back' || grp === 'tail')) {
+      const a = s, b = swayInst(grp, false, Math.abs(len)), m = { phi: 0, w: 0, phi2: 0, w2: 0, by: 0 };
+      s = { at(x) { const t = sstep(HX - 300 * S, HX + 300 * S, x); for (const k in m) m[k] = lerp(a[k], b[k], t); return m; } };
+    }
+    if (s) swayByLayer[L.name] = s;
+    const cxL = (L.x + L.w / 2 - HX) / R0;
+    const lagL = 0.035 * Math.sin(cxL * 2.3 + L.y * 0.004 / S) + 0.02 * cxL;
+    const ampL = 1 + 0.18 * Math.sin(cxL * 3.1 + 1.3);
+    return {
+      cell: Math.max(16, Math.round(40 * S)),
+      deform: (x, y, out) => {
+        const t = clamp((y - root) / Math.max(1, Math.abs(len)), 0, 1);
+        let sx = x;
+        const sc = s && s.at ? s.at(x) : s;
+        if (sc) {
+          const phiE = (sc.phi - sc.w * lagL) * ampL;
+          const phi2E = (sc.phi2 - sc.w2 * lagL * 1.5) * ampL + (sc.phi2 - 1.7 * sc.phi) * 0.25 * t;
+          sx = x + amp * Math.abs(len) * (phiE * 0.7 * Math.pow(t, 1.6) + phi2E * 0.5 * t * t * t);
+        }
+        surfMap(Sh, sx, y, out);
+        hairPose(sx, y, out);
+        if (sc) out[1] += amp * Math.abs(len) * sc.by * Math.pow(t, 1.3);
+      },
+    };
+  }
+
+  function physShift(s, x, y, out) {
+    if (s.type === 'rigid') {
+      const c = Math.cos(s.phi), sn = Math.sin(s.phi), dx = x - s.px, dy = y - s.py;
+      out[0] = s.px + dx * c - dy * sn; out[1] = s.py + dx * sn + dy * c;
+      return;
+    }
+    if (s.type === 'pendulum') {
+      const d = y - s.py, l = x - s.px;
+      if (d <= 0) { out[0] = x; out[1] = y; return; }
+      const dd = Math.min(d, s.len), kap = (s.phi2 - s.phi) / s.len, a = s.phi + kap * dd;
+      let X, Y;
+      if (Math.abs(kap * dd) < 1e-4) { X = dd * Math.sin(s.phi); Y = dd * Math.cos(s.phi); }
+      else { X = (Math.cos(s.phi) - Math.cos(a)) / kap; Y = (Math.sin(a) - Math.sin(s.phi)) / kap; }
+      const ex = d - dd, ca = Math.cos(a), sa = Math.sin(a);
+      out[0] = s.px + X + ex * sa + l * ca; out[1] = s.py + Y + ex * ca - l * sa;
+      return;
+    }
+    if (s.type === 'sprout') {
+      const dx = x - s.px, dy = y - s.py;
+      const qv = 0.07 * Math.tanh(s.by * s.squash / 0.07);
+      const a = s.phi + (s.phi2 - s.phi) * Math.min(Math.hypot(dx, dy) / s.rad, 1);
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const X = dx * (1 - 0.5 * qv), Y = dy * (1 + qv);
+      out[0] = s.px + X * ca - Y * sa; out[1] = s.py + X * sa + Y * ca;
+      return;
+    }
+    if (s.type === 'cloth') {
+      const t = clamp((y - s.py) / s.len, 0, 1);
+      out[0] = x + s.len * (s.phi * 0.7 * Math.pow(t, 1.6) + s.phi2 * 0.5 * t * t * t);
+      out[1] = y + s.len * s.by * s.squash * Math.pow(t, 1.3);
+      return;
+    }
+    const sq = s.by * s.squash - 0.010 * s.pulse * physPulse, u = (x - s.px) / s.hw;
+    const baseScale = 1 - 0.20 * sq + 0.012 * s.pulse * physPulse;
+    if (y <= s.py) {
+      const t = Math.min((s.py - y) / s.up, 1.2);
+      out[0] = s.px + (x - s.px) * (baseScale - 0.25 * sq * t - 0.012 * s.pulse * physPulse * t)
+        + s.up * (s.phi * 0.35 * Math.pow(t, 1.6) + (s.phi2 - s.phi * s.tip) * 0.10 * Math.sin(Math.PI * Math.min(t, 1)));
+      out[1] = s.py - (s.py - y) * (1 + sq * 0.85);
+    } else {
+      const r = Math.min((y - s.py) / s.len, 1), r2 = r * r;
+      out[0] = s.px + (x - s.px) * baseScale + s.len * (s.phi2 * 0.65 * r2) + s.hw * u * (0.04 * r2) * s.pulse * physPulse;
+      out[1] = y + s.len * (s.by * s.squash * 1.1 + 0.018 * s.pulse * physPulse) * r2 * (0.6 + 0.4 * u * u);
+    }
+  }
+
+  const tmpP = [0, 0];
+  function physPart(L, s, makeFrame, pinFrame, pinGroup) {
+    const chain = [s];
+    for (let p = PHYS_BY_ID[s.parent]; p && chain.length < 4; p = PHYS_BY_ID[p.parent]) chain.push(p);
+    const att = s.attach || 'hat';
+    let fo = null;
+    for (const c of chain) if (c.frame) fo = c;
+    const fr = fo ? (fo.frameObj || (fo.frameObj = (fo.frame.pin && pinFrame(fo.frame.pin)) || makeFrame(fo.frame, fo.px, fo.py, fo.type === 'sprout'))) : null;
+    const hang = !!(s.hang && fr);
+    return {
+      cell: s.cell || Math.max(8, Math.round((s.type === 'pendulum' || s.type === 'sprout' ? 14 : s.type === 'cloth' ? 24 : 40) * S)),
+      phys: s,
+      deform: (x, y, out) => {
+        if (hang) {
+          physShift(s, x, y, tmpP);
+          const lx = tmpP[0] - s.px, ly = tmpP[1] - s.py;
+          let qx = s.px, qy = s.py;
+          for (let i = 1; i < chain.length; i++) { physShift(chain[i], qx, qy, tmpP); qx = tmpP[0]; qy = tmpP[1]; }
+          fr.apply(qx, qy, out);
+          const a = Math.atan2(pose.sr, pose.cr), ca = Math.cos(a), sa = Math.sin(a);
+          out[0] += lx * ca - ly * sa;
+          out[1] += lx * sa + ly * ca;
+          return;
+        }
+        tmpP[0] = x; tmpP[1] = y;
+        for (const c of chain) physShift(c, tmpP[0], tmpP[1], tmpP);
+        const sx = tmpP[0], sy = tmpP[1];
+        if (fr) fr.apply(sx, sy, out);
+        else if (att === 'body') bodyT(sx, sy, out);
+        else if (att === 'skin') { surfMap(SKIN, sx, sy, out); headPose(out); }
+        else if (att === 'pin') pinGroup.apply(sx, sy, out);
+        else { surfMap(SHELL.hat, sx, sy, out); hairPose(sx, sy, out); }
+      },
+    };
+  }
+
+  function getTelemetry() {
+    let maxCurDeg = 0, maxTipPhi2Deg = 0, maxPeakDeg = 0;
+    const byGroup = { bangs: 0, side: 0, back: 0 };
+    for (const s of SWAY_INST) {
+      const a1 = Math.abs(s.phi) / DEG;
+      const a2 = Math.abs(s.phi2) / DEG;
+      if (a1 > maxCurDeg) maxCurDeg = a1;
+      if (a2 > maxTipPhi2Deg) maxTipPhi2Deg = a2;
+      if (s.maxPeakDeg > maxPeakDeg) maxPeakDeg = s.maxPeakDeg;
+      if (s.grp in byGroup && a2 > byGroup[s.grp]) byGroup[s.grp] = a2;
+    }
+    return {
+      clumpCount: SWAY_INST.length,
+      maxPhiDeg: +maxCurDeg.toFixed(2),
+      maxPhi2Deg: +maxTipPhi2Deg.toFixed(2),
+      maxPeakTipDeg: +maxPeakDeg.toFixed(2),
+      byGroup: {
+        bangs: +byGroup.bangs.toFixed(2),
+        side: +byGroup.side.toFixed(2),
+        back: +byGroup.back.toFixed(2),
+      },
+      bounceY: +(body.bounceY / Math.max(S, 1e-4)).toFixed(2),
+      hemDeg: +(body.hemPhi / DEG).toFixed(2),
+    };
+  }
+
+  function resetPeaks() {
+    for (const s of SWAY_INST) s.maxPeakDeg = 0;
+  }
+
+  function reset(eyes = null) {
+    accum = 0;
+    simTimeMs = 0;
+    windX = 0; windY = 0;
+    prevHx = prevHy = prevYawS = prevBx = prevBy = null;
+    frameKinPrev = null;
+    headVX = headVY = bodyVX = bodyVY = 0;
+    physPulse = 0;
+    pendingKickX = pendingKickY = 0;
+    for (const k in SWAY) {
+      const s = SWAY[k];
+      s.phi = s.w = s.phi2 = s.w2 = s.by = s.wy = s.yv = s.ys = 0;
+    }
+    for (const s of SWAY_INST) {
+      s.phi = s.w = s.phi2 = s.w2 = s.by = s.wy = s.yv = s.ys = 0;
+      s.maxPeakDeg = 0;
+    }
+    for (const s of PHYS) {
+      s.phi = s.w = s.phi2 = s.w2 = s.by = s.wy = 0;
+      delete s.twT; delete s.twI; delete s.twL;
+    }
+    for (const fn of clumpResetters) fn();
+    if (eyes) {
+      for (const key of ['R', 'L']) {
+        const e = eyes[key];
+        if (!e) continue;
+        e.open = 1; e.smile = 0; e.gx = 0; e.gy = 0;
+        if (!e.jig) continue;
+        const j = e.jig;
+        j.jx = j.jy = j.vx = j.vy = j.pgx = j.pgy = j.px = j.py = j.sh = 0;
+        j.armed = false; j.t0 = -9;
+      }
+    }
+  }
+
+  return {
+    SWAY, SWAY_INST, swayByLayer, CLUMP_DEF, PHYS, PHYS_BY_LAYER,
+    swayInst, clumpPart, hairPart, physPart, step, injectImpulse, getTelemetry, resetPeaks, reset,
+    setWind: (vx, vy) => { windX = vx || 0; windY = vy || 0; },
+  };
+}

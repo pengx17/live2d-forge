@@ -1,0 +1,7 @@
+[toolchain]
+python = "3.14"
+java = "openjdk@21"
+psd2live_version = "3.8.2"
+psd2live_cli_env = "LIVE2D_WS"
+playwright_chromium = "headless-shell (Metal WebGPU enabled)"
+wrangler = "4.x"

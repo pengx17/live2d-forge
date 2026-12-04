@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Python syntax check
+        run: |
+          python - << 'EOF'
+          import py_compile, subprocess, sys
+          files = [f for f in subprocess.check_output(["git", "ls-files"]).decode().splitlines() if f.endswith(".py")]
+          for f in files:
+              py_compile.compile(f, doraise=True)
+          print(f"Compiled {len(files)} Python files cleanly.")
+          EOF
+
+      - name: JavaScript ES module syntax check
+        run: |
+          node - << 'EOF'
+          const { execFileSync } = require("child_process");
+          const files = execFileSync("git", ["ls-files"]).toString().trim().split("\n").filter((f) => f.endsWith(".js"));
+          for (const f of files) {
+            execFileSync("node", ["--check", f], { stdio: "inherit" });
+          }
+          console.log(`Checked ${files.length} JS files cleanly.`);
+          EOF
+
+      - name: JSON & manifest integrity
+        run: |
+          python - << 'EOF'
+          import json, subprocess
+          files = [f for f in subprocess.check_output(["git", "ls-files"]).decode().splitlines() if f.endswith(".json")]
+          for f in files:
+              json.loads(open(f, encoding="utf-8").read())
+          chars = json.loads(open("characters.json", encoding="utf-8").read())
+          man = json.loads(open("stage/manifest.json", encoding="utf-8").read())
+          assert len(chars) > 0 and len(man) > 0
+          print(f"Validated {len(files)} JSON files cleanly.")
+          EOF
+
+      - name: Open-source hygiene (no secrets, personal paths, or duplicate stage mirrors)
+        run: |
+          python - << 'EOF'
+          import re, subprocess, sys
+          files = subprocess.check_output(["git", "ls-files"]).decode().splitlines()
+          bad = []
+          secret_re = re.compile(r"(AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-|-----BEGIN [A-Z ]*PRIVATE KEY)")
+          path_re = re.compile(r"(/Users/[A-Za-z0-9_.-]+/|C:\\Users\\|still\.fail|stillfail|hisenxpress)")
+          for f in files:
+              if f.startswith("pages_dist/stage/") or f.startswith("engine_k2d/"):
+                  bad.append(f"Forbidden duplicate mirror tracked: {f}")
+                  continue
+              if f.endswith((".wasm", ".png", ".jpg", ".webp", ".mp3", ".k2d", ".p2lrt", ".zip")):
+                  continue
+              if f == ".github/workflows/ci.yml":
+                  continue
+              txt = open(f, encoding="utf-8", errors="ignore").read()
+              if secret_re.search(txt):
+                  bad.append(f"Potential secret in {f}")
+              if path_re.search(txt):
+                  bad.append(f"Personal/internal path in {f}")
+          if bad:
+              for b in bad:
+                  print("FAIL:", b)
+              sys.exit(1)
+          print(f"Hygiene PASS across {len(files)} tracked files.")
+          EOF

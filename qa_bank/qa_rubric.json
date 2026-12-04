@@ -1,0 +1,177 @@
+{
+  "schema": "live2d_qa_rubric/1",
+  "updated_at": "2026-12-03",
+  "description": "Self-evolving localized atomic visual rubric (EvalGen + VQS + ESCHER pattern). Each rule targets ONE 1:1 cropped region with skeleton/bust overlay ON; once a recurring visual miss becomes quantifiable, it graduates to a deterministic gate.",
+  "crops": [
+    {
+      "id": "face_headwear",
+      "label": "1:1 脸部 / 下巴 / 颈部 / 头饰（含头部与颈椎骨）",
+      "overlay": true,
+      "rules": [
+        {
+          "id": "jaw_neck_continuity",
+          "claim": "Chin contour is crisp with zero black jaw-bite holes, zero double jawline skirt, and zero neck black smudge during head turns.",
+          "graduated_gate": "verify_layer_integrity:check_neck_jaw_bite,check_jawline_skirt,check_neck_black_smudge",
+          "hits": 4
+        },
+        {
+          "id": "headwear_hair_occlusion",
+          "claim": "3D hair clips/headbands sit cleanly over or behind bangs with zero semi-transparent ghosted back-rings bleeding through front hair.",
+          "graduated_gate": "verify_layer_integrity:check_headwear_hair_ghost",
+          "hits": 5
+        },
+        {
+          "id": "mouth_open_clean",
+          "claim": "Open-mouth talking pose renders clean painted lips, tongue/teeth, and zero dark chin cut.",
+          "graduated_gate": "verify_pipeline_gate:stage_c_mouth",
+          "hits": 0
+        }
+      ]
+    },
+    {
+      "id": "torso_shoulders_bust",
+      "label": "1:1 双肩 / 胸口 / 胸圈绑定 / 上臂蓝骨（必须开启骨骼与胸圈叠加）",
+      "overlay": true,
+      "rules": [
+        {
+          "id": "bust_cups_on_breasts_inside_torso",
+          "claim": "Both yellow/pink bust circles sit directly over the anatomical bust mounds (NOT dropped to lower ribs/waist) and stay 100% inside the torso garment silhouette without poking onto detached arms/sleeves.",
+          "graduated_gate": "verify_layer_integrity:check_bust_cups_geometry",
+          "hits": 9
+        },
+        {
+          "id": "bust_centers_on_painted_mounds",
+          "claim": "Both bust circle centers sit directly on the actual painted breast mounds on opposite sides of the painted sternum (necktie, shirt button placket, or cleavage valley) — NEVER centered on a necktie or shirt buttons, and NEVER drifted out onto a dark outer blazer edge or armhole piping.",
+          "graduated_gate": "psd_pipeline/auto_bust.py:vlm_grounded",
+          "hits": 2
+        },
+        {
+          "id": "upper_arm_unbroken_no_bite",
+          "claim": "Both left and right upper arms/shoulders have continuous unbroken contours with zero missing bites, zero jagged black cut borders, and zero horizontal razor seam across the chest (`上衣2`).",
+          "graduated_gate": "verify_layer_integrity:check_arm_upper_bite,check_topwear_over_integrity",
+          "hits": 13
+        },
+        {
+          "id": "sleeveless_bare_shoulder_seamless",
+          "claim": "On sleeveless or off-shoulder tops, bare shoulder skin is completely seamless with zero curved grey/white seam line between topwear and handwear.",
+          "graduated_gate": "verify_layer_integrity:check_topwear_over_integrity,check_arm_upper_bite",
+          "hits": 2
+        },
+        {
+          "id": "arm_blue_bones_anchored_inside_arms",
+          "claim": "Blue arm skeleton joints (shoulder, elbow, wrist) lie along the visible arm centerline — shoulder joint does NOT float inside the chest/collarbone and forearm bone does NOT cut outside the sleeve.",
+          "graduated_gate": "verify_physics_laws:arm_joints_off_arm",
+          "hits": 16
+        }
+      ]
+    },
+    {
+      "id": "waist_hands_skirt",
+      "label": "1:1 腰际 / 衣摆 / 双手 / 裙摆",
+      "overlay": false,
+      "rules": [
+        {
+          "id": "vest_hem_unbroken_under_hands",
+          "claim": "Topwear bottom hem beneath resting hands is unbroken during arm/torso sway with zero jagged bites or missing triangles.",
+          "graduated_gate": "verify_layer_integrity:check_hand_under_holes",
+          "hits": 7
+        },
+        {
+          "id": "fingers_clean_over_skirt",
+          "claim": "Hands and fingers resting over topwear/skirt stay intact with zero severed fingertips or detached ghost pieces.",
+          "graduated_gate": "verify_layer_integrity:check_flush_cut",
+          "hits": 2
+        }
+      ]
+    },
+    {
+      "id": "hair_turn_chains",
+      "label": "1:1 大幅转头甩发 / 红骨发链叠加",
+      "overlay": true,
+      "rules": [
+        {
+          "id": "hair_chains_stay_on_hair",
+          "claim": "Red hair physics chains follow actual opaque hair strands and never slash diagonally across wide empty background air.",
+          "graduated_gate": "verify_physics_laws:hair_spine_air_gaps",
+          "hits": 13
+        },
+        {
+          "id": "no_hallucinated_backhair_leak",
+          "claim": "During extreme head turns, no fake central back-hair curtain or cyan/colored halo peeks behind bare shoulders or open-back torso, and lower hair curls show zero black/white tearing.",
+          "graduated_gate": "verify_auto_qa:bh_white_holes",
+          "hits": 14
+        }
+      ]
+    },
+    {
+      "id": "arm_swing_armpit",
+      "label": "1:1 动态摆臂双肩/腋下特写（无叠加，专检无袖双层皮肉/虚线/碎发）",
+      "overlay": false,
+      "rules": [
+        {
+          "id": "arm_swing_no_double_skin_seam",
+          "claim": "Under live arm swing, bare shoulders and armpits render as ONE continuous skin surface with ZERO protruding duplicate stationary armpit meat-flap underneath, ZERO curved white/grey dotted seam line across the bare shoulder, and ZERO smudges breaking the armhole piping/strap.",
+          "graduated_gate": "verify_layer_integrity:check_sleeveless_double_skin",
+          "hits": 16
+        },
+        {
+          "id": "no_detached_hair_slivers_near_arm",
+          "claim": "Behind swinging arms and shoulders, back-hair silhouettes are completely clean with ZERO floating detached hair slivers or jagged fragments peeking out from behind the upper arm.",
+          "graduated_gate": "verify_layer_integrity:check_backhair_detached_arm_slivers",
+          "hits": 11
+        }
+      ]
+    },
+    {
+      "id": "orig_vs_render_torso",
+      "label": "1:1 无叠加原图对比（左：原画 | 右：WebGPU 实时静帧 — 双肩/胸口/领口/腋下细节）",
+      "overlay": false,
+      "rules": [
+        {
+          "id": "garment_orig_crispness",
+          "claim": "Comparing LEFT (original) vs RIGHT (live render), shoulder fabric, gold/metal emblems, trim, collar, and chest details match the original sharpness with ZERO smeared/blurred patches or washed-out colors.",
+          "graduated_gate": "verify_layer_integrity:check_orig_rest_fidelity",
+          "hits": 7
+        },
+        {
+          "id": "armhole_bust_contour_fidelity",
+          "claim": "Comparing LEFT vs RIGHT, sleeveless armholes, straps, and curved bust silhouettes preserve the original crisp dark ink outlines with ZERO jagged sawtooth erosion, missing chunks, or color bleed.",
+          "graduated_gate": "verify_layer_integrity:check_orig_rest_fidelity,check_sleeveless_double_skin",
+          "hits": 9
+        }
+      ]
+    },
+    {
+      "id": "orig_vs_render_hair",
+      "label": "1:1 无叠加原图对比（左：原画 | 右：WebGPU 实时静帧 — 头发/发尾/肩部发束质量）",
+      "overlay": false,
+      "rules": [
+        {
+          "id": "hair_no_holes_specks_cuts",
+          "claim": "Comparing LEFT (original) vs RIGHT (live render), hair strands and bright/silver hair tips have ZERO punched black holes, ZERO unnatural dark navy/black specks on light hair tips, and ZERO horizontal cuts slicing across shoulder hair locks.",
+          "graduated_gate": "verify_layer_integrity:check_orig_rest_fidelity",
+          "hits": 10
+        }
+      ]
+    },
+    {
+      "id": "multi_angle_extremes",
+      "label": "6 格无叠加多角度极限压测（左转/右转/抬头/低头/极速甩臂/大张嘴）",
+      "overlay": false,
+      "rules": [
+        {
+          "id": "multi_angle_clean_contours",
+          "claim": "Across ALL 6 extreme poses (Turn Left, Turn Right, Look Up, Look Down, Fast Arm Swing, Open Mouth), chest/torso/armpits/shoulders/neck show ZERO detached polygons poking across the bust, ZERO tearing gaps, ZERO armpit meat-flaps, and ZERO neck-chin shear.",
+          "graduated_gate": "verify_layer_integrity:check_topwear_over_integrity,check_sleeveless_double_skin",
+          "hits": 13
+        },
+        {
+          "id": "multi_angle_open_mouth_and_eyes",
+          "claim": "In the Open Mouth panel and head turns, lips/tongue/teeth render cleanly with ZERO double-mouth ghosting, ZERO floating nose/lip shadow specks, and unobstructed eyes/brows (note: during extreme Look Down [0, -1], natural lower-eyelid sclera masking of the lower iris edge is normal downward-gaze anatomy, not a defect).",
+          "graduated_gate": "verify_pipeline_gate:stage_c_mouth",
+          "hits": 2
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1995 @@
+import { createWebGPURenderer } from './webgpu_renderer.js';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.14';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.14';
+import { setupKeyShapes } from './keyshape_k2d.js';
+
+const PARAMS = [
+  { key: 'yaw', min: -30, max: 30, def: 0, k: 9 },
+  { key: 'pitch', min: -25, max: 25, def: 0, k: 9 },
+  { key: 'roll', min: -45, max: 45, def: 0, k: 9 },
+  { key: 'bodyX', min: -1, max: 1, def: 0, k: 5 },
+  { key: 'eyeR', min: 0, max: 1.2, def: 1, k: 45 },
+  { key: 'eyeL', min: 0, max: 1.2, def: 1, k: 45 },
+  { key: 'eyeSmile', min: 0, max: 1, def: 0, k: 18 },
+  { key: 'gazeX', min: -1, max: 1, def: 0, k: 24 },
+  { key: 'gazeY', min: -1, max: 1, def: 0, k: 24 },
+  { key: 'browY', min: -1, max: 1, def: 0, k: 16 },
+  { key: 'browAngle', min: -1, max: 1, def: 0, k: 16 },
+  { key: 'browShow', min: 0, max: 1, def: 0, k: 12 },
+  { key: 'eyeTilt', min: -1, max: 1, def: 0, k: 18 },
+  { key: 'eyeJito', min: 0, max: 1, def: 0, k: 18 },
+  { key: 'eyeShut', min: 0, max: 1, def: 0, k: 18 },
+  { key: 'irisSize', min: -1, max: 1, def: 0, k: 18 },
+  { key: 'cheek', min: 0, max: 1, def: 0, k: 10 },
+  { key: 'browForm', min: -1, max: 1, def: 0, k: 16 },
+  { key: 'mouthOpen', min: 0, max: 1, def: 0, k: 32 },
+  { key: 'mouthForm', min: -1, max: 1, def: 0, k: 16 },
+  { key: 'mouthWidth', min: 0.4, max: 1.3, def: 1, k: 20 },
+  { key: 'mouthRound', min: 0, max: 1, def: 0, k: 22 },
+  { key: 'mouthTeeth', min: 0, max: 1, def: 0, k: 22 },
+  { key: 'mouthWave', min: 0, max: 1, def: 0, k: 14 },
+  { key: 'mouthFang', min: 0, max: 1, def: 0, k: 14 },
+  { key: 'mouthTongue', min: 0, max: 1, def: 0, k: 14 },
+  { key: 'mouthY', min: -1, max: 1, def: 0, k: 22 },
+  { key: 'mouthTop', min: -1, max: 1, def: 0, k: 22 },
+  { key: 'mouthPoint', min: 0, max: 1, def: 0, k: 22 },
+  { key: 'mouthLift', min: 0, max: 1, def: 0.15, k: 22 },
+];
+
+const TUNE_DEF = {
+  yawMax: 28, upMax: 16, downMax: 28, rollMax: 25,
+  depth: 0.9, sway: 1.8, inertia: 1.0, solid: 1,
+  faceFit: 1, mouthFit: 1, mouthDownSize: 0, mouthPitchBend: 0,
+  eyeFit: 1, headTilt: 1, faceDown: 0.85, turn: 1.0,
+  strand: 1, fluff: 1, exprLive: 1, link: 1,
+  browBounce: 1, bodyMove: 1, lash: 0.8,
+};
+
+const EYE_TUNE_DEF = { puru: 1, lens: 1, shimmer: 1, gazeBounce: 1 };
+
+const EX_KEYS = [
+  'eyeSmile', 'eyeNarrow', 'browY', 'browAngle', 'browShow',
+  'mouthOpen', 'mouthForm', 'mouthWave', 'mouthTongue',
+  'eyeTilt', 'eyeJito', 'eyeShut', 'irisSize', 'cheek', 'browForm',
+];
+
+const EX_DYN = {
+  eyeSmile: { t: 0, f: 5, d: 0.9 },
+  browShow: { t: 0, f: 5, d: 1 },
+  mouthOpen: { t: 0.06, f: 4, d: 0.8 },
+  browY: { t: 0.035, f: 4.2, d: 0.5 },
+  browAngle: { t: 0.035, f: 4.2, d: 0.55 },
+  mouthForm: { t: 0.09, f: 3.6, d: 0.5 },
+};
+
+const BASE_EXPR = {
+  '通常': {},
+  'にこ': { eyeSmile: 1, cheek: 0.35, browY: 0.15, mouth: { closed: 1 } },
+  '笑顔': { eyeSmile: 1, eyeMul: 0, cheek: 0.5, browY: 0.3, browForm: 0.3, mouth: { laugh: 1 } },
+  'わーい': { eyeMul: 1.15, browY: 0.55, cheek: 0.45, mouth: { tri: 1, laugh: 0.5 } },
+  'にやり': { eyeMul: 0.68, eyeTilt: 0.35, browAngle: 0.35, browY: -0.15, cheek: 0.25, mouth: { smug: 1, closed: 0.3 } },
+  'ウインク': { eyeMulR: 0, eyeSmile: 1, cheek: 0.4, browY: 0.2, mouth: { grin: 1, laugh: 0.5 } },
+  '閉じ目': { eyeMul: 0, mouth: { closed: 1 } },
+  'びっくり': { eyeMul: 1.2, irisSize: -0.55, browY: 0.8, mouth: { round: 1, o: 0.5 } },
+  'ジト目': { eyeJito: 1, browY: -0.3, browAngle: 0.2, mouth: { pout: 1, closed: 0.3 } },
+  '怒り': { eyeTilt: 1, browAngle: 1, browY: -0.45, browShow: 0.9, mouth: { he: 1 } },
+  '困り': { eyeTilt: -1, browAngle: -0.9, browY: 0.1, cheek: 0.2, mouth: { wavy: 1, he: 0.4 } },
+  '照れ': { diffs: ['赤面'], eyeSmile: 0.7, cheek: 0.75, browAngle: -0.3, mouth: { omega: 1, small: 0.3 } },
+  '青ざめ': { diffs: ['青ざめ', '涙'], eyeTilt: -0.8, browAngle: -0.8, mouth: { wavy: 1, he: 0.5 } },
+  'ぎゅっ': { eyeMul: 0, eyeShut: 1, browAngle: -0.5, browY: -0.2, mouth: { he: 1 } },
+};
+
+const FACE = [1, 0, 0, 0];
+const EYE_R = [0, 1, 0, 0];
+const EYE_L = [0, 0, 1, 0];
+const MOUTH = [0, 0, 0, 1];
+const NONE = [0, 0, 0, 0];
+const ONE = () => 1;
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Failed to load ' + url));
+    img.src = url;
+  });
+}
+
+function parseK2DBundle(rawBytes) {
+  const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+  if (bytes.length < 8 || bytes[0] !== 75 || bytes[1] !== 50 || bytes[2] !== 68 || bytes[3] !== 49) {
+    throw new Error('Invalid K2D1 bundle header');
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const jsonLen = dv.getUint32(4, true);
+  const model = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + jsonLen)));
+  const payloadBase = 8 + jsonLen;
+  return { model, bytes, payloadBase };
+}
+
+export async function createK2DEngine(canvas, opts = {}) {
+  const q = opts.query || new URLSearchParams(location.search);
+  let modelName = (opts.modelName || q.get('model') || 'chiwa').replace(/[^A-Za-z0-9_\-]/g, '');
+  let model = null;
+  let bundle = null;
+  if (opts.bundleBytes) {
+    bundle = parseK2DBundle(opts.bundleBytes);
+    model = bundle.model;
+    if (model.name) modelName = model.name;
+  } else if (opts.bundleUrl) {
+    const resp = await fetch(opts.bundleUrl);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status + ' for ' + opts.bundleUrl);
+    bundle = parseK2DBundle(await resp.arrayBuffer());
+    model = bundle.model;
+    if (model.name) modelName = model.name;
+  } else {
+    const modelDir = (opts.modelsRoot || 'models') + '/' + modelName;
+    model = await (await fetch(modelDir + '/model.json')).json();
+    bundle = { modelDir };
+  }
+
+  const gpu = await createWebGPURenderer(canvas);
+
+  const LAYERS = model.layers;
+  const byName = {};
+  for (const L of LAYERS) byName[L.name] = L;
+
+  const bitmaps = [];
+  if (bundle.bytes) {
+    await Promise.all(LAYERS.map(async (L) => {
+      const slice = bundle.bytes.subarray(bundle.payloadBase + L.off, bundle.payloadBase + L.off + L.len);
+      const blob = new Blob([slice], { type: L.mime || 'image/webp' });
+      const bmp = await createImageBitmap(blob);
+      bitmaps.push(bmp);
+      L.img = bmp;
+    }));
+  } else {
+    await Promise.all(LAYERS.map(async (L) => {
+      L.img = await loadImage(bundle.modelDir + '/parts/' + L.src);
+    }));
+  }
+
+  function bakeClip(L, base) {
+    if (!L || !base) return;
+    const c = document.createElement('canvas');
+    c.width = L.w; c.height = L.h;
+    const x = c.getContext('2d');
+    x.drawImage(L.img, 0, 0);
+    x.globalCompositeOperation = 'destination-in';
+    x.drawImage(base.img, base.x - L.x, base.y - L.y);
+    L.img = c;
+  }
+  bakeClip(byName['カーディガン影R'], byName['シャツ']);
+  bakeClip(byName['カーディガン影L'], byName['シャツ']);
+
+  const target = {}, cur = {}, F = {};
+  const P_OF = {};
+  for (const p of PARAMS) {
+    const def = model.params && typeof model.params[p.key] === 'number'
+      ? clamp(model.params[p.key], p.min, p.max)
+      : p.def;
+    P_OF[p.key] = Object.assign({}, p, { def });
+    target[p.key] = cur[p.key] = F[p.key] = def;
+  }
+
+  const tune = Object.assign({}, TUNE_DEF, model.tune || {});
+  if (q.has('inertia')) tune.inertia = +q.get('inertia');
+  if (q.has('swayGain')) tune.sway = +q.get('swayGain');
+  const eyeTune = Object.assign({}, EYE_TUNE_DEF, model.eyeTune || {});
+  const user = { sway: 1, body: 1, puru: 1 };
+
+  const EXPR = Object.assign({}, BASE_EXPR);
+  if (model.expr) Object.assign(EXPR, model.expr);
+
+  const ex = { eyeMul: 1, mouthWidth: 1, eyeMulR: 1, eyeMulL: 1 };
+  for (const k of EX_KEYS) ex[k] = 0;
+  const exV = {}, exFrom = {};
+  const diffW = {};
+  let exprName = '通常';
+  let exprT0 = -1e9;
+  let nowT = 0;
+
+  const head = createHead3D(model, LAYERS, tune, q);
+  const { HX, R0, S, PIV, BODY_BOTTOM, FACE_TOP, FACE_H, CHIN_Y, EYE_XZ, FIT_Z, MOUTH_ROUND, MOUTH_LEAD_FIT, SKIN, SHADE, SHELL, pose, body, surfMap, headPose, bodyT, dressHemT, makeGroup, earDeform, hairPose, clumpPose, updateHeadPose } = head;
+
+  const phys = createHairInertiaPhysics(model, byName, head, tune, eyeTune, user, q);
+  const { SWAY, CLUMP_DEF, PHYS, PHYS_BY_LAYER, swayByLayer, clumpPart, hairPart, physPart } = phys;
+
+  const limbDrive = {
+    active: false, breathRaw: 0.5, dragNormX: 0, velYaw: 0,
+    bodyX: 0, bodyZ: 0, headTilt: 0, mouthOpen: 0,
+    handLX: 0, handLY: 0, handRX: 0, handRY: 0,
+    isJelly: false, jellySqVel: 0, jellyBend: 0,
+    tapW: 0, patW: 0, tapSide: 1, outYaw: 0,
+  };
+  const waistY = (model.limbs && model.limbs.legs && model.limbs.legs.waistY) || model.waistY || (CHIN_Y + 0.45 * (BODY_BOTTOM - CHIN_Y));
+  const limbs = (() => {
+    const rawArms = (model.limbs && Array.isArray(model.limbs.arms)) ? model.limbs.arms : [];
+    const arms = rawArms.map((sp) => {
+      const shX = sp.sh[0], shY = sp.sh[1];
+      const elX = sp.el[0], elY = sp.el[1];
+      const tipX = sp.tip[0], tipY = sp.tip[1];
+      const d1x = elX - shX, d1y = elY - shY;
+      const L1 = Math.max(20 * S, Math.hypot(d1x, d1y));
+      const u1x = d1x / L1, u1y = d1y / L1;
+      const dax = tipX - shX, day = tipY - shY;
+      const Ltot = Math.max(36 * S, Math.hypot(dax, day));
+      const uax = dax / Ltot, uay = day / Ltot;
+      return {
+        side: sp.side < 0 ? -1 : 1,
+        layer: sp.layer || (sp.side < 0 ? '腕R' : '腕L'),
+        shX, shY, elX, elY, tipX, tipY,
+        L1, u1x, u1y, Ltot, uax, uay,
+        poseGain: typeof sp.poseGain === 'number' ? sp.poseGain : 1.0,
+        theta1: 0, omega1: 0, prevOmega1: 0,
+        theta2: 0, omega2: 0, liftY: 0,
+        lastWristDx: 0, lastWristDy: 0,
+      };
+    });
+    const bySide = {};
+    for (const a of arms) bySide[a.side] = a;
+    const legs = { theta: 0, omega: 0, spread: 0, weightY: 0, waistY };
+    return { arms, bySide, legs };
+  })();
+
+  let prevYawForLimbs = 0;
+  function stepLimbs(dt, timeMs) {
+    const totalDt = Math.min(Math.max(dt, 0), 0.12);
+    const nSub = totalDt > 1e-6 ? Math.max(1, Math.ceil(totalDt / (1 / 120))) : 1;
+    const stepDt = totalDt > 1e-6 ? totalDt / nSub : 0;
+    const tEnd = timeMs * 0.001;
+    const active = user.body > 0.01 && (idle || limbDrive.active);
+    const kOn = active ? user.body : 0;
+    const cs = S;
+    const extOn = limbDrive.active;
+    const breathRaw = extOn ? limbDrive.breathRaw : (0.5 + 0.5 * body.breath);
+    const dragNormX = extOn ? limbDrive.dragNormX : clamp(dragAccX / 12000, -1, 1);
+    const velYaw = extOn ? limbDrive.velYaw : (totalDt > 1e-4 ? clamp((F.yaw - prevYawForLimbs) / totalDt, -180, 180) : 0);
+    prevYawForLimbs = F.yaw;
+    const bodyX = extOn ? limbDrive.bodyX : F.bodyX * 10;
+    const bodyZ = extOn ? limbDrive.bodyZ : F.roll * 0.35;
+    const headTilt = extOn ? limbDrive.headTilt : F.roll * 0.5;
+    const mouthOpen = extOn ? limbDrive.mouthOpen : clamp(F.mouthOpen, 0, 1);
+    const handLX = extOn ? limbDrive.handLX : 0;
+    const handLY = extOn ? limbDrive.handLY : 0;
+    const handRX = extOn ? limbDrive.handRX : 0;
+    const handRY = extOn ? limbDrive.handRY : 0;
+    const isJelly = extOn ? limbDrive.isJelly : false;
+    const jAmp = isJelly ? 1.32 : 1.0;
+    const jSqNorm = isJelly ? clamp(limbDrive.jellySqVel * 4.2, -1, 1) : clamp(body.bounceY / Math.max(12 * S, 1), -1, 1) * 0.65;
+    const jellyBend = extOn ? limbDrive.jellyBend : 0;
+    const tapW = extOn ? limbDrive.tapW : 0;
+    const patW = extOn ? limbDrive.patW : 0;
+    const tapSide = extOn ? limbDrive.tapSide : 1;
+    const outYaw = extOn ? limbDrive.outYaw : F.yaw;
+
+    for (let sub = 0; sub < nSub; sub++) {
+      const t = tEnd - (nSub - 1 - sub) * stepDt;
+      for (let i = 0; i < limbs.arms.length; i++) {
+        const a = limbs.arms[i];
+        const side = a.side;
+        const phase = side < 0 ? 0.0 : 2.15;
+        const breathFloat = side * (
+          0.036 * (breathRaw - 0.5) +
+          0.028 * Math.sin(t * 0.54 + phase) +
+          0.018 * Math.sin(t * 0.91 + phase * 1.7 + 0.6) +
+          0.011 * Math.cos(t * 0.31 + (side < 0 ? 0.2 : 2.8))
+        );
+        const hX = side < 0 ? handRX : handLX;
+        const hY = side < 0 ? handRY : handLY;
+        const speakDrive = hX * 0.085 + side * mouthOpen * (0.044 * Math.sin(t * 1.62 + phase) + 0.022 * Math.cos(t * 2.45 + phase));
+        const turnCounter = -bodyZ * 0.0105 - bodyX * 0.0052 - outYaw * 0.0024 - headTilt * 0.0032 - velYaw * 0.0018;
+        const dragTrail = -dragNormX * 0.115;
+        const isTappedSide = (side * tapSide) > 0 ? 1.0 : 0.45;
+        const gestureArm1 = tapW * (side * 0.062 * isTappedSide) + patW * (-side * 0.042);
+        const jellyFlare = isJelly ? (side * jSqNorm * 0.068 - jellyBend * 0.52) : (side * jSqNorm * 0.036);
+        const rawT1 = kOn * a.poseGain * ((breathFloat + speakDrive + turnCounter + dragTrail + gestureArm1) * jAmp + jellyFlare);
+        const max1 = isJelly ? 0.125 : 0.088;
+        const tgt1 = max1 * Math.tanh(rawT1 / max1);
+
+        a.prevOmega1 = a.omega1;
+        const w1 = isJelly ? 4.3 : 4.0, z1 = isJelly ? 0.52 : 0.78;
+        if (stepDt > 1e-6) {
+          const acc1 = w1 * w1 * (tgt1 - a.theta1) - 2 * z1 * w1 * a.omega1;
+          a.omega1 += acc1 * stepDt;
+          a.theta1 += a.omega1 * stepDt;
+        }
+
+        const alpha1 = stepDt > 1e-6 ? clamp((a.omega1 - a.prevOmega1) / Math.max(stepDt, 1e-4), -14, 14) : 0;
+        const whip2 = -Math.tanh(alpha1 * 0.20) * (isJelly ? 0.072 : 0.048);
+        const gestureArm2 = tapW * (side * 0.078 * isTappedSide) + patW * (-side * 0.056);
+        const rawT2 = kOn * a.poseGain * (
+          a.theta1 * 0.42 + whip2 + gestureArm2 +
+          side * (
+            0.036 * Math.sin(t * 0.72 - 0.85 + phase) +
+            0.022 * Math.cos(t * 1.18 + phase * 1.4) +
+            hY * 0.088 +
+            mouthOpen * 0.046 * Math.cos(t * 1.72 + phase) +
+            (isJelly ? jSqNorm * 0.052 : 0)
+          )
+        );
+        const max2 = isJelly ? 0.155 : 0.105;
+        const tgt2 = max2 * Math.tanh(rawT2 / max2);
+        const w2 = isJelly ? 3.8 : 3.4, z2 = isJelly ? 0.48 : 0.74;
+        if (stepDt > 1e-6) {
+          const acc2 = w2 * w2 * (tgt2 - a.theta2) - 2 * z2 * w2 * a.omega2;
+          a.omega2 += acc2 * stepDt;
+          a.theta2 += a.omega2 * stepDt;
+        }
+
+        a.liftY = kOn * a.poseGain * (
+          -5.8 * cs * (breathRaw - 0.5) -
+          hY * 7.5 * cs +
+          3.4 * cs * Math.sin(t * 0.62 + phase) -
+          tapW * 5.2 * cs * isTappedSide -
+          patW * 3.0 * cs -
+          (isJelly ? jSqNorm * 7.8 * cs : 0)
+        );
+      }
+
+      const lg = limbs.legs;
+      const rawLegT = kOn * (
+        0.015 * Math.sin(t * 0.43 + 0.40) +
+        bodyX * 0.0045 + bodyZ * 0.0040 -
+        dragNormX * 0.048 +
+        (isJelly ? jellyBend * 0.22 : 0)
+      );
+      const maxLeg = isJelly ? 0.052 : 0.040;
+      const tgtLeg = maxLeg * Math.tanh(rawLegT / maxLeg);
+      const wL = isJelly ? 4.2 : 3.6, zL = isJelly ? 0.52 : 0.84;
+      if (stepDt > 1e-6) {
+        const accL = wL * wL * (tgtLeg - lg.theta) - 2 * zL * wL * lg.omega;
+        lg.omega += accL * stepDt;
+        lg.theta += lg.omega * stepDt;
+      }
+      lg.spread = kOn * (0.008 * (breathRaw - 0.5) + 0.006 * Math.sin(t * 0.55 + 1.1) + (isJelly ? Math.abs(jSqNorm) * 0.018 : 0));
+      lg.weightY = kOn * (2.4 * cs * Math.sin(t * 0.43 + 0.40) + bodyZ * 0.38 * cs);
+    }
+  }
+
+  function armDeform(a, x, y, out) {
+    const th1 = a.theta1, th2 = a.theta2, ly = a.liftY;
+    if (Math.abs(th1) < 1e-5 && Math.abs(th2) < 1e-5 && Math.abs(ly) < 1e-4) {
+      bodyT(x, y, out);
+      return;
+    }
+    const ox = x - a.shX, oy = y - a.shY;
+    const projAll = (ox * a.uax + oy * a.uay) / a.Ltot;
+    const pinW = sstep(0.06, 0.24, projAll);
+    if (pinW <= 1e-4) {
+      bodyT(x, y, out);
+      return;
+    }
+    const c1 = Math.cos(th1), s1 = Math.sin(th1);
+    const tx1 = a.shX + (ox * c1 + oy * s1);
+    const ty1 = a.shY + (-ox * s1 + oy * c1);
+    let tx = tx1, ty = ty1;
+    const projEl = (ox * a.u1x + oy * a.u1y) / a.L1;
+    const forearmW = sstep(0.75, 1.25, projEl);
+    if (forearmW > 1e-4) {
+      const elDx = a.elX - a.shX, elDy = a.elY - a.shY;
+      const rotElX = a.shX + (elDx * c1 + elDy * s1);
+      const rotElY = a.shY + (-elDx * s1 + elDy * c1);
+      const thTot = th1 + th2;
+      const c2 = Math.cos(thTot), s2 = Math.sin(thTot);
+      const ex = x - a.elX, ey = y - a.elY;
+      const tx2 = rotElX + (ex * c2 + ey * s2);
+      const ty2 = rotElY + (-ex * s2 + ey * c2);
+      tx = tx1 + (tx2 - tx1) * forearmW;
+      ty = ty1 + (ty2 - ty1) * forearmW;
+    }
+    bodyT(x + (tx - x) * pinW, y + (ty - y) * pinW + ly * pinW, out);
+  }
+
+  function lowerLimbDeform(x, y, out) {
+    dressHemT(x, y, out);
+    const lg = limbs.legs;
+    const span = Math.max(1, BODY_BOTTOM - waistY);
+    const sY = clamp((y - waistY) / span, 0, 1);
+    const w = sstep(0.06, 0.42, sY);
+    if (w > 1e-4) {
+      const dx = x - HX;
+      const dy = y - waistY;
+      const c = Math.cos(lg.theta), s = Math.sin(lg.theta);
+      const rx = HX + (dx * c + dy * s) * (1 + lg.spread * w);
+      const ry = waistY + (-dx * s + dy * c) + lg.weightY * (dx >= 0 ? 1 : -1) * w * 0.35;
+      out[0] += (rx - x) * w;
+      out[1] += (ry - y) * w;
+    }
+  }
+
+  const EYE_KEYS = [0.86, 0.68, 0.48, 0.22, 0];
+  function makeEye(c, key) {
+    const n = c.U.length;
+    const e = {
+      key, xa: c.xa, xb: c.xb, n,
+      U: Float32Array.from(c.U), L: Float32Array.from(c.L),
+      Ut: new Float32Array(n), Lt: new Float32Array(n),
+      Cc: new Float32Array(n), Cs: new Float32Array(n),
+      open: 1, smile: 0, gx: 0, gy: 0, lift: 0, ob: 1, cb: 0, nw: 0,
+      lowOpen: 1, close: 0,
+      fw: new Float32Array(EYE_KEYS.length),
+      ke: null,
+    };
+    const yT = Math.min(...c.U), yB = Math.max(...c.L), H = yB - yT;
+    const y0 = (c.U[0] + c.L[0]) / 2, y1 = (c.U[n - 1] + c.L[n - 1]) / 2;
+    const bc = byName[key === 'R' ? '閉じ目R' : '閉じ目L'];
+    const bs = byName[key === 'R' ? '笑い目R' : '笑い目L'];
+    const closedY = (u, smile) => {
+      const base = lerp(y0, y1, (u + 1) / 2), arch = 1 - u * u;
+      if (bc) {
+        const yc = bc.y + bc.h * (0.36 + 0.3 * arch);
+        const ys = bs ? bs.y + bs.h * (0.95 - 0.8 * arch) : base + H * (0.28 - 0.26 * arch);
+        return lerp(yc, ys, smile);
+      }
+      const idx = clamp(Math.round((u + 1) * 0.5 * (n - 1)), 0, n - 1);
+      const restLow = lerp(c.U[idx], c.L[idx], 0.72);
+      return lerp(restLow + H * 0.04 * arch, restLow - H * 0.14 * arch, smile);
+    };
+    for (let i = 0; i < n; i++) {
+      const u = (i / (n - 1)) * 2 - 1;
+      e.Cc[i] = closedY(u, 0);
+      e.Cs[i] = closedY(u, 1);
+    }
+    const lash = c.lash, xm = (c.xa + c.xb) / 2, xh = Math.max(1, (c.xb - c.xa) / 2);
+    e.lineDy = (x) => {
+      if (bc || !lash) { const j = clamp(Math.round(x - e.xa), 0, n - 1); return e.Ut[j] - e.U[j]; }
+      const i = clamp(Math.round(x - lash.xa), 0, lash.Y.length - 1);
+      return (closedY(clamp((x - xm) / xh, -1.45, 1.45), e.smile) - lash.Y[i]) * (1 - e.open);
+    };
+    e.H = H;
+    e.hasClosed = !!bc;
+    e.hasSmile = !!bs;
+    e.hasFrames = e.hasClosed && [2, 3, 4].every((k) => !!byName['目コマ' + k + key]);
+    e.hasNarrow = e.hasFrames && !!byName['目コマ6' + key];
+    e.group = makeGroup(c.iris[0], c.iris[1], 0.65 * R0, 0.55, 0.75 * R0, { xz: EYE_XZ });
+    e.cx = c.iris[0]; e.cy = c.iris[1];
+    e.side = c.iris[0] < HX ? -1 : 1;
+    e.lashX = (x) => {
+      if (!tune.lash) return x;
+      const far = clamp(e.side * pose.sinY, 0, 1);
+      if (far <= 0) return x;
+      const corner = e.side < 0 ? e.xa + 0.12 * n : e.xa + 0.88 * n, d = (x - corner) * e.side;
+      if (d <= 0) return x;
+      const k = lerp(1, 1 / Math.max(e.group.sx, 0.35), Math.min(tune.lash, 1.5) * sstep(0, 0.25, far));
+      return corner + e.side * d * k;
+    };
+    e.jig = { jx: 0, jy: 0, vx: 0, vy: 0, pgx: 0, pgy: 0, armed: false, t0: -9, px: 0, py: 0, sh: 0 };
+    const bIris = byName[key === 'R' ? '瞳ベースR' : '瞳ベースL'];
+    e.lrx = (bIris ? bIris.w / 2 : 78 * S) * 1.12;
+    e.lry = (bIris ? bIris.h / 2 : 78 * S) * 1.12;
+    const irisX0 = bIris ? bIris.x : (e.cx - e.lrx * 0.85);
+    const irisX1 = bIris ? (bIris.x + bIris.w) : (e.cx + e.lrx * 0.85);
+    const visXa = typeof c.visXa === 'number' ? c.visXa : c.xa;
+    const visXb = typeof c.visXb === 'number' ? c.visXb : c.xb;
+    const visW = Math.max(12 * S, visXb - visXa);
+    const roomL = Math.max(0, irisX0 - visXa);
+    const roomR = Math.max(0, visXb - irisX1);
+    e.visW = visW;
+    // Outward (abduction) moves freely; inward (adduction) preserves inner-canthus cushion to prevent cross-eye.
+    if (key === 'R') {
+      e.gxNeg = Math.min(13.5 * S, Math.max(2.5 * S, roomL * 0.56), visW * 0.145);
+      e.gxPos = Math.min(10.0 * S, Math.max(1.0 * S, (roomR - 1.8 * S) * 0.50), visW * 0.105);
+    } else {
+      e.gxNeg = Math.min(10.0 * S, Math.max(1.0 * S, (roomL - 1.8 * S) * 0.50), visW * 0.105);
+      e.gxPos = Math.min(13.5 * S, Math.max(2.5 * S, roomR * 0.56), visW * 0.145);
+    }
+    e.gyMax = Math.min(11 * S, Math.max(3.2 * S, e.H * 0.22));
+    e.update = (open, smile, gx, gy) => {
+      e.open = open; e.smile = smile; e.gx = gx; e.gy = gy;
+      const o1 = Math.min(1, open * 3);
+      e.lowOpen = o1;
+      e.close = 1 - Math.min(open, 1);
+      e.cb = e.hasClosed ? 1 - sstep(0.04, 0.12, open) : 0;
+      if (e.hasFrames) {
+        const K = EYE_KEYS, o = Math.min(open, 1), W = e.fw;
+        W.fill(0);
+        if (o >= K[0]) W[0] = 1;
+        else if (o <= 0) W[K.length - 1] = 1;
+        else for (let i = 0; i < K.length - 1; i++) if (o <= K[i] && o >= K[i + 1]) {
+          const t = (K[i] - o) / (K[i] - K[i + 1]);
+          W[i] = 1 - sstep(0.5, 0.62, t); W[i + 1] = sstep(0.38, 0.5, t); break;
+        }
+        e.nw = e.hasNarrow ? clamp(ex.eyeNarrow || 0, 0, 1) * sstep(0.4, 0.6, o) : 0;
+        if (e.nw > 0) { const r = 1 - sstep(0.5, 1, e.nw); for (let i = 0; i < W.length; i++) W[i] *= r; }
+        e.ob = W[0]; e.cb = W[K.length - 1];
+      } else {
+        e.ob = 1 - e.cb;
+      }
+      for (let i = 0; i < n; i++) {
+        const u = (i / (n - 1)) * 2 - 1;
+        const C = lerp(e.Cc[i], e.Cs[i], smile);
+        e.Ut[i] = C + (e.U[i] - C) * open;
+        const raised = e.L[i] - (smile * 0.05 + (e.lift || 0)) * H * (1 - u * u);
+        e.Lt[i] = C + (raised - C) * o1;
+      }
+      if (e.ke) {
+        e.ke.update(open, smile, F.eyeTilt || 0, F.eyeJito || 0, F.eyeShut || 0);
+        e.ob = 1; e.cb = 0;
+      }
+      e.group.update();
+    };
+    e.lidDy = (x, y) => {
+      const i = clamp(Math.round(x - e.xa), 0, n - 1);
+      const Uy = e.U[i], Ly = e.L[i];
+      const t = e.ke ? clamp((y - Uy) / Math.max(Ly - Uy, 1), 0, 1) : sstep(0, 1, (y - Uy) / Math.max(Ly - Uy, 24 * S));
+      return lerp(e.Ut[i] - Uy, e.Lt[i] - Ly, t);
+    };
+    return e;
+  }
+
+  const eyes = {
+    R: makeEye(model.curves.eyeR, 'R'),
+    L: makeEye(model.curves.eyeL, 'L'),
+  };
+  {
+    eyes.L.gxNeg = Math.min(eyes.L.gxNeg, eyes.R.gxNeg * 0.78);
+    eyes.R.gxNeg = Math.min(eyes.R.gxNeg, eyes.L.gxNeg + eyes.R.visW * 0.085);
+    eyes.R.gxPos = Math.min(eyes.R.gxPos, eyes.L.gxPos * 0.78);
+    eyes.L.gxPos = Math.min(eyes.L.gxPos, eyes.R.gxPos + eyes.L.visW * 0.085);
+    eyes.R.gyMax = eyes.L.gyMax = Math.min(eyes.R.gyMax, eyes.L.gyMax);
+  }
+  const brows = {
+    R: makeGroup(model.curves.browR[0], model.curves.browR[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ }),
+    L: makeGroup(model.curves.browL[0], model.curves.browL[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ }),
+  };
+
+  const noseL = LAYERS.find((L) => L.path === '頭/顔/鼻');
+  const NA_ = model.noseAxis;
+  const noseSpec = model.noseSpec || {};
+  const noseAx0 = noseL ? clamp(HX, noseL.x, noseL.x + noseL.w) : HX;
+  const noseAx = typeof noseSpec.ax === 'number' ? noseSpec.ax : (noseL ? noseL.x + noseL.w * 0.5 : HX);
+  const noseAy = noseL ? noseL.y + noseL.h * 0.5 : head.fy(940);
+  const nose = makeGroup(noseAx, noseAy, (typeof noseSpec.z === 'number' ? noseSpec.z : 1.25) * R0, 0, 0, {
+    isNose: true,
+    lead: typeof noseSpec.lead === 'number' ? noseSpec.lead : 0.1,
+    asym: typeof noseSpec.asym === 'number' ? noseSpec.asym : 1.85,
+    aw: 8 * S, fit: [FIT_Z, FIT_Z],
+    px: Array.isArray(NA_) ? NA_[0] : typeof NA_ === 'number' ? NA_ : noseAx0,
+    pxR: Array.isArray(NA_) ? NA_[1] : undefined,
+  });
+  const cheeks = [
+    makeGroup(HX - 0.43 * R0, head.fy(952), SKIN, 0.4),
+    makeGroup(HX + 0.43 * R0, head.fy(952), SKIN, 0.4),
+  ];
+  const pinGroup = makeGroup(HX + 0.84 * R0, head.fy(535), SHELL.bangs, 0.5);
+
+  const mouthC = model.curves.mouth;
+  const mouthCx = (mouthC.xa + mouthC.xb) / 2;
+  const mouthHw0 = Math.max(10 * S, (mouthC.xb - mouthC.xa) / 2);
+  const mouthYc0 = (mouthC.Y[0] + mouthC.Y[mouthC.Y.length - 1]) / 2;
+  const mouthGroup = makeGroup(mouthCx, mouthYc0, 0.92 * R0, 0, 0, {
+    lead: 0.2, leadFit: MOUTH_LEAD_FIT, asym: 1.0, aw: mouthHw0 * 0.5,
+    fit: [FIT_Z, FIT_Z], round: MOUTH_ROUND, mouthPitch: mouthHw0,
+  });
+
+  const mouthRig = (() => {
+    const mo = model.curves.mouthOpen;
+    if (!mo || !mo.U0 || !mo.L0 || !mo.C0) return null;
+    const N = mo.U0.length;
+    const xa = mo.xa, xb = mo.xb, span = Math.max(4, xb - xa), cx = 0.5 * (xa + xb);
+    const U0 = Float32Array.from(mo.U0);
+    const L0 = Float32Array.from(mo.L0);
+    const C0 = Float32Array.from(mo.C0);
+    const Ut = new Float32Array(N);
+    const Lt = new Float32Array(N);
+    const Ct = new Float32Array(N);
+    let maxH = 8 * S;
+    for (let i = 0; i < N; i++) maxH = Math.max(maxH, L0[i] - U0[i]);
+    const st = { N, xa, xb, span, cx, U0, L0, C0, Ut, Lt, Ct, maxH, sx: 1, open: 0, form: 0, round: 0 };
+    const sample = (arr, u) => {
+      const f = clamp(u, 0, 1) * (N - 1);
+      const i0 = Math.min(Math.floor(f), N - 2);
+      return lerp(arr[i0], arr[i0 + 1], f - i0);
+    };
+    st.sample = sample;
+    st.mapX = (x) => {
+      const dxC = (st.sx - 1) * (0.5 * span);
+      if (x >= xa && x <= xb) return cx + (x - cx) * st.sx;
+      if (x < xa) {
+        const w = 1 - sstep(0, 18 * S, xa - x);
+        return x - dxC * w;
+      }
+      const w = 1 - sstep(0, 18 * S, x - xb);
+      return x + dxC * w;
+    };
+    st.cornerWeight = (x) => {
+      if (x >= xa && x <= xb) return 1;
+      const dist = x < xa ? xa - x : x - xb;
+      return 1 - sstep(0, 16 * S, dist);
+    };
+    st.update = () => {
+      const O = clamp(F.mouthOpen, 0, 1);
+      const form = clamp(F.mouthForm || 0, -1, 1);
+      const wIn = clamp(F.mouthWidth || 1, 0.78, 1.12);
+      const rnd = clamp(F.mouthRound || 0, 0, 1);
+      st.open = O; st.form = form; st.round = rnd;
+      // Gentle P2L-matched width modulation (NEVER crushes mouth into a sharp bird beak!)
+      st.sx = clamp(wIn * (1 + form * 0.04 - rnd * 0.12), 0.76, 1.12);
+      // Exact P2L linear-staged opening: upper lip stays calm and straight; lower lip drops cleanly.
+      const oU = sstep(0.06, 0.96, O);
+      const oL = Math.pow(O, 0.92);
+      for (let i = 0; i < N; i++) {
+        const u = i / (N - 1);
+        const du = u * 2 - 1;
+        const u2 = du * du;
+        // Subtle smile/frown corner nuance only when opening (rest closed mouth stays 100% true to painting!)
+        const formShift = -form * 2.2 * S * (u2 - 0.35) * sstep(0.08, 0.55, O);
+        Ct[i] = C0[i] + formShift;
+        const hU = Math.max(0, C0[i] - U0[i]);
+        const hL = Math.max(0, L0[i] - C0[i]);
+        Ut[i] = Ct[i] - hU * oU;
+        Lt[i] = Ct[i] + hL * oL;
+      }
+    };
+    st.update();
+    return st;
+  })();
+
+  const KS = (model.keyEye || model.keyMouth) ? setupKeyShapes({ gpu, model, byName, eyes, S }) : null;
+  if (KS && model.keyEye) for (const k of ['R', 'L']) eyes[k].ke = KS.makeKeyEye(k);
+  const keyMouth = KS && model.keyMouth ? KS.makeKeyMouth(mouthGroup) : null;
+  if (keyMouth && model.keyMouthShapes) keyMouth.shapeMod = model.keyMouthShapes;
+
+  const p2lMouthParams = {};
+  const p2lMouth = (() => {
+    const pm = model.p2lMouth;
+    if (!pm || !pm.meshes || !pm.meshes.length) return null;
+    const qScale = pm.qScale || 0.05;
+    const decB64 = (b64) => {
+      const bin = atob(b64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return u8.buffer;
+    };
+    const decF32 = (b64) => new Float32Array(decB64(b64));
+    const decU16 = (b64) => new Uint16Array(decB64(b64));
+    const decI16 = (b64) => new Int16Array(decB64(b64));
+
+    const eval1D = (ks, vals, x) => {
+      const n = ks.length;
+      if (n === 0) return 0;
+      if (x <= ks[0]) return vals[0];
+      if (x >= ks[n - 1]) return vals[n - 1];
+      for (let i = 0; i < n - 1; i++) {
+        if (x <= ks[i + 1]) {
+          const t = (x - ks[i]) / Math.max(1e-6, ks[i + 1] - ks[i]);
+          return vals[i] + (vals[i + 1] - vals[i]) * t;
+        }
+      }
+      return vals[n - 1];
+    };
+    const eval1DRgb = (ks, vals, x, outRgb) => {
+      const n = ks.length;
+      if (x <= ks[0]) { outRgb[0] = vals[0][0]; outRgb[1] = vals[0][1]; outRgb[2] = vals[0][2]; return; }
+      if (x >= ks[n - 1]) { const l = vals[n - 1]; outRgb[0] = l[0]; outRgb[1] = l[1]; outRgb[2] = l[2]; return; }
+      for (let i = 0; i < n - 1; i++) {
+        if (x <= ks[i + 1]) {
+          const t = (x - ks[i]) / Math.max(1e-6, ks[i + 1] - ks[i]);
+          const a = vals[i], b = vals[i + 1];
+          outRgb[0] = a[0] + (b[0] - a[0]) * t;
+          outRgb[1] = a[1] + (b[1] - a[1]) * t;
+          outRgb[2] = a[2] + (b[2] - a[2]) * t;
+          return;
+        }
+      }
+    };
+    const bracket = (ks, x) => {
+      const n = ks.length;
+      if (x <= ks[0]) return [0, 0, 0];
+      if (x >= ks[n - 1]) return [n - 1, n - 1, 0];
+      for (let i = 0; i < n - 1; i++) {
+        if (x <= ks[i + 1]) return [i, i + 1, (x - ks[i]) / Math.max(1e-6, ks[i + 1] - ks[i])];
+      }
+      return [n - 1, n - 1, 0];
+    };
+
+    const items = [];
+    for (const ms of pm.meshes) {
+      const L = byName[ms.tex];
+      if (!L || !L.img) continue;
+      const rest = decF32(ms.rest);
+      const uv = decF32(ms.uv);
+      const idx = decU16(ms.idx);
+      const nv = ms.nv;
+      const mesh = gpu.makeMesh(new Float32Array(nv * 2), uv, idx);
+      const tex = gpu.makeTexture(L.img);
+      const work = new Float32Array(nv * 2);
+      let grid = null;
+      if (ms.grid) {
+        const axes = ms.grid.axes;
+        const cellMap = new Map();
+        for (const c of ms.grid.cells) cellMap.set(c.c.join(','), decI16(c.d));
+        grid = { axes, cellMap };
+      }
+      const bindings = (ms.bindings || []).map((b) => ({
+        p: b.p,
+        k: b.k,
+        n: b.n,
+        d: b.d.map((s) => (s ? decI16(s) : null)),
+      }));
+      items.push({
+        id: ms.id, nv, rest, work, mesh, tex, grid, bindings,
+        opacity: ms.opacity, opCh: ms.opCh, mulCh: ms.mulCh, mul: ms.mul || [1, 1, 1],
+      });
+    }
+    if (!items.length) return null;
+
+    const getP = (name) => {
+      if (typeof p2lMouthParams[name] === 'number') return p2lMouthParams[name];
+      if (name === 'ParamMouthOpenY') return clamp(F.mouthOpen, 0, 1);
+      if (name === 'ParamMouthForm') return clamp(F.mouthForm || 0, -1, 1);
+      if (name === 'ParamA') return kmVow.a || 0;
+      if (name === 'ParamI') return kmVow.i || 0;
+      if (name === 'ParamU') return kmVow.u || 0;
+      if (name === 'ParamE') return kmVow.e || 0;
+      if (name === 'ParamO') return kmVow.o || 0;
+      return 0;
+    };
+    const outPt = [0, 0];
+    const tintTmp = [1, 1, 1];
+    return {
+      draw() {
+        for (const it of items) {
+          const alpha = it.opCh ? eval1D(it.opCh.k, it.opCh.v, getP(it.opCh.p)) : it.opacity;
+          if (alpha <= 0.003) continue;
+          const n2 = it.nv * 2;
+          const work = it.work;
+          const rest = it.rest;
+          for (let i = 0; i < n2; i++) work[i] = rest[i];
+
+          if (it.grid) {
+            const axes = it.grid.axes;
+            if (axes.length === 2) {
+              const [a0, a1, t0] = bracket(axes[0].k, getP(axes[0].p));
+              const [b0, b1, t1] = bracket(axes[1].k, getP(axes[1].p));
+              const w00 = (1 - t0) * (1 - t1), w10 = t0 * (1 - t1), w01 = (1 - t0) * t1, w11 = t0 * t1;
+              const d00 = it.grid.cellMap.get(`${a0},${b0}`);
+              const d10 = it.grid.cellMap.get(`${a1},${b0}`);
+              const d01 = it.grid.cellMap.get(`${a0},${b1}`);
+              const d11 = it.grid.cellMap.get(`${a1},${b1}`);
+              for (let i = 0; i < n2; i++) {
+                let d = 0;
+                if (d00 && w00) d += w00 * d00[i];
+                if (d10 && w10) d += w10 * d10[i];
+                if (d01 && w01) d += w01 * d01[i];
+                if (d11 && w11) d += w11 * d11[i];
+                work[i] += d * qScale;
+              }
+            } else if (axes.length === 1) {
+              const [a0, a1, t0] = bracket(axes[0].k, getP(axes[0].p));
+              const d0 = it.grid.cellMap.get(`${a0}`);
+              const d1 = it.grid.cellMap.get(`${a1}`);
+              for (let i = 0; i < n2; i++) {
+                const v0 = d0 ? d0[i] : 0, v1 = d1 ? d1[i] : 0;
+                work[i] += (v0 + (v1 - v0) * t0) * qScale;
+              }
+            }
+          }
+
+          for (const b of it.bindings) {
+            const x = getP(b.p);
+            const [i0, i1, t] = bracket(b.k, x);
+            const d0 = b.d[i0], d1 = b.d[i1];
+            if (!d0 && !d1) continue;
+            const w0 = 1 - t, w1 = t;
+            for (let i = 0; i < n2; i++) {
+              work[i] += ((d0 ? w0 * d0[i] : 0) + (d1 ? w1 * d1[i] : 0)) * qScale;
+            }
+          }
+
+          const pos = it.mesh.pos;
+          for (let k = 0; k < it.nv; k++) {
+            mouthGroup.apply(work[k * 2], work[k * 2 + 1], outPt);
+            pos[k * 2] = outPt[0];
+            pos[k * 2 + 1] = outPt[1];
+          }
+          gpu.uploadPos(it.mesh);
+
+          let tint = null;
+          if (it.mulCh) {
+            eval1DRgb(it.mulCh.k, it.mulCh.v, getP(it.mulCh.p), tintTmp);
+            tint = tintTmp;
+          } else if (it.mul[0] < 0.999 || it.mul[1] < 0.999 || it.mul[2] < 0.999) {
+            tint = it.mul;
+          }
+          gpu.drawMesh(it.mesh, it.tex, alpha, { sel1: FACE, tint });
+        }
+      },
+    };
+  })();
+
+  let frameT = 0;
+  let idle = q.get('idle') !== '0';
+  let showHair = q.get('hair') !== '0';
+  const getFrameState = () => ({ time: frameT, idle });
+
+  const FRAME_H = 12 * S;
+  function makeFrame(spec, ax0, ay0, standDef = false) {
+    const ax = spec.anchor ? spec.anchor[0] : ax0;
+    const ay = spec.anchor ? spec.anchor[1] : ay0;
+    const stand = typeof spec.stand === 'boolean' ? spec.stand : standDef;
+    const f = { ax, ay, stamp: -1, p: [0, 0], J: [1, 0, 0, 1] };
+    const o0 = [0, 0], o1 = [0, 0], o2 = [0, 0];
+    let Ffn = null, g = null;
+    const resolve = () => {
+      if (spec.follow && CLUMP_DEF[spec.follow]) Ffn = CLUMP_DEF[spec.follow];
+      else if (spec.surf === 'skin') Ffn = (x, y, o) => { surfMap(SKIN, x, y, o); headPose(o); };
+      else if (spec.surf === 'ear') Ffn = earDeform;
+      else if (spec.surf === 'side') {
+        g = makeGroup(ax, ay, (typeof spec.z === 'number' ? spec.z : 0.3) * R0, typeof spec.zx === 'number' ? spec.zx : 1, 0);
+        Ffn = (x, y, o) => g.apply(x, y, o);
+      } else if (model.hairClumps) Ffn = (x, y, o) => { surfMap(SHELL.clumpFront, x, y, o); clumpPose(x, y, o); };
+      else Ffn = (x, y, o) => { surfMap(SHELL.bangs, x, y, o); hairPose(x, y, o); };
+    };
+    f.update = () => {
+      if (f.stamp === frameT) return;
+      f.stamp = frameT;
+      if (!Ffn) resolve();
+      if (g) g.update();
+      if (stand) {
+        Ffn(ax, ay, o0);
+        f.p[0] = o0[0]; f.p[1] = o0[1];
+        const a = Math.atan2(pose.sr, pose.cr), ca = Math.cos(a), sa = Math.sin(a);
+        f.J[0] = ca; f.J[1] = -sa; f.J[2] = sa; f.J[3] = ca;
+        return;
+      }
+      Ffn(ax, ay, o0); Ffn(ax + FRAME_H, ay, o1); Ffn(ax, ay + FRAME_H, o2);
+      f.p[0] = o0[0]; f.p[1] = o0[1];
+      f.J[0] = (o1[0] - o0[0]) / FRAME_H; f.J[1] = (o2[0] - o0[0]) / FRAME_H;
+      f.J[2] = (o1[1] - o0[1]) / FRAME_H; f.J[3] = (o2[1] - o0[1]) / FRAME_H;
+    };
+    f.apply = (x, y, out) => {
+      f.update();
+      const lx = x - ax, ly = y - ay;
+      out[0] = f.p[0] + f.J[0] * lx + f.J[1] * ly;
+      out[1] = f.p[1] + f.J[2] * lx + f.J[3] * ly;
+    };
+    return f;
+  }
+
+  const PIN_FRAMES = {};
+  function pinFrame(n) {
+    const sp = model.rigidPins && model.rigidPins[n], L = byName[n];
+    if (!sp || !L) return null;
+    return PIN_FRAMES[n] || (PIN_FRAMES[n] = makeFrame(sp, L.x + L.w / 2, L.y + L.h / 2));
+  }
+
+  const HAIR_SHELL = {
+    '後頭部': SHELL.cap, '後ろ髪2': SHELL.back2, '後ろ髪1R': SHELL.back1, '後ろ髪1L': SHELL.back1,
+    '横髪R': SHELL.side, '横髪L': SHELL.side, '下髪': SHELL.bun, 'お団子': SHELL.bun, 'アホ毛': SHELL.bun,
+  };
+  const NECK_COMPLETE = !!(model.neck && model.neck.complete);
+  const BROW_AMP = typeof model.browAmp === 'number' ? model.browAmp : 16 * S;
+  const HAT_SWAY = model.hat && typeof model.hat.sway === 'number' ? model.hat.sway : 0.25;
+  const CLUMPS = model.hairClumps || null;
+  const bangsGroup = (name) => (/前髪[67]|エアインテーク/.test(name) ? 'side' : 'bangs');
+  const tmpNeck = [0, 0], tmpNeck2 = [0, 0];
+
+  function eyeFollowPart(sel) {
+    const gR = eyes.R.group, gL = eyes.L.group, oa = [0, 0], ob = [0, 0];
+    return {
+      cell: Math.max(10, Math.round(20 * S)),
+      sel1: sel,
+      deform: (x, y, out) => {
+        const w = sstep(HX - 50 * S, HX + 50 * S, x);
+        gR.apply(x, y, oa); gL.apply(x, y, ob);
+        out[0] = lerp(oa[0], ob[0], w); out[1] = lerp(oa[1], ob[1], w);
+      },
+    };
+  }
+
+  function eyePart(L, key) {
+    const e = eyes[key], sel = key === 'R' ? EYE_R : EYE_L, n = L.name;
+    const isIris = /瞳ベース|瞳孔|^ハイライト|ハート|しいたけ|ぐるぐる|闇/.test(n);
+    const p = { cell: Math.max(6, Math.round(12 * S)), sel1: FACE, sel2: NONE };
+    if (isIris) {
+      p.sel2 = sel;
+      const hl = /^ハイライト/.test(n) ? 0.8 : 1;
+      p.cell = Math.max(5, Math.round(8 * S));
+      const isHl = /^ハイライト/.test(n);
+      p.deform = (x, y, out) => {
+        const j = e.jig, k = isHl ? 1.4 : 1;
+        const dx = x - e.cx, dy = y - e.cy;
+        const r2 = (dx * dx) / (e.lrx * e.lrx) + (dy * dy) / (e.lry * e.lry);
+        const m = r2 < 1 ? Math.pow(1 - r2, 2.2) : 0;
+        const P = eyeTune.puru * user.puru, Lm = eyeTune.lens * user.puru * m * 4;
+        const sx = 1 + P * j.px * (0.15 + Lm * 0.32) + eyeTune.shimmer * user.puru * 4 * m * j.sh;
+        const sy = 1 + P * j.py * (0.15 + Lm * 0.28) - eyeTune.shimmer * user.puru * 4 * m * j.sh * 0.45;
+        const ik = 1 + 0.2 * (F.irisSize || 0);
+        const px = e.cx + dx * sx * ik + j.jx * S * k;
+        const py = e.cy + dy * sy * ik + j.jy * S * k;
+        const partner = eyes[key === 'R' ? 'L' : 'R'];
+        const inward = (key === 'R' && e.gx > 0) || (key === 'L' && e.gx < 0);
+        const foreshort = inward ? clamp(partner.group.sx / Math.max(e.group.sx, 0.5), 0.55, 1.0) : 1.0;
+        const gxPx = (e.gx < 0 ? e.gx * e.gxNeg : e.gx * e.gxPos) * foreshort * hl;
+        const gyPx = e.gy * e.gyMax * hl;
+        e.group.apply(px + gxPx, py + gyPx + (1 - Math.min(e.open, 1)) * 10 * S, out);
+      };
+      if (n.startsWith('瞳孔')) {
+        p.alpha = () => 1 - Math.max(diffW['ハート'] || 0, diffW['しいたけ'] || 0, diffW['ぐるぐる'] || 0);
+      }
+      if (isHl) {
+        const a0 = p.alpha || ONE;
+        p.alpha = () => a0() * (e.ke ? (e.ke.apert <= 0.16 ? 0 : sstep(0.16, 0.32, e.ke.apert)) : (e.open <= 0.14 ? 0 : sstep(0.14, 0.30, e.open)));
+      }
+    } else if (n.startsWith('目コマ')) {
+      const k = +n.charAt(3) - 1;
+      p.deform = (x, y, out) => e.group.apply(x, y, out);
+      p.alpha = k === 5 ? () => e.nw : () => e.fw[k] || 0;
+    } else if (/^(閉じ目|笑い目)/.test(n)) {
+      p.lashFree = true;
+      const sm = n.startsWith('笑い目');
+      p.deform = (x, y, out) => e.group.apply(e.lashX(x), y - Math.min(e.open, 0.3) * e.H * 0.5, out);
+      p.alpha = () => e.cb * (e.hasSmile ? (sm ? e.smile : 1 - e.smile) : 1);
+    } else if (n.startsWith('上まぶた肌')) {
+      p.cell = Math.max(4, Math.round(7 * S));
+      const lidTop = L.y + L.h * 0.12;
+      p.deform = (x, y, out) => {
+        const j = clamp(Math.round(x - e.xa), 0, e.n - 1);
+        const uY = e.U[j];
+        const dyMax = e.Ut[j] - uY;
+        const w = sstep(lidTop, uY, y);
+        e.group.apply(x, y + dyMax * w, out);
+      };
+      p.alpha = () => sstep(0.12, 0.34, e.close);
+    } else if (n.startsWith('上まつ毛')) {
+      p.lashFree = true;
+      p.cell = Math.max(4, Math.round(7 * S));
+      p.deform = (x, y, out) => e.group.apply(e.lashX(x), y + e.lineDy(x), out);
+    } else if (n.startsWith('下まつ毛')) {
+      p.cell = Math.max(4, Math.round(7 * S));
+      p.deform = (x, y, out) => {
+        const j = clamp(Math.round(x - e.xa), 0, e.n - 1);
+        e.group.apply(x, y + (e.Lt[j] - e.L[j]), out);
+      };
+      p.alpha = () => sstep(0.05, 0.35, e.open);
+    } else {
+      if (/^(アイライン線|アイラインハイライト|まつげ|二重)/.test(n)) {
+        if (!n.startsWith('二重')) p.lashFree = true;
+        const follow = n.startsWith('二重') ? 0.62 : 1;
+        p.deform = (x, y, out) => e.group.apply(e.lashX(x), y + e.lineDy(x) * follow, out);
+      } else {
+        p.deform = (x, y, out) => e.group.apply(x, y + e.lidDy(x, y), out);
+      }
+      if (n.startsWith('白目影')) p.sel2 = sel;
+      if (n.startsWith('アイラインハイライト')) p.alpha = () => sstep(0.55, 0.9, e.open);
+      if (/下まつげ|くま/.test(n)) p.alpha = () => sstep(0.3, 1, e.lowOpen) * (1 - e.smile * 0.6);
+      if (/^まつげ2|^アイライン下/.test(n)) {
+        const side = key === 'R' ? -1 : 1;
+        p.alpha = () => 1 - sstep(0.25, 0.5, pose.sinY * side) * sstep(0.3, 0.8, e.close);
+      }
+      if (n.startsWith('白目')) {
+        const a0 = p.alpha || ONE;
+        p.alpha = () => a0() * (e.ke ? sstep(0.05, 0.16, e.ke.apert) : sstep(0.01, 0.08, e.open));
+      }
+      if (e.hasClosed) { const a1 = p.alpha || ONE; p.alpha = () => a1() * e.ob; }
+    }
+    return p;
+  }
+
+  function browPart(L, key) {
+    const g = brows[key], side = key === 'R' ? 1 : -1;
+    return {
+      cell: Math.max(8, Math.round(14 * S)),
+      deform: (x, y, out) => {
+        const a = F.browAngle * side * 0.3, lx = x - g.ax, ly = y - g.ay;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const bend = F.browForm ? -F.browForm * 11 * S * (1 - Math.min(1, (lx / Math.max(1, 0.5 * L.w)) ** 2)) : 0;
+        g.apply(g.ax + lx * ca - ly * sa, g.ay + lx * sa + ly * ca - F.browY * BROW_AMP + bend, out);
+      },
+    };
+  }
+
+  function skinPart(sel) {
+    const Sh = sel === FACE ? SHADE : SKIN;
+    return { cell: Math.max(12, Math.round(28 * S)), sel1: sel || NONE, deform: (x, y, out) => { surfMap(Sh, x, y, out); headPose(out); } };
+  }
+
+  function classify(L) {
+    const n = L.name, path = L.path;
+    if (PHYS_BY_LAYER[n]) return physPart(L, PHYS_BY_LAYER[n], makeFrame, pinFrame, pinGroup);
+    if ((model.eyeAttach || []).includes(n)) return eyeFollowPart(FACE);
+    if (model.rigidPins && model.rigidPins[n]) {
+      const f = pinFrame(n);
+      return { cell: Math.max(14, Math.round(32 * S)), deform: (x, y, out) => f.apply(x, y, out) };
+    }
+    if (CLUMPS && CLUMPS[n]) return clumpPart(L, CLUMPS[n], getFrameState);
+    if (path === '結び髪') {
+      const grp = n === '下髪' ? 'tail' : n === 'アホ毛' ? 'ahoge' : null;
+      return hairPart(L, grp, HAIR_SHELL[n] || SHELL.bun, L.y + (n === 'アホ毛' ? L.h : 0), n === 'アホ毛' ? -L.h : L.h);
+    }
+    if (path === '後ろ髪') {
+      const rigid = n === '後頭部' || !!CLUMPS || (model.hairRigid || []).includes(n);
+      const rootY = head.fy(560);
+      return hairPart(L, rigid ? null : 'back', (CLUMPS && n === '後頭部' ? SHELL.clumpBack : HAIR_SHELL[n]) || SHELL.back2, rootY, Math.max(40 * S, L.y + L.h - rootY));
+    }
+    if (n === '首') {
+      const y985 = head.fy(985), y1130 = head.fy(1130), y1060 = head.fy(1060), y1300 = head.fy(1300), y1045 = head.fy(1045);
+      return {
+        cell: Math.max(14, Math.round(40 * S)),
+        deform: (x0, y, out) => {
+          const x = NECK_COMPLETE ? x0 : HX + (x0 - HX) * lerp(0.3, 1, sstep(y985, y1130, y));
+          bodyT(x, y, out);
+          const w = (1 - sstep(y1060, y1300, y)) * 0.55;
+          if (w > 0) {
+            const a = pose.headRollDelta + body.roll, ca = Math.cos(a), sa = Math.sin(a);
+            const rx = x - PIV[0], ry = y - PIV[1];
+            tmpNeck[0] = PIV[0] + rx * ca - ry * sa + pose.ox;
+            tmpNeck[1] = PIV[1] + rx * sa + ry * ca + pose.oy;
+            out[0] = lerp(out[0], tmpNeck[0], w); out[1] = lerp(out[1], tmpNeck[1], w);
+          }
+          const hide = NECK_COMPLETE ? 0 : 1 - sstep(y985, y1045, y);
+          if (hide > 0) {
+            surfMap(SKIN, x, y, tmpNeck2); headPose(tmpNeck2);
+            out[0] = lerp(out[0], tmpNeck2[0], hide); out[1] = lerp(out[1], tmpNeck2[1], hide);
+          }
+        },
+      };
+    }
+    if (L.dressHem || path === '下装' || n === '下装') {
+      return { cell: Math.max(18, Math.round(38 * S)), deform: lowerLimbDeform };
+    }
+    if ((path === '上半身/腕' || typeof L.limbSide === 'number') && limbs.bySide[L.limbSide]) {
+      const arm = limbs.bySide[L.limbSide];
+      return { cell: Math.max(14, Math.round(32 * S)), deform: (x, y, out) => armDeform(arm, x, y, out) };
+    }
+    if (path.startsWith('カーディガン') || path.startsWith('上半身') || path === '体') {
+      if (/^リボン[12]/.test(n) || n === 'リボン1 影R' || n === 'リボン1 影L') {
+        const s = SWAY.ribbon, root = head.fy(1500), len = 260 * S, isTail = /リボン2/.test(n);
+        return {
+          cell: Math.max(16, Math.round(40 * S)),
+          deform: (x, y, out) => {
+            const t = clamp((y - root) / len, 0, 1);
+            bodyT(x + (isTail ? len * s.phi * 0.5 * t * t : 0), y, out);
+          },
+        };
+      }
+      return { cell: Math.max(20, Math.round(52 * S)), deform: bodyT };
+    }
+    if (path === '頭/耳') return { cell: Math.max(10, Math.round(24 * S)), deform: earDeform };
+    if (path === '頭/顔/輪郭/前髪影') {
+      const src = byName[n.replace('影', '')] || L, root = src.y, len = src.h;
+      let s = SWAY[bangsGroup(n)];
+      return {
+        cell: Math.max(16, Math.round(40 * S)), sel1: FACE,
+        deform: (x, y, out) => {
+          s = swayByLayer[src.name] || s;
+          const t = clamp((y - root) / Math.max(1, len), 0, 1);
+          const sx = x + len * (s.phi * 0.7 * Math.pow(t, 1.6) + s.phi2 * 0.5 * t * t * t);
+          surfMap(SHELL.bangs, sx, y, out); headPose(out);
+        },
+      };
+    }
+    if (path === '頭/顔/輪郭') {
+      const isLine = n === '輪郭線';
+      const p = skinPart(n === '輪郭ベース' || isLine ? NONE : FACE);
+      p.cell = Math.max(10, Math.round((isLine ? 20 : 24) * S));
+      const Sh = n === '頬' ? SHADE : SKIN;
+      const isBase = n === '輪郭ベース' || isLine;
+      p.deform = (x, y, out) => {
+        let yy = y;
+        if (isBase && mouthRig && mouthRig.open > 0.005 && y > mouthYc0) {
+          const wY = sstep(mouthYc0, CHIN_Y, y);
+          const dxN = (x - mouthRig.cx) / Math.max(1, 0.68 * R0);
+          const wX = Math.exp(-dxN * dxN);
+          yy += mouthRig.open * Math.min(7.5 * S, mouthRig.maxH * 0.24) * wX * wY;
+        }
+        surfMap(Sh, x, yy, out);
+        headPose(out);
+      };
+      return p;
+    }
+    if (path === '頭/顔/鼻') return { cell: Math.max(4, Math.round(6 * S)), deform: (x, y, out) => nose.apply(x, y, out) };
+    if (n === 'ほくろ') return { cell: Math.max(10, Math.round(20 * S)), sel1: FACE, deform: (x, y, out) => eyes.L.group.apply(x, y, out) };
+    if (n === '頬斜線') return { cell: Math.max(12, Math.round(24 * S)), sel1: FACE, deform: (x, y, out) => cheeks[x < HX ? 0 : 1].apply(x, y, out) };
+    if (path === '頭/顔') return skinPart(NONE);
+    if (path.startsWith('頭/顔/瞳R')) return eyePart(L, 'R');
+    if (path.startsWith('頭/顔/瞳L')) return eyePart(L, 'L');
+    if (path === '頭/顔/眉毛') return browPart(L, n.endsWith('R') ? 'R' : 'L');
+    if (path.startsWith('頭/顔/口')) {
+      const mOpenFn = () => clamp(F.mouthOpen, 0, 1);
+      if (mouthRig) {
+        const mr = mouthRig;
+        if (n === '閉口') {
+          return {
+            cell: Math.max(3, Math.round(5 * S)),
+            sel1: FACE,
+            deform: (x, y, out) => {
+              mouthGroup.apply(x, y, out);
+            },
+            alpha: () => 1 - sstep(0.025, 0.06, mOpenFn()),
+          };
+        }
+        if (n === '口腔') {
+          return {
+            cell: Math.max(3, Math.round(5 * S)),
+            sel1: FACE,
+            deform: (x, y, out) => {
+              const u = clamp((x - mr.xa) / mr.span, 0, 1);
+              const u0 = mr.sample(mr.U0, u), l0 = mr.sample(mr.L0, u);
+              const ut = mr.sample(mr.Ut, u), lt = mr.sample(mr.Lt, u);
+              const h0 = Math.max(2, l0 - u0);
+              // Tuck upper-teeth edge gently behind 上唇 at small openings so small speech frames show warm cavity instead of a stark white slit.
+              const topTuck = (1 - sstep(0.18, 0.72, mr.open)) * Math.min(4.5 * S, h0 * 0.24);
+              const utEff = ut - topTuck;
+              let yy;
+              if (y < u0) {
+                yy = utEff + (y - u0) * 0.35;
+              } else if (y > l0) {
+                yy = lt + (y - l0) * 0.35;
+              } else {
+                const v = (y - u0) / h0;
+                yy = lerp(utEff, lt, v);
+              }
+              yy = clamp(yy, utEff - 1.5 * S, lt + 1.5 * S);
+              mouthGroup.apply(mr.mapX(x), yy, out);
+            },
+            alpha: () => sstep(0.025, 0.06, mOpenFn()),
+          };
+        }
+        if (n === '下唇') {
+          const yBot = L.y + L.h;
+          return {
+            cell: Math.max(3, Math.round(5 * S)),
+            sel1: FACE,
+            deform: (x, y, out) => {
+              const u = clamp((x - mr.xa) / mr.span, 0, 1);
+              const l0 = mr.sample(mr.L0, u), lt = mr.sample(mr.Lt, u);
+              const dL = (lt - l0) * mr.cornerWeight(x);
+              const w = 1 - sstep(l0, yBot, y);
+              mouthGroup.apply(x, y + dL * w, out);
+            },
+            alpha: () => sstep(0.025, 0.06, mOpenFn()),
+          };
+        }
+        if (n === '上唇') {
+          const yTop = L.y;
+          return {
+            cell: Math.max(3, Math.round(5 * S)),
+            sel1: FACE,
+            deform: (x, y, out) => {
+              const u = clamp((x - mr.xa) / mr.span, 0, 1);
+              const u0 = mr.sample(mr.U0, u), ut = mr.sample(mr.Ut, u);
+              const dU = (ut - u0) * mr.cornerWeight(x);
+              const w = sstep(yTop, Math.max(yTop + 2, u0), y);
+              mouthGroup.apply(x, y + dU * w, out);
+            },
+            alpha: () => sstep(0.025, 0.06, mOpenFn()),
+          };
+        }
+      }
+      if (n === '閉口') {
+        return {
+          cell: Math.max(4, Math.round(7 * S)),
+          sel1: FACE,
+          deform: (x, y, out) => mouthGroup.apply(x, y, out),
+          alpha: () => 1 - sstep(0.03, 0.14, mOpenFn()),
+        };
+      }
+      if (n === '口腔') {
+        const openCx = L.x + L.w * 0.5;
+        const dxAlign = Math.abs(openCx - mouthCx) > 10 * S ? (mouthCx - openCx) : 0;
+        const openTopY = L.y + L.h * 0.22;
+        const anchorY = mouthYc0 - L.h * 0.12;
+        return {
+          cell: Math.max(4, Math.round(7 * S)),
+          sel1: FACE,
+          deform: (x, y, out) => {
+            const O = clamp(mOpenFn(), 0, 1);
+            const sx = clamp(F.mouthWidth || 1, 0.62, 1.18);
+            const sy = lerp(0.18, 0.98, O);
+            mouthGroup.apply(openCx + dxAlign + (x - openCx) * sx, anchorY + (y - openTopY) * sy, out);
+          },
+          alpha: () => sstep(0.02, 0.14, mOpenFn()),
+        };
+      }
+      if (n === '上唇' || n === '下唇') return null;
+    }
+    if (path === '頭/前髪') return hairPart(L, (model.hairRigid || []).includes(n) ? null : bangsGroup(n), CLUMPS ? SHELL.clumpFront : SHELL.bangs, L.y, L.h);
+    if (path === '頭/ピン留め') {
+      return model.pinAttach === 'skin'
+        ? { cell: Math.max(12, Math.round(30 * S)), deform: (x, y, out) => { surfMap(SKIN, x, y, out); headPose(out); } }
+        : { cell: Math.max(12, Math.round(28 * S)), deform: (x, y, out) => { surfMap(SHELL.clumpFront, x, y, out); headPose(out); } };
+    }
+    if (path === '頭/帽子') return hairPart(L, 'bangs', SHELL.hat, L.y, L.h, HAT_SWAY);
+    if (path.startsWith('表情差分')) {
+      const key = n.replace(/[RL]$/, '');
+      let p;
+      if (/ハート|しいたけ|ぐるぐる|闇/.test(n)) p = eyePart(L, L.x + L.w / 2 < HX ? 'R' : 'L');
+      else if ((model.diffAttach || {})[key] === 'eye') p = eyeFollowPart(NONE);
+      else p = skinPart(/汗|涙/.test(n) ? NONE : FACE);
+      const a0 = p.alpha || ONE;
+      p.alpha = key === '赤面' ? () => a0() * Math.max(diffW[key] || 0, F.cheek || 0) : () => a0() * (diffW[key] || 0);
+      p.diff = key;
+      return p;
+    }
+    return null;
+  }
+
+  const draws = [];
+  const parts = [];
+  function addPart(L) {
+    const p = classify(L);
+    if (!p) return null;
+    p.L = L;
+    p.mesh = gpu.gridMesh(L, p.cell);
+    p.tex = gpu.makeTexture(L.img);
+    p.alpha = p.alpha || ONE;
+    p.sel1 = p.sel1 || NONE;
+    p.sel2 = p.sel2 || NONE;
+    parts.push(p);
+    return p;
+  }
+
+  const enableCornealGloss = model.cornealGloss === true || (model.cornealGloss !== false && !byName['ハイライト1R']);
+  const glossMeshes = {
+    R: [gpu.makeMesh(new Float32Array(8), new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), new Uint16Array([0, 1, 2, 1, 3, 2])),
+        gpu.makeMesh(new Float32Array(8), new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), new Uint16Array([0, 1, 2, 1, 3, 2]))],
+    L: [gpu.makeMesh(new Float32Array(8), new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), new Uint16Array([0, 1, 2, 1, 3, 2])),
+        gpu.makeMesh(new Float32Array(8), new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), new Uint16Array([0, 1, 2, 1, 3, 2]))],
+  };
+  let lastGlossDraws = 0;
+
+  function drawCornealGloss(key) {
+    if (!enableCornealGloss) return;
+    const e = eyes[key];
+    const ap = e.ke ? e.ke.apert : e.open;
+    if (ap <= 0.16) return;
+    const alpha = sstep(0.16, 0.34, ap) * (typeof model.cornealGlossAlpha === 'number' ? model.cornealGlossAlpha : 0.85);
+    if (alpha <= 0.005) return;
+    const rx = e.lrx * 0.16, ry = e.lry * 0.15;
+    const j = e.jig;
+    const gx = e.gx * 16 * S + j.jx * 1.35 * S;
+    const gy = e.gy * 10 * S + j.jy * 1.35 * S + (1 - Math.min(e.open, 1)) * 6 * S;
+    const spots = [
+      { cx: e.cx - e.lrx * 0.28 + gx, cy: e.cy - e.lry * 0.26 + gy, rx, ry, a: alpha },
+      { cx: e.cx + e.lrx * 0.24 + gx * 0.8, cy: e.cy + e.lry * 0.28 + gy * 0.8, rx: rx * 0.52, ry: ry * 0.48, a: alpha * 0.65 },
+    ];
+    const sel = key === 'R' ? EYE_R : EYE_L;
+    const tmp = [0, 0];
+    for (let si = 0; si < 2; si++) {
+      const sp = spots[si], m = glossMeshes[key][si];
+      const corners = [
+        [sp.cx - sp.rx, sp.cy - sp.ry],
+        [sp.cx + sp.rx, sp.cy - sp.ry],
+        [sp.cx - sp.rx, sp.cy + sp.ry],
+        [sp.cx + sp.rx, sp.cy + sp.ry],
+      ];
+      for (let ci = 0; ci < 4; ci++) {
+        e.group.apply(corners[ci][0], corners[ci][1], tmp);
+        m.pos[ci * 2] = tmp[0];
+        m.pos[ci * 2 + 1] = tmp[1];
+      }
+      gpu.uploadPos(m);
+      gpu.drawMesh(m, gpu.GLOSS_TEX, sp.a, { sel1: FACE, sel2: sel });
+      lastGlossDraws++;
+    }
+  }
+
+  {
+    const diffs = LAYERS.filter((L) => L.path.startsWith('表情差分')).map(addPart).filter(Boolean);
+    const irisDiff = (key) => diffs.filter((p) => p.sel2 !== NONE && (key === 'R' ? p.sel2 === EYE_R : p.sel2 === EYE_L));
+    const faceDiff = diffs.filter((p) => p.sel2 === NONE);
+    let mouthDone = false, diffDone = false;
+    const browParts = [];
+    const keyDone = {};
+    const glossDone = {};
+    for (const L of LAYERS) {
+      if (L.path.startsWith('表情差分')) continue;
+      if (L.name.startsWith('目キー_')) {
+        const k = L.name.endsWith('R') ? 'R' : 'L';
+        if (enableCornealGloss && !glossDone[k]) { glossDone[k] = true; draws.push({ cornealGloss: k }); }
+        if (eyes[k].ke && !keyDone[k]) { keyDone[k] = true; draws.push({ keyEye: k }); }
+        continue;
+      }
+      if (L.path === '頭/顔/口P2L') {
+        if (p2lMouth && !mouthDone) { draws.push({ p2lMouth: true }); mouthDone = true; }
+        continue;
+      }
+      if (L.path.startsWith('頭/顔/口')) {
+        if (p2lMouth) continue;
+        if (keyMouth) {
+          if (!mouthDone) { draws.push({ mouth: true }); mouthDone = true; }
+          continue;
+        }
+      }
+      if (L.path === '頭/前髪' && !diffDone) {
+        diffDone = true;
+        for (const p of faceDiff) draws.push({ p });
+      }
+      const p = addPart(L);
+      if (!p) continue;
+      draws.push({ p });
+      if (L.name === '瞳ベースR' && enableCornealGloss && !glossDone.R) { glossDone.R = true; draws.push({ cornealGloss: 'R' }); }
+      if (L.name === '瞳ベースL' && enableCornealGloss && !glossDone.L) { glossDone.L = true; draws.push({ cornealGloss: 'L' }); }
+      if (L.name === 'ハイライト1R') for (const d of irisDiff('R')) draws.push({ p: d });
+      if (L.name === 'ハイライト1L') for (const d of irisDiff('L')) draws.push({ p: d });
+      if (L.path === '頭/顔/眉毛') browParts.push(p);
+    }
+    const lashOver = q.has('lashOver') ? +q.get('lashOver') : (model.lashOver || 0);
+    if (lashOver > 0) for (const k of ['R', 'L']) if (eyes[k].ke) draws.push({ keyEye: k, over: lashOver });
+    for (const p of browParts) {
+      draws.push({ p, alpha: () => F.browShow * 0.92, tint: Array.isArray(model.browTint) ? model.browTint : null });
+    }
+  }
+
+  const pFace = parts.find((p) => p.L.name === '輪郭ベース');
+  const pWhiteR = parts.find((p) => p.L.name === '白目R');
+  const pWhiteL = parts.find((p) => p.L.name === '白目L');
+
+  const MV = model.view || {};
+  const VIEW = {
+    cx: +(q.get('cx') || MV.cx || HX),
+    cy: +(q.get('cy') || MV.cy || (FACE_TOP + FACE_H * 0.85)),
+    half: (MV.half || 1060 * S) / +(q.get('zoom') || MV.zoom || 1),
+  };
+  const VIEW0 = Object.assign({}, VIEW);
+
+  const kmT = {}, exMouth = {};
+  const kmVow = { a: 0, i: 0, u: 0, e: 0, o: 0, vol: 0 };
+  let kmDirect = null;
+
+  function keyMouthStep(dt) {
+    if (!keyMouth) return;
+    const km = keyMouth, names = km.names;
+    if (kmDirect) { km.step(kmDirect, dt, 60); return; }
+    const em = (EXPR[exprName] && EXPR[exprName].mouth) || { closed: 1 };
+    const k = dt > 1e-5 ? 1 - Math.exp(-dt * 13) : 1;
+    let se = 0;
+    for (const nm of names) {
+      const c0 = exMouth[nm] ?? (nm === 'closed' ? 1 : 0);
+      exMouth[nm] = c0 + ((em[nm] || 0) - c0) * k;
+      se += exMouth[nm];
+    }
+    for (const nm of names) kmT[nm] = exMouth[nm] / (se || 1);
+    const neg = km.has('he') ? sstep(0.25, 0.8, -(cur.mouthForm - P_OF.mouthForm.def)) : 0;
+    if (neg > 0) { for (const nm of names) kmT[nm] *= 1 - neg; kmT.he = (kmT.he || 0) + neg; }
+    const v = clamp(kmVow.vol * 1.2, 0, 1);
+    const vs = kmVow.a + kmVow.i + kmVow.u + kmVow.e + kmVow.o;
+    if (v > 0.01 && vs > 0.01) {
+      for (const nm of names) kmT[nm] *= 1 - v;
+      for (const c of ['a', 'i', 'u', 'e', 'o']) if (km.has(c)) kmT[c] = (kmT[c] || 0) + v * kmVow[c] / vs;
+    } else if (cur.mouthOpen > 0.01 && !Object.keys(em).some((n) => n !== 'closed' && km.K[n] && km.K[n].open)) {
+      const O = clamp(cur.mouthOpen, 0, 1);
+      const aKey = km.has('small') ? 'small' : 'a';
+      const hl = km.has('laugh');
+      const wS = O < 0.4 ? O / 0.4 : O < 0.75 ? 1 - (O - 0.4) / 0.35 : 0;
+      const wA = O < 0.4 ? 0 : O < 0.75 ? (O - 0.4) / 0.35 : hl ? 1 - (O - 0.75) / 0.25 : 1;
+      const wL = O > 0.75 && hl ? (O - 0.75) / 0.25 : 0;
+      const tot = Math.min(wS + wA + wL, 1);
+      for (const nm of names) kmT[nm] *= 1 - tot;
+      kmT[aKey] = (kmT[aKey] || 0) + wS;
+      if (km.has('a')) kmT.a = (kmT.a || 0) + wA;
+      if (wL) kmT.laugh = (kmT.laugh || 0) + wL;
+    }
+    km.step(kmT, dt, dt > 1e-5 ? 30 : 1e9);
+  }
+
+  let eyeRest = 1;
+  const smileSide = { R: 1, L: 1 };
+  const browSp = { x: null, v: 0 };
+  const GAZE_SPRING = {
+    gazeX: { f: 6.2, d: 0.82, r: 0.2, v: 0, pt: null },
+    gazeY: { f: 5.8, d: 0.84, r: 0.16, v: 0, pt: null },
+  };
+  function gazeStep(g, key, dt) {
+    const tg = target[key];
+    if (g.pt === null) g.pt = tg;
+    const b = eyeTune.gazeBounce * user.puru;
+    const d = b <= 1 ? lerp(1, g.d, b) : lerp(g.d, 0.5, b - 1);
+    const r = g.r * Math.min(b, 1);
+    const n = Math.max(1, Math.ceil(dt / (1 / 120))), h = dt / n;
+    const tv = dt > 1e-5 ? (tg - g.pt) / dt : 0;
+    const om = TAU * g.f;
+    for (let i = 0; i < n; i++) {
+      g.v += (om * om * (tg - cur[key]) + 2 * d * om * (r * tv - g.v)) * h;
+      cur[key] += g.v * h;
+    }
+    cur[key] = clamp(cur[key], -1.2, 1.2);
+    g.pt = tg;
+  }
+
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const blink = { next: 1400, steps: null, i: 0, t0: 0 };
+  function blinkSteps() {
+    const r = Math.random();
+    if (r < 0.18) return [[rnd(62, 86), rnd(32, 56), rnd(108, 146), rnd(86, 142)], [rnd(58, 82), rnd(30, 52), rnd(118, 158), 0]];
+    if (r < 0.27) return [[rnd(72, 98), rnd(120, 210), rnd(150, 210), 0]];
+    return [[rnd(62, 90), rnd(32, 66), rnd(122, 178), 0]];
+  }
+  const BLINK_ANT = 18, BLINK_POP = 95;
+  function autoBlink(time) {
+    if (!blink.steps) {
+      if (time < blink.next) return 1;
+      blink.steps = blinkSteps(); blink.i = 0; blink.t0 = time;
+    }
+    const s = blink.steps[blink.i], last = blink.i === blink.steps.length - 1;
+    let t = time - blink.t0;
+    if (t < s[0]) {
+      if (t < BLINK_ANT) return 1 + 0.05 * Math.sin(Math.PI * t / BLINK_ANT);
+      const u = (t - BLINK_ANT) / Math.max(1, s[0] - BLINK_ANT);
+      return 1 - u * u * u;
+    }
+    t -= s[0];
+    if (t < s[1]) return 0;
+    t -= s[1];
+    if (t < s[2]) return (1 - Math.pow(1 - t / s[2], 3)) * 1.04;
+    t -= s[2];
+    const tail = last ? BLINK_POP : s[3];
+    if (t < tail) return 1 + 0.04 * (1 - smoother(clamp(t / BLINK_POP, 0, 1)));
+    if (last) { blink.steps = null; blink.next = time + (Math.random() < 0.2 ? rnd(850, 1500) : rnd(1900, 4600)); return 1; }
+    blink.i++; blink.t0 = time;
+    return 1;
+  }
+
+  let mode = q.get('mode') || 'mouse';
+  const mouse = { x: 0, y: 0 };
+  let dragAccX = 0, dragAccY = 0;
+  let activeVoice = null;
+
+  function setExpr(name, immediate = false) {
+    if (!EXPR[name]) return;
+    exprName = name;
+    exprT0 = nowT;
+    for (const k of EX_KEYS) { exFrom[k] = ex[k]; exV[k] = 0; }
+    if (immediate) stepExpr(0, true);
+  }
+
+  function stepExpr(dt, immediate = false) {
+    const E = EXPR[exprName] || {};
+    const live = tune.exprLive;
+    const kFade = immediate || dt <= 1e-5 ? 1 : 1 - Math.exp(-dt * 14);
+    const activeDiffs = new Set(E.diffs || []);
+    for (const p of parts) {
+      if (!p.diff) continue;
+      const tg = activeDiffs.has(p.diff) ? 1 : 0;
+      diffW[p.diff] = (diffW[p.diff] || 0) + (tg - (diffW[p.diff] || 0)) * kFade;
+    }
+    const em = typeof E.eyeMul === 'number' ? E.eyeMul : 1;
+    const emR = typeof E.eyeMulR === 'number' ? E.eyeMulR : 1;
+    const emL = typeof E.eyeMulL === 'number' ? E.eyeMulL : 1;
+    const mw = typeof E.mouthWidth === 'number' ? E.mouthWidth : 1;
+    ex.eyeMul += (em - ex.eyeMul) * kFade;
+    ex.eyeMulR += (emR - ex.eyeMulR) * kFade;
+    ex.eyeMulL += (emL - ex.eyeMulL) * kFade;
+    ex.mouthWidth += (mw - ex.mouthWidth) * kFade;
+
+    const elapsed = (nowT - exprT0) / 1000;
+    for (const k of EX_KEYS) {
+      const tg = typeof E[k] === 'number' ? E[k] : 0;
+      if (immediate || dt <= 1e-5 || live <= 0 || !EX_DYN[k]) {
+        ex[k] += (tg - ex[k]) * kFade;
+        exV[k] = 0;
+      } else {
+        const dyn = EX_DYN[k];
+        if (elapsed < dyn.t) continue;
+        const om = TAU * dyn.f;
+        const damp = lerp(1, dyn.d, Math.min(live, 1));
+        const nS = Math.max(1, Math.ceil(dt / 0.008)), hS = dt / nS;
+        for (let i = 0; i < nS; i++) {
+          exV[k] = (exV[k] || 0) + (om * om * (tg - ex[k]) - 2 * damp * om * (exV[k] || 0)) * hS;
+          ex[k] += exV[k] * hS;
+        }
+      }
+    }
+  }
+
+  function sampleVoice(tSec) {
+    if (!activeVoice || !activeVoice.data) return false;
+    const d = activeVoice.data, tr = d.tracks;
+    if (!tr || !d.n_frames) return false;
+    const idxF = tSec * (d.fps || 30);
+    if (idxF < 0 || idxF >= d.n_frames) {
+      kmVow.vol = 0;
+      target.mouthOpen = 0;
+      return false;
+    }
+    const i0 = clamp(Math.floor(idxF), 0, d.n_frames - 1);
+    const i1 = Math.min(i0 + 1, d.n_frames - 1);
+    const fr = idxF - i0;
+    const get = (k, def = 0) => tr[k] ? lerp(tr[k][i0], tr[k][i1], fr) : def;
+    const open = clamp(get('open', 0), 0, 1);
+    kmVow.a = get('A', 0);
+    kmVow.i = get('I', 0);
+    kmVow.u = get('U', 0);
+    kmVow.e = get('E', 0);
+    kmVow.o = get('O', 0);
+    kmVow.vol = open;
+    target.mouthOpen = open;
+    target.yaw = clamp(get('yawX', 0) * 18, -30, 30);
+    target.pitch = clamp(get('nodY', 0) * 14, -25, 25);
+    target.roll = clamp(get('tiltZ', 0) * 12, -25, 25);
+    target.browY = clamp(get('browY', 0) * 0.7, -1, 1);
+    return true;
+  }
+
+  async function playVoice(urlJson, urlAudio) {
+    stopVoice();
+    const data = await (await fetch(urlJson)).json();
+    const audio = new Audio(urlAudio);
+    audio.crossOrigin = 'anonymous';
+    activeVoice = { data, audio, startTimeMs: nowT, playing: true };
+    audio.onended = () => {
+      if (activeVoice && activeVoice.audio === audio) {
+        activeVoice.playing = false;
+        kmVow.vol = 0;
+        target.mouthOpen = 0;
+      }
+    };
+    try { await audio.play(); } catch (e) { activeVoice.audioFailed = true; }
+    return data;
+  }
+
+  function stopVoice() {
+    if (activeVoice) {
+      try { activeVoice.audio.pause(); } catch (e) {}
+      activeVoice = null;
+      kmVow.vol = 0;
+      target.mouthOpen = 0;
+    }
+  }
+
+  function stepParams(dt, timeMs) {
+    nowT = timeMs;
+    if (activeVoice && activeVoice.playing) {
+      const tSec = activeVoice.audioFailed ? (timeMs - activeVoice.startTimeMs) / 1000 : activeVoice.audio.currentTime;
+      if (!sampleVoice(tSec) && activeVoice.audioFailed && tSec > (activeVoice.data.duration || 8)) {
+        activeVoice.playing = false;
+      }
+    } else if (mode === 'mouse') {
+      target.yaw = clamp(mouse.x * 26, -30, 30);
+      target.pitch = clamp(-mouse.y * 20, -25, 25);
+      target.roll = clamp(mouse.x * 8, -25, 25);
+      target.bodyX = clamp(mouse.x * 0.35, -1, 1);
+      target.gazeX = clamp(mouse.x * 0.85, -1, 1);
+      target.gazeY = clamp(mouse.y * 0.75, -1, 1);
+    }
+
+    if (idle && mode !== 'manual') {
+      const b = autoBlink(timeMs);
+      target.eyeR = b;
+      target.eyeL = b;
+    }
+
+    stepExpr(dt, false);
+
+    for (const p of PARAMS) {
+      if (p.key === 'gazeX' || p.key === 'gazeY') {
+        gazeStep(GAZE_SPRING[p.key], p.key, dt);
+        continue;
+      }
+      const alpha = dt > 1e-5 ? 1 - Math.exp(-dt * p.k) : 1;
+      cur[p.key] += (target[p.key] - cur[p.key]) * alpha;
+    }
+  }
+
+  function renderFrame(timeMs, dt, skipDraw = false) {
+    frameT = timeMs;
+    for (const p of PARAMS) F[p.key] = cur[p.key];
+    const lookDown = 1 - 0.05 * clamp((-cur.pitch / 25) * tune.downMax / 31, 0, 1)
+      - 0.07 * clamp(cur.gazeY, 0, 1)
+      - 0.045 * Math.abs(clamp(cur.gazeX, -1, 1));
+    F.eyeR *= ex.eyeMul * ex.eyeMulR * lookDown;
+    F.eyeL *= ex.eyeMul * ex.eyeMulL * lookDown;
+    eyeRest = ex.eyeMul * lookDown;
+    F.eyeSmile = clamp(F.eyeSmile + ex.eyeSmile, 0, 1);
+
+    const eo = (cur.eyeR + cur.eyeL) / 2;
+    const eyeLinkT = -0.2 * clamp(1 - eo, 0, 1) + 1.6 * Math.max(eo - 1, 0);
+    let eyeLink = eyeLinkT;
+    const bb = tune.browBounce;
+    if (bb > 0) {
+      const tg = eyeLinkT * (1 + 0.5 * Math.min(bb, 1));
+      if (browSp.x === null) { browSp.x = tg; browSp.v = 0; }
+      if (dt > 1e-5) {
+        const om = TAU * 4.6, d = bb <= 1 ? lerp(1, 0.42, bb) : lerp(0.42, 0.28, bb - 1);
+        const nS = Math.max(1, Math.ceil(dt / 0.008)), hS = dt / nS;
+        for (let i = 0; i < nS; i++) {
+          browSp.v += (om * om * (tg - browSp.x) - 2 * d * om * browSp.v) * hS;
+          browSp.x += browSp.v * hS;
+        }
+      }
+      eyeLink = browSp.x;
+    } else {
+      browSp.x = null;
+    }
+    const browLink = tune.link * (0.22 * Math.max(-F.gazeY, 0) - 0.1 * Math.max(F.gazeY, 0) + eyeLink);
+    F.browY = clamp(F.browY + ex.browY + browLink, -1.2, 1.2);
+    F.browAngle = clamp(F.browAngle + ex.browAngle, -1.2, 1.2);
+    F.browShow = clamp(F.browShow + ex.browShow, 0, 1);
+    F.eyeTilt = clamp(F.eyeTilt + ex.eyeTilt, -1, 1);
+    F.eyeJito = clamp(F.eyeJito + ex.eyeJito, 0, 1);
+    F.eyeShut = clamp(F.eyeShut + ex.eyeShut, 0, 1);
+    F.irisSize = clamp(F.irisSize + ex.irisSize, -1, 1);
+    F.cheek = clamp(F.cheek + ex.cheek, 0, 1);
+    F.browForm = clamp(F.browForm + ex.browForm, -1.2, 1.2);
+    F.mouthOpen = clamp(F.mouthOpen + ex.mouthOpen, 0, 1);
+    F.mouthForm = clamp(F.mouthForm + ex.mouthForm, -1.2, 1.2);
+    F.mouthWidth = F.mouthWidth * ex.mouthWidth;
+
+    updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body);
+    phys.step(dt, { eyes, eyeRest, idle, exprName, dragAccX, dragAccY });
+    stepLimbs(dt, timeMs);
+    dragAccX *= Math.exp(-dt * 18);
+    dragAccY *= Math.exp(-dt * 18);
+
+    if (skipDraw) return;
+
+    eyes.R.lift = eyes.L.lift = tune.link * (0.03 * clamp(F.mouthForm, 0, 1) + 0.022 * clamp(F.mouthOpen, 0, 1));
+    eyes.R.update(F.eyeR, F.eyeSmile * smileSide.R, F.gazeX, F.gazeY);
+    eyes.L.update(F.eyeL, F.eyeSmile * smileSide.L, F.gazeX, F.gazeY);
+    brows.R.update(); brows.L.update(); nose.update(); pinGroup.update(); cheeks[0].update(); cheeks[1].update();
+    mouthGroup.update();
+    if (mouthRig) mouthRig.update();
+    if (keyMouth) { keyMouthStep(dt); keyMouth.update(); }
+
+    const aspect = Math.max(1, canvas.width) / Math.max(1, canvas.height);
+    const view4 = [VIEW.cx, VIEW.cy, 1 / (VIEW.half * aspect), 1 / VIEW.half];
+    gpu.beginFrame(view4);
+
+    const o = [0, 0];
+    for (const p of parts) {
+      const m = p.mesh, r = m.rest, d = m.pos;
+      for (let k = 0; k < m.n; k++) {
+        p.deform(r[k * 2], r[k * 2 + 1], o);
+        d[k * 2] = o[0];
+        d[k * 2 + 1] = o[1];
+      }
+      gpu.uploadPos(m);
+    }
+
+    gpu.beginMaskPass();
+    if (pFace) gpu.drawMask(0, pFace.mesh, pFace.tex, 1);
+    if (pWhiteR) gpu.drawMask(1, pWhiteR.mesh, pWhiteR.tex, pWhiteR.alpha());
+    if (pWhiteL) gpu.drawMask(2, pWhiteL.mesh, pWhiteL.tex, pWhiteL.alpha());
+    gpu.endMaskPass();
+
+    lastGlossDraws = 0;
+    for (const d of draws) {
+      if (d.cornealGloss) {
+        drawCornealGloss(d.cornealGloss);
+        continue;
+      }
+      if (d.p2lMouth) {
+        if (p2lMouth) p2lMouth.draw();
+        continue;
+      }
+      if (d.mouth) {
+        if (keyMouth) gpu.makeLayer(keyMouth.draw, FACE, NONE, 1);
+        continue;
+      }
+      if (d.keyEye) {
+        const ke = eyes[d.keyEye].ke;
+        const free = tune.lash > 0 ? NONE : FACE;
+        if (d.over) {
+          if (showHair) gpu.makeLayer(() => ke.drawLash(0), free, NONE, d.over);
+          continue;
+        }
+        ke.drawUnder(model.eyeLineClip ? FACE : free, NONE);
+        if (Array.isArray(model.lidShadow)) {
+          gpu.makeLayer(() => ke.drawLash(model.lidShadow[0] * S), d.keyEye === 'R' ? EYE_R : EYE_L, FACE, model.lidShadow[1]);
+        }
+        gpu.makeLayer(() => ke.drawLash(0), free, NONE, 1);
+        continue;
+      }
+      const p = d.p, L = p.L;
+      if (!showHair && /^(結び髪|後ろ髪|頭\/前髪|頭\/帽子|頭\/ピン留め|頭\/顔\/輪郭\/前髪影)/.test(L.path)) continue;
+      const a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
+      if (a <= 0.003) continue;
+      gpu.drawMesh(p.mesh, p.tex, a, {
+        multiply: L.blend === 'multiply',
+        sel1: p.lashFree && tune.lash > 0 ? NONE : p.sel1,
+        sel2: p.sel2,
+        tint: d.tint || null,
+      });
+    }
+
+    gpu.endFrame();
+  }
+
+  let rafId = 0, lastRaf = 0, running = false;
+  function loop(t) {
+    if (!running) return;
+    const dt = lastRaf ? Math.min((t - lastRaf) / 1000, 0.05) : 1 / 60;
+    lastRaf = t;
+    stepParams(dt, t);
+    renderFrame(t, dt, false);
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function start() {
+    if (running) return;
+    running = true;
+    lastRaf = 0;
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function stop() {
+    running = false;
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+
+  function setPointer(nx, ny) {
+    mouse.x = clamp(nx, -1, 1);
+    mouse.y = clamp(ny, -1, 1);
+  }
+
+  function triggerBounce(strength = 1.0) {
+    phys.injectImpulse((Math.random() - 0.5) * 180 * strength, -340 * strength, 420 * strength);
+  }
+
+  function applyDragDelta(dxPx, dyPx, dtSec = 1 / 60) {
+    const scale = 12 / Math.max(dtSec, 0.008);
+    dragAccX = clamp(dxPx * scale, -16000, 16000);
+    dragAccY = clamp(dyPx * scale, -12000, 12000);
+    phys.injectImpulse(dxPx * 18, dyPx * 14, 0);
+  }
+
+  function setPoseImmediate(p = {}) {
+    mode = 'manual';
+    if (typeof p.idle === 'boolean') idle = p.idle;
+    if (typeof p.expr === 'string') setExpr(p.expr, true);
+    for (const pr of PARAMS) {
+      if (typeof p[pr.key] === 'number') {
+        target[pr.key] = cur[pr.key] = clamp(p[pr.key], pr.min, pr.max);
+      }
+    }
+    if (p.mouthKey && keyMouth) {
+      kmDirect = typeof p.mouthKey === 'string' ? { [p.mouthKey]: 1 } : p.mouthKey;
+    } else if (p.mouthKey === null) {
+      kmDirect = null;
+    }
+    stepExpr(0, true);
+    renderFrame(nowT, 0, false);
+  }
+
+  function simulateSteps(totalSec, fps = 60, fn = null) {
+    stop();
+    const dt = 1 / fps;
+    const steps = Math.max(1, Math.round(totalSec * fps));
+    for (let i = 0; i < steps; i++) {
+      nowT += dt * 1000;
+      if (fn) fn(i * dt, i, steps);
+      stepParams(dt, nowT);
+      renderFrame(nowT, dt, i < steps - 1);
+    }
+    return phys.getTelemetry();
+  }
+
+  function stepExternal(dt, timeMs, ext = {}, doDraw = true) {
+    nowT = timeMs;
+    mode = 'manual';
+    if (typeof ext.idle === 'boolean') idle = ext.idle;
+    if (ext.p2lMouthParams) Object.assign(p2lMouthParams, ext.p2lMouthParams);
+    if (ext.limbDrive) Object.assign(limbDrive, ext.limbDrive);
+    for (const pr of PARAMS) {
+      if (typeof ext[pr.key] === 'number') {
+        const v = clamp(ext[pr.key], pr.min, pr.max);
+        target[pr.key] = v;
+        if (ext.immediate) cur[pr.key] = v;
+      }
+    }
+    if (!ext.immediate) {
+      for (const pr of PARAMS) {
+        if (pr.key === 'gazeX' || pr.key === 'gazeY') {
+          gazeStep(GAZE_SPRING[pr.key], pr.key, dt);
+          continue;
+        }
+        const alpha = dt > 1e-5 ? 1 - Math.exp(-dt * pr.k) : 1;
+        cur[pr.key] += (target[pr.key] - cur[pr.key]) * alpha;
+      }
+    } else {
+      cur.gazeX = target.gazeX;
+      cur.gazeY = target.gazeY;
+    }
+    stepExpr(dt, !!ext.immediate);
+    renderFrame(timeMs, dt, !doDraw);
+  }
+
+  function reset() {
+    nowT = 0;
+    frameT = 0;
+    lastRaf = 0;
+    exprName = '通常';
+    exprT0 = -1e9;
+    ex.eyeMul = 1; ex.mouthWidth = 1; ex.eyeMulR = 1; ex.eyeMulL = 1;
+    for (const k of EX_KEYS) { ex[k] = 0; exV[k] = 0; exFrom[k] = 0; }
+    for (const k in diffW) diffW[k] = 0;
+    for (const p of PARAMS) target[p.key] = cur[p.key] = F[p.key] = P_OF[p.key].def;
+    eyeRest = 1;
+    browSp.x = null; browSp.v = 0;
+    GAZE_SPRING.gazeX.v = 0; GAZE_SPRING.gazeX.pt = null;
+    GAZE_SPRING.gazeY.v = 0; GAZE_SPRING.gazeY.pt = null;
+    blink.next = 1400; blink.steps = null; blink.i = 0; blink.t0 = 0;
+    mouse.x = 0; mouse.y = 0;
+    dragAccX = 0; dragAccY = 0;
+    prevYawForLimbs = 0;
+    Object.assign(limbDrive, {
+      active: false, breathRaw: 0.5, dragNormX: 0, velYaw: 0,
+      bodyX: 0, bodyZ: 0, headTilt: 0, mouthOpen: 0,
+      handLX: 0, handLY: 0, handRX: 0, handRY: 0,
+      isJelly: false, jellySqVel: 0, jellyBend: 0,
+      tapW: 0, patW: 0, tapSide: 1, outYaw: 0,
+    });
+    for (const a of limbs.arms) {
+      a.theta1 = a.omega1 = a.prevOmega1 = 0;
+      a.theta2 = a.omega2 = a.liftY = 0;
+      a.lastWristDx = a.lastWristDy = 0;
+    }
+    limbs.legs.theta = limbs.legs.omega = limbs.legs.spread = limbs.legs.weightY = 0;
+    kmVow.a = kmVow.i = kmVow.u = kmVow.e = kmVow.o = kmVow.vol = 0;
+    kmDirect = null;
+    for (const k in exMouth) delete exMouth[k];
+    for (const k in p2lMouthParams) p2lMouthParams[k] = 0;
+    head.reset();
+    phys.reset(eyes);
+  }
+
+  function dispose() {
+    stop();
+    stopVoice();
+    for (const bmp of bitmaps) { try { bmp.close(); } catch (_) {} }
+    bitmaps.length = 0;
+    gpu.dispose();
+  }
+
+  const physPartsById = {};
+  for (const p of parts) {
+    if (p.phys && p.phys.id) physPartsById[p.phys.id] = p;
+  }
+
+  function getSkeletonOverlay() {
+    const pt = [0, 0];
+    const evalBody = (x, y) => { bodyT(x, y, pt); return [pt[0], pt[1]]; };
+    const evalHead = (x, y) => { surfMap(SKIN, x, y, pt); headPose(pt); return [pt[0], pt[1]]; };
+
+    const collarY = CHIN_Y + 0.24 * FACE_H;
+    const chestY = lerp(collarY, waistY, 0.48);
+    const pelvisY = Math.min(BODY_BOTTOM - 28 * S, waistY + 0.28 * (BODY_BOTTOM - waistY));
+    const spine = [
+      evalBody(HX, collarY),
+      evalBody(HX, chestY),
+      evalBody(HX, waistY),
+      evalBody(HX, pelvisY),
+    ];
+
+    const headRig = {
+      piv: [PIV[0] + pose.ox, PIV[1] + pose.oy],
+      collar: spine[0],
+      chin: evalHead(HX, CHIN_Y),
+      center: evalHead(HX, FACE_TOP + 0.52 * FACE_H),
+      crown: evalHead(HX, FACE_TOP + 0.04 * FACE_H),
+      sideL: evalHead(HX - R0 * 0.92, FACE_TOP + 0.50 * FACE_H),
+      sideR: evalHead(HX + R0 * 0.92, FACE_TOP + 0.50 * FACE_H),
+    };
+
+    const armBones = limbs.arms.map((a) => {
+      const pSh = [0, 0], pEl = [0, 0], pTip = [0, 0];
+      armDeform(a, a.shX, a.shY, pSh);
+      armDeform(a, a.elX, a.elY, pEl);
+      armDeform(a, a.tipX, a.tipY, pTip);
+      const restTip = [0, 0];
+      bodyT(a.tipX, a.tipY, restTip);
+      a.lastWristDx = +(pTip[0] - restTip[0]).toFixed(2);
+      a.lastWristDy = +(pTip[1] - restTip[1]).toFixed(2);
+      return {
+        side: a.side,
+        joints: [pSh, pEl, pTip],
+        theta1Deg: +(a.theta1 * 180 / Math.PI).toFixed(2),
+        theta2Deg: +(a.theta2 * 180 / Math.PI).toFixed(2),
+        wristDx: a.lastWristDx,
+        wristDy: a.lastWristDy,
+      };
+    });
+
+    const hairBones = [];
+    if (CLUMPS) {
+      for (const [nm, info] of Object.entries(CLUMPS)) {
+        const fn = CLUMP_DEF[nm];
+        if (!fn) continue;
+        const sts = info.field && Array.isArray(info.strands) ? info.strands : [info];
+        for (let si = 0; si < sts.length; si++) {
+          const st = sts[si];
+          if (!st.root || !st.tip) continue;
+          const r = st.root, tp = st.tip;
+          const joints = [];
+          for (let k = 0; k <= 4; k++) {
+            const u = k / 4;
+            const p = [0, 0];
+            fn(lerp(r[0], tp[0], u), lerp(r[1], tp[1], u), p);
+            joints.push(p);
+          }
+          hairBones.push({ name: `${nm}_${si}`, grp: st.g || info.g || 'front', joints });
+        }
+      }
+    }
+
+    const pendulums = [];
+    for (const s of PHYS) {
+      const pp = physPartsById[s.id];
+      if (!pp) continue;
+      const p0 = [0, 0], p1 = [0, 0];
+      pp.deform(s.px, s.py, p0);
+      pp.deform(s.px, s.py + s.len * (s.type === 'sprout' ? -1 : 1), p1);
+      pendulums.push({ id: s.id, label: s.label || s.id, root: p0, tip: p1 });
+    }
+
+    const env = head.getSafeEnvelope();
+    const cd = env && env.cardinalDeg;
+    const safeEnv = cd ? {
+      yawMinDeg: cd.left,
+      yawMaxDeg: cd.right,
+      pitchMinDeg: cd.down,
+      pitchMaxDeg: cd.up,
+    } : null;
+
+    return {
+      spine,
+      headRig,
+      faceBounds: { hx: HX, r0: R0, top: FACE_TOP, chin: CHIN_Y, h: FACE_H },
+      arms: armBones,
+      hair: hairBones,
+      pendulums,
+      legs: {
+        thetaDeg: +(limbs.legs.theta * 180 / Math.PI).toFixed(2),
+        waistY,
+      },
+      safeEnv,
+      clumpCount: phys.getTelemetry().clumpCount,
+    };
+  }
+
+  return {
+    model,
+    modelName,
+    gpu,
+    head,
+    phys,
+    limbs,
+    eyes,
+    keyMouth,
+    VIEW,
+    VIEW0,
+    tune,
+    eyeTune,
+    user,
+    target,
+    cur,
+    EXPR,
+    start,
+    stop,
+    setMode: (m) => { mode = m; },
+    getMode: () => mode,
+    setIdle: (v) => { idle = !!v; },
+    setShowHair: (v) => { showHair = !!v; },
+    setExpr,
+    getExpr: () => exprName,
+    setPointer,
+    triggerBounce,
+    applyDragDelta,
+    setPoseImmediate,
+    stepExternal,
+    simulateSteps,
+    reset,
+    playVoice,
+    stopVoice,
+    dispose,
+    renderNow: () => renderFrame(nowT, 0, false),
+    getClosedEyeGlossDraws: () => lastGlossDraws,
+    getSkeletonOverlay,
+    getTelemetry: () => Object.assign(phys.getTelemetry(), {
+      model: modelName,
+      expr: exprName,
+      apertR: +(eyes.R.ke ? eyes.R.ke.apert : eyes.R.open).toFixed(3),
+      apertL: +(eyes.L.ke ? eyes.L.ke.apert : eyes.L.open).toFixed(3),
+      glossDraws: lastGlossDraws,
+      layers: parts.length,
+      armCount: limbs.arms.length,
+      clamp: head.getLastClamp(),
+      safeEnv: head.getSafeEnvelope(),
+    }),
+  };
+}

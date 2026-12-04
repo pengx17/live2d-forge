@@ -1,0 +1,313 @@
+{
+  "schema": "route_b_rig_manifest/1",
+  "char_id": "r1999_beryl",
+  "preset": "r1999",
+  "compiler_sha256": "74d142e5933f258f5a122ce8f5f90e92c3a72d49038b403c85e8e8ab266ed8e4",
+  "compiler_tree_sha256": "8466b23011d717706536edbfe3414a189b539da1d757ae300d3ab38e03ee5ccb",
+  "mouth_engine": "painted_morph",
+  "painted_morph": {
+    "closed_mw": 64.5,
+    "open_mw": 56.8,
+    "open_oh": 21.1,
+    "is_cel_lineart": false,
+    "max_rt_err_px": 0.0,
+    "tri_ok_all": true,
+    "min_tri_area": 4.2388,
+    "tex_page": 1,
+    "open_mouth_png": "assets/guides/r1999_beryl_open_mouth.jpg",
+    "open_mouth_sha256": "5d1f9ca87c0ed4baa8e786a34f1425c2de269e3db88d7996cf5e9fb88fb3892f"
+  },
+  "bust_physics": true,
+  "bust_cups": {
+    "canvas": 2048,
+    "source": "vlm_grounded",
+    "chestCx": 959.0,
+    "chestCy": 976.0,
+    "shoulderY": 674.4,
+    "yawSin": -0.317,
+    "r": [
+      872.0,
+      975.0,
+      72.0,
+      103.0
+    ],
+    "l": [
+      1111.7,
+      977.0,
+      98.6,
+      104.5
+    ]
+  },
+  "psd": "psd/r1999_beryl.psd",
+  "psd_sha256": "0385e73fe4998af5e342bf2122a087fb62050f43ed1234922d163d3f30f3f41b",
+  "psd_manifest_sha256": "77958056f4a8529db355d5045cda1ba5314506c12815526fd8170f9763814668",
+  "p2lrt": "build/r1999_beryl/web/r1999_beryl.p2lrt",
+  "p2lrt_sha256": "047f50ef2186696ee0538e153e5ad53b1dc79f1f818b89cdc3b03394ac67dce6",
+  "moc3": "build/r1999_beryl/vts/r1999_beryl.moc3",
+  "moc3_sha256": "99fd6dd18e65c03b0737449cfd5e81969b2fec15171dc9a66160b3487381216c",
+  "parameter_count": 101,
+  "roles": {
+    "face_skin": "ArtMeshFace2",
+    "blush": "ArtMeshFace",
+    "neck": "ArtMeshNeck",
+    "topwear": "ArtMeshTopwear2",
+    "bottomwear": "ArtMeshBottomwear",
+    "front_hair": "ArtMeshFrontHair",
+    "bang_hair_l": null,
+    "bang_hair_r": null,
+    "side_hair_l": null,
+    "side_hair_r": null,
+    "back_hair_base": "ArtMeshBackHair3",
+    "back_hair_l": "ArtMeshBackHair",
+    "back_hair_r": "ArtMeshBackHair2",
+    "back_hair_wisp_l": null,
+    "back_hair_wisp_r": null,
+    "eye_highlight_l": null,
+    "eye_highlight_r": null,
+    "mouth_close": "ArtMeshMouthClose",
+    "mouth_cavity": "ArtMeshMouth3",
+    "mouth_upper_lip": "ArtMeshMouth",
+    "mouth_lower_lip": "ArtMeshMouth2",
+    "ear_l": "ArtMeshEarsL",
+    "ear_r": "ArtMeshEarsR",
+    "earwear_l": "ArtMeshEarwearL",
+    "earwear_r": "ArtMeshEarwearR",
+    "neckwear": null,
+    "jabot": null,
+    "headwear": "ArtMeshHeadwear",
+    "headwear_l": null,
+    "headwear_r": null,
+    "handwear": "ArtMeshHandwear",
+    "tail": null,
+    "back_cape": null,
+    "coat_back": null,
+    "coat_front": null,
+    "chest_bow_ribbon": null,
+    "waist_bow_ribbon": null
+  },
+  "mesh_by_layer_name": {
+    "頭飾": "ArtMeshHeadwear",
+    "左耳飾": "ArtMeshEarwearL",
+    "前髪": "ArtMeshFrontHair",
+    "左眉": "ArtMeshEyebrowL",
+    "右眉": "ArtMeshEyebrowR",
+    "左上まつ毛": "ArtMeshEyelashL",
+    "左下まつ毛": "ArtMeshEyelashL2",
+    "左瞳": "ArtMeshIridesL",
+    "左白目": "ArtMeshEyewhiteL",
+    "右上まつ毛": "ArtMeshEyelashR",
+    "右下まつ毛": "ArtMeshEyelashR2",
+    "右瞳": "ArtMeshIridesR",
+    "右白目": "ArtMeshEyewhiteR",
+    "鼻": "ArtMeshNose",
+    "閉口": "ArtMeshMouthClose",
+    "上唇": "ArtMeshMouth",
+    "下唇": "ArtMeshMouth2",
+    "口腔": "ArtMeshMouth3",
+    "頬紅": "ArtMeshFace",
+    "顔": "ArtMeshFace2",
+    "右耳飾": "ArtMeshEarwearR",
+    "左耳": "ArtMeshEarsL",
+    "右耳": "ArtMeshEarsR",
+    "上衣2": "ArtMeshTopwear",
+    "腕": "ArtMeshHandwear",
+    "上衣": "ArtMeshTopwear2",
+    "下装": "ArtMeshBottomwear",
+    "首": "ArtMeshNeck",
+    "後髪左束": "ArtMeshBackHair",
+    "後髪右束": "ArtMeshBackHair2",
+    "後髪底座": "ArtMeshBackHair3"
+  },
+  "disabled_modifiers": [
+    "body.bust",
+    "brow.see-through",
+    "expression.gloom",
+    "eye.see-through",
+    "face.neck",
+    "mouth.jaw",
+    "mouth.outline",
+    "mouth.spring"
+  ],
+  "active_modifiers_baked": [
+    {
+      "id": "m1",
+      "type": "rig.scaffold"
+    },
+    {
+      "id": "m2",
+      "type": "eye/fitted"
+    },
+    {
+      "id": "m3",
+      "type": "brow/fitted"
+    },
+    {
+      "id": "m4",
+      "type": "face/fitted"
+    },
+    {
+      "id": "m5",
+      "type": "body/legacy"
+    },
+    {
+      "id": "m6",
+      "type": "hair"
+    },
+    {
+      "id": "m7",
+      "type": "mouth/fitted"
+    },
+    {
+      "id": "m10",
+      "type": "eye.smile"
+    },
+    {
+      "id": "m11",
+      "type": "eye.wide"
+    },
+    {
+      "id": "m12",
+      "type": "eye.emotion"
+    },
+    {
+      "id": "m13",
+      "type": "eye.gaze-lid"
+    },
+    {
+      "id": "m14",
+      "type": "eye.aftershock"
+    },
+    {
+      "id": "m16",
+      "type": "brow.shape"
+    },
+    {
+      "id": "m17",
+      "type": "brow.lid-coupling"
+    },
+    {
+      "id": "m18",
+      "type": "brow.blink"
+    },
+    {
+      "id": "m19",
+      "type": "brow.spring"
+    },
+    {
+      "id": "m21",
+      "type": "mouth.vowel"
+    },
+    {
+      "id": "m22",
+      "type": "mouth.capture"
+    },
+    {
+      "id": "m24",
+      "type": "mouth.cheek-lid"
+    },
+    {
+      "id": "m27",
+      "type": "body.arms"
+    },
+    {
+      "id": "m28",
+      "type": "expression.cheek"
+    },
+    {
+      "id": "m30",
+      "type": "expression.toggles"
+    },
+    {
+      "id": "m31",
+      "type": "physics"
+    },
+    {
+      "id": "m32",
+      "type": "motion"
+    },
+    {
+      "id": "m33",
+      "type": "motion"
+    },
+    {
+      "id": "m34",
+      "type": "motion"
+    },
+    {
+      "id": "m35",
+      "type": "motion"
+    },
+    {
+      "id": "m36",
+      "type": "motion"
+    },
+    {
+      "id": "swing_back_base",
+      "type": "swing"
+    },
+    {
+      "id": "swing_back_l",
+      "type": "swing"
+    },
+    {
+      "id": "swing_back_r",
+      "type": "swing"
+    },
+    {
+      "id": "swing_front",
+      "type": "swing"
+    },
+    {
+      "id": "swing_ear_l",
+      "type": "swing"
+    },
+    {
+      "id": "swing_ear_r",
+      "type": "swing"
+    }
+  ],
+  "active_simulations": [],
+  "face_lock_deleted_params": {
+    "ArtMeshFace2": [
+      "ParamMouthOpenY",
+      "ParamMouthForm",
+      "ParamA",
+      "ParamI",
+      "ParamU",
+      "ParamE",
+      "ParamO",
+      "ParamMouthFunnel",
+      "ParamMouthPuckerWiden",
+      "ParamMouthPuckerWidenL",
+      "ParamMouthPuckerWidenR",
+      "ParamJawOpen",
+      "ParamMouthX",
+      "ParamMouthShrug",
+      "ParamCheekPuff",
+      "ParamMouthCornerL",
+      "ParamMouthCornerR",
+      "ParamMouthPressLipOpen"
+    ],
+    "ArtMeshFace": [
+      "ParamMouthOpenY",
+      "ParamMouthForm",
+      "ParamA",
+      "ParamI",
+      "ParamU",
+      "ParamE",
+      "ParamO",
+      "ParamMouthFunnel",
+      "ParamMouthPuckerWiden",
+      "ParamMouthPuckerWidenL",
+      "ParamMouthPuckerWidenR",
+      "ParamJawOpen",
+      "ParamMouthX",
+      "ParamMouthShrug",
+      "ParamCheekPuff",
+      "ParamMouthCornerL",
+      "ParamMouthCornerR",
+      "ParamMouthPressLipOpen"
+    ]
+  },
+  "remaining_face_axes": []
+}
