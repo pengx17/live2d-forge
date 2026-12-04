@@ -63,6 +63,22 @@ sh tools/fetch_stage_extras.sh
 npx wrangler pages deploy pages_dist --project-name=live2d-workflow --branch=main
 ```
 
+## Credits & Acknowledgments
+
+Live2D Forge builds on and draws inspiration from the following open-source projects and research:
+
+| Project | License | Role in Live2D Forge |
+|---|---|---|
+| **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (LayerDiff 3D + pseudo-depth) |
+| **[Keshin2D](https://github.com/rotejin/Keshin2D)** (by `@rotejin`) | MIT | Core inspiration and architectural reference for Stage B (`stage/k2d/`): 3D head projection, multi-strand continuous hair inertia, and keyshape eyelids — rewritten in pure WebGPU WGSL and extended with automatic extreme-pose safe envelopes, artist sclera/eyelash preservation, and anti-convergence binocular gaze |
+| **[PSD2Live](https://github.com/tsunehimatoi/psd2live)** (by `tsunehimatoi`) | GPL-3.0 / Runtime MIT | Automated PSD-to-Live2D rigging compiler, Stage A `.p2lrt` WebAssembly runtime, and VTube Studio `.moc3` export |
+| **[BiRefNet-HR](https://github.com/ZhengPeng7/BiRefNet)** (`ZhengPeng7/BiRefNet_HR-matting`) | MIT | Optional high-resolution alpha matting for non-transparent portraits |
+| **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)** (`RealESRGAN_x4plus_anime_6B`) | BSD-3-Clause | 2× face-pass super-resolution prior to facial decomposition |
+| **[Marigold](https://github.com/prs-eth/Marigold)** | Apache-2.0 | Monocular depth diffusion backbone used by See-through's depth ordering pass |
+| **[MediaPipe Face Landmarker](https://github.com/google-ai-edge/mediapipe)** | Apache-2.0 | Self-hosted in-browser WASM webcam face tracking (`stage/face-track.js`) |
+
+Additional tooling: `psd-tools`, `pytoshop`, `Playwright`, `OpenCV`, `SciPy`, OpenAI GPT Image, and Google Gemini / Gemini TTS. Live2D Forge is an independent open-source project and is not affiliated with or endorsed by Live2D Inc. (no proprietary Cubism SDK components are included).
+
 ## License
 
 [MIT](LICENSE)

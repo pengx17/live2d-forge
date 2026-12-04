@@ -356,7 +356,7 @@ footer .fw::before{content:"";flex-basis:100%;height:1px;background:var(--ink);m
   .wrap{padding:0 16px}
   body{font-size:14.5px}
   .bar nav{display:none}
-  .bar .live{margin-left:auto}
+  .bar .actions{margin-left:auto}
   .hero{padding-top:36px}
   .hero-head{grid-template-columns:1fr}
   .hero .meta{text-align:left}
@@ -478,6 +478,20 @@ footer .fw::before{content:"";flex-basis:100%;height:1px;background:var(--ink);m
   .ops-compact{grid-template-columns:1fr}
 }
 
+/* credits */
+.credits-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 32px;margin-top:8px}
+.credit-item{border-top:1px solid var(--rule);padding:14px 0 4px}
+.credit-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.credit-head a{font:600 15px/1.35 var(--sans);color:var(--ink);text-decoration:none;border-bottom:1px solid var(--rule);transition:color .2s,border-color .2s}
+.credit-head a:hover{color:var(--indigo);border-color:var(--indigo)}
+.credit-lic{font:600 10px/1 var(--mono);letter-spacing:.08em;color:var(--gold);border:1px solid var(--rule);padding:3px 6px;border-radius:2px;white-space:nowrap}
+.credit-role{font:600 10.5px/1.4 var(--mono);letter-spacing:.08em;color:var(--ink-3);text-transform:uppercase;margin-top:5px}
+.credit-item p{margin:6px 0 0;font:13px/1.6 var(--sans);color:var(--ink-2)}
+.credit-note{margin-top:26px;padding-top:16px;border-top:1px solid var(--rule-2);font:12.5px/1.7 var(--sans);color:var(--ink-2)}
+.credit-note a{color:var(--indigo);text-decoration:none;border-bottom:1px solid rgba(40,51,110,.3)}
+.credit-note a:hover{border-color:var(--indigo)}
+@media (max-width:760px){.credits-grid{grid-template-columns:minmax(0,1fr)}}
+
 /* v8.9.2 mobile-lock & touch UX */
 .hero,section.stage,footer{max-width:100%;overflow-x:clip}
 main.wrap{max-width:1240px;overflow-x:clip}
@@ -516,7 +530,7 @@ main.wrap{max-width:1240px;overflow-x:clip}
 <div class="bar"><div class="wrap">
   <div class="id">单图 → LIVE2D</div>
   <nav id="nav">
-    <a href="#s1"><b>01</b>拆部件</a><a href="#s2"><b>02</b>补背面</a><a href="#s3"><b>03</b>绑骨物理</a><a href="#s4"><b>04</b>开口说话</a><a href="#s5"><b>05</b>实时演活</a><a href="#s6"><b>06</b>自动质检</a><a href="#s7"><b>07</b>弯路与局限</a>
+    <a href="#s1"><b>01</b>拆部件</a><a href="#s2"><b>02</b>补背面</a><a href="#s3"><b>03</b>绑骨物理</a><a href="#s4"><b>04</b>开口说话</a><a href="#s5"><b>05</b>实时演活</a><a href="#s6"><b>06</b>自动质检</a><a href="#s7"><b>07</b>弯路与局限</a><a href="#s8"><b>08</b>致谢</a>
   </nav>
   <div class="actions">
     <a class="gh" href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">GitHub ↗</a>
@@ -808,6 +822,93 @@ main.wrap{max-width:1240px;overflow-x:clip}
     <li><b>纯 WebGPU 要求现代浏览器</b>：v9.0.0 已彻底移除 WebGL 兜底，避免两套着色器与混合态漂移；Chrome / Edge / Safari 26+ 原生支持，老旧浏览器不再兼容。</li>
     <li><b>达不到手工水准</b>：适合批量做能用的看板娘；要更好，最有效的是控制输入原画。</li>
   </ul>
+</section>
+
+<!-- ================= 08 ================= -->
+<section class="stage" id="s8">
+  <div class="sh">
+    <div class="num">08<small>CREDITS</small></div>
+    <div><h2>致谢与开源参考</h2><div class="en">Open-source projects, papers &amp; runtime foundations</div></div>
+    <div class="lede-w"><p class="lede">这条流水线站在多位开源作者与研究者的工作之上。以下列出本项目直接调用、借鉴或集成的核心上游项目。</p></div>
+  </div>
+
+  <div class="credits-grid">
+    <div class="credit-item">
+      <div class="credit-head">
+        <a href="https://github.com/shitagaki-lab/see-through" target="_blank" rel="noopener">See-through · shitagaki-lab ↗</a>
+        <span class="credit-lic">APACHE-2.0</span>
+      </div>
+      <div class="credit-role">语义拆层 · LayerDiff 3D + 伪深度</div>
+      <p>Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu（SIGGRAPH · <a href="https://arxiv.org/abs/2602.03749" target="_blank" rel="noopener">arXiv:2602.03749</a>）。承担全自动单图二次元拆层与深度推理核心。</p>
+    </div>
+
+    <div class="credit-item">
+      <div class="credit-head">
+        <a href="https://github.com/rotejin/Keshin2D" target="_blank" rel="noopener">Keshin2D · @rotejin ↗</a>
+        <span class="credit-lic">MIT</span>
+      </div>
+      <div class="credit-role">Stage B 动画与物理参考 · 3D 头部 / 连续发束 / 关键帧眨眼</div>
+      <p>Stage B 浏览器实时舞台（<code>stage/k2d/</code>）的头部三轴模拟、多发束连续惯性物理与眼部变形设计深受 Keshin2D 启发并基于其理念以纯 WebGPU WGSL 重构，扩展了自动极端角安全包络、原画眼白/眼线保留与双目防斗鸡眼限幅。</p>
+    </div>
+
+    <div class="credit-item">
+      <div class="credit-head">
+        <a href="https://github.com/tsunehimatoi/psd2live" target="_blank" rel="noopener">PSD2Live · tsunehimatoi ↗</a>
+        <span class="credit-lic">GPL-3.0 / RUNTIME MIT</span>
+      </div>
+      <div class="credit-role">自动绑骨编译器 · .p2lrt WASM 运行时 · VTube Studio 导出</div>
+      <p>提供无头自动绑骨（MCP）、中立绑定 IR、Stage A WebAssembly 运行时（<code>p2l_runtime.wasm</code>）以及 VTube Studio <code>.moc3</code> 导出管线。</p>
+    </div>
+
+    <div class="credit-item">
+      <div class="credit-head">
+        <a href="https://github.com/ZhengPeng7/BiRefNet" target="_blank" rel="noopener">BiRefNet-HR · ZhengPeng7 ↗</a>
+        <span class="credit-lic">MIT</span>
+      </div>
+      <div class="credit-role">高精度发丝抠图 · BiRefNet_HR-matting</div>
+      <p>用于外部非透明底立绘的高分辨率 Alpha 抠图，保留细发丝与浅色布料的半透明边缘。</p>
+    </div>
+
+    <div class="credit-item">
+      <div class="credit-head">
+        <a href="https://github.com/xinntao/Real-ESRGAN" target="_blank" rel="noopener">Real-ESRGAN · xinntao ↗</a>
+        <span class="credit-lic">BSD-3-CLAUSE</span>
+      </div>
+      <div class="credit-role">2× 脸部拆层超分 · RealESRGAN_x4plus_anime_6B</div>
+      <p>在脸部局部 2 倍放大拆层通道中用于二次元超分锐化，保住眼睫毛、高光与耳饰细节。</p>
+    </div>
+
+    <div class="credit-item">
+      <div class="credit-head">
+        <a href="https://github.com/prs-eth/Marigold" target="_blank" rel="noopener">Marigold · prs-eth ↗</a>
+        <span class="credit-lic">APACHE-2.0</span>
+      </div>
+      <div class="credit-role">单目深度估计底座</div>
+      <p>See-through 深度排序分支所基于的扩散单目深度估计模型，用于在拆层后自动判定前后发与服饰叠层顺序。</p>
+    </div>
+
+    <div class="credit-item">
+      <div class="credit-head">
+        <a href="https://github.com/google-ai-edge/mediapipe" target="_blank" rel="noopener">MediaPipe Face Landmarker · Google ↗</a>
+        <span class="credit-lic">APACHE-2.0</span>
+      </div>
+      <div class="credit-role">浏览器端摄像头面捕 · @mediapipe/tasks-vision</div>
+      <p>提供纯本地 WASM 实时人脸关键点与 52 维 Blendshape 追踪，驱动舞台角色实时眨眼、转头与口型。</p>
+    </div>
+
+    <div class="credit-item">
+      <div class="credit-head">
+        <a href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">Live2D Forge · pengx17 ↗</a>
+        <span class="credit-lic">MIT</span>
+      </div>
+      <div class="credit-role">本工作流编排 · PSD 缝合 · 纯 WebGPU 舞台 · 27 道自动门禁</div>
+      <p>将上述能力整合为端到端自动化流水线、补绘规则库、纯 WebGPU 引擎与自动化视觉/物理回归门禁，已以 MIT 协议开源。</p>
+    </div>
+  </div>
+
+  <div class="credit-note">
+    <b>其他工具与声明：</b>PSD 解析合成基于 <code>psd-tools</code> / <code>pytoshop</code>；自动化视觉与物理回归基于 <code>Playwright</code> / <code>OpenCV</code> / <code>SciPy</code>；透明底原画、遮挡补绘与演示配音使用 OpenAI GPT Image 与 Google Gemini / Gemini TTS。本项目为独立开源项目，与 Live2D Inc. 无隶属或赞助关系，不包含亦不分发 Live2D Cubism SDK 专有组件（Live2D / Cubism 为 Live2D Inc. 商标）。
+  </div>
 </section>
 
 
