@@ -474,19 +474,21 @@ def extract_original_eye(orig_up, face_up, front_up, sclera_psd, iris_psd, uplas
     ea_in = cv2.erode(ea.astype(np.uint8), np.ones((5, 5), np.uint8))[ry0:ry1, rx0:rx1] > 0
     dist_r = np.hypot((xx_r - (x0 + px_l)) / rx_i, (yy_r - (y0 + py_l)) / ry_i)
     hair_r = hair_occ[ry0:ry1, rx0:rx1]
-    valid_r = face_in[ry0:ry1, rx0:rx1] & (~hair_r) & (~ea_in)
+    hair_r_closed = cv2.morphologyEx(hair_r.astype(np.uint8) * 255, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)) > 128
+    valid_r = face_in[ry0:ry1, rx0:rx1] & (~(hair_r | (hair_r_closed & (~ea_r)))) & (~ea_in)
     # Retain dark upper/outer eyelash & liner pixels that overlap the PSD sclera mask outside the iris,
     # plus neutral-black upper-lid eyeliner along the top rim so sliding the iris never reveals a circular bite.
     o_sat = ro.max(2) - ro.min(2)
     in_ea_dark = ea_r & (~hair_r) & (dist_r > 1.06) & (o_lum < scl_dark_thr)
-    top_rim_dark = ea_r & (~hair_r) & (yy_r <= (U_ext[None, :] + max(5.0, ch * 0.28))) & (o_lum < min(64.0, scl_dark_thr * 0.65)) & (o_sat < 28.0)
+    top_rim_depth = min(14.0, max(5.0, ch * 0.14))
+    top_rim_dark = ea_r & (~hair_r) & (yy_r <= (U_ext[None, :] + top_rim_depth)) & (dist_r > 0.86) & (o_lum < min(64.0, scl_dark_thr * 0.65)) & (o_sat < 28.0)
     ea_dark_a = np.clip((scl_dark_thr - o_lum) / 36.0, 0.0, 1.0)
 
-    lash_h_up = max(14.0, ch * 0.38)
+    lash_h_up = min(26.0, max(12.0, ch * 0.22))
     h_pad = max(28.0, cw * 0.36)
     upper_zone = valid_r & (yy_r <= (mid_ext[None, :] + 3.0)) & (yy_r >= (U_ext[None, :] - lash_h_up))
     h_feather = np.clip((xx_r - (xa - h_pad)) / 6.0, 0.0, 1.0) * np.clip(((xb + h_pad) - xx_r) / 6.0, 0.0, 1.0)
-    up_alpha = np.where(upper_zone, np.clip((dark_diff - 10.0) / 48.0, 0.0, 1.0) * h_feather, 0.0)
+    up_alpha = np.where(upper_zone, np.clip((dark_diff - 26.0) / 42.0, 0.0, 1.0) * h_feather, 0.0)
     up_alpha = np.maximum(up_alpha, np.where((in_ea_dark | top_rim_dark) & (yy_r <= mid_ext[None, :] + 2.5), ea_dark_a, 0.0))
 
     up_cc_m = (up_alpha > 0.12).astype(np.uint8)
@@ -505,10 +507,35 @@ def extract_original_eye(orig_up, face_up, front_up, sclera_psd, iris_psd, uplas
     if uplash_psd is not None:
         ps_crop = uplash_psd[ry0:ry1, rx0:rx1]
         ps_a = ps_crop[..., 3].astype(np.float32) / 255.0
+        ps_rgb = ps_crop[..., :3].astype(np.float32)
+        ps_not_pink = (ps_rgb.mean(axis=-1) < 130.0) & ((ps_rgb[..., 0] - ps_rgb[..., 2]) < 34.0)
         occ_r = cv2.dilate(hair_r.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-        fill_zone = occ_r & (dist_r > 1.06) & (ps_a > 0.08)
-        up_rgb = np.where(fill_zone[..., None] & (ps_a > up_alpha)[..., None], ps_crop[..., :3].astype(np.float32), up_rgb)
+        fill_zone = occ_r & (dist_r > 1.06) & (ps_a > 0.08) & ps_not_pink
+        up_rgb = np.where(fill_zone[..., None] & (ps_a > up_alpha)[..., None], ps_rgb, up_rgb)
         up_alpha = np.where(fill_zone, np.maximum(up_alpha, ps_a), up_alpha)
+
+    up_cc2 = (up_alpha > 0.14).astype(np.uint8)
+    n_u2, lab_u2, st_u2, cen_u2 = cv2.connectedComponentsWithStats(up_cc2, connectivity=8)
+    if n_u2 > 2:
+        main_u = max(range(1, n_u2), key=lambda kk: int(st_u2[kk, 4]))
+        main_y0 = int(st_u2[main_u, 1])
+        keep_u2 = (lab_u2 == main_u).astype(np.uint8)
+        for kk in range(1, n_u2):
+            if kk == main_u:
+                continue
+            xk0 = int(st_u2[kk, 0])
+            wk = int(st_u2[kk, 2])
+            hk = int(st_u2[kk, 3])
+            yk0 = int(st_u2[kk, 1])
+            yk1 = yk0 + hk
+            cx_k = rx0 + xk0 + 0.5 * wk
+            if hk > 2.0 * max(1, wk) and (cx_k < xa - 4.0 or cx_k > xb + 18.0):
+                continue
+            if yk1 < main_y0 + 8 and int(st_u2[kk, 4]) < 60:
+                continue
+            if yk1 >= main_y0 + 2 and int(st_u2[kk, 4]) >= 18:
+                keep_u2[lab_u2 == kk] = 1
+        up_alpha = np.where(cv2.dilate(keep_u2, np.ones((5, 5), np.uint8)) > 0, up_alpha, 0.0)
 
     up_rgba_r[..., :3] = np.clip(up_rgb, 0, 255).astype(np.uint8)
     up_rgba_r[..., 3] = np.clip(up_alpha * 255.0, 0, 255).astype(np.uint8)
@@ -526,22 +553,32 @@ def extract_original_eye(orig_up, face_up, front_up, sclera_psd, iris_psd, uplas
     lower_lash_full[ry0:ry1, rx0:rx1] = lo_rgba_r
 
     lid_skin = np.zeros((rh, rw, 4), dtype=np.uint8)
-    lid_top = max(14.0, ch * 0.32)
-    lid_zone = (yy_r >= (U_ext[None, :] - lid_top)) & (yy_r <= (U_ext[None, :] + 5.0)) & (xx_r >= xa - 10) & (xx_r <= xb + 10) & face_in[ry0:ry1, rx0:rx1]
+    lid_top = max(14.0, ch * 0.30)
+    lid_zone = (yy_r >= (U_ext[None, :] - lid_top)) & (yy_r <= (U_ext[None, :] + 5.0)) & (xx_r >= xa - 5) & (xx_r <= xb + 5) & face_in[ry0:ry1, rx0:rx1]
     t_top = np.clip((yy_r - (U_ext[None, :] - lid_top)) / 7.0, 0.0, 1.0)
     t_bot = np.clip(((U_ext[None, :] + 5.0) - yy_r) / 4.0, 0.0, 1.0)
-    t_x = np.clip((xx_r - (xa - 10.0)) / 7.0, 0.0, 1.0) * np.clip(((xb + 10.0) - xx_r) / 7.0, 0.0, 1.0)
+    t_x = np.clip((xx_r - (xa - 5.0)) / 6.0, 0.0, 1.0) * np.clip(((xb + 5.0) - xx_r) / 6.0, 0.0, 1.0)
     ls_a = np.where(lid_zone, t_top * t_bot * t_x, 0.0)
-    shadow_edge = 1.0 - 0.04 * np.clip(1.0 - np.abs(yy_r - U_ext[None, :]) / 4.5, 0.0, 1.0)
+    shadow_edge = 1.0 - 0.03 * np.clip(1.0 - np.abs(yy_r - U_ext[None, :]) / 4.5, 0.0, 1.0)
+    upper_band = lid_zone & (~hair_r)
+    cheek_band = (yy_r >= (L_ext[None, :] + 6.0)) & (yy_r <= (L_ext[None, :] + max(24.0, ch * 0.55))) & (xx_r >= xa) & (xx_r <= xb) & face_in[ry0:ry1, rx0:rx1] & (~hair_r)
     lid_rf = rf.copy()
     if int(lid_zone.sum()) >= 40:
-        lz_rgb = rf[lid_zone]
-        lz_lum = lz_rgb.mean(axis=-1)
-        clean_sel = lz_lum >= float(np.percentile(lz_lum, 65))
-        lid_med = np.median(lz_rgb[clean_sel], axis=0) if np.any(clean_sel) else np.median(lz_rgb, axis=0)
-        ghost_w = np.clip((float(lid_med.mean()) - 14.0 - rf.mean(axis=-1)) / 24.0, 0.0, 1.0)
+        ref_rgb = rf[upper_band] if int(upper_band.sum()) >= 40 else (rf[cheek_band] if int(cheek_band.sum()) >= 40 else rf[lid_zone])
+        ref_lum = ref_rgb.mean(axis=-1)
+        clean_sel = ref_lum >= float(np.percentile(ref_lum, 60))
+        lid_med = np.median(ref_rgb[clean_sel], axis=0) if np.any(clean_sel) else np.median(ref_rgb, axis=0)
+        cheek_med = np.median(rf[cheek_band], axis=0) if int(cheek_band.sum()) >= 40 else lid_med
+        ghost_w = np.clip((float(lid_med.mean()) - 28.0 - rf.mean(axis=-1)) / 24.0, 0.0, 1.0)
         ghost_w = cv2.GaussianBlur(ghost_w.astype(np.float32), (0, 0), 2.5)
-        lid_rf = rf * (1.0 - ghost_w[..., None]) + lid_med[None, None, :] * ghost_w[..., None]
+        lid_clean = rf * (1.0 - ghost_w[..., None]) + lid_med[None, None, :] * ghost_w[..., None]
+        src_w = (face_in[ry0:ry1, rx0:rx1] & (~hair_r)).astype(np.float32)
+        sig_l = max(6.0, cw * 0.08)
+        den_l = cv2.GaussianBlur(src_w, (0, 0), sig_l) + 1e-3
+        lid_sm = np.empty_like(lid_clean)
+        for c_i in range(3):
+            lid_sm[..., c_i] = (cv2.GaussianBlur(lid_clean[..., c_i] * src_w, (0, 0), sig_l) + lid_med[c_i] * 1e-3) / den_l
+        lid_rf = lid_sm * 0.62 + cheek_med[None, None, :] * 0.38
     lid_skin[..., :3] = np.clip(lid_rf * shadow_edge[..., None], 0, 255).astype(np.uint8)
     lid_skin[..., 3] = np.clip(ls_a * 255.0, 0, 255).astype(np.uint8)
     lid_skin_full = np.zeros((H, W, 4), dtype=np.uint8)
@@ -961,6 +998,42 @@ def build_character(char_name):
         return entry
 
     hair_clumps = {}
+    if "頭飾リボン" in raw_layers:
+        rib_up = get_up("頭飾リボン")
+        ra = (rib_up[..., 3] > 16).astype(np.uint8)
+        n_rc, lbl_rc, st_rc, cen_rc = cv2.connectedComponentsWithStats(ra, connectivity=8)
+        rib_parts = []
+        for k_rc in range(1, n_rc):
+            if int(st_rc[k_rc, cv2.CC_STAT_AREA]) < 400:
+                continue
+            rm = lbl_rc == k_rc
+            rys, rxs = np.where(rm)
+            y0_r, y1_r = float(rys.min()), float(rys.max())
+            rh_r = max(1.0, y1_r - y0_r)
+            top_sel = rys <= (y0_r + 0.22 * rh_r)
+            bot_sel = rys >= (y1_r - 0.14 * rh_r)
+            rx_r = float(rxs[top_sel].mean()) if np.any(top_sel) else float(cen_rc[k_rc, 0])
+            ry_r = float(rys[top_sel].mean()) if np.any(top_sel) else y0_r
+            tx_r = float(rxs[bot_sel].mean()) if np.any(bot_sel) else float(cen_rc[k_rc, 0])
+            ty_r = float(rys[bot_sel].mean()) if np.any(bot_sel) else y1_r
+            part_rgba = np.zeros_like(rib_up)
+            part_rgba[rm] = rib_up[rm]
+            rib_parts.append((float(cen_rc[k_rc, 0]), part_rgba, [round(rx_r, 1), round(ry_r, 1)], [round(tx_r, 1), round(ty_r, 1)]))
+        rib_parts.sort(key=lambda t: t[0])
+        if rib_parts:
+            for idx_r, (cx_r, part_rgba, r_pt, t_pt) in enumerate(rib_parts):
+                r_nm = f"頭飾リボン{'R' if cx_r < HX else 'L'}" if len(rib_parts) <= 2 else f"頭飾リボン_{idx_r}"
+                if r_nm in hair_clumps:
+                    r_nm = f"頭飾リボン_{idx_r}"
+                add_layer(r_nm, "後ろ髪", part_rgba)
+                hair_clumps[r_nm] = {
+                    "g": "back",
+                    "root": r_pt,
+                    "tip": t_pt,
+                    "groupId": "back_L" if cx_r < HX else "back_R",
+                }
+        else:
+            add_layer("頭飾リボン", "後ろ髪", rib_up)
     add_layer("後頭部", "後ろ髪", back_under)
     for lobe_nm, lobe_up, subs in back_fields:
         add_layer(lobe_nm, "後ろ髪", lobe_up)
@@ -971,10 +1044,12 @@ def build_character(char_name):
                 st["groupId"] = c["group_id"]
             strands.append(st)
         hair_clumps[lobe_nm] = {"g": "back", "field": True, "strands": strands}
+    if "頭飾_後" in raw_layers:
+        add_layer("頭飾_後", "頭/ピン留め", get_up("頭飾_後"))
 
     # Body layers in exact PSD z-order (world space), including 2-bone FK arm splits & optional cloth/tail physics.
-    waist_y = int(y1_f + 0.45 * (H - y1_f))
-    body_set = {"首", "下装", "上衣", "腕", "腕2", "上衣2", "領飾", "外套後擺", "外套前襟", "尻尾"}
+    waist_y = min(H - 60, int(y1_f + 0.72 * (H - y1_f)))
+    body_set = {"首", "下装", "上衣_後", "上衣", "腕", "腕2", "上衣2", "領飾", "外套後擺", "外套前襟", "尻尾"}
     body_names = [nm for nm in order if nm in body_set or "ribbon" in nm.lower()]
     physics_specs = []
     limbs_arms = []
@@ -1289,7 +1364,7 @@ def build_character(char_name):
     # pin each localized clip directly to its own 3D skull surface anchor (never a distant clump tip!),
     # and deform full-width headbands/headdresses smoothly across the 3D skull shell.
     rigid_pins = {}
-    for acc_nm in [nm for nm in order if "頭飾" in nm]:
+    for acc_nm in [nm for nm in order if "頭飾" in nm and nm not in ("頭飾_後", "頭飾リボン")]:
         acc_up = get_up(acc_nm)
         aa = (acc_up[..., 3] > 20).astype(np.uint8)
         n_cc, lbl_cc, st_cc, cen_cc = cv2.connectedComponentsWithStats(aa, connectivity=8)
@@ -1385,7 +1460,7 @@ def build_character(char_name):
         "eyeTune": {"puru": 0.45, "lens": 0.5, "shimmer": 0.45, "gazeBounce": 0.75},
         "browAmp": 8,
         "hairWrap": 0.55 if not any_twintail else 0.28,
-        "hairRigid": ["前髪下地", "後頭部"],
+        "hairRigid": ["前髪下地", "後頭部", "頭飾リボン"],
         "hairClumps": hair_clumps,
         "rigidPins": rigid_pins,
         "physics": physics_specs,

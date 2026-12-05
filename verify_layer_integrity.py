@@ -1322,6 +1322,16 @@ def check_headwear_midline_split(cid: str, layers: dict[str, np.ndarray], audit:
     return {"seam_px": seam_px, "ok": seam_px == 0}
 
 
+def check_garment_hair_sandwich(order: list[str]) -> dict:
+    bh_idxs = [i for i, nm in enumerate(order) if nm.startswith("後髪")]
+    if not bh_idxs:
+        return {"below_bh": [], "ok": True}
+    bh_top = max(bh_idxs)
+    torso_layers = {"上衣", "上衣_後", "上衣2", "下装", "領飾"}
+    below = [nm for i, nm in enumerate(order) if nm in torso_layers and i < bh_top]
+    return {"below_bh": below, "ok": len(below) == 0}
+
+
 def run(cid: str, psd_path: Path, audit: Path) -> dict:
     layers, order = load_layers(psd_path)
     res = {
@@ -1352,6 +1362,7 @@ def run(cid: str, psd_path: Path, audit: Path) -> dict:
         "arm_underlay_seam": check_arm_underlay_seam(cid, layers, audit),
         "tw_neck_ghost": check_topwear_neck_ghost(cid, layers, order, audit),
         "hw_midline_split": check_headwear_midline_split(cid, layers, audit),
+        "garment_z_order": check_garment_hair_sandwich(order),
     }
     res["ok"] = all(v.get("ok", True) for v in res.values() if isinstance(v, dict))
     return res
@@ -1393,7 +1404,8 @@ def main() -> int:
               f"orig_fid={r['orig_rest_fidelity'].get('cc45')}/{r['orig_rest_fidelity'].get('hole')}  "
               f"arm_seam={r['arm_underlay_seam'].get('trench_a2')}/{r['arm_underlay_seam'].get('trench_fused')}/{r['arm_underlay_seam'].get('dark_stitch')}  "
               f"neck_ghost={r['tw_neck_ghost'].get('smudge_px')}/{r['tw_neck_ghost'].get('kept_bc_px')}  "
-              f"hw_split={r['hw_midline_split'].get('seam_px')}", flush=True)
+              f"hw_split={r['hw_midline_split'].get('seam_px')}  "
+              f"z_sand={len(r['garment_z_order'].get('below_bh', []))}", flush=True)
     Path(args.out_json).write_text(json.dumps(report, ensure_ascii=False, indent=2), "utf-8")
     return 0 if all(r["ok"] for r in report.values()) else 1
 

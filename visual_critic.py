@@ -231,6 +231,7 @@ def _call_claude_json(prompt: str, image_paths: List[Path], schema: Dict[str, An
             "Read",
             "--add-dir",
             str(td_p),
+            "--",
             full_prompt,
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)

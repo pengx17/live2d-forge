@@ -467,9 +467,9 @@ def soften_face_eye_ghosts(
             clean_skin = np.median(out[face_solid, :3].astype(np.float32), axis=0) if np.any(face_solid) else np.array([235.0, 224.0, 215.0])
         clean_lum = float(clean_skin.mean())
 
-        pad_x = max(6, int(bw * 0.10))
-        pad_y_top = max(4, int(bh * 0.16))
-        pad_y_bot = max(4, int(bh * 0.14))
+        pad_x = max(16, int(bw * 0.28))
+        pad_y_top = max(20, int(bh * 0.55))
+        pad_y_bot = max(14, int(bh * 0.25))
         rx0, ry0 = max(0, x0 - pad_x), max(0, y0 - pad_y_top)
         rx1, ry1 = min(w, x1 + pad_x), min(h, y1 + pad_y_bot)
         roi = out[ry0:ry1, rx0:rx1, :3].astype(np.float32)
@@ -477,23 +477,46 @@ def soften_face_eye_ghosts(
             continue
         blurred = cv2.bilateralFilter(roi.astype(np.uint8), d=11, sigmaColor=30, sigmaSpace=14).astype(np.float32)
         rh, rw = ry1 - ry0, rx1 - rx0
+        yy_r, xx_r = np.mgrid[0:rh, 0:rw].astype(np.float32)
+        b_fade = np.minimum(
+            np.minimum(np.clip(xx_r / 8.0, 0.0, 1.0), np.clip((rw - 1.0 - xx_r) / 8.0, 0.0, 1.0)),
+            np.minimum(np.clip(yy_r / 8.0, 0.0, 1.0), np.clip((rh - 1.0 - yy_r) / 8.0, 0.0, 1.0)),
+        )
         if sclera_mask is not None and np.any(sclera_mask[ry0:ry1, rx0:rx1]):
             sm_roi = sclera_mask[ry0:ry1, rx0:rx1].astype(np.uint8) * 255
             sm_dil = cv2.dilate(sm_roi, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 5)), iterations=1)
-            ell = np.clip(cv2.GaussianBlur(sm_dil.astype(np.float32) / 255.0, (7, 7), 1.8) * 1.15, 0.0, 1.0)
+            ell = np.clip(cv2.GaussianBlur(sm_dil.astype(np.float32) / 255.0, (9, 9), 2.4) * 1.15, 0.0, 1.0)
         else:
-            yy, xx = np.mgrid[0:rh, 0:rw].astype(np.float32)
-            dist = ((xx - rw * 0.5) / max(rw * 0.46, 1.0)) ** 2 + ((yy - rh * 0.52) / max(rh * 0.44, 1.0)) ** 2
-            ell = np.clip(1.0 - dist, 0.0, 1.0) ** 1.15
+            dist = ((xx_r - rw * 0.5) / max(rw * 0.42, 1.0)) ** 2 + ((yy_r - rh * 0.52) / max(rh * 0.40, 1.0)) ** 2
+            ell = np.clip(1.0 - dist, 0.0, 1.0) ** 1.25
         roi_lum = roi.mean(axis=-1)
-        if upper_lash_mask is not None and np.any(upper_lash_mask[ry0:ry1, rx0:rx1]):
-            ul_roi = cv2.dilate(upper_lash_mask[ry0:ry1, rx0:rx1].astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
-            ul_soft = np.clip(cv2.GaussianBlur(ul_roi.astype(np.float32) / 255.0, (7, 7), 1.8) * 1.15, 0.0, 1.0)
-            dark_ul = np.clip((clean_lum - 32.0 - roi_lum) / 30.0, 0.0, 1.0)
+        f_sub_b = out[ry0:ry1, rx0:rx1, 3] > 160
+        ul_mask_r = (
+            cv2.dilate(upper_lash_mask[ry0:ry1, rx0:rx1].astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 128
+            if (upper_lash_mask is not None and np.any(upper_lash_mask[ry0:ry1, rx0:rx1]))
+            else np.zeros((rh, rw), dtype=bool)
+        )
+        sc_mask_r = (
+            cv2.dilate(sclera_mask[ry0:ry1, rx0:rx1].astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 7))) > 128
+            if (sclera_mask is not None and np.any(sclera_mask[ry0:ry1, rx0:rx1]))
+            else np.zeros((rh, rw), dtype=bool)
+        )
+        clean_src = f_sub_b & (~sc_mask_r) & (~ul_mask_r) & (roi_lum >= clean_lum - 72.0)
+        src_w = clean_src.astype(np.float32)
+        den_loc = cv2.GaussianBlur(src_w, (0, 0), 14.0) + 1e-3
+        local_skin = np.empty_like(roi)
+        for ch in range(3):
+            local_skin[:, :, ch] = (cv2.GaussianBlur(roi[:, :, ch] * src_w, (0, 0), 14.0) + clean_skin[ch] * 1e-3) / den_loc
+        local_lum = local_skin.mean(axis=-1)
+        target_skin = local_skin * (1.0 - 0.55 * ell[:, :, None]) + clean_skin[None, None, :] * (0.55 * ell[:, :, None])
+        if np.any(ul_mask_r):
+            ul_soft = np.clip(cv2.GaussianBlur(ul_mask_r.astype(np.float32), (9, 9), 2.4) * 1.15, 0.0, 1.0)
+            dark_ul = np.clip((local_lum - 18.0 - roi_lum) / 26.0, 0.0, 1.0)
             ell = np.maximum(ell, ul_soft * dark_ul)
-        darkness = np.clip((clean_lum - 8.0 - roi_lum) / 26.0, 0.0, 1.0)
+        ell = ell * b_fade
+        darkness = np.clip((local_lum - 8.0 - roi_lum) / 26.0, 0.0, 1.0)
         w_skin = ell * np.clip(0.35 + 0.62 * darkness, 0.0, 0.94)
-        blended = blurred * (1.0 - w_skin[:, :, None]) + clean_skin[None, None, :] * w_skin[:, :, None]
+        blended = blurred * (1.0 - w_skin[:, :, None]) + target_skin * w_skin[:, :, None]
         f_sub = (out[ry0:ry1, rx0:rx1, 3] > 120).astype(np.float32)
         w_tot = ell * f_sub
         out[ry0:ry1, rx0:rx1, :3] = np.clip(

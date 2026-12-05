@@ -301,11 +301,23 @@ def stage1_load_dualscale(st: BuildState) -> None:
         h_hw = get_head("headwear", bleed=True, min_px=80)
         if h_hw is not None and opaque_count(L["headwear"]) >= 80:
             hw_m1 = L["headwear"][:, :, 3] > 30
+            hw_m2 = h_hw[:, :, 3] > 30
             in_box_m = np.zeros((H, W), dtype=bool)
             in_box_m[max(0, hy0) : min(H, hy1), max(0, hx0) : min(W, hx1)] = True
-            if float((hw_m1 & in_box_m).sum()) / max(int(hw_m1.sum()), 1) >= 0.95:
+            hw_iou = float((hw_m1 & hw_m2).sum()) / max(int((hw_m1 | hw_m2).sum()), 1)
+            hw_ok = float((hw_m1 & in_box_m).sum()) / max(int(hw_m1.sum()), 1) >= 0.95 and hw_iou >= 0.45
+            if hw_ok and int((hw_m2 & (st.orig[:, :, 3] > 120)).sum()) >= 80:
+                vis1 = hw_m1 & (st.orig[:, :, 3] > 120)
+                vis2 = hw_m2 & (st.orig[:, :, 3] > 120)
+                d1 = float(np.median(np.linalg.norm(L["headwear"][vis1, :3].astype(np.float32) - st.orig[vis1, :3].astype(np.float32), axis=-1))) if np.any(vis1) else 999.0
+                d2 = float(np.median(np.linalg.norm(h_hw[vis2, :3].astype(np.float32) - st.orig[vis2, :3].astype(np.float32), axis=-1)))
+                if d2 > d1 + 14.0:
+                    hw_ok = False
+            if hw_ok:
                 L["headwear"] = h_hw
                 st.dual_scale_upgraded.append("headwear")
+            else:
+                print(f"  [dual_scale] rejected hallucinated 2x headwear (iou={hw_iou:.2f}, 1x_px={int(hw_m1.sum())}, 2x_px={int(hw_m2.sum())})")
 
         h_fh = get_head("front hair", bleed=True, min_px=200)
         if h_fh is not None:
@@ -934,9 +946,11 @@ def stage2_split_anatomy(st: BuildState) -> None:
                 & ((d_nk_ab + 3.0) < d_tw_ab)
                 & (d_tw_nk_ab > 5.5)
                 & (d_neck < 75.0)
+                & (d_top > 20.0)
+                & (d_neck < (d_top + 4.0))
             )
             orig_clearly_neck = ov_nt & is_cloth_tw & (
-                (((d_neck + 16.0) < d_top) & (d_top > 24.0))
+                (((d_neck + 16.0) < d_top) & ((d_top > 36.0) | ((d_top > 24.0) & (d_tw_nk > 48.0))))
                 | orig_is_neck_chroma
             )
             # Only guard thick dark standing collar walls that orig actually confirms as visible front cloth (or under front_hair),
@@ -996,7 +1010,18 @@ def stage2_split_anatomy(st: BuildState) -> None:
         # Strictly skip cloth/cream/colored shirt collars (`is_cloth_tw`) and their crisp dark ink necklines!
         tw_a_m = L["topwear"][:, :, 3] > 20
         nk_a_m = L["neck"][:, :, 3] > 160
+        f_ys_sk = np.where(L["face"][:, :, 3] > 180)[0]
+        if len(f_ys_sk) > 40:
+            fy0_sk, fy1_sk = int(f_ys_sk.min()), int(f_ys_sk.max())
+            chin_sk = (L["face"][:, :, 3] > 200) & (np.arange(H)[:, None] >= int(fy0_sk + 0.65 * (fy1_sk - fy0_sk))) & (np.arange(H)[:, None] <= int(fy1_sk - 4))
+            face_skin_ref = np.percentile(L["face"][chin_sk, :3].astype(np.float32), 60, axis=0) if int(chin_sk.sum()) >= 40 else np.median(L["face"][L["face"][:, :, 3] > 200, :3].astype(np.float32), axis=0)
+        else:
+            face_skin_ref = None
         ov_skin = tw_a_m & nk_a_m & (L["face"][:, :, 3] < 30) & (~top_owns) & (~is_cloth_tw)
+        if face_skin_ref is not None and np.any(ov_skin):
+            d_tw_fskin = np.linalg.norm(L["topwear"][:, :, :3].astype(np.float32) - face_skin_ref[None, None, :], axis=-1)
+            d_tw_orig_sk = np.linalg.norm(orig[:, :, :3].astype(np.float32) - L["topwear"][:, :, :3].astype(np.float32), axis=-1)
+            ov_skin &= (d_tw_fskin < 34.0) & (~((d_tw_orig_sk < 24.0) & (d_tw_fskin > 18.0)))
         if ov_skin.sum() > 40:
             dist_tw = cv2.distanceTransform(tw_a_m.astype(np.uint8), cv2.DIST_L2, 5)
             tw_rgb = L["topwear"][:, :, :3].astype(np.float32)
@@ -1778,8 +1803,9 @@ def stage3_resolve_overlaps_and_pigment(st: BuildState) -> None:
                     st.hygiene["back_hair_foreign_carved_px"] = int((fc_u8 > 128).sum())
                     print(f"  [back_hair] carved {int((fc_u8 > 128).sum())}px of bright foreign cape bleed out of back_hair")
     L["back_hair"] = restore_orig_pigment(L["back_hair"], orig, fg_all_post, direct_blend=0.92, lab_shift=True, occ_k=7, solid_alpha=80, reject_interior_foreign=True)
+    L["headwear_back"] = np.zeros((H, W, 4), dtype=np.uint8)
     fh_u_hw = L["bangs"].copy()
-    for sl_h in (L["side_L"], L["side_R"], L["back_hair"]):
+    for sl_h in (L["side_L"], L["side_R"]):
         m_sh = sl_h[:, :, 3] > fh_u_hw[:, :, 3]
         fh_u_hw[m_sh] = sl_h[m_sh]
     orig_f_hw = orig[:, :, :3].astype(np.float32)
@@ -1788,9 +1814,6 @@ def stage3_resolve_overlaps_and_pigment(st: BuildState) -> None:
         if opaque_count(L[k], 20) > 40:
             ov_hf = (L[k][:, :, 3] > 10) & (fh_u_hw[:, :, 3] > 50) & (orig[:, :, 3] > 120)
             d_hd_hw = np.linalg.norm(orig_f_hw - L[k][:, :, :3].astype(np.float32), axis=-1)
-            # Carve ONLY contiguous headwear regions truly occluded behind hair (`front_hair` or `back_hair`) in `orig`
-            # where `orig` clearly matches hair (`d_fh_hw + 22 < d_hd_hw`, `d_hd_hw > 48`), cleanly removing rear
-            # translucent headset/clip legs while strictly protecting foreground gold clips & gems (`d_hd_hw < 35`)!
             hw_carve_raw = ov_hf & (d_fh_hw < 80.0) & (d_hd_hw > 48.0) & ((d_fh_hw + 22.0) < d_hd_hw)
             hw_carve = np.zeros_like(hw_carve_raw)
             if int(hw_carve_raw.sum()) >= 45:
@@ -1805,18 +1828,55 @@ def stage3_resolve_overlaps_and_pigment(st: BuildState) -> None:
                     if int(hc_st[khc, cv2.CC_STAT_AREA]) >= 45:
                         seed_hc |= (hc_lbl == khc)
                 if np.any(seed_hc):
-                    # Grow confirmed occluded rear bars back into their connected `hw_carve_raw` pixels
                     seed_dil = cv2.dilate(seed_hc.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))) > 128
                     hw_carve = hw_carve_raw & seed_dil
-            if int(hw_carve.sum()) >= 45:
-                hw_carve_d = (
-                    cv2.dilate(hw_carve.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))) > 128
-                ) & (fh_u_hw[:, :, 3] > 80) & ((d_fh_hw + 14.0) < d_hd_hw)
-                c_soft = cv2.GaussianBlur(hw_carve_d.astype(np.float32), (5, 5), 1.0)
-                c_soft = np.where(hw_carve | hw_carve_d, 1.0, c_soft)
-                L[k][:, :, 3] = np.clip(L[k][:, :, 3].astype(np.float32) * (1.0 - c_soft), 0, 255).astype(np.uint8)
-                L[k][L[k][:, :, 3] < 6] = 0
-            L[k] = restore_orig_pigment(L[k], orig, hw_carve, direct_blend=0.92, lab_shift=True, occ_k=2, solid_alpha=100)
+            if k == "headwear" and int(hw_carve.sum()) >= 350 and opaque_count(L[k], 20) >= 25000 and opaque_count(L["headwear_L"], 20) < 40 and opaque_count(L["headwear_R"], 20) < 40:
+                hw_orig_full = restore_orig_pigment(L[k], orig, (fh_u_hw[:, :, 3] > 40), direct_blend=0.94, lab_shift=True, occ_k=3, solid_alpha=90)
+                fg_hw_seed = ov_hf & (d_fh_hw > 42.0) & ((d_hd_hw + 12.0) < d_fh_hw) & (d_hd_hw < 130.0)
+                fg_hw_open = cv2.morphologyEx(fg_hw_seed.astype(np.uint8) * 255, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 128
+                n_fh_c, fh_c_lbl, fh_c_st, _ = cv2.connectedComponentsWithStats(fg_hw_open.astype(np.uint8), connectivity=8)
+                fg_hw_keep = np.zeros((H, W), dtype=bool)
+                for kfg in range(1, n_fh_c):
+                    if int(fh_c_st[kfg, cv2.CC_STAT_AREA]) >= 120:
+                        fg_hw_keep |= (fh_c_lbl == kfg)
+                if np.any(fg_hw_keep):
+                    fg_grow = (
+                        (cv2.dilate(fg_hw_keep.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (37, 37))) > 128)
+                        & (L[k][:, :, 3] > 15)
+                        & (~hw_carve)
+                        & ((~ov_hf) | (d_fh_hw > 34.0))
+                    )
+                    fg_grow = cv2.morphologyEx(fg_grow.astype(np.uint8) * 255, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))) > 128
+                    fg_grow &= (L[k][:, :, 3] > 15) & (~hw_carve)
+                    fg_soft = cv2.GaussianBlur(fg_grow.astype(np.float32), (7, 7), 1.6)
+                    fg_orig = restore_orig_pigment(L[k], orig, hw_carve, direct_blend=0.96, lab_shift=True, occ_k=2, solid_alpha=90)
+                    fg_arr = fg_orig.copy()
+                    fg_arr[:, :, 3] = np.clip(fg_arr[:, :, 3].astype(np.float32) * fg_soft, 0, 255).astype(np.uint8)
+                    fg_arr[fg_arr[:, :, 3] < 8] = 0
+                    L[k] = clean_fringe_bleed(fg_arr)
+                else:
+                    L[k] = np.zeros_like(L[k])
+                L["headwear_back"] = clean_fringe_bleed(hw_orig_full)
+                bh_out_crown = (L["back_hair"][:, :, 3] > 10) & (orig[:, :, 3] < 20) & (
+                    cv2.dilate((L["headwear_back"][:, :, 3] > 20).astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))) > 128
+                )
+                if np.any(bh_out_crown):
+                    bh_cut = cv2.GaussianBlur(bh_out_crown.astype(np.float32), (5, 5), 1.2)
+                    L["back_hair"][:, :, 3] = np.clip(L["back_hair"][:, :, 3].astype(np.float32) * (1.0 - bh_cut), 0, 255).astype(np.uint8)
+                    L["back_hair"][L["back_hair"][:, :, 3] < 6] = 0
+                st.hygiene["headwear_split_back_px"] = int((L["headwear_back"][:, :, 3] > 20).sum())
+                st.hygiene["headwear_split_front_px"] = int((L[k][:, :, 3] > 20).sum())
+                print(f"  [headwear_split] bonnet/crown -> headwear_back ({st.hygiene['headwear_split_back_px']}px), foreground horns/clips -> headwear ({st.hygiene['headwear_split_front_px']}px)")
+            else:
+                if int(hw_carve.sum()) >= 45:
+                    hw_carve_d = (
+                        cv2.dilate(hw_carve.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))) > 128
+                    ) & (fh_u_hw[:, :, 3] > 80) & ((d_fh_hw + 14.0) < d_hd_hw)
+                    c_soft = cv2.GaussianBlur(hw_carve_d.astype(np.float32), (5, 5), 1.0)
+                    c_soft = np.where(hw_carve | hw_carve_d, 1.0, c_soft)
+                    L[k][:, :, 3] = np.clip(L[k][:, :, 3].astype(np.float32) * (1.0 - c_soft), 0, 255).astype(np.uint8)
+                    L[k][L[k][:, :, 3] < 6] = 0
+                L[k] = restore_orig_pigment(L[k], orig, hw_carve, direct_blend=0.92, lab_shift=True, occ_k=2, solid_alpha=100)
         else:
             L[k] = restore_orig_pigment(L[k], orig, np.zeros((H, W), dtype=bool), direct_blend=0.92, lab_shift=True, occ_k=0, solid_alpha=100)
 
@@ -1846,6 +1906,7 @@ def stage3_resolve_overlaps_and_pigment(st: BuildState) -> None:
     # onto a DEDICATED `back_cape` layer placed strictly BEHIND `後髪` / `下装` / `上衣` / `腕` so hair curls,
     # skirt pleats, and swinging arms glide cleanly IN FRONT OF the cape with zero clipping or holes!
     L["back_cape"] = np.zeros((H, W, 4), dtype=np.uint8)
+    L["head_ribbon_back"] = np.zeros((H, W, 4), dtype=np.uint8)
     st.hygiene["back_cape_mode"] = "none"
     st.hygiene["unclaimed_orig_before_cape_px"] = 0
     if st.orig_has_alpha and st.tail_png is None and opaque_count(L["topwear"]) > 200:
@@ -1853,33 +1914,173 @@ def stage3_resolve_overlaps_and_pigment(st: BuildState) -> None:
             L["topwear"], L["real_bottom"], L["handwear"], L["arm_L"], L["arm_R"],
             L["coat_back"], L["coat_front"], L["chest_bow_ribbon"], L["waist_bow_ribbon"],
             L["back_hair"], L["bangs"], L["side_L"], L["side_R"], L["face"], L["neck"],
-            L["jabot"], L["neckwear"], L["headwear"], L["headwear_L"], L["headwear_R"],
+            L["jabot"], L["neckwear"], L["headwear"], L["headwear_L"], L["headwear_R"], L["headwear_back"],
             L["ears"], L["earwear"],
         ]
         covered = _union_alpha(cov_list, 25)
+        tw_ys_r, tw_xs_r = np.where(L["topwear"][:, :, 3] > 60)
+        tw_y0_r = int(tw_ys_r.min()) if len(tw_ys_r) else int(H * 0.6)
+        tw_y1_r = int(tw_ys_r.max()) if len(tw_ys_r) else H
+        tw_x0_r, tw_x1_r = (int(tw_xs_r.min()), int(tw_xs_r.max())) if len(tw_xs_r) else (0, W)
+        tw_w_r = max(1, tw_x1_r - tw_x0_r)
+        tw_cx_r = 0.5 * (tw_x0_r + tw_x1_r)
+
+        uncl_all = (orig[:, :, 3] > 60) & (~covered)
+        n_uh, uh_lbl, uh_st, uh_cen = cv2.connectedComponentsWithStats(uncl_all.astype(np.uint8), connectivity=8)
+        face_xs_hr = np.where(L["face"][:, :, 3] > 60)[1]
+        fx0_hr = int(face_xs_hr.min()) if len(face_xs_hr) else int(W * 0.35)
+        fx1_hr = int(face_xs_hr.max()) if len(face_xs_hr) else int(W * 0.65)
+        head_rib_m = np.zeros((H, W), dtype=bool)
+        for k_uh in range(1, n_uh):
+            area_u = int(uh_st[k_uh, cv2.CC_STAT_AREA])
+            if area_u < 350:
+                continue
+            uy0 = int(uh_st[k_uh, cv2.CC_STAT_TOP])
+            uy1 = uy0 + int(uh_st[k_uh, cv2.CC_STAT_HEIGHT])
+            ux_c = float(uh_cen[k_uh, 0])
+            uy_c = float(uh_cen[k_uh, 1])
+            if uy0 < tw_y0_r + 16 and uy1 < H - 40 and uy_c < tw_y0_r + 0.35 * max(1, tw_y1_r - tw_y0_r) and (ux_c < fx0_hr + 40 or ux_c > fx1_hr - 40):
+                head_rib_m |= (uh_lbl == k_uh)
+        if np.any(head_rib_m):
+            hr_vis = (cv2.dilate(head_rib_m.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 128) & (orig[:, :, 3] > 12) & (~covered)
+            hr_tuck = (
+                (cv2.dilate(head_rib_m.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (23, 23))) > 128)
+                & ((L["back_hair"][:, :, 3] > 20) | (L["ears"][:, :, 3] > 20) | (L["headwear_back"][:, :, 3] > 20))
+                & (~hr_vis)
+            )
+            hr_rgba = np.zeros((H, W, 4), dtype=np.uint8)
+            hr_rgba[hr_vis] = orig[hr_vis]
+            if np.any(hr_tuck):
+                hr_core = cv2.erode(head_rib_m.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 128
+                src_hr = hr_core if int(hr_core.sum()) >= 120 else head_rib_m
+                _, nn_hr = ndimage.distance_transform_edt(~src_hr, return_indices=True)
+                fill_hr = cv2.GaussianBlur(orig[nn_hr[0], nn_hr[1], :3].astype(np.float32), (7, 7), 1.8)
+                hr_rgba[hr_tuck, :3] = np.clip(fill_hr[hr_tuck], 0, 255).astype(np.uint8)
+                hr_rgba[hr_tuck, 3] = 255
+            L["head_ribbon_back"] = clean_fringe_bleed(hr_rgba)
+            covered = covered | (L["head_ribbon_back"][:, :, 3] > 25)
+            st.hygiene["head_ribbon_back_px"] = int((L["head_ribbon_back"][:, :, 3] > 20).sum())
+            print(f"  [head_ribbon_recover] recovered {int(hr_vis.sum())}px ear/head rear ribbons (+{int(hr_tuck.sum())}px tuck) -> head_ribbon_back")
+
+        L["topwear_back"] = np.zeros((H, W, 4), dtype=np.uint8)
+        uncl_tw = (orig[:, :, 3] > 60) & (~covered)
+        uncl_tw[: max(0, tw_y0_r - 20), :] = False
+        tw_near_flank = cv2.dilate((L["topwear"][:, :, 3] > 40).astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (33, 33))) > 128
+        n_uf, uf_lbl, uf_st, uf_cen = cv2.connectedComponentsWithStats(uncl_tw.astype(np.uint8), connectivity=8)
+        flank_m = np.zeros((H, W), dtype=bool)
+        for k_uf in range(1, n_uf):
+            area_f = int(uf_st[k_uf, cv2.CC_STAT_AREA])
+            fx0_u = int(uf_st[k_uf, cv2.CC_STAT_LEFT])
+            fx1_u = fx0_u + int(uf_st[k_uf, cv2.CC_STAT_WIDTH])
+            fy1_u = int(uf_st[k_uf, cv2.CC_STAT_TOP]) + int(uf_st[k_uf, cv2.CC_STAT_HEIGHT])
+            comp_f = (uf_lbl == k_uf)
+            is_strict_flank = area_f >= 800 and ((fx1_u <= tw_x0_r + 65) or (fx0_u >= tw_x1_r - 65)) and opaque_count(L["handwear"]) < 300
+            is_bottom_bodice_gap = area_f >= 150 and area_f < 1500 and fy1_u >= H - 10 and fx0_u >= tw_x0_r and fx1_u <= tw_x1_r
+            if (is_strict_flank or is_bottom_bodice_gap) and np.any(comp_f & tw_near_flank):
+                flank_m |= comp_f
+        if np.any(flank_m):
+            fl_med_rgb = np.median(orig[flank_m, :3].astype(np.float32), axis=0)
+            fl_med_lum = float(fl_med_rgb.mean())
+            of_fl = orig[:, :, :3].astype(np.float32)
+            bh_fl = L["back_hair"][:, :, :3].astype(np.float32)
+            d_orig_fl = np.linalg.norm(of_fl - fl_med_rgb[None, None, :], axis=-1)
+            d_orig_bh = np.linalg.norm(of_fl - bh_fl, axis=-1)
+            fl_near_bh = (
+                (cv2.dilate(flank_m.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (115, 75))) > 128)
+                & (L["back_hair"][:, :, 3] > 20)
+                & (L["topwear"][:, :, 3] < 60)
+                & (orig[:, :, 3] > 60)
+                & (d_orig_bh > 34.0)
+                & ((d_orig_fl + 16.0) < d_orig_bh)
+            )
+            fl_near_bh[: max(0, tw_y0_r), :] = False
+            if np.any(fl_near_bh):
+                fl_bh_open = cv2.morphologyEx(fl_near_bh.astype(np.uint8) * 255, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))) > 128
+                flank_m |= fl_bh_open
+            flank_zone = cv2.dilate(flank_m.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (45, 45))) > 128
+            tw_union_fl = flank_m | (L["topwear"][:, :, 3] > 40)
+            filled_holes = ndimage.binary_fill_holes(tw_union_fl) & (~tw_union_fl) & flank_zone & (orig[:, :, 3] > 16)
+            closed_gaps = (
+                (cv2.morphologyEx(tw_union_fl.astype(np.uint8) * 255, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (23, 23))) > 128)
+                & (~tw_union_fl)
+                & flank_zone
+                & (orig[:, :, 3] > 16)
+                & ((L["back_hair"][:, :, 3] < 40) | (d_orig_bh > 24.0))
+            )
+            closed_gaps[: max(0, tw_y0_r), :] = False
+            flank_m |= filled_holes | closed_gaps
+            flank_m |= (
+                (cv2.morphologyEx(flank_m.astype(np.uint8) * 255, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))) > 128)
+                & (orig[:, :, 3] > 16)
+                & (L["topwear"][:, :, 3] < 100)
+                & ((L["back_hair"][:, :, 3] < 40) | (d_orig_bh > 24.0) | (d_orig_fl < 42.0))
+            )
+            flank_m |= ndimage.binary_fill_holes(flank_m | (L["topwear"][:, :, 3] > 40)) & (~(L["topwear"][:, :, 3] > 40)) & flank_zone & (orig[:, :, 3] > 16)
+            fl_vis = (
+                (
+                    flank_m
+                    | (
+                        (cv2.dilate(flank_m.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))) > 128)
+                        & ((L["back_hair"][:, :, 3] < 40) | (d_orig_bh > 24.0))
+                    )
+                )
+                & (orig[:, :, 3] > 12)
+                & (L["topwear"][:, :, 3] < 100)
+            )
+            fl_tuck = (
+                (cv2.dilate(flank_m.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))) > 128)
+                & (L["topwear"][:, :, 3] > 20)
+                & (~fl_vis)
+            )
+            fl_rgba = np.zeros((H, W, 4), dtype=np.uint8)
+            fl_rgba[fl_vis] = orig[fl_vis]
+            if np.any(fl_tuck):
+                fl_core = (
+                    (cv2.erode(flank_m.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 128)
+                    & (np.abs(of_fl.mean(axis=-1) - fl_med_lum) < 55.0)
+                )
+                src_fl = fl_core if int(fl_core.sum()) >= 120 else flank_m
+                _, nn_fl = ndimage.distance_transform_edt(~src_fl, return_indices=True)
+                fill_fl = cv2.GaussianBlur(orig[nn_fl[0], nn_fl[1], :3].astype(np.float32), (9, 9), 2.2)
+                fl_rgba[fl_tuck, :3] = np.clip(fill_fl[fl_tuck], 0, 255).astype(np.uint8)
+                fl_rgba[fl_tuck, 3] = 255
+            L["topwear_back"] = clean_fringe_bleed(fl_rgba)
+            covered = covered | (L["topwear_back"][:, :, 3] > 25)
+            bh_real_m = (L["back_hair"][:, :, 3] > 20) & (~flank_m)
+            bh_tuck_keep = cv2.dilate(bh_real_m.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (29, 29))) > 128
+            bh_halluc_sleeve = (L["back_hair"][:, :, 3] > 10) & flank_m & (~bh_tuck_keep)
+            if np.any(bh_halluc_sleeve):
+                bhs_soft = cv2.GaussianBlur(bh_halluc_sleeve.astype(np.float32), (9, 9), 2.2)
+                L["back_hair"][:, :, 3] = np.clip(L["back_hair"][:, :, 3].astype(np.float32) * (1.0 - bhs_soft), 0, 255).astype(np.uint8)
+                L["back_hair"][L["back_hair"][:, :, 3] < 6] = 0
+                st.hygiene["back_hair_sleeve_carved_px"] = int(bh_halluc_sleeve.sum())
+            st.hygiene["topwear_back_sleeves_px"] = int(fl_vis.sum())
+            print(f"  [topwear_back_recover] recovered {int(fl_vis.sum())}px behind-hair sleeves/bodice (+{int(fl_tuck.sum())}px tuck) -> topwear_back")
+
         y_cut = int(st.eye_y + 0.16 * H)
         unclaimed = (orig[:, :, 3] > 60) & (~covered)
         unclaimed[:y_cut, :] = False
         n_uc, uc_lbl, uc_st, _ = cv2.connectedComponentsWithStats(unclaimed.astype(np.uint8), connectivity=8)
         rec_m = np.zeros((H, W), dtype=bool)
+        has_central_bottom_cc = False
         for k in range(1, n_uc):
             if int(uc_st[k, cv2.CC_STAT_AREA]) >= 1500:
                 rec_m |= uc_lbl == k
+                ux0_k = int(uc_st[k, cv2.CC_STAT_LEFT])
+                ux1_k = ux0_k + int(uc_st[k, cv2.CC_STAT_WIDTH])
+                uy0_k = int(uc_st[k, cv2.CC_STAT_TOP])
+                uy1_k = uy0_k + int(uc_st[k, cv2.CC_STAT_HEIGHT])
+                if uy1_k >= H - 24 and uy0_k >= int(H * 0.55) and ux0_k <= tw_cx_r + 0.15 * tw_w_r and ux1_k >= tw_cx_r - 0.15 * tw_w_r:
+                    has_central_bottom_cc = True
         st.hygiene["unclaimed_orig_before_cape_px"] = int(rec_m.sum())
         if np.any(rec_m):
-            # Distinguish missing lower-body trousers/skirt (`real_bottom`) from a true rear outer cape (`back_cape`):
-            # When See-through leaves `bottomwear` empty and a large unclaimed panel sits centrally below `topwear`
-            # touching the canvas bottom (under resting hands/hips), recover it into `real_bottom` (`下装`) and
-            # cleanly inpaint behind `handwear` (`腕`) so moving hands NEVER expose black finger cutout holes!
-            tw_ys_r, tw_xs_r = np.where(L["topwear"][:, :, 3] > 60)
             rc_ys, rc_xs = np.where(rec_m)
-            tw_x0_r, tw_x1_r = (int(tw_xs_r.min()), int(tw_xs_r.max())) if len(tw_xs_r) else (0, W)
-            tw_w_r = max(1, tw_x1_r - tw_x0_r)
             rc_cx = float(rc_xs.mean()) if len(rc_xs) else 0.5 * W
             rc_ymax = int(rc_ys.max()) if len(rc_ys) else 0
             rc_ymin = int(rc_ys.min()) if len(rc_ys) else H
             is_missing_bottomwear = (
                 opaque_count(L["real_bottom"]) < 300
+                and has_central_bottom_cc
                 and rc_ymax >= H - 24
                 and rc_ymin >= int(H * 0.55)
                 and (tw_x0_r + 0.15 * tw_w_r) <= rc_cx <= (tw_x1_r - 0.15 * tw_w_r)
@@ -1997,6 +2198,30 @@ def stage5_seams_and_backhair(st: BuildState) -> None:
     # Inpaint dark premultiplied boundary outline on neck where it meets topwear
     # BEFORE ensure_contact_underlap extends neck downward, so no dark horizontal
     # "choker scar" gets baked into the extended neck skin (and zero holes are punched).
+    if opaque_count(L["neck"]) > 100 and opaque_count(L["face"]) > 400:
+        f_ys_nk = np.where(L["face"][:, :, 3] > 180)[0]
+        if len(f_ys_nk) > 80:
+            fy0_nk, fy1_nk = int(f_ys_nk.min()), int(f_ys_nk.max())
+            chin_band = (L["face"][:, :, 3] > 200) & (np.arange(H)[:, None] >= int(fy0_nk + 0.65 * (fy1_nk - fy0_nk))) & (np.arange(H)[:, None] <= int(fy1_nk - 6))
+            nk_solid = L["neck"][:, :, 3] > 160
+            if int(chin_band.sum()) >= 80 and int(nk_solid.sum()) >= 80:
+                f_lab = cv2.cvtColor(L["face"][:, :, :3], cv2.COLOR_RGB2LAB).astype(np.float32)
+                n_lab = cv2.cvtColor(L["neck"][:, :, :3], cv2.COLOR_RGB2LAB).astype(np.float32)
+                f_med = np.percentile(f_lab[chin_band], 60, axis=0)
+                n_med = np.median(n_lab[nk_solid], axis=0)
+                lab_drift = float(np.linalg.norm(n_med - f_med))
+                vis_nk = nk_solid & (L["topwear"][:, :, 3] < 40) & (L["face"][:, :, 3] < 40) & (orig[:, :, 3] > 180)
+                nk_orig_err = (
+                    float(np.median(np.linalg.norm(L["neck"][vis_nk, :3].astype(np.float32) - orig[vis_nk, :3].astype(np.float32), axis=-1)))
+                    if int(vis_nk.sum()) >= 40
+                    else 99.0
+                )
+                if lab_drift > 18.0 and nk_orig_err > 24.0:
+                    shift = np.array([max(0.0, f_med[0] - n_med[0] - 8.0), f_med[1] - n_med[1], f_med[2] - n_med[2]], dtype=np.float32)
+                    n_lab[nk_solid] = np.clip(n_lab[nk_solid] + shift[None, :] * 0.85, 0.0, 255.0)
+                    L["neck"][:, :, :3] = cv2.cvtColor(n_lab.astype(np.uint8), cv2.COLOR_LAB2RGB)
+                    print(f"  [neck_tone] aligned tinted neck LAB toward chin skin (drift={lab_drift:.1f}, orig_err={nk_orig_err:.1f})")
+
     nk = L["neck"]
     tw = L["topwear"]
     nk_m = nk[:, :, 3] > 20
@@ -2224,7 +2449,7 @@ def stage5_seams_and_backhair(st: BuildState) -> None:
         ew_fh_occ = cv2.dilate(st.ew_erased_from_fh.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)), iterations=1) > 128
         ew_occ_bh = cv2.dilate((L["earwear"][:, :, 3] > 20).astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)), iterations=1) > 128
         # Stay strictly inside solid clothing/arms (`alpha > 80`, zero outward dilation!) so visible hair bordering sleeves stays 100% crisp `orig`!
-        body_clothes_occ = _union_alpha([L["topwear"], L["real_bottom"], L["jabot"], L["coat_back"], L["coat_front"], L["handwear"], L["arm_L"], L["arm_R"]], 80)
+        body_clothes_occ = _union_alpha([L["topwear"], L.get("topwear_back", np.zeros((H, W, 4), dtype=np.uint8)), L["real_bottom"], L["jabot"], L["coat_back"], L["coat_front"], L["handwear"], L["arm_L"], L["arm_R"]], 80)
         bh_pre_clean_solid = L["back_hair"][:, :, 3] > 100
         bh_fg_occ = ((occluders | _union_alpha([L["handwear"], L["arm_L"], L["arm_R"], L["neckwear"], L["ears"]], 20) | ew_fh_occ | ew_occ_bh) & (~transferred)) | body_clothes_occ | ew_occ_bh
         L["back_hair"] = integrate_clean_backhair(L["back_hair"], st.back_hair_clean_png, bh_fg_occ)
@@ -2251,7 +2476,7 @@ def stage5_seams_and_backhair(st: BuildState) -> None:
             # while keeping a 5px sleeve-crease guard on already-solid See-through curls (`bh_pre_clean_solid`)
             # so bent elbow folds never carve a 5px notch out of a continuous lower curl!
             solid_body_head = _union_alpha(
-                [L["face"], L["neck"], L["topwear"], L["real_bottom"], L["handwear"], L["arm_L"], L["arm_R"], L["ears"], L["earwear"]],
+                [L["face"], L["neck"], L["topwear"], L.get("topwear_back", np.zeros((H, W, 4), dtype=np.uint8)), L["real_bottom"], L["handwear"], L["arm_L"], L["arm_R"], L["ears"], L["earwear"]],
                 35,
             )
             solid_arm_bh = _union_alpha([L["handwear"], L["arm_L"], L["arm_R"]], 35)
@@ -2268,6 +2493,22 @@ def stage5_seams_and_backhair(st: BuildState) -> None:
         print(f"  [back_hair_clean] integrated studio painted occluded strands from {st.back_hair_clean_png.name}")
     else:
         L["back_hair"] = remediate_backhair_fog(L["back_hair"], occluders)
+
+    if L.get("topwear_back") is not None and opaque_count(L["topwear_back"]) > 500:
+        tb_m_post = L["topwear_back"][:, :, 3] > 100
+        d_obh_p = np.linalg.norm(orig[:, :, :3].astype(np.float32) - L["back_hair"][:, :, :3].astype(np.float32), axis=-1)
+        d_otb_p = np.linalg.norm(orig[:, :, :3].astype(np.float32) - L["topwear_back"][:, :, :3].astype(np.float32), axis=-1)
+        bh_not_sleeve_orig = (L["back_hair"][:, :, 3] > 20) & (
+            ((~tb_m_post) & ((orig[:, :, 3] > 20) | (L["topwear"][:, :, 3] > 40)))
+            | (tb_m_post & (orig[:, :, 3] > 40) & (d_obh_p < 32.0) & (d_obh_p + 8.0 < d_otb_p))
+        )
+        bh_tuck_post = cv2.dilate(bh_not_sleeve_orig.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (39, 39))) > 128
+        bh_slv_post = (L["back_hair"][:, :, 3] > 10) & tb_m_post & (~bh_tuck_post)
+        if np.any(bh_slv_post):
+            bhs_post = cv2.GaussianBlur(bh_slv_post.astype(np.float32), (11, 11), 2.8)
+            L["back_hair"][:, :, 3] = np.clip(L["back_hair"][:, :, 3].astype(np.float32) * (1.0 - bhs_post), 0, 255).astype(np.uint8)
+            L["back_hair"][L["back_hair"][:, :, 3] < 6] = 0
+            st.hygiene["back_hair_sleeve_carved_px"] = int(bh_slv_post.sum())
 
     # Universal LOCAL dark-hair white-halo decontamination (100% safe for dual-tone / silver-tipped hair like Lyra!):
     # Compares ONLY semi-transparent outer fringe pixels (`al < 205`) against their LOCAL solid interior hair luminance
@@ -3027,9 +3268,14 @@ def stage6_pack_psd_and_manifest(st: BuildState) -> Dict[str, object]:
                 # Never copy jet-black trimmed eyelash-spike tips from `o2k` back onto exposed upper-eyelid skin
                 # within 16px of `lash_2k` (preserves softer double-eyelid creases `二重線` & lower-cheek beauty moles!).
                 face_med_lum = float(np.median(up[up[:, :, 3] > 200, :3].mean(axis=-1))) if np.any(up[:, :, 3] > 200) else 220.0
-                near_lash_16 = cv2.dilate(lash_2k.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (33, 33))) > 128
-                o2k_lash_remnant = near_lash_16 & (o2k[:, :, :3].mean(axis=-1) < face_med_lum - 46.0)
-                o2k_lash_remnant = cv2.dilate(o2k_lash_remnant.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))) > 128
+                up_lum_2k = up[:, :, :3].astype(np.float32).mean(axis=-1)
+                o2k_lum_2k = o2k[:, :, :3].astype(np.float32).mean(axis=-1)
+                k_up_scl = np.zeros((69, 27), dtype=np.uint8)
+                k_up_scl[34:, :] = 1
+                scl_up_band = cv2.dilate(scl_2k.astype(np.uint8) * 255, k_up_scl) > 128
+                near_lash_16 = (cv2.dilate(lash_2k.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (33, 33))) > 128) | scl_up_band
+                o2k_lash_remnant = near_lash_16 & ((o2k_lum_2k < face_med_lum - 46.0) | (o2k_lum_2k < up_lum_2k - 36.0))
+                o2k_lash_remnant = cv2.dilate(o2k_lash_remnant.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 128
                 excl_m |= o2k_lash_remnant
                 eye_skin_m = ring_m & (~excl_m)
                 if np.any(eye_skin_m):
@@ -3156,6 +3402,7 @@ def stage6_pack_psd_and_manifest(st: BuildState) -> Dict[str, object]:
     if br_layers:
         hierarchy.append(nested_layers.Group(name="眉", closed=False, layers=br_layers))
 
+    fh_2k_occ = [pack_rgba_2048(nm, L[k]) for nm, k in (("前髪", "bangs"), ("左横髪", "side_L"), ("右横髪", "side_R")) if opaque_count(L[k]) > 200]
     eye_groups: List[nested_layers.Layer] = []
     for gname, specs in (
         ("左目", (("左上まつ毛", "lash_u_L"), ("左下まつ毛", "lash_d_L"), ("左瞳", "iris_L"), ("左白目", "white_L"))),
@@ -3167,10 +3414,10 @@ def stage6_pack_psd_and_manifest(st: BuildState) -> Dict[str, object]:
             ir_2k = pack_rgba_2048(specs[2][0], L[specs[2][1]])
             wh_2k = pack_rgba_2048(specs[3][0], L[specs[3][1]])
             orig_2k = _orig_2k()
-            lu_2k = take_visible_from_orig(lu_2k, [], _orig_2k(lines=True))
-            ld_2k = take_visible_from_orig(ld_2k, [lu_2k], _orig_2k(lines=True))
-            ir_2k = take_visible_from_orig(ir_2k, [lu_2k, ld_2k], orig_2k)
-            wh_2k = take_visible_from_orig(wh_2k, [ir_2k, lu_2k, ld_2k], orig_2k)
+            lu_2k = take_visible_from_orig(lu_2k, fh_2k_occ, _orig_2k(lines=True))
+            ld_2k = take_visible_from_orig(ld_2k, [lu_2k] + fh_2k_occ, _orig_2k(lines=True))
+            ir_2k = take_visible_from_orig(ir_2k, [lu_2k, ld_2k] + fh_2k_occ, orig_2k)
+            wh_2k = take_visible_from_orig(wh_2k, [ir_2k, lu_2k, ld_2k] + fh_2k_occ, orig_2k)
             cand_2k = [(specs[0][0], lu_2k), (specs[1][0], ld_2k), (specs[2][0], ir_2k), (specs[3][0], wh_2k)]
             el = [rgba_to_psd_layer(nm, a2k) for nm, a2k in cand_2k if opaque_count(a2k, 8) >= 6]
         else:
@@ -3218,6 +3465,7 @@ def stage6_pack_psd_and_manifest(st: BuildState) -> Dict[str, object]:
             ("領飾 ribbon", "jabot", 200),
             ("領飾", "neckwear", 200),
             ("上衣", "topwear", 200),
+            ("上衣_後", "topwear_back", 200),
             ("腕", "handwear", 200),
             ("下装", "real_bottom", 200),
             ("腕2", "handwear_under", 200),
@@ -3236,6 +3484,7 @@ def stage6_pack_psd_and_manifest(st: BuildState) -> Dict[str, object]:
             ("上衣2", "topwear_over", 200),
             ("腕", "handwear", 200),
             ("上衣", "topwear", 200),
+            ("上衣_後", "topwear_back", 200),
             ("下装", "real_bottom", 200),
             ("腕2", "handwear_under", 200),
             ("外套後擺", "coat_back", 200),
@@ -3244,6 +3493,9 @@ def stage6_pack_psd_and_manifest(st: BuildState) -> Dict[str, object]:
     body_layers = [pack_layer(nm, L[k]) for nm, k, th in body_specs if opaque_count(L[k]) > th]
     if body_layers:
         hierarchy.append(nested_layers.Group(name="体", closed=False, layers=body_layers))
+
+    if opaque_count(L.get("headwear_back", np.zeros((1, 1, 4), dtype=np.uint8))) > 200:
+        hierarchy.append(nested_layers.Group(name="頭飾後", closed=False, layers=[pack_layer("頭飾_後", L["headwear_back"])]))
 
     if opaque_count(L["back_hair"]) > 200:
         L["back_hair"] = drop_thin_under_front_hair(L["back_hair"], _union_alpha([L["bangs"], L["side_L"], L["side_R"]], 40))
@@ -3292,7 +3544,7 @@ def stage6_pack_psd_and_manifest(st: BuildState) -> Dict[str, object]:
             out_arr[out_arr[:, :, 3] < 4] = 0
             return clean_fringe_bleed(out_arr)
 
-        occ_body_bh = _union_alpha([L["topwear"], L["handwear"], L["real_bottom"], L["neck"], L["face"], L["front_hair"]], 25)
+        occ_body_bh = _union_alpha([L["topwear"], L.get("topwear_back", np.zeros((H, W, 4), dtype=np.uint8)), L["handwear"], L["real_bottom"], L["neck"], L["face"], L["front_hair"]], 25)
         # Open-nape / high twin-tail guard: when there is ZERO visible back hair anywhere behind the lower jaw/neck/collar
         # center column (`|x - face_cx| < 1.15 * face_half_w` below `face_y1 - 0.12 * face_h`), smoothly arch-taper
         # See-through's ragged hidden skull-bottom nape up behind the jawline so head turns / arm swings NEVER reveal
@@ -3366,6 +3618,9 @@ def stage6_pack_psd_and_manifest(st: BuildState) -> Dict[str, object]:
         else:
             bh_layers.append(pack_layer("後髪", back_hair))
         hierarchy.append(nested_layers.Group(name="後髪", closed=False, layers=bh_layers))
+
+    if opaque_count(L.get("head_ribbon_back", np.zeros((1, 1, 4), dtype=np.uint8))) > 200:
+        hierarchy.append(nested_layers.Group(name="頭飾リボン", closed=False, layers=[pack_layer("頭飾リボン", L["head_ribbon_back"])]))
 
     if st.tail_png is not None and st.tail_png.exists():
         tail_2k = np.array(Image.open(st.tail_png).convert("RGBA").resize((out_W, out_H), Image.Resampling.LANCZOS), dtype=np.uint8)
