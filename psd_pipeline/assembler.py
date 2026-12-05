@@ -264,6 +264,40 @@ def stage1_load_dualscale(st: BuildState) -> None:
                     st.ears_depth = get_head_depth("ears", st.ears_depth)
                 st.dual_scale_upgraded.append(lname)
 
+        # Rescue disconnected cranial headwear components (bonnets, hats, horns, veils) that 1x See-through
+        # misclassified into `topwear.png` strictly above the face chin while the real garment sits below the neck.
+        if opaque_count(L["topwear"]) > 800 and opaque_count(L["face"]) > 500:
+            f_ys_hw = np.where(L["face"][:, :, 3] > 60)[0]
+            if len(f_ys_hw) > 100:
+                f_y0_hw, f_y1_hw = int(f_ys_hw.min()), int(f_ys_hw.max())
+                f_cy_hw = 0.5 * (f_y0_hw + f_y1_hw)
+                tw_m_hw = (L["topwear"][:, :, 3] > 20).astype(np.uint8)
+                n_tw_c, tw_lbl, tw_st, tw_cen = cv2.connectedComponentsWithStats(tw_m_hw, connectivity=8)
+                has_torso_comp = any(
+                    int(tw_st[k, cv2.CC_STAT_AREA]) >= 600 and float(tw_cen[k, 1]) > f_y1_hw
+                    for k in range(1, n_tw_c)
+                )
+                if has_torso_comp:
+                    rescued_m = np.zeros((H, W), dtype=bool)
+                    for k in range(1, n_tw_c):
+                        area_k = int(tw_st[k, cv2.CC_STAT_AREA])
+                        y0_k = int(tw_st[k, cv2.CC_STAT_TOP])
+                        y1_k = y0_k + int(tw_st[k, cv2.CC_STAT_HEIGHT])
+                        cy_k = float(tw_cen[k, 1])
+                        if area_k >= 400 and y1_k < f_y1_hw and cy_k < f_cy_hw:
+                            rescued_m |= (tw_lbl == k)
+                    if int(rescued_m.sum()) >= 400:
+                        resc_dil = cv2.dilate(rescued_m.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 128
+                        take_m = resc_dil & (L["topwear"][:, :, 3] > 0)
+                        src_hw = L["topwear"][take_m]
+                        dst_hw = L["headwear"][take_m]
+                        keep_src = src_hw[:, 3] > dst_hw[:, 3]
+                        dst_hw[keep_src] = src_hw[keep_src]
+                        L["headwear"][take_m] = dst_hw
+                        L["topwear"][take_m] = 0
+                        st.hygiene["topwear_to_headwear_rescued_px"] = int(take_m.sum())
+                        print(f"  [headwear_rescue] moved {int(take_m.sum())}px disconnected cranial headwear component topwear -> headwear")
+
         h_hw = get_head("headwear", bleed=True, min_px=80)
         if h_hw is not None and opaque_count(L["headwear"]) >= 80:
             hw_m1 = L["headwear"][:, :, 3] > 30
@@ -625,7 +659,8 @@ def stage2_split_anatomy(st: BuildState) -> None:
         if len(xs) > 20:
             st.eye_boxes.append((int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())))
     sclera_eye_m = _union_alpha([L["white_L"], L["white_R"]], 20)
-    L["face"] = soften_face_eye_ghosts(L["face"], st.eye_boxes, sclera_mask=sclera_eye_m)
+    upper_lash_m = _union_alpha([L["lash_u_L"], L["lash_u_R"]], 60)
+    L["face"] = soften_face_eye_ghosts(L["face"], st.eye_boxes, sclera_mask=sclera_eye_m, upper_lash_mask=upper_lash_m)
     for es in (es_u_L, es_u_R, es_d_L, es_d_R):
         if opaque_count(es, 6) > 8:
             ea = es[:, :, 3:4].astype(np.float32) / 255.0
@@ -1535,7 +1570,8 @@ def stage3_resolve_overlaps_and_pigment(st: BuildState) -> None:
     L["face"] = restore_orig_pigment(L["face"], orig, face_occ_pig, direct_blend=0.88, lab_shift=True, occ_k=5, solid_alpha=65, harmonize_occluded=True)
     L["face"] = smooth_occluded_face_forehead(L["face"], L["front_hair"], st.eye_boxes, feature_protect=feat_prot)
     sclera_eye_m = _union_alpha([L["white_L"], L["white_R"]], 20)
-    L["face"] = soften_face_eye_ghosts(L["face"], st.eye_boxes, sclera_mask=sclera_eye_m)
+    upper_lash_m = _union_alpha([L["lash_u_L"], L["lash_u_R"]], 60)
+    L["face"] = soften_face_eye_ghosts(L["face"], st.eye_boxes, sclera_mask=sclera_eye_m, upper_lash_mask=upper_lash_m)
     L["face"] = heal_face_brow_ghosts(L["face"], L["brow_L"], L["brow_R"])
     L["face"] = clean_fringe_bleed(L["face"])
     # Immutable snapshot of restored face RGB before mouth/nose extraction (verified unchanged at Stage 6!)

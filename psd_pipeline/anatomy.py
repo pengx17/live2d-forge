@@ -446,6 +446,7 @@ def soften_face_eye_ghosts(
     face: np.ndarray,
     eye_boxes: List[Tuple[int, int, int, int]],
     sclera_mask: Optional[np.ndarray] = None,
+    upper_lash_mask: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """
     Heal dark grey eyelash/pupil ghost smudges baked into See-through's `face.png`
@@ -485,6 +486,11 @@ def soften_face_eye_ghosts(
             dist = ((xx - rw * 0.5) / max(rw * 0.46, 1.0)) ** 2 + ((yy - rh * 0.52) / max(rh * 0.44, 1.0)) ** 2
             ell = np.clip(1.0 - dist, 0.0, 1.0) ** 1.15
         roi_lum = roi.mean(axis=-1)
+        if upper_lash_mask is not None and np.any(upper_lash_mask[ry0:ry1, rx0:rx1]):
+            ul_roi = cv2.dilate(upper_lash_mask[ry0:ry1, rx0:rx1].astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+            ul_soft = np.clip(cv2.GaussianBlur(ul_roi.astype(np.float32) / 255.0, (7, 7), 1.8) * 1.15, 0.0, 1.0)
+            dark_ul = np.clip((clean_lum - 32.0 - roi_lum) / 30.0, 0.0, 1.0)
+            ell = np.maximum(ell, ul_soft * dark_ul)
         darkness = np.clip((clean_lum - 8.0 - roi_lum) / 26.0, 0.0, 1.0)
         w_skin = ell * np.clip(0.35 + 0.62 * darkness, 0.0, 0.94)
         blended = blurred * (1.0 - w_skin[:, :, None]) + clean_skin[None, None, :] * w_skin[:, :, None]

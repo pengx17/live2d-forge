@@ -533,7 +533,16 @@ def extract_original_eye(orig_up, face_up, front_up, sclera_psd, iris_psd, uplas
     t_x = np.clip((xx_r - (xa - 10.0)) / 7.0, 0.0, 1.0) * np.clip(((xb + 10.0) - xx_r) / 7.0, 0.0, 1.0)
     ls_a = np.where(lid_zone, t_top * t_bot * t_x, 0.0)
     shadow_edge = 1.0 - 0.04 * np.clip(1.0 - np.abs(yy_r - U_ext[None, :]) / 4.5, 0.0, 1.0)
-    lid_skin[..., :3] = np.clip(rf * shadow_edge[..., None], 0, 255).astype(np.uint8)
+    lid_rf = rf.copy()
+    if int(lid_zone.sum()) >= 40:
+        lz_rgb = rf[lid_zone]
+        lz_lum = lz_rgb.mean(axis=-1)
+        clean_sel = lz_lum >= float(np.percentile(lz_lum, 65))
+        lid_med = np.median(lz_rgb[clean_sel], axis=0) if np.any(clean_sel) else np.median(lz_rgb, axis=0)
+        ghost_w = np.clip((float(lid_med.mean()) - 14.0 - rf.mean(axis=-1)) / 24.0, 0.0, 1.0)
+        ghost_w = cv2.GaussianBlur(ghost_w.astype(np.float32), (0, 0), 2.5)
+        lid_rf = rf * (1.0 - ghost_w[..., None]) + lid_med[None, None, :] * ghost_w[..., None]
+    lid_skin[..., :3] = np.clip(lid_rf * shadow_edge[..., None], 0, 255).astype(np.uint8)
     lid_skin[..., 3] = np.clip(ls_a * 255.0, 0, 255).astype(np.uint8)
     lid_skin_full = np.zeros((H, W, 4), dtype=np.uint8)
     lid_skin_full[ry0:ry1, rx0:rx1] = lid_skin

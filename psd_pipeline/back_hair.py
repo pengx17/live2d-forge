@@ -238,26 +238,28 @@ def integrate_clean_backhair(
         # visible hair color (sigma=26px local field!) instead of pulling warm lower curls toward dark crown hair.
         vis_f = vis_solid.astype(np.float32)
         cln_f = cln_all.astype(np.float32)
-        den_coarse = np.maximum(cv2.GaussianBlur(vis_f, (0, 0), 82.0), 1e-5)
-        den_local = np.maximum(cv2.GaussianBlur(vis_f, (0, 0), 26.0), 1e-5)
-        w_local = np.clip(den_local * 4.0, 0.0, 1.0) * 0.82
+        raw_coarse = cv2.GaussianBlur(vis_f, (0, 0), 82.0)
+        raw_local = cv2.GaussianBlur(vis_f, (0, 0), 26.0)
+        w_local = np.clip(raw_local * 4.0, 0.0, 1.0) * 0.82
         dist_occ = cv2.distanceTransform(fg_occ.astype(np.uint8), cv2.DIST_L2, 5)
         w_deep = np.clip((dist_occ - 52.0) / 90.0, 0.0, 1.0) * 0.18
 
-        den_cln_l = np.maximum(cv2.GaussianBlur(cln_f, (0, 0), 24.0), 1e-5)
-        den_cln_ab = np.maximum(cv2.GaussianBlur(cln_f, (0, 0), 16.0), 1e-5)
+        raw_cln_l = cv2.GaussianBlur(cln_f, (0, 0), 24.0)
+        raw_cln_ab = cv2.GaussianBlur(cln_f, (0, 0), 16.0)
 
-        for ch, lf_replace, sig_c, den_c in (
-            (0, 0.92, 24.0, den_cln_l),
-            (1, 0.98, 16.0, den_cln_ab),
-            (2, 0.98, 16.0, den_cln_ab),
+        for ch, lf_replace, sig_c, raw_c in (
+            (0, 0.92, 24.0, raw_cln_l),
+            (1, 0.98, 16.0, raw_cln_ab),
+            (2, 0.98, 16.0, raw_cln_ab),
         ):
             mo_ch = float(np.median(lab_orig[vis_solid, ch]))
-            t_coarse = cv2.GaussianBlur(lab_orig[:, :, ch] * vis_f, (0, 0), 82.0) / den_coarse
-            t_local = cv2.GaussianBlur(lab_orig[:, :, ch] * vis_f, (0, 0), 26.0) / den_local
+            mc_ch = float(np.median(lab_cln[cln_all, ch]))
+            # Bayesian prior toward median hair LAB prevents 0/1e-5 collapse to LAB=(0,0,0) (electric blue) far behind tall headwear.
+            t_coarse = (cv2.GaussianBlur(lab_orig[:, :, ch] * vis_f, (0, 0), 82.0) + mo_ch * 1e-3) / (raw_coarse + 1e-3)
+            t_local = (cv2.GaussianBlur(lab_orig[:, :, ch] * vis_f, (0, 0), 26.0) + mo_ch * 1e-3) / (raw_local + 1e-3)
             t_field = t_local * w_local + t_coarse * (1.0 - w_local)
             t_field = t_field * (1.0 - w_deep) + mo_ch * w_deep
-            c_low = cv2.GaussianBlur(lab_cln[:, :, ch] * cln_f, (0, 0), sig_c) / den_c
+            c_low = (cv2.GaussianBlur(lab_cln[:, :, ch] * cln_f, (0, 0), sig_c) + mc_ch * 1e-3) / (raw_c + 1e-3)
             h_strand = lab_cln[:, :, ch] - c_low
             new_low = c_low * (1.0 - lf_replace) + t_field * lf_replace
             lab_cln[:, :, ch] = np.clip(new_low + h_strand, 0.0, 255.0)
