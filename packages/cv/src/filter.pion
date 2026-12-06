@@ -1,0 +1,370 @@
+import "codec"
+
+fn clamp_i(v : Int, lo : Int, hi : Int) -> Int {
+  if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn gaussian_kernel_1d(sigma : Double) -> Array[Double] {
+  let r = (sigma * 3.0).ceil().to_int()
+  let rad = if r < 1 { 1 } else { r }
+  let len = rad * 2 + 1
+  let k : Array[Double] = []
+  let inv2s2 = 0.5 / (sigma * sigma)
+  let mut sum = 0.0
+  let mut i = -rad
+  while i <= rad {
+    let w = (-(i * i).to_double() * inv2s2).exp()
+    k.push(w)
+    sum = sum + w
+    i = i + 1
+  }
+  let mut j = 0
+  while j < len {
+    k[j] = k[j] / sum
+    j = j + 1
+  }
+  k
+}
+
+pub fn gaussian_blur_f32(
+  src : FixedArray[Float],
+  w : Int,
+  h : Int,
+  sigma : Double,
+) -> FixedArray[Float] {
+  if sigma <= 0.05 {
+    return src.copy()
+  }
+  let k = gaussian_kernel_1d(sigma)
+  let rad = k.length() / 2
+  let tmp = FixedArray::make(w * h, 0.0f)
+  let out = FixedArray::make(w * h, 0.0f)
+
+  let mut y = 0
+  while y < h {
+    let row = y * w
+    let mut x = 0
+    while x < w {
+      let mut acc = 0.0
+      let mut j = -rad
+      while j <= rad {
+        let sx = clamp_i(x + j, 0, w - 1)
+        acc = acc + src[row + sx].to_double() * k[j + rad]
+        j = j + 1
+      }
+      tmp[row + x] = acc.to_float()
+      x = x + 1
+    }
+    y = y + 1
+  }
+
+  let mut y2 = 0
+  while y2 < h {
+    let mut x2 = 0
+    while x2 < w {
+      let mut acc = 0.0
+      let mut j = -rad
+      while j <= rad {
+        let sy = clamp_i(y2 + j, 0, h - 1)
+        acc = acc + tmp[sy * w + x2].to_double() * k[j + rad]
+        j = j + 1
+      }
+      out[y2 * w + x2] = acc.to_float()
+      x2 = x2 + 1
+    }
+    y2 = y2 + 1
+  }
+  out
+}
+
+pub fn gaussian_blur_mask(mask : Mask, sigma : Double) -> FixedArray[Float] {
+  let n = mask.width * mask.height
+  let f = FixedArray::make(n, 0.0f)
+  let mut i = 0
+  while i < n {
+    if mask.data[i] != b'\x00' {
+      f[i] = 1.0f
+    }
+    i = i + 1
+  }
+  gaussian_blur_f32(f, mask.width, mask.height, sigma)
+}
+
+pub fn box_blur_f32(
+  src : FixedArray[Float],
+  w : Int,
+  h : Int,
+  radius : Int,
+) -> FixedArray[Float] {
+  if radius <= 0 {
+    return src.copy()
+  }
+  let tmp = FixedArray::make(w * h, 0.0f)
+  let out = FixedArray::make(w * h, 0.0f)
+  let win = (radius * 2 + 1).to_double()
+
+  let mut y = 0
+  while y < h {
+    let row = y * w
+    let mut acc = 0.0
+    let mut j = -radius
+    while j <= radius {
+      acc = acc + src[row + clamp_i(j, 0, w - 1)].to_double()
+      j = j + 1
+    }
+    let mut x = 0
+    while x < w {
+      tmp[row + x] = (acc / win).to_float()
+      let add_x = clamp_i(x + radius + 1, 0, w - 1)
+      let rem_x = clamp_i(x - radius, 0, w - 1)
+      acc = acc + src[row + add_x].to_double() - src[row + rem_x].to_double()
+      x = x + 1
+    }
+    y = y + 1
+  }
+
+  let mut x = 0
+  while x < w {
+    let mut acc = 0.0
+    let mut j = -radius
+    while j <= radius {
+      acc = acc + tmp[clamp_i(j, 0, h - 1) * w + x].to_double()
+      j = j + 1
+    }
+    let mut y2 = 0
+    while y2 < h {
+      out[y2 * w + x] = (acc / win).to_float()
+      let add_y = clamp_i(y2 + radius + 1, 0, h - 1)
+      let rem_y = clamp_i(y2 - radius, 0, h - 1)
+      acc = acc + tmp[add_y * w + x].to_double() - tmp[rem_y * w + x].to_double()
+      y2 = y2 + 1
+    }
+    x = x + 1
+  }
+  out
+}
+
+fn lanczos_weight(x : Double, a : Double) -> Double {
+  let ax = x.abs()
+  if ax < 1.0e-8 {
+    return 1.0
+  }
+  if ax >= a {
+    return 0.0
+  }
+  let pi = 3.141592653589793
+  let pix = pi * ax
+  let pixa = pix / a
+  (pix.sin() / pix) * (pixa.sin() / pixa)
+}
+
+pub fn resize_lanczos(
+  img : codec::Image,
+  dst_w : Int,
+  dst_h : Int,
+) -> codec::Image {
+  if img.width == dst_w && img.height == dst_h {
+    return img.clone()
+  }
+  let sw = img.width
+  let sh = img.height
+  let a = 3.0
+  // Horizontal pass into premultiplied RGBA float buffer [sh * dst_w * 4].
+  let scale_x = sw.to_double() / dst_w.to_double()
+  let filt_x = if scale_x > 1.0 { scale_x } else { 1.0 }
+  let supp_x = a * filt_x
+  let tmp = FixedArray::make(sh * dst_w * 4, 0.0f)
+
+  let mut dx = 0
+  while dx < dst_w {
+    let center = (dx.to_double() + 0.5) * scale_x - 0.5
+    let left = clamp_i((center - supp_x).floor().to_int(), 0, sw - 1)
+    let right = clamp_i((center + supp_x).ceil().to_int(), 0, sw - 1)
+    let klen = right - left + 1
+    let ws = FixedArray::make(klen, 0.0)
+    let mut wsum = 0.0
+    let mut k = 0
+    while k < klen {
+      let wv = lanczos_weight((center - (left + k).to_double()) / filt_x, a)
+      ws[k] = wv
+      wsum = wsum + wv
+      k = k + 1
+    }
+    let inv_w = if wsum != 0.0 { 1.0 / wsum } else { 1.0 }
+    let mut y = 0
+    while y < sh {
+      let mut r = 0.0
+      let mut g = 0.0
+      let mut b = 0.0
+      let mut al = 0.0
+      let srow = y * sw * 4
+      let mut j = 0
+      while j < klen {
+        let wv = ws[j] * inv_w
+        let sp = srow + (left + j) * 4
+        let sa = img.data[sp + 3].to_int().to_double() / 255.0
+        r = r + img.data[sp].to_int().to_double() * sa * wv
+        g = g + img.data[sp + 1].to_int().to_double() * sa * wv
+        b = b + img.data[sp + 2].to_int().to_double() * sa * wv
+        al = al + img.data[sp + 3].to_int().to_double() * wv
+        j = j + 1
+      }
+      let dp = (y * dst_w + dx) * 4
+      tmp[dp] = r.to_float()
+      tmp[dp + 1] = g.to_float()
+      tmp[dp + 2] = b.to_float()
+      tmp[dp + 3] = al.to_float()
+      y = y + 1
+    }
+    dx = dx + 1
+  }
+
+  // Vertical pass + unpremultiply.
+  let out = codec::Image::new(dst_w, dst_h)
+  let scale_y = sh.to_double() / dst_h.to_double()
+  let filt_y = if scale_y > 1.0 { scale_y } else { 1.0 }
+  let supp_y = a * filt_y
+
+  let mut dy = 0
+  while dy < dst_h {
+    let center = (dy.to_double() + 0.5) * scale_y - 0.5
+    let top = clamp_i((center - supp_y).floor().to_int(), 0, sh - 1)
+    let bot = clamp_i((center + supp_y).ceil().to_int(), 0, sh - 1)
+    let klen = bot - top + 1
+    let ws = FixedArray::make(klen, 0.0)
+    let mut wsum = 0.0
+    let mut k = 0
+    while k < klen {
+      let wv = lanczos_weight((center - (top + k).to_double()) / filt_y, a)
+      ws[k] = wv
+      wsum = wsum + wv
+      k = k + 1
+    }
+    let inv_w = if wsum != 0.0 { 1.0 / wsum } else { 1.0 }
+    let mut x = 0
+    while x < dst_w {
+      let mut r = 0.0
+      let mut g = 0.0
+      let mut b = 0.0
+      let mut al = 0.0
+      let mut j = 0
+      while j < klen {
+        let wv = ws[j] * inv_w
+        let sp = ((top + j) * dst_w + x) * 4
+        r = r + tmp[sp].to_double() * wv
+        g = g + tmp[sp + 1].to_double() * wv
+        b = b + tmp[sp + 2].to_double() * wv
+        al = al + tmp[sp + 3].to_double() * wv
+        j = j + 1
+      }
+      let wa = if al < 0.0 { 0.0 } else if al > 255.0 { 255.0 } else { al }
+      let dp = (dy * dst_w + x) * 4
+      if wa > 0.5 {
+        let inv_a = 255.0 / wa
+        out.data[dp] = codec::clamp_u8((r * inv_a + 0.5).to_int())
+        out.data[dp + 1] = codec::clamp_u8((g * inv_a + 0.5).to_int())
+        out.data[dp + 2] = codec::clamp_u8((b * inv_a + 0.5).to_int())
+        out.data[dp + 3] = codec::clamp_u8((wa + 0.5).to_int())
+      }
+      x = x + 1
+    }
+    dy = dy + 1
+  }
+  out
+}
+
+// Premultiplied Lanczos-4 rotation matching `build_k2d_char.py`'s `rotate_premul(img, piv, deg)`.
+pub fn rotate_premul(
+  img : codec::Image,
+  piv_x : Double,
+  piv_y : Double,
+  deg : Double,
+) -> codec::Image {
+  if deg.abs() < 1.0e-4 {
+    return img.clone()
+  }
+  let w = img.width
+  let h = img.height
+  let rad = deg * 3.141592653589793 / 180.0
+  let cos_a = rad.cos()
+  let sin_a = rad.sin()
+  // Inverse rotation maps dst (x, y) -> src (sx, sy) with OpenCV getRotationMatrix2D(piv, -deg, 1).
+  let out = codec::Image::new(w, h)
+  let a = 4.0
+  let wx = FixedArray::make(8, 0.0)
+  let wy = FixedArray::make(8, 0.0)
+
+  let mut y = 0
+  while y < h {
+    let dy = y.to_double() - piv_y
+    let mut x = 0
+    while x < w {
+      let dx = x.to_double() - piv_x
+      let sx = piv_x + dx * cos_a + dy * sin_a
+      let sy = piv_y - dx * sin_a + dy * cos_a
+      if sx >= -4.0 && sx <= (w + 3).to_double() && sy >= -4.0 && sy <= (h + 3).to_double() {
+        let ix0 = sx.floor().to_int() - 3
+        let iy0 = sy.floor().to_int() - 3
+        let mut kx = 0
+        let mut sum_wx = 0.0
+        while kx < 8 {
+          let wv = lanczos_weight(sx - (ix0 + kx).to_double(), a)
+          wx[kx] = wv
+          sum_wx = sum_wx + wv
+          kx = kx + 1
+        }
+        let mut ky = 0
+        let mut sum_wy = 0.0
+        while ky < 8 {
+          let wv = lanczos_weight(sy - (iy0 + ky).to_double(), a)
+          wy[ky] = wv
+          sum_wy = sum_wy + wv
+          ky = ky + 1
+        }
+        let inv_w = if sum_wx * sum_wy != 0.0 { 1.0 / (sum_wx * sum_wy) } else { 1.0 }
+        let mut r = 0.0
+        let mut g = 0.0
+        let mut b = 0.0
+        let mut al = 0.0
+        let mut j = 0
+        while j < 8 {
+          let py = iy0 + j
+          if py >= 0 && py < h {
+            let wjy = wy[j]
+            let srow = py * w * 4
+            let mut i = 0
+            while i < 8 {
+              let px = ix0 + i
+              if px >= 0 && px < w {
+                let sp = srow + px * 4
+                let sa_i = img.data[sp + 3].to_int()
+                if sa_i > 0 {
+                  let wgt = wjy * wx[i] * inv_w
+                  let sa = sa_i.to_double() / 255.0
+                  r = r + img.data[sp].to_int().to_double() * sa * wgt
+                  g = g + img.data[sp + 1].to_int().to_double() * sa * wgt
+                  b = b + img.data[sp + 2].to_int().to_double() * sa * wgt
+                  al = al + sa_i.to_double() * wgt
+                }
+              }
+              i = i + 1
+            }
+          }
+          j = j + 1
+        }
+        let wa = if al < 0.0 { 0.0 } else if al > 255.0 { 255.0 } else { al }
+        if wa > 0.5 {
+          let dp = (y * w + x) * 4
+          let inv_a = 255.0 / wa
+          out.data[dp] = codec::clamp_u8((r * inv_a + 0.5).to_int())
+          out.data[dp + 1] = codec::clamp_u8((g * inv_a + 0.5).to_int())
+          out.data[dp + 2] = codec::clamp_u8((b * inv_a + 0.5).to_int())
+          out.data[dp + 3] = codec::clamp_u8((wa + 0.5).to_int())
+        }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}

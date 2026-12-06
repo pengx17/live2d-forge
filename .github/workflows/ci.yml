@@ -5,76 +5,166 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PION_REV: "faef7a84a8fea1cfae1c726ba404e42dcf700b24"
+
 jobs:
   verify:
+    name: Linux x86_64
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Python syntax check
-        run: |
-          python - << 'EOF'
-          import py_compile, subprocess, sys
-          files = [f for f in subprocess.check_output(["git", "ls-files"]).decode().splitlines() if f.endswith(".py")]
-          for f in files:
-              py_compile.compile(f, doraise=True)
-          print(f"Compiled {len(files)} Python files cleanly.")
-          EOF
+      - name: Restore Pion toolchain
+        id: pion-toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-toolchain
+          key: pion-toolchain-linux-x86_64-${{ env.PION_REV }}
 
-      - name: JavaScript ES module syntax check
+      - name: Build Pion toolchain (cache miss only)
+        if: steps.pion-toolchain.outputs.cache-hit != 'true'
         run: |
-          node - << 'EOF'
+          set -eu
+          git clone --depth 1 https://github.com/AFK-surf/pion.git /tmp/pion-src
+          git -C /tmp/pion-src fetch --depth 1 origin "$PION_REV"
+          git -C /tmp/pion-src checkout --detach "$PION_REV"
+          (cd /tmp/pion-src && sh scripts/build-release.sh)
+          mkdir -p "$HOME/.cache/pion-toolchain/bin" "$HOME/.cache/pion-toolchain/lib"
+          cp /tmp/pion-src/out/pionc_release "$HOME/.cache/pion-toolchain/bin/pionc"
+          cp /tmp/pion-src/out/qbe "$HOME/.cache/pion-toolchain/bin/qbe"
+          cp /tmp/pion-src/out/libpionrt.a "$HOME/.cache/pion-toolchain/lib/libpionrt.a"
+          rm -rf /tmp/pion-src
+
+      - name: Save Pion toolchain
+        if: steps.pion-toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/pion-toolchain
+          key: pion-toolchain-linux-x86_64-${{ env.PION_REV }}
+
+      - name: Cache Pion CAS
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-cas-linux-x86_64-${{ env.PION_REV }}-${{ hashFiles('pion.toml', 'pion.lock', 'packages/**/*.pion', 'src/**/*.pion') }}
+          restore-keys: |
+            pion-cas-linux-x86_64-${{ env.PION_REV }}-
+
+      - name: Format, check, test, JS syntax, and hygiene (single-runner multicore)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cache/pion-toolchain/bin:$PATH"
+          export PION_QBE="$HOME/.cache/pion-toolchain/bin/qbe"
+          export PION_RT_LIB="$HOME/.cache/pion-toolchain/lib/libpionrt.a"
+          export PION_CACHE_DIR="$HOME/.cache/pion/cas"
+
+          (
+            set -euo pipefail
+            OUT="$(pionc fmt --check --json)"
+            printf '%s\n' "$OUT"
+            printf '%s' "$OUT" | grep -q '"ok":true'
+          ) &
+          pid_fmt=$!
+
+          (
+            set -euo pipefail
+            OUT="$(pionc check --json)"
+            printf '%s\n' "$OUT"
+            printf '%s' "$OUT" | grep -q '"ok":true'
+          ) &
+          pid_chk=$!
+
+          (
+            set -euo pipefail
+            node - <<'EOF'
+          const fs = require("fs");
           const { execFileSync } = require("child_process");
-          const files = execFileSync("git", ["ls-files"]).toString().trim().split("\n").filter((f) => f.endsWith(".js"));
-          for (const f of files) {
+          const files = execFileSync("git", ["ls-files"]).toString().trim().split("\n").filter(Boolean);
+
+          const jsFiles = files.filter((f) => f.endsWith(".js") || f.endsWith(".mjs"));
+          for (const f of jsFiles) {
             execFileSync("node", ["--check", f], { stdio: "inherit" });
           }
-          console.log(`Checked ${files.length} JS files cleanly.`);
-          EOF
+          console.log(`Checked ${jsFiles.length} JS/MJS files cleanly.`);
 
-      - name: JSON & manifest integrity
-        run: |
-          python - << 'EOF'
-          import json, subprocess
-          files = [f for f in subprocess.check_output(["git", "ls-files"]).decode().splitlines() if f.endswith(".json")]
-          for f in files:
-              json.loads(open(f, encoding="utf-8").read())
-          chars = json.loads(open("characters.json", encoding="utf-8").read())
-          man = json.loads(open("stage/manifest.json", encoding="utf-8").read())
-          assert len(chars) > 0 and len(man) > 0
-          print(f"Validated {len(files)} JSON files cleanly.")
-          EOF
+          const jsonFiles = files.filter((f) => f.endsWith(".json"));
+          for (const f of jsonFiles) {
+            JSON.parse(fs.readFileSync(f, "utf8"));
+          }
+          const chars = JSON.parse(fs.readFileSync("characters.json", "utf8"));
+          const man = JSON.parse(fs.readFileSync("stage/manifest.json", "utf8"));
+          if (!chars || !Array.isArray(chars.characters) || chars.characters.length === 0) {
+            throw new Error("characters.json has no characters");
+          }
+          if (!man || (Array.isArray(man) ? man.length === 0 : !(man.characters && man.characters.length))) {
+            throw new Error("stage/manifest.json is empty");
+          }
+          console.log(`Validated ${jsonFiles.length} JSON files cleanly.`);
 
-      - name: Open-source hygiene (no secrets, personal paths, or duplicate stage mirrors)
-        run: |
-          python - << 'EOF'
-          import re, subprocess, sys
-          files = subprocess.check_output(["git", "ls-files"]).decode().splitlines()
-          bad = []
-          secret_re = re.compile(r"(AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-|-----BEGIN [A-Z ]*PRIVATE KEY)")
-          path_re = re.compile(r"(/Users/[A-Za-z0-9_.-]+/|C:\\Users\\|still\.fail|stillfail|hisenxpress)")
-          for f in files:
-              if f.startswith("pages_dist/stage/") or f.startswith("engine_k2d/"):
-                  bad.append(f"Forbidden duplicate mirror tracked: {f}")
-                  continue
-              if f.endswith((".wasm", ".png", ".jpg", ".webp", ".mp3", ".k2d", ".p2lrt", ".zip")):
-                  continue
-              if f == ".github/workflows/ci.yml":
-                  continue
-              txt = open(f, encoding="utf-8", errors="ignore").read()
-              if secret_re.search(txt):
-                  bad.append(f"Potential secret in {f}")
-              if path_re.search(txt):
-                  bad.append(f"Personal/internal path in {f}")
-          if bad:
-              for b in bad:
-                  print("FAIL:", b)
-              sys.exit(1)
-          print(f"Hygiene PASS across {len(files)} tracked files.")
+          const bad = [];
+          const secretRe = /(AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-|-----BEGIN [A-Z ]*PRIVATE KEY)/;
+          const pathRe = /(\/Users\/[A-Za-z0-9_.-]+\/|C:\\Users\\|still\.fail|stillfail|hisenxpress)/;
+          const binExt = /\.(wasm|png|jpg|jpeg|webp|mp3|k2d|p2lrt|zip|psd)$/i;
+
+          for (const f of files) {
+            if (f.endsWith(".py") && !f.startsWith("colab/")) {
+              bad.push(`Forbidden local Python file tracked outside colab/: ${f}`);
+            }
+            if (f.startsWith("pages_dist/stage/") || f.startsWith("engine_k2d/")) {
+              bad.push(`Forbidden duplicate mirror tracked: ${f}`);
+              continue;
+            }
+            if (binExt.test(f) || f === ".github/workflows/ci.yml") {
+              continue;
+            }
+            const txt = fs.readFileSync(f, "utf8");
+            if (secretRe.test(txt)) bad.push(`Potential secret in ${f}`);
+            if (pathRe.test(txt)) bad.push(`Personal/internal path in ${f}`);
+          }
+          if (bad.length > 0) {
+            for (const b of bad) console.error("FAIL:", b);
+            process.exit(1);
+          }
+          console.log(`Hygiene PASS across ${files.length} tracked files (zero local Python).`);
           EOF
+          ) &
+          pid_node=$!
+
+          rc=0
+          wait "$pid_fmt" || rc=1
+          wait "$pid_chk" || rc=1
+          wait "$pid_node" || rc=1
+          if [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
+
+          OUT="$(pionc test --json)"
+          printf '%s\n' "$OUT"
+          printf '%s' "$OUT" | grep -q '"ok":true'
+          printf '%s' "$OUT" | grep -q '"failed":0'
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job linux duration: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::linux took ${ELAPSED}s (target <= 60s, hard timeout 180s)"
+          fi

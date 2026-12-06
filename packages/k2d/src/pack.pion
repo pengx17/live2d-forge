@@ -1,0 +1,299 @@
+import "codec"
+import "crypto"
+import "json"
+import "webp"
+
+pub fn magic() -> String {
+  "K2D1"
+}
+
+fn write_u32_le(sb : StringBuilder, v : Int) -> Unit {
+  sb.write_byte((v & 0xFF).to_byte())
+  sb.write_byte(((v >> 8) & 0xFF).to_byte())
+  sb.write_byte(((v >> 16) & 0xFF).to_byte())
+  sb.write_byte(((v >> 24) & 0xFF).to_byte())
+}
+
+fn read_u32_le(b : Bytes, off : Int) -> Int {
+  b[off].to_int() |
+  (b[off + 1].to_int() << 8) |
+  (b[off + 2].to_int() << 16) |
+  (b[off + 3].to_int() << 24)
+}
+
+pub fn build_k2d_bytes(
+  model : json::Json,
+  layer_chunks : Array[Bytes],
+) -> Result[Bytes, String] {
+  let json_str = match json::stringify(model) {
+    Ok(v) => v
+    Err(e) => return Err("json stringify failed: " + e.message)
+  }
+  let json_bytes = json_str.to_bytes()
+  let mut total_chunks = 0
+  let mut i = 0
+  while i < layer_chunks.length() {
+    total_chunks = total_chunks + layer_chunks[i].length()
+    i = i + 1
+  }
+  let out = StringBuilder::with_capacity(8 + json_bytes.length() + total_chunks)
+  out.write_string("K2D1")
+  write_u32_le(out, json_bytes.length())
+  out.write_bytes(json_bytes)
+  let mut j = 0
+  while j < layer_chunks.length() {
+    out.write_bytes(layer_chunks[j])
+    j = j + 1
+  }
+  Ok(out.take_bytes())
+}
+
+pub fn parse_k2d_header(data : Bytes) -> Result[(json::Json, Int), String] {
+  if data.length() < 8 ||
+  data[0] != b'K' ||
+  data[1] != b'2' ||
+  data[2] != b'D' ||
+  data[3] != b'1' {
+    return Err("invalid K2D1 magic")
+  }
+  let jlen = read_u32_le(data, 4)
+  if jlen <= 0 || 8 + jlen > data.length() {
+    return Err("invalid K2D1 header length")
+  }
+  let jbytes = data.slice(8, 8 + jlen)
+  let doc = match json::parse_bytes(jbytes) {
+    Ok(v) => v
+    Err(e) => return Err("invalid K2D1 JSON: " + e.message)
+  }
+  Ok((doc, 8 + jlen))
+}
+
+fn encode_layer_webp(
+  world : World,
+  png_path : String,
+  lossless : Bool,
+  quality : Int,
+) -> Result[Bytes, String] {
+  if !lossless && quality < 100 {
+    // Use `cwebp` for compact lossy WebP (matching Pillow quality=94 method=4 exact=True)
+    // and fall back transparently to pure-Pion VP8L lossless if cwebp is absent.
+    let res = proc_exec_capture_bytes(
+      world,
+      [
+        "cwebp",
+        "-quiet",
+        "-exact",
+        "-m",
+        "4",
+        "-q",
+        quality.to_string(),
+        png_path,
+        "-o",
+        "-",
+      ],
+    )
+    match res {
+      Ok(raw) => {
+        if raw.length() >= 12 && raw[0] == b'R' && raw[1] == b'I' && raw[8] == b'W' {
+          return Ok(raw)
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  let img = match codec::read_image(world, png_path) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  match webp::encode_lossless_rgba_with_options(
+    img.to_bytes(),
+    img.width,
+    img.height,
+    webp::EncodeOptions::exact(),
+  ) {
+    Ok(v) => Ok(v)
+    Err(e) => Err("pure-Pion WebP encode failed: " + e.to_string())
+  }
+}
+
+pub fn pack_char(
+  world : World,
+  root : String,
+  char_name : String,
+  quality : Int,
+  force_lossless : Bool,
+) -> Result[(String, Int, Int), String] {
+  let src_dir = root + "/models_k2d/" + char_name
+  let man_path = src_dir + "/model.json"
+  let man_txt = match fs_read(world, man_path) {
+    Ok(v) => v
+    Err(e) => return Err("missing " + man_path + ": " + e)
+  }
+  let model = match json::parse(man_txt) {
+    Ok(v) => v
+    Err(e) => return Err("parse " + man_path + " failed: " + e.message)
+  }
+  let layers = match model.get_array("layers") {
+    Some(v) => v
+    None => return Err("missing layers array in " + man_path)
+  }
+  let parts_dir = src_dir + "/parts"
+  let chunks : Array[Bytes] = []
+  let layers_out : Array[json::Json] = []
+  let mut offset = 0
+  let mut i = 0
+  while i < layers.length() {
+    let lyr = layers[i]
+    let src_rel = match lyr.get_str("src") {
+      Some(s) => s
+      None => return Err("layer " + i.to_string() + " missing src")
+    }
+    let lpath = match lyr.get_str("path") {
+      Some(s) => s
+      None => ""
+    }
+    let is_lossless = force_lossless || lpath == "頭/顔/口P2L"
+    let raw = match encode_layer_webp(world, parts_dir + "/" + src_rel, is_lossless, quality) {
+      Ok(v) => v
+      Err(e) => return Err("layer " + src_rel + ": " + e)
+    }
+    let stripped = match lyr.without_keys(["src"]) {
+      Ok(v) => v
+      Err(e) => return Err(e.message)
+    }
+    let e1 = match stripped.set_field("off", json::Json::int(offset.to_int64())) {
+      Ok(v) => v
+      Err(e) => return Err(e.message)
+    }
+    let e2 = match e1.set_field("len", json::Json::int(raw.length().to_int64())) {
+      Ok(v) => v
+      Err(e) => return Err(e.message)
+    }
+    let e3 = match e2.set_field("mime", json::Json::str("image/webp")) {
+      Ok(v) => v
+      Err(e) => return Err(e.message)
+    }
+    layers_out.push(e3)
+    chunks.push(raw)
+    offset = offset + raw.length()
+    i = i + 1
+  }
+
+  let model_out = match model.set_field("layers", json::Json::arr(layers_out)) {
+    Ok(v) => v
+    Err(e) => return Err(e.message)
+  }
+  let payload = match build_k2d_bytes(model_out, chunks) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let out_path = root + "/stage/" + char_name + ".k2d"
+  match fs_write_bytes(world, out_path, payload) {
+    Ok(_) => ()
+    Err(e) => return Err("write " + out_path + " failed: " + e)
+  }
+  let h10 = crypto::sha256_hex(payload).slice(0, 10)
+  Ok((h10, payload.length(), layers_out.length()))
+}
+
+pub fn pack_command(
+  world : World,
+  root : String,
+  chars : Array[String],
+  all : Bool,
+  quality : Int,
+  force_lossless : Bool,
+) -> Result[Unit, String] {
+  let man_path = root + "/stage/manifest.json"
+  let man_txt = match fs_read(world, man_path) {
+    Ok(v) => v
+    Err(e) => return Err("read " + man_path + " failed: " + e)
+  }
+  let man_doc = match json::parse(man_txt) {
+    Ok(v) => v
+    Err(e) => return Err("parse " + man_path + " failed: " + e.message)
+  }
+  let entries = match man_doc.as_array() {
+    Some(v) => v
+    None => return Err("stage/manifest.json is not an array")
+  }
+  let targets : Array[String] = if all {
+    let ts : Array[String] = []
+    let mut i = 0
+    while i < entries.length() {
+      match entries[i].get_str("id") {
+        Some(id) => ts.push(id)
+        None => ()
+      }
+      i = i + 1
+    }
+    ts
+  } else {
+    chars
+  }
+  if targets.length() == 0 {
+    return Err("provide character name(s) or --all")
+  }
+
+  let hashes : Map[String, String] = Map::new()
+  let mut total_bytes = 0
+  let mut ti = 0
+  while ti < targets.length() {
+    let cid = targets[ti]
+    match pack_char(world, root, cid, quality, force_lossless) {
+      Ok((h10, sz, nlayers)) => {
+        hashes.set(cid, h10)
+        total_bytes = total_bytes + sz
+        let mb = (sz.to_double() / 1048576.0 * 100.0).round() / 100.0
+        io_println(
+          world,
+          "Packed " + cid + " -> stage/" + cid + ".k2d (" +
+          mb.to_string() + " MB, " + nlayers.to_string() + " layers, sha=" + h10 + ")",
+        )
+      }
+      Err(e) => return Err(e)
+    }
+    ti = ti + 1
+  }
+
+  let updated : Array[json::Json] = []
+  let mut ei = 0
+  while ei < entries.length() {
+    let mut e = entries[ei]
+    match e.get_str("id") {
+      Some(id) => {
+        match hashes.get(id) {
+          Some(h10) => {
+            e = match e.set_field("k2d", json::Json::str("./" + id + ".k2d")) {
+              Ok(v) => v
+              Err(err) => return Err(err.message)
+            }
+            e = match e.set_field("k2dHash", json::Json::str(h10)) {
+              Ok(v) => v
+              Err(err) => return Err(err.message)
+            }
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+    updated.push(e)
+    ei = ei + 1
+  }
+  let out_json = match json::stringify_pretty(json::Json::arr(updated), 2) {
+    Ok(v) => v + "\n"
+    Err(e) => return Err(e.message)
+  }
+  match fs_write(world, man_path, out_json) {
+    Ok(_) => ()
+    Err(e) => return Err("write " + man_path + " failed: " + e)
+  }
+  let total_mb = (total_bytes.to_double() / 1048576.0 * 100.0).round() / 100.0
+  io_println(
+    world,
+    "Total packed: " + hashes.length().to_string() + " chars, " +
+    total_mb.to_string() + " MB; updated stage/manifest.json",
+  )
+  Ok(())
+}

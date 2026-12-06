@@ -1,0 +1,189 @@
+pub val struct Pt2 {
+  pub x : Double
+  pub y : Double
+}
+
+pub val struct Tri {
+  pub a : Int
+  pub b : Int
+  pub c : Int
+}
+
+fn orient2d(a : Pt2, b : Pt2, c : Pt2) -> Double {
+  (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+fn in_circumcircle(a : Pt2, b : Pt2, c : Pt2, p : Pt2) -> Bool {
+  let ax = a.x - p.x
+  let ay = a.y - p.y
+  let bx = b.x - p.x
+  let by = b.y - p.y
+  let cx = c.x - p.x
+  let cy = c.y - p.y
+  let det = (ax * ax + ay * ay) * (bx * cy - by * cx) -
+  (bx * bx + by * by) * (ax * cy - ay * cx) +
+  (cx * cx + cy * cy) * (ax * by - ay * bx)
+  let o = orient2d(a, b, c)
+  if o > 0.0 { det > 1.0e-9 } else { det < -1.0e-9 }
+}
+
+// Bowyer-Watson 2D Delaunay triangulation returning CCW triangles over indices [0..pts.length()).
+pub fn delaunay_triangulate(pts : Array[Pt2]) -> Array[Tri] {
+  let n = pts.length()
+  if n < 3 {
+    return []
+  }
+  let mut min_x = pts[0].x
+  let mut max_x = pts[0].x
+  let mut min_y = pts[0].y
+  let mut max_y = pts[0].y
+  let mut i = 1
+  while i < n {
+    let p = pts[i]
+    if p.x < min_x { min_x = p.x }
+    if p.x > max_x { max_x = p.x }
+    if p.y < min_y { min_y = p.y }
+    if p.y > max_y { max_y = p.y }
+    i = i + 1
+  }
+  let dx = max_x - min_x
+  let dy = max_y - min_y
+  let dmax = if dx > dy { dx } else { dy }
+  let d = if dmax < 1.0 { 1.0 } else { dmax }
+  let mid_x = (min_x + max_x) * 0.5
+  let mid_y = (min_y + max_y) * 0.5
+
+  let all : Array[Pt2] = pts.copy()
+  all.push(Pt2::{ x: mid_x - 20.0 * d, y: mid_y - d })
+  all.push(Pt2::{ x: mid_x, y: mid_y + 20.0 * d })
+  all.push(Pt2::{ x: mid_x + 20.0 * d, y: mid_y - d })
+
+  let mut tris : Array[Tri] = [Tri::{ a: n, b: n + 1, c: n + 2 }]
+  let mut pi = 0
+  while pi < n {
+    let p = all[pi]
+    let bad : Array[Tri] = []
+    let keep : Array[Tri] = []
+    let mut ti = 0
+    while ti < tris.length() {
+      let t = tris[ti]
+      if in_circumcircle(all[t.a], all[t.b], all[t.c], p) {
+        bad.push(t)
+      } else {
+        keep.push(t)
+      }
+      ti = ti + 1
+    }
+    let edges : Array[(Int, Int)] = []
+    let mut bi = 0
+    while bi < bad.length() {
+      let t = bad[bi]
+      edges.push((t.a, t.b))
+      edges.push((t.b, t.c))
+      edges.push((t.c, t.a))
+      bi = bi + 1
+    }
+    let mut ei = 0
+    while ei < edges.length() {
+      let (u, v) = edges[ei]
+      let mut shared = false
+      let mut ej = 0
+      while ej < edges.length() {
+        if ej != ei {
+          let (u2, v2) = edges[ej]
+          if (u == u2 && v == v2) || (u == v2 && v == u2) {
+            shared = true
+            break
+          }
+        }
+        ej = ej + 1
+      }
+      if !shared {
+        if orient2d(all[u], all[v], p) >= 0.0 {
+          keep.push(Tri::{ a: u, b: v, c: pi })
+        } else {
+          keep.push(Tri::{ a: v, b: u, c: pi })
+        }
+      }
+      ei = ei + 1
+    }
+    tris = keep
+    pi = pi + 1
+  }
+
+  let out : Array[Tri] = []
+  let mut k = 0
+  while k < tris.length() {
+    let t = tris[k]
+    if t.a < n && t.b < n && t.c < n {
+      out.push(t)
+    }
+    k = k + 1
+  }
+  out
+}
+
+pub fn point_in_polygon(px : Double, py : Double, poly : Array[Pt2]) -> Bool {
+  let n = poly.length()
+  if n < 3 {
+    return false
+  }
+  let mut inside = false
+  let mut j = n - 1
+  let mut i = 0
+  while i < n {
+    let xi = poly[i].x
+    let yi = poly[i].y
+    let xj = poly[j].x
+    let yj = poly[j].y
+    let crosses = (yi > py) != (yj > py)
+    if crosses {
+      let x_int = (xj - xi) * (py - yi) / (yj - yi) + xi
+      if px < x_int {
+        inside = !inside
+      }
+    }
+    j = i
+    i = i + 1
+  }
+  inside
+}
+
+pub fn rasterize_polygon(w : Int, h : Int, poly : Array[Pt2]) -> Mask {
+  let out = Mask::new(w, h)
+  if poly.length() < 3 {
+    return out
+  }
+  let mut min_x = w
+  let mut max_x = 0
+  let mut min_y = h
+  let mut max_y = 0
+  let mut i = 0
+  while i < poly.length() {
+    let ix = poly[i].x.floor().to_int()
+    let iy = poly[i].y.floor().to_int()
+    if ix < min_x { min_x = ix }
+    if ix + 1 > max_x { max_x = ix + 1 }
+    if iy < min_y { min_y = iy }
+    if iy + 1 > max_y { max_y = iy + 1 }
+    i = i + 1
+  }
+  let x0 = if min_x < 0 { 0 } else { min_x }
+  let x1 = if max_x > w { w } else { max_x }
+  let y0 = if min_y < 0 { 0 } else { min_y }
+  let y1 = if max_y > h { h } else { max_y }
+  let mut y = y0
+  while y < y1 {
+    let py = y.to_double() + 0.5
+    let row = y * w
+    let mut x = x0
+    while x < x1 {
+      if point_in_polygon(x.to_double() + 0.5, py, poly) {
+        out.data[row + x] = b'\x01'
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}

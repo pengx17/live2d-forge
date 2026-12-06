@@ -1,0 +1,63 @@
+import "webp"
+
+pub fn decode_webp(data : Bytes) -> Result[Image, String] {
+  match webp::decode(data) {
+    Ok(w) => Image::from_bytes(w.width, w.height, w.rgba)
+    Err(e) => Err("WebP decode failed: " + e.to_string())
+  }
+}
+
+pub fn encode_webp_lossless(img : Image, exact : Bool) -> Result[Bytes, String] {
+  let opts = if exact {
+    webp::EncodeOptions::exact()
+  } else {
+    webp::EncodeOptions::default()
+  }
+  match webp::encode_lossless_rgba_with_options(img.to_bytes(), img.width, img.height, opts) {
+    Ok(v) => Ok(v)
+    Err(e) => Err("WebP encode failed: " + e.to_string())
+  }
+}
+
+pub fn decode_image(data : Bytes) -> Result[Image, String] {
+  if data.length() >= 8 &&
+  data[0] == b'\x89' &&
+  data[1] == b'P' &&
+  data[2] == b'N' &&
+  data[3] == b'G' {
+    decode_png(data)
+  } else if data.length() >= 3 &&
+  data[0] == b'\xff' &&
+  data[1] == b'\xd8' &&
+  data[2] == b'\xff' {
+    decode_jpeg(data)
+  } else if data.length() >= 12 &&
+  data[0] == b'R' &&
+  data[1] == b'I' &&
+  data[2] == b'F' &&
+  data[3] == b'F' &&
+  data[8] == b'W' &&
+  data[9] == b'E' &&
+  data[10] == b'B' &&
+  data[11] == b'P' {
+    decode_webp(data)
+  } else {
+    Err("unrecognized image format")
+  }
+}
+
+pub fn read_image(world : World, path : String) -> Result[Image, String] {
+  let raw = match fs_read_bytes(world, path) {
+    Ok(v) => v
+    Err(e) => return Err("read failed (" + path + "): " + e)
+  }
+  decode_image(raw)
+}
+
+pub fn write_png(world : World, path : String, img : Image) -> Result[Unit, String] {
+  let bytes = match encode_png(img) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  fs_write_bytes(world, path, bytes)
+}

@@ -1,0 +1,96 @@
+fn check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "png encode/decode roundtrip" {
+  let img = Image::new(17, 13)
+  let mut y = 0
+  while y < 13 {
+    let mut x = 0
+    while x < 17 {
+      img.set_rgba(x, y, (x * 15) & 255, (y * 19) & 255, ((x + y) * 11) & 255, (x * 13 + y * 7) & 255)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let enc = match encode_png(img) {
+    Ok(v) => v
+    Err(e) => panic("encode_png failed: " + e)
+  }
+  let dec = match decode_png(enc) {
+    Ok(v) => v
+    Err(e) => panic("decode_png failed: " + e)
+  }
+  check(dec.width == 17, "width mismatch")
+  check(dec.height == 13, "height mismatch")
+  let mut i = 0
+  while i < img.data.length() {
+    check(dec.data[i] == img.data[i], "pixel mismatch at " + i.to_string())
+    i = i + 1
+  }
+}
+
+test "webp lossless exact roundtrip" {
+  let img = Image::new(8, 8)
+  img.set_rgba(0, 0, 12, 34, 56, 0)
+  img.set_rgba(3, 5, 200, 100, 50, 180)
+  let enc = match encode_webp_lossless(img, true) {
+    Ok(v) => v
+    Err(e) => panic("encode_webp_lossless failed: " + e)
+  }
+  let dec = match decode_image(enc) {
+    Ok(v) => v
+    Err(e) => panic("decode_image webp failed: " + e)
+  }
+  check(dec.get_r(0, 0) == 12, "r0")
+  check(dec.get_g(0, 0) == 34, "g0")
+  check(dec.get_b(0, 0) == 56, "b0")
+  check(dec.get_a(0, 0) == 0, "a0")
+  check(dec.get_r(3, 5) == 200, "r1")
+  check(dec.get_a(3, 5) == 180, "a1")
+}
+
+test "psd encode/decode roundtrip with unicode names and groups" {
+  let l1 = Image::new(16, 12)
+  l1.set_rgba(4, 3, 250, 10, 20, 255)
+  l1.set_rgba(5, 3, 10, 240, 30, 128)
+  let l2 = Image::new(16, 12)
+  l2.set_rgba(10, 8, 5, 15, 235, 200)
+
+  let items : Array[PsdWriteItem] = [
+    PsdWriteItem::{ name: "</Layer group>", kind: 3, visible: true, opacity: 255, clipping: false, image: None },
+    PsdWriteItem::{ name: "顔", kind: 0, visible: true, opacity: 255, clipping: false, image: Some(l1) },
+    PsdWriteItem::{ name: "頭飾リボン", kind: 0, visible: true, opacity: 255, clipping: true, image: Some(l2) },
+    PsdWriteItem::{ name: "頭", kind: 1, visible: true, opacity: 255, clipping: false, image: None },
+  ]
+  let raw = match encode_psd(16, 12, items) {
+    Ok(v) => v
+    Err(e) => panic("encode_psd failed: " + e)
+  }
+  let doc = match decode_psd(raw) {
+    Ok(v) => v
+    Err(e) => panic("decode_psd failed: " + e)
+  }
+  check(doc.width == 16, "psd width")
+  check(doc.height == 12, "psd height")
+  let (layers, order) = doc.extract_canvas_layers()
+  check(order.length() == 2, "layer count")
+  check(order[0] == "顔", "layer 0 name")
+  check(order[1] == "頭飾リボン", "layer 1 name")
+  let face = match layers.get("顔") {
+    Some(v) => v
+    None => panic("missing 顔")
+  }
+  check(face.get_r(4, 3) == 250, "face r")
+  check(face.get_g(4, 3) == 10, "face g")
+  check(face.get_a(4, 3) == 255, "face a")
+  check(face.get_a(5, 3) == 128, "face a2")
+  let rib = match layers.get("頭飾リボン") {
+    Some(v) => v
+    None => panic("missing 頭飾リボン")
+  }
+  check(rib.get_b(10, 8) == 235, "rib b")
+  check(rib.get_a(10, 8) == 200, "rib a")
+}

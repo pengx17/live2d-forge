@@ -1,7 +1,7 @@
 [toolchain]
-python = "3.14"
-java = "openjdk@21"
-psd2live_version = "3.8.2"
-psd2live_cli_env = "LIVE2D_WS"
-playwright_chromium = "headless-shell (Metal WebGPU enabled)"
+pion_rev = "faef7a84a8fea1cfae1c726ba404e42dcf700b24"
+pion_packages_rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3"
+node = "22"
+chromium = "headless (WebGPU enabled, zero-dep CDP via scripts/capture_qa.mjs)"
 wrangler = "4.x"
+colab_gpu = "remote PyTorch only (colab/run_seethrough_colab.sh, colab/run_birefnet_colab.sh)"

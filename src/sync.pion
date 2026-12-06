@@ -1,0 +1,209 @@
+import "crypto"
+import "json"
+
+fn file_sha256(world : World, path : String) -> Result[String, String] {
+  match fs_read_bytes(world, path) {
+    Ok(b) => Ok(crypto::sha256_hex(b))
+    Err(e) => Err(e)
+  }
+}
+
+fn strip_dot_slash(s : String) -> String {
+  if s.starts_with("./") {
+    s.slice(2, s.length())
+  } else if s.starts_with("/") {
+    s.slice(1, s.length())
+  } else {
+    s
+  }
+}
+
+fn walk_files(
+  world : World,
+  base : String,
+  rel_prefix : String,
+  out : Array[String],
+) -> Unit {
+  let dir = if rel_prefix.length() == 0 { base } else { base + "/" + rel_prefix }
+  let entries = fs_list_dir(world, dir)
+  let mut i = 0
+  while i < entries.length() {
+    let name = entries[i]
+    if name.starts_with("_") || name == "__pycache__" || name == ".DS_Store" {
+      i = i + 1
+      continue
+    }
+    let rel = if rel_prefix.length() == 0 { name } else { rel_prefix + "/" + name }
+    let full = base + "/" + rel
+    if fs_is_dir(world, full) {
+      walk_files(world, base, rel, out)
+    } else {
+      out.push(rel)
+    }
+    i = i + 1
+  }
+}
+
+fn parent_dir(path : String) -> String {
+  let mut last = -1
+  let mut i = 0
+  while i < path.length() {
+    if path.code_unit_at(i) == 47 {
+      last = i
+    }
+    i = i + 1
+  }
+  if last <= 0 {
+    "."
+  } else {
+    path.slice(0, last)
+  }
+}
+
+pub fn check_stage_sync(world : World, root : String, sync_mode : Bool) -> Int {
+  let stage_dir = root + "/stage"
+  let dist_dir = root + "/pages_dist/stage"
+  let man_path = stage_dir + "/manifest.json"
+  let mismatches : Array[String] = []
+
+  if fs_exists(world, man_path) {
+    let txt = match fs_read(world, man_path) {
+      Ok(v) => v
+      Err(e) => {
+        io_eprintln(world, "[stage-sync] FAIL: cannot read manifest.json: " + e)
+        return 1
+      }
+    }
+    let doc = match json::parse(txt) {
+      Ok(v) => v
+      Err(e) => {
+        io_eprintln(world, "[stage-sync] FAIL: invalid manifest.json: " + e.message)
+        return 1
+      }
+    }
+    let entries = match doc.as_array() {
+      Some(v) => v
+      None => {
+        io_eprintln(world, "[stage-sync] FAIL: manifest.json is not an array")
+        return 1
+      }
+    }
+    let updated : Array[json::Json] = []
+    let mut changed = 0
+    let mut i = 0
+    while i < entries.length() {
+      let mut e = entries[i]
+      let cid = match e.get_str("id") {
+        Some(v) => v
+        None => ""
+      }
+      let pairs = [
+        ("p2lrt", "hash", "./" + cid + ".p2lrt"),
+        ("k2d", "k2dHash", "./" + cid + ".k2d"),
+      ]
+      let mut pi = 0
+      while pi < pairs.length() {
+        let (fpath, fhash, def_rel) = pairs[pi]
+        let rel_opt = e.get_str(fpath)
+        if fpath == "k2d" && rel_opt.is_none() {
+          pi = pi + 1
+          continue
+        }
+        let rel = strip_dot_slash(rel_opt.unwrap_or(def_rel))
+        let asset = stage_dir + "/" + rel
+        if fs_exists(world, asset) {
+          match file_sha256(world, asset) {
+            Ok(full_h) => {
+              let actual_h = full_h.slice(0, 10)
+              let cur_h = e.get_str(fhash).unwrap_or("")
+              if cur_h != actual_h {
+                if sync_mode {
+                  io_println(
+                    world,
+                    "[stage-sync] Updated manifest.json " + fhash + " for " +
+                    cid + ": " + cur_h + " -> " + actual_h,
+                  )
+                  match e.set_field(fhash, json::Json::str(actual_h)) {
+                    Ok(v) => e = v
+                    Err(_) => ()
+                  }
+                  changed = changed + 1
+                } else {
+                  mismatches.push(
+                    "manifest.json:" + cid + ":" + fhash +
+                    " (manifest=" + cur_h + " != disk=" + actual_h + ")",
+                  )
+                }
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        pi = pi + 1
+      }
+      updated.push(e)
+      i = i + 1
+    }
+    if sync_mode && changed > 0 {
+      match json::stringify_pretty(json::Json::arr(updated), 2) {
+        Ok(s) => {
+          let _ = fs_write(world, man_path, s + "\n")
+        }
+        Err(_) => ()
+      }
+    }
+  }
+
+  let files : Array[String] = []
+  walk_files(world, stage_dir, "", files)
+  let mut synced = 0
+  let mut fi = 0
+  while fi < files.length() {
+    let rel = files[fi]
+    let src = stage_dir + "/" + rel
+    let dst = dist_dir + "/" + rel
+    let same = if fs_exists(world, dst) {
+      match (file_sha256(world, src), file_sha256(world, dst)) {
+        (Ok(a), Ok(b)) => a == b
+        _ => false
+      }
+    } else {
+      false
+    }
+    if !same {
+      if sync_mode {
+        let _ = fs_mkdir_p(world, parent_dir(dst))
+        match fs_read_bytes(world, src) {
+          Ok(raw) => {
+            let _ = fs_write_bytes(world, dst, raw)
+            synced = synced + 1
+          }
+          Err(_) => ()
+        }
+      } else {
+        mismatches.push(rel)
+      }
+    }
+    fi = fi + 1
+  }
+
+  if sync_mode {
+    io_println(world, "[stage-sync] Synced " + synced.to_string() + " file(s) stage/ -> pages_dist/stage/")
+    return 0
+  }
+  if mismatches.length() > 0 {
+    io_println(
+      world,
+      "[stage-sync] FAIL: " + mismatches.length().to_string() +
+      " drift(s) between stage/manifest.json and pages_dist/stage/:",
+    )
+    let mut mi = 0
+    while mi < mismatches.length() {
+      io_println(world, "  - " + mismatches[mi])
+      mi = mi + 1
+    }
+    return 1
+  }
+  io_println(world, "[stage-sync] PASS: stage/, manifest.json hashes, and pages_dist/stage/ are byte-identical.")
+  0
+}

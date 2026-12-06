@@ -1,0 +1,59 @@
+import "codec"
+import "json"
+import "webp"
+
+test "k2d binary container pack and unpack roundtrip" {
+  let img = codec::Image::new(6, 6)
+  img.set_rgba(2, 3, 255, 128, 64, 255)
+  let raw_webp = match webp::encode_lossless_rgba_with_options(
+    img.to_bytes(),
+    6,
+    6,
+    webp::EncodeOptions::exact(),
+  ) {
+    Ok(v) => v
+    Err(e) => panic("webp encode failed: " + e.to_string())
+  }
+  let layer_obj = json::Json::obj([
+    ("name", json::Json::str("顔")),
+    ("off", json::Json::int(0L)),
+    ("len", json::Json::int(raw_webp.length().to_int64())),
+    ("mime", json::Json::str("image/webp")),
+  ])
+  let model = json::Json::obj([
+    ("width", json::Json::int(6L)),
+    ("height", json::Json::int(6L)),
+    ("layers", json::Json::arr([layer_obj])),
+  ])
+  let k2d = match build_k2d_bytes(model, [raw_webp]) {
+    Ok(v) => v
+    Err(e) => panic("build_k2d_bytes failed: " + e)
+  }
+  let (hdr, base_off) = match parse_k2d_header(k2d) {
+    Ok(v) => v
+    Err(e) => panic("parse_k2d_header failed: " + e)
+  }
+  let layers = match hdr.get_array("layers") {
+    Some(v) => v
+    None => panic("missing layers")
+  }
+  if layers.length() != 1 {
+    panic("expected 1 layer")
+  }
+  let off = match layers[0].get_i64("off") {
+    Some(v) => v.to_int()
+    None => panic("missing off")
+  }
+  let len = match layers[0].get_i64("len") {
+    Some(v) => v.to_int()
+    None => panic("missing len")
+  }
+  let chunk = k2d.slice(base_off + off, base_off + off + len)
+  let dec = match codec::decode_webp(chunk) {
+    Ok(v) => v
+    Err(e) => panic("decode_webp failed: " + e)
+  }
+  if dec.get_r(2, 3) != 255 || dec.get_g(2, 3) != 128 || dec.get_b(2, 3) != 64 {
+    panic("pixel mismatch after k2d unpack")
+  }
+}

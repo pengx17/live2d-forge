@@ -1,0 +1,1015 @@
+import "codec"
+import "cv"
+import "json"
+
+fn blur_rgb_planes_f32(img : codec::Image, sigma : Double) -> (FixedArray[Float], FixedArray[Float], FixedArray[Float]) {
+  let w = img.width
+  let h = img.height
+  let n = w * h
+  let r = FixedArray::make(n, 0.0.to_float())
+  let g = FixedArray::make(n, 0.0.to_float())
+  let b = FixedArray::make(n, 0.0.to_float())
+  let mut p = 0
+  while p < n {
+    let sp = p * 4
+    r[p] = img.data[sp].to_int().to_double().to_float()
+    g[p] = img.data[sp + 1].to_int().to_double().to_float()
+    b[p] = img.data[sp + 2].to_int().to_double().to_float()
+    p = p + 1
+  }
+  (cv::gaussian_blur_f32(r, w, h, sigma), cv::gaussian_blur_f32(g, w, h, sigma), cv::gaussian_blur_f32(b, w, h, sigma))
+}
+
+fn fill_tuck_from_orig(orig : codec::Image, src_m : cv::Mask, sigma : Double) -> (FixedArray[Float], FixedArray[Float], FixedArray[Float]) {
+  let w = orig.width
+  let h = orig.height
+  let n = w * h
+  let nn = cv::edt_to_nonzero(src_m)
+  let r = FixedArray::make(n, 0.0.to_float())
+  let g = FixedArray::make(n, 0.0.to_float())
+  let b = FixedArray::make(n, 0.0.to_float())
+  let mut p = 0
+  while p < n {
+    let sp = (nn.nn_y[p] * w + nn.nn_x[p]) * 4
+    r[p] = orig.data[sp].to_int().to_double().to_float()
+    g[p] = orig.data[sp + 1].to_int().to_double().to_float()
+    b[p] = orig.data[sp + 2].to_int().to_double().to_float()
+    p = p + 1
+  }
+  (cv::gaussian_blur_f32(r, w, h, sigma), cv::gaussian_blur_f32(g, w, h, sigma), cv::gaussian_blur_f32(b, w, h, sigma))
+}
+
+pub fn stage3_pigment_and_recovery(world : World, st : BuildState) -> Unit {
+  let w = st.w
+  let h = st.h
+  let n = w * h
+  let orig = st.orig
+
+  let hw_occ_all = union_alpha([get_layer(st, "headwear"), get_layer(st, "headwear_L"), get_layer(st, "headwear_R")], 25)
+  let fh_face_raw = union_alpha([get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R")], 20)
+  .or_mask(cv::Mask::from_alpha_gt(get_layer(st, "front_hair_1x_raw"), 16))
+  let fh_face_shadow = cv::dilate_ellipse(fh_face_raw, 21, 21)
+  let eye_active_pad = cv::dilate_ellipse(union_alpha([
+    get_layer(st, "lash_u_L"), get_layer(st, "lash_u_R"), get_layer(st, "lash_d_L"), get_layer(st, "lash_d_R"),
+    get_layer(st, "white_L"), get_layer(st, "white_R"), get_layer(st, "irides"), get_layer(st, "eyebrow"),
+  ], 14), 5, 5)
+  let mraw = get_layer(st, "mouth_raw")
+  let nraw = get_layer(st, "nose_raw")
+  let mut face_occ_pig = fh_face_shadow.or_mask(hw_occ_all).or_mask(eye_active_pad)
+  .or_mask(cv::Mask::from_alpha_gt(nraw, 15))
+  .or_mask(cv::Mask::from_alpha_gt(mraw, 12))
+  if opaque_count(mraw, 20) > 10 {
+    face_occ_pig = face_occ_pig.or_mask(cv::dilate_ellipse(cv::Mask::from_alpha_gt(mraw, 12), 13, 13))
+  }
+
+  let feat_prot = cv::Mask::from_alpha_gt(nraw, 12)
+  .or_mask(cv::Mask::from_alpha_gt(mraw, 10))
+  .or_mask(cv::Mask::from_alpha_gt(get_layer(st, "eyebrow"), 12))
+  let mut face = restore_orig_pigment(get_layer(st, "face"), orig, face_occ_pig, 0.88, true, 5, 65, false, true)
+  face = smooth_occluded_face_forehead(face, get_layer(st, "front_hair"), st.eye_boxes, Some(feat_prot))
+  let scl_m = union_alpha([get_layer(st, "white_L"), get_layer(st, "white_R")], 20)
+  let ulash_m = union_alpha([get_layer(st, "lash_u_L"), get_layer(st, "lash_u_R")], 60)
+  face = soften_face_eye_ghosts(face, st.eye_boxes, Some(scl_m), Some(ulash_m))
+  face = heal_face_brow_ghosts(face, get_layer(st, "brow_L"), get_layer(st, "brow_R"))
+  face = clean_fringe_bleed(face, 6, 220)
+  set_layer(st, "face", face)
+
+  let snap = FixedArray::make(n * 3, b'\x00')
+  let mut p = 0
+  while p < n {
+    let sp = p * 4
+    let dp = p * 3
+    snap[dp] = face.data[sp]; snap[dp + 1] = face.data[sp + 1]; snap[dp + 2] = face.data[sp + 2]
+    p = p + 1
+  }
+  st.face_rgb_snapshot_at_mouth = snap
+
+  let studio_fg = union_alpha([get_layer(st, "coat_back"), get_layer(st, "coat_front"), get_layer(st, "chest_bow_ribbon"), get_layer(st, "waist_bow_ribbon")], 20)
+  let studio_over = union_alpha([get_layer(st, "coat_front"), get_layer(st, "chest_bow_ribbon"), get_layer(st, "waist_bow_ribbon")], 16)
+  let ew_occ_pad = cv::dilate_ellipse(st.ew_solid_mask.or_mask(cv::Mask::from_alpha_gt(get_layer(st, "earwear"), 20)), 11, 11)
+  let mut fg_all_post = union_alpha([
+    get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R"), face, get_layer(st, "neck"),
+    get_layer(st, "topwear"), get_layer(st, "real_bottom"), get_layer(st, "handwear"), get_layer(st, "arm_L"),
+    get_layer(st, "arm_R"), get_layer(st, "jabot"), get_layer(st, "neckwear"),
+  ], 25).or_mask(studio_fg).or_mask(cv::Mask::from_alpha_gt(get_layer(st, "ears"), 20)).or_mask(ew_occ_pad).or_mask(hw_occ_all)
+
+  let dropped_1x_fh = cv::Mask::from_alpha_gt(get_layer(st, "front_hair_1x_raw"), 20)
+  .sub_mask(union_alpha([get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R")], 20))
+  let dropped_fh_shadow = if dropped_1x_fh.count() > 0 { cv::dilate_ellipse(dropped_1x_fh, 35, 35) } else { cv::Mask::new(w, h) }
+  let tw_cap_occ = match st.tw_sleeve_cap_mask { Some(m) => m; None => cv::Mask::new(w, h) }
+  let hw_front_m = match st.hw_front_mask { Some(m) => m; None => cv::Mask::new(w, h) }
+  let hw_real_occ = cv::erode_ellipse(hw_front_m.sub_mask(tw_cap_occ).sub_mask(st.tw_front_seed).sub_mask(st.arm_sock_mask), 3, 3)
+  let studio_over_dil = if studio_over.count() > 0 { cv::dilate_ellipse(studio_over, 7, 7) } else { studio_over }
+  let fh_over_tw_pig = cv::dilate_ellipse(union_alpha([get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R"), get_layer(st, "front_hair")], 16), 9, 9)
+  let top_occ_pig = hw_real_occ.or_mask(studio_over_dil).or_mask(fh_over_tw_pig).or_mask(ew_occ_pad).or_mask(union_alpha([
+    get_layer(st, "arm_L"), get_layer(st, "arm_R"), get_layer(st, "neckwear"), get_layer(st, "jabot"), face,
+  ], 25))
+
+  let rb_over_hw = cv::Mask::new(w, h)
+  let rb_cur = get_layer(st, "real_bottom")
+  let hw_cur = get_layer(st, "handwear")
+  if opaque_count(rb_cur, 15) > 200 && opaque_count(hw_cur, 15) > 200 {
+    p = 0
+    while p < n {
+      if rb_cur.data[p * 4 + 3].to_int() > 40 && hw_cur.data[p * 4 + 3].to_int() > 40 && orig.data[p * 4 + 3].to_int() > 120 {
+        if rgb_dist_at(orig, rb_cur, p) + 8.0 < rgb_dist_at(orig, hw_cur, p) { rb_over_hw.data[p] = b'\x01' }
+      }
+      p = p + 1
+    }
+  }
+  let tw_sleeve_occ = cv::Mask::from_alpha_gt(get_layer(st, "topwear"), 119).sub_mask(hw_front_m).and_mask(st.upper_sleeve_zone)
+  let sl_tuck_occ = match st.sleeveless_tuck_mask {
+    Some(tm) => if tm.count() > 0 { cv::dilate_ellipse(tm, 11, 11) } else { cv::Mask::new(w, h) }
+    None => cv::Mask::new(w, h)
+  }
+  let hw_solid_er = cv::erode_ellipse(cv::Mask::from_alpha_gt(hw_cur, 180), 13, 13)
+  let hw_over_cloth_rim = cv::Mask::from_alpha_gt(hw_cur, 8).sub_mask(hw_solid_er).and_mask(union_alpha([get_layer(st, "topwear"), rb_cur], 40))
+  let hand_occ_pig = union_alpha([get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R"), get_layer(st, "coat_front")], 25)
+  .or_mask(hw_occ_all).or_mask(tw_cap_occ).or_mask(tw_sleeve_occ).or_mask(rb_over_hw).or_mask(sl_tuck_occ).or_mask(hw_over_cloth_rim)
+  let tw_neck_guard = cv::dilate_ellipse(cv::Mask::from_alpha_gt(get_layer(st, "topwear"), 25), 7, 7)
+  let neck_occ_pig = union_alpha([
+    face, get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R"),
+    get_layer(st, "ears"), get_layer(st, "earwear"), get_layer(st, "neckwear"), get_layer(st, "jabot"),
+  ], 25).or_mask(tw_neck_guard).or_mask(cv::Mask::from_alpha_gt(get_layer(st, "front_hair_1x_raw"), 18))
+  let ears = get_layer(st, "ears")
+  let ear_close_orig = cv::Mask::new(w, h)
+  p = 0
+  while p < n {
+    if ears.data[p * 4 + 3].to_int() > 100 && rgb_dist_at(orig, ears, p) < 26.0 { ear_close_orig.data[p] = b'\x01' }
+    p = p + 1
+  }
+  let fh_occ_pig = hw_occ_all.or_mask(st.exposed_ear_mask).or_mask(ear_close_orig).or_mask(cv::Mask::from_alpha_gt(get_layer(st, "earwear"), 20))
+
+  set_layer(st, "neck", restore_orig_pigment(get_layer(st, "neck"), orig, neck_occ_pig, 0.90, true, 3, 120, true, false))
+  let tw = restore_orig_pigment(get_layer(st, "topwear"), orig, top_occ_pig, 0.92, true, 5, 90, true, false)
+
+  let fh_over_tw = union_alpha([get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R")], 50)
+  let tw_m_fh = cv::Mask::from_alpha_gt(tw, 25)
+  if fh_over_tw.and_mask(tw_m_fh).count() >= 30 {
+    let tw_er_rim = cv::erode_ellipse(tw_m_fh, 19, 19)
+    let tw_unocc_core = cv::erode_ellipse(tw_m_fh.sub_mask(fh_over_tw).and_mask(cv::Mask::from_alpha_gt(tw, 160)), 7, 7)
+    if tw_unocc_core.count() >= 200 {
+      let nn = cv::edt_to_nonzero(tw_unocc_core)
+      let bangs = get_layer(st, "bangs")
+      let sl = get_layer(st, "side_L")
+      let sr = get_layer(st, "side_R")
+      let rim_bleed = cv::Mask::new(w, h)
+      let mut rb_cnt = 0
+      p = 0
+      while p < n {
+        if tw_m_fh.data[p] != b'\x00' && tw_er_rim.data[p] == b'\x00' && fh_over_tw.data[p] != b'\x00' {
+          let sp = p * 4
+          let nsp = (nn.nn_y[p] * w + nn.nn_x[p]) * 4
+          let tr = tw.data[sp].to_int().to_double(); let tg = tw.data[sp + 1].to_int().to_double(); let tb = tw.data[sp + 2].to_int().to_double()
+          let lr = tw.data[nsp].to_int().to_double(); let lg = tw.data[nsp + 1].to_int().to_double(); let lb = tw.data[nsp + 2].to_int().to_double()
+          let mut fr = bangs.data[sp].to_int(); let mut fg = bangs.data[sp + 1].to_int(); let mut fb = bangs.data[sp + 2].to_int()
+          if sl.data[sp].to_int() > fr { fr = sl.data[sp].to_int() }
+          if sl.data[sp + 1].to_int() > fg { fg = sl.data[sp + 1].to_int() }
+          if sl.data[sp + 2].to_int() > fb { fb = sl.data[sp + 2].to_int() }
+          if sr.data[sp].to_int() > fr { fr = sr.data[sp].to_int() }
+          if sr.data[sp + 1].to_int() > fg { fg = sr.data[sp + 1].to_int() }
+          if sr.data[sp + 2].to_int() > fb { fb = sr.data[sp + 2].to_int() }
+          let d_tw = ((tr - lr) * (tr - lr) + (tg - lg) * (tg - lg) + (tb - lb) * (tb - lb)).sqrt()
+          let d_fh = ((tr - fr.to_double()) * (tr - fr.to_double()) + (tg - fg.to_double()) * (tg - fg.to_double()) + (tb - fb.to_double()) * (tb - fb.to_double())).sqrt()
+          if d_tw > 48.0 && (tr + tg + tb) / 3.0 > (lr + lg + lb) / 3.0 + 55.0 && (d_fh + 12.0 < d_tw) {
+            rim_bleed.data[p] = b'\x01'; rb_cnt = rb_cnt + 1
+          }
+        }
+        p = p + 1
+      }
+      if rb_cnt >= 4 {
+        let rb_dil = cv::dilate_ellipse(rim_bleed, 3, 3).and_mask(tw_m_fh).and_mask(fh_over_tw).sub_mask(tw_er_rim)
+        p = 0
+        while p < n {
+          if rb_dil.data[p] != b'\x00' {
+            let dp = p * 4
+            let nsp = (nn.nn_y[p] * w + nn.nn_x[p]) * 4
+            tw.data[dp] = tw.data[nsp]; tw.data[dp + 1] = tw.data[nsp + 1]; tw.data[dp + 2] = tw.data[nsp + 2]
+          }
+          p = p + 1
+        }
+      }
+    }
+  }
+
+  let sh_heal = cv::Mask::new(w, h)
+  if st.merged_shoulder_skin_mask.count() > 0 {
+    let sh_er = cv::erode_ellipse(st.merged_shoulder_skin_mask, 9, 9)
+    let sh_dil = cv::dilate_ellipse(st.merged_shoulder_skin_mask, 19, 19)
+    p = 0
+    while p < n {
+      if sh_dil.data[p] != b'\x00' && sh_er.data[p] == b'\x00' { sh_heal.data[p] = b'\x01' }
+      p = p + 1
+    }
+  }
+  if dropped_fh_shadow.count() > 0 {
+    p = 0
+    while p < n { if dropped_fh_shadow.data[p] != b'\x00' { sh_heal.data[p] = b'\x01' }; p = p + 1 }
+  }
+  if sh_heal.count() > 0 {
+    let (sk_a, sk_b) = face_skin_lab_ab(face)
+    let bare_sk_tw = cv::Mask::new(w, h)
+    let detail_guard0 = cv::Mask::new(w, h)
+    p = 0
+    while p < n {
+      let sp = p * 4
+      let lum_t = (tw.data[sp].to_int() + tw.data[sp + 1].to_int() + tw.data[sp + 2].to_int()).to_double() / 3.0
+      if tw.data[sp + 3].to_int() > 215 && lum_t > 155.0 && is_skin_pix(tw, p, sk_a, sk_b, 0.0, 82.0, 15.0) {
+        bare_sk_tw.data[p] = b'\x01'
+      }
+      if orig.data[sp + 3].to_int() > 180 {
+        let lum_o = (orig.data[sp].to_int() + orig.data[sp + 1].to_int() + orig.data[sp + 2].to_int()).to_double() / 3.0
+        let o_is_sk = lum_o > 155.0 && is_skin_pix(orig, p, sk_a, sk_b, 0.0, 82.0, 15.0)
+        if !o_is_sk && rgb_dist_at(tw, orig, p) < 32.0 { detail_guard0.data[p] = b'\x01' }
+      }
+      p = p + 1
+    }
+    let detail_guard = cv::dilate_ellipse(detail_guard0, 9, 9)
+    let bare_cl = cv::morph_close_ellipse(bare_sk_tw, 9, 9).and_mask(cv::Mask::from_alpha_gt(tw, 215)).sub_mask(detail_guard)
+    let bare_safe = cv::erode_ellipse(bare_cl, 5, 5)
+    let target_sh = sh_heal.and_mask(bare_safe).sub_mask(detail_guard)
+    if target_sh.count() >= 20 {
+      let clean_src = bare_sk_tw.and_mask(bare_safe).sub_mask(target_sh)
+      let w_src = FixedArray::make(n, 0.0.to_float())
+      let wr = FixedArray::make(n, 0.0.to_float())
+      let wg = FixedArray::make(n, 0.0.to_float())
+      let wb = FixedArray::make(n, 0.0.to_float())
+      p = 0
+      while p < n {
+        let ws = if clean_src.data[p] != b'\x00' { 1.0 } else if bare_safe.data[p] != b'\x00' { 0.08 } else { 0.0 }
+        w_src[p] = ws.to_float()
+        let sp = p * 4
+        wr[p] = (tw.data[sp].to_int().to_double() * ws).to_float()
+        wg[p] = (tw.data[sp + 1].to_int().to_double() * ws).to_float()
+        wb[p] = (tw.data[sp + 2].to_int().to_double() * ws).to_float()
+        p = p + 1
+      }
+      let den = cv::gaussian_blur_f32(w_src, w, h, 14.0)
+      let sr = cv::gaussian_blur_f32(wr, w, h, 14.0)
+      let sg = cv::gaussian_blur_f32(wg, w, h, 14.0)
+      let sb = cv::gaussian_blur_f32(wb, w, h, 14.0)
+      let w_bl = cv::gaussian_blur_f32(mask_to_f32(target_sh), w, h, 3.0)
+      p = 0
+      while p < n {
+        if bare_safe.data[p] != b'\x00' && w_bl[p].to_double() > 0.001 {
+          let sp = p * 4
+          let d = if den[p].to_double() > 1.0e-4 { den[p].to_double() } else { 1.0e-4 }
+          let wb0 = w_bl[p].to_double() * 0.92
+          tw.data[sp] = codec::clamp_u8((tw.data[sp].to_int().to_double() * (1.0 - wb0) + (sr[p].to_double() / d) * wb0).to_int())
+          tw.data[sp + 1] = codec::clamp_u8((tw.data[sp + 1].to_int().to_double() * (1.0 - wb0) + (sg[p].to_double() / d) * wb0).to_int())
+          tw.data[sp + 2] = codec::clamp_u8((tw.data[sp + 2].to_int().to_double() * (1.0 - wb0) + (sb[p].to_double() / d) * wb0).to_int())
+        }
+        p = p + 1
+      }
+    }
+  }
+  set_layer(st, "topwear", tw)
+
+  let hw_p = restore_orig_pigment(get_layer(st, "handwear"), orig, hand_occ_pig, 0.92, true, 3, 90, true, false)
+  set_layer(st, "handwear", hw_p)
+
+  let obj_cur = get_layer(st, "objects")
+  if opaque_count(obj_cur, 25) > 200 {
+    let mut obj = obj_cur
+    if opaque_count(rb_cur, 15) > 200 {
+      obj = resolve_overlap_by_orig(obj, rb_cur, orig, 12.0, -1, None, None, true)
+    }
+    let obj_occ = union_alpha([hw_p, get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R"), tw, rb_cur], 25)
+    obj = refine_layer_edges_with_orig(obj, orig, Some(obj_occ), 2, 1.8e-3, 4)
+    obj = restore_orig_pigment(obj, orig, obj_occ, 0.94, true, 2, 80, false, false)
+    set_layer(st, "objects", obj)
+    let obj_in_front0 = cv::Mask::new(w, h)
+    let mut ov_cnt = 0
+    p = 0
+    while p < n {
+      let sp = p * 4
+      if hw_p.data[sp + 3].to_int() > 30 && obj.data[sp + 3].to_int() > 30 && orig.data[sp + 3].to_int() > 80 {
+        ov_cnt = ov_cnt + 1
+        if rgb_dist_at(orig, obj, p) + 10.0 < rgb_dist_at(orig, hw_p, p) { obj_in_front0.data[p] = b'\x01' }
+      }
+      p = p + 1
+    }
+    let obj_in_front = if ov_cnt > 0 {
+      cv::morph_close_ellipse(obj_in_front0, 5, 5).and_mask(cv::Mask::from_alpha_gt(obj, 30))
+    } else { obj_in_front0 }
+    let w_ob = cv::gaussian_blur_f32(mask_to_f32(obj_in_front), w, h, 0.7)
+    let hw_merged = hw_p.clone()
+    p = 0
+    while p < n {
+      let sp = p * 4
+      let ha = hw_p.data[sp + 3].to_int().to_double() / 255.0
+      let oa = obj.data[sp + 3].to_int().to_double() / 255.0
+      let out_a0 = ha + oa * (1.0 - ha)
+      let out_a = if out_a0 > 1.0 { 1.0 } else { out_a0 }
+      if out_a > 1.0e-5 {
+        let wf = w_ob[p].to_double()
+        let mut c = 0
+        while c < 3 {
+          let hc = hw_p.data[sp + c].to_int().to_double()
+          let oc = obj.data[sp + c].to_int().to_double()
+          let r_hw_top = (hc * ha + oc * oa * (1.0 - ha)) / out_a
+          let r_ob_top = (oc * oa + hc * ha * (1.0 - oa)) / out_a
+          let v = r_hw_top * (1.0 - wf) + r_ob_top * wf
+          hw_merged.data[sp + c] = codec::clamp_u8(v.to_int())
+          c = c + 1
+        }
+        hw_merged.data[sp + 3] = codec::clamp_u8((out_a * 255.0).to_int())
+      }
+      p = p + 1
+    }
+    set_layer(st, "handwear", clean_fringe_bleed(hw_merged, 6, 220))
+  }
+
+  set_layer(st, "bangs", restore_orig_pigment(get_layer(st, "bangs"), orig, fh_occ_pig, 0.92, true, 3, 80, false, false))
+  set_layer(st, "side_L", restore_orig_pigment(get_layer(st, "side_L"), orig, fh_occ_pig, 0.92, true, 3, 80, false, false))
+  set_layer(st, "side_R", restore_orig_pigment(get_layer(st, "side_R"), orig, fh_occ_pig, 0.92, true, 3, 80, false, false))
+
+  let bh_c = get_layer(st, "back_hair").clone()
+  if opaque_count(bh_c, 15) > 300 {
+    let bh_lums : Array[Double] = []
+    let bh_vis = cv::Mask::new(w, h)
+    p = 0
+    while p < n {
+      let sp = p * 4
+      if bh_c.data[sp + 3].to_int() > 25 && fg_all_post.data[p] == b'\x00' && orig.data[sp + 3].to_int() > 60 {
+        bh_vis.data[p] = b'\x01'
+        bh_lums.push((bh_c.data[sp].to_int() + bh_c.data[sp + 1].to_int() + bh_c.data[sp + 2].to_int()).to_double() / 3.0)
+      }
+      p = p + 1
+    }
+    if bh_lums.length() > 300 {
+      let bh_med = median_doubles(bh_lums)
+      if bh_med < 165.0 {
+        let bright_g = cv::Mask::new(w, h)
+        let gks = ["topwear", "real_bottom", "coat_back", "coat_front", "handwear"]
+        let mut gi = 0
+        while gi < 5 {
+          let ga = get_layer(st, gks[gi])
+          if opaque_count(ga, 15) > 100 {
+            p = 0
+            while p < n {
+              let sp = p * 4
+              if ga.data[sp + 3].to_int() > 80 && (ga.data[sp].to_int() + ga.data[sp + 1].to_int() + ga.data[sp + 2].to_int()).to_double() / 3.0 > 175.0 {
+                bright_g.data[p] = b'\x01'
+              }
+              p = p + 1
+            }
+          }
+          gi = gi + 1
+        }
+        let near_bg = if bright_g.count() > 0 { cv::dilate_ellipse(bright_g, 45, 45) } else { cv::Mask::new(w, h) }
+        let foreign = cv::Mask::new(w, h)
+        let mut f_cnt = 0
+        p = 0
+        while p < n {
+          if bh_vis.data[p] != b'\x00' && near_bg.data[p] != b'\x00' {
+            let sp = p * 4
+            let bl = (bh_c.data[sp].to_int() + bh_c.data[sp + 1].to_int() + bh_c.data[sp + 2].to_int()).to_double() / 3.0
+            let or_ = orig.data[sp].to_int().to_double(); let og_ = orig.data[sp + 1].to_int().to_double(); let ob_ = orig.data[sp + 2].to_int().to_double()
+            let ol = (or_ + og_ + ob_) / 3.0
+            let mx = if or_ > og_ { if or_ > ob_ { or_ } else { ob_ } } else { if og_ > ob_ { og_ } else { ob_ } }
+            let mn = if or_ < og_ { if or_ < ob_ { or_ } else { ob_ } } else { if og_ < ob_ { og_ } else { ob_ } }
+            if bl < 135.0 && rgb_dist_at(orig, bh_c, p) > 72.0 && ol > bh_med + 65.0 && ol > 185.0 && (mx - mn) < 42.0 {
+              foreign.data[p] = b'\x01'; f_cnt = f_cnt + 1
+            }
+          }
+          p = p + 1
+        }
+        if f_cnt >= 120 {
+          let fc_m = cv::dilate_ellipse(cv::morph_close_ellipse(foreign, 5, 5), 3, 3)
+          let fc_soft = cv::gaussian_blur_f32(mask_to_f32(fc_m), w, h, 1.1)
+          p = 0
+          while p < n {
+            let sp = p * 4
+            let na = (bh_c.data[sp + 3].to_int().to_double() * (1.0 - fc_soft[p].to_double())).to_int()
+            if na < 6 {
+              bh_c.data[sp] = b'\x00'; bh_c.data[sp + 1] = b'\x00'; bh_c.data[sp + 2] = b'\x00'; bh_c.data[sp + 3] = b'\x00'
+            } else {
+              bh_c.data[sp + 3] = codec::clamp_u8(na)
+            }
+            p = p + 1
+          }
+          fg_all_post = fg_all_post.or_mask(fc_m)
+          st.hygiene.set("back_hair_foreign_carved_px", json::Json::int(fc_m.count().to_int64()))
+        }
+      }
+    }
+  }
+  set_layer(st, "back_hair", restore_orig_pigment(bh_c, orig, fg_all_post, 0.92, true, 7, 80, true, false))
+
+  set_layer(st, "headwear_back", codec::Image::new(w, h))
+  let fh_u_hw = get_layer(st, "bangs").clone()
+  let sl_pair = [get_layer(st, "side_L"), get_layer(st, "side_R")]
+  let mut si = 0
+  while si < 2 {
+    let sl = sl_pair[si]
+    p = 0
+    while p < n {
+      let sp = p * 4
+      if sl.data[sp + 3].to_int() > fh_u_hw.data[sp + 3].to_int() {
+        fh_u_hw.data[sp] = sl.data[sp]; fh_u_hw.data[sp + 1] = sl.data[sp + 1]; fh_u_hw.data[sp + 2] = sl.data[sp + 2]; fh_u_hw.data[sp + 3] = sl.data[sp + 3]
+      }
+      p = p + 1
+    }
+    si = si + 1
+  }
+  let hw_ks = ["headwear", "headwear_L", "headwear_R"]
+  let mut hi = 0
+  while hi < 3 {
+    let hk = hw_ks[hi]
+    let cur_h = get_layer(st, hk).clone()
+    if opaque_count(cur_h, 20) > 40 {
+      let hw_carve_raw = cv::Mask::new(w, h)
+      let mut hcr_cnt = 0
+      p = 0
+      while p < n {
+        if cur_h.data[p * 4 + 3].to_int() > 10 && fh_u_hw.data[p * 4 + 3].to_int() > 50 && orig.data[p * 4 + 3].to_int() > 120 {
+          let dfh = rgb_dist_at(orig, fh_u_hw, p)
+          let dhd = rgb_dist_at(orig, cur_h, p)
+          if dfh < 80.0 && dhd > 48.0 && (dfh + 22.0 < dhd) { hw_carve_raw.data[p] = b'\x01'; hcr_cnt = hcr_cnt + 1 }
+        }
+        p = p + 1
+      }
+      let hw_carve = if hcr_cnt >= 45 {
+        let seed_hc = mask_keep_min_area(cv::morph_open_ellipse(hw_carve_raw, 3, 3), 45)
+        if seed_hc.count() > 0 { hw_carve_raw.and_mask(cv::dilate_ellipse(seed_hc, 13, 13)) } else { cv::Mask::new(w, h) }
+      } else { cv::Mask::new(w, h) }
+      if hk == "headwear" && hw_carve.count() >= 350 && opaque_count(cur_h, 20) >= 25000 && opaque_count(get_layer(st, "headwear_L"), 20) < 40 && opaque_count(get_layer(st, "headwear_R"), 20) < 40 {
+        let hw_back_full = clean_fringe_bleed(restore_orig_pigment(cur_h, orig, cv::Mask::from_alpha_gt(fh_u_hw, 40), 0.94, true, 3, 90, false, false), 6, 220)
+        let fg_seed = cv::Mask::new(w, h)
+        p = 0
+        while p < n {
+          if cur_h.data[p * 4 + 3].to_int() > 10 && fh_u_hw.data[p * 4 + 3].to_int() > 50 && orig.data[p * 4 + 3].to_int() > 120 {
+            let dfh = rgb_dist_at(orig, fh_u_hw, p)
+            let dhd = rgb_dist_at(orig, cur_h, p)
+            if dfh > 42.0 && (dhd + 12.0 < dfh) && dhd < 130.0 { fg_seed.data[p] = b'\x01' }
+          }
+          p = p + 1
+        }
+        let fg_keep = mask_keep_min_area(cv::morph_open_ellipse(fg_seed, 5, 5), 120)
+        if fg_keep.count() > 0 {
+          let fg_d = cv::dilate_ellipse(fg_keep, 37, 37)
+          let fg_g0 = cv::Mask::new(w, h)
+          p = 0
+          while p < n {
+            if fg_d.data[p] != b'\x00' && cur_h.data[p * 4 + 3].to_int() > 15 && hw_carve.data[p] == b'\x00' {
+              let ov = fh_u_hw.data[p * 4 + 3].to_int() > 50 && orig.data[p * 4 + 3].to_int() > 120
+              if !ov || rgb_dist_at(orig, fh_u_hw, p) > 34.0 { fg_g0.data[p] = b'\x01' }
+            }
+            p = p + 1
+          }
+          let fg_grow = cv::morph_close_ellipse(fg_g0, 11, 11).and_mask(cv::Mask::from_alpha_gt(cur_h, 15)).sub_mask(hw_carve)
+          let fg_soft = cv::gaussian_blur_f32(mask_to_f32(fg_grow), w, h, 1.6)
+          let fg_arr = restore_orig_pigment(cur_h, orig, hw_carve, 0.96, true, 2, 90, false, false)
+          p = 0
+          while p < n {
+            let sp = p * 4
+            let na = (fg_arr.data[sp + 3].to_int().to_double() * fg_soft[p].to_double()).to_int()
+            if na < 8 {
+              fg_arr.data[sp] = b'\x00'; fg_arr.data[sp + 1] = b'\x00'; fg_arr.data[sp + 2] = b'\x00'; fg_arr.data[sp + 3] = b'\x00'
+            } else {
+              fg_arr.data[sp + 3] = codec::clamp_u8(na)
+            }
+            p = p + 1
+          }
+          set_layer(st, hk, clean_fringe_bleed(fg_arr, 6, 220))
+        } else {
+          set_layer(st, hk, codec::Image::new(w, h))
+        }
+        set_layer(st, "headwear_back", hw_back_full)
+        let bh_now = get_layer(st, "back_hair").clone()
+        let hwb_d19 = cv::dilate_ellipse(cv::Mask::from_alpha_gt(hw_back_full, 20), 19, 19)
+        let bh_out = cv::Mask::new(w, h)
+        let mut bo_cnt = 0
+        p = 0
+        while p < n {
+          if bh_now.data[p * 4 + 3].to_int() > 10 && orig.data[p * 4 + 3].to_int() < 20 && hwb_d19.data[p] != b'\x00' {
+            bh_out.data[p] = b'\x01'; bo_cnt = bo_cnt + 1
+          }
+          p = p + 1
+        }
+        if bo_cnt > 0 {
+          let bh_cut = cv::gaussian_blur_f32(mask_to_f32(bh_out), w, h, 1.2)
+          p = 0
+          while p < n {
+            let sp = p * 4
+            let na = (bh_now.data[sp + 3].to_int().to_double() * (1.0 - bh_cut[p].to_double())).to_int()
+            if na < 6 {
+              bh_now.data[sp] = b'\x00'; bh_now.data[sp + 1] = b'\x00'; bh_now.data[sp + 2] = b'\x00'; bh_now.data[sp + 3] = b'\x00'
+            } else {
+              bh_now.data[sp + 3] = codec::clamp_u8(na)
+            }
+            p = p + 1
+          }
+          set_layer(st, "back_hair", bh_now)
+        }
+        st.hygiene.set("headwear_split_back_px", json::Json::int(opaque_count(hw_back_full, 20).to_int64()))
+        st.hygiene.set("headwear_split_front_px", json::Json::int(opaque_count(get_layer(st, hk), 20).to_int64()))
+      } else {
+        if hw_carve.count() >= 45 {
+          let hcd0 = cv::dilate_ellipse(hw_carve, 7, 7)
+          let hcd = cv::Mask::new(w, h)
+          p = 0
+          while p < n {
+            if hcd0.data[p] != b'\x00' && fh_u_hw.data[p * 4 + 3].to_int() > 80 && rgb_dist_at(orig, fh_u_hw, p) + 14.0 < rgb_dist_at(orig, cur_h, p) {
+              hcd.data[p] = b'\x01'
+            }
+            p = p + 1
+          }
+          let cs = cv::gaussian_blur_f32(mask_to_f32(hcd), w, h, 1.0)
+          p = 0
+          while p < n {
+            let sp = p * 4
+            let sw = if hw_carve.data[p] != b'\x00' || hcd.data[p] != b'\x00' { 1.0 } else { cs[p].to_double() }
+            let na = (cur_h.data[sp + 3].to_int().to_double() * (1.0 - sw)).to_int()
+            if na < 6 {
+              cur_h.data[sp] = b'\x00'; cur_h.data[sp + 1] = b'\x00'; cur_h.data[sp + 2] = b'\x00'; cur_h.data[sp + 3] = b'\x00'
+            } else {
+              cur_h.data[sp + 3] = codec::clamp_u8(na)
+            }
+            p = p + 1
+          }
+        }
+        set_layer(st, hk, restore_orig_pigment(cur_h, orig, hw_carve, 0.92, true, 2, 100, false, false))
+      }
+    } else {
+      set_layer(st, hk, restore_orig_pigment(cur_h, orig, cv::Mask::new(w, h), 0.92, true, 0, 100, false, false))
+    }
+    hi = hi + 1
+  }
+
+  let iris_occ = union_alpha([get_layer(st, "eyelash"), get_layer(st, "front_hair")], 25)
+  set_layer(st, "iris_L", restore_orig_pigment(get_layer(st, "iris_L"), orig, iris_occ, 0.88, true, 3, 120, false, false))
+  set_layer(st, "iris_R", restore_orig_pigment(get_layer(st, "iris_R"), orig, iris_occ, 0.88, true, 3, 120, false, false))
+  let ear_skin_occ = union_alpha([get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R")], 110)
+  .or_mask(cv::Mask::from_alpha_gt(face, 180))
+  .or_mask(cv::Mask::from_alpha_gt(get_layer(st, "earwear"), 35))
+  set_layer(st, "ear_L", restore_orig_pigment(refine_layer_edges_with_orig(get_layer(st, "ear_L"), orig, Some(ear_skin_occ), 2, 1.8e-3, 3), orig, ear_skin_occ, 0.90, true, 2, 120, false, false))
+  set_layer(st, "ear_R", restore_orig_pigment(refine_layer_edges_with_orig(get_layer(st, "ear_R"), orig, Some(ear_skin_occ), 2, 1.8e-3, 3), orig, ear_skin_occ, 0.90, true, 2, 120, false, false))
+  let ear_occ = union_alpha([get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R")], 140).or_mask(cv::Mask::from_alpha_gt(face, 180))
+  set_layer(st, "earwear_L", purify_fine_accessory(restore_orig_pigment(get_layer(st, "earwear_L"), orig, ear_occ, 0.96, true, 0, 35, false, false), false))
+  set_layer(st, "earwear_R", purify_fine_accessory(restore_orig_pigment(get_layer(st, "earwear_R"), orig, ear_occ, 0.96, true, 0, 35, false, false), false))
+  if opaque_count(get_layer(st, "neckwear"), 4) > 60 {
+    let nw_occ = union_alpha([get_layer(st, "front_hair"), face], 25)
+    set_layer(st, "neckwear", purify_fine_accessory(restore_orig_pigment(get_layer(st, "neckwear"), orig, nw_occ, 0.95, true, 0, 20, false, false), true))
+  }
+  let (b_l_new, b_r_new) = purify_and_complete_brows(get_layer(st, "brow_L"), get_layer(st, "brow_R"), face, get_layer(st, "front_hair"), orig)
+  set_layer(st, "brow_L", b_l_new); set_layer(st, "brow_R", b_r_new)
+  if opaque_count(get_layer(st, "real_bottom"), 15) > 200 {
+    let bot_occ = union_alpha([get_layer(st, "topwear"), get_layer(st, "handwear"), get_layer(st, "arm_L"), get_layer(st, "arm_R"), get_layer(st, "front_hair")], 25)
+    set_layer(st, "real_bottom", restore_orig_pigment(get_layer(st, "real_bottom"), orig, bot_occ, 0.90, false, 3, 120, false, false))
+  }
+
+  recover_unclaimed_layers(world, st)
+}
+
+fn recover_unclaimed_layers(world : World, st : BuildState) -> Unit {
+  let w = st.w
+  let h = st.h
+  let n = w * h
+  let orig = st.orig
+  set_layer(st, "back_cape", codec::Image::new(w, h))
+  set_layer(st, "head_ribbon_back", codec::Image::new(w, h))
+  set_layer(st, "topwear_back", codec::Image::new(w, h))
+  st.hygiene.set("back_cape_mode", json::Json::str("none"))
+  st.hygiene.set("unclaimed_orig_before_cape_px", json::Json::int(0L))
+  if !st.orig_has_alpha || st.cfg.tail_png.is_some() || opaque_count(get_layer(st, "topwear"), 15) <= 200 { return }
+
+  let mut covered = union_alpha([
+    get_layer(st, "topwear"), get_layer(st, "real_bottom"), get_layer(st, "handwear"), get_layer(st, "arm_L"), get_layer(st, "arm_R"),
+    get_layer(st, "coat_back"), get_layer(st, "coat_front"), get_layer(st, "chest_bow_ribbon"), get_layer(st, "waist_bow_ribbon"),
+    get_layer(st, "back_hair"), get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R"), get_layer(st, "face"), get_layer(st, "neck"),
+    get_layer(st, "jabot"), get_layer(st, "neckwear"), get_layer(st, "headwear"), get_layer(st, "headwear_L"), get_layer(st, "headwear_R"),
+    get_layer(st, "headwear_back"), get_layer(st, "ears"), get_layer(st, "earwear"),
+  ], 25)
+
+  let tw = get_layer(st, "topwear")
+  let (tw_x0, tw_y0, tw_x1, tw_y1) = match cv::Mask::from_alpha_gt(tw, 60).bbox() {
+    Some((a, b, c, d)) => (a, b, c - 1, d - 1)
+    None => (0, (h.to_double() * 0.6).to_int(), w, h)
+  }
+  let tw_w = if tw_x1 - tw_x0 > 1 { tw_x1 - tw_x0 } else { 1 }
+  let tw_h = if tw_y1 - tw_y0 > 1 { tw_y1 - tw_y0 } else { 1 }
+  let tw_cx = 0.5 * (tw_x0 + tw_x1).to_double()
+  let (fx0_hr, fx1_hr) = match cv::Mask::from_alpha_gt(get_layer(st, "face"), 60).bbox() {
+    Some((a, _, c, _)) => (a, c - 1)
+    None => ((w.to_double() * 0.35).to_int(), (w.to_double() * 0.65).to_int())
+  }
+
+  let uncl_all = cv::Mask::from_alpha_gt(orig, 60).sub_mask(covered)
+  let uh_cc = cv::connected_components(uncl_all)
+  let head_rib = cv::Mask::new(w, h)
+  let mut hr_cnt = 0
+  let mut ci = 0
+  while ci < uh_cc.comps.length() {
+    let c = uh_cc.comps[ci]
+    if c.area >= 350 && c.y0 < tw_y0 + 16 && c.y1 < h - 40 && c.cy < tw_y0.to_double() + 0.35 * tw_h.to_double() && (c.cx < (fx0_hr + 40).to_double() || c.cx > (fx1_hr - 40).to_double()) {
+      let mut cy = c.y0
+      while cy < c.y1 {
+        let mut cx = c.x0
+        while cx < c.x1 {
+          let idx = cy * w + cx
+          if uh_cc.labels[idx] == c.label { head_rib.data[idx] = b'\x01'; hr_cnt = hr_cnt + 1 }
+          cx = cx + 1
+        }
+        cy = cy + 1
+      }
+    }
+    ci = ci + 1
+  }
+  if hr_cnt > 0 {
+    let hr_vis = cv::dilate_ellipse(head_rib, 5, 5).and_mask(cv::Mask::from_alpha_gt(orig, 12)).sub_mask(covered)
+    let hr_tuck = cv::dilate_ellipse(head_rib, 23, 23)
+    .and_mask(union_alpha([get_layer(st, "back_hair"), get_layer(st, "ears"), get_layer(st, "headwear_back")], 20))
+    .sub_mask(hr_vis)
+    let hr_rgba = codec::Image::new(w, h)
+    let mut p = 0
+    while p < n {
+      if hr_vis.data[p] != b'\x00' {
+        let sp = p * 4
+        hr_rgba.data[sp] = orig.data[sp]; hr_rgba.data[sp + 1] = orig.data[sp + 1]; hr_rgba.data[sp + 2] = orig.data[sp + 2]; hr_rgba.data[sp + 3] = orig.data[sp + 3]
+      }
+      p = p + 1
+    }
+    if hr_tuck.count() > 0 {
+      let hr_core = cv::erode_ellipse(head_rib, 5, 5)
+      let src_hr = if hr_core.count() >= 120 { hr_core } else { head_rib }
+      let (fr, fg, fb) = fill_tuck_from_orig(orig, src_hr, 1.8)
+      p = 0
+      while p < n {
+        if hr_tuck.data[p] != b'\x00' {
+          let sp = p * 4
+          hr_rgba.data[sp] = codec::clamp_u8(fr[p].to_double().to_int())
+          hr_rgba.data[sp + 1] = codec::clamp_u8(fg[p].to_double().to_int())
+          hr_rgba.data[sp + 2] = codec::clamp_u8(fb[p].to_double().to_int())
+          hr_rgba.data[sp + 3] = b'\xff'
+        }
+        p = p + 1
+      }
+    }
+    let hr_cl = clean_fringe_bleed(hr_rgba, 6, 220)
+    set_layer(st, "head_ribbon_back", hr_cl)
+    covered = covered.or_mask(cv::Mask::from_alpha_gt(hr_cl, 25))
+    st.hygiene.set("head_ribbon_back_px", json::Json::int(opaque_count(hr_cl, 20).to_int64()))
+  }
+
+  let uncl_tw = cv::Mask::from_alpha_gt(orig, 60).sub_mask(covered)
+  let y_tw_cut = if tw_y0 - 20 > 0 { tw_y0 - 20 } else { 0 }
+  let mut p = 0
+  while p < y_tw_cut * w { uncl_tw.data[p] = b'\x00'; p = p + 1 }
+  let tw_near = cv::dilate_ellipse(cv::Mask::from_alpha_gt(tw, 40), 33, 33)
+  let uf_cc = cv::connected_components(uncl_tw)
+  let flank_m = cv::Mask::new(w, h)
+  let mut fl_cnt = 0
+  let no_hw = opaque_count(get_layer(st, "handwear"), 15) < 300
+  ci = 0
+  while ci < uf_cc.comps.length() {
+    let c = uf_cc.comps[ci]
+    let is_fl = c.area >= 800 && (c.x1 <= tw_x0 + 65 || c.x0 >= tw_x1 - 65) && no_hw
+    let is_bot = c.area >= 150 && c.area < 1500 && c.y1 >= h - 10 && c.x0 >= tw_x0 && c.x1 <= tw_x1
+    if is_fl || is_bot {
+      let mut touches = false
+      let mut cy = c.y0
+      while cy < c.y1 && !touches {
+        let mut cx = c.x0
+        while cx < c.x1 {
+          let idx = cy * w + cx
+          if uf_cc.labels[idx] == c.label && tw_near.data[idx] != b'\x00' { touches = true; break }
+          cx = cx + 1
+        }
+        cy = cy + 1
+      }
+      if touches {
+        let mut cy2 = c.y0
+        while cy2 < c.y1 {
+          let mut cx2 = c.x0
+          while cx2 < c.x1 {
+            let idx = cy2 * w + cx2
+            if uf_cc.labels[idx] == c.label { flank_m.data[idx] = b'\x01'; fl_cnt = fl_cnt + 1 }
+            cx2 = cx2 + 1
+          }
+          cy2 = cy2 + 1
+        }
+      }
+    }
+    ci = ci + 1
+  }
+  if fl_cnt > 0 {
+    let bh = get_layer(st, "back_hair").clone()
+    let (fmr, fmg, fmb) = med_rgb_on_mask(orig, flank_m)
+    let fl_med_lum = (fmr + fmg + fmb) / 3.0
+    let fl_d115 = cv::dilate_ellipse(flank_m, 115, 75)
+    let fl_near_bh = cv::Mask::new(w, h)
+    let y_s = if tw_y0 > 0 { tw_y0 } else { 0 }
+    let mut y = y_s
+    while y < h {
+      let mut x = 0
+      while x < w {
+        let idx = y * w + x
+        if fl_d115.data[idx] != b'\x00' && bh.data[idx * 4 + 3].to_int() > 20 && tw.data[idx * 4 + 3].to_int() < 60 && orig.data[idx * 4 + 3].to_int() > 60 {
+          let d_bh = rgb_dist_at(orig, bh, idx)
+          let d_fl = rgb_dist_ref(orig, idx, fmr, fmg, fmb)
+          if d_bh > 34.0 && d_fl + 16.0 < d_bh { fl_near_bh.data[idx] = b'\x01' }
+        }
+        x = x + 1
+      }
+      y = y + 1
+    }
+    if fl_near_bh.count() > 0 {
+      let op = cv::morph_open_ellipse(fl_near_bh, 3, 3)
+      p = 0
+      while p < n { if op.data[p] != b'\x00' { flank_m.data[p] = b'\x01' }; p = p + 1 }
+    }
+    let fl_zone = cv::dilate_ellipse(flank_m, 45, 45)
+    let tw_u_fl = flank_m.or_mask(cv::Mask::from_alpha_gt(tw, 40))
+    let fh_holes = cv::binary_fill_holes(tw_u_fl).sub_mask(tw_u_fl).and_mask(fl_zone).and_mask(cv::Mask::from_alpha_gt(orig, 16))
+    let cl_gaps0 = cv::morph_close_ellipse(tw_u_fl, 23, 23).sub_mask(tw_u_fl).and_mask(fl_zone).and_mask(cv::Mask::from_alpha_gt(orig, 16))
+    p = 0
+    while p < n {
+      let ok_g = cl_gaps0.data[p] != b'\x00' && (p / w) >= y_s && (bh.data[p * 4 + 3].to_int() < 40 || rgb_dist_at(orig, bh, p) > 24.0)
+      if fh_holes.data[p] != b'\x00' || ok_g { flank_m.data[p] = b'\x01' }
+      p = p + 1
+    }
+    let fl_cl15 = cv::morph_close_ellipse(flank_m, 15, 15)
+    p = 0
+    while p < n {
+      if fl_cl15.data[p] != b'\x00' && orig.data[p * 4 + 3].to_int() > 16 && tw.data[p * 4 + 3].to_int() < 100 {
+        if bh.data[p * 4 + 3].to_int() < 40 || rgb_dist_at(orig, bh, p) > 24.0 || rgb_dist_ref(orig, p, fmr, fmg, fmb) < 42.0 {
+          flank_m.data[p] = b'\x01'
+        }
+      }
+      p = p + 1
+    }
+    let fl_fh2 = cv::binary_fill_holes(flank_m.or_mask(cv::Mask::from_alpha_gt(tw, 40))).sub_mask(cv::Mask::from_alpha_gt(tw, 40)).and_mask(fl_zone).and_mask(cv::Mask::from_alpha_gt(orig, 16))
+    p = 0
+    while p < n { if fl_fh2.data[p] != b'\x00' { flank_m.data[p] = b'\x01' }; p = p + 1 }
+
+    let fl_d3 = cv::dilate_ellipse(flank_m, 3, 3)
+    let fl_vis = cv::Mask::new(w, h)
+    p = 0
+    while p < n {
+      if orig.data[p * 4 + 3].to_int() > 12 && tw.data[p * 4 + 3].to_int() < 100 {
+        if flank_m.data[p] != b'\x00' || (fl_d3.data[p] != b'\x00' && (bh.data[p * 4 + 3].to_int() < 40 || rgb_dist_at(orig, bh, p) > 24.0)) {
+          fl_vis.data[p] = b'\x01'
+        }
+      }
+      p = p + 1
+    }
+    let fl_tuck = cv::dilate_ellipse(flank_m, 25, 25).and_mask(cv::Mask::from_alpha_gt(tw, 20)).sub_mask(fl_vis)
+    let fl_rgba = codec::Image::new(w, h)
+    p = 0
+    while p < n {
+      if fl_vis.data[p] != b'\x00' {
+        let sp = p * 4
+        fl_rgba.data[sp] = orig.data[sp]; fl_rgba.data[sp + 1] = orig.data[sp + 1]; fl_rgba.data[sp + 2] = orig.data[sp + 2]; fl_rgba.data[sp + 3] = orig.data[sp + 3]
+      }
+      p = p + 1
+    }
+    if fl_tuck.count() > 0 {
+      let er5 = cv::erode_ellipse(flank_m, 5, 5)
+      let fl_core = cv::Mask::new(w, h)
+      p = 0
+      while p < n {
+        if er5.data[p] != b'\x00' {
+          let sp = p * 4
+          let ol = (orig.data[sp].to_int() + orig.data[sp + 1].to_int() + orig.data[sp + 2].to_int()).to_double() / 3.0
+          if (ol - fl_med_lum).abs() < 55.0 { fl_core.data[p] = b'\x01' }
+        }
+        p = p + 1
+      }
+      let src_fl = if fl_core.count() >= 120 { fl_core } else { flank_m }
+      let (fr, fg, fb) = fill_tuck_from_orig(orig, src_fl, 2.2)
+      p = 0
+      while p < n {
+        if fl_tuck.data[p] != b'\x00' {
+          let sp = p * 4
+          fl_rgba.data[sp] = codec::clamp_u8(fr[p].to_double().to_int())
+          fl_rgba.data[sp + 1] = codec::clamp_u8(fg[p].to_double().to_int())
+          fl_rgba.data[sp + 2] = codec::clamp_u8(fb[p].to_double().to_int())
+          fl_rgba.data[sp + 3] = b'\xff'
+        }
+        p = p + 1
+      }
+    }
+    let fl_cl = clean_fringe_bleed(fl_rgba, 6, 220)
+    set_layer(st, "topwear_back", fl_cl)
+    covered = covered.or_mask(cv::Mask::from_alpha_gt(fl_cl, 25))
+    let bh_real = cv::Mask::from_alpha_gt(bh, 20).sub_mask(flank_m)
+    let bh_keep = cv::dilate_ellipse(bh_real, 29, 29)
+    let bh_halluc = cv::Mask::from_alpha_gt(bh, 10).and_mask(flank_m).sub_mask(bh_keep)
+    if bh_halluc.count() > 0 {
+      let bs = cv::gaussian_blur_f32(mask_to_f32(bh_halluc), w, h, 2.2)
+      p = 0
+      while p < n {
+        let sp = p * 4
+        let na = (bh.data[sp + 3].to_int().to_double() * (1.0 - bs[p].to_double())).to_int()
+        if na < 6 {
+          bh.data[sp] = b'\x00'; bh.data[sp + 1] = b'\x00'; bh.data[sp + 2] = b'\x00'; bh.data[sp + 3] = b'\x00'
+        } else {
+          bh.data[sp + 3] = codec::clamp_u8(na)
+        }
+        p = p + 1
+      }
+      set_layer(st, "back_hair", bh)
+      st.hygiene.set("back_hair_sleeve_carved_px", json::Json::int(bh_halluc.count().to_int64()))
+    }
+    st.hygiene.set("topwear_back_sleeves_px", json::Json::int(fl_vis.count().to_int64()))
+  }
+
+  let y_cut = (st.eye_y + 0.16 * h.to_double()).to_int()
+  let unclaimed = cv::Mask::from_alpha_gt(orig, 60).sub_mask(covered)
+  p = 0
+  let y_cut_c = if y_cut > 0 { if y_cut < h { y_cut } else { h } } else { 0 }
+  while p < y_cut_c * w { unclaimed.data[p] = b'\x00'; p = p + 1 }
+  let uc_cc = cv::connected_components(unclaimed)
+  let rec_m = cv::Mask::new(w, h)
+  let mut rec_cnt = 0
+  let mut has_central_bot = false
+  ci = 0
+  while ci < uc_cc.comps.length() {
+    let c = uc_cc.comps[ci]
+    if c.area >= 1500 {
+      if c.y1 >= h - 24 && c.y0 >= (h.to_double() * 0.55).to_int() && c.x0.to_double() <= tw_cx + 0.15 * tw_w.to_double() && c.x1.to_double() >= tw_cx - 0.15 * tw_w.to_double() {
+        has_central_bot = true
+      }
+      let mut cy = c.y0
+      while cy < c.y1 {
+        let mut cx = c.x0
+        while cx < c.x1 {
+          let idx = cy * w + cx
+          if uc_cc.labels[idx] == c.label { rec_m.data[idx] = b'\x01'; rec_cnt = rec_cnt + 1 }
+          cx = cx + 1
+        }
+        cy = cy + 1
+      }
+    }
+    ci = ci + 1
+  }
+  st.hygiene.set("unclaimed_orig_before_cape_px", json::Json::int(rec_cnt.to_int64()))
+  if rec_cnt == 0 { return }
+
+  let mut rx_sum = 0.0
+  let mut rc_ymin = h
+  let mut rc_ymax = 0
+  let mut y = 0
+  while y < h {
+    let mut x = 0
+    while x < w {
+      if rec_m.data[y * w + x] != b'\x00' {
+        rx_sum = rx_sum + x.to_double()
+        if y < rc_ymin { rc_ymin = y }
+        if y > rc_ymax { rc_ymax = y }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let rc_cx = rx_sum / rec_cnt.to_double()
+  let is_missing_bot = opaque_count(get_layer(st, "real_bottom"), 15) < 300 &&
+  has_central_bot && rc_ymax >= h - 24 && rc_ymin >= (h.to_double() * 0.55).to_int() &&
+  rc_cx >= tw_x0.to_double() + 0.15 * tw_w.to_double() && rc_cx <= tw_x1.to_double() - 0.15 * tw_w.to_double()
+  let rec_vis = cv::dilate_ellipse(rec_m, 5, 5).and_mask(cv::Mask::from_alpha_gt(orig, 8)).sub_mask(covered)
+
+  if is_missing_bot {
+    let hw_m_r = cv::Mask::from_alpha_gt(get_layer(st, "handwear"), 25)
+    let rb_rgba = codec::Image::new(w, h)
+    p = 0
+    while p < n {
+      if rec_vis.data[p] != b'\x00' {
+        let sp = p * 4
+        rb_rgba.data[sp] = orig.data[sp]; rb_rgba.data[sp + 1] = orig.data[sp + 1]; rb_rgba.data[sp + 2] = orig.data[sp + 2]; rb_rgba.data[sp + 3] = orig.data[sp + 3]
+      }
+      p = p + 1
+    }
+    let hw_in_p = hw_m_r.clone()
+    let y_p6 = if rc_ymin - 6 > 0 { rc_ymin - 6 } else { 0 }
+    p = 0
+    while p < y_p6 * w { hw_in_p.data[p] = b'\x00'; p = p + 1 }
+    let tw_low = cv::Mask::from_alpha_gt(tw, 40)
+    let y_p16 = if rc_ymin - 16 > 0 { rc_ymin - 16 } else { 0 }
+    p = 0
+    while p < y_p16 * w { tw_low.data[p] = b'\x00'; p = p + 1 }
+    let hull_seed = rec_vis.or_mask(hw_in_p).or_mask(tw_low).and_mask(cv::Mask::from_alpha_gt(orig, 20))
+    let hull_cl0 = cv::morph_close_ellipse(hull_seed, 55, 55).and_mask(cv::Mask::from_alpha_gt(orig, 20))
+    let dist_rec = cv::edt_to_nonzero(rec_vis)
+    let hull_cl = cv::Mask::new(w, h)
+    let y_p14 = if rc_ymin - 14 > 0 { rc_ymin - 14 } else { 0 }
+    p = y_p14 * w
+    while p < n {
+      if hull_cl0.data[p] != b'\x00' && (rec_vis.data[p] != b'\x00' || dist_rec.dist[p].to_double() <= 95.0) {
+        hull_cl.data[p] = b'\x01'
+      }
+      p = p + 1
+    }
+    if hw_in_p.count() > 0 {
+      let tw_now = tw.clone()
+      let tw_u_hw = cv::Mask::from_alpha_gt(tw_now, 20).and_mask(cv::dilate_ellipse(hw_m_r, 17, 17))
+      let y_p32 = if rc_ymin - 32 > 0 { rc_ymin - 32 } else { 0 }
+      p = 0
+      while p < y_p32 * w { tw_u_hw.data[p] = b'\x00'; p = p + 1 }
+      if tw_u_hw.count() > 0 {
+        let (rr, rg, rb) = med_rgb_on_mask(orig, rec_vis)
+        let rb_lum = (rr + rg + rb) / 3.0
+        let overhang = cv::Mask::new(w, h)
+        p = 0
+        while p < n {
+          if tw_u_hw.data[p] != b'\x00' {
+            let sp = p * 4
+            let tl = (tw_now.data[sp].to_int() + tw_now.data[sp + 1].to_int() + tw_now.data[sp + 2].to_int()).to_double() / 3.0
+            if rgb_dist_at(orig, tw_now, p) > 22.0 && (tl - rb_lum).abs() > 55.0 { overhang.data[p] = b'\x01' }
+          }
+          p = p + 1
+        }
+        if overhang.count() > 20 {
+          let oh_d7 = cv::dilate_ellipse(overhang, 7, 7).and_mask(cv::Mask::from_alpha_gt(orig, 20))
+          let oh_soft = cv::gaussian_blur_f32(mask_to_f32(cv::dilate_ellipse(overhang, 5, 5)), w, h, 1.2)
+          p = 0
+          while p < n {
+            if oh_d7.data[p] != b'\x00' { hull_cl.data[p] = b'\x01' }
+            let sp = p * 4
+            let na = (tw_now.data[sp + 3].to_int().to_double() * (1.0 - oh_soft[p].to_double())).to_int()
+            if na < 4 {
+              tw_now.data[sp] = b'\x00'; tw_now.data[sp + 1] = b'\x00'; tw_now.data[sp + 2] = b'\x00'; tw_now.data[sp + 3] = b'\x00'
+            } else {
+              tw_now.data[sp + 3] = codec::clamp_u8(na)
+            }
+            p = p + 1
+          }
+          set_layer(st, "topwear", tw_now)
+        }
+      }
+    }
+    let inp_m = hull_cl.sub_mask(rec_vis)
+    if inp_m.count() > 0 {
+      let rec_core = cv::erode_ellipse(rec_vis, 7, 7)
+      let src_m = if rec_core.count() >= 400 { rec_core } else { rec_vis }
+      let (fr, fg, fb) = fill_tuck_from_orig(orig, src_m, 4.0)
+      p = 0
+      while p < n {
+        if inp_m.data[p] != b'\x00' {
+          let sp = p * 4
+          rb_rgba.data[sp] = codec::clamp_u8(fr[p].to_double().to_int())
+          rb_rgba.data[sp + 1] = codec::clamp_u8(fg[p].to_double().to_int())
+          rb_rgba.data[sp + 2] = codec::clamp_u8(fb[p].to_double().to_int())
+          rb_rgba.data[sp + 3] = b'\xff'
+        }
+        p = p + 1
+      }
+    }
+    set_layer(st, "real_bottom", clean_fringe_bleed(rb_rgba, 6, 220))
+    st.hygiene.set("back_cape_mode", json::Json::str("bottomwear_recovered"))
+    st.hygiene.set("back_cape_recovered_px", json::Json::int(rec_vis.count().to_int64()))
+  } else {
+    let mut used_clean_cape = false
+    match st.cfg.back_cape_clean_png {
+      Some(cp) => {
+        if fs_exists(world, cp) {
+          let cape = integrate_clean_backcape(world, orig, rec_vis, cp, covered.sub_mask(rec_vis))
+          set_layer(st, "back_cape", cape)
+          st.hygiene.set("back_cape_mode", json::Json::str("clean_inpaint"))
+          st.hygiene.set("back_cape_recovered_px", json::Json::int(opaque_count(cape, 20).to_int64()))
+          used_clean_cape = true
+        }
+      }
+      None => ()
+    }
+    if !used_clean_cape {
+      let fg_as = union_alpha([get_layer(st, "handwear"), get_layer(st, "arm_L"), get_layer(st, "arm_R"), get_layer(st, "real_bottom"), tw], 22)
+      let fg_bh = cv::Mask::from_alpha_gt(get_layer(st, "back_hair"), 60).sub_mask(fg_as)
+      let d_arm = cv::dilate_ellipse(rec_m, 29, 29)
+      let d_bh = cv::dilate_ellipse(rec_m, 13, 13)
+      let tuck_m = d_arm.and_mask(fg_as).or_mask(d_bh.and_mask(fg_bh)).and_mask(cv::Mask::from_alpha_gt(orig, 80)).sub_mask(rec_vis)
+      let cape = codec::Image::new(w, h)
+      p = 0
+      while p < n {
+        if rec_vis.data[p] != b'\x00' {
+          let sp = p * 4
+          cape.data[sp] = orig.data[sp]; cape.data[sp + 1] = orig.data[sp + 1]; cape.data[sp + 2] = orig.data[sp + 2]; cape.data[sp + 3] = orig.data[sp + 3]
+        }
+        p = p + 1
+      }
+      if tuck_m.count() > 0 {
+        let rc = cv::erode_ellipse(rec_m, 5, 5)
+        let src_m = if rc.count() >= 200 { rc } else { rec_m }
+        let (fr, fg, fb) = fill_tuck_from_orig(orig, src_m, 2.5)
+        let d_vis = cv::edt_to_nonzero(rec_vis)
+        p = 0
+        while p < n {
+          if tuck_m.data[p] != b'\x00' {
+            let sp = p * 4
+            let ta0 = (14.0 - d_vis.dist[p].to_double()) / 4.0
+            let ta = if ta0 < 0.0 { 0.0 } else if ta0 > 1.0 { 1.0 } else { ta0 }
+            cape.data[sp] = codec::clamp_u8(fr[p].to_double().to_int())
+            cape.data[sp + 1] = codec::clamp_u8(fg[p].to_double().to_int())
+            cape.data[sp + 2] = codec::clamp_u8(fb[p].to_double().to_int())
+            cape.data[sp + 3] = codec::clamp_u8((ta * 255.0).to_int())
+          }
+          p = p + 1
+        }
+      }
+      set_layer(st, "back_cape", clean_fringe_bleed(cape, 6, 220))
+      st.hygiene.set("back_cape_mode", json::Json::str("heuristic_tuck"))
+      st.hygiene.set("back_cape_recovered_px", json::Json::int(rec_vis.count().to_int64()))
+    }
+  }
+}

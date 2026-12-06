@@ -1,0 +1,350 @@
+import "codec"
+
+pub struct Mask {
+  pub width : Int
+  pub height : Int
+  pub data : FixedArray[Byte]
+}
+
+pub struct Component {
+  pub label : Int
+  pub area : Int
+  pub x0 : Int
+  pub y0 : Int
+  pub x1 : Int
+  pub y1 : Int
+  pub cx : Double
+  pub cy : Double
+}
+
+pub struct CcResult {
+  pub width : Int
+  pub height : Int
+  pub labels : FixedArray[Int]
+  pub comps : Array[Component]
+}
+
+pub fn Mask::new(width : Int, height : Int) -> Mask {
+  Mask::{
+    width: width,
+    height: height,
+    data: FixedArray::make(width * height, b'\x00'),
+  }
+}
+
+pub fn Mask::clone(self : Mask) -> Mask {
+  Mask::{ width: self.width, height: self.height, data: self.data.copy() }
+}
+
+pub fn Mask::from_alpha_gt(img : codec::Image, thresh : Int) -> Mask {
+  let n = img.width * img.height
+  let data = FixedArray::make(n, b'\x00')
+  let mut i = 0
+  while i < n {
+    if img.data[i * 4 + 3].to_int() > thresh {
+      data[i] = b'\x01'
+    }
+    i = i + 1
+  }
+  Mask::{ width: img.width, height: img.height, data: data }
+}
+
+pub fn Mask::from_alpha_ge(img : codec::Image, thresh : Int) -> Mask {
+  let n = img.width * img.height
+  let data = FixedArray::make(n, b'\x00')
+  let mut i = 0
+  while i < n {
+    if img.data[i * 4 + 3].to_int() >= thresh {
+      data[i] = b'\x01'
+    }
+    i = i + 1
+  }
+  Mask::{ width: img.width, height: img.height, data: data }
+}
+
+pub fn Mask::get(self : Mask, x : Int, y : Int) -> Bool {
+  if x < 0 || y < 0 || x >= self.width || y >= self.height {
+    return false
+  }
+  self.data[y * self.width + x] != b'\x00'
+}
+
+pub fn Mask::set(self : Mask, x : Int, y : Int, on : Bool) -> Unit {
+  if x >= 0 && y >= 0 && x < self.width && y < self.height {
+    self.data[y * self.width + x] = if on { b'\x01' } else { b'\x00' }
+  }
+}
+
+pub fn Mask::count(self : Mask) -> Int {
+  let mut c = 0
+  let n = self.data.length()
+  let mut i = 0
+  while i < n {
+    if self.data[i] != b'\x00' {
+      c = c + 1
+    }
+    i = i + 1
+  }
+  c
+}
+
+pub fn Mask::and_mask(self : Mask, other : Mask) -> Mask {
+  let n = self.data.length()
+  let out = FixedArray::make(n, b'\x00')
+  let mut i = 0
+  while i < n {
+    if self.data[i] != b'\x00' && other.data[i] != b'\x00' {
+      out[i] = b'\x01'
+    }
+    i = i + 1
+  }
+  Mask::{ width: self.width, height: self.height, data: out }
+}
+
+pub fn Mask::or_mask(self : Mask, other : Mask) -> Mask {
+  let n = self.data.length()
+  let out = FixedArray::make(n, b'\x00')
+  let mut i = 0
+  while i < n {
+    if self.data[i] != b'\x00' || other.data[i] != b'\x00' {
+      out[i] = b'\x01'
+    }
+    i = i + 1
+  }
+  Mask::{ width: self.width, height: self.height, data: out }
+}
+
+pub fn Mask::sub_mask(self : Mask, other : Mask) -> Mask {
+  let n = self.data.length()
+  let out = FixedArray::make(n, b'\x00')
+  let mut i = 0
+  while i < n {
+    if self.data[i] != b'\x00' && other.data[i] == b'\x00' {
+      out[i] = b'\x01'
+    }
+    i = i + 1
+  }
+  Mask::{ width: self.width, height: self.height, data: out }
+}
+
+pub fn Mask::invert(self : Mask) -> Mask {
+  let n = self.data.length()
+  let out = FixedArray::make(n, b'\x00')
+  let mut i = 0
+  while i < n {
+    if self.data[i] == b'\x00' {
+      out[i] = b'\x01'
+    }
+    i = i + 1
+  }
+  Mask::{ width: self.width, height: self.height, data: out }
+}
+
+pub fn Mask::bbox(self : Mask) -> Option[(Int, Int, Int, Int)] {
+  let mut x0 = self.width
+  let mut y0 = self.height
+  let mut x1 = -1
+  let mut y1 = -1
+  let mut y = 0
+  while y < self.height {
+    let row = y * self.width
+    let mut x = 0
+    while x < self.width {
+      if self.data[row + x] != b'\x00' {
+        if x < x0 { x0 = x }
+        if x > x1 { x1 = x }
+        if y < y0 { y0 = y }
+        if y > y1 { y1 = y }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  if x1 < x0 {
+    None
+  } else {
+    Some((x0, y0, x1 + 1, y1 + 1))
+  }
+}
+
+fn uf_find(parent : Array[Int], start : Int) -> Int {
+  let mut x = start
+  while parent[x] != x {
+    let p = parent[x]
+    parent[x] = parent[p]
+    x = p
+  }
+  x
+}
+
+fn uf_union(parent : Array[Int], a : Int, b : Int) -> Int {
+  let ra = uf_find(parent, a)
+  let rb = uf_find(parent, b)
+  if ra == rb {
+    return ra
+  }
+  if ra < rb {
+    parent[rb] = ra
+    ra
+  } else {
+    parent[ra] = rb
+    rb
+  }
+}
+
+pub fn connected_components(mask : Mask) -> CcResult {
+  let w = mask.width
+  let h = mask.height
+  let labels = FixedArray::make(w * h, 0)
+  let parent : Array[Int] = [0]
+  let mut next_lbl = 1
+
+  let mut y = 0
+  while y < h {
+    let row = y * w
+    let prow = (y - 1) * w
+    let mut x = 0
+    while x < w {
+      if mask.data[row + x] != b'\x00' {
+        let mut lbl = 0
+        if x > 0 && labels[row + x - 1] > 0 {
+          lbl = labels[row + x - 1]
+        }
+        if y > 0 {
+          if x > 0 && labels[prow + x - 1] > 0 {
+            let nl = labels[prow + x - 1]
+            lbl = if lbl == 0 { nl } else { uf_union(parent, lbl, nl) }
+          }
+          if labels[prow + x] > 0 {
+            let nl = labels[prow + x]
+            lbl = if lbl == 0 { nl } else { uf_union(parent, lbl, nl) }
+          }
+          if x + 1 < w && labels[prow + x + 1] > 0 {
+            let nl = labels[prow + x + 1]
+            lbl = if lbl == 0 { nl } else { uf_union(parent, lbl, nl) }
+          }
+        }
+        if lbl == 0 {
+          lbl = next_lbl
+          parent.push(lbl)
+          next_lbl = next_lbl + 1
+        }
+        labels[row + x] = lbl
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+
+  let remap = FixedArray::make(next_lbl, 0)
+  let mut comp_cnt = 0
+  let mut i = 1
+  while i < next_lbl {
+    let r = uf_find(parent, i)
+    if remap[r] == 0 {
+      comp_cnt = comp_cnt + 1
+      remap[r] = comp_cnt
+    }
+    remap[i] = remap[r]
+    i = i + 1
+  }
+
+  let areas = FixedArray::make(comp_cnt + 1, 0)
+  let x0s = FixedArray::make(comp_cnt + 1, w)
+  let y0s = FixedArray::make(comp_cnt + 1, h)
+  let x1s = FixedArray::make(comp_cnt + 1, 0)
+  let y1s = FixedArray::make(comp_cnt + 1, 0)
+  let sum_x = FixedArray::make(comp_cnt + 1, 0.0)
+  let sum_y = FixedArray::make(comp_cnt + 1, 0.0)
+
+  let mut py = 0
+  while py < h {
+    let row = py * w
+    let mut px = 0
+    while px < w {
+      let raw = labels[row + px]
+      if raw > 0 {
+        let c = remap[raw]
+        labels[row + px] = c
+        areas[c] = areas[c] + 1
+        if px < x0s[c] { x0s[c] = px }
+        if px + 1 > x1s[c] { x1s[c] = px + 1 }
+        if py < y0s[c] { y0s[c] = py }
+        if py + 1 > y1s[c] { y1s[c] = py + 1 }
+        sum_x[c] = sum_x[c] + px.to_double()
+        sum_y[c] = sum_y[c] + py.to_double()
+      }
+      px = px + 1
+    }
+    py = py + 1
+  }
+
+  let comps : Array[Component] = []
+  let mut ci = 1
+  while ci <= comp_cnt {
+    let a = areas[ci]
+    let inv_a = if a > 0 { 1.0 / a.to_double() } else { 0.0 }
+    comps.push(Component::{
+      label: ci,
+      area: a,
+      x0: x0s[ci],
+      y0: y0s[ci],
+      x1: x1s[ci],
+      y1: y1s[ci],
+      cx: sum_x[ci] * inv_a,
+      cy: sum_y[ci] * inv_a,
+    })
+    ci = ci + 1
+  }
+  CcResult::{ width: w, height: h, labels: labels, comps: comps }
+}
+
+pub fn largest_component_mask(mask : Mask) -> Mask {
+  let cc = connected_components(mask)
+  let mut best_lbl = 0
+  let mut best_area = 0
+  let mut i = 0
+  while i < cc.comps.length() {
+    if cc.comps[i].area > best_area {
+      best_area = cc.comps[i].area
+      best_lbl = cc.comps[i].label
+    }
+    i = i + 1
+  }
+  let out = Mask::new(mask.width, mask.height)
+  if best_lbl == 0 {
+    return out
+  }
+  let n = mask.width * mask.height
+  let mut p = 0
+  while p < n {
+    if cc.labels[p] == best_lbl {
+      out.data[p] = b'\x01'
+    }
+    p = p + 1
+  }
+  out
+}
+
+pub fn keep_components_min_area(mask : Mask, min_area : Int) -> Mask {
+  let cc = connected_components(mask)
+  let keep = FixedArray::make(cc.comps.length() + 1, b'\x00')
+  let mut i = 0
+  while i < cc.comps.length() {
+    if cc.comps[i].area >= min_area {
+      keep[cc.comps[i].label] = b'\x01'
+    }
+    i = i + 1
+  }
+  let out = Mask::new(mask.width, mask.height)
+  let n = mask.width * mask.height
+  let mut p = 0
+  while p < n {
+    let lbl = cc.labels[p]
+    if lbl > 0 && keep[lbl] != b'\x00' {
+      out.data[p] = b'\x01'
+    }
+    p = p + 1
+  }
+  out
+}

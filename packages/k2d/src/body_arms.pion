@@ -1,0 +1,806 @@
+import "codec"
+import "cv"
+import "json"
+
+pub struct LayerEmitState {
+  pub parts_dir : String
+  pub w : Int
+  pub h : Int
+  pub mut lid : Int
+  pub layers : Array[json::Json]
+}
+
+fn pad3(n : Int) -> String {
+  let s = n.to_string()
+  if s.length() == 1 {
+    "00" + s
+  } else if s.length() == 2 {
+    "0" + s
+  } else {
+    s
+  }
+}
+
+pub fn emit_layer(
+  world : World,
+  st : LayerEmitState,
+  name : String,
+  path : String,
+  rgba : codec::Image,
+  opacity : Double,
+  hidden : Bool,
+  limb_side : Int,
+  dress_hem : Bool,
+) -> Option[(Int, Int, Int, Int)] {
+  let (bx0, by0, bx1, by1) = match rgba.bbox_alpha(2) {
+    Some(b) => b
+    None => return None
+  }
+  let pad = 2
+  let x0 = if bx0 - pad < 0 { 0 } else { bx0 - pad }
+  let y0 = if by0 - pad < 0 { 0 } else { by0 - pad }
+  let x1 = if bx1 + pad > st.w { st.w } else { bx1 + pad }
+  let y1 = if by1 + pad > st.h { st.h } else { by1 + pad }
+  let cur_id = st.lid
+  let src_name = "L" + pad3(cur_id) + ".png"
+  let crop = rgba.crop(x0, y0, x1, y1)
+  let _ = codec::write_png(world, st.parts_dir + "/" + src_name, crop)
+  let fields : Array[(String, json::Json)] = [
+    ("id", json::Json::int(cur_id.to_int64())),
+    ("name", json::Json::str(name)),
+    ("path", json::Json::str(path)),
+    ("src", json::Json::str(src_name)),
+    ("x", json::Json::int(x0.to_int64())),
+    ("y", json::Json::int(y0.to_int64())),
+    ("w", json::Json::int((x1 - x0).to_int64())),
+    ("h", json::Json::int((y1 - y0).to_int64())),
+    ("opacity", json::Json::float(opacity)),
+    ("blend", json::Json::str("normal")),
+    ("clip", json::Json::bool(false)),
+    ("hidden", json::Json::bool(hidden)),
+  ]
+  if limb_side != 0 {
+    fields.push(("limbSide", json::Json::int(limb_side.to_int64())))
+  }
+  if dress_hem {
+    fields.push(("dressHem", json::Json::bool(true)))
+  }
+  let ent = json::Json::obj(fields)
+  st.layers.push(ent)
+  st.lid = cur_id + 1
+  Some((x0, y0, x1 - x0, y1 - y0))
+}
+
+pub fn emit_raw_layer(
+  world : World,
+  st : LayerEmitState,
+  name : String,
+  path : String,
+  img : codec::Image,
+) -> json::Json {
+  let cur_id = st.lid
+  let src_name = "L" + pad3(cur_id) + ".png"
+  let _ = codec::write_png(world, st.parts_dir + "/" + src_name, img)
+  let ent = json::Json::obj([
+    ("id", json::Json::int(cur_id.to_int64())),
+    ("name", json::Json::str(name)),
+    ("path", json::Json::str(path)),
+    ("src", json::Json::str(src_name)),
+    ("x", json::Json::int(0L)),
+    ("y", json::Json::int(0L)),
+    ("w", json::Json::int(img.width.to_int64())),
+    ("h", json::Json::int(img.height.to_int64())),
+    ("opacity", json::Json::float(1.0)),
+    ("blend", json::Json::str("normal")),
+    ("clip", json::Json::bool(false)),
+    ("hidden", json::Json::bool(true)),
+  ])
+  st.layers.push(ent)
+  st.lid = cur_id + 1
+  ent
+}
+
+fn mask_rgba(img : codec::Image, m : cv::Mask) -> codec::Image {
+  let out = codec::Image::new(img.width, img.height)
+  let n = img.width * img.height
+  let mut p = 0
+  while p < n {
+    if m.data[p] != b'\x00' {
+      let sp = p * 4
+      out.data[sp] = img.data[sp]
+      out.data[sp + 1] = img.data[sp + 1]
+      out.data[sp + 2] = img.data[sp + 2]
+      out.data[sp + 3] = img.data[sp + 3]
+    }
+    p = p + 1
+  }
+  out
+}
+
+fn build_arm_joint_spec(
+  m : cv::Mask,
+  side_sign : Int,
+  hx : Double,
+  r0 : Double,
+  layer_nm : String,
+) -> Option[json::Json] {
+  let xs_a : Array[Double] = []
+  let ys_a : Array[Double] = []
+  let mut y_min = m.height
+  let mut y_max = -1
+  let mut y = 0
+  while y < m.height {
+    let row = y * m.width
+    let mut x = 0
+    while x < m.width {
+      if m.data[row + x] != b'\x00' {
+        xs_a.push(x.to_double())
+        ys_a.push(y.to_double())
+        if y < y_min { y_min = y }
+        if y > y_max { y_max = y }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let n = xs_a.length()
+  if n < 80 { return None }
+  let ymin_f = y_min.to_double()
+  let h_arm = { let v = (y_max - y_min).to_double(); if v > 24.0 { v } else { 24.0 } }
+  let mut tsx = 0.0
+  let mut tsy = 0.0
+  let mut tcnt = 0
+  let mut i = 0
+  while i < n {
+    if ys_a[i] <= ymin_f + 0.14 * h_arm {
+      tsx = tsx + xs_a[i]; tsy = tsy + ys_a[i]; tcnt = tcnt + 1
+    }
+    i = i + 1
+  }
+  if tcnt < 4 {
+    tsx = 0.0; tsy = 0.0; tcnt = 0; i = 0
+    while i < n {
+      if ys_a[i] <= ymin_f + 0.25 * h_arm {
+        tsx = tsx + xs_a[i]; tsy = tsy + ys_a[i]; tcnt = tcnt + 1
+      }
+      i = i + 1
+    }
+  }
+  let sh_x = if tcnt > 0 { tsx / tcnt.to_double() } else { xs_a[0] }
+  let sh_y = if tcnt > 0 { tsy / tcnt.to_double() } else { ys_a[0] }
+
+  let d_sh : Array[Double] = Array::make(n, 0.0)
+  i = 0
+  while i < n {
+    let dx = xs_a[i] - sh_x
+    let dy = ys_a[i] - sh_y
+    d_sh[i] = (dx * dx + dy * dy).sqrt()
+    i = i + 1
+  }
+  let p96 = cv::percentile_f64(d_sh, 96.0)
+  let r_max = if p96 > 32.0 { p96 } else { 32.0 }
+  let p92 = cv::percentile_f64(d_sh, 92.0)
+
+  let mut tip_sx = 0.0
+  let mut tip_sy = 0.0
+  let mut tip_cnt = 0
+  let mut el_sx = 0.0
+  let mut el_sy = 0.0
+  let mut el_cnt = 0
+  i = 0
+  while i < n {
+    let d = d_sh[i]
+    if d >= p92 {
+      tip_sx = tip_sx + xs_a[i]; tip_sy = tip_sy + ys_a[i]; tip_cnt = tip_cnt + 1
+    }
+    if d >= 0.42 * r_max && d <= 0.56 * r_max {
+      el_sx = el_sx + xs_a[i]; el_sy = el_sy + ys_a[i]; el_cnt = el_cnt + 1
+    }
+    i = i + 1
+  }
+  let tip_x = if tip_cnt > 0 { tip_sx / tip_cnt.to_double() } else { sh_x }
+  let tip_y = if tip_cnt > 0 { tip_sy / tip_cnt.to_double() } else { sh_y + r_max }
+  let el_x = if el_cnt >= 8 { el_sx / el_cnt.to_double() } else { 0.52 * sh_x + 0.48 * tip_x }
+  let el_y = if el_cnt >= 8 { el_sy / el_cnt.to_double() } else { 0.52 * sh_y + 0.48 * tip_y }
+  let crossed = (side_sign < 0 && tip_x > hx - 0.12 * r0) || (side_sign > 0 && tip_x < hx + 0.12 * r0)
+  let pose_gain = if crossed { 0.58 } else { 1.0 }
+  Some(json::Json::obj([
+    ("side", json::Json::int(side_sign.to_int64())),
+    ("sh", json::Json::arr([json::Json::float(round1(sh_x)), json::Json::float(round1(sh_y))])),
+    ("el", json::Json::arr([json::Json::float(round1(el_x)), json::Json::float(round1(el_y))])),
+    ("tip", json::Json::arr([json::Json::float(round1(tip_x)), json::Json::float(round1(tip_y))])),
+    ("poseGain", json::Json::float(pose_gain)),
+    ("layer", json::Json::str(layer_nm)),
+  ]))
+}
+
+fn fuse_arm_seam(base_under : codec::Image, top_arm : codec::Image) -> codec::Image {
+  let w = base_under.width
+  let h = base_under.height
+  let u_solid = cv::Mask::from_alpha_gt(base_under, 160)
+  let t_solid = cv::Mask::from_alpha_gt(top_arm, 180)
+  if u_solid.count() == 0 || t_solid.count() == 0 {
+    return codec::alpha_over(base_under, top_arm)
+  }
+  let near_u = cv::dilate_ellipse(u_solid.sub_mask(t_solid), 15, 15)
+  let t_er = cv::erode_ellipse(t_solid, 7, 7)
+  let n = w * h
+  let w_top = FixedArray::make(n, 0.0.to_float())
+  let mut p = 0
+  while p < n {
+    let trim = near_u.data[p] != b'\x00' && u_solid.data[p] != b'\x00' && t_er.data[p] == b'\x00'
+    let wv = if trim { 0.0 } else { top_arm.data[p * 4 + 3].to_int().to_double() / 255.0 }
+    w_top[p] = wv.to_float()
+    p = p + 1
+  }
+  let w_sm = cv::gaussian_blur_f32(w_top, w, h, 2.0)
+  let out = codec::alpha_over(base_under, top_arm)
+  p = 0
+  while p < n {
+    if u_solid.data[p] != b'\x00' && near_u.data[p] != b'\x00' {
+      let sp = p * 4
+      let wb = clamp_d(w_sm[p].to_double(), 0.0, 1.0)
+      let rr = top_arm.data[sp].to_int().to_double() * wb + base_under.data[sp].to_int().to_double() * (1.0 - wb)
+      let rg = top_arm.data[sp + 1].to_int().to_double() * wb + base_under.data[sp + 1].to_int().to_double() * (1.0 - wb)
+      let rb = top_arm.data[sp + 2].to_int().to_double() * wb + base_under.data[sp + 2].to_int().to_double() * (1.0 - wb)
+      out.data[sp] = codec::clamp_u8(rr.to_int())
+      out.data[sp + 1] = codec::clamp_u8(rg.to_int())
+      out.data[sp + 2] = codec::clamp_u8(rb.to_int())
+      let a1 = base_under.data[sp + 3].to_int()
+      let a2 = top_arm.data[sp + 3].to_int()
+      out.data[sp + 3] = (if a1 > a2 { a1 } else { a2 }).to_byte()
+    }
+    p = p + 1
+  }
+  out
+}
+
+fn find_order_index(order : Array[String], nm : String) -> Int {
+  let mut i = 0
+  while i < order.length() {
+    if order[i] == nm { return i }
+    i = i + 1
+  }
+  -1
+}
+
+fn ascii_lower(s : String) -> String {
+  let raw = s.to_bytes()
+  let out = Bytes::new(raw.length())
+  let mut i = 0
+  while i < raw.length() {
+    let ch = raw[i].to_int()
+    out[i] = (if ch >= 65 && ch <= 90 { ch + 32 } else { ch }).to_byte()
+    i = i + 1
+  }
+  out.to_string()
+}
+
+fn ascii_upper(s : String) -> String {
+  let raw = s.to_bytes()
+  let out = Bytes::new(raw.length())
+  let mut i = 0
+  while i < raw.length() {
+    let ch = raw[i].to_int()
+    out[i] = (if ch >= 97 && ch <= 122 { ch - 32 } else { ch }).to_byte()
+    i = i + 1
+  }
+  out.to_string()
+}
+
+fn is_body_layer_name(nm : String) -> Bool {
+  nm == "首" || nm == "下装" || nm == "上衣_後" || nm == "上衣" || nm == "腕" ||
+  nm == "腕2" || nm == "上衣2" || nm == "領飾" || nm == "外套後擺" || nm == "外套前襟" ||
+  nm == "尻尾" || ascii_lower(nm).contains("ribbon")
+}
+
+pub struct BodyEmitResult {
+  pub waist_y : Int
+  pub has_lower_limb : Bool
+  pub limbs_arms : Array[json::Json]
+  pub physics_specs : Array[json::Json]
+}
+
+pub fn emit_body_and_arms(
+  world : World,
+  st : LayerEmitState,
+  raw_layers : Map[String, codec::Image],
+  order : Array[String],
+  orig_raw : codec::Image,
+  hx : Double,
+  r0 : Double,
+  y1_f : Int,
+) -> BodyEmitResult {
+  let w = st.w
+  let h = st.h
+  let mut waist_y = {
+    let v = y1_f + (0.72 * (h - y1_f).to_double()).to_int()
+    if v < h - 60 { v } else { h - 60 }
+  }
+  let physics_specs : Array[json::Json] = []
+  let limbs_arms : Array[json::Json] = []
+  let mut has_lower_limb = false
+
+  let under_skirt_arms : Array[(String, codec::Image, Int)] = []
+  let mid_arms : Array[(String, codec::Image, Int)] = []
+  let over_top_arms : Array[(String, codec::Image, Int)] = []
+  let mut arm_split_ok = false
+
+  match raw_layers.get("腕") {
+    Some(arm_rgba) => {
+      let arm2_opt = raw_layers.get("腕2")
+      let tw_opt = raw_layers.get("上衣")
+      let tw2_opt = raw_layers.get("上衣2")
+      let bw_opt = raw_layers.get("下装")
+
+      let aa = cv::Mask::new(w, h)
+      let n = w * h
+      let mut p = 0
+      while p < n {
+        let on1 = arm_rgba.data[p * 4 + 3].to_int() > 20
+        let on2 = match arm2_opt {
+          Some(a2) => a2.data[p * 4 + 3].to_int() > 20
+          None => false
+        }
+        if on1 || on2 { aa.data[p] = b'\x01' }
+        p = p + 1
+      }
+      let cc = cv::connected_components(aa)
+      let major : Array[cv::Component] = []
+      let minor : Array[cv::Component] = []
+      let mut ci = 0
+      while ci < cc.comps.length() {
+        let c = cc.comps[ci]
+        if c.area >= 1500 {
+          major.push(c)
+        } else if c.area >= 8 {
+          minor.push(c)
+        }
+        ci = ci + 1
+      }
+
+      let split_masks : Array[(Int, cv::Mask)] = []
+      if major.length() == 1 {
+        let c0 = major[0]
+        if c0.x0.to_double() < hx - 0.35 * r0 && c0.x1.to_double() > hx + 0.35 * r0 {
+          let lo_x = { let v = (hx - 0.45 * r0).to_int(); if v > c0.x0 + 8 { v } else { c0.x0 + 8 } }
+          let hi_x = { let v = (hx + 0.45 * r0).to_int(); if v < c0.x1 - 8 { v } else { c0.x1 - 8 } }
+          let mut split_x = (lo_x + hi_x) / 2
+          if hi_x > lo_x {
+            let mut best_cnt = h + 1
+            let mut x = lo_x
+            while x < hi_x {
+              let mut cnt = 0
+              let mut y = 0
+              while y < h {
+                if cc.labels[y * w + x] == c0.label { cnt = cnt + 1 }
+                y = y + 1
+              }
+              if cnt < best_cnt { best_cnt = cnt; split_x = x }
+              x = x + 1
+            }
+          }
+          let ml = cv::Mask::new(w, h)
+          let mr = cv::Mask::new(w, h)
+          let mut y = 0
+          while y < h {
+            let row = y * w
+            let mut x = 0
+            while x < w {
+              if cc.labels[row + x] == c0.label {
+                if x < split_x { ml.data[row + x] = b'\x01' } else { mr.data[row + x] = b'\x01' }
+              }
+              x = x + 1
+            }
+            y = y + 1
+          }
+          split_masks.push((-1, ml))
+          split_masks.push((1, mr))
+        } else {
+          let s_sgn = if c0.cx < hx { -1 } else { 1 }
+          let mm = cv::Mask::new(w, h)
+          p = 0
+          while p < n { if cc.labels[p] == c0.label { mm.data[p] = b'\x01' }; p = p + 1 }
+          split_masks.push((s_sgn, mm))
+        }
+      } else if major.length() >= 2 {
+        let lbl_side = FixedArray::make(cc.comps.length() + 1, 0)
+        let mut has_l = false
+        let mut has_r = false
+        ci = 0
+        while ci < major.length() {
+          let c = major[ci]
+          if c.cx < hx { lbl_side[c.label] = -1; has_l = true } else { lbl_side[c.label] = 1; has_r = true }
+          ci = ci + 1
+        }
+        ci = 0
+        while ci < minor.length() {
+          let mc = minor[ci]
+          let mut best_d = 1.0e18
+          let mut best_s = -1
+          let mut j = 0
+          while j < major.length() {
+            let dx = major[j].cx - mc.cx
+            let dy = major[j].cy - mc.cy
+            let d = (dx * dx + dy * dy).sqrt()
+            if d < best_d {
+              best_d = d
+              best_s = if major[j].cx < hx { -1 } else { 1 }
+            }
+            j = j + 1
+          }
+          lbl_side[mc.label] = best_s
+          if best_s < 0 { has_l = true } else { has_r = true }
+          ci = ci + 1
+        }
+        if has_l {
+          let ml = cv::Mask::new(w, h)
+          p = 0
+          while p < n {
+            let l = cc.labels[p]
+            if l > 0 && lbl_side[l] < 0 { ml.data[p] = b'\x01' }
+            p = p + 1
+          }
+          split_masks.push((-1, ml))
+        }
+        if has_r {
+          let mr = cv::Mask::new(w, h)
+          p = 0
+          while p < n {
+            let l = cc.labels[p]
+            if l > 0 && lbl_side[l] > 0 { mr.data[p] = b'\x01' }
+            p = p + 1
+          }
+          split_masks.push((1, mr))
+        }
+      }
+
+      if split_masks.length() > 0 {
+        arm_split_ok = true
+        let tw_core = match tw_opt {
+          Some(tw) => cv::erode_ellipse(cv::Mask::from_alpha_gt(tw, 160), 9, 9)
+          None => cv::Mask::new(w, h)
+        }
+        let tw2_m = match tw2_opt {
+          Some(t2) => cv::Mask::from_alpha_gt(t2, 120)
+          None => cv::Mask::new(w, h)
+        }
+        let bw_solid = match bw_opt {
+          Some(bw) => cv::Mask::from_alpha_gt(bw, 60)
+          None => cv::Mask::new(w, h)
+        }
+        let idx_tw = find_order_index(order, "上衣")
+        let idx_arm = find_order_index(order, "腕")
+        let psd_tw_above = idx_tw >= 0 && idx_arm >= 0 && idx_tw > idx_arm
+
+        let mut si = 0
+        while si < split_masks.length() {
+          let (side_sgn, m_union) = split_masks[si]
+          let m_dil = cv::dilate_rect(m_union, 5, 5)
+          let sub_arm = mask_rgba(arm_rgba, m_dil)
+          let sub_arm2 = match arm2_opt {
+            Some(a2) => mask_rgba(a2, m_dil)
+            None => codec::Image::new(w, h)
+          }
+          let sub_nm = if side_sgn < 0 { "腕R" } else { "腕L" }
+          let sub2_nm = if side_sgn < 0 { "腕2R" } else { "腕2L" }
+          match build_arm_joint_spec(m_union, side_sgn, hx, r0, sub_nm) {
+            Some(sp_j) => limbs_arms.push(sp_j)
+            None => ()
+          }
+          let mut arm_behind_top = psd_tw_above
+          if !psd_tw_above {
+            match tw_opt {
+              Some(tw_rgba) => {
+                if cv::Mask::from_alpha_gt(sub_arm, 20).count() > 100 {
+                  let hw_over_raw = cv::Mask::new(w, h)
+                  let tw_over_raw = cv::Mask::new(w, h)
+                  p = 0
+                  while p < n {
+                    if tw_core.data[p] != b'\x00' && orig_raw.data[p * 4 + 3].to_int() > 140 {
+                      let sp = p * 4
+                      let sa = sub_arm.data[sp + 3].to_int() > 120
+                      let sa2 = sub_arm2.data[sp + 3].to_int() > 120
+                      if sa || sa2 {
+                        let or_ = orig_raw.data[sp].to_int().to_double()
+                        let og = orig_raw.data[sp + 1].to_int().to_double()
+                        let ob = orig_raw.data[sp + 2].to_int().to_double()
+                        let da0 = or_ - sub_arm.data[sp].to_int().to_double()
+                        let da1 = og - sub_arm.data[sp + 1].to_int().to_double()
+                        let da2 = ob - sub_arm.data[sp + 2].to_int().to_double()
+                        let d_arm = (da0 * da0 + da1 * da1 + da2 * da2).sqrt()
+                        let dt0 = or_ - tw_rgba.data[sp].to_int().to_double()
+                        let dt1 = og - tw_rgba.data[sp + 1].to_int().to_double()
+                        let dt2 = ob - tw_rgba.data[sp + 2].to_int().to_double()
+                        let d_tw = (dt0 * dt0 + dt1 * dt1 + dt2 * dt2).sqrt()
+                        if sa && tw2_m.data[p] == b'\x00' && d_arm + 16.0 < d_tw && d_arm < 45.0 {
+                          hw_over_raw.data[p] = b'\x01'
+                        }
+                        if d_tw + 16.0 < d_arm && d_tw < 45.0 {
+                          tw_over_raw.data[p] = b'\x01'
+                        }
+                      }
+                    }
+                    p = p + 1
+                  }
+                  let hw_over = cv::morph_open_ellipse(hw_over_raw, 7, 7)
+                  let tw_over = cv::morph_open_ellipse(tw_over_raw, 7, 7)
+                  arm_behind_top = hw_over.count() < 350 && tw_over.count() >= 800
+                }
+              }
+              None => ()
+            }
+          }
+          if arm_behind_top {
+            let behind_sk = cv::Mask::new(w, h)
+            p = 0
+            while p < n {
+              if bw_solid.data[p] != b'\x00' && sub_arm2.data[p * 4 + 3].to_int() > 20 && sub_arm.data[p * 4 + 3].to_int() < 128 {
+                behind_sk.data[p] = b'\x01'
+              }
+              p = p + 1
+            }
+            if behind_sk.count() >= 40 {
+              let sk_reach = cv::dilate_ellipse(behind_sk, 19, 19)
+              let sk_under = mask_rgba(sub_arm2, sk_reach)
+              under_skirt_arms.push((sub2_nm, sk_under, side_sgn))
+              let arm2_above = mask_rgba(sub_arm2, behind_sk.invert())
+              mid_arms.push((sub_nm, fuse_arm_seam(arm2_above, sub_arm), side_sgn))
+            } else {
+              mid_arms.push((sub_nm, fuse_arm_seam(sub_arm2, sub_arm), side_sgn))
+            }
+          } else {
+            if cv::Mask::from_alpha_gt(sub_arm2, 20).count() >= 40 {
+              under_skirt_arms.push((sub2_nm, sub_arm2, side_sgn))
+            }
+            over_top_arms.push((sub_nm, sub_arm, side_sgn))
+          }
+          si = si + 1
+        }
+      }
+    }
+    None => ()
+  }
+
+  let mut emitted_under = false
+  let mut emitted_mid = false
+  let mut oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    if is_body_layer_name(nm) {
+      match raw_layers.get(nm) {
+        Some(layer_img) => {
+          if nm == "腕2" {
+            if arm_split_ok {
+              if !emitted_under {
+                let mut ui = 0
+                while ui < under_skirt_arms.length() {
+                  let (u_nm, u_im, u_side) = under_skirt_arms[ui]
+                  let _ = emit_layer(world, st, u_nm, "上半身/腕", u_im, 1.0, false, u_side, false)
+                  ui = ui + 1
+                }
+                emitted_under = true
+              }
+            } else {
+              let (cx2, _) = mask_centroid(cv::Mask::from_alpha_gt(layer_img, 20))
+              let side2 = if cx2 < hx { -1 } else { 1 }
+              let _ = emit_layer(world, st, nm, "上半身/腕", layer_img, 1.0, false, side2, false)
+            }
+          } else if nm == "下装" || nm == "外套後擺" {
+            if nm == "下装" && arm_split_ok && !emitted_under {
+              let mut ui = 0
+              while ui < under_skirt_arms.length() {
+                let (u_nm, u_im, u_side) = under_skirt_arms[ui]
+                let _ = emit_layer(world, st, u_nm, "上半身/腕", u_im, 1.0, false, u_side, false)
+                ui = ui + 1
+              }
+              emitted_under = true
+            }
+            if nm == "下装" {
+              match cv::Mask::from_alpha_gt(layer_img, 24).bbox() {
+                Some((_, by0, _, _)) => { waist_y = by0; has_lower_limb = true }
+                None => ()
+              }
+            }
+            let _ = emit_layer(world, st, nm, "下装", layer_img, 1.0, false, 0, true)
+          } else if nm == "上衣" {
+            if arm_split_ok && !emitted_under {
+              let mut ui = 0
+              while ui < under_skirt_arms.length() {
+                let (u_nm, u_im, u_side) = under_skirt_arms[ui]
+                let _ = emit_layer(world, st, u_nm, "上半身/腕", u_im, 1.0, false, u_side, false)
+                ui = ui + 1
+              }
+              emitted_under = true
+            }
+            if arm_split_ok && !emitted_mid {
+              let mut mi = 0
+              while mi < mid_arms.length() {
+                let (m_nm, m_im, m_side) = mid_arms[mi]
+                let _ = emit_layer(world, st, m_nm, "上半身/腕", m_im, 1.0, false, m_side, false)
+                mi = mi + 1
+              }
+              emitted_mid = true
+            }
+            let _ = emit_layer(world, st, nm, "上半身", layer_img, 1.0, false, 0, false)
+          } else if nm == "腕" {
+            if arm_split_ok {
+              if !emitted_mid {
+                let mut mi = 0
+                while mi < mid_arms.length() {
+                  let (m_nm, m_im, m_side) = mid_arms[mi]
+                  let _ = emit_layer(world, st, m_nm, "上半身/腕", m_im, 1.0, false, m_side, false)
+                  mi = mi + 1
+                }
+                emitted_mid = true
+              }
+              let mut k = 0
+              while k < over_top_arms.length() {
+                let (o_nm, o_im, o_side) = over_top_arms[k]
+                let _ = emit_layer(world, st, o_nm, "上半身/腕", o_im, 1.0, false, o_side, false)
+                k = k + 1
+              }
+            } else {
+              let _ = emit_layer(world, st, nm, "上半身", layer_img, 1.0, false, 0, false)
+            }
+          } else if nm == "上衣2" {
+            if !arm_split_ok || over_top_arms.length() > 0 {
+              let _ = emit_layer(world, st, nm, "上半身", layer_img, 1.0, false, 0, false)
+            }
+          } else if nm == "尻尾" || ascii_lower(nm).contains("ribbon") {
+            match emit_layer(world, st, nm, "上半身", layer_img, 1.0, false, 0, false) {
+              Some(_) => {
+                physics_specs.push(json::Json::obj([
+                  ("id", json::Json::str("body_" + physics_specs.length().to_string())),
+                  ("label", json::Json::str(nm)),
+                  ("type", json::Json::str("cloth")),
+                  ("attach", json::Json::str("body")),
+                  ("layers", json::Json::arr([json::Json::str(nm)])),
+                  ("pivot", json::Json::arr([json::Json::float(0.5), json::Json::float(0.10)])),
+                  ("gain", json::Json::float(1.15)),
+                  ("k", json::Json::int(82L)),
+                  ("c", json::Json::float(5.2)),
+                  ("grav", json::Json::float(0.35)),
+                ]))
+              }
+              None => ()
+            }
+          } else {
+            let _ = emit_layer(world, st, nm, "上半身", layer_img, 1.0, false, 0, false)
+          }
+        }
+        None => ()
+      }
+    }
+    oi = oi + 1
+  }
+
+  BodyEmitResult::{
+    waist_y: waist_y,
+    has_lower_limb: has_lower_limb,
+    limbs_arms: limbs_arms,
+    physics_specs: physics_specs,
+  }
+}
+
+struct PinCluster {
+  ids : Array[Int]
+  mut x0 : Int
+  mut y0 : Int
+  mut x1 : Int
+  mut y1 : Int
+}
+
+pub fn emit_rigid_hairpins(
+  world : World,
+  st : LayerEmitState,
+  raw_layers : Map[String, codec::Image],
+  order : Array[String],
+  piv_x : Double,
+  piv_y : Double,
+  up_deg : Double,
+  r0 : Double,
+) -> Array[(String, json::Json)] {
+  let pins : Array[(String, json::Json)] = []
+  let merge_thr = if 0.48 * r0 > 32.0 { 0.48 * r0 } else { 32.0 }
+  let mut oi = 0
+  while oi < order.length() {
+    let acc_nm = order[oi]
+    if acc_nm.contains("頭飾") && acc_nm != "頭飾_後" && acc_nm != "頭飾リボン" {
+      match raw_layers.get(acc_nm) {
+        Some(raw_acc) => {
+          let acc_up = cv::rotate_premul(raw_acc, piv_x, piv_y, up_deg)
+          let cc = cv::connected_components(cv::Mask::from_alpha_gt(acc_up, 20))
+          let comps : Array[PinCluster] = []
+          let mut ci = 0
+          while ci < cc.comps.length() {
+            let c = cc.comps[ci]
+            if c.area >= 8 {
+              comps.push(PinCluster::{ ids: [c.label], x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1 })
+            }
+            ci = ci + 1
+          }
+          let alive = FixedArray::make(comps.length(), true)
+          let mut active_cnt = comps.length()
+          let mut merged = true
+          while merged && active_cnt > 1 {
+            merged = false
+            let mut i = 0
+            while i < comps.length() && !merged {
+              if alive[i] {
+                let mut j = i + 1
+                while j < comps.length() && !merged {
+                  if alive[j] {
+                    let dxa = comps[i].x0 - comps[j].x1
+                    let dxb = comps[j].x0 - comps[i].x1
+                    let dx = { let m = if dxa > dxb { dxa } else { dxb }; if m > 0 { m } else { 0 } }
+                    let dya = comps[i].y0 - comps[j].y1
+                    let dyb = comps[j].y0 - comps[i].y1
+                    let dy = { let m = if dya > dyb { dya } else { dyb }; if m > 0 { m } else { 0 } }
+                    if ((dx * dx + dy * dy).to_double()).sqrt() <= merge_thr {
+                      let mut k = 0
+                      while k < comps[j].ids.length() { comps[i].ids.push(comps[j].ids[k]); k = k + 1 }
+                      if comps[j].x0 < comps[i].x0 { comps[i].x0 = comps[j].x0 }
+                      if comps[j].y0 < comps[i].y0 { comps[i].y0 = comps[j].y0 }
+                      if comps[j].x1 > comps[i].x1 { comps[i].x1 = comps[j].x1 }
+                      if comps[j].y1 > comps[i].y1 { comps[i].y1 = comps[j].y1 }
+                      alive[j] = false
+                      active_cnt = active_cnt - 1
+                      merged = true
+                    }
+                  }
+                  j = j + 1
+                }
+              }
+              i = i + 1
+            }
+          }
+          let final_comps : Array[PinCluster] = []
+          let mut fi = 0
+          while fi < comps.length() {
+            if alive[fi] { final_comps.push(comps[fi]) }
+            fi = fi + 1
+          }
+          let n_cl = final_comps.length()
+          let mut k_cl = 0
+          while k_cl < n_cl {
+            let cl = final_comps[k_cl]
+            let sub_nm = if n_cl == 1 { acc_nm } else { acc_nm + "_" + k_cl.to_string() }
+            let sub_rgba = if n_cl == 1 {
+              acc_up
+            } else {
+              let in_cl = FixedArray::make(cc.comps.length() + 1, false)
+              let mut z = 0
+              while z < cl.ids.length() { in_cl[cl.ids[z]] = true; z = z + 1 }
+              let cm = cv::Mask::new(st.w, st.h)
+              let n = st.w * st.h
+              let mut p = 0
+              while p < n {
+                let l = cc.labels[p]
+                if l > 0 && in_cl[l] { cm.data[p] = b'\x01' }
+                p = p + 1
+              }
+              mask_rgba(acc_up, cv::dilate_rect(cm, 5, 5))
+            }
+            match emit_layer(world, st, sub_nm, "頭/ピン留め", sub_rgba, 1.0, false, 0, false) {
+              Some((_, _, ew_i, _)) => {
+                if ew_i.to_double() <= 1.35 * r0 {
+                  let (ax, ay) = mask_centroid(cv::Mask::from_alpha_gt(sub_rgba, 24))
+                  pins.push((sub_nm, json::Json::obj([
+                    ("anchor", json::Json::arr([json::Json::float(round1(ax)), json::Json::float(round1(ay))])),
+                    ("surf", json::Json::str("clumpFront")),
+                  ])))
+                }
+              }
+              None => ()
+            }
+            k_cl = k_cl + 1
+          }
+        }
+        None => ()
+      }
+    }
+    oi = oi + 1
+  }
+  pins
+}

@@ -1,0 +1,11 @@
+[package]
+name = "k2d"
+version = "0.1.0"
+
+[dependencies]
+codec = { path = "../codec" }
+cv = { path = "../cv" }
+json = { workspace = true }
+crypto = { workspace = true }
+webp = { workspace = true }
+base64 = { workspace = true }

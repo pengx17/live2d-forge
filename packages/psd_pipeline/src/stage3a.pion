@@ -1,0 +1,949 @@
+import "codec"
+import "cv"
+import "json"
+
+fn clear_small_cc(img : codec::Image, alpha_th : Int, min_area : Int) -> Unit {
+  let w = img.width
+  let h = img.height
+  let n = w * h
+  let cc = cv::connected_components(cv::Mask::from_alpha_gt(img, alpha_th))
+  let drop = FixedArray::make(cc.comps.length() + 1, false)
+  let mut ci = 0
+  while ci < cc.comps.length() {
+    if cc.comps[ci].area < min_area { drop[cc.comps[ci].label] = true }
+    ci = ci + 1
+  }
+  let mut p = 0
+  while p < n {
+    let lb = cc.labels[p]
+    if lb > 0 && drop[lb] {
+      let sp = p * 4
+      img.data[sp] = b'\x00'; img.data[sp + 1] = b'\x00'; img.data[sp + 2] = b'\x00'; img.data[sp + 3] = b'\x00'
+    }
+    p = p + 1
+  }
+}
+
+fn mask_keep_min_area(m : cv::Mask, min_area : Int) -> cv::Mask {
+  let w = m.width
+  let h = m.height
+  let n = w * h
+  let cc = cv::connected_components(m)
+  let keep = FixedArray::make(cc.comps.length() + 1, false)
+  let mut ci = 0
+  while ci < cc.comps.length() {
+    if cc.comps[ci].area >= min_area { keep[cc.comps[ci].label] = true }
+    ci = ci + 1
+  }
+  let out = cv::Mask::new(w, h)
+  let mut p = 0
+  while p < n {
+    let lb = cc.labels[p]
+    if lb > 0 && keep[lb] { out.data[p] = b'\x01' }
+    p = p + 1
+  }
+  out
+}
+
+fn is_skin_pix(img : codec::Image, p : Int, sk_a : Double, sk_b : Double, min_l : Double, max_s : Double, max_ab : Double) -> Bool {
+  let sp = p * 4
+  let r = img.data[sp].to_int()
+  let g = img.data[sp + 1].to_int()
+  let b = img.data[sp + 2].to_int()
+  if r <= g + 4 || r <= b + 8 { return false }
+  let (ll, la, lb) = cv::rgb_to_lab_cv(r, g, b)
+  let (_, hs, _) = cv::rgb_to_hsv_cv(r, g, b)
+  let da = la - sk_a
+  let db = lb - sk_b
+  ll > min_l && hs < max_s && (da * da + db * db).sqrt() < max_ab
+}
+
+pub fn face_skin_lab_ab(face : codec::Image) -> (Double, Double) {
+  let n = face.width * face.height
+  let las : Array[Double] = []
+  let lbs : Array[Double] = []
+  let mut p = 0
+  while p < n {
+    let sp = p * 4
+    if face.data[sp + 3].to_int() > 180 {
+      let (_, la, lb) = cv::rgb_to_lab_cv(face.data[sp].to_int(), face.data[sp + 1].to_int(), face.data[sp + 2].to_int())
+      las.push(la); lbs.push(lb)
+    }
+    p = p + 1
+  }
+  if las.length() == 0 { return (138.0, 140.0) }
+  (median_doubles(las), median_doubles(lbs))
+}
+
+fn carve_exposed_ear_layer(
+  hair : codec::Image,
+  ears : codec::Image,
+  orig : codec::Image,
+  ear_solid : cv::Mask,
+  ew_on_canvas : cv::Mask,
+  exposed_out : cv::Mask,
+) -> codec::Image {
+  if opaque_count(hair, 15) < 100 { return hair }
+  let w = hair.width
+  let h = hair.height
+  let n = w * h
+  let mut ov_cnt = 0
+  let ear_wins = cv::Mask::new(w, h)
+  let true_fh = cv::Mask::new(w, h)
+  let mut ew_cnt = 0
+  let mut p = 0
+  while p < n {
+    if hair.data[p * 4 + 3].to_int() > 20 && ear_solid.data[p] != b'\x00' {
+      ov_cnt = ov_cnt + 1
+      let d_e = rgb_dist_at(orig, ears, p)
+      let d_h = rgb_dist_at(orig, hair, p)
+      let on_ew = ew_on_canvas.data[p] != b'\x00'
+      if (d_e + 8.0 < d_h) || (on_ew && d_h > 26.0) {
+        ear_wins.data[p] = b'\x01'
+        ew_cnt = ew_cnt + 1
+      }
+      if !on_ew && d_h < 32.0 && (d_h + 10.0 < d_e) {
+        true_fh.data[p] = b'\x01'
+      }
+    }
+    p = p + 1
+  }
+  if ov_cnt < 15 || ew_cnt < 20 { return hair }
+  let closed = cv::morph_close_ellipse(ear_wins, 5, 5).and_mask(cv::Mask::from_alpha_gt(ears, 60)).sub_mask(true_fh)
+  let clean = mask_keep_min_area(closed, 12)
+  if clean.count() < 20 { return hair }
+  let dil = cv::dilate_ellipse(clean, 3, 3).and_mask(cv::Mask::from_alpha_gt(ears, 35)).sub_mask(true_fh)
+  p = 0
+  while p < n {
+    if dil.data[p] != b'\x00' { exposed_out.data[p] = b'\x01' }
+    p = p + 1
+  }
+  let soft = cv::gaussian_blur_f32(mask_to_f32(dil), w, h, 0.7)
+  let out = hair.clone()
+  p = 0
+  while p < n {
+    let sp = p * 4
+    let na = (out.data[sp + 3].to_int().to_double() * (1.0 - soft[p].to_double())).to_int()
+    if na < 6 {
+      out.data[sp] = b'\x00'; out.data[sp + 1] = b'\x00'; out.data[sp + 2] = b'\x00'; out.data[sp + 3] = b'\x00'
+    } else {
+      out.data[sp + 3] = codec::clamp_u8(na)
+    }
+    p = p + 1
+  }
+  clean_fringe_bleed(out, 6, 220)
+}
+
+pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
+  let w = st.w
+  let h = st.h
+  let n = w * h
+  let orig = st.orig
+
+  let hand_occ = union_alpha([get_layer(st, "handwear"), get_layer(st, "arm_L"), get_layer(st, "arm_R")], 30)
+  if opaque_count(get_layer(st, "real_bottom"), 15) > 200 && opaque_count(get_layer(st, "topwear"), 15) > 200 {
+    let tw0 = resolve_overlap_by_orig(get_layer(st, "topwear"), get_layer(st, "real_bottom"), orig, 10.0, 0, None, Some(hand_occ), true)
+    clear_small_cc(tw0, 10, 160)
+    set_layer(st, "topwear", tw0)
+  }
+
+  let (sl_lobe, sl_tuck) = resolve_sleeveless_shoulders(st.layers, orig)
+  if sl_lobe.count() > 0 { st.sleeveless_lobe_mask = Some(sl_lobe) }
+  if sl_tuck.count() > 0 { st.sleeveless_tuck_mask = Some(sl_tuck) }
+  st.handwear_pre_carve = Some(get_layer(st, "handwear").clone())
+
+  let mut hw_pre_tw : Option[codec::Image] = None
+  let tw_front_seed = cv::Mask::new(w, h)
+  let hw_front_seed = cv::Mask::new(w, h)
+  if opaque_count(get_layer(st, "handwear"), 15) > 200 && opaque_count(get_layer(st, "topwear"), 15) > 200 {
+    let pre = get_layer(st, "handwear").clone()
+    let tw = get_layer(st, "topwear")
+    let mut p = 0
+    while p < n {
+      let sp = p * 4
+      let hwa = pre.data[sp + 3].to_int()
+      let twa = tw.data[sp + 3].to_int()
+      if hwa > 20 && twa > 10 && orig.data[sp + 3].to_int() > 100 {
+        let d_hw = rgb_dist_at(orig, pre, p)
+        let d_tw = rgb_dist_at(orig, tw, p)
+        if twa >= 55 && d_tw + 12.0 < d_hw { tw_front_seed.data[p] = b'\x01' }
+        if hwa > 40 && ((d_hw + 6.0 < d_tw) || (twa < 160 && d_hw < 52.0)) { hw_front_seed.data[p] = b'\x01' }
+      }
+      p = p + 1
+    }
+    hw_pre_tw = Some(pre)
+    let fh_occ = cv::Mask::from_alpha_gt(get_layer(st, "front_hair"), 20)
+    set_layer(st, "handwear", resolve_overlap_by_orig(get_layer(st, "handwear"), tw, orig, 10.0, -2, None, Some(fh_occ), true))
+  }
+
+  if opaque_count(get_layer(st, "handwear"), 15) > 200 && opaque_count(get_layer(st, "real_bottom"), 15) > 200 {
+    let hw = get_layer(st, "handwear").clone()
+    let rb = get_layer(st, "real_bottom")
+    let rb_dom = cv::Mask::new(w, h)
+    let mut ov_cnt = 0
+    let mut p = 0
+    while p < n {
+      let sp = p * 4
+      if hw.data[sp + 3].to_int() > 40 && rb.data[sp + 3].to_int() > 60 && orig.data[sp + 3].to_int() > 120 {
+        ov_cnt = ov_cnt + 1
+        let d_rb = rgb_dist_at(orig, rb, p)
+        let d_hw = rgb_dist_at(orig, hw, p)
+        if d_rb + 28.0 < d_hw && d_rb < 45.0 { rb_dom.data[p] = b'\x01' }
+      }
+      p = p + 1
+    }
+    if ov_cnt >= 350 {
+      let carve_rb = mask_keep_min_area(rb_dom, 350)
+      if carve_rb.count() > 0 {
+        let soft = cv::gaussian_blur_f32(mask_to_f32(carve_rb), w, h, 0.7)
+        p = 0
+        while p < n {
+          let sp = p * 4
+          let na = (hw.data[sp + 3].to_int().to_double() * (1.0 - soft[p].to_double())).to_int()
+          if na < 8 {
+            hw.data[sp] = b'\x00'; hw.data[sp + 1] = b'\x00'; hw.data[sp + 2] = b'\x00'; hw.data[sp + 3] = b'\x00'
+          } else {
+            hw.data[sp + 3] = codec::clamp_u8(na)
+          }
+          p = p + 1
+        }
+        set_layer(st, "handwear", hw)
+      }
+    }
+  }
+
+  if opaque_count(get_layer(st, "handwear"), 15) > 300 && opaque_count(get_layer(st, "topwear"), 15) > 300 {
+    let hw = get_layer(st, "handwear").clone()
+    let tw = get_layer(st, "topwear").clone()
+    let fh = get_layer(st, "front_hair")
+    let hc_cc = cv::connected_components(cv::Mask::from_alpha_gt(hw, 15))
+    if hc_cc.comps.length() > 1 {
+      let maj_ys : Array[Double] = []
+      let mut ci = 0
+      while ci < hc_cc.comps.length() {
+        if hc_cc.comps[ci].area >= 4000 { maj_ys.push(hc_cc.comps[ci].cy) }
+        ci = ci + 1
+      }
+      if maj_ys.length() > 0 {
+        let lower_arm_y = median_doubles(maj_ys)
+        let top_dil = cv::dilate_ellipse(cv::Mask::from_alpha_gt(tw, 40), 15, 15)
+        let tw_er = cv::erode_ellipse(cv::Mask::from_alpha_gt(tw, 215), 9, 9)
+        let hw_er = cv::erode_ellipse(cv::Mask::from_alpha_gt(hw, 180), 7, 7)
+        let near_tw = cv::dilate_ellipse(cv::Mask::from_alpha_gt(tw, 60), 9, 9)
+        ci = 0
+        while ci < hc_cc.comps.length() {
+          let c = hc_cc.comps[ci]
+          if c.area < 9000 && c.cy < lower_arm_y - 55.0 {
+            let comp = cv::Mask::new(w, h)
+            let mut ov_td = 0
+            let mut fh_ov = 0
+            let mut has_low_tw = false
+            let mut cy = c.y0
+            while cy < c.y1 {
+              let mut cx = c.x0
+              while cx < c.x1 {
+                let idx = cy * w + cx
+                if hc_cc.labels[idx] == c.label {
+                  comp.data[idx] = b'\x01'
+                  if top_dil.data[idx] != b'\x00' { ov_td = ov_td + 1 }
+                  if fh.data[idx * 4 + 3].to_int() > 25 { fh_ov = fh_ov + 1 }
+                  if tw.data[idx * 4 + 3].to_int() < 220 { has_low_tw = true }
+                }
+                cx = cx + 1
+              }
+              cy = cy + 1
+            }
+            if ov_td.to_double() / c.area.to_double() >= 0.45 {
+              let (mr, mg, mb) = med_rgb_on_mask(hw, comp)
+              let is_bare = c.area >= 250 && (mr + mg + mb) / 3.0 >= 155.0 && (mr - mb) >= 5.0 && (fh_ov.to_double() / c.area.to_double() < 0.50)
+              if is_bare && has_low_tw {
+                let clean_src = cv::Mask::new(w, h)
+                let mut cs_cnt = 0
+                let mut p = 0
+                while p < n {
+                  if comp.data[p] != b'\x00' && (hw_er.data[p] != b'\x00' || near_tw.data[p] == b'\x00') {
+                    clean_src.data[p] = b'\x01'; cs_cnt = cs_cnt + 1
+                  }
+                  p = p + 1
+                }
+                let hw_rgb_r = FixedArray::make(n, 0.0.to_float())
+                let hw_rgb_g = FixedArray::make(n, 0.0.to_float())
+                let hw_rgb_b = FixedArray::make(n, 0.0.to_float())
+                if cs_cnt > 0 {
+                  let nn = cv::edt_to_nonzero(clean_src)
+                  p = 0
+                  while p < n {
+                    let sp = (nn.nn_y[p] * w + nn.nn_x[p]) * 4
+                    hw_rgb_r[p] = hw.data[sp].to_int().to_double().to_float()
+                    hw_rgb_g[p] = hw.data[sp + 1].to_int().to_double().to_float()
+                    hw_rgb_b[p] = hw.data[sp + 2].to_int().to_double().to_float()
+                    p = p + 1
+                  }
+                } else {
+                  p = 0
+                  while p < n {
+                    let sp = p * 4
+                    hw_rgb_r[p] = hw.data[sp].to_int().to_double().to_float()
+                    hw_rgb_g[p] = hw.data[sp + 1].to_int().to_double().to_float()
+                    hw_rgb_b[p] = hw.data[sp + 2].to_int().to_double().to_float()
+                    p = p + 1
+                  }
+                }
+                let comp_d25 = cv::dilate_ellipse(comp, 25, 25)
+                let tw_sref_r : Array[Double] = []
+                let tw_sref_g : Array[Double] = []
+                let tw_sref_b : Array[Double] = []
+                let hw_sref_r : Array[Double] = []
+                let hw_sref_g : Array[Double] = []
+                let hw_sref_b : Array[Double] = []
+                p = 0
+                while p < n {
+                  let sp = p * 4
+                  if tw_er.data[p] != b'\x00' && comp_d25.data[p] != b'\x00' {
+                    let r = tw.data[sp].to_int().to_double()
+                    let g = tw.data[sp + 1].to_int().to_double()
+                    let b = tw.data[sp + 2].to_int().to_double()
+                    if (r + g + b) / 3.0 > 165.0 { tw_sref_r.push(r); tw_sref_g.push(g); tw_sref_b.push(b) }
+                  }
+                  if clean_src.data[p] != b'\x00' {
+                    let r = hw_rgb_r[p].to_double(); let g = hw_rgb_g[p].to_double(); let b = hw_rgb_b[p].to_double()
+                    if (r + g + b) / 3.0 > 165.0 { hw_sref_r.push(r); hw_sref_g.push(g); hw_sref_b.push(b) }
+                  }
+                  p = p + 1
+                }
+                let mut d_r = 0.0; let mut d_g = 0.0; let mut d_b = 0.0
+                if tw_sref_r.length() >= 30 && hw_sref_r.length() >= 30 {
+                  d_r = median_doubles(tw_sref_r) - median_doubles(hw_sref_r)
+                  d_g = median_doubles(tw_sref_g) - median_doubles(hw_sref_g)
+                  d_b = median_doubles(tw_sref_b) - median_doubles(hw_sref_b)
+                  if d_r < -20.0 { d_r = -20.0 } else if d_r > 20.0 { d_r = 20.0 }
+                  if d_g < -20.0 { d_g = -20.0 } else if d_g > 20.0 { d_g = 20.0 }
+                  if d_b < -20.0 { d_b = -20.0 } else if d_b > 20.0 { d_b = 20.0 }
+                }
+                p = 0
+                while p < n {
+                  if comp.data[p] != b'\x00' {
+                    let sp = p * 4
+                    let hr0 = hw_rgb_r[p].to_double() + d_r
+                    let hg0 = hw_rgb_g[p].to_double() + d_g
+                    let hb0 = hw_rgb_b[p].to_double() + d_b
+                    let hr = if hr0 < 0.0 { 0.0 } else if hr0 > 255.0 { 255.0 } else { hr0 }
+                    let hg = if hg0 < 0.0 { 0.0 } else if hg0 > 255.0 { 255.0 } else { hg0 }
+                    let hb = if hb0 < 0.0 { 0.0 } else if hb0 > 255.0 { 255.0 } else { hb0 }
+                    let (_, hs, _) = cv::rgb_to_hsv_cv(tw.data[sp].to_int(), tw.data[sp + 1].to_int(), tw.data[sp + 2].to_int())
+                    let d_to = rgb_dist_at(orig, tw, p)
+                    let d_ho = rgb_dist_ref(orig, p, hr, hg, hb)
+                    let tw_keeps = tw.data[sp + 3].to_int() > 120 && orig.data[sp + 3].to_int() > 120 && hs >= 80.0 && (hr + hg + hb) / 3.0 > 165.0 && (d_to + 14.0 < d_ho)
+                    if !tw_keeps {
+                      let join = tw.data[sp + 3].to_int() > 10 && tw_er.data[p] == b'\x00'
+                      let da = if join { 0.0 } else { tw.data[sp + 3].to_int().to_double() / 255.0 }
+                      let sa = hw.data[sp + 3].to_int().to_double() / 255.0
+                      let oa = da + sa * (1.0 - da)
+                      if oa > 1.0e-5 {
+                        tw.data[sp] = codec::clamp_u8(((tw.data[sp].to_int().to_double() * da + hr * sa * (1.0 - da)) / oa).to_int())
+                        tw.data[sp + 1] = codec::clamp_u8(((tw.data[sp + 1].to_int().to_double() * da + hg * sa * (1.0 - da)) / oa).to_int())
+                        tw.data[sp + 2] = codec::clamp_u8(((tw.data[sp + 2].to_int().to_double() * da + hb * sa * (1.0 - da)) / oa).to_int())
+                        tw.data[sp + 3] = codec::clamp_u8((oa * 255.0).to_int())
+                      }
+                      st.merged_shoulder_skin_mask.data[p] = b'\x01'
+                    }
+                  }
+                  p = p + 1
+                }
+              }
+              let mut cy2 = c.y0
+              while cy2 < c.y1 {
+                let mut cx2 = c.x0
+                while cx2 < c.x1 {
+                  let idx = cy2 * w + cx2
+                  if hc_cc.labels[idx] == c.label {
+                    let sp = idx * 4
+                    hw.data[sp] = b'\x00'; hw.data[sp + 1] = b'\x00'; hw.data[sp + 2] = b'\x00'; hw.data[sp + 3] = b'\x00'
+                  }
+                  cx2 = cx2 + 1
+                }
+                cy2 = cy2 + 1
+              }
+            }
+          }
+          ci = ci + 1
+        }
+      }
+    }
+    clear_small_cc(hw, 10, 120)
+    set_layer(st, "handwear", hw)
+    set_layer(st, "topwear", tw)
+  }
+
+  set_layer(st, "topwear_over", codec::Image::new(w, h))
+  let usz = cv::Mask::new(w, h)
+  match hw_pre_tw {
+    Some(_) => {
+      let hw_now = get_layer(st, "handwear")
+      let tw_now = get_layer(st, "topwear")
+      if opaque_count(hw_now, 15) > 200 && opaque_count(tw_now, 15) > 200 {
+        let tw_core = cv::erode_ellipse(cv::Mask::from_alpha_gt(tw_now, 140), 9, 9)
+        let ar_cc = cv::connected_components(cv::Mask::from_alpha_gt(hw_now, 35))
+        let mut ci = 0
+        while ci < ar_cc.comps.length() {
+          let c = ar_cc.comps[ci]
+          if c.area >= 1200 {
+            let ay0 = c.y0
+            let ah = c.y1 - c.y0
+            let tb_end = if ay0 + 52 < h { ay0 + 52 } else { h }
+            let mut t_cnt = 0
+            let mut tx_min = w
+            let mut tx_max = -1
+            let mut y = ay0
+            while y < tb_end {
+              let mut x = c.x0
+              while x < c.x1 {
+                if ar_cc.labels[y * w + x] == c.label {
+                  t_cnt = t_cnt + 1
+                  if x < tx_min { tx_min = x }
+                  if x > tx_max { tx_max = x }
+                }
+                x = x + 1
+              }
+              y = y + 1
+            }
+            if t_cnt >= 5 {
+              let mut ax0 = if tx_min - 48 > 0 { tx_min - 48 } else { 0 }
+              let mut ax1 = if tx_max + 48 < w { tx_max + 48 } else { w }
+              let b14 = (0.14 * h.to_double()).to_int()
+              let base_drop = if 110 < b14 { 110 } else { b14 }
+              let ct_m = cv::Mask::new(w, h)
+              let mut cy = c.y0
+              while cy < c.y1 {
+                let mut cx = c.x0
+                while cx < c.x1 {
+                  let idx = cy * w + cx
+                  if ar_cc.labels[idx] == c.label && hw_front_seed.data[idx] != b'\x00' && tw_core.data[idx] != b'\x00' {
+                    ct_m.data[idx] = b'\x01'
+                  }
+                  cx = cx + 1
+                }
+                cy = cy + 1
+              }
+              let ct_open = cv::morph_open_ellipse(ct_m, 5, 5)
+              let y_cross_start = {
+                let t = ay0 + (0.20 * ah.to_double()).to_int()
+                if t < h { t } else { h }
+              }
+              let mut cr_cnt = 0
+              let mut cr_min_y = h
+              y = y_cross_start
+              while y < h {
+                let mut x = 0
+                while x < w {
+                  if ct_open.data[y * w + x] != b'\x00' {
+                    cr_cnt = cr_cnt + 1
+                    if y < cr_min_y { cr_min_y = y }
+                  }
+                  x = x + 1
+                }
+                y = y + 1
+              }
+              let max_upper_y = if cr_cnt >= 40 {
+                let hcy = cr_min_y - 52
+                let cap56 = ay0 + (0.56 * ah.to_double()).to_int()
+                let m1 = if cap56 < hcy { cap56 } else { hcy }
+                let m2 = if ay0 + base_drop > m1 { ay0 + base_drop } else { m1 }
+                if m2 < h { m2 } else { h }
+              } else {
+                let a46 = (0.46 * ah.to_double()).to_int()
+                let h28 = (0.28 * h.to_double()).to_int()
+                let t = ay0 + (if a46 < h28 { a46 } else { h28 })
+                if t < h { t } else { h }
+              }
+              let mut ab_cnt = 0
+              let mut ab_min = w
+              let mut ab_max = -1
+              let arm_band = cv::Mask::new(w, h)
+              y = ay0
+              while y < max_upper_y {
+                let mut x = c.x0
+                while x < c.x1 {
+                  let idx = y * w + x
+                  if ar_cc.labels[idx] == c.label {
+                    arm_band.data[idx] = b'\x01'
+                    ab_cnt = ab_cnt + 1
+                    if x < ab_min { ab_min = x }
+                    if x > ab_max { ab_max = x }
+                  }
+                  x = x + 1
+                }
+                y = y + 1
+              }
+              if ab_cnt >= 10 {
+                let n0 = if ab_min - 48 > 0 { ab_min - 48 } else { 0 }
+                let n1 = if ab_max + 48 < w { ab_max + 48 } else { w }
+                if n0 < ax0 { ax0 = n0 }
+                if n1 > ax1 { ax1 = n1 }
+              }
+              let arm_near = cv::dilate_ellipse(arm_band, 49, 11)
+              let mut ov_max_y = -1
+              y = ay0
+              while y < max_upper_y {
+                let mut x = ax0
+                while x < ax1 {
+                  let idx = y * w + x
+                  if tw_front_seed.data[idx] != b'\x00' || (arm_near.data[idx] != b'\x00' && tw_now.data[idx * 4 + 3].to_int() > 100) {
+                    if y - ay0 > ov_max_y { ov_max_y = y - ay0 }
+                  }
+                  x = x + 1
+                }
+                y = y + 1
+              }
+              let cap_drop = if ov_max_y >= 0 {
+                let dd = ov_max_y + 22
+                let lim = max_upper_y - ay0
+                let c1 = if dd < lim { dd } else { lim }
+                if base_drop > c1 { base_drop } else { c1 }
+              } else { base_drop }
+              let zy0 = if ay0 - 110 > 0 { ay0 - 110 } else { 0 }
+              let zy1 = if ay0 + cap_drop < h { ay0 + cap_drop } else { h }
+              y = zy0
+              while y < zy1 {
+                let mut x = ax0
+                while x < ax1 { usz.data[y * w + x] = b'\x01'; x = x + 1 }
+                y = y + 1
+              }
+            }
+          }
+          ci = ci + 1
+        }
+        match st.sleeveless_tuck_mask {
+          Some(tm) => {
+            if tm.count() > 0 {
+              let td = cv::dilate_ellipse(tm, 55, 55)
+              let mut p = 0
+              while p < n { if td.data[p] != b'\x00' { usz.data[p] = b'\x01' }; p = p + 1 }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  st.upper_sleeve_zone = usz
+  st.tw_front_seed = tw_front_seed
+
+  let hw_front_clean = cv::Mask::new(w, h)
+  if hw_front_seed.count() > 0 {
+    let hf_keep = mask_keep_min_area(cv::morph_open_ellipse(hw_front_seed, 3, 3), 40)
+    let mut p = 0
+    while p < n {
+      if hf_keep.data[p] != b'\x00' || (hw_front_seed.data[p] != b'\x00' && usz.data[p] != b'\x00') {
+        hw_front_clean.data[p] = b'\x01'
+      }
+      p = p + 1
+    }
+  }
+  match hw_pre_tw {
+    Some(_) => {
+      let hw_now = get_layer(st, "handwear")
+      let tw_now = get_layer(st, "topwear")
+      let mut p = 0
+      while p < n {
+        if hw_now.data[p * 4 + 3].to_int() > 40 && tw_front_seed.data[p] == b'\x00' && (tw_now.data[p * 4 + 3].to_int() < 80 || usz.data[p] == b'\x00') {
+          hw_front_clean.data[p] = b'\x01'
+        }
+        p = p + 1
+      }
+    }
+    None => ()
+  }
+  st.hw_front_mask = Some(hw_front_clean)
+
+  match hw_pre_tw {
+    Some(pre) => {
+      if tw_front_seed.and_mask(usz).count() >= 200 && opaque_count(get_layer(st, "handwear"), 15) > 200 {
+        let hw_now = get_layer(st, "handwear").clone()
+        let tw_now = get_layer(st, "topwear")
+        let arm_vis = cv::Mask::from_alpha_gt(hw_now, 30)
+        let (sk_a, sk_b) = face_skin_lab_ab(get_layer(st, "face"))
+        let tw_sk = cv::Mask::new(w, h)
+        let hw_sk = cv::Mask::new(w, h)
+        let bare_sh = cv::Mask::new(w, h)
+        let mut bare_cnt = 0
+        let mut p = 0
+        while p < n {
+          let is_t = tw_now.data[p * 4 + 3].to_int() > 20 && is_skin_pix(tw_now, p, sk_a, sk_b, 112.0, 86.0, 16.0)
+          let is_h = pre.data[p * 4 + 3].to_int() > 30 && is_skin_pix(pre, p, sk_a, sk_b, 112.0, 86.0, 16.0)
+          if is_t { tw_sk.data[p] = b'\x01' }
+          if is_h { hw_sk.data[p] = b'\x01' }
+          if is_t && is_h && orig.data[p * 4 + 3].to_int() > 120 && rgb_dist_at(tw_now, pre, p) < 42.0 && usz.data[p] != b'\x00' {
+            bare_sh.data[p] = b'\x01'; bare_cnt = bare_cnt + 1
+          }
+          p = p + 1
+        }
+        if bare_cnt >= 80 {
+          let ts_cc = cv::connected_components(tw_sk.and_mask(usz))
+          let full_b = bare_sh.clone()
+          let mut ci = 0
+          while ci < ts_cc.comps.length() {
+            let c = ts_cc.comps[ci]
+            let mut ov = 0
+            let mut cy = c.y0
+            while cy < c.y1 {
+              let mut cx = c.x0
+              while cx < c.x1 {
+                let idx = cy * w + cx
+                if ts_cc.labels[idx] == c.label && bare_sh.data[idx] != b'\x00' { ov = ov + 1 }
+                cx = cx + 1
+              }
+              cy = cy + 1
+            }
+            if ov >= 40 {
+              let mut cy2 = c.y0
+              while cy2 < c.y1 {
+                let mut cx2 = c.x0
+                while cx2 < c.x1 {
+                  let idx = cy2 * w + cx2
+                  if ts_cc.labels[idx] == c.label { full_b.data[idx] = b'\x01' }
+                  cx2 = cx2 + 1
+                }
+                cy2 = cy2 + 1
+              }
+            }
+            ci = ci + 1
+          }
+          let bare2 = cv::dilate_ellipse(cv::morph_close_ellipse(full_b, 9, 9), 5, 5)
+          let bare_fin = cv::Mask::new(w, h)
+          p = 0
+          while p < n {
+            if bare2.data[p] != b'\x00' && (tw_sk.data[p] != b'\x00' || tw_now.data[p * 4 + 3].to_int() < 40) {
+              bare_fin.data[p] = b'\x01'
+              st.merged_shoulder_skin_mask.data[p] = b'\x01'
+            }
+            p = p + 1
+          }
+          let hw_sk_er = cv::erode_ellipse(cv::Mask::from_alpha_gt(hw_now, 210), 9, 9)
+          let hw_sk_clean = hw_sk_er.and_mask(hw_sk)
+          let hw_sk_rim = cv::Mask::new(w, h)
+          let mut rim_cnt = 0
+          p = 0
+          while p < n {
+            if bare_fin.data[p] != b'\x00' && hw_now.data[p * 4 + 3].to_int() > 8 && hw_sk_er.data[p] == b'\x00' {
+              hw_sk_rim.data[p] = b'\x01'; rim_cnt = rim_cnt + 1
+            }
+            p = p + 1
+          }
+          if rim_cnt > 0 && hw_sk_clean.count() >= 80 {
+            let nn = cv::edt_to_nonzero(hw_sk_clean)
+            p = 0
+            while p < n {
+              if hw_sk_rim.data[p] != b'\x00' {
+                let sp = (nn.nn_y[p] * w + nn.nn_x[p]) * 4
+                let dp = p * 4
+                hw_now.data[dp] = hw_now.data[sp]; hw_now.data[dp + 1] = hw_now.data[sp + 1]; hw_now.data[dp + 2] = hw_now.data[sp + 2]
+              }
+              p = p + 1
+            }
+          }
+        }
+        let tw_solid = cv::Mask::from_alpha_gt(tw_now, 140).sub_mask(st.merged_shoulder_skin_mask).and_mask(usz)
+        let tw_closed_cap = cv::morph_close_ellipse(tw_front_seed.and_mask(usz).sub_mask(hw_front_clean), 3, 3)
+        .sub_mask(hw_front_clean)
+        .and_mask(cv::Mask::from_alpha_gt(tw_now, 54))
+        .and_mask(usz)
+        let d_arm = cv::edt_to_nonzero(arm_vis)
+        let sock_cand = cv::Mask::new(w, h)
+        p = 0
+        while p < n {
+          if pre.data[p * 4 + 3].to_int() > 20 && tw_solid.data[p] != b'\x00' && d_arm.dist[p].to_double() <= 24.0 && arm_vis.data[p] == b'\x00' {
+            sock_cand.data[p] = b'\x01'
+          }
+          p = p + 1
+        }
+        let us_cc = cv::connected_components(arm_vis.or_mask(sock_cand))
+        let sock_valid = cv::Mask::new(w, h)
+        let mut ci = 0
+        while ci < us_cc.comps.length() {
+          let c = us_cc.comps[ci]
+          let mut ha = false; let mut hs = false
+          let mut cy = c.y0
+          while cy < c.y1 {
+            let mut cx = c.x0
+            while cx < c.x1 {
+              let idx = cy * w + cx
+              if us_cc.labels[idx] == c.label {
+                if arm_vis.data[idx] != b'\x00' { ha = true }
+                if sock_cand.data[idx] != b'\x00' { hs = true }
+              }
+              cx = cx + 1
+            }
+            cy = cy + 1
+          }
+          if ha && hs {
+            let mut cy2 = c.y0
+            while cy2 < c.y1 {
+              let mut cx2 = c.x0
+              while cx2 < c.x1 {
+                let idx = cy2 * w + cx2
+                if us_cc.labels[idx] == c.label && sock_cand.data[idx] != b'\x00' { sock_valid.data[idx] = b'\x01' }
+                cx2 = cx2 + 1
+              }
+              cy2 = cy2 + 1
+            }
+          }
+          ci = ci + 1
+        }
+        let arm_plus = cv::morph_close_ellipse(arm_vis.or_mask(sock_valid), 9, 9)
+        let sock_filled = cv::Mask::new(w, h)
+        let mut sf_cnt = 0
+        p = 0
+        while p < n {
+          let a_ok = arm_plus.data[p] != b'\x00' && pre.data[p * 4 + 3].to_int() > 20 && arm_vis.data[p] == b'\x00' && tw_now.data[p * 4 + 3].to_int() > 20 && st.merged_shoulder_skin_mask.data[p] == b'\x00' && usz.data[p] != b'\x00'
+          let b_ok = match st.sleeveless_tuck_mask {
+            Some(tm) => tm.data[p] != b'\x00' && pre.data[p * 4 + 3].to_int() > 10 && arm_vis.data[p] == b'\x00' && tw_now.data[p * 4 + 3].to_int() > 20
+            None => false
+          }
+          if a_ok || b_ok { sock_filled.data[p] = b'\x01'; sf_cnt = sf_cnt + 1 }
+          p = p + 1
+        }
+        if sf_cnt >= 80 {
+          let d_usz = cv::edt(usz)
+          let sock_dil = cv::dilate_ellipse(sock_filled, 33, 33)
+          let seam_band = cv::Mask::new(w, h)
+          let use_pre = cv::Mask::new(w, h)
+          p = 0
+          while p < n {
+            let sb = sock_dil.data[p] != b'\x00' && usz.data[p] != b'\x00' && st.merged_shoulder_skin_mask.data[p] == b'\x00' && pre.data[p * 4 + 3].to_int() > 20 && sock_filled.data[p] == b'\x00' && (arm_vis.data[p] != b'\x00' || d_arm.dist[p].to_double() <= 14.0)
+            if sb { seam_band.data[p] = b'\x01' }
+            if sb || sock_filled.data[p] != b'\x00' { use_pre.data[p] = b'\x01' }
+            p = p + 1
+          }
+          let w_pre_b = cv::gaussian_blur_f32(mask_to_f32(use_pre), w, h, 1.4)
+          p = 0
+          while p < n {
+            let sp = p * 4
+            let is_sf = sock_filled.data[p] != b'\x00'
+            let is_sb = seam_band.data[p] != b'\x00'
+            let wp = if is_sf || (is_sb && d_arm.dist[p].to_double() <= 10.0) { 1.0 } else { w_pre_b[p].to_double() }
+            if wp > 0.001 || is_sf || is_sb {
+              let cur_a = hw_now.data[sp + 3].to_int().to_double() / 255.0
+              let pre_a0 = pre.data[sp + 3].to_int().to_double() / 255.0
+              let out_a = if is_sf {
+                let uf = smoothstep_d(0.0, 18.0, d_usz.dist[p].to_double())
+                let fd = (1.0 - smoothstep_d(14.0, 24.0, d_arm.dist[p].to_double())) * uf
+                let pa = pre_a0 * fd
+                if cur_a > pa { cur_a } else { pa }
+              } else if is_sb {
+                let pa = pre_a0 * wp
+                if cur_a > pa { cur_a } else { pa }
+              } else { cur_a }
+              let mut c = 0
+              while c < 3 {
+                let v = hw_now.data[sp + c].to_int().to_double() * (1.0 - wp) + pre.data[sp + c].to_int().to_double() * wp
+                hw_now.data[sp + c] = codec::clamp_u8(v.to_int())
+                c = c + 1
+              }
+              hw_now.data[sp + 3] = codec::clamp_u8((out_a * 255.0).to_int())
+            }
+            p = p + 1
+          }
+          set_layer(st, "handwear", clean_fringe_bleed(hw_now, 6, 220))
+          let raw_cap = tw_closed_cap.or_mask(sock_filled.and_mask(cv::Mask::from_alpha_gt(tw_now, 119))).and_mask(usz).sub_mask(hw_front_clean)
+          let clean_cap = mask_keep_min_area(raw_cap, 450)
+          st.tw_sleeve_cap_mask = Some(clean_cap)
+          st.arm_sock_mask = sock_filled
+          st.hygiene.set("arm_socket_preserved_px", json::Json::int(sf_cnt.to_int64()))
+        } else {
+          set_layer(st, "handwear", hw_now)
+        }
+      }
+    }
+    None => ()
+  }
+
+  let ears = get_layer(st, "ears")
+  if opaque_count(ears, 15) > 50 {
+    let ear_solid = cv::Mask::from_alpha_gt(ears, 90).and_mask(cv::Mask::from_alpha_gt(orig, 120))
+    let ew_on = cv::Mask::from_alpha_gt(get_layer(st, "earwear"), 25).or_mask(st.ew_solid_mask)
+    set_layer(st, "bangs", carve_exposed_ear_layer(get_layer(st, "bangs"), ears, orig, ear_solid, ew_on, st.exposed_ear_mask))
+    set_layer(st, "side_L", carve_exposed_ear_layer(get_layer(st, "side_L"), ears, orig, ear_solid, ew_on, st.exposed_ear_mask))
+    set_layer(st, "side_R", carve_exposed_ear_layer(get_layer(st, "side_R"), ears, orig, ear_solid, ew_on, st.exposed_ear_mask))
+    let fh_u = get_layer(st, "bangs").clone()
+    let sides = [get_layer(st, "side_L"), get_layer(st, "side_R")]
+    let mut si = 0
+    while si < 2 {
+      let sl = sides[si]
+      let mut p = 0
+      while p < n {
+        let sp = p * 4
+        if sl.data[sp + 3].to_int() > fh_u.data[sp + 3].to_int() {
+          fh_u.data[sp] = sl.data[sp]; fh_u.data[sp + 1] = sl.data[sp + 1]; fh_u.data[sp + 2] = sl.data[sp + 2]; fh_u.data[sp + 3] = sl.data[sp + 3]
+        }
+        p = p + 1
+      }
+      si = si + 1
+    }
+    set_layer(st, "front_hair", fh_u)
+  }
+
+  let mut bg_cnt = 0
+  let mut semi_cnt = 0
+  let mut solid_cnt = 0
+  let mut p = 0
+  while p < n {
+    let a = orig.data[p * 4 + 3].to_int()
+    if a < 20 { bg_cnt = bg_cnt + 1 }
+    if a > 5 && a < 250 { semi_cnt = semi_cnt + 1 }
+    if a > 128 { solid_cnt = solid_cnt + 1 }
+    p = p + 1
+  }
+  st.orig_has_alpha = bg_cnt > 1000
+  if st.orig_has_alpha {
+    let orig_a_f = FixedArray::make(n, 0.0.to_float())
+    p = 0
+    while p < n { orig_a_f[p] = (orig.data[p * 4 + 3].to_int().to_double() / 255.0).to_float(); p = p + 1 }
+    let min_semi = {
+      let t = (solid_cnt.to_double() * 0.005).to_int()
+      if t > 100 { t } else { 100 }
+    }
+    if semi_cnt < min_semi {
+      let bl = cv::gaussian_blur_f32(orig_a_f, w, h, 0.72)
+      let core = cv::erode_ellipse(cv::Mask::from_alpha_gt(orig, 128), 3, 3)
+      let cap = FixedArray::make(n, 0.0.to_float())
+      p = 0
+      while p < n {
+        if core.data[p] != b'\x00' { cap[p] = 1.0.to_float() }
+        else {
+          let v = bl[p].to_double() * 1.15
+          cap[p] = (if v > 1.0 { 1.0 } else if v < 0.0 { 0.0 } else { v }).to_float()
+        }
+        p = p + 1
+      }
+      st.orig_a_cap = cap
+    } else {
+      st.orig_a_cap = orig_a_f
+    }
+
+    let tw_cap_occ = match st.tw_sleeve_cap_mask { Some(m) => m; None => cv::Mask::new(w, h) }
+    let ew_occ_pad = cv::dilate_ellipse(st.ew_solid_mask.or_mask(cv::Mask::from_alpha_gt(get_layer(st, "earwear"), 20)), 9, 9)
+    let studio_fg = union_alpha([get_layer(st, "coat_back"), get_layer(st, "coat_front"), get_layer(st, "chest_bow_ribbon"), get_layer(st, "waist_bow_ribbon")], 20)
+    let studio_over = union_alpha([get_layer(st, "coat_front"), get_layer(st, "chest_bow_ribbon"), get_layer(st, "waist_bow_ribbon")], 16)
+    let fg_all = union_alpha([
+      get_layer(st, "front_hair"), get_layer(st, "face"), get_layer(st, "neck"), get_layer(st, "topwear"),
+      get_layer(st, "real_bottom"), get_layer(st, "handwear"), get_layer(st, "arm_L"), get_layer(st, "arm_R"),
+      get_layer(st, "jabot"), get_layer(st, "neckwear"),
+    ], 25).or_mask(studio_fg).or_mask(cv::Mask::from_alpha_gt(ears, 20)).or_mask(ew_occ_pad)
+
+    let hw_s3 = get_layer(st, "handwear")
+    let tw_s3 = get_layer(st, "topwear")
+    let hw_truly_front = cv::Mask::new(w, h)
+    p = 0
+    while p < n {
+      if hw_front_clean.data[p] != b'\x00' && tw_cap_occ.data[p] == b'\x00' && usz.data[p] == b'\x00' {
+        if tw_s3.data[p * 4 + 3].to_int() < 40 || (rgb_dist_at(orig, hw_s3, p) + 14.0 < rgb_dist_at(orig, tw_s3, p)) {
+          hw_truly_front.data[p] = b'\x01'
+        }
+      }
+      p = p + 1
+    }
+    let top_occ = hw_truly_front.or_mask(studio_over).or_mask(union_alpha([
+      get_layer(st, "front_hair"), get_layer(st, "arm_L"), get_layer(st, "arm_R"), get_layer(st, "neckwear"), get_layer(st, "jabot"), get_layer(st, "face"),
+    ], 25))
+    let hand_occ_m = union_alpha([get_layer(st, "front_hair"), get_layer(st, "headwear"), get_layer(st, "coat_front")], 25).or_mask(tw_cap_occ)
+    let bot_occ_m = union_alpha([get_layer(st, "topwear"), get_layer(st, "handwear"), get_layer(st, "arm_L"), get_layer(st, "arm_R"), get_layer(st, "front_hair"), get_layer(st, "coat_back"), get_layer(st, "coat_front")], 25)
+    let hw_occ_m = union_alpha([get_layer(st, "headwear"), get_layer(st, "headwear_L"), get_layer(st, "headwear_R")], 25)
+    let face_occ_m = cv::Mask::from_alpha_gt(get_layer(st, "front_hair"), 25).or_mask(hw_occ_m).or_mask(union_alpha([
+      get_layer(st, "eyelash"), get_layer(st, "eyewhite"), get_layer(st, "irides"), get_layer(st, "eyebrow"), get_layer(st, "nose_raw"), get_layer(st, "mouth_raw"),
+    ], 18))
+
+    set_layer(st, "bangs", refine_layer_edges_with_orig(get_layer(st, "bangs"), orig, Some(hw_occ_m), 2, 9.0e-4, 4))
+    set_layer(st, "side_L", refine_layer_edges_with_orig(get_layer(st, "side_L"), orig, Some(hw_occ_m), 2, 9.0e-4, 4))
+    set_layer(st, "side_R", refine_layer_edges_with_orig(get_layer(st, "side_R"), orig, Some(hw_occ_m), 2, 9.0e-4, 4))
+    set_layer(st, "back_hair", refine_layer_edges_with_orig(get_layer(st, "back_hair"), orig, Some(fg_all), 3, 2.0e-3, 4))
+    set_layer(st, "face", refine_layer_edges_with_orig(get_layer(st, "face"), orig, Some(face_occ_m), 2, 2.5e-3, 3))
+    let hair_adj_tw = cv::dilate_ellipse(union_alpha([get_layer(st, "front_hair"), get_layer(st, "back_hair")], 16), 7, 7)
+    set_layer(st, "topwear", refine_layer_edges_with_orig(get_layer(st, "topwear"), orig, Some(top_occ.or_mask(hair_adj_tw)), 3, 2.2e-3, 4))
+    set_layer(st, "handwear", refine_layer_edges_with_orig(get_layer(st, "handwear"), orig, Some(hand_occ_m.or_mask(union_alpha([get_layer(st, "topwear"), get_layer(st, "real_bottom")], 20))), 3, 2.0e-3, 4))
+    set_layer(st, "real_bottom", refine_layer_edges_with_orig(get_layer(st, "real_bottom"), orig, Some(bot_occ_m), 3, 2.2e-3, 4))
+
+    let hw_w = get_layer(st, "handwear").clone()
+    let tw_w = get_layer(st, "topwear")
+    let hbw = cv::Mask::new(w, h)
+    let mut hbw_cnt = 0
+    p = 0
+    while p < n {
+      if hw_w.data[p * 4 + 3].to_int() > 10 && tw_w.data[p * 4 + 3].to_int() > 120 && usz.data[p] == b'\x00' {
+        let d_tw = rgb_dist_at(orig, tw_w, p)
+        let d_hw = rgb_dist_at(orig, hw_w, p)
+        if (tw_front_seed.data[p] != b'\x00' || d_tw + 16.0 < d_hw) && d_tw < 35.0 {
+          hbw.data[p] = b'\x01'; hbw_cnt = hbw_cnt + 1
+        }
+      }
+      p = p + 1
+    }
+    if hbw_cnt >= 80 {
+      let hbw_clean0 = mask_keep_min_area(cv::morph_open_ellipse(hbw, 5, 5), 120)
+      if hbw_clean0.count() > 0 {
+        let hbw_clean = cv::dilate_ellipse(hbw_clean0, 5, 5).and_mask(hbw)
+        let soft = cv::gaussian_blur_f32(mask_to_f32(hbw_clean), w, h, 0.7)
+        p = 0
+        while p < n {
+          let sp = p * 4
+          let sw = if hbw_clean.data[p] != b'\x00' {
+            if soft[p].to_double() > 0.96 { soft[p].to_double() } else { 0.96 }
+          } else { soft[p].to_double() * 0.4 }
+          let na = (hw_w.data[sp + 3].to_int().to_double() * (1.0 - sw)).to_int()
+          if na < 6 {
+            hw_w.data[sp] = b'\x00'; hw_w.data[sp + 1] = b'\x00'; hw_w.data[sp + 2] = b'\x00'; hw_w.data[sp + 3] = b'\x00'
+          } else {
+            hw_w.data[sp + 3] = codec::clamp_u8(na)
+          }
+          p = p + 1
+        }
+        set_layer(st, "handwear", hw_w)
+      }
+    }
+
+    let arm_bh = union_alpha([get_layer(st, "handwear"), get_layer(st, "arm_L"), get_layer(st, "arm_R")], 25)
+    let fg_all_bh = fg_all.or_mask(cv::dilate_ellipse(arm_bh, 9, 9))
+    let orig_gt20 = cv::Mask::new(w, h)
+    p = 0
+    while p < n { if st.orig_a_cap[p].to_double() > 0.20 { orig_gt20.data[p] = b'\x01' }; p = p + 1 }
+    let orig_thick_dil = cv::dilate_ellipse(cv::erode_ellipse(orig_gt20, 11, 11), 13, 13)
+    let bh_cap = FixedArray::make(n, 0.0.to_float())
+    p = 0
+    while p < n {
+      let oa = orig.data[p * 4 + 3].to_int()
+      if oa < 22 { bh_cap[p] = 0.0.to_float() }
+      else if oa >= 35 && orig_thick_dil.data[p] == b'\x00' {
+        let v = st.orig_a_cap[p].to_double() * 1.65
+        bh_cap[p] = (if v > 1.0 { 1.0 } else { v }).to_float()
+      } else { bh_cap[p] = st.orig_a_cap[p] }
+      p = p + 1
+    }
+    set_layer(st, "back_hair", clip_outer_to_orig(get_layer(st, "back_hair"), bh_cap, Some(fg_all_bh)))
+    let tw_c = clip_outer_to_orig(get_layer(st, "topwear"), st.orig_a_cap, Some(top_occ))
+    clear_small_cc(tw_c, 10, 150)
+    set_layer(st, "topwear", tw_c)
+    let hw_c = clip_outer_to_orig(get_layer(st, "handwear"), st.orig_a_cap, Some(hand_occ_m))
+    clear_small_cc(hw_c, 10, 150)
+    set_layer(st, "handwear", hw_c)
+    set_layer(st, "real_bottom", clip_outer_to_orig(get_layer(st, "real_bottom"), st.orig_a_cap, Some(bot_occ_m)))
+    set_layer(st, "bangs", clip_outer_to_orig(get_layer(st, "bangs"), st.orig_a_cap, Some(hw_occ_m)))
+    set_layer(st, "side_L", clip_outer_to_orig(get_layer(st, "side_L"), st.orig_a_cap, Some(hw_occ_m)))
+    set_layer(st, "side_R", clip_outer_to_orig(get_layer(st, "side_R"), st.orig_a_cap, Some(hw_occ_m)))
+    set_layer(st, "headwear", clip_outer_to_orig(get_layer(st, "headwear"), st.orig_a_cap, None))
+    set_layer(st, "headwear_L", clip_outer_to_orig(get_layer(st, "headwear_L"), st.orig_a_cap, None))
+    set_layer(st, "headwear_R", clip_outer_to_orig(get_layer(st, "headwear_R"), st.orig_a_cap, None))
+    let orig_strict = FixedArray::make(n, 0.0.to_float())
+    p = 0
+    while p < n { orig_strict[p] = (orig.data[p * 4 + 3].to_int().to_double() / 255.0).to_float(); p = p + 1 }
+    let sp_ks = ["coat_back", "coat_front", "chest_bow_ribbon", "waist_bow_ribbon"]
+    let mut si = 0
+    while si < 4 {
+      let lk = sp_ks[si]
+      if opaque_count(get_layer(st, lk), 15) >= 50 {
+        set_layer(st, lk, clip_outer_to_orig(get_layer(st, lk), orig_strict, None))
+      }
+      si = si + 1
+    }
+  }
+}

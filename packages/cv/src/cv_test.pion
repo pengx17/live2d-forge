@@ -1,0 +1,114 @@
+import "codec"
+
+fn cv_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "connected components and fill holes" {
+  let m = Mask::new(10, 10)
+  // Ring with a 2x2 hole inside.
+  let mut y = 1
+  while y <= 6 {
+    let mut x = 1
+    while x <= 6 {
+      let is_hole = x >= 3 && x <= 4 && y >= 3 && y <= 4
+      if !is_hole {
+        m.set(x, y, true)
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  // Separate 2x2 island.
+  m.set(8, 8, true)
+  m.set(9, 8, true)
+  m.set(8, 9, true)
+  m.set(9, 9, true)
+
+  let cc = connected_components(m)
+  cv_check(cc.comps.length() == 2, "expected 2 components")
+  let filled = binary_fill_holes(m)
+  cv_check(filled.get(3, 3), "hole pixel should be filled")
+  cv_check(filled.count() == m.count() + 4, "filled area")
+}
+
+test "exact 2D EDT distance and nearest pixel" {
+  let m = Mask::new(11, 11)
+  m.set(5, 5, true)
+  let e = edt_to_nonzero(m)
+  // Distance from (2, 1) to (5, 5) is sqrt(3^2 + 4^2) = 5.0
+  let d = e.dist[1 * 11 + 2].to_double()
+  cv_check((d - 5.0).abs() < 1.0e-5, "exact 3-4-5 EDT failed")
+  cv_check(e.nn_x[1 * 11 + 2] == 5, "nn_x")
+  cv_check(e.nn_y[1 * 11 + 2] == 5, "nn_y")
+}
+
+test "morphology open and close" {
+  let m = Mask::new(15, 15)
+  let mut y = 4
+  while y <= 10 {
+    let mut x = 4
+    while x <= 10 {
+      m.set(x, y, true)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  // Noise pixel outside
+  m.set(1, 1, true)
+  let opened = morph_open_ellipse(m, 3, 3)
+  cv_check(!opened.get(1, 1), "noise pixel should be removed")
+  cv_check(opened.get(7, 7), "center should survive open")
+}
+
+test "color Lab and HSV and percentile" {
+  let (l, a, b) = rgb_to_lab(255, 255, 255)
+  cv_check((l - 100.0).abs() < 0.1, "white L=100")
+  cv_check(a.abs() < 0.1 && b.abs() < 0.1, "white a,b=0")
+  let (h, s, v) = rgb_to_hsv_cv(255, 0, 0)
+  cv_check(h.abs() < 0.1 && (s - 255.0).abs() < 0.1 && (v - 255.0).abs() < 0.1, "red HSV")
+  let arr = [10.0, 2.0, 8.0, 4.0, 6.0]
+  cv_check((median_f64(arr) - 6.0).abs() < 1.0e-9, "median")
+}
+
+test "delaunay triangulation of square + center" {
+  let pts = [
+    Pt2::{ x: 0.0, y: 0.0 },
+    Pt2::{ x: 10.0, y: 0.0 },
+    Pt2::{ x: 10.0, y: 10.0 },
+    Pt2::{ x: 0.0, y: 10.0 },
+    Pt2::{ x: 5.0, y: 5.0 },
+  ]
+  let tris = delaunay_triangulate(pts)
+  cv_check(tris.length() == 4, "expected 4 triangles")
+}
+
+test "telea inpaint fills hole smoothly" {
+  let img = codec::Image::new(16, 16)
+  let mut y = 0
+  while y < 16 {
+    let mut x = 0
+    while x < 16 {
+      img.set_rgba(x, y, 120, 180, 210, 255)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let hole = Mask::new(16, 16)
+  let mut hy = 6
+  while hy <= 9 {
+    let mut hx = 6
+    while hx <= 9 {
+      img.set_rgba(hx, hy, 0, 0, 0, 255)
+      hole.set(hx, hy, true)
+      hx = hx + 1
+    }
+    hy = hy + 1
+  }
+  let res = inpaint_telea(img, hole, 3)
+  cv_check((res.get_r(7, 7) - 120).abs() <= 2, "inpaint r")
+  cv_check((res.get_g(7, 7) - 180).abs() <= 2, "inpaint g")
+  cv_check((res.get_b(7, 7) - 210).abs() <= 2, "inpaint b")
+}

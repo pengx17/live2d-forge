@@ -1,5 +1,7 @@
 __pycache__/
 *.pyc
+target/
+live2d-forge
 .wrangler/
 build/
 psd/
@@ -24,6 +26,7 @@ colab_v4_t4/
 snapshots/
 stage/*.p2lrt
 stage/*.k2d
+stage/*.k2d.tmp
 stage/*.mp3
 stage/_tmp_*
 stage/_gate_cand_*
@@ -39,7 +42,6 @@ workflow_site/
 *.npz
 *.class
 models_k2d/
-
 train_a1_eye/
 train_a2_hair/
 train_a3_mouth/

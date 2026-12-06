@@ -1,0 +1,1127 @@
+import "codec"
+import "cv"
+import "json"
+
+fn round4(v : Double) -> Double {
+  (v * 10000.0).round() / 10000.0
+}
+
+fn find_orig_portrait(
+  world : World,
+  root : String,
+  char_name : String,
+  w : Int,
+  h : Int,
+  layers : Map[String, codec::Image],
+  order : Array[String],
+) -> (codec::Image, String) {
+  let cands = [
+    root + "/work/" + char_name + "/" + char_name + "_rgba.png",
+    root + "/seethrough_v4/rgba/" + char_name + "_rgba.png",
+    root + "/seethrough_out/rgba/" + char_name + "_rgba.png",
+  ]
+  let mut i = 0
+  while i < cands.length() {
+    let p = cands[i]
+    if fs_exists(world, p) {
+      match codec::read_image(world, p) {
+        Ok(im) => {
+          let sized = if im.width != w || im.height != h {
+            cv::resize_lanczos(im, w, h)
+          } else {
+            im
+          }
+          return (sized, p)
+        }
+        Err(_) => ()
+      }
+    }
+    i = i + 1
+  }
+  let comp = codec::Image::new(w, h)
+  i = 0
+  while i < order.length() {
+    let nm = order[i]
+    if nm != "口腔" && nm != "上唇" && nm != "下唇" {
+      match layers.get(nm) {
+        Some(im) => codec::alpha_over_in_place(comp, im)
+        None => ()
+      }
+    }
+    i = i + 1
+  }
+  (comp, "psd_composite")
+}
+
+fn shift_image_x(img : codec::Image, dx : Int) -> codec::Image {
+  if dx == 0 { return img.clone() }
+  let w = img.width
+  let h = img.height
+  let out = codec::Image::new(w, h)
+  let mut y = 0
+  while y < h {
+    let row = y * w
+    let mut x = 0
+    while x < w {
+      let sx = x - dx
+      if sx >= 0 && sx < w {
+        let dp = (row + x) * 4
+        let sp = (row + sx) * 4
+        out.data[dp] = img.data[sp]
+        out.data[dp + 1] = img.data[sp + 1]
+        out.data[dp + 2] = img.data[sp + 2]
+        out.data[dp + 3] = img.data[sp + 3]
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+fn json_float_arr(arr : Array[Double]) -> json::Json {
+  let out : Array[json::Json] = []
+  let mut i = 0
+  while i < arr.length() {
+    out.push(json::Json::float(round2(arr[i])))
+    i = i + 1
+  }
+  json::Json::arr(out)
+}
+
+fn sort_strings(arr : Array[String]) -> Unit {
+  let n = arr.length()
+  let mut i = 1
+  while i < n {
+    let key = arr[i]
+    let mut j = i - 1
+    while j >= 0 && arr[j] > key {
+      arr[j + 1] = arr[j]
+      j = j - 1
+    }
+    arr[j + 1] = key
+    i = i + 1
+  }
+}
+
+pub fn build_k2d_character(
+  world : World,
+  root : String,
+  char_name : String,
+) -> Result[Unit, String] {
+  let psd_path = root + "/psd/" + char_name + ".psd"
+  if !fs_exists(world, psd_path) {
+    return Err("PSD not found: " + psd_path)
+  }
+  let raw_psd = match fs_read_bytes(world, psd_path) {
+    Ok(v) => v
+    Err(e) => return Err("read " + psd_path + ": " + e)
+  }
+  let doc = match codec::decode_psd(raw_psd) {
+    Ok(v) => v
+    Err(e) => return Err("decode " + psd_path + ": " + e)
+  }
+  let w = doc.width
+  let h = doc.height
+  let (raw_layers, order) = doc.extract_canvas_layers()
+  let (orig_raw, orig_src) = find_orig_portrait(world, root, char_name, w, h, raw_layers, order)
+  let (piv_x, piv_y, rest_roll, up_deg) = compute_upright_transform(raw_layers)
+
+  let get_up = fn(nm : String) -> Option[codec::Image] {
+    match raw_layers.get(nm) {
+      Some(im) => Some(cv::rotate_premul(im, piv_x, piv_y, up_deg))
+      None => None
+    }
+  }
+  let empty_im = codec::Image::new(w, h)
+  let get_up_or = fn(nm : String) -> codec::Image {
+    match get_up(nm) {
+      Some(im) => im
+      None => empty_im.clone()
+    }
+  }
+
+  let orig_up = cv::rotate_premul(orig_raw, piv_x, piv_y, up_deg)
+  let face_up = get_up_or("顔")
+  let mut front_up = get_up_or("前髪")
+  match get_up("右前髪") {
+    Some(im) => front_up = codec::alpha_over(front_up, im)
+    None => ()
+  }
+  match get_up("左前髪") {
+    Some(im) => front_up = codec::alpha_over(front_up, im)
+    None => ()
+  }
+  let side_hair_layers : Array[(String, codec::Image)] = []
+  match get_up("右横髪") {
+    Some(im) => side_hair_layers.push(("右横髪", im))
+    None => ()
+  }
+  match get_up("左横髪") {
+    Some(im) => side_hair_layers.push(("左横髪", im))
+    None => ()
+  }
+  let mut front_occ = front_up.clone()
+  let mut si = 0
+  while si < side_hair_layers.length() {
+    let (_, sim) = side_hair_layers[si]
+    front_occ = codec::alpha_over(front_occ, sim)
+    si = si + 1
+  }
+
+  let eye_r = extract_original_eye(orig_up, face_up, front_occ, get_up_or("右白目"), get_up("右瞳"), get_up("右上まつ毛"))
+  let eye_l = extract_original_eye(orig_up, face_up, front_occ, get_up_or("左白目"), get_up("左瞳"), get_up("左上まつ毛"))
+
+  let fa = cv::Mask::from_alpha_gt(face_up, 24)
+  let (_, y0_f, _, y1_f_ex) = match fa.bbox() {
+    Some(b) => b
+    None => return Err("empty face layer 顔 in " + psd_path)
+  }
+  let y1_f = y1_f_ex - 1
+  let face_h = (y1_f - y0_f + 1).to_double()
+  let mut chin_sx = 0.0
+  let mut chin_cnt = 0
+  let mut cy = if y1_f - 3 < 0 { 0 } else { y1_f - 3 }
+  while cy <= y1_f {
+    let row = cy * w
+    let mut cx = 0
+    while cx < w {
+      if fa.data[row + cx] != b'\x00' { chin_sx = chin_sx + cx.to_double(); chin_cnt = chin_cnt + 1 }
+      cx = cx + 1
+    }
+    cy = cy + 1
+  }
+  let chin_x = if chin_cnt > 0 { chin_sx / chin_cnt.to_double() } else { w.to_double() * 0.5 }
+  let eye_mid_x = 0.5 * (eye_r.iris_x + eye_l.iris_x)
+  let eye_mid_y = 0.5 * (eye_r.iris_y + eye_l.iris_y)
+  let hx = round2(0.5 * (eye_mid_x + chin_x))
+
+  let rl_raw : Array[Double] = []
+  let rr_raw : Array[Double] = []
+  let r_raw : Array[Double] = []
+  let mut y = y0_f
+  while y <= y1_f {
+    let row = y * w
+    let mut x_lo = w
+    let mut x_hi = -1
+    let mut cnt = 0
+    let mut x = 0
+    while x < w {
+      if fa.data[row + x] != b'\x00' {
+        cnt = cnt + 1
+        if x < x_lo { x_lo = x }
+        if x > x_hi { x_hi = x }
+      }
+      x = x + 1
+    }
+    let rl = if cnt >= 2 {
+      let v = hx - x_lo.to_double(); if v > 8.0 { v } else { 8.0 }
+    } else if rl_raw.length() > 0 {
+      rl_raw[rl_raw.length() - 1]
+    } else {
+      10.0
+    }
+    let rr = if cnt >= 2 {
+      let v = x_hi.to_double() - hx; if v > 8.0 { v } else { 8.0 }
+    } else if rr_raw.length() > 0 {
+      rr_raw[rr_raw.length() - 1]
+    } else {
+      10.0
+    }
+    rl_raw.push(rl)
+    rr_raw.push(rr)
+    r_raw.push(0.5 * (rl + rr))
+    y = y + 1
+  }
+  let rl_sm = gauss_1d(rl_raw, 13)
+  let rr_sm = gauss_1d(rr_raw, 13)
+  let r_sm = gauss_1d(r_raw, 13)
+  let mut r0 = 10.0
+  let mut ri = 0
+  while ri < r_sm.length() {
+    if r_sm[ri] > r0 { r0 = r_sm[ri] }
+    ri = ri + 1
+  }
+  let face_curve = json::Json::obj([
+    ("cx", json::Json::float(hx)),
+    ("chinX", json::Json::float(round2(chin_x))),
+    ("y0", json::Json::int(y0_f.to_int64())),
+    ("R", json_float_arr(r_sm)),
+    ("RL", json_float_arr(rl_sm)),
+    ("RR", json_float_arr(rr_sm)),
+  ])
+
+  let mut closed_up = get_up_or("閉口")
+  let ma_cc = cv::connected_components(cv::Mask::from_alpha_gt(closed_up, 24))
+  if ma_cc.comps.length() > 1 {
+    let mut best_id = ma_cc.comps[0].label
+    let mut best_sc = -1.0
+    let denom = if 0.35 * r0 > 1.0 { 0.35 * r0 } else { 1.0 }
+    let mut ci = 0
+    while ci < ma_cc.comps.length() {
+      let c = ma_cc.comps[ci]
+      if c.area >= 18 {
+        let dx_c = (c.cx - hx).abs() / denom
+        let sc = c.area.to_double() / (1.0 + dx_c * dx_c)
+        if sc > best_sc { best_sc = sc; best_id = c.label }
+      }
+      ci = ci + 1
+    }
+    let keep_m = cv::Mask::new(w, h)
+    let mut p = 0
+    while p < w * h { if ma_cc.labels[p] == best_id { keep_m.data[p] = b'\x01' }; p = p + 1 }
+    closed_up = mask_rgba(closed_up, cv::dilate_rect(keep_m, 7, 7))
+  }
+  let ma = cv::Mask::from_alpha_gt(closed_up, 24)
+  let (m_xa, m_y0, m_xb_ex, m_y1_ex) = match ma.bbox() {
+    Some(b) => b
+    None => ((hx - 20.0).to_int(), y1_f - 40, (hx + 20.0).to_int(), y1_f - 30)
+  }
+  let m_xb = m_xb_ex - 1
+  let (_, m_mean_y) = mask_centroid(ma)
+  let m_y_arr : Array[Double] = []
+  let mut mx = m_xa
+  while mx <= m_xb {
+    let mut sy = 0.0
+    let mut cnt = 0
+    let mut my = m_y0
+    while my < m_y1_ex {
+      if ma.data[my * w + mx] != b'\x00' { sy = sy + my.to_double(); cnt = cnt + 1 }
+      my = my + 1
+    }
+    if cnt > 0 {
+      m_y_arr.push(sy / cnt.to_double())
+    } else if m_y_arr.length() > 0 {
+      m_y_arr.push(m_y_arr[m_y_arr.length() - 1])
+    } else {
+      m_y_arr.push(m_mean_y)
+    }
+    mx = mx + 1
+  }
+  let mouth_curve = json::Json::obj([
+    ("xa", json::Json::int(m_xa.to_int64())),
+    ("xb", json::Json::int(m_xb.to_int64())),
+    ("Y", json_float_arr(m_y_arr)),
+  ])
+
+  let mut cav_up = get_up_or("口腔")
+  let mut ulip_up = get_up_or("上唇")
+  let mut llip_up = get_up_or("下唇")
+  let closed_cx = 0.5 * (m_xa + m_xb).to_double()
+  match cv::Mask::from_alpha_gt(cav_up, 48).bbox() {
+    Some((cx0, _, cx1_ex, _)) => {
+      let open_cx = 0.5 * (cx0 + cx1_ex - 1).to_double()
+      if (open_cx - closed_cx).abs() > 10.0 {
+        let dx_open = (closed_cx - open_cx).round().to_int()
+        cav_up = shift_image_x(cav_up, dx_open)
+        ulip_up = shift_image_x(ulip_up, dx_open)
+        llip_up = shift_image_x(llip_up, dx_open)
+      }
+    }
+    None => ()
+  }
+
+  let mut vis_cav = cv::Mask::new(w, h)
+  let mut p = 0
+  while p < w * h {
+    let sp = p * 4
+    if cav_up.data[sp + 3].to_int() > 105 && ulip_up.data[sp + 3].to_int() < 180 && llip_up.data[sp + 3].to_int() < 180 {
+      vis_cav.data[p] = b'\x01'
+    }
+    p = p + 1
+  }
+  if vis_cav.count() < 24 {
+    vis_cav = cv::Mask::from_alpha_gt(cav_up, 120)
+  }
+  vis_cav = cv::largest_component_mask(vis_cav)
+  let (o_xa, o_y0, o_xb_ex, o_y1_ex) = match vis_cav.bbox() {
+    Some(b) => b
+    None => (m_xa, m_y0, m_xb + 1, m_y1_ex)
+  }
+  let o_xb = o_xb_ex - 1
+  let o_span = if o_xb - o_xa > 4 { o_xb - o_xa } else { 4 }
+  let u_raw : Array[Double] = Array::make(o_span + 1, m_mean_y - 4.0)
+  let l_raw : Array[Double] = Array::make(o_span + 1, m_mean_y + 4.0)
+  let mut xi = 0
+  while xi <= o_span {
+    let gx = o_xa + xi
+    let mut mn = h
+    let mut mx_y = -1
+    if gx >= 0 && gx < w {
+      let mut gy = o_y0
+      while gy < o_y1_ex {
+        if vis_cav.data[gy * w + gx] != b'\x00' {
+          if gy < mn { mn = gy }
+          if gy > mx_y { mx_y = gy }
+        }
+        gy = gy + 1
+      }
+    }
+    if mx_y >= mn {
+      u_raw[xi] = mn.to_double()
+      l_raw[xi] = mx_y.to_double()
+    } else if xi > 0 {
+      u_raw[xi] = u_raw[xi - 1]
+      l_raw[xi] = l_raw[xi - 1]
+    }
+    xi = xi + 1
+  }
+  let u_blur = gauss_1d_sigma(u_raw, 1.4)
+  let l_blur = gauss_1d_sigma(l_raw, 1.4)
+  let nm_pts = 33
+  let us_m : Array[Double] = Array::make(nm_pts, 0.0)
+  let xp_m : Array[Double] = Array::make(o_span + 1, 0.0)
+  xi = 0
+  while xi <= o_span { xp_m[xi] = xi.to_double(); xi = xi + 1 }
+  let mut mi = 0
+  while mi < nm_pts {
+    us_m[mi] = mi.to_double() * o_span.to_double() / (nm_pts - 1).to_double()
+    mi = mi + 1
+  }
+  let u0_arr = interp_linear(us_m, xp_m, u_blur)
+  let l0_arr = interp_linear(us_m, xp_m, l_blur)
+  let y_corner_l = 0.5 * (u0_arr[0] + l0_arr[0])
+  let y_corner_r = 0.5 * (u0_arr[nm_pts - 1] + l0_arr[nm_pts - 1])
+  let o_mid_x = 0.5 * (o_xa + o_xb).to_double()
+  let mut yw_sum = 0.0
+  let mut w_sum = 0.0
+  let mut yw_cnt = 0
+  let mut cy_m = m_y0
+  while cy_m < m_y1_ex {
+    let mut cx_m = m_xa
+    while cx_m <= m_xb {
+      let sp = (cy_m * w + cx_m) * 4
+      if closed_up.data[sp + 3].to_int() > 80 && (cx_m.to_double() - o_mid_x).abs() <= 0.25 * o_span.to_double() {
+        let mean_rgb = (closed_up.data[sp].to_int() + closed_up.data[sp + 1].to_int() + closed_up.data[sp + 2].to_int()).to_double() / 3.0
+        let lum_inv = { let v = 255.0 - mean_rgb; if v > 1.0 { v } else { 1.0 } }
+        let wt = lum_inv * lum_inv
+        yw_sum = yw_sum + cy_m.to_double() * wt
+        w_sum = w_sum + wt
+        yw_cnt = yw_cnt + 1
+      }
+      cx_m = cx_m + 1
+    }
+    cy_m = cy_m + 1
+  }
+  let y_close_mid = if yw_cnt >= 4 && w_sum > 0.0 { yw_sum / w_sum } else { 0.5 * (y_corner_l + y_corner_r) }
+  let c0_arr : Array[Double] = Array::make(nm_pts, 0.0)
+  mi = 0
+  while mi < nm_pts {
+    let t = mi.to_double() / (nm_pts - 1).to_double()
+    let edge_d = if t < 1.0 - t { t } else { 1.0 - t }
+    let p_raw = clamp_d(edge_d / 0.08, 0.0, 1.0)
+    let pinch = p_raw * p_raw * (3.0 - 2.0 * p_raw)
+    let yc = if t < 0.5 { y_corner_l } else { y_corner_r }
+    u0_arr[mi] = yc + (u0_arr[mi] - yc) * pinch
+    l0_arr[mi] = yc + (l0_arr[mi] - yc) * pinch
+    if l0_arr[mi] < u0_arr[mi] {
+      let mid_ul = 0.5 * (u0_arr[mi] + l0_arr[mi])
+      u0_arr[mi] = mid_ul; l0_arr[mi] = mid_ul
+    }
+    let y_chord = y_corner_l * (1.0 - t) + y_corner_r * t
+    let bow = clamp_d(y_close_mid - 0.5 * (y_corner_l + y_corner_r), -2.5, 2.5) * (4.0 * t * (1.0 - t))
+    let y_p2l = u0_arr[mi] + 0.30 * (l0_arr[mi] - u0_arr[mi])
+    c0_arr[mi] = clamp_d(0.65 * (y_chord + bow) + 0.35 * y_p2l, u0_arr[mi], l0_arr[mi])
+    mi = mi + 1
+  }
+  let mouth_open_curve = json::Json::obj([
+    ("xa", json::Json::int(o_xa.to_int64())),
+    ("xb", json::Json::int(o_xb.to_int64())),
+    ("U0", json_float_arr(u0_arr)),
+    ("L0", json_float_arr(l0_arr)),
+    ("C0", json_float_arr(c0_arr)),
+  ])
+  let mouth_curves = MouthCurves::{ xa: o_xa, xb: o_xb, u0: u0_arr, l0: l0_arr, c0: c0_arr }
+
+  let brow_r_up = get_up_or("右眉")
+  let brow_l_up = get_up_or("左眉")
+  let nose_up = get_up_or("鼻")
+  let (brx, bry) = mask_centroid(cv::Mask::from_alpha_gt(brow_r_up, 24))
+  let (blx, bly) = mask_centroid(cv::Mask::from_alpha_gt(brow_l_up, 24))
+  let (nx_raw, _) = mask_centroid(cv::Mask::from_alpha_gt(nose_up, 24))
+  let nose_ax = round2(nx_raw)
+
+  let clip_anchors : Array[(Double, Double)] = []
+  let mut oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    if nm.contains("頭飾") {
+      match get_up(nm) {
+        Some(im) => {
+          let m = cv::Mask::from_alpha_gt(im, 24)
+          if m.count() > 0 { clip_anchors.push(mask_centroid(m)) }
+        }
+        None => ()
+      }
+    }
+    oi = oi + 1
+  }
+
+  let back_base_up = get_up_or("後髪底座")
+  let back_r_opt = get_up("後髪右束")
+  let back_l_opt = get_up("後髪左束")
+  let back_fields : Array[(String, codec::Image, Array[HairStrandSpec])] = []
+  let mut any_twintail = false
+  let lobe_cands : Array[(String, Option[codec::Image])] = [("後髪右束", back_r_opt), ("後髪左束", back_l_opt)]
+  let mut li = 0
+  while li < lobe_cands.length() {
+    let (lobe_nm, opt_im) = lobe_cands[li]
+    match opt_im {
+      Some(lobe_up) => {
+        let la = cv::Mask::from_alpha_gt(lobe_up, 16)
+        if la.count() >= 200 {
+          match la.bbox() {
+            Some((lx0, _, lx1_ex, _)) => {
+              let lw = (lx1_ex - 1 - lx0).to_double()
+              let n_sub = if lw < 1.3 * r0 { 2 } else if lw < 2.1 * r0 { 3 } else { 4 }
+              let (subs, is_tt) = split_hair_lobe(lobe_up, n_sub, hx, r0, true, 2, 0.38, clip_anchors, y1_f)
+              if is_tt { any_twintail = true }
+              if subs.length() > 0 { back_fields.push((lobe_nm, lobe_up, subs)) }
+            }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    li = li + 1
+  }
+
+  let back_under = codec::Image::new(w, h)
+  let crown_den = if 0.34 * face_h > 1.0 { 0.34 * face_h } else { 1.0 }
+  let rad_den = if 0.32 * r0 > 1.0 { 0.32 * r0 } else { 1.0 }
+  let under_srcs : Array[Option[codec::Image]] = [Some(back_base_up), back_r_opt, back_l_opt]
+  let mut ui = 0
+  while ui < under_srcs.length() {
+    match under_srcs[ui] {
+      Some(src_b) => {
+        let l_cr = src_b.clone()
+        let mut yy = 0
+        while yy < h {
+          let cw_v = clamp_d((y1_f.to_double() + 0.18 * face_h - yy.to_double()) / crown_den, 0.0, 1.0)
+          let mut xx = 0
+          while xx < w {
+            let rw_v = clamp_d((1.28 * r0 - (xx.to_double() - hx).abs()) / rad_den, 0.0, 1.0)
+            let sp = (yy * w + xx) * 4 + 3
+            let a_old = l_cr.data[sp].to_int().to_double()
+            l_cr.data[sp] = codec::clamp_u8((a_old * cw_v * rw_v).to_int())
+            xx = xx + 1
+          }
+          yy = yy + 1
+        }
+        codec::alpha_over_in_place(back_under, l_cr)
+      }
+      None => ()
+    }
+    ui = ui + 1
+  }
+
+  let (front_clumps, _) = split_hair_lobe(front_up, 7, hx, r0, false, 1, 0.35, [], 0)
+
+  let model_dir = root + "/models_k2d/" + char_name
+  let parts_dir = model_dir + "/parts"
+  let _ = proc_exec_capture(world, ["rm", "-rf", parts_dir])
+  if !fs_mkdir_p(world, parts_dir) {
+    return Err("mkdir failed: " + parts_dir)
+  }
+
+  let st = LayerEmitState::{ parts_dir: parts_dir, w: w, h: h, lid: 0, layers: [] }
+  let hair_clumps_entries : Array[(String, json::Json)] = []
+  let hair_clump_names : Map[String, Bool] = Map::new()
+
+  match get_up("頭飾リボン") {
+    Some(rib_up) => {
+      let cc_r = cv::connected_components(cv::Mask::from_alpha_gt(rib_up, 16))
+      let rib_parts : Array[(Double, codec::Image, Double, Double, Double, Double)] = []
+      let mut ci = 0
+      while ci < cc_r.comps.length() {
+        let c = cc_r.comps[ci]
+        if c.area >= 400 {
+          let y0_r = c.y0.to_double()
+          let y1_r = (c.y1 - 1).to_double()
+          let rh_r = if y1_r - y0_r > 1.0 { y1_r - y0_r } else { 1.0 }
+          let mut tsx = 0.0; let mut tsy = 0.0; let mut tcnt = 0
+          let mut bsx = 0.0; let mut bsy = 0.0; let mut bcnt = 0
+          let part_im = codec::Image::new(w, h)
+          let mut py = c.y0
+          while py < c.y1 {
+            let pyf = py.to_double()
+            let is_top = pyf <= y0_r + 0.22 * rh_r
+            let is_bot = pyf >= y1_r - 0.14 * rh_r
+            let mut px = c.x0
+            while px < c.x1 {
+              let idx = py * w + px
+              if cc_r.labels[idx] == c.label {
+                let sp = idx * 4
+                part_im.data[sp] = rib_up.data[sp]
+                part_im.data[sp + 1] = rib_up.data[sp + 1]
+                part_im.data[sp + 2] = rib_up.data[sp + 2]
+                part_im.data[sp + 3] = rib_up.data[sp + 3]
+                if is_top { tsx = tsx + px.to_double(); tsy = tsy + pyf; tcnt = tcnt + 1 }
+                if is_bot { bsx = bsx + px.to_double(); bsy = bsy + pyf; bcnt = bcnt + 1 }
+              }
+              px = px + 1
+            }
+            py = py + 1
+          }
+          let rx_r = if tcnt > 0 { tsx / tcnt.to_double() } else { c.cx }
+          let ry_r = if tcnt > 0 { tsy / tcnt.to_double() } else { y0_r }
+          let tx_r = if bcnt > 0 { bsx / bcnt.to_double() } else { c.cx }
+          let ty_r = if bcnt > 0 { bsy / bcnt.to_double() } else { y1_r }
+          rib_parts.push((c.cx, part_im, round1(rx_r), round1(ry_r), round1(tx_r), round1(ty_r)))
+        }
+        ci = ci + 1
+      }
+      // Sort left-to-right by centroid x.
+      let mut i = 1
+      while i < rib_parts.length() {
+        let key = rib_parts[i]
+        let (kcx, _, _, _, _, _) = key
+        let mut j = i - 1
+        while j >= 0 {
+          let (jcx, _, _, _, _, _) = rib_parts[j]
+          if jcx > kcx { rib_parts[j + 1] = rib_parts[j]; j = j - 1 } else { break }
+        }
+        rib_parts[j + 1] = key
+        i = i + 1
+      }
+      if rib_parts.length() > 0 {
+        let mut ridx = 0
+        while ridx < rib_parts.length() {
+          let (cx_r, part_im, rx_r, ry_r, tx_r, ty_r) = rib_parts[ridx]
+          let mut r_nm = if rib_parts.length() <= 2 {
+            "頭飾リボン" + (if cx_r < hx { "R" } else { "L" })
+          } else {
+            "頭飾リボン_" + ridx.to_string()
+          }
+          if hair_clump_names.contains(r_nm) { r_nm = "頭飾リボン_" + ridx.to_string() }
+          let _ = emit_layer(world, st, r_nm, "後ろ髪", part_im, 1.0, false, 0, false)
+          hair_clump_names.set(r_nm, true)
+          hair_clumps_entries.push((r_nm, json::Json::obj([
+            ("g", json::Json::str("back")),
+            ("root", json::Json::arr([json::Json::float(rx_r), json::Json::float(ry_r)])),
+            ("tip", json::Json::arr([json::Json::float(tx_r), json::Json::float(ty_r)])),
+            ("groupId", json::Json::str(if cx_r < hx { "back_L" } else { "back_R" })),
+          ])))
+          ridx = ridx + 1
+        }
+      } else {
+        let _ = emit_layer(world, st, "頭飾リボン", "後ろ髪", rib_up, 1.0, false, 0, false)
+      }
+    }
+    None => ()
+  }
+
+  let _ = emit_layer(world, st, "後頭部", "後ろ髪", back_under, 1.0, false, 0, false)
+  let mut total_back_strands = 0
+  li = 0
+  while li < back_fields.length() {
+    let (lobe_nm, lobe_up, subs) = back_fields[li]
+    let _ = emit_layer(world, st, lobe_nm, "後ろ髪", lobe_up, 1.0, false, 0, false)
+    let strands_j : Array[json::Json] = []
+    let mut k = 0
+    while k < subs.length() {
+      let s = subs[k]
+      let sf : Array[(String, json::Json)] = [
+        ("g", json::Json::str("back")),
+        ("root", json::Json::arr([json::Json::float(s.root_x), json::Json::float(s.root_y)])),
+        ("tip", json::Json::arr([json::Json::float(s.tip_x), json::Json::float(s.tip_y)])),
+      ]
+      if s.group_id.length() > 0 { sf.push(("groupId", json::Json::str(s.group_id))) }
+      strands_j.push(json::Json::obj(sf))
+      total_back_strands = total_back_strands + 1
+      k = k + 1
+    }
+    hair_clumps_entries.push((lobe_nm, json::Json::obj([
+      ("g", json::Json::str("back")),
+      ("field", json::Json::bool(true)),
+      ("strands", json::Json::arr(strands_j)),
+    ])))
+    li = li + 1
+  }
+  match get_up("頭飾_後") {
+    Some(im) => { let _ = emit_layer(world, st, "頭飾_後", "頭/ピン留め", im, 1.0, false, 0, false) }
+    None => ()
+  }
+
+  let body_res = emit_body_and_arms(world, st, raw_layers, order, orig_raw, hx, r0, y1_f)
+  let physics_specs = body_res.physics_specs
+
+  let mut front_psd_idx = -1
+  oi = 0
+  while oi < order.length() {
+    if order[oi].contains("前髪") || order[oi].contains("横髪") { front_psd_idx = oi }
+    oi = oi + 1
+  }
+  match get_up("右耳") {
+    Some(im) => { let _ = emit_layer(world, st, "右耳", "頭/耳", im, 1.0, false, 0, false) }
+    None => ()
+  }
+  match get_up("左耳") {
+    Some(im) => { let _ = emit_layer(world, st, "左耳", "頭/耳", im, 1.0, false, 0, false) }
+    None => ()
+  }
+  let emit_earring = fn(ear_acc : String, pid : String, lbl : String) -> Unit {
+    match get_up(ear_acc) {
+      Some(im) => {
+        match emit_layer(world, st, ear_acc, "頭/耳飾", im, 1.0, false, 0, false) {
+          Some((ex_i, ey_i, ew_i, eh_i)) => {
+            let ex = ex_i.to_double()
+            let ey = ey_i.to_double()
+            let ew = ew_i.to_double()
+            let eh = eh_i.to_double()
+            physics_specs.push(json::Json::obj([
+              ("id", json::Json::str(pid)),
+              ("label", json::Json::str(lbl)),
+              ("type", json::Json::str("pendulum")),
+              ("stiff", json::Json::bool(false)),
+              ("layers", json::Json::arr([json::Json::str(ear_acc)])),
+              ("pivot", json::Json::arr([json::Json::float(0.5), json::Json::float(0.08)])),
+              ("frame", json::Json::obj([
+                ("surf", json::Json::str("ear")),
+                ("stand", json::Json::bool(true)),
+                ("anchor", json::Json::arr([json::Json::float(round1(ex + ew * 0.5)), json::Json::float(round1(ey + eh * 0.08))])),
+              ])),
+              ("gain", json::Json::float(1.35)),
+              ("k", json::Json::int(66L)),
+              ("c", json::Json::float(2.8)),
+              ("grav", json::Json::float(1.0)),
+            ]))
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  let ear_specs : Array[(String, String, String)] = [("右耳飾", "earringR", "耳饰R"), ("左耳飾", "earringL", "耳饰L")]
+  let fg_ear_specs : Array[(String, String, String)] = []
+  let mut ei = 0
+  while ei < ear_specs.length() {
+    let (enm, pid, lbl) = ear_specs[ei]
+    if raw_layers.contains(enm) {
+      if find_order_index(order, enm) > front_psd_idx {
+        fg_ear_specs.push((enm, pid, lbl))
+      } else {
+        emit_earring(enm, pid, lbl)
+      }
+    }
+    ei = ei + 1
+  }
+
+  let _ = emit_layer(world, st, "輪郭ベース", "頭/顔/輪郭", face_up, 1.0, false, 0, false)
+  match get_up("頬紅") {
+    Some(im) => { let _ = emit_layer(world, st, "頬", "頭/顔/輪郭", im, 0.32, false, 0, false) }
+    None => ()
+  }
+  let _ = emit_layer(world, st, "鼻", "頭/顔/鼻", nose_up, 1.0, false, 0, false)
+
+  let _ = emit_layer(world, st, "白目R", "頭/顔/瞳R", eye_r.sclera, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "瞳ベースR", "頭/顔/瞳R", eye_r.iris, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "上まぶた肌R", "頭/顔/瞳R", eye_r.lid_skin, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "下まつ毛R", "頭/顔/瞳R", eye_r.lower_lash, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "上まつ毛R", "頭/顔/瞳R", eye_r.upper_lash, 1.0, false, 0, false)
+
+  let _ = emit_layer(world, st, "白目L", "頭/顔/瞳L", eye_l.sclera, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "瞳ベースL", "頭/顔/瞳L", eye_l.iris, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "上まぶた肌L", "頭/顔/瞳L", eye_l.lid_skin, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "下まつ毛L", "頭/顔/瞳L", eye_l.lower_lash, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "上まつ毛L", "頭/顔/瞳L", eye_l.upper_lash, 1.0, false, 0, false)
+
+  let (mouth_texs, p2l_mouth_j) = build_direct_p2l_mouth(cav_up, llip_up, ulip_up, closed_up, mouth_curves)
+  let p2l_mouth_val = if mouth_texs.length() > 0 {
+    let mut ti = 0
+    while ti < mouth_texs.length() {
+      let (tnm, tim) = mouth_texs[ti]
+      let _ = emit_raw_layer(world, st, tnm, "頭/顔/口P2L", tim)
+      ti = ti + 1
+    }
+    p2l_mouth_j
+  } else {
+    let _ = emit_layer(world, st, "口腔", "頭/顔/口", cav_up, 1.0, false, 0, false)
+    let _ = emit_layer(world, st, "下唇", "頭/顔/口", llip_up, 1.0, false, 0, false)
+    let _ = emit_layer(world, st, "上唇", "頭/顔/口", ulip_up, 1.0, false, 0, false)
+    let _ = emit_layer(world, st, "閉口", "頭/顔/口", closed_up, 1.0, false, 0, false)
+    json::Json::null()
+  }
+
+  let _ = emit_layer(world, st, "眉R", "頭/顔/眉毛", brow_r_up, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "眉L", "頭/顔/眉毛", brow_l_up, 1.0, false, 0, false)
+
+  si = 0
+  while si < side_hair_layers.length() {
+    let (s_nm, s_rgba) = side_hair_layers[si]
+    let sa = cv::Mask::from_alpha_gt(s_rgba, 16)
+    if sa.count() >= 120 {
+      match sa.bbox() {
+        Some((sx0, sy0, sx1, sy1)) => {
+          let sh = { let v = (sy1 - 1 - sy0).to_double(); if v > 1.0 { v } else { 1.0 } }
+          let mut tsx = 0.0; let mut tsy = 0.0; let mut tcnt = 0
+          let mut bsx = 0.0; let mut bsy = 0.0; let mut bcnt = 0
+          let mut py = sy0
+          while py < sy1 {
+            let pyf = py.to_double()
+            let is_top = pyf <= sy0.to_double() + 0.14 * sh
+            let is_bot = pyf >= (sy1 - 1).to_double() - 0.14 * sh
+            let mut px = sx0
+            while px < sx1 {
+              if sa.data[py * w + px] != b'\x00' {
+                if is_top { tsx = tsx + px.to_double(); tsy = tsy + pyf; tcnt = tcnt + 1 }
+                if is_bot { bsx = bsx + px.to_double(); bsy = bsy + pyf; bcnt = bcnt + 1 }
+              }
+              px = px + 1
+            }
+            py = py + 1
+          }
+          let (scx, _scy) = mask_centroid(sa)
+          let r_x = if tcnt > 0 { tsx / tcnt.to_double() } else { scx }
+          let r_y = if tcnt > 0 { tsy / tcnt.to_double() } else { sy0.to_double() }
+          let t_x = if bcnt > 0 { bsx / bcnt.to_double() } else { scx }
+          let t_y = if bcnt > 0 { bsy / bcnt.to_double() } else { (sy1 - 1).to_double() }
+          let _ = emit_layer(world, st, s_nm, "頭/前髪", s_rgba, 1.0, false, 0, false)
+          hair_clumps_entries.push((s_nm, json::Json::obj([
+            ("g", json::Json::str("side")),
+            ("d", json::Json::int(0L)),
+            ("shared", json::Json::bool(false)),
+            ("root", json::Json::arr([json::Json::float(round1(r_x)), json::Json::float(round1(r_y))])),
+            ("tip", json::Json::arr([json::Json::float(round1(t_x)), json::Json::float(round1(t_y))])),
+          ])))
+        }
+        None => ()
+      }
+    }
+    si = si + 1
+  }
+  if front_clumps.length() > 0 {
+    let _ = emit_layer(world, st, "前髪", "頭/前髪", front_up, 1.0, false, 0, false)
+    let f_strands : Array[json::Json] = []
+    let mut fi = 0
+    while fi < front_clumps.length() {
+      let fc = front_clumps[fi]
+      let grp = if (fc.root_x - hx).abs() <= 0.65 * r0 { "bangs" } else { "side" }
+      let sf : Array[(String, json::Json)] = [
+        ("g", json::Json::str(grp)),
+        ("root", json::Json::arr([json::Json::float(fc.root_x), json::Json::float(fc.root_y)])),
+        ("tip", json::Json::arr([json::Json::float(fc.tip_x), json::Json::float(fc.tip_y)])),
+      ]
+      if fc.group_id.length() > 0 { sf.push(("groupId", json::Json::str(fc.group_id))) }
+      f_strands.push(json::Json::obj(sf))
+      fi = fi + 1
+    }
+    hair_clumps_entries.push(("前髪", json::Json::obj([
+      ("g", json::Json::str("bangs")),
+      ("field", json::Json::bool(true)),
+      ("strands", json::Json::arr(f_strands)),
+    ])))
+  }
+
+  ei = 0
+  while ei < fg_ear_specs.length() {
+    let (enm, pid, lbl) = fg_ear_specs[ei]
+    emit_earring(enm, pid, lbl)
+    ei = ei + 1
+  }
+
+  let rigid_pins = emit_rigid_hairpins(world, st, raw_layers, order, piv_x, piv_y, up_deg, r0)
+
+  let voices : Array[json::Json] = []
+  let stage_dir = root + "/stage"
+  let v_prefix = "voice_" + char_name
+  if fs_exists(world, stage_dir) {
+    let names = fs_list_dir(world, stage_dir)
+    let matched : Array[String] = []
+    let mut ni = 0
+    while ni < names.length() {
+      let nm = names[ni]
+      if nm.starts_with(v_prefix) && nm.ends_with(".json") {
+        let stem = nm.slice(0, nm.length() - 5)
+        if fs_exists(world, stage_dir + "/" + stem + ".mp3") {
+          matched.push(stem)
+        }
+      }
+      ni = ni + 1
+    }
+    sort_strings(matched)
+    ni = 0
+    while ni < matched.length() {
+      let stem = matched[ni]
+      let rest_tag = stem.slice(v_prefix.length(), stem.length())
+      let tag_clean = if rest_tag.starts_with("_") { rest_tag.slice(1, rest_tag.length()) } else { rest_tag }
+      let tag_u = if tag_clean.length() > 0 { ascii_upper(tag_clean) } else { "ZH" }
+      voices.push(json::Json::obj([
+        ("label", json::Json::str("语音 (" + tag_u + ")")),
+        ("json", json::Json::str("/stage_voices/" + stem + ".json")),
+        ("audio", json::Json::str("/stage_voices/" + stem + ".mp3")),
+      ]))
+      ni = ni + 1
+    }
+  }
+
+  let (view_cx, view_cy, view_half) = match cv::Mask::from_alpha_gt(orig_raw, 16).bbox() {
+    Some((ox0, oy0, ox1_ex, oy1_ex)) => {
+      let ox1 = ox1_ex - 1
+      let oy1 = oy1_ex - 1
+      let vcx = round1(0.5 * (ox0 + ox1).to_double())
+      let vcy = round1(0.5 * (oy0 + oy1).to_double())
+      let dh = (oy1 - oy0).to_double()
+      let dw = (ox1 - ox0).to_double() * 0.65
+      let vh = round1((if dh > dw { dh } else { dw }) * 0.53)
+      (vcx, vcy, vh)
+    }
+    None => (w.to_double() * 0.5, h.to_double() * 0.5, 940.0)
+  }
+
+  let model_json = json::Json::obj([
+    ("name", json::Json::str(char_name)),
+    ("size", json::Json::arr([json::Json::int(w.to_int64()), json::Json::int(h.to_int64())])),
+    ("yMax", json::Json::int(h.to_int64())),
+    ("waistY", json::Json::int(body_res.waist_y.to_int64())),
+    ("headRestRoll", json::Json::float(round4(rest_roll))),
+    ("head3dMode", json::Json::str("true3d")),
+    ("hideExprUI", json::Json::bool(true)),
+    ("cornealGloss", json::Json::bool(false)),
+    ("cheekBulge", json::Json::float(0.25)),
+    ("view", json::Json::obj([
+      ("cx", json::Json::float(view_cx)),
+      ("cy", json::Json::float(view_cy)),
+      ("half", json::Json::float(view_half)),
+      ("zoom", json::Json::float(1.0)),
+    ])),
+    ("pitch", json::Json::obj([
+      ("top", json::Json::float(0.0)),
+      ("upK", json::Json::float(0.90)),
+      ("downK", json::Json::float(0.96)),
+      ("chinUp", json::Json::float(0.14)),
+      ("cheekUpZ", json::Json::float(-0.10)),
+      ("jawUpZ", json::Json::float(-0.04)),
+    ])),
+    ("noseSpec", json::Json::obj([
+      ("ax", json::Json::float(nose_ax)),
+      ("z", json::Json::float(0.88)),
+      ("asym", json::Json::float(0.16)),
+      ("lead", json::Json::float(0.02)),
+    ])),
+    ("backShellZ", json::Json::arr([json::Json::float(-0.14), json::Json::float(-0.26)])),
+    ("tune", json::Json::obj([
+      ("yawMax", json::Json::int(26L)), ("upMax", json::Json::int(16L)),
+      ("downMax", json::Json::int(24L)), ("rollMax", json::Json::int(16L)),
+      ("depth", json::Json::float(0.92)), ("sway", json::Json::float(2.0)),
+      ("inertia", json::Json::float(1.05)), ("solid", json::Json::float(0.80)),
+      ("faceFit", json::Json::int(1L)), ("mouthFit", json::Json::int(1L)),
+      ("mouthDownSize", json::Json::int(0L)), ("mouthPitchBend", json::Json::int(0L)),
+      ("eyeFit", json::Json::float(0.85)), ("headTilt", json::Json::float(0.82)),
+      ("faceDown", json::Json::float(0.72)), ("turn", json::Json::float(1.25)),
+      ("strand", json::Json::float(1.1)), ("fluff", json::Json::float(1.15)),
+      ("exprLive", json::Json::int(1L)), ("link", json::Json::float(0.75)),
+      ("browBounce", json::Json::float(0.65)), ("bodyMove", json::Json::int(1L)),
+      ("lash", json::Json::int(0L)),
+    ])),
+    ("params", json::Json::obj([
+      ("mouthForm", json::Json::int(0L)),
+      ("mouthWidth", json::Json::int(1L)),
+      ("browShow", json::Json::float(0.25)),
+    ])),
+    ("neck", json::Json::obj([("complete", json::Json::bool(true))])),
+    ("eyeTune", json::Json::obj([
+      ("puru", json::Json::float(0.45)), ("lens", json::Json::float(0.5)),
+      ("shimmer", json::Json::float(0.45)), ("gazeBounce", json::Json::float(0.75)),
+    ])),
+    ("browAmp", json::Json::int(8L)),
+    ("hairWrap", json::Json::float(if any_twintail { 0.28 } else { 0.55 })),
+    ("hairRigid", json::Json::arr([
+      json::Json::str("前髪下地"), json::Json::str("後頭部"), json::Json::str("頭飾リボン"),
+    ])),
+    ("hairClumps", json::Json::obj(hair_clumps_entries)),
+    ("rigidPins", json::Json::obj(rigid_pins)),
+    ("physics", json::Json::arr(physics_specs)),
+    ("limbs", json::Json::obj([
+      ("arms", json::Json::arr(body_res.limbs_arms)),
+      ("legs", json::Json::obj([
+        ("waistY", json::Json::int(body_res.waist_y.to_int64())),
+        ("hasLower", json::Json::bool(body_res.has_lower_limb)),
+      ])),
+    ])),
+    ("voices", json::Json::arr(voices)),
+    ("p2lMouth", p2l_mouth_val),
+    ("curves", json::Json::obj([
+      ("face", face_curve),
+      ("eyeR", eye_r.curve),
+      ("eyeL", eye_l.curve),
+      ("browR", json::Json::arr([json::Json::float(round2(brx)), json::Json::float(round2(bry))])),
+      ("browL", json::Json::arr([json::Json::float(round2(blx)), json::Json::float(round2(bly))])),
+      ("mouth", mouth_curve),
+      ("mouthOpen", mouth_open_curve),
+    ])),
+    ("layers", json::Json::arr(st.layers)),
+  ])
+  let txt = match json::stringify_pretty(model_json, 2) {
+    Ok(s) => s
+    Err(e) => return Err("stringify model.json: " + e.message)
+  }
+  match fs_write(world, model_dir + "/model.json", txt + "\n") {
+    Ok(_) => ()
+    Err(e) => return Err("write model.json: " + e)
+  }
+  let eye_row = {
+    let idx = eye_mid_y.to_int() - y0_f
+    if idx < 0 { 0 } else if idx >= rl_sm.length() { rl_sm.length() - 1 } else { idx }
+  }
+  io_println(
+    world,
+    "Built " + char_name + ": " + st.layers.length().to_string() + " layers, " +
+    total_back_strands.to_string() + " back strands (twintail=" + any_twintail.to_string() + "), " +
+    front_clumps.length().to_string() + " front strands, pins=" + rigid_pins.length().to_string() +
+    ", phys=" + physics_specs.length().to_string() +
+    ", restRoll=" + round2(rest_roll).to_string() + "d, HX=" + hx.to_string() +
+    ", RL@eye=" + round1(rl_sm[eye_row]).to_string() + ", RR@eye=" + round1(rr_sm[eye_row]).to_string() +
+    ", orig=" + orig_src,
+  )
+  Ok(())
+}
+
+pub fn write_k2d_roster(world : World, root : String) -> Result[Unit, String] {
+  let models_dir = root + "/models_k2d"
+  let man_path = root + "/stage/manifest.json"
+  let label_map : Map[String, String] = Map::new()
+  let order_ids : Array[String] = []
+  if fs_exists(world, man_path) {
+    match fs_read(world, man_path) {
+      Ok(txt) => {
+        match json::parse(txt) {
+          Ok(doc) => {
+            match doc.as_array() {
+              Some(arr) => {
+                let mut i = 0
+                while i < arr.length() {
+                  match arr[i].get_str("id") {
+                    Some(id) => {
+                      let lbl = arr[i].get_str("label").unwrap_or(id)
+                      label_map.set(id, lbl)
+                      order_ids.push(id)
+                    }
+                    None => ()
+                  }
+                  i = i + 1
+                }
+              }
+              None => ()
+            }
+          }
+          Err(_) => ()
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  let built : Array[String] = []
+  if fs_exists(world, models_dir) {
+    let names = fs_list_dir(world, models_dir)
+    let mut i = 0
+    while i < names.length() {
+      let nm = names[i]
+      if fs_exists(world, models_dir + "/" + nm + "/model.json") {
+        built.push(nm)
+      }
+      i = i + 1
+    }
+  }
+  sort_strings(built)
+  let built_set : Map[String, Bool] = Map::new()
+  let mut i = 0
+  while i < built.length() { built_set.set(built[i], true); i = i + 1 }
+  let seen : Map[String, Bool] = Map::new()
+  let ordered : Array[String] = []
+  let mut oi = order_ids.length() - 1
+  while oi >= 0 {
+    let cid = order_ids[oi]
+    if built_set.contains(cid) && !seen.contains(cid) {
+      ordered.push(cid)
+      seen.set(cid, true)
+    }
+    oi = oi - 1
+  }
+  i = 0
+  while i < built.length() {
+    let cid = built[i]
+    if !seen.contains(cid) { ordered.push(cid); seen.set(cid, true) }
+    i = i + 1
+  }
+  let roster : Array[json::Json] = []
+  i = 0
+  while i < ordered.length() {
+    let cid = ordered[i]
+    let lbl = match label_map.get(cid) { Some(v) => v; None => cid }
+    roster.push(json::Json::obj([
+      ("id", json::Json::str(cid)),
+      ("label", json::Json::str(lbl + " (" + cid + ")")),
+    ]))
+    i = i + 1
+  }
+  roster.push(json::Json::obj([
+    ("id", json::Json::str("chiwa")),
+    ("label", json::Json::str("Chiwa · 正面 Q 版基准 (chiwa)")),
+  ]))
+  let out_txt = match json::stringify_pretty(json::Json::arr(roster), 2) {
+    Ok(s) => s
+    Err(e) => return Err(e.message)
+  }
+  match fs_write(world, models_dir + "/roster.json", out_txt + "\n") {
+    Ok(_) => {
+      io_println(world, "Updated models_k2d/roster.json (" + roster.length().to_string() + " models)")
+      Ok(())
+    }
+    Err(e) => Err("write roster.json: " + e)
+  }
+}
+
+pub fn build_k2d_command(
+  world : World,
+  root : String,
+  chars : Array[String],
+  all : Bool,
+  skip_existing : Bool,
+  do_pack : Bool,
+  quality : Int,
+  force_lossless : Bool,
+) -> Result[Unit, String] {
+  let targets : Array[String] = if all {
+    let man_path = root + "/stage/manifest.json"
+    let txt = match fs_read(world, man_path) { Ok(v) => v; Err(e) => return Err(e) }
+    let doc = match json::parse(txt) { Ok(v) => v; Err(e) => return Err(e.message) }
+    let arr = match doc.as_array() { Some(v) => v; None => return Err("manifest.json is not an array") }
+    let out : Array[String] = []
+    let mut i = 0
+    while i < arr.length() {
+      match arr[i].get_str("id") { Some(id) => out.push(id); None => () }
+      i = i + 1
+    }
+    out
+  } else {
+    chars
+  }
+  if targets.length() == 0 {
+    return Err("provide character id(s) or --all")
+  }
+  let mut i = 0
+  while i < targets.length() {
+    let cid = targets[i]
+    let mpath = root + "/models_k2d/" + cid + "/model.json"
+    if skip_existing && fs_exists(world, mpath) {
+      io_println(world, "Skipping existing " + cid)
+    } else {
+      match build_k2d_character(world, root, cid) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    i = i + 1
+  }
+  match write_k2d_roster(world, root) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  if do_pack {
+    return pack_command(world, root, targets, false, quality, force_lossless)
+  }
+  Ok(())
+}

@@ -1,0 +1,1195 @@
+import "codec"
+import "cv"
+import "json"
+
+fn round1(v : Double) -> Double {
+  (v * 10.0).round() / 10.0
+}
+
+fn round2(v : Double) -> Double {
+  (v * 100.0).round() / 100.0
+}
+
+fn gauss_1d(vals : Array[Double], ksize : Int) -> Array[Double] {
+  let n = vals.length()
+  if n <= 1 || ksize <= 1 { return vals.copy() }
+  let sigma = 0.3 * (((ksize - 1).to_double() * 0.5) - 1.0) + 0.8
+  let s = if sigma < 0.5 { 0.5 } else { sigma }
+  let rad = ksize / 2
+  let k = FixedArray::make(rad * 2 + 1, 0.0)
+  let mut wsum = 0.0
+  let mut j = -rad
+  while j <= rad {
+    let w = (-(j * j).to_double() / (2.0 * s * s)).exp()
+    k[j + rad] = w
+    wsum = wsum + w
+    j = j + 1
+  }
+  let out : Array[Double] = Array::make(n, 0.0)
+  let mut i = 0
+  while i < n {
+    let mut acc = 0.0
+    let mut d = -rad
+    while d <= rad {
+      let mut idx = i + d
+      if idx < 0 { idx = 0 }
+      if idx >= n { idx = n - 1 }
+      acc = acc + vals[idx] * k[d + rad]
+      d = d + 1
+    }
+    out[i] = acc / wsum
+    i = i + 1
+  }
+  out
+}
+
+fn gauss_1d_sigma(vals : Array[Double], sigma : Double) -> Array[Double] {
+  let n = vals.length()
+  if n <= 1 || sigma <= 0.05 { return vals.copy() }
+  let rad = { let r = (sigma * 3.0).ceil().to_int(); if r < 1 { 1 } else { r } }
+  let k = FixedArray::make(rad * 2 + 1, 0.0)
+  let mut wsum = 0.0
+  let mut j = -rad
+  while j <= rad {
+    let w = (-(j * j).to_double() / (2.0 * sigma * sigma)).exp()
+    k[j + rad] = w
+    wsum = wsum + w
+    j = j + 1
+  }
+  let out : Array[Double] = Array::make(n, 0.0)
+  let mut i = 0
+  while i < n {
+    let mut acc = 0.0
+    let mut d = -rad
+    while d <= rad {
+      let mut idx = i + d
+      if idx < 0 { idx = 0 }
+      if idx >= n { idx = n - 1 }
+      acc = acc + vals[idx] * k[d + rad]
+      d = d + 1
+    }
+    out[i] = acc / wsum
+    i = i + 1
+  }
+  out
+}
+
+fn interp_linear(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> Array[Double] {
+  let n = xs.length()
+  let m = xp.length()
+  let out : Array[Double] = Array::make(n, 0.0)
+  if m == 0 { return out }
+  let mut j = 0
+  let mut i = 0
+  while i < n {
+    let x = xs[i]
+    if x <= xp[0] {
+      out[i] = yp[0]
+    } else if x >= xp[m - 1] {
+      out[i] = yp[m - 1]
+    } else {
+      while j + 1 < m && xp[j + 1] < x { j = j + 1 }
+      let span = xp[j + 1] - xp[j]
+      let t = if span > 1.0e-9 { (x - xp[j]) / span } else { 0.0 }
+      out[i] = yp[j] * (1.0 - t) + yp[j + 1] * t
+    }
+    i = i + 1
+  }
+  out
+}
+
+pub fn compute_upright_transform(
+  layers : Map[String, codec::Image],
+) -> (Double, Double, Double, Double) {
+  let face = match layers.get("顔") {
+    Some(v) => v
+    None => return (1024.0, 600.0, 0.0, 0.0)
+  }
+  let fa = cv::Mask::from_alpha_gt(face, 24)
+  let (_, fy0, _, fy1_ex) = match fa.bbox() {
+    Some(b) => b
+    None => return (1024.0, 600.0, 0.0, 0.0)
+  }
+  let fy1 = fy1_ex - 1
+  let face_h = { let v = (fy1 - fy0 + 1).to_double(); if v > 1.0 { v } else { 1.0 } }
+  let mut chin_sx = 0.0
+  let mut chin_cnt = 0
+  let mut y = if fy1 - 3 < 0 { 0 } else { fy1 - 3 }
+  while y <= fy1 {
+    let row = y * face.width
+    let mut x = 0
+    while x < face.width {
+      if fa.data[row + x] != b'\x00' {
+        chin_sx = chin_sx + x.to_double()
+        chin_cnt = chin_cnt + 1
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let mut px = if chin_cnt > 0 { chin_sx / chin_cnt.to_double() } else { face.width.to_double() * 0.5 }
+  let mut py = fy1.to_double() - 0.025 * face_h
+
+  let mut rest_roll = 0.0
+  match (layers.get("右白目"), layers.get("左白目")) {
+    (Some(er), Some(el)) => {
+      let (rx, ry) = mask_centroid(cv::Mask::from_alpha_gt(er, 24))
+      let (lx, ly) = mask_centroid(cv::Mask::from_alpha_gt(el, 24))
+      let dx = if lx - rx > 1.0 { lx - rx } else { 1.0 }
+      rest_roll = (ly - ry).atan2(dx) * 180.0 / 3.141592653589793
+      if rest_roll.abs() < 1.2 { rest_roll = 0.0 }
+    }
+    _ => ()
+  }
+  let up_deg = -rest_roll
+  if up_deg.abs() >= 1.0e-4 {
+    let mut iter = 0
+    while iter < 3 {
+      let f_up = cv::rotate_premul(face, px, py, up_deg)
+      let fua = cv::Mask::from_alpha_gt(f_up, 24)
+      match fua.bbox() {
+        Some((_, uy0, _, uy1_ex)) => {
+          let uy1 = uy1_ex - 1
+          let fh = { let v = (uy1 - uy0 + 1).to_double(); if v > 1.0 { v } else { 1.0 } }
+          let mut sx = 0.0
+          let mut cnt = 0
+          let mut ry = if uy1 - 3 < 0 { 0 } else { uy1 - 3 }
+          while ry <= uy1 {
+            let row = ry * f_up.width
+            let mut x = 0
+            while x < f_up.width {
+              if fua.data[row + x] != b'\x00' { sx = sx + x.to_double(); cnt = cnt + 1 }
+              x = x + 1
+            }
+            ry = ry + 1
+          }
+          let p_ux = if cnt > 0 { sx / cnt.to_double() } else { px }
+          let p_uy = uy1.to_double() - 0.025 * fh
+          let dx = p_ux - px
+          let dy = p_uy - py
+          if (dx * dx + dy * dy).sqrt() < 0.4 { break }
+          let ang = -up_deg * 3.141592653589793 / 180.0
+          px = px + dx * ang.cos() - dy * ang.sin()
+          py = py + dx * ang.sin() + dy * ang.cos()
+        }
+        None => break
+      }
+      iter = iter + 1
+    }
+  }
+  (px, py, rest_roll, up_deg)
+}
+
+pub fn mask_centroid(m : cv::Mask) -> (Double, Double) {
+  let mut sx = 0.0
+  let mut sy = 0.0
+  let mut cnt = 0
+  let mut y = 0
+  while y < m.height {
+    let row = y * m.width
+    let mut x = 0
+    while x < m.width {
+      if m.data[row + x] != b'\x00' {
+        sx = sx + x.to_double()
+        sy = sy + y.to_double()
+        cnt = cnt + 1
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  if cnt == 0 {
+    (m.width.to_double() * 0.5, m.height.to_double() * 0.5)
+  } else {
+    (sx / cnt.to_double(), sy / cnt.to_double())
+  }
+}
+
+fn dijkstra_vertical_seam(
+  img : codec::Image,
+  x_guide : Array[Double],
+  y0 : Int,
+  y1 : Int,
+  band : Int,
+  ds : Int,
+) -> Array[Double] {
+  let w = img.width
+  let span = y1 - y0
+  let hs = { let v = span / ds; if v < 4 { 4 } else { v } }
+  let ws = { let v = w / ds; if v < 4 { 4 } else { v } }
+  let sub = cv::resize_area(img.crop(0, y0, w, y1), ws, hs)
+  let cost = FixedArray::make(hs * ws, 0.0)
+  let mut i = 0
+  while i < hs * ws {
+    let sp = i * 4
+    let alp = sub.data[sp + 3].to_int().to_double() / 255.0
+    if alp < 0.15 {
+      cost[i] = 0.05
+    } else {
+      let lum = (0.3 * sub.data[sp].to_int().to_double() +
+        0.59 * sub.data[sp + 1].to_int().to_double() +
+        0.11 * sub.data[sp + 2].to_int().to_double()) / 255.0
+      cost[i] = 0.16 + 1.85 * lum.pow(1.6)
+    }
+    i = i + 1
+  }
+  let g_xp : Array[Double] = Array::make(x_guide.length(), 0.0)
+  let mut gi = 0
+  while gi < x_guide.length() { g_xp[gi] = gi.to_double(); gi = gi + 1 }
+  let y_ds : Array[Double] = Array::make(hs, 0.0)
+  let mut ri = 0
+  while ri < hs {
+    y_ds[ri] = if hs > 1 { ri.to_double() * (x_guide.length() - 1).to_double() / (hs - 1).to_double() } else { 0.0 }
+    ri = ri + 1
+  }
+  let g_ds = interp_linear(y_ds, g_xp, x_guide)
+  ri = 0
+  while ri < hs { g_ds[ri] = g_ds[ri] / ds.to_double(); ri = ri + 1 }
+  let b = { let v = (band.to_double() / ds.to_double()).round().to_int(); if v < 4 { 4 } else { v } }
+
+  let dp = FixedArray::make(hs * ws, 1.0e9)
+  let prev = FixedArray::make(hs * ws, -1)
+  let g0 = g_ds[0].round().to_int()
+  let mut x = if g0 - b < 0 { 0 } else { g0 - b }
+  let x_end0 = if g0 + b + 1 > ws { ws } else { g0 + b + 1 }
+  while x < x_end0 {
+    dp[x] = cost[x] + 0.012 * (x - g0).abs().to_double()
+    x = x + 1
+  }
+
+  let b_scale = { let v = b.to_double() * 0.65; if v > 1.0 { v } else { 1.0 } }
+  let mut r = 1
+  while r < hs {
+    let gx = g_ds[r]
+    let x_lo = { let v = (gx - b.to_double()).to_int(); if v < 1 { 1 } else { v } }
+    let x_hi = { let v = (gx + b.to_double()).to_int() + 1; if v > ws - 1 { ws - 1 } else { v } }
+    let mut cx = x_lo
+    while cx < x_hi {
+      let mut best_v = 1.0e9
+      let mut best_px = cx
+      let mut dx = -2
+      while dx <= 2 {
+        let px = cx + dx
+        if px >= 0 && px < ws {
+          let v = dp[(r - 1) * ws + px] + 0.055 * dx.abs().to_double() + 0.018 * (dx * dx).to_double()
+          if v < best_v { best_v = v; best_px = px }
+        }
+        dx = dx + 1
+      }
+      let diff = cx.to_double() - gx
+      dp[r * ws + cx] = best_v + cost[r * ws + cx] + 0.010 * diff * diff / b_scale
+      prev[r * ws + cx] = best_px
+      cx = cx + 1
+    }
+    r = r + 1
+  }
+
+  let g_end = g_ds[hs - 1].round().to_int()
+  let s0 = if g_end - b < 0 { 0 } else { g_end - b }
+  let s1 = if g_end + b + 1 > ws { ws } else { g_end + b + 1 }
+  let mut x_cur = if g_end < 0 { 0 } else if g_end >= ws { ws - 1 } else { g_end }
+  if s1 > s0 {
+    let mut best_v = 1.0e10
+    let mut sx = s0
+    while sx < s1 {
+      let v = dp[(hs - 1) * ws + sx]
+      if v < best_v { best_v = v; x_cur = sx }
+      sx = sx + 1
+    }
+  }
+  let xs : Array[Double] = Array::make(hs, 0.0)
+  let mut rr = hs - 1
+  while rr >= 0 {
+    xs[rr] = (x_cur * ds).to_double()
+    if rr > 0 && prev[rr * ws + x_cur] >= 0 {
+      x_cur = prev[rr * ws + x_cur]
+    }
+    rr = rr - 1
+  }
+  let xs_sm = gauss_1d(xs, 15)
+  let dst_x : Array[Double] = Array::make(span, 0.0)
+  let mut k = 0
+  while k < span { dst_x[k] = k.to_double(); k = k + 1 }
+  let src_x : Array[Double] = Array::make(hs, 0.0)
+  k = 0
+  while k < hs {
+    src_x[k] = if hs > 1 { k.to_double() * (span - 1).to_double() / (hs - 1).to_double() } else { 0.0 }
+    k = k + 1
+  }
+  interp_linear(dst_x, src_x, xs_sm)
+}
+
+fn row_span_guides(
+  a : cv::Mask,
+  y0 : Int,
+  y1 : Int,
+  n_clumps : Int,
+) -> (Array[Array[Double]], Array[Double], Array[Double]) {
+  let span = y1 - y0
+  let valid_idx : Array[Double] = []
+  let valid_l : Array[Double] = []
+  let valid_r : Array[Double] = []
+  let mut i = 0
+  while i < span {
+    let row = (y0 + i) * a.width
+    let mut x0 = a.width
+    let mut x1 = -1
+    let mut cnt = 0
+    let mut x = 0
+    while x < a.width {
+      if a.data[row + x] != b'\x00' {
+        cnt = cnt + 1
+        if x < x0 { x0 = x }
+        if x > x1 { x1 = x }
+      }
+      x = x + 1
+    }
+    if cnt >= 2 {
+      valid_idx.push(i.to_double())
+      valid_l.push(x0.to_double())
+      valid_r.push(x1.to_double())
+    }
+    i = i + 1
+  }
+  let all_idx : Array[Double] = Array::make(span, 0.0)
+  i = 0
+  while i < span { all_idx[i] = i.to_double(); i = i + 1 }
+  let k_sm = { let v = (span / 14) | 1; if v < 9 { 9 } else { v } }
+  let left = gauss_1d(interp_linear(all_idx, valid_idx, valid_l), k_sm)
+  let right = gauss_1d(interp_linear(all_idx, valid_idx, valid_r), k_sm)
+  let guides : Array[Array[Double]] = []
+  let mut k = 1
+  while k < n_clumps {
+    let t = k.to_double() / n_clumps.to_double()
+    let g : Array[Double] = Array::make(span, 0.0)
+    let mut r = 0
+    while r < span {
+      g[r] = left[r] + t * (right[r] - left[r])
+      r = r + 1
+    }
+    guides.push(g)
+    k = k + 1
+  }
+  (guides, left, right)
+}
+
+pub struct HairStrandSpec {
+  pub root_x : Double
+  pub root_y : Double
+  pub tip_x : Double
+  pub tip_y : Double
+  pub group_id : String
+  pub is_twintail : Bool
+}
+
+pub fn split_hair_lobe(
+  img : codec::Image,
+  n_clumps_in : Int,
+  hx : Double,
+  r0 : Double,
+  is_back : Bool,
+  ds : Int,
+  band_scale : Double,
+  clip_anchors : Array[(Double, Double)],
+  chin_y : Int,
+) -> (Array[HairStrandSpec], Bool) {
+  let w = img.width
+  let h = img.height
+  let a = cv::Mask::from_alpha_gt(img, 16)
+  if a.count() < 200 { return ([], false) }
+  let (ax0, ay0, ax1, ay1) = match a.bbox() {
+    Some(b) => b
+    None => return ([], false)
+  }
+  let mut y0 = ay0
+  let mut y1 = ay1
+  let h_span = y1 - y0
+  let d_left = (ax0.to_double() - hx).abs()
+  let d_right = ((ax1 - 1).to_double() - hx).abs()
+  let max_reach = if d_left > d_right { d_left } else { d_right }
+  let is_twintail = is_back && max_reach > 4.2 * r0 && h_span.to_double() > 5.0 * r0
+
+  let mut n_clumps = n_clumps_in
+  let mut a_work = a
+  let mut tie_opt : Option[(Double, Double)] = None
+
+  if is_twintail {
+    let (mcx, _) = mask_centroid(a)
+    let lobe_side = if mcx < hx { -1.0 } else { 1.0 }
+    let outer = cv::Mask::new(w, h)
+    let mut y = 0
+    while y < h {
+      let row = y * w
+      let mut x = 0
+      while x < w {
+        if a.data[row + x] != b'\x00' && (y >= chin_y || ((x.to_double() - hx) * lobe_side) > 0.95 * r0) {
+          outer.data[row + x] = b'\x01'
+        }
+        x = x + 1
+      }
+      y = y + 1
+    }
+    let mut ci = 0
+    while ci < clip_anchors.length() {
+      let (cx_a, cy_a) = clip_anchors[ci]
+      if (cx_a - hx) * lobe_side > 0.8 * r0 {
+        tie_opt = Some((round1(cx_a), round1(cy_a)))
+        break
+      }
+      ci = ci + 1
+    }
+    if tie_opt.is_none() && outer.count() > 200 {
+      match outer.bbox() {
+        Some((_, oy0, _, _)) => {
+          let y_lim = oy0 + (0.10 * h_span.to_double()).to_int()
+          let mut sx = 0.0
+          let mut sy = 0.0
+          let mut cnt = 0
+          let mut yy = oy0
+          while yy <= y_lim && yy < h {
+            let row = yy * w
+            let mut xx = 0
+            while xx < w {
+              if outer.data[row + xx] != b'\x00' {
+                sx = sx + xx.to_double()
+                sy = sy + yy.to_double()
+                cnt = cnt + 1
+              }
+              xx = xx + 1
+            }
+            yy = yy + 1
+          }
+          if cnt > 0 { tie_opt = Some((round1(sx / cnt.to_double()), round1(sy / cnt.to_double()))) }
+        }
+        None => ()
+      }
+    }
+    n_clumps = 3
+    if outer.count() > 500 {
+      a_work = outer
+      match a_work.bbox() {
+        Some((_, wy0, _, wy1)) => { y0 = wy0; y1 = wy1 }
+        None => ()
+      }
+    }
+  }
+
+  let (guides0, left_arr0, right_arr0) = row_span_guides(a_work, y0, y1, n_clumps)
+  let mut guides = guides0
+  let mut left_arr = left_arr0
+  let mut right_arr = right_arr0
+  let span = y1 - y0
+  if !is_back {
+    let span_w : Array[Double] = Array::make(span, 0.0)
+    let mut r = 0
+    while r < span { span_w[r] = right_arr[r] - left_arr[r]; r = r + 1 }
+    let ref_w = cv::percentile_f64(span_w, 80.0)
+    let wl : Array[Double] = []
+    let wr : Array[Double] = []
+    r = 0
+    while r < span {
+      if span_w[r] >= 0.65 * ref_w { wl.push(left_arr[r]); wr.push(right_arr[r]) }
+      r = r + 1
+    }
+    if wl.length() >= 8 {
+      let ref_l = cv::median_f64(wl)
+      let ref_r = cv::median_f64(wr)
+      let eff_l : Array[Double] = Array::make(span, 0.0)
+      let eff_r : Array[Double] = Array::make(span, 0.0)
+      r = 0
+      while r < span {
+        eff_l[r] = if span_w[r] < 0.62 * ref_w { ref_l } else { left_arr[r] }
+        eff_r[r] = if span_w[r] < 0.62 * ref_w { ref_r } else { right_arr[r] }
+        r = r + 1
+      }
+      let k_sm = { let v = (span / 12) | 1; if v < 11 { 11 } else { v } }
+      left_arr = gauss_1d(eff_l, k_sm)
+      right_arr = gauss_1d(eff_r, k_sm)
+      guides = []
+      let mut k = 1
+      while k < n_clumps {
+        let t = k.to_double() / n_clumps.to_double()
+        let g : Array[Double] = Array::make(span, 0.0)
+        r = 0
+        while r < span { g[r] = left_arr[r] + t * (right_arr[r] - left_arr[r]); r = r + 1 }
+        guides.push(g)
+        k = k + 1
+      }
+    }
+  }
+
+  let widths : Array[Double] = Array::make(span, 0.0)
+  let mut r = 0
+  while r < span { widths[r] = right_arr[r] - left_arr[r]; r = r + 1 }
+  let avg_w = cv::percentile_f64(widths, 75.0)
+  let band = { let v = (avg_w / n_clumps.to_double() * band_scale).round().to_int(); if v < 14 { 14 } else { v } }
+
+  let seams : Array[Array[Double]] = []
+  let mut gi = 0
+  while gi < guides.length() {
+    seams.push(dijkstra_vertical_seam(img, guides[gi], y0, y1, band, ds))
+    gi = gi + 1
+  }
+  let min_sep = { let v = avg_w / n_clumps.to_double() * 0.35; if v < 10.0 { 10.0 } else { v } }
+  let ns = seams.length()
+  r = 0
+  while r < span {
+    let col : Array[Double] = Array::make(ns, 0.0)
+    let mut k = 0
+    while k < ns { col[k] = seams[k][r]; k = k + 1 }
+    cv::sort_f64(col)
+    k = 1
+    while k < ns {
+      if col[k] < col[k - 1] + min_sep { col[k] = col[k - 1] + min_sep }
+      k = k + 1
+    }
+    k = 0
+    while k < ns { seams[k][r] = col[k]; k = k + 1 }
+    r = r + 1
+  }
+
+  // Per-clump stats in a single pass.
+  let c_cnt = FixedArray::make(n_clumps, 0)
+  let c_ymin = FixedArray::make(n_clumps, h)
+  let c_ymax = FixedArray::make(n_clumps, -1)
+  let c_sx = FixedArray::make(n_clumps, 0.0)
+  let labels = FixedArray::make(span * w, -1)
+
+  r = 0
+  while r < span {
+    let y = y0 + r
+    let row = y * w
+    let lrow = r * w
+    let mut x = 0
+    while x < w {
+      if a_work.data[row + x] != b'\x00' {
+        let mut cid = 0
+        let xf = x.to_double()
+        while cid < ns && xf >= seams[cid][r] { cid = cid + 1 }
+        labels[lrow + x] = cid
+        c_cnt[cid] = c_cnt[cid] + 1
+        if y < c_ymin[cid] { c_ymin[cid] = y }
+        if y > c_ymax[cid] { c_ymax[cid] = y }
+        c_sx[cid] = c_sx[cid] + xf
+      }
+      x = x + 1
+    }
+    r = r + 1
+  }
+
+  let out : Array[HairStrandSpec] = []
+  let mut cid = 0
+  while cid < n_clumps {
+    if c_cnt[cid] >= 120 {
+      let ymin = c_ymin[cid].to_double()
+      let ymax = c_ymax[cid].to_double()
+      let c_span = if ymax - ymin > 1.0 { ymax - ymin } else { 1.0 }
+      let top_lim = ymin + 0.14 * c_span
+      let bot_lim = ymax - 0.14 * c_span
+      let mut tsx = 0.0
+      let mut tsy = 0.0
+      let mut tcnt = 0
+      let mut bsx = 0.0
+      let mut bsy = 0.0
+      let mut bcnt = 0
+      let mut ry = c_ymin[cid]
+      while ry <= c_ymax[cid] {
+        let lrow = (ry - y0) * w
+        let ryf = ry.to_double()
+        let is_top = ryf <= top_lim
+        let is_bot = ryf >= bot_lim
+        if is_top || is_bot {
+          let mut x = 0
+          while x < w {
+            if labels[lrow + x] == cid {
+              if is_top { tsx = tsx + x.to_double(); tsy = tsy + ryf; tcnt = tcnt + 1 }
+              if is_bot { bsx = bsx + x.to_double(); bsy = bsy + ryf; bcnt = bcnt + 1 }
+            }
+            x = x + 1
+          }
+        }
+        ry = ry + 1
+      }
+      let mean_x = c_sx[cid] / c_cnt[cid].to_double()
+      let own_rx = if tcnt > 0 { tsx / tcnt.to_double() } else { mean_x }
+      let own_ry = if tcnt > 0 { tsy / tcnt.to_double() } else { ymin }
+      let tip_x = round1(if bcnt > 0 { bsx / bcnt.to_double() } else { mean_x })
+      let tip_y = round1(if bcnt > 0 { bsy / bcnt.to_double() } else { ymax })
+      let (rx_f, ry_f) = match tie_opt {
+        Some((tx, ty)) => if is_twintail { (tx, ty) } else { (round1(own_rx), round1(own_ry)) }
+        None => (round1(own_rx), round1(own_ry))
+      }
+      let side_tag = if mean_x < hx { "L" } else { "R" }
+      let gid = if is_twintail { "tt_" + side_tag } else if is_back { "back_" + side_tag } else { "front_" + side_tag }
+      out.push(HairStrandSpec::{
+        root_x: rx_f,
+        root_y: ry_f,
+        tip_x: tip_x,
+        tip_y: tip_y,
+        group_id: gid,
+        is_twintail: is_twintail,
+      })
+    }
+    cid = cid + 1
+  }
+  (out, is_twintail)
+}
+
+pub struct EyeExtractResult {
+  pub sclera : codec::Image
+  pub iris : codec::Image
+  pub lid_skin : codec::Image
+  pub upper_lash : codec::Image
+  pub lower_lash : codec::Image
+  pub curve : json::Json
+  pub iris_x : Double
+  pub iris_y : Double
+}
+
+pub fn extract_original_eye(
+  orig_up : codec::Image,
+  face_up : codec::Image,
+  front_occ : codec::Image,
+  sclera_psd : codec::Image,
+  iris_psd : Option[codec::Image],
+  uplash_psd : Option[codec::Image],
+) -> EyeExtractResult {
+  let w = sclera_psd.width
+  let h = sclera_psd.height
+  let ea = cv::Mask::from_alpha_gt(sclera_psd, 24)
+  let (x0, y0, x1, y1) = match ea.bbox() {
+    Some(b) => b
+    None => return EyeExtractResult::{
+      sclera: codec::Image::new(w, h),
+      iris: codec::Image::new(w, h),
+      lid_skin: codec::Image::new(w, h),
+      upper_lash: codec::Image::new(w, h),
+      lower_lash: codec::Image::new(w, h),
+      curve: json::Json::obj([]),
+      iris_x: w.to_double() * 0.5,
+      iris_y: h.to_double() * 0.4,
+    }
+  }
+  let xa = x0
+  let xb = x1 - 1
+  let cw = x1 - x0
+  let ch = y1 - y0
+  let u_arr : Array[Double] = []
+  let l_arr : Array[Double] = []
+  let mut x = xa
+  while x <= xb {
+    let mut mn = h
+    let mut mx = -1
+    let mut cnt = 0
+    let mut y = y0
+    while y < y1 {
+      if ea.data[y * w + x] != b'\x00' {
+        cnt = cnt + 1
+        if y < mn { mn = y }
+        if y > mx { mx = y }
+      }
+      y = y + 1
+    }
+    if cnt >= 2 {
+      u_arr.push(mn.to_double())
+      l_arr.push(mx.to_double())
+    } else {
+      u_arr.push(if u_arr.length() > 0 { u_arr[u_arr.length() - 1] } else { 0.5 * (y0 + y1).to_double() })
+      l_arr.push(if l_arr.length() > 0 { l_arr[l_arr.length() - 1] } else { 0.5 * (y0 + y1).to_double() })
+    }
+    x = x + 1
+  }
+  let u_sm = gauss_1d(u_arr, 5)
+  let l_sm = gauss_1d(l_arr, 5)
+
+  let crop_o = orig_up.crop(x0, y0, x1, y1)
+  let crop_a = cv::Mask::new(cw, ch)
+  let mut cy = 0
+  while cy < ch {
+    let mut cx = 0
+    while cx < cw {
+      if ea.data[(y0 + cy) * w + (x0 + cx)] != b'\x00' { crop_a.data[cy * cw + cx] = b'\x01' }
+      cx = cx + 1
+    }
+    cy = cy + 1
+  }
+  let ca_in = cv::erode_rect(crop_a, 3, 3)
+
+  let mut px_l = cw.to_double() * 0.5
+  let mut py_l = ch.to_double() * 0.5
+  let mut rx_i = 16.0
+  let mut ry_i = 16.0
+  let mut used_psd_iris = false
+  match iris_psd {
+    Some(ip) => {
+      let im = cv::Mask::new(cw, ch)
+      let mut y = 0
+      while y < ch {
+        let mut cx = 0
+        while cx < cw {
+          if crop_a.data[y * cw + cx] != b'\x00' && ip.data[((y0 + y) * w + (x0 + cx)) * 4 + 3].to_int() > 40 {
+            im.data[y * cw + cx] = b'\x01'
+          }
+          cx = cx + 1
+        }
+        y = y + 1
+      }
+      if im.count() > 80 {
+        match im.bbox() {
+          Some((ix0, iy0, ix1, iy1)) => {
+            px_l = 0.5 * (ix0 + ix1 - 1).to_double()
+            py_l = 0.5 * (iy0 + iy1 - 1).to_double()
+            let r_x = 0.5 * (ix1 - 1 - ix0).to_double() + 0.8
+            let r_y = 0.5 * (iy1 - 1 - iy0).to_double() + 0.8
+            rx_i = if r_x > 12.0 { r_x } else { 12.0 }
+            ry_i = if r_y > 12.0 { r_y } else { 12.0 }
+            used_psd_iris = true
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  if !used_psd_iris {
+    let cand = cv::Mask::new(cw, ch)
+    let mut y = 0
+    while y < ch {
+      let mut cx = 0
+      while cx < cw {
+        let idx = y * cw + cx
+        if ca_in.data[idx] != b'\x00' && cx.to_double() > cw.to_double() * 0.14 && cx.to_double() < cw.to_double() * 0.86 {
+          let sp = idx * 4
+          let r = crop_o.data[sp].to_int()
+          let g = crop_o.data[sp + 1].to_int()
+          let b = crop_o.data[sp + 2].to_int()
+          let lum = 0.299 * r.to_double() + 0.587 * g.to_double() + 0.114 * b.to_double()
+          let mx = if r >= g && r >= b { r } else if g >= b { g } else { b }
+          let mn = if r <= g && r <= b { r } else if g <= b { g } else { b }
+          if lum < 176.0 || (lum < 210.0 && mx - mn > 18) { cand.data[idx] = b'\x01' }
+        }
+        cx = cx + 1
+      }
+      y = y + 1
+    }
+    let best = cv::largest_component_mask(cand)
+    match best.bbox() {
+      Some((ix0, _, ix1, iy1)) => {
+        px_l = 0.5 * (ix0 + ix1 - 1).to_double()
+        let r_x = 0.5 * (ix1 - 1 - ix0).to_double() + 0.6
+        rx_i = if r_x > 12.0 { r_x } else { 12.0 }
+        ry_i = if rx_i * 0.94 > 12.0 { rx_i * 0.94 } else { 12.0 }
+        py_l = (iy1 - 1).to_double() - ry_i * 0.90
+      }
+      None => ()
+    }
+  }
+
+  // Iris extraction with top extension pad_top=8.
+  let pad_top = 8
+  let top_rs : Array[Double] = []
+  let top_gs : Array[Double] = []
+  let top_bs : Array[Double] = []
+  let mut y = 0
+  while y < ch {
+    let mut cx = 0
+    while cx < cw {
+      let dp = (((cx.to_double() - px_l) / rx_i) * ((cx.to_double() - px_l) / rx_i) +
+        ((y.to_double() - py_l) / ry_i) * ((y.to_double() - py_l) / ry_i)).sqrt()
+      if crop_a.data[y * cw + cx] != b'\x00' && dp < 0.92 && y.to_double() < py_l + 2.0 {
+        let sp = (y * cw + cx) * 4
+        top_rs.push(crop_o.data[sp].to_int().to_double())
+        top_gs.push(crop_o.data[sp + 1].to_int().to_double())
+        top_bs.push(crop_o.data[sp + 2].to_int().to_double())
+      }
+      cx = cx + 1
+    }
+    y = y + 1
+  }
+  let td_r = if top_rs.length() > 0 { cv::percentile_f64(top_rs, 22.0) } else { 56.0 }
+  let td_g = if top_gs.length() > 0 { cv::percentile_f64(top_gs, 22.0) } else { 54.0 }
+  let td_b = if top_bs.length() > 0 { cv::percentile_f64(top_bs, 22.0) } else { 52.0 }
+
+  let iris_full = codec::Image::new(w, h)
+  let mut re = 0
+  while re < ch + pad_top {
+    let yl = re - pad_top
+    let dy_full = y0 + yl
+    if dy_full >= 0 && dy_full < h {
+      let mut ce = 0
+      while ce < cw {
+        let dx_full = x0 + ce
+        let dp = (((ce.to_double() - px_l) / rx_i) * ((ce.to_double() - px_l) / rx_i) +
+          ((yl.to_double() - py_l) / ry_i) * ((yl.to_double() - py_l) / ry_i)).sqrt()
+        let mut r_v = 0
+        let mut g_v = 0
+        let mut b_v = 0
+        let mut a_v = 0
+        if yl >= 0 && crop_a.data[yl * cw + ce] != b'\x00' {
+          let sp = (yl * cw + ce) * 4
+          r_v = crop_o.data[sp].to_int()
+          g_v = crop_o.data[sp + 1].to_int()
+          b_v = crop_o.data[sp + 2].to_int()
+          let ia = clamp_d((1.03 - dp) / 0.10, 0.0, 1.0)
+          a_v = (ia * 255.0).to_int()
+        }
+        if dp <= 1.03 && a_v < 210 && yl.to_double() < py_l {
+          let av = (clamp_d((1.03 - dp) / 0.10, 0.0, 1.0) * 255.0).to_int()
+          let k = 0.86 + 0.14 * (if 1.0 - dp > 0.0 { 1.0 - dp } else { 0.0 })
+          r_v = (td_r * k).to_int()
+          g_v = (td_g * k).to_int()
+          b_v = (td_b * k).to_int()
+          if av > a_v { a_v = av }
+        }
+        if a_v > 0 { iris_full.set_rgba(dx_full, dy_full, r_v, g_v, b_v, a_v) }
+        ce = ce + 1
+      }
+    }
+    re = re + 1
+  }
+
+  // Sclera extraction.
+  let scl_rs : Array[Double] = []
+  let scl_gs : Array[Double] = []
+  let scl_bs : Array[Double] = []
+  let scl_lums : Array[Double] = []
+  y = 0
+  while y < ch {
+    let mut cx = 0
+    while cx < cw {
+      let dp = (((cx.to_double() - px_l) / rx_i) * ((cx.to_double() - px_l) / rx_i) +
+        ((y.to_double() - py_l) / ry_i) * ((y.to_double() - py_l) / ry_i)).sqrt()
+      let hair_c = front_occ.data[((y0 + y) * w + (x0 + cx)) * 4 + 3].to_int() > 110
+      if ca_in.data[y * cw + cx] != b'\x00' && dp > 1.08 && !hair_c {
+        let sp = (y * cw + cx) * 4
+        let r = crop_o.data[sp].to_int().to_double()
+        let g = crop_o.data[sp + 1].to_int().to_double()
+        let b = crop_o.data[sp + 2].to_int().to_double()
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b
+        if lum > 105.0 {
+          scl_rs.push(r); scl_gs.push(g); scl_bs.push(b); scl_lums.push(lum)
+        }
+      }
+      cx = cx + 1
+    }
+    y = y + 1
+  }
+  let base_sr = if scl_rs.length() >= 8 { cv::percentile_f64(scl_rs, 55.0) } else { 218.0 }
+  let base_sg = if scl_gs.length() >= 8 { cv::percentile_f64(scl_gs, 55.0) } else { 214.0 }
+  let base_sb = if scl_bs.length() >= 8 { cv::percentile_f64(scl_bs, 55.0) } else { 212.0 }
+  let scl_med = if scl_lums.length() >= 8 { cv::median_f64(scl_lums) } else { 200.0 }
+  let scl_dark_thr = clamp_d(scl_med * 0.64, 72.0, 118.0)
+
+  let sclera_full = codec::Image::new(w, h)
+  let mut vis_xa = xb
+  let mut vis_xb = xa
+  y = 0
+  while y < ch {
+    let mut cx = 0
+    while cx < cw {
+      let sp = (y * cw + cx) * 4
+      let sa_i = sclera_psd.data[((y0 + y) * w + (x0 + cx)) * 4 + 3].to_int()
+      if sa_i > 0 {
+        let dp = (((cx.to_double() - px_l) / rx_i) * ((cx.to_double() - px_l) / rx_i) +
+          ((y.to_double() - py_l) / ry_i) * ((y.to_double() - py_l) / ry_i)).sqrt()
+        let hair_c = front_occ.data[((y0 + y) * w + (x0 + cx)) * 4 + 3].to_int() > 110
+        let r = crop_o.data[sp].to_int().to_double()
+        let g = crop_o.data[sp + 1].to_int().to_double()
+        let b = crop_o.data[sp + 2].to_int().to_double()
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b
+        if crop_a.data[y * cw + cx] != b'\x00' && (dp <= 1.05 || (lum >= scl_dark_thr && !hair_c)) {
+          if x0 + cx < vis_xa { vis_xa = x0 + cx }
+          if x0 + cx > vis_xb { vis_xb = x0 + cx }
+        }
+        let col_u = clamp_d(u_sm[cx] - y0.to_double(), 0.0, (if ch > 1 { ch - 1 } else { 1 }).to_double())
+        let col_l = clamp_d(l_sm[cx] - y0.to_double(), col_u + 4.0, (if ch > 5 { ch - 1 } else { 5 }).to_double())
+        let y_norm = clamp_d((y.to_double() - col_u) / (if col_l - col_u > 4.0 { col_l - col_u } else { 4.0 }), 0.0, 1.0)
+        let top_sh = 0.74 + 0.26 * clamp_d(y_norm / 0.56, 0.0, 1.0)
+        let x_edge = (2.0 * cx.to_double() / (if cw > 1 { (cw - 1).to_double() } else { 1.0 }) - 1.0).abs()
+        let ct = clamp_d((x_edge - 0.45) / 0.55, 0.0, 1.0)
+        let corner_sh = 1.0 - 0.14 * ct * ct
+        let bf_r = clamp_d(base_sr * top_sh * corner_sh * 0.99, 0.0, 255.0)
+        let bf_g = clamp_d(base_sg * top_sh * corner_sh * 0.995, 0.0, 255.0)
+        let bf_b = clamp_d(base_sb * top_sh * corner_sh * 1.005, 0.0, 255.0)
+        let wo = if hair_c {
+          0.0
+        } else {
+          clamp_d((dp - 1.04) / 0.16, 0.0, 1.0) * clamp_d((lum - scl_dark_thr) / 28.0, 0.0, 1.0)
+        }
+        sclera_full.set_rgba(
+          x0 + cx, y0 + y,
+          (bf_r * (1.0 - wo) + r * wo).to_int(),
+          (bf_g * (1.0 - wo) + g * wo).to_int(),
+          (bf_b * (1.0 - wo) + b * wo).to_int(),
+          sa_i,
+        )
+      }
+      cx = cx + 1
+    }
+    y = y + 1
+  }
+  if vis_xb < vis_xa { vis_xa = xa; vis_xb = xb }
+
+  // Eyelashes & lid skin region.
+  let pad_l = { let v = (cw.to_double() * 0.44).round().to_int(); if v < 34 { 34 } else { v } }
+  let pad_u = { let v = (ch.to_double() * 0.50).round().to_int(); if v < 28 { 28 } else { v } }
+  let pad_d = { let v = (ch.to_double() * 0.30).round().to_int(); if v < 18 { 18 } else { v } }
+  let rx0 = if x0 - pad_l < 0 { 0 } else { x0 - pad_l }
+  let ry0 = if y0 - pad_u < 0 { 0 } else { y0 - pad_u }
+  let rx1 = if x1 + pad_l > w { w } else { x1 + pad_l }
+  let ry1 = if y1 + pad_d > h { h } else { y1 + pad_d }
+  let rw = rx1 - rx0
+  let rh = ry1 - ry0
+
+  let xs_u : Array[Double] = Array::make(cw, 0.0)
+  let mut k = 0
+  while k < cw { xs_u[k] = (xa + k).to_double(); k = k + 1 }
+  let rx_arr : Array[Double] = Array::make(rw, 0.0)
+  k = 0
+  while k < rw { rx_arr[k] = (rx0 + k).to_double(); k = k + 1 }
+  let u_ext = interp_linear(rx_arr, xs_u, u_sm)
+  let l_ext = interp_linear(rx_arr, xs_u, l_sm)
+
+  let ea_r = cv::Mask::new(rw, rh)
+  let hair_r = cv::Mask::new(rw, rh)
+  let face_r = cv::Mask::new(rw, rh)
+  let mut ry = 0
+  while ry < rh {
+    let mut rx = 0
+    while rx < rw {
+      let gi = (ry0 + ry) * w + (rx0 + rx)
+      if ea.data[gi] != b'\x00' { ea_r.data[ry * rw + rx] = b'\x01' }
+      if front_occ.data[gi * 4 + 3].to_int() > 110 { hair_r.data[ry * rw + rx] = b'\x01' }
+      if face_up.data[gi * 4 + 3].to_int() > 32 { face_r.data[ry * rw + rx] = b'\x01' }
+      rx = rx + 1
+    }
+    ry = ry + 1
+  }
+  let ea_in = cv::erode_rect(ea_r, 5, 5)
+  let hair_closed = cv::morph_close_ellipse(hair_r, 9, 9)
+  let hair_dil = cv::dilate_rect(hair_r, 5, 5)
+
+  let up_alpha = FixedArray::make(rw * rh, 0.0)
+  let lo_alpha = FixedArray::make(rw * rh, 0.0)
+  let top_rim_depth = clamp_d(ch.to_double() * 0.14, 5.0, 14.0)
+  let lash_h_up = clamp_d(ch.to_double() * 0.22, 12.0, 26.0)
+  let h_pad = { let v = cw.to_double() * 0.36; if v > 28.0 { v } else { 28.0 } }
+  let dark_rim_thr = if scl_dark_thr * 0.65 < 64.0 { scl_dark_thr * 0.65 } else { 64.0 }
+
+  ry = 0
+  while ry < rh {
+    let fy = (ry0 + ry).to_double()
+    let mut rx = 0
+    while rx < rw {
+      let fx = (rx0 + rx).to_double()
+      let idx = ry * rw + rx
+      let gsp = ((ry0 + ry) * w + (rx0 + rx)) * 4
+      let or_ = orig_up.data[gsp].to_int().to_double()
+      let og = orig_up.data[gsp + 1].to_int().to_double()
+      let ob = orig_up.data[gsp + 2].to_int().to_double()
+      let fr = face_up.data[gsp].to_int().to_double()
+      let fg = face_up.data[gsp + 1].to_int().to_double()
+      let fb = face_up.data[gsp + 2].to_int().to_double()
+      let o_lum = 0.299 * or_ + 0.587 * og + 0.114 * ob
+      let f_lum = 0.299 * fr + 0.587 * fg + 0.114 * fb
+      let dark_diff = if f_lum - o_lum > 0.0 { f_lum - o_lum } else { 0.0 }
+      let omx = if or_ >= og && or_ >= ob { or_ } else if og >= ob { og } else { ob }
+      let omn = if or_ <= og && or_ <= ob { or_ } else if og <= ob { og } else { ob }
+      let o_sat = omx - omn
+
+      let dist_r = (((fx - (x0.to_double() + px_l)) / rx_i) * ((fx - (x0.to_double() + px_l)) / rx_i) +
+        ((fy - (y0.to_double() + py_l)) / ry_i) * ((fy - (y0.to_double() + py_l)) / ry_i)).sqrt()
+      let in_hair = hair_r.data[idx] != b'\x00'
+      let is_ea = ea_r.data[idx] != b'\x00'
+      let valid_r = face_r.data[idx] != b'\x00' && !(in_hair || (hair_closed.data[idx] != b'\x00' && !is_ea)) && ea_in.data[idx] == b'\x00'
+      let mid_y = 0.5 * (u_ext[rx] + l_ext[rx])
+      let in_ea_dark = is_ea && !in_hair && dist_r > 1.06 && o_lum < scl_dark_thr
+      let top_rim_dark = is_ea && !in_hair && fy <= u_ext[rx] + top_rim_depth && dist_r > 0.86 && o_lum < dark_rim_thr && o_sat < 28.0
+      let ea_dark_a = clamp_d((scl_dark_thr - o_lum) / 36.0, 0.0, 1.0)
+
+      let mut ua = 0.0
+      if valid_r && fy <= mid_y + 3.0 && fy >= u_ext[rx] - lash_h_up {
+        let hf = clamp_d((fx - (xa.to_double() - h_pad)) / 6.0, 0.0, 1.0) *
+        clamp_d(((xb.to_double() + h_pad) - fx) / 6.0, 0.0, 1.0)
+        ua = clamp_d((dark_diff - 26.0) / 42.0, 0.0, 1.0) * hf
+      }
+      if (in_ea_dark || top_rim_dark) && fy <= mid_y + 2.5 && ea_dark_a > ua {
+        ua = ea_dark_a
+      }
+      up_alpha[idx] = ua
+
+      let mut la = 0.0
+      if valid_r && fy > mid_y + 1.0 && fy <= l_ext[rx] + 16.0 && fx >= (xa - 12).to_double() && fx <= (xb + 12).to_double() {
+        la = clamp_d((dark_diff - 10.0) / 50.0, 0.0, 1.0)
+      }
+      if in_ea_dark && fy > mid_y + 1.5 && ea_dark_a > la { la = ea_dark_a }
+      lo_alpha[idx] = la
+      rx = rx + 1
+    }
+    ry = ry + 1
+  }
+
+  let up_m1 = cv::Mask::new(rw, rh)
+  let mut p = 0
+  while p < rw * rh { if up_alpha[p] > 0.12 { up_m1.data[p] = b'\x01' }; p = p + 1 }
+  let keep_u = cv::dilate_rect(cv::keep_components_min_area(up_m1, 12), 5, 5)
+  let core_rs : Array[Double] = []
+  let core_gs : Array[Double] = []
+  let core_bs : Array[Double] = []
+  p = 0
+  while p < rw * rh {
+    if keep_u.data[p] == b'\x00' { up_alpha[p] = 0.0 }
+    if up_alpha[p] > 0.65 {
+      let rx = p % rw
+      let ry2 = p / rw
+      let gsp = ((ry0 + ry2) * w + (rx0 + rx)) * 4
+      core_rs.push(orig_up.data[gsp].to_int().to_double())
+      core_gs.push(orig_up.data[gsp + 1].to_int().to_double())
+      core_bs.push(orig_up.data[gsp + 2].to_int().to_double())
+    }
+    p = p + 1
+  }
+  let ld_r = if core_rs.length() > 16 { cv::percentile_f64(core_rs, 20.0) } else { 42.0 }
+  let ld_g = if core_gs.length() > 16 { cv::percentile_f64(core_gs, 20.0) } else { 36.0 }
+  let ld_b = if core_bs.length() > 16 { cv::percentile_f64(core_bs, 20.0) } else { 36.0 }
+
+  let upper_lash_full = codec::Image::new(w, h)
+  let lower_lash_full = codec::Image::new(w, h)
+  ry = 0
+  while ry < rh {
+    let fy = (ry0 + ry).to_double()
+    let mut rx = 0
+    while rx < rw {
+      let fx = (rx0 + rx).to_double()
+      let idx = ry * rw + rx
+      let gsp = ((ry0 + ry) * w + (rx0 + rx)) * 4
+      let or_ = orig_up.data[gsp].to_int().to_double()
+      let og = orig_up.data[gsp + 1].to_int().to_double()
+      let ob = orig_up.data[gsp + 2].to_int().to_double()
+      let mut ua = up_alpha[idx]
+      let mut ur = if ua < 0.7 { or_ * 0.65 + ld_r * 0.35 } else { or_ }
+      let mut ug = if ua < 0.7 { og * 0.65 + ld_g * 0.35 } else { og }
+      let mut ub = if ua < 0.7 { ob * 0.65 + ld_b * 0.35 } else { ob }
+      match uplash_psd {
+        Some(ps) => {
+          if hair_dil.data[idx] != b'\x00' {
+            let dist_r = (((fx - (x0.to_double() + px_l)) / rx_i) * ((fx - (x0.to_double() + px_l)) / rx_i) +
+              ((fy - (y0.to_double() + py_l)) / ry_i) * ((fy - (y0.to_double() + py_l)) / ry_i)).sqrt()
+            let psa = ps.data[gsp + 3].to_int().to_double() / 255.0
+            let psr = ps.data[gsp].to_int().to_double()
+            let psg = ps.data[gsp + 1].to_int().to_double()
+            let psb = ps.data[gsp + 2].to_int().to_double()
+            if dist_r > 1.06 && psa > 0.08 && (psr + psg + psb) / 3.0 < 130.0 && (psr - psb) < 34.0 && psa > ua {
+              ua = psa; ur = psr; ug = psg; ub = psb
+            }
+          }
+        }
+        None => ()
+      }
+      if ua > 0.002 {
+        upper_lash_full.set_rgba(rx0 + rx, ry0 + ry, ur.to_int(), ug.to_int(), ub.to_int(), (ua * 255.0).to_int())
+      }
+      let la = lo_alpha[idx]
+      if la > 0.002 {
+        let lr = if la < 0.7 { or_ * 0.65 + ld_r * 0.35 } else { or_ }
+        let lg = if la < 0.7 { og * 0.65 + ld_g * 0.35 } else { og }
+        let lb = if la < 0.7 { ob * 0.65 + ld_b * 0.35 } else { ob }
+        lower_lash_full.set_rgba(rx0 + rx, ry0 + ry, lr.to_int(), lg.to_int(), lb.to_int(), (la * 255.0).to_int())
+      }
+      rx = rx + 1
+    }
+    ry = ry + 1
+  }
+
+  // Smooth upper lid skin cover layer.
+  let lid_top = { let v = ch.to_double() * 0.30; if v > 14.0 { v } else { 14.0 } }
+  let lid_skin_full = codec::Image::new(w, h)
+  let cheek_rs : Array[Double] = []
+  let cheek_gs : Array[Double] = []
+  let cheek_bs : Array[Double] = []
+  let cheek_h = { let v = ch.to_double() * 0.55; if v > 24.0 { v } else { 24.0 } }
+  ry = 0
+  while ry < rh {
+    let fy = (ry0 + ry).to_double()
+    let mut rx = 0
+    while rx < rw {
+      let fx = (rx0 + rx).to_double()
+      let idx = ry * rw + rx
+      if face_r.data[idx] != b'\x00' && hair_r.data[idx] == b'\x00' &&
+      fx >= xa.to_double() && fx <= xb.to_double() &&
+      fy >= l_ext[rx] + 6.0 && fy <= l_ext[rx] + cheek_h {
+        let gsp = ((ry0 + ry) * w + (rx0 + rx)) * 4
+        cheek_rs.push(face_up.data[gsp].to_int().to_double())
+        cheek_gs.push(face_up.data[gsp + 1].to_int().to_double())
+        cheek_bs.push(face_up.data[gsp + 2].to_int().to_double())
+      }
+      rx = rx + 1
+    }
+    ry = ry + 1
+  }
+  let med_r = if cheek_rs.length() >= 20 { cv::median_f64(cheek_rs) } else { 240.0 }
+  let med_g = if cheek_gs.length() >= 20 { cv::median_f64(cheek_gs) } else { 215.0 }
+  let med_b = if cheek_bs.length() >= 20 { cv::median_f64(cheek_bs) } else { 200.0 }
+
+  ry = 0
+  while ry < rh {
+    let fy = (ry0 + ry).to_double()
+    let mut rx = 0
+    while rx < rw {
+      let fx = (rx0 + rx).to_double()
+      let idx = ry * rw + rx
+      if face_r.data[idx] != b'\x00' &&
+      fy >= u_ext[rx] - lid_top && fy <= u_ext[rx] + 5.0 &&
+      fx >= (xa - 5).to_double() && fx <= (xb + 5).to_double() {
+        let t_top = clamp_d((fy - (u_ext[rx] - lid_top)) / 7.0, 0.0, 1.0)
+        let t_bot = clamp_d(((u_ext[rx] + 5.0) - fy) / 4.0, 0.0, 1.0)
+        let t_x = clamp_d((fx - (xa - 5).to_double()) / 6.0, 0.0, 1.0) *
+        clamp_d(((xb + 5).to_double() - fx) / 6.0, 0.0, 1.0)
+        let ls_a = t_top * t_bot * t_x
+        if ls_a > 0.004 {
+          let sh = 1.0 - 0.03 * clamp_d(1.0 - (fy - u_ext[rx]).abs() / 4.5, 0.0, 1.0)
+          let gsp = ((ry0 + ry) * w + (rx0 + rx)) * 4
+          let fr = face_up.data[gsp].to_int().to_double()
+          let fg = face_up.data[gsp + 1].to_int().to_double()
+          let fb = face_up.data[gsp + 2].to_int().to_double()
+          let rr = (fr * 0.55 + med_r * 0.45) * sh
+          let rg = (fg * 0.55 + med_g * 0.45) * sh
+          let rb = (fb * 0.55 + med_b * 0.45) * sh
+          lid_skin_full.set_rgba(rx0 + rx, ry0 + ry, rr.to_int(), rg.to_int(), rb.to_int(), (ls_a * 255.0).to_int())
+        }
+      }
+      rx = rx + 1
+    }
+    ry = ry + 1
+  }
+
+  let u_j : Array[json::Json] = []
+  let l_j : Array[json::Json] = []
+  k = 0
+  while k < u_sm.length() {
+    u_j.push(json::Json::float(round2(u_sm[k])))
+    l_j.push(json::Json::float(round2(l_sm[k])))
+    k = k + 1
+  }
+  let ix_abs = round2(x0.to_double() + px_l)
+  let iy_abs = round2(y0.to_double() + py_l)
+  let curve = json::Json::obj([
+    ("xa", json::Json::int(xa.to_int64())),
+    ("xb", json::Json::int(xb.to_int64())),
+    ("visXa", json::Json::int(vis_xa.to_int64())),
+    ("visXb", json::Json::int(vis_xb.to_int64())),
+    ("U", json::Json::arr(u_j)),
+    ("L", json::Json::arr(l_j)),
+    ("iris", json::Json::arr([json::Json::float(ix_abs), json::Json::float(iy_abs)])),
+  ])
+  EyeExtractResult::{
+    sclera: sclera_full,
+    iris: iris_full,
+    lid_skin: lid_skin_full,
+    upper_lash: upper_lash_full,
+    lower_lash: lower_lash_full,
+    curve: curve,
+    iris_x: ix_abs,
+    iris_y: iy_abs,
+  }
+}

@@ -1,0 +1,555 @@
+import "base64"
+import "codec"
+import "cv"
+import "json"
+
+pub fn rig_art_rules() -> Array[(String, String)] {
+  [
+    ("Hands and anything they hold stay fully in front of the body and clear of the skirt or coat; nothing held is tucked behind clothing.",
+      "A book held behind the skirt was cut flush along the skirt edge; when the arm swung, half a book showed."),
+    ("Pendants, brooches and knots have clear gaps or a contrasting outline against the cloth or skin behind them; no skin showing between the parts of a pendant.",
+      "A chest pendant was cut with a strip of skin inside it, which then swung with the pendant."),
+    ("Hair strands do not lie over the arms or cross in front of the shoulders and chest; long hair falls behind the shoulders or clearly beside the arms.",
+      "Hair crossing arms and collars tangles layer separation and leaves hair stuck to clothes."),
+    ("Side locks beside the face have a clean outer outline with background (not other hair) right next to them.",
+      "Outline strokes of side locks were copied into the back hair and showed as a dashed line when the lock swung."),
+    ("Arms are relaxed with a slight bend or a hand on the hip; not both arms hanging straight and stiff.",
+      "Straight hanging arms swinging on their own read as a marionette."),
+    ("No lace, mesh, sheer or semi-transparent fabric, and no fine chains crossing skin.",
+      "See-through fabric and thin chains cannot be separated from what is behind them."),
+    ("Stylized anime rendering (cel or painted 2D); not semi-realistic or photographic skin and faces.",
+      "Semi-realistic faces showed every seam: neck lines, eyelid edges and skin gradients broke when moving."),
+    ("Upper body or 3/4 portrait, facing front or slightly turned, eyes and closed mouth fully visible, transparent background.",
+      "Hands, collars or props over the face block the eye and mouth rigs; on a white background, white cloth and pale hair cannot be told apart from the background when cutting out."),
+  ]
+}
+
+pub fn audit_checklist() -> String {
+  let rules = rig_art_rules()
+  let sb = StringBuilder::with_capacity(1024)
+  let mut i = 0
+  while i < rules.length() {
+    let (r, w) = rules[i]
+    if i > 0 { sb.write_string("\n") }
+    sb.write_string("   - " + r + " (Why: " + w + ")")
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+pub fn codex_prompt_suffix() -> String {
+  let rules = rig_art_rules()
+  let sb = StringBuilder::with_capacity(1024)
+  sb.write_string("\n\nThis portrait will be split into layers and rigged as a Live2D-style model. Follow these constraints:\n")
+  let mut i = 0
+  while i < rules.length() {
+    let (r, _) = rules[i]
+    if i > 0 { sb.write_string("\n") }
+    sb.write_string("- " + r)
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+fn art_audit_schema_str() -> String {
+  #|{"type":"object","additionalProperties":false,"required":["pass","art_quality_score","pose_naturalness_score","riggability_score","recommended_mouth_mood","issues","summary"],"properties":{"pass":{"type":"boolean"},"art_quality_score":{"type":"number","minimum":1,"maximum":10},"pose_naturalness_score":{"type":"number","minimum":1,"maximum":10},"riggability_score":{"type":"number","minimum":1,"maximum":10},"recommended_mouth_mood":{"type":"string","enum":["stoic","warm","cheerful"]},"issues":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","category","description"],"properties":{"severity":{"type":"string","enum":["blocker","major","minor"]},"category":{"type":"string","enum":["art_quality","stiff_pose","occlusion","cutout_halo","framing","anatomy"]},"description":{"type":"string"}}}},"summary":{"type":"string"}}}
+}
+
+fn rig_audit_schema_str() -> String {
+  #|{"type":"object","additionalProperties":false,"required":["pass","overall_score","scores","defects","summary"],"properties":{"pass":{"type":"boolean"},"overall_score":{"type":"number","minimum":1,"maximum":10},"scores":{"type":"object","additionalProperties":false,"required":["silhouette_fidelity","hair_motion","cape_and_limbs","mouth_progression","face_and_eyes"],"properties":{"silhouette_fidelity":{"type":"number","minimum":1,"maximum":10},"hair_motion":{"type":"number","minimum":1,"maximum":10},"cape_and_limbs":{"type":"number","minimum":1,"maximum":10},"mouth_progression":{"type":"number","minimum":1,"maximum":10},"face_and_eyes":{"type":"number","minimum":1,"maximum":10}}},"defects":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["area","severity","panel","description","auto_action"],"properties":{"area":{"type":"string","enum":["mouth","hair","cape","limbs","face","silhouette"]},"severity":{"type":"string","enum":["blocker","major","minor"]},"panel":{"type":"string"},"description":{"type":"string"},"auto_action":{"type":"string","enum":["regen_open_mouth","regen_back_hair","regen_back_cape","rebuild","reject_art","none"]}}}},"summary":{"type":"string"}}}
+}
+
+fn overlay_audit_schema_str() -> String {
+  #|{"type":"object","additionalProperties":false,"required":["pass","claims","new_verifier_misses","summary"],"properties":{"pass":{"type":"boolean"},"claims":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["rule_id","crop_id","verdict","evidence"],"properties":{"rule_id":{"type":"string"},"crop_id":{"type":"string"},"verdict":{"type":"string","enum":["pass","fail","na"]},"evidence":{"type":"string"}}}},"new_verifier_misses":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["crop_id","severity","description","suggested_gate"],"properties":{"crop_id":{"type":"string"},"severity":{"type":"string","enum":["blocker","major","minor"]},"description":{"type":"string"},"suggested_gate":{"type":"string"}}}},"summary":{"type":"string"}}}
+}
+
+fn has_tool(world : World, bin : String) -> Bool {
+  match proc_exec_capture(world, ["which", bin]) {
+    Ok(s) => s.trim().length() > 0
+    Err(_) => false
+  }
+}
+
+fn resolve_provider(world : World, provider : String) -> Result[String, String] {
+  if provider != "auto" {
+    return Ok(provider)
+  }
+  match env_get(world, "GEMINI_API_KEY") {
+    Some(s) => if s.trim().length() > 0 { return Ok("gemini") }
+    None => ()
+  }
+  match env_get(world, "OPENAI_API_KEY") {
+    Some(s) => if s.trim().length() > 0 { return Ok("openai") }
+    None => ()
+  }
+  if has_tool(world, "codex") { return Ok("codex") }
+  if has_tool(world, "claude") { return Ok("claude") }
+  if has_tool(world, "agy") { return Ok("agy") }
+  Err("no multimodal critic provider available (need GEMINI_API_KEY, OPENAI_API_KEY, or logged-in codex/claude/agy)")
+}
+
+fn prepare_vlm_images(
+  world : World,
+  imgs : Array[String],
+  tmp_dir : String,
+) -> Array[String] {
+  let out : Array[String] = []
+  let mut i = 0
+  while i < imgs.length() {
+    let p = imgs[i]
+    let sz = fs_size(world, p)
+    if sz > 520000L {
+      match codec::read_image(world, p) {
+        Ok(im) => {
+          let mx = if im.width > im.height { im.width } else { im.height }
+          let resized = if mx > 1280 {
+            let nw = im.width * 1280 / mx
+            let nh = im.height * 1280 / mx
+            cv::resize_lanczos(im, if nw > 1 { nw } else { 1 }, if nh > 1 { nh } else { 1 })
+          } else {
+            im
+          }
+          let dst = tmp_dir + "/img_" + i.to_string() + ".png"
+          match codec::write_png(world, dst, resized) {
+            Ok(_) => out.push(dst)
+            Err(_) => out.push(p)
+          }
+        }
+        Err(_) => out.push(p)
+      }
+    } else {
+      out.push(p)
+    }
+    i = i + 1
+  }
+  out
+}
+
+fn extract_cli_json(stdout : String) -> Result[json::Json, String] {
+  let trimmed = stdout.trim()
+  let doc = match json::parse(trimmed) {
+    Ok(v) => v
+    Err(e) => return Err("critic JSON parse failed: " + e.message)
+  }
+  match doc.get("structured_output") {
+    Some(so) => if so.as_obj().is_some() { return Ok(so) }
+    None => ()
+  }
+  match doc.get_str("result") {
+    Some(r) => {
+      let mut t = r.trim()
+      if t.starts_with("```") {
+        let nl = t.index_of("\n")
+        if nl >= 0 { t = t.slice(nl + 1, t.length()) }
+        if t.ends_with("```") { t = t.slice(0, t.length() - 3) }
+        t = t.trim()
+      }
+      match json::parse(t) {
+        Ok(v) => return Ok(v)
+        Err(_) => ()
+      }
+    }
+    None => ()
+  }
+  Ok(doc)
+}
+
+fn run_vlm(
+  world : World,
+  provider : String,
+  prompt : String,
+  image_paths : Array[String],
+  schema_str : String,
+  effort : String,
+) -> Result[json::Json, String] {
+  let prov = match resolve_provider(world, provider) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let ts = clock_now_ms(world)
+  let tmp_dir = "/tmp/live2d_vlm_" + ts.to_string()
+  let _ = fs_mkdir_p(world, tmp_dir)
+  let imgs = prepare_vlm_images(world, image_paths, tmp_dir)
+
+  if prov == "codex" {
+    let schema_p = tmp_dir + "/schema.json"
+    let out_p = tmp_dir + "/out.json"
+    let prompt_p = tmp_dir + "/prompt.txt"
+    let _ = fs_write(world, schema_p, schema_str)
+    let _ = fs_write(world, prompt_p, prompt)
+    let eff = if effort.length() > 0 { effort } else { env_get(world, "CODEX_REASONING_EFFORT").unwrap_or("medium") }
+    let sh_sb = StringBuilder::with_capacity(512)
+    sh_sb.write_string("codex exec --ephemeral --sandbox read-only --skip-git-repo-check -c project_doc_max_bytes=0 -c model_reasoning_effort=")
+    sh_sb.write_string(eff)
+    sh_sb.write_string(" --output-schema '")
+    sh_sb.write_string(schema_p)
+    sh_sb.write_string("' -o '")
+    sh_sb.write_string(out_p)
+    sh_sb.write_string("'")
+    match env_get(world, "CODEX_CRITIC_MODEL") {
+      Some(m) => if m.length() > 0 { sh_sb.write_string(" -m '" + m + "'") }
+      None => ()
+    }
+    let mut i = 0
+    while i < imgs.length() {
+      sh_sb.write_string(" -i '" + imgs[i] + "'")
+      i = i + 1
+    }
+    sh_sb.write_string(" - < '" + prompt_p + "'")
+    match proc_exec_capture(world, ["sh", "-c", sh_sb.to_string()]) {
+      Ok(_) => ()
+      Err(e) => return Err("codex critic failed: " + e)
+    }
+    let raw = match fs_read(world, out_p) {
+      Ok(v) => v
+      Err(e) => return Err("codex produced no output: " + e)
+    }
+    match json::parse(raw.trim()) {
+      Ok(v) => Ok(v)
+      Err(e) => Err("codex JSON parse failed: " + e.message)
+    }
+  } else if prov == "claude" {
+    let model = env_get(world, "CLAUDE_CRITIC_MODEL").unwrap_or("claude-opus-5-5")
+    let raw_eff = if effort.length() > 0 { effort } else { "high" }
+    let eff = if raw_eff == "xhigh" { "max" } else { raw_eff }
+    let sb = StringBuilder::with_capacity(prompt.length() + 512)
+    sb.write_string("Read each image file below directly using your vision capability before answering:\n")
+    let mut i = 0
+    while i < imgs.length() {
+      sb.write_string("- Image " + (i + 1).to_string() + ": " + imgs[i] + "\n")
+      i = i + 1
+    }
+    sb.write_string("\n" + prompt)
+    let argv = [
+      "claude", "-p", "--model", model, "--effort", eff,
+      "--no-session-persistence", "--output-format", "json",
+      "--json-schema", schema_str, "--allowedTools", "Read",
+      "--add-dir", tmp_dir, "--", sb.to_string(),
+    ]
+    match proc_exec_capture(world, argv) {
+      Ok(out) => extract_cli_json(out)
+      Err(e) => Err("claude critic failed: " + e)
+    }
+  } else if prov == "agy" {
+    let model = env_get(world, "AGY_CRITIC_MODEL").unwrap_or("gemini-4-neon")
+    let eff = if effort.length() > 0 { effort } else { "high" }
+    let sb = StringBuilder::with_capacity(prompt.length() + 512)
+    sb.write_string("Read each image file below directly using your read_file vision tool before answering:\n")
+    let mut i = 0
+    while i < imgs.length() {
+      sb.write_string("- Image " + (i + 1).to_string() + ": " + imgs[i] + "\n")
+      i = i + 1
+    }
+    sb.write_string("\n" + prompt)
+    let argv = [
+      "agy", "-p", "--model", model, "--effort", eff,
+      "--output-format", "json", "--json-schema", schema_str, sb.to_string(),
+    ]
+    match proc_exec_capture(world, argv) {
+      Ok(out) => extract_cli_json(out)
+      Err(e) => Err("agy critic failed: " + e)
+    }
+  } else if prov == "gemini" {
+    let api_key = env_get(world, "GEMINI_API_KEY").unwrap_or("").trim()
+    let model = env_get(world, "GEMINI_CRITIC_MODEL").unwrap_or("gemini-2.5-flash")
+    let url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"
+    let parts : Array[json::Json] = [json::Json::obj([("text", json::Json::str(prompt))])]
+    let mut i = 0
+    while i < imgs.length() {
+      let p = imgs[i]
+      let mime = if p.ends_with(".jpg") || p.ends_with(".jpeg") { "image/jpeg" } else { "image/png" }
+      match fs_read_bytes(world, p) {
+        Ok(raw) => {
+          let b64 = base64::encode(raw)
+          parts.push(json::Json::obj([
+            ("inlineData", json::Json::obj([("mimeType", json::Json::str(mime)), ("data", json::Json::str(b64))])),
+          ]))
+        }
+        Err(e) => return Err("read image failed: " + e)
+      }
+      i = i + 1
+    }
+    let schema_j = json::parse(schema_str).unwrap_or(json::Json::obj([]))
+    let req_j = json::Json::obj([
+      ("contents", json::Json::arr([json::Json::obj([("parts", json::Json::arr(parts))])])),
+      ("generationConfig", json::Json::obj([
+        ("responseMimeType", json::Json::str("application/json")),
+        ("responseSchema", schema_j),
+        ("temperature", json::Json::float(0.1)),
+      ])),
+    ])
+    let req_p = tmp_dir + "/req.json"
+    let _ = fs_write(world, req_p, json::stringify(req_j).unwrap_or("{}"))
+    let resp = match proc_exec_capture(world, [
+      "curl", "-sS", "--max-time", "180", "-X", "POST", url,
+      "-H", "Content-Type: application/json",
+      "-H", "x-goog-api-key: " + api_key,
+      "--data-binary", "@" + req_p,
+    ]) {
+      Ok(v) => v
+      Err(e) => return Err("gemini curl failed: " + e)
+    }
+    let doc = match json::parse(resp) {
+      Ok(v) => v
+      Err(e) => return Err("gemini response parse failed: " + e.message)
+    }
+    let txt = match doc.pointer("/candidates/0/content/parts/0/text") {
+      Ok(Some(v)) => v.as_str().unwrap_or("")
+      _ => return Err("unexpected gemini response")
+    }
+    match json::parse(txt) {
+      Ok(v) => Ok(v)
+      Err(e) => Err("gemini inner JSON parse failed: " + e.message)
+    }
+  } else if prov == "openai" {
+    let api_key = env_get(world, "OPENAI_API_KEY").unwrap_or("").trim()
+    let model = env_get(world, "OPENAI_CRITIC_MODEL").unwrap_or("gpt-4o")
+    let content : Array[json::Json] = [json::Json::obj([("type", json::Json::str("text")), ("text", json::Json::str(prompt))])]
+    let mut i = 0
+    while i < imgs.length() {
+      let p = imgs[i]
+      let mime = if p.ends_with(".jpg") || p.ends_with(".jpeg") { "image/jpeg" } else { "image/png" }
+      match fs_read_bytes(world, p) {
+        Ok(raw) => {
+          let url = "data:" + mime + ";base64," + base64::encode(raw)
+          content.push(json::Json::obj([
+            ("type", json::Json::str("image_url")),
+            ("image_url", json::Json::obj([("url", json::Json::str(url)), ("detail", json::Json::str("high"))])),
+          ]))
+        }
+        Err(e) => return Err("read image failed: " + e)
+      }
+      i = i + 1
+    }
+    let schema_j = json::parse(schema_str).unwrap_or(json::Json::obj([]))
+    let req_j = json::Json::obj([
+      ("model", json::Json::str(model)),
+      ("temperature", json::Json::float(0.1)),
+      ("messages", json::Json::arr([json::Json::obj([("role", json::Json::str("user")), ("content", json::Json::arr(content))])])),
+      ("response_format", json::Json::obj([
+        ("type", json::Json::str("json_schema")),
+        ("json_schema", json::Json::obj([("name", json::Json::str("audit_result")), ("strict", json::Json::bool(true)), ("schema", schema_j)])),
+      ])),
+    ])
+    let req_p = tmp_dir + "/req.json"
+    let _ = fs_write(world, req_p, json::stringify(req_j).unwrap_or("{}"))
+    let resp = match proc_exec_capture(world, [
+      "curl", "-sS", "--max-time", "180", "-X", "POST",
+      "https://api.openai.com/v1/chat/completions",
+      "-H", "Content-Type: application/json",
+      "-H", "Authorization: Bearer " + api_key,
+      "--data-binary", "@" + req_p,
+    ]) {
+      Ok(v) => v
+      Err(e) => return Err("openai curl failed: " + e)
+    }
+    let doc = match json::parse(resp) {
+      Ok(v) => v
+      Err(e) => return Err("openai response parse failed: " + e.message)
+    }
+    let txt = match doc.pointer("/choices/0/message/content") {
+      Ok(Some(v)) => v.as_str().unwrap_or("")
+      _ => return Err("unexpected openai response")
+    }
+    match json::parse(txt) {
+      Ok(v) => Ok(v)
+      Err(e) => Err("openai inner JSON parse failed: " + e.message)
+    }
+  } else {
+    Err("unsupported provider: " + prov)
+  }
+}
+
+pub fn audit_input_artwork(
+  world : World,
+  image_path : String,
+  provider : String,
+  effort : String,
+) -> Result[json::Json, String] {
+  let prompt = "You are an uncompromising AAA Game Character Art Director & Senior Live2D Rigging Supervisor. " +
+  "Do NOT run any tools or commands; inspect the attached character portrait image directly and return ONLY valid JSON matching the schema.\n\n" +
+  "Evaluate art_quality_score (1-10), pose_naturalness_score (1-10), riggability_score (1-10), recommended_mouth_mood (stoic|warm|cheerful).\n" +
+  "Check every known pipeline limit; any clear violation is a `major` issue:\n" +
+  audit_checklist() +
+  "\nSet pass=true ONLY if art_quality_score >= 7.5, pose_naturalness_score >= 6.0, riggability_score >= 7.0, and zero blocker/major issues."
+  let res = match run_vlm(world, provider, prompt, [image_path], art_audit_schema_str(), effort) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let mut has_bad = false
+  match res.get_array("issues") {
+    Some(arr) => {
+      let mut i = 0
+      while i < arr.length() {
+        let sev = arr[i].get_str("severity").unwrap_or("")
+        if sev == "blocker" || sev == "major" { has_bad = true }
+        i = i + 1
+      }
+    }
+    None => ()
+  }
+  let strict = res.get_bool("pass").unwrap_or(false) &&
+  res.get_f64("art_quality_score").unwrap_or(0.0) >= 7.5 &&
+  res.get_f64("pose_naturalness_score").unwrap_or(0.0) >= 6.0 &&
+  res.get_f64("riggability_score").unwrap_or(0.0) >= 7.0 &&
+  !has_bad
+  match res.set_field("strict_pass", json::Json::bool(strict)) {
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn audit_live_rig(
+  world : World,
+  char_id : String,
+  orig_vs_rest : String,
+  dynamic_stress : String,
+  mouth_prog : String,
+  provider : String,
+  effort : String,
+) -> Result[json::Json, String] {
+  let imgs = [orig_vs_rest, dynamic_stress, mouth_prog]
+  let prompt = "You are an unforgiving AAA Live2D Art Director & QA Lead inspecting character `" + char_id +
+  "` BEFORE release. Do NOT run any shell commands or tools — inspect the 3 attached audit sheets directly and return ONLY strict JSON matching the schema.\n" +
+  "1. orig_vs_rest: Left=Original Artwork, Right=Live WebGPU Rest Render.\n" +
+  "2. dynamic_stress: 6 panels under motion (Rest, Turn L/R, Fast Whip, Upper Crop, Lower Seam Crop).\n" +
+  "3. mouth_progression: 6 tight 1:1 face crops across speech onset [0.00, 0.14, 0.28, 0.48, 0.78, Smile].\n" +
+  "Flag double-mouth ghosting, foreign garment color bleed, cape notches, detached sleeves, neck spikes, blurry eyelashes, or chin boxes.\n" +
+  "Set pass=true ONLY if overall_score >= 7.5, every sub-score >= 7, and ZERO blocker/major defects exist."
+  let res = match run_vlm(world, provider, prompt, imgs, rig_audit_schema_str(), effort) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let mut min_sub = 10.0
+  match res.get_obj("scores") {
+    Some(obj) => {
+      let es = obj.entries()
+      if es.length() == 0 { min_sub = 0.0 }
+      let mut i = 0
+      while i < es.length() {
+        let (_, v) = es[i]
+        let f = v.as_f64().unwrap_or(0.0)
+        if f < min_sub { min_sub = f }
+        i = i + 1
+      }
+    }
+    None => min_sub = 0.0
+  }
+  let mut has_bad = false
+  match res.get_array("defects") {
+    Some(arr) => {
+      let mut i = 0
+      while i < arr.length() {
+        let sev = arr[i].get_str("severity").unwrap_or("")
+        if sev == "blocker" || sev == "major" { has_bad = true }
+        i = i + 1
+      }
+    }
+    None => ()
+  }
+  let strict = res.get_bool("pass").unwrap_or(false) &&
+  res.get_f64("overall_score").unwrap_or(0.0) >= 7.5 &&
+  min_sub >= 7.0 &&
+  !has_bad
+  match res.set_field("strict_pass", json::Json::bool(strict)) {
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn audit_localized_overlay(
+  world : World,
+  char_id : String,
+  crop_dir : String,
+  rubric_path : String,
+  misses_path : String,
+  provider : String,
+  effort : String,
+) -> Result[json::Json, String] {
+  let rub_txt = match fs_read(world, rubric_path) {
+    Ok(v) => v
+    Err(e) => return Err("read rubric failed: " + e)
+  }
+  let rub = match json::parse(rub_txt) {
+    Ok(v) => v
+    Err(e) => return Err("parse rubric failed: " + e.message)
+  }
+  let imgs : Array[String] = []
+  let lines = StringBuilder::with_capacity(2048)
+  let crops = rub.get_array("crops").unwrap_or([])
+  let mut idx = 1
+  let mut ci = 0
+  while ci < crops.length() {
+    let crop = crops[ci]
+    let cid_c = crop.get_str("id").unwrap_or("")
+    let p = crop_dir + "/" + char_id + "_" + cid_c + ".png"
+    if fs_exists(world, p) {
+      imgs.push(p)
+      let label = crop.get_str("label").unwrap_or(cid_c)
+      lines.write_string("Image " + idx.to_string() + " (`" + cid_c + "` — " + label + "):\n")
+      let rules = crop.get_array("rules").unwrap_or([])
+      let mut ri = 0
+      while ri < rules.length() {
+        let r = rules[ri]
+        lines.write_string("  - [" + r.get_str("id").unwrap_or("") + "] " + r.get_str("claim").unwrap_or("") + "\n")
+        ri = ri + 1
+      }
+      idx = idx + 1
+    }
+    ci = ci + 1
+  }
+  if imgs.length() == 0 {
+    return Err("no localized 1:1 overlay crops found in " + crop_dir)
+  }
+  let prompt = "You are a ruthless Live2D rigging & layer-integrity inspector auditing `" + char_id +
+  "` via 1:1 zoomed crops. Inspect ONLY the actual pixels in each crop and grade EVERY listed rule_id strictly (pass|fail|na).\n\n" +
+  lines.to_string() +
+  "\nSet pass=true ONLY if ZERO rules are fail and ZERO blocker/major misses exist."
+  let res = match run_vlm(world, provider, prompt, imgs, overlay_audit_schema_str(), effort) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let mut has_fail = false
+  match res.get_array("claims") {
+    Some(arr) => {
+      let mut i = 0
+      while i < arr.length() {
+        if arr[i].get_str("verdict").unwrap_or("") == "fail" { has_fail = true }
+        i = i + 1
+      }
+    }
+    None => ()
+  }
+  let mut has_bad = false
+  match res.get_array("new_verifier_misses") {
+    Some(arr) => {
+      let mut i = 0
+      while i < arr.length() {
+        let m = arr[i]
+        let sev = m.get_str("severity").unwrap_or("")
+        if sev == "blocker" || sev == "major" {
+          has_bad = true
+          let rec = json::Json::obj([
+            ("ts_ms", json::Json::int(clock_now_ms(world))),
+            ("char", json::Json::str(char_id)),
+            ("source", json::Json::str("vlm_overlay_critic")),
+            ("area", json::Json::str(m.get_str("crop_id").unwrap_or(""))),
+            ("defect", json::Json::str(m.get_str("description").unwrap_or(""))),
+            ("suggested_gate", json::Json::str(m.get_str("suggested_gate").unwrap_or(""))),
+          ])
+          match json::stringify(rec) {
+            Ok(line) => { let _ = fs_append(world, misses_path, line + "\n") }
+            Err(_) => ()
+          }
+        }
+        i = i + 1
+      }
+    }
+    None => ()
+  }
+  let strict = res.get_bool("pass").unwrap_or(false) && !has_fail && !has_bad
+  match res.set_field("strict_pass", json::Json::bool(strict)) {
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  }
+}

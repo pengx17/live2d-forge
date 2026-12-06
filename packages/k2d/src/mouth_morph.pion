@@ -1,0 +1,366 @@
+import "base64"
+import "codec"
+import "json"
+
+pub struct MouthCurves {
+  pub xa : Int
+  pub xb : Int
+  pub u0 : Array[Double]
+  pub l0 : Array[Double]
+  pub c0 : Array[Double]
+}
+
+fn clamp_d(v : Double, lo : Double, hi : Double) -> Double {
+  if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn sample_curve(arr : Array[Double], u : Double) -> Double {
+  let n = arr.length()
+  if n == 0 { return 0.0 }
+  if n == 1 { return arr[0] }
+  let t = clamp_d(u, 0.0, 1.0) * (n - 1).to_double()
+  let i0 = t.floor().to_int()
+  let i1 = if i0 + 1 < n { i0 + 1 } else { i0 }
+  let f = t - i0.to_double()
+  arr[i0] * (1.0 - f) + arr[i1] * f
+}
+
+fn b64_f32_le(vals : Array[Double]) -> String {
+  let out = Bytes::new(vals.length() * 4)
+  let mut i = 0
+  while i < vals.length() {
+    let bits = vals[i].to_float().to_bits()
+    let off = i * 4
+    out[off] = (bits & 0xFF).to_byte()
+    out[off + 1] = ((bits >> 8) & 0xFF).to_byte()
+    out[off + 2] = ((bits >> 16) & 0xFF).to_byte()
+    out[off + 3] = ((bits >> 24) & 0xFF).to_byte()
+    i = i + 1
+  }
+  base64::encode(out)
+}
+
+fn b64_u16_le(vals : Array[Int]) -> String {
+  let out = Bytes::new(vals.length() * 2)
+  let mut i = 0
+  while i < vals.length() {
+    let v = vals[i] & 0xFFFF
+    out[i * 2] = (v & 0xFF).to_byte()
+    out[i * 2 + 1] = ((v >> 8) & 0xFF).to_byte()
+    i = i + 1
+  }
+  base64::encode(out)
+}
+
+fn b64_i16_q20(deltas : Array[Double]) -> String {
+  let out = Bytes::new(deltas.length() * 2)
+  let mut i = 0
+  while i < deltas.length() {
+    let q_raw = (deltas[i] * 20.0).round().to_int()
+    let q = if q_raw < -32767 { -32767 } else if q_raw > 32767 { 32767 } else { q_raw }
+    let u = q & 0xFFFF
+    out[i * 2] = (u & 0xFF).to_byte()
+    out[i * 2 + 1] = ((u >> 8) & 0xFF).to_byte()
+    i = i + 1
+  }
+  base64::encode(out)
+}
+
+// Compute deformed vertex position for kind:
+// 0 = cavity (口腔), 1 = lower lip (下唇), 2 = upper lip (上唇), 3 = closed mouth (閉口).
+fn deform_mouth_vertex(
+  x : Double,
+  y : Double,
+  kind : Int,
+  curves : MouthCurves,
+  open_y : Double,
+  form : Double,
+  w_scale : Double,
+  h_scale : Double,
+  shift_x : Double,
+) -> (Double, Double) {
+  let xa = curves.xa.to_double()
+  let xb = curves.xb.to_double()
+  let span = if xb - xa > 4.0 { xb - xa } else { 4.0 }
+  let mx = 0.5 * (xa + xb)
+  let u = clamp_d((x - xa) / span, 0.0, 1.0)
+  let u_val = sample_curve(curves.u0, u)
+  let l_val = sample_curve(curves.l0, u)
+  let c_val = sample_curve(curves.c0, u)
+  let open_h = if l_val - u_val > 2.0 { l_val - u_val } else { 2.0 }
+
+  // Radial Gaussian falloff so outer skin around the lip crop stays locked to face.
+  let dx_n = (x - mx) / (0.65 * span)
+  let dy_n = (y - c_val) / (if open_h * 1.6 > 18.0 { open_h * 1.6 } else { 18.0 })
+  let r2 = dx_n * dx_n + dy_n * dy_n
+  let env = (-0.35 * r2).exp()
+
+  let s_open = open_y * h_scale
+  let eff_w = (1.0 + 0.12 * form - 0.05 * (1.0 - open_y)) * w_scale
+  let nx = mx + (x - mx) * (1.0 + (eff_w - 1.0) * env) + shift_x * env
+
+  let corner_t = (2.0 * u - 1.0) * (2.0 * u - 1.0)
+  let smile_dy = -form * (0.24 * open_h + 2.0) * corner_t * env
+
+  let ny = if kind == 0 {
+    // Cavity: rest texture is fully open (oy=1); collapse toward c_val as oy -> 0.
+    let rel = y - c_val
+    c_val + rel * clamp_d(s_open, 0.02, 1.25) + smile_dy
+  } else if kind == 1 {
+    // Lower lip: rest texture is at l_val (oy=1); pull up to c_val as oy -> 0.
+    let drop_full = l_val - c_val
+    let target_dy = (s_open - 1.0) * drop_full
+    let below_w = clamp_d(1.0 - (y - l_val).abs() / (open_h * 2.2 + 12.0), 0.15, 1.0)
+    y + target_dy * below_w + smile_dy
+  } else if kind == 2 {
+    // Upper lip: rest texture is at u_val (oy=1); pull down to c_val as oy -> 0.
+    let rise_full = u_val - c_val
+    let target_dy = (s_open - 1.0) * rise_full
+    let above_w = clamp_d(1.0 - (y - u_val).abs() / (open_h * 2.2 + 12.0), 0.15, 1.0)
+    y + target_dy * above_w + smile_dy
+  } else {
+    // Closed mouth: rest texture is closed (oy=0); track onset opening cleanly before fade-out.
+    let onset = clamp_d(s_open, 0.0, 0.25)
+    let dy_open = onset * (l_val - c_val) * 0.45
+    y + dy_open * env + smile_dy
+  }
+  (nx, ny)
+}
+
+fn build_single_mouth_mesh(
+  mesh_id : String,
+  tex_name : String,
+  img : codec::Image,
+  kind : Int,
+  curves : MouthCurves,
+  gx : Int,
+  gy : Int,
+) -> Option[(codec::Image, json::Json)] {
+  let (bx0, by0, bx1, by1) = match img.bbox_alpha(4) {
+    Some(b) => b
+    None => return None
+  }
+  let pad = 4
+  let x0 = if bx0 - pad < 0 { 0 } else { bx0 - pad }
+  let y0 = if by0 - pad < 0 { 0 } else { by0 - pad }
+  let x1 = if bx1 + pad > img.width { img.width } else { bx1 + pad }
+  let y1 = if by1 + pad > img.height { img.height } else { by1 + pad }
+  let cw = x1 - x0
+  let ch = y1 - y0
+  if cw < 2 || ch < 2 {
+    return None
+  }
+  let crop = img.crop(x0, y0, x1, y1)
+
+  let nv = gx * gy
+  let rest_xy : Array[Double] = []
+  let uv_xy : Array[Double] = []
+  let mut j = 0
+  while j < gy {
+    let fv = j.to_double() / (gy - 1).to_double()
+    let py = y0.to_double() + fv * (ch - 1).to_double()
+    let mut i = 0
+    while i < gx {
+      let fu = i.to_double() / (gx - 1).to_double()
+      let px = x0.to_double() + fu * (cw - 1).to_double()
+      rest_xy.push(px)
+      rest_xy.push(py)
+      uv_xy.push(fu)
+      uv_xy.push(fv)
+      i = i + 1
+    }
+    j = j + 1
+  }
+
+  let idx : Array[Int] = []
+  j = 0
+  while j < gy - 1 {
+    let mut i = 0
+    while i < gx - 1 {
+      let v00 = j * gx + i
+      let v10 = v00 + 1
+      let v01 = v00 + gx
+      let v11 = v01 + 1
+      idx.push(v00); idx.push(v10); idx.push(v11)
+      idx.push(v00); idx.push(v11); idx.push(v01)
+      i = i + 1
+    }
+    j = j + 1
+  }
+
+  let open_keys = [0.0, 0.05, 0.12, 0.24, 0.42, 0.62, 1.0]
+  let form_keys = [-1.0, 0.0, 1.0]
+  let cells : Array[json::Json] = []
+  let mut oi = 0
+  while oi < open_keys.length() {
+    let oy = open_keys[oi]
+    let mut fi = 0
+    while fi < form_keys.length() {
+      let fm = form_keys[fi]
+      let deltas : Array[Double] = []
+      let mut vi = 0
+      while vi < nv {
+        let rx = rest_xy[vi * 2]
+        let ry = rest_xy[vi * 2 + 1]
+        let (dx_p, dy_p) = deform_mouth_vertex(rx, ry, kind, curves, oy, fm, 1.0, 1.0, 0.0)
+        deltas.push(dx_p - rx)
+        deltas.push(dy_p - ry)
+        vi = vi + 1
+      }
+      cells.push(json::Json::obj([
+        ("c", json::Json::arr([json::Json::int(oi.to_int64()), json::Json::int(fi.to_int64())])),
+        ("d", json::Json::str(b64_i16_q20(deltas))),
+      ]))
+      fi = fi + 1
+    }
+    oi = oi + 1
+  }
+
+  let grid_j = json::Json::obj([
+    ("axes", json::Json::arr([
+      json::Json::obj([
+        ("p", json::Json::str("ParamMouthOpenY")),
+        ("k", json::Json::arr([
+          json::Json::float(0.0), json::Json::float(0.05), json::Json::float(0.12),
+          json::Json::float(0.24), json::Json::float(0.42), json::Json::float(0.62), json::Json::float(1.0),
+        ])),
+      ]),
+      json::Json::obj([
+        ("p", json::Json::str("ParamMouthForm")),
+        ("k", json::Json::arr([json::Json::float(-1.0), json::Json::float(0.0), json::Json::float(1.0)])),
+      ]),
+    ])),
+    ("cells", json::Json::arr(cells)),
+  ])
+
+  // Vowel & expression additive bindings relative to neutral open pose.
+  let bind_specs : Array[(String, Double, Double, Double)] = [
+    ("ParamA", 1.04, 1.10, 0.0),
+    ("ParamI", 1.14, 0.84, 0.0),
+    ("ParamU", 0.78, 0.90, 0.0),
+    ("ParamE", 1.08, 0.94, 0.0),
+    ("ParamO", 0.82, 1.08, 0.0),
+    ("ParamMouthFunnel", 0.80, 1.04, 0.0),
+    ("ParamMouthPuckerWiden", 1.12, 0.92, 0.0),
+    ("ParamMouthX", 1.0, 1.0, 6.0),
+  ]
+  let binds_out : Array[json::Json] = []
+  let mut bi = 0
+  while bi < bind_specs.length() {
+    let (pname, ws, hs, sx) = bind_specs[bi]
+    let d_pos : Array[Double] = []
+    let mut vi = 0
+    while vi < nv {
+      let rx = rest_xy[vi * 2]
+      let ry = rest_xy[vi * 2 + 1]
+      let (bx, by) = deform_mouth_vertex(rx, ry, kind, curves, 0.62, 0.0, 1.0, 1.0, 0.0)
+      let (tx, ty) = deform_mouth_vertex(rx, ry, kind, curves, 0.62, 0.0, ws, hs, sx)
+      d_pos.push(tx - bx)
+      d_pos.push(ty - by)
+      vi = vi + 1
+    }
+    binds_out.push(json::Json::obj([
+      ("p", json::Json::str(pname)),
+      ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0)])),
+      ("n", json::Json::int(0L)),
+      ("d", json::Json::arr([json::Json::null(), json::Json::str(b64_i16_q20(d_pos))])),
+    ]))
+    bi = bi + 1
+  }
+
+  let op_ch = if kind == 0 {
+    json::Json::obj([
+      ("p", json::Json::str("ParamMouthOpenY")),
+      ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.02), json::Json::float(1.0)])),
+      ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
+    ])
+  } else if kind == 1 || kind == 2 {
+    json::Json::obj([
+      ("p", json::Json::str("ParamMouthOpenY")),
+      ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.025), json::Json::float(1.0)])),
+      ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
+    ])
+  } else {
+    json::Json::obj([
+      ("p", json::Json::str("ParamMouthOpenY")),
+      ("k", json::Json::arr([
+        json::Json::float(0.0), json::Json::float(0.025), json::Json::float(0.06),
+        json::Json::float(0.11), json::Json::float(0.17), json::Json::float(1.0),
+      ])),
+      ("v", json::Json::arr([
+        json::Json::float(1.0), json::Json::float(1.0), json::Json::float(0.62),
+        json::Json::float(0.22), json::Json::float(0.0), json::Json::float(0.0),
+      ])),
+    ])
+  }
+
+  let mul_ch = if kind == 0 {
+    json::Json::obj([
+      ("p", json::Json::str("ParamMouthOpenY")),
+      ("k", json::Json::arr([
+        json::Json::float(0.0), json::Json::float(0.05), json::Json::float(0.11),
+        json::Json::float(0.18), json::Json::float(1.0),
+      ])),
+      ("v", json::Json::arr([
+        json::Json::arr([json::Json::float(0.56), json::Json::float(0.52), json::Json::float(0.54)]),
+        json::Json::arr([json::Json::float(0.76), json::Json::float(0.73), json::Json::float(0.75)]),
+        json::Json::arr([json::Json::float(0.94), json::Json::float(0.93), json::Json::float(0.94)]),
+        json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
+        json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
+      ])),
+    ])
+  } else {
+    json::Json::null()
+  }
+
+  let mesh_j = json::Json::obj([
+    ("id", json::Json::str(mesh_id)),
+    ("tex", json::Json::str(tex_name)),
+    ("nv", json::Json::int(nv.to_int64())),
+    ("rest", json::Json::str(b64_f32_le(rest_xy))),
+    ("uv", json::Json::str(b64_f32_le(uv_xy))),
+    ("idx", json::Json::str(b64_u16_le(idx))),
+    ("grid", grid_j),
+    ("bindings", json::Json::arr(binds_out)),
+    ("opacity", json::Json::float(1.0)),
+    ("opCh", op_ch),
+    ("mulCh", mul_ch),
+    ("mul", json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)])),
+  ])
+  Some((crop, mesh_j))
+}
+
+// Synthesize PaintedMorph `p2lMouth` directly from upright PSD mouth layers (zero Java/PSD2Live needed).
+pub fn build_direct_p2l_mouth(
+  cav_up : codec::Image,
+  llip_up : codec::Image,
+  ulip_up : codec::Image,
+  closed_up : codec::Image,
+  curves : MouthCurves,
+) -> (Array[(String, codec::Image)], json::Json) {
+  let specs : Array[(String, String, codec::Image, Int, Int, Int)] = [
+    ("ArtMeshMouth3", "口P2L_0", cav_up, 0, 15, 11),
+    ("ArtMeshMouth2", "口P2L_1", llip_up, 1, 18, 11),
+    ("ArtMeshMouth", "口P2L_2", ulip_up, 2, 18, 11),
+    ("ArtMeshMouthClose", "口P2L_3", closed_up, 3, 22, 14),
+  ]
+  let texs : Array[(String, codec::Image)] = []
+  let meshes : Array[json::Json] = []
+  let mut i = 0
+  while i < specs.length() {
+    let (mid, tnm, im, knd, gx, gy) = specs[i]
+    match build_single_mouth_mesh(mid, tnm, im, knd, curves, gx, gy) {
+      Some((crop, mj)) => {
+        texs.push((tnm, crop))
+        meshes.push(mj)
+      }
+      None => ()
+    }
+    i = i + 1
+  }
+  let p2l_j = json::Json::obj([
+    ("qScale", json::Json::float(0.05)),
+    ("meshes", json::Json::arr(meshes)),
+  ])
+  (texs, p2l_j)
+}

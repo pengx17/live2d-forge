@@ -1,0 +1,109 @@
+import "codec"
+
+pub fn resize_area(img : codec::Image, dst_w : Int, dst_h : Int) -> codec::Image {
+  if img.width == dst_w && img.height == dst_h {
+    return img.clone()
+  }
+  let sw = img.width
+  let sh = img.height
+  if sw == dst_w * 2 && sh == dst_h * 2 {
+    let out = codec::Image::new(dst_w, dst_h)
+    let mut y = 0
+    while y < dst_h {
+      let s0 = (y * 2) * sw * 4
+      let s1 = (y * 2 + 1) * sw * 4
+      let drow = y * dst_w * 4
+      let mut x = 0
+      while x < dst_w {
+        let sx = x * 8
+        let dp = drow + x * 4
+        let mut c = 0
+        while c < 4 {
+          let sum = img.data[s0 + sx + c].to_int() +
+          img.data[s0 + sx + 4 + c].to_int() +
+          img.data[s1 + sx + c].to_int() +
+          img.data[s1 + sx + 4 + c].to_int()
+          out.data[dp + c] = ((sum + 2) >> 2).to_byte()
+          c = c + 1
+        }
+        x = x + 1
+      }
+      y = y + 1
+    }
+    return out
+  }
+  let out = codec::Image::new(dst_w, dst_h)
+  let scale_x = sw.to_double() / dst_w.to_double()
+  let scale_y = sh.to_double() / dst_h.to_double()
+  let mut y = 0
+  while y < dst_h {
+    let sy0 = (y.to_double() * scale_y).floor().to_int()
+    let mut sy1 = ((y + 1).to_double() * scale_y).ceil().to_int()
+    if sy1 <= sy0 { sy1 = sy0 + 1 }
+    if sy1 > sh { sy1 = sh }
+    let mut x = 0
+    while x < dst_w {
+      let sx0 = (x.to_double() * scale_x).floor().to_int()
+      let mut sx1 = ((x + 1).to_double() * scale_x).ceil().to_int()
+      if sx1 <= sx0 { sx1 = sx0 + 1 }
+      if sx1 > sw { sx1 = sw }
+      let mut r = 0
+      let mut g = 0
+      let mut b = 0
+      let mut a = 0
+      let mut cnt = 0
+      let mut sy = sy0
+      while sy < sy1 {
+        let srow = sy * sw * 4
+        let mut sx = sx0
+        while sx < sx1 {
+          let sp = srow + sx * 4
+          r = r + img.data[sp].to_int()
+          g = g + img.data[sp + 1].to_int()
+          b = b + img.data[sp + 2].to_int()
+          a = a + img.data[sp + 3].to_int()
+          cnt = cnt + 1
+          sx = sx + 1
+        }
+        sy = sy + 1
+      }
+      if cnt > 0 {
+        let dp = (y * dst_w + x) * 4
+        out.data[dp] = (r / cnt).to_byte()
+        out.data[dp + 1] = (g / cnt).to_byte()
+        out.data[dp + 2] = (b / cnt).to_byte()
+        out.data[dp + 3] = (a / cnt).to_byte()
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+pub fn resize_nearest_u8_plane(
+  src : FixedArray[Byte],
+  sw : Int,
+  sh : Int,
+  dw : Int,
+  dh : Int,
+) -> FixedArray[Byte] {
+  if sw == dw && sh == dh {
+    return src.copy()
+  }
+  let out = FixedArray::make(dw * dh, b'\x00')
+  let mut y = 0
+  while y < dh {
+    let sy = y * sh / dh
+    let srow = sy * sw
+    let drow = y * dw
+    let mut x = 0
+    while x < dw {
+      let sx = x * sw / dw
+      out[drow + x] = src[srow + sx]
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}

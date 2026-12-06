@@ -1,0 +1,806 @@
+import "flate"
+
+pub struct PsdLayer {
+  pub name : String
+  pub top : Int
+  pub left : Int
+  pub bottom : Int
+  pub right : Int
+  pub visible : Bool
+  pub opacity : Int
+  pub clipping : Bool
+  pub is_group_open : Bool
+  pub is_group_close : Bool
+  pub image : Image
+}
+
+pub struct PsdDoc {
+  pub width : Int
+  pub height : Int
+  pub layers : Array[PsdLayer]
+}
+
+pub struct PsdWriteItem {
+  pub name : String
+  pub kind : Int // 0 = pixel layer, 1 = group top (open), 3 = group bottom divider
+  pub visible : Bool
+  pub opacity : Int
+  pub clipping : Bool
+  pub image : Option[Image]
+}
+
+fn psd_u16_be(b : Bytes, off : Int) -> Int {
+  (b[off].to_int() << 8) | b[off + 1].to_int()
+}
+
+fn psd_i16_be(b : Bytes, off : Int) -> Int {
+  let v = psd_u16_be(b, off)
+  if v >= 32768 { v - 65536 } else { v }
+}
+
+fn psd_u32_be(b : Bytes, off : Int) -> Int {
+  (b[off].to_int() << 24) |
+  (b[off + 1].to_int() << 16) |
+  (b[off + 2].to_int() << 8) |
+  b[off + 3].to_int()
+}
+
+fn psd_i32_be(b : Bytes, off : Int) -> Int {
+  psd_u32_be(b, off)
+}
+
+fn psd_tag_eq(b : Bytes, off : Int, s : String) -> Bool {
+  if off + 4 > b.length() || s.length() != 4 {
+    return false
+  }
+  b[off].to_int() == s.code_unit_at(0) &&
+  b[off + 1].to_int() == s.code_unit_at(1) &&
+  b[off + 2].to_int() == s.code_unit_at(2) &&
+  b[off + 3].to_int() == s.code_unit_at(3)
+}
+
+fn utf16be_to_utf8(b : Bytes, off : Int, count : Int) -> String {
+  let sb = StringBuilder::with_capacity(count * 3)
+  let mut i = 0
+  while i < count {
+    if off + i * 2 + 1 >= b.length() {
+      break
+    }
+    let cu = (b[off + i * 2].to_int() << 8) | b[off + i * 2 + 1].to_int()
+    if cu == 0 {
+      break
+    }
+    if cu >= 0xD800 && cu <= 0xDBFF && i + 1 < count {
+      let lo = (b[off + (i + 1) * 2].to_int() << 8) | b[off + (i + 1) * 2 + 1].to_int()
+      if lo >= 0xDC00 && lo <= 0xDFFF {
+        let cp = 0x10000 + ((cu - 0xD800) << 10) + (lo - 0xDC00)
+        sb.write_char(cp.unsafe_to_char())
+        i = i + 2
+        continue
+      }
+    }
+    if cu < 0xD800 || cu > 0xDFFF {
+      sb.write_char(cu.unsafe_to_char())
+    }
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+fn utf8_to_utf16be(s : String) -> Array[Int] {
+  let out : Array[Int] = []
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    let b0 = s.code_unit_at(i)
+    if b0 < 0x80 {
+      out.push(b0)
+      i = i + 1
+    } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+      let cp = ((b0 & 0x1F) << 6) | (s.code_unit_at(i + 1) & 0x3F)
+      out.push(cp)
+      i = i + 2
+    } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+      let cp = ((b0 & 0x0F) << 12) |
+      ((s.code_unit_at(i + 1) & 0x3F) << 6) |
+      (s.code_unit_at(i + 2) & 0x3F)
+      out.push(cp)
+      i = i + 3
+    } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+      let cp = ((b0 & 0x07) << 18) |
+      ((s.code_unit_at(i + 1) & 0x3F) << 12) |
+      ((s.code_unit_at(i + 2) & 0x3F) << 6) |
+      (s.code_unit_at(i + 3) & 0x3F)
+      let sub = cp - 0x10000
+      out.push(0xD800 + (sub >> 10))
+      out.push(0xDC00 + (sub & 0x3FF))
+      i = i + 4
+    } else {
+      out.push(63)
+      i = i + 1
+    }
+  }
+  out
+}
+
+fn decode_packbits_row(
+  b : Bytes,
+  start : Int,
+  end : Int,
+  dst : FixedArray[Byte],
+  dst_off : Int,
+  width : Int,
+) -> Unit {
+  let mut p = start
+  let mut d = 0
+  while p < end && d < width {
+    let hdr = b[p].to_int()
+    p = p + 1
+    if hdr < 128 {
+      let cnt = hdr + 1
+      let mut i = 0
+      while i < cnt && p < end && d < width {
+        dst[dst_off + d] = b[p]
+        p = p + 1
+        d = d + 1
+        i = i + 1
+      }
+    } else if hdr > 128 {
+      let cnt = 257 - hdr
+      if p >= end {
+        break
+      }
+      let bval = b[p]
+      p = p + 1
+      let mut i = 0
+      while i < cnt && d < width {
+        dst[dst_off + d] = bval
+        d = d + 1
+        i = i + 1
+      }
+    }
+  }
+}
+
+fn encode_packbits_row(
+  src : FixedArray[Byte],
+  src_off : Int,
+  width : Int,
+  out : StringBuilder,
+) -> Unit {
+  let mut i = 0
+  while i < width {
+    // Check for run of >= 3 identical bytes.
+    let v = src[src_off + i]
+    let mut run = 1
+    while i + run < width && run < 128 && src[src_off + i + run] == v {
+      run = run + 1
+    }
+    if run >= 3 {
+      out.write_byte(((257 - run) & 0xFF).to_byte())
+      out.write_byte(v)
+      i = i + run
+    } else {
+      let lit_start = i
+      let mut lit_len = 0
+      while i < width && lit_len < 128 {
+        if i + 2 < width &&
+        src[src_off + i] == src[src_off + i + 1] &&
+        src[src_off + i] == src[src_off + i + 2] {
+          break
+        }
+        i = i + 1
+        lit_len = lit_len + 1
+      }
+      out.write_byte((lit_len - 1).to_byte())
+      let mut j = 0
+      while j < lit_len {
+        out.write_byte(src[src_off + lit_start + j])
+        j = j + 1
+      }
+    }
+  }
+}
+
+struct RawLayerMeta {
+  name : String
+  top : Int
+  left : Int
+  bottom : Int
+  right : Int
+  visible : Bool
+  opacity : Int
+  clipping : Bool
+  is_group_open : Bool
+  is_group_close : Bool
+  chan_ids : Array[Int]
+  chan_lens : Array[Int]
+}
+
+fn decode_channel_plane(
+  b : Bytes,
+  off : Int,
+  len : Int,
+  w : Int,
+  h : Int,
+) -> Result[FixedArray[Byte], String] {
+  let plane = FixedArray::make(w * h, b'\x00')
+  if w <= 0 || h <= 0 || len < 2 {
+    return Ok(plane)
+  }
+  let comp = psd_u16_be(b, off)
+  if comp == 0 {
+    let avail = len - 2
+    let total = w * h
+    let n = if avail < total { avail } else { total }
+    let mut i = 0
+    while i < n {
+      plane[i] = b[off + 2 + i]
+      i = i + 1
+    }
+    Ok(plane)
+  } else if comp == 1 {
+    let counts_off = off + 2
+    let mut data_off = counts_off + h * 2
+    let end_lim = off + len
+    let mut y = 0
+    while y < h {
+      if counts_off + y * 2 + 1 >= end_lim {
+        break
+      }
+      let rlen = psd_u16_be(b, counts_off + y * 2)
+      let rend = if data_off + rlen > end_lim { end_lim } else { data_off + rlen }
+      decode_packbits_row(b, data_off, rend, plane, y * w, w)
+      data_off = data_off + rlen
+      y = y + 1
+    }
+    Ok(plane)
+  } else if comp == 2 || comp == 3 {
+    let zdata = b.slice(off + 2, off + len)
+    let raw = match flate::zlib_decompress_with_limit(zdata, w * h + 4096) {
+      Ok(v) => v
+      Err(e) => return Err("PSD ZIP channel decode failed: " + e.to_string())
+    }
+    let total = w * h
+    let n = if raw.length() < total { raw.length() } else { total }
+    let mut i = 0
+    while i < n {
+      plane[i] = raw[i]
+      i = i + 1
+    }
+    if comp == 3 {
+      let mut y = 0
+      while y < h {
+        let row = y * w
+        let mut x = 1
+        while x < w {
+          plane[row + x] = ((plane[row + x - 1].to_int() + plane[row + x].to_int()) & 0xFF).to_byte()
+          x = x + 1
+        }
+        y = y + 1
+      }
+    }
+    Ok(plane)
+  } else {
+    Err("unsupported PSD channel compression " + comp.to_string())
+  }
+}
+
+pub fn decode_psd(b : Bytes) -> Result[PsdDoc, String] {
+  if b.length() < 26 || !psd_tag_eq(b, 0, "8BPS") {
+    return Err("invalid PSD signature")
+  }
+  let ver = psd_u16_be(b, 4)
+  if ver != 1 {
+    return Err("unsupported PSD version " + ver.to_string())
+  }
+  let height = psd_u32_be(b, 14)
+  let width = psd_u32_be(b, 18)
+  let depth = psd_u16_be(b, 22)
+  let mode = psd_u16_be(b, 24)
+  if depth != 8 || mode != 3 {
+    return Err("only 8-bit RGB PSD supported")
+  }
+
+  let mut pos = 26
+  // Color Mode Data
+  let cmd_len = psd_u32_be(b, pos)
+  pos = pos + 4 + cmd_len
+  // Image Resources
+  let ir_len = psd_u32_be(b, pos)
+  pos = pos + 4 + ir_len
+  // Layer and Mask Information
+  if pos + 4 > b.length() {
+    return Ok(PsdDoc::{ width: width, height: height, layers: [] })
+  }
+  let lmi_len = psd_u32_be(b, pos)
+  pos = pos + 4
+  if lmi_len == 0 || pos + 4 > b.length() {
+    return Ok(PsdDoc::{ width: width, height: height, layers: [] })
+  }
+  let li_len = psd_u32_be(b, pos)
+  pos = pos + 4
+  if li_len == 0 || pos + 2 > b.length() {
+    return Ok(PsdDoc::{ width: width, height: height, layers: [] })
+  }
+  let raw_cnt = psd_i16_be(b, pos)
+  pos = pos + 2
+  let layer_cnt = raw_cnt.abs()
+
+  let metas : Array[RawLayerMeta] = []
+  let mut li = 0
+  while li < layer_cnt {
+    let top = psd_i32_be(b, pos)
+    let left = psd_i32_be(b, pos + 4)
+    let bottom = psd_i32_be(b, pos + 8)
+    let right = psd_i32_be(b, pos + 12)
+    pos = pos + 16
+    let nchan = psd_u16_be(b, pos)
+    pos = pos + 2
+    let chan_ids : Array[Int] = []
+    let chan_lens : Array[Int] = []
+    let mut ci = 0
+    while ci < nchan {
+      chan_ids.push(psd_i16_be(b, pos))
+      chan_lens.push(psd_u32_be(b, pos + 2))
+      pos = pos + 6
+      ci = ci + 1
+    }
+    // 8BIM + blend key (4)
+    pos = pos + 8
+    let opacity = b[pos].to_int()
+    let clipping = b[pos + 1].to_int() != 0
+    let flags = b[pos + 2].to_int()
+    let visible = (flags & 2) == 0
+    pos = pos + 4
+    let extra_len = psd_u32_be(b, pos)
+    pos = pos + 4
+    let extra_end = pos + extra_len
+
+    // Layer mask data
+    let mask_len = psd_u32_be(b, pos)
+    pos = pos + 4 + mask_len
+    // Blending ranges
+    let br_len = psd_u32_be(b, pos)
+    pos = pos + 4 + br_len
+    // Pascal name (padded to multiple of 4)
+    let plen = b[pos].to_int()
+    let mut name = b.slice(pos + 1, pos + 1 + plen).to_string()
+    let padded = ((plen + 1 + 3) / 4) * 4
+    pos = pos + padded
+
+    let mut is_group_open = false
+    let mut is_group_close = false
+    // Additional Layer Information blocks (`luni`, `lsct`, `lsdk`)
+    while pos + 12 <= extra_end {
+      if !psd_tag_eq(b, pos, "8BIM") && !psd_tag_eq(b, pos, "8B64") {
+        break
+      }
+      let key_off = pos + 4
+      let blen = psd_u32_be(b, pos + 8)
+      let bstart = pos + 12
+      if bstart + blen > extra_end {
+        break
+      }
+      if psd_tag_eq(b, key_off, "luni") && blen >= 4 {
+        let ulen = psd_u32_be(b, bstart)
+        name = utf16be_to_utf8(b, bstart + 4, ulen)
+      } else if (psd_tag_eq(b, key_off, "lsct") || psd_tag_eq(b, key_off, "lsdk")) &&
+      blen >= 4 {
+        let dtype = psd_u32_be(b, bstart)
+        if dtype == 1 || dtype == 2 {
+          is_group_open = true
+        } else if dtype == 3 {
+          is_group_close = true
+        }
+      }
+      let adv = if (blen & 1) == 1 { blen + 1 } else { blen }
+      pos = bstart + adv
+    }
+    pos = extra_end
+    metas.push(RawLayerMeta::{
+      name: name,
+      top: top,
+      left: left,
+      bottom: bottom,
+      right: right,
+      visible: visible,
+      opacity: opacity,
+      clipping: clipping,
+      is_group_open: is_group_open,
+      is_group_close: is_group_close,
+      chan_ids: chan_ids,
+      chan_lens: chan_lens,
+    })
+    li = li + 1
+  }
+
+  let layers : Array[PsdLayer] = []
+  let mut idx = 0
+  while idx < metas.length() {
+    let m = metas[idx]
+    let lw = m.right - m.left
+    let lh = m.bottom - m.top
+    let mut r_plane : Option[FixedArray[Byte]] = None
+    let mut g_plane : Option[FixedArray[Byte]] = None
+    let mut b_plane : Option[FixedArray[Byte]] = None
+    let mut a_plane : Option[FixedArray[Byte]] = None
+
+    let mut ci = 0
+    while ci < m.chan_ids.length() {
+      let cid = m.chan_ids[ci]
+      let clen = m.chan_lens[ci]
+      if !m.is_group_open &&
+      !m.is_group_close &&
+      lw > 0 &&
+      lh > 0 &&
+      (cid == 0 || cid == 1 || cid == 2 || cid == -1) {
+        let plane = match decode_channel_plane(b, pos, clen, lw, lh) {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        if cid == 0 {
+          r_plane = Some(plane)
+        } else if cid == 1 {
+          g_plane = Some(plane)
+        } else if cid == 2 {
+          b_plane = Some(plane)
+        } else if cid == -1 {
+          a_plane = Some(plane)
+        }
+      }
+      pos = pos + clen
+      ci = ci + 1
+    }
+
+    let img = if !m.is_group_open && !m.is_group_close && lw > 0 && lh > 0 {
+      let out = Image::new(lw, lh)
+      let n = lw * lh
+      let rp = match r_plane {
+        Some(v) => v
+        None => FixedArray::make(n, b'\x00')
+      }
+      let gp = match g_plane {
+        Some(v) => v
+        None => FixedArray::make(n, b'\x00')
+      }
+      let bp = match b_plane {
+        Some(v) => v
+        None => FixedArray::make(n, b'\x00')
+      }
+      let has_a = a_plane.is_some()
+      let ap = match a_plane {
+        Some(v) => v
+        None => FixedArray::make(0, b'\xff')
+      }
+      let mut p = 0
+      while p < n {
+        let dp = p * 4
+        out.data[dp] = rp[p]
+        out.data[dp + 1] = gp[p]
+        out.data[dp + 2] = bp[p]
+        out.data[dp + 3] = if has_a { ap[p] } else { b'\xff' }
+        p = p + 1
+      }
+      out
+    } else {
+      Image::new(0, 0)
+    }
+
+    layers.push(PsdLayer::{
+      name: m.name,
+      top: m.top,
+      left: m.left,
+      bottom: m.bottom,
+      right: m.right,
+      visible: m.visible,
+      opacity: m.opacity,
+      clipping: m.clipping,
+      is_group_open: m.is_group_open,
+      is_group_close: m.is_group_close,
+      image: img,
+    })
+    idx = idx + 1
+  }
+  Ok(PsdDoc::{ width: width, height: height, layers: layers })
+}
+
+// Extract pixel layers placed onto full-canvas RGBA images in bottom-to-top order,
+// matching `psd_tools` `descendants()` iteration used by build_k2d_char and verify_layer_integrity.
+pub fn PsdDoc::extract_canvas_layers(
+  self : PsdDoc,
+) -> (Map[String, Image], Array[String]) {
+  let out : Map[String, Image] = Map::new()
+  let order : Array[String] = []
+  let mut i = 0
+  while i < self.layers.length() {
+    let lyr = self.layers[i]
+    if !lyr.is_group_open && !lyr.is_group_close {
+      let full = Image::new(self.width, self.height)
+      if lyr.image.width > 0 && lyr.image.height > 0 {
+        full.blit_at(lyr.image, lyr.left, lyr.top)
+      }
+      out.set(lyr.name, full)
+      order.push(lyr.name)
+    }
+    i = i + 1
+  }
+  (out, order)
+}
+
+fn write_u16_be(sb : StringBuilder, v : Int) -> Unit {
+  sb.write_byte(((v >> 8) & 0xFF).to_byte())
+  sb.write_byte((v & 0xFF).to_byte())
+}
+
+fn write_u32_be_psd(sb : StringBuilder, v : Int) -> Unit {
+  sb.write_byte(((v >> 24) & 0xFF).to_byte())
+  sb.write_byte(((v >> 16) & 0xFF).to_byte())
+  sb.write_byte(((v >> 8) & 0xFF).to_byte())
+  sb.write_byte((v & 0xFF).to_byte())
+}
+
+fn encode_plane_rle(
+  plane : FixedArray[Byte],
+  w : Int,
+  h : Int,
+) -> Bytes {
+  if w <= 0 || h <= 0 {
+    let sb = StringBuilder::with_capacity(2)
+    write_u16_be(sb, 0)
+    return sb.take_bytes()
+  }
+  let row_lens = FixedArray::make(h, 0)
+  let body = StringBuilder::with_capacity(w * h)
+  let mut y = 0
+  while y < h {
+    let before = body.length()
+    encode_packbits_row(plane, y * w, w, body)
+    row_lens[y] = body.length() - before
+    y = y + 1
+  }
+  let body_bytes = body.take_bytes()
+  let out = StringBuilder::with_capacity(2 + h * 2 + body_bytes.length())
+  write_u16_be(out, 1)
+  let mut r = 0
+  while r < h {
+    write_u16_be(out, row_lens[r])
+    r = r + 1
+  }
+  out.write_bytes(body_bytes)
+  out.take_bytes()
+}
+
+fn ascii_fallback_name(s : String) -> String {
+  let sb = StringBuilder::with_capacity(s.length())
+  let mut i = 0
+  let mut len = 0
+  while i < s.length() && len < 63 {
+    let c = s.code_unit_at(i)
+    if c >= 32 && c < 127 {
+      sb.write_byte(c.to_byte())
+    } else {
+      sb.write_byte(b'_')
+    }
+    len = len + 1
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+pub fn encode_psd(
+  width : Int,
+  height : Int,
+  items : Array[PsdWriteItem],
+) -> Result[Bytes, String] {
+  if width <= 0 || height <= 0 {
+    return Err("invalid PSD dimensions")
+  }
+  let merged = Image::new(width, height)
+  let chan_blobs : Array[Bytes] = []
+  let rec_sb = StringBuilder::with_capacity(items.length() * 128)
+  write_u16_be(rec_sb, items.length())
+
+  let mut i = 0
+  while i < items.length() {
+    let it = items[i]
+    let mut top = 0
+    let mut left = 0
+    let mut bottom = 0
+    let mut right = 0
+    let c_blobs : Array[Bytes] = []
+
+    if it.kind == 0 {
+      match it.image {
+        Some(full) => {
+          if it.visible {
+            alpha_over_in_place(merged, full)
+          }
+          match full.bbox_alpha(0) {
+            Some((x0, y0, x1, y1)) => {
+              left = x0
+              top = y0
+              right = x1
+              bottom = y1
+              let lw = x1 - x0
+              let lh = y1 - y0
+              let npix = lw * lh
+              let rp = FixedArray::make(npix, b'\x00')
+              let gp = FixedArray::make(npix, b'\x00')
+              let bp = FixedArray::make(npix, b'\x00')
+              let ap = FixedArray::make(npix, b'\x00')
+              let mut y = 0
+              while y < lh {
+                let srow = ((y0 + y) * full.width + x0) * 4
+                let drow = y * lw
+                let mut x = 0
+                while x < lw {
+                  let sp = srow + x * 4
+                  rp[drow + x] = full.data[sp]
+                  gp[drow + x] = full.data[sp + 1]
+                  bp[drow + x] = full.data[sp + 2]
+                  ap[drow + x] = full.data[sp + 3]
+                  x = x + 1
+                }
+                y = y + 1
+              }
+              c_blobs.push(encode_plane_rle(ap, lw, lh))
+              c_blobs.push(encode_plane_rle(rp, lw, lh))
+              c_blobs.push(encode_plane_rle(gp, lw, lh))
+              c_blobs.push(encode_plane_rle(bp, lw, lh))
+            }
+            None => {
+              let empty = encode_plane_rle(FixedArray::make(0, b'\x00'), 0, 0)
+              c_blobs.push(empty)
+              c_blobs.push(empty)
+              c_blobs.push(empty)
+              c_blobs.push(empty)
+            }
+          }
+        }
+        None => {
+          let empty = encode_plane_rle(FixedArray::make(0, b'\x00'), 0, 0)
+          c_blobs.push(empty)
+          c_blobs.push(empty)
+          c_blobs.push(empty)
+          c_blobs.push(empty)
+        }
+      }
+    } else {
+      let empty = encode_plane_rle(FixedArray::make(0, b'\x00'), 0, 0)
+      c_blobs.push(empty)
+      c_blobs.push(empty)
+      c_blobs.push(empty)
+      c_blobs.push(empty)
+    }
+
+    write_u32_be_psd(rec_sb, top)
+    write_u32_be_psd(rec_sb, left)
+    write_u32_be_psd(rec_sb, bottom)
+    write_u32_be_psd(rec_sb, right)
+    write_u16_be(rec_sb, 4)
+    let cids = [-1, 0, 1, 2]
+    let mut ci = 0
+    while ci < 4 {
+      write_u16_be(rec_sb, cids[ci] & 0xFFFF)
+      write_u32_be_psd(rec_sb, c_blobs[ci].length())
+      chan_blobs.push(c_blobs[ci])
+      ci = ci + 1
+    }
+    rec_sb.write_string("8BIMnorm")
+    rec_sb.write_byte(clamp_u8(it.opacity))
+    rec_sb.write_byte(if it.clipping { b'\x01' } else { b'\x00' })
+    let flags = if it.visible { 0 } else { 2 }
+    rec_sb.write_byte(flags.to_byte())
+    rec_sb.write_byte(b'\x00')
+
+    let extra = StringBuilder::with_capacity(128)
+    write_u32_be_psd(extra, 0) // mask data
+    write_u32_be_psd(extra, 0) // blending ranges
+    let pname = ascii_fallback_name(it.name)
+    let plen = pname.length()
+    extra.write_byte(plen.to_byte())
+    extra.write_string(pname)
+    let pad = (4 - ((plen + 1) & 3)) & 3
+    let mut p = 0
+    while p < pad {
+      extra.write_byte(b'\x00')
+      p = p + 1
+    }
+    // `luni` Unicode layer name
+    let u16s = utf8_to_utf16be(it.name)
+    let luni_len = 4 + u16s.length() * 2
+    let luni_pad = if (luni_len & 1) == 1 { 1 } else { 0 }
+    extra.write_string("8BIMluni")
+    write_u32_be_psd(extra, luni_len)
+    write_u32_be_psd(extra, u16s.length())
+    let mut ui = 0
+    while ui < u16s.length() {
+      write_u16_be(extra, u16s[ui])
+      ui = ui + 1
+    }
+    if luni_pad == 1 {
+      extra.write_byte(b'\x00')
+    }
+    if it.kind == 1 || it.kind == 3 {
+      extra.write_string("8BIMlsct")
+      write_u32_be_psd(extra, 12)
+      write_u32_be_psd(extra, it.kind)
+      extra.write_string("8BIMpass")
+    }
+    let extra_bytes = extra.take_bytes()
+    write_u32_be_psd(rec_sb, extra_bytes.length())
+    rec_sb.write_bytes(extra_bytes)
+    i = i + 1
+  }
+
+  let mut bi = 0
+  while bi < chan_blobs.length() {
+    rec_sb.write_bytes(chan_blobs[bi])
+    bi = bi + 1
+  }
+  if (rec_sb.length() & 1) == 1 {
+    rec_sb.write_byte(b'\x00')
+  }
+  let li_bytes = rec_sb.take_bytes()
+
+  // Merged composite image (4 channels RGBA, PackBits RLE)
+  let npix = width * height
+  let mr = FixedArray::make(npix, b'\x00')
+  let mg = FixedArray::make(npix, b'\x00')
+  let mb = FixedArray::make(npix, b'\x00')
+  let ma = FixedArray::make(npix, b'\x00')
+  let mut k = 0
+  while k < npix {
+    let sp = k * 4
+    mr[k] = merged.data[sp]
+    mg[k] = merged.data[sp + 1]
+    mb[k] = merged.data[sp + 2]
+    ma[k] = merged.data[sp + 3]
+    k = k + 1
+  }
+  let m_row_lens = FixedArray::make(height * 4, 0)
+  let m_body = StringBuilder::with_capacity(npix)
+  let planes = [mr, mg, mb, ma]
+  let mut pc = 0
+  while pc < 4 {
+    let pl = planes[pc]
+    let mut y = 0
+    while y < height {
+      let before = m_body.length()
+      encode_packbits_row(pl, y * width, width, m_body)
+      m_row_lens[pc * height + y] = m_body.length() - before
+      y = y + 1
+    }
+    pc = pc + 1
+  }
+  let m_body_bytes = m_body.take_bytes()
+
+  let out = StringBuilder::with_capacity(64 + li_bytes.length() + m_body_bytes.length())
+  out.write_string("8BPS")
+  write_u16_be(out, 1)
+  write_u32_be_psd(out, 0)
+  write_u16_be(out, 0)
+  write_u16_be(out, 4)
+  write_u32_be_psd(out, height)
+  write_u32_be_psd(out, width)
+  write_u16_be(out, 8)
+  write_u16_be(out, 3)
+  write_u32_be_psd(out, 0) // Color mode
+  write_u32_be_psd(out, 0) // Image resources
+  // Layer and Mask Information
+  let lmi_len = 4 + li_bytes.length() + 4
+  write_u32_be_psd(out, lmi_len)
+  write_u32_be_psd(out, li_bytes.length())
+  out.write_bytes(li_bytes)
+  write_u32_be_psd(out, 0) // Global layer mask info
+  // Merged Image Data
+  write_u16_be(out, 1)
+  let mut r = 0
+  while r < height * 4 {
+    write_u16_be(out, m_row_lens[r])
+    r = r + 1
+  }
+  out.write_bytes(m_body_bytes)
+  Ok(out.take_bytes())
+}

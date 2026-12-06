@@ -1,0 +1,9 @@
+[package]
+name = "psd_pipeline"
+version = "0.1.0"
+
+[dependencies]
+codec = { path = "../codec" }
+cv = { path = "../cv" }
+crypto = { workspace = true }
+json = { workspace = true }

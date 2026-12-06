@@ -1,0 +1,161 @@
+// Exact O(W*H) Felzenszwalb-Huttenlocher 2D Euclidean Distance Transform
+// with nearest feature pixel coordinates.
+
+pub struct EdtResult {
+  pub width : Int
+  pub height : Int
+  pub dist : FixedArray[Float]
+  pub nn_x : FixedArray[Int]
+  pub nn_y : FixedArray[Int]
+}
+
+let EDT_INF : Double = 1.0e20
+
+// Computes distance from every pixel to the nearest pixel where `mask.data[p] == feature_val`.
+// - `feature_val = b'\x00'`: matches `scipy.ndimage.distance_transform_edt(mask)` and `cv2.distanceTransform(mask)`
+//   (nonzero pixels get distance to nearest zero pixel).
+// - `feature_val = b'\x01'`: zero pixels get distance to nearest nonzero pixel.
+pub fn edt_to_val(mask : Mask, feature_val : Byte) -> EdtResult {
+  let w = mask.width
+  let h = mask.height
+  let n = w * h
+  let g = FixedArray::make(n, EDT_INF)
+  let col_nn_y = FixedArray::make(n, 0)
+
+  // Pass 1: 1D vertical squared distance + nearest y per column.
+  let mut x = 0
+  while x < w {
+    let mut last_y = -1
+    let mut y = 0
+    while y < h {
+      let idx = y * w + x
+      let is_feat = if feature_val == b'\x00' {
+        mask.data[idx] == b'\x00'
+      } else {
+        mask.data[idx] != b'\x00'
+      }
+      if is_feat {
+        g[idx] = 0.0
+        col_nn_y[idx] = y
+        last_y = y
+      } else if last_y >= 0 {
+        let dy = (y - last_y).to_double()
+        g[idx] = dy * dy
+        col_nn_y[idx] = last_y
+      }
+      y = y + 1
+    }
+    let mut next_y = -1
+    let mut yr = h - 1
+    while yr >= 0 {
+      let idx = yr * w + x
+      let is_feat = if feature_val == b'\x00' {
+        mask.data[idx] == b'\x00'
+      } else {
+        mask.data[idx] != b'\x00'
+      }
+      if is_feat {
+        next_y = yr
+      } else if next_y >= 0 {
+        let dy = (next_y - yr).to_double()
+        let d2 = dy * dy
+        if d2 < g[idx] {
+          g[idx] = d2
+          col_nn_y[idx] = next_y
+        }
+      }
+      yr = yr - 1
+    }
+    x = x + 1
+  }
+
+  // Pass 2: 1D horizontal lower envelope of parabolas per row.
+  let dist = FixedArray::make(n, 0.0f)
+  let nn_x = FixedArray::make(n, 0)
+  let nn_y = FixedArray::make(n, 0)
+  let v = FixedArray::make(w, 0)
+  let z = FixedArray::make(w + 1, 0.0)
+
+  let mut y = 0
+  while y < h {
+    let row = y * w
+    let mut k = 0
+    let mut has_any = false
+    let mut q = 0
+    while q < w {
+      let fq = g[row + q]
+      if fq < EDT_INF * 0.5 {
+        if !has_any {
+          v[0] = q
+          z[0] = -EDT_INF
+          z[1] = EDT_INF
+          k = 0
+          has_any = true
+        } else {
+          let qd = q.to_double()
+          let mut s = 0.0
+          while true {
+            let vk = v[k]
+            let vkd = vk.to_double()
+            let fvk = g[row + vk]
+            s = ((fq + qd * qd) - (fvk + vkd * vkd)) / (2.0 * (qd - vkd))
+            if s <= z[k] && k > 0 {
+              k = k - 1
+            } else {
+              break
+            }
+          }
+          if s <= z[k] {
+            v[0] = q
+            z[0] = -EDT_INF
+            z[1] = EDT_INF
+            k = 0
+          } else {
+            k = k + 1
+            v[k] = q
+            z[k] = s
+            z[k + 1] = EDT_INF
+          }
+        }
+      }
+      q = q + 1
+    }
+
+    if has_any {
+      let mut ptr = 0
+      let mut cx = 0
+      while cx < w {
+        let cxd = cx.to_double()
+        while z[ptr + 1] < cxd {
+          ptr = ptr + 1
+        }
+        let best_x = v[ptr]
+        let dx = (cx - best_x).to_double()
+        let d2 = dx * dx + g[row + best_x]
+        dist[row + cx] = d2.sqrt().to_float()
+        nn_x[row + cx] = best_x
+        nn_y[row + cx] = col_nn_y[row + best_x]
+        cx = cx + 1
+      }
+    } else {
+      let inf_f = 1.0e10f
+      let mut cx = 0
+      while cx < w {
+        dist[row + cx] = inf_f
+        nn_x[row + cx] = cx
+        nn_y[row + cx] = y
+        cx = cx + 1
+      }
+    }
+    y = y + 1
+  }
+  EdtResult::{ width: w, height: h, dist: dist, nn_x: nn_x, nn_y: nn_y }
+}
+
+pub fn edt(mask : Mask) -> EdtResult {
+  edt_to_val(mask, b'\x00')
+}
+
+pub fn edt_to_nonzero(mask : Mask) -> EdtResult {
+  edt_to_val(mask, b'\x01')
+}

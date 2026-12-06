@@ -1,6 +1,6 @@
 #!/bin/sh
 # Files the stage serves but git does not track: MediaPipe face tracking (self-hosted so it loads where Google's
-# CDN is blocked) and the per-character VTube Studio zips built by `run_workflow.py compile`.
+# CDN is blocked) and optional per-character VTube Studio zips.
 set -e
 cd "$(dirname "$0")/.."
 V=0.10.14
@@ -12,7 +12,7 @@ for f in vision_wasm_internal.js vision_wasm_internal.wasm vision_wasm_nosimd_in
 done
 curl -sfL -o "$D/face_landmarker.task" "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
 mkdir -p pages_dist/stage/vts
-for c in $(python3 -c "import json;print(' '.join(m['id'] for m in json.load(open('pages_dist/stage/manifest.json'))))"); do
+for c in $(node -e "const fs=require('fs');const m=JSON.parse(fs.readFileSync('pages_dist/stage/manifest.json','utf8'));const a=Array.isArray(m)?m:(m.characters||[]);console.log(a.map(x=>x.id).join(' '))"); do
   [ -d "build/$c/vts" ] || continue
   (cd "build/$c" && rm -f "../../pages_dist/stage/vts/$c.zip" && zip -qr "../../pages_dist/stage/vts/$c.zip" vts -x "*.report.json")
 done

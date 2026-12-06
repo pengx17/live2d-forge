@@ -1,0 +1,753 @@
+import "codec"
+import "cv"
+
+fn gauss_1d_sig(vals : Array[Double], sigma : Double) -> Array[Double] {
+  let n = vals.length()
+  if n <= 1 || sigma <= 0.05 { return vals.copy() }
+  let rad = { let r = (sigma * 3.0).ceil().to_int(); if r < 1 { 1 } else { r } }
+  let k = FixedArray::make(rad * 2 + 1, 0.0)
+  let mut wsum = 0.0
+  let mut j = -rad
+  while j <= rad {
+    let w = (-(j * j).to_double() / (2.0 * sigma * sigma)).exp()
+    k[j + rad] = w
+    wsum = wsum + w
+    j = j + 1
+  }
+  let out : Array[Double] = Array::make(n, 0.0)
+  let mut i = 0
+  while i < n {
+    let mut acc = 0.0
+    let mut d = -rad
+    while d <= rad {
+      let mut idx = i + d
+      if idx < 0 { idx = 0 }
+      if idx >= n { idx = n - 1 }
+      acc = acc + vals[idx] * k[d + rad]
+      d = d + 1
+    }
+    out[i] = acc / wsum
+    i = i + 1
+  }
+  out
+}
+
+fn interp_1d(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> Array[Double] {
+  let n = xs.length()
+  let m = xp.length()
+  let out : Array[Double] = Array::make(n, 0.0)
+  if m == 0 { return out }
+  let mut j = 0
+  let mut i = 0
+  while i < n {
+    let x = xs[i]
+    if x <= xp[0] {
+      out[i] = yp[0]
+    } else if x >= xp[m - 1] {
+      out[i] = yp[m - 1]
+    } else {
+      while j + 1 < m && xp[j + 1] < x { j = j + 1 }
+      let span = xp[j + 1] - xp[j]
+      let t = if span > 1.0e-9 { (x - xp[j]) / span } else { 0.0 }
+      out[i] = yp[j] * (1.0 - t) + yp[j + 1] * t
+    }
+    i = i + 1
+  }
+  out
+}
+
+pub fn build_seamless_nose(
+  orig : codec::Image,
+  face : codec::Image,
+  nose_raw : codec::Image,
+) -> codec::Image {
+  let w = orig.width
+  let h = orig.height
+  let n = w * h
+  let m = cv::Mask::from_alpha_gt(nose_raw, 20)
+  if m.count() == 0 { return codec::Image::new(w, h) }
+  let mut inner = cv::erode_ellipse(m, 5, 5)
+  if inner.count() < 40 { inner = m }
+  let soft_env = cv::gaussian_blur_f32(mask_to_f32(inner), w, h, 2.5)
+  let diff_a = FixedArray::make(n, 0.0.to_float())
+  let mut p = 0
+  while p < n {
+    let sp = p * 4
+    let dr = orig.data[sp].to_int().to_double() - face.data[sp].to_int().to_double()
+    let dg = orig.data[sp + 1].to_int().to_double() - face.data[sp + 1].to_int().to_double()
+    let db = orig.data[sp + 2].to_int().to_double() - face.data[sp + 2].to_int().to_double()
+    let d = (dr * dr + dg * dg + db * db).sqrt()
+    diff_a[p] = clamp_f((d - 3.5) / 16.0, 0.0, 1.0)
+    p = p + 1
+  }
+  let diff_sm = cv::gaussian_blur_f32(diff_a, w, h, 0.7)
+  let out = codec::Image::new(w, h)
+  p = 0
+  while p < n {
+    let a_u8 = (clamp_d(soft_env[p].to_double() * diff_sm[p].to_double() * 1.35, 0.0, 1.0) * 255.0).to_int()
+    if a_u8 >= 4 {
+      let sp = p * 4
+      out.data[sp] = orig.data[sp]
+      out.data[sp + 1] = orig.data[sp + 1]
+      out.data[sp + 2] = orig.data[sp + 2]
+      out.data[sp + 3] = codec::clamp_u8(a_u8)
+    }
+    p = p + 1
+  }
+  out
+}
+
+pub fn build_painted_mouth_layers(
+  world : World,
+  orig : codec::Image,
+  face : codec::Image,
+  mouth_raw : codec::Image,
+  open_img : codec::Image,
+) -> Result[Map[String, codec::Image], String] {
+  let w = orig.width
+  let h = orig.height
+  let n = w * h
+  let face_in = cv::erode_ellipse(cv::Mask::from_alpha_gt(face, 200), 13, 13)
+  let mut m = cv::Mask::from_alpha_gt(mouth_raw, 20).and_mask(face_in)
+  if m.count() == 0 { m = cv::Mask::from_alpha_gt(mouth_raw, 20) }
+  if m.count() == 0 { return Ok(Map::new()) }
+  let m_main = cv::largest_component_mask(m)
+  let (mx0, my0, mx1_ex, my1_ex) = match m_main.bbox() {
+    Some(b) => b
+    None => return Ok(Map::new())
+  }
+  let mx1 = mx1_ex - 1
+  let my1 = my1_ex - 1
+  let mcx = 0.5 * (mx0 + mx1).to_double()
+  let mcy = 0.5 * (my0 + my1).to_double()
+
+  let dark_c = FixedArray::make(n, 0.0.to_float())
+  let chroma_c = FixedArray::make(n, 0.0.to_float())
+  let orig_lum = FixedArray::make(n, 0.0.to_float())
+  let face_lum = FixedArray::make(n, 0.0.to_float())
+  let open_lum = FixedArray::make(n, 0.0.to_float())
+  let mut p = 0
+  while p < n {
+    let sp = p * 4
+    let or_ = orig.data[sp].to_int().to_double()
+    let og = orig.data[sp + 1].to_int().to_double()
+    let ob = orig.data[sp + 2].to_int().to_double()
+    let fr = face.data[sp].to_int().to_double()
+    let fg = face.data[sp + 1].to_int().to_double()
+    let fb = face.data[sp + 2].to_int().to_double()
+    let opr = open_img.data[sp].to_int().to_double()
+    let opg = open_img.data[sp + 1].to_int().to_double()
+    let opb = open_img.data[sp + 2].to_int().to_double()
+    let ol = (or_ + og + ob) / 3.0
+    let fl = (fr + fg + fb) / 3.0
+    let opl = (opr + opg + opb) / 3.0
+    orig_lum[p] = ol.to_float(); face_lum[p] = fl.to_float(); open_lum[p] = opl.to_float()
+    dark_c[p] = clamp_f(fl - ol, 0.0, 255.0)
+    chroma_c[p] = clamp_f((or_ - og) - (fr - fg), 0.0, 255.0)
+    p = p + 1
+  }
+
+  let env_c = cv::Mask::new(w, h)
+  let ey0 = if my0 - 5 < 0 { 0 } else { my0 - 5 }
+  let ey1 = if my1 + 14 > h { h } else { my1 + 14 }
+  let ex0 = if mx0 - 6 < 0 { 0 } else { mx0 - 6 }
+  let ex1 = if mx1 + 7 > w { w } else { mx1 + 7 }
+  let rc_dr : Array[Double] = []
+  let rc_dg : Array[Double] = []
+  let rc_db : Array[Double] = []
+  let mut y = ey0
+  while y < ey1 {
+    let row = y * w
+    let mut x = ex0
+    while x < ex1 {
+      let idx = row + x
+      if face_in.data[idx] != b'\x00' {
+        env_c.data[idx] = b'\x01'
+        if dark_c[idx].to_double() < 10.0 && chroma_c[idx].to_double() < 9.0 {
+          let sp = idx * 4
+          rc_dr.push(face.data[sp].to_int().to_double() - orig.data[sp].to_int().to_double())
+          rc_dg.push(face.data[sp + 1].to_int().to_double() - orig.data[sp + 1].to_int().to_double())
+          rc_db.push(face.data[sp + 2].to_int().to_double() - orig.data[sp + 2].to_int().to_double())
+        }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let sdc_r = if rc_dr.length() >= 30 { clamp_d(cv::median_f64(rc_dr), -12.0, 12.0) } else { 0.0 }
+  let sdc_g = if rc_dg.length() >= 30 { clamp_d(cv::median_f64(rc_dg), -12.0, 12.0) } else { 0.0 }
+  let sdc_b = if rc_db.length() >= 30 { clamp_d(cv::median_f64(rc_db), -12.0, 12.0) } else { 0.0 }
+  let soft_env = cv::gaussian_blur_f32(mask_to_f32(env_c), w, h, 2.5)
+  let closed_sig = FixedArray::make(n, 0.0.to_float())
+  let closed_a0 = FixedArray::make(n, 0.0.to_float())
+  p = 0
+  while p < n {
+    let sp = p * 4
+    let ar = clamp_d(orig.data[sp].to_int().to_double() + sdc_r, 0.0, 255.0)
+    let ag = clamp_d(orig.data[sp + 1].to_int().to_double() + sdc_g, 0.0, 255.0)
+    let ab = clamp_d(orig.data[sp + 2].to_int().to_double() + sdc_b, 0.0, 255.0)
+    let ad = clamp_d(face_lum[p].to_double() - (ar + ag + ab) / 3.0, 0.0, 255.0)
+    let ac = clamp_d((ar - ag) - (face.data[sp].to_int().to_double() - face.data[sp + 1].to_int().to_double()), 0.0, 255.0)
+    let sig = if ad * 1.45 > ac * 1.75 { ad * 1.45 } else { ac * 1.75 }
+    closed_sig[p] = sig.to_float()
+    closed_a0[p] = clamp_f((sig - 7.5) / 11.5, 0.0, 1.0)
+    p = p + 1
+  }
+  let ca_bl = cv::gaussian_blur_f32(closed_a0, w, h, 0.55)
+  let ca_m = cv::Mask::new(w, h)
+  p = 0
+  while p < n {
+    let v = clamp_d(soft_env[p].to_double() * ca_bl[p].to_double() * 1.35, 0.0, 1.0)
+    ca_bl[p] = v.to_float()
+    if v > 0.06 { ca_m.data[p] = b'\x01' }
+    p = p + 1
+  }
+  let ca_cc = cv::connected_components(ca_m)
+  let drop_ca = FixedArray::make(ca_cc.comps.length() + 1, false)
+  let mut ci = 0
+  while ci < ca_cc.comps.length() {
+    let c = ca_cc.comps[ci]
+    if c.area < 6 || (c.y1 < my0 + 2 && c.cy < mcy - 5.0) { drop_ca[c.label] = true }
+    ci = ci + 1
+  }
+  let closed_mouth = codec::Image::new(w, h)
+  p = 0
+  while p < n {
+    let l = ca_cc.labels[p]
+    let v = if l > 0 && drop_ca[l] { 0.0 } else { ca_bl[p].to_double() }
+    let a_u8 = (v * 255.0).to_int()
+    if a_u8 >= 4 {
+      let sp = p * 4
+      closed_mouth.data[sp] = orig.data[sp]
+      closed_mouth.data[sp + 1] = orig.data[sp + 1]
+      closed_mouth.data[sp + 2] = orig.data[sp + 2]
+      closed_mouth.data[sp + 3] = codec::clamp_u8(a_u8)
+    }
+    p = p + 1
+  }
+
+  let half_rx = { let v = (mx1 - mx0).to_double() * 0.95; if v > 58.0 { v } else { 58.0 } }
+  let rx0 = { let v = (mcx - half_rx).to_int(); if v < 0 { 0 } else { v } }
+  let rx1 = { let v = (mcx + half_rx).to_int(); if v > w { w } else { v } }
+  let ry0 = { let v = (mcy - 34.0).to_int(); if v < 0 { 0 } else { v } }
+  let ry1 = { let v = (mcy + 56.0).to_int(); if v > h { h } else { v } }
+  let roi_m = cv::Mask::new(w, h)
+  let skin_ring = cv::Mask::new(w, h)
+  let sr_lums : Array[Double] = []
+  let mut sr_cnt = 0
+  y = ry0
+  while y < ry1 {
+    let row = y * w
+    let mut x = rx0
+    while x < rx1 {
+      let idx = row + x
+      if face_in.data[idx] != b'\x00' {
+        roi_m.data[idx] = b'\x01'
+        let sp = idx * 4
+        let dr = open_img.data[sp].to_int().to_double() - orig.data[sp].to_int().to_double()
+        let dg = open_img.data[sp + 1].to_int().to_double() - orig.data[sp + 1].to_int().to_double()
+        let db = open_img.data[sp + 2].to_int().to_double() - orig.data[sp + 2].to_int().to_double()
+        if (dr * dr + dg * dg + db * db).sqrt() < 14.0 && closed_sig[idx].to_double() < 12.0 {
+          skin_ring.data[idx] = b'\x01'
+          sr_lums.push(open_lum[idx].to_double())
+          sr_cnt = sr_cnt + 1
+        }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let loc_dr = FixedArray::make(n, 0.0.to_float())
+  let loc_dg = FixedArray::make(n, 0.0.to_float())
+  let loc_db = FixedArray::make(n, 0.0.to_float())
+  if sr_cnt >= 50 {
+    let sr_f = mask_to_f32(skin_ring)
+    let sr_den = cv::gaussian_blur_f32(sr_f, w, h, 8.0)
+    let nr = FixedArray::make(n, 0.0.to_float())
+    let ng = FixedArray::make(n, 0.0.to_float())
+    let nb = FixedArray::make(n, 0.0.to_float())
+    p = 0
+    while p < n {
+      if skin_ring.data[p] != b'\x00' {
+        let sp = p * 4
+        nr[p] = (face.data[sp].to_int().to_double() - open_img.data[sp].to_int().to_double()).to_float()
+        ng[p] = (face.data[sp + 1].to_int().to_double() - open_img.data[sp + 1].to_int().to_double()).to_float()
+        nb[p] = (face.data[sp + 2].to_int().to_double() - open_img.data[sp + 2].to_int().to_double()).to_float()
+      }
+      p = p + 1
+    }
+    let br = cv::gaussian_blur_f32(nr, w, h, 8.0)
+    let bg = cv::gaussian_blur_f32(ng, w, h, 8.0)
+    let bb = cv::gaussian_blur_f32(nb, w, h, 8.0)
+    p = 0
+    while p < n {
+      let den = { let v = sr_den[p].to_double(); if v > 1.0e-3 { v } else { 1.0e-3 } }
+      loc_dr[p] = clamp_f(br[p].to_double() / den, -18.0, 18.0)
+      loc_dg[p] = clamp_f(bg[p].to_double() / den, -18.0, 18.0)
+      loc_db[p] = clamp_f(bb[p].to_double() / den, -18.0, 18.0)
+      p = p + 1
+    }
+  }
+  let skin_lum_med = if sr_lums.length() >= 30 { cv::median_f64(sr_lums) } else { 225.0 }
+
+  let dark_oral = cv::Mask::new(w, h)
+  p = 0
+  while p < n {
+    if roi_m.data[p] != b'\x00' && (skin_lum_med - open_lum[p].to_double()) > 46.0 {
+      dark_oral.data[p] = b'\x01'
+    }
+    p = p + 1
+  }
+  let cav_filled = cv::morph_open_ellipse(cv::binary_fill_holes(cv::morph_close_ellipse(dark_oral, 5, 5)), 5, 5)
+  let cav_cc = cv::connected_components(cav_filled)
+  if cav_cc.comps.length() == 0 {
+    return Err("Painted open-mouth cavity not detected in open_mouth_png")
+  }
+  let mut best_lbl = cav_cc.comps[0].label
+  let mut best_sc = -1.0
+  let mut best_area = 0
+  ci = 0
+  while ci < cav_cc.comps.length() {
+    let c = cav_cc.comps[ci]
+    let dx = c.cx - mcx
+    let dy = c.cy - (mcy + 4.0)
+    let dist = (dx * dx + dy * dy).sqrt()
+    let sc = c.area.to_double() / (1.0 + (dist / 18.0) * (dist / 18.0))
+    if sc > best_sc { best_sc = sc; best_lbl = c.label; best_area = c.area }
+    ci = ci + 1
+  }
+  if best_area < 80 {
+    return Err("Painted open-mouth cavity too small (<80px)")
+  }
+  let cav_core = cv::Mask::new(w, h)
+  let mut raw_x0 = w
+  let mut raw_x1 = -1
+  let mut raw_y0 = h
+  let mut raw_y1 = -1
+  y = 0
+  while y < h {
+    let row = y * w
+    let mut x = 0
+    while x < w {
+      if cav_cc.labels[row + x] == best_lbl {
+        cav_core.data[row + x] = b'\x01'
+        if x < raw_x0 { raw_x0 = x }
+        if x > raw_x1 { raw_x1 = x }
+        if y < raw_y0 { raw_y0 = y }
+        if y > raw_y1 { raw_y1 = y }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+
+  let valid_x : Array[Double] = []
+  let valid_yt : Array[Double] = []
+  let valid_yb : Array[Double] = []
+  let valid_h : Array[Double] = []
+  let col_h = FixedArray::make(w, 0.0)
+  let mut x = raw_x0
+  while x <= raw_x1 {
+    let mut mn = h
+    let mut mx = -1
+    let mut yy = raw_y0
+    while yy <= raw_y1 {
+      if cav_core.data[yy * w + x] != b'\x00' {
+        if yy < mn { mn = yy }
+        if yy > mx { mx = yy }
+      }
+      yy = yy + 1
+    }
+    if mx >= mn {
+      valid_x.push(x.to_double())
+      valid_yt.push(mn.to_double())
+      valid_yb.push(mx.to_double())
+      let ch = (mx - mn).to_double()
+      valid_h.push(ch)
+      col_h[x] = ch
+    }
+    x = x + 1
+  }
+  let h_peak = if valid_h.length() > 0 { cv::percentile_f64(valid_h, 90.0) } else { 14.0 }
+  let h_thr = if h_peak * 0.28 > 3.5 { h_peak * 0.28 } else { 3.5 }
+  let mut ox_left = raw_x0
+  let mut ox_right = raw_x1
+  let mut best_seg_len = 0
+  let mut seg_s = -1
+  let mut seg_e = -1
+  x = raw_x0
+  while x <= raw_x1 {
+    if col_h[x] >= h_thr {
+      if seg_s < 0 || x - seg_e > 2 {
+        if seg_s >= 0 && seg_e - seg_s + 1 > best_seg_len {
+          best_seg_len = seg_e - seg_s + 1
+          ox_left = if seg_s - 2 > raw_x0 { seg_s - 2 } else { raw_x0 }
+          ox_right = if seg_e + 2 < raw_x1 { seg_e + 2 } else { raw_x1 }
+        }
+        seg_s = x; seg_e = x
+      } else {
+        seg_e = x
+      }
+    }
+    x = x + 1
+  }
+  if seg_s >= 0 && seg_e - seg_s + 1 > best_seg_len && seg_e - seg_s + 1 >= 12 {
+    ox_left = if seg_s - 2 > raw_x0 { seg_s - 2 } else { raw_x0 }
+    ox_right = if seg_e + 2 < raw_x1 { seg_e + 2 } else { raw_x1 }
+  }
+  let ow = if ox_right - ox_left > 20 { ox_right - ox_left } else { 20 }
+  let span_n = ox_right - ox_left + 1
+  let xs_span : Array[Double] = Array::make(span_n, 0.0)
+  let mut i = 0
+  while i < span_n { xs_span[i] = (ox_left + i).to_double(); i = i + 1 }
+  let sig_s0 = { let v = ow.to_double() * 0.055; if v > 1.8 { v } else { 1.8 } }
+  let yt_s0 = gauss_1d_sig(interp_1d(xs_span, valid_x, valid_yt), sig_s0)
+  let yb_s0 = gauss_1d_sig(interp_1d(xs_span, valid_x, valid_yb), sig_s0)
+
+  let y_mid_l = 0.5 * (yt_s0[0] + yb_s0[0])
+  let y_mid_r = 0.5 * (yt_s0[span_n - 1] + yb_s0[span_n - 1])
+  let up_obs : Array[Double] = []
+  let dn_obs : Array[Double] = []
+  i = 0
+  while i < span_n {
+    let u = if span_n > 1 { -1.0 + 2.0 * i.to_double() / (span_n - 1).to_double() } else { 0.0 }
+    let yc = 0.5 * (1.0 - u) * y_mid_l + 0.5 * (1.0 + u) * y_mid_r
+    up_obs.push(if yc - yt_s0[i] > 0.0 { yc - yt_s0[i] } else { 0.0 })
+    dn_obs.push(if yb_s0[i] - yc > 0.0 { yb_s0[i] - yc } else { 0.0 })
+    i = i + 1
+  }
+  let h_dn = { let v = cv::percentile_f64(dn_obs, 78.0); if v > 5.5 { v } else { 5.5 } }
+  let h_up_raw = { let v = cv::percentile_f64(up_obs, 82.0); if v > 3.5 { v } else { 3.5 } }
+  let h_up = clamp_d(h_up_raw, 0.30 * h_dn, 0.58 * h_dn)
+
+  let yt_sp0 : Array[Double] = Array::make(span_n, 0.0)
+  let yb_sp0 : Array[Double] = Array::make(span_n, 0.0)
+  i = 0
+  while i < span_n {
+    let u = if span_n > 1 { -1.0 + 2.0 * i.to_double() / (span_n - 1).to_double() } else { 0.0 }
+    let yc = 0.5 * (1.0 - u) * y_mid_l + 0.5 * (1.0 + u) * y_mid_r
+    let dom = clamp_d(1.0 - u * u, 0.0, 1.0)
+    let au = yc - h_up * dom.pow(0.72)
+    let ad = yc + h_dn * dom.pow(0.78)
+    let tb = 0.40 * yt_s0[i] + 0.60 * au
+    let tcap = yc - 0.65 * h_up * dom.pow(0.74)
+    yt_sp0[i] = if tb < tcap { tb } else { tcap }
+    let bb = 0.45 * yb_s0[i] + 0.55 * ad
+    yb_sp0[i] = if bb < ad + 1.2 { bb } else { ad + 1.2 }
+    i = i + 1
+  }
+  let yt_span = gauss_1d_sig(yt_sp0, 1.1)
+  let yb_span = gauss_1d_sig(yb_sp0, 1.1)
+  yt_span[0] = y_mid_l; yb_span[0] = y_mid_l
+  yt_span[span_n - 1] = y_mid_r; yb_span[span_n - 1] = y_mid_r
+
+  let y_top_full = FixedArray::make(w, y_mid_l)
+  let y_bot_full = FixedArray::make(w, y_mid_l)
+  let mut yt_min = yt_span[0]
+  let mut yb_max = yb_span[0]
+  i = 0
+  while i < span_n {
+    y_top_full[ox_left + i] = yt_span[i]
+    y_bot_full[ox_left + i] = yb_span[i]
+    if yt_span[i] < yt_min { yt_min = yt_span[i] }
+    if yb_span[i] > yb_max { yb_max = yb_span[i] }
+    i = i + 1
+  }
+  x = ox_right + 1
+  while x < w { y_top_full[x] = y_mid_r; y_bot_full[x] = y_mid_r; x = x + 1 }
+
+  let cav_clean = cv::Mask::new(w, h)
+  let oral_lums : Array[Double] = []
+  y = 0
+  while y < h {
+    let row = y * w
+    let mut xx = ox_left
+    while xx <= ox_right {
+      if y.to_double() >= y_top_full[xx] - 0.3 && y.to_double() <= y_bot_full[xx] + 0.3 {
+        cav_clean.data[row + xx] = b'\x01'
+        oral_lums.push(open_lum[row + xx].to_double())
+      }
+      xx = xx + 1
+    }
+    y = y + 1
+  }
+  let cav_alpha = cv::gaussian_blur_f32(mask_to_f32(cv::dilate_ellipse(cav_clean, 3, 3)), w, h, 0.75)
+  let do_lift = oral_lums.length() >= 20 && cv::percentile_f64(oral_lums, 20.0) < 64.0 && skin_lum_med > 175.0
+  let mut oral = codec::Image::new(w, h)
+  p = 0
+  while p < n {
+    let a_u8 = (clamp_d(cav_alpha[p].to_double() * 1.18, 0.0, 1.0) * 255.0).to_int()
+    if a_u8 >= 4 {
+      let sp = p * 4
+      let mut rr = open_img.data[sp].to_int().to_double()
+      let mut gg = open_img.data[sp + 1].to_int().to_double()
+      let mut bb = open_img.data[sp + 2].to_int().to_double()
+      if do_lift {
+        let dw = clamp_d((82.0 - open_lum[p].to_double()) / 52.0, 0.0, 1.0) * 0.42
+        rr = rr * (1.0 - dw) + 96.0 * dw
+        gg = gg * (1.0 - dw) + 68.0 * dw
+        bb = bb * (1.0 - dw) + 70.0 * dw
+      }
+      oral.data[sp] = codec::clamp_u8(rr.to_int())
+      oral.data[sp + 1] = codec::clamp_u8(gg.to_int())
+      oral.data[sp + 2] = codec::clamp_u8(bb.to_int())
+      oral.data[sp + 3] = codec::clamp_u8(a_u8)
+    }
+    p = p + 1
+  }
+
+  let lip_p0 = FixedArray::make(n, 0.0.to_float())
+  y = 0
+  while y < h {
+    let row = y * w
+    let mut xx = 0
+    while xx < w {
+      let idx = row + xx
+      let sp = idx * 4
+      let oar = clamp_d(open_img.data[sp].to_int().to_double() + loc_dr[idx].to_double(), 0.0, 255.0)
+      let oag = clamp_d(open_img.data[sp + 1].to_int().to_double() + loc_dg[idx].to_double(), 0.0, 255.0)
+      let oab = clamp_d(open_img.data[sp + 2].to_int().to_double() + loc_db[idx].to_double(), 0.0, 255.0)
+      let fr = face.data[sp].to_int().to_double()
+      let fg = face.data[sp + 1].to_int().to_double()
+      let fb = face.data[sp + 2].to_int().to_double()
+      let df = ((oar - fr) * (oar - fr) + (oag - fg) * (oag - fg) + (oab - fb) * (oab - fb)).sqrt()
+      let oc = clamp_d((oar - oag) - (fr - fg), 0.0, 255.0)
+      let mx_d = if df > oc * 1.6 { df } else { oc * 1.6 }
+      let lp = clamp_d((mx_d - 8.0) / 14.0, 0.0, 1.0)
+      let dx_e = {
+        let a = ox_left.to_double() - xx.to_double()
+        let b = xx.to_double() - ox_right.to_double()
+        let m2 = if a > b { a } else { b }
+        if m2 > 0.0 { m2 } else { 0.0 }
+      }
+      let ek0 = clamp_d(1.0 - dx_e / 2.6, 0.0, 1.0)
+      let ek = ek0 * ek0 * (3.0 - 2.0 * ek0)
+      lip_p0[idx] = (lp * ek).to_float()
+      xx = xx + 1
+    }
+    y = y + 1
+  }
+  let lip_prot = cv::gaussian_blur_f32(lip_p0, w, h, 1.3)
+  let open_harm = codec::Image::new(w, h)
+  p = 0
+  while p < n {
+    let sp = p * 4
+    let hw = 1.0 - lip_prot[p].to_double()
+    let oar = clamp_d(open_img.data[sp].to_int().to_double() + loc_dr[p].to_double(), 0.0, 255.0)
+    let oag = clamp_d(open_img.data[sp + 1].to_int().to_double() + loc_dg[p].to_double(), 0.0, 255.0)
+    let oab = clamp_d(open_img.data[sp + 2].to_int().to_double() + loc_db[p].to_double(), 0.0, 255.0)
+    open_harm.data[sp] = codec::clamp_u8((oar * (1.0 - hw) + face.data[sp].to_int().to_double() * hw).to_int())
+    open_harm.data[sp + 1] = codec::clamp_u8((oag * (1.0 - hw) + face.data[sp + 1].to_int().to_double() * hw).to_int())
+    open_harm.data[sp + 2] = codec::clamp_u8((oab * (1.0 - hw) + face.data[sp + 2].to_int().to_double() * hw).to_int())
+    open_harm.data[sp + 3] = b'\xff'
+    p = p + 1
+  }
+
+  let cut_lip = fn(is_upper : Bool) -> codec::Image {
+    let pad_x = 8.5
+    let pad_v = if is_upper { 8.5 } else { 12.0 }
+    let bx0 = { let v = (ox_left.to_double() - pad_x - 4.0).to_int(); if v < 0 { 0 } else { v } }
+    let bx1 = { let v = (ox_right.to_double() + pad_x + 5.0).to_int(); if v > w { w } else { v } }
+    let y_mid_max = if y_mid_l > y_mid_r { y_mid_l } else { y_mid_r }
+    let y_mid_min = if y_mid_l < y_mid_r { y_mid_l } else { y_mid_r }
+    let by0 = if is_upper {
+      let v = (yt_min - pad_v - 4.0).to_int(); if v < 0 { 0 } else { v }
+    } else {
+      let v = (y_mid_min - 5.0).to_int(); if v < 0 { 0 } else { v }
+    }
+    let by1 = if is_upper {
+      let v = (y_mid_max + 5.0).to_int(); if v > h { h } else { v }
+    } else {
+      let v = (yb_max + pad_v + 5.0).to_int(); if v > h { h } else { v }
+    }
+    let rw = bx1 - bx0
+    let rh = by1 - by0
+    if rw <= 0 || rh <= 0 { return codec::Image::new(w, h) }
+    let su_w = rw * 2
+    let su_h = rh * 2
+    let rgba_s = codec::Image::new(su_w, su_h)
+    let curve_f = if is_upper { y_top_full } else { y_bot_full }
+    let mid_ox = 0.5 * (ox_left + ox_right).to_double()
+    let half_ow = if 0.5 * ow.to_double() > 1.0 { 0.5 * ow.to_double() } else { 1.0 }
+    let mut sy = 0
+    while sy < su_h {
+      let ys = (sy.to_double() + 0.5) * 0.5 + by0.to_double() - 0.5
+      let y0_i = clamp_d(ys.floor(), 0.0, (h - 1).to_double()).to_int()
+      let y1_i = if y0_i + 1 < h { y0_i + 1 } else { h - 1 }
+      let fy = clamp_d(ys - y0_i.to_double(), 0.0, 1.0)
+      let mut sx = 0
+      while sx < su_w {
+        let xs = (sx.to_double() + 0.5) * 0.5 + bx0.to_double() - 0.5
+        let x0_i = clamp_d(xs.floor(), 0.0, (w - 1).to_double()).to_int()
+        let x1_i = if x0_i + 1 < w { x0_i + 1 } else { w - 1 }
+        let fx = clamp_d(xs - x0_i.to_double(), 0.0, 1.0)
+        let mut ye = curve_f[x0_i] * (1.0 - fx) + curve_f[x1_i] * fx
+        if is_upper {
+          let u_loc = ((xs - mid_ox) / half_ow).abs()
+          let cr = clamp_d(1.0 - (if u_loc - 0.55 > 0.0 { u_loc - 0.55 } else { 0.0 }) / 0.45, 0.0, 1.0)
+          ye = ye + 0.85 * cr
+        }
+        let dist_out = if is_upper { ye - ys } else { ys - ye }
+        let ia0 = clamp_d((dist_out + 0.30) / 1.50, 0.0, 1.0)
+        let inner_a = ia0 * ia0 * (3.0 - 2.0 * ia0)
+        let dx_sp = {
+          let a = ox_left.to_double() - xs
+          let b = xs - ox_right.to_double()
+          let m2 = if a > b { a } else { b }
+          if m2 > 0.0 { m2 } else { 0.0 }
+        }
+        let oh0 = clamp_d(1.0 - dx_sp / pad_x, 0.0, 1.0)
+        let outer_h = oh0 * oh0 * (3.0 - 2.0 * oh0)
+        let epv = pad_v * (0.35 + 0.65 * (-((dx_sp / (pad_x * 0.65)) * (dx_sp / (pad_x * 0.65)))).exp())
+        let ov_den = if epv - 5.0 > 4.0 { epv - 5.0 } else { 4.0 }
+        let ov0 = clamp_d(1.0 - (if dist_out - 5.0 > 0.0 { dist_out - 5.0 } else { 0.0 }) / ov_den, 0.0, 1.0)
+        let outer_v = ov0 * ov0 * (3.0 - 2.0 * ov0)
+        let a_s = inner_a * outer_v * outer_h
+        if a_s > 0.002 {
+          let p00 = (y0_i * w + x0_i) * 4
+          let p10 = (y0_i * w + x1_i) * 4
+          let p01 = (y1_i * w + x0_i) * 4
+          let p11 = (y1_i * w + x1_i) * 4
+          let mut ch = 0
+          let dp = (sy * su_w + sx) * 4
+          while ch < 3 {
+            let t = open_harm.data[p00 + ch].to_int().to_double() * (1.0 - fx) + open_harm.data[p10 + ch].to_int().to_double() * fx
+            let b = open_harm.data[p01 + ch].to_int().to_double() * (1.0 - fx) + open_harm.data[p11 + ch].to_int().to_double() * fx
+            rgba_s.data[dp + ch] = codec::clamp_u8((t * (1.0 - fy) + b * fy).round().to_int())
+            ch = ch + 1
+          }
+          rgba_s.data[dp + 3] = codec::clamp_u8((a_s * 255.0).to_int())
+        }
+        sx = sx + 1
+      }
+      sy = sy + 1
+    }
+    let dn = cv::resize_area(rgba_s, rw, rh)
+    let fm_sub = FixedArray::make(rw * rh, 0.0.to_float())
+    let mut ry = 0
+    while ry < rh {
+      let mut rx = 0
+      while rx < rw {
+        if face_in.data[(by0 + ry) * w + (bx0 + rx)] != b'\x00' { fm_sub[ry * rw + rx] = 1.0.to_float() }
+        rx = rx + 1
+      }
+      ry = ry + 1
+    }
+    let fm_bl = cv::gaussian_blur_f32(fm_sub, rw, rh, 1.2)
+    let out = codec::Image::new(w, h)
+    ry = 0
+    while ry < rh {
+      let mut rx = 0
+      while rx < rw {
+        let sp = (ry * rw + rx) * 4
+        let na = (dn.data[sp + 3].to_int().to_double() * fm_bl[ry * rw + rx].to_double()).to_int()
+        if na >= 3 {
+          out.set_rgba(bx0 + rx, by0 + ry, dn.data[sp].to_int(), dn.data[sp + 1].to_int(), dn.data[sp + 2].to_int(), na)
+        }
+        rx = rx + 1
+      }
+      ry = ry + 1
+    }
+    out
+  }
+
+  let mut upper_lip = cut_lip(true)
+  let mut lower_lip = cut_lip(false)
+
+  let c_half = { let v = ((mx1 - mx0).to_double() * 0.22).to_int(); if v > 6 { v } else { 6 } }
+  let cx_i = mcx.round().to_int()
+  let mut y_closed_crease = mcy
+  let mut peak_c = 30.0
+  let mut best_row_sc = -1.0
+  y = my0
+  while y <= my1 {
+    let vals : Array[Double] = []
+    let x0c = if cx_i - c_half > mx0 { cx_i - c_half } else { mx0 }
+    let x1c = if cx_i + c_half < mx1 { cx_i + c_half } else { mx1 }
+    let mut xx = x0c
+    while xx <= x1c {
+      let idx = y * w + xx
+      vals.push(dark_c[idx].to_double() + 0.35 * chroma_c[idx].to_double())
+      xx = xx + 1
+    }
+    if vals.length() > 0 {
+      let sc = cv::percentile_f64(vals, 75.0)
+      if sc > best_row_sc { best_row_sc = sc; y_closed_crease = y.to_double(); peak_c = sc }
+    }
+    y = y + 1
+  }
+  let yc_lo = if y_closed_crease.to_int() - 6 < 0 { 0 } else { y_closed_crease.to_int() - 6 }
+  let yc_hi = if y_closed_crease.to_int() + 7 > h { h } else { y_closed_crease.to_int() + 7 }
+  let c_thr = if peak_c * 0.28 > 16.0 { peak_c * 0.28 } else { 16.0 }
+  let act_n = mx1 - mx0 + 1
+  let act_m = cv::Mask::new(act_n, 1)
+  x = mx0
+  while x <= mx1 {
+    let mut pk = 0.0
+    let mut yy = yc_lo
+    while yy < yc_hi {
+      let idx = yy * w + x
+      let v = dark_c[idx].to_double() + 0.35 * chroma_c[idx].to_double()
+      if v > pk { pk = v }
+      yy = yy + 1
+    }
+    if pk >= c_thr { act_m.data[x - mx0] = b'\x01' }
+    x = x + 1
+  }
+  let act_cl = cv::erode_rect(cv::dilate_rect(act_m, 5, 1), 5, 1)
+  let mut best_cl = 0
+  let mut best_cx0 = mx0
+  let mut best_cx1 = mx1
+  let mut cur_s = -1
+  i = 0
+  while i < act_n {
+    if act_cl.data[i] != b'\x00' {
+      if cur_s < 0 { cur_s = i }
+    } else if cur_s >= 0 {
+      if i - cur_s > best_cl { best_cl = i - cur_s; best_cx0 = mx0 + cur_s; best_cx1 = mx0 + i - 1 }
+      cur_s = -1
+    }
+    i = i + 1
+  }
+  if cur_s >= 0 && act_n - cur_s > best_cl { best_cl = act_n - cur_s; best_cx0 = mx0 + cur_s; best_cx1 = mx0 + act_n - 1 }
+  let closed_w = if best_cl >= 16 { (best_cx1 - best_cx0).to_double() } else {
+    let v = (mx1 - mx0).to_double() * 0.72; if v > 44.0 { v } else { 44.0 }
+  }
+  let closed_cx = if best_cl >= 16 { 0.5 * (best_cx0 + best_cx1).to_double() } else { mcx }
+
+  let oh = if yb_max - yt_min > 8.0 { yb_max - yt_min } else { 8.0 }
+  let cav_cx = 0.5 * (ox_left + ox_right).to_double()
+  let mid_t : Array[Double] = []
+  let mid_b : Array[Double] = []
+  let m0 = span_n / 3
+  let m1 = (2 * span_n) / 3
+  i = m0
+  while i <= m1 && i < span_n { mid_t.push(yt_span[i]); mid_b.push(yb_span[i]); i = i + 1 }
+  let y_open_seam = 0.62 * cv::median_f64(mid_t) + 0.38 * cv::median_f64(mid_b)
+  let target_w = clamp_d(closed_w * 0.88, 32.0, 44.0)
+  let sx = { let v = target_w / ow.to_double(); if v < 1.0 { v } else { 1.0 } }
+  let ow_fin = ow.to_double() * sx
+  let target_h = clamp_d(oh * sx, ow_fin * 0.48, ow_fin * 0.64)
+  let sy0 = { let v = target_h / oh; if v < 1.05 { v } else { 1.05 } }
+  let sy = clamp_d(sy0, sx * 0.82, sx * 1.15)
+  let tx = closed_cx - sx * cav_cx
+  let ty = y_closed_crease - sy * y_open_seam
+
+  oral = cv::warp_affine_premul(oral, sx, 0.0, tx, 0.0, sy, ty, w, h)
+  upper_lip = cv::warp_affine_premul(upper_lip, sx, 0.0, tx, 0.0, sy, ty, w, h)
+  lower_lip = cv::warp_affine_premul(lower_lip, sx, 0.0, tx, 0.0, sy, ty, w, h)
+
+  io_println(
+    world,
+    "  [painted_mouth] raw_cav=(" + ow.to_string() + "x" + oh.round().to_int().to_string() +
+    ") closed_w=" + closed_w.round().to_int().to_string() + " -> scale=(" +
+    ((sx * 100.0).round() / 100.0).to_string() + "," + ((sy * 100.0).round() / 100.0).to_string() + ")",
+  )
+
+  let out_m : Map[String, codec::Image] = Map::new()
+  out_m.set("閉口", closed_mouth)
+  out_m.set("上唇", upper_lip)
+  out_m.set("下唇", lower_lip)
+  out_m.set("口腔", oral)
+  Ok(out_m)
+}

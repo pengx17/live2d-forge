@@ -1,0 +1,517 @@
+import "codec"
+
+pub fn flood_fill_border(mask : Mask) -> Mask {
+  let w = mask.width
+  let h = mask.height
+  let out = Mask::new(w, h)
+  if w <= 0 || h <= 0 { return out }
+  let seeds : Array[(Int, Int)] = [
+    (0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1),
+    (w / 2, 0), (w / 2, h - 1), (0, h / 2), (w - 1, h / 2),
+  ]
+  let q = FixedArray::make(w * h, 0)
+  let mut head = 0
+  let mut tail = 0
+  let mut i = 0
+  while i < seeds.length() {
+    let (sx, sy) = seeds[i]
+    let idx = sy * w + sx
+    if mask.data[idx] != b'\x00' && out.data[idx] == b'\x00' {
+      out.data[idx] = b'\x01'
+      q[tail] = idx
+      tail = tail + 1
+    }
+    i = i + 1
+  }
+  while head < tail {
+    let cur = q[head]
+    head = head + 1
+    let cx = cur % w
+    let cy = cur / w
+    if cx > 0 {
+      let ni = cur - 1
+      if mask.data[ni] != b'\x00' && out.data[ni] == b'\x00' {
+        out.data[ni] = b'\x01'; q[tail] = ni; tail = tail + 1
+      }
+    }
+    if cx + 1 < w {
+      let ni = cur + 1
+      if mask.data[ni] != b'\x00' && out.data[ni] == b'\x00' {
+        out.data[ni] = b'\x01'; q[tail] = ni; tail = tail + 1
+      }
+    }
+    if cy > 0 {
+      let ni = cur - w
+      if mask.data[ni] != b'\x00' && out.data[ni] == b'\x00' {
+        out.data[ni] = b'\x01'; q[tail] = ni; tail = tail + 1
+      }
+    }
+    if cy + 1 < h {
+      let ni = cur + w
+      if mask.data[ni] != b'\x00' && out.data[ni] == b'\x00' {
+        out.data[ni] = b'\x01'; q[tail] = ni; tail = tail + 1
+      }
+    }
+  }
+  out
+}
+
+pub fn warp_affine_premul(
+  img : codec::Image,
+  a00 : Double,
+  a01 : Double,
+  tx : Double,
+  a10 : Double,
+  a11 : Double,
+  ty : Double,
+  dst_w : Int,
+  dst_h : Int,
+) -> codec::Image {
+  let det = a00 * a11 - a01 * a10
+  let out = codec::Image::new(dst_w, dst_h)
+  if det.abs() < 1.0e-12 { return out }
+  let i00 = a11 / det
+  let i01 = -a01 / det
+  let i10 = -a10 / det
+  let i11 = a00 / det
+  let sw = img.width
+  let sh = img.height
+  let mut y = 0
+  while y < dst_h {
+    let dy = y.to_double() - ty
+    let mut x = 0
+    while x < dst_w {
+      let dx = x.to_double() - tx
+      let sx = i00 * dx + i01 * dy
+      let sy = i10 * dx + i11 * dy
+      if sx >= -0.5 && sx <= (sw - 1).to_double() + 0.5 && sy >= -0.5 && sy <= (sh - 1).to_double() + 0.5 {
+        let x0 = sx.floor().to_int()
+        let y0 = sy.floor().to_int()
+        let fx = sx - x0.to_double()
+        let fy = sy - y0.to_double()
+        let mut pr = 0.0
+        let mut pg = 0.0
+        let mut pb = 0.0
+        let mut pa = 0.0
+        let mut ky = 0
+        while ky < 2 {
+          let yy = y0 + ky
+          let wy = if ky == 0 { 1.0 - fy } else { fy }
+          if yy >= 0 && yy < sh {
+            let mut kx = 0
+            while kx < 2 {
+              let xx = x0 + kx
+              if xx >= 0 && xx < sw {
+                let wt = wy * (if kx == 0 { 1.0 - fx } else { fx })
+                let sp = (yy * sw + xx) * 4
+                let a = img.data[sp + 3].to_int().to_double() / 255.0
+                pr = pr + img.data[sp].to_int().to_double() * a * wt
+                pg = pg + img.data[sp + 1].to_int().to_double() * a * wt
+                pb = pb + img.data[sp + 2].to_int().to_double() * a * wt
+                pa = pa + a * wt
+              }
+              kx = kx + 1
+            }
+          }
+          ky = ky + 1
+        }
+        let a_u8 = (pa * 255.0).round().to_int()
+        if a_u8 > 2 {
+          let inv = if pa > 1.0e-4 { 1.0 / pa } else { 0.0 }
+          out.set_rgba(x, y, (pr * inv).round().to_int(), (pg * inv).round().to_int(), (pb * inv).round().to_int(), a_u8)
+        }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+pub fn bilateral_filter_rgb(
+  img : codec::Image,
+  radius : Int,
+  sigma_color : Double,
+  sigma_space : Double,
+) -> codec::Image {
+  let w = img.width
+  let h = img.height
+  let out = img.clone()
+  let sc2 = 2.0 * sigma_color * sigma_color
+  let ss2 = 2.0 * sigma_space * sigma_space
+  let side = radius * 2 + 1
+  let sp_w = FixedArray::make(side * side, 0.0)
+  let mut dy = -radius
+  while dy <= radius {
+    let mut dx = -radius
+    while dx <= radius {
+      sp_w[(dy + radius) * side + (dx + radius)] = (-((dx * dx + dy * dy).to_double()) / ss2).exp()
+      dx = dx + 1
+    }
+    dy = dy + 1
+  }
+  let mut y = 0
+  while y < h {
+    let mut x = 0
+    while x < w {
+      let cp = (y * w + x) * 4
+      let cr = img.data[cp].to_int().to_double()
+      let cg = img.data[cp + 1].to_int().to_double()
+      let cb = img.data[cp + 2].to_int().to_double()
+      let mut sr = 0.0
+      let mut sg = 0.0
+      let mut sb = 0.0
+      let mut ws = 0.0
+      dy = -radius
+      while dy <= radius {
+        let yy = { let v = y + dy; if v < 0 { 0 } else if v >= h { h - 1 } else { v } }
+        let mut dx = -radius
+        while dx <= radius {
+          let xx = { let v = x + dx; if v < 0 { 0 } else if v >= w { w - 1 } else { v } }
+          let np = (yy * w + xx) * 4
+          let nr = img.data[np].to_int().to_double()
+          let ng = img.data[np + 1].to_int().to_double()
+          let nb = img.data[np + 2].to_int().to_double()
+          let dc = (nr - cr) * (nr - cr) + (ng - cg) * (ng - cg) + (nb - cb) * (nb - cb)
+          let wt = sp_w[(dy + radius) * side + (dx + radius)] * (-dc / sc2).exp()
+          sr = sr + nr * wt
+          sg = sg + ng * wt
+          sb = sb + nb * wt
+          ws = ws + wt
+          dx = dx + 1
+        }
+        dy = dy + 1
+      }
+      if ws > 1.0e-9 {
+        out.data[cp] = codec::clamp_u8((sr / ws).round().to_int())
+        out.data[cp + 1] = codec::clamp_u8((sg / ws).round().to_int())
+        out.data[cp + 2] = codec::clamp_u8((sb / ws).round().to_int())
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+pub fn sobel_mag_f32(gray : FixedArray[Float], w : Int, h : Int) -> FixedArray[Float] {
+  let out = FixedArray::make(w * h, 0.0.to_float())
+  let mut y = 0
+  while y < h {
+    let ym = if y > 0 { y - 1 } else { 0 }
+    let yp = if y + 1 < h { y + 1 } else { h - 1 }
+    let mut x = 0
+    while x < w {
+      let xm = if x > 0 { x - 1 } else { 0 }
+      let xp = if x + 1 < w { x + 1 } else { w - 1 }
+      let p00 = gray[ym * w + xm].to_double()
+      let p01 = gray[ym * w + x].to_double()
+      let p02 = gray[ym * w + xp].to_double()
+      let p10 = gray[y * w + xm].to_double()
+      let p12 = gray[y * w + xp].to_double()
+      let p20 = gray[yp * w + xm].to_double()
+      let p21 = gray[yp * w + x].to_double()
+      let p22 = gray[yp * w + xp].to_double()
+      let gx = -p00 + p02 - 2.0 * p10 + 2.0 * p12 - p20 + p22
+      let gy = -p00 - 2.0 * p01 - p02 + p20 + 2.0 * p21 + p22
+      out[y * w + x] = (gx * gx + gy * gy).sqrt().to_float()
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+// Weighted quadratic least-squares fit: y(x) = c2 * x^2 + c1 * x + c0.
+pub fn polyfit_deg2(
+  xs : Array[Double],
+  ys : Array[Double],
+  ws : Array[Double],
+) -> (Double, Double, Double) {
+  let n = xs.length()
+  if n == 0 { return (0.0, 0.0, 0.0) }
+  let mut s0 = 0.0; let mut s1 = 0.0; let mut s2 = 0.0; let mut s3 = 0.0; let mut s4 = 0.0
+  let mut b0 = 0.0; let mut b1 = 0.0; let mut b2 = 0.0
+  let mut i = 0
+  while i < n {
+    let x = xs[i]
+    let y = ys[i]
+    let w = ws[i]
+    let x2 = x * x
+    s0 = s0 + w
+    s1 = s1 + w * x
+    s2 = s2 + w * x2
+    s3 = s3 + w * x2 * x
+    s4 = s4 + w * x2 * x2
+    b0 = b0 + w * y
+    b1 = b1 + w * x * y
+    b2 = b2 + w * x2 * y
+    i = i + 1
+  }
+  let a = [
+    s0, s1, s2, b0,
+    s1, s2, s3, b1,
+    s2, s3, s4, b2,
+  ]
+  let mut k = 0
+  while k < 3 {
+    let mut piv = k
+    let mut best = a[k * 4 + k].abs()
+    let mut r = k + 1
+    while r < 3 {
+      if a[r * 4 + k].abs() > best { best = a[r * 4 + k].abs(); piv = r }
+      r = r + 1
+    }
+    if best < 1.0e-12 {
+      let mean_y = if s0 > 0.0 { b0 / s0 } else { 0.0 }
+      return (0.0, 0.0, mean_y)
+    }
+    if piv != k {
+      let mut c = 0
+      while c < 4 {
+        let tmp = a[k * 4 + c]
+        a[k * 4 + c] = a[piv * 4 + c]
+        a[piv * 4 + c] = tmp
+        c = c + 1
+      }
+    }
+    let diag = a[k * 4 + k]
+    let mut c = k
+    while c < 4 { a[k * 4 + c] = a[k * 4 + c] / diag; c = c + 1 }
+    r = 0
+    while r < 3 {
+      if r != k {
+        let f = a[r * 4 + k]
+        let mut cc = k
+        while cc < 4 { a[r * 4 + cc] = a[r * 4 + cc] - f * a[k * 4 + cc]; cc = cc + 1 }
+      }
+      r = r + 1
+    }
+    k = k + 1
+  }
+  (a[2 * 4 + 3], a[1 * 4 + 3], a[3])
+}
+
+pub fn connected_components_4(mask : Mask) -> CcResult {
+  let w = mask.width
+  let h = mask.height
+  let n = w * h
+  let labels = FixedArray::make(n, 0)
+  let comps : Array[Component] = []
+  let q = FixedArray::make(n, 0)
+  let mut next_lbl = 0
+  let mut idx = 0
+  while idx < n {
+    if mask.data[idx] != b'\x00' && labels[idx] == 0 {
+      next_lbl = next_lbl + 1
+      let lbl = next_lbl
+      labels[idx] = lbl
+      q[0] = idx
+      let mut head = 0
+      let mut tail = 1
+      let mut area = 0
+      let mut x0 = w
+      let mut y0 = h
+      let mut x1 = 0
+      let mut y1 = 0
+      let mut sx = 0.0
+      let mut sy = 0.0
+      while head < tail {
+        let cur = q[head]
+        head = head + 1
+        let cx = cur % w
+        let cy = cur / w
+        area = area + 1
+        if cx < x0 { x0 = cx }
+        if cx + 1 > x1 { x1 = cx + 1 }
+        if cy < y0 { y0 = cy }
+        if cy + 1 > y1 { y1 = cy + 1 }
+        sx = sx + cx.to_double()
+        sy = sy + cy.to_double()
+        if cx > 0 && mask.data[cur - 1] != b'\x00' && labels[cur - 1] == 0 {
+          labels[cur - 1] = lbl; q[tail] = cur - 1; tail = tail + 1
+        }
+        if cx + 1 < w && mask.data[cur + 1] != b'\x00' && labels[cur + 1] == 0 {
+          labels[cur + 1] = lbl; q[tail] = cur + 1; tail = tail + 1
+        }
+        if cy > 0 && mask.data[cur - w] != b'\x00' && labels[cur - w] == 0 {
+          labels[cur - w] = lbl; q[tail] = cur - w; tail = tail + 1
+        }
+        if cy + 1 < h && mask.data[cur + w] != b'\x00' && labels[cur + w] == 0 {
+          labels[cur + w] = lbl; q[tail] = cur + w; tail = tail + 1
+        }
+      }
+      comps.push(Component::{
+        label: lbl,
+        area: area,
+        x0: x0,
+        y0: y0,
+        x1: x1,
+        y1: y1,
+        cx: sx / area.to_double(),
+        cy: sy / area.to_double(),
+      })
+    }
+    idx = idx + 1
+  }
+  CcResult::{ width: w, height: h, labels: labels, comps: comps }
+}
+
+pub fn dilate_cross3(mask : Mask) -> Mask {
+  let w = mask.width
+  let h = mask.height
+  let out = Mask::new(w, h)
+  let mut y = 0
+  while y < h {
+    let mut x = 0
+    while x < w {
+      let idx = y * w + x
+      let on = mask.data[idx] != b'\x00' ||
+      (x > 0 && mask.data[idx - 1] != b'\x00') ||
+      (x + 1 < w && mask.data[idx + 1] != b'\x00') ||
+      (y > 0 && mask.data[idx - w] != b'\x00') ||
+      (y + 1 < h && mask.data[idx + w] != b'\x00')
+      if on { out.data[idx] = b'\x01' }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+pub fn resize_bilinear_u8_plane(
+  src : FixedArray[Byte],
+  sw : Int,
+  sh : Int,
+  dw : Int,
+  dh : Int,
+) -> FixedArray[Byte] {
+  let out = FixedArray::make(dw * dh, b'\x00')
+  let sx_scale = sw.to_double() / dw.to_double()
+  let sy_scale = sh.to_double() / dh.to_double()
+  let mut y = 0
+  while y < dh {
+    let fy_full = (y.to_double() + 0.5) * sy_scale - 0.5
+    let y0 = { let v = fy_full.floor().to_int(); if v < 0 { 0 } else if v >= sh { sh - 1 } else { v } }
+    let y1 = if y0 + 1 < sh { y0 + 1 } else { sh - 1 }
+    let wy = { let v = fy_full - y0.to_double(); if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+    let mut x = 0
+    while x < dw {
+      let fx_full = (x.to_double() + 0.5) * sx_scale - 0.5
+      let x0 = { let v = fx_full.floor().to_int(); if v < 0 { 0 } else if v >= sw { sw - 1 } else { v } }
+      let x1 = if x0 + 1 < sw { x0 + 1 } else { sw - 1 }
+      let wx = { let v = fx_full - x0.to_double(); if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+      let v00 = src[y0 * sw + x0].to_int().to_double()
+      let v10 = src[y0 * sw + x1].to_int().to_double()
+      let v01 = src[y1 * sw + x0].to_int().to_double()
+      let v11 = src[y1 * sw + x1].to_int().to_double()
+      let top = v00 * (1.0 - wx) + v10 * wx
+      let bot = v01 * (1.0 - wx) + v11 * wx
+      out[y * dw + x] = codec::clamp_u8((top * (1.0 - wy) + bot * wy).round().to_int())
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+pub fn resize_bilinear_rgba(img : codec::Image, dw : Int, dh : Int) -> codec::Image {
+  let out = codec::Image::new(dw, dh)
+  let sw = img.width
+  let sh = img.height
+  let sx_scale = sw.to_double() / dw.to_double()
+  let sy_scale = sh.to_double() / dh.to_double()
+  let mut y = 0
+  while y < dh {
+    let fy_full = (y.to_double() + 0.5) * sy_scale - 0.5
+    let y0 = { let v = fy_full.floor().to_int(); if v < 0 { 0 } else if v >= sh { sh - 1 } else { v } }
+    let y1 = if y0 + 1 < sh { y0 + 1 } else { sh - 1 }
+    let wy = { let v = fy_full - y0.to_double(); if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+    let mut x = 0
+    while x < dw {
+      let fx_full = (x.to_double() + 0.5) * sx_scale - 0.5
+      let x0 = { let v = fx_full.floor().to_int(); if v < 0 { 0 } else if v >= sw { sw - 1 } else { v } }
+      let x1 = if x0 + 1 < sw { x0 + 1 } else { sw - 1 }
+      let wx = { let v = fx_full - x0.to_double(); if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+      let p00 = (y0 * sw + x0) * 4
+      let p10 = (y0 * sw + x1) * 4
+      let p01 = (y1 * sw + x0) * 4
+      let p11 = (y1 * sw + x1) * 4
+      let dp = (y * dw + x) * 4
+      let mut c = 0
+      while c < 4 {
+        let top = img.data[p00 + c].to_int().to_double() * (1.0 - wx) + img.data[p10 + c].to_int().to_double() * wx
+        let bot = img.data[p01 + c].to_int().to_double() * (1.0 - wx) + img.data[p11 + c].to_int().to_double() * wx
+        out.data[dp + c] = codec::clamp_u8((top * (1.0 - wy) + bot * wy).round().to_int())
+        c = c + 1
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+// Fast integer + subpixel phase/cross-correlation translation estimator on downsampled grayscale planes.
+pub fn estimate_shift_ncc(
+  mov : FixedArray[Float],
+  ref_img : FixedArray[Float],
+  w : Int,
+  h : Int,
+  max_shift : Int,
+) -> (Double, Double, Double) {
+  let step = 4
+  let sw = w / step
+  let sh = h / step
+  let ms = (max_shift + step - 1) / step
+  let m_ds = FixedArray::make(sw * sh, 0.0)
+  let r_ds = FixedArray::make(sw * sh, 0.0)
+  let mut r_norm = 0.0
+  let mut m_norm = 0.0
+  let mut y = 0
+  while y < sh {
+    let mut x = 0
+    while x < sw {
+      let v1 = mov[(y * step) * w + x * step].to_double()
+      let v2 = ref_img[(y * step) * w + x * step].to_double()
+      m_ds[y * sw + x] = v1
+      r_ds[y * sw + x] = v2
+      m_norm = m_norm + v1 * v1
+      r_norm = r_norm + v2 * v2
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let denom = (m_norm * r_norm).sqrt()
+  if denom < 1.0e-6 { return (0.0, 0.0, 0.0) }
+  let mut best_dx = 0
+  let mut best_dy = 0
+  let mut best_sc = -1.0
+  let mut dy = -ms
+  while dy <= ms {
+    let mut dx = -ms
+    while dx <= ms {
+      let mut dot = 0.0
+      let mut yy = 0
+      while yy < sh {
+        let ry = yy + dy
+        if ry >= 0 && ry < sh {
+          let mut xx = 0
+          while xx < sw {
+            let rx = xx + dx
+            if rx >= 0 && rx < sw {
+              dot = dot + m_ds[yy * sw + xx] * r_ds[ry * sw + rx]
+            }
+            xx = xx + 1
+          }
+        }
+        yy = yy + 1
+      }
+      let sc = dot / denom
+      if sc > best_sc { best_sc = sc; best_dx = dx; best_dy = dy }
+      dx = dx + 1
+    }
+    dy = dy + 1
+  }
+  ((best_dx * step).to_double(), (best_dy * step).to_double(), best_sc)
+}

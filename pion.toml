@@ -1,0 +1,29 @@
+[package]
+name = "live2d_forge"
+version = "0.1.0"
+
+[workspace]
+members = [
+  "packages/codec",
+  "packages/cv",
+  "packages/k2d",
+  "packages/qa",
+  "packages/psd_pipeline",
+]
+
+[workspace.dependencies]
+json = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3", subdir = "packages/json" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3", subdir = "packages/flate" }
+webp = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3", subdir = "packages/webp" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3", subdir = "packages/crypto" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3", subdir = "packages/base64" }
+
+[dependencies]
+codec = { path = "packages/codec" }
+cv = { path = "packages/cv" }
+k2d = { path = "packages/k2d" }
+qa = { path = "packages/qa" }
+psd_pipeline = { path = "packages/psd_pipeline" }
+json = { workspace = true }
+crypto = { workspace = true }
+base64 = { workspace = true }
