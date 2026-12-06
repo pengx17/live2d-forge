@@ -35,19 +35,18 @@ fn paeth_predictor(a : Int, b : Int, c : Int) -> Int {
   }
 }
 
-fn unfilter_scanlines(
+fn unfilter_scanlines_into(
   raw : Bytes,
   off : Int,
-  w : Int,
   h : Int,
   bpp : Int,
   stride : Int,
-) -> Result[FixedArray[Byte], String] {
+  out : FixedArray[Byte],
+) -> Result[Unit, String] {
   let needed = h * (stride + 1)
   if off + needed > raw.length() {
     return Err("truncated PNG scanlines")
   }
-  let out = FixedArray::make(h * stride, b'\x00')
   let mut y = 0
   while y < h {
     let ftype = raw[off + y * (stride + 1)].to_int()
@@ -62,46 +61,108 @@ fn unfilter_scanlines(
       }
     } else if ftype == 1 {
       let mut i = 0
+      let lim0 = if bpp < stride { bpp } else { stride }
+      while i < lim0 {
+        out[dbase + i] = raw[sbase + i]
+        i = i + 1
+      }
       while i < stride {
-        let a = if i >= bpp { out[dbase + i - bpp].to_int() } else { 0 }
-        out[dbase + i] = ((raw[sbase + i].to_int() + a) & 0xFF).to_byte()
+        out[dbase + i] = ((raw[sbase + i].to_int() + out[dbase + i - bpp].to_int()) & 0xFF).to_byte()
         i = i + 1
       }
     } else if ftype == 2 {
-      let mut i = 0
-      while i < stride {
-        let b = if y > 0 { out[pbase + i].to_int() } else { 0 }
-        out[dbase + i] = ((raw[sbase + i].to_int() + b) & 0xFF).to_byte()
-        i = i + 1
+      if y == 0 {
+        let mut i = 0
+        while i < stride {
+          out[dbase + i] = raw[sbase + i]
+          i = i + 1
+        }
+      } else {
+        let mut i = 0
+        while i < stride {
+          out[dbase + i] = ((raw[sbase + i].to_int() + out[pbase + i].to_int()) & 0xFF).to_byte()
+          i = i + 1
+        }
       }
     } else if ftype == 3 {
-      let mut i = 0
-      while i < stride {
-        let a = if i >= bpp { out[dbase + i - bpp].to_int() } else { 0 }
-        let b = if y > 0 { out[pbase + i].to_int() } else { 0 }
-        out[dbase + i] = ((raw[sbase + i].to_int() + ((a + b) >> 1)) & 0xFF).to_byte()
-        i = i + 1
+      let lim0 = if bpp < stride { bpp } else { stride }
+      if y == 0 {
+        let mut i = 0
+        while i < lim0 {
+          out[dbase + i] = raw[sbase + i]
+          i = i + 1
+        }
+        while i < stride {
+          let a = out[dbase + i - bpp].to_int()
+          out[dbase + i] = ((raw[sbase + i].to_int() + (a >> 1)) & 0xFF).to_byte()
+          i = i + 1
+        }
+      } else {
+        let mut i = 0
+        while i < lim0 {
+          let b = out[pbase + i].to_int()
+          out[dbase + i] = ((raw[sbase + i].to_int() + (b >> 1)) & 0xFF).to_byte()
+          i = i + 1
+        }
+        while i < stride {
+          let a = out[dbase + i - bpp].to_int()
+          let b = out[pbase + i].to_int()
+          out[dbase + i] = ((raw[sbase + i].to_int() + ((a + b) >> 1)) & 0xFF).to_byte()
+          i = i + 1
+        }
       }
     } else if ftype == 4 {
-      let mut i = 0
-      while i < stride {
-        let a = if i >= bpp { out[dbase + i - bpp].to_int() } else { 0 }
-        let b = if y > 0 { out[pbase + i].to_int() } else { 0 }
-        let c = if y > 0 && i >= bpp {
-          out[pbase + i - bpp].to_int()
-        } else {
-          0
+      let lim0 = if bpp < stride { bpp } else { stride }
+      if y == 0 {
+        let mut i = 0
+        while i < lim0 {
+          out[dbase + i] = raw[sbase + i]
+          i = i + 1
         }
-        let pr = paeth_predictor(a, b, c)
-        out[dbase + i] = ((raw[sbase + i].to_int() + pr) & 0xFF).to_byte()
-        i = i + 1
+        while i < stride {
+          out[dbase + i] = ((raw[sbase + i].to_int() + out[dbase + i - bpp].to_int()) & 0xFF).to_byte()
+          i = i + 1
+        }
+      } else {
+        let mut i = 0
+        while i < lim0 {
+          out[dbase + i] = ((raw[sbase + i].to_int() + out[pbase + i].to_int()) & 0xFF).to_byte()
+          i = i + 1
+        }
+        while i < stride {
+          let a = out[dbase + i - bpp].to_int()
+          let b = out[pbase + i].to_int()
+          let c = out[pbase + i - bpp].to_int()
+          let p = a + b - c
+          let pa = if p >= a { p - a } else { a - p }
+          let pb = if p >= b { p - b } else { b - p }
+          let pc = if p >= c { p - c } else { c - p }
+          let pr = if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+          out[dbase + i] = ((raw[sbase + i].to_int() + pr) & 0xFF).to_byte()
+          i = i + 1
+        }
       }
     } else {
       return Err("unsupported PNG filter type " + ftype.to_string())
     }
     y = y + 1
   }
-  Ok(out)
+  Ok(())
+}
+
+fn unfilter_scanlines(
+  raw : Bytes,
+  off : Int,
+  _w : Int,
+  h : Int,
+  bpp : Int,
+  stride : Int,
+) -> Result[FixedArray[Byte], String] {
+  let out = FixedArray::make(h * stride, b'\x00')
+  match unfilter_scanlines_into(raw, off, h, bpp, stride, out) {
+    Ok(_) => Ok(out)
+    Err(e) => Err(e)
+  }
 }
 
 fn scale_sample(s : Int, bit_depth : Int) -> Int {
@@ -371,6 +432,13 @@ pub fn decode_png(data : Bytes) -> Result[Image, String] {
 
   if interlace == 0 {
     let stride = (width * channels * bit_depth + 7) / 8
+    // Direct zero-copy decode for the common 8-bit RGBA PNG case.
+    if color_type == 6 && bit_depth == 8 {
+      match unfilter_scanlines_into(raw, 0, height, 4, stride, img.data) {
+        Ok(_) => return Ok(img)
+        Err(e) => return Err(e)
+      }
+    }
     let unfiltered = match unfilter_scanlines(raw, 0, width, height, bpp, stride) {
       Ok(v) => v
       Err(e) => return Err(e)
@@ -487,6 +555,59 @@ pub fn encode_png(img : Image) -> Result[Bytes, String] {
   ihdr_sb.write_byte(b'\x00')
   let ihdr = ihdr_sb.take_bytes()
 
+  let out = StringBuilder::with_capacity(compressed.length() + 64)
+  out.write_byte(b'\x89')
+  out.write_byte(b'P')
+  out.write_byte(b'N')
+  out.write_byte(b'G')
+  out.write_byte(b'\r')
+  out.write_byte(b'\n')
+  out.write_byte(b'\x1a')
+  out.write_byte(b'\n')
+  write_png_chunk(out, "IHDR", ihdr)
+  write_png_chunk(out, "IDAT", compressed)
+  write_png_chunk(out, "IEND", Bytes::new(0))
+  Ok(out.take_bytes())
+}
+
+// Fast PNG encoder (Sub filter + deflate level 1) for intermediate part caches.
+pub fn encode_png_fast(img : Image) -> Result[Bytes, String] {
+  if img.width <= 0 || img.height <= 0 {
+    return Err("cannot encode empty PNG")
+  }
+  let w = img.width
+  let h = img.height
+  let stride = w * 4
+  let raw = Bytes::new(h * (stride + 1))
+  let mut y = 0
+  while y < h {
+    let dbase = y * (stride + 1)
+    let sbase = y * stride
+    raw[dbase] = b'\x01'
+    let mut i = 0
+    while i < 4 && i < stride {
+      raw[dbase + 1 + i] = img.data[sbase + i]
+      i = i + 1
+    }
+    while i < stride {
+      raw[dbase + 1 + i] = ((img.data[sbase + i].to_int() - img.data[sbase + i - 4].to_int()) & 0xFF).to_byte()
+      i = i + 1
+    }
+    y = y + 1
+  }
+  let compressed = match flate::zlib_compress(raw, 1) {
+    Ok(v) => v
+    Err(e) => return Err("PNG deflate failed: " + e.to_string())
+  }
+  let ihdr_sb = StringBuilder::with_capacity(13)
+  write_u32_be(ihdr_sb, w)
+  write_u32_be(ihdr_sb, h)
+  ihdr_sb.write_byte(b'\x08')
+  ihdr_sb.write_byte(b'\x06')
+  ihdr_sb.write_byte(b'\x00')
+  ihdr_sb.write_byte(b'\x00')
+  ihdr_sb.write_byte(b'\x00')
+  let ihdr = ihdr_sb.take_bytes()
   let out = StringBuilder::with_capacity(compressed.length() + 64)
   out.write_byte(b'\x89')
   out.write_byte(b'P')

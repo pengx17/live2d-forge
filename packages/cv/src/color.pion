@@ -1,9 +1,17 @@
-fn srgb_to_linear(c : Double) -> Double {
-  if c <= 0.04045 {
-    c / 12.92
-  } else {
-    ((c + 0.055) / 1.055).pow(2.4)
+let SRGB_LIN_LUT : FixedArray[Double] = {
+  let t = FixedArray::make(256, 0.0)
+  let mut i = 0
+  while i < 256 {
+    let c = i.to_double() / 255.0
+    t[i] = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) }
+    i = i + 1
   }
+  t
+}
+
+fn srgb_to_linear_u8(v : Int) -> Double {
+  let c = if v < 0 { 0 } else if v > 255 { 255 } else { v }
+  SRGB_LIN_LUT[c]
 }
 
 fn lab_f(t : Double) -> Double {
@@ -16,9 +24,9 @@ fn lab_f(t : Double) -> Double {
 
 // Standard CIE D65 Lab: L in [0..100], a in [-128..127], b in [-128..127].
 pub fn rgb_to_lab(r : Int, g : Int, b : Int) -> (Double, Double, Double) {
-  let rl = srgb_to_linear(r.to_double() / 255.0)
-  let gl = srgb_to_linear(g.to_double() / 255.0)
-  let bl = srgb_to_linear(b.to_double() / 255.0)
+  let rl = srgb_to_linear_u8(r)
+  let gl = srgb_to_linear_u8(g)
+  let bl = srgb_to_linear_u8(b)
   let x = (0.412453 * rl + 0.357580 * gl + 0.180423 * bl) / 0.950456
   let y = 0.212671 * rl + 0.715160 * gl + 0.072169 * bl
   let z = (0.019334 * rl + 0.119193 * gl + 0.950227 * bl) / 1.088754
@@ -156,22 +164,101 @@ pub fn sort_f64(a : Array[Double]) -> Unit {
   }
 }
 
+// O(N) average-time Hoare Quickselect (in-place on copied array).
+fn quickselect_f64(a : Array[Double], k : Int) -> Double {
+  let mut lo = 0
+  let mut hi = a.length() - 1
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let p0 = a[lo]
+    let p1 = a[mid]
+    let p2 = a[hi]
+    // Median-of-three pivot to avoid adversarial quadratic partitions.
+    let pivot = if (p0 <= p1 && p1 <= p2) || (p2 <= p1 && p1 <= p0) {
+      p1
+    } else if (p1 <= p0 && p0 <= p2) || (p2 <= p0 && p0 <= p1) {
+      p0
+    } else {
+      p2
+    }
+    let mut i = lo
+    let mut j = hi
+    while i <= j {
+      while a[i] < pivot { i = i + 1 }
+      while a[j] > pivot { j = j - 1 }
+      if i <= j {
+        let t = a[i]
+        a[i] = a[j]
+        a[j] = t
+        i = i + 1
+        j = j - 1
+      }
+    }
+    if k <= j {
+      hi = j
+    } else if k >= i {
+      lo = i
+    } else {
+      return a[k]
+    }
+  }
+  a[k]
+}
+
+// Exact O(1) percentile from a 256-bin histogram over integer values 0..255.
+pub fn percentile_hist256(hist : FixedArray[Int], total : Int, q : Double) -> Double {
+  if total <= 0 { return 0.0 }
+  let clamped = if q <= 0.0 { 0.0 } else if q >= 100.0 { 100.0 } else { q }
+  let pos = clamped / 100.0 * (total - 1).to_double()
+  let lo_idx = pos.floor().to_int()
+  let hi_idx = if lo_idx + 1 < total { lo_idx + 1 } else { lo_idx }
+  let frac = pos - lo_idx.to_double()
+  let mut acc = 0
+  let mut v_lo = 0
+  let mut v_hi = 0
+  let mut got_lo = false
+  let mut b = 0
+  while b < 256 {
+    acc = acc + hist[b]
+    if !got_lo && acc > lo_idx {
+      v_lo = b
+      got_lo = true
+    }
+    if acc > hi_idx {
+      v_hi = b
+      break
+    }
+    b = b + 1
+  }
+  v_lo.to_double() * (1.0 - frac) + v_hi.to_double() * frac
+}
+
 pub fn percentile_f64(vals : Array[Double], q : Double) -> Double {
   let n = vals.length()
   if n == 0 {
     return 0.0
   }
-  let cp = vals.copy()
-  sort_f64(cp)
   if n == 1 {
-    return cp[0]
+    return vals[0]
   }
+  let cp = vals.copy()
   let clamped = if q <= 0.0 { 0.0 } else if q >= 100.0 { 100.0 } else { q }
   let pos = clamped / 100.0 * (n - 1).to_double()
   let lo = pos.floor().to_int()
   let hi = if lo + 1 < n { lo + 1 } else { lo }
   let frac = pos - lo.to_double()
-  cp[lo] * (1.0 - frac) + cp[hi] * frac
+  let v_lo = quickselect_f64(cp, lo)
+  if hi == lo || frac <= 1.0e-12 {
+    return v_lo
+  }
+  // Find minimum element in cp[lo+1..n) — exact next order statistic in O(N) without another partition!
+  let mut v_hi = cp[lo + 1]
+  let mut i = lo + 2
+  while i < n {
+    if cp[i] < v_hi { v_hi = cp[i] }
+    i = i + 1
+  }
+  v_lo * (1.0 - frac) + v_hi * frac
 }
 
 pub fn median_f64(vals : Array[Double]) -> Double {

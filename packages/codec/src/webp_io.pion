@@ -61,3 +61,11 @@ pub fn write_png(world : World, path : String, img : Image) -> Result[Unit, Stri
   }
   fs_write_bytes(world, path, bytes)
 }
+
+pub fn write_png_fast(world : World, path : String, img : Image) -> Result[Unit, String] {
+  let bytes = match encode_png_fast(img) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  fs_write_bytes(world, path, bytes)
+}

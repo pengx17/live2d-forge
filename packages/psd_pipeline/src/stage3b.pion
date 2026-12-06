@@ -275,7 +275,7 @@ pub fn stage3_pigment_and_recovery(world : World, st : BuildState) -> Unit {
       obj = resolve_overlap_by_orig(obj, rb_cur, orig, 12.0, -1, None, None, true)
     }
     let obj_occ = union_alpha([hw_p, get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R"), tw, rb_cur], 25)
-    obj = refine_layer_edges_with_orig(obj, orig, Some(obj_occ), 2, 1.8e-3, 4)
+    obj = refine_layer_edges_with_guide(obj, orig, get_guided_guide(st, 2), Some(obj_occ), 1.8e-3, 4)
     obj = restore_orig_pigment(obj, orig, obj_occ, 0.94, true, 2, 80, false, false)
     set_layer(st, "objects", obj)
     let obj_in_front0 = cv::Mask::new(w, h)
@@ -544,8 +544,9 @@ pub fn stage3_pigment_and_recovery(world : World, st : BuildState) -> Unit {
   let ear_skin_occ = union_alpha([get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R")], 110)
   .or_mask(cv::Mask::from_alpha_gt(face, 180))
   .or_mask(cv::Mask::from_alpha_gt(get_layer(st, "earwear"), 35))
-  set_layer(st, "ear_L", restore_orig_pigment(refine_layer_edges_with_orig(get_layer(st, "ear_L"), orig, Some(ear_skin_occ), 2, 1.8e-3, 3), orig, ear_skin_occ, 0.90, true, 2, 120, false, false))
-  set_layer(st, "ear_R", restore_orig_pigment(refine_layer_edges_with_orig(get_layer(st, "ear_R"), orig, Some(ear_skin_occ), 2, 1.8e-3, 3), orig, ear_skin_occ, 0.90, true, 2, 120, false, false))
+  let gg2_ear = get_guided_guide(st, 2)
+  set_layer(st, "ear_L", restore_orig_pigment(refine_layer_edges_with_guide(get_layer(st, "ear_L"), orig, gg2_ear, Some(ear_skin_occ), 1.8e-3, 3), orig, ear_skin_occ, 0.90, true, 2, 120, false, false))
+  set_layer(st, "ear_R", restore_orig_pigment(refine_layer_edges_with_guide(get_layer(st, "ear_R"), orig, gg2_ear, Some(ear_skin_occ), 1.8e-3, 3), orig, ear_skin_occ, 0.90, true, 2, 120, false, false))
   let ear_occ = union_alpha([get_layer(st, "bangs"), get_layer(st, "side_L"), get_layer(st, "side_R")], 140).or_mask(cv::Mask::from_alpha_gt(face, 180))
   set_layer(st, "earwear_L", purify_fine_accessory(restore_orig_pigment(get_layer(st, "earwear_L"), orig, ear_occ, 0.96, true, 0, 35, false, false), false))
   set_layer(st, "earwear_R", purify_fine_accessory(restore_orig_pigment(get_layer(st, "earwear_R"), orig, ear_occ, 0.96, true, 0, 35, false, false), false))
@@ -964,7 +965,7 @@ fn recover_unclaimed_layers(world : World, st : BuildState) -> Unit {
     match st.cfg.back_cape_clean_png {
       Some(cp) => {
         if fs_exists(world, cp) {
-          let cape = integrate_clean_backcape(world, orig, rec_vis, cp, covered.sub_mask(rec_vis))
+          let cape = integrate_clean_backcape(world, orig, rec_vis, cp, st.back_cape_clean_img, covered.sub_mask(rec_vis))
           set_layer(st, "back_cape", cape)
           st.hygiene.set("back_cape_mode", json::Json::str("clean_inpaint"))
           st.hygiene.set("back_cape_recovered_px", json::Json::int(opaque_count(cape, 20).to_int64()))

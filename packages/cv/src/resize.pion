@@ -1,5 +1,54 @@
 import "codec"
 
+pub fn resize_area_2x_roi(
+  img : codec::Image,
+  bx0 : Int,
+  by0 : Int,
+  bx1 : Int,
+  by1 : Int,
+) -> codec::Image {
+  let sw = img.width
+  let dst_w = sw / 2
+  let dst_h = img.height / 2
+  let out = codec::Image::new(dst_w, dst_h)
+  let dy0 = if by0 <= 0 { 0 } else { by0 >> 1 }
+  let dy1 = { let t = (by1 + 1) >> 1; if t > dst_h { dst_h } else { t } }
+  let dx0 = if bx0 <= 0 { 0 } else { bx0 >> 1 }
+  let dx1 = { let t = (bx1 + 1) >> 1; if t > dst_w { dst_w } else { t } }
+  if dx1 <= dx0 || dy1 <= dy0 { return out }
+  let sd = img.data
+  let dd = out.data
+  let mut y = dy0
+  while y < dy1 {
+    let s0 = (y * 2) * sw * 4
+    let s1 = s0 + sw * 4
+    let drow = y * dst_w * 4
+    let mut x = dx0
+    while x < dx1 {
+      let sx = x * 8
+      let p0 = s0 + sx
+      let p1 = s1 + sx
+      let a0 = sd[p0 + 3].to_int()
+      let a1 = sd[p0 + 7].to_int()
+      let a2 = sd[p1 + 3].to_int()
+      let a3 = sd[p1 + 7].to_int()
+      if (a0 | a1 | a2 | a3) != 0 {
+        let dp = drow + x * 4
+        let r = sd[p0].to_int() + sd[p0 + 4].to_int() + sd[p1].to_int() + sd[p1 + 4].to_int()
+        let g = sd[p0 + 1].to_int() + sd[p0 + 5].to_int() + sd[p1 + 1].to_int() + sd[p1 + 5].to_int()
+        let b = sd[p0 + 2].to_int() + sd[p0 + 6].to_int() + sd[p1 + 2].to_int() + sd[p1 + 6].to_int()
+        dd[dp] = ((r + 2) >> 2).to_byte()
+        dd[dp + 1] = ((g + 2) >> 2).to_byte()
+        dd[dp + 2] = ((b + 2) >> 2).to_byte()
+        dd[dp + 3] = ((a0 + a1 + a2 + a3 + 2) >> 2).to_byte()
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
 pub fn resize_area(img : codec::Image, dst_w : Int, dst_h : Int) -> codec::Image {
   if img.width == dst_w && img.height == dst_h {
     return img.clone()
@@ -7,30 +56,10 @@ pub fn resize_area(img : codec::Image, dst_w : Int, dst_h : Int) -> codec::Image
   let sw = img.width
   let sh = img.height
   if sw == dst_w * 2 && sh == dst_h * 2 {
-    let out = codec::Image::new(dst_w, dst_h)
-    let mut y = 0
-    while y < dst_h {
-      let s0 = (y * 2) * sw * 4
-      let s1 = (y * 2 + 1) * sw * 4
-      let drow = y * dst_w * 4
-      let mut x = 0
-      while x < dst_w {
-        let sx = x * 8
-        let dp = drow + x * 4
-        let mut c = 0
-        while c < 4 {
-          let sum = img.data[s0 + sx + c].to_int() +
-          img.data[s0 + sx + 4 + c].to_int() +
-          img.data[s1 + sx + c].to_int() +
-          img.data[s1 + sx + 4 + c].to_int()
-          out.data[dp + c] = ((sum + 2) >> 2).to_byte()
-          c = c + 1
-        }
-        x = x + 1
-      }
-      y = y + 1
+    match img.bbox_alpha(0) {
+      None => return codec::Image::new(dst_w, dst_h)
+      Some((bx0, by0, bx1, by1)) => return resize_area_2x_roi(img, bx0, by0, bx1, by1)
     }
-    return out
   }
   let out = codec::Image::new(dst_w, dst_h)
   let scale_x = sw.to_double() / dst_w.to_double()

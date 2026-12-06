@@ -1,10 +1,12 @@
 // Matches OpenCV `getStructuringElement(MORPH_ELLIPSE, (kw, kh))` row span rounding.
-fn make_ellipse_offsets(kw : Int, kh : Int) -> (Array[Int], Array[Int]) {
-  let dxs : Array[Int] = []
-  let dys : Array[Int] = []
+fn make_ellipse_row_spans(kw : Int, kh : Int) -> (FixedArray[Int], FixedArray[Int]) {
   let rx = kw / 2
   let ry = kh / 2
+  let nrows = ry * 2 + 1
+  let dys = FixedArray::make(nrows, 0)
+  let dx_lims = FixedArray::make(nrows, 0)
   let inv_r2 = if ry > 0 { 1.0 / (ry * ry).to_double() } else { 0.0 }
+  let mut i = 0
   let mut dy = -ry
   while dy <= ry {
     let dx_lim = if ry > 0 {
@@ -14,58 +16,85 @@ fn make_ellipse_offsets(kw : Int, kh : Int) -> (Array[Int], Array[Int]) {
     } else {
       rx
     }
-    let mut dx = -dx_lim
-    while dx <= dx_lim {
-      dxs.push(dx)
-      dys.push(dy)
-      dx = dx + 1
-    }
+    dys[i] = dy
+    dx_lims[i] = dx_lim
+    i = i + 1
     dy = dy + 1
   }
-  (dxs, dys)
+  (dys, dx_lims)
 }
 
 pub fn dilate_ellipse(mask : Mask, kw : Int, kh : Int) -> Mask {
   if kw <= 1 && kh <= 1 {
     return mask.clone()
   }
-  // Exact O(W*H) disk dilation via EDT for large circular kernels.
-  if kw == kh && kw >= 13 {
-    let r = (kw / 2).to_double() + 0.0001
-    let e = edt_to_nonzero(mask)
-    let n = mask.width * mask.height
-    let out = FixedArray::make(n, b'\x00')
-    let mut i = 0
-    while i < n {
-      if e.dist[i].to_double() <= r {
-        out[i] = b'\x01'
-      }
-      i = i + 1
-    }
-    return Mask::{ width: mask.width, height: mask.height, data: out }
+  let (bx0, by0, bx1, by1) = match mask.bbox() {
+    None => return Mask::new(mask.width, mask.height)
+    Some(b) => b
   }
-  let (dxs, dys) = make_ellipse_offsets(kw, kh)
   let w = mask.width
   let h = mask.height
-  let out = Mask::new(w, h)
-  let nk = dxs.length()
-  let mut y = 0
-  while y < h {
-    let row = y * w
-    let mut x = 0
-    while x < w {
-      if mask.data[row + x] != b'\x00' {
-        let mut k = 0
-        while k < nk {
-          let nx = x + dxs[k]
-          let ny = y + dys[k]
-          if nx >= 0 && nx < w && ny >= 0 && ny < h {
-            out.data[ny * w + nx] = b'\x01'
-          }
-          k = k + 1
+  // Exact O(ROI) disk dilation via squared-EDT for large circular kernels.
+  if kw == kh && kw >= 13 {
+    let r = kw / 2
+    let r2 = r * r
+    let rx0 = if bx0 - r < 0 { 0 } else { bx0 - r }
+    let ry0 = if by0 - r < 0 { 0 } else { by0 - r }
+    let rx1 = if bx1 + r > w { w } else { bx1 + r }
+    let ry1 = if by1 + r > h { h } else { by1 + r }
+    let rw = rx1 - rx0
+    let rh = ry1 - ry0
+    let sq = edt_sq_roi(mask, b'\x01', rx0, ry0, rx1, ry1)
+    let out = FixedArray::make(w * h, b'\x00')
+    let mut dy = 0
+    while dy < rh {
+      let srow = dy * rw
+      let drow = (ry0 + dy) * w + rx0
+      let mut dx = 0
+      while dx < rw {
+        if sq[srow + dx] <= r2 {
+          out[drow + dx] = b'\x01'
         }
+        dx = dx + 1
       }
-      x = x + 1
+      dy = dy + 1
+    }
+    return Mask::{ width: w, height: h, data: out }
+  }
+  // Run-span exact ellipse dilation restricted to [bx0..bx1) x [by0..by1).
+  let (dys, dx_lims) = make_ellipse_row_spans(kw, kh)
+  let nrows = dys.length()
+  let out = Mask::new(w, h)
+  let mut y = by0
+  while y < by1 {
+    let row = y * w
+    let mut x = bx0
+    while x < bx1 {
+      while x < bx1 && mask.data[row + x] == b'\x00' {
+        x = x + 1
+      }
+      if x >= bx1 { break }
+      let rs = x
+      while x < bx1 && mask.data[row + x] != b'\x00' {
+        x = x + 1
+      }
+      let re = x - 1
+      let mut si = 0
+      while si < nrows {
+        let ny = y + dys[si]
+        if ny >= 0 && ny < h {
+          let dxl = dx_lims[si]
+          let fx0 = if rs - dxl < 0 { 0 } else { rs - dxl }
+          let fx1 = if re + dxl >= w { w - 1 } else { re + dxl }
+          let drow = ny * w
+          let mut fx = fx0
+          while fx <= fx1 {
+            out.data[drow + fx] = b'\x01'
+            fx = fx + 1
+          }
+        }
+        si = si + 1
+      }
     }
     y = y + 1
   }
@@ -76,47 +105,94 @@ pub fn erode_ellipse(mask : Mask, kw : Int, kh : Int) -> Mask {
   if kw <= 1 && kh <= 1 {
     return mask.clone()
   }
+  let (bx0, by0, bx1, by1) = match mask.bbox() {
+    None => return Mask::new(mask.width, mask.height)
+    Some(b) => b
+  }
+  let w = mask.width
+  let h = mask.height
   if kw == kh && kw >= 13 {
-    let r = (kw / 2).to_double() + 0.0001
-    let e = edt(mask)
-    let w = mask.width
-    let h = mask.height
+    let r = kw / 2
+    let r2 = r * r
+    let rx0 = if bx0 > 0 { bx0 - 1 } else { 0 }
+    let ry0 = if by0 > 0 { by0 - 1 } else { 0 }
+    let rx1 = if bx1 < w { bx1 + 1 } else { w }
+    let ry1 = if by1 < h { by1 + 1 } else { h }
+    let rw = rx1 - rx0
+    let rh = ry1 - ry0
+    let sq = edt_sq_roi(mask, b'\x00', rx0, ry0, rx1, ry1)
     let out = FixedArray::make(w * h, b'\x00')
-    let mut i = 0
-    while i < w * h {
-      if mask.data[i] != b'\x00' && e.dist[i].to_double() > r {
-        out[i] = b'\x01'
+    let mut dy = 0
+    while dy < rh {
+      let gy = ry0 + dy
+      let srow = dy * rw
+      let drow = gy * w + rx0
+      let mut dx = 0
+      while dx < rw {
+        if sq[srow + dx] > r2 && mask.data[drow + dx] != b'\x00' {
+          out[drow + dx] = b'\x01'
+        }
+        dx = dx + 1
       }
-      i = i + 1
+      dy = dy + 1
     }
     return Mask::{ width: w, height: h, data: out }
   }
-  let (dxs, dys) = make_ellipse_offsets(kw, kh)
-  let w = mask.width
-  let h = mask.height
+  // Exact O(ROI * ry) ellipse erosion using 1D horizontal consecutive-ones table.
+  let (dys, dx_lims) = make_ellipse_row_spans(kw, kh)
+  let nrows = dys.length()
+  let rx = kw / 2
+  let ry = kh / 2
+  let gx0 = if bx0 - rx < 0 { 0 } else { bx0 - rx }
+  let gy0 = if by0 - ry < 0 { 0 } else { by0 - ry }
+  let gx1 = if bx1 + rx > w { w } else { bx1 + rx }
+  let gy1 = if by1 + ry > h { h } else { by1 + ry }
+  let rw = gx1 - gx0
+  let rh = gy1 - gy0
+  let run_ones = FixedArray::make(rw * rh, 0)
+  let mut sy = 0
+  while sy < rh {
+    let mrow = (gy0 + sy) * w + gx0
+    let rrow = sy * rw
+    let mut cnt = 0
+    let mut sx = 0
+    while sx < rw {
+      if mask.data[mrow + sx] != b'\x00' {
+        cnt = cnt + 1
+      } else {
+        cnt = 0
+      }
+      run_ones[rrow + sx] = cnt
+      sx = sx + 1
+    }
+    sy = sy + 1
+  }
+
   let out = Mask::new(w, h)
-  let nk = dxs.length()
-  let mut y = 0
-  while y < h {
-    let row = y * w
-    let mut x = 0
-    while x < w {
-      if mask.data[row + x] != b'\x00' {
+  let mut y = by0
+  while y < by1 {
+    let mrow = y * w
+    let mut x = bx0
+    while x < bx1 {
+      if mask.data[mrow + x] != b'\x00' {
         let mut ok = true
-        let mut k = 0
-        while k < nk {
-          let nx = x + dxs[k]
-          let ny = y + dys[k]
-          if nx >= 0 && nx < w && ny >= 0 && ny < h {
-            if mask.data[ny * w + nx] == b'\x00' {
+        let mut si = 0
+        while si < nrows {
+          let ny = y + dys[si]
+          if ny >= 0 && ny < h {
+            let dxl = dx_lims[si]
+            let lx = if x - dxl < 0 { 0 } else { x - dxl }
+            let ux = if x + dxl >= w { w - 1 } else { x + dxl }
+            let need = ux - lx + 1
+            if run_ones[(ny - gy0) * rw + (ux - gx0)] < need {
               ok = false
               break
             }
           }
-          k = k + 1
+          si = si + 1
         }
         if ok {
-          out.data[row + x] = b'\x01'
+          out.data[mrow + x] = b'\x01'
         }
       }
       x = x + 1
@@ -137,75 +213,189 @@ pub fn morph_close_ellipse(mask : Mask, kw : Int, kh : Int) -> Mask {
 pub fn dilate_rect(mask : Mask, kw : Int, kh : Int) -> Mask {
   let w = mask.width
   let h = mask.height
+  let (bx0, by0, bx1, by1) = match mask.bbox() {
+    None => return Mask::new(w, h)
+    Some(b) => b
+  }
   let rx = kw / 2
   let ry = kh / 2
-  let tmp = FixedArray::make(w * h, b'\x00')
-  let mut y = 0
-  while y < h {
-    let row = y * w
+  let rx0 = if bx0 - rx < 0 { 0 } else { bx0 - rx }
+  let ry0 = if by0 - ry < 0 { 0 } else { by0 - ry }
+  let rx1 = if bx1 + rx > w { w } else { bx1 + rx }
+  let ry1 = if by1 + ry > h { h } else { by1 + ry }
+  let rw = rx1 - rx0
+  let bh = by1 - by0
+
+  // Compact horizontal dilation into `bh * rw` buffer (only rows [by0..by1) have 1s).
+  let tmp = FixedArray::make(bh * rw, b'\x00')
+  let mut y = by0
+  while y < by1 {
+    let mrow = y * w
+    let trow = (y - by0) * rw
     let mut sum = 0
-    let mut x = 0
-    while x <= rx && x < w {
-      if mask.data[row + x] != b'\x00' { sum = sum + 1 }
-      x = x + 1
+    let mut ix = if rx0 - rx < 0 { 0 } else { rx0 - rx }
+    let init_end = if rx0 + rx >= w { w - 1 } else { rx0 + rx }
+    while ix <= init_end {
+      if mask.data[mrow + ix] != b'\x00' { sum = sum + 1 }
+      ix = ix + 1
     }
-    x = 0
-    while x < w {
-      if sum > 0 { tmp[row + x] = b'\x01' }
+    let mut x = rx0
+    while x < rx1 {
+      if sum > 0 { tmp[trow + (x - rx0)] = b'\x01' }
       let add_x = x + rx + 1
       let rem_x = x - rx
-      if add_x < w && mask.data[row + add_x] != b'\x00' { sum = sum + 1 }
-      if rem_x >= 0 && mask.data[row + rem_x] != b'\x00' { sum = sum - 1 }
+      if add_x < w && mask.data[mrow + add_x] != b'\x00' { sum = sum + 1 }
+      if rem_x >= 0 && mask.data[mrow + rem_x] != b'\x00' { sum = sum - 1 }
       x = x + 1
     }
     y = y + 1
   }
+
+  // Row-major vertical dilation using L1-resident `col_sum[rw]`.
   let out = FixedArray::make(w * h, b'\x00')
-  let mut x = 0
-  while x < w {
-    let mut sum = 0
-    let mut y2 = 0
-    while y2 <= ry && y2 < h {
-      if tmp[y2 * w + x] != b'\x00' { sum = sum + 1 }
-      y2 = y2 + 1
+  let col_sum = FixedArray::make(rw, 0)
+  let mut init_y = if ry0 - ry < by0 { by0 } else { ry0 - ry }
+  let init_y_end = if ry0 + ry >= by1 { by1 - 1 } else { ry0 + ry }
+  while init_y <= init_y_end {
+    let trow = (init_y - by0) * rw
+    let mut dx = 0
+    while dx < rw {
+      if tmp[trow + dx] != b'\x00' { col_sum[dx] = col_sum[dx] + 1 }
+      dx = dx + 1
     }
-    y2 = 0
-    while y2 < h {
-      if sum > 0 { out[y2 * w + x] = b'\x01' }
-      let add_y = y2 + ry + 1
-      let rem_y = y2 - ry
-      if add_y < h && tmp[add_y * w + x] != b'\x00' { sum = sum + 1 }
-      if rem_y >= 0 && tmp[rem_y * w + x] != b'\x00' { sum = sum - 1 }
-      y2 = y2 + 1
+    init_y = init_y + 1
+  }
+  let mut y2 = ry0
+  while y2 < ry1 {
+    let drow = y2 * w + rx0
+    let add_y = y2 + ry + 1
+    let rem_y = y2 - ry
+    let has_add = add_y >= by0 && add_y < by1
+    let has_rem = rem_y >= by0 && rem_y < by1
+    let arow = if has_add { (add_y - by0) * rw } else { 0 }
+    let rrow = if has_rem { (rem_y - by0) * rw } else { 0 }
+    let mut dx = 0
+    while dx < rw {
+      let cur = col_sum[dx]
+      if cur > 0 { out[drow + dx] = b'\x01' }
+      let mut nxt = cur
+      if has_add && tmp[arow + dx] != b'\x00' { nxt = nxt + 1 }
+      if has_rem && tmp[rrow + dx] != b'\x00' { nxt = nxt - 1 }
+      col_sum[dx] = nxt
+      dx = dx + 1
     }
-    x = x + 1
+    y2 = y2 + 1
   }
   Mask::{ width: w, height: h, data: out }
 }
 
 pub fn erode_rect(mask : Mask, kw : Int, kh : Int) -> Mask {
-  dilate_rect(mask.invert(), kw, kh).invert()
+  let w = mask.width
+  let h = mask.height
+  let (bx0, by0, bx1, by1) = match mask.bbox() {
+    None => return Mask::new(w, h)
+    Some(b) => b
+  }
+  let rx = kw / 2
+  let ry = kh / 2
+  let rx0 = if bx0 - rx < 0 { 0 } else { bx0 - rx }
+  let ry0 = if by0 - ry < 0 { 0 } else { by0 - ry }
+  let rx1 = if bx1 + rx > w { w } else { bx1 + rx }
+  let ry1 = if by1 + ry > h { h } else { by1 + ry }
+  let rw = rx1 - rx0
+  let rh = ry1 - ry0
+  // Horizontal run of ones on [rx0..rx1) x [ry0..ry1).
+  let tmp = FixedArray::make(rw * rh, b'\x00')
+  let mut sy = 0
+  while sy < rh {
+    let gy = ry0 + sy
+    let mrow = gy * w
+    let trow = sy * rw
+    let mut zeros = 0
+    let mut ix = if rx0 - rx < 0 { 0 } else { rx0 - rx }
+    let init_end = if rx0 + rx >= w { w - 1 } else { rx0 + rx }
+    while ix <= init_end {
+      if mask.data[mrow + ix] == b'\x00' { zeros = zeros + 1 }
+      ix = ix + 1
+    }
+    let mut x = rx0
+    while x < rx1 {
+      if zeros == 0 { tmp[trow + (x - rx0)] = b'\x01' }
+      let add_x = x + rx + 1
+      let rem_x = x - rx
+      if add_x < w && mask.data[mrow + add_x] == b'\x00' { zeros = zeros + 1 }
+      if rem_x >= 0 && mask.data[mrow + rem_x] == b'\x00' { zeros = zeros - 1 }
+      x = x + 1
+    }
+    sy = sy + 1
+  }
+
+  let out = FixedArray::make(w * h, b'\x00')
+  let col_zeros = FixedArray::make(rw, 0)
+  let mut init_y = if by0 - ry < 0 { 0 } else { by0 - ry }
+  let init_y_end = if by0 + ry >= h { h - 1 } else { by0 + ry }
+  while init_y <= init_y_end {
+    let trow = (init_y - ry0) * rw
+    let mut dx = 0
+    while dx < rw {
+      if tmp[trow + dx] == b'\x00' { col_zeros[dx] = col_zeros[dx] + 1 }
+      dx = dx + 1
+    }
+    init_y = init_y + 1
+  }
+  let mut y2 = by0
+  while y2 < by1 {
+    let drow = y2 * w + rx0
+    let add_y = y2 + ry + 1
+    let rem_y = y2 - ry
+    let has_add = add_y < h && add_y < ry1
+    let has_rem = rem_y >= 0 && rem_y >= ry0
+    let arow = if has_add { (add_y - ry0) * rw } else { 0 }
+    let rrow = if has_rem { (rem_y - ry0) * rw } else { 0 }
+    let mut dx = 0
+    while dx < rw {
+      let cur = col_zeros[dx]
+      if cur == 0 { out[drow + dx] = b'\x01' }
+      let mut nxt = cur
+      if has_add && tmp[arow + dx] == b'\x00' { nxt = nxt + 1 }
+      if has_rem && tmp[rrow + dx] == b'\x00' { nxt = nxt - 1 }
+      col_zeros[dx] = nxt
+      dx = dx + 1
+    }
+    y2 = y2 + 1
+  }
+  Mask::{ width: w, height: h, data: out }
 }
 
 pub fn binary_fill_holes(mask : Mask) -> Mask {
   let w = mask.width
   let h = mask.height
-  let n = w * h
-  let ext = FixedArray::make(n, b'\x00')
-  let queue = FixedArray::make(n, 0)
+  let (bx0, by0, bx1, by1) = match mask.bbox() {
+    None => return Mask::new(w, h)
+    Some(b) => b
+  }
+  let rx0 = if bx0 > 0 { bx0 - 1 } else { 0 }
+  let ry0 = if by0 > 0 { by0 - 1 } else { 0 }
+  let rx1 = if bx1 < w { bx1 + 1 } else { w }
+  let ry1 = if by1 < h { by1 + 1 } else { h }
+  let rw = rx1 - rx0
+  let rh = ry1 - ry0
+  let rn = rw * rh
+  let ext = FixedArray::make(rn, b'\x00')
+  let queue = FixedArray::make(rn, 0)
   let mut qh = 0
   let mut qt = 0
 
   let mut x = 0
-  while x < w {
-    let top = x
-    if mask.data[top] == b'\x00' && ext[top] == b'\x00' {
-      ext[top] = b'\x01'
-      queue[qt] = top
+  while x < rw {
+    let gx = rx0 + x
+    if mask.data[ry0 * w + gx] == b'\x00' && ext[x] == b'\x00' {
+      ext[x] = b'\x01'
+      queue[qt] = x
       qt = qt + 1
     }
-    let bot = (h - 1) * w + x
-    if mask.data[bot] == b'\x00' && ext[bot] == b'\x00' {
+    let bot = (rh - 1) * rw + x
+    if mask.data[(ry1 - 1) * w + gx] == b'\x00' && ext[bot] == b'\x00' {
       ext[bot] = b'\x01'
       queue[qt] = bot
       qt = qt + 1
@@ -213,15 +403,16 @@ pub fn binary_fill_holes(mask : Mask) -> Mask {
     x = x + 1
   }
   let mut y = 1
-  while y < h - 1 {
-    let lft = y * w
-    if mask.data[lft] == b'\x00' && ext[lft] == b'\x00' {
+  while y < rh - 1 {
+    let gy = ry0 + y
+    let lft = y * rw
+    if mask.data[gy * w + rx0] == b'\x00' && ext[lft] == b'\x00' {
       ext[lft] = b'\x01'
       queue[qt] = lft
       qt = qt + 1
     }
-    let rgt = y * w + (w - 1)
-    if mask.data[rgt] == b'\x00' && ext[rgt] == b'\x00' {
+    let rgt = y * rw + (rw - 1)
+    if mask.data[gy * w + (rx1 - 1)] == b'\x00' && ext[rgt] == b'\x00' {
       ext[rgt] = b'\x01'
       queue[qt] = rgt
       qt = qt + 1
@@ -232,35 +423,36 @@ pub fn binary_fill_holes(mask : Mask) -> Mask {
   while qh < qt {
     let idx = queue[qh]
     qh = qh + 1
-    let cx = idx % w
-    let cy = idx / w
+    let cx = idx % rw
+    let cy = idx / rw
+    let gidx = (ry0 + cy) * w + (rx0 + cx)
     if cx > 0 {
       let ni = idx - 1
-      if mask.data[ni] == b'\x00' && ext[ni] == b'\x00' {
+      if ext[ni] == b'\x00' && mask.data[gidx - 1] == b'\x00' {
         ext[ni] = b'\x01'
         queue[qt] = ni
         qt = qt + 1
       }
     }
-    if cx + 1 < w {
+    if cx + 1 < rw {
       let ni = idx + 1
-      if mask.data[ni] == b'\x00' && ext[ni] == b'\x00' {
+      if ext[ni] == b'\x00' && mask.data[gidx + 1] == b'\x00' {
         ext[ni] = b'\x01'
         queue[qt] = ni
         qt = qt + 1
       }
     }
     if cy > 0 {
-      let ni = idx - w
-      if mask.data[ni] == b'\x00' && ext[ni] == b'\x00' {
+      let ni = idx - rw
+      if ext[ni] == b'\x00' && mask.data[gidx - w] == b'\x00' {
         ext[ni] = b'\x01'
         queue[qt] = ni
         qt = qt + 1
       }
     }
-    if cy + 1 < h {
-      let ni = idx + w
-      if mask.data[ni] == b'\x00' && ext[ni] == b'\x00' {
+    if cy + 1 < rh {
+      let ni = idx + rw
+      if ext[ni] == b'\x00' && mask.data[gidx + w] == b'\x00' {
         ext[ni] = b'\x01'
         queue[qt] = ni
         qt = qt + 1
@@ -268,13 +460,19 @@ pub fn binary_fill_holes(mask : Mask) -> Mask {
     }
   }
 
-  let out = FixedArray::make(n, b'\x00')
-  let mut i = 0
-  while i < n {
-    if ext[i] == b'\x00' {
-      out[i] = b'\x01'
+  let out = FixedArray::make(w * h, b'\x00')
+  let mut py = 0
+  while py < rh {
+    let srow = py * rw
+    let drow = (ry0 + py) * w + rx0
+    let mut px = 0
+    while px < rw {
+      if ext[srow + px] == b'\x00' {
+        out[drow + px] = b'\x01'
+      }
+      px = px + 1
     }
-    i = i + 1
+    py = py + 1
   }
   Mask::{ width: w, height: h, data: out }
 }

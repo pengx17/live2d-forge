@@ -157,26 +157,7 @@ fn make_bh_lock(back_hair : codec::Image, weight : FixedArray[Float]) -> codec::
 }
 
 fn alpha_over_onto(dst : codec::Image, src : codec::Image) -> Unit {
-  let n = dst.width * dst.height
-  let mut p = 0
-  while p < n {
-    let sp = p * 4
-    let sa = src.data[sp + 3].to_int().to_double() / 255.0
-    if sa > 0.0 {
-      let da = dst.data[sp + 3].to_int().to_double() / 255.0
-      let oa = sa + da * (1.0 - sa)
-      if oa > 1.0e-5 {
-        let mut c = 0
-        while c < 3 {
-          let v = (src.data[sp + c].to_int().to_double() * sa + dst.data[sp + c].to_int().to_double() * da * (1.0 - sa)) / oa
-          dst.data[sp + c] = codec::clamp_u8(v.to_int())
-          c = c + 1
-        }
-        dst.data[sp + 3] = codec::clamp_u8((oa * 255.0).to_int())
-      }
-    }
-    p = p + 1
-  }
+  codec::alpha_over_in_place(dst, src)
 }
 
 fn is_open_mouth_or_blush(name : String) -> Bool {
@@ -193,16 +174,17 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
   let h = st.h
   let n = w * h
   let ctx = PackCtx::new(st)
+  preload_pack_ctx_parallel(world, st, ctx)
   let out_w = ctx.out_w
   let out_h = ctx.out_h
   let out_n = out_w * out_h
   let char_id = path_stem(st.cfg.out_psd)
 
-  let hierarchy : Array[PsdNode] = []
-  let front_ew : Array[PsdNode] = []
-  let back_ew : Array[PsdNode] = []
+  // Pre-collect all standard Stage-6 layers and pack them concurrently across OS threads.
+  let batch_specs : Array[(String, codec::Image)] = []
   let face = get_layer(st, "face")
   let ew_specs : Array[(String, String)] = [("左耳飾", "earwear_L"), ("右耳飾", "earwear_R")]
+  let ew_keep : Array[(String, String, Bool)] = []
   let mut ewi = 0
   while ewi < 2 {
     let (ew_nm, ew_k) = ew_specs[ewi]
@@ -212,42 +194,151 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
       let tot = ew_m.count()
       let ov = ew_m.and_mask(cv::Mask::from_alpha_gt(face, 180)).count()
       let cov = ov.to_double() / (if tot > 0 { tot } else { 1 }).to_double()
-      let node = PsdNode::Layer(ew_nm, pack_rgba_2048(world, st, ctx, ew_nm, ew_arr))
-      if cov < 0.08 { front_ew.push(node) } else { back_ew.push(node) }
+      ew_keep.push((ew_nm, ew_k, cov < 0.08))
+      batch_specs.push((ew_nm, ew_arr))
     }
+    ewi = ewi + 1
+  }
+  let has_tassel = opaque_count(get_layer(st, "hair_tassel_pendant"), 15) > 120
+  if has_tassel { batch_specs.push(("頭飾流蘇 pendant", get_layer(st, "hair_tassel_pendant"))) }
+  let has_hw_lr = opaque_count(get_layer(st, "headwear_L"), 15) > 250 && opaque_count(get_layer(st, "headwear_R"), 15) > 250
+  let has_hw_single = !has_hw_lr && opaque_count(get_layer(st, "headwear"), 15) > 250
+  if has_hw_lr {
+    batch_specs.push(("左頭飾", get_layer(st, "headwear_L")))
+    batch_specs.push(("右頭飾", get_layer(st, "headwear_R")))
+  } else if has_hw_single {
+    batch_specs.push(("頭飾", get_layer(st, "headwear")))
+  }
+  let fh_specs : Array[(String, String)] = [("前髪", "bangs"), ("左横髪", "side_L"), ("右横髪", "side_R")]
+  let fh_keep : Array[String] = []
+  let mut fi = 0
+  while fi < 3 {
+    let (nm, k) = fh_specs[fi]
+    let arr = get_layer(st, k)
+    if opaque_count(arr, 15) > 200 {
+      fh_keep.push(nm)
+      batch_specs.push((nm, arr))
+    }
+    fi = fi + 1
+  }
+  let has_eyewear = opaque_count(get_layer(st, "eyewear"), 15) > 300
+  if has_eyewear { batch_specs.push(("眼鏡", get_layer(st, "eyewear"))) }
+  if ctx.out_scale == 2 {
+    batch_specs.push(("左白目", get_layer(st, "white_L")))
+    batch_specs.push(("右白目", get_layer(st, "white_R")))
+  } else {
+    if opaque_count(get_layer(st, "white_L"), 15) > 30 { batch_specs.push(("左白目", get_layer(st, "white_L"))) }
+    if opaque_count(get_layer(st, "white_R"), 15) > 30 { batch_specs.push(("右白目", get_layer(st, "white_R"))) }
+  }
+  let has_nose = opaque_count(get_layer(st, "nose"), 8) > 10
+  if has_nose { batch_specs.push(("鼻", get_layer(st, "nose"))) }
+  let lip_ks = ["閉口", "上唇线", "下唇线", "上唇", "下唇"]
+  let mut li = 0
+  while li < lip_ks.length() {
+    let k = lip_ks[li]
+    match st.mouth_layers.get(k) {
+      Some(arr) => if opaque_count(arr, 4) > 8 { batch_specs.push((k, arr)) }
+      None => ()
+    }
+    li = li + 1
+  }
+  let oral_ks = ["上歯", "舌", "口腔底", "口腔"]
+  li = 0
+  while li < oral_ks.length() {
+    let k = oral_ks[li]
+    match st.mouth_layers.get(k) {
+      Some(arr) => if opaque_count(arr, 4) > 8 { batch_specs.push((k, arr)) }
+      None => ()
+    }
+    li = li + 1
+  }
+  let has_blush = opaque_count(get_layer(st, "blush"), 4) > 50
+  if has_blush { batch_specs.push(("頬紅", get_layer(st, "blush"))) }
+  let has_ear_l = opaque_count(get_layer(st, "ear_L"), 15) > 50
+  let has_ear_r = opaque_count(get_layer(st, "ear_R"), 15) > 50
+  if has_ear_l { batch_specs.push(("左耳", get_layer(st, "ear_L"))) }
+  if has_ear_r { batch_specs.push(("右耳", get_layer(st, "ear_R"))) }
+
+  let body_specs : Array[(String, String, Int)] = if st.topwear_above_handwear {
+    [
+      ("左腕", "arm_L", 200), ("右腕", "arm_R", 200), ("胸前領結 ribbon", "chest_bow_ribbon", 150),
+      ("腰飾 ribbon", "waist_bow_ribbon", 150), ("外套前襟", "coat_front", 200), ("領飾 ribbon", "jabot", 200),
+      ("領飾", "neckwear", 200), ("上衣", "topwear", 200), ("上衣_後", "topwear_back", 200),
+      ("腕", "handwear", 200), ("下装", "real_bottom", 200), ("腕2", "handwear_under", 200),
+      ("外套後擺", "coat_back", 200), ("首", "neck", 100),
+    ]
+  } else {
+    [
+      ("左腕", "arm_L", 200), ("右腕", "arm_R", 200), ("胸前領結 ribbon", "chest_bow_ribbon", 150),
+      ("腰飾 ribbon", "waist_bow_ribbon", 150), ("外套前襟", "coat_front", 200), ("領飾 ribbon", "jabot", 200),
+      ("領飾", "neckwear", 200), ("上衣2", "topwear_over", 200), ("腕", "handwear", 200),
+      ("上衣", "topwear", 200), ("上衣_後", "topwear_back", 200), ("下装", "real_bottom", 200),
+      ("腕2", "handwear_under", 200), ("外套後擺", "coat_back", 200), ("首", "neck", 100),
+    ]
+  }
+  let body_keep : Array[String] = []
+  let mut bi = 0
+  while bi < body_specs.length() {
+    let (nm, k, th) = body_specs[bi]
+    let arr = get_layer(st, k)
+    if opaque_count(arr, 15) > th {
+      body_keep.push(nm)
+      batch_specs.push((nm, arr))
+    }
+    bi = bi + 1
+  }
+  let has_hw_back = opaque_count(get_layer(st, "headwear_back"), 15) > 200
+  if has_hw_back { batch_specs.push(("頭飾_後", get_layer(st, "headwear_back"))) }
+  let has_hr_back = opaque_count(get_layer(st, "head_ribbon_back"), 15) > 200
+  if has_hr_back { batch_specs.push(("頭飾リボン", get_layer(st, "head_ribbon_back"))) }
+  let has_back_cape = st.cfg.tail_png.is_none() && opaque_count(get_layer(st, "back_cape"), 15) > 400
+  if has_back_cape { batch_specs.push(("尻尾", get_layer(st, "back_cape"))) }
+
+  let packed_map = pack_simple_batch_parallel(world, st, ctx, batch_specs)
+  let get_packed = fn(nm : String, fallback : codec::Image) -> codec::Image {
+    match packed_map.get(nm) {
+      Some(v) => v
+      None => pack_rgba_2048(world, st, ctx, nm, fallback)
+    }
+  }
+
+  let hierarchy : Array[PsdNode] = []
+  let front_ew : Array[PsdNode] = []
+  let back_ew : Array[PsdNode] = []
+  ewi = 0
+  while ewi < ew_keep.length() {
+    let (ew_nm, ew_k, is_front) = ew_keep[ewi]
+    let node = PsdNode::Layer(ew_nm, get_packed(ew_nm, get_layer(st, ew_k)))
+    if is_front { front_ew.push(node) } else { back_ew.push(node) }
     ewi = ewi + 1
   }
 
   let hw_nodes : Array[PsdNode] = []
-  if opaque_count(get_layer(st, "hair_tassel_pendant"), 15) > 120 {
-    hw_nodes.push(PsdNode::Layer("頭飾流蘇 pendant", pack_rgba_2048(world, st, ctx, "頭飾流蘇 pendant", get_layer(st, "hair_tassel_pendant"))))
+  if has_tassel {
+    hw_nodes.push(PsdNode::Layer("頭飾流蘇 pendant", get_packed("頭飾流蘇 pendant", get_layer(st, "hair_tassel_pendant"))))
   }
-  if opaque_count(get_layer(st, "headwear_L"), 15) > 250 && opaque_count(get_layer(st, "headwear_R"), 15) > 250 {
-    hw_nodes.push(PsdNode::Layer("左頭飾", pack_rgba_2048(world, st, ctx, "左頭飾", get_layer(st, "headwear_L"))))
-    hw_nodes.push(PsdNode::Layer("右頭飾", pack_rgba_2048(world, st, ctx, "右頭飾", get_layer(st, "headwear_R"))))
-  } else if opaque_count(get_layer(st, "headwear"), 15) > 250 {
-    hw_nodes.push(PsdNode::Layer("頭飾", pack_rgba_2048(world, st, ctx, "頭飾", get_layer(st, "headwear"))))
+  if has_hw_lr {
+    hw_nodes.push(PsdNode::Layer("左頭飾", get_packed("左頭飾", get_layer(st, "headwear_L"))))
+    hw_nodes.push(PsdNode::Layer("右頭飾", get_packed("右頭飾", get_layer(st, "headwear_R"))))
+  } else if has_hw_single {
+    hw_nodes.push(PsdNode::Layer("頭飾", get_packed("頭飾", get_layer(st, "headwear"))))
   }
   if hw_nodes.length() > 0 { hierarchy.push(PsdNode::Group("頭飾", hw_nodes)) }
   if front_ew.length() > 0 { hierarchy.push(PsdNode::Group("前耳飾", front_ew)) }
 
   let fh_nodes : Array[PsdNode] = []
   let fh_2k_occ : Array[codec::Image] = []
-  let fh_specs : Array[(String, String)] = [("前髪", "bangs"), ("左横髪", "side_L"), ("右横髪", "side_R")]
-  let mut fi = 0
-  while fi < 3 {
-    let (nm, k) = fh_specs[fi]
-    let arr = get_layer(st, k)
-    if opaque_count(arr, 15) > 200 {
-      let p2k = pack_rgba_2048(world, st, ctx, nm, arr)
-      fh_nodes.push(PsdNode::Layer(nm, p2k))
-      fh_2k_occ.push(p2k)
-    }
+  fi = 0
+  while fi < fh_keep.length() {
+    let nm = fh_keep[fi]
+    let p2k = match packed_map.get(nm) { Some(v) => v; None => codec::Image::new(out_w, out_h) }
+    fh_nodes.push(PsdNode::Layer(nm, p2k))
+    fh_2k_occ.push(p2k)
     fi = fi + 1
   }
   if fh_nodes.length() > 0 { hierarchy.push(PsdNode::Group("前髪", fh_nodes)) }
-  if opaque_count(get_layer(st, "eyewear"), 15) > 300 {
-    hierarchy.push(PsdNode::Group("眼鏡", [PsdNode::Layer("眼鏡", pack_rgba_2048(world, st, ctx, "眼鏡", get_layer(st, "eyewear")))]))
+  if has_eyewear {
+    hierarchy.push(PsdNode::Group("眼鏡", [PsdNode::Layer("眼鏡", get_packed("眼鏡", get_layer(st, "eyewear")))]))
   }
 
   let br_nodes : Array[PsdNode] = []
@@ -283,7 +374,7 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
       let ab3 : Array[codec::Image] = [ir, lu, ld]
       ai = 0
       while ai < fh_2k_occ.length() { ab3.push(fh_2k_occ[ai]); ai = ai + 1 }
-      let wh = take_visible_from_orig(pack_rgba_2048(world, st, ctx, n3, get_layer(st, k3)), ab3, o2k)
+      let wh = take_visible_from_orig(get_packed(n3, get_layer(st, k3)), ab3, o2k)
       if opaque_count(lu, 8) >= 6 { el.push(PsdNode::Layer(n0, lu)) }
       if opaque_count(ld, 8) >= 6 { el.push(PsdNode::Layer(n1, ld)) }
       if opaque_count(ir, 8) >= 6 { el.push(PsdNode::Layer(n2, ir)) }
@@ -294,7 +385,7 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
       while pi < 4 {
         let (nm, k) = pairs[pi]
         let a = get_layer(st, k)
-        if opaque_count(a, 15) > 30 { el.push(PsdNode::Layer(nm, pack_rgba_2048(world, st, ctx, nm, a))) }
+        if opaque_count(a, 15) > 30 { el.push(PsdNode::Layer(nm, get_packed(nm, a))) }
         pi = pi + 1
       }
     }
@@ -303,30 +394,28 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
   }
   if eye_groups.length() > 0 { hierarchy.push(PsdNode::Group("目", eye_groups)) }
 
-  if opaque_count(get_layer(st, "nose"), 8) > 10 {
-    hierarchy.push(PsdNode::Group("鼻", [PsdNode::Layer("鼻", pack_rgba_2048(world, st, ctx, "鼻", get_layer(st, "nose")))]))
+  if has_nose {
+    hierarchy.push(PsdNode::Group("鼻", [PsdNode::Layer("鼻", get_packed("鼻", get_layer(st, "nose")))]))
   }
 
   let face_2k = pack_rgba_2048(world, st, ctx, "顔", face)
 
   let lip_nodes : Array[PsdNode] = []
-  let lip_ks = ["閉口", "上唇线", "下唇线", "上唇", "下唇"]
-  let mut li = 0
+  li = 0
   while li < lip_ks.length() {
     let k = lip_ks[li]
-    match st.mouth_layers.get(k) {
-      Some(arr) => if opaque_count(arr, 4) > 8 { lip_nodes.push(PsdNode::Layer(k, pack_rgba_2048(world, st, ctx, k, arr))) }
+    match packed_map.get(k) {
+      Some(img) => lip_nodes.push(PsdNode::Layer(k, img))
       None => ()
     }
     li = li + 1
   }
   let oral_nodes : Array[PsdNode] = []
-  let oral_ks = ["上歯", "舌", "口腔底", "口腔"]
   li = 0
   while li < oral_ks.length() {
     let k = oral_ks[li]
-    match st.mouth_layers.get(k) {
-      Some(arr) => if opaque_count(arr, 4) > 8 { oral_nodes.push(PsdNode::Layer(k, pack_rgba_2048(world, st, ctx, k, arr))) }
+    match packed_map.get(k) {
+      Some(img) => oral_nodes.push(PsdNode::Layer(k, img))
       None => ()
     }
     li = li + 1
@@ -340,49 +429,32 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
   hierarchy.push(PsdNode::Group("口", m_groups))
 
   let fg_nodes : Array[PsdNode] = []
-  if opaque_count(get_layer(st, "blush"), 4) > 50 {
-    fg_nodes.push(PsdNode::Layer("頬紅", pack_rgba_2048(world, st, ctx, "頬紅", get_layer(st, "blush"))))
+  if has_blush {
+    fg_nodes.push(PsdNode::Layer("頬紅", get_packed("頬紅", get_layer(st, "blush"))))
   }
   fg_nodes.push(PsdNode::Layer("顔", face_2k))
   hierarchy.push(PsdNode::Group("顔", fg_nodes))
 
   if back_ew.length() > 0 { hierarchy.push(PsdNode::Group("耳飾", back_ew)) }
   let ear_nodes : Array[PsdNode] = []
-  if opaque_count(get_layer(st, "ear_L"), 15) > 50 { ear_nodes.push(PsdNode::Layer("左耳", pack_rgba_2048(world, st, ctx, "左耳", get_layer(st, "ear_L")))) }
-  if opaque_count(get_layer(st, "ear_R"), 15) > 50 { ear_nodes.push(PsdNode::Layer("右耳", pack_rgba_2048(world, st, ctx, "右耳", get_layer(st, "ear_R")))) }
+  if has_ear_l { ear_nodes.push(PsdNode::Layer("左耳", get_packed("左耳", get_layer(st, "ear_L")))) }
+  if has_ear_r { ear_nodes.push(PsdNode::Layer("右耳", get_packed("右耳", get_layer(st, "ear_R")))) }
   if ear_nodes.length() > 0 { hierarchy.push(PsdNode::Group("耳", ear_nodes)) }
 
-  let body_specs : Array[(String, String, Int)] = if st.topwear_above_handwear {
-    [
-      ("左腕", "arm_L", 200), ("右腕", "arm_R", 200), ("胸前領結 ribbon", "chest_bow_ribbon", 150),
-      ("腰飾 ribbon", "waist_bow_ribbon", 150), ("外套前襟", "coat_front", 200), ("領飾 ribbon", "jabot", 200),
-      ("領飾", "neckwear", 200), ("上衣", "topwear", 200), ("上衣_後", "topwear_back", 200),
-      ("腕", "handwear", 200), ("下装", "real_bottom", 200), ("腕2", "handwear_under", 200),
-      ("外套後擺", "coat_back", 200), ("首", "neck", 100),
-    ]
-  } else {
-    [
-      ("左腕", "arm_L", 200), ("右腕", "arm_R", 200), ("胸前領結 ribbon", "chest_bow_ribbon", 150),
-      ("腰飾 ribbon", "waist_bow_ribbon", 150), ("外套前襟", "coat_front", 200), ("領飾 ribbon", "jabot", 200),
-      ("領飾", "neckwear", 200), ("上衣2", "topwear_over", 200), ("腕", "handwear", 200),
-      ("上衣", "topwear", 200), ("上衣_後", "topwear_back", 200), ("下装", "real_bottom", 200),
-      ("腕2", "handwear_under", 200), ("外套後擺", "coat_back", 200), ("首", "neck", 100),
-    ]
-  }
   let body_nodes : Array[PsdNode] = []
-  let mut bi = 0
-  while bi < body_specs.length() {
-    let (nm, k, th) = body_specs[bi]
-    let arr = get_layer(st, k)
-    if opaque_count(arr, 15) > th {
-      body_nodes.push(PsdNode::Layer(nm, pack_rgba_2048(world, st, ctx, nm, arr)))
+  bi = 0
+  while bi < body_keep.length() {
+    let nm = body_keep[bi]
+    match packed_map.get(nm) {
+      Some(img) => body_nodes.push(PsdNode::Layer(nm, img))
+      None => ()
     }
     bi = bi + 1
   }
   if body_nodes.length() > 0 { hierarchy.push(PsdNode::Group("体", body_nodes)) }
 
-  if opaque_count(get_layer(st, "headwear_back"), 15) > 200 {
-    hierarchy.push(PsdNode::Group("頭飾後", [PsdNode::Layer("頭飾_後", pack_rgba_2048(world, st, ctx, "頭飾_後", get_layer(st, "headwear_back")))]))
+  if has_hw_back {
+    hierarchy.push(PsdNode::Group("頭飾後", [PsdNode::Layer("頭飾_後", get_packed("頭飾_後", get_layer(st, "headwear_back")))]))
   }
 
   if opaque_count(get_layer(st, "back_hair"), 15) > 200 {
@@ -550,9 +622,14 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
         y = y + 1
       }
       let bh_base_cl = clean_fringe_bleed(bh_base, 6, 220)
-      let l2k = pack_rgba_2048(world, st, ctx, "後髪左束", bh_l)
-      let r2k = pack_rgba_2048(world, st, ctx, "後髪右束", bh_r)
-      let b2k = pack_rgba_2048(world, st, ctx, "後髪底座", bh_base_cl)
+      let bh_up_map = pack_simple_batch_parallel(world, st, ctx, [
+        ("後髪左束_up", bh_l),
+        ("後髪右束_up", bh_r),
+        ("後髪底座", bh_base_cl),
+      ])
+      let l2k = finalize_backhair_2k(world, st, ctx, match bh_up_map.get("後髪左束_up") { Some(v) => v; None => codec::Image::new(out_w, out_h) })
+      let r2k = finalize_backhair_2k(world, st, ctx, match bh_up_map.get("後髪右束_up") { Some(v) => v; None => codec::Image::new(out_w, out_h) })
+      let b2k = match bh_up_map.get("後髪底座") { Some(v) => v; None => codec::Image::new(out_w, out_h) }
       let front_2k = cv::Mask::new(out_w, out_h)
       let mut f2i = 0
       while f2i < fh_2k_occ.length() {
@@ -592,8 +669,8 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
     hierarchy.push(PsdNode::Group("後髪", bh_nodes))
   }
 
-  if opaque_count(get_layer(st, "head_ribbon_back"), 15) > 200 {
-    hierarchy.push(PsdNode::Group("頭飾リボン", [PsdNode::Layer("頭飾リボン", pack_rgba_2048(world, st, ctx, "頭飾リボン", get_layer(st, "head_ribbon_back")))]))
+  if has_hr_back {
+    hierarchy.push(PsdNode::Group("頭飾リボン", [PsdNode::Layer("頭飾リボン", get_packed("頭飾リボン", get_layer(st, "head_ribbon_back")))]))
   }
 
   let mut added_tail = false
@@ -614,14 +691,14 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
     }
     None => ()
   }
-  if !added_tail && opaque_count(get_layer(st, "back_cape"), 15) > 400 {
-    hierarchy.push(PsdNode::Group("尻尾", [PsdNode::Layer("尻尾", pack_rgba_2048(world, st, ctx, "尻尾", get_layer(st, "back_cape")))]))
+  if !added_tail && has_back_cape {
+    hierarchy.push(PsdNode::Group("尻尾", [PsdNode::Layer("尻尾", get_packed("尻尾", get_layer(st, "back_cape")))]))
   }
 
   let items : Array[codec::PsdWriteItem] = []
   flatten_psd_nodes_bottom_up(hierarchy, items)
-  let psd_bytes = match codec::encode_psd(out_w, out_h, items) {
-    Ok(b) => b
+  let (psd_bytes, item_l, item_t, item_r, item_b) = match codec::encode_psd_parallel_with_bboxes(world, out_w, out_h, items) {
+    Ok(v) => v
     Err(e) => return Err("encode_psd failed: " + e)
   }
   let _ = fs_mkdir_p(world, path_parent_dir(st.cfg.out_psd))
@@ -637,7 +714,7 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
   }
 
   let rest_img = codec::Image::new(out_w, out_h)
-  let mut base_alpha : Option[FixedArray[Byte]] = None
+  let mut base_img : Option[codec::Image] = None
   let layer_meta : Array[json::Json] = []
   let mut art_idx = 0
   let mut ii = 0
@@ -646,7 +723,12 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
     if it.kind == 0 {
       match it.image {
         Some(im) => {
-          let bbox = match im.bbox_alpha(0) {
+          let bb_opt : Option[(Int, Int, Int, Int)] = if item_r[ii] > item_l[ii] && item_b[ii] > item_t[ii] {
+            Some((item_l[ii], item_t[ii], item_r[ii], item_b[ii]))
+          } else {
+            None
+          }
+          let bbox = match bb_opt {
             Some((x0, y0, x1, y1)) => [json::Json::int(x0.to_int64()), json::Json::int(y0.to_int64()), json::Json::int(x1.to_int64()), json::Json::int(y1.to_int64())]
             None => [json::Json::int(0L), json::Json::int(0L), json::Json::int(0L), json::Json::int(0L)]
           }
@@ -658,26 +740,49 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
           ]))
           art_idx = art_idx + 1
           if !is_open_mouth_or_blush(it.name) {
-            if it.clipping {
-              match base_alpha {
-                Some(ba) => {
-                  let cl = im.clone()
-                  let mut p = 0
-                  while p < out_n {
-                    let a = (cl.data[p * 4 + 3].to_int() * ba[p].to_int()) / 255
-                    cl.data[p * 4 + 3] = codec::clamp_u8(a)
-                    p = p + 1
-                  }
-                  alpha_over_onto(rest_img, cl)
-                }
-                None => alpha_over_onto(rest_img, im)
+            if !it.clipping {
+              base_img = Some(im)
+              match bb_opt {
+                Some((x0, y0, x1, y1)) => codec::alpha_over_roi(rest_img, im, x0, y0, x1, y1)
+                None => ()
               }
             } else {
-              let ba = FixedArray::make(out_n, b'\x00')
-              let mut p = 0
-              while p < out_n { ba[p] = im.data[p * 4 + 3]; p = p + 1 }
-              base_alpha = Some(ba)
-              alpha_over_onto(rest_img, im)
+              match (bb_opt, base_img) {
+                (Some((x0, y0, x1, y1)), Some(bim)) => {
+                  let inv255 = 1.0f / 255.0f
+                  let mut y = y0
+                  while y < y1 {
+                    let row = y * out_w
+                    let mut x = x0
+                    while x < x1 {
+                      let sp = (row + x) * 4
+                      let sa_i = (im.data[sp + 3].to_int() * bim.data[sp + 3].to_int()) / 255
+                      if sa_i > 0 {
+                        if sa_i == 255 || rest_img.data[sp + 3] == b'\x00' {
+                          rest_img.data[sp] = im.data[sp]
+                          rest_img.data[sp + 1] = im.data[sp + 1]
+                          rest_img.data[sp + 2] = im.data[sp + 2]
+                          rest_img.data[sp + 3] = codec::clamp_u8(sa_i)
+                        } else {
+                          let sa = sa_i.to_float() * inv255
+                          let da = rest_img.data[sp + 3].to_int().to_float() * inv255
+                          let da_inv = da * (1.0f - sa)
+                          let oa = sa + da_inv
+                          let inv_oa = 1.0f / oa
+                          rest_img.data[sp] = codec::clamp_u8(((im.data[sp].to_int().to_float() * sa + rest_img.data[sp].to_int().to_float() * da_inv) * inv_oa).to_int())
+                          rest_img.data[sp + 1] = codec::clamp_u8(((im.data[sp + 1].to_int().to_float() * sa + rest_img.data[sp + 1].to_int().to_float() * da_inv) * inv_oa).to_int())
+                          rest_img.data[sp + 2] = codec::clamp_u8(((im.data[sp + 2].to_int().to_float() * sa + rest_img.data[sp + 2].to_int().to_float() * da_inv) * inv_oa).to_int())
+                          rest_img.data[sp + 3] = codec::clamp_u8((oa * 255.0f).to_int())
+                        }
+                      }
+                      x = x + 1
+                    }
+                    y = y + 1
+                  }
+                }
+                (Some((x0, y0, x1, y1)), None) => codec::alpha_over_roi(rest_img, im, x0, y0, x1, y1)
+                _ => ()
+              }
             }
           }
         }
@@ -687,7 +792,37 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
     ii = ii + 1
   }
 
-  let rest_1x = if ctx.out_scale == 1 { rest_img } else { cv::resize_lanczos(rest_img, w, h) }
+  // Compute PSD + orig SHA-256 concurrently with rest_1x downscale.
+  let psd_bytes_s = psd_bytes.to_string()
+  let orig_file_s = match fs_read_bytes(world, st.cfg.orig_png) {
+    Ok(b) => b.to_string()
+    Err(_) => ""
+  }
+  let sha_ch : Channel[(Int, String)] = Channel::new(2)
+  let mut rest_1x = rest_img
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = sha_ch.send((0, crypto::sha256_hex(psd_bytes_s.to_bytes())))
+    })
+    spawn(s, fn() -> Unit {
+      let h = if orig_file_s.length() > 0 { crypto::sha256_hex(orig_file_s.to_bytes()) } else { "" }
+      let _ = sha_ch.send((1, h))
+    })
+    if ctx.out_scale != 1 {
+      rest_1x = cv::resize_lanczos(rest_img, w, h)
+    }
+  })
+  sha_ch.close()
+  let mut psd_sha = ""
+  let mut orig_sha = ""
+  let mut sdone = false
+  while !sdone {
+    match sha_ch.recv() {
+      Some((0, h)) => psd_sha = h
+      Some((1, h)) => orig_sha = h
+      _ => sdone = true
+    }
+  }
   let mut inter_s = 0
   let mut union_s = 0
   let rem_uncl = cv::Mask::new(w, h)
@@ -748,8 +883,6 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
   st.hygiene.set("unclaimed_after_recovery_px", json::Json::int(rem_big_px.to_int64()))
   st.hygiene.set("chin_patch_mae", json::Json::float(round_dec(chin_mae, 100.0)))
 
-  let orig_sha = sha256_file_hex(world, st.cfg.orig_png).unwrap_or("")
-  let psd_sha = crypto::sha256_hex(psd_bytes)
   let bust_json : json::Json = if st.cfg.bust_physics {
     let bare_sh = match st.sleeveless_lobe_mask {
       Some(lm) => if lm.count() > 0 { Some(st.merged_shoulder_skin_mask.or_mask(lm)) } else { Some(st.merged_shoulder_skin_mask) }

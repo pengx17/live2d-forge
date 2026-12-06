@@ -2,14 +2,6 @@ import "codec"
 import "cv"
 import "json"
 
-fn to_1k(im : codec::Image) -> codec::Image {
-  if im.width == 1024 && im.height == 1024 {
-    im
-  } else {
-    cv::resize_area(im, 1024, 1024)
-  }
-}
-
 fn median_skin_ab(face1 : codec::Image) -> Option[(Double, Double)] {
   let n = face1.width * face1.height
   let a_vals : Array[Double] = []
@@ -42,7 +34,7 @@ pub fn check_empty_bg_slivers(
   layers : Map[String, codec::Image],
 ) -> json::Json {
   let names = ["外套後擺", "外套前擺", "上衣", "下装", "上衣2", "腕"]
-  let mut sky_opt : Option[cv::Mask] = None
+  let mut not_sky_opt : Option[cv::Mask] = None
   let mut loaded = false
   let mut worst_px = 0
   let mut worst_layer = ""
@@ -55,28 +47,33 @@ pub fn check_empty_bg_slivers(
           loaded = true
           match load_orig_image(world, ctx, cid, im.width, im.height) {
             Some(orig) => {
-              let bg = cv::Mask::new(im.width, im.height)
-              let n = im.width * im.height
-              let mut p = 0
-              while p < n {
-                if orig.data[p * 4 + 3].to_int() < 15 { bg.data[p] = b'\x01' }
-                p = p + 1
-              }
-              sky_opt = Some(cv::erode_ellipse(bg, 5, 5))
+              // Exact De Morgan dual: erode(orig < 15, 5) == !dilate(orig >= 15, 5), 4x smaller ROI.
+              not_sky_opt = Some(cv::dilate_ellipse(cv::Mask::from_alpha_ge(orig, 15), 5, 5))
             }
             None => ()
           }
         }
-        match sky_opt {
-          Some(sky) => {
+        match not_sky_opt {
+          Some(not_sky) => {
             let mut px = 0
-            let n = im.width * im.height
-            let mut p = 0
-            while p < n {
-              if im.data[p * 4 + 3].to_int() > 25 && sky.data[p] != b'\x00' {
-                px = px + 1
+            match im.bbox_alpha(25) {
+              Some((bx0, by0, bx1, by1)) => {
+                let w = im.width
+                let mut y = by0
+                while y < by1 {
+                  let row = y * w
+                  let mut x = bx0
+                  while x < bx1 {
+                    let p = row + x
+                    if im.data[p * 4 + 3].to_int() > 25 && not_sky.data[p] == b'\x00' {
+                      px = px + 1
+                    }
+                    x = x + 1
+                  }
+                  y = y + 1
+                }
               }
-              p = p + 1
+              None => ()
             }
             if px > worst_px {
               worst_px = px
@@ -219,9 +216,13 @@ pub fn check_jawline_skirt(
   if hx1 <= hx0 || hy1 <= hy0 {
     return json::Json::obj([("px", json::Json::int(0L)), ("ok", json::Json::bool(true))])
   }
-  let hr_im = match codec::read_image(world, face_p) {
-    Ok(im) => cv::resize_lanczos(im, hx1 - hx0, hy1 - hy0)
-    Err(_) => return json::Json::obj([("px", json::Json::int(0L)), ("ok", json::Json::bool(true))])
+  let k_hface = cid + ":__head_face__:" + w.to_string() + "x" + h.to_string()
+  let hr_im = match ctx.raw_cache.get(k_hface) {
+    Some(Some(im)) => im
+    _ => match codec::read_image(world, face_p) {
+      Ok(im) => cv::resize_lanczos(im, hx1 - hx0, hy1 - hy0)
+      Err(_) => return json::Json::obj([("px", json::Json::int(0L)), ("ok", json::Json::bool(true))])
+    }
   }
   let hr_full_a = FixedArray::make(w * h, b'\x00')
   let mut ry = 0
@@ -417,8 +418,8 @@ pub fn check_topwear_over_integrity(
       ("ok", json::Json::bool(true)),
     ])
   }
-  let cap1 = to_1k(cap)
-  let tw1 = to_1k(tw)
+  let cap1 = to_1k_cached(ctx, "上衣2", cap)
+  let tw1 = to_1k_cached(ctx, "上衣", tw)
   let cap_m = cv::Mask::from_alpha_gt(cap1, 25)
   if cap_m.count() < 40 {
     return json::Json::obj([
@@ -454,8 +455,8 @@ pub fn check_topwear_over_integrity(
   let mut skin_px = 0
   match (layers.get("腕"), layers.get("顔")) {
     (Some(arm), Some(face)) => {
-      let arm1 = to_1k(arm)
-      let face1 = to_1k(face)
+      let arm1 = to_1k_cached(ctx, "腕", arm)
+      let face1 = to_1k_cached(ctx, "顔", face)
       match median_skin_ab(face1) {
         Some((ska, skb)) => {
           let sk_per_comp = FixedArray::make(cc.comps.length() + 1, 0)
@@ -538,14 +539,14 @@ pub fn check_arm_upper_bite(
     Some(v) => v
     None => return json::Json::obj([("bite_px", json::Json::int(0L)), ("scar_px", json::Json::int(0L)), ("ok", json::Json::bool(true))])
   }
-  let arm1 = to_1k(arm)
+  let arm1 = to_1k_cached(ctx, "腕", arm)
   let under1 = match layers.get("腕2") {
-    Some(v) => to_1k(v)
+    Some(v) => to_1k_cached(ctx, "腕2", v)
     None => codec::Image::new(1024, 1024)
   }
-  let tw1 = to_1k(tw)
+  let tw1 = to_1k_cached(ctx, "上衣", tw)
   let cap1 = match layers.get("上衣2") {
-    Some(v) => to_1k(v)
+    Some(v) => to_1k_cached(ctx, "上衣2", v)
     None => codec::Image::new(1024, 1024)
   }
   let n = 1024 * 1024
@@ -681,16 +682,16 @@ pub fn check_bust_cups_geometry(
     Some(v) => v
     None => return json::Json::obj([("protrude_px", json::Json::float(0.0)), ("arm_ov", json::Json::float(0.0)), ("cy_from_sh", json::Json::float(0.0)), ("ok", json::Json::bool(true))])
   }
-  let tw1 = to_1k(tw)
+  let tw1 = to_1k_cached(ctx, "上衣", tw)
   let arm1 = match layers.get("腕") {
-    Some(v) => to_1k(v)
+    Some(v) => to_1k_cached(ctx, "腕", v)
     None => codec::Image::new(1024, 1024)
   }
   let cap1 = match layers.get("上衣2") {
-    Some(v) => to_1k(v)
+    Some(v) => to_1k_cached(ctx, "上衣2", v)
     None => codec::Image::new(1024, 1024)
   }
-  let face1 = to_1k(face)
+  let face1 = to_1k_cached(ctx, "顔", face)
   let canvas = bc.get_f64("canvas").unwrap_or(2048.0)
   let s = 1024.0 / canvas
   let rx0 = r_arr[0].as_f64().unwrap_or(0.0) * s
@@ -891,11 +892,11 @@ pub fn check_sleeveless_double_skin(
     Some(v) => v
     None => return json::Json::obj([("px", json::Json::int(0L)), ("ok", json::Json::bool(true))])
   }
-  let tw1 = to_1k(tw)
-  let hw1 = to_1k(hw)
-  let fc1 = to_1k(face)
+  let tw1 = to_1k_cached(ctx, "上衣", tw)
+  let hw1 = to_1k_cached(ctx, "腕", hw)
+  let fc1 = to_1k_cached(ctx, "顔", face)
   let nk1 = match layers.get("首") {
-    Some(v) => to_1k(v)
+    Some(v) => to_1k_cached(ctx, "首", v)
     None => codec::Image::new(1024, 1024)
   }
   let fc_s = cv::Mask::from_alpha_gt(fc1, 180)
@@ -1050,7 +1051,7 @@ pub fn check_backhair_detached_arm_slivers(
   if bh_names.length() == 0 {
     return json::Json::obj([("px", json::Json::int(0L)), ("ok", json::Json::bool(true))])
   }
-  let hw1 = to_1k(hw)
+  let hw1 = to_1k_cached(ctx, "腕", hw)
   let n = 1024 * 1024
   let occ = cv::Mask::new(1024, 1024)
   let occ_names = ["上衣", "上衣2", "腕", "顔", "首", "下装", "外套前襟", "外套後擺", "領飾", "前髪", "左横髪", "右横髪"]
@@ -1058,7 +1059,7 @@ pub fn check_backhair_detached_arm_slivers(
   while i < occ_names.length() {
     match layers.get(occ_names[i]) {
       Some(im) => {
-        let im1 = to_1k(im)
+        let im1 = to_1k_cached(ctx, occ_names[i], im)
         let mut p = 0
         while p < n {
           if im1.data[p * 4 + 3].to_int() > 25 { occ.data[p] = b'\x01' }
@@ -1075,7 +1076,7 @@ pub fn check_backhair_detached_arm_slivers(
   while bi < bh_names.length() {
     match layers.get(bh_names[bi]) {
       Some(im) => {
-        let bh1 = to_1k(im)
+        let bh1 = to_1k_cached(ctx, bh_names[bi], im)
         let cc = cv::connected_components(cv::Mask::from_alpha_gt(bh1, 20))
         if cc.comps.length() > 1 {
           let mut main_lbl = 0
@@ -1150,19 +1151,30 @@ pub fn check_orig_rest_fidelity(
     if !is_skip_non_rest(nm) {
       match layers.get(nm) {
         Some(im) => {
-          let sub = to_1k(im)
+          let sub = to_1k_cached(ctx, nm, im)
           let is_fc = nm == "顔" || nm == "左目白" || nm == "右目白" || nm == "左瞳" ||
           nm == "右瞳" || nm == "左まつ毛" || nm == "右まつ毛" || nm == "閉口"
           let is_tbh = nm == "上衣" || nm == "上衣2" || nm == "後髪" || nm == "後髪左束" || nm == "後髪右束"
-          codec::alpha_over_in_place(comp, sub)
-          let mut p = 0
-          while p < n {
-            let a = sub.data[p * 4 + 3].to_int()
-            if is_fc && a > 20 { face_m.data[p] = b'\x01' }
-            if a > 180 {
-              top_tw_bh[p] = if is_tbh { b'\x01' } else { b'\x00' }
+          match sub.bbox_alpha(0) {
+            Some((bx0, by0, bx1, by1)) => {
+              codec::alpha_over_roi(comp, sub, bx0, by0, bx1, by1)
+              let mut y = by0
+              while y < by1 {
+                let row = y * 1024
+                let mut x = bx0
+                while x < bx1 {
+                  let p = row + x
+                  let a = sub.data[p * 4 + 3].to_int()
+                  if is_fc && a > 20 { face_m.data[p] = b'\x01' }
+                  if a > 180 {
+                    top_tw_bh[p] = if is_tbh { b'\x01' } else { b'\x00' }
+                  }
+                  x = x + 1
+                }
+                y = y + 1
+              }
             }
-            p = p + 1
+            None => ()
           }
         }
         None => ()
@@ -1170,7 +1182,14 @@ pub fn check_orig_rest_fidelity(
     }
     oi = oi + 1
   }
-  let orig_solid = cv::erode_rect(cv::Mask::from_alpha_gt(orig_1k, 230), 9, 9)
+  let orig_solid = match ctx.orig_solid_cache.get(cid) {
+    Some(v) => v
+    None => {
+      let m = cv::erode_rect(cv::Mask::from_alpha_gt(orig_1k, 230), 9, 9)
+      ctx.orig_solid_cache.set(cid, m)
+      m
+    }
+  }
   let bad45 = cv::Mask::new(1024, 1024)
   let comp_solid = cv::Mask::new(1024, 1024)
   let mut p = 0
@@ -1319,21 +1338,32 @@ pub fn check_topwear_neck_ghost(
   }
   let w = nk.width
   let h = nk.height
+  let (nx0, ny0, nx1, ny1) = match nk.bbox_alpha(200) {
+    None => return json::Json::obj([("smudge_px", json::Json::int(0L)), ("kept_bc_px", json::Json::int(0L)), ("ok", json::Json::bool(true))])
+    Some(b) => b
+  }
   let orig = match load_orig_image(world, ctx, cid, w, h) {
     Some(v) => v
     None => return json::Json::obj([("smudge_px", json::Json::int(0L)), ("kept_bc_px", json::Json::int(0L)), ("ok", json::Json::bool(true))])
   }
   let raw_tw = load_raw_layer(world, ctx, cid, "topwear", w, h)
-  let n = w * h
-  let above_tw = cv::Mask::new(w, h)
+  let rw = nx1 - nx0
+  let rh = ny1 - ny0
+  let above_tw = FixedArray::make(rw * rh, b'\x00')
   let mut oi = idx_tw + 1
   while oi < order.length() {
     match layers.get(order[oi]) {
       Some(im) => {
-        let mut p = 0
-        while p < n {
-          if im.data[p * 4 + 3].to_int() > 60 { above_tw.data[p] = b'\x01' }
-          p = p + 1
+        let mut y = ny0
+        while y < ny1 {
+          let grow = y * w + nx0
+          let rrow = (y - ny0) * rw
+          let mut dx = 0
+          while dx < rw {
+            if im.data[(grow + dx) * 4 + 3].to_int() > 60 { above_tw[rrow + dx] = b'\x01' }
+            dx = dx + 1
+          }
+          y = y + 1
         }
       }
       None => ()
@@ -1342,40 +1372,47 @@ pub fn check_topwear_neck_ghost(
   }
   let sm_raw = cv::Mask::new(w, h)
   let bc_raw = cv::Mask::new(w, h)
-  let mut p = 0
-  while p < n {
-    let sp = p * 4
-    if nk.data[sp + 3].to_int() > 200 && above_tw.data[p] == b'\x00' && orig.data[sp + 3].to_int() > 200 {
-      let ta_i = tw.data[sp + 3].to_int()
-      if ta_i > 20 {
-        let or_ = orig.data[sp].to_int()
-        let og = orig.data[sp + 1].to_int()
-        let ob = orig.data[sp + 2].to_int()
-        let nr = nk.data[sp].to_int()
-        let ng = nk.data[sp + 1].to_int()
-        let nb = nk.data[sp + 2].to_int()
-        let d_nk = rgb_dist(nr, ng, nb, or_, og, ob)
-        if d_nk < 28.0 {
-          let ta = ta_i.to_double() / 255.0
-          let cr = (tw.data[sp].to_int().to_double() * ta + nr.to_double() * (1.0 - ta)).to_int()
-          let cg = (tw.data[sp + 1].to_int().to_double() * ta + ng.to_double() * (1.0 - ta)).to_int()
-          let cb = (tw.data[sp + 2].to_int().to_double() * ta + nb.to_double() * (1.0 - ta)).to_int()
-          if rgb_dist(cr, cg, cb, or_, og, ob) > 28.0 { sm_raw.data[p] = b'\x01' }
-        }
-        if ta_i > 128 && d_nk < 32.0 {
-          match raw_tw {
-            Some(rtw) => {
-              if rtw.data[sp + 3].to_int() > 128 &&
-              rgb_dist(rtw.data[sp].to_int(), rtw.data[sp + 1].to_int(), rtw.data[sp + 2].to_int(), or_, og, ob) > 55.0 {
-                bc_raw.data[p] = b'\x01'
+  let mut y = ny0
+  while y < ny1 {
+    let grow = y * w + nx0
+    let rrow = (y - ny0) * rw
+    let mut dx = 0
+    while dx < rw {
+      let p = grow + dx
+      let sp = p * 4
+      if nk.data[sp + 3].to_int() > 200 && above_tw[rrow + dx] == b'\x00' && orig.data[sp + 3].to_int() > 200 {
+        let ta_i = tw.data[sp + 3].to_int()
+        if ta_i > 20 {
+          let or_ = orig.data[sp].to_int()
+          let og = orig.data[sp + 1].to_int()
+          let ob = orig.data[sp + 2].to_int()
+          let nr = nk.data[sp].to_int()
+          let ng = nk.data[sp + 1].to_int()
+          let nb = nk.data[sp + 2].to_int()
+          let d_nk = rgb_dist(nr, ng, nb, or_, og, ob)
+          if d_nk < 28.0 {
+            let ta = ta_i.to_double() / 255.0
+            let cr = (tw.data[sp].to_int().to_double() * ta + nr.to_double() * (1.0 - ta)).to_int()
+            let cg = (tw.data[sp + 1].to_int().to_double() * ta + ng.to_double() * (1.0 - ta)).to_int()
+            let cb = (tw.data[sp + 2].to_int().to_double() * ta + nb.to_double() * (1.0 - ta)).to_int()
+            if rgb_dist(cr, cg, cb, or_, og, ob) > 28.0 { sm_raw.data[p] = b'\x01' }
+          }
+          if ta_i > 128 && d_nk < 32.0 {
+            match raw_tw {
+              Some(rtw) => {
+                if rtw.data[sp + 3].to_int() > 128 &&
+                rgb_dist(rtw.data[sp].to_int(), rtw.data[sp + 1].to_int(), rtw.data[sp + 2].to_int(), or_, og, ob) > 55.0 {
+                  bc_raw.data[p] = b'\x01'
+                }
               }
+              None => ()
             }
-            None => ()
           }
         }
       }
+      dx = dx + 1
     }
-    p = p + 1
+    y = y + 1
   }
   let sc = w.to_double() / 1024.0
   let k_open = round_odd(3.0 * sc)
@@ -1445,38 +1482,41 @@ pub fn run_layer_integrity(
     Ok(v) => v
     Err(e) => return Err("read PSD failed (" + psd_path + "): " + e)
   }
-  let doc = match codec::decode_psd(raw) {
+  let doc = match codec::decode_psd_parallel(world, raw) {
     Ok(v) => v
     Err(e) => return Err("decode PSD failed: " + e)
   }
+  preload_verify_refs(world, ctx, cid, doc.width, doc.height)
+  let run_ctx = clone_ctx_cow(ctx, ctx.layers_1k.keys())
+  record_psd_layer_bboxes(run_ctx, doc)
   let (layers, order) = doc.extract_canvas_layers()
   let checks : Array[(String, json::Json)] = [
-    ("flush_cut", check_flush_cut(world, ctx, cid, layers)),
-    ("accessory_leak", check_accessory_leak(world, ctx, cid, layers, order)),
-    ("backhair_slivers", check_backhair_slivers(world, ctx, cid, layers, order)),
-    ("sleeve_box_cut", check_sleeve_cap_box_cut(world, ctx, cid, layers)),
-    ("collar_vcut", check_collar_vertical_cut(world, ctx, cid, layers)),
-    ("hand_under_holes", check_hand_under_holes(world, ctx, cid, layers)),
+    ("flush_cut", check_flush_cut(world, run_ctx, cid, layers)),
+    ("accessory_leak", check_accessory_leak(world, run_ctx, cid, layers, order)),
+    ("backhair_slivers", check_backhair_slivers(world, run_ctx, cid, layers, order)),
+    ("sleeve_box_cut", check_sleeve_cap_box_cut(world, run_ctx, cid, layers)),
+    ("collar_vcut", check_collar_vertical_cut(world, run_ctx, cid, layers)),
+    ("hand_under_holes", check_hand_under_holes(world, run_ctx, cid, layers)),
     ("eyelash_bloat", check_eyelash_crease_bloat(layers)),
     ("eyelash_clean", check_eyelash_cleanliness(layers)),
-    ("neck_horn", check_neck_horizontal_flare(world, ctx, cid, layers)),
+    ("neck_horn", check_neck_horizontal_flare(world, run_ctx, cid, layers)),
     ("neck_top_flare", check_neck_top_flare(layers)),
     ("neck_smudge", check_neck_black_smudge(layers)),
     ("backhair_hole", check_backhair_center_hole(layers, order)),
-    ("chin_notches", check_chin_contour_notches(world, ctx, cid, layers)),
-    ("hair_white_fringe", check_dark_hair_white_fringe(world, ctx, cid, layers)),
-    ("empty_bg_slivers", check_empty_bg_slivers(world, ctx, cid, layers)),
-    ("neck_jaw_bite", check_neck_jaw_bite(world, ctx, cid, layers)),
-    ("jawline_skirt", check_jawline_skirt(world, ctx, cid, layers)),
-    ("headwear_hair_ghost", check_headwear_hair_ghost(world, ctx, cid, layers)),
-    ("topwear_over", check_topwear_over_integrity(world, ctx, cid, layers)),
-    ("arm_upper_bite", check_arm_upper_bite(world, ctx, cid, layers)),
-    ("bust_cups", check_bust_cups_geometry(world, ctx, cid, layers, None)),
-    ("sleeveless_double_skin", check_sleeveless_double_skin(world, ctx, cid, layers)),
-    ("backhair_arm_slivers", check_backhair_detached_arm_slivers(world, ctx, cid, layers)),
-    ("orig_rest_fidelity", check_orig_rest_fidelity(world, ctx, cid, layers, order)),
-    ("arm_underlay_seam", check_arm_underlay_seam(world, ctx, cid, layers)),
-    ("tw_neck_ghost", check_topwear_neck_ghost(world, ctx, cid, layers, order)),
+    ("chin_notches", check_chin_contour_notches(world, run_ctx, cid, layers)),
+    ("hair_white_fringe", check_dark_hair_white_fringe(world, run_ctx, cid, layers)),
+    ("empty_bg_slivers", check_empty_bg_slivers(world, run_ctx, cid, layers)),
+    ("neck_jaw_bite", check_neck_jaw_bite(world, run_ctx, cid, layers)),
+    ("jawline_skirt", check_jawline_skirt(world, run_ctx, cid, layers)),
+    ("headwear_hair_ghost", check_headwear_hair_ghost(world, run_ctx, cid, layers)),
+    ("topwear_over", check_topwear_over_integrity(world, run_ctx, cid, layers)),
+    ("arm_upper_bite", check_arm_upper_bite(world, run_ctx, cid, layers)),
+    ("bust_cups", check_bust_cups_geometry(world, run_ctx, cid, layers, None)),
+    ("sleeveless_double_skin", check_sleeveless_double_skin(world, run_ctx, cid, layers)),
+    ("backhair_arm_slivers", check_backhair_detached_arm_slivers(world, run_ctx, cid, layers)),
+    ("orig_rest_fidelity", check_orig_rest_fidelity(world, run_ctx, cid, layers, order)),
+    ("arm_underlay_seam", check_arm_underlay_seam(world, run_ctx, cid, layers)),
+    ("tw_neck_ghost", check_topwear_neck_ghost(world, run_ctx, cid, layers, order)),
     ("hw_midline_split", check_headwear_midline_split(layers)),
     ("garment_z_order", check_garment_hair_sandwich(order)),
   ]

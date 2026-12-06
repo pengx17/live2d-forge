@@ -7,11 +7,16 @@ pub fn stage4_nose_mouth_blush(world : World, st : BuildState) -> Result[Unit, S
   let h = st.h
   set_layer(st, "nose", build_seamless_nose(st.orig, get_layer(st, "face"), get_layer(st, "nose_raw")))
   if st.cfg.open_mouth_png.length() > 0 && fs_exists(world, st.cfg.open_mouth_png) {
-    let raw_open = match codec::read_image(world, st.cfg.open_mouth_png) {
-      Ok(im) => im
-      Err(e) => return Err("failed to read open_mouth_png: " + e)
+    let open_im = match st.open_mouth_img {
+      Some(im) => im
+      None => {
+        let raw_open = match codec::read_image(world, st.cfg.open_mouth_png) {
+          Ok(im) => im
+          Err(e) => return Err("failed to read open_mouth_png: " + e)
+        }
+        if raw_open.width != w || raw_open.height != h { cv::resize_lanczos(raw_open, w, h) } else { raw_open }
+      }
     }
-    let open_im = if raw_open.width != w || raw_open.height != h { cv::resize_lanczos(raw_open, w, h) } else { raw_open }
     match build_painted_mouth_layers(world, st.orig, get_layer(st, "face"), get_layer(st, "mouth_raw"), open_im) {
       Ok(ml) => { st.mouth_layers = ml; Ok(()) }
       Err(e) => Err(e)
@@ -52,10 +57,7 @@ fn scrub_dark_hair_white_halo(
   if median_doubles(lums) >= 115.0 { return arr }
   let den_loc = cv::gaussian_blur_f32(solid_f, w, h, 10.0)
   let num_loc = cv::gaussian_blur_f32(lum_w, w, h, 10.0)
-  let empty_m = cv::Mask::new(w, h)
-  p = 0
-  while p < n { if arr.data[p * 4 + 3].to_int() < 15 { empty_m.data[p] = b'\x01' }; p = p + 1 }
-  let near_empty = cv::dilate_ellipse(empty_m, 7, 7)
+  let not_near_empty = cv::erode_ellipse(cv::Mask::from_alpha_ge(arr, 15), 7, 7)
   let pale_outer = cv::Mask::new(w, h)
   let clean_src = cv::Mask::new(w, h)
   let mut po_cnt = 0
@@ -74,7 +76,7 @@ fn scrub_dark_hair_white_halo(
     let mn = if r < g { if r < b { r } else { b } } else { if g < b { g } else { b } }
     let chroma = mx - mn
     let matches_orig = orig.data[sp + 3].to_int() > 180 && rgb_dist_at(arr, orig, p) < 30.0
-    let mut is_po = al > 4 && al < 205 && near_empty.data[p] != b'\x00' && loc_l < 120.0 && lum > loc_l + 45.0 && chroma < 48.0 && !matches_orig
+    let mut is_po = al > 4 && al < 205 && not_near_empty.data[p] == b'\x00' && loc_l < 120.0 && lum > loc_l + 45.0 && chroma < 48.0 && !matches_orig
     if orig_has_alpha && al > 4 && al < 205 && orig.data[sp + 3].to_int() < 200 && loc_l < 120.0 && lum > loc_l + 52.0 && chroma < 48.0 {
       is_po = true
     }
@@ -592,7 +594,7 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
     .or_mask(ew_fh_occ).or_mask(ew_occ_bh)
     .sub_mask(transferred)
     .or_mask(body_clothes).or_mask(ew_occ_bh)
-    let mut bh_new = integrate_clean_backhair(world, get_layer(st, "back_hair"), bh_path, bh_fg_occ)
+    let mut bh_new = integrate_clean_backhair(world, get_layer(st, "back_hair"), bh_path, st.back_hair_clean_img, bh_fg_occ)
     let bh_sol = cv::Mask::from_alpha_gt(bh_new, 119)
     let bh_holes = cv::binary_fill_holes(bh_sol).sub_mask(bh_sol)
     if bh_holes.count() > 0 && bh_sol.count() >= 200 {

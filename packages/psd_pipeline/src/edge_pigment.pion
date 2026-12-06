@@ -11,11 +11,27 @@ fn clamp_f(v : Double, lo : Double, hi : Double) -> Float {
 
 pub fn opaque_count(img : codec::Image, thresh : Int) -> Int {
   let n = img.width * img.height
+  let d = img.data
   let mut cnt = 0
-  let mut p = 0
-  while p < n {
-    if img.data[p * 4 + 3].to_int() > thresh { cnt = cnt + 1 }
-    p = p + 1
+  let mut sp = 3
+  let end_p = n * 4 + 3
+  let end_p4 = end_p - 12
+  while sp < end_p4 {
+    let a0 = d[sp].to_int()
+    let a1 = d[sp + 4].to_int()
+    let a2 = d[sp + 8].to_int()
+    let a3 = d[sp + 12].to_int()
+    if (a0 | a1 | a2 | a3) > thresh {
+      if a0 > thresh { cnt = cnt + 1 }
+      if a1 > thresh { cnt = cnt + 1 }
+      if a2 > thresh { cnt = cnt + 1 }
+      if a3 > thresh { cnt = cnt + 1 }
+    }
+    sp = sp + 16
+  }
+  while sp < end_p {
+    if d[sp].to_int() > thresh { cnt = cnt + 1 }
+    sp = sp + 4
   }
   cnt
 }
@@ -25,15 +41,34 @@ pub fn union_alpha(layers : Array[codec::Image], thresh : Int) -> cv::Mask {
   let w = layers[0].width
   let h = layers[0].height
   let out = cv::Mask::new(w, h)
+  let od = out.data
   let n = w * h
+  let n4 = n - 3
   let mut li = 0
   while li < layers.length() {
     let im = layers[li]
     if im.width == w && im.height == h {
+      let d = im.data
       let mut p = 0
+      let mut sp = 3
+      while p < n4 {
+        let a0 = d[sp].to_int()
+        let a1 = d[sp + 4].to_int()
+        let a2 = d[sp + 8].to_int()
+        let a3 = d[sp + 12].to_int()
+        if (a0 | a1 | a2 | a3) > thresh {
+          if a0 > thresh { od[p] = b'\x01' }
+          if a1 > thresh { od[p + 1] = b'\x01' }
+          if a2 > thresh { od[p + 2] = b'\x01' }
+          if a3 > thresh { od[p + 3] = b'\x01' }
+        }
+        p = p + 4
+        sp = sp + 16
+      }
       while p < n {
-        if im.data[p * 4 + 3].to_int() > thresh { out.data[p] = b'\x01' }
+        if d[sp].to_int() > thresh { od[p] = b'\x01' }
         p = p + 1
+        sp = sp + 4
       }
     }
     li = li + 1
@@ -43,10 +78,21 @@ pub fn union_alpha(layers : Array[codec::Image], thresh : Int) -> cv::Mask {
 
 pub fn mask_to_f32(m : cv::Mask) -> FixedArray[Float] {
   let n = m.width * m.height
-  let out = FixedArray::make(n, 0.0.to_float())
+  let out = FixedArray::make(n, 0.0f)
+  let d = m.data
+  let n4 = n - 3
   let mut p = 0
+  while p < n4 {
+    if (d[p].to_int() | d[p + 1].to_int() | d[p + 2].to_int() | d[p + 3].to_int()) != 0 {
+      if d[p] != b'\x00' { out[p] = 1.0f }
+      if d[p + 1] != b'\x00' { out[p + 1] = 1.0f }
+      if d[p + 2] != b'\x00' { out[p + 2] = 1.0f }
+      if d[p + 3] != b'\x00' { out[p + 3] = 1.0f }
+    }
+    p = p + 4
+  }
   while p < n {
-    if m.data[p] != b'\x00' { out[p] = 1.0.to_float() }
+    if d[p] != b'\x00' { out[p] = 1.0f }
     p = p + 1
   }
   out
@@ -126,15 +172,25 @@ pub fn clean_fringe_bleed(
 ) -> codec::Image {
   let w = arr.width
   let h = arr.height
-  let n = w * h
-  let out = arr.clone()
-  let solid = cv::Mask::new(w, h)
+  let (bx0, by0, bx1, by1) = match arr.bbox_alpha(0) {
+    None => return codec::Image::new(w, h)
+    Some(b) => b
+  }
+  let rx0 = if bx0 - 4 < 0 { 0 } else { bx0 - 4 }
+  let ry0 = if by0 - 4 < 0 { 0 } else { by0 - 4 }
+  let rx1 = if bx1 + 4 > w { w } else { bx1 + 4 }
+  let ry1 = if by1 + 4 > h { h } else { by1 + 4 }
+  let rw = rx1 - rx0
+  let rh = ry1 - ry0
+  let rn = rw * rh
+  let sub = arr.crop(rx0, ry0, rx1, ry1)
+  let solid = cv::Mask::new(rw, rh)
   let mut p = 0
-  while p < n {
+  while p < rn {
     let sp = p * 4
-    let a = out.data[sp + 3].to_int()
+    let a = sub.data[sp + 3].to_int()
     if a < alpha_cut {
-      out.data[sp] = b'\x00'; out.data[sp + 1] = b'\x00'; out.data[sp + 2] = b'\x00'; out.data[sp + 3] = b'\x00'
+      sub.data[sp] = b'\x00'; sub.data[sp + 1] = b'\x00'; sub.data[sp + 2] = b'\x00'; sub.data[sp + 3] = b'\x00'
     } else if a >= core_alpha {
       solid.data[p] = b'\x01'
     }
@@ -142,11 +198,11 @@ pub fn clean_fringe_bleed(
   }
   let eroded = cv::erode_ellipse(solid, 3, 3)
   let er_dil = cv::dilate_ellipse(eroded, 5, 5)
-  let core = cv::Mask::new(w, h)
+  let core = cv::Mask::new(rw, rh)
   let mut core_cnt = 0
   p = 0
-  while p < n {
-    let a = out.data[p * 4 + 3].to_int()
+  while p < rn {
+    let a = sub.data[p * 4 + 3].to_int()
     if eroded.data[p] != b'\x00' || (a >= 210 && er_dil.data[p] == b'\x00') {
       core.data[p] = b'\x01'
       core_cnt = core_cnt + 1
@@ -155,35 +211,43 @@ pub fn clean_fringe_bleed(
   }
   if core_cnt == 0 {
     p = 0
-    while p < n {
-      if out.data[p * 4 + 3].to_int() >= 180 { core.data[p] = b'\x01'; core_cnt = core_cnt + 1 }
+    while p < rn {
+      if sub.data[p * 4 + 3].to_int() >= 180 { core.data[p] = b'\x01'; core_cnt = core_cnt + 1 }
       p = p + 1
     }
   }
-  if core_cnt == 0 { return out }
+  if core_cnt == 0 {
+    let out = codec::Image::new(w, h)
+    out.blit_at(sub, rx0, ry0)
+    return out
+  }
   let mut rim_cnt = 0
   p = 0
-  while p < n {
-    if out.data[p * 4 + 3].to_int() >= alpha_cut && core.data[p] == b'\x00' { rim_cnt = rim_cnt + 1 }
+  while p < rn {
+    if sub.data[p * 4 + 3].to_int() >= alpha_cut && core.data[p] == b'\x00' { rim_cnt = rim_cnt + 1 }
     p = p + 1
   }
-  if rim_cnt == 0 { return out }
-  let edt_res = cv::edt_to_nonzero(core)
+  if rim_cnt == 0 {
+    let out = codec::Image::new(w, h)
+    out.blit_at(sub, rx0, ry0)
+    return out
+  }
+  let (nn_x, nn_y) = cv::edt_nn_to_nonzero(core)
   let denom_s = if 215 - alpha_cut > 1 { (215 - alpha_cut).to_double() } else { 1.0 }
   p = 0
-  while p < n {
+  while p < rn {
     let sp = p * 4
-    let a = out.data[sp + 3].to_int()
+    let a = sub.data[sp + 3].to_int()
     if a >= alpha_cut && core.data[p] == b'\x00' {
-      let nx = edt_res.nn_x[p]
-      let ny = edt_res.nn_y[p]
-      let np = (ny * w + nx) * 4
-      let or_ = out.data[sp].to_int().to_double()
-      let og = out.data[sp + 1].to_int().to_double()
-      let ob = out.data[sp + 2].to_int().to_double()
-      let br = out.data[np].to_int().to_double()
-      let bg = out.data[np + 1].to_int().to_double()
-      let bb = out.data[np + 2].to_int().to_double()
+      let nx = nn_x[p]
+      let ny = nn_y[p]
+      let np = (ny * rw + nx) * 4
+      let or_ = sub.data[sp].to_int().to_double()
+      let og = sub.data[sp + 1].to_int().to_double()
+      let ob = sub.data[sp + 2].to_int().to_double()
+      let br = sub.data[np].to_int().to_double()
+      let bg = sub.data[np + 1].to_int().to_double()
+      let bb = sub.data[np + 2].to_int().to_double()
       let lum_o = (or_ + og + ob) / 3.0
       let lum_b = (br + bg + bb) / 3.0
       let w_semi = if a < 215 && lum_o > lum_b + 2.0 {
@@ -199,14 +263,317 @@ pub fn clean_fringe_bleed(
       }
       let we = if w_semi > w_halo { w_semi } else { w_halo }
       if we > 0.0 {
-        out.data[sp] = codec::clamp_u8((or_ * (1.0 - we) + br * we).to_int())
-        out.data[sp + 1] = codec::clamp_u8((og * (1.0 - we) + bg * we).to_int())
-        out.data[sp + 2] = codec::clamp_u8((ob * (1.0 - we) + bb * we).to_int())
+        sub.data[sp] = codec::clamp_u8((or_ * (1.0 - we) + br * we).to_int())
+        sub.data[sp + 1] = codec::clamp_u8((og * (1.0 - we) + bg * we).to_int())
+        sub.data[sp + 2] = codec::clamp_u8((ob * (1.0 - we) + bb * we).to_int())
       }
     }
     p = p + 1
   }
+  let out = codec::Image::new(w, h)
+  out.blit_at(sub, rx0, ry0)
   out
+}
+
+pub struct GuidedGuide {
+  pub w : Int
+  pub h : Int
+  pub gx0 : Int
+  pub gy0 : Int
+  pub gw : Int
+  pub gh : Int
+  pub radius : Int
+  pub ir : FixedArray[Float]
+  pub ig : FixedArray[Float]
+  pub ib : FixedArray[Float]
+  pub m_ir : FixedArray[Float]
+  pub m_ig : FixedArray[Float]
+  pub m_ib : FixedArray[Float]
+  pub c_rr : FixedArray[Float]
+  pub c_rg : FixedArray[Float]
+  pub c_rb : FixedArray[Float]
+  pub c_gg : FixedArray[Float]
+  pub c_gb : FixedArray[Float]
+  pub c_bb : FixedArray[Float]
+}
+
+pub fn precompute_guided_guide(guide : codec::Image, radius : Int) -> GuidedGuide {
+  let w = guide.width
+  let h = guide.height
+  let pad = radius * 2 + 4
+  let (gx0, gy0, gx1, gy1) = match guide.bbox_alpha(0) {
+    Some((bx0, by0, bx1, by1)) => (
+      if bx0 - pad < 0 { 0 } else { bx0 - pad },
+      if by0 - pad < 0 { 0 } else { by0 - pad },
+      if bx1 + pad > w { w } else { bx1 + pad },
+      if by1 + pad > h { h } else { by1 + pad },
+    )
+    None => (0, 0, w, h)
+  }
+  let gw = gx1 - gx0
+  let gh = gy1 - gy0
+  let gn = gw * gh
+  let ir = FixedArray::make(gn, 0.0f)
+  let ig = FixedArray::make(gn, 0.0f)
+  let ib = FixedArray::make(gn, 0.0f)
+  let irr = FixedArray::make(gn, 0.0f)
+  let irg = FixedArray::make(gn, 0.0f)
+  let irb = FixedArray::make(gn, 0.0f)
+  let igg = FixedArray::make(gn, 0.0f)
+  let igb = FixedArray::make(gn, 0.0f)
+  let ibb = FixedArray::make(gn, 0.0f)
+  let inv255 = 1.0f / 255.0f
+  let mut dy = 0
+  while dy < gh {
+    let srow = (gy0 + dy) * w + gx0
+    let drow = dy * gw
+    let mut dx = 0
+    while dx < gw {
+      let sp = (srow + dx) * 4
+      let r = guide.data[sp].to_int().to_float() * inv255
+      let g = guide.data[sp + 1].to_int().to_float() * inv255
+      let b = guide.data[sp + 2].to_int().to_float() * inv255
+      let p = drow + dx
+      ir[p] = r; ig[p] = g; ib[p] = b
+      irr[p] = r * r; irg[p] = r * g; irb[p] = r * b
+      igg[p] = g * g; igb[p] = g * b; ibb[p] = b * b
+      dx = dx + 1
+    }
+    dy = dy + 1
+  }
+  let tmp = FixedArray::make(gn, 0.0f)
+  let acc = FixedArray::make(gw, 0.0)
+  let m_ir = FixedArray::make(gn, 0.0f)
+  let m_ig = FixedArray::make(gn, 0.0f)
+  let m_ib = FixedArray::make(gn, 0.0f)
+  let c_rr = FixedArray::make(gn, 0.0f)
+  let c_rg = FixedArray::make(gn, 0.0f)
+  let c_rb = FixedArray::make(gn, 0.0f)
+  let c_gg = FixedArray::make(gn, 0.0f)
+  let c_gb = FixedArray::make(gn, 0.0f)
+  let c_bb = FixedArray::make(gn, 0.0f)
+  cv::box_blur_f32_full_into(ir, tmp, m_ir, gw, gh, radius, acc)
+  cv::box_blur_f32_full_into(ig, tmp, m_ig, gw, gh, radius, acc)
+  cv::box_blur_f32_full_into(ib, tmp, m_ib, gw, gh, radius, acc)
+  cv::box_blur_f32_full_into(irr, tmp, c_rr, gw, gh, radius, acc)
+  cv::box_blur_f32_full_into(irg, tmp, c_rg, gw, gh, radius, acc)
+  cv::box_blur_f32_full_into(irb, tmp, c_rb, gw, gh, radius, acc)
+  cv::box_blur_f32_full_into(igg, tmp, c_gg, gw, gh, radius, acc)
+  cv::box_blur_f32_full_into(igb, tmp, c_gb, gw, gh, radius, acc)
+  cv::box_blur_f32_full_into(ibb, tmp, c_bb, gw, gh, radius, acc)
+  let mut p = 0
+  while p < gn {
+    let mr = m_ir[p]; let mg = m_ig[p]; let mb = m_ib[p]
+    c_rr[p] = c_rr[p] - mr * mr
+    c_rg[p] = c_rg[p] - mr * mg
+    c_rb[p] = c_rb[p] - mr * mb
+    c_gg[p] = c_gg[p] - mg * mg
+    c_gb[p] = c_gb[p] - mg * mb
+    c_bb[p] = c_bb[p] - mb * mb
+    p = p + 1
+  }
+  GuidedGuide::{
+    w: w, h: h, gx0: gx0, gy0: gy0, gw: gw, gh: gh, radius: radius,
+    ir: ir, ig: ig, ib: ib,
+    m_ir: m_ir, m_ig: m_ig, m_ib: m_ib,
+    c_rr: c_rr, c_rg: c_rg, c_rb: c_rb,
+    c_gg: c_gg, c_gb: c_gb, c_bb: c_bb,
+  }
+}
+
+pub fn guided_filter_alpha_cached(
+  gg : GuidedGuide,
+  alpha_f : FixedArray[Float],
+  eps : Double,
+) -> FixedArray[Float] {
+  let w = gg.w
+  let h = gg.h
+  let n = w * h
+  let radius = gg.radius
+  let mut by0 = 0
+  while by0 < h {
+    let row = by0 * w
+    let mut x = 0
+    let mut found = false
+    while x < w {
+      if alpha_f[row + x] != 0.0f { found = true; break }
+      x = x + 1
+    }
+    if found { break }
+    by0 = by0 + 1
+  }
+  if by0 >= h { return FixedArray::make(n, 0.0f) }
+  let mut by1 = h - 1
+  while by1 > by0 {
+    let row = by1 * w
+    let mut x = 0
+    let mut found = false
+    while x < w {
+      if alpha_f[row + x] != 0.0f { found = true; break }
+      x = x + 1
+    }
+    if found { break }
+    by1 = by1 - 1
+  }
+  let mut bx0 = w
+  let mut bx1 = -1
+  let mut y = by0
+  while y <= by1 {
+    let row = y * w
+    let mut xl = 0
+    while xl < bx0 {
+      if alpha_f[row + xl] != 0.0f { bx0 = xl; break }
+      xl = xl + 1
+    }
+    let mut xr = w - 1
+    while xr > bx1 {
+      if alpha_f[row + xr] != 0.0f { bx1 = xr; break }
+      xr = xr - 1
+    }
+    if bx0 == 0 && bx1 == w - 1 { break }
+    y = y + 1
+  }
+  let pad = radius * 2 + 2
+  let rx0 = if bx0 - pad < 0 { 0 } else { bx0 - pad }
+  let ry0 = if by0 - pad < 0 { 0 } else { by0 - pad }
+  let rx1 = if bx1 + 1 + pad > w { w } else { bx1 + 1 + pad }
+  let ry1 = if by1 + 1 + pad > h { h } else { by1 + 1 + pad }
+  let gx0 = gg.gx0
+  let gy0 = gg.gy0
+  let gx1 = gx0 + gg.gw
+  let gy1 = gy0 + gg.gh
+  let gw = gg.gw
+  let rw = rx1 - rx0
+  let rh = ry1 - ry0
+  let rn = rw * rh
+
+  let pf_sub = FixedArray::make(rn, 0.0f)
+  let irp = FixedArray::make(rn, 0.0f)
+  let igp = FixedArray::make(rn, 0.0f)
+  let ibp = FixedArray::make(rn, 0.0f)
+  let mut dy = 0
+  while dy < rh {
+    let gy = ry0 + dy
+    let grow = gy * w + rx0
+    let srow = dy * rw
+    let in_gy = gy >= gy0 && gy < gy1
+    let gg_row = (gy - gy0) * gw
+    let mut dx = 0
+    while dx < rw {
+      let pf = alpha_f[grow + dx]
+      if pf != 0.0f {
+        let sp = srow + dx
+        pf_sub[sp] = pf
+        let gx = rx0 + dx
+        if in_gy && gx >= gx0 && gx < gx1 {
+          let gp = gg_row + (gx - gx0)
+          irp[sp] = gg.ir[gp] * pf
+          igp[sp] = gg.ig[gp] * pf
+          ibp[sp] = gg.ib[gp] * pf
+        }
+      }
+      dx = dx + 1
+    }
+    dy = dy + 1
+  }
+  let tmp = FixedArray::make(rn, 0.0f)
+  let acc = FixedArray::make(rw, 0.0)
+  let m_p = FixedArray::make(rn, 0.0f)
+  let m_irp = FixedArray::make(rn, 0.0f)
+  let m_igp = FixedArray::make(rn, 0.0f)
+  let m_ibp = FixedArray::make(rn, 0.0f)
+  cv::box_blur_f32_full_into(pf_sub, tmp, m_p, rw, rh, radius, acc)
+  cv::box_blur_f32_full_into(irp, tmp, m_irp, rw, rh, radius, acc)
+  cv::box_blur_f32_full_into(igp, tmp, m_igp, rw, rh, radius, acc)
+  cv::box_blur_f32_full_into(ibp, tmp, m_ibp, rw, rh, radius, acc)
+
+  let ar = FixedArray::make(rn, 0.0f)
+  let ag = FixedArray::make(rn, 0.0f)
+  let ab = FixedArray::make(rn, 0.0f)
+  let bv = FixedArray::make(rn, 0.0f)
+  dy = 0
+  while dy < rh {
+    let gy = ry0 + dy
+    let srow = dy * rw
+    let in_gy = gy >= gy0 && gy < gy1
+    let gg_row = (gy - gy0) * gw
+    let mut dx = 0
+    while dx < rw {
+      let sp = srow + dx
+      let mp = m_p[sp].to_double()
+      if mp != 0.0 || m_irp[sp] != 0.0f || m_igp[sp] != 0.0f || m_ibp[sp] != 0.0f {
+        let gx = rx0 + dx
+        if in_gy && gx >= gx0 && gx < gx1 {
+          let gp = gg_row + (gx - gx0)
+          let mir = gg.m_ir[gp].to_double()
+          let mig = gg.m_ig[gp].to_double()
+          let mib = gg.m_ib[gp].to_double()
+          let cir = m_irp[sp].to_double() - mir * mp
+          let cig = m_igp[sp].to_double() - mig * mp
+          let cib = m_ibp[sp].to_double() - mib * mp
+          let vrr = gg.c_rr[gp].to_double() + eps
+          let vrg = gg.c_rg[gp].to_double()
+          let vrb = gg.c_rb[gp].to_double()
+          let vgg = gg.c_gg[gp].to_double() + eps
+          let vgb = gg.c_gb[gp].to_double()
+          let vbb = gg.c_bb[gp].to_double() + eps
+          let inv_rr = vgg * vbb - vgb * vgb
+          let inv_rg = vgb * vrb - vrg * vbb
+          let inv_rb = vrg * vgb - vgg * vrb
+          let inv_gg = vrr * vbb - vrb * vrb
+          let inv_gb = vrg * vrb - vrr * vgb
+          let inv_bb = vrr * vgg - vrg * vrg
+          let det_raw = vrr * inv_rr + vrg * inv_rg + vrb * inv_rb
+          let det = if det_raw > 1.0e-10 { det_raw } else { 1.0e-10 }
+          let inv_det = 1.0 / det
+          let a_r = (inv_rr * cir + inv_rg * cig + inv_rb * cib) * inv_det
+          let a_g = (inv_rg * cir + inv_gg * cig + inv_gb * cib) * inv_det
+          let a_b = (inv_rb * cir + inv_gb * cig + inv_bb * cib) * inv_det
+          ar[sp] = a_r.to_float()
+          ag[sp] = a_g.to_float()
+          ab[sp] = a_b.to_float()
+          bv[sp] = (mp - a_r * mir - a_g * mig - a_b * mib).to_float()
+        } else {
+          bv[sp] = mp.to_float()
+        }
+      }
+      dx = dx + 1
+    }
+    dy = dy + 1
+  }
+  let mar = FixedArray::make(rn, 0.0f)
+  let mag = FixedArray::make(rn, 0.0f)
+  let mab = FixedArray::make(rn, 0.0f)
+  let mb = FixedArray::make(rn, 0.0f)
+  cv::box_blur_f32_full_into(ar, tmp, mar, rw, rh, radius, acc)
+  cv::box_blur_f32_full_into(ag, tmp, mag, rw, rh, radius, acc)
+  cv::box_blur_f32_full_into(ab, tmp, mab, rw, rh, radius, acc)
+  cv::box_blur_f32_full_into(bv, tmp, mb, rw, rh, radius, acc)
+
+  let q = FixedArray::make(n, 0.0f)
+  dy = 0
+  while dy < rh {
+    let gy = ry0 + dy
+    let grow = gy * w + rx0
+    let srow = dy * rw
+    let in_gy = gy >= gy0 && gy < gy1
+    let gg_row = (gy - gy0) * gw
+    let mut dx = 0
+    while dx < rw {
+      let sp = srow + dx
+      let gx = rx0 + dx
+      let qv = if in_gy && gx >= gx0 && gx < gx1 {
+        let gp = gg_row + (gx - gx0)
+        mar[sp] * gg.ir[gp] + mag[sp] * gg.ig[gp] + mab[sp] * gg.ib[gp] + mb[sp]
+      } else {
+        mb[sp]
+      }
+      q[grow + dx] = if qv < 0.0f { 0.0f } else if qv > 1.0f { 1.0f } else { qv }
+      dx = dx + 1
+    }
+    dy = dy + 1
+  }
+  q
 }
 
 pub fn guided_filter_alpha(
@@ -218,94 +585,165 @@ pub fn guided_filter_alpha(
   let w = guide.width
   let h = guide.height
   let n = w * h
-  let ir = FixedArray::make(n, 0.0.to_float())
-  let ig = FixedArray::make(n, 0.0.to_float())
-  let ib = FixedArray::make(n, 0.0.to_float())
-  let irp = FixedArray::make(n, 0.0.to_float())
-  let igp = FixedArray::make(n, 0.0.to_float())
-  let ibp = FixedArray::make(n, 0.0.to_float())
-  let irr = FixedArray::make(n, 0.0.to_float())
-  let irg = FixedArray::make(n, 0.0.to_float())
-  let irb = FixedArray::make(n, 0.0.to_float())
-  let igg = FixedArray::make(n, 0.0.to_float())
-  let igb = FixedArray::make(n, 0.0.to_float())
-  let ibb = FixedArray::make(n, 0.0.to_float())
-  let mut p = 0
-  while p < n {
-    let sp = p * 4
-    let r = guide.data[sp].to_int().to_double() / 255.0
-    let g = guide.data[sp + 1].to_int().to_double() / 255.0
-    let b = guide.data[sp + 2].to_int().to_double() / 255.0
-    let pf = alpha_f[p].to_double()
-    ir[p] = r.to_float(); ig[p] = g.to_float(); ib[p] = b.to_float()
-    irp[p] = (r * pf).to_float(); igp[p] = (g * pf).to_float(); ibp[p] = (b * pf).to_float()
-    irr[p] = (r * r).to_float(); irg[p] = (r * g).to_float(); irb[p] = (r * b).to_float()
-    igg[p] = (g * g).to_float(); igb[p] = (g * b).to_float(); ibb[p] = (b * b).to_float()
-    p = p + 1
+  // Outside `2*radius` of non-zero alpha_f, m_p == 0, cov == 0, a == 0, b == 0, q == 0 identically.
+  let mut by0 = 0
+  while by0 < h {
+    let row = by0 * w
+    let mut x = 0
+    let mut found = false
+    while x < w {
+      if alpha_f[row + x] != 0.0f { found = true; break }
+      x = x + 1
+    }
+    if found { break }
+    by0 = by0 + 1
   }
-  let m_ir = cv::box_blur_f32(ir, w, h, radius)
-  let m_ig = cv::box_blur_f32(ig, w, h, radius)
-  let m_ib = cv::box_blur_f32(ib, w, h, radius)
-  let m_p = cv::box_blur_f32(alpha_f, w, h, radius)
-  let m_irp = cv::box_blur_f32(irp, w, h, radius)
-  let m_igp = cv::box_blur_f32(igp, w, h, radius)
-  let m_ibp = cv::box_blur_f32(ibp, w, h, radius)
-  let m_irr = cv::box_blur_f32(irr, w, h, radius)
-  let m_irg = cv::box_blur_f32(irg, w, h, radius)
-  let m_irb = cv::box_blur_f32(irb, w, h, radius)
-  let m_igg = cv::box_blur_f32(igg, w, h, radius)
-  let m_igb = cv::box_blur_f32(igb, w, h, radius)
-  let m_ibb = cv::box_blur_f32(ibb, w, h, radius)
+  if by0 >= h {
+    return FixedArray::make(n, 0.0f)
+  }
+  let mut by1 = h - 1
+  while by1 > by0 {
+    let row = by1 * w
+    let mut x = 0
+    let mut found = false
+    while x < w {
+      if alpha_f[row + x] != 0.0f { found = true; break }
+      x = x + 1
+    }
+    if found { break }
+    by1 = by1 - 1
+  }
+  let mut bx0 = w
+  let mut bx1 = -1
+  let mut y = by0
+  while y <= by1 {
+    let row = y * w
+    let mut xl = 0
+    while xl < bx0 {
+      if alpha_f[row + xl] != 0.0f { bx0 = xl; break }
+      xl = xl + 1
+    }
+    let mut xr = w - 1
+    while xr > bx1 {
+      if alpha_f[row + xr] != 0.0f { bx1 = xr; break }
+      xr = xr - 1
+    }
+    if bx0 == 0 && bx1 == w - 1 { break }
+    y = y + 1
+  }
+  let pad = radius * 2 + 2
+  let rx0 = if bx0 - pad < 0 { 0 } else { bx0 - pad }
+  let ry0 = if by0 - pad < 0 { 0 } else { by0 - pad }
+  let rx1 = if bx1 + 1 + pad > w { w } else { bx1 + 1 + pad }
+  let ry1 = if by1 + 1 + pad > h { h } else { by1 + 1 + pad }
+  let rw = rx1 - rx0
+  let rh = ry1 - ry0
+  let rn = rw * rh
 
-  let ar = FixedArray::make(n, 0.0.to_float())
-  let ag = FixedArray::make(n, 0.0.to_float())
-  let ab = FixedArray::make(n, 0.0.to_float())
-  let bv = FixedArray::make(n, 0.0.to_float())
-  p = 0
-  while p < n {
-    let mir = m_ir[p].to_double()
-    let mig = m_ig[p].to_double()
-    let mib = m_ib[p].to_double()
+  let ir = FixedArray::make(rn, 0.0f)
+  let ig = FixedArray::make(rn, 0.0f)
+  let ib = FixedArray::make(rn, 0.0f)
+  let pf_sub = FixedArray::make(rn, 0.0f)
+  let irp = FixedArray::make(rn, 0.0f)
+  let igp = FixedArray::make(rn, 0.0f)
+  let ibp = FixedArray::make(rn, 0.0f)
+  let irr = FixedArray::make(rn, 0.0f)
+  let irg = FixedArray::make(rn, 0.0f)
+  let irb = FixedArray::make(rn, 0.0f)
+  let igg = FixedArray::make(rn, 0.0f)
+  let igb = FixedArray::make(rn, 0.0f)
+  let ibb = FixedArray::make(rn, 0.0f)
+  let inv255 = 1.0f / 255.0f
+  let mut dy = 0
+  while dy < rh {
+    let grow = (ry0 + dy) * w + rx0
+    let srow = dy * rw
+    let mut dx = 0
+    while dx < rw {
+      let sp = (grow + dx) * 4
+      let r = guide.data[sp].to_int().to_float() * inv255
+      let g = guide.data[sp + 1].to_int().to_float() * inv255
+      let b = guide.data[sp + 2].to_int().to_float() * inv255
+      let pf = alpha_f[grow + dx]
+      let p = srow + dx
+      ir[p] = r; ig[p] = g; ib[p] = b; pf_sub[p] = pf
+      irp[p] = r * pf; igp[p] = g * pf; ibp[p] = b * pf
+      irr[p] = r * r; irg[p] = r * g; irb[p] = r * b
+      igg[p] = g * g; igb[p] = g * b; ibb[p] = b * b
+      dx = dx + 1
+    }
+    dy = dy + 1
+  }
+  let m_ir = cv::box_blur_f32_roi(ir, rw, rh, radius, 0, 0, rw, rh)
+  let m_ig = cv::box_blur_f32_roi(ig, rw, rh, radius, 0, 0, rw, rh)
+  let m_ib = cv::box_blur_f32_roi(ib, rw, rh, radius, 0, 0, rw, rh)
+  let m_p = cv::box_blur_f32_roi(pf_sub, rw, rh, radius, 0, 0, rw, rh)
+  let m_irp = cv::box_blur_f32_roi(irp, rw, rh, radius, 0, 0, rw, rh)
+  let m_igp = cv::box_blur_f32_roi(igp, rw, rh, radius, 0, 0, rw, rh)
+  let m_ibp = cv::box_blur_f32_roi(ibp, rw, rh, radius, 0, 0, rw, rh)
+  let m_irr = cv::box_blur_f32_roi(irr, rw, rh, radius, 0, 0, rw, rh)
+  let m_irg = cv::box_blur_f32_roi(irg, rw, rh, radius, 0, 0, rw, rh)
+  let m_irb = cv::box_blur_f32_roi(irb, rw, rh, radius, 0, 0, rw, rh)
+  let m_igg = cv::box_blur_f32_roi(igg, rw, rh, radius, 0, 0, rw, rh)
+  let m_igb = cv::box_blur_f32_roi(igb, rw, rh, radius, 0, 0, rw, rh)
+  let m_ibb = cv::box_blur_f32_roi(ibb, rw, rh, radius, 0, 0, rw, rh)
+
+  let ar = FixedArray::make(rn, 0.0f)
+  let ag = FixedArray::make(rn, 0.0f)
+  let ab = FixedArray::make(rn, 0.0f)
+  let bv = FixedArray::make(rn, 0.0f)
+  let mut p = 0
+  while p < rn {
     let mp = m_p[p].to_double()
-    let cir = m_irp[p].to_double() - mir * mp
-    let cig = m_igp[p].to_double() - mig * mp
-    let cib = m_ibp[p].to_double() - mib * mp
-    let vrr = m_irr[p].to_double() - mir * mir + eps
-    let vrg = m_irg[p].to_double() - mir * mig
-    let vrb = m_irb[p].to_double() - mir * mib
-    let vgg = m_igg[p].to_double() - mig * mig + eps
-    let vgb = m_igb[p].to_double() - mig * mib
-    let vbb = m_ibb[p].to_double() - mib * mib + eps
-    let inv_rr = vgg * vbb - vgb * vgb
-    let inv_rg = vgb * vrb - vrg * vbb
-    let inv_rb = vrg * vgb - vgg * vrb
-    let inv_gg = vrr * vbb - vrb * vrb
-    let inv_gb = vrg * vrb - vrr * vgb
-    let inv_bb = vrr * vgg - vrg * vrg
-    let det_raw = vrr * inv_rr + vrg * inv_rg + vrb * inv_rb
-    let det = if det_raw > 1.0e-10 { det_raw } else { 1.0e-10 }
-    let a_r = (inv_rr * cir + inv_rg * cig + inv_rb * cib) / det
-    let a_g = (inv_rg * cir + inv_gg * cig + inv_gb * cib) / det
-    let a_b = (inv_rb * cir + inv_gb * cig + inv_bb * cib) / det
-    ar[p] = a_r.to_float()
-    ag[p] = a_g.to_float()
-    ab[p] = a_b.to_float()
-    bv[p] = (mp - a_r * mir - a_g * mig - a_b * mib).to_float()
+    if mp != 0.0 || m_irp[p] != 0.0f || m_igp[p] != 0.0f || m_ibp[p] != 0.0f {
+      let mir = m_ir[p].to_double()
+      let mig = m_ig[p].to_double()
+      let mib = m_ib[p].to_double()
+      let cir = m_irp[p].to_double() - mir * mp
+      let cig = m_igp[p].to_double() - mig * mp
+      let cib = m_ibp[p].to_double() - mib * mp
+      let vrr = m_irr[p].to_double() - mir * mir + eps
+      let vrg = m_irg[p].to_double() - mir * mig
+      let vrb = m_irb[p].to_double() - mir * mib
+      let vgg = m_igg[p].to_double() - mig * mig + eps
+      let vgb = m_igb[p].to_double() - mig * mib
+      let vbb = m_ibb[p].to_double() - mib * mib + eps
+      let inv_rr = vgg * vbb - vgb * vgb
+      let inv_rg = vgb * vrb - vrg * vbb
+      let inv_rb = vrg * vgb - vgg * vrb
+      let inv_gg = vrr * vbb - vrb * vrb
+      let inv_gb = vrg * vrb - vrr * vgb
+      let inv_bb = vrr * vgg - vrg * vrg
+      let det_raw = vrr * inv_rr + vrg * inv_rg + vrb * inv_rb
+      let det = if det_raw > 1.0e-10 { det_raw } else { 1.0e-10 }
+      let inv_det = 1.0 / det
+      let a_r = (inv_rr * cir + inv_rg * cig + inv_rb * cib) * inv_det
+      let a_g = (inv_rg * cir + inv_gg * cig + inv_gb * cib) * inv_det
+      let a_b = (inv_rb * cir + inv_gb * cig + inv_bb * cib) * inv_det
+      ar[p] = a_r.to_float()
+      ag[p] = a_g.to_float()
+      ab[p] = a_b.to_float()
+      bv[p] = (mp - a_r * mir - a_g * mig - a_b * mib).to_float()
+    }
     p = p + 1
   }
-  let mar = cv::box_blur_f32(ar, w, h, radius)
-  let mag = cv::box_blur_f32(ag, w, h, radius)
-  let mab = cv::box_blur_f32(ab, w, h, radius)
-  let mb = cv::box_blur_f32(bv, w, h, radius)
-  let q = FixedArray::make(n, 0.0.to_float())
-  p = 0
-  while p < n {
-    let qv = mar[p].to_double() * ir[p].to_double() +
-    mag[p].to_double() * ig[p].to_double() +
-    mab[p].to_double() * ib[p].to_double() +
-    mb[p].to_double()
-    q[p] = clamp_f(qv, 0.0, 1.0)
-    p = p + 1
+  let mar = cv::box_blur_f32_roi(ar, rw, rh, radius, 0, 0, rw, rh)
+  let mag = cv::box_blur_f32_roi(ag, rw, rh, radius, 0, 0, rw, rh)
+  let mab = cv::box_blur_f32_roi(ab, rw, rh, radius, 0, 0, rw, rh)
+  let mb = cv::box_blur_f32_roi(bv, rw, rh, radius, 0, 0, rw, rh)
+  let q = FixedArray::make(n, 0.0f)
+  dy = 0
+  while dy < rh {
+    let grow = (ry0 + dy) * w + rx0
+    let srow = dy * rw
+    let mut dx = 0
+    while dx < rw {
+      let sp = srow + dx
+      let qv = mar[sp] * ir[sp] + mag[sp] * ig[sp] + mab[sp] * ib[sp] + mb[sp]
+      q[grow + dx] = if qv < 0.0f { 0.0f } else if qv > 1.0f { 1.0f } else { qv }
+      dx = dx + 1
+    }
+    dy = dy + 1
   }
   q
 }
@@ -313,6 +751,29 @@ pub fn guided_filter_alpha(
 pub fn refine_layer_edges_with_orig(
   layer : codec::Image,
   orig_arr : codec::Image,
+  front_occ : Option[cv::Mask],
+  radius : Int,
+  eps : Double,
+  band_px : Int,
+) -> codec::Image {
+  refine_layer_edges_impl(layer, orig_arr, None, front_occ, radius, eps, band_px)
+}
+
+pub fn refine_layer_edges_with_guide(
+  layer : codec::Image,
+  orig_arr : codec::Image,
+  gg : GuidedGuide,
+  front_occ : Option[cv::Mask],
+  eps : Double,
+  band_px : Int,
+) -> codec::Image {
+  refine_layer_edges_impl(layer, orig_arr, Some(gg), front_occ, gg.radius, eps, band_px)
+}
+
+fn refine_layer_edges_impl(
+  layer : codec::Image,
+  orig_arr : codec::Image,
+  gg_opt : Option[GuidedGuide],
   front_occ : Option[cv::Mask],
   radius : Int,
   eps : Double,
@@ -350,7 +811,10 @@ pub fn refine_layer_edges_with_orig(
     p = p + 1
   }
   if bcnt < 40 { return layer }
-  let q = guided_filter_alpha(orig_arr, a_f, radius, eps)
+  let q = match gg_opt {
+    Some(gg) => guided_filter_alpha_cached(gg, a_f, eps)
+    None => guided_filter_alpha(orig_arr, a_f, radius, eps)
+  }
   let w_band = cv::gaussian_blur_f32(mask_to_f32(band), w, h, 1.1)
   let out = layer.clone()
   p = 0
@@ -850,7 +1314,7 @@ pub fn ensure_contact_underlap(
   }
   if lower_src.count() < 20 { lower_src = pre_lm.clone() }
 
-  let edt_src = cv::edt_to_nonzero(lower_src)
+  let (src_nn_x, src_nn_y) = cv::edt_nn_to_nonzero(lower_src)
   let edt_pre = cv::edt_to_nonzero(pre_lm)
   let contact_reach = cv::dilate_ellipse(contact_seed, 2 * tuck_px + 3, 2 * tuck_px + 3)
   let um_inner = cv::erode_ellipse(um_solid, 5, 5)
@@ -889,19 +1353,44 @@ pub fn ensure_contact_underlap(
     return (lower, pre_lm, pre_occ_frac)
   }
 
-  let er_f = FixedArray::make(n, 0.0.to_float())
-  let eg_f = FixedArray::make(n, 0.0.to_float())
-  let eb_f = FixedArray::make(n, 0.0.to_float())
-  let ta_src = FixedArray::make(n, 0.0.to_float())
+  let active_rgb = grow_zone.or_mask(hidden_rim)
+  let (rx0, ry0, rx1, ry1) = match active_rgb.bbox() {
+    Some((bx0, by0, bx1, by1)) => (
+      if bx0 - 5 < 0 { 0 } else { bx0 - 5 },
+      if by0 - 5 < 0 { 0 } else { by0 - 5 },
+      if bx1 + 5 > w { w } else { bx1 + 5 },
+      if by1 + 5 > h { h } else { by1 + 5 },
+    )
+    None => (0, 0, 0, 0)
+  }
+  let rw = rx1 - rx0
+  let rh = ry1 - ry0
+  let rn = rw * rh
+  let er_sub = FixedArray::make(rn, 0.0f)
+  let eg_sub = FixedArray::make(rn, 0.0f)
+  let eb_sub = FixedArray::make(rn, 0.0f)
+  let mut ry = 0
+  while ry < rh {
+    let gy = ry0 + ry
+    let grow = gy * w + rx0
+    let rrow = ry * rw
+    let mut rx = 0
+    while rx < rw {
+      let gp = grow + rx
+      let np = (src_nn_y[gp] * w + src_nn_x[gp]) * 4
+      er_sub[rrow + rx] = lower.data[np].to_int().to_float()
+      eg_sub[rrow + rx] = lower.data[np + 1].to_int().to_float()
+      eb_sub[rrow + rx] = lower.data[np + 2].to_int().to_float()
+      rx = rx + 1
+    }
+    ry = ry + 1
+  }
+  let ta_src = FixedArray::make(n, 0.0f)
   let ramp_start = if tf - 3.0 > 2.0 { tf - 3.0 } else { 2.0 }
   p = 0
   while p < n {
-    let np = (edt_src.nn_y[p] * w + edt_src.nn_x[p]) * 4
-    er_f[p] = lower.data[np].to_int().to_double().to_float()
-    eg_f[p] = lower.data[np + 1].to_int().to_double().to_float()
-    eb_f[p] = lower.data[np + 2].to_int().to_double().to_float()
     if pre_lm.data[p] != b'\x00' {
-      ta_src[p] = 1.0.to_float()
+      ta_src[p] = 1.0f
     } else if grow_zone.data[p] != b'\x00' {
       let dp = edt_pre.dist[p].to_double()
       let over = if dp > ramp_start { dp - ramp_start } else { 0.0 }
@@ -909,33 +1398,46 @@ pub fn ensure_contact_underlap(
     }
     p = p + 1
   }
-  let er_sm = cv::gaussian_blur_f32(er_f, w, h, 1.1)
-  let eg_sm = cv::gaussian_blur_f32(eg_f, w, h, 1.1)
-  let eb_sm = cv::gaussian_blur_f32(eb_f, w, h, 1.1)
+  let er_sm = if rn > 0 { cv::gaussian_blur_f32(er_sub, rw, rh, 1.1) } else { er_sub }
+  let eg_sm = if rn > 0 { cv::gaussian_blur_f32(eg_sub, rw, rh, 1.1) } else { eg_sub }
+  let eb_sm = if rn > 0 { cv::gaussian_blur_f32(eb_sub, rw, rh, 1.1) } else { eb_sub }
   let ta_sm = cv::gaussian_blur_f32(ta_src, w, h, 0.7)
   let seam_seal = pre_lm.and_mask(cv::dilate_ellipse(grow_zone, 5, 5))
   let out_l = lower.clone()
   let bu_den = if tf - 2.0 > 3.0 { tf - 2.0 } else { 3.0 }
+  let mut gy = ry0
+  while gy < ry1 {
+    let grow = gy * w
+    let rrow = (gy - ry0) * rw
+    let mut gx = rx0
+    while gx < rx1 {
+      let gp = grow + gx
+      let is_g = grow_zone.data[gp] != b'\x00'
+      let is_h = hidden_rim.data[gp] != b'\x00'
+      if is_g || is_h {
+        let rp = rrow + (gx - rx0)
+        let sp = gp * 4
+        let mut rr = er_sm[rp].to_double()
+        let mut gg = eg_sm[rp].to_double()
+        let mut bb = eb_sm[rp].to_double()
+        if blend_upper_rgb > 0.0 && um_solid.data[gp] != b'\x00' {
+          let tu = clamp_d((edt_pre.dist[gp].to_double() - 2.0) / bu_den, 0.0, 1.0) * blend_upper_rgb
+          rr = rr * (1.0 - tu) + upper.data[sp].to_int().to_double() * tu
+          gg = gg * (1.0 - tu) + upper.data[sp + 1].to_int().to_double() * tu
+          bb = bb * (1.0 - tu) + upper.data[sp + 2].to_int().to_double() * tu
+        }
+        out_l.data[sp] = codec::clamp_u8(rr.to_int())
+        out_l.data[sp + 1] = codec::clamp_u8(gg.to_int())
+        out_l.data[sp + 2] = codec::clamp_u8(bb.to_int())
+      }
+      gx = gx + 1
+    }
+    gy = gy + 1
+  }
   p = 0
   while p < n {
-    let sp = p * 4
-    let is_g = grow_zone.data[p] != b'\x00'
-    let is_h = hidden_rim.data[p] != b'\x00'
-    if is_g || is_h {
-      let mut rr = er_sm[p].to_double()
-      let mut gg = eg_sm[p].to_double()
-      let mut bb = eb_sm[p].to_double()
-      if blend_upper_rgb > 0.0 && um_solid.data[p] != b'\x00' {
-        let tu = clamp_d((edt_pre.dist[p].to_double() - 2.0) / bu_den, 0.0, 1.0) * blend_upper_rgb
-        rr = rr * (1.0 - tu) + upper.data[sp].to_int().to_double() * tu
-        gg = gg * (1.0 - tu) + upper.data[sp + 1].to_int().to_double() * tu
-        bb = bb * (1.0 - tu) + upper.data[sp + 2].to_int().to_double() * tu
-      }
-      out_l.data[sp] = codec::clamp_u8(rr.to_int())
-      out_l.data[sp + 1] = codec::clamp_u8(gg.to_int())
-      out_l.data[sp + 2] = codec::clamp_u8(bb.to_int())
-    }
-    if is_g || seam_seal.data[p] != b'\x00' {
+    if grow_zone.data[p] != b'\x00' || seam_seal.data[p] != b'\x00' {
+      let sp = p * 4
       let na = (clamp_d(ta_sm[p].to_double(), 0.0, 1.0) * 255.0).to_int()
       if na > out_l.data[sp + 3].to_int() { out_l.data[sp + 3] = codec::clamp_u8(na) }
     }

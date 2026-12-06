@@ -112,3 +112,293 @@ test "telea inpaint fills hole smoothly" {
   cv_check((res.get_g(7, 7) - 180).abs() <= 2, "inpaint g")
   cv_check((res.get_b(7, 7) - 210).abs() <= 2, "inpaint b")
 }
+
+fn ref_gaussian_blur_f64(
+  src : FixedArray[Float],
+  w : Int,
+  h : Int,
+  sigma : Double,
+) -> FixedArray[Double] {
+  let mut rad = (sigma * 3.0).ceil().to_int()
+  if rad < 1 { rad = 1 }
+  let klen = rad * 2 + 1
+  let k = FixedArray::make(klen, 0.0)
+  let inv2s2 = 1.0 / (2.0 * sigma * sigma)
+  let mut ksum = 0.0
+  let mut j = 0
+  while j < klen {
+    let d = (j - rad).to_double()
+    let v = (-d * d * inv2s2).exp()
+    k[j] = v
+    ksum = ksum + v
+    j = j + 1
+  }
+  j = 0
+  while j < klen { k[j] = k[j] / ksum; j = j + 1 }
+  let tmp = FixedArray::make(w * h, 0.0)
+  let mut y = 0
+  while y < h {
+    let row = y * w
+    let mut x = 0
+    while x < w {
+      let mut acc = 0.0
+      j = 0
+      while j < klen {
+        let sx = clamp_i(x + j - rad, 0, w - 1)
+        acc = acc + src[row + sx].to_double() * k[j]
+        j = j + 1
+      }
+      tmp[row + x] = acc
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let out = FixedArray::make(w * h, 0.0)
+  y = 0
+  while y < h {
+    let row = y * w
+    let mut x = 0
+    while x < w {
+      let mut acc = 0.0
+      j = 0
+      while j < klen {
+        let sy = clamp_i(y + j - rad, 0, h - 1)
+        acc = acc + tmp[sy * w + x] * k[j]
+        j = j + 1
+      }
+      out[row + x] = acc
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+test "gaussian_blur_f32 matches naive separable FIR across all regimes" {
+  let w = 96
+  let h = 96
+  let src = FixedArray::make(w * h, 0.0f)
+  let mut y = 24
+  while y < 72 {
+    let mut x = 28
+    while x < 68 {
+      let dx = (x - 48).to_double()
+      let dy = (y - 48).to_double()
+      if dx * dx + dy * dy <= 320.0 {
+        src[y * w + x] = 200.0f
+      } else if x >= 32 && x < 42 && y >= 28 && y < 64 {
+        src[y * w + x] = 120.0f
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let cases : Array[(Double, Double, Double)] = [
+    (0.8, 1.0e-3, 1.0e-4),
+    (2.0, 2.0e-3, 2.0e-4),
+    (4.5, 4.5, 1.0),
+    (9.0, 3.0, 0.7),
+    (18.0, 3.5, 1.0),
+  ]
+  let mut ci = 0
+  while ci < cases.length() {
+    let (sig, max_tol, rmse_tol) = cases[ci]
+    let got = gaussian_blur_f32(src, w, h, sig)
+    let want = ref_gaussian_blur_f64(src, w, h, sig)
+    let mut max_err = 0.0
+    let mut sq_sum = 0.0
+    let mut i = 0
+    while i < w * h {
+      let e = (got[i].to_double() - want[i]).abs()
+      if e > max_err { max_err = e }
+      sq_sum = sq_sum + e * e
+      i = i + 1
+    }
+    let rmse = (sq_sum / (w * h).to_double()).sqrt()
+    cv_check(max_err <= max_tol, "gaussian max_err too high at sigma=" + sig.to_string() + ": " + max_err.to_string())
+    cv_check(rmse <= rmse_tol, "gaussian rmse too high at sigma=" + sig.to_string() + ": " + rmse.to_string())
+    ci = ci + 1
+  }
+}
+
+fn ref_resize_lanczos(img : codec::Image, dst_w : Int, dst_h : Int) -> codec::Image {
+  let sw = img.width
+  let sh = img.height
+  let a = 3.0
+  let sx = sw.to_double() / dst_w.to_double()
+  let sy = sh.to_double() / dst_h.to_double()
+  let fx = if sx > 1.0 { sx } else { 1.0 }
+  let fy = if sy > 1.0 { sy } else { 1.0 }
+  let tmp = FixedArray::make(sh * dst_w * 4, 0.0)
+  let mut y = 0
+  while y < sh {
+    let mut dx = 0
+    while dx < dst_w {
+      let c = (dx.to_double() + 0.5) * sx - 0.5
+      let l = clamp_i((c - a * fx).floor().to_int(), 0, sw - 1)
+      let r = clamp_i((c + a * fx).ceil().to_int(), 0, sw - 1)
+      let mut ws = 0.0
+      let mut cr = 0.0; let mut cg = 0.0; let mut cb = 0.0; let mut ca = 0.0
+      let mut k = l
+      while k <= r {
+        let wv = lanczos_weight((c - k.to_double()) / fx, a)
+        ws = ws + wv
+        let sp = (y * sw + k) * 4
+        let al = img.data[sp + 3].to_int().to_double()
+        let pm = al / 255.0
+        cr = cr + img.data[sp].to_int().to_double() * pm * wv
+        cg = cg + img.data[sp + 1].to_int().to_double() * pm * wv
+        cb = cb + img.data[sp + 2].to_int().to_double() * pm * wv
+        ca = ca + al * wv
+        k = k + 1
+      }
+      let inv = if ws != 0.0 { 1.0 / ws } else { 1.0 }
+      let dp = (y * dst_w + dx) * 4
+      tmp[dp] = cr * inv; tmp[dp + 1] = cg * inv; tmp[dp + 2] = cb * inv; tmp[dp + 3] = ca * inv
+      dx = dx + 1
+    }
+    y = y + 1
+  }
+  let out = codec::Image::new(dst_w, dst_h)
+  let mut dy = 0
+  while dy < dst_h {
+    let c = (dy.to_double() + 0.5) * sy - 0.5
+    let t = clamp_i((c - a * fy).floor().to_int(), 0, sh - 1)
+    let b = clamp_i((c + a * fy).ceil().to_int(), 0, sh - 1)
+    let mut dx = 0
+    while dx < dst_w {
+      let mut ws = 0.0
+      let mut cr = 0.0; let mut cg = 0.0; let mut cb = 0.0; let mut ca = 0.0
+      let mut k = t
+      while k <= b {
+        let wv = lanczos_weight((c - k.to_double()) / fy, a)
+        ws = ws + wv
+        let sp = (k * dst_w + dx) * 4
+        cr = cr + tmp[sp] * wv
+        cg = cg + tmp[sp + 1] * wv
+        cb = cb + tmp[sp + 2] * wv
+        ca = ca + tmp[sp + 3] * wv
+        k = k + 1
+      }
+      let inv = if ws != 0.0 { 1.0 / ws } else { 1.0 }
+      let al = ca * inv
+      if al > 0.5 {
+        let wa = if al > 255.0 { 255.0 } else { al }
+        let ia = 255.0 / wa
+        let dp = (dy * dst_w + dx) * 4
+        out.data[dp] = codec::clamp_u8((cr * inv * ia + 0.5).to_int())
+        out.data[dp + 1] = codec::clamp_u8((cg * inv * ia + 0.5).to_int())
+        out.data[dp + 2] = codec::clamp_u8((cb * inv * ia + 0.5).to_int())
+        out.data[dp + 3] = codec::clamp_u8((wa + 0.5).to_int())
+      }
+      dx = dx + 1
+    }
+    dy = dy + 1
+  }
+  out
+}
+
+test "resize_lanczos 2x up, 2x down, and streaming general match reference" {
+  let img = codec::Image::new(24, 24)
+  let mut y = 4
+  while y < 20 {
+    let mut x = 5
+    while x < 19 {
+      let a = if x == 5 || y == 4 { 128 } else { 255 }
+      img.set_rgba(x, y, (x * 11) & 255, (y * 12) & 255, ((x + y) * 7) & 255, a)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let dims : Array[(Int, Int)] = [(48, 48), (12, 12), (36, 30), (15, 18)]
+  let mut di = 0
+  while di < dims.length() {
+    let (dw, dh) = dims[di]
+    let got = resize_lanczos(img, dw, dh)
+    let want = ref_resize_lanczos(img, dw, dh)
+    let mut i = 0
+    while i < got.data.length() {
+      let diff = (got.data[i].to_int() - want.data[i].to_int()).abs()
+      cv_check(diff <= 2, "lanczos mismatch at " + dw.to_string() + "x" + dh.to_string() + " idx=" + i.to_string() + " diff=" + diff.to_string())
+      i = i + 1
+    }
+    di = di + 1
+  }
+}
+
+test "rotate_premul_crop matches rotate_premul exactly" {
+  let img = codec::Image::new(40, 40)
+  let mut y = 12
+  while y < 28 {
+    let mut x = 14
+    while x < 26 {
+      img.set_rgba(x, y, 40 + x * 5, 20 + y * 6, 180, if x == 14 { 140 } else { 255 })
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let full = rotate_premul(img, 20.0, 20.0, 17.5)
+  let (bx0, by0, bx1, by1) = match img.bbox_alpha(0) {
+    Some(b) => b
+    None => panic("empty bbox")
+  }
+  let crop = img.crop(bx0, by0, bx1, by1)
+  let (dx0, dy0, rot_c) = rotate_premul_crop(crop, bx0, by0, 40, 40, 20.0, 20.0, 17.5)
+  let recon = codec::Image::new(40, 40)
+  recon.blit_at(rot_c, dx0, dy0)
+  let mut i = 0
+  while i < full.data.length() {
+    cv_check(full.data[i] == recon.data[i], "rotate_premul_crop byte mismatch at " + i.to_string())
+    i = i + 1
+  }
+}
+
+test "edt_nn_to_nonzero, De Morgan ellipse morph, and percentile_hist256 exactness" {
+  let m = Mask::new(48, 48)
+  let mut y = 14
+  while y < 34 {
+    let mut x = 12
+    while x < 36 {
+      let dx = x - 24
+      let dy = y - 24
+      if dx * dx + dy * dy <= 100 { m.set(x, y, true) }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let e = edt_to_nonzero(m)
+  let (nx, ny) = edt_nn_to_nonzero(m)
+  let mut i = 0
+  while i < 48 * 48 {
+    cv_check(nx[i] == e.nn_x[i] && ny[i] == e.nn_y[i], "edt_nn_to_nonzero mismatch at " + i.to_string())
+    i = i + 1
+  }
+  // De Morgan duality: erode(M, 15, 15) == !dilate(!M, 15, 15)
+  let er = erode_ellipse(m, 15, 15)
+  let dl_inv = dilate_ellipse(m.invert(), 15, 15)
+  i = 0
+  while i < 48 * 48 {
+    let a = er.data[i] != b'\x00'
+    let b = dl_inv.data[i] == b'\x00'
+    cv_check(a == b, "De Morgan ellipse mismatch at " + i.to_string())
+    i = i + 1
+  }
+  // Quickselect percentile_f64 & 256-bin percentile_hist256 exactness
+  let vals : Array[Double] = [100.0, 5.0, 200.0, 50.0, 50.0, 10.0, 250.0, 150.0, 75.0]
+  let hist = FixedArray::make(256, 0)
+  i = 0
+  while i < vals.length() {
+    let v = vals[i].to_int()
+    hist[v] = hist[v] + 1
+    i = i + 1
+  }
+  let qs = [0.0, 25.0, 50.0, 75.0, 100.0]
+  let mut qi = 0
+  while qi < qs.length() {
+    let q = qs[qi]
+    let p_qs = percentile_f64(vals.copy(), q)
+    let p_h = percentile_hist256(hist, vals.length(), q)
+    cv_check((p_qs - p_h).abs() < 1.0e-9, "percentile mismatch at q=" + q.to_string())
+    qi = qi + 1
+  }
+}

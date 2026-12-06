@@ -104,11 +104,32 @@ fn sort_strings(arr : Array[String]) -> Unit {
   }
 }
 
+val struct RotLayerDone {
+  name : String
+  dx0 : Int
+  dy0 : Int
+  dw : Int
+  dh : Int
+  rgba : String
+}
+
 pub fn build_k2d_character(
   world : World,
   root : String,
   char_name : String,
 ) -> Result[Unit, String] {
+  match build_k2d_character_inner(world, root, char_name, true) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+fn build_k2d_character_inner(
+  world : World,
+  root : String,
+  char_name : String,
+  write_pngs : Bool,
+) -> Result[(json::Json, Array[PendingPng]), String] {
   let psd_path = root + "/psd/" + char_name + ".psd"
   if !fs_exists(world, psd_path) {
     return Err("PSD not found: " + psd_path)
@@ -117,7 +138,7 @@ pub fn build_k2d_character(
     Ok(v) => v
     Err(e) => return Err("read " + psd_path + ": " + e)
   }
-  let doc = match codec::decode_psd(raw_psd) {
+  let doc = match codec::decode_psd_parallel(world, raw_psd) {
     Ok(v) => v
     Err(e) => return Err("decode " + psd_path + ": " + e)
   }
@@ -127,11 +148,94 @@ pub fn build_k2d_character(
   let (orig_raw, orig_src) = find_orig_portrait(world, root, char_name, w, h, raw_layers, order)
   let (piv_x, piv_y, rest_roll, up_deg) = compute_upright_transform(raw_layers)
 
+  let up_cache : Map[String, Option[codec::Image]] = Map::new()
+  let mut orig_up = orig_raw
+  if up_deg.abs() >= 1.0e-4 {
+    // Pre-rotate head/hair layers and orig portrait concurrently across OS threads.
+    let rot_keys = [
+      "顔", "前髪", "右前髪", "左前髪", "横髪", "左横髪", "右横髪", "後髪", "後髪左束", "後髪右束",
+      "後髪底座", "頭飾リボン", "頭飾_後", "頭飾", "右頭飾", "左頭飾", "頭飾流蘇 pendant", "眼鏡",
+      "右耳", "左耳", "右耳飾", "左耳飾", "頬紅", "鼻",
+      "左白目", "右白目", "左目白", "右目白", "左瞳", "右瞳",
+      "左上まつ毛", "左下まつ毛", "右上まつ毛", "右下まつ毛", "左まつ毛", "右まつ毛",
+      "左眉", "右眉", "口腔", "下唇", "上唇", "閉口",
+    ]
+    let rot_jobs : Array[(String, Int, Int, Int, Int, String)] = []
+    match orig_raw.bbox_alpha(0) {
+      Some((x0, y0, x1, y1)) => {
+        let cr = orig_raw.crop(x0, y0, x1, y1)
+        rot_jobs.push(("__orig__", x0, y0, x1 - x0, y1 - y0, cr.to_bytes().to_string()))
+      }
+      None => orig_up = codec::Image::new(w, h)
+    }
+    let mut ri = 0
+    while ri < rot_keys.length() {
+      let rk = rot_keys[ri]
+      match raw_layers.get(rk) {
+        Some(im) => match im.bbox_alpha(0) {
+          Some((x0, y0, x1, y1)) => {
+            let cr = im.crop(x0, y0, x1, y1)
+            rot_jobs.push((rk, x0, y0, x1 - x0, y1 - y0, cr.to_bytes().to_string()))
+          }
+          None => up_cache.set(rk, Some(codec::Image::new(w, h)))
+        }
+        None => ()
+      }
+      ri = ri + 1
+    }
+    let rch : Channel[RotLayerDone] = Channel::new(if rot_jobs.length() > 0 { rot_jobs.length() } else { 1 })
+    scope(world, fn(s : Scope) -> Unit {
+      let mut ji = 0
+      while ji < rot_jobs.length() {
+        let (nm, cx0, cy0, cw, ch, rgba_s) = rot_jobs[ji]
+        spawn(s, fn() -> Unit {
+          match codec::Image::from_bytes(cw, ch, rgba_s.to_bytes()) {
+            Ok(cr) => {
+              let (dx0, dy0, rot) = cv::rotate_premul_crop(cr, cx0, cy0, w, h, piv_x, piv_y, up_deg)
+              let _ = rch.send(RotLayerDone::{
+                name: nm, dx0: dx0, dy0: dy0, dw: rot.width, dh: rot.height,
+                rgba: if rot.width > 0 && rot.height > 0 { rot.to_bytes().to_string() } else { "" },
+              })
+            }
+            Err(_) => ()
+          }
+        })
+        ji = ji + 1
+      }
+    })
+    rch.close()
+    let mut rdone = false
+    while !rdone {
+      match rch.recv() {
+        Some(res) => {
+          let full = codec::Image::new(w, h)
+          if res.dw > 0 && res.dh > 0 {
+            match codec::Image::from_bytes(res.dw, res.dh, res.rgba.to_bytes()) {
+              Ok(cr) => full.blit_at(cr, res.dx0, res.dy0)
+              Err(_) => ()
+            }
+          }
+          if res.name == "__orig__" {
+            orig_up = full
+          } else {
+            up_cache.set(res.name, Some(full))
+          }
+        }
+        None => rdone = true
+      }
+    }
+  }
   let get_up = fn(nm : String) -> Option[codec::Image] {
-    match raw_layers.get(nm) {
+    match up_cache.get(nm) {
+      Some(cached) => return cached
+      None => ()
+    }
+    let res = match raw_layers.get(nm) {
       Some(im) => Some(cv::rotate_premul(im, piv_x, piv_y, up_deg))
       None => None
     }
+    up_cache.set(nm, res)
+    res
   }
   let empty_im = codec::Image::new(w, h)
   let get_up_or = fn(nm : String) -> codec::Image {
@@ -140,8 +244,6 @@ pub fn build_k2d_character(
       None => empty_im.clone()
     }
   }
-
-  let orig_up = cv::rotate_premul(orig_raw, piv_x, piv_y, up_deg)
   let face_up = get_up_or("顔")
   let mut front_up = get_up_or("前髪")
   match get_up("右前髪") {
@@ -525,7 +627,7 @@ pub fn build_k2d_character(
     return Err("mkdir failed: " + parts_dir)
   }
 
-  let st = LayerEmitState::{ parts_dir: parts_dir, w: w, h: h, lid: 0, layers: [] }
+  let st = LayerEmitState::{ parts_dir: parts_dir, w: w, h: h, lid: 0, layers: [], pending_pngs: [] }
   let hair_clumps_entries : Array[(String, json::Json)] = []
   let hair_clump_names : Map[String, Bool] = Map::new()
 
@@ -954,6 +1056,9 @@ pub fn build_k2d_character(
     ])),
     ("layers", json::Json::arr(st.layers)),
   ])
+  if write_pngs {
+    flush_pending_pngs_parallel(world, st)
+  }
   let txt = match json::stringify_pretty(model_json, 2) {
     Ok(s) => s
     Err(e) => return Err("stringify model.json: " + e.message)
@@ -976,7 +1081,7 @@ pub fn build_k2d_character(
     ", RL@eye=" + round1(rl_sm[eye_row]).to_string() + ", RR@eye=" + round1(rr_sm[eye_row]).to_string() +
     ", orig=" + orig_src,
   )
-  Ok(())
+  Ok((model_json, st.pending_pngs))
 }
 
 pub fn write_k2d_roster(world : World, root : String) -> Result[Unit, String] {
@@ -1102,12 +1207,35 @@ pub fn build_k2d_command(
   if targets.length() == 0 {
     return Err("provide character id(s) or --all")
   }
+  let packed_hashes : Map[String, String] = Map::new()
+  let mut packed_total_bytes = 0
+  let fallback_pack : Array[String] = []
   let mut i = 0
   while i < targets.length() {
     let cid = targets[i]
     let mpath = root + "/models_k2d/" + cid + "/model.json"
     if skip_existing && fs_exists(world, mpath) {
       io_println(world, "Skipping existing " + cid)
+      if do_pack { fallback_pack.push(cid) }
+    } else if do_pack {
+      match build_k2d_character_inner(world, root, cid, false) {
+        Ok((model_json, pending)) => {
+          match pack_char_from_memory(world, root, cid, model_json, pending, quality, force_lossless) {
+            Ok((h10, sz, nlayers)) => {
+              packed_hashes.set(cid, h10)
+              packed_total_bytes = packed_total_bytes + sz
+              let mb = (sz.to_double() / 1048576.0 * 100.0).round() / 100.0
+              io_println(
+                world,
+                "Packed " + cid + " -> stage/" + cid + ".k2d (" +
+                mb.to_string() + " MB, " + nlayers.to_string() + " layers, sha=" + h10 + ")",
+              )
+            }
+            Err(e) => return Err(e)
+          }
+        }
+        Err(e) => return Err(e)
+      }
     } else {
       match build_k2d_character(world, root, cid) {
         Ok(_) => ()
@@ -1121,7 +1249,27 @@ pub fn build_k2d_command(
     Err(e) => return Err(e)
   }
   if do_pack {
-    return pack_command(world, root, targets, false, quality, force_lossless)
+    if fallback_pack.length() > 0 {
+      let mut fi = 0
+      while fi < fallback_pack.length() {
+        let cid = fallback_pack[fi]
+        match pack_char(world, root, cid, quality, force_lossless) {
+          Ok((h10, sz, nlayers)) => {
+            packed_hashes.set(cid, h10)
+            packed_total_bytes = packed_total_bytes + sz
+            let mb = (sz.to_double() / 1048576.0 * 100.0).round() / 100.0
+            io_println(
+              world,
+              "Packed " + cid + " -> stage/" + cid + ".k2d (" +
+              mb.to_string() + " MB, " + nlayers.to_string() + " layers, sha=" + h10 + ")",
+            )
+          }
+          Err(e) => return Err(e)
+        }
+        fi = fi + 1
+      }
+    }
+    return update_stage_manifest_hashes(world, root, packed_hashes, packed_total_bytes)
   }
   Ok(())
 }

@@ -2,13 +2,25 @@ import "codec"
 import "cv"
 import "json"
 
-fn clone_layers(m : Map[String, codec::Image]) -> Map[String, codec::Image] {
+fn clone_layers_cow(
+  m : Map[String, codec::Image],
+  mut_keys : Array[String],
+) -> Map[String, codec::Image] {
   let out : Map[String, codec::Image] = Map::new()
   let ks = m.keys()
   let mut i = 0
   while i < ks.length() {
-    match m.get(ks[i]) {
-      Some(im) => out.set(ks[i], im.clone())
+    let k = ks[i]
+    match m.get(k) {
+      Some(im) => {
+        let mut need_clone = false
+        let mut mi = 0
+        while mi < mut_keys.length() {
+          if mut_keys[mi] == k { need_clone = true; break }
+          mi = mi + 1
+        }
+        out.set(k, if need_clone { im.clone() } else { im })
+      }
       None => ()
     }
     i = i + 1
@@ -65,45 +77,70 @@ fn fill_rect_rgba(
 
 fn edt_argmax(mask : cv::Mask) -> (Int, Int, Double) {
   let e = cv::edt(mask)
+  let (bx0, by0, bx1, by1) = match mask.bbox() {
+    Some(b) => b
+    None => return (0, 0, -1.0)
+  }
   let mut best_d = -1.0
   let mut bx = 0
   let mut by = 0
-  let n = mask.width * mask.height
-  let mut i = 0
-  while i < n {
-    let d = e.dist[i].to_double()
-    if d > best_d {
-      best_d = d
-      bx = i % mask.width
-      by = i / mask.width
+  let w = mask.width
+  let mut y = by0
+  while y < by1 {
+    let row = y * w
+    let mut x = bx0
+    while x < bx1 {
+      let d = e.dist[row + x].to_double()
+      if d > best_d {
+        best_d = d
+        bx = x
+        by = y
+      }
+      x = x + 1
     }
-    i = i + 1
+    y = y + 1
   }
   (bx, by, best_d)
 }
 
 fn median_face_rgb(face : codec::Image) -> (Int, Int, Int) {
-  let rs : Array[Double] = []
-  let gs : Array[Double] = []
-  let bs : Array[Double] = []
-  let n = face.width * face.height
-  let mut i = 0
-  while i < n {
-    let sp = i * 4
-    if face.data[sp + 3].to_int() > 200 {
-      rs.push(face.data[sp].to_int().to_double())
-      gs.push(face.data[sp + 1].to_int().to_double())
-      bs.push(face.data[sp + 2].to_int().to_double())
+  let hr = FixedArray::make(256, 0)
+  let hg = FixedArray::make(256, 0)
+  let hb = FixedArray::make(256, 0)
+  let mut cnt = 0
+  match face.bbox_alpha(200) {
+    Some((bx0, by0, bx1, by1)) => {
+      let w = face.width
+      let mut y = by0
+      while y < by1 {
+        let row = y * w
+        let mut x = bx0
+        while x < bx1 {
+          let sp = (row + x) * 4
+          if face.data[sp + 3].to_int() > 200 {
+            let rv = face.data[sp].to_int()
+            let gv = face.data[sp + 1].to_int()
+            let bv = face.data[sp + 2].to_int()
+            hr[rv] = hr[rv] + 1; hg[gv] = hg[gv] + 1; hb[bv] = hb[bv] + 1
+            cnt = cnt + 1
+          }
+          x = x + 1
+        }
+        y = y + 1
+      }
     }
-    i = i + 1
+    None => ()
   }
-  (cv::median_f64(rs).to_int(), cv::median_f64(gs).to_int(), cv::median_f64(bs).to_int())
+  if cnt == 0 { return (240, 210, 195) }
+  (
+    cv::percentile_hist256(hr, cnt, 50.0).to_int(),
+    cv::percentile_hist256(hg, cnt, 50.0).to_int(),
+    cv::percentile_hist256(hb, cnt, 50.0).to_int(),
+  )
 }
 
 pub fn run_mutation_self_test(world : World, root : String) -> Int {
-  let audit = "/tmp/gate_audit_mut"
-  let _ = fs_mkdir_p(world, audit)
-  let ctx = load_verify_ctx(world, root, audit)
+  let ctx = load_verify_ctx(world, root, "")
   let cid = "zzz_yixuan"
   let psd_raw = match fs_read_bytes(world, root + "/psd/" + cid + ".psd") {
     Ok(v) => v
@@ -112,7 +149,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
       return 1
     }
   }
-  let doc = match codec::decode_psd(psd_raw) {
+  let doc = match codec::decode_psd_parallel(world, psd_raw) {
     Ok(v) => v
     Err(e) => {
       io_eprintln(world, "mutation-test decode failed: " + e)
@@ -120,6 +157,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     }
   }
   let (layers, order) = doc.extract_canvas_layers()
+  record_psd_layer_bboxes(ctx, doc)
 
   let mut bc_opt : Option[json::Json] = None
   let cands = [root + "/psd/" + cid + ".build_manifest.json", root + "/stage/" + cid + ".rig_manifest.json"]
@@ -151,12 +189,15 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
 
   let mut top2_cid = cid
   let mut top2_layers = layers
+  let mut top2_ctx = ctx
   if !top2_layers.contains("上衣2") {
     top2_cid = "r1999_beryl"
+    top2_ctx = clone_ctx_cow(ctx, ctx.layers_1k.keys())
     match fs_read_bytes(world, root + "/psd/" + top2_cid + ".psd") {
-      Ok(raw2) => match codec::decode_psd(raw2) {
+      Ok(raw2) => match codec::decode_psd_parallel(world, raw2) {
         Ok(d2) => {
           let (l2, _) = d2.extract_canvas_layers()
+          record_psd_layer_bboxes(top2_ctx, d2)
           top2_layers = l2
         }
         Err(_) => ()
@@ -166,7 +207,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   }
 
   let base_checks = [
-    ("topwear_over", check_topwear_over_integrity(world, ctx, top2_cid, top2_layers)),
+    ("topwear_over", check_topwear_over_integrity(world, top2_ctx, top2_cid, top2_layers)),
     ("arm_upper_bite", check_arm_upper_bite(world, ctx, cid, layers)),
     ("bust_cups", check_bust_cups_geometry(world, ctx, cid, layers, Some(bc_base))),
     ("sleeveless_double_skin", check_sleeveless_double_skin(world, ctx, cid, layers)),
@@ -195,15 +236,15 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   let mut rad = (max_d * 0.55).to_int()
   if rad < 14 { rad = 14 }
   if rad > 28 { rad = 28 }
-  let m1 = clone_layers(top2_layers)
+  let m1 = clone_layers_cow(top2_layers, ["上衣2"])
   match m1.get("上衣2") {
     Some(im) => fill_circle_zero(im, cx, cy, rad)
     None => ()
   }
-  results.push(("mut1_top2_internal_hole", !check_topwear_over_integrity(world, ctx, top2_cid, m1).get_bool("ok").unwrap_or(true)))
+  results.push(("mut1_top2_internal_hole", !check_topwear_over_integrity(world, clone_ctx_cow(top2_ctx, ["上衣2"]), top2_cid, m1).get_bool("ok").unwrap_or(true)))
 
   // Mutation 2: fragment 上衣2 into 4 pieces
-  let m2 = clone_layers(top2_layers)
+  let m2 = clone_layers_cow(top2_layers, ["上衣2"])
   match m2.get("上衣2") {
     Some(im) => {
       fill_rect_rgba(im, 0, cy - 10, im.width, cy + 10, 0, 0, 0, 0)
@@ -211,10 +252,10 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     }
     None => ()
   }
-  results.push(("mut2_top2_fragmented", !check_topwear_over_integrity(world, ctx, top2_cid, m2).get_bool("ok").unwrap_or(true)))
+  results.push(("mut2_top2_fragmented", !check_topwear_over_integrity(world, clone_ctx_cow(top2_ctx, ["上衣2"]), top2_cid, m2).get_bool("ok").unwrap_or(true)))
 
   // Mutation 3: bare shoulder skin leaked onto 上衣2
-  let m3 = clone_layers(top2_layers)
+  let m3 = clone_layers_cow(top2_layers, ["上衣2", "腕"])
   let (sr3, sg3, sb3) = match m3.get("顔") {
     Some(fc) => median_face_rgb(fc)
     None => (240, 210, 195)
@@ -230,10 +271,10 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     Some(im) => fill_rect_rgba(im, cx - 25, cy - 40, cx + 25, cy + 40, sr3, sg3, sb3, 255)
     None => ()
   }
-  results.push(("mut3_top2_bare_skin", !check_topwear_over_integrity(world, ctx, top2_cid, m3).get_bool("ok").unwrap_or(true)))
+  results.push(("mut3_top2_bare_skin", !check_topwear_over_integrity(world, clone_ctx_cow(top2_ctx, ["上衣2", "腕"]), top2_cid, m3).get_bool("ok").unwrap_or(true)))
 
   // Mutation 4: bite a 72x72 chunk out of exposed upper 腕
-  let m4 = clone_layers(layers)
+  let m4 = clone_layers_cow(layers, ["腕"])
   let arm4 = match m4.get("腕") {
     Some(v) => v
     None => return 1
@@ -241,10 +282,14 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   let top2_4 = m4.get("上衣2")
   let ays : Array[Double] = []
   let axs : Array[Double] = []
-  let mut y = 0
-  while y < arm4.height {
-    let mut x = 0
-    while x < arm4.width {
+  let (ax0, ay0, ax1, ay1) = match ctx.layer_bboxes.get("腕") {
+    Some(b) => b
+    None => (0, 0, arm4.width, arm4.height)
+  }
+  let mut y = ay0
+  while y < ay1 {
+    let mut x = ax0
+    while x < ax1 {
       let sp = (y * arm4.width + x) * 4 + 3
       let t2a = match top2_4 {
         Some(im) => im.data[sp].to_int()
@@ -271,7 +316,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   }
   let ix = cv::median_f64(if cand_x.length() > 0 { cand_x } else { all_bx }).to_int()
   fill_rect_rgba(arm4, ix - 36, iy - 36, ix + 36, iy + 36, 0, 0, 0, 0)
-  results.push(("mut4_arm_upper_bite", !check_arm_upper_bite(world, ctx, cid, m4).get_bool("ok").unwrap_or(true)))
+  results.push(("mut4_arm_upper_bite", !check_arm_upper_bite(world, clone_ctx_cow(ctx, ["腕"]), cid, m4).get_bool("ok").unwrap_or(true)))
 
   // Mutation 5: shift left bust cup +180px outside torso onto arm
   let l_arr = bc_base.get_array("l").unwrap_or([])
@@ -299,7 +344,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   results.push(("mut6_bust_too_low", !check_bust_cups_geometry(world, ctx, cid, layers, Some(bc6)).get_bool("ok").unwrap_or(true)))
 
   // Mutation 7: duplicate sleeveless lateral skin on 上衣 overlapping 腕
-  let m7 = clone_layers(layers)
+  let m7 = clone_layers_cow(layers, ["上衣", "腕"])
   let (sr7, sg7, sb7) = match m7.get("顔") {
     Some(fc) => median_face_rgb(fc)
     None => (240, 210, 195)
@@ -332,17 +377,17 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     Some(im) => fill_rect_rgba(im, x7 - 45, y7 - 70, x7 + 45, y7 + 70, sr7, sg7, sb7, 255)
     None => ()
   }
-  results.push(("mut7_sleeveless_double_skin", !check_sleeveless_double_skin(world, ctx, cid, m7).get_bool("ok").unwrap_or(true)))
+  results.push(("mut7_sleeveless_double_skin", !check_sleeveless_double_skin(world, clone_ctx_cow(ctx, ["上衣", "腕"]), cid, m7).get_bool("ok").unwrap_or(true)))
 
   // Mutation 8: detached occluded back-hair sliver behind upper arm
-  let m8 = clone_layers(layers)
-  let bh_k = if m8.contains("後髪右束") {
+  let bh_k = if layers.contains("後髪右束") {
     "後髪右束"
-  } else if m8.contains("後髪左束") {
+  } else if layers.contains("後髪左束") {
     "後髪左束"
   } else {
     "後髪"
   }
+  let m8 = clone_layers_cow(layers, [bh_k])
   match m8.get(bh_k) {
     Some(im) => {
       fill_rect_rgba(im, x7 - 30, y7 - 80, x7 + 30, y7 + 80, 0, 0, 0, 0)
@@ -350,26 +395,35 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     }
     None => ()
   }
-  results.push(("mut8_detached_backhair_sliver", !check_backhair_detached_arm_slivers(world, ctx, cid, m8).get_bool("ok").unwrap_or(true)))
+  results.push(("mut8_detached_backhair_sliver", !check_backhair_detached_arm_slivers(world, clone_ctx_cow(ctx, [bh_k]), cid, m8).get_bool("ok").unwrap_or(true)))
 
   // Mutation 9: smear 180x180 patch inside exposed 上衣
-  let m9 = clone_layers(layers)
+  let m9 = clone_layers_cow(layers, ["上衣"])
   match (m9.get("上衣"), m9.get("顔")) {
     (Some(tw9), Some(fc9)) => {
       let tw_vis = cv::Mask::new(tw9.width, tw9.height)
       let t2_9 = m9.get("上衣2")
-      let n = tw9.width * tw9.height
-      let mut p = 0
-      while p < n {
-        let sp = p * 4 + 3
-        let t2a = match t2_9 {
-          Some(im) => im.data[sp].to_int()
-          None => 0
+      let (tx0, ty0, tx1, ty1) = match ctx.layer_bboxes.get("上衣") {
+        Some(b) => b
+        None => (0, 0, tw9.width, tw9.height)
+      }
+      let mut y9 = ty0
+      while y9 < ty1 {
+        let row9 = y9 * tw9.width
+        let mut x9 = tx0
+        while x9 < tx1 {
+          let p = row9 + x9
+          let sp = p * 4 + 3
+          let t2a = match t2_9 {
+            Some(im) => im.data[sp].to_int()
+            None => 0
+          }
+          if tw9.data[sp].to_int() > 220 && fc9.data[sp].to_int() < 20 && t2a < 20 {
+            tw_vis.data[p] = b'\x01'
+          }
+          x9 = x9 + 1
         }
-        if tw9.data[sp].to_int() > 220 && fc9.data[sp].to_int() < 20 && t2a < 20 {
-          tw_vis.data[p] = b'\x01'
-        }
-        p = p + 1
+        y9 = y9 + 1
       }
       let (tx9, ty9, _) = edt_argmax(tw_vis)
       let mut py = if ty9 - 90 < 0 { 0 } else { ty9 - 90 }
@@ -390,18 +444,45 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     }
     _ => ()
   }
-  results.push(("mut9_orig_topwear_smear", !check_orig_rest_fidelity(world, ctx, cid, m9, order).get_bool("ok").unwrap_or(true)))
+  results.push(("mut9_orig_topwear_smear", !check_orig_rest_fidelity(world, clone_ctx_cow(ctx, ["上衣"]), cid, m9, order).get_bool("ok").unwrap_or(true)))
 
-  // Mutation 10: punch enclosed 80px-radius hole inside opaque back hair across all layers
-  let m10 = clone_layers(layers)
-  match m10.get(bh_k) {
+  // Mutation 10: punch enclosed 80px-radius hole inside opaque back hair across intersecting layers
+  let m10 : Map[String, codec::Image] = Map::new()
+  let mut10_keys : Array[String] = []
+  match layers.get(bh_k) {
     Some(bh10) => {
       let (hx10, hy10, _) = edt_argmax(cv::Mask::from_alpha_gt(bh10, 220))
-      let ks = m10.keys()
+      let ks = layers.keys()
       let mut ki = 0
       while ki < ks.length() {
-        match m10.get(ks[ki]) {
-          Some(im) => fill_circle_zero(im, hx10, hy10, 80)
+        let k = ks[ki]
+        match layers.get(k) {
+          Some(im) => {
+            let mut hit = false
+            match ctx.layer_bboxes.get(k) {
+              Some((bx0, by0, bx1, by1)) => {
+                if bx1 > hx10 - 80 && bx0 <= hx10 + 80 && by1 > hy10 - 80 && by0 <= hy10 + 80 {
+                  hit = true
+                }
+              }
+              None => match im.bbox_alpha(0) {
+                Some((bx0, by0, bx1, by1)) => {
+                  if bx1 > hx10 - 80 && bx0 <= hx10 + 80 && by1 > hy10 - 80 && by0 <= hy10 + 80 {
+                    hit = true
+                  }
+                }
+                None => ()
+              }
+            }
+            if hit {
+              let cp = im.clone()
+              fill_circle_zero(cp, hx10, hy10, 80)
+              m10.set(k, cp)
+              mut10_keys.push(k)
+            } else {
+              m10.set(k, im)
+            }
+          }
           None => ()
         }
         ki = ki + 1
@@ -409,7 +490,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     }
     None => ()
   }
-  results.push(("mut10_orig_backhair_hole", !check_orig_rest_fidelity(world, ctx, cid, m10, order).get_bool("ok").unwrap_or(true)))
+  results.push(("mut10_orig_backhair_hole", !check_orig_rest_fidelity(world, clone_ctx_cow(ctx, mut10_keys), cid, m10, order).get_bool("ok").unwrap_or(true)))
 
   let mut caught_n = 0
   let mut ri = 0

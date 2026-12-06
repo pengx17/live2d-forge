@@ -94,3 +94,53 @@ test "psd encode/decode roundtrip with unicode names and groups" {
   check(rib.get_b(10, 8) == 235, "rib b")
   check(rib.get_a(10, 8) == 200, "rib a")
 }
+
+test "encode_png_fast lossless roundtrip and alpha_over_roi exactness" {
+  let img = Image::new(23, 19)
+  let mut y = 0
+  while y < 19 {
+    let mut x = 0
+    while x < 23 {
+      img.set_rgba(x, y, (x * 11) & 255, (y * 13) & 255, ((x ^ y) * 9) & 255, if x >= 3 && x < 18 && y >= 2 && y < 15 { ((x * 17 + y * 5) & 255) } else { 0 })
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let enc = match encode_png_fast(img) {
+    Ok(v) => v
+    Err(e) => panic("encode_png_fast failed: " + e)
+  }
+  let dec = match decode_png(enc) {
+    Ok(v) => v
+    Err(e) => panic("decode_png failed: " + e)
+  }
+  check(dec.width == 23 && dec.height == 19, "png_fast dims")
+  let mut i = 0
+  while i < img.data.length() {
+    check(dec.data[i] == img.data[i], "png_fast byte mismatch at " + i.to_string())
+    i = i + 1
+  }
+
+  let dst_a = Image::new(23, 19)
+  let dst_b = Image::new(23, 19)
+  y = 0
+  while y < 19 {
+    let mut x = 0
+    while x < 23 {
+      dst_a.set_rgba(x, y, 60, 120, 180, 190)
+      dst_b.set_rgba(x, y, 60, 120, 180, 190)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  alpha_over_in_place(dst_a, img)
+  match img.bbox_alpha(0) {
+    Some((x0, y0, x1, y1)) => alpha_over_roi(dst_b, img, x0, y0, x1, y1)
+    None => panic("empty bbox")
+  }
+  i = 0
+  while i < dst_a.data.length() {
+    check(dst_a.data[i] == dst_b.data[i], "alpha_over_roi mismatch at " + i.to_string())
+    i = i + 1
+  }
+}

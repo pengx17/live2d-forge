@@ -1,5 +1,5 @@
 // Exact O(W*H) Felzenszwalb-Huttenlocher 2D Euclidean Distance Transform
-// with nearest feature pixel coordinates.
+// with row-major Pass 1, integer squared-distance storage, and tight ROI bounds.
 
 pub struct EdtResult {
   pub width : Int
@@ -9,7 +9,230 @@ pub struct EdtResult {
   pub nn_y : FixedArray[Int]
 }
 
-let EDT_INF : Double = 1.0e20
+let EDT_INF_I : Int = 1000000000
+let EDT_INF_D : Double = 1.0e20
+
+// Fast ROI-only squared distance to nearest pixel with `mask.data[p] == feature_val`
+// (for `feature_val == 0`: zero pixels are features; else nonzero pixels are features).
+// Output array has compact size `(rx1 - rx0) * (ry1 - ry0)` containing exact squared Int distances.
+pub fn edt_sq_roi(
+  mask : Mask,
+  feature_val : Byte,
+  rx0 : Int,
+  ry0 : Int,
+  rx1 : Int,
+  ry1 : Int,
+) -> FixedArray[Int] {
+  let w = mask.width
+  let h = mask.height
+  let rw = rx1 - rx0
+  let rh = ry1 - ry0
+  let rn = rw * rh
+  let g = FixedArray::make(rn, EDT_INF_I)
+  if rw <= 0 || rh <= 0 {
+    return g
+  }
+  let want_zero = feature_val == b'\x00'
+
+  // Pass 1a: Row-major top-to-bottom 1D vertical squared distance.
+  let last_y = FixedArray::make(rw, -1)
+  // Seed last_y from rows above ry0 only when searching for nonzero or if ry0 > 0.
+  if want_zero {
+    if ry0 > 0 {
+      // Check row ry0 - 1: since callers pad nonzero bbox by 1, ry0 - 1 is typically all zero.
+      let prow = (ry0 - 1) * w + rx0
+      let mut dx = 0
+      while dx < rw {
+        if mask.data[prow + dx] == b'\x00' {
+          last_y[dx] = -1
+        } else {
+          // Scan upward only if boundary pixel itself is nonzero.
+          let mut sy = ry0 - 2
+          let mut found = -1000000
+          while sy >= 0 {
+            if mask.data[sy * w + rx0 + dx] == b'\x00' {
+              found = sy - ry0
+              break
+            }
+            sy = sy - 1
+          }
+          last_y[dx] = found
+        }
+        dx = dx + 1
+      }
+    } else {
+      let mut dx = 0
+      while dx < rw { last_y[dx] = -1000000; dx = dx + 1 }
+    }
+  } else {
+    let mut dx = 0
+    while dx < rw { last_y[dx] = -1000000; dx = dx + 1 }
+  }
+
+  let mut dy = 0
+  while dy < rh {
+    let mrow = (ry0 + dy) * w + rx0
+    let grow = dy * rw
+    if want_zero {
+      let mut dx = 0
+      while dx < rw {
+        if mask.data[mrow + dx] == b'\x00' {
+          g[grow + dx] = 0
+          last_y[dx] = dy
+        } else {
+          let ly = last_y[dx]
+          if ly > -1000000 {
+            let d = dy - ly
+            g[grow + dx] = d * d
+          }
+        }
+        dx = dx + 1
+      }
+    } else {
+      let mut dx = 0
+      while dx < rw {
+        if mask.data[mrow + dx] != b'\x00' {
+          g[grow + dx] = 0
+          last_y[dx] = dy
+        } else {
+          let ly = last_y[dx]
+          if ly > -1000000 {
+            let d = dy - ly
+            g[grow + dx] = d * d
+          }
+        }
+        dx = dx + 1
+      }
+    }
+    dy = dy + 1
+  }
+
+  // Pass 1b: Row-major bottom-to-top 1D vertical squared distance.
+  let next_y = FixedArray::make(rw, 1000000)
+  if want_zero && ry1 < h {
+    let nrow = ry1 * w + rx0
+    let mut dx = 0
+    while dx < rw {
+      if mask.data[nrow + dx] == b'\x00' {
+        next_y[dx] = rh
+      } else {
+        let mut sy = ry1 + 1
+        let mut found = 1000000
+        while sy < h {
+          if mask.data[sy * w + rx0 + dx] == b'\x00' {
+            found = sy - ry0
+            break
+          }
+          sy = sy + 1
+        }
+        next_y[dx] = found
+      }
+      dx = dx + 1
+    }
+  }
+  let mut by = rh - 1
+  while by >= 0 {
+    let mrow = (ry0 + by) * w + rx0
+    let grow = by * rw
+    if want_zero {
+      let mut dx = 0
+      while dx < rw {
+        if mask.data[mrow + dx] == b'\x00' {
+          next_y[dx] = by
+        } else {
+          let ny = next_y[dx]
+          if ny < 1000000 {
+            let d = ny - by
+            let d2 = d * d
+            if d2 < g[grow + dx] { g[grow + dx] = d2 }
+          }
+        }
+        dx = dx + 1
+      }
+    } else {
+      let mut dx = 0
+      while dx < rw {
+        if mask.data[mrow + dx] != b'\x00' {
+          next_y[dx] = by
+        } else {
+          let ny = next_y[dx]
+          if ny < 1000000 {
+            let d = ny - by
+            let d2 = d * d
+            if d2 < g[grow + dx] { g[grow + dx] = d2 }
+          }
+        }
+        dx = dx + 1
+      }
+    }
+    by = by - 1
+  }
+
+  // Pass 2: 1D horizontal lower envelope of parabolas per ROI row.
+  let out = FixedArray::make(rn, EDT_INF_I)
+  let v = FixedArray::make(rw, 0)
+  let z = FixedArray::make(rw + 1, 0.0)
+  let mut y = 0
+  while y < rh {
+    let row = y * rw
+    let mut k = 0
+    let mut has_any = false
+    let mut q = 0
+    while q < rw {
+      let fq = g[row + q]
+      if fq < EDT_INF_I {
+        if !has_any {
+          v[0] = q
+          z[0] = -EDT_INF_D
+          z[1] = EDT_INF_D
+          k = 0
+          has_any = true
+        } else {
+          let q2 = fq + q * q
+          let mut s = 0.0
+          while true {
+            let vk = v[k]
+            let fvk = g[row + vk]
+            s = (q2 - (fvk + vk * vk)).to_double() / (2 * (q - vk)).to_double()
+            if s <= z[k] && k > 0 {
+              k = k - 1
+            } else {
+              break
+            }
+          }
+          if s <= z[k] {
+            v[0] = q
+            z[0] = -EDT_INF_D
+            z[1] = EDT_INF_D
+            k = 0
+          } else {
+            k = k + 1
+            v[k] = q
+            z[k] = s
+            z[k + 1] = EDT_INF_D
+          }
+        }
+      }
+      q = q + 1
+    }
+    if has_any {
+      let mut ptr = 0
+      let mut cx = 0
+      while cx < rw {
+        let cxd = cx.to_double()
+        while z[ptr + 1] < cxd {
+          ptr = ptr + 1
+        }
+        let best_x = v[ptr]
+        let dx = cx - best_x
+        out[row + cx] = dx * dx + g[row + best_x]
+        cx = cx + 1
+      }
+    }
+    y = y + 1
+  }
+  out
+}
 
 // Computes distance from every pixel to the nearest pixel where `mask.data[p] == feature_val`.
 // - `feature_val = b'\x00'`: matches `scipy.ndimage.distance_transform_edt(mask)` and `cv2.distanceTransform(mask)`
@@ -19,86 +242,303 @@ pub fn edt_to_val(mask : Mask, feature_val : Byte) -> EdtResult {
   let w = mask.width
   let h = mask.height
   let n = w * h
-  let g = FixedArray::make(n, EDT_INF)
-  let col_nn_y = FixedArray::make(n, 0)
+  let want_zero = feature_val == b'\x00'
 
-  // Pass 1: 1D vertical squared distance + nearest y per column.
-  let mut x = 0
-  while x < w {
-    let mut last_y = -1
-    let mut y = 0
-    while y < h {
-      let idx = y * w + x
-      let is_feat = if feature_val == b'\x00' {
-        mask.data[idx] == b'\x00'
-      } else {
-        mask.data[idx] != b'\x00'
+  // Fast exact ROI path for `edt(mask)` (distance to nearest 0-pixel).
+  if want_zero {
+    let dist = FixedArray::make(n, 0.0f)
+    let nn_x = FixedArray::make(n, 0)
+    let nn_y = FixedArray::make(n, 0)
+    let (bx0, by0, bx1, by1) = match mask.bbox() {
+      None => {
+        let mut y = 0
+        while y < h {
+          let row = y * w
+          let mut x = 0
+          while x < w {
+            nn_x[row + x] = x
+            nn_y[row + x] = y
+            x = x + 1
+          }
+          y = y + 1
+        }
+        return EdtResult::{ width: w, height: h, dist: dist, nn_x: nn_x, nn_y: nn_y }
       }
-      if is_feat {
-        g[idx] = 0.0
-        col_nn_y[idx] = y
-        last_y = y
-      } else if last_y >= 0 {
-        let dy = (y - last_y).to_double()
-        g[idx] = dy * dy
-        col_nn_y[idx] = last_y
+      Some(b) => b
+    }
+    let rx0 = if bx0 > 0 { bx0 - 1 } else { 0 }
+    let ry0 = if by0 > 0 { by0 - 1 } else { 0 }
+    let rx1 = if bx1 < w { bx1 + 1 } else { w }
+    let ry1 = if by1 < h { by1 + 1 } else { h }
+    let rw = rx1 - rx0
+    let rh = ry1 - ry0
+    let rn = rw * rh
+    let g = FixedArray::make(rn, EDT_INF_I)
+    let col_nn_y = FixedArray::make(rn, 0)
+
+    // Pass 1a (row-major top-to-bottom on ROI).
+    let last_y = FixedArray::make(rw, -1)
+    let mut dy = 0
+    while dy < rh {
+      let gy = ry0 + dy
+      let mrow = gy * w + rx0
+      let grow = dy * rw
+      let mut dx = 0
+      while dx < rw {
+        if mask.data[mrow + dx] == b'\x00' {
+          g[grow + dx] = 0
+          col_nn_y[grow + dx] = gy
+          last_y[dx] = gy
+        } else {
+          let ly = last_y[dx]
+          if ly >= 0 {
+            let d = gy - ly
+            g[grow + dx] = d * d
+            col_nn_y[grow + dx] = ly
+          }
+        }
+        dx = dx + 1
+      }
+      dy = dy + 1
+    }
+    // Pass 1b (row-major bottom-to-top on ROI).
+    let next_y = FixedArray::make(rw, -1)
+    let mut by = rh - 1
+    while by >= 0 {
+      let gy = ry0 + by
+      let mrow = gy * w + rx0
+      let grow = by * rw
+      let mut dx = 0
+      while dx < rw {
+        if mask.data[mrow + dx] == b'\x00' {
+          next_y[dx] = gy
+        } else {
+          let ny = next_y[dx]
+          if ny >= 0 {
+            let d = ny - gy
+            let d2 = d * d
+            if d2 < g[grow + dx] {
+              g[grow + dx] = d2
+              col_nn_y[grow + dx] = ny
+            }
+          }
+        }
+        dx = dx + 1
+      }
+      by = by - 1
+    }
+
+    // Pass 2 on ROI rows.
+    let v = FixedArray::make(rw, 0)
+    let z = FixedArray::make(rw + 1, 0.0)
+    let mut y = 0
+    while y < rh {
+      let gy = ry0 + y
+      let grow = y * rw
+      let drow = gy * w
+      let mut k = 0
+      let mut has_any = false
+      let mut q = 0
+      while q < rw {
+        let fq = g[grow + q]
+        if fq < EDT_INF_I {
+          if !has_any {
+            v[0] = q
+            z[0] = -EDT_INF_D
+            z[1] = EDT_INF_D
+            k = 0
+            has_any = true
+          } else {
+            let q2 = fq + q * q
+            let mut s = 0.0
+            while true {
+              let vk = v[k]
+              let fvk = g[grow + vk]
+              s = (q2 - (fvk + vk * vk)).to_double() / (2 * (q - vk)).to_double()
+              if s <= z[k] && k > 0 {
+                k = k - 1
+              } else {
+                break
+              }
+            }
+            if s <= z[k] {
+              v[0] = q
+              z[0] = -EDT_INF_D
+              z[1] = EDT_INF_D
+              k = 0
+            } else {
+              k = k + 1
+              v[k] = q
+              z[k] = s
+              z[k + 1] = EDT_INF_D
+            }
+          }
+        }
+        q = q + 1
+      }
+      if has_any {
+        let mut ptr = 0
+        let mut cx = 0
+        while cx < rw {
+          let gx = rx0 + cx
+          if mask.data[drow + gx] != b'\x00' {
+            let cxd = cx.to_double()
+            while z[ptr + 1] < cxd {
+              ptr = ptr + 1
+            }
+            let best_x = v[ptr]
+            let dx = cx - best_x
+            let d2 = dx * dx + g[grow + best_x]
+            dist[drow + gx] = d2.to_double().sqrt().to_float()
+            nn_x[drow + gx] = rx0 + best_x
+            nn_y[drow + gx] = col_nn_y[grow + best_x]
+          } else {
+            nn_x[drow + gx] = gx
+            nn_y[drow + gx] = gy
+          }
+          cx = cx + 1
+        }
       }
       y = y + 1
     }
-    let mut next_y = -1
-    let mut yr = h - 1
-    while yr >= 0 {
-      let idx = yr * w + x
-      let is_feat = if feature_val == b'\x00' {
-        mask.data[idx] == b'\x00'
-      } else {
-        mask.data[idx] != b'\x00'
-      }
-      if is_feat {
-        next_y = yr
-      } else if next_y >= 0 {
-        let dy = (next_y - yr).to_double()
-        let d2 = dy * dy
-        if d2 < g[idx] {
-          g[idx] = d2
-          col_nn_y[idx] = next_y
-        }
-      }
-      yr = yr - 1
-    }
-    x = x + 1
+    return EdtResult::{ width: w, height: h, dist: dist, nn_x: nn_x, nn_y: nn_y }
   }
 
-  // Pass 2: 1D horizontal lower envelope of parabolas per row.
+  // `edt_to_nonzero(mask)` (distance to nearest nonzero pixel).
   let dist = FixedArray::make(n, 0.0f)
   let nn_x = FixedArray::make(n, 0)
   let nn_y = FixedArray::make(n, 0)
-  let v = FixedArray::make(w, 0)
-  let z = FixedArray::make(w + 1, 0.0)
+  let (bx0, by0, bx1, by1) = match mask.bbox() {
+    None => {
+      let inf_f = 1.0e10f
+      let mut y = 0
+      while y < h {
+        let row = y * w
+        let mut x = 0
+        while x < w {
+          dist[row + x] = inf_f
+          nn_x[row + x] = x
+          nn_y[row + x] = y
+          x = x + 1
+        }
+        y = y + 1
+      }
+      return EdtResult::{ width: w, height: h, dist: dist, nn_x: nn_x, nn_y: nn_y }
+    }
+    Some(b) => b
+  }
+
+  // Columns outside [bx0..bx1) have zero feature pixels, so Pass 1 only touches [bx0..bx1) in row-major order.
+  let bw = bx1 - bx0
+  let g = FixedArray::make(h * bw, EDT_INF_I)
+  let col_nn_y = FixedArray::make(h * bw, 0)
+  let last_y = FixedArray::make(bw, -1)
 
   let mut y = 0
   while y < h {
-    let row = y * w
+    let mrow = y * w + bx0
+    let grow = y * bw
+    if y >= by0 && y < by1 {
+      let mut dx = 0
+      while dx < bw {
+        if mask.data[mrow + dx] != b'\x00' {
+          g[grow + dx] = 0
+          col_nn_y[grow + dx] = y
+          last_y[dx] = y
+        } else {
+          let ly = last_y[dx]
+          if ly >= 0 {
+            let d = y - ly
+            g[grow + dx] = d * d
+            col_nn_y[grow + dx] = ly
+          }
+        }
+        dx = dx + 1
+      }
+    } else if y >= by1 {
+      let mut dx = 0
+      while dx < bw {
+        let ly = last_y[dx]
+        if ly >= 0 {
+          let d = y - ly
+          g[grow + dx] = d * d
+          col_nn_y[grow + dx] = ly
+        }
+        dx = dx + 1
+      }
+    }
+    y = y + 1
+  }
+
+  let next_y = FixedArray::make(bw, -1)
+  let mut yr = h - 1
+  while yr >= 0 {
+    let mrow = yr * w + bx0
+    let grow = yr * bw
+    if yr >= by0 && yr < by1 {
+      let mut dx = 0
+      while dx < bw {
+        if mask.data[mrow + dx] != b'\x00' {
+          next_y[dx] = yr
+        } else {
+          let ny = next_y[dx]
+          if ny >= 0 {
+            let d = ny - yr
+            let d2 = d * d
+            if d2 < g[grow + dx] {
+              g[grow + dx] = d2
+              col_nn_y[grow + dx] = ny
+            }
+          }
+        }
+        dx = dx + 1
+      }
+    } else if yr < by0 {
+      let mut dx = 0
+      while dx < bw {
+        let ny = next_y[dx]
+        if ny >= 0 {
+          let d = ny - yr
+          let d2 = d * d
+          if d2 < g[grow + dx] {
+            g[grow + dx] = d2
+            col_nn_y[grow + dx] = ny
+          }
+        }
+        dx = dx + 1
+      }
+    }
+    yr = yr - 1
+  }
+
+  // Pass 2: 1D horizontal lower envelope only iterating active columns [bx0..bx1).
+  let v = FixedArray::make(bw, 0)
+  let z = FixedArray::make(bw + 1, 0.0)
+  let mut y2 = 0
+  while y2 < h {
+    let grow = y2 * bw
+    let drow = y2 * w
     let mut k = 0
     let mut has_any = false
     let mut q = 0
-    while q < w {
-      let fq = g[row + q]
-      if fq < EDT_INF * 0.5 {
+    while q < bw {
+      let fq = g[grow + q]
+      if fq < EDT_INF_I {
+        let gq = bx0 + q
         if !has_any {
           v[0] = q
-          z[0] = -EDT_INF
-          z[1] = EDT_INF
+          z[0] = -EDT_INF_D
+          z[1] = EDT_INF_D
           k = 0
           has_any = true
         } else {
-          let qd = q.to_double()
+          let q2 = fq + gq * gq
           let mut s = 0.0
           while true {
             let vk = v[k]
-            let vkd = vk.to_double()
-            let fvk = g[row + vk]
-            s = ((fq + qd * qd) - (fvk + vkd * vkd)) / (2.0 * (qd - vkd))
+            let gvk = bx0 + vk
+            let fvk = g[grow + vk]
+            s = (q2 - (fvk + gvk * gvk)).to_double() / (2 * (gq - gvk)).to_double()
             if s <= z[k] && k > 0 {
               k = k - 1
             } else {
@@ -107,20 +547,19 @@ pub fn edt_to_val(mask : Mask, feature_val : Byte) -> EdtResult {
           }
           if s <= z[k] {
             v[0] = q
-            z[0] = -EDT_INF
-            z[1] = EDT_INF
+            z[0] = -EDT_INF_D
+            z[1] = EDT_INF_D
             k = 0
           } else {
             k = k + 1
             v[k] = q
             z[k] = s
-            z[k + 1] = EDT_INF
+            z[k + 1] = EDT_INF_D
           }
         }
       }
       q = q + 1
     }
-
     if has_any {
       let mut ptr = 0
       let mut cx = 0
@@ -129,25 +568,26 @@ pub fn edt_to_val(mask : Mask, feature_val : Byte) -> EdtResult {
         while z[ptr + 1] < cxd {
           ptr = ptr + 1
         }
-        let best_x = v[ptr]
-        let dx = (cx - best_x).to_double()
-        let d2 = dx * dx + g[row + best_x]
-        dist[row + cx] = d2.sqrt().to_float()
-        nn_x[row + cx] = best_x
-        nn_y[row + cx] = col_nn_y[row + best_x]
+        let best_q = v[ptr]
+        let best_x = bx0 + best_q
+        let dx = cx - best_x
+        let d2 = dx * dx + g[grow + best_q]
+        dist[drow + cx] = if d2 == 0 { 0.0f } else { d2.to_double().sqrt().to_float() }
+        nn_x[drow + cx] = best_x
+        nn_y[drow + cx] = col_nn_y[grow + best_q]
         cx = cx + 1
       }
     } else {
       let inf_f = 1.0e10f
       let mut cx = 0
       while cx < w {
-        dist[row + cx] = inf_f
-        nn_x[row + cx] = cx
-        nn_y[row + cx] = y
+        dist[drow + cx] = inf_f
+        nn_x[drow + cx] = cx
+        nn_y[drow + cx] = y2
         cx = cx + 1
       }
     }
-    y = y + 1
+    y2 = y2 + 1
   }
   EdtResult::{ width: w, height: h, dist: dist, nn_x: nn_x, nn_y: nn_y }
 }
@@ -158,4 +598,185 @@ pub fn edt(mask : Mask) -> EdtResult {
 
 pub fn edt_to_nonzero(mask : Mask) -> EdtResult {
   edt_to_val(mask, b'\x01')
+}
+
+// Exact nearest-nonzero-pixel coordinates without allocating `dist` or computing `sqrt`.
+pub fn edt_nn_to_nonzero(mask : Mask) -> (FixedArray[Int], FixedArray[Int]) {
+  let w = mask.width
+  let h = mask.height
+  let n = w * h
+  let nn_x = FixedArray::make(n, 0)
+  let nn_y = FixedArray::make(n, 0)
+  let (bx0, by0, bx1, by1) = match mask.bbox() {
+    None => {
+      let mut y = 0
+      while y < h {
+        let row = y * w
+        let mut x = 0
+        while x < w {
+          nn_x[row + x] = x
+          nn_y[row + x] = y
+          x = x + 1
+        }
+        y = y + 1
+      }
+      return (nn_x, nn_y)
+    }
+    Some(b) => b
+  }
+
+  let bw = bx1 - bx0
+  let g = FixedArray::make(h * bw, EDT_INF_I)
+  let col_nn_y = FixedArray::make(h * bw, 0)
+  let last_y = FixedArray::make(bw, -1)
+
+  let mut y = 0
+  while y < h {
+    let mrow = y * w + bx0
+    let grow = y * bw
+    if y >= by0 && y < by1 {
+      let mut dx = 0
+      while dx < bw {
+        if mask.data[mrow + dx] != b'\x00' {
+          g[grow + dx] = 0
+          col_nn_y[grow + dx] = y
+          last_y[dx] = y
+        } else {
+          let ly = last_y[dx]
+          if ly >= 0 {
+            let d = y - ly
+            g[grow + dx] = d * d
+            col_nn_y[grow + dx] = ly
+          }
+        }
+        dx = dx + 1
+      }
+    } else if y >= by1 {
+      let mut dx = 0
+      while dx < bw {
+        let ly = last_y[dx]
+        if ly >= 0 {
+          let d = y - ly
+          g[grow + dx] = d * d
+          col_nn_y[grow + dx] = ly
+        }
+        dx = dx + 1
+      }
+    }
+    y = y + 1
+  }
+
+  let next_y = FixedArray::make(bw, -1)
+  let mut yr = h - 1
+  while yr >= 0 {
+    let mrow = yr * w + bx0
+    let grow = yr * bw
+    if yr >= by0 && yr < by1 {
+      let mut dx = 0
+      while dx < bw {
+        if mask.data[mrow + dx] != b'\x00' {
+          next_y[dx] = yr
+        } else {
+          let ny = next_y[dx]
+          if ny >= 0 {
+            let d = ny - yr
+            let d2 = d * d
+            if d2 < g[grow + dx] {
+              g[grow + dx] = d2
+              col_nn_y[grow + dx] = ny
+            }
+          }
+        }
+        dx = dx + 1
+      }
+    } else if yr < by0 {
+      let mut dx = 0
+      while dx < bw {
+        let ny = next_y[dx]
+        if ny >= 0 {
+          let d = ny - yr
+          let d2 = d * d
+          if d2 < g[grow + dx] {
+            g[grow + dx] = d2
+            col_nn_y[grow + dx] = ny
+          }
+        }
+        dx = dx + 1
+      }
+    }
+    yr = yr - 1
+  }
+
+  let v = FixedArray::make(bw, 0)
+  let z = FixedArray::make(bw + 1, 0.0)
+  let mut y2 = 0
+  while y2 < h {
+    let grow = y2 * bw
+    let drow = y2 * w
+    let mut k = 0
+    let mut has_any = false
+    let mut q = 0
+    while q < bw {
+      let fq = g[grow + q]
+      if fq < EDT_INF_I {
+        let gq = bx0 + q
+        if !has_any {
+          v[0] = q
+          z[0] = -EDT_INF_D
+          z[1] = EDT_INF_D
+          k = 0
+          has_any = true
+        } else {
+          let q2 = fq + gq * gq
+          let mut s = 0.0
+          while true {
+            let vk = v[k]
+            let gvk = bx0 + vk
+            let fvk = g[grow + vk]
+            s = (q2 - (fvk + gvk * gvk)).to_double() / (2 * (gq - gvk)).to_double()
+            if s <= z[k] && k > 0 {
+              k = k - 1
+            } else {
+              break
+            }
+          }
+          if s <= z[k] {
+            v[0] = q
+            z[0] = -EDT_INF_D
+            z[1] = EDT_INF_D
+            k = 0
+          } else {
+            k = k + 1
+            v[k] = q
+            z[k] = s
+            z[k + 1] = EDT_INF_D
+          }
+        }
+      }
+      q = q + 1
+    }
+    if has_any {
+      let mut ptr = 0
+      let mut cx = 0
+      while cx < w {
+        let cxd = cx.to_double()
+        while z[ptr + 1] < cxd {
+          ptr = ptr + 1
+        }
+        let best_q = v[ptr]
+        nn_x[drow + cx] = bx0 + best_q
+        nn_y[drow + cx] = col_nn_y[grow + best_q]
+        cx = cx + 1
+      }
+    } else {
+      let mut cx = 0
+      while cx < w {
+        nn_x[drow + cx] = cx
+        nn_y[drow + cx] = y2
+        cx = cx + 1
+      }
+    }
+    y2 = y2 + 1
+  }
+  (nn_x, nn_y)
 }

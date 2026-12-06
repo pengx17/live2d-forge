@@ -14,27 +14,29 @@ pub fn remediate_backhair_fog(
   let occ_hair = bh_m.and_mask(occluders_mask)
   if vis_hair.count() < 500 || occ_hair.count() < 200 { return out }
 
-  let vis_sats : Array[Double] = []
-  let vis_f = FixedArray::make(n, 0.0.to_float())
-  let r_w = FixedArray::make(n, 0.0.to_float())
-  let g_w = FixedArray::make(n, 0.0.to_float())
-  let b_w = FixedArray::make(n, 0.0.to_float())
+  let sat_hist = FixedArray::make(256, 0)
+  let mut sat_tot = 0
+  let vis_f = FixedArray::make(n, 0.0f)
+  let r_w = FixedArray::make(n, 0.0f)
+  let g_w = FixedArray::make(n, 0.0f)
+  let b_w = FixedArray::make(n, 0.0f)
   let mut p = 0
   while p < n {
     if vis_hair.data[p] != b'\x00' {
       let sp = p * 4
-      let rr = out.data[sp].to_int().to_double()
-      let gg = out.data[sp + 1].to_int().to_double()
-      let bb = out.data[sp + 2].to_int().to_double()
-      let mx = if rr >= gg && rr >= bb { rr } else if gg >= bb { gg } else { bb }
-      let mn = if rr <= gg && rr <= bb { rr } else if gg <= bb { gg } else { bb }
-      vis_sats.push(mx - mn)
-      vis_f[p] = 1.0.to_float()
-      r_w[p] = rr.to_float(); g_w[p] = gg.to_float(); b_w[p] = bb.to_float()
+      let ri = out.data[sp].to_int()
+      let gi = out.data[sp + 1].to_int()
+      let bi = out.data[sp + 2].to_int()
+      let mx = if ri >= gi && ri >= bi { ri } else if gi >= bi { gi } else { bi }
+      let mn = if ri <= gi && ri <= bi { ri } else if gi <= bi { gi } else { bi }
+      sat_hist[mx - mn] = sat_hist[mx - mn] + 1
+      sat_tot = sat_tot + 1
+      vis_f[p] = 1.0f
+      r_w[p] = ri.to_float(); g_w[p] = gi.to_float(); b_w[p] = bi.to_float()
     }
     p = p + 1
   }
-  let vis_sat_med = cv::median_f64(vis_sats)
+  let vis_sat_med = cv::percentile_hist256(sat_hist, sat_tot, 50.0)
   let den_loc = cv::gaussian_blur_f32(vis_f, w, h, 28.0)
   let den_far = cv::gaussian_blur_f32(vis_f, w, h, 85.0)
   let rl = cv::gaussian_blur_f32(r_w, w, h, 28.0)
@@ -112,14 +114,18 @@ pub fn integrate_clean_backhair(
   world : World,
   back_hair_vis : codec::Image,
   clean_rgb_path : String,
+  preloaded : Option[codec::Image],
   fg_occ : cv::Mask,
 ) -> codec::Image {
   let w = back_hair_vis.width
   let h = back_hair_vis.height
   let n = w * h
-  let raw_im = match codec::read_image(world, clean_rgb_path) {
-    Ok(im) => if im.width != w || im.height != h { cv::resize_lanczos(im, w, h) } else { im }
-    Err(_) => return remediate_backhair_fog(back_hair_vis, fg_occ)
+  let raw_im = match preloaded {
+    Some(im) => if im.width != w || im.height != h { cv::resize_lanczos(im, w, h) } else { im }
+    None => match codec::read_image(world, clean_rgb_path) {
+      Ok(im) => if im.width != w || im.height != h { cv::resize_lanczos(im, w, h) } else { im }
+      Err(_) => return remediate_backhair_fog(back_hair_vis, fg_occ)
+    }
   }
 
   let is_white = cv::Mask::new(w, h)
@@ -255,7 +261,7 @@ pub fn integrate_clean_backhair(
   let alpha_sm = cv::gaussian_blur_f32(alpha_f0, w, h, 1.0)
   let mut clean_rgba = codec::Image::new(w, h)
   let has_core = solid_core.count() > 0
-  let nn_bg = if has_core { Some(cv::edt_to_nonzero(solid_core)) } else { None }
+  let nn_bg = if has_core { Some(cv::edt_nn_to_nonzero(solid_core)) } else { None }
   p = 0
   while p < n {
     let d = dist_bg.dist[p].to_double()
@@ -264,7 +270,7 @@ pub fn integrate_clean_backhair(
     if a_u8 > 0 {
       let sp = if bg_mask.data[p] == b'\x00' && solid_core.data[p] == b'\x00' {
         match nn_bg {
-          Some(nb) => (nb.nn_y[p] * w + nb.nn_x[p]) * 4
+          Some((nx, ny)) => (ny[p] * w + nx[p]) * 4
           None => p * 4
         }
       } else {
@@ -346,7 +352,7 @@ pub fn integrate_clean_backhair(
   if vis_solid.count() > 300 && occ_cln.count() > 300 {
     let mut cln_core = cv::erode_ellipse(cv::Mask::from_alpha_gt(clean_rgba, 200), 3, 3)
     if cln_core.count() == 0 { cln_core = cln_all }
-    let nn_cln = cv::edt_to_nonzero(cln_core)
+    let (cln_nn_x, cln_nn_y) = cv::edt_nn_to_nonzero(cln_core)
     let lo0 = FixedArray::make(n, 0.0.to_float()); let lo1 = FixedArray::make(n, 0.0.to_float()); let lo2 = FixedArray::make(n, 0.0.to_float())
     let lc0 = FixedArray::make(n, 0.0.to_float()); let lc1 = FixedArray::make(n, 0.0.to_float()); let lc2 = FixedArray::make(n, 0.0.to_float())
     let vo0 : Array[Double] = []; let vo1 : Array[Double] = []; let vo2 : Array[Double] = []
@@ -356,7 +362,7 @@ pub fn integrate_clean_backhair(
       let sp = p * 4
       let (ol, oa, ob) = cv::rgb_to_lab_cv(back_hair_vis.data[sp].to_int(), back_hair_vis.data[sp + 1].to_int(), back_hair_vis.data[sp + 2].to_int())
       lo0[p] = ol.to_float(); lo1[p] = oa.to_float(); lo2[p] = ob.to_float()
-      let csp = if cln_core.data[p] != b'\x00' { sp } else { (nn_cln.nn_y[p] * w + nn_cln.nn_x[p]) * 4 }
+      let csp = if cln_core.data[p] != b'\x00' { sp } else { (cln_nn_y[p] * w + cln_nn_x[p]) * 4 }
       let (cl, ca, cb) = cv::rgb_to_lab_cv(clean_rgba.data[csp].to_int(), clean_rgba.data[csp + 1].to_int(), clean_rgba.data[csp + 2].to_int())
       lc0[p] = cl.to_float(); lc1[p] = ca.to_float(); lc2[p] = cb.to_float()
       if vis_solid.data[p] != b'\x00' { vo0.push(ol); vo1.push(oa); vo2.push(ob) }
@@ -378,35 +384,133 @@ pub fn integrate_clean_backhair(
       if cln_all.data[p] != b'\x00' { ca_v0.push(v0); ca_v1.push(v1); ca_v2.push(v2) }
       p = p + 1
     }
-    let vis_f = mask_to_f32(vis_solid)
-    let cln_f = mask_to_f32(cln_all)
-    let raw_coarse = cv::gaussian_blur_f32(vis_f, w, h, 82.0)
-    let raw_local = cv::gaussian_blur_f32(vis_f, w, h, 26.0)
+    // Pack 0..255 float arrays to compact u16 fixed-point (scale 256 -> max err 0.002) and blur all 13 planes concurrently.
+    let f32_to_u16_str = fn(a : FixedArray[Float]) -> String {
+      let b = Bytes::new(n * 2)
+      let mut i = 0
+      while i < n {
+        let v = (a[i] * 256.0f + 0.5f).to_int()
+        let vc = if v < 0 { 0 } else if v > 65535 { 65535 } else { v }
+        b[i * 2] = (vc & 0xFF).to_byte()
+        b[i * 2 + 1] = ((vc >> 8) & 0xFF).to_byte()
+        i = i + 1
+      }
+      b.to_string()
+    }
+    let u16_str_to_f32 = fn(s : String) -> FixedArray[Float] {
+      let b = s.to_bytes()
+      let out = FixedArray::make(n, 0.0f)
+      let inv256 = 1.0f / 256.0f
+      let mut i = 0
+      while i < n {
+        let v = b[i * 2].to_int() | (b[i * 2 + 1].to_int() << 8)
+        out[i] = v.to_float() * inv256
+        i = i + 1
+      }
+      out
+    }
+    let mask_to_str = fn(m : cv::Mask) -> String {
+      let b = Bytes::new(n)
+      let mut i = 0
+      while i < n { b[i] = m.data[i]; i = i + 1 }
+      b.to_string()
+    }
+    let lo0_v = FixedArray::make(n, 0.0f); let lc0_v = FixedArray::make(n, 0.0f)
+    let lo1_v = FixedArray::make(n, 0.0f); let lc1_v = FixedArray::make(n, 0.0f)
+    let lo2_v = FixedArray::make(n, 0.0f); let lc2_v = FixedArray::make(n, 0.0f)
+    p = 0
+    while p < n {
+      if vis_solid.data[p] != b'\x00' { lo0_v[p] = lo0[p]; lo1_v[p] = lo1[p]; lo2_v[p] = lo2[p] }
+      if cln_all.data[p] != b'\x00' { lc0_v[p] = lc0[p]; lc1_v[p] = lc1[p]; lc2_v[p] = lc2[p] }
+      p = p + 1
+    }
+    let vis_s = mask_to_str(vis_solid)
+    let cln_s = mask_to_str(cln_all)
+    let lo0_s = f32_to_u16_str(lo0_v); let lo1_s = f32_to_u16_str(lo1_v); let lo2_s = f32_to_u16_str(lo2_v)
+    let lc0_s = f32_to_u16_str(lc0_v); let lc1_s = f32_to_u16_str(lc1_v); let lc2_s = f32_to_u16_str(lc2_v)
+    let bh_jobs : Array[(Int, Bool, String, Double)] = [
+      (0, true, vis_s, 82.0), (1, true, vis_s, 26.0),
+      (2, true, cln_s, 24.0), (3, true, cln_s, 16.0),
+      (4, false, lo0_s, 82.0), (5, false, lo0_s, 26.0), (6, false, lc0_s, 24.0),
+      (7, false, lo1_s, 82.0), (8, false, lo1_s, 26.0), (9, false, lc1_s, 16.0),
+      (10, false, lo2_s, 82.0), (11, false, lo2_s, 26.0), (12, false, lc2_s, 16.0),
+    ]
+    let bh_ch : Channel[(Int, String)] = Channel::new(13)
     let dist_occ = cv::edt(fg_occ)
-    let raw_cln_l = cv::gaussian_blur_f32(cln_f, w, h, 24.0)
-    let raw_cln_ab = cv::gaussian_blur_f32(cln_f, w, h, 16.0)
-
-    let harm_ch = fn(
-      lo : FixedArray[Float],
+    scope(world, fn(s : Scope) -> Unit {
+      let mut ji = 0
+      while ji < bh_jobs.length() {
+        let (jid, is_mask, payload, sig) = bh_jobs[ji]
+        spawn(s, fn() -> Unit {
+          let src_f = if is_mask {
+            let b = payload.to_bytes()
+            let a = FixedArray::make(n, 0.0f)
+            let mut i = 0
+            while i < n { if b[i] != b'\x00' { a[i] = 1.0f }; i = i + 1 }
+            a
+          } else {
+            let b = payload.to_bytes()
+            let a = FixedArray::make(n, 0.0f)
+            let inv256 = 1.0f / 256.0f
+            let mut i = 0
+            while i < n {
+              a[i] = (b[i * 2].to_int() | (b[i * 2 + 1].to_int() << 8)).to_float() * inv256
+              i = i + 1
+            }
+            a
+          }
+          let bl = cv::gaussian_blur_f32(src_f, w, h, sig)
+          let scale_out = if is_mask { 65535.0f } else { 256.0f }
+          let ob = Bytes::new(n * 2)
+          let mut i = 0
+          while i < n {
+            let v = (bl[i] * scale_out + 0.5f).to_int()
+            let vc = if v < 0 { 0 } else if v > 65535 { 65535 } else { v }
+            ob[i * 2] = (vc & 0xFF).to_byte()
+            ob[i * 2 + 1] = ((vc >> 8) & 0xFF).to_byte()
+            i = i + 1
+          }
+          let _ = bh_ch.send((jid, ob.to_string()))
+        })
+        ji = ji + 1
+      }
+    })
+    bh_ch.close()
+    let outs = FixedArray::make(13, FixedArray::make(0, 0.0f))
+    let mut bdone = false
+    while !bdone {
+      match bh_ch.recv() {
+        Some((jid, s)) => {
+          if jid < 4 {
+            let b = s.to_bytes()
+            let a = FixedArray::make(n, 0.0f)
+            let inv_m = 1.0f / 65535.0f
+            let mut i = 0
+            while i < n {
+              a[i] = (b[i * 2].to_int() | (b[i * 2 + 1].to_int() << 8)).to_float() * inv_m
+              i = i + 1
+            }
+            outs[jid] = a
+          } else {
+            outs[jid] = u16_str_to_f32(s)
+          }
+        }
+        None => bdone = true
+      }
+    }
+    let raw_coarse = outs[0]; let raw_local = outs[1]
+    let raw_cln_l = outs[2]; let raw_cln_ab = outs[3]
+    let apply_harm = fn(
       lc : FixedArray[Float],
+      bc : FixedArray[Float],
+      bl : FixedArray[Float],
+      bcl : FixedArray[Float],
       mo : Double,
       mc : Double,
       lf_rep : Double,
-      sig_c : Double,
       raw_c : FixedArray[Float],
     ) -> Unit {
-      let lo_v = FixedArray::make(n, 0.0.to_float())
-      let lc_v = FixedArray::make(n, 0.0.to_float())
       let mut i = 0
-      while i < n {
-        if vis_solid.data[i] != b'\x00' { lo_v[i] = lo[i] }
-        if cln_all.data[i] != b'\x00' { lc_v[i] = lc[i] }
-        i = i + 1
-      }
-      let bc = cv::gaussian_blur_f32(lo_v, w, h, 82.0)
-      let bl = cv::gaussian_blur_f32(lo_v, w, h, 26.0)
-      let bcl = cv::gaussian_blur_f32(lc_v, w, h, sig_c)
-      i = 0
       while i < n {
         let tc = (bc[i].to_double() + mo * 1.0e-3) / (raw_coarse[i].to_double() + 1.0e-3)
         let tl = (bl[i].to_double() + mo * 1.0e-3) / (raw_local[i].to_double() + 1.0e-3)
@@ -419,9 +523,9 @@ pub fn integrate_clean_backhair(
         i = i + 1
       }
     }
-    harm_ch(lo0, lc0, mo0, cv::median_f64(ca_v0), 0.92, 24.0, raw_cln_l)
-    harm_ch(lo1, lc1, mo1, cv::median_f64(ca_v1), 0.98, 16.0, raw_cln_ab)
-    harm_ch(lo2, lc2, mo2, cv::median_f64(ca_v2), 0.98, 16.0, raw_cln_ab)
+    apply_harm(lc0, outs[4], outs[5], outs[6], mo0, cv::median_f64(ca_v0), 0.92, raw_cln_l)
+    apply_harm(lc1, outs[7], outs[8], outs[9], mo1, cv::median_f64(ca_v1), 0.98, raw_cln_ab)
+    apply_harm(lc2, outs[10], outs[11], outs[12], mo2, cv::median_f64(ca_v2), 0.98, raw_cln_ab)
     p = 0
     while p < n {
       let sp = p * 4
@@ -589,14 +693,18 @@ pub fn integrate_clean_backcape(
   orig : codec::Image,
   cape_vis_mask : cv::Mask,
   clean_rgb_path : String,
+  preloaded : Option[codec::Image],
   fg_occ : cv::Mask,
 ) -> codec::Image {
   let w = orig.width
   let h = orig.height
   let n = w * h
-  let raw_im = match codec::read_image(world, clean_rgb_path) {
-    Ok(im) => if im.width != w || im.height != h { cv::resize_lanczos(im, w, h) } else { im }
-    Err(_) => return codec::Image::new(w, h)
+  let raw_im = match preloaded {
+    Some(im) => if im.width != w || im.height != h { cv::resize_lanczos(im, w, h) } else { im }
+    None => match codec::read_image(world, clean_rgb_path) {
+      Ok(im) => if im.width != w || im.height != h { cv::resize_lanczos(im, w, h) } else { im }
+      Err(_) => return codec::Image::new(w, h)
+    }
   }
   let work = cv::Mask::new(w, h)
   let minc = FixedArray::make(n, 0)

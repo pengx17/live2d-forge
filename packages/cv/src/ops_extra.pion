@@ -360,18 +360,26 @@ pub fn connected_components_4(mask : Mask) -> CcResult {
 pub fn dilate_cross3(mask : Mask) -> Mask {
   let w = mask.width
   let h = mask.height
+  let (bx0, by0, bx1, by1) = match mask.bbox() {
+    None => return Mask::new(w, h)
+    Some(b) => b
+  }
   let out = Mask::new(w, h)
-  let mut y = 0
-  while y < h {
-    let mut x = 0
-    while x < w {
-      let idx = y * w + x
-      let on = mask.data[idx] != b'\x00' ||
-      (x > 0 && mask.data[idx - 1] != b'\x00') ||
-      (x + 1 < w && mask.data[idx + 1] != b'\x00') ||
-      (y > 0 && mask.data[idx - w] != b'\x00') ||
-      (y + 1 < h && mask.data[idx + w] != b'\x00')
-      if on { out.data[idx] = b'\x01' }
+  let mut y = by0
+  while y < by1 {
+    let row = y * w
+    let has_up = y > 0
+    let has_dn = y + 1 < h
+    let mut x = bx0
+    while x < bx1 {
+      let idx = row + x
+      if mask.data[idx] != b'\x00' {
+        out.data[idx] = b'\x01'
+        if x > 0 { out.data[idx - 1] = b'\x01' }
+        if x + 1 < w { out.data[idx + 1] = b'\x01' }
+        if has_up { out.data[idx - w] = b'\x01' }
+        if has_dn { out.data[idx + w] = b'\x01' }
+      }
       x = x + 1
     }
     y = y + 1
@@ -386,29 +394,66 @@ pub fn resize_bilinear_u8_plane(
   dw : Int,
   dh : Int,
 ) -> FixedArray[Byte] {
+  if sw == dw && sh == dh {
+    return src.copy()
+  }
   let out = FixedArray::make(dw * dh, b'\x00')
+  let (bx0, by0, bx1, by1) = match (Mask::{ width: sw, height: sh, data: src }).bbox() {
+    None => return out
+    Some(b) => b
+  }
   let sx_scale = sw.to_double() / dw.to_double()
   let sy_scale = sh.to_double() / dh.to_double()
+  let x0s = FixedArray::make(dw, 0)
+  let x1s = FixedArray::make(dw, 0)
+  let wxs = FixedArray::make(dw, 0)
+  let mut dx_min = dw
+  let mut dx_max = 0
+  let mut x = 0
+  while x < dw {
+    let fx_full = (x.to_double() + 0.5) * sx_scale - 0.5
+    let ix0 = { let v = fx_full.floor().to_int(); if v < 0 { 0 } else if v >= sw { sw - 1 } else { v } }
+    let ix1 = if ix0 + 1 < sw { ix0 + 1 } else { sw - 1 }
+    let wx = { let v = fx_full - ix0.to_double(); if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+    x0s[x] = ix0
+    x1s[x] = ix1
+    wxs[x] = (wx * 256.0 + 0.5).to_int()
+    if ix1 >= bx0 && ix0 < bx1 {
+      if x < dx_min { dx_min = x }
+      if x + 1 > dx_max { dx_max = x + 1 }
+    }
+    x = x + 1
+  }
+  if dx_max <= dx_min { return out }
   let mut y = 0
   while y < dh {
     let fy_full = (y.to_double() + 0.5) * sy_scale - 0.5
     let y0 = { let v = fy_full.floor().to_int(); if v < 0 { 0 } else if v >= sh { sh - 1 } else { v } }
     let y1 = if y0 + 1 < sh { y0 + 1 } else { sh - 1 }
-    let wy = { let v = fy_full - y0.to_double(); if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
-    let mut x = 0
-    while x < dw {
-      let fx_full = (x.to_double() + 0.5) * sx_scale - 0.5
-      let x0 = { let v = fx_full.floor().to_int(); if v < 0 { 0 } else if v >= sw { sw - 1 } else { v } }
-      let x1 = if x0 + 1 < sw { x0 + 1 } else { sw - 1 }
-      let wx = { let v = fx_full - x0.to_double(); if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
-      let v00 = src[y0 * sw + x0].to_int().to_double()
-      let v10 = src[y0 * sw + x1].to_int().to_double()
-      let v01 = src[y1 * sw + x0].to_int().to_double()
-      let v11 = src[y1 * sw + x1].to_int().to_double()
-      let top = v00 * (1.0 - wx) + v10 * wx
-      let bot = v01 * (1.0 - wx) + v11 * wx
-      out[y * dw + x] = codec::clamp_u8((top * (1.0 - wy) + bot * wy).round().to_int())
-      x = x + 1
+    if y1 >= by0 && y0 < by1 {
+      let wy = { let v = fy_full - y0.to_double(); if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+      let wy1 = (wy * 256.0 + 0.5).to_int()
+      let wy0 = 256 - wy1
+      let r0 = y0 * sw
+      let r1 = y1 * sw
+      let drow = y * dw
+      x = dx_min
+      while x < dx_max {
+        let ix0 = x0s[x]
+        let ix1 = x1s[x]
+        let v00 = src[r0 + ix0].to_int()
+        let v10 = src[r0 + ix1].to_int()
+        let v01 = src[r1 + ix0].to_int()
+        let v11 = src[r1 + ix1].to_int()
+        if (v00 | v10 | v01 | v11) != 0 {
+          let wx1 = wxs[x]
+          let wx0 = 256 - wx1
+          let top = v00 * wx0 + v10 * wx1
+          let bot = v01 * wx0 + v11 * wx1
+          out[drow + x] = codec::clamp_u8((top * wy0 + bot * wy1 + 32768) >> 16)
+        }
+        x = x + 1
+      }
     }
     y = y + 1
   }
@@ -416,34 +461,67 @@ pub fn resize_bilinear_u8_plane(
 }
 
 pub fn resize_bilinear_rgba(img : codec::Image, dw : Int, dh : Int) -> codec::Image {
+  if img.width == dw && img.height == dh {
+    return img.clone()
+  }
   let out = codec::Image::new(dw, dh)
   let sw = img.width
   let sh = img.height
   let sx_scale = sw.to_double() / dw.to_double()
   let sy_scale = sh.to_double() / dh.to_double()
+  let x0s = FixedArray::make(dw, 0)
+  let x1s = FixedArray::make(dw, 0)
+  let wxs = FixedArray::make(dw, 0)
+  let mut x = 0
+  while x < dw {
+    let fx_full = (x.to_double() + 0.5) * sx_scale - 0.5
+    let ix0 = { let v = fx_full.floor().to_int(); if v < 0 { 0 } else if v >= sw { sw - 1 } else { v } }
+    let ix1 = if ix0 + 1 < sw { ix0 + 1 } else { sw - 1 }
+    let wx = { let v = fx_full - ix0.to_double(); if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+    x0s[x] = ix0 * 4
+    x1s[x] = ix1 * 4
+    wxs[x] = (wx * 256.0 + 0.5).to_int()
+    x = x + 1
+  }
   let mut y = 0
   while y < dh {
     let fy_full = (y.to_double() + 0.5) * sy_scale - 0.5
     let y0 = { let v = fy_full.floor().to_int(); if v < 0 { 0 } else if v >= sh { sh - 1 } else { v } }
     let y1 = if y0 + 1 < sh { y0 + 1 } else { sh - 1 }
     let wy = { let v = fy_full - y0.to_double(); if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
-    let mut x = 0
+    let wy1 = (wy * 256.0 + 0.5).to_int()
+    let wy0 = 256 - wy1
+    let r0 = y0 * sw * 4
+    let r1 = y1 * sw * 4
+    let drow = y * dw * 4
+    x = 0
     while x < dw {
-      let fx_full = (x.to_double() + 0.5) * sx_scale - 0.5
-      let x0 = { let v = fx_full.floor().to_int(); if v < 0 { 0 } else if v >= sw { sw - 1 } else { v } }
-      let x1 = if x0 + 1 < sw { x0 + 1 } else { sw - 1 }
-      let wx = { let v = fx_full - x0.to_double(); if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
-      let p00 = (y0 * sw + x0) * 4
-      let p10 = (y0 * sw + x1) * 4
-      let p01 = (y1 * sw + x0) * 4
-      let p11 = (y1 * sw + x1) * 4
-      let dp = (y * dw + x) * 4
-      let mut c = 0
-      while c < 4 {
-        let top = img.data[p00 + c].to_int().to_double() * (1.0 - wx) + img.data[p10 + c].to_int().to_double() * wx
-        let bot = img.data[p01 + c].to_int().to_double() * (1.0 - wx) + img.data[p11 + c].to_int().to_double() * wx
-        out.data[dp + c] = codec::clamp_u8((top * (1.0 - wy) + bot * wy).round().to_int())
-        c = c + 1
+      let o0 = x0s[x]
+      let o1 = x1s[x]
+      let p00 = r0 + o0
+      let p10 = r0 + o1
+      let p01 = r1 + o0
+      let p11 = r1 + o1
+      let a00 = img.data[p00 + 3].to_int()
+      let a10 = img.data[p10 + 3].to_int()
+      let a01 = img.data[p01 + 3].to_int()
+      let a11 = img.data[p11 + 3].to_int()
+      if (a00 | a10 | a01 | a11) != 0 {
+        let wx1 = wxs[x]
+        let wx0 = 256 - wx1
+        let dp = drow + x * 4
+        let top_r = img.data[p00].to_int() * wx0 + img.data[p10].to_int() * wx1
+        let bot_r = img.data[p01].to_int() * wx0 + img.data[p11].to_int() * wx1
+        out.data[dp] = codec::clamp_u8((top_r * wy0 + bot_r * wy1 + 32768) >> 16)
+        let top_g = img.data[p00 + 1].to_int() * wx0 + img.data[p10 + 1].to_int() * wx1
+        let bot_g = img.data[p01 + 1].to_int() * wx0 + img.data[p11 + 1].to_int() * wx1
+        out.data[dp + 1] = codec::clamp_u8((top_g * wy0 + bot_g * wy1 + 32768) >> 16)
+        let top_b = img.data[p00 + 2].to_int() * wx0 + img.data[p10 + 2].to_int() * wx1
+        let bot_b = img.data[p01 + 2].to_int() * wx0 + img.data[p11 + 2].to_int() * wx1
+        out.data[dp + 2] = codec::clamp_u8((top_b * wy0 + bot_b * wy1 + 32768) >> 16)
+        let top_a = a00 * wx0 + a10 * wx1
+        let bot_a = a01 * wx0 + a11 * wx1
+        out.data[dp + 3] = codec::clamp_u8((top_a * wy0 + bot_a * wy1 + 32768) >> 16)
       }
       x = x + 1
     }

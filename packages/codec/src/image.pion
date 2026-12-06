@@ -30,7 +30,13 @@ pub fn Image::from_bytes(
     )
   }
   let data = FixedArray::make(expected, b'\x00')
+  let exp8 = expected - 7
   let mut i = 0
+  while i < exp8 {
+    data[i] = b[i]; data[i + 1] = b[i + 1]; data[i + 2] = b[i + 2]; data[i + 3] = b[i + 3]
+    data[i + 4] = b[i + 4]; data[i + 5] = b[i + 5]; data[i + 6] = b[i + 6]; data[i + 7] = b[i + 7]
+    i = i + 8
+  }
   while i < expected {
     data[i] = b[i]
     i = i + 1
@@ -39,11 +45,18 @@ pub fn Image::from_bytes(
 }
 
 pub fn Image::to_bytes(self : Image) -> Bytes {
-  let n = self.data.length()
+  let d = self.data
+  let n = d.length()
   let out = Bytes::new(n)
+  let n8 = n - 7
   let mut i = 0
+  while i < n8 {
+    out[i] = d[i]; out[i + 1] = d[i + 1]; out[i + 2] = d[i + 2]; out[i + 3] = d[i + 3]
+    out[i + 4] = d[i + 4]; out[i + 5] = d[i + 5]; out[i + 6] = d[i + 6]; out[i + 7] = d[i + 7]
+    i = i + 8
+  }
   while i < n {
-    out[i] = self.data[i]
+    out[i] = d[i]
     i = i + 1
   }
   out
@@ -109,14 +122,24 @@ pub fn Image::crop(
   let nw = cx1 - cx0
   let nh = cy1 - cy0
   let out = Image::new(nw, nh)
+  let sd = self.data
+  let dd = out.data
+  let row_bytes = nw * 4
+  let rb8 = row_bytes - 7
   let mut y = 0
   while y < nh {
     let srow = ((cy0 + y) * self.width + cx0) * 4
-    let drow = y * nw * 4
+    let drow = y * row_bytes
     let mut i = 0
-    let row_bytes = nw * 4
+    while i < rb8 {
+      dd[drow + i] = sd[srow + i]; dd[drow + i + 1] = sd[srow + i + 1]
+      dd[drow + i + 2] = sd[srow + i + 2]; dd[drow + i + 3] = sd[srow + i + 3]
+      dd[drow + i + 4] = sd[srow + i + 4]; dd[drow + i + 5] = sd[srow + i + 5]
+      dd[drow + i + 6] = sd[srow + i + 6]; dd[drow + i + 7] = sd[srow + i + 7]
+      i = i + 8
+    }
     while i < row_bytes {
-      out.data[drow + i] = self.data[srow + i]
+      dd[drow + i] = sd[srow + i]
       i = i + 1
     }
     y = y + 1
@@ -146,15 +169,25 @@ pub fn Image::blit_at(
     return
   }
   let row_bytes = (x1 - x0) * 4
+  let rb8 = row_bytes - 7
   let sx_off = x0 - dst_x
+  let sd = src.data
+  let dd = self.data
   let mut y = y0
   while y < y1 {
     let sy = y - dst_y
     let srow = (sy * src.width + sx_off) * 4
     let drow = (y * self.width + x0) * 4
     let mut i = 0
+    while i < rb8 {
+      dd[drow + i] = sd[srow + i]; dd[drow + i + 1] = sd[srow + i + 1]
+      dd[drow + i + 2] = sd[srow + i + 2]; dd[drow + i + 3] = sd[srow + i + 3]
+      dd[drow + i + 4] = sd[srow + i + 4]; dd[drow + i + 5] = sd[srow + i + 5]
+      dd[drow + i + 6] = sd[srow + i + 6]; dd[drow + i + 7] = sd[srow + i + 7]
+      i = i + 8
+    }
     while i < row_bytes {
-      self.data[drow + i] = src.data[srow + i]
+      dd[drow + i] = sd[srow + i]
       i = i + 1
     }
     y = y + 1
@@ -165,30 +198,93 @@ pub fn Image::bbox_alpha(
   self : Image,
   thresh : Int,
 ) -> Option[(Int, Int, Int, Int)] {
-  let mut x0 = self.width
-  let mut y0 = self.height
-  let mut x1 = -1
-  let mut y1 = -1
-  let mut y = 0
-  while y < self.height {
-    let row = y * self.width
-    let mut x = 0
-    while x < self.width {
-      if self.data[(row + x) * 4 + 3].to_int() > thresh {
-        if x < x0 {
-          x0 = x
-        }
-        if x > x1 {
-          x1 = x
-        }
-        if y < y0 {
-          y0 = y
-        }
-        if y > y1 {
-          y1 = y
+  let w = self.width
+  let h = self.height
+  let d = self.data
+  let mut y0 = 0
+  while y0 < h {
+    let mut sp = y0 * w * 4 + 3
+    let end_p = sp + w * 4
+    let end_p4 = end_p - 12
+    let mut found = false
+    while sp < end_p4 {
+      if (d[sp].to_int() | d[sp + 4].to_int() | d[sp + 8].to_int() | d[sp + 12].to_int()) > thresh {
+        if d[sp].to_int() > thresh || d[sp + 4].to_int() > thresh ||
+        d[sp + 8].to_int() > thresh || d[sp + 12].to_int() > thresh {
+          found = true
+          break
         }
       }
-      x = x + 1
+      sp = sp + 16
+    }
+    if !found {
+      while sp < end_p {
+        if d[sp].to_int() > thresh { found = true; break }
+        sp = sp + 4
+      }
+    }
+    if found { break }
+    y0 = y0 + 1
+  }
+  if y0 >= h {
+    return None
+  }
+  let mut y1 = h - 1
+  while y1 > y0 {
+    let mut sp = y1 * w * 4 + 3
+    let end_p = sp + w * 4
+    let end_p4 = end_p - 12
+    let mut found = false
+    while sp < end_p4 {
+      if (d[sp].to_int() | d[sp + 4].to_int() | d[sp + 8].to_int() | d[sp + 12].to_int()) > thresh {
+        if d[sp].to_int() > thresh || d[sp + 4].to_int() > thresh ||
+        d[sp + 8].to_int() > thresh || d[sp + 12].to_int() > thresh {
+          found = true
+          break
+        }
+      }
+      sp = sp + 16
+    }
+    if !found {
+      while sp < end_p {
+        if d[sp].to_int() > thresh { found = true; break }
+        sp = sp + 4
+      }
+    }
+    if found { break }
+    y1 = y1 - 1
+  }
+  let mut x0 = w
+  let mut x1 = -1
+  let mut y = y0
+  while y <= y1 {
+    let rbase = y * w * 4 + 3
+    let mut xl = 0
+    while xl + 4 <= x0 {
+      let sp = rbase + xl * 4
+      if (d[sp].to_int() | d[sp + 4].to_int() | d[sp + 8].to_int() | d[sp + 12].to_int()) > thresh {
+        break
+      }
+      xl = xl + 4
+    }
+    while xl < x0 {
+      if d[rbase + xl * 4].to_int() > thresh { x0 = xl; break }
+      xl = xl + 1
+    }
+    let mut xr = w - 1
+    while xr - 3 > x1 {
+      let sp = rbase + xr * 4
+      if (d[sp].to_int() | d[sp - 4].to_int() | d[sp - 8].to_int() | d[sp - 12].to_int()) > thresh {
+        break
+      }
+      xr = xr - 4
+    }
+    while xr > x1 {
+      if d[rbase + xr * 4].to_int() > thresh { x1 = xr; break }
+      xr = xr - 1
+    }
+    if x0 == 0 && x1 == w - 1 {
+      break
     }
     y = y + 1
   }
@@ -199,53 +295,63 @@ pub fn Image::bbox_alpha(
   }
 }
 
+pub fn alpha_over_roi(
+  dst : Image,
+  src : Image,
+  x0 : Int,
+  y0 : Int,
+  x1 : Int,
+  y1 : Int,
+) -> Unit {
+  if dst.width != src.width || dst.height != src.height {
+    return
+  }
+  let w = dst.width
+  let sd = src.data
+  let dd = dst.data
+  let inv255 = 1.0f / 255.0f
+  let mut y = y0
+  while y < y1 {
+    let mut p = (y * w + x0) * 4
+    let end_p = (y * w + x1) * 4
+    let end_p4 = end_p - 12
+    while p < end_p {
+      // Skip 4 transparent pixels at once.
+      if p < end_p4 && (sd[p + 3].to_int() | sd[p + 7].to_int() | sd[p + 11].to_int() | sd[p + 15].to_int()) == 0 {
+        p = p + 16
+        continue
+      }
+      let sa_i = sd[p + 3].to_int()
+      if sa_i != 0 {
+        if sa_i == 255 || dd[p + 3] == b'\x00' {
+          dd[p] = sd[p]
+          dd[p + 1] = sd[p + 1]
+          dd[p + 2] = sd[p + 2]
+          dd[p + 3] = sd[p + 3]
+        } else {
+          let sa = sa_i.to_float() * inv255
+          let da = dd[p + 3].to_int().to_float() * inv255
+          let inv_sa = 1.0f - sa
+          let da_inv = da * inv_sa
+          let oa = sa + da_inv
+          let inv_oa = 1.0f / oa
+          dd[p] = clamp_u8(((sd[p].to_int().to_float() * sa + dd[p].to_int().to_float() * da_inv) * inv_oa).to_int())
+          dd[p + 1] = clamp_u8(((sd[p + 1].to_int().to_float() * sa + dd[p + 1].to_int().to_float() * da_inv) * inv_oa).to_int())
+          dd[p + 2] = clamp_u8(((sd[p + 2].to_int().to_float() * sa + dd[p + 2].to_int().to_float() * da_inv) * inv_oa).to_int())
+          dd[p + 3] = clamp_u8((oa * 255.0f).to_int())
+        }
+      }
+      p = p + 4
+    }
+    y = y + 1
+  }
+}
+
 pub fn alpha_over_in_place(dst : Image, src : Image) -> Unit {
   if dst.width != src.width || dst.height != src.height {
     return
   }
-  let n = dst.width * dst.height
-  let mut i = 0
-  while i < n {
-    let p = i * 4
-    let sa_i = src.data[p + 3].to_int()
-    if sa_i == 0 {
-      i = i + 1
-      continue
-    }
-    if sa_i == 255 {
-      dst.data[p] = src.data[p]
-      dst.data[p + 1] = src.data[p + 1]
-      dst.data[p + 2] = src.data[p + 2]
-      dst.data[p + 3] = b'\xff'
-      i = i + 1
-      continue
-    }
-    let da_i = dst.data[p + 3].to_int()
-    if da_i == 0 {
-      dst.data[p] = src.data[p]
-      dst.data[p + 1] = src.data[p + 1]
-      dst.data[p + 2] = src.data[p + 2]
-      dst.data[p + 3] = src.data[p + 3]
-      i = i + 1
-      continue
-    }
-    let sa = sa_i.to_double() / 255.0
-    let da = da_i.to_double() / 255.0
-    let inv_sa = 1.0 - sa
-    let oa = sa + da * inv_sa
-    let inv_oa = 1.0 / oa
-    let r = (src.data[p].to_int().to_double() * sa +
-      dst.data[p].to_int().to_double() * da * inv_sa) * inv_oa
-    let g = (src.data[p + 1].to_int().to_double() * sa +
-      dst.data[p + 1].to_int().to_double() * da * inv_sa) * inv_oa
-    let b = (src.data[p + 2].to_int().to_double() * sa +
-      dst.data[p + 2].to_int().to_double() * da * inv_sa) * inv_oa
-    dst.data[p] = clamp_u8(r.to_int())
-    dst.data[p + 1] = clamp_u8(g.to_int())
-    dst.data[p + 2] = clamp_u8(b.to_int())
-    dst.data[p + 3] = clamp_u8((oa * 255.0).to_int())
-    i = i + 1
-  }
+  alpha_over_roi(dst, src, 0, 0, dst.width, dst.height)
 }
 
 pub fn alpha_over(dst : Image, src : Image) -> Image {

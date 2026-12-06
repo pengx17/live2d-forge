@@ -2,12 +2,58 @@ import "codec"
 import "cv"
 import "json"
 
+pub struct PendingPng {
+  pub src_name : String
+  pub path : String
+  pub img : codec::Image
+}
+
 pub struct LayerEmitState {
   pub parts_dir : String
   pub w : Int
   pub h : Int
   pub mut lid : Int
   pub layers : Array[json::Json]
+  pub pending_pngs : Array[PendingPng]
+}
+
+val struct EncodedPngRes {
+  path : String
+  png : String
+}
+
+pub fn flush_pending_pngs_parallel(world : World, st : LayerEmitState) -> Unit {
+  let n = st.pending_pngs.length()
+  if n == 0 { return }
+  let ch : Channel[EncodedPngRes] = Channel::new(n)
+  scope(world, fn(s : Scope) -> Unit {
+    let mut i = 0
+    while i < n {
+      let item = st.pending_pngs[i]
+      let p = item.path
+      let iw = item.img.width
+      let ih = item.img.height
+      let rgba_s = item.img.to_bytes().to_string()
+      spawn(s, fn() -> Unit {
+        match codec::Image::from_bytes(iw, ih, rgba_s.to_bytes()) {
+          Ok(im) => match codec::encode_png_fast(im) {
+            Ok(pb) => { let _ = ch.send(EncodedPngRes::{ path: p, png: pb.to_string() }) }
+            Err(_) => ()
+          }
+          Err(_) => ()
+        }
+      })
+      i = i + 1
+    }
+  })
+  ch.close()
+  let mut done = false
+  while !done {
+    match ch.recv() {
+      Some(r) => { let _ = fs_write_bytes(world, r.path, r.png.to_bytes()) }
+      None => done = true
+    }
+  }
 }
 
 fn pad3(n : Int) -> String {
@@ -22,7 +68,7 @@ fn pad3(n : Int) -> String {
 }
 
 pub fn emit_layer(
-  world : World,
+  _world : World,
   st : LayerEmitState,
   name : String,
   path : String,
@@ -44,7 +90,7 @@ pub fn emit_layer(
   let cur_id = st.lid
   let src_name = "L" + pad3(cur_id) + ".png"
   let crop = rgba.crop(x0, y0, x1, y1)
-  let _ = codec::write_png(world, st.parts_dir + "/" + src_name, crop)
+  st.pending_pngs.push(PendingPng::{ src_name: src_name, path: st.parts_dir + "/" + src_name, img: crop })
   let fields : Array[(String, json::Json)] = [
     ("id", json::Json::int(cur_id.to_int64())),
     ("name", json::Json::str(name)),
@@ -72,7 +118,7 @@ pub fn emit_layer(
 }
 
 pub fn emit_raw_layer(
-  world : World,
+  _world : World,
   st : LayerEmitState,
   name : String,
   path : String,
@@ -80,7 +126,7 @@ pub fn emit_raw_layer(
 ) -> json::Json {
   let cur_id = st.lid
   let src_name = "L" + pad3(cur_id) + ".png"
-  let _ = codec::write_png(world, st.parts_dir + "/" + src_name, img)
+  st.pending_pngs.push(PendingPng::{ src_name: src_name, path: st.parts_dir + "/" + src_name, img: img })
   let ent = json::Json::obj([
     ("id", json::Json::int(cur_id.to_int64())),
     ("name", json::Json::str(name)),
