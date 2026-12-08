@@ -142,14 +142,7 @@ fn median_face_rgb(face : codec::Image) -> (Int, Int, Int) {
 pub fn run_mutation_self_test(world : World, root : String) -> Int {
   let ctx = load_verify_ctx(world, root, "")
   let cid = "zzz_yixuan"
-  let psd_raw = match fs_read_bytes(world, root + "/psd/" + cid + ".psd") {
-    Ok(v) => v
-    Err(e) => {
-      io_eprintln(world, "mutation-test read failed: " + e)
-      return 1
-    }
-  }
-  let doc = match codec::decode_psd_parallel(world, psd_raw) {
+  let doc = match codec::read_psd_parallel(world, root + "/psd/" + cid + ".psd") {
     Ok(v) => v
     Err(e) => {
       io_eprintln(world, "mutation-test decode failed: " + e)
@@ -193,14 +186,11 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   if !top2_layers.contains("上衣2") {
     top2_cid = "r1999_beryl"
     top2_ctx = clone_ctx_cow(ctx, ctx.layers_1k.keys())
-    match fs_read_bytes(world, root + "/psd/" + top2_cid + ".psd") {
-      Ok(raw2) => match codec::decode_psd_parallel(world, raw2) {
-        Ok(d2) => {
-          let (l2, _) = d2.extract_canvas_layers()
-          record_psd_layer_bboxes(top2_ctx, d2)
-          top2_layers = l2
-        }
-        Err(_) => ()
+    match codec::read_psd_parallel(world, root + "/psd/" + top2_cid + ".psd") {
+      Ok(d2) => {
+        let (l2, _) = d2.extract_canvas_layers()
+        record_psd_layer_bboxes(top2_ctx, d2)
+        top2_layers = l2
       }
       Err(_) => ()
     }

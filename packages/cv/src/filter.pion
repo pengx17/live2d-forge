@@ -233,6 +233,150 @@ pub fn box_blur_f32(
   }
 }
 
+pub fn box_blur_arr_f32_full_into(
+  src : Array[Float],
+  tmp : Array[Float],
+  out : Array[Float],
+  w : Int,
+  h : Int,
+  radius : Int,
+  acc_row : FixedArray[Double],
+) -> Unit {
+  if radius <= 0 {
+    let n = w * h
+    let mut i = 0
+    while i < n {
+      out[i] = src[i]
+      i = i + 1
+    }
+    return
+  }
+  let inv_win_f = 1.0f / (radius * 2 + 1).to_float()
+  let int_x0 = if radius < w { radius } else { w }
+  let int_x1 = if w - radius - 1 > int_x0 { w - radius - 1 } else { int_x0 }
+
+  if radius <= 24 {
+    let mut y = 0
+    while y < h {
+      let row = y * w
+      let mut acc = 0.0f
+      let mut j = -radius
+      while j <= radius {
+        acc = acc + src[row + clamp_i(j, 0, w - 1)]
+        j = j + 1
+      }
+      let mut x = 0
+      while x < int_x0 {
+        tmp[row + x] = acc * inv_win_f
+        let add_x = clamp_i(x + radius + 1, 0, w - 1)
+        let rem_x = clamp_i(x - radius, 0, w - 1)
+        acc = acc + src[row + add_x] - src[row + rem_x]
+        x = x + 1
+      }
+      while x < int_x1 {
+        tmp[row + x] = acc * inv_win_f
+        acc = acc + src[row + x + radius + 1] - src[row + x - radius]
+        x = x + 1
+      }
+      while x < w {
+        tmp[row + x] = acc * inv_win_f
+        let add_x = clamp_i(x + radius + 1, 0, w - 1)
+        let rem_x = clamp_i(x - radius, 0, w - 1)
+        acc = acc + src[row + add_x] - src[row + rem_x]
+        x = x + 1
+      }
+      y = y + 1
+    }
+    let acc_f = Array::make(w, 0.0f)
+    let mut j = -radius
+    while j <= radius {
+      let sy = clamp_i(j, 0, h - 1)
+      simd_axpy_f32(acc_f, 0, tmp, sy * w, 1.0f, w)
+      j = j + 1
+    }
+    let mut y2 = 0
+    while y2 < h {
+      let drow = y2 * w
+      simd_scale_f32(out, drow, acc_f, 0, inv_win_f, w)
+      if y2 + 1 < h {
+        let add_y = clamp_i(y2 + radius + 1, 0, h - 1)
+        let rem_y = clamp_i(y2 - radius, 0, h - 1)
+        if add_y != rem_y {
+          simd_axpy_f32(acc_f, 0, tmp, add_y * w, 1.0f, w)
+          simd_axpy_f32(acc_f, 0, tmp, rem_y * w, -1.0f, w)
+        }
+      }
+      y2 = y2 + 1
+    }
+    return
+  }
+
+  let inv_win = 1.0 / (radius * 2 + 1).to_double()
+  let mut y = 0
+  while y < h {
+    let row = y * w
+    let mut acc = 0.0
+    let mut j = -radius
+    while j <= radius {
+      acc = acc + src[row + clamp_i(j, 0, w - 1)].to_double()
+      j = j + 1
+    }
+    let mut x = 0
+    while x < int_x0 {
+      tmp[row + x] = (acc * inv_win).to_float()
+      let add_x = clamp_i(x + radius + 1, 0, w - 1)
+      let rem_x = clamp_i(x - radius, 0, w - 1)
+      acc = acc + src[row + add_x].to_double() - src[row + rem_x].to_double()
+      x = x + 1
+    }
+    while x < int_x1 {
+      tmp[row + x] = (acc * inv_win).to_float()
+      acc = acc + src[row + x + radius + 1].to_double() - src[row + x - radius].to_double()
+      x = x + 1
+    }
+    while x < w {
+      tmp[row + x] = (acc * inv_win).to_float()
+      let add_x = clamp_i(x + radius + 1, 0, w - 1)
+      let rem_x = clamp_i(x - radius, 0, w - 1)
+      acc = acc + src[row + add_x].to_double() - src[row + rem_x].to_double()
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let mut dx0 = 0
+  while dx0 < w {
+    acc_row[dx0] = 0.0
+    dx0 = dx0 + 1
+  }
+  let mut j = -radius
+  while j <= radius {
+    let sy = clamp_i(j, 0, h - 1)
+    let srow = sy * w
+    let mut dx = 0
+    while dx < w {
+      acc_row[dx] = acc_row[dx] + tmp[srow + dx].to_double()
+      dx = dx + 1
+    }
+    j = j + 1
+  }
+  let mut y2 = 0
+  while y2 < h {
+    let drow = y2 * w
+    let add_y = clamp_i(y2 + radius + 1, 0, h - 1)
+    let rem_y = clamp_i(y2 - radius, 0, h - 1)
+    let arow = add_y * w
+    let rrow = rem_y * w
+    let mut dx = 0
+    while dx < w {
+      let cur = acc_row[dx]
+      out[drow + dx] = (cur * inv_win).to_float()
+      acc_row[dx] = cur + tmp[arow + dx].to_double() - tmp[rrow + dx].to_double()
+      dx = dx + 1
+    }
+    y2 = y2 + 1
+  }
+}
+
 pub fn box_blur_f32_full_into(
   src : FixedArray[Float],
   tmp : FixedArray[Float],
@@ -618,7 +762,7 @@ fn gaussian_blur_f32_3box(
   let rh = ry1 - ry0
   let rn = rw * rh
   // Extract compact ROI sub-buffer so 3-box passes never allocate 48 MB of full-canvas buffers.
-  let sub_a = FixedArray::make(rn, 0.0f)
+  let sub_a = Array::make(rn, 0.0f)
   let mut dy = 0
   while dy < rh {
     let srow = (ry0 + dy) * w + rx0
@@ -630,12 +774,12 @@ fn gaussian_blur_f32_3box(
     }
     dy = dy + 1
   }
-  let tmp = FixedArray::make(rn, 0.0f)
-  let sub_b = FixedArray::make(rn, 0.0f)
+  let tmp = Array::make(rn, 0.0f)
+  let sub_b = Array::make(rn, 0.0f)
   let acc_row = FixedArray::make(rw, 0.0)
-  box_blur_f32_inplace_into(sub_a, tmp, sub_b, rw, rh, r0, 0, 0, rw, rh, acc_row)
-  box_blur_f32_inplace_into(sub_b, tmp, sub_a, rw, rh, r1, 0, 0, rw, rh, acc_row)
-  box_blur_f32_inplace_into(sub_a, tmp, sub_b, rw, rh, r2, 0, 0, rw, rh, acc_row)
+  box_blur_arr_f32_full_into(sub_a, tmp, sub_b, rw, rh, r0, acc_row)
+  box_blur_arr_f32_full_into(sub_b, tmp, sub_a, rw, rh, r1, acc_row)
+  box_blur_arr_f32_full_into(sub_a, tmp, sub_b, rw, rh, r2, acc_row)
   let out = FixedArray::make(w * h, 0.0f)
   dy = 0
   while dy < rh {
@@ -702,6 +846,10 @@ fn upsample_bilinear_f32(
     fxs[dx] = fx.to_float()
     dx = dx + 1
   }
+  let mut hrow0 = FixedArray::make(dw, 0.0f)
+  let mut hrow1 = FixedArray::make(dw, 0.0f)
+  let mut cur_iy0 = -1
+  let mut cur_iy1 = -1
   let mut dy = 0
   while dy < dh {
     let sy = (dy.to_double() + 0.5) * sy_scale - 0.5
@@ -709,19 +857,44 @@ fn upsample_bilinear_f32(
     let iy1 = if iy0 + 1 < sh { iy0 + 1 } else { sh - 1 }
     let fy = (if sy < 0.0 { 0.0 } else if sy > (sh - 1).to_double() { 0.0 } else { sy - iy0.to_double() }).to_float()
     let wy0 = 1.0f - fy
-    let r0 = iy0 * sw
-    let r1 = iy1 * sw
-    let drow = dy * dw
-    let mut x = 0
-    while x < dw {
-      let ix0 = x0s[x]
-      let ix1 = x1s[x]
-      let fx = fxs[x]
-      let wx0 = 1.0f - fx
-      let top = src[r0 + ix0] * wx0 + src[r0 + ix1] * fx
-      let bot = src[r1 + ix0] * wx0 + src[r1 + ix1] * fx
-      out[drow + x] = top * wy0 + bot * fy
-      x = x + 1
+    if iy0 != cur_iy0 {
+      if iy0 == cur_iy1 {
+        let swap = hrow0
+        hrow0 = hrow1
+        hrow1 = swap
+        cur_iy0 = iy0
+        cur_iy1 = -1
+      } else {
+        let r0 = iy0 * sw
+        let mut x = 0
+        while x < dw {
+          let fx = fxs[x]
+          hrow0[x] = src[r0 + x0s[x]] * (1.0f - fx) + src[r0 + x1s[x]] * fx
+          x = x + 1
+        }
+        cur_iy0 = iy0
+      }
+    }
+    if iy1 == iy0 {
+      let drow = dy * dw
+      hrow0.blit_to(out, dw, 0, drow)
+    } else {
+      if iy1 != cur_iy1 {
+        let r1 = iy1 * sw
+        let mut x = 0
+        while x < dw {
+          let fx = fxs[x]
+          hrow1[x] = src[r1 + x0s[x]] * (1.0f - fx) + src[r1 + x1s[x]] * fx
+          x = x + 1
+        }
+        cur_iy1 = iy1
+      }
+      let drow = dy * dw
+      let mut x = 0
+      while x < dw {
+        out[drow + x] = hrow0[x] * wy0 + hrow1[x] * fy
+        x = x + 1
+      }
     }
     dy = dy + 1
   }

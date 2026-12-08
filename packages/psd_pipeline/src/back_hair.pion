@@ -384,117 +384,50 @@ pub fn integrate_clean_backhair(
       if cln_all.data[p] != b'\x00' { ca_v0.push(v0); ca_v1.push(v1); ca_v2.push(v2) }
       p = p + 1
     }
-    // Pack 0..255 float arrays to compact u16 fixed-point (scale 256 -> max err 0.002) and blur all 13 planes concurrently.
-    let f32_to_u16_str = fn(a : FixedArray[Float]) -> String {
-      let b = Bytes::new(n * 2)
-      let mut i = 0
-      while i < n {
-        let v = (a[i] * 256.0f + 0.5f).to_int()
-        let vc = if v < 0 { 0 } else if v > 65535 { 65535 } else { v }
-        b[i * 2] = (vc & 0xFF).to_byte()
-        b[i * 2 + 1] = ((vc >> 8) & 0xFF).to_byte()
-        i = i + 1
-      }
-      b.to_string()
-    }
-    let u16_str_to_f32 = fn(s : String) -> FixedArray[Float] {
-      let b = s.to_bytes()
-      let out = FixedArray::make(n, 0.0f)
-      let inv256 = 1.0f / 256.0f
-      let mut i = 0
-      while i < n {
-        let v = b[i * 2].to_int() | (b[i * 2 + 1].to_int() << 8)
-        out[i] = v.to_float() * inv256
-        i = i + 1
-      }
-      out
-    }
-    let mask_to_str = fn(m : cv::Mask) -> String {
-      let b = Bytes::new(n)
-      let mut i = 0
-      while i < n { b[i] = m.data[i]; i = i + 1 }
-      b.to_string()
-    }
+    let vis_f = FixedArray::make(n, 0.0f)
+    let cln_f = FixedArray::make(n, 0.0f)
     let lo0_v = FixedArray::make(n, 0.0f); let lc0_v = FixedArray::make(n, 0.0f)
     let lo1_v = FixedArray::make(n, 0.0f); let lc1_v = FixedArray::make(n, 0.0f)
     let lo2_v = FixedArray::make(n, 0.0f); let lc2_v = FixedArray::make(n, 0.0f)
     p = 0
     while p < n {
-      if vis_solid.data[p] != b'\x00' { lo0_v[p] = lo0[p]; lo1_v[p] = lo1[p]; lo2_v[p] = lo2[p] }
-      if cln_all.data[p] != b'\x00' { lc0_v[p] = lc0[p]; lc1_v[p] = lc1[p]; lc2_v[p] = lc2[p] }
+      if vis_solid.data[p] != b'\x00' { vis_f[p] = 1.0f; lo0_v[p] = lo0[p]; lo1_v[p] = lo1[p]; lo2_v[p] = lo2[p] }
+      if cln_all.data[p] != b'\x00' { cln_f[p] = 1.0f; lc0_v[p] = lc0[p]; lc1_v[p] = lc1[p]; lc2_v[p] = lc2[p] }
       p = p + 1
     }
-    let vis_s = mask_to_str(vis_solid)
-    let cln_s = mask_to_str(cln_all)
-    let lo0_s = f32_to_u16_str(lo0_v); let lo1_s = f32_to_u16_str(lo1_v); let lo2_s = f32_to_u16_str(lo2_v)
-    let lc0_s = f32_to_u16_str(lc0_v); let lc1_s = f32_to_u16_str(lc1_v); let lc2_s = f32_to_u16_str(lc2_v)
-    let bh_jobs : Array[(Int, Bool, String, Double)] = [
-      (0, true, vis_s, 82.0), (1, true, vis_s, 26.0),
-      (2, true, cln_s, 24.0), (3, true, cln_s, 16.0),
-      (4, false, lo0_s, 82.0), (5, false, lo0_s, 26.0), (6, false, lc0_s, 24.0),
-      (7, false, lo1_s, 82.0), (8, false, lo1_s, 26.0), (9, false, lc1_s, 16.0),
-      (10, false, lo2_s, 82.0), (11, false, lo2_s, 26.0), (12, false, lc2_s, 16.0),
+    let vis_imm = vis_f.to_imm()
+    let cln_imm = cln_f.to_imm()
+    let lo0_imm = lo0_v.to_imm(); let lo1_imm = lo1_v.to_imm(); let lo2_imm = lo2_v.to_imm()
+    let lc0_imm = lc0_v.to_imm(); let lc1_imm = lc1_v.to_imm(); let lc2_imm = lc2_v.to_imm()
+    let bh_jobs : Array[(Int, ImmArray[Float], Double)] = [
+      (0, vis_imm, 82.0), (1, vis_imm, 26.0),
+      (2, cln_imm, 24.0), (3, cln_imm, 16.0),
+      (4, lo0_imm, 82.0), (5, lo0_imm, 26.0), (6, lc0_imm, 24.0),
+      (7, lo1_imm, 82.0), (8, lo1_imm, 26.0), (9, lc1_imm, 16.0),
+      (10, lo2_imm, 82.0), (11, lo2_imm, 26.0), (12, lc2_imm, 16.0),
     ]
-    let bh_ch : Channel[(Int, String)] = Channel::new(13)
+    let bh_ch : Channel[(Int, ImmArray[Float])] = Channel::new(13)
     let dist_occ = cv::edt(fg_occ)
     scope(world, fn(s : Scope) -> Unit {
       let mut ji = 0
       while ji < bh_jobs.length() {
-        let (jid, is_mask, payload, sig) = bh_jobs[ji]
+        let (jid, src_imm, sig) = bh_jobs[ji]
         spawn(s, fn() -> Unit {
-          let src_f = if is_mask {
-            let b = payload.to_bytes()
-            let a = FixedArray::make(n, 0.0f)
-            let mut i = 0
-            while i < n { if b[i] != b'\x00' { a[i] = 1.0f }; i = i + 1 }
-            a
-          } else {
-            let b = payload.to_bytes()
-            let a = FixedArray::make(n, 0.0f)
-            let inv256 = 1.0f / 256.0f
-            let mut i = 0
-            while i < n {
-              a[i] = (b[i * 2].to_int() | (b[i * 2 + 1].to_int() << 8)).to_float() * inv256
-              i = i + 1
-            }
-            a
-          }
-          let bl = cv::gaussian_blur_f32(src_f, w, h, sig)
-          let scale_out = if is_mask { 65535.0f } else { 256.0f }
-          let ob = Bytes::new(n * 2)
+          let src_f = FixedArray::make(n, 0.0f)
           let mut i = 0
-          while i < n {
-            let v = (bl[i] * scale_out + 0.5f).to_int()
-            let vc = if v < 0 { 0 } else if v > 65535 { 65535 } else { v }
-            ob[i * 2] = (vc & 0xFF).to_byte()
-            ob[i * 2 + 1] = ((vc >> 8) & 0xFF).to_byte()
-            i = i + 1
-          }
-          let _ = bh_ch.send((jid, ob.to_string()))
+          while i < n { src_f[i] = src_imm[i]; i = i + 1 }
+          let bl = cv::gaussian_blur_f32(src_f, w, h, sig)
+          let _ = bh_ch.send((jid, bl.to_imm()))
         })
         ji = ji + 1
       }
     })
     bh_ch.close()
-    let outs = FixedArray::make(13, FixedArray::make(0, 0.0f))
+    let outs = FixedArray::make(13, FixedArray::make(0, 0.0f).to_imm())
     let mut bdone = false
     while !bdone {
       match bh_ch.recv() {
-        Some((jid, s)) => {
-          if jid < 4 {
-            let b = s.to_bytes()
-            let a = FixedArray::make(n, 0.0f)
-            let inv_m = 1.0f / 65535.0f
-            let mut i = 0
-            while i < n {
-              a[i] = (b[i * 2].to_int() | (b[i * 2 + 1].to_int() << 8)).to_float() * inv_m
-              i = i + 1
-            }
-            outs[jid] = a
-          } else {
-            outs[jid] = u16_str_to_f32(s)
-          }
-        }
+        Some((jid, arr)) => { outs[jid] = arr }
         None => bdone = true
       }
     }
@@ -502,13 +435,13 @@ pub fn integrate_clean_backhair(
     let raw_cln_l = outs[2]; let raw_cln_ab = outs[3]
     let apply_harm = fn(
       lc : FixedArray[Float],
-      bc : FixedArray[Float],
-      bl : FixedArray[Float],
-      bcl : FixedArray[Float],
+      bc : ImmArray[Float],
+      bl : ImmArray[Float],
+      bcl : ImmArray[Float],
       mo : Double,
       mc : Double,
       lf_rep : Double,
-      raw_c : FixedArray[Float],
+      raw_c : ImmArray[Float],
     ) -> Unit {
       let mut i = 0
       while i < n {

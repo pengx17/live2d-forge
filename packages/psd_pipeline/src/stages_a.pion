@@ -226,11 +226,11 @@ pub fn sha256_file_hex(world : World, path : String) -> Option[String] {
 val struct HeadPartDone {
   idx : Int
   has_img : Bool
-  rgba : String
+  rgba : ImmBytes
 }
 
 fn decode_head_part_raw(
-  raw_s : String,
+  raw_b : ImmBytes,
   w : Int,
   h : Int,
   hx0 : Int,
@@ -239,8 +239,8 @@ fn decode_head_part_raw(
   hy1 : Int,
   bleed : Bool,
   min_px : Int,
-) -> Option[String] {
-  let raw = match codec::decode_image(raw_s.to_bytes()) {
+) -> Option[ImmBytes] {
+  let raw = match codec::decode_image(raw_b.to_bytes()) {
     Ok(v) => v
     Err(_) => return None
   }
@@ -302,7 +302,7 @@ fn decode_head_part_raw(
   canvas.blit_at(sub, hx0, hy0)
   if opaque_count(canvas, 15) < min_px { return None }
   let res = if bleed { clean_fringe_bleed(canvas, 6, 220) } else { canvas }
-  Some(res.to_bytes().to_string())
+  Some(res.to_imm_bytes())
 }
 
 fn load_depth_f32(world : World, path : String, w : Int, h : Int) -> Option[FixedArray[Float]] {
@@ -526,7 +526,7 @@ fn alpha_over_rgba_weighted(
 
 val struct Stage1RawJob {
   key : String
-  raw : String
+  raw : ImmBytes
   do_bleed : Bool
 }
 
@@ -534,16 +534,16 @@ val struct Stage1Done {
   key : String
   w : Int
   h : Int
-  rgba : String
+  rgba : ImmBytes
 }
 
 fn decode_stage1_raw(
-  raw_s : String,
+  raw_b : ImmBytes,
   w : Int,
   h : Int,
   do_bleed : Bool,
-) -> String {
-  match codec::decode_image(raw_s.to_bytes()) {
+) -> ImmBytes {
+  match codec::decode_image(raw_b.to_bytes()) {
     Ok(im) => {
       let sized = if im.width != w || im.height != h { cv::resize_lanczos(im, w, h) } else { im }
       let arr = strip_corner_artifacts(sized, 36, 250)
@@ -554,9 +554,9 @@ fn decode_stage1_raw(
       } else {
         arr
       }
-      cleaned.to_bytes().to_string()
+      cleaned.to_imm_bytes()
     }
-    Err(_) => Bytes::new(w * h * 4).to_string()
+    Err(_) => Bytes::new(w * h * 4).take_imm()
   }
 }
 
@@ -635,7 +635,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
     let p = st_dir + "/" + fname + ".png"
     if fs_exists(world, p) {
       match fs_read_bytes(world, p) {
-        Ok(raw) => jobs.push(Stage1RawJob::{ key: key, raw: raw.to_string(), do_bleed: do_bleed })
+        Ok(raw) => jobs.push(Stage1RawJob::{ key: key, raw: raw.take_imm(), do_bleed: do_bleed })
         Err(_) => set_layer(st, key, codec::Image::new(w, h))
       }
     } else {
@@ -644,17 +644,17 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
     gi = gi + 1
   }
   // Also decode open_mouth / back_hair_clean / back_cape_clean JPEGs concurrently inside Stage 1's scope.
-  let extra_jobs : Array[(String, String)] = []
+  let extra_jobs : Array[(String, ImmBytes)] = []
   if st.cfg.open_mouth_png.length() > 0 && fs_exists(world, st.cfg.open_mouth_png) {
     match fs_read_bytes(world, st.cfg.open_mouth_png) {
-      Ok(raw) => extra_jobs.push(("__open_mouth__", raw.to_string()))
+      Ok(raw) => extra_jobs.push(("__open_mouth__", raw.take_imm()))
       Err(_) => ()
     }
   }
   match st.cfg.back_hair_clean_png {
     Some(p) => if fs_exists(world, p) {
       match fs_read_bytes(world, p) {
-        Ok(raw) => extra_jobs.push(("__bh_clean__", raw.to_string()))
+        Ok(raw) => extra_jobs.push(("__bh_clean__", raw.take_imm()))
         Err(_) => ()
       }
     }
@@ -663,7 +663,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
   match st.cfg.back_cape_clean_png {
     Some(p) => if fs_exists(world, p) {
       match fs_read_bytes(world, p) {
-        Ok(raw) => extra_jobs.push(("__bc_clean__", raw.to_string()))
+        Ok(raw) => extra_jobs.push(("__bc_clean__", raw.take_imm()))
         Err(_) => ()
       }
     }
@@ -679,7 +679,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
     let (dk, dp) = depth_specs[di]
     if fs_exists(world, dp) {
       match fs_read_bytes(world, dp) {
-        Ok(raw) => extra_jobs.push((dk, raw.to_string()))
+        Ok(raw) => extra_jobs.push((dk, raw.take_imm()))
         Err(_) => ()
       }
     }
@@ -697,8 +697,8 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
         let jraw = job.raw
         let jbleed = job.do_bleed
         spawn(s, fn() -> Unit {
-          let out_s = decode_stage1_raw(jraw, w, h, jbleed)
-          let _ = ch.send(Stage1Done::{ key: jkey, w: w, h: h, rgba: out_s })
+          let out_imm = decode_stage1_raw(jraw, w, h, jbleed)
+          let _ = ch.send(Stage1Done::{ key: jkey, w: w, h: h, rgba: out_imm })
         })
         ji = ji + 1
       }
@@ -711,7 +711,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
               let sized = if im.width != w || im.height != h {
                 if ekey.starts_with("__depth_") { cv::resize_bilinear_rgba(im, w, h) } else { cv::resize_lanczos(im, w, h) }
               } else { im }
-              let _ = ch.send(Stage1Done::{ key: ekey, w: w, h: h, rgba: sized.to_bytes().to_string() })
+              let _ = ch.send(Stage1Done::{ key: ekey, w: w, h: h, rgba: sized.to_imm_bytes() })
             }
             Err(_) => ()
           }
@@ -736,7 +736,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
     while !done {
       match ch.recv() {
         Some(res) => {
-          match codec::Image::from_bytes(res.w, res.h, res.rgba.to_bytes()) {
+          match codec::Image::from_imm_bytes(res.w, res.h, res.rgba) {
             Ok(im) => {
               if res.key == "__open_mouth__" { st.open_mouth_img = Some(im) }
               else if res.key == "__bh_clean__" { st.back_hair_clean_img = Some(im) }
@@ -788,14 +788,14 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
         ("mouth", "mouth_raw", false, 15),
       ]
       // Read raw bytes of all 9 head parts on main thread, then decode + Lanczos + strip + bleed in parallel.
-      let head_raws : Array[(Int, String, Bool, Int)] = []
+      let head_raws : Array[(Int, ImmBytes, Bool, Int)] = []
       let mut hi = 0
       while hi < head_specs.length() {
         let (lname, _, do_bleed, mpx) = head_specs[hi]
         let hp = hdir + "/" + lname + ".png"
         if fs_exists(world, hp) {
           match fs_read_bytes(world, hp) {
-            Ok(rb) => head_raws.push((hi, rb.to_string(), do_bleed, mpx))
+            Ok(rb) => head_raws.push((hi, rb.take_imm(), do_bleed, mpx))
             Err(_) => ()
           }
         }
@@ -807,11 +807,11 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
         scope(world, fn(s : Scope) -> Unit {
           let mut j = 0
           while j < head_raws.length() {
-            let (hidx, raw_s, bleed_f, mpx_f) = head_raws[j]
+            let (hidx, raw_b, bleed_f, mpx_f) = head_raws[j]
             spawn(s, fn() -> Unit {
-              match decode_head_part_raw(raw_s, w, h, hx0, hy0, hx1, hy1, bleed_f, mpx_f) {
-                Some(rgba_s) => { let _ = hch.send(HeadPartDone::{ idx: hidx, has_img: true, rgba: rgba_s }) }
-                None => { let _ = hch.send(HeadPartDone::{ idx: hidx, has_img: false, rgba: "" }) }
+              match decode_head_part_raw(raw_b, w, h, hx0, hy0, hx1, hy1, bleed_f, mpx_f) {
+                Some(rgba_imm) => { let _ = hch.send(HeadPartDone::{ idx: hidx, has_img: true, rgba: rgba_imm }) }
+                None => { let _ = hch.send(HeadPartDone::{ idx: hidx, has_img: false, rgba: ImmBytes::new() }) }
               }
             })
             j = j + 1
@@ -823,7 +823,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
           match hch.recv() {
             Some(hr) => {
               if hr.has_img {
-                match codec::Image::from_bytes(w, h, hr.rgba.to_bytes()) {
+                match codec::Image::from_imm_bytes(w, h, hr.rgba) {
                   Ok(im) => head_imgs[hr.idx] = Some(im)
                   Err(_) => ()
                 }
@@ -1311,14 +1311,14 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
           ("coat_front.png", "coat_front"),
           ("hair_tassel_pendant.png", "hair_tassel_pendant"),
         ]
-        let sp_jobs : Array[(String, String)] = []
+        let sp_jobs : Array[(String, ImmBytes)] = []
         let mut mi = 0
         while mi < sp_map.length() {
           let (fnm, key) = sp_map[mi]
           let fp = spdir + "/" + fnm
           if fs_exists(world, fp) {
             match fs_read_bytes(world, fp) {
-              Ok(raw) => sp_jobs.push((key, raw.to_string()))
+              Ok(raw) => sp_jobs.push((key, raw.take_imm()))
               Err(_) => ()
             }
           }
@@ -1330,8 +1330,8 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
         if has_arms {
           match (fs_read_bytes(world, al_p), fs_read_bytes(world, ar_p)) {
             (Ok(ra), Ok(rb)) => {
-              sp_jobs.push(("arm_L", ra.to_string()))
-              sp_jobs.push(("arm_R", rb.to_string()))
+              sp_jobs.push(("arm_L", ra.take_imm()))
+              sp_jobs.push(("arm_R", rb.take_imm()))
               set_layer(st, "handwear", codec::Image::new(w, h))
             }
             _ => ()
@@ -1348,7 +1348,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
                   Ok(im) => {
                     let sized = if im.width != w || im.height != h { cv::resize_lanczos(im, w, h) } else { im }
                     let cl = strip_corner_artifacts(sized, 36, 250)
-                    let _ = sp_ch.send(Stage1Done::{ key: jkey, w: w, h: h, rgba: cl.to_bytes().to_string() })
+                    let _ = sp_ch.send(Stage1Done::{ key: jkey, w: w, h: h, rgba: cl.to_imm_bytes() })
                   }
                   Err(_) => ()
                 }
@@ -1360,7 +1360,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
           let mut sdone = false
           while !sdone {
             match sp_ch.recv() {
-              Some(res) => match codec::Image::from_bytes(res.w, res.h, res.rgba.to_bytes()) {
+              Some(res) => match codec::Image::from_imm_bytes(res.w, res.h, res.rgba) {
                 Ok(im) => set_layer(st, res.key, im)
                 Err(_) => ()
               }

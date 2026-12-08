@@ -1478,13 +1478,9 @@ pub fn run_layer_integrity(
   cid : String,
   psd_path : String,
 ) -> Result[json::Json, String] {
-  let raw = match fs_read_bytes(world, psd_path) {
+  let doc = match codec::read_psd_parallel(world, psd_path) {
     Ok(v) => v
-    Err(e) => return Err("read PSD failed (" + psd_path + "): " + e)
-  }
-  let doc = match codec::decode_psd_parallel(world, raw) {
-    Ok(v) => v
-    Err(e) => return Err("decode PSD failed: " + e)
+    Err(e) => return Err("decode PSD failed (" + psd_path + "): " + e)
   }
   preload_verify_refs(world, ctx, cid, doc.width, doc.height)
   let run_ctx = clone_ctx_cow(ctx, ctx.layers_1k.keys())

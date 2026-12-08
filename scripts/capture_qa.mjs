@@ -360,6 +360,36 @@ async function runPhysics(baseUrl, chars, outJson) {
       if (peakRight >= -1.5 || spreadSum <= 0.02) charErrs.push(`Law5 drag=${peakRight.toFixed(2)} spread=${spreadSum.toFixed(3)}`);
       if (maxHzDevPct > 5.0) charErrs.push(`Law6 dt dev ${maxHzDevPct.toFixed(2)}%`);
 
+      // Law 7 (K2D live engine): topwear sleeve-to-arm seam continuity & anchored akimbo hand stability
+      let k2dSeam = null;
+      await cdp.send("Page.navigate", { url: `${baseUrl}/?char=${cid}` });
+      await cdp.waitFor(`window.__loadedCharId === ${JSON.stringify(cid)} && Boolean(window.__k2d)`);
+      k2dSeam = await cdp.evalJs(`(() => {
+        const k = window.__k2d;
+        if (!k || !k.getSleeveSeamDiagnostics) return null;
+        k.reset();
+        let maxGap = 0, maxAnchoredDrift = 0, maxShoulderDrift = 0;
+        for (let f = 0; f < 45; f++) {
+          const drag = f < 20 ? 1.0 : -0.6;
+          k.stepExternal(1/60, f * (1000/60), {
+            immediate: true, idle: true, yaw: 18 * drag, bodyX: 0.7 * drag, roll: 8 * drag,
+            limbDrive: { active: true, breathRaw: 0.9, dragNormX: drag, bodyX: 7 * drag, bodyZ: 6 * drag, outYaw: 18 * drag, isJelly: true, jellySqVel: 0.35 * drag, jellyBend: 0.2 * drag, tapW: f < 15 ? 0.9 : 0, tapSide: 1 },
+          }, false);
+          for (const d of k.getSleeveSeamDiagnostics()) {
+            if (d.hasSleeveExit && d.maxSleeveGapPx > maxGap) maxGap = d.maxSleeveGapPx;
+            if (d.shoulderTorsoDriftPx > maxShoulderDrift) maxShoulderDrift = d.shoulderTorsoDriftPx;
+            if (d.handAnchored && d.handDriftPx > maxAnchoredDrift) maxAnchoredDrift = d.handDriftPx;
+          }
+        }
+        k.reset();
+        return { maxGapPx: +maxGap.toFixed(2), maxShoulderDriftPx: +maxShoulderDrift.toFixed(2), maxAnchoredDriftPx: +maxAnchoredDrift.toFixed(2) };
+      })()`);
+      if (k2dSeam) {
+        if (k2dSeam.maxGapPx > 2.5) charErrs.push(`K2D sleeve-arm gap ${k2dSeam.maxGapPx}px > 2.5px`);
+        if (k2dSeam.maxShoulderDriftPx > 2.5) charErrs.push(`K2D shoulder-torso drift ${k2dSeam.maxShoulderDriftPx}px > 2.5px`);
+        if (k2dSeam.maxAnchoredDriftPx > 20.0) charErrs.push(`K2D anchored hand drift ${k2dSeam.maxAnchoredDriftPx}px > 20px`);
+      }
+
       report[cid] = {
         ok: charErrs.length === 0,
         law1_root_drift_px: res.maxRootDrift,
@@ -371,9 +401,12 @@ async function runPhysics(baseUrl, chars, outJson) {
         law5_drag_deg: +peakRight.toFixed(2),
         law5_breeze_spread_deg: +spreadSum.toFixed(3),
         law6_dt_dev_pct: +maxHzDevPct.toFixed(2),
+        law7_k2d_sleeve_gap_px: k2dSeam ? k2dSeam.maxGapPx : null,
+        law7_k2d_shoulder_drift_px: k2dSeam ? k2dSeam.maxShoulderDriftPx : null,
+        law7_k2d_anchored_hand_drift_px: k2dSeam ? k2dSeam.maxAnchoredDriftPx : null,
         errors: charErrs,
       };
-      console.log(`[physics-laws] ${cid}: ${charErrs.length === 0 ? "PASS (6/6)" : "FAIL (" + charErrs.join("; ") + ")"}`);
+      console.log(`[physics-laws] ${cid}: ${charErrs.length === 0 ? "PASS (7/7)" : "FAIL (" + charErrs.join("; ") + ")"}`);
       if (charErrs.length) errors.push(`${cid}: ${charErrs.join("; ")}`);
     }
   } finally {
@@ -426,6 +459,161 @@ async function runCapture(baseUrl, chars, outDir) {
   return 0;
 }
 
+async function runEnAudit(baseUrl, outDir) {
+  const { cdp, close } = await launchCdp(1280, 900, 2);
+  const errors = [];
+  const evalFn = async (expr) => {
+    const r = await cdp.send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
+    return r.result ? r.result.value : null;
+  };
+  const waitFor = async (expr, ms = 15000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      if (await evalFn(expr)) return true;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    return false;
+  };
+  try {
+    // 1. Audit intro page (?lang=en) DOM text, title, alt, aria-label, and all Section 5 tabs
+    await cdp.send("Page.navigate", { url: `${baseUrl}/?lang=en` });
+    await waitFor(`document.readyState === "complete" && document.documentElement.lang === "en" && document.querySelectorAll("#tabs .tabbtn").length >= 6`);
+    await new Promise((r) => setTimeout(r, 1200));
+    const introAudit = await evalFn(`(() => {
+      const cjk = /[\\u4e00-\\u9fff]/;
+      const leaks = [];
+      const checkText = (ctx, s) => {
+        if (!s) return;
+        const t = String(s).trim();
+        if (!t || t === "中文") return;
+        if (cjk.test(t)) leaks.push(ctx + ": " + t.slice(0, 90));
+      };
+      checkText("title", document.title);
+      const walk = (root) => {
+        const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let n;
+        while ((n = w.nextNode())) {
+          const p = n.parentElement;
+          if (!p || p.tagName === "SCRIPT" || p.tagName === "STYLE") continue;
+          if (p.id === "langBtn" || p.id === "btn-lang") continue;
+          const cs = getComputedStyle(p);
+          if (cs.display === "none" || cs.visibility === "hidden") continue;
+          checkText(p.tagName + (p.id ? "#" + p.id : ""), n.nodeValue);
+        }
+        for (const el of root.querySelectorAll("[alt],[aria-label],[placeholder],[title]")) {
+          if (el.id === "langBtn" || el.id === "btn-lang") continue;
+          for (const attr of ["alt", "aria-label", "placeholder", "title"]) {
+            checkText(el.tagName + "[" + attr + "]", el.getAttribute(attr));
+          }
+        }
+      };
+      walk(document.body);
+      for (const btn of document.querySelectorAll("#tabs .tabbtn")) {
+        btn.click();
+        walk(document.querySelector("#tabs"));
+      }
+      const firstTab = document.querySelector("#tabs .tabbtn");
+      if (firstTab) firstTab.click();
+      return { lang: document.documentElement.lang, leaks: [...new Set(leaks)] };
+    })()`);
+    console.log(`[en-audit] intro page: ${introAudit.leaks.length === 0 ? "PASS (0 leaks)" : "FAIL (" + introAudit.leaks.length + " leaks)"}`);
+    for (const l of introAudit.leaks) errors.push(`intro: ${l}`);
+
+    // 2. Audit embedded stage overlay canvas fillText across ALL 6 modes (?embed=1&lang=en)
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => {
+        window.__drawnTexts = [];
+        const orig = CanvasRenderingContext2D.prototype.fillText;
+        CanvasRenderingContext2D.prototype.fillText = function(t, x, y, m) {
+          if (typeof t === "string" && t.trim()) window.__drawnTexts.push(t.trim());
+          return orig.apply(this, arguments);
+        };
+      })();`,
+    });
+    await cdp.send("Page.navigate", { url: `${baseUrl}/stage/index.html?char=r1999_malachite&embed=1&mode=hair&lang=en` });
+    await waitFor(`window.__loadedCharId === "r1999_malachite" && Boolean(window.__k2d)`, 20000);
+    const canvasLeaks = [];
+    const seenOverlay = new Set();
+    for (const m of ["hair", "body", "bust", "persp", "chin", "acc"]) {
+      await evalFn(`(() => {
+        window.__drawnTexts = [];
+        window.postMessage({ type: "p2l_embed_lang", lang: "en" }, "*");
+        window.postMessage({ type: "p2l_embed_overlay", on: true }, "*");
+        window.postMessage({ type: "p2l_embed_mode", mode: "${m}", style: "jelly" }, "*");
+      })()`);
+      await new Promise((r) => setTimeout(r, 250));
+      const drawn = await evalFn(`Array.from(new Set(window.__drawnTexts || []))`);
+      for (const s of drawn) {
+        seenOverlay.add(`${m}: ${s}`);
+        if (/[\u4e00-\u9fff]/.test(s)) canvasLeaks.push(`embed[${m}] canvas: ${s}`);
+      }
+      if (outDir && (m === "hair" || m === "bust")) {
+        fs.mkdirSync(outDir, { recursive: true });
+        const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(outDir, `en_embed_${m}.png`), Buffer.from(shot.data, "base64"));
+      }
+    }
+    console.log(`[en-audit] embed overlay (6 modes, ${seenOverlay.size} labels): ${canvasLeaks.length === 0 ? "PASS (0 leaks)" : "FAIL (" + canvasLeaks.length + " leaks)"}`);
+    for (const l of canvasLeaks) errors.push(l);
+
+    // 3. Audit standalone stage UI (?lang=en) including More drawer, Live drawer, options, and debug overlay
+    await cdp.send("Page.navigate", { url: `${baseUrl}/stage/index.html?char=r1999_malachite&lang=en&debug=1` });
+    await waitFor(`window.__loadedCharId === "r1999_malachite" && Boolean(window.__k2d)`, 20000);
+    await new Promise((r) => setTimeout(r, 300));
+    const stageAudit = await evalFn(`(() => {
+      const cjk = /[\\u4e00-\\u9fff]/;
+      const leaks = [];
+      const checkText = (ctx, s) => {
+        if (!s) return;
+        const t = String(s).trim();
+        if (!t || t === "中文") return;
+        if (cjk.test(t)) leaks.push(ctx + ": " + t.slice(0, 90));
+      };
+      document.getElementById("more-drawer")?.classList.add("open");
+      document.getElementById("live-drawer")?.classList.add("open");
+      checkText("title", document.title);
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = w.nextNode())) {
+        const p = n.parentElement;
+        if (!p || p.tagName === "SCRIPT" || p.tagName === "STYLE") continue;
+        if (p.id === "btn-lang") continue;
+        checkText(p.tagName + (p.id ? "#" + p.id : ""), n.nodeValue);
+      }
+      for (const el of document.querySelectorAll("[placeholder],[title],[aria-label]")) {
+        if (el.id === "btn-lang") continue;
+        for (const attr of ["placeholder", "title", "aria-label"]) {
+          checkText(el.tagName + "[" + attr + "]", el.getAttribute(attr));
+        }
+      }
+      for (const s of new Set(window.__drawnTexts || [])) {
+        checkText("stage-canvas", s);
+      }
+      return { lang: document.documentElement.lang, leaks: [...new Set(leaks)] };
+    })()`);
+    if (outDir) {
+      await evalFn(`(() => {
+        document.getElementById("live-drawer")?.classList.remove("open");
+        document.getElementById("more-drawer")?.classList.add("open");
+      })()`);
+      await new Promise((r) => setTimeout(r, 150));
+      fs.mkdirSync(outDir, { recursive: true });
+      const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+      fs.writeFileSync(path.join(outDir, "en_stage_full.png"), Buffer.from(shot.data, "base64"));
+    }
+    console.log(`[en-audit] standalone stage: ${stageAudit.leaks.length === 0 ? "PASS (0 leaks)" : "FAIL (" + stageAudit.leaks.length + " leaks)"}`);
+    for (const l of stageAudit.leaks) errors.push(`stage: ${l}`);
+  } finally {
+    close();
+  }
+  if (errors.length) {
+    for (const e of errors) console.error("  EN LEAK:", e);
+    return 1;
+  }
+  return 0;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const mode = args[0];
@@ -442,13 +630,15 @@ async function main() {
       while (i + 1 < args.length && !args[i + 1].startsWith("--")) chars.push(args[++i]);
     } else chars.push(a);
   }
-  if (!mode || !chars.length) {
-    console.error("Usage: node scripts/capture_qa.mjs <physics|capture> --url <url> --chars <c1> [c2...]");
+  if (!mode || (mode !== "en-audit" && !chars.length)) {
+    console.error("Usage: node scripts/capture_qa.mjs <physics|capture|en-audit> --url <url> [--chars <c1> ...]");
     process.exit(1);
   }
   const rc = mode === "physics"
     ? await runPhysics(url, chars, outJson)
-    : await runCapture(url, chars, outDir);
+    : mode === "en-audit"
+      ? await runEnAudit(url, outDir)
+      : await runCapture(url, chars, outDir);
   process.exit(rc);
 }
 

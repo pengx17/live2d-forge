@@ -240,7 +240,7 @@ val struct PreloadImgRes {
   name : String
   w : Int
   h : Int
-  rgba : String
+  rgba : ImmBytes
 }
 
 pub fn preload_verify_refs(
@@ -254,7 +254,7 @@ pub fn preload_verify_refs(
   let k_orig_1k = cid + ":1024x1024"
   let need_orig = !ctx.orig_cache.contains(k_orig_2k)
 
-  let mut orig_raw_s = ""
+  let mut orig_raw = ImmBytes::new()
   let mut has_orig = false
   if need_orig {
     let rel = match ctx.chars.get(cid) {
@@ -264,13 +264,13 @@ pub fn preload_verify_refs(
     let p = ctx.root + "/" + rel
     if fs_exists(world, p) {
       match fs_read_bytes(world, p) {
-        Ok(b) => { orig_raw_s = b.to_string(); has_orig = true }
+        Ok(b) => { orig_raw = b.take_imm(); has_orig = true }
         Err(_) => ()
       }
     }
   }
   let raw_names = ["topwear", "neck", "headwear", "handwear", "objects"]
-  let raw_jobs : Array[(String, String)] = []
+  let raw_jobs : Array[(String, ImmBytes)] = []
   match ctx.chars.get(cid) {
     Some(c) => {
       if c.seethrough_dir.length() > 0 {
@@ -282,7 +282,7 @@ pub fn preload_verify_refs(
             let p = ctx.root + "/" + c.seethrough_dir + "/" + rnm + ".png"
             if fs_exists(world, p) {
               match fs_read_bytes(world, p) {
-                Ok(b) => raw_jobs.push((rnm, b.to_string()))
+                Ok(b) => raw_jobs.push((rnm, b.take_imm()))
                 Err(_) => ctx.raw_cache.set(rk, None)
               }
             } else {
@@ -296,7 +296,7 @@ pub fn preload_verify_refs(
     None => ()
   }
   let mut has_hface = false
-  let mut hface_raw_s = ""
+  let mut hface_raw = ImmBytes::new()
   let mut hf_w = 0
   let mut hf_h = 0
   let k_hface = cid + ":__head_face__:" + w.to_string() + "x" + h.to_string()
@@ -318,7 +318,7 @@ pub fn preload_verify_refs(
                   let hy1 = (ba[3].as_f64().unwrap_or(0.0) * sc).round().to_int()
                   if hx1 > hx0 && hy1 > hy0 {
                     has_hface = true
-                    hface_raw_s = fb.to_string()
+                    hface_raw = fb.take_imm()
                     hf_w = hx1 - hx0
                     hf_h = hy1 - hy0
                   }
@@ -339,28 +339,28 @@ pub fn preload_verify_refs(
   let ch : Channel[PreloadImgRes] = Channel::new(raw_jobs.length() + 5)
   scope(world, fn(s : Scope) -> Unit {
     if has_orig {
-      let os = orig_raw_s
+      let os = orig_raw
       spawn(s, fn() -> Unit {
         match codec::decode_image(os.to_bytes()) {
           Ok(im) => {
             if im.width == 1024 && im.height == 1024 {
-              let _ = ch.send(PreloadImgRes::{ kind: 1, name: "", w: 1024, h: 1024, rgba: im.to_bytes().to_string() })
+              let _ = ch.send(PreloadImgRes::{ kind: 1, name: "", w: 1024, h: 1024, rgba: im.to_imm_bytes() })
             }
             let up = if im.width == w && im.height == h { im } else { cv::resize_lanczos(im, w, h) }
-            let _ = ch.send(PreloadImgRes::{ kind: 0, name: "", w: w, h: h, rgba: up.to_bytes().to_string() })
+            let _ = ch.send(PreloadImgRes::{ kind: 0, name: "", w: w, h: h, rgba: up.to_imm_bytes() })
           }
           Err(_) => ()
         }
       })
     }
     if has_hface {
-      let hfs = hface_raw_s
+      let hfs = hface_raw
       let tw = hf_w; let th = hf_h
       spawn(s, fn() -> Unit {
         match codec::decode_image(hfs.to_bytes()) {
           Ok(im) => {
             let rs = cv::resize_lanczos(im, tw, th)
-            let _ = ch.send(PreloadImgRes::{ kind: 2, name: "__head_face__", w: tw, h: th, rgba: rs.to_bytes().to_string() })
+            let _ = ch.send(PreloadImgRes::{ kind: 2, name: "__head_face__", w: tw, h: th, rgba: rs.to_imm_bytes() })
           }
           Err(_) => ()
         }
@@ -368,12 +368,12 @@ pub fn preload_verify_refs(
     }
     let mut ji = 0
     while ji < raw_jobs.length() {
-      let (rnm, raw_s) = raw_jobs[ji]
+      let (rnm, raw_b) = raw_jobs[ji]
       spawn(s, fn() -> Unit {
-        match codec::decode_image(raw_s.to_bytes()) {
+        match codec::decode_image(raw_b.to_bytes()) {
           Ok(im) => {
             let up = if im.width == w && im.height == h { im } else { cv::resize_lanczos(im, w, h) }
-            let _ = ch.send(PreloadImgRes::{ kind: 2, name: rnm, w: w, h: h, rgba: up.to_bytes().to_string() })
+            let _ = ch.send(PreloadImgRes::{ kind: 2, name: rnm, w: w, h: h, rgba: up.to_imm_bytes() })
           }
           Err(_) => ()
         }
@@ -386,7 +386,7 @@ pub fn preload_verify_refs(
   while !done {
     match ch.recv() {
       Some(r) => {
-        match codec::Image::from_bytes(r.w, r.h, r.rgba.to_bytes()) {
+        match codec::Image::from_imm_bytes(r.w, r.h, r.rgba) {
           Ok(im) => {
             if r.kind == 0 { ctx.orig_cache.set(k_orig_2k, Some(im)) }
             else if r.kind == 1 { ctx.orig_cache.set(k_orig_1k, Some(im)) }

@@ -590,7 +590,7 @@ val struct PreloadHrRes {
   y : Int
   w : Int
   h : Int
-  rgba : String
+  rgba : ImmBytes
 }
 
 pub fn preload_pack_ctx_parallel(world : World, st : BuildState, ctx : PackCtx) -> Unit {
@@ -600,14 +600,14 @@ pub fn preload_pack_ctx_parallel(world : World, st : BuildState, ctx : PackCtx) 
   let out_scale = ctx.out_scale
   let orig_w = st.orig.width
   let orig_h = st.orig.height
-  let orig_s = st.orig.to_bytes().to_string()
+  let orig_imm = st.orig.to_imm_bytes()
 
-  let hr_jobs : Array[(String, String, Bool, Int, Int, Int, Int, Int, Int, Int, Int)] = []
+  let hr_jobs : Array[(String, ImmBytes, Bool, Int, Int, Int, Int, Int, Int, Int, Int)] = []
   let mut has_sr_head = false
-  let mut sr_head_s = ""
+  let mut sr_head_imm = ImmBytes::new()
   let mut sr_hx0 = 0; let mut sr_hy0 = 0; let mut sr_hw = 0; let mut sr_hh = 0
   let mut has_hface = false
-  let mut hface_s = ""
+  let mut hface_imm = ImmBytes::new()
   let mut hf_rw = 0; let mut hf_rh = 0
 
   match (st.cfg.seethrough_head_dir, st.head_box) {
@@ -621,7 +621,7 @@ pub fn preload_pack_ctx_parallel(world : World, st : BuildState, ctx : PackCtx) 
         match (parse_head_crop_box(world, sr_meta), fs_read_bytes(world, sr_png)) {
           (Ok((bx0, by0, bx1, by1)), Ok(b)) => {
             has_sr_head = true
-            sr_head_s = b.to_string()
+            sr_head_imm = b.take_imm()
             sr_hx0 = bx0 * out_scale; sr_hy0 = by0 * out_scale
             sr_hw = (bx1 - bx0) * out_scale; sr_hh = (by1 - by0) * out_scale
           }
@@ -631,7 +631,7 @@ pub fn preload_pack_ctx_parallel(world : World, st : BuildState, ctx : PackCtx) 
       let fp = hdir + "/face.png"
       if fs_exists(world, fp) {
         match fs_read_bytes(world, fp) {
-          Ok(b) => { has_hface = true; hface_s = b.to_string(); hf_rw = tw; hf_rh = th }
+          Ok(b) => { has_hface = true; hface_imm = b.take_imm(); hf_rw = tw; hf_rh = th }
           Err(_) => ()
         }
       }
@@ -645,16 +645,16 @@ pub fn preload_pack_ctx_parallel(world : World, st : BuildState, ctx : PackCtx) 
           if (sname == "eyebrow" || sname == "eyelash") && fs_exists(world, sr_p) && fs_exists(world, sr_meta) {
             match (parse_head_crop_box(world, sr_meta), fs_read_bytes(world, sr_p)) {
               (Ok((sx0, sy0, sx1, sy1)), Ok(b)) => {
-                hr_jobs.push((sname, b.to_string(), true, sx0 * out_scale, sy0 * out_scale, (sx1 - sx0) * out_scale, (sy1 - sy0) * out_scale, hx0 * out_scale, hy0 * out_scale, tw, th))
+                hr_jobs.push((sname, b.take_imm(), true, sx0 * out_scale, sy0 * out_scale, (sx1 - sx0) * out_scale, (sy1 - sy0) * out_scale, hx0 * out_scale, hy0 * out_scale, tw, th))
               }
               _ => match fs_read_bytes(world, p) {
-                Ok(b) => hr_jobs.push((sname, b.to_string(), false, 0, 0, tw, th, hx0 * out_scale, hy0 * out_scale, tw, th))
+                Ok(b) => hr_jobs.push((sname, b.take_imm(), false, 0, 0, tw, th, hx0 * out_scale, hy0 * out_scale, tw, th))
                 Err(_) => ctx.hr_cache.set(sname, None)
               }
             }
           } else {
             match fs_read_bytes(world, p) {
-              Ok(b) => hr_jobs.push((sname, b.to_string(), false, 0, 0, tw, th, hx0 * out_scale, hy0 * out_scale, tw, th))
+              Ok(b) => hr_jobs.push((sname, b.take_imm(), false, 0, 0, tw, th, hx0 * out_scale, hy0 * out_scale, tw, th))
               Err(_) => ctx.hr_cache.set(sname, None)
             }
           }
@@ -670,37 +670,37 @@ pub fn preload_pack_ctx_parallel(world : World, st : BuildState, ctx : PackCtx) 
   let ch : Channel[PreloadHrRes] = Channel::new(hr_jobs.length() + 4)
   scope(world, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      match codec::Image::from_bytes(orig_w, orig_h, orig_s.to_bytes()) {
+      match codec::Image::from_imm_bytes(orig_w, orig_h, orig_imm) {
         Ok(im) => {
           let up = cv::resize_lanczos(im, out_w, out_h)
-          let _ = ch.send(PreloadHrRes::{ kind: 0, name: "", x: 0, y: 0, w: out_w, h: out_h, rgba: up.to_bytes().to_string() })
+          let _ = ch.send(PreloadHrRes::{ kind: 0, name: "", x: 0, y: 0, w: out_w, h: out_h, rgba: up.to_imm_bytes() })
         }
         Err(_) => ()
       }
     })
     if has_sr_head {
-      let shs = sr_head_s
+      let shb = sr_head_imm
       let sx0 = sr_hx0; let sy0 = sr_hy0; let sw = sr_hw; let sh = sr_hh
       spawn(s, fn() -> Unit {
-        match codec::decode_image(shs.to_bytes()) {
+        match codec::decode_image(shb.to_bytes()) {
           Ok(im) => {
             let rs = cv::resize_lanczos(im, sw, sh)
-            let _ = ch.send(PreloadHrRes::{ kind: 1, name: "", x: sx0, y: sy0, w: sw, h: sh, rgba: rs.to_bytes().to_string() })
+            let _ = ch.send(PreloadHrRes::{ kind: 1, name: "", x: sx0, y: sy0, w: sw, h: sh, rgba: rs.to_imm_bytes() })
           }
           Err(_) => ()
         }
       })
     }
     if has_hface {
-      let hfs = hface_s
+      let hfb = hface_imm
       let rw = hf_rw; let rh = hf_rh
       spawn(s, fn() -> Unit {
-        match codec::decode_image(hfs.to_bytes()) {
+        match codec::decode_image(hfb.to_bytes()) {
           Ok(f_im) => {
             let md = if rw < rh { rw } else { rh }
             let cm = { let t = (md.to_double() * 0.08).to_int(); if t > 48 { t } else { 48 } }
             let hr_fc = strip_corner_artifacts(cv::resize_lanczos(f_im, rw, rh), cm, 800)
-            let _ = ch.send(PreloadHrRes::{ kind: 3, name: "", x: 0, y: 0, w: rw, h: rh, rgba: hr_fc.to_bytes().to_string() })
+            let _ = ch.send(PreloadHrRes::{ kind: 3, name: "", x: 0, y: 0, w: rw, h: rh, rgba: hr_fc.to_imm_bytes() })
           }
           Err(_) => ()
         }
@@ -708,9 +708,9 @@ pub fn preload_pack_ctx_parallel(world : World, st : BuildState, ctx : PackCtx) 
     }
     let mut ji = 0
     while ji < hr_jobs.length() {
-      let (sname, raw_s, is_sr, sx0, sy0, sw, sh, rx0, ry0, tw, th) = hr_jobs[ji]
+      let (sname, raw_b, is_sr, sx0, sy0, sw, sh, rx0, ry0, tw, th) = hr_jobs[ji]
       spawn(s, fn() -> Unit {
-        match codec::decode_image(raw_s.to_bytes()) {
+        match codec::decode_image(raw_b.to_bytes()) {
           Ok(im) => {
             let raw_sub = if is_sr {
               let canvas = codec::Image::new(out_w, out_h)
@@ -724,7 +724,7 @@ pub fn preload_pack_ctx_parallel(world : World, st : BuildState, ctx : PackCtx) 
             let cm0 = (md.to_double() * 0.08).to_int()
             let cm = if cm0 > 48 { cm0 } else { 48 }
             let cleaned = clean_fringe_bleed(strip_corner_artifacts(raw_sub, cm, 800), 10, 225)
-            let _ = ch.send(PreloadHrRes::{ kind: 2, name: sname, x: 0, y: 0, w: tw, h: th, rgba: cleaned.to_bytes().to_string() })
+            let _ = ch.send(PreloadHrRes::{ kind: 2, name: sname, x: 0, y: 0, w: tw, h: th, rgba: cleaned.to_imm_bytes() })
           }
           Err(_) => ()
         }
@@ -739,7 +739,7 @@ pub fn preload_pack_ctx_parallel(world : World, st : BuildState, ctx : PackCtx) 
   while !done {
     match ch.recv() {
       Some(r) => {
-        match codec::Image::from_bytes(r.w, r.h, r.rgba.to_bytes()) {
+        match codec::Image::from_imm_bytes(r.w, r.h, r.rgba) {
           Ok(im) => {
             if r.kind == 0 { ctx.orig_2k_plain = Some(im) }
             else if r.kind == 1 { sr_patch = Some((r.x, r.y, im)) }
@@ -816,7 +816,7 @@ val struct PackBatchOut {
   y0 : Int
   cw : Int
   ch : Int
-  rgba : String
+  rgba : ImmBytes
 }
 
 fn apply_hr_freq_blend(
@@ -901,15 +901,15 @@ pub fn pack_simple_batch_parallel(
     Some((hx0, hy0, hx1, hy1)) => (true, hx0 * out_scale, hy0 * out_scale, (hx1 - hx0) * out_scale, (hy1 - hy0) * out_scale)
     None => (false, 0, 0, 0, 0)
   }
-  let hr_strs : Map[String, String] = Map::new()
+  let hr_imms : Map[String, ImmBytes] = Map::new()
   let mut i = 0
   while i < n {
     let (nm, _) = specs[i]
     match head_hr_source(nm) {
       Some(sn) => {
-        if !hr_strs.contains(sn) {
+        if !hr_imms.contains(sn) {
           match get_hr_sub(world, st, ctx, sn) {
-            Some(hs) => hr_strs.set(sn, hs.to_bytes().to_string())
+            Some(hs) => hr_imms.set(sn, hs.to_imm_bytes())
             None => ()
           }
         }
@@ -926,13 +926,13 @@ pub fn pack_simple_batch_parallel(
       let (nm, arr) = specs[ji]
       let iw = arr.width
       let ih = arr.height
-      let arr_s = arr.to_bytes().to_string()
+      let arr_imm = arr.to_imm_bytes()
       let sn = match head_hr_source(nm) { Some(v) => v; None => "" }
-      let hs_opt = if has_hb && sn.length() > 0 { hr_strs.get(sn) } else { None }
+      let hs_opt = if has_hb && sn.length() > 0 { hr_imms.get(sn) } else { None }
       let has_hs = hs_opt.is_some()
-      let hs_s = hs_opt.unwrap_or("")
+      let hs_imm = hs_opt.unwrap_or(ImmBytes::new())
       spawn(s, fn() -> Unit {
-        match codec::Image::from_bytes(iw, ih, arr_s.to_bytes()) {
+        match codec::Image::from_imm_bytes(iw, ih, arr_imm) {
           Ok(im) => {
             let res_img = if nm == "上唇" || nm == "下唇" || nm == "口腔" || nm == "口腔底" || nm == "閉口" {
               let out = codec::Image::new(out_w, out_h)
@@ -968,7 +968,7 @@ pub fn pack_simple_batch_parallel(
             } else {
               let up = cv::resize_lanczos(im, out_w, out_h)
               if has_hs && sn != "eyebrow" && sn != "eyelash" {
-                match codec::Image::from_bytes(rw, rh, hs_s.to_bytes()) {
+                match codec::Image::from_imm_bytes(rw, rh, hs_imm) {
                   Ok(hs_im) => apply_hr_freq_blend(up, hs_im, sn, rx0, ry0, rw, rh)
                   Err(_) => ()
                 }
@@ -983,18 +983,18 @@ pub fn pack_simple_batch_parallel(
                 let crop = res_img.crop(x0, y0, x1, y1)
                 let _ = ch.send(PackBatchOut::{
                   name: nm, has_pix: true, x0: x0, y0: y0, cw: x1 - x0, ch: y1 - y0,
-                  rgba: crop.to_bytes().to_string(),
+                  rgba: crop.to_imm_bytes(),
                 })
               }
               None => {
                 let _ = ch.send(PackBatchOut::{
-                  name: nm, has_pix: false, x0: 0, y0: 0, cw: 0, ch: 0, rgba: "",
+                  name: nm, has_pix: false, x0: 0, y0: 0, cw: 0, ch: 0, rgba: ImmBytes::new(),
                 })
               }
             }
           }
           Err(_) => {
-            let _ = ch.send(PackBatchOut::{ name: nm, has_pix: false, x0: 0, y0: 0, cw: 0, ch: 0, rgba: "" })
+            let _ = ch.send(PackBatchOut::{ name: nm, has_pix: false, x0: 0, y0: 0, cw: 0, ch: 0, rgba: ImmBytes::new() })
           }
         }
       })
@@ -1008,7 +1008,7 @@ pub fn pack_simple_batch_parallel(
       Some(r) => {
         let full = codec::Image::new(out_w, out_h)
         if r.has_pix {
-          match codec::Image::from_bytes(r.cw, r.ch, r.rgba.to_bytes()) {
+          match codec::Image::from_imm_bytes(r.cw, r.ch, r.rgba) {
             Ok(cr) => full.blit_at(cr, r.x0, r.y0)
             Err(_) => ()
           }

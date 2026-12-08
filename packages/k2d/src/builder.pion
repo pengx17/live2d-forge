@@ -110,7 +110,7 @@ val struct RotLayerDone {
   dy0 : Int
   dw : Int
   dh : Int
-  rgba : String
+  rgba : ImmBytes
 }
 
 pub fn build_k2d_character(
@@ -134,11 +134,7 @@ fn build_k2d_character_inner(
   if !fs_exists(world, psd_path) {
     return Err("PSD not found: " + psd_path)
   }
-  let raw_psd = match fs_read_bytes(world, psd_path) {
-    Ok(v) => v
-    Err(e) => return Err("read " + psd_path + ": " + e)
-  }
-  let doc = match codec::decode_psd_parallel(world, raw_psd) {
+  let doc = match codec::read_psd_parallel(world, psd_path) {
     Ok(v) => v
     Err(e) => return Err("decode " + psd_path + ": " + e)
   }
@@ -160,11 +156,11 @@ fn build_k2d_character_inner(
       "左上まつ毛", "左下まつ毛", "右上まつ毛", "右下まつ毛", "左まつ毛", "右まつ毛",
       "左眉", "右眉", "口腔", "下唇", "上唇", "閉口",
     ]
-    let rot_jobs : Array[(String, Int, Int, Int, Int, String)] = []
+    let rot_jobs : Array[(String, Int, Int, Int, Int, ImmBytes)] = []
     match orig_raw.bbox_alpha(0) {
       Some((x0, y0, x1, y1)) => {
         let cr = orig_raw.crop(x0, y0, x1, y1)
-        rot_jobs.push(("__orig__", x0, y0, x1 - x0, y1 - y0, cr.to_bytes().to_string()))
+        rot_jobs.push(("__orig__", x0, y0, x1 - x0, y1 - y0, cr.to_imm_bytes()))
       }
       None => orig_up = codec::Image::new(w, h)
     }
@@ -175,7 +171,7 @@ fn build_k2d_character_inner(
         Some(im) => match im.bbox_alpha(0) {
           Some((x0, y0, x1, y1)) => {
             let cr = im.crop(x0, y0, x1, y1)
-            rot_jobs.push((rk, x0, y0, x1 - x0, y1 - y0, cr.to_bytes().to_string()))
+            rot_jobs.push((rk, x0, y0, x1 - x0, y1 - y0, cr.to_imm_bytes()))
           }
           None => up_cache.set(rk, Some(codec::Image::new(w, h)))
         }
@@ -187,14 +183,14 @@ fn build_k2d_character_inner(
     scope(world, fn(s : Scope) -> Unit {
       let mut ji = 0
       while ji < rot_jobs.length() {
-        let (nm, cx0, cy0, cw, ch, rgba_s) = rot_jobs[ji]
+        let (nm, cx0, cy0, cw, ch, rgba_imm) = rot_jobs[ji]
         spawn(s, fn() -> Unit {
-          match codec::Image::from_bytes(cw, ch, rgba_s.to_bytes()) {
+          match codec::Image::from_imm_bytes(cw, ch, rgba_imm) {
             Ok(cr) => {
               let (dx0, dy0, rot) = cv::rotate_premul_crop(cr, cx0, cy0, w, h, piv_x, piv_y, up_deg)
               let _ = rch.send(RotLayerDone::{
                 name: nm, dx0: dx0, dy0: dy0, dw: rot.width, dh: rot.height,
-                rgba: if rot.width > 0 && rot.height > 0 { rot.to_bytes().to_string() } else { "" },
+                rgba: if rot.width > 0 && rot.height > 0 { rot.to_imm_bytes() } else { ImmBytes::new() },
               })
             }
             Err(_) => ()
@@ -210,7 +206,7 @@ fn build_k2d_character_inner(
         Some(res) => {
           let full = codec::Image::new(w, h)
           if res.dw > 0 && res.dh > 0 {
-            match codec::Image::from_bytes(res.dw, res.dh, res.rgba.to_bytes()) {
+            match codec::Image::from_imm_bytes(res.dw, res.dh, res.rgba) {
               Ok(cr) => full.blit_at(cr, res.dx0, res.dy0)
               Err(_) => ()
             }
@@ -973,11 +969,34 @@ fn build_k2d_character_inner(
     None => (w.to_double() * 0.5, h.to_double() * 0.5, 940.0)
   }
 
+  let bust_cups_val = {
+    let bm_p = root + "/psd/" + char_name + ".build_manifest.json"
+    let mut bv = json::Json::null()
+    if fs_exists(world, bm_p) {
+      match fs_read(world, bm_p) {
+        Ok(bs) => match json::parse(bs) {
+          Ok(bm) => {
+            if bm.get_bool("bust_physics").unwrap_or(false) {
+              match bm.get("bust_cups") {
+                Some(bc) => { bv = bc }
+                None => ()
+              }
+            }
+          }
+          Err(_) => ()
+        }
+        Err(_) => ()
+      }
+    }
+    bv
+  }
+
   let model_json = json::Json::obj([
     ("name", json::Json::str(char_name)),
     ("size", json::Json::arr([json::Json::int(w.to_int64()), json::Json::int(h.to_int64())])),
     ("yMax", json::Json::int(h.to_int64())),
     ("waistY", json::Json::int(body_res.waist_y.to_int64())),
+    ("bustCups", bust_cups_val),
     ("headRestRoll", json::Json::float(round4(rest_roll))),
     ("head3dMode", json::Json::str("true3d")),
     ("hideExprUI", json::Json::bool(true)),

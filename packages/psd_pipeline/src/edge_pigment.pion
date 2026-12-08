@@ -283,18 +283,18 @@ pub struct GuidedGuide {
   pub gw : Int
   pub gh : Int
   pub radius : Int
-  pub ir : FixedArray[Float]
-  pub ig : FixedArray[Float]
-  pub ib : FixedArray[Float]
-  pub m_ir : FixedArray[Float]
-  pub m_ig : FixedArray[Float]
-  pub m_ib : FixedArray[Float]
-  pub c_rr : FixedArray[Float]
-  pub c_rg : FixedArray[Float]
-  pub c_rb : FixedArray[Float]
-  pub c_gg : FixedArray[Float]
-  pub c_gb : FixedArray[Float]
-  pub c_bb : FixedArray[Float]
+  pub ir : Array[Float]
+  pub ig : Array[Float]
+  pub ib : Array[Float]
+  pub m_ir : Array[Float]
+  pub m_ig : Array[Float]
+  pub m_ib : Array[Float]
+  pub c_rr : Array[Float]
+  pub c_rg : Array[Float]
+  pub c_rb : Array[Float]
+  pub c_gg : Array[Float]
+  pub c_gb : Array[Float]
+  pub c_bb : Array[Float]
 }
 
 pub fn precompute_guided_guide(guide : codec::Image, radius : Int) -> GuidedGuide {
@@ -313,15 +313,15 @@ pub fn precompute_guided_guide(guide : codec::Image, radius : Int) -> GuidedGuid
   let gw = gx1 - gx0
   let gh = gy1 - gy0
   let gn = gw * gh
-  let ir = FixedArray::make(gn, 0.0f)
-  let ig = FixedArray::make(gn, 0.0f)
-  let ib = FixedArray::make(gn, 0.0f)
-  let irr = FixedArray::make(gn, 0.0f)
-  let irg = FixedArray::make(gn, 0.0f)
-  let irb = FixedArray::make(gn, 0.0f)
-  let igg = FixedArray::make(gn, 0.0f)
-  let igb = FixedArray::make(gn, 0.0f)
-  let ibb = FixedArray::make(gn, 0.0f)
+  let ir = Array::make(gn, 0.0f)
+  let ig = Array::make(gn, 0.0f)
+  let ib = Array::make(gn, 0.0f)
+  let irr = Array::make(gn, 0.0f)
+  let irg = Array::make(gn, 0.0f)
+  let irb = Array::make(gn, 0.0f)
+  let igg = Array::make(gn, 0.0f)
+  let igb = Array::make(gn, 0.0f)
+  let ibb = Array::make(gn, 0.0f)
   let inv255 = 1.0f / 255.0f
   let mut dy = 0
   while dy < gh {
@@ -341,26 +341,26 @@ pub fn precompute_guided_guide(guide : codec::Image, radius : Int) -> GuidedGuid
     }
     dy = dy + 1
   }
-  let tmp = FixedArray::make(gn, 0.0f)
+  let tmp = Array::make(gn, 0.0f)
   let acc = FixedArray::make(gw, 0.0)
-  let m_ir = FixedArray::make(gn, 0.0f)
-  let m_ig = FixedArray::make(gn, 0.0f)
-  let m_ib = FixedArray::make(gn, 0.0f)
-  let c_rr = FixedArray::make(gn, 0.0f)
-  let c_rg = FixedArray::make(gn, 0.0f)
-  let c_rb = FixedArray::make(gn, 0.0f)
-  let c_gg = FixedArray::make(gn, 0.0f)
-  let c_gb = FixedArray::make(gn, 0.0f)
-  let c_bb = FixedArray::make(gn, 0.0f)
-  cv::box_blur_f32_full_into(ir, tmp, m_ir, gw, gh, radius, acc)
-  cv::box_blur_f32_full_into(ig, tmp, m_ig, gw, gh, radius, acc)
-  cv::box_blur_f32_full_into(ib, tmp, m_ib, gw, gh, radius, acc)
-  cv::box_blur_f32_full_into(irr, tmp, c_rr, gw, gh, radius, acc)
-  cv::box_blur_f32_full_into(irg, tmp, c_rg, gw, gh, radius, acc)
-  cv::box_blur_f32_full_into(irb, tmp, c_rb, gw, gh, radius, acc)
-  cv::box_blur_f32_full_into(igg, tmp, c_gg, gw, gh, radius, acc)
-  cv::box_blur_f32_full_into(igb, tmp, c_gb, gw, gh, radius, acc)
-  cv::box_blur_f32_full_into(ibb, tmp, c_bb, gw, gh, radius, acc)
+  let m_ir = Array::make(gn, 0.0f)
+  let m_ig = Array::make(gn, 0.0f)
+  let m_ib = Array::make(gn, 0.0f)
+  let c_rr = Array::make(gn, 0.0f)
+  let c_rg = Array::make(gn, 0.0f)
+  let c_rb = Array::make(gn, 0.0f)
+  let c_gg = Array::make(gn, 0.0f)
+  let c_gb = Array::make(gn, 0.0f)
+  let c_bb = Array::make(gn, 0.0f)
+  cv::box_blur_arr_f32_full_into(ir, tmp, m_ir, gw, gh, radius, acc)
+  cv::box_blur_arr_f32_full_into(ig, tmp, m_ig, gw, gh, radius, acc)
+  cv::box_blur_arr_f32_full_into(ib, tmp, m_ib, gw, gh, radius, acc)
+  cv::box_blur_arr_f32_full_into(irr, tmp, c_rr, gw, gh, radius, acc)
+  cv::box_blur_arr_f32_full_into(irg, tmp, c_rg, gw, gh, radius, acc)
+  cv::box_blur_arr_f32_full_into(irb, tmp, c_rb, gw, gh, radius, acc)
+  cv::box_blur_arr_f32_full_into(igg, tmp, c_gg, gw, gh, radius, acc)
+  cv::box_blur_arr_f32_full_into(igb, tmp, c_gb, gw, gh, radius, acc)
+  cv::box_blur_arr_f32_full_into(ibb, tmp, c_bb, gw, gh, radius, acc)
   let mut p = 0
   while p < gn {
     let mr = m_ir[p]; let mg = m_ig[p]; let mb = m_ib[p]
@@ -447,10 +447,10 @@ pub fn guided_filter_alpha_cached(
   let rh = ry1 - ry0
   let rn = rw * rh
 
-  let pf_sub = FixedArray::make(rn, 0.0f)
-  let irp = FixedArray::make(rn, 0.0f)
-  let igp = FixedArray::make(rn, 0.0f)
-  let ibp = FixedArray::make(rn, 0.0f)
+  let pf_sub = Array::make(rn, 0.0f)
+  let irp = Array::make(rn, 0.0f)
+  let igp = Array::make(rn, 0.0f)
+  let ibp = Array::make(rn, 0.0f)
   let mut dy = 0
   while dy < rh {
     let gy = ry0 + dy
@@ -476,21 +476,21 @@ pub fn guided_filter_alpha_cached(
     }
     dy = dy + 1
   }
-  let tmp = FixedArray::make(rn, 0.0f)
+  let tmp = Array::make(rn, 0.0f)
   let acc = FixedArray::make(rw, 0.0)
-  let m_p = FixedArray::make(rn, 0.0f)
-  let m_irp = FixedArray::make(rn, 0.0f)
-  let m_igp = FixedArray::make(rn, 0.0f)
-  let m_ibp = FixedArray::make(rn, 0.0f)
-  cv::box_blur_f32_full_into(pf_sub, tmp, m_p, rw, rh, radius, acc)
-  cv::box_blur_f32_full_into(irp, tmp, m_irp, rw, rh, radius, acc)
-  cv::box_blur_f32_full_into(igp, tmp, m_igp, rw, rh, radius, acc)
-  cv::box_blur_f32_full_into(ibp, tmp, m_ibp, rw, rh, radius, acc)
+  let m_p = Array::make(rn, 0.0f)
+  let m_irp = Array::make(rn, 0.0f)
+  let m_igp = Array::make(rn, 0.0f)
+  let m_ibp = Array::make(rn, 0.0f)
+  cv::box_blur_arr_f32_full_into(pf_sub, tmp, m_p, rw, rh, radius, acc)
+  cv::box_blur_arr_f32_full_into(irp, tmp, m_irp, rw, rh, radius, acc)
+  cv::box_blur_arr_f32_full_into(igp, tmp, m_igp, rw, rh, radius, acc)
+  cv::box_blur_arr_f32_full_into(ibp, tmp, m_ibp, rw, rh, radius, acc)
 
-  let ar = FixedArray::make(rn, 0.0f)
-  let ag = FixedArray::make(rn, 0.0f)
-  let ab = FixedArray::make(rn, 0.0f)
-  let bv = FixedArray::make(rn, 0.0f)
+  let ar = Array::make(rn, 0.0f)
+  let ag = Array::make(rn, 0.0f)
+  let ab = Array::make(rn, 0.0f)
+  let bv = Array::make(rn, 0.0f)
   dy = 0
   while dy < rh {
     let gy = ry0 + dy
@@ -541,14 +541,14 @@ pub fn guided_filter_alpha_cached(
     }
     dy = dy + 1
   }
-  let mar = FixedArray::make(rn, 0.0f)
-  let mag = FixedArray::make(rn, 0.0f)
-  let mab = FixedArray::make(rn, 0.0f)
-  let mb = FixedArray::make(rn, 0.0f)
-  cv::box_blur_f32_full_into(ar, tmp, mar, rw, rh, radius, acc)
-  cv::box_blur_f32_full_into(ag, tmp, mag, rw, rh, radius, acc)
-  cv::box_blur_f32_full_into(ab, tmp, mab, rw, rh, radius, acc)
-  cv::box_blur_f32_full_into(bv, tmp, mb, rw, rh, radius, acc)
+  let mar = Array::make(rn, 0.0f)
+  let mag = Array::make(rn, 0.0f)
+  let mab = Array::make(rn, 0.0f)
+  let mb = Array::make(rn, 0.0f)
+  cv::box_blur_arr_f32_full_into(ar, tmp, mar, rw, rh, radius, acc)
+  cv::box_blur_arr_f32_full_into(ag, tmp, mag, rw, rh, radius, acc)
+  cv::box_blur_arr_f32_full_into(ab, tmp, mab, rw, rh, radius, acc)
+  cv::box_blur_arr_f32_full_into(bv, tmp, mb, rw, rh, radius, acc)
 
   let q = FixedArray::make(n, 0.0f)
   dy = 0

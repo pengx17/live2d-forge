@@ -35,14 +35,17 @@ export function mountDebugOverlay(api) {
   const { IS_EMBED, qs } = api;
   let embedOverlayOn = IS_EMBED || qs.get("debug") === "1";
   let embedMode = IS_EMBED ? (api.getEmbedMode() || "hair") : "all";
+  let embedLang = ((api.getLang && api.getLang()) || qs.get("lang") || "").toLowerCase() === "en" ? "en" : "zh";
+  const ovT = (zh, en) => (embedLang === "en" ? en : zh);
+  if (api.onLangChange) api.onLangChange((l) => { embedLang = l === "en" ? "en" : "zh"; drawEmbedOverlay(); });
   api.setEmbedMode(embedMode);
 
   const showsMode = (m) =>
     embedMode === m || (embedMode === "all" && (m === "hair" || m === "body" || m === "bust" || m === "acc"));
 
   const ovCanvas = document.createElement("canvas");
-  ovCanvas.style.cssText = "position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:40;";
-  document.body.appendChild(ovCanvas);
+  ovCanvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;";
+  (document.getElementById("stage-wrap") || document.body).appendChild(ovCanvas);
   const octx = ovCanvas.getContext("2d");
 
   let embedSpineChain = null;
@@ -220,7 +223,7 @@ export function mountDebugOverlay(api) {
         const isOccludedBack = (mx, my) => {
           const dx = Math.abs(mx - fb.hx);
           if (my >= fb.top + 0.12 * fb.h && my <= fb.chin + 0.15 * fb.h && dx < fb.r0 * 1.05) return true;
-          if (my > fb.chin + 0.15 * fb.h && dx < fb.r0 * 1.25) return true;
+          if (my > fb.chin + 0.15 * fb.h && dx < fb.r0 * 1.50) return true;
           return false;
         };
         for (const bone of sk.hair) {
@@ -251,7 +254,7 @@ export function mountDebugOverlay(api) {
           });
           octx.restore();
         }
-        if (topRoot) drawOvLabel(topRoot[0] + 10, topRoot[1] - 8, "发根固定 · 实时摆动链");
+        if (topRoot) drawOvLabel(topRoot[0] + 10, topRoot[1] - 8, ovT("发根固定 · 实时摆动链", "Pinned roots · Live sway chains"));
       }
 
       // 2. Live 2-bone FK arms (shoulder -> elbow -> wrist)
@@ -273,7 +276,7 @@ export function mountDebugOverlay(api) {
           octx.restore();
           if (!armLabel || pts[1][0] > armLabel[0]) armLabel = pts[1];
         }
-        if (armLabel) drawOvLabel(armLabel[0] + 10, armLabel[1] + 4, "手臂双骨（肩·肘·腕）", "#78c8ff");
+        if (armLabel) drawOvLabel(armLabel[0] + 10, armLabel[1] + 4, ovT("手臂双骨（肩·肘·腕）", "2-Bone FK Arms"), "#78c8ff");
       }
 
       // 3. Torso spine + pelvis anchor + clavicles + 3D neck-head rig
@@ -302,8 +305,8 @@ export function mountDebugOverlay(api) {
         octx.fillStyle = "#e5553e";
         octx.fillRect(pelv[0] - 46, pelv[1] - 1.5, 92, 3);
         octx.restore();
-        drawOvLabel(pelv[0] + 52, pelv[1] + 4, "腰胯固定支点", "#e5553e");
-        drawOvLabel(midPt[0] - 122, Math.max(midPt[1] + 44, pelv[1] - 32), "上身脊柱·弹性呼吸");
+        drawOvLabel(pelv[0] + 52, pelv[1] + 4, ovT("腰胯固定支点", "Waist pivot"), "#e5553e");
+        drawOvLabel(midPt[0] - 122, Math.max(midPt[1] + 44, pelv[1] - 32), ovT("上身脊柱·弹性呼吸", "Spine · Breathing"));
 
         const hr = sk.headRig;
         const pCollar = toK2D(hr.collar[0], hr.collar[1]);
@@ -329,7 +332,35 @@ export function mountDebugOverlay(api) {
         octx.strokeStyle = "#f2a65a"; octx.lineWidth = 2;
         octx.beginPath(); octx.arc(pPiv[0], pPiv[1], 6, 0, Math.PI * 2); octx.stroke();
         octx.restore();
-        drawOvLabel(pChin[0] + 14, pChin[1] + 5, "颈椎联动（3D 头颅枢轴）", "#6ee7c8");
+        drawOvLabel(pChin[0] + 14, pChin[1] + 5, ovT("颈椎联动（3D 头颅枢轴）", "Cervical neck · 3D head pivot"), "#6ee7c8");
+      }
+
+      // 3b. K2D volumetric bust overlay
+      if (showsMode("bust") && sk.bustOverlay) {
+        const bo = sk.bustOverlay;
+        const pCL = toK2D(bo.clavL[0], bo.clavL[1]);
+        const pCR = toK2D(bo.clavR[0], bo.clavR[1]);
+        const pxScale = cr.height / Math.max(1, 2 * halfY);
+        octx.save();
+        octx.strokeStyle = "rgba(143,224,168,.92)"; octx.setLineDash([5, 4]); octx.lineWidth = 1.6;
+        octx.beginPath(); octx.moveTo(pCL[0], pCL[1]); octx.lineTo(pCR[0], pCR[1]); octx.stroke();
+        octx.restore();
+        drawOvLabel(pCL[0], pCL[1] - 8, ovT("锁骨 0 位移锚定线", "Clavicle zero-drift anchor"), "#8fe0a8");
+        const kCups = [
+          { pt: toK2D(bo.r[0], bo.r[1]), rx: bo.r[2] * pxScale, ry: bo.r[3] * pxScale, rot: -0.14 },
+          { pt: toK2D(bo.l[0], bo.l[1]), rx: bo.l[2] * pxScale, ry: bo.l[3] * pxScale, rot: 0.14 },
+        ];
+        for (const cup of kCups) {
+          octx.save();
+          octx.beginPath(); octx.ellipse(cup.pt[0], cup.pt[1], cup.rx, cup.ry, cup.rot, 0, Math.PI * 2);
+          octx.strokeStyle = "rgba(255,214,122,.92)"; octx.lineWidth = 1.7; octx.stroke();
+          octx.beginPath(); octx.ellipse(cup.pt[0], cup.pt[1], cup.rx * 0.55, cup.ry * 0.55, cup.rot, 0, Math.PI * 2);
+          octx.setLineDash([3, 3]); octx.strokeStyle = "rgba(255,112,166,.92)"; octx.lineWidth = 1.3; octx.stroke();
+          octx.setLineDash([]);
+          octx.beginPath(); octx.arc(cup.pt[0], cup.pt[1], 3.0, 0, Math.PI * 2); octx.fillStyle = "#ff5c7c"; octx.fill();
+          octx.restore();
+        }
+        drawOvLabel(kCups[1].pt[0] + kCups[1].rx + 8, kCups[1].pt[1], ovT("双杯体块协同", "Dual-cup cohesive spring"), "#ffd67a");
       }
 
       // 4. Earring / accessory pendulums
@@ -352,7 +383,7 @@ export function mountDebugOverlay(api) {
         if (firstPiv) {
           const headCx = toK2D(sk.headRig.center[0], sk.headRig.center[1])[0];
           const lx = firstPiv[0] < headCx ? firstPiv[0] - 134 : firstPiv[0] + 10;
-          drawOvLabel(lx, firstPiv[1] - 8, "饰品支点（实时摆动）", "#f08fc0");
+          drawOvLabel(lx, firstPiv[1] - 8, ovT("饰品支点（实时摆动）", "Accessory pendulums"), "#f08fc0");
         }
       }
 
@@ -362,7 +393,10 @@ export function mountDebugOverlay(api) {
         drawOvLabel(
           16,
           cr.height - 76,
-          `安全包络 Yaw [${e.yawMinDeg}°, +${e.yawMaxDeg}°] Pitch [${e.pitchMinDeg}°, +${e.pitchMaxDeg}°] · ${sk.clumpCount} 束发丝 · ${sk.arms.length} 条臂骨`,
+          ovT(
+            `安全包络 Yaw [${e.yawMinDeg}°, +${e.yawMaxDeg}°] Pitch [${e.pitchMinDeg}°, +${e.pitchMaxDeg}°] · ${sk.clumpCount} 束发丝 · ${sk.arms.length} 条臂骨`,
+            `Safe envelope Yaw [${e.yawMinDeg}°, +${e.yawMaxDeg}°] Pitch [${e.pitchMinDeg}°, +${e.pitchMaxDeg}°] · ${sk.clumpCount} hair clumps · ${sk.arms.length} arm bones`
+          ),
           "#7dd3fc"
         );
       }
@@ -433,7 +467,7 @@ export function mountDebugOverlay(api) {
           }
         });
       }
-      if (topRoot) drawOvLabel(topRoot[0] + 10, topRoot[1] - 8, "发根固定");
+      if (topRoot) drawOvLabel(topRoot[0] + 10, topRoot[1] - 8, ovT("发根固定", "Pinned roots"));
     }
     if (showsMode("body") || (showsMode("hair") && embedMode === "all")) {
       let armLabel = null;
@@ -450,7 +484,7 @@ export function mountDebugOverlay(api) {
         });
         if (!armLabel || pts[1][0] > armLabel[0]) armLabel = pts[1];
       }
-      if (armLabel) drawOvLabel(armLabel[0] + 10, armLabel[1] + 4, "手臂双骨（肩·肘·腕）", "#78c8ff");
+      if (armLabel) drawOvLabel(armLabel[0] + 10, armLabel[1] + 4, ovT("手臂双骨（肩·肘·腕）", "2-Bone FK Arms"), "#78c8ff");
     }
     if (showsMode("body")) {
       let collarPt = null;
@@ -480,8 +514,8 @@ export function mountDebugOverlay(api) {
         const pelv = pts[pts.length - 1], midPt = pts.length > 2 ? pts[1] : pts[0];
         octx.fillStyle = "#e5553e";
         octx.fillRect(pelv[0] - 46, pelv[1] - 1.5, 92, 3);
-        drawOvLabel(pelv[0] + 52, pelv[1] + 4, "腰胯固定支点", "#e5553e");
-        drawOvLabel(midPt[0] - 122, Math.max(midPt[1] + 48, pelv[1] - 28), "上身脊柱·弹性呼吸");
+        drawOvLabel(pelv[0] + 52, pelv[1] + 4, ovT("腰胯固定支点", "Waist pivot"), "#e5553e");
+        drawOvLabel(midPt[0] - 122, Math.max(midPt[1] + 48, pelv[1] - 28), ovT("上身脊柱·弹性呼吸", "Spine · Breathing"));
       }
       if (embedHeadNeckRig) {
         const sampleJ = (j) => { const [x, y] = anchorPoint(player.meshVertices(j.mi), j.a); return toS(x, y); };
@@ -505,7 +539,7 @@ export function mountDebugOverlay(api) {
           octx.strokeStyle = "#145245"; octx.lineWidth = 1.2; octx.stroke();
         }
         octx.restore();
-        drawOvLabel(pChin[0] + 14, pChin[1] + 5, "颈椎联动（身·颈·头）", "#6ee7c8");
+        drawOvLabel(pChin[0] + 14, pChin[1] + 5, ovT("颈椎联动（身·颈·头）", "Cervical neck rig"), "#6ee7c8");
       }
       if (bustRig) {
         const vR = player.meshVertices(bustRig.anchorMiR), vL = player.meshVertices(bustRig.anchorMiL);
@@ -517,7 +551,7 @@ export function mountDebugOverlay(api) {
           octx.beginPath(); octx.arc(pt[0], pt[1], 2.5, 0, Math.PI * 2);
           octx.fillStyle = "#f1c26a"; octx.fill();
         });
-        if (!showsMode("bust")) drawOvLabel(pL[0] + 16, pL[1] + 4, "胸口缓冲", "#f1c26a");
+        if (!showsMode("bust")) drawOvLabel(pL[0] + 16, pL[1] + 4, ovT("胸口缓冲", "Bust cushion"), "#f1c26a");
       }
     }
     if (showsMode("bust") && bustRig && bustRig.prof) {
@@ -529,7 +563,7 @@ export function mountDebugOverlay(api) {
       octx.strokeStyle = "rgba(143,224,168,.92)"; octx.setLineDash([5, 4]); octx.lineWidth = 1.6;
       octx.beginPath(); octx.moveTo(clavX0, clavY); octx.lineTo(clavX1, clavY); octx.stroke();
       octx.restore();
-      drawOvLabel(clavX0, clavY - 8, "锁骨 0 位移锚定线", "#8fe0a8");
+      drawOvLabel(clavX0, clavY - 8, ovT("锁骨 0 位移锚定线", "Clavicle zero-drift anchor"), "#8fe0a8");
       const cups = [
         { c: pr.r, cur: toS(vR[bustRig.viR], vR[bustRig.viR + 1]), lag: [bustR.lagX * scale, bustR.lagY * scale], rot: -0.14 },
         { c: pr.l, cur: toS(vL[bustRig.viL], vL[bustRig.viL + 1]), lag: [bustL.lagX * scale, bustL.lagY * scale], rot: 0.14 },
@@ -546,7 +580,7 @@ export function mountDebugOverlay(api) {
         octx.beginPath(); octx.arc(cx, cy, 3.0, 0, Math.PI * 2); octx.fillStyle = "#ff5c7c"; octx.fill();
         octx.restore();
       }
-      drawOvLabel(cups[1].cur[0] + cups[1].c[2] * scale + 8, cups[1].cur[1], "双杯体块协同", "#ffd67a");
+      drawOvLabel(cups[1].cur[0] + cups[1].c[2] * scale + 8, cups[1].cur[1], ovT("双杯体块协同", "Dual-cup cohesive spring"), "#ffd67a");
     }
     if (showsMode("persp") && embedFaceMi >= 0) {
       const fb = meshBBox(player, embedFaceMi);
@@ -560,7 +594,7 @@ export function mountDebugOverlay(api) {
       octx.setLineDash([4, 5]); octx.strokeStyle = "rgba(139,156,255,.78)"; octx.lineWidth = 1.3;
       octx.strokeRect(bx0, by0, bx1 - bx0, by1 - by0);
       octx.restore();
-      drawOvLabel(bx0 + 4, by0 + 16, "后发纵深层", "#8b9cff");
+      drawOvLabel(bx0 + 4, by0 + 16, ovT("后发纵深层", "Back-hair depth plane"), "#8b9cff");
       const k = 0.09 * yawN;
       const mapP = (u, v) => {
         const sy = 1 + k * (u - 0.5) * 2;
@@ -584,7 +618,7 @@ export function mountDebugOverlay(api) {
       [[0,0],[1,0],[1,1],[0,1],[0,0]].forEach((q, idx) => { const pt = mapP(q[0], q[1]); idx ? octx.lineTo(pt[0], pt[1]) : octx.moveTo(pt[0], pt[1]); });
       octx.stroke();
       const tr = mapP(1, 0);
-      drawOvLabel(tr[0] - 115, tr[1] - 8, "脸与上身同步透视", "#f1c26a");
+      drawOvLabel(tr[0] - 115, tr[1] - 8, ovT("脸与上身同步透视", "Face & torso 2.5D projection"), "#f1c26a");
     }
     if (showsMode("chin") && softChinRig) {
       const v = player.meshVertices(softChinRig.faceMi);
@@ -602,7 +636,7 @@ export function mountDebugOverlay(api) {
         octx.strokeStyle = "#f2efe7"; octx.setLineDash([5, 5]); octx.lineWidth = 1.2;
         octx.beginPath(); octx.moveTo(0, minY); octx.lineTo(cw, minY); octx.stroke();
         octx.restore();
-        drawOvLabel(14, minY - 10, "嘴线以上完全固定");
+        drawOvLabel(14, minY - 10, ovT("嘴线以上完全固定", "Locked above mouth line"));
         for (const [sx, sy, w] of pts) {
           octx.beginPath(); octx.arc(sx, sy, 1.8 + w * 2.8, 0, Math.PI * 2);
           octx.fillStyle = `rgba(229,85,62,${0.4 + w * 0.58})`;
@@ -631,7 +665,7 @@ export function mountDebugOverlay(api) {
         octx.restore();
         if (!firstPiv) firstPiv = p0;
       }
-      if (firstPiv) drawOvLabel(firstPiv[0] + 10, firstPiv[1] - 10, "饰品支点（实时摆动）", "#f08fc0");
+      if (firstPiv) drawOvLabel(firstPiv[0] + 10, firstPiv[1] - 10, ovT("饰品支点（实时摆动）", "Accessory pendulums"), "#f08fc0");
     }
   };
 
@@ -716,6 +750,9 @@ export function mountDebugOverlay(api) {
       const player = api.getPlayer();
       if (msg.type === "p2l_embed_mode") {
         applyEmbedMode(msg.mode, msg.style);
+      } else if (msg.type === "p2l_embed_lang") {
+        embedLang = String(msg.lang || "").toLowerCase() === "en" ? "en" : "zh";
+        drawEmbedOverlay();
       } else if (msg.type === "p2l_embed_overlay") {
         embedOverlayOn = Boolean(msg.on);
         drawEmbedOverlay();

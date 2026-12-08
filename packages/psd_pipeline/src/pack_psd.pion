@@ -793,19 +793,19 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
   }
 
   // Compute PSD + orig SHA-256 concurrently with rest_1x downscale.
-  let psd_bytes_s = psd_bytes.to_string()
-  let orig_file_s = match fs_read_bytes(world, st.cfg.orig_png) {
-    Ok(b) => b.to_string()
-    Err(_) => ""
+  let psd_imm = psd_bytes.to_imm()
+  let orig_imm = match fs_read_bytes(world, st.cfg.orig_png) {
+    Ok(b) => b.take_imm()
+    Err(_) => ImmBytes::new()
   }
   let sha_ch : Channel[(Int, String)] = Channel::new(2)
   let mut rest_1x = rest_img
   scope(world, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let _ = sha_ch.send((0, crypto::sha256_hex(psd_bytes_s.to_bytes())))
+      let _ = sha_ch.send((0, crypto::sha256_hex(psd_imm.to_bytes())))
     })
     spawn(s, fn() -> Unit {
-      let h = if orig_file_s.length() > 0 { crypto::sha256_hex(orig_file_s.to_bytes()) } else { "" }
+      let h = if orig_imm.length() > 0 { crypto::sha256_hex(orig_imm.to_bytes()) } else { "" }
       let _ = sha_ch.send((1, h))
     })
     if ctx.out_scale != 1 {

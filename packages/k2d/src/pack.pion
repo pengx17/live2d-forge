@@ -280,29 +280,13 @@ pub fn pack_char(
 fn write_pam_rgba(world : World, path : String, img : codec::Image) -> Bool {
   let hdr = "P7\nWIDTH " + img.width.to_string() + "\nHEIGHT " + img.height.to_string() +
   "\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
-  let hb = hdr.to_bytes()
-  let hlen = hb.length()
+  let hlen = hdr.length()
   let d = img.data
   let dlen = d.length()
   let out = Bytes::new(hlen + dlen)
-  let mut hi = 0
-  while hi < hlen {
-    out[hi] = hb[hi]
-    hi = hi + 1
-  }
-  let d8 = dlen - 7
-  let mut i = 0
-  let mut o = hlen
-  while i < d8 {
-    out[o] = d[i]; out[o + 1] = d[i + 1]; out[o + 2] = d[i + 2]; out[o + 3] = d[i + 3]
-    out[o + 4] = d[i + 4]; out[o + 5] = d[i + 5]; out[o + 6] = d[i + 6]; out[o + 7] = d[i + 7]
-    i = i + 8
-    o = o + 8
-  }
-  while i < dlen {
-    out[o] = d[i]
-    i = i + 1
-    o = o + 1
+  out.copy_from_string(0, hdr, 0, hlen)
+  if dlen > 0 {
+    out.copy_from_fixed_array(hlen, d, 0, dlen)
   }
   match fs_write_bytes(world, path, out) {
     Ok(_) => true

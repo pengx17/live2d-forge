@@ -233,11 +233,16 @@ pub fn cmd_deploy(world : World, args : Array[String]) -> Int {
       Err(_) => ()
     }
   }
+  let pages_dir = wf_join(root, "pages_dist")
+  if !fs_exists(world, pages_dir + "/index.html") || !fs_exists(world, pages_dir + "/stage/manifest.json") {
+    io_eprintln(world, "[deploy] BLOCKED: pages_dist/ missing index.html or synced stage/manifest.json")
+    return 1
+  }
   if dry_run {
-    io_println(world, "[deploy] dry-run OK: stage/ validated for project " + project)
+    io_println(world, "[deploy] dry-run OK: pages_dist/ validated for project " + project)
     return 0
   }
-  match proc_exec_capture(world, ["npx", "wrangler", "pages", "deploy", stage_dir, "--project-name", project, "--branch", branch]) {
+  match proc_exec_capture(world, ["npx", "wrangler", "pages", "deploy", pages_dir, "--project-name", project, "--branch", branch]) {
     Ok(out) => { io_println(world, out); 0 }
     Err(e) => { io_eprintln(world, "[deploy] wrangler failed: " + e); 1 }
   }

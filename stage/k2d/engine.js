@@ -206,6 +206,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   const waistY = (model.limbs && model.limbs.legs && model.limbs.legs.waistY) || model.waistY || (CHIN_Y + 0.45 * (BODY_BOTTOM - CHIN_Y));
   const limbs = (() => {
     const rawArms = (model.limbs && Array.isArray(model.limbs.arms)) ? model.limbs.arms : [];
+    const twL = byName['上衣'];
     const arms = rawArms.map((sp) => {
       const shX = sp.sh[0], shY = sp.sh[1];
       const elX = sp.el[0], elY = sp.el[1];
@@ -213,15 +214,31 @@ export async function createK2DEngine(canvas, opts = {}) {
       const d1x = elX - shX, d1y = elY - shY;
       const L1 = Math.max(20 * S, Math.hypot(d1x, d1y));
       const u1x = d1x / L1, u1y = d1y / L1;
+      const d2x = tipX - elX, d2y = tipY - elY;
+      const L2 = Math.max(20 * S, Math.hypot(d2x, d2y));
+      const u2x = d2x / L2, u2y = d2y / L2;
       const dax = tipX - shX, day = tipY - shY;
       const Ltot = Math.max(36 * S, Math.hypot(dax, day));
       const uax = dax / Ltot, uay = day / Ltot;
+      const side = sp.side < 0 ? -1 : 1;
+      let handAnchored = !!sp.handAnchored;
+      if (sp.handAnchored === undefined && twL) {
+        const out1 = side * d1x / L1;
+        const in2 = side * d2x / L2;
+        const tipInTorso = tipX >= twL.x - 40 && tipX <= twL.x + twL.w + 40 && tipY >= twL.y && tipY <= twL.y + twL.h + 120;
+        handAnchored = tipInTorso && ((out1 > 0.18 && in2 < -0.22) || in2 < -0.35);
+      }
+      const sleeveExitS = sp.sleeveExit && typeof sp.sleeveExit.s === 'number' ? clamp(sp.sleeveExit.s, 0, 0.85) : 0;
+      const pivX = sp.sleeveExit && Array.isArray(sp.sleeveExit.pt) ? sp.sleeveExit.pt[0] : shX;
+      const pivY = sp.sleeveExit && Array.isArray(sp.sleeveExit.pt) ? sp.sleeveExit.pt[1] : shY;
       return {
-        side: sp.side < 0 ? -1 : 1,
-        layer: sp.layer || (sp.side < 0 ? '腕R' : '腕L'),
+        side,
+        layer: sp.layer || (side < 0 ? '腕R' : '腕L'),
         shX, shY, elX, elY, tipX, tipY,
-        L1, u1x, u1y, Ltot, uax, uay,
-        poseGain: typeof sp.poseGain === 'number' ? sp.poseGain : 1.0,
+        L1, u1x, u1y, L2, u2x, u2y, Ltot, uax, uay,
+        poseGain: typeof sp.poseGain === 'number' ? sp.poseGain : (handAnchored ? 0.50 : 1.0),
+        handAnchored,
+        sleeveExitS, pivX, pivY,
         theta1: 0, omega1: 0, prevOmega1: 0,
         theta2: 0, omega2: 0, liftY: 0,
         lastWristDx: 0, lastWristDy: 0,
@@ -232,6 +249,61 @@ export async function createK2DEngine(canvas, opts = {}) {
     const legs = { theta: 0, omega: 0, spread: 0, weightY: 0, waistY };
     return { arms, bySide, legs };
   })();
+
+  const bust = (() => {
+    const bc = model.bustCups;
+    if (!bc || !Array.isArray(bc.r) || !Array.isArray(bc.l)) return null;
+    const sc = ((model.size && model.size[0]) || 2048) / Math.max(256, bc.canvas || 2048);
+    const mapCup = (c) => ({
+      cx: c[0] * sc, cy: c[1] * sc,
+      rx: Math.max(24 * S, c[2] * sc),
+      ry: Math.max(24 * S, c[3] * sc),
+    });
+    return {
+      r: mapCup(bc.r),
+      l: mapCup(bc.l),
+      shoulderY: (typeof bc.shoulderY === 'number' ? bc.shoulderY * sc : CHIN_Y + 0.18 * FACE_H),
+      chestCy: (typeof bc.chestCy === 'number' ? bc.chestCy * sc : CHIN_Y + 0.52 * FACE_H),
+      rx: 0, ry: 0, rvx: 0, rvy: 0,
+      lx: 0, ly: 0, lvx: 0, lvy: 0,
+      prevBounceY: 0, prevSway: 0, prevBreath: 0,
+    };
+  })();
+
+  function stepBust(dt) {
+    if (!bust) return;
+    const totalDt = Math.min(Math.max(dt, 0), 0.12);
+    if (totalDt <= 1e-6) return;
+    const active = user.body > 0.01 && (idle || limbDrive.active);
+    const kOn = active ? user.body : 0;
+    const dBounce = (body.bounceY - bust.prevBounceY) / totalDt;
+    const dSway = (body.sway - bust.prevSway) / totalDt;
+    bust.prevBounceY = body.bounceY;
+    bust.prevSway = body.sway;
+    bust.prevBreath = body.breath;
+    const isJ = limbDrive.active && limbDrive.isJelly;
+    const maxPx = (isJ ? 6.5 : 4.2) * S;
+    const tgtY = kOn * clamp(-body.breath * 1.6 * S + dBounce * 0.018 + (isJ ? limbDrive.jellySqVel * 12 * S : 0), -maxPx, maxPx);
+    const tgtX = kOn * clamp(-dSway * 0.008 - body.roll * 14 * S + (isJ ? -limbDrive.jellyBend * 10 * S : 0), -maxPx * 0.75, maxPx * 0.75);
+    const nSub = Math.max(1, Math.ceil(totalDt / (1 / 120)));
+    const h = totalDt / nSub;
+    const wR = TAU * 1.12, zR = 0.68;
+    const wL = TAU * 1.18, zL = 0.70;
+    for (let i = 0; i < nSub; i++) {
+      bust.rvx += (wR * wR * (tgtX - bust.rx) - 2 * zR * wR * bust.rvx) * h;
+      bust.rvy += (wR * wR * (tgtY - bust.ry) - 2 * zR * wR * bust.rvy) * h;
+      bust.rx += bust.rvx * h;
+      bust.ry += bust.rvy * h;
+      bust.lvx += (wL * wL * (tgtX - bust.lx) - 2 * zL * wL * bust.lvx) * h;
+      bust.lvy += (wL * wL * (tgtY - bust.ly) - 2 * zL * wL * bust.lvy) * h;
+      bust.lx += bust.lvx * h;
+      bust.ly += bust.lvy * h;
+    }
+    bust.rx = clamp(bust.rx, -maxPx, maxPx);
+    bust.ry = clamp(bust.ry, -maxPx, maxPx);
+    bust.lx = clamp(bust.lx, -maxPx, maxPx);
+    bust.ly = clamp(bust.ly, -maxPx, maxPx);
+  }
 
   let prevYawForLimbs = 0;
   function stepLimbs(dt, timeMs) {
@@ -355,6 +427,65 @@ export async function createK2DEngine(canvas, opts = {}) {
       return;
     }
     const ox = x - a.shX, oy = y - a.shY;
+    if (a.handAnchored) {
+      const rawP1 = (ox * a.u1x + oy * a.u1y) / a.L1;
+      const p1 = clamp(rawP1, 0, 1);
+      const d1 = Math.hypot(x - (a.shX + p1 * a.L1 * a.u1x), y - (a.shY + p1 * a.L1 * a.u1y));
+      const ex = x - a.elX, ey = y - a.elY;
+      const p2 = clamp((ex * a.u2x + ey * a.u2y) / a.L2, 0, 1);
+      const d2 = Math.hypot(x - (a.elX + p2 * a.L2 * a.u2x), y - (a.elY + p2 * a.L2 * a.u2y));
+      const fB = sstep(-22 * S, 22 * S, d1 - d2);
+      const sArc = (fB < 0.5 && rawP1 < 0) ? 0 : lerp(p1 * 0.5, 0.5 + p2 * 0.5, fB);
+      const rootStart = Math.max(0.05, a.sleeveExitS * 0.50);
+      const rootEnd = Math.min(0.50, rootStart + 0.16);
+      const rootW = sstep(rootStart, rootEnd, sArc);
+      const endW = 1 - 0.90 * sstep(0.58, 0.95, sArc);
+      const bellW = rootW * endW;
+      if (bellW <= 1e-4) {
+        bodyT(x, y, out);
+        return;
+      }
+      const px = x - a.pivX, py = y - a.pivY;
+      const c1 = Math.cos(th1), s1 = Math.sin(th1);
+      const tx1 = a.pivX + (px * c1 + py * s1);
+      const ty1 = a.pivY + (-px * s1 + py * c1);
+      bodyT(x + (tx1 - x) * bellW, y + (ty1 - y) * bellW, out);
+      return;
+    }
+    if (a.sleeveExitS > 0) {
+      const proj1 = (ox * a.u1x + oy * a.u1y) / a.L1;
+      if (proj1 <= a.sleeveExitS) {
+        bodyT(x, y, out);
+        return;
+      }
+      const px = x - a.pivX, py = y - a.pivY;
+      const remLen = Math.max(40 * S, a.Ltot - a.sleeveExitS * a.L1);
+      const sFromPiv = (px * a.u1x + py * a.u1y) / remLen;
+      const pinW = sstep(0.0, 0.20, sFromPiv);
+      if (pinW <= 1e-4) {
+        bodyT(x, y, out);
+        return;
+      }
+      const c1 = Math.cos(th1), s1 = Math.sin(th1);
+      const tx1 = a.pivX + (px * c1 + py * s1);
+      const ty1 = a.pivY + (-px * s1 + py * c1);
+      let tx = tx1, ty = ty1;
+      const forearmW = sstep(0.78, 1.24, proj1);
+      if (forearmW > 1e-4) {
+        const elDx = a.elX - a.pivX, elDy = a.elY - a.pivY;
+        const rotElX = a.pivX + (elDx * c1 + elDy * s1);
+        const rotElY = a.pivY + (-elDx * s1 + elDy * c1);
+        const thTot = th1 + th2;
+        const c2 = Math.cos(thTot), s2 = Math.sin(thTot);
+        const ex = x - a.elX, ey = y - a.elY;
+        const tx2 = rotElX + (ex * c2 + ey * s2);
+        const ty2 = rotElY + (-ex * s2 + ey * c2);
+        tx = tx1 + (tx2 - tx1) * forearmW;
+        ty = ty1 + (ty2 - ty1) * forearmW;
+      }
+      bodyT(x + (tx - x) * pinW, y + (ty - y) * pinW, out);
+      return;
+    }
     const projAll = (ox * a.uax + oy * a.uay) / a.Ltot;
     const pinW = sstep(0.06, 0.24, projAll);
     if (pinW <= 1e-4) {
@@ -379,7 +510,33 @@ export async function createK2DEngine(canvas, opts = {}) {
       tx = tx1 + (tx2 - tx1) * forearmW;
       ty = ty1 + (ty2 - ty1) * forearmW;
     }
-    bodyT(x + (tx - x) * pinW, y + (ty - y) * pinW + ly * pinW, out);
+    bodyT(x + (tx - x) * pinW, y + (ty - y) * pinW, out);
+  }
+
+  function topwearDeform(x, y, out) {
+    bodyT(x, y, out);
+    if (bust) {
+      const colTop = bust.shoulderY + 0.18 * Math.max(20 * S, bust.chestCy - bust.shoulderY);
+      const colW = sstep(colTop, bust.chestCy - 0.15 * Math.max(bust.r.ry, bust.l.ry), y);
+      if (colW > 1e-4) {
+        const drx = (x - bust.r.cx) / (1.35 * bust.r.rx);
+        const dry = (y - bust.r.cy) / (1.35 * bust.r.ry);
+        const r2R = drx * drx + dry * dry;
+        if (r2R < 1) {
+          const wR = Math.pow(1 - r2R, 1.5) * colW;
+          out[0] += bust.rx * wR;
+          out[1] += bust.ry * wR;
+        }
+        const dlx = (x - bust.l.cx) / (1.35 * bust.l.rx);
+        const dly = (y - bust.l.cy) / (1.35 * bust.l.ry);
+        const r2L = dlx * dlx + dly * dly;
+        if (r2L < 1) {
+          const wL = Math.pow(1 - r2L, 1.5) * colW;
+          out[0] += bust.lx * wL;
+          out[1] += bust.ly * wL;
+        }
+      }
+    }
   }
 
   function lowerLimbDeform(x, y, out) {
@@ -1046,6 +1203,11 @@ export async function createK2DEngine(canvas, opts = {}) {
           },
         };
       }
+      if (n === '上衣' || n === '上衣2' || n === '上衣_後' || n === '外套前襟') {
+        if (bust) {
+          return { cell: Math.max(16, Math.round(32 * S)), deform: topwearDeform };
+        }
+      }
       return { cell: Math.max(20, Math.round(52 * S)), deform: bodyT };
     }
     if (path === '頭/耳') return { cell: Math.max(10, Math.round(24 * S)), deform: earDeform };
@@ -1612,6 +1774,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body);
     phys.step(dt, { eyes, eyeRest, idle, exprName, dragAccX, dragAccY });
     stepLimbs(dt, timeMs);
+    stepBust(dt);
     dragAccX *= Math.exp(-dt * 18);
     dragAccY *= Math.exp(-dt * 18);
 
@@ -1820,6 +1983,11 @@ export async function createK2DEngine(canvas, opts = {}) {
       a.lastWristDx = a.lastWristDy = 0;
     }
     limbs.legs.theta = limbs.legs.omega = limbs.legs.spread = limbs.legs.weightY = 0;
+    if (bust) {
+      bust.rx = bust.ry = bust.rvx = bust.rvy = 0;
+      bust.lx = bust.ly = bust.lvx = bust.lvy = 0;
+      bust.prevBounceY = bust.prevSway = bust.prevBreath = 0;
+    }
     kmVow.a = kmVow.i = kmVow.u = kmVow.e = kmVow.o = kmVow.vol = 0;
     kmDirect = null;
     for (const k in exMouth) delete exMouth[k];
@@ -1926,6 +2094,20 @@ export async function createK2DEngine(canvas, opts = {}) {
       pitchMaxDeg: cd.up,
     } : null;
 
+    const bustOverlay = bust ? (() => {
+      const pR = [0, 0], pL = [0, 0], pClavL = [0, 0], pClavR = [0, 0];
+      topwearDeform(bust.r.cx, bust.r.cy, pR);
+      topwearDeform(bust.l.cx, bust.l.cy, pL);
+      bodyT(bust.r.cx - bust.r.rx * 1.4, bust.shoulderY, pClavL);
+      bodyT(bust.l.cx + bust.l.rx * 1.4, bust.shoulderY, pClavR);
+      return {
+        clavL: pClavL,
+        clavR: pClavR,
+        r: [pR[0], pR[1], bust.r.rx, bust.r.ry],
+        l: [pL[0], pL[1], bust.l.rx, bust.l.ry],
+      };
+    })() : null;
+
     return {
       spine,
       headRig,
@@ -1933,6 +2115,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       arms: armBones,
       hair: hairBones,
       pendulums,
+      bustOverlay,
       legs: {
         thetaDeg: +(limbs.legs.theta * 180 / Math.PI).toFixed(2),
         waistY,
@@ -1940,6 +2123,45 @@ export async function createK2DEngine(canvas, opts = {}) {
       safeEnv,
       clumpCount: phys.getTelemetry().clumpCount,
     };
+  }
+
+  function getSleeveSeamDiagnostics() {
+    const pTw = parts.find((p) => p.L.name === '上衣');
+    const outA = [0, 0], outB = [0, 0], outC = [0, 0];
+    const items = [];
+    for (const a of limbs.arms) {
+      let maxSleeveGapPx = 0;
+      let shoulderTorsoDriftPx = 0;
+      if (pTw) {
+        pTw.deform(a.shX, a.shY, outA);
+        bodyT(a.shX, a.shY, outC);
+        shoulderTorsoDriftPx = Math.hypot(outA[0] - outC[0], outA[1] - outC[1]);
+        if (a.sleeveExitS > 0) {
+          const pts = [
+            [lerp(a.shX, a.pivX, 0.5), lerp(a.shY, a.pivY, 0.5)],
+            [a.pivX, a.pivY],
+          ];
+          for (const [px, py] of pts) {
+            bodyT(px, py, outA);
+            armDeform(a, px, py, outB);
+            const g = Math.hypot(outA[0] - outB[0], outA[1] - outB[1]);
+            if (g > maxSleeveGapPx) maxSleeveGapPx = g;
+          }
+        }
+      }
+      armDeform(a, a.tipX, a.tipY, outA);
+      bodyT(a.tipX, a.tipY, outC);
+      const handDriftPx = Math.hypot(outA[0] - outC[0], outA[1] - outC[1]);
+      items.push({
+        side: a.side,
+        handAnchored: a.handAnchored,
+        hasSleeveExit: a.sleeveExitS > 0,
+        maxSleeveGapPx: +maxSleeveGapPx.toFixed(2),
+        shoulderTorsoDriftPx: +shoulderTorsoDriftPx.toFixed(2),
+        handDriftPx: +handDriftPx.toFixed(2),
+      });
+    }
+    return items;
   }
 
   return {
@@ -1980,6 +2202,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     renderNow: () => renderFrame(nowT, 0, false),
     getClosedEyeGlossDraws: () => lastGlossDraws,
     getSkeletonOverlay,
+    getSleeveSeamDiagnostics,
     getTelemetry: () => Object.assign(phys.getTelemetry(), {
       model: modelName,
       expr: exprName,

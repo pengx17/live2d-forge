@@ -10,7 +10,7 @@
     "voiceEn": true,
     "hash": "1c8eb63ce4",
     "k2d": "./r1999_malachite.k2d",
-    "k2dHash": "d00ed39057"
+    "k2dHash": "9721779ceb"
   },
   {
     "id": "r1999_quicksilver",
@@ -23,7 +23,7 @@
     "voiceEn": true,
     "hash": "11d9ebe314",
     "k2d": "./r1999_quicksilver.k2d",
-    "k2dHash": "772dde9a73"
+    "k2dHash": "e405dbf874"
   },
   {
     "id": "r1999_bohemian",
@@ -36,7 +36,7 @@
     "voiceEn": true,
     "hash": "ede0983a88",
     "k2d": "./r1999_bohemian.k2d",
-    "k2dHash": "43150bf3ef"
+    "k2dHash": "f2d02d3ebc"
   },
   {
     "id": "deepseek_dafeiyu",
@@ -49,7 +49,7 @@
     "voiceEn": true,
     "hash": "779b4d7b5d",
     "k2d": "./deepseek_dafeiyu.k2d",
-    "k2dHash": "848a89895d"
+    "k2dHash": "a9807553a9"
   },
   {
     "id": "zzz_yixuan",
@@ -63,7 +63,7 @@
     "mouthMood": "stoic",
     "hash": "bb03643293",
     "k2d": "./zzz_yixuan.k2d",
-    "k2dHash": "54c940e200"
+    "k2dHash": "3e693c96e9"
   },
   {
     "id": "obsidian_lyra",
@@ -77,7 +77,7 @@
     "mouthMood": "warm",
     "hash": "09f5bb7cda",
     "k2d": "./obsidian_lyra.k2d",
-    "k2dHash": "3e3e8f6e44"
+    "k2dHash": "cca282219a"
   },
   {
     "id": "claude_code",
@@ -91,7 +91,7 @@
     "mouthMood": "warm",
     "hash": "c3e5729699",
     "k2d": "./claude_code.k2d",
-    "k2dHash": "72b9b7b689"
+    "k2dHash": "ea643951b4"
   },
   {
     "id": "guofeng_qinglan",
@@ -106,7 +106,7 @@
     "gender": "male",
     "mouthMood": "stoic",
     "k2d": "./guofeng_qinglan.k2d",
-    "k2dHash": "d3994b789c"
+    "k2dHash": "1d84c30d95"
   },
   {
     "id": "otome_chenzhou",
@@ -121,7 +121,7 @@
     "gender": "male",
     "mouthMood": "warm",
     "k2d": "./otome_chenzhou.k2d",
-    "k2dHash": "0e651631b3"
+    "k2dHash": "dbdd2e26cb"
   },
   {
     "id": "vocaloid_miku",
@@ -135,7 +135,7 @@
     "voiceEn": true,
     "mouthMood": "cheerful",
     "k2d": "./vocaloid_miku.k2d",
-    "k2dHash": "5222701869"
+    "k2dHash": "ac3fb0d4e7"
   },
   {
     "id": "r1999_beryl",
@@ -149,6 +149,6 @@
     "voiceEn": true,
     "mouthMood": "warm",
     "k2d": "./r1999_beryl.k2d",
-    "k2dHash": "4a7d88c1ef"
+    "k2dHash": "ed2315d5c2"
   }
 ]

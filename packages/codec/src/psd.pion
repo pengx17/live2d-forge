@@ -505,15 +505,177 @@ pub fn decode_psd(b : Bytes) -> Result[PsdDoc, String] {
   Ok(PsdDoc::{ width: width, height: height, layers: layers })
 }
 
+fn decode_packbits_row_imm(
+  b : ImmBytes,
+  start : Int,
+  end : Int,
+  dst : FixedArray[Byte],
+  dst_off : Int,
+  width : Int,
+) -> Unit {
+  let mut p = start
+  let mut d = 0
+  while p < end && d < width {
+    let hdr = b[p].to_int()
+    p = p + 1
+    if hdr < 128 {
+      let cnt = hdr + 1
+      let mut i = 0
+      while i < cnt && p < end && d < width {
+        dst[dst_off + d] = b[p]
+        p = p + 1
+        d = d + 1
+        i = i + 1
+      }
+    } else if hdr > 128 {
+      let cnt = 257 - hdr
+      if p >= end {
+        break
+      }
+      let bval = b[p]
+      p = p + 1
+      let mut i = 0
+      while i < cnt && d < width {
+        dst[dst_off + d] = bval
+        d = d + 1
+        i = i + 1
+      }
+    }
+  }
+}
+
+fn decode_channel_plane_imm(
+  b : ImmBytes,
+  off : Int,
+  len : Int,
+  w : Int,
+  h : Int,
+) -> Result[FixedArray[Byte], String] {
+  let plane = FixedArray::make(w * h, b'\x00')
+  if w <= 0 || h <= 0 || len < 2 {
+    return Ok(plane)
+  }
+  let comp = (b[off].to_int() << 8) | b[off + 1].to_int()
+  if comp == 0 {
+    let avail = len - 2
+    let total = w * h
+    let n = if avail < total { avail } else { total }
+    let mut i = 0
+    while i < n {
+      plane[i] = b[off + 2 + i]
+      i = i + 1
+    }
+    Ok(plane)
+  } else if comp == 1 {
+    let counts_off = off + 2
+    let mut data_off = counts_off + h * 2
+    let end_lim = off + len
+    let mut y = 0
+    while y < h {
+      if counts_off + y * 2 + 1 >= end_lim {
+        break
+      }
+      let rlen = (b[counts_off + y * 2].to_int() << 8) | b[counts_off + y * 2 + 1].to_int()
+      let rend = if data_off + rlen > end_lim { end_lim } else { data_off + rlen }
+      decode_packbits_row_imm(b, data_off, rend, plane, y * w, w)
+      data_off = data_off + rlen
+      y = y + 1
+    }
+    Ok(plane)
+  } else if comp == 2 || comp == 3 {
+    let zdata = b.slice(off + 2, off + len).to_bytes()
+    let raw = match flate::zlib_decompress_with_limit(zdata, w * h + 4096) {
+      Ok(v) => v
+      Err(e) => return Err("PSD ZIP channel decode failed: " + e.to_string())
+    }
+    let total = w * h
+    let n = if raw.length() < total { raw.length() } else { total }
+    let mut i = 0
+    while i < n {
+      plane[i] = raw[i]
+      i = i + 1
+    }
+    if comp == 3 {
+      let mut y = 0
+      while y < h {
+        let row = y * w
+        let mut x = 1
+        while x < w {
+          plane[row + x] = ((plane[row + x - 1].to_int() + plane[row + x].to_int()) & 0xFF).to_byte()
+          x = x + 1
+        }
+        y = y + 1
+      }
+    }
+    Ok(plane)
+  } else {
+    Err("unsupported PSD channel compression " + comp.to_string())
+  }
+}
+
+fn psd_u16_be_imm(b : ImmBytes, off : Int) -> Int {
+  (b[off].to_int() << 8) | b[off + 1].to_int()
+}
+
+fn psd_i16_be_imm(b : ImmBytes, off : Int) -> Int {
+  let v = psd_u16_be_imm(b, off)
+  if v >= 32768 { v - 65536 } else { v }
+}
+
+fn psd_u32_be_imm(b : ImmBytes, off : Int) -> Int {
+  (b[off].to_int() << 24) |
+  (b[off + 1].to_int() << 16) |
+  (b[off + 2].to_int() << 8) |
+  b[off + 3].to_int()
+}
+
+fn psd_tag_eq_imm(b : ImmBytes, off : Int, s : String) -> Bool {
+  if off + 4 > b.length() || s.length() != 4 {
+    return false
+  }
+  b[off].to_int() == s.code_unit_at(0) &&
+  b[off + 1].to_int() == s.code_unit_at(1) &&
+  b[off + 2].to_int() == s.code_unit_at(2) &&
+  b[off + 3].to_int() == s.code_unit_at(3)
+}
+
+fn utf16be_to_utf8_imm(b : ImmBytes, off : Int, count : Int) -> String {
+  let sb = StringBuilder::with_capacity(count * 3)
+  let mut i = 0
+  while i < count {
+    if off + i * 2 + 1 >= b.length() {
+      break
+    }
+    let cu = (b[off + i * 2].to_int() << 8) | b[off + i * 2 + 1].to_int()
+    if cu == 0 {
+      break
+    }
+    if cu >= 0xD800 && cu <= 0xDBFF && i + 1 < count {
+      let lo = (b[off + (i + 1) * 2].to_int() << 8) | b[off + (i + 1) * 2 + 1].to_int()
+      if lo >= 0xDC00 && lo <= 0xDFFF {
+        let cp = 0x10000 + ((cu - 0xD800) << 10) + (lo - 0xDC00)
+        sb.write_char(cp.unsafe_to_char())
+        i = i + 2
+        continue
+      }
+    }
+    if cu < 0xD800 || cu > 0xDFFF {
+      sb.write_char(cu.unsafe_to_char())
+    }
+    i = i + 1
+  }
+  sb.to_string()
+}
+
 val struct PsdDecodeLayerRes {
   idx : Int
   lw : Int
   lh : Int
-  rgba : String
+  rgba : ImmBytes
 }
 
-fn decode_layer_from_str(
-  b_str : String,
+fn decode_layer_from_imm(
+  b : ImmBytes,
   lw : Int,
   lh : Int,
   off_r : Int,
@@ -524,21 +686,20 @@ fn decode_layer_from_str(
   len_b : Int,
   off_a : Int,
   len_a : Int,
-) -> Result[String, String] {
-  let b = b_str.to_bytes()
+) -> Result[ImmBytes, String] {
   let n = lw * lh
   let rp = if len_r > 0 {
-    match decode_channel_plane(b, off_r, len_r, lw, lh) { Ok(v) => v; Err(e) => return Err(e) }
+    match decode_channel_plane_imm(b, off_r, len_r, lw, lh) { Ok(v) => v; Err(e) => return Err(e) }
   } else { FixedArray::make(n, b'\x00') }
   let gp = if len_g > 0 {
-    match decode_channel_plane(b, off_g, len_g, lw, lh) { Ok(v) => v; Err(e) => return Err(e) }
+    match decode_channel_plane_imm(b, off_g, len_g, lw, lh) { Ok(v) => v; Err(e) => return Err(e) }
   } else { FixedArray::make(n, b'\x00') }
   let bp = if len_b > 0 {
-    match decode_channel_plane(b, off_b, len_b, lw, lh) { Ok(v) => v; Err(e) => return Err(e) }
+    match decode_channel_plane_imm(b, off_b, len_b, lw, lh) { Ok(v) => v; Err(e) => return Err(e) }
   } else { FixedArray::make(n, b'\x00') }
   let has_a = len_a > 0
   let ap = if has_a {
-    match decode_channel_plane(b, off_a, len_a, lw, lh) { Ok(v) => v; Err(e) => return Err(e) }
+    match decode_channel_plane_imm(b, off_a, len_a, lw, lh) { Ok(v) => v; Err(e) => return Err(e) }
   } else { FixedArray::make(0, b'\xff') }
   let out = Bytes::new(n * 4)
   let mut p = 0
@@ -554,45 +715,45 @@ fn decode_layer_from_str(
       dp = dp + 4; p = p + 1
     }
   }
-  Ok(out.to_string())
+  Ok(out.take_imm())
 }
 
-pub fn decode_psd_parallel(world : World, b : Bytes) -> Result[PsdDoc, String] {
-  if b.length() < 26 || !psd_tag_eq(b, 0, "8BPS") {
+pub fn decode_psd_parallel_imm(world : World, b : ImmBytes) -> Result[PsdDoc, String] {
+  if b.length() < 26 || !psd_tag_eq_imm(b, 0, "8BPS") {
     return Err("invalid PSD signature")
   }
-  let ver = psd_u16_be(b, 4)
+  let ver = psd_u16_be_imm(b, 4)
   if ver != 1 {
     return Err("unsupported PSD version " + ver.to_string())
   }
-  let height = psd_u32_be(b, 14)
-  let width = psd_u32_be(b, 18)
-  let depth = psd_u16_be(b, 22)
-  let mode = psd_u16_be(b, 24)
+  let height = psd_u32_be_imm(b, 14)
+  let width = psd_u32_be_imm(b, 18)
+  let depth = psd_u16_be_imm(b, 22)
+  let mode = psd_u16_be_imm(b, 24)
   if depth != 8 || mode != 3 {
     return Err("only 8-bit RGB PSD supported")
   }
   let mut pos = 26
-  let cmd_len = psd_u32_be(b, pos); pos = pos + 4 + cmd_len
-  let ir_len = psd_u32_be(b, pos); pos = pos + 4 + ir_len
+  let cmd_len = psd_u32_be_imm(b, pos); pos = pos + 4 + cmd_len
+  let ir_len = psd_u32_be_imm(b, pos); pos = pos + 4 + ir_len
   if pos + 4 > b.length() { return Ok(PsdDoc::{ width: width, height: height, layers: [] }) }
-  let lmi_len = psd_u32_be(b, pos); pos = pos + 4
+  let lmi_len = psd_u32_be_imm(b, pos); pos = pos + 4
   if lmi_len == 0 || pos + 4 > b.length() { return Ok(PsdDoc::{ width: width, height: height, layers: [] }) }
-  let li_len = psd_u32_be(b, pos); pos = pos + 4
+  let li_len = psd_u32_be_imm(b, pos); pos = pos + 4
   if li_len == 0 || pos + 2 > b.length() { return Ok(PsdDoc::{ width: width, height: height, layers: [] }) }
-  let layer_cnt = psd_i16_be(b, pos).abs(); pos = pos + 2
+  let layer_cnt = psd_i16_be_imm(b, pos).abs(); pos = pos + 2
 
   let metas : Array[RawLayerMeta] = []
   let mut li = 0
   while li < layer_cnt {
-    let top = psd_i32_be(b, pos); let left = psd_i32_be(b, pos + 4)
-    let bottom = psd_i32_be(b, pos + 8); let right = psd_i32_be(b, pos + 12)
+    let top = psd_u32_be_imm(b, pos); let left = psd_u32_be_imm(b, pos + 4)
+    let bottom = psd_u32_be_imm(b, pos + 8); let right = psd_u32_be_imm(b, pos + 12)
     pos = pos + 16
-    let nchan = psd_u16_be(b, pos); pos = pos + 2
+    let nchan = psd_u16_be_imm(b, pos); pos = pos + 2
     let chan_ids : Array[Int] = []; let chan_lens : Array[Int] = []
     let mut ci = 0
     while ci < nchan {
-      chan_ids.push(psd_i16_be(b, pos)); chan_lens.push(psd_u32_be(b, pos + 2))
+      chan_ids.push(psd_i16_be_imm(b, pos)); chan_lens.push(psd_u32_be_imm(b, pos + 2))
       pos = pos + 6; ci = ci + 1
     }
     pos = pos + 8
@@ -600,26 +761,26 @@ pub fn decode_psd_parallel(world : World, b : Bytes) -> Result[PsdDoc, String] {
     let clipping = b[pos + 1].to_int() != 0
     let visible = (b[pos + 2].to_int() & 2) == 0
     pos = pos + 4
-    let extra_len = psd_u32_be(b, pos); pos = pos + 4
+    let extra_len = psd_u32_be_imm(b, pos); pos = pos + 4
     let extra_end = pos + extra_len
-    let mask_len = psd_u32_be(b, pos); pos = pos + 4 + mask_len
-    let br_len = psd_u32_be(b, pos); pos = pos + 4 + br_len
+    let mask_len = psd_u32_be_imm(b, pos); pos = pos + 4 + mask_len
+    let br_len = psd_u32_be_imm(b, pos); pos = pos + 4 + br_len
     let plen = b[pos].to_int()
     let mut name = b.slice(pos + 1, pos + 1 + plen).to_string()
     pos = pos + ((plen + 1 + 3) / 4) * 4
     let mut is_group_open = false
     let mut is_group_close = false
     while pos + 12 <= extra_end {
-      if !psd_tag_eq(b, pos, "8BIM") && !psd_tag_eq(b, pos, "8B64") { break }
+      if !psd_tag_eq_imm(b, pos, "8BIM") && !psd_tag_eq_imm(b, pos, "8B64") { break }
       let key_off = pos + 4
-      let blen = psd_u32_be(b, pos + 8)
+      let blen = psd_u32_be_imm(b, pos + 8)
       let bstart = pos + 12
       if bstart + blen > extra_end { break }
-      if psd_tag_eq(b, key_off, "luni") && blen >= 4 {
-        let ulen = psd_u32_be(b, bstart)
-        name = utf16be_to_utf8(b, bstart + 4, ulen)
-      } else if (psd_tag_eq(b, key_off, "lsct") || psd_tag_eq(b, key_off, "lsdk")) && blen >= 4 {
-        let dtype = psd_u32_be(b, bstart)
+      if psd_tag_eq_imm(b, key_off, "luni") && blen >= 4 {
+        let ulen = psd_u32_be_imm(b, bstart)
+        name = utf16be_to_utf8_imm(b, bstart + 4, ulen)
+      } else if (psd_tag_eq_imm(b, key_off, "lsct") || psd_tag_eq_imm(b, key_off, "lsdk")) && blen >= 4 {
+        let dtype = psd_u32_be_imm(b, bstart)
         if dtype == 1 || dtype == 2 { is_group_open = true }
         else if dtype == 3 { is_group_close = true }
       }
@@ -668,38 +829,16 @@ pub fn decode_psd_parallel(world : World, b : Bytes) -> Result[PsdDoc, String] {
   let imgs = FixedArray::make(n_meta, Image::new(0, 0))
   let njobs = jobs.length()
   if njobs > 0 {
-    // Only copy the layer pixel slice [slice_start..b.length()) once into Send String!
-    let mut min_off = b.length()
-    let mut ji = 0
-    while ji < njobs {
-      let (_, _, _, or_, lr, og, lg, ob, lb, oa, la) = jobs[ji]
-      if lr > 0 && or_ < min_off { min_off = or_ }
-      if lg > 0 && og < min_off { min_off = og }
-      if lb > 0 && ob < min_off { min_off = ob }
-      if la > 0 && oa < min_off { min_off = oa }
-      ji = ji + 1
-    }
     let ch : Channel[PsdDecodeLayerRes] = Channel::new(njobs)
     let err_ch : Channel[String] = Channel::new(njobs)
     scope(world, fn(s : Scope) -> Unit {
       let mut k = 0
       while k < njobs {
         let (lidx, lw, lh, or_, lr, og, lg, ob, lb, oa, la) = jobs[k]
-        // Slice only the exact bytes needed for this single layer (zero copying the whole PSD per worker!).
-        let mut lo = b.length()
-        let mut hi = 0
-        if lr > 0 { if or_ < lo { lo = or_ }; if or_ + lr > hi { hi = or_ + lr } }
-        if lg > 0 { if og < lo { lo = og }; if og + lg > hi { hi = og + lg } }
-        if lb > 0 { if ob < lo { lo = ob }; if ob + lb > hi { hi = ob + lb } }
-        if la > 0 { if oa < lo { lo = oa }; if oa + la > hi { hi = oa + la } }
-        let chunk_s = if hi > lo { b.slice(lo, hi).to_string() } else { "" }
-        let r_o = if lr > 0 { or_ - lo } else { 0 }
-        let g_o = if lg > 0 { og - lo } else { 0 }
-        let b_o = if lb > 0 { ob - lo } else { 0 }
-        let a_o = if la > 0 { oa - lo } else { 0 }
+        let b_shared = b.copy()
         spawn(s, fn() -> Unit {
-          match decode_layer_from_str(chunk_s, lw, lh, r_o, lr, g_o, lg, b_o, lb, a_o, la) {
-            Ok(rgba_s) => { let _ = ch.send(PsdDecodeLayerRes::{ idx: lidx, lw: lw, lh: lh, rgba: rgba_s }) }
+          match decode_layer_from_imm(b_shared, lw, lh, or_, lr, og, lg, ob, lb, oa, la) {
+            Ok(rgba_imm) => { let _ = ch.send(PsdDecodeLayerRes::{ idx: lidx, lw: lw, lh: lh, rgba: rgba_imm }) }
             Err(e) => { let _ = err_ch.send(e) }
           }
         })
@@ -716,7 +855,7 @@ pub fn decode_psd_parallel(world : World, b : Bytes) -> Result[PsdDoc, String] {
     while !done {
       match ch.recv() {
         Some(res) => {
-          match Image::from_bytes(res.lw, res.lh, res.rgba.to_bytes()) {
+          match Image::from_imm_bytes(res.lw, res.lh, res.rgba) {
             Ok(im) => imgs[res.idx] = im
             Err(_) => ()
           }
@@ -739,6 +878,20 @@ pub fn decode_psd_parallel(world : World, b : Bytes) -> Result[PsdDoc, String] {
     idx = idx + 1
   }
   Ok(PsdDoc::{ width: width, height: height, layers: layers })
+}
+
+pub fn decode_psd_parallel(world : World, b : Bytes) -> Result[PsdDoc, String] {
+  decode_psd_parallel_imm(world, b.to_imm())
+}
+
+pub fn read_psd_parallel(world : World, path : String) -> Result[PsdDoc, String] {
+  match fs_mmap_ro(path) {
+    Ok(mb) => decode_psd_parallel_imm(world, mb.to_imm())
+    Err(_) => match fs_read_bytes(world, path) {
+      Ok(b) => decode_psd_parallel_imm(world, b.take_imm())
+      Err(e) => Err(e)
+    }
+  }
 }
 
 // Extract pixel layers placed onto full-canvas RGBA images in bottom-to-top order,
@@ -1041,29 +1194,55 @@ pub fn encode_psd(
   Ok(out.take_bytes())
 }
 
+fn encode_plane_rle_imm(plane : FixedArray[Byte], w : Int, h : Int) -> ImmBytes {
+  if w <= 0 || h <= 0 {
+    let sb = StringBuilder::with_capacity(2)
+    write_u16_be(sb, 0)
+    return sb.take_imm_bytes()
+  }
+  let row_lens = FixedArray::make(h, 0)
+  let body = StringBuilder::with_capacity(w * h)
+  let mut y = 0
+  while y < h {
+    let before = body.length()
+    encode_packbits_row(plane, y * w, w, body)
+    row_lens[y] = body.length() - before
+    y = y + 1
+  }
+  let body_bytes = body.take_imm_bytes()
+  let out = StringBuilder::with_capacity(2 + h * 2 + body_bytes.length())
+  write_u16_be(out, 1)
+  let mut r = 0
+  while r < h {
+    write_u16_be(out, row_lens[r])
+    r = r + 1
+  }
+  out.write_bytes(body_bytes)
+  out.take_imm_bytes()
+}
+
 val struct PsdLayerEncodeJob {
   idx : Int
   lw : Int
   lh : Int
-  rgba : String
+  rgba : ImmBytes
 }
 
 val struct PsdLayerEncodeRes {
   idx : Int
-  ba : String
-  br : String
-  bg : String
-  bb : String
+  ba : ImmBytes
+  br : ImmBytes
+  bg : ImmBytes
+  bb : ImmBytes
 }
 
 val struct PsdMergedPlaneRes {
   pc : Int
-  row_lens_bytes : String
-  body : String
+  row_lens_bytes : ImmBytes
+  body : ImmBytes
 }
 
-fn encode_rgba_str_rle(lw : Int, lh : Int, rgba_s : String) -> (String, String, String, String) {
-  let rgba = rgba_s.to_bytes()
+fn encode_rgba_imm_rle(lw : Int, lh : Int, rgba : ImmBytes) -> (ImmBytes, ImmBytes, ImmBytes, ImmBytes) {
   let npix = lw * lh
   let rp = FixedArray::make(npix, b'\x00')
   let gp = FixedArray::make(npix, b'\x00')
@@ -1080,10 +1259,10 @@ fn encode_rgba_str_rle(lw : Int, lh : Int, rgba_s : String) -> (String, String, 
     p = p + 1
   }
   (
-    encode_plane_rle(ap, lw, lh).to_string(),
-    encode_plane_rle(rp, lw, lh).to_string(),
-    encode_plane_rle(gp, lw, lh).to_string(),
-    encode_plane_rle(bp, lw, lh).to_string(),
+    encode_plane_rle_imm(ap, lw, lh),
+    encode_plane_rle_imm(rp, lw, lh),
+    encode_plane_rle_imm(gp, lw, lh),
+    encode_plane_rle_imm(bp, lw, lh),
   )
 }
 
@@ -1122,7 +1301,7 @@ pub fn encode_psd_parallel_with_bboxes(
               let lw = x1 - x0
               let lh = y1 - y0
               let cropped = full.crop(x0, y0, x1, y1)
-              jobs.push(PsdLayerEncodeJob::{ idx: i, lw: lw, lh: lh, rgba: cropped.to_bytes().to_string() })
+              jobs.push(PsdLayerEncodeJob::{ idx: i, lw: lw, lh: lh, rgba: cropped.to_imm_bytes() })
             }
             None => ()
           }
@@ -1133,13 +1312,13 @@ pub fn encode_psd_parallel_with_bboxes(
     i = i + 1
   }
 
-  let empty_blob = encode_plane_rle(FixedArray::make(0, b'\x00'), 0, 0)
+  let empty_blob = encode_plane_rle_imm(FixedArray::make(0, b'\x00'), 0, 0)
   let blob_a = FixedArray::make(n_items, empty_blob)
   let blob_r = FixedArray::make(n_items, empty_blob)
   let blob_g = FixedArray::make(n_items, empty_blob)
   let blob_b = FixedArray::make(n_items, empty_blob)
 
-  let merged_str = merged.to_bytes().to_string()
+  let merged_imm = merged.to_imm_bytes()
   let njobs = jobs.length()
   let layer_ch : Channel[PsdLayerEncodeRes] = Channel::new(if njobs > 0 { njobs } else { 1 })
   let plane_ch : Channel[PsdMergedPlaneRes] = Channel::new(4)
@@ -1153,21 +1332,21 @@ pub fn encode_psd_parallel_with_bboxes(
       let j_lh = job.lh
       let j_rgba = job.rgba
       spawn(s, fn() -> Unit {
-        let (ba, br, bg, bb) = encode_rgba_str_rle(j_lw, j_lh, j_rgba)
+        let (ba, br, bg, bb) = encode_rgba_imm_rle(j_lw, j_lh, j_rgba)
         let _ = layer_ch.send(PsdLayerEncodeRes::{ idx: j_idx, ba: ba, br: br, bg: bg, bb: bb })
       })
       ji = ji + 1
     }
     for pc in 0..4 {
       let c_idx = pc
+      let m_shared = merged_imm.copy()
       spawn(s, fn() -> Unit {
-        let merged_b = merged_str.to_bytes()
         let npix = width * height
         let pl = FixedArray::make(npix, b'\x00')
         let mut p = 0
         let mut sp = c_idx
         while p < npix {
-          pl[p] = merged_b[sp]
+          pl[p] = m_shared[sp]
           sp = sp + 4
           p = p + 1
         }
@@ -1182,8 +1361,8 @@ pub fn encode_psd_parallel_with_bboxes(
         }
         let _ = plane_ch.send(PsdMergedPlaneRes::{
           pc: c_idx,
-          row_lens_bytes: rlens_sb.take_bytes().to_string(),
-          body: body_sb.take_bytes().to_string(),
+          row_lens_bytes: rlens_sb.take_imm_bytes(),
+          body: body_sb.take_imm_bytes(),
         })
       })
     }
@@ -1195,28 +1374,29 @@ pub fn encode_psd_parallel_with_bboxes(
   while !done_l {
     match layer_ch.recv() {
       Some(r) => {
-        blob_a[r.idx] = r.ba.to_bytes()
-        blob_r[r.idx] = r.br.to_bytes()
-        blob_g[r.idx] = r.bg.to_bytes()
-        blob_b[r.idx] = r.bb.to_bytes()
+        blob_a[r.idx] = r.ba
+        blob_r[r.idx] = r.br
+        blob_g[r.idx] = r.bg
+        blob_b[r.idx] = r.bb
       }
       None => done_l = true
     }
   }
-  let m_rlens = FixedArray::make(4, Bytes::new(0))
-  let m_bodies = FixedArray::make(4, Bytes::new(0))
+  let empty_imm = ImmBytes::new()
+  let m_rlens = FixedArray::make(4, empty_imm)
+  let m_bodies = FixedArray::make(4, empty_imm)
   let mut done_p = false
   while !done_p {
     match plane_ch.recv() {
       Some(pr) => {
-        m_rlens[pr.pc] = pr.row_lens_bytes.to_bytes()
-        m_bodies[pr.pc] = pr.body.to_bytes()
+        m_rlens[pr.pc] = pr.row_lens_bytes
+        m_bodies[pr.pc] = pr.body
       }
       None => done_p = true
     }
   }
 
-  let chan_blobs : Array[Bytes] = []
+  let chan_blobs : Array[ImmBytes] = []
   let rec_sb = StringBuilder::with_capacity(n_items * 128)
   write_u16_be(rec_sb, n_items)
   i = 0

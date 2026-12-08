@@ -19,7 +19,7 @@ pub struct LayerEmitState {
 
 val struct EncodedPngRes {
   path : String
-  png : String
+  png : ImmBytes
 }
 
 pub fn flush_pending_pngs_parallel(world : World, st : LayerEmitState) -> Unit {
@@ -33,11 +33,11 @@ pub fn flush_pending_pngs_parallel(world : World, st : LayerEmitState) -> Unit {
       let p = item.path
       let iw = item.img.width
       let ih = item.img.height
-      let rgba_s = item.img.to_bytes().to_string()
+      let rgba_imm = item.img.to_imm_bytes()
       spawn(s, fn() -> Unit {
-        match codec::Image::from_bytes(iw, ih, rgba_s.to_bytes()) {
+        match codec::Image::from_imm_bytes(iw, ih, rgba_imm) {
           Ok(im) => match codec::encode_png_fast(im) {
-            Ok(pb) => { let _ = ch.send(EncodedPngRes::{ path: p, png: pb.to_string() }) }
+            Ok(pb) => { let _ = ch.send(EncodedPngRes::{ path: p, png: pb.take_imm() }) }
             Err(_) => ()
           }
           Err(_) => ()
@@ -50,7 +50,7 @@ pub fn flush_pending_pngs_parallel(world : World, st : LayerEmitState) -> Unit {
   let mut done = false
   while !done {
     match ch.recv() {
-      Some(r) => { let _ = fs_write_bytes(world, r.path, r.png.to_bytes()) }
+      Some(r) => { let _ = fs_write_bytes(world, r.path, r.png) }
       None => done = true
     }
   }
@@ -169,16 +169,21 @@ fn build_arm_joint_spec(
   hx : Double,
   r0 : Double,
   layer_nm : String,
+  tw_union_m : cv::Mask,
+  arm_behind_m : cv::Mask,
+  torso_dil : cv::Mask,
 ) -> Option[json::Json] {
+  let w = m.width
+  let h = m.height
   let xs_a : Array[Double] = []
   let ys_a : Array[Double] = []
-  let mut y_min = m.height
+  let mut y_min = h
   let mut y_max = -1
   let mut y = 0
-  while y < m.height {
-    let row = y * m.width
+  while y < h {
+    let row = y * w
     let mut x = 0
-    while x < m.width {
+    while x < w {
       if m.data[row + x] != b'\x00' {
         xs_a.push(x.to_double())
         ys_a.push(y.to_double())
@@ -230,6 +235,7 @@ fn build_arm_joint_spec(
   let mut tip_sx = 0.0
   let mut tip_sy = 0.0
   let mut tip_cnt = 0
+  let mut tip_touch = 0
   let mut el_sx = 0.0
   let mut el_sy = 0.0
   let mut el_cnt = 0
@@ -238,6 +244,8 @@ fn build_arm_joint_spec(
     let d = d_sh[i]
     if d >= p92 {
       tip_sx = tip_sx + xs_a[i]; tip_sy = tip_sy + ys_a[i]; tip_cnt = tip_cnt + 1
+      let idx = ys_a[i].to_int() * w + xs_a[i].to_int()
+      if torso_dil.data[idx] != b'\x00' { tip_touch = tip_touch + 1 }
     }
     if d >= 0.42 * r_max && d <= 0.56 * r_max {
       el_sx = el_sx + xs_a[i]; el_sy = el_sy + ys_a[i]; el_cnt = el_cnt + 1
@@ -248,16 +256,95 @@ fn build_arm_joint_spec(
   let tip_y = if tip_cnt > 0 { tip_sy / tip_cnt.to_double() } else { sh_y + r_max }
   let el_x = if el_cnt >= 8 { el_sx / el_cnt.to_double() } else { 0.52 * sh_x + 0.48 * tip_x }
   let el_y = if el_cnt >= 8 { el_sy / el_cnt.to_double() } else { 0.52 * sh_y + 0.48 * tip_y }
+
+  let l1 = { let v = ((el_x - sh_x) * (el_x - sh_x) + (el_y - sh_y) * (el_y - sh_y)).sqrt(); if v > 1.0 { v } else { 1.0 } }
+  let l2 = { let v = ((tip_x - el_x) * (tip_x - el_x) + (tip_y - el_y) * (tip_y - el_y)).sqrt(); if v > 1.0 { v } else { 1.0 } }
+  let s_f = side_sign.to_double()
+  let out1 = s_f * (el_x - sh_x) / l1
+  let in2 = s_f * (tip_x - el_x) / l2
+  let hand_touches_torso = tip_cnt > 0 && tip_touch.to_double() >= 0.15 * tip_cnt.to_double()
+  let hand_anchored = hand_touches_torso && ((out1 > 0.18 && in2 < -0.22) || in2 < -0.35)
   let crossed = (side_sign < 0 && tip_x > hx - 0.12 * r0) || (side_sign > 0 && tip_x < hx + 0.12 * r0)
-  let pose_gain = if crossed { 0.58 } else { 1.0 }
-  Some(json::Json::obj([
+  let pose_gain = if hand_anchored { 0.50 } else if crossed { 0.58 } else { 1.0 }
+
+  let u1x = (el_x - sh_x) / l1
+  let u1y = (el_y - sh_y) / l1
+  let nx = -u1y
+  let ny = u1x
+  let mut started_cov = false
+  let mut gap_steps = 0
+  let mut last_cov_k = -1
+  let mut k = 0
+  while k <= 88 {
+    let s = k.to_double() / 100.0
+    let cx = sh_x + s * (el_x - sh_x)
+    let cy = sh_y + s * (el_y - sh_y)
+    let mut arm_px = 0
+    let mut cov_px = 0
+    let mut dir = -1
+    while dir <= 1 {
+      let mut miss = 0
+      let mut step_d = if dir < 0 { 4 } else { 0 }
+      while step_d <= 96 {
+        let dd = (dir * step_d).to_double()
+        let qx = (cx + nx * dd).round().to_int()
+        let qy = (cy + ny * dd).round().to_int()
+        if qx >= 0 && qx < w && qy >= 0 && qy < h {
+          let qidx = qy * w + qx
+          if arm_behind_m.data[qidx] != b'\x00' {
+            arm_px = arm_px + 1
+            if tw_union_m.data[qidx] != b'\x00' { cov_px = cov_px + 1 }
+            miss = 0
+          } else if step_d > 12 {
+            miss = miss + 1
+            if miss >= 3 { break }
+          }
+        }
+        step_d = step_d + 4
+      }
+      dir = dir + 2
+    }
+    let is_cov = arm_px >= 2 && cov_px * 10 >= arm_px * 4
+    if !started_cov {
+      if is_cov && k <= 24 {
+        started_cov = true
+        last_cov_k = k
+        gap_steps = 0
+      }
+    } else if is_cov {
+      last_cov_k = k
+      gap_steps = 0
+    } else {
+      gap_steps = gap_steps + 1
+      if gap_steps >= 4 { break }
+    }
+    k = k + 1
+  }
+
+  let fields : Array[(String, json::Json)] = [
     ("side", json::Json::int(side_sign.to_int64())),
     ("sh", json::Json::arr([json::Json::float(round1(sh_x)), json::Json::float(round1(sh_y))])),
     ("el", json::Json::arr([json::Json::float(round1(el_x)), json::Json::float(round1(el_y))])),
     ("tip", json::Json::arr([json::Json::float(round1(tip_x)), json::Json::float(round1(tip_y))])),
     ("poseGain", json::Json::float(pose_gain)),
     ("layer", json::Json::str(layer_nm)),
-  ]))
+  ]
+  if hand_anchored {
+    fields.push(("handAnchored", json::Json::bool(true)))
+  }
+  if last_cov_k >= 14 {
+    let exit_s = {
+      let v = last_cov_k.to_double() / 100.0
+      if v > 0.84 { 0.84 } else { v }
+    }
+    let piv_x = sh_x + exit_s * (el_x - sh_x)
+    let piv_y = sh_y + exit_s * (el_y - sh_y)
+    fields.push(("sleeveExit", json::Json::obj([
+      ("s", json::Json::float((exit_s * 1000.0).round() / 1000.0)),
+      ("pt", json::Json::arr([json::Json::float(round1(piv_x)), json::Json::float(round1(piv_y))])),
+    ])))
+  }
+  Some(json::Json::obj(fields))
 }
 
 fn fuse_arm_seam(base_under : codec::Image, top_arm : codec::Image) -> codec::Image {
@@ -515,6 +602,11 @@ pub fn emit_body_and_arms(
           Some(bw) => cv::Mask::from_alpha_gt(bw, 60)
           None => cv::Mask::new(w, h)
         }
+        let tw_union_m = match tw_opt {
+          Some(tw) => cv::Mask::from_alpha_gt(tw, 40).or_mask(tw2_m)
+          None => tw2_m
+        }
+        let torso_dil = cv::dilate_ellipse(tw_union_m.or_mask(bw_solid), 25, 25)
         let idx_tw = find_order_index(order, "上衣")
         let idx_arm = find_order_index(order, "腕")
         let psd_tw_above = idx_tw >= 0 && idx_arm >= 0 && idx_tw > idx_arm
@@ -530,10 +622,6 @@ pub fn emit_body_and_arms(
           }
           let sub_nm = if side_sgn < 0 { "腕R" } else { "腕L" }
           let sub2_nm = if side_sgn < 0 { "腕2R" } else { "腕2L" }
-          match build_arm_joint_spec(m_union, side_sgn, hx, r0, sub_nm) {
-            Some(sp_j) => limbs_arms.push(sp_j)
-            None => ()
-          }
           let mut arm_behind_top = psd_tw_above
           if !psd_tw_above {
             match tw_opt {
@@ -576,6 +664,15 @@ pub fn emit_body_and_arms(
               }
               None => ()
             }
+          }
+          let arm_behind_m = if arm_behind_top {
+            m_union
+          } else {
+            cv::Mask::from_alpha_gt(sub_arm2, 20)
+          }
+          match build_arm_joint_spec(m_union, side_sgn, hx, r0, sub_nm, tw_union_m, arm_behind_m, torso_dil) {
+            Some(sp_j) => limbs_arms.push(sp_j)
+            None => ()
           }
           if arm_behind_top {
             let behind_sk = cv::Mask::new(w, h)

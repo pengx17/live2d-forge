@@ -15,6 +15,7 @@
     <div class="pill-group">
       <a class="btn-back-wf" id="btn-back-wf" href="../">← 工作流图解</a>
       <button class="btn" id="btn-reset">重置视角</button>
+      <button class="btn" id="btn-lang" title="Switch language">EN</button>
     </div>
   </header>
 
@@ -31,11 +32,11 @@
     </div>
     <div id="live-drawer">
       <div class="live-head">
-        <div class="live-title"><span class="live-dot" id="live-dot"></span><span>Live 实时语音对话 · 共振峰口型桥</span></div>
+        <div class="live-title"><span class="live-dot" id="live-dot"></span><span id="live-title-txt">Live 实时语音对话 · 共振峰口型桥</span></div>
         <button class="btn" id="btn-live-close" style="padding:2px 7px;">收起</button>
       </div>
       <div class="live-row">
-        <label>通道</label>
+        <label id="lbl-live-provider">通道</label>
         <select class="sel live-inp" id="live-provider">
           <option value="openai">⚡ OpenAI GPT Realtime (WebRTC)</option>
           <option value="gemini">✨ Google Gemini Live (WebSocket)</option>
@@ -43,11 +44,11 @@
         </select>
       </div>
       <div class="live-row" id="live-model-row">
-        <label>模型</label>
+        <label id="lbl-live-model">模型</label>
         <input class="live-inp" id="live-model" value="gpt-realtime" spellcheck="false">
       </div>
       <div class="live-row" id="live-voice-row">
-        <label>声线</label>
+        <label id="lbl-live-voice">声线</label>
         <select class="sel live-inp" id="live-voice">
           <option value="shimmer">shimmer (柔和女声)</option>
           <option value="coral">coral (温暖灵动)</option>
@@ -60,7 +61,7 @@
         <input class="live-inp" id="live-key" type="password" placeholder="sk-... 或 AIza... (仅存本机浏览器会话)" autocomplete="off">
       </div>
       <div class="live-row">
-        <label class="ctrl" style="min-width:0;"><input id="chk-live-mic" type="checkbox" checked> 开启麦克风对讲</label>
+        <label class="ctrl" style="min-width:0;"><input id="chk-live-mic" type="checkbox" checked> <span id="lbl-live-mic">开启麦克风对讲</span></label>
       </div>
       <div class="live-row">
         <button class="btn btn-live" id="btn-live-connect" style="flex:1;">连接实时对话</button>
@@ -71,13 +72,13 @@
         <button class="btn" id="btn-live-send">发送</button>
       </div>
       <div class="live-meters" id="live-meters">
-        <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-A"></div></div><span>A あ</span></div>
-        <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-I"></div></div><span>I い</span></div>
-        <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-U"></div></div><span>U う</span></div>
-        <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-E"></div></div><span>E え</span></div>
-        <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-O"></div></div><span>O お</span></div>
+        <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-A"></div></div><span>A</span></div>
+        <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-I"></div></div><span>I</span></div>
+        <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-U"></div></div><span>U</span></div>
+        <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-E"></div></div><span>E</span></div>
+        <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-O"></div></div><span>O</span></div>
       </div>
-      <div class="live-note" id="live-state-note">就绪：可点「▶ 试听共振峰」或选「本地麦克风」免 Key 体验；填 Key 即可与当前《1999》角色全双工语音对话（含自动表情/害羞微倾工具调用）。</div>
+      <div class="live-note" id="live-state-note">就绪：可点「▶ 试听共振峰」或选「本地麦克风」免 Key 体验；填 Key 即可与当前角色全双工语音对话（含自动表情/害羞微倾工具调用）。</div>
     </div>
     <div id="subtitle"><div class="sub-speaker"></div><div class="sub-line"></div></div>
     <div id="error"></div>
@@ -86,12 +87,12 @@
   <footer class="dock">
     <div id="more-drawer">
       <div class="more-row">
-        <span class="more-lbl">表情</span>
+        <span class="more-lbl" id="lbl-expr">表情</span>
         <select class="sel" id="expression"><option value="">静谧自然</option></select>
-        <label class="ctrl" style="margin-left:auto">手动口型 <input id="mouth" type="range" min="0" max="1" step="0.01" value="0"></label>
+        <label class="ctrl" style="margin-left:auto"><span id="lbl-mouth">手动口型</span> <input id="mouth" type="range" min="0" max="1" step="0.01" value="0"></label>
       </div>
       <div class="more-row">
-        <span class="more-lbl">动作</span>
+        <span class="more-lbl" id="lbl-act">动作</span>
         <button class="btn" id="btn-nod">点头微笑</button>
         <button class="btn" id="btn-tilt">歪头倾听</button>
         <button class="btn" id="btn-blink">眨眼</button>
@@ -99,26 +100,26 @@
         <button class="btn" id="btn-bounce" title="触发重心弹性激励">🍮 弹跳</button>
       </div>
       <div class="more-row">
-        <span class="more-lbl">物理</span>
+        <span class="more-lbl" id="lbl-phys">物理</span>
         <select class="sel" id="hair-material">
           <option value="auto">发丝：自动</option>
           <option value="heavy_curl">油画厚卷</option>
           <option value="silky_smooth">丝滑长发</option>
           <option value="airy_fine">轻盈细发</option>
         </select>
-        <label class="ctrl"><input id="chk-adv" type="checkbox" checked> 实时物理</label>
+        <label class="ctrl"><input id="chk-adv" type="checkbox" checked> <span id="lbl-adv">实时物理</span></label>
         <button class="btn active" id="btn-breeze">微风浮尘</button>
       </div>
       <div class="more-row">
-        <span class="more-lbl">导出</span>
+        <span class="more-lbl" id="lbl-export">导出</span>
         <a class="btn" id="vts-dl" href="#" download>下载 VTube Studio 模型</a>
       </div>
       <div class="more-row">
-        <span class="more-lbl">调试</span>
+        <span class="more-lbl" id="lbl-debug">调试</span>
         <button class="btn" id="btn-debug-rig" title="显示跟随网格的发丝骨骼、躯干、胸部体块与饰品支点">骨骼与物理示意</button>
       </div>
       <div class="more-row">
-        <span class="more-lbl">灯光</span>
+        <span class="more-lbl" id="lbl-light">灯光</span>
         <button class="btn active" data-bg="studio">暖酒馆</button>
         <button class="btn" data-bg="slate">深灰棚</button>
         <button class="btn" data-bg="paper">宣纸光</button>
@@ -144,7 +145,7 @@
 <div id="face-pip"><video playsinline muted></video><span id="face-pip-st">面捕启动中…</span></div>
 <script type="module">
 import { P2LPlayer } from "./p2l.js?v=9.4.0";
-import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.14";
+import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.16";
 import {
   damp, smoothstep01, makeHairPendulum, stepHairPendulum,
   makeWorldMass, stepWorldBreastMass, meshBBox,
@@ -156,7 +157,7 @@ import { buildHairRigV2, resetHairRigV2, stepAndApplyHairRigV2 } from "./modules
 import { applyGroundedBodyV2, createSkirtWaveState, stepSkirtWaveState } from "./modules/body_cloth_v2.js?v=9.4.0";
 import { computeTopMeshRaster, traceVisibleStrands } from "./modules/top_raster.js?v=9.4.0";
 import { CHAR_PERSONAS } from "./modules/char_personas.js?v=9.4.0";
-import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.3";
+import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.5";
 import {
   DIRECTOR_VERSION,
   EMOTION_LABELS,
@@ -190,8 +191,158 @@ if (window.visualViewport) {
 }
 
 const STAGE_BUILD = DIRECTOR_VERSION;
+const INIT_QS = new URLSearchParams(location.search);
 // The explainer page embeds the stage without voice playback, so it skips the voice downloads.
-const EMBED_PAGE = new URLSearchParams(location.search).get("embed") === "1";
+const EMBED_PAGE = INIT_QS.get("embed") === "1";
+let stageLang = (() => {
+  const ul = (INIT_QS.get("lang") || "").toLowerCase();
+  if (ul === "en" || ul === "zh") return ul;
+  try {
+    const sv = localStorage.getItem("l2d_lang");
+    if (sv === "en" || sv === "zh") return sv;
+  } catch (_) {}
+  return "zh";
+})();
+const stT = (zh, en) => (stageLang === "en" ? en : zh);
+const CHAR_EN = {
+  r1999_malachite: "Malachite Duchess",
+  r1999_quicksilver: "Quicksilver Songstress",
+  r1999_bohemian: "Bohemian Fortune-Teller",
+  deepseek_dafeiyu: "DeepSeek Whale",
+  zzz_yixuan: "Yixuan",
+  obsidian_lyra: "Obsidian Lyra",
+  claude_code: "Claude Code",
+  guofeng_qinglan: "Shen Qinglan",
+  otome_chenzhou: "Lu Chenzhou",
+  vocaloid_miku: "Hatsune Miku",
+  r1999_beryl: "Beryl",
+};
+const charLabel = (entry) => {
+  if (!entry) return "";
+  if (stageLang === "en") return CHAR_EN[entry.id] || entry.id;
+  return entry.label.replace(/\s*\(.*?\)/g, "");
+};
+const HAIR_MAT_EN = {
+  auto: "Auto",
+  heavy_curl: "Heavy Curl",
+  silky_smooth: "Silky Smooth",
+  airy_fine: "Airy Fine",
+};
+let stageOverlayLangCb = null;
+function applyStageLang(lang, persist = false) {
+  stageLang = (lang === "en") ? "en" : "zh";
+  if (persist) { try { localStorage.setItem("l2d_lang", stageLang); } catch (_) {} }
+  const en = stageLang === "en";
+  document.documentElement.lang = en ? "en" : "zh-CN";
+  document.title = stT("单图转 Live2D · 实时 WebGPU 互动舞台", "Single Image to Live2D · Live WebGPU Stage");
+  const setTxt = (id, zh, enT) => { const n = document.getElementById(id); if (n) n.textContent = en ? enT : zh; };
+  const setTitle = (id, zh, enT) => { const n = document.getElementById(id); if (n) n.title = en ? enT : zh; };
+  const setPh = (id, zh, enT) => { const n = document.getElementById(id); if (n) n.placeholder = en ? enT : zh; };
+  setTxt("btn-back-wf", "← 工作流图解", "← Workflow Guide");
+  const bwf = document.getElementById("btn-back-wf");
+  if (bwf) bwf.href = en ? "../?lang=en" : "../";
+  setTxt("btn-reset", "重置视角", "Reset View");
+  setTxt("btn-lang", "EN", "中文");
+  setTxt("loader-title", "正在唤醒 Live2D 角色…", "Waking Live2D character…");
+  setTxt("loader-sub", "准备 WebGPU 与物理引擎", "Preparing WebGPU & physics engine");
+  setTxt("live-title-txt", "Live 实时语音对话 · 共振峰口型桥", "Live Voice Chat · Formant Lip-Sync Bridge");
+  setTxt("btn-live-close", "收起", "Close");
+  setTxt("lbl-live-provider", "通道", "Mode");
+  setTxt("lbl-live-model", "模型", "Model");
+  setTxt("lbl-live-voice", "声线", "Voice");
+  setTxt("lbl-live-mic", "开启麦克风对讲", "Enable microphone");
+  setTxt("btn-live-send", "发送", "Send");
+  setPh("live-key", "sk-... 或 AIza... (仅存本机浏览器会话)", "sk-... or AIza... (kept in local session only)");
+  setPh("live-text-inp", "连接后也可打字发送，角色实时语音回答…", "Type a message once connected for live voice reply…");
+  setTitle("btn-live-demo", "无需麦克风与 API Key，直接合成 A-I-U-E-O 共振峰音频驱动实时口型", "Synthesize A-I-U-E-O formants directly to test real-time lip-sync (no mic or API key)");
+  const lp = document.getElementById("live-provider");
+  if (lp && lp.options.length >= 3) {
+    lp.options[2].text = en ? "🎤 Local Mic Direct (No Key)" : "🎤 本地麦克风直驱 (免 Key)";
+  }
+  const lv = document.getElementById("live-voice");
+  if (lv && lv.options.length >= 4) {
+    lv.options[0].text = en ? "shimmer (Soft)" : "shimmer (柔和女声)";
+    lv.options[1].text = en ? "coral (Warm)" : "coral (温暖灵动)";
+    lv.options[2].text = en ? "sage (Calm)" : "sage (沉静知性)";
+    lv.options[3].text = en ? "alloy (Clear)" : "alloy (中性清澈)";
+  }
+  const ln = document.getElementById("live-state-note");
+  if (ln && (!liveState || (!liveState.connected && !liveState.demoActive))) {
+    ln.textContent = en
+      ? "Ready: click '▶ Formant Demo' or select 'Local Mic Direct' without an API key; enter a key for full-duplex voice chat."
+      : "就绪：可点「▶ 试听共振峰」或选「本地麦克风」免 Key 体验；填 Key 即可与当前角色全双工语音对话（含自动表情/害羞微倾工具调用）。";
+  }
+  setTxt("lbl-expr", "表情", "Expr");
+  setTxt("lbl-mouth", "手动口型", "Mouth");
+  setTxt("lbl-act", "动作", "Actions");
+  setTxt("btn-nod", "点头微笑", "Nod & Smile");
+  setTxt("btn-tilt", "歪头倾听", "Head Tilt");
+  setTxt("btn-blink", "眨眼", "Blink");
+  setTxt("btn-talk", "静音口型", "Silent Talk");
+  setTxt("btn-bounce", "🍮 弹跳", "🍮 Bounce");
+  setTitle("btn-bounce", "触发重心弹性激励", "Trigger elastic bounce impulse");
+  setTxt("lbl-phys", "物理", "Physics");
+  const hm = document.getElementById("hair-material");
+  if (hm && hm.options.length >= 4) {
+    hm.options[0].text = en ? "Hair: Auto" : "发丝：自动";
+    hm.options[1].text = en ? "Heavy Curl" : "油画厚卷";
+    hm.options[2].text = en ? "Silky Smooth" : "丝滑长发";
+    hm.options[3].text = en ? "Airy Fine" : "轻盈细发";
+  }
+  setTxt("lbl-adv", "实时物理", "Live Physics");
+  setTxt("btn-breeze", "微风浮尘", "Breeze");
+  setTxt("lbl-export", "导出", "Export");
+  setTxt("vts-dl", "下载 VTube Studio 模型", "Download VTube Studio Pack");
+  setTxt("lbl-debug", "调试", "Debug");
+  setTxt("btn-debug-rig", "骨骼与物理示意", "Skeleton & Physics Overlay");
+  setTitle("btn-debug-rig", "显示跟随网格的发丝骨骼、躯干、胸部体块与饰品支点", "Show real-time hair chains, torso spine, bust spring, and accessory pivots");
+  setTxt("lbl-light", "灯光", "Lighting");
+  const bgMap = { studio: ["暖酒馆", "Warm Studio"], slate: ["深灰棚", "Dark Slate"], paper: ["宣纸光", "Warm Paper"] };
+  for (const b of document.querySelectorAll("[data-bg]")) {
+    const pair = bgMap[b.dataset.bg];
+    if (pair) b.textContent = en ? pair[1] : pair[0];
+  }
+  setTxt("btn-voice", "中文配音", "ZH Voice");
+  setTxt("btn-voice-en", "英音", "EN Voice");
+  setTxt("btn-live-toggle", "🎙️ 实时对话", "🎙️ Live Chat");
+  setTxt("btn-face", "📷 面捕", "📷 Face Track");
+  setTitle("btn-face", "用摄像头跟随你的头部、眨眼和张嘴（视频只在本机处理）", "Track head pose, blinks, and mouth locally via webcam (video stays on-device)");
+  const ps = document.getElementById("physics-style");
+  if (ps && ps.options.length >= 2) {
+    ps.title = en ? "Switch physics style" : "切换物理风格";
+    ps.options[0].text = en ? "Subtle" : "优雅 1999";
+    ps.options[1].text = en ? "🍮 Bouncy" : "🍮 Q弹软萌";
+  }
+  if (!faceTrack) setTxt("face-pip-st", "面捕启动中…", "Starting face tracking…");
+  const md = document.getElementById("more-drawer");
+  const mb = document.getElementById("btn-more-toggle");
+  if (mb) mb.textContent = (md && md.classList.contains("open")) ? stT("收起 ▴", "Less ▴") : stT("更多 ▾", "More ▾");
+  if (typeof syncLiveUI === "function") syncLiveUI();
+  if (Array.isArray(manifest) && manifest.length && tabsEl) {
+    for (const b of tabsEl.querySelectorAll("button.char-btn")) {
+      const ent = manifest.find(m => m.id === b.dataset.id);
+      if (ent) b.textContent = charLabel(ent);
+    }
+  }
+  if (exprEl && player) {
+    const curVal = exprEl.value;
+    const exprMap = en
+      ? { smile: "Smile", sad: "Melancholy", angry: "Serious", surprised: "Surprised", shy: "Shy", sleepy: "Sleepy", gloom: "Pensive" }
+      : { smile: "浅笑", sad: "忧郁", angry: "凝眉", surprised: "微惊", shy: "害羞", sleepy: "倦意", gloom: "沉思" };
+    exprEl.innerHTML = `<option value="">${stT("静谧自然", "Natural")}</option>`;
+    for (const id of player.expressions) exprEl.add(new Option(exprMap[id] || id, id));
+    exprEl.value = curVal;
+  }
+  const curEnt = Array.isArray(manifest) ? manifest.find(m => m.id === currentId) : null;
+  if (curEnt && player && statusEl) {
+    const engineLabel = player.isK2D
+      ? (en ? `Stage B · ${player.k2d.phys.getTelemetry().clumpCount} hair clumps` : `Stage B · ${player.k2d.phys.getTelemetry().clumpCount} 束发丝`)
+      : STAGE_BUILD;
+    perfStatusPrefix = `${charLabel(curEnt)} · ${engineLabel}`;
+    setStatus(`${perfStatusPrefix}${perfRendererTag}`);
+  }
+  if (stageOverlayLangCb) stageOverlayLangCb(stageLang);
+}
 window.P2LDirector = P2LDirector;
 
 const canvas = document.getElementById("stage");
@@ -948,8 +1099,10 @@ function setHairMaterialMode(mode) {
 if (hairMatEl) {
   hairMatEl.onchange = () => {
     setHairMaterialMode(hairMatEl.value);
-    const label = hairMaterialMode === "auto" ? "自动材质" : (HAIR_MATERIALS[hairMaterialMode]?.label || hairMaterialMode);
-    setStatus(`发丝材质弹簧：${label}`);
+    const label = stageLang === "en"
+      ? (HAIR_MAT_EN[hairMaterialMode] || hairMaterialMode)
+      : (hairMaterialMode === "auto" ? "自动材质" : (HAIR_MATERIALS[hairMaterialMode]?.label || hairMaterialMode));
+    setStatus(stT(`发丝材质弹簧：${label}`, `Hair spring preset: ${label}`));
   };
 }
 if (physStyleEl) {
@@ -957,9 +1110,9 @@ if (physStyleEl) {
     setPhysicsStyle(physStyleEl.value);
     if (physicsStyle === "jelly") {
       triggerJellyBounce(0.95);
-      setStatus("物理风格：🍮 Q弹软萌（盆骨锚定弹性挤压 + 慢频果冻回弹）");
+      setStatus(stT("物理风格：🍮 Q弹软萌（盆骨锚定弹性挤压 + 慢频果冻回弹）", "Physics style: 🍮 Bouncy (pelvis-anchored elastic bounce)"));
     } else {
-      setStatus("物理风格：优雅 1999（克制阻尼）");
+      setStatus(stT("物理风格：优雅 1999（克制阻尼）", "Physics style: Subtle (damped)"));
     }
   };
 }
@@ -967,7 +1120,7 @@ if (bounceBtn) {
   bounceBtn.onclick = () => {
     if (physicsStyle !== "jelly") setPhysicsStyle("jelly");
     triggerJellyBounce(1.10);
-    setStatus("🍮 Q弹弹性挤压与姿态切换演示");
+    setStatus(stT("🍮 Q弹弹性挤压与姿态切换演示", "🍮 Elastic bounce impulse"));
   };
 }
 
@@ -2701,11 +2854,13 @@ function syncLiveUI() {
   if (liveDotEl) liveDotEl.classList.toggle("on", active);
   if (liveToggleBtn) liveToggleBtn.classList.toggle("connected", active);
   if (liveConnectBtn) {
-    liveConnectBtn.textContent = liveState.connected ? "断开实时连接" : (isMic ? "开启麦克风口型" : "连接实时对话");
+    liveConnectBtn.textContent = liveState.connected
+      ? stT("断开实时连接", "Disconnect")
+      : (isMic ? stT("开启麦克风口型", "Start Mic Lip-Sync") : stT("连接实时对话", "Connect Live Chat"));
     liveConnectBtn.classList.toggle("connected", liveState.connected);
   }
   if (liveDemoBtn) {
-    liveDemoBtn.textContent = liveState.demoActive ? "■ 停止试听" : "▶ 试听共振峰";
+    liveDemoBtn.textContent = liveState.demoActive ? stT("■ 停止试听", "■ Stop Demo") : stT("▶ 试听共振峰", "▶ Formant Demo");
     liveDemoBtn.classList.toggle("active", liveState.demoActive);
   }
 }
@@ -2932,18 +3087,18 @@ function startFormantDemo() {
   if (liveState.demoActive) {
     stopSynthNodes();
     showSubtitle("", "");
-    setLiveNote("已停止内置共振峰试听。");
+    setLiveNote(stT("已停止内置共振峰试听。", "Formant demo stopped."));
     return;
   }
   disconnectLiveSession(false);
   liveState.demoActive = true;
   syncLiveUI();
   const seq = [
-    { label: "あ /a/ (F1=755Hz, F2=1280Hz · 舒展张口)", f1: 755, f2: 1280, f0: 190, g: 0.24, emo: "smile" },
-    { label: "い /i/ (F1=315Hz, F2=2350Hz · 横向浅笑)", f1: 315, f2: 2350, f0: 210, g: 0.22, emo: "smile" },
-    { label: "う /u/ (F1=325Hz, F2=910Hz · 拢唇圆音)",  f1: 325, f2: 910,  f0: 182, g: 0.22, emo: "" },
-    { label: "え /e/ (F1=525Hz, F2=1960Hz · 柔和半开)", f1: 525, f2: 1960, f0: 202, g: 0.23, emo: "shy" },
-    { label: "お /o/ (F1=520Hz, F2=990Hz · 圆润饱满)",  f1: 520, f2: 990,  f0: 186, g: 0.24, emo: "" },
+    { label: stT("あ /a/ (F1=755Hz, F2=1280Hz · 舒展张口)", "/a/ (F1=755Hz, F2=1280Hz · Open)"), f1: 755, f2: 1280, f0: 190, g: 0.24, emo: "smile" },
+    { label: stT("い /i/ (F1=315Hz, F2=2350Hz · 横向浅笑)", "/i/ (F1=315Hz, F2=2350Hz · Wide smile)"), f1: 315, f2: 2350, f0: 210, g: 0.22, emo: "smile" },
+    { label: stT("う /u/ (F1=325Hz, F2=910Hz · 拢唇圆音)", "/u/ (F1=325Hz, F2=910Hz · Rounded)"),  f1: 325, f2: 910,  f0: 182, g: 0.22, emo: "" },
+    { label: stT("え /e/ (F1=525Hz, F2=1960Hz · 柔和半开)", "/e/ (F1=525Hz, F2=1960Hz · Mid open)"), f1: 525, f2: 1960, f0: 202, g: 0.23, emo: "shy" },
+    { label: stT("お /o/ (F1=520Hz, F2=990Hz · 圆润饱满)", "/o/ (F1=520Hz, F2=990Hz · Round open)"),  f1: 520, f2: 990,  f0: 186, g: 0.24, emo: "" },
   ];
   let idx = 0;
   const applyStep = () => {
@@ -2951,7 +3106,7 @@ function startFormantDemo() {
     if (idx >= seq.length) {
       stopSynthNodes();
       showSubtitle("", "");
-      setLiveNote("共振峰 A-I-U-E-O 试听完成：全部由 WebAudio 实时频谱共振峰解算器驱动口型！");
+      setLiveNote(stT("共振峰 A-I-U-E-O 试听完成：全部由 WebAudio 实时频谱共振峰解算器驱动口型！", "A-I-U-E-O formant demo complete: lip-sync driven live via WebAudio formants."));
       return;
     }
     const st = seq[idx++];
@@ -2962,8 +3117,8 @@ function startFormantDemo() {
     }
     if (st.emo === "shy") triggerGesture("pat", 1.3, 0.5);
     else if (idx === 1) triggerGesture("nod", 1.2, 0.5);
-    showSubtitle("WebAudio 实时共振峰解算演示", st.label);
-    setLiveNote(`正在演示：${st.label}`);
+    showSubtitle(stT("WebAudio 实时共振峰解算演示", "WebAudio Live Formant Demo"), st.label);
+    setLiveNote(stT(`正在演示：${st.label}`, `Playing: ${st.label}`));
   };
   applyStep();
   liveState.demoTimer = setInterval(applyStep, 920);
@@ -2989,7 +3144,7 @@ function disconnectLiveSession(resetNote = true) {
   syncLiveUI();
   if (resetNote) {
     showSubtitle("", "");
-    setLiveNote("实时语音已断开。");
+    setLiveNote(stT("实时语音已断开。", "Live session disconnected."));
   }
 }
 
@@ -3010,8 +3165,8 @@ async function connectLocalMicOnly() {
   liveState.remoteStreamNode.connect(liveState.inputBus);
   liveState.connected = true;
   syncLiveUI();
-  showSubtitle("本地麦克风直驱已开启", "请对着麦克风说话，实时共振峰正在驱动 A/I/U/E/O 口型与微动…");
-  setLiveNote("🎤 本地麦克风已连接（零回声直驱）：请直接说话测试实时元音口型！");
+  showSubtitle(stT("本地麦克风直驱已开启", "Local Microphone Active"), stT("请对着麦克风说话，实时共振峰正在驱动 A/I/U/E/O 口型与微动…", "Speak into your microphone—live formants drive A/I/U/E/O lip-sync…"));
+  setLiveNote(stT("🎤 本地麦克风已连接（零回声直驱）：请直接说话测试实时元音口型！", "🎤 Local microphone connected: speak to drive real-time vowel lip-sync."));
 }
 
 async function connectOpenAIRealtime(apiKey, model, voice, wantMic) {
@@ -3062,7 +3217,7 @@ async function connectOpenAIRealtime(apiKey, model, voice, wantMic) {
       for (const tr of ms.getAudioTracks()) pc.addTrack(tr, ms);
     } catch (_) {
       pc.addTransceiver("audio", { direction: "recvonly" });
-      setLiveNote("未检测到麦克风权限，已切换为「文字输入 → 角色实时语音回答」模式。");
+      setLiveNote(stT("未检测到麦克风权限，已切换为「文字输入 → 角色实时语音回答」模式。", "No microphone permission—switched to text-input → live voice reply mode."));
     }
   } else {
     pc.addTransceiver("audio", { direction: "recvonly" });
@@ -3141,7 +3296,7 @@ async function connectOpenAIRealtime(apiKey, model, voice, wantMic) {
   await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
   liveState.connected = true;
   syncLiveUI();
-  setLiveNote(`⚡ 已连接 OpenAI ${model} (${voice})：可直接语音交谈或在下方输入框打字！`);
+  setLiveNote(stT(`⚡ 已连接 OpenAI ${model} (${voice})：可直接语音交谈或在下方输入框打字！`, `⚡ Connected to OpenAI ${model} (${voice}): speak or type below.`));
 }
 
 function queueGeminiPcm24k(base64Pcm) {
@@ -3292,7 +3447,7 @@ async function connectGeminiLive(apiKey, rawModel, wantMic) {
 
   liveState.connected = true;
   syncLiveUI();
-  setLiveNote(`✨ 已连接 Gemini Live (${model})：可直接语音交谈或打字发送！`);
+  setLiveNote(stT(`✨ 已连接 Gemini Live (${model})：可直接语音交谈或打字发送！`, `✨ Connected to Gemini Live (${model}): speak or type below.`));
 }
 
 function sendLiveTextPrompt() {
@@ -3337,13 +3492,13 @@ if (liveConnectBtn) {
     const prov = liveProviderEl.value;
     liveState.provider = prov;
     try {
-      setLiveNote("正在握手连接实时音频流…");
+      setLiveNote(stT("正在握手连接实时音频流…", "Connecting live audio stream…"));
       if (prov === "mic") {
         await connectLocalMicOnly();
       } else {
         const key = (liveKeyEl.value || "").trim();
         if (!key) {
-          setLiveNote("请先填写 API Key（仅保存在当前浏览器会话），或切换为「本地麦克风」/「▶ 试听共振峰」免 Key 体验！");
+          setLiveNote(stT("请先填写 API Key（仅保存在当前浏览器会话），或切换为「本地麦克风」/「▶ 试听共振峰」免 Key 体验！", "Enter an API Key (session-only), or pick Local Mic / ▶ Formant Demo without a key."));
           liveKeyEl.focus();
           return;
         }
@@ -3492,10 +3647,10 @@ async function loadCharacter(entry) {
   currentRigManifest = null;
   resetPhysicsState();
   voiceData = null;
-  setStatus(`载入 ${entry.label}…`);
+  setStatus(stT(`载入 ${charLabel(entry)}…`, `Loading ${charLabel(entry)}…`));
   showStageLoader(
-    `正在载入 ${entry.label}`,
-    isCachedHit ? "切换模型中…" : "下载角色模型与贴图…",
+    stT(`正在载入 ${charLabel(entry)}`, `Loading ${charLabel(entry)}`),
+    isCachedHit ? stT("切换模型中…", "Switching model…") : stT("下载角色模型与贴图…", "Downloading character bundle…"),
     isCachedHit ? 72 : 8,
     isInitialLoad ? 0 : (isCachedHit ? 140 : 60)
   );
@@ -3513,16 +3668,16 @@ async function loadCharacter(entry) {
       if (total > 0) {
         const pct = Math.round((loaded / total) * 78) + 8;
         const totMb = (total / 1048576).toFixed(2);
-        updateStageLoader(`下载模型 · ${mb} / ${totMb} MB`, pct);
+        updateStageLoader(stT(`下载模型 · ${mb} / ${totMb} MB`, `Downloading · ${mb} / ${totMb} MB`), pct);
       } else {
-        updateStageLoader(`下载模型 · ${mb} MB`, null);
+        updateStageLoader(stT(`下载模型 · ${mb} MB`, `Downloading · ${mb} MB`), null);
       }
     };
     let nextPlayer, rigRes, manifestData = null;
     if (useK2D) {
       rigRes = await fetchCharBytes(entry, onFetchProgress, ctrl.signal, true);
       if (mySeq !== loadSeq) return;
-      updateStageLoader("上传 WebGPU 贴图与初始化物理…", 90);
+      updateStageLoader(stT("上传 WebGPU 贴图与初始化物理…", "Uploading WebGPU textures & physics…"), 90);
       nextPlayer = await K2DStagePlayer.fromBytes(canvas, rigRes.bytes, {
         maxDpr: IS_MOBILE ? 1.5 : 2,
         baseOffsetY: entry.offsetY ?? 18,
@@ -3537,7 +3692,7 @@ async function loadCharacter(entry) {
       if (mySeq !== loadSeq) return;
       rigRes = p2lRes;
       manifestData = mData;
-      updateStageLoader("上传 WebGPU 贴图与初始化物理…", 90);
+      updateStageLoader(stT("上传 WebGPU 贴图与初始化物理…", "Uploading WebGPU textures & physics…"), 90);
       nextPlayer = await P2LPlayer.fromBytes(canvas, rtExports, rigRes.bytes, { maxDpr: IS_MOBILE ? 1.5 : 2 });
       if (mySeq !== loadSeq) { nextPlayer.dispose(); return; }
     }
@@ -3582,14 +3737,16 @@ async function loadCharacter(entry) {
       rafId = requestAnimationFrame(rafLoop);
     }
 
-    const exprMap = { smile: "浅笑", sad: "忧郁", angry: "凝眉", surprised: "微惊", shy: "害羞", sleepy: "倦意", gloom: "沉思" };
-    exprEl.innerHTML = '<option value="">静谧自然</option>';
+    const exprMap = stageLang === "en"
+      ? { smile: "Smile", sad: "Melancholy", angry: "Serious", surprised: "Surprised", shy: "Shy", sleepy: "Sleepy", gloom: "Pensive" }
+      : { smile: "浅笑", sad: "忧郁", angry: "凝眉", surprised: "微惊", shy: "害羞", sleepy: "倦意", gloom: "沉思" };
+    exprEl.innerHTML = `<option value="">${stT("静谧自然", "Natural")}</option>`;
     for (const id of player.expressions) exprEl.add(new Option(exprMap[id] || id, id));
     const hideExpr = Boolean(player.hideExprUI);
     exprEl.style.display = hideExpr ? "none" : "";
     if (exprEl.previousElementSibling) exprEl.previousElementSibling.style.display = hideExpr ? "none" : "";
 
-    updateStageLoader("准备就绪", 100);
+    updateStageLoader(stT("准备就绪", "Ready"), 100);
     requestAnimationFrame(() => { if (mySeq === loadSeq) hideStageLoader(); });
 
     // Preload voiced acting tracks ONLY when declared in manifest (active ZH audio preloads smoothly after render!)
@@ -3632,9 +3789,9 @@ async function loadCharacter(entry) {
     if (voiceEnBtn) voiceEnBtn.style.display = voiceDataEn ? "" : "none";
 
     const loadMs = Math.round(performance.now() - tLoad0);
-    const engineLabel = player.isK2D ? `Stage B · ${player.k2d.phys.getTelemetry().clumpCount} 束发丝` : STAGE_BUILD;
-    perfRendererTag = isSoftGl ? " [WebGPU 软渲染]" : " [WebGPU]";
-    perfStatusPrefix = `${entry.label} · ${engineLabel}`;
+    const engineLabel = player.isK2D ? (stageLang === "en" ? `Stage B · ${player.k2d.phys.getTelemetry().clumpCount} hair clumps` : `Stage B · ${player.k2d.phys.getTelemetry().clumpCount} 束发丝`) : STAGE_BUILD;
+    perfRendererTag = isSoftGl ? stT(" [WebGPU 软渲染]", " [WebGPU SW]") : " [WebGPU]";
+    perfStatusPrefix = `${charLabel(entry)} · ${engineLabel}`;
     setStatus(`${perfStatusPrefix}${perfRendererTag}`);
     window.__p2l = player;
     window.__loadedCharId = entry.id;
@@ -3643,8 +3800,8 @@ async function loadCharacter(entry) {
     if (e && e.name === "AbortError") return;
     if (mySeq !== loadSeq) return;
     hideStageLoader();
-    showError("加载失败: " + e);
-    setStatus("加载失败");
+    showError(stT("加载失败: ", "Load failed: ") + e);
+    setStatus(stT("加载失败", "Load failed"));
   }
 }
 
@@ -3666,7 +3823,7 @@ function startVoiceLang(lang) {
   if (!targetData) return;
   if (voicePlaying && voiceLangActive === lang) {
     stopVoiceActing();
-    setStatus("已停止有声演出");
+    setStatus(stT("已停止有声演出", "Voice stopped"));
     return;
   }
   stopVoiceActing();
@@ -3697,8 +3854,8 @@ function startVoiceLang(lang) {
 }
 voiceBtn.onclick = () => startVoiceLang("zh");
 if (voiceEnBtn) voiceEnBtn.onclick = () => startVoiceLang("en");
-nodBtn.onclick = () => { triggerGesture("nod", 1.7); setStatus("动作：点头微笑"); };
-tiltBtn.onclick = () => { triggerGesture("tilt", 2.1); setStatus("动作：歪头倾听"); };
+nodBtn.onclick = () => { triggerGesture("nod", 1.7); setStatus(stT("动作：点头微笑", "Action: Nod & Smile")); };
+tiltBtn.onclick = () => { triggerGesture("tilt", 2.1); setStatus(stT("动作：歪头倾听", "Action: Head Tilt")); };
 talkBtn.onclick = () => {
   stopVoiceActing();
   talking = !talking;
@@ -3977,7 +4134,7 @@ function stepDirector(dt, override = null, doDraw = true) {
     if (voiceAudio && voiceAudioStarted) {
       if (voiceAudio.ended) {
         stopVoiceActing();
-        setStatus("有声台词演出完成");
+        setStatus(stT("有声台词演出完成", "Voice line finished"));
       } else if (!voiceAudio.paused && voiceAudio.currentTime > 0) {
         voiceClock = (voiceData.lead_in || 0) + voiceAudio.currentTime;
         useVoiceTime = Math.min(voiceData.duration, voiceClock);
@@ -3989,7 +4146,7 @@ function stepDirector(dt, override = null, doDraw = true) {
       voiceClock += dt;
       if (voiceClock >= voiceData.duration) {
         stopVoiceActing();
-        setStatus("有声台词演出完成");
+        setStatus(stT("有声台词演出完成", "Voice line finished"));
       } else {
         useVoiceTime = voiceClock;
       }
@@ -5361,7 +5518,7 @@ function endPointer(e, canceled = false) {
     const isDoubleTap = (nowT - lastTapInfo.t < 300) && (Math.hypot(e.clientX - lastTapInfo.x, e.clientY - lastTapInfo.y) < 34);
     if (isDoubleTap) {
       lastTapInfo = { t: 0, x: 0, y: 0 };
-      resetStageView("双击已重置视角");
+      resetStageView(stT("双击已重置视角", "View reset (double-tap)"));
       return;
     }
     lastTapInfo = { t: nowT, x: e.clientX, y: e.clientY };
@@ -5371,10 +5528,10 @@ function endPointer(e, canceled = false) {
     const ry = (e.clientY - r.top) / r.height;
     if (ry < 0.44) {
       triggerGesture("pat", 1.85, rx);
-      setStatus("摸头互动：害羞微倾 + 眼神回应");
+      setStatus(stT("摸头互动：害羞微倾 + 眼神回应", "Head pat: gentle tilt & gaze"));
     } else {
       triggerGesture("tap", 1.55, rx);
-      setStatus("轻触互动：转头注视 + 微惊");
+      setStatus(stT("轻触互动：转头注视 + 微惊", "Tap: turn & react"));
     }
   }
 }
@@ -5409,7 +5566,9 @@ window.__getTouchState = () => ({
   status: statusEl?.textContent || "",
 });
 
-document.getElementById("btn-reset").onclick = () => resetStageView("已重置视角");
+document.getElementById("btn-reset").onclick = () => resetStageView(stT("已重置视角", "View reset"));
+const langBtn = document.getElementById("btn-lang");
+if (langBtn) langBtn.onclick = () => applyStageLang(stageLang === "en" ? "zh" : "en", true);
 
 for (const btn of document.querySelectorAll("[data-bg]")) {
   btn.onclick = () => {
@@ -5435,7 +5594,7 @@ function onFaceFrame(f) {
   const st = faceTrack;
   if (!st) return;
   if (!f) {
-    if (++st.missing > 12) { st.seen = false; facePipSt.textContent = "没看到脸"; }
+    if (++st.missing > 12) { st.seen = false; facePipSt.textContent = stT("没看到脸", "No face detected"); }
     return;
   }
   st.missing = 0;
@@ -5446,7 +5605,7 @@ function onFaceFrame(f) {
     n.yaw += (f.yaw - n.yaw) * k; n.pitch += (f.pitch - n.pitch) * k; n.roll += (f.roll - n.roll) * k;
     n.brow += (f.browUp - n.brow) * k;
     st.calib++;
-    facePipSt.textContent = "保持正脸，校准中…";
+    facePipSt.textContent = stT("保持正脸，校准中…", "Hold neutral pose, calibrating…");
     return;
   }
   const n = st.neutral;
@@ -5471,7 +5630,7 @@ function onFaceFrame(f) {
     st[key] = st.seen ? st[key] + (val - st[key]) * k : val;
   }
   st.seen = true;
-  facePipSt.textContent = "面捕中 · 点画面重新校准";
+  facePipSt.textContent = stT("面捕中 · 点画面重新校准", "Tracking · Click to recalibrate");
 }
 async function toggleFaceTrack() {
   if (faceStop) {
@@ -5481,13 +5640,13 @@ async function toggleFaceTrack() {
   }
   faceTrack = { seen: false, missing: 0, calib: 0, neutral: { yaw: 0, pitch: 0, roll: 0, brow: 0 } };
   facePip.classList.add("on"); faceBtn.classList.add("active");
-  facePipSt.textContent = "面捕启动中…";
+  facePipSt.textContent = stT("面捕启动中…", "Starting face tracking…");
   try {
     const mod = await import("./face-track.js?v=1");
     faceStop = await mod.startFaceTrack(facePip.querySelector("video"), onFaceFrame);
   } catch (err) {
     console.warn("[face] start failed:", err);
-    facePipSt.textContent = "无法打开摄像头";
+    facePipSt.textContent = stT("无法打开摄像头", "Camera unavailable");
     faceTrack = null; faceBtn.classList.remove("active");
     setTimeout(() => facePip.classList.remove("on"), 2500);
   }
@@ -5503,16 +5662,18 @@ if (moreBtn && moreDrawer) {
   moreBtn.onclick = () => {
     const open = moreDrawer.classList.toggle("open");
     moreBtn.classList.toggle("active", open);
-    moreBtn.textContent = open ? "收起 ▴" : "更多 ▾";
+    moreBtn.textContent = open ? stT("收起 ▴", "Less ▴") : stT("更多 ▾", "More ▾");
   };
   canvas.addEventListener("pointerdown", () => {
     if (moreDrawer.classList.contains("open")) {
       moreDrawer.classList.remove("open");
       moreBtn.classList.remove("active");
-      moreBtn.textContent = "更多 ▾";
+      moreBtn.textContent = stT("更多 ▾", "More ▾");
     }
   });
 }
+
+applyStageLang(stageLang, false);
 
 try {
   const res = await fetch("./manifest.json?v=" + Date.now());
@@ -5522,7 +5683,7 @@ try {
     const b = document.createElement("button");
     b.className = "btn char-btn";
     b.dataset.id = entry.id;
-    b.textContent = entry.label.replace(/\s*\(.*?\)/g, "");
+    b.textContent = charLabel(entry);
     b.onclick = () => loadCharacter(entry);
     tabsEl.appendChild(b);
   }
@@ -5548,6 +5709,8 @@ try {
   mountDebugOverlay({
     IS_EMBED,
     qs,
+    getLang: () => stageLang,
+    onLangChange: (cb) => { stageOverlayLangCb = cb; },
     getEmbedMode: () => embedMode,
     setEmbedMode: (m) => { embedMode = m; },
     getPlayer: () => player,
@@ -5584,8 +5747,8 @@ try {
   });
 } catch (err) {
   hideStageLoader();
-  showError("舞台清单加载失败: " + err);
-  setStatus("加载失败");
+  showError(stT("舞台清单加载失败: ", "Failed to load manifest: ") + err);
+  setStatus(stT("加载失败", "Load failed"));
 }
 </script>
 </body>

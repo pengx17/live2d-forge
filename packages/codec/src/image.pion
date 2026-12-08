@@ -44,22 +44,54 @@ pub fn Image::from_bytes(
   Ok(Image::{ width: width, height: height, data: data })
 }
 
-pub fn Image::to_bytes(self : Image) -> Bytes {
-  let d = self.data
-  let n = d.length()
-  let out = Bytes::new(n)
-  let n8 = n - 7
+pub fn Image::from_imm_bytes(
+  width : Int,
+  height : Int,
+  b : ImmBytes,
+) -> Result[Image, String] {
+  let expected = width * height * 4
+  if width <= 0 || height <= 0 {
+    return Err("invalid image dimensions")
+  }
+  if b.length() != expected {
+    return Err(
+      "image byte length mismatch: expected " +
+      expected.to_string() +
+      ", got " +
+      b.length().to_string(),
+    )
+  }
+  let data = FixedArray::make(expected, b'\x00')
+  let exp8 = expected - 7
   let mut i = 0
-  while i < n8 {
-    out[i] = d[i]; out[i + 1] = d[i + 1]; out[i + 2] = d[i + 2]; out[i + 3] = d[i + 3]
-    out[i + 4] = d[i + 4]; out[i + 5] = d[i + 5]; out[i + 6] = d[i + 6]; out[i + 7] = d[i + 7]
+  while i < exp8 {
+    data[i] = b[i]; data[i + 1] = b[i + 1]; data[i + 2] = b[i + 2]; data[i + 3] = b[i + 3]
+    data[i + 4] = b[i + 4]; data[i + 5] = b[i + 5]; data[i + 6] = b[i + 6]; data[i + 7] = b[i + 7]
     i = i + 8
   }
-  while i < n {
-    out[i] = d[i]
+  while i < expected {
+    data[i] = b[i]
     i = i + 1
   }
+  Ok(Image::{ width: width, height: height, data: data })
+}
+
+pub fn Image::to_bytes(self : Image) -> Bytes {
+  let n = self.data.length()
+  let out = Bytes::new(n)
+  if n > 0 {
+    out.copy_from_fixed_array(0, self.data, 0, n)
+  }
   out
+}
+
+pub fn Image::to_imm_bytes(self : Image) -> ImmBytes {
+  let n = self.data.length()
+  let out = Bytes::new(n)
+  if n > 0 {
+    out.copy_from_fixed_array(0, self.data, 0, n)
+  }
+  out.take_imm()
 }
 
 pub fn Image::clone(self : Image) -> Image {
@@ -125,24 +157,14 @@ pub fn Image::crop(
   let sd = self.data
   let dd = out.data
   let row_bytes = nw * 4
-  let rb8 = row_bytes - 7
-  let mut y = 0
-  while y < nh {
-    let srow = ((cy0 + y) * self.width + cx0) * 4
-    let drow = y * row_bytes
-    let mut i = 0
-    while i < rb8 {
-      dd[drow + i] = sd[srow + i]; dd[drow + i + 1] = sd[srow + i + 1]
-      dd[drow + i + 2] = sd[srow + i + 2]; dd[drow + i + 3] = sd[srow + i + 3]
-      dd[drow + i + 4] = sd[srow + i + 4]; dd[drow + i + 5] = sd[srow + i + 5]
-      dd[drow + i + 6] = sd[srow + i + 6]; dd[drow + i + 7] = sd[srow + i + 7]
-      i = i + 8
+  if row_bytes > 0 {
+    let mut y = 0
+    while y < nh {
+      let srow = ((cy0 + y) * self.width + cx0) * 4
+      let drow = y * row_bytes
+      sd.blit_to(dd, row_bytes, srow, drow)
+      y = y + 1
     }
-    while i < row_bytes {
-      dd[drow + i] = sd[srow + i]
-      i = i + 1
-    }
-    y = y + 1
   }
   out
 }
@@ -169,7 +191,6 @@ pub fn Image::blit_at(
     return
   }
   let row_bytes = (x1 - x0) * 4
-  let rb8 = row_bytes - 7
   let sx_off = x0 - dst_x
   let sd = src.data
   let dd = self.data
@@ -178,18 +199,7 @@ pub fn Image::blit_at(
     let sy = y - dst_y
     let srow = (sy * src.width + sx_off) * 4
     let drow = (y * self.width + x0) * 4
-    let mut i = 0
-    while i < rb8 {
-      dd[drow + i] = sd[srow + i]; dd[drow + i + 1] = sd[srow + i + 1]
-      dd[drow + i + 2] = sd[srow + i + 2]; dd[drow + i + 3] = sd[srow + i + 3]
-      dd[drow + i + 4] = sd[srow + i + 4]; dd[drow + i + 5] = sd[srow + i + 5]
-      dd[drow + i + 6] = sd[srow + i + 6]; dd[drow + i + 7] = sd[srow + i + 7]
-      i = i + 8
-    }
-    while i < row_bytes {
-      dd[drow + i] = sd[srow + i]
-      i = i + 1
-    }
+    sd.blit_to(dd, row_bytes, srow, drow)
     y = y + 1
   }
 }
