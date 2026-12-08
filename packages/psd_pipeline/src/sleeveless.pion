@@ -528,6 +528,7 @@ pub fn estimate_auto_bust_cups(
   bottomwear : codec::Image,
   handwear : Option[codec::Image],
   topwear_over : Option[codec::Image],
+  topwear_above_handwear : Bool,
   bare_shoulder_mask : Option[cv::Mask],
   out_canvas : Int,
   cache_path : String,
@@ -562,12 +563,15 @@ pub fn estimate_auto_bust_cups(
     let mut x = 0
     while x < w {
       let idx = row + x
+      let is_tw = tw_m.data[idx] != b'\x00'
       let is_arm = match handwear { Some(hw) => hw.data[idx * 4 + 3].to_int() > 120; None => false }
       let is_cap = match topwear_over { Some(co) => co.data[idx * 4 + 3].to_int() > 100; None => false }
-      let is_sh = match bare_shoulder_mask { Some(bm) => bm.data[idx] != b'\x00' && (x.to_double() - ncx).abs() >= 0.35 * fw; None => false }
-      if is_arm && !is_cap && y.to_double() <= y_arm_lim { exp_arm.data[idx] = b'\x01' }
+      // When 上衣 is layered above 腕, arm pixels behind 上衣 are hidden torso underlay, not exposed arm.
+      let arm_exposed = if topwear_above_handwear { is_arm && !is_tw } else { is_arm && !is_cap }
+      let is_sh = match bare_shoulder_mask { Some(bm) => bm.data[idx] != b'\x00' && (x.to_double() - ncx).abs() >= 0.45 * fw; None => false }
+      if arm_exposed && y.to_double() <= y_arm_lim { exp_arm.data[idx] = b'\x01' }
       if is_sh { sh_sk.data[idx] = b'\x01' }
-      if tw_m.data[idx] != b'\x00' && exp_arm.data[idx] == b'\x00' && !is_sh { tw_no_arm.data[idx] = b'\x01' }
+      if is_tw && exp_arm.data[idx] == b'\x00' && !is_sh { tw_no_arm.data[idx] = b'\x01' }
       x = x + 1
     }
     y = y + 1
@@ -577,16 +581,19 @@ pub fn estimate_auto_bust_cups(
   let fit_ell = fn(cx_i : Double, cy_i : Double, ex_i : Double, ey_i : Double, inward : Double, max_arm : Double, max_out : Double, rot : Double) -> (Double, Double, Double) {
     let mut cx = cx_i; let mut ex = ex_i; let mut ey = ey_i
     let ca = (-rot).cos(); let sa = (-rot).sin()
+    let min_ex = { let v = 0.60 * ex_i; if v > 22.0 { v } else { 22.0 } }
+    let min_ey = { let v = 0.80 * ey_i; if v > 28.0 { v } else { 28.0 } }
     let mut iter = 0
     while iter < 14 {
       let mut area = 0; let mut arm_sp = 0; let mut out_sp = 0
-      let r_lim = (if ex > ey { ex } else { ey }) + 6.0
+      let mut lat_sp = 0; let mut vert_sp = 0
+      let r_lim = (if ex > ey { ex } else { ey }) + 2.0
       let y0 = { let v = (cy_i - r_lim).to_int(); if v < 0 { 0 } else { v } }
       let y1 = { let v = (cy_i + r_lim).to_int() + 1; if v > h { h } else { v } }
       let x0 = { let v = (cx - r_lim).to_int(); if v < 0 { 0 } else { v } }
       let x1 = { let v = (cx + r_lim).to_int() + 1; if v > w { w } else { v } }
-      let ex4 = if ex + 4.0 > 1.0 { ex + 4.0 } else { 1.0 }
-      let ey3 = if ey + 3.0 > 1.0 { ey + 3.0 } else { 1.0 }
+      let ex_s = if ex > 1.0 { ex } else { 1.0 }
+      let ey_s = if ey > 1.0 { ey } else { 1.0 }
       let mut yy = y0
       while yy < y1 {
         let dy = yy.to_double() - cy_i
@@ -596,11 +603,18 @@ pub fn estimate_auto_bust_cups(
           let dx = xx.to_double() - cx
           let rxr = dx * ca - dy * sa
           let ryr = dx * sa + dy * ca
-          if (rxr / ex4) * (rxr / ex4) + (ryr / ey3) * (ryr / ey3) <= 1.0 {
+          let nx = rxr / ex_s
+          let ny = ryr / ey_s
+          if nx * nx + ny * ny <= 1.0 {
             area = area + 1
             let idx = row + xx
-            if exp_arm.data[idx] != b'\x00' || sh_sk.data[idx] != b'\x00' { arm_sp = arm_sp + 1; out_sp = out_sp + 1 }
-            else if tw_no_arm.data[idx] == b'\x00' { out_sp = out_sp + 1 }
+            let bad_arm = exp_arm.data[idx] != b'\x00' || sh_sk.data[idx] != b'\x00'
+            let bad_out = bad_arm || tw_no_arm.data[idx] == b'\x00'
+            if bad_arm { arm_sp = arm_sp + 1 }
+            if bad_out {
+              out_sp = out_sp + 1
+              if nx.abs() >= ny.abs() { lat_sp = lat_sp + 1 } else { vert_sp = vert_sp + 1 }
+            }
           }
           xx = xx + 1
         }
@@ -608,16 +622,22 @@ pub fn estimate_auto_bust_cups(
       }
       let denom = if area > 0 { area.to_double() } else { 1.0 }
       if arm_sp.to_double() / denom <= max_arm && out_sp.to_double() / denom <= max_out { break }
-      let step = if ex * 0.05 < 3.0 { ex * 0.05 } else { 3.0 }
+      let step = if ex * 0.08 < 3.0 { ex * 0.08 } else { 3.0 }
       cx = cx + inward * step
-      ex = if ex * 0.93 > 20.0 { ex * 0.93 } else { 20.0 }
-      ey = if ey * 0.95 > 22.0 { ey * 0.95 } else { 22.0 }
+      if ex > min_ex {
+        let next_ex = ex - 0.5 * step
+        ex = if next_ex > min_ex { next_ex } else { min_ex }
+      }
+      // Only trim vertical radius when spill is predominantly vertical; lateral arm overlap must not crush cup height.
+      if vert_sp > lat_sp && vert_sp.to_double() / denom > max_out && ey > min_ey {
+        let next_ey = ey * 0.96
+        ey = if next_ey > min_ey { next_ey } else { min_ey }
+      }
       iter = iter + 1
     }
     (cx, ex, ey)
   }
 
-  // Check cached VLM landmarks first.
   if cache_path.length() > 0 && fs_exists(world, cache_path) {
     match fs_read(world, cache_path) {
       Ok(txt) => {
@@ -641,12 +661,12 @@ pub fn estimate_auto_bust_cups(
                   let sternum_cx = get_f(c, "sternum_x") / scale
                   let vlm_sh = get_f(c, "shoulder_y") / scale
                   if rx < lx && rrx >= 18.0 && rrx <= 0.55 * fw && lrx >= 18.0 && lrx <= 0.55 * fw && (ry - ly).abs() <= 0.45 * fh {
-                    rrx = clamp_d(rrx, 24.0, 0.42 * fw); rry = clamp_d(rry, 24.0, 0.42 * fw)
-                    lrx = clamp_d(lrx, 24.0, 0.42 * fw); lry = clamp_d(lry, 24.0, 0.42 * fw)
+                    rrx = clamp_d(rrx, 24.0, 0.44 * fw); rry = clamp_d(rry, 24.0, 0.44 * fw)
+                    lrx = clamp_d(lrx, 24.0, 0.44 * fw); lry = clamp_d(lry, 24.0, 0.44 * fw)
                     let chest_cy = 0.5 * (ry + ly)
                     if (vlm_sh - shoulder_y).abs() <= 0.45 * fh { shoulder_y = 0.5 * shoulder_y + 0.5 * vlm_sh }
-                    let (rx1, rrx1, rry1) = fit_ell(rx, ry, rrx, rry, 1.0, 0.0, 0.004, -0.14)
-                    let (lx1, lrx1, lry1) = fit_ell(lx, ly, lrx, lry, -1.0, 0.0, 0.004, 0.14)
+                    let (rx1, rrx1, rry1) = fit_ell(rx, ry, rrx, rry, 1.0, 0.03, 0.06, -0.14)
+                    let (lx1, lrx1, lry1) = fit_ell(lx, ly, lrx, lry, -1.0, 0.03, 0.06, 0.14)
                     rx = rx1; rrx = rrx1; rry = rry1; lx = lx1; lrx = lrx1; lry = lry1
                     if rx > sternum_cx - 8.0 { rx = sternum_cx - (if rrx * 0.65 > 12.0 { rrx * 0.65 } else { 12.0 }) }
                     if lx < sternum_cx + 8.0 { lx = sternum_cx + (if lrx * 0.65 > 12.0 { lrx * 0.65 } else { 12.0 }) }

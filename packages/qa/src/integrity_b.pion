@@ -624,6 +624,7 @@ pub fn check_bust_cups_geometry(
   ctx : VerifyCtx,
   cid : String,
   layers : Map[String, codec::Image],
+  order : Array[String],
   bust_cups_override : Option[json::Json],
 ) -> json::Json {
   match ctx.chars.get(cid) {
@@ -706,11 +707,24 @@ pub fn check_bust_cups_geometry(
   let chest_cy = bc.get_f64("chestCy").unwrap_or(0.5 * (ry0 + ly0) / s) * s
   let shoulder_y = bc.get_f64("shoulderY").unwrap_or(chest_cy / s - 220.0) * s
 
+  let mut tw_z = -1
+  let mut hw_z = -1
+  let mut oi = 0
+  while oi < order.length() {
+    if order[oi] == "上衣" { tw_z = oi }
+    if order[oi] == "腕" { hw_z = oi }
+    oi = oi + 1
+  }
+  let tw_above_hw = tw_z > hw_z && hw_z >= 0
+
   let n = 1024 * 1024
   let exposed_arm = cv::Mask::new(1024, 1024)
   let mut i = 0
   while i < n {
-    if arm1.data[i * 4 + 3].to_int() > 120 && cap1.data[i * 4 + 3].to_int() < 120 {
+    let arm_a = arm1.data[i * 4 + 3].to_int() > 120
+    let tw_a = tw1.data[i * 4 + 3].to_int() > 120
+    let cap_a = cap1.data[i * 4 + 3].to_int() > 120
+    if if tw_above_hw { arm_a && !tw_a } else { arm_a && !cap_a } {
       exposed_arm.data[i] = b'\x01'
     }
     i = i + 1
@@ -724,14 +738,15 @@ pub fn check_bust_cups_geometry(
   match median_skin_ab(face1) {
     Some((ska, skb)) => {
       let tw_sk = cv::Mask::new(1024, 1024)
-      let y_max = (chest_cy + 18.0).floor().to_int()
+      // Only scan the shoulder/deltoid band above upper bust so warm/cream bodices are not misclassified as bare arm skin.
+      let y_max = (shoulder_y + 0.35 * (chest_cy - shoulder_y)).floor().to_int()
       let y_lim = if y_max + 1 < 1024 { y_max + 1 } else { 1024 }
       let mut y = 0
       while y < y_lim {
         let row = y * 1024
         let mut x = 0
         while x < 1024 {
-          if (x.to_double() - chest_cx).abs() >= 0.48 * fw {
+          if (x.to_double() - chest_cx).abs() >= 0.52 * fw {
             let idx = row + x
             let sp = idx * 4
             if tw1.data[sp + 3].to_int() > 120 {
@@ -864,12 +879,19 @@ pub fn check_bust_cups_geometry(
     ci = ci + 1
   }
   let cy_from_sh = round_n((chest_cy - shoulder_y) / (if fh > 1.0 { fh } else { 1.0 }), 3)
-  let ok = protrude_px <= 14.0 && max_arm_ov <= 0.06 && max_out_ov <= 0.16 && cy_from_sh >= 0.38 && cy_from_sh <= 0.92
+  let min_rx = round_n(if rrx < lrx { rrx } else { lrx }, 1)
+  let min_ry = round_n(if rry < lry { rry } else { lry }, 1)
+  let max_ry = if rry > lry { rry } else { lry }
+  let ry_ratio = round_n(min_ry / (if max_ry > 1.0 { max_ry } else { 1.0 }), 3)
+  let ok = protrude_px <= 14.0 && max_arm_ov <= 0.06 && max_out_ov <= 0.16 && cy_from_sh >= 0.38 && cy_from_sh <= 0.92 && min_rx >= 21.0 && min_ry >= 30.0 && ry_ratio >= 0.68
   json::Json::obj([
     ("protrude_px", json::Json::float(protrude_px)),
     ("arm_ov", json::Json::float(round_n(max_arm_ov, 3))),
     ("out_ov", json::Json::float(round_n(max_out_ov, 3))),
     ("cy_from_sh", json::Json::float(cy_from_sh)),
+    ("min_rx", json::Json::float(min_rx)),
+    ("min_ry", json::Json::float(min_ry)),
+    ("ry_ratio", json::Json::float(ry_ratio)),
     ("ok", json::Json::bool(ok)),
   ])
 }
@@ -1507,7 +1529,7 @@ pub fn run_layer_integrity(
     ("headwear_hair_ghost", check_headwear_hair_ghost(world, run_ctx, cid, layers)),
     ("topwear_over", check_topwear_over_integrity(world, run_ctx, cid, layers)),
     ("arm_upper_bite", check_arm_upper_bite(world, run_ctx, cid, layers)),
-    ("bust_cups", check_bust_cups_geometry(world, run_ctx, cid, layers, None)),
+    ("bust_cups", check_bust_cups_geometry(world, run_ctx, cid, layers, order, None)),
     ("sleeveless_double_skin", check_sleeveless_double_skin(world, run_ctx, cid, layers)),
     ("backhair_arm_slivers", check_backhair_detached_arm_slivers(world, run_ctx, cid, layers)),
     ("orig_rest_fidelity", check_orig_rest_fidelity(world, run_ctx, cid, layers, order)),

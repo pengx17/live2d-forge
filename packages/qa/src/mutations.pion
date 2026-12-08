@@ -199,7 +199,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   let base_checks = [
     ("topwear_over", check_topwear_over_integrity(world, top2_ctx, top2_cid, top2_layers)),
     ("arm_upper_bite", check_arm_upper_bite(world, ctx, cid, layers)),
-    ("bust_cups", check_bust_cups_geometry(world, ctx, cid, layers, Some(bc_base))),
+    ("bust_cups", check_bust_cups_geometry(world, ctx, cid, layers, order, Some(bc_base))),
     ("sleeveless_double_skin", check_sleeveless_double_skin(world, ctx, cid, layers)),
     ("backhair_arm_slivers", check_backhair_detached_arm_slivers(world, ctx, cid, layers)),
     ("orig_rest_fidelity", check_orig_rest_fidelity(world, ctx, cid, layers, order)),
@@ -321,7 +321,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     ])
     bc5 = bc5.set_field("l", nl).unwrap_or(bc5)
   }
-  results.push(("mut5_bust_off_torso", !check_bust_cups_geometry(world, ctx, cid, layers, Some(bc5)).get_bool("ok").unwrap_or(true)))
+  results.push(("mut5_bust_off_torso", !check_bust_cups_geometry(world, ctx, cid, layers, order, Some(bc5)).get_bool("ok").unwrap_or(true)))
 
   // Mutation 6: drop chestCy +260px down into waist
   let mut bc6 = bc_base
@@ -331,7 +331,14 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     bc6 = bc6.set_field("r", json::Json::arr([r_arr[0], json::Json::float(r_arr[1].as_f64().unwrap_or(0.0) + 260.0), r_arr[2], r_arr[3]])).unwrap_or(bc6)
     bc6 = bc6.set_field("l", json::Json::arr([l_arr[0], json::Json::float(l_arr[1].as_f64().unwrap_or(0.0) + 260.0), l_arr[2], l_arr[3]])).unwrap_or(bc6)
   }
-  results.push(("mut6_bust_too_low", !check_bust_cups_geometry(world, ctx, cid, layers, Some(bc6)).get_bool("ok").unwrap_or(true)))
+  results.push(("mut6_bust_too_low", !check_bust_cups_geometry(world, ctx, cid, layers, order, Some(bc6)).get_bool("ok").unwrap_or(true)))
+
+  // Mutation 11: collapse right cup to degenerate floor (40x60)
+  let mut bc11 = bc_base
+  if r_arr.length() >= 4 {
+    bc11 = bc11.set_field("r", json::Json::arr([r_arr[0], r_arr[1], json::Json::float(40.0), json::Json::float(60.0)])).unwrap_or(bc11)
+  }
+  results.push(("mut11_bust_cup_crushed", !check_bust_cups_geometry(world, ctx, cid, layers, order, Some(bc11)).get_bool("ok").unwrap_or(true)))
 
   // Mutation 7: duplicate sleeveless lateral skin on 上衣 overlapping 腕
   let m7 = clone_layers_cow(layers, ["上衣", "腕"])

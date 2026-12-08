@@ -884,15 +884,16 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
   st.hygiene.set("chin_patch_mae", json::Json::float(round_dec(chin_mae, 100.0)))
 
   let bust_json : json::Json = if st.cfg.bust_physics {
+    // Only pass carved deltoid/arm lobes (not merged_shoulder_skin_mask, which holds torso décolletage/upper-chest skin on off-shoulder dresses).
     let bare_sh = match st.sleeveless_lobe_mask {
-      Some(lm) => if lm.count() > 0 { Some(st.merged_shoulder_skin_mask.or_mask(lm)) } else { Some(st.merged_shoulder_skin_mask) }
-      None => Some(st.merged_shoulder_skin_mask)
+      Some(lm) => if lm.count() > 0 { Some(lm) } else { None }
+      None => None
     }
     let cache_p = path_parent_dir(path_parent_dir(st.cfg.out_psd)) + "/build/" + char_id + "/bust_landmarks.json"
     match estimate_auto_bust_cups(
       world, face, get_layer(st, "neck"), get_layer(st, "nose_raw"), get_layer(st, "topwear"),
       get_layer(st, "bottomwear"), Some(get_layer(st, "handwear")), Some(get_layer(st, "topwear_over")),
-      bare_sh, out_w, cache_p, orig_sha,
+      st.topwear_above_handwear, bare_sh, out_w, cache_p, orig_sha,
     ) {
       Some(j) => j
       None => json::Json::Null
