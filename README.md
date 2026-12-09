@@ -17,7 +17,7 @@ flowchart TD
     VLM1 -- "Pass" --> DEC{"2. decompose — Choose Backend"}
 
     DEC -- "--backend seethrough (Free GPU)" --> ST["See-through Layers + Optional Guides -> Pure-Pion 2K PSD"]
-    DEC -- "--backend nb3 (GPU-free API)" --> NB["NanoBanana 3 Perception + Pyramid <=6-Layer Split -> PSD"]
+    DEC -- "--backend nb3 (GPU-free API)" --> NB["NanoBanana 3 Perception + Single-Hop Multi-Scale <=6-Layer Split -> PSD"]
 
     ST --> PSD["Layered 2K PSD"]
     NB --> PSD
@@ -53,10 +53,13 @@ pionc build --release -o ./live2d-forge
 
 | Backend | Flag | Hardware / Cost | Output | Best For |
 |---|---|---|---|---|
-| **NanoBanana 3** | `--backend nb3` | No GPU required · `GEMINI_API_KEY` | 35–60 layers (5 perception maps + `<=6`-layer pyramid split + auto Z-order DAG) | Running anywhere without a 24 GB GPU; fine separated eyes, hair locks, and accessories |
+| **NanoBanana 3** | `--backend nb3` | No GPU required · `GEMINI_API_KEY` | 35–60 layers (5 perception maps + single-hop multi-scale `<=6`-layer split + auto Z-order DAG) | Running anywhere without a 24 GB GPU; fine separated eyes, hair locks, and accessories |
 | **See-through** | `--backend seethrough` | Free Colab T4 / local 24 GB GPU · $0 API | ~31–37 layers (dual-scale body + 2× head decomposition + pure-Pion 6-stage assembly) | Zero API cost, fast batch builds, continuous painted back hair |
 
 `live2d-forge build` auto-detects whether an input `.psd` came from `nb3` or `seethrough` — no manual flag needed downstream.
+
+> **Why single-hop multi-scale crops instead of multi-hop cascading?**
+> `--backend nb3` deliberately runs **perception-guided single-hop tasks** (every `<=6`-layer call takes direct crops of the original portrait + aligned `clay` & `part_seg`, from 2K full body down to ultra-zoomed 1K eyes) instead of recursively feeding Pass 1 outputs into Pass 2/3. Multi-hop image-to-image cascading washes out painterly brush texture and fine facial lineart while compounding upstream mask errors; selective 2-hop peeling is only warranted for heavily occluded under-layers (e.g. a cloak or crossed arms hiding the chest).
 
 ## Core CLI (`live2d-forge`)
 
@@ -210,7 +213,7 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 |---|---|---|
 | **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, PSD assembly, `.k2d` builder, and 28-gate verifier |
 | **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (`--backend seethrough`, LayerDiff 3D + pseudo-depth) |
-| **NanoBanana 3 / Gemini Image** | API | GPU-free 5-map perception and pyramid `<=6`-layer semantic decomposition (`--backend nb3`) |
+| **NanoBanana 3 / Gemini Image** | API | GPU-free 5-map perception and single-hop multi-scale `<=6`-layer semantic decomposition (`--backend nb3`) |
 | **[Keshin2D](https://github.com/rotejin/Keshin2D)** (by `@rotejin`) | MIT | Core inspiration and architectural reference for Stage B (`stage/k2d/`): 3D head projection, multi-strand continuous hair inertia, and keyshape eyelids — rewritten in pure WebGPU WGSL and extended with automatic extreme-pose safe envelopes, brushstroke hair-flow fields, dynamic jawline ink, and anti-convergence binocular gaze |
 | **[BiRefNet-HR](https://github.com/ZhengPeng7/BiRefNet)** (`ZhengPeng7/BiRefNet_HR-matting`) | MIT | Optional high-resolution alpha matting for non-transparent portraits (`colab/`) |
 | **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)** (`RealESRGAN_x4plus_anime_6B`) | BSD-3-Clause | 2× face-pass super-resolution prior to facial decomposition |
