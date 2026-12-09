@@ -1,0 +1,1539 @@
+import "codec"
+import "cv"
+import "json"
+
+struct Nb3LayerItem {
+  name : String
+  img : codec::Image
+  visible : Bool
+  allow_anchor : Bool
+}
+
+struct Nb3Unit {
+  id : String
+  sem : String
+  stratum : Int
+  title : String
+  layers : Array[Nb3LayerItem]
+}
+
+fn nb3_clamp_d(v : Double, lo : Double, hi : Double) -> Double {
+  if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn nb3_ln1p(x : Double) -> Double {
+  let mut v = x + 1.0
+  if v <= 1.0 { return 0.0 }
+  let mut k = 0
+  while v >= 2.0 { v = v * 0.5; k = k + 1 }
+  let t = (v - 1.0) / (v + 1.0)
+  let t2 = t * t
+  let ln_v = 2.0 * (t + t * t2 / 3.0 + t * t2 * t2 / 5.0)
+  k.to_double() * 0.6931471805599453 + ln_v
+}
+
+fn nb3_clean_layer(im : codec::Image, alpha_thr : Int) -> codec::Image {
+  let out = im.clone()
+  let n = out.width * out.height
+  let mut p = 0
+  while p < n {
+    let sp = p * 4
+    if out.data[sp + 3].to_int() < alpha_thr {
+      out.data[sp] = b'\x00'
+      out.data[sp + 1] = b'\x00'
+      out.data[sp + 2] = b'\x00'
+      out.data[sp + 3] = b'\x00'
+    }
+    p = p + 1
+  }
+  out
+}
+
+fn nb3_paste_crop_to_2k(world : World, path : String, bx : Array[Int]) -> Result[codec::Image, String] {
+  let im = match codec::read_image(world, path) {
+    Ok(v) => v
+    Err(e) => return Err("read crop " + path + ": " + e)
+  }
+  let x0 = bx[0]
+  let y0 = bx[1]
+  let side = bx[2] - x0
+  let resized = cv::resize_lanczos(im, side, side)
+  let canvas = codec::Image::new(NB3_W, NB3_H)
+  canvas.blit_at(resized, x0, y0)
+  Ok(canvas)
+}
+
+fn nb3_find_lr_split_x(im : codec::Image) -> Option[Int] {
+  let w = im.width
+  let h = im.height
+  let col_sum = FixedArray::make(w, 0)
+  let mut lo = w
+  let mut hi = -1
+  let mut max_c = 0
+  let mut y = 0
+  while y < h {
+    let row = y * w * 4
+    let mut x = 0
+    while x < w {
+      if im.data[row + x * 4 + 3].to_int() > 20 {
+        col_sum[x] = col_sum[x] + 1
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let mut x = 0
+  let mut nz = 0
+  while x < w {
+    let c = col_sum[x]
+    if c > 0 {
+      nz = nz + 1
+      if x < lo { lo = x }
+      if x > hi { hi = x }
+      if c > max_c { max_c = c }
+    }
+    x = x + 1
+  }
+  if nz < 20 || hi - lo < 40 { return None }
+  let mid_lo = lo + (hi - lo) / 4
+  let mid_hi = hi - (hi - lo) / 4
+  let mut best_x = mid_lo
+  let mut best_v = col_sum[mid_lo]
+  x = mid_lo
+  while x <= mid_hi {
+    if col_sum[x] < best_v {
+      best_v = col_sum[x]
+      best_x = x
+    }
+    x = x + 1
+  }
+  if best_v.to_double() > max_c.to_double() * 0.25 { return None }
+  Some(best_x)
+}
+
+fn nb3_zero_cols(im : codec::Image, x_start : Int, x_end : Int) -> codec::Image {
+  let out = im.clone()
+  let w = out.width
+  let h = out.height
+  let lo = if x_start < 0 { 0 } else { x_start }
+  let hi = if x_end > w { w } else { x_end }
+  let mut y = 0
+  while y < h {
+    let row = y * w * 4
+    let mut x = lo
+    while x < hi {
+      let sp = row + x * 4
+      out.data[sp] = b'\x00'
+      out.data[sp + 1] = b'\x00'
+      out.data[sp + 2] = b'\x00'
+      out.data[sp + 3] = b'\x00'
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+fn nb3_split_accessories(im : codec::Image) -> Array[(String, codec::Image)] {
+  let m = cv::Mask::from_alpha_gt(im, 20)
+  if m.count() < 50 { return [] }
+  let dil = cv::dilate_ellipse(m, 25, 25)
+  let cc = cv::connected_components(dil)
+  let comps : Array[(Double, Double, codec::Image)] = []
+  let mut ci = 0
+  while ci < cc.comps.length() {
+    let c = cc.comps[ci]
+    let sub = codec::Image::new(NB3_W, NB3_H)
+    let mut cnt = 0
+    let mut sx = 0.0
+    let mut sy = 0.0
+    let mut py = c.y0
+    while py < c.y1 {
+      let row = py * NB3_W
+      let mut px = c.x0
+      while px < c.x1 {
+        let idx = row + px
+        if cc.labels[idx] == c.label && m.data[idx] != b'\x00' {
+          let sp = idx * 4
+          sub.data[sp] = im.data[sp]
+          sub.data[sp + 1] = im.data[sp + 1]
+          sub.data[sp + 2] = im.data[sp + 2]
+          sub.data[sp + 3] = im.data[sp + 3]
+          sx = sx + px.to_double()
+          sy = sy + py.to_double()
+          cnt = cnt + 1
+        }
+        px = px + 1
+      }
+      py = py + 1
+    }
+    if cnt >= 80 {
+      comps.push((sx / cnt.to_double(), sy / cnt.to_double(), sub))
+    }
+    ci = ci + 1
+  }
+  // Insertion sort: upper accessories first (cy <= 0.35*H), then left-to-right by cx
+  let mut i = 1
+  while i < comps.length() {
+    let key = comps[i]
+    let (kcx, kcy, _) = key
+    let k_lo = if kcy > NB3_H.to_double() * 0.35 { 1 } else { 0 }
+    let mut j = i - 1
+    while j >= 0 {
+      let (jcx, jcy, _) = comps[j]
+      let j_lo = if jcy > NB3_H.to_double() * 0.35 { 1 } else { 0 }
+      if j_lo > k_lo || (j_lo == k_lo && jcx > kcx) {
+        comps[j + 1] = comps[j]
+        j = j - 1
+      } else {
+        break
+      }
+    }
+    comps[j + 1] = key
+    i = i + 1
+  }
+  let out : Array[(String, codec::Image)] = []
+  i = 0
+  while i < comps.length() {
+    let (_, _, sub) = comps[i]
+    out.push(("accessory_" + (i + 1).to_string(), sub))
+    i = i + 1
+  }
+  out
+}
+
+fn nb3_depth_median_in_mask(depth_u8 : FixedArray[Byte], mask : cv::Mask) -> Double {
+  let hist = FixedArray::make(256, 0)
+  let n = NB3_W * NB3_H
+  let mut cnt = 0
+  let mut p = 0
+  while p < n {
+    if mask.data[p] != b'\x00' {
+      let v = depth_u8[p].to_int()
+      hist[v] = hist[v] + 1
+      cnt = cnt + 1
+    }
+    p = p + 1
+  }
+  if cnt == 0 { return 0.0 }
+  let target = cnt / 2
+  let mut acc = 0
+  let mut b = 0
+  while b < 256 {
+    acc = acc + hist[b]
+    if acc > target { return b.to_double() }
+    b = b + 1
+  }
+  255.0
+}
+
+fn nb3_solve_stratum_dag(
+  units : Array[Nb3Unit],
+  seg_masks : Map[String, cv::Mask],
+  depth_u8 : FixedArray[Byte],
+) -> (Array[Nb3Unit], Array[String], Map[String, Map[String, Bool]]) {
+  let n = units.length()
+  let npix = NB3_W * NB3_H
+  let unit_masks : Array[cv::Mask] = []
+  let mut i = 0
+  while i < n {
+    let m = cv::Mask::new(NB3_W, NB3_H)
+    let u = units[i]
+    let mut li = 0
+    while li < u.layers.length() {
+      if u.layers[li].visible {
+        let im = u.layers[li].img
+        let mut p = 0
+        while p < npix {
+          if im.data[p * 4 + 3].to_int() > 80 { m.data[p] = b'\xFF' }
+          p = p + 1
+        }
+      }
+      li = li + 1
+    }
+    unit_masks.push(m)
+    i = i + 1
+  }
+
+  let edge_w = FixedArray::make(n * n, -1.0)
+  let logs : Array[String] = []
+  let empty_m = cv::Mask::new(NB3_W, NB3_H)
+  i = 0
+  while i < n {
+    let mut j = i + 1
+    while j < n {
+      let si_st = units[i].stratum
+      let sj_st = units[j].stratum
+      if si_st != sj_st {
+        if si_st < sj_st { edge_w[i * n + j] = 100.0 } else { edge_w[j * n + i] = 100.0 }
+        j = j + 1
+        continue
+      }
+      let ov = unit_masks[i].and_mask(unit_masks[j])
+      let ov_cnt = ov.count()
+      if ov_cnt < 120 { j = j + 1; continue }
+      let si = units[i].sem
+      let sj = units[j].sem
+      if si == sj {
+        let only_i = unit_masks[i].sub_mask(unit_masks[j])
+        let only_j = unit_masks[j].sub_mask(unit_masks[i])
+        if only_i.count() > 50 && only_j.count() > 50 {
+          let di = nb3_depth_median_in_mask(depth_u8, only_i)
+          let dj = nb3_depth_median_in_mask(depth_u8, only_j)
+          let diff = (di - dj).abs()
+          if diff > 5.0 {
+            if dj > di {
+              edge_w[i * n + j] = diff
+              logs.push("  " + units[i].id + " < " + units[j].id + " [depth " + di.round().to_int().to_string() + "->" + dj.round().to_int().to_string() + "]")
+            } else {
+              edge_w[j * n + i] = diff
+              logs.push("  " + units[j].id + " < " + units[i].id + " [depth " + dj.round().to_int().to_string() + "->" + di.round().to_int().to_string() + "]")
+            }
+          }
+        }
+        j = j + 1
+        continue
+      }
+      let smi = seg_masks.get(si).unwrap_or(empty_m)
+      let smj = seg_masks.get(sj).unwrap_or(empty_m)
+      let vi = ov.and_mask(smi).count()
+      let vj = ov.and_mask(smj).count()
+      let tot = vi + vj
+      if tot < 80 { j = j + 1; continue }
+      let ri = vi.to_double() / tot.to_double()
+      let rj = vj.to_double() / tot.to_double()
+      if (ri - rj).abs() < 0.15 { j = j + 1; continue }
+      let conf = (ri - rj).abs() * nb3_ln1p(tot.to_double())
+      if rj > ri {
+        edge_w[i * n + j] = conf
+        logs.push("  " + units[i].id + " < " + units[j].id + " [part_seg " + sj + " > " + si + ", ov=" + ov_cnt.to_string() + "]")
+      } else {
+        edge_w[j * n + i] = conf
+        logs.push("  " + units[j].id + " < " + units[i].id + " [part_seg " + si + " > " + sj + ", ov=" + ov_cnt.to_string() + "]")
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+
+  // Break any feedback cycle by dropping weakest edge iteratively
+  let mut cyc_iter = 0
+  while cyc_iter < n * n {
+    cyc_iter = cyc_iter + 1
+    let color = FixedArray::make(n, 0)
+    let parent = FixedArray::make(n, -1)
+    let mut cyc_u = -1
+    let mut cyc_v = -1
+    let mut start = 0
+    while start < n && cyc_u < 0 {
+      if color[start] == 0 {
+        let st_u : Array[Int] = [start]
+        let st_k : Array[Int] = [0]
+        color[start] = 1
+        while st_u.length() > 0 && cyc_u < 0 {
+          let top = st_u.length() - 1
+          let u = st_u[top]
+          let v = st_k[top]
+          if v >= n {
+            color[u] = 2
+            let _ = st_u.pop()
+            let _ = st_k.pop()
+          } else {
+            st_k[top] = v + 1
+            if edge_w[u * n + v] >= 0.0 {
+              if color[v] == 1 {
+                cyc_u = u
+                cyc_v = v
+              } else if color[v] == 0 {
+                parent[v] = u
+                color[v] = 1
+                st_u.push(v)
+                st_k.push(0)
+              }
+            }
+          }
+        }
+      }
+      start = start + 1
+    }
+    if cyc_u < 0 { break }
+    let mut best_w = edge_w[cyc_u * n + cyc_v]
+    let mut drop_a = cyc_u
+    let mut drop_b = cyc_v
+    let mut cur = cyc_u
+    while cur != cyc_v && cur >= 0 && parent[cur] >= 0 {
+      let p = parent[cur]
+      let wv = edge_w[p * n + cur]
+      if wv >= 0.0 && wv < best_w {
+        best_w = wv
+        drop_a = p
+        drop_b = cur
+      }
+      cur = p
+    }
+    logs.push("  [cycle-break] dropped " + units[drop_a].id + " < " + units[drop_b].id)
+    edge_w[drop_a * n + drop_b] = -1.0
+  }
+
+  let indeg = FixedArray::make(n, 0)
+  i = 0
+  while i < n {
+    let mut v = 0
+    while v < n {
+      if edge_w[i * n + v] >= 0.0 { indeg[v] = indeg[v] + 1 }
+      v = v + 1
+    }
+    i = i + 1
+  }
+  let vis_depths = FixedArray::make(n, 0.0)
+  i = 0
+  while i < n {
+    let sm = seg_masks.get(units[i].sem).unwrap_or(empty_m)
+    let vm = unit_masks[i].and_mask(sm)
+    vis_depths[i] = if vm.count() > 30 { nb3_depth_median_in_mask(depth_u8, vm) } else { 0.0 }
+    i = i + 1
+  }
+  let used = FixedArray::make(n, false)
+  let order : Array[Int] = []
+  while order.length() < n {
+    let mut pick = -1
+    i = 0
+    while i < n {
+      if !used[i] && indeg[i] == 0 {
+        if pick < 0 {
+          pick = i
+        } else {
+          let s_i = units[i].stratum
+          let s_p = units[pick].stratum
+          if s_i < s_p || (s_i == s_p && vis_depths[i] < vis_depths[pick]) {
+            pick = i
+          }
+        }
+      }
+      i = i + 1
+    }
+    if pick < 0 {
+      i = 0
+      while i < n { if !used[i] { pick = i; break }; i = i + 1 }
+    }
+    used[pick] = true
+    order.push(pick)
+    let mut v = 0
+    while v < n {
+      if edge_w[pick * n + v] >= 0.0 { indeg[v] = indeg[v] - 1 }
+      v = v + 1
+    }
+  }
+
+  let reachable : Map[String, Map[String, Bool]] = Map::new()
+  i = 0
+  while i < n {
+    let seen = FixedArray::make(n, false)
+    let stack : Array[Int] = [i]
+    let sems : Map[String, Bool] = Map::new()
+    sems.set(units[i].sem, true)
+    while stack.length() > 0 {
+      let cur = stack.pop().unwrap_or(0)
+      let mut nxt = 0
+      while nxt < n {
+        if edge_w[cur * n + nxt] >= 0.0 && !seen[nxt] {
+          seen[nxt] = true
+          sems.set(units[nxt].sem, true)
+          stack.push(nxt)
+        }
+        nxt = nxt + 1
+      }
+    }
+    reachable.set(units[i].id, sems)
+    i = i + 1
+  }
+  let sorted : Array[Nb3Unit] = []
+  i = 0
+  while i < order.length() { sorted.push(units[order[i]]); i = i + 1 }
+  (sorted, logs, reachable)
+}
+
+fn nb3_apply_safe_semantic_gate(
+  world : World,
+  sorted_units : Array[Nb3Unit],
+  seg_masks : Map[String, cv::Mask],
+  reachable : Map[String, Map[String, Bool]],
+  orig : codec::Image,
+) -> (Array[Nb3LayerItem], Array[String]) {
+  let npix = NB3_W * NB3_H
+  let empty_m = cv::Mask::new(NB3_W, NB3_H)
+  let orig_sil = cv::dilate_ellipse(cv::Mask::from_alpha_gt(orig, 6), 9, 9)
+  let bg_m = seg_masks.get("bg").unwrap_or(cv::Mask::from_alpha_gt(orig, 6).invert())
+  let flat_layers : Array[Nb3LayerItem] = []
+  let flat_sems : Array[String] = []
+  let mut ui = 0
+  while ui < sorted_units.length() {
+    let u = sorted_units[ui]
+    let own = seg_masks.get(u.sem).unwrap_or(empty_m)
+    let occ_m = cv::Mask::new(NB3_W, NB3_H)
+    match reachable.get(u.id) {
+      Some(rset) => {
+        let pal = nb3_palette()
+        let mut pk = 0
+        while pk < pal.length() {
+          let sn = pal[pk].name
+          if sn != u.sem && rset.contains(sn) {
+            match seg_masks.get(sn) {
+              Some(sm) => {
+                let mut p = 0
+                while p < npix {
+                  if sm.data[p] != b'\x00' { occ_m.data[p] = b'\xFF' }
+                  p = p + 1
+                }
+              }
+              None => ()
+            }
+          }
+          pk = pk + 1
+        }
+      }
+      None => ()
+    }
+    let own_wide = cv::dilate_ellipse(own, 21, 21)
+    let own_tight = if u.sem == "front_hair" { cv::dilate_ellipse(own, 5, 5) } else { cv::dilate_ellipse(own, 9, 9) }
+    let occ_pad = cv::dilate_ellipse(occ_m, 17, 17)
+    let allowed = cv::Mask::new(NB3_W, NB3_H)
+    let mut p = 0
+    while p < npix {
+      if orig_sil.data[p] != b'\x00' {
+        let is_own = own.data[p] != b'\x00'
+        let is_occ = occ_m.data[p] != b'\x00'
+        let is_bg = bg_m.data[p] != b'\x00'
+        let behind_other = !is_own && !is_occ && !is_bg
+        if is_own || (own_wide.data[p] != b'\x00' && !behind_other) || own_tight.data[p] != b'\x00' || occ_pad.data[p] != b'\x00' {
+          allowed.data[p] = b'\xFF'
+        }
+      }
+      p = p + 1
+    }
+    let sigma = if u.sem == "front_hair" { 0.9 } else { 1.5 }
+    let gate_soft = cv::gaussian_blur_mask(allowed, sigma)
+    let mut li = 0
+    while li < u.layers.length() {
+      let item = u.layers[li]
+      if !item.visible {
+        flat_layers.push(item)
+        flat_sems.push(u.sem)
+      } else {
+        let clipped = item.img.clone()
+        let mut b_px = 0
+        let mut a_px = 0
+        p = 0
+        while p < npix {
+          let sp = p * 4
+          let a0 = clipped.data[sp + 3].to_int()
+          if a0 > 20 { b_px = b_px + 1 }
+          if a0 > 0 {
+            let g0 = gate_soft[p].to_double()
+            let g = if own.data[p] != b'\x00' { 1.0 } else { nb3_clamp_d(g0, 0.0, 1.0) }
+            let a1 = (a0.to_double() * g).to_int()
+            if a1 <= 0 {
+              clipped.data[sp] = b'\x00'
+              clipped.data[sp + 1] = b'\x00'
+              clipped.data[sp + 2] = b'\x00'
+              clipped.data[sp + 3] = b'\x00'
+            } else {
+              clipped.data[sp + 3] = codec::clamp_u8(a1)
+              if a1 > 20 { a_px = a_px + 1 }
+            }
+          }
+          p = p + 1
+        }
+        if b_px - a_px > 1500 {
+          io_println(world, "  [safe-gate] " + item.name + " (" + u.sem + "): trimmed " + (b_px - a_px).to_string() + " leak px")
+        }
+        flat_layers.push(Nb3LayerItem::{ name: item.name, img: clipped, visible: true, allow_anchor: item.allow_anchor })
+        flat_sems.push(u.sem)
+      }
+      li = li + 1
+    }
+    ui = ui + 1
+  }
+  (flat_layers, flat_sems)
+}
+
+fn nb3_optical_anchor_stack(
+  flat_layers : Array[Nb3LayerItem],
+  flat_sems : Array[String],
+  seg_masks : Map[String, cv::Mask],
+  orig : codec::Image,
+) -> Array[Nb3LayerItem] {
+  let n = flat_layers.length()
+  let npix = NB3_W * NB3_H
+  let empty_m = cv::Mask::new(NB3_W, NB3_H)
+  let above_a : Array[FixedArray[Float]] = []
+  let mut k = 0
+  while k < n { above_a.push(FixedArray::make(npix, 0.0f)); k = k + 1 }
+  let running = FixedArray::make(npix, 0.0f)
+  k = n - 1
+  while k >= 0 {
+    let dst = above_a[k]
+    let mut p = 0
+    while p < npix { dst[p] = running[p]; p = p + 1 }
+    if flat_layers[k].visible {
+      let im = flat_layers[k].img
+      p = 0
+      while p < npix {
+        let a = im.data[p * 4 + 3].to_int().to_double() / 255.0
+        let r = running[p].to_double()
+        running[p] = (r + a * (1.0 - r)).to_float()
+        p = p + 1
+      }
+    }
+    k = k - 1
+  }
+
+  let ds_w = NB3_W / 4
+  let ds_h = NB3_H / 4
+  let ds_n = ds_w * ds_h
+  let out : Array[Nb3LayerItem] = []
+  k = 0
+  while k < n {
+    let it = flat_layers[k]
+    let arr = nb3_clean_layer(it.img, 8)
+    if !it.visible || !it.allow_anchor {
+      out.push(Nb3LayerItem::{ name: it.name, img: arr, visible: it.visible, allow_anchor: it.allow_anchor })
+      k = k + 1
+      continue
+    }
+    let ab = above_a[k]
+    let occ_m = cv::Mask::new(NB3_W, NB3_H)
+    let mut p = 0
+    while p < npix {
+      if ab[p].to_double() > 0.05 { occ_m.data[p] = b'\xFF' }
+      p = p + 1
+    }
+    let occ5 = cv::dilate_ellipse(occ_m, 11, 11)
+    let occ10 = cv::dilate_ellipse(occ_m, 21, 21)
+    let vis_hard = cv::Mask::new(NB3_W, NB3_H)
+    let mut vh_cnt = 0
+    let mut inlier_cnt = 0
+    p = 0
+    while p < npix {
+      let sp = p * 4
+      if arr.data[sp + 3].to_int() > 234 && occ5.data[p] == b'\x00' && orig.data[sp + 3].to_int() > 234 {
+        vis_hard.data[p] = b'\xFF'
+        vh_cnt = vh_cnt + 1
+        let d_mean = ((orig.data[sp].to_int() - arr.data[sp].to_int()).abs() +
+          (orig.data[sp + 1].to_int() - arr.data[sp + 1].to_int()).abs() +
+          (orig.data[sp + 2].to_int() - arr.data[sp + 2].to_int()).abs()).to_double() / 3.0
+        if d_mean < 35.0 { inlier_cnt = inlier_cnt + 1 }
+      }
+      p = p + 1
+    }
+    if vh_cnt < 350 {
+      out.push(Nb3LayerItem::{ name: it.name, img: arr, visible: true, allow_anchor: true })
+      k = k + 1
+      continue
+    }
+
+    let br_ds = FixedArray::make(ds_n, 0.0f)
+    let bg_ds = FixedArray::make(ds_n, 0.0f)
+    let bb_ds = FixedArray::make(ds_n, 0.0f)
+    if inlier_cnt >= 180 {
+      let w_ds = FixedArray::make(ds_n, 0.0f)
+      let dr_ds = FixedArray::make(ds_n, 0.0f)
+      let dg_ds = FixedArray::make(ds_n, 0.0f)
+      let db_ds = FixedArray::make(ds_n, 0.0f)
+      let mut dy = 0
+      while dy < ds_h {
+        let sy = dy * 4
+        let mut dx = 0
+        while dx < ds_w {
+          let sx = dx * 4
+          let idx = sy * NB3_W + sx
+          if vis_hard.data[idx] != b'\x00' {
+            let sp = idx * 4
+            let dr = (orig.data[sp].to_int() - arr.data[sp].to_int()).to_double()
+            let dg = (orig.data[sp + 1].to_int() - arr.data[sp + 1].to_int()).to_double()
+            let db = (orig.data[sp + 2].to_int() - arr.data[sp + 2].to_int()).to_double()
+            if (dr.abs() + dg.abs() + db.abs()) / 3.0 < 35.0 {
+              let dp = dy * ds_w + dx
+              w_ds[dp] = 1.0f
+              dr_ds[dp] = dr.to_float()
+              dg_ds[dp] = dg.to_float()
+              db_ds[dp] = db.to_float()
+            }
+          }
+          dx = dx + 1
+        }
+        dy = dy + 1
+      }
+      let w_near = cv::gaussian_blur_f32(w_ds, ds_w, ds_h, 14.0)
+      let w_far = cv::gaussian_blur_f32(w_ds, ds_w, ds_h, 48.0)
+      let nr_near = cv::gaussian_blur_f32(dr_ds, ds_w, ds_h, 14.0)
+      let nr_far = cv::gaussian_blur_f32(dr_ds, ds_w, ds_h, 48.0)
+      let ng_near = cv::gaussian_blur_f32(dg_ds, ds_w, ds_h, 14.0)
+      let ng_far = cv::gaussian_blur_f32(dg_ds, ds_w, ds_h, 48.0)
+      let nb_near = cv::gaussian_blur_f32(db_ds, ds_w, ds_h, 14.0)
+      let nb_far = cv::gaussian_blur_f32(db_ds, ds_w, ds_h, 48.0)
+      let mut dp = 0
+      while dp < ds_n {
+        let wn = { let v = w_near[dp].to_double(); if v > 1.0e-4 { v } else { 1.0e-4 } }
+        let wf = { let v = w_far[dp].to_double(); if v > 1.0e-4 { v } else { 1.0e-4 } }
+        let mix = nb3_clamp_d(w_near[dp].to_double() / 0.08, 0.0, 1.0)
+        br_ds[dp] = nb3_clamp_d(mix * (nr_near[dp].to_double() / wn) + (1.0 - mix) * (nr_far[dp].to_double() / wf), -28.0, 28.0).to_float()
+        bg_ds[dp] = nb3_clamp_d(mix * (ng_near[dp].to_double() / wn) + (1.0 - mix) * (ng_far[dp].to_double() / wf), -28.0, 28.0).to_float()
+        bb_ds[dp] = nb3_clamp_d(mix * (nb_near[dp].to_double() / wn) + (1.0 - mix) * (nb_far[dp].to_double() / wf), -28.0, 28.0).to_float()
+        dp = dp + 1
+      }
+    }
+
+    let own_sem_er = cv::erode_ellipse(seg_masks.get(flat_sems[k]).unwrap_or(empty_m), 7, 7)
+    let vis_er = cv::erode_ellipse(vis_hard, 3, 3)
+    let lock_f = FixedArray::make(npix, 0.0f)
+    let mut y = 0
+    while y < NB3_H {
+      let dy = y / 4
+      let mut x = 0
+      while x < NB3_W {
+        let p_idx = y * NB3_W + x
+        let sp = p_idx * 4
+        let ak = arr.data[sp + 3].to_int()
+        if ak > 234 && orig.data[sp + 3].to_int() > 234 {
+          let dp = dy * ds_w + x / 4
+          let rh = nb3_clamp_d(arr.data[sp].to_int().to_double() + br_ds[dp].to_double(), 0.0, 255.0)
+          let gh = nb3_clamp_d(arr.data[sp + 1].to_int().to_double() + bg_ds[dp].to_double(), 0.0, 255.0)
+          let bh = nb3_clamp_d(arr.data[sp + 2].to_int().to_double() + bb_ds[dp].to_double(), 0.0, 255.0)
+          let md = ((orig.data[sp].to_int().to_double() - rh).abs() +
+            (orig.data[sp + 1].to_int().to_double() - gh).abs() +
+            (orig.data[sp + 2].to_int().to_double() - bh).abs()) / 3.0
+          let mat_ok = nb3_clamp_d((34.0 - md) / 16.0, 0.0, 1.0)
+          let deep = occ10.data[p_idx] == b'\x00' && own_sem_er.data[p_idx] != b'\x00'
+          let v_lock = if deep { 1.0 } else if vis_er.data[p_idx] != b'\x00' { mat_ok } else { 0.0 }
+          lock_f[p_idx] = v_lock.to_float()
+        }
+        x = x + 1
+      }
+      y = y + 1
+    }
+    let w_vis_blur = cv::gaussian_blur_f32(lock_f, NB3_W, NB3_H, 1.5)
+    let res = arr.clone()
+    y = 0
+    while y < NB3_H {
+      let dy = y / 4
+      let mut x = 0
+      while x < NB3_W {
+        let p_idx = y * NB3_W + x
+        let sp = p_idx * 4
+        let a_u8 = res.data[sp + 3].to_int()
+        if a_u8 == 0 {
+          res.data[sp] = b'\x00'
+          res.data[sp + 1] = b'\x00'
+          res.data[sp + 2] = b'\x00'
+        } else {
+          let dp = dy * ds_w + x / 4
+          let rh = nb3_clamp_d(arr.data[sp].to_int().to_double() + br_ds[dp].to_double(), 0.0, 255.0)
+          let gh = nb3_clamp_d(arr.data[sp + 1].to_int().to_double() + bg_ds[dp].to_double(), 0.0, 255.0)
+          let bh = nb3_clamp_d(arr.data[sp + 2].to_int().to_double() + bb_ds[dp].to_double(), 0.0, 255.0)
+          let ak = a_u8.to_double() / 255.0
+          let wv = w_vis_blur[p_idx].to_double() * nb3_clamp_d((ak - 0.5) * 2.0, 0.0, 1.0) * nb3_clamp_d(1.0 - ab[p_idx].to_double() * 4.0, 0.0, 1.0)
+          res.data[sp] = codec::clamp_u8((rh * (1.0 - wv) + orig.data[sp].to_int().to_double() * wv).round().to_int())
+          res.data[sp + 1] = codec::clamp_u8((gh * (1.0 - wv) + orig.data[sp + 1].to_int().to_double() * wv).round().to_int())
+          res.data[sp + 2] = codec::clamp_u8((bh * (1.0 - wv) + orig.data[sp + 2].to_int().to_double() * wv).round().to_int())
+        }
+        x = x + 1
+      }
+      y = y + 1
+    }
+    out.push(Nb3LayerItem::{ name: it.name, img: res, visible: true, allow_anchor: true })
+    k = k + 1
+  }
+  out
+}
+
+fn nb3_ensure_neck_chin_plug(
+  anchored : Array[Nb3LayerItem],
+  flat_sems : Array[String],
+  orig : codec::Image,
+) -> Array[Nb3LayerItem] {
+  let n = anchored.length()
+  let npix = NB3_W * NB3_H
+  let mut face_idx = -1
+  let mut i = 0
+  while i < n {
+    if anchored[i].visible && anchored[i].name.contains("face_complete") {
+      face_idx = i
+      break
+    }
+    i = i + 1
+  }
+  if face_idx < 0 { return anchored }
+  let face_m = cv::Mask::from_alpha_gt(anchored[face_idx].img, 20)
+  if face_m.count() < 500 { return anchored }
+  let face_dil4 = cv::dilate_ellipse(face_m, 9, 9)
+  let face_dil16 = cv::dilate_ellipse(face_m, 33, 33)
+  let under_chin = cv::Mask::new(NB3_W, NB3_H)
+  let mut p = 0
+  while p < npix {
+    if face_dil16.data[p] != b'\x00' && face_dil4.data[p] == b'\x00' && orig.data[p * 4 + 3].to_int() > 200 {
+      under_chin.data[p] = b'\xFF'
+    }
+    p = p + 1
+  }
+
+  let out : Array[Nb3LayerItem] = []
+  i = 0
+  while i < n { out.push(anchored[i]); i = i + 1 }
+
+  let mut k = 0
+  while k < n {
+    if !anchored[k].visible || flat_sems[k] != "neck_chest" { k = k + 1; continue }
+    let cur = anchored[k].img.clone()
+    let neck_m = cv::Mask::from_alpha_gt(cur, 80)
+    let above_nf = FixedArray::make(npix, 0.0f)
+    let mut j = k + 1
+    while j < n {
+      if j != face_idx && anchored[j].visible {
+        let aim = anchored[j].img
+        p = 0
+        while p < npix {
+          let a = aim.data[p * 4 + 3].to_int().to_double() / 255.0
+          let r = above_nf[p].to_double()
+          above_nf[p] = (r + a * (1.0 - r)).to_float()
+          p = p + 1
+        }
+      }
+      j = j + 1
+    }
+    let chin_fix = cv::Mask::new(NB3_W, NB3_H)
+    let mut cf_cnt = 0
+    p = 0
+    while p < npix {
+      if neck_m.data[p] != b'\x00' && under_chin.data[p] != b'\x00' && above_nf[p].to_double() < 0.05 {
+        chin_fix.data[p] = b'\xFF'
+        cf_cnt = cf_cnt + 1
+      }
+      p = p + 1
+    }
+    if cf_cnt > 30 {
+      let wf = cv::gaussian_blur_mask(chin_fix, 1.2)
+      p = 0
+      while p < npix {
+        if neck_m.data[p] != b'\x00' {
+          let wv = wf[p].to_double() * nb3_clamp_d(1.0 - above_nf[p].to_double() * 5.0, 0.0, 1.0)
+          if wv > 0.005 {
+            let sp = p * 4
+            cur.data[sp] = codec::clamp_u8((cur.data[sp].to_int().to_double() * (1.0 - wv) + orig.data[sp].to_int().to_double() * wv).round().to_int())
+            cur.data[sp + 1] = codec::clamp_u8((cur.data[sp + 1].to_int().to_double() * (1.0 - wv) + orig.data[sp + 1].to_int().to_double() * wv).round().to_int())
+            cur.data[sp + 2] = codec::clamp_u8((cur.data[sp + 2].to_int().to_double() * (1.0 - wv) + orig.data[sp + 2].to_int().to_double() * wv).round().to_int())
+          }
+        }
+        p = p + 1
+      }
+    }
+
+    let y_hist = FixedArray::make(NB3_H, 0)
+    let mut nk_cnt = 0
+    let mut y = 0
+    while y < NB3_H {
+      let row = y * NB3_W
+      let mut x = 0
+      while x < NB3_W {
+        if neck_m.data[row + x] != b'\x00' && under_chin.data[row + x] != b'\x00' {
+          y_hist[y] = y_hist[y] + 1
+          nk_cnt = nk_cnt + 1
+        }
+        x = x + 1
+      }
+      y = y + 1
+    }
+    if nk_cnt > 20 {
+      let mut chin_y = 0
+      let mut acc = 0
+      let tgt = (nk_cnt.to_double() * 0.20).to_int()
+      y = 0
+      while y < NB3_H {
+        acc = acc + y_hist[y]
+        if acc >= tgt { chin_y = y; break }
+        y = y + 1
+      }
+      let x_hist = FixedArray::make(NB3_W, 0)
+      let mut x_cnt = 0
+      let y_lim = if chin_y + 55 < NB3_H { chin_y + 55 } else { NB3_H }
+      y = 0
+      while y < y_lim {
+        let row = y * NB3_W
+        let mut x = 0
+        while x < NB3_W {
+          if neck_m.data[row + x] != b'\x00' && face_dil4.data[row + x] == b'\x00' {
+            x_hist[x] = x_hist[x] + 1
+            x_cnt = x_cnt + 1
+          }
+          x = x + 1
+        }
+        y = y + 1
+      }
+      if x_cnt > 30 {
+        let mut x_min = 0
+        let mut x_max = NB3_W - 1
+        let t_lo = (x_cnt.to_double() * 0.03).to_int()
+        let t_hi = (x_cnt.to_double() * 0.97).to_int()
+        acc = 0
+        let mut x = 0
+        while x < NB3_W {
+          acc = acc + x_hist[x]
+          if x_min == 0 && acc >= t_lo { x_min = x }
+          if acc >= t_hi { x_max = x; break }
+          x = x + 1
+        }
+        let xs_ok : Array[Int] = []
+        let tops_ok : Array[Int] = []
+        let raw_r : Array[Double] = []
+        let raw_g : Array[Double] = []
+        let raw_b : Array[Double] = []
+        x = x_min
+        while x <= x_max {
+          let mut top_y = -1
+          y = 0
+          while y < NB3_H {
+            let idx = y * NB3_W + x
+            if neck_m.data[idx] != b'\x00' && face_dil4.data[idx] == b'\x00' {
+              top_y = y
+              break
+            }
+            y = y + 1
+          }
+          if top_y >= 0 {
+            let s_lo = if top_y + 5 < NB3_H - 1 { top_y + 5 } else { NB3_H - 1 }
+            let s_hi = if top_y + 22 < NB3_H { top_y + 22 } else { NB3_H }
+            let mut sr = 0.0
+            let mut sg = 0.0
+            let mut sb = 0.0
+            let mut sc = 0
+            let mut gr = 0.0
+            let mut gg = 0.0
+            let mut gb = 0.0
+            let mut gc = 0
+            y = s_lo
+            while y < s_hi {
+              let sp = (y * NB3_W + x) * 4
+              if cur.data[sp + 3].to_int() > 180 {
+                let rv = cur.data[sp].to_int().to_double()
+                let gv = cur.data[sp + 1].to_int().to_double()
+                let bv = cur.data[sp + 2].to_int().to_double()
+                sr = sr + rv; sg = sg + gv; sb = sb + bv; sc = sc + 1
+                if 0.299 * rv + 0.587 * gv + 0.114 * bv > 95.0 {
+                  gr = gr + rv; gg = gg + gv; gb = gb + bv; gc = gc + 1
+                }
+              }
+              y = y + 1
+            }
+            if sc > 0 {
+              xs_ok.push(x)
+              tops_ok.push(top_y)
+              if gc > 0 {
+                raw_r.push(gr / gc.to_double()); raw_g.push(gg / gc.to_double()); raw_b.push(gb / gc.to_double())
+              } else {
+                raw_r.push(sr / sc.to_double()); raw_g.push(sg / sc.to_double()); raw_b.push(sb / sc.to_double())
+              }
+            }
+          }
+          x = x + 1
+        }
+        p = 0
+        while p < npix {
+          if face_m.data[p] != b'\x00' || (face_dil4.data[p] != b'\x00' && above_nf[p].to_double() < 0.05) {
+            let sp = p * 4
+            cur.data[sp] = b'\x00'
+            cur.data[sp + 1] = b'\x00'
+            cur.data[sp + 2] = b'\x00'
+            cur.data[sp + 3] = b'\x00'
+          }
+          p = p + 1
+        }
+        let m_ok = xs_ok.length()
+        if m_ok >= 5 {
+          let mut xi = 0
+          while xi < m_ok {
+            let mut wr = 0.0; let mut wg = 0.0; let mut wb = 0.0; let mut ws = 0.0
+            let mut jj = if xi - 12 > 0 { xi - 12 } else { 0 }
+            let j_end = if xi + 12 < m_ok - 1 { xi + 12 } else { m_ok - 1 }
+            while jj <= j_end {
+              let dx = (jj - xi).to_double() / 6.0
+              let w = 1.0 / (1.0 + dx * dx)
+              wr = wr + raw_r[jj] * w; wg = wg + raw_g[jj] * w; wb = wb + raw_b[jj] * w; ws = ws + w
+              jj = jj + 1
+            }
+            let cr = wr / ws; let cg = wg / ws; let cb = wb / ws
+            let col_x = xs_ok[xi]
+            let top_y = tops_ok[xi]
+            let mut dy = 0
+            while dy < 52 {
+              let yy = top_y - dy
+              if yy >= 0 {
+                let fade = nb3_clamp_d(1.0 - (if dy > 36 { (dy - 36).to_double() / 16.0 } else { 0.0 }), 0.0, 1.0)
+                if fade > 0.01 {
+                  let shade = 1.0 - 0.0022 * dy.to_double()
+                  let sp = (yy * NB3_W + col_x) * 4
+                  cur.data[sp] = codec::clamp_u8((cr * shade).round().to_int())
+                  cur.data[sp + 1] = codec::clamp_u8((cg * shade).round().to_int())
+                  cur.data[sp + 2] = codec::clamp_u8((cb * shade).round().to_int())
+                  cur.data[sp + 3] = codec::clamp_u8((fade * 255.0).round().to_int())
+                }
+              }
+              dy = dy + 1
+            }
+            xi = xi + 1
+          }
+        }
+      }
+    }
+    out[k] = Nb3LayerItem::{ name: anchored[k].name, img: cur, visible: true, allow_anchor: anchored[k].allow_anchor }
+    k = k + 1
+  }
+  out
+}
+
+fn nb3_over_all(layers : Array[Nb3LayerItem]) -> codec::Image {
+  let canvas = codec::Image::new(NB3_W, NB3_H)
+  let mut i = 0
+  while i < layers.length() {
+    if layers[i].visible {
+      codec::alpha_over_in_place(canvas, nb3_clean_layer(layers[i].img, 8))
+    }
+    i = i + 1
+  }
+  canvas
+}
+
+fn nb3_flat_on_bg(im : codec::Image, bg_r : Double, bg_g : Double, bg_b : Double) -> codec::Image {
+  let out = codec::Image::new(im.width, im.height)
+  let n = im.width * im.height
+  let mut p = 0
+  while p < n {
+    let sp = p * 4
+    let a = im.data[sp + 3].to_int().to_double() / 255.0
+    out.data[sp] = codec::clamp_u8((im.data[sp].to_int().to_double() * a + bg_r * (1.0 - a)).round().to_int())
+    out.data[sp + 1] = codec::clamp_u8((im.data[sp + 1].to_int().to_double() * a + bg_g * (1.0 - a)).round().to_int())
+    out.data[sp + 2] = codec::clamp_u8((im.data[sp + 2].to_int().to_double() * a + bg_b * (1.0 - a)).round().to_int())
+    out.data[sp + 3] = b'\xFF'
+    p = p + 1
+  }
+  out
+}
+
+fn nb3_assemble_pipeline(world : World, orig_path : String, out_root : String) -> Result[Unit, String] {
+  let s0 = out_root + "/stage0"
+  let sp_dir = out_root + "/split_layers"
+  let audit_dir = out_root + "/audit"
+  let _ = fs_mkdir_p(world, audit_dir)
+  let plan_raw = match fs_read(world, out_root + "/plan.json") {
+    Ok(s) => s
+    Err(e) => return Err("read plan.json: " + e)
+  }
+  let plan = match json::parse(plan_raw) {
+    Ok(v) => v
+    Err(_) => return Err("invalid plan.json")
+  }
+
+  let orig = match nb3_load_rgba_2k(world, orig_path) { Ok(v) => v; Err(e) => return Err(e) }
+  let seg_raw = match codec::read_image(world, s0 + "/part_seg.png") { Ok(v) => v; Err(e) => return Err(e) }
+  let dep_raw = match codec::read_image(world, s0 + "/depth.png") { Ok(v) => v; Err(e) => return Err(e) }
+  let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
+  let dep_2k = nb3_resize_nearest_rgba(dep_raw, NB3_W, NB3_H)
+  let seg_masks = nb3_parse_semantic_masks(seg_2k)
+  let npix = NB3_W * NB3_H
+  let depth_u8 = FixedArray::make(npix, b'\x00')
+  let mut p = 0
+  while p < npix {
+    let sp = p * 4
+    let lum = (0.299 * dep_2k.data[sp].to_int().to_double() +
+      0.587 * dep_2k.data[sp + 1].to_int().to_double() +
+      0.114 * dep_2k.data[sp + 2].to_int().to_double()).round().to_int()
+    depth_u8[p] = codec::clamp_u8(lum)
+    p = p + 1
+  }
+
+  let units : Array[Nb3Unit] = []
+  let head_layers : Array[Nb3LayerItem] = []
+  let eye_layers : Array[Nb3LayerItem] = []
+  let mut eyes_slot_idx = -1
+
+  match plan.get("tasks") {
+    Some(json::Json::Array(tasks)) => {
+      let mut ti = 0
+      while ti < tasks.length() {
+        let t = tasks[ti]
+        let tid = t.get_str("id").unwrap_or("")
+        let t_sem = t.get_str("sem").unwrap_or("")
+        let t_stratum = t.get_i64("stratum").unwrap_or(1L).to_int()
+        let single = t.get_bool("single_output").unwrap_or(false)
+        let bx_opt = nb3_parse_crop_box(t.get("crop"))
+        let load_i = fn(idx : Int) -> Option[codec::Image] {
+          let path = if single {
+            sp_dir + "/" + tid + ".png"
+          } else {
+            sp_dir + "/" + tid + "_layer_" + nb3_pad2(idx) + ".png"
+          }
+          if !fs_exists(world, path) { return None }
+          match bx_opt {
+            Some(bx) => match nb3_paste_crop_to_2k(world, path, bx) { Ok(im) => Some(im); Err(_) => None }
+            None => match nb3_load_rgba_2k(world, path) { Ok(im) => Some(im); Err(_) => None }
+          }
+        }
+
+        if tid == "head_base" {
+          let face = load_i(0)
+          let ears = load_i(1)
+          let brows = load_i(2)
+          let nose = load_i(3)
+          let mouth = load_i(4)
+          match (ears, face) {
+            (Some(em), Some(fm)) => match nb3_find_lr_split_x(em) {
+              Some(ex) => {
+                head_layers.push(Nb3LayerItem::{ name: "ear_R", img: nb3_zero_cols(em, ex, NB3_W), visible: true, allow_anchor: true })
+                head_layers.push(Nb3LayerItem::{ name: "face_complete", img: fm, visible: true, allow_anchor: true })
+                head_layers.push(Nb3LayerItem::{ name: "ear_L", img: nb3_zero_cols(em, 0, ex), visible: true, allow_anchor: true })
+              }
+              None => {
+                head_layers.push(Nb3LayerItem::{ name: "ears", img: em, visible: true, allow_anchor: true })
+                head_layers.push(Nb3LayerItem::{ name: "face_complete", img: fm, visible: true, allow_anchor: true })
+              }
+            }
+            (None, Some(fm)) => head_layers.push(Nb3LayerItem::{ name: "face_complete", img: fm, visible: true, allow_anchor: true })
+            _ => ()
+          }
+          match mouth { Some(mm) => head_layers.push(Nb3LayerItem::{ name: "mouth_closed", img: mm, visible: true, allow_anchor: false }); None => () }
+          eyes_slot_idx = head_layers.length()
+          match nose { Some(nm) => head_layers.push(Nb3LayerItem::{ name: "nose", img: nm, visible: true, allow_anchor: false }); None => () }
+          match brows {
+            Some(bm) => match nb3_find_lr_split_x(bm) {
+              Some(bx) => {
+                head_layers.push(Nb3LayerItem::{ name: "brow_R", img: nb3_zero_cols(bm, bx, NB3_W), visible: true, allow_anchor: false })
+                head_layers.push(Nb3LayerItem::{ name: "brow_L", img: nb3_zero_cols(bm, 0, bx), visible: true, allow_anchor: false })
+              }
+              None => head_layers.push(Nb3LayerItem::{ name: "brows", img: bm, visible: true, allow_anchor: false })
+            }
+            None => ()
+          }
+        } else if tid == "eyes" {
+          let ey : Array[Option[codec::Image]] = [load_i(0), load_i(1), load_i(2), load_i(3), load_i(4), load_i(5)]
+          match ey[0] {
+            Some(scl) => {
+              match ey[2] {
+                Some(p2_in) => {
+                  let p2 = p2_in.clone()
+                  p = 0
+                  while p < npix {
+                    let sp = p * 4
+                    let lum = 0.299 * p2.data[sp].to_int().to_double() +
+                    0.587 * p2.data[sp + 1].to_int().to_double() +
+                    0.114 * p2.data[sp + 2].to_int().to_double()
+                    let mul = if lum < 78.0 { 0.85 } else { 0.25 }
+                    p2.data[sp + 3] = codec::clamp_u8((p2.data[sp + 3].to_int().to_double() * mul).round().to_int())
+                    p = p + 1
+                  }
+                  ey[2] = Some(p2)
+                }
+                None => ()
+              }
+              let names_ey = ["sclera", "iris_base", "pupil_ring", "highlights", "lower_lash", "upper_lash"]
+              let anc_ey = [true, true, false, false, false, false]
+              match nb3_find_lr_split_x(scl) {
+                Some(ex) => {
+                  let sides : Array[(String, Bool)] = [("R", true), ("L", false)]
+                  let mut si = 0
+                  while si < sides.length() {
+                    let (stag, is_r) = sides[si]
+                    let mut ei = 0
+                    while ei < 6 {
+                      match ey[ei] {
+                        Some(em) => {
+                          let sub = if is_r { nb3_zero_cols(em, ex, NB3_W) } else { nb3_zero_cols(em, 0, ex) }
+                          eye_layers.push(Nb3LayerItem::{ name: names_ey[ei] + "_" + stag, img: sub, visible: true, allow_anchor: anc_ey[ei] })
+                        }
+                        None => ()
+                      }
+                      ei = ei + 1
+                    }
+                    si = si + 1
+                  }
+                }
+                None => {
+                  let mut ei = 0
+                  while ei < 6 {
+                    match ey[ei] {
+                      Some(em) => eye_layers.push(Nb3LayerItem::{ name: names_ey[ei], img: em, visible: true, allow_anchor: anc_ey[ei] })
+                      None => ()
+                    }
+                    ei = ei + 1
+                  }
+                }
+              }
+            }
+            None => ()
+          }
+        } else if tid == "accessories" {
+          match load_i(0) {
+            Some(acc) => {
+              let parts = nb3_split_accessories(acc)
+              if parts.length() > 0 {
+                let llist : Array[Nb3LayerItem] = []
+                let mut k = 0
+                while k < parts.length() {
+                  let (nm, im) = parts[k]
+                  llist.push(Nb3LayerItem::{ name: nm, img: im, visible: true, allow_anchor: true })
+                  k = k + 1
+                }
+                units.push(Nb3Unit::{
+                  id: "accessories", sem: "accessories", stratum: 2,
+                  title: "Accessories (" + parts.length().to_string() + "L)",
+                  layers: llist,
+                })
+              }
+            }
+            None => ()
+          }
+        } else {
+          let specs_arr = match t.get("layer_specs") { Some(json::Json::Array(a)) => a; _ => [] }
+          let sems_arr = match t.get("layer_sems") { Some(json::Json::Array(a)) => a; _ => [] }
+          if tid == "arms_hands" {
+            let mut k = 0
+            while k < specs_arr.length() {
+              match specs_arr[k] {
+                json::Json::Array(pair) => if pair.length() >= 2 {
+                  let nm = pair[0].as_str().unwrap_or("")
+                  let anc = pair[1].as_bool().unwrap_or(true)
+                  match load_i(k) {
+                    Some(im) => if cv::Mask::from_alpha_gt(im, 20).count() >= 300 {
+                      units.push(Nb3Unit::{
+                        id: nm, sem: "arms_hands", stratum: 1,
+                        title: "Arm · " + nm,
+                        layers: [Nb3LayerItem::{ name: nm, img: im, visible: true, allow_anchor: anc }],
+                      })
+                    }
+                    None => ()
+                  }
+                }
+                _ => ()
+              }
+              k = k + 1
+            }
+          } else if t_sem == "multi" {
+            let sem_order : Array[String] = []
+            let by_sem : Map[String, Array[Nb3LayerItem]] = Map::new()
+            let mut k = 0
+            while k < specs_arr.length() {
+              match specs_arr[k] {
+                json::Json::Array(pair) => if pair.length() >= 2 {
+                  let nm = pair[0].as_str().unwrap_or("")
+                  let anc = pair[1].as_bool().unwrap_or(true)
+                  let sk = if k < sems_arr.length() { sems_arr[k].as_str().unwrap_or("") } else { "" }
+                  match load_i(k) {
+                    Some(im) => if cv::Mask::from_alpha_gt(im, 20).count() >= 200 {
+                      match by_sem.get(sk) {
+                        Some(arr) => arr.push(Nb3LayerItem::{ name: nm, img: im, visible: true, allow_anchor: anc })
+                        None => {
+                          sem_order.push(sk)
+                          by_sem.set(sk, [Nb3LayerItem::{ name: nm, img: im, visible: true, allow_anchor: anc }])
+                        }
+                      }
+                    }
+                    None => ()
+                  }
+                }
+                _ => ()
+              }
+              k = k + 1
+            }
+            let mut si = 0
+            while si < sem_order.length() {
+              let sk = sem_order[si]
+              match by_sem.get(sk) {
+                Some(llist) => units.push(Nb3Unit::{
+                  id: tid + "_" + sk, sem: sk, stratum: t_stratum,
+                  title: sk + " (" + llist.length().to_string() + "L)",
+                  layers: llist,
+                })
+                None => ()
+              }
+              si = si + 1
+            }
+          } else {
+            let llist : Array[Nb3LayerItem] = []
+            let mut k = 0
+            while k < specs_arr.length() {
+              match specs_arr[k] {
+                json::Json::Array(pair) => if pair.length() >= 2 {
+                  let nm = pair[0].as_str().unwrap_or("")
+                  let anc = pair[1].as_bool().unwrap_or(true)
+                  match load_i(k) {
+                    Some(im) => if cv::Mask::from_alpha_gt(im, 20).count() >= 200 {
+                      llist.push(Nb3LayerItem::{ name: nm, img: im, visible: true, allow_anchor: anc })
+                    }
+                    None => ()
+                  }
+                }
+                _ => ()
+              }
+              k = k + 1
+            }
+            if llist.length() > 0 {
+              units.push(Nb3Unit::{
+                id: tid, sem: t_sem, stratum: t_stratum,
+                title: tid + " (" + llist.length().to_string() + "L)",
+                layers: llist,
+              })
+            }
+          }
+        }
+        ti = ti + 1
+      }
+    }
+    _ => return Err("plan.json missing tasks array")
+  }
+
+  let final_head : Array[Nb3LayerItem] = []
+  let mut hi = 0
+  while hi <= head_layers.length() {
+    if hi == eyes_slot_idx {
+      let mut ei = 0
+      while ei < eye_layers.length() { final_head.push(eye_layers[ei]); ei = ei + 1 }
+    }
+    if hi < head_layers.length() { final_head.push(head_layers[hi]) }
+    hi = hi + 1
+  }
+  if final_head.length() > 0 {
+    units.push(Nb3Unit::{
+      id: "head_face", sem: "face", stratum: 2,
+      title: "Head & Face (" + final_head.length().to_string() + "L)",
+      layers: final_head,
+    })
+  }
+
+  let (sorted_units, dag_logs, reachable) = nb3_solve_stratum_dag(units, seg_masks, depth_u8)
+  io_println(world, "=== AUTO-SOLVED Z-ORDER (back -> front) ===")
+  let mut ui = 0
+  while ui < sorted_units.length() {
+    let u = sorted_units[ui]
+    io_println(world, "  [" + nb3_pad2(ui) + "] S" + u.stratum.to_string() + " " + u.id + " (" + u.sem + ", " + u.layers.length().to_string() + "L)")
+    ui = ui + 1
+  }
+
+  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, sorted_units, seg_masks, reachable, orig)
+  let raw_comp = nb3_over_all(gated)
+  let anchored0 = nb3_optical_anchor_stack(gated, flat_sems, seg_masks, orig)
+  let anchored = nb3_ensure_neck_chin_plug(anchored0, flat_sems, orig)
+  let final_comp = nb3_over_all(anchored)
+
+  let mut m_cnt = 0
+  let mut raw_sum = 0.0
+  let mut fin_sum = 0.0
+  let mut inter = 0
+  let mut uni = 0
+  p = 0
+  while p < npix {
+    let sp = p * 4
+    let om = orig.data[sp + 3].to_int() > 20
+    let fm = final_comp.data[sp + 3].to_int() > 20
+    if om && fm { inter = inter + 1 }
+    if om || fm { uni = uni + 1 }
+    if om {
+      m_cnt = m_cnt + 1
+      raw_sum = raw_sum + ((orig.data[sp].to_int() - raw_comp.data[sp].to_int()).abs() +
+        (orig.data[sp + 1].to_int() - raw_comp.data[sp + 1].to_int()).abs() +
+        (orig.data[sp + 2].to_int() - raw_comp.data[sp + 2].to_int()).abs()).to_double() / 3.0
+      fin_sum = fin_sum + ((orig.data[sp].to_int() - final_comp.data[sp].to_int()).abs() +
+        (orig.data[sp + 1].to_int() - final_comp.data[sp + 1].to_int()).abs() +
+        (orig.data[sp + 2].to_int() - final_comp.data[sp + 2].to_int()).abs()).to_double() / 3.0
+    }
+    p = p + 1
+  }
+  let raw_mae = if m_cnt > 0 { raw_sum / m_cnt.to_double() } else { 0.0 }
+  let fin_mae = if m_cnt > 0 { fin_sum / m_cnt.to_double() } else { 0.0 }
+  let iou = if uni > 0 { inter.to_double() / uni.to_double() } else { 0.0 }
+  io_println(
+    world,
+    "[QA] Layers=" + anchored.length().to_string() +
+    " | sil_IoU=" + nb3_round4(iou).to_string() +
+    " | RAW MAE=" + nb3_round2(raw_mae).to_string() +
+    " | FINAL MAE=" + nb3_round2(fin_mae).to_string(),
+  )
+
+  let char_name = nb3_stem(orig_path)
+  let psd_path = out_root + "/" + char_name + "_nb3_pro_" + anchored.length().to_string() + "layers.psd"
+  let lmap : Map[String, Nb3LayerItem] = Map::new()
+  let mut ai = 0
+  while ai < anchored.length() { lmap.set(anchored[ai].name, anchored[ai]); ai = ai + 1 }
+  let psd_items : Array[codec::PsdWriteItem] = []
+  ui = 0
+  while ui < sorted_units.length() {
+    let u = sorted_units[ui]
+    psd_items.push(codec::PsdWriteItem::{ name: "</Layer group>", kind: 3, visible: true, opacity: 255, clipping: false, image: None })
+    let mut li = 0
+    while li < u.layers.length() {
+      let lnm = u.layers[li].name
+      match lmap.get(lnm) {
+        Some(it) => psd_items.push(codec::PsdWriteItem::{
+          name: lnm, kind: 0, visible: it.visible, opacity: 255, clipping: false, image: Some(nb3_clean_layer(it.img, 8)),
+        })
+        None => ()
+      }
+      li = li + 1
+    }
+    psd_items.push(codec::PsdWriteItem::{ name: u.title, kind: 1, visible: true, opacity: 255, clipping: false, image: None })
+    ui = ui + 1
+  }
+  let psd_bytes = match codec::encode_psd_parallel(world, NB3_W, NB3_H, psd_items) {
+    Ok(b) => b
+    Err(e) => return Err("encode_psd: " + e)
+  }
+  match fs_write_bytes(world, psd_path, psd_bytes) {
+    Ok(_) => ()
+    Err(e) => return Err("write psd: " + e)
+  }
+
+  let clean_dir = out_root + "/clean_layers"
+  let _ = fs_mkdir_p(world, clean_dir)
+  let manifest_j : Array[json::Json] = []
+  ai = 0
+  while ai < anchored.length() {
+    let it = anchored[ai]
+    let fn_s = nb3_pad2(ai) + "_" + it.name + ".png"
+    let _ = codec::write_png_fast(world, clean_dir + "/" + fn_s, it.img)
+    manifest_j.push(json::Json::obj([
+      ("index", json::Json::int(ai.to_int64())),
+      ("name", json::Json::str(it.name)),
+      ("file", json::Json::str(fn_s)),
+      ("visible", json::Json::bool(it.visible)),
+    ]))
+    ai = ai + 1
+  }
+
+  let z_arr : Array[json::Json] = []
+  ui = 0
+  while ui < sorted_units.length() {
+    let u = sorted_units[ui]
+    z_arr.push(json::Json::obj([
+      ("id", json::Json::str(u.id)),
+      ("stratum", json::Json::int(u.stratum.to_int64())),
+      ("sem", json::Json::str(u.sem)),
+      ("layers", json::Json::int(u.layers.length().to_int64())),
+    ]))
+    ui = ui + 1
+  }
+  let dag_j : Array[json::Json] = []
+  let mut di = 0
+  while di < dag_logs.length() { dag_j.push(json::Json::str(dag_logs[di])); di = di + 1 }
+  let psd_mb = nb3_round2(psd_bytes.length().to_double() / 1048576.0)
+  let pass_qa = iou >= 0.985 && fin_mae <= 4.5
+  let pack_doc = json::Json::obj([
+    ("qa", json::Json::obj([
+      ("character", json::Json::str(char_name)),
+      ("layer_count", json::Json::int(anchored.length().to_int64())),
+      ("psd_file", json::Json::str(psd_path)),
+      ("psd_mb", json::Json::float(psd_mb)),
+      ("sil_iou", json::Json::float(nb3_round4(iou))),
+      ("raw_mae", json::Json::float(nb3_round2(raw_mae))),
+      ("final_mae", json::Json::float(nb3_round2(fin_mae))),
+      ("pass_qa", json::Json::bool(pass_qa)),
+      ("auto_z_order", json::Json::arr(z_arr)),
+      ("dag_edges", json::Json::arr(dag_j)),
+    ])),
+    ("layers", json::Json::arr(manifest_j)),
+  ])
+  let _ = fs_write(world, out_root + "/nb3_pack.json", json::stringify_pretty(pack_doc, 2).unwrap_or("{}") + "\n")
+
+  // Visual 5x diff heatmap + orig/comp overview
+  let o_flat = nb3_flat_on_bg(orig, 26.0, 31.0, 39.0)
+  let c_flat = nb3_flat_on_bg(final_comp, 26.0, 31.0, 39.0)
+  let hm = codec::Image::new(NB3_W, NB3_H)
+  p = 0
+  while p < npix {
+    let sp = p * 4
+    let om = orig.data[sp + 3].to_int() > 20
+    if om {
+      let em = ((orig.data[sp].to_int() - final_comp.data[sp].to_int()).abs() +
+        (orig.data[sp + 1].to_int() - final_comp.data[sp + 1].to_int()).abs() +
+        (orig.data[sp + 2].to_int() - final_comp.data[sp + 2].to_int()).abs()).to_double() / 3.0
+      let e5 = nb3_clamp_d(em * 5.0, 0.0, 255.0)
+      hm.data[sp] = codec::clamp_u8(e5.round().to_int())
+      hm.data[sp + 1] = codec::clamp_u8(nb3_clamp_d((e5 - 120.0) * 1.5, 0.0, 255.0).round().to_int())
+      hm.data[sp + 2] = b'\x23'
+    }
+    hm.data[sp + 3] = b'\xFF'
+    p = p + 1
+  }
+  let ov = codec::Image::new(680 * 3, 680)
+  ov.blit_at(cv::resize_lanczos(o_flat, 680, 680), 0, 0)
+  ov.blit_at(cv::resize_lanczos(c_flat, 680, 680), 680, 0)
+  ov.blit_at(cv::resize_lanczos(hm, 680, 680), 1360, 0)
+  let _ = codec::write_png_fast(world, audit_dir + "/audit_overview_heatmap.png", ov)
+
+  io_println(world, "[DONE] PSD=" + psd_path + " (" + psd_mb.to_string() + " MB), QA_PASS=" + pass_qa.to_string())
+  Ok(())
+}
+
+fn nb3_split_csv(s : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut start = 0
+  let mut i = 0
+  while i <= s.length() {
+    if i == s.length() || s.code_unit_at(i) == 44 {
+      let item = s.slice(start, i).trim()
+      if item.length() > 0 { out.push(item) }
+      start = i + 1
+    }
+    i = i + 1
+  }
+  out
+}
+
+pub fn cmd_nb3_forge(world : World, args : Array[String]) -> Int {
+  if args.length() < 3 {
+    io_eprintln(world, "usage: live2d-forge nb3-forge stage0|plan|split|assemble|run --input <rgba.png> --out <dir> [--tasks t1,t2]")
+    return 1
+  }
+  let sub = args[2]
+  let mut input_p = ""
+  let mut out_dir = ""
+  let mut tasks_csv = ""
+  let mut i = 3
+  while i < args.length() {
+    let a = args[i]
+    if a == "--input" && i + 1 < args.length() { input_p = args[i + 1]; i = i + 2 }
+    else if a == "--out" && i + 1 < args.length() { out_dir = args[i + 1]; i = i + 2 }
+    else if a == "--tasks" && i + 1 < args.length() { tasks_csv = args[i + 1]; i = i + 2 }
+    else { i = i + 1 }
+  }
+  if input_p.length() == 0 || out_dir.length() == 0 {
+    io_eprintln(world, "nb3-forge requires --input <rgba.png> and --out <dir>")
+    return 1
+  }
+  let only = nb3_split_csv(tasks_csv)
+  let res : Result[Unit, String] = if sub == "stage0" {
+    nb3_run_stage0(world, input_p, out_dir, only)
+  } else if sub == "plan" {
+    match nb3_build_auto_plan(world, input_p, out_dir) { Ok(_) => Ok(()); Err(e) => Err(e) }
+  } else if sub == "split" {
+    nb3_run_split_tasks(world, input_p, out_dir, only)
+  } else if sub == "assemble" {
+    nb3_assemble_pipeline(world, input_p, out_dir)
+  } else if sub == "run" {
+    match nb3_run_stage0(world, input_p, out_dir, []) {
+      Err(e) => Err(e)
+      Ok(_) => match nb3_build_auto_plan(world, input_p, out_dir) {
+        Err(e) => Err(e)
+        Ok(_) => match nb3_run_split_tasks(world, input_p, out_dir, []) {
+          Err(e) => Err(e)
+          Ok(_) => nb3_assemble_pipeline(world, input_p, out_dir)
+        }
+      }
+    }
+  } else {
+    Err("unknown nb3-forge subcommand: " + sub)
+  }
+  match res {
+    Ok(_) => 0
+    Err(e) => {
+      io_eprintln(world, "nb3-forge error: " + e)
+      1
+    }
+  }
+}

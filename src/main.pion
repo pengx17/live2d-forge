@@ -15,6 +15,7 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "  live2d-forge gen-art --desc <text> --out <png> [--ref <img...>]")
   io_println(world, "  live2d-forge gen-guides --char <id> [--kinds back_hair open_mouth] [--provider auto|codex|gemini|openai]")
   io_println(world, "  live2d-forge gen-voice --char-id <id> --label <name> [--mood stoic|warm|cheerful]")
+  io_println(world, "  live2d-forge nb3-forge stage0|plan|split|assemble|run --input <rgba.png> --out <dir> [--tasks t1,t2]")
   io_println(world, "  live2d-forge build-psd [--char <id>] [--orig <png>] [--seethrough-dir <dir>] [--open-mouth-png <img>] [--out <psd>]")
   io_println(world, "  live2d-forge build-k2d [--all] [--skip-existing] [--pack] [--quality <n>] [--lossless] [--root <dir>] <chars...>")
   io_println(world, "  live2d-forge build [--chars <c1...>] [--force] [--pack] [--root <dir>]")
@@ -525,6 +526,9 @@ pub fn main(world : World) -> Int {
       }
     }
     return qa::run_mutation_self_test(world, root)
+  }
+  if cmd == "nb3-forge" {
+    return cmd_nb3_forge(world, args)
   }
   if cmd == "critic" {
     return cmd_critic(world, args)

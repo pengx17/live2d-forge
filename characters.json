@@ -10,6 +10,30 @@
   },
   "characters": [
     {
+      "id": "r1999_malachite_nb3",
+      "label": "孔雀石 · NB3 60层",
+      "pipeline": "nb3",
+      "orig": "seethrough_v4/rgba/r1999_malachite_rgba.png",
+      "open_mouth_png": "assets/guides/r1999_malachite_open_mouth.jpg",
+      "zoom": 1.16,
+      "offsetY": 62,
+      "voiceZh": true,
+      "voiceEn": true
+    },
+    {
+      "id": "guofeng_qinglan_nb3",
+      "label": "沈清岚 · NB3 39层",
+      "pipeline": "nb3",
+      "orig": "seethrough_v4/rgba/guofeng_qinglan_rgba.png",
+      "open_mouth_png": "assets/guides/guofeng_qinglan_open_mouth.jpg",
+      "mouth_mood": "stoic",
+      "bust_physics": false,
+      "zoom": 1.1,
+      "offsetY": 46,
+      "voiceZh": true,
+      "voiceEn": true
+    },
+    {
       "id": "r1999_malachite",
       "label": "孔雀石暗绒女爵 (1999)",
       "orig": "seethrough_v4/rgba/r1999_malachite_rgba.png",

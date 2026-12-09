@@ -2,6 +2,7 @@
   {
     "id": "r1999_malachite_nb3",
     "label": "孔雀石 · NB3 60层",
+    "labelEn": "Malachite (NB3 · 60L)",
     "rigManifest": false,
     "voiceId": "r1999_malachite",
     "zoom": 1.16,
@@ -9,11 +10,12 @@
     "voiceZh": true,
     "voiceEn": true,
     "k2d": "./r1999_malachite_nb3.k2d",
-    "k2dHash": "10107a1b05"
+    "k2dHash": "ead43d4e88"
   },
   {
     "id": "guofeng_qinglan_nb3",
     "label": "沈清岚 · NB3 39层",
+    "labelEn": "Shen Qinglan (NB3 · 39L)",
     "rigManifest": false,
     "voiceId": "guofeng_qinglan",
     "zoom": 1.1,
@@ -23,11 +25,12 @@
     "gender": "male",
     "mouthMood": "stoic",
     "k2d": "./guofeng_qinglan_nb3.k2d",
-    "k2dHash": "d1d27c94b3"
+    "k2dHash": "90313778b2"
   },
   {
     "id": "r1999_malachite",
     "label": "孔雀石暗绒女爵 (1999)",
+    "labelEn": "Malachite Duchess",
     "p2lrt": "./r1999_malachite.p2lrt",
     "rigManifest": true,
     "zoom": 1.16,
@@ -36,11 +39,12 @@
     "voiceEn": true,
     "hash": "1c8eb63ce4",
     "k2d": "./r1999_malachite.k2d",
-    "k2dHash": "4339976d0b"
+    "k2dHash": "78eb107470"
   },
   {
     "id": "r1999_quicksilver",
     "label": "银汞黑曜歌伶 (1999)",
+    "labelEn": "Quicksilver Songstress",
     "p2lrt": "./r1999_quicksilver.p2lrt",
     "rigManifest": true,
     "zoom": 1.16,
@@ -49,11 +53,12 @@
     "voiceEn": true,
     "hash": "11d9ebe314",
     "k2d": "./r1999_quicksilver.k2d",
-    "k2dHash": "bc2f01ca1d"
+    "k2dHash": "344b27cb17"
   },
   {
     "id": "r1999_bohemian",
     "label": "枯玫瑰古铜占卜师 (1999)",
+    "labelEn": "Bohemian Fortune-Teller",
     "p2lrt": "./r1999_bohemian.p2lrt",
     "rigManifest": true,
     "zoom": 1.16,
@@ -62,11 +67,12 @@
     "voiceEn": true,
     "hash": "ede0983a88",
     "k2d": "./r1999_bohemian.k2d",
-    "k2dHash": "4fc7297490"
+    "k2dHash": "a95d4dd63a"
   },
   {
     "id": "deepseek_dafeiyu",
     "label": "DeepSeek 大肥鱼",
+    "labelEn": "DeepSeek Whale",
     "p2lrt": "./deepseek_dafeiyu.p2lrt",
     "rigManifest": true,
     "zoom": 0.96,
@@ -75,11 +81,12 @@
     "voiceEn": true,
     "hash": "779b4d7b5d",
     "k2d": "./deepseek_dafeiyu.k2d",
-    "k2dHash": "26b592ea9d"
+    "k2dHash": "de4388853f"
   },
   {
     "id": "zzz_yixuan",
     "label": "绝区零 · 仪玄 (云岿山)",
+    "labelEn": "Yixuan",
     "p2lrt": "./zzz_yixuan.p2lrt",
     "rigManifest": true,
     "zoom": 1.12,
@@ -89,11 +96,12 @@
     "mouthMood": "stoic",
     "hash": "bb03643293",
     "k2d": "./zzz_yixuan.k2d",
-    "k2dHash": "c607cf36ec"
+    "k2dHash": "e04ca83c2a"
   },
   {
     "id": "obsidian_lyra",
     "label": "黑曜星仪师 · 莱拉",
+    "labelEn": "Obsidian Lyra",
     "p2lrt": "./obsidian_lyra.p2lrt",
     "rigManifest": true,
     "zoom": 1.08,
@@ -103,11 +111,12 @@
     "mouthMood": "warm",
     "hash": "09f5bb7cda",
     "k2d": "./obsidian_lyra.k2d",
-    "k2dHash": "2ad6a4e020"
+    "k2dHash": "be73896f7b"
   },
   {
     "id": "claude_code",
     "label": "Claude Code",
+    "labelEn": "Claude Code",
     "p2lrt": "./claude_code.p2lrt",
     "rigManifest": true,
     "zoom": 1.08,
@@ -117,11 +126,12 @@
     "mouthMood": "warm",
     "hash": "c3e5729699",
     "k2d": "./claude_code.k2d",
-    "k2dHash": "e3efdd42c8"
+    "k2dHash": "0f1ca56da6"
   },
   {
     "id": "guofeng_qinglan",
     "label": "沈清岚 · 新中式贵公子",
+    "labelEn": "Shen Qinglan",
     "p2lrt": "./guofeng_qinglan.p2lrt",
     "rigManifest": true,
     "hash": "579f37d156",
@@ -132,11 +142,12 @@
     "gender": "male",
     "mouthMood": "stoic",
     "k2d": "./guofeng_qinglan.k2d",
-    "k2dHash": "c8638856a0"
+    "k2dHash": "d32168b930"
   },
   {
     "id": "otome_chenzhou",
     "label": "陆沉舟 · 夜幕画师",
+    "labelEn": "Lu Chenzhou",
     "p2lrt": "./otome_chenzhou.p2lrt",
     "rigManifest": true,
     "hash": "e7bed21b35",
@@ -147,11 +158,12 @@
     "gender": "male",
     "mouthMood": "warm",
     "k2d": "./otome_chenzhou.k2d",
-    "k2dHash": "dbdd2e26cb"
+    "k2dHash": "48791ecedc"
   },
   {
     "id": "vocaloid_miku",
     "label": "初音未来 · 葱绿舞台",
+    "labelEn": "Hatsune Miku",
     "p2lrt": "./vocaloid_miku.p2lrt",
     "rigManifest": true,
     "hash": "1275a483cb",
@@ -161,11 +173,12 @@
     "voiceEn": true,
     "mouthMood": "cheerful",
     "k2d": "./vocaloid_miku.k2d",
-    "k2dHash": "8072cda86f"
+    "k2dHash": "536ed16764"
   },
   {
     "id": "r1999_beryl",
     "label": "贝丽尔 · 1999 (小红书安全版)",
+    "labelEn": "Beryl",
     "p2lrt": "./r1999_beryl.p2lrt",
     "rigManifest": true,
     "hash": "65fa880d19",
@@ -175,6 +188,6 @@
     "voiceEn": true,
     "mouthMood": "warm",
     "k2d": "./r1999_beryl.k2d",
-    "k2dHash": "b860be31dc"
+    "k2dHash": "7dca796f25"
   }
 ]

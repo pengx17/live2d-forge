@@ -88,18 +88,23 @@ pub fn cmd_status(world : World, root : String, filter : Array[String]) -> Int {
   while i < chars.length() {
     let c = chars[i]
     let cid = c.get_str("id").unwrap_or("")
+    let pipe = c.get_str("pipeline").unwrap_or("seethrough")
     let orig_ok = fs_exists(world, wf_join(root, c.get_str("orig").unwrap_or("")))
-    let st_ok = fs_exists(world, wf_join(root, c.get_str("seethrough_dir").unwrap_or("") + "/face.png"))
-    let hd_ok = match c.get_str("seethrough_head_dir") {
-      Some(d) => fs_exists(world, wf_join(root, d + "/head_crop_meta.json"))
-      None => false
+    let st_ok = if pipe == "nb3" { true } else { fs_exists(world, wf_join(root, c.get_str("seethrough_dir").unwrap_or("") + "/face.png")) }
+    let hd_ok = if pipe == "nb3" {
+      true
+    } else {
+      match c.get_str("seethrough_head_dir") {
+        Some(d) => fs_exists(world, wf_join(root, d + "/head_crop_meta.json"))
+        None => false
+      }
     }
     let psd_ok = fs_exists(world, wf_join(root, "psd/" + cid + ".psd"))
     let k2d_ok = fs_exists(world, wf_join(root, "stage/" + cid + ".k2d"))
     let mark = fn(b : Bool) -> String { if b { "OK" } else { "--" } }
     io_println(
       world,
-      cid + "  orig=" + mark(orig_ok) + "  seethrough=" + mark(st_ok) +
+      cid + "  pipe=" + pipe + "  orig=" + mark(orig_ok) + "  seethrough=" + mark(st_ok) +
       "  head2x=" + mark(hd_ok) + "  psd=" + mark(psd_ok) + "  k2d=" + mark(k2d_ok),
     )
     i = i + 1
@@ -123,7 +128,18 @@ pub fn cmd_build_all(
   while i < chars.length() {
     let c = chars[i]
     let cid = c.get_str("id").unwrap_or("")
+    let pipe = c.get_str("pipeline").unwrap_or("seethrough")
     cids.push(cid)
+    if pipe == "nb3" {
+      if fs_exists(world, wf_join(root, "psd/" + cid + ".psd")) {
+        io_println(world, "[build] " + cid + " NB3 PSD ready (use `live2d-forge nb3-forge` to regenerate)")
+      } else {
+        io_eprintln(world, "[build] " + cid + " missing NB3 PSD: run `live2d-forge nb3-forge run` first")
+        return 1
+      }
+      i = i + 1
+      continue
+    }
     let cfg = build_char_cfg(root, c)
     if force || !fs_exists(world, cfg.out_psd) {
       io_println(world, "[build] assembling PSD for " + cid + "...")

@@ -1,5 +1,5 @@
-import { createK2DEngine } from './engine.js?v=10.0.21-v4';
-import { clamp } from './head3d_k2d.js?v=10.0.21-v4';
+import { createK2DEngine } from './engine.js?v=10.0.21';
+import { clamp } from './head3d_k2d.js?v=10.0.21';
 
 export class K2DStagePlayer {
   constructor(canvas, k2d, opts = {}) {
@@ -26,6 +26,7 @@ export class K2DStagePlayer {
     this._pendingDt = 0;
     this._timeMs = 0;
     this._advOn = true;
+    this._actingOn = true;
     this._disposed = false;
     k2d.stop();
     k2d.setMode('manual');
@@ -76,6 +77,10 @@ export class K2DStagePlayer {
     this.k2d.user.sway = this._advOn ? 1 : 0;
     this.k2d.user.body = this._advOn ? 1 : 0;
     this.k2d.user.puru = this._advOn ? 1 : 0;
+  }
+
+  setActingEnabled(v) {
+    this._actingOn = Boolean(v);
   }
 
   setParameter(id, val) {
@@ -190,7 +195,7 @@ export class K2DStagePlayer {
     this.k2d.stepExternal(dt, this._timeMs, {
       immediate: true,
       idle: this._advOn,
-      acting: this._advOn,
+      acting: this._advOn && this._actingOn,
       yaw: rawYaw,
       pitch: rawPitch,
       roll: rawRoll,

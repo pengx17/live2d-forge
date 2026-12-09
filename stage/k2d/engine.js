@@ -1,7 +1,7 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.21-v4';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.21-v4';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.21-v4';
-import { createActingDirector } from './acting_director.js?v=10.0.21-v4';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.21';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.21';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.21';
+import { createActingDirector } from './acting_director.js?v=10.0.21';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
 const PARAMS = [

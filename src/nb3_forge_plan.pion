@@ -1,0 +1,933 @@
+import "base64"
+import "codec"
+import "cv"
+import "json"
+
+let NB3_ENDPOINT : String = "https://generativelanguage.googleapis.com/v1beta/interactions"
+let NB3_DEFAULT_MODEL : String = "gemini-nano-banana-3"
+let NB3_API_REVISION : String = "2026-05-20"
+let NB3_W : Int = 2048
+let NB3_H : Int = 2048
+
+struct Nb3SemColor {
+  name : String
+  r : Int
+  g : Int
+  b : Int
+}
+
+fn nb3_palette() -> Array[Nb3SemColor] {
+  [
+    Nb3SemColor::{ name: "bg", r: 0, g: 0, b: 0 },
+    Nb3SemColor::{ name: "back_hair", r: 0, g: 51, b: 204 },
+    Nb3SemColor::{ name: "front_hair", r: 0, g: 238, b: 255 },
+    Nb3SemColor::{ name: "headwear", r: 255, g: 238, b: 0 },
+    Nb3SemColor::{ name: "accessories", r: 255, g: 34, b: 34 },
+    Nb3SemColor::{ name: "face", r: 255, g: 204, b: 153 },
+    Nb3SemColor::{ name: "neck_chest", r: 255, g: 68, b: 170 },
+    Nb3SemColor::{ name: "sleeves_outer", r: 0, g: 221, b: 68 },
+    Nb3SemColor::{ name: "arms_hands", r: 255, g: 119, b: 0 },
+    Nb3SemColor::{ name: "topwear", r: 221, g: 0, b: 238 },
+    Nb3SemColor::{ name: "waist_belt", r: 221, g: 221, b: 221 },
+    Nb3SemColor::{ name: "lower_garment", r: 119, g: 34, b: 255 },
+  ]
+}
+
+fn nb3_stage0_prompt(task : String) -> String {
+  if task == "depth" {
+    "Compute a dense, pixel-aligned camera-space depth map of this 2D anime/illustrated character on a pure solid black (#000000) background. " +
+    "Preserve the EXACT silhouette, pixel coordinates, scale, and pose (do NOT shift, crop, or alter any edge). " +
+    "Encode relative camera depth as a smooth, high-precision monochrome grayscale map: closest foreground surfaces (front bangs, raised hands/forearms, front lapels/accessories, front cloth folds) are brightest white (#FFFFFF); farthest surfaces behind the torso (back hair behind shoulders/sleeves/body) are darkest gray (#202020). " +
+    "Pay STRICT attention to true 3D occlusion order: any hair hanging behind the neck, shoulders, sleeves, or torso MUST be darker/deeper than the shoulders, sleeves, and arms in front of it. " +
+    "Output ONLY this clean single grayscale depth map image."
+  } else if task == "normals" {
+    "Predict a dense, pixel-aligned camera-space 3D surface normal map of this 2D character illustration on a pure solid black (#000000) background. " +
+    "Preserve the EXACT silhouette, pixel coordinates, scale, and pose (do NOT shift or crop). " +
+    "Use standard OpenGL camera-space RGB normal encoding: Red = X (-1 left -> 0, +1 right -> 255), Green = Y (-1 down -> 0, +1 up -> 255), Blue = Z (0 grazing -> 128, +1 facing camera -> 255; flat camera-facing = RGB(128,128,255)). " +
+    "Render rich, sculptural 3D surface curvature across the face, nose ridge, collar/chest, arms, hands, layered garment folds, and voluminous hair locks. " +
+    "Output ONLY this clean single RGB surface normal map image."
+  } else if task == "clay" {
+    "Render a clean, pixel-aligned 3D matte white clay / ambient-occlusion sculpture ('白模') of this 2D character on a pure solid black (#000000) background. " +
+    "Preserve the EXACT silhouette, pixel coordinates, scale, hair strands, fingers, clothing folds, and accessories (do NOT shift or crop). " +
+    "Strip away ALL color, albedo texture, makeup, and flat ink lines; show ONLY smooth matte light-gray/white sculptural 3D geometry with soft studio key lighting from top-left and crisp ambient occlusion shadows inside every overlap crease (hair over forehead, chin over neck/collar, outer sleeves/robes over torso/arms, raised hands over waist/torso, garments over back hair). " +
+    "Output ONLY this single 3D white clay sculpture image."
+  } else if task == "part_seg" {
+    "Produce a crisp, pixel-aligned universal Live2D semantic part segmentation map of this 2D character on a pure solid black (#000000) background. " +
+    "Preserve the EXACT silhouette, pixel coordinates, and fine hair/finger edges (do NOT shift or crop). " +
+    "Fill every visible part with a FLAT, UNIFORM, HIGH-CONTRAST solid RGB color (NO shading, NO gradients, NO outlines) using this EXACT legend (omit any category not present on this character):\n" +
+    "- Pure Dark Blue (#0033CC): ALL back hair hanging BEHIND the head, neck, shoulders, sleeves, or torso (including hair visible behind/below armpits or sleeves!);\n" +
+    "- Bright Cyan (#00EEFF): front hair crown, top bun/hair mass, forehead bangs, and side cheek/front locks strictly IN FRONT of the face, neck, and shoulders (NEVER color hair behind shoulders/sleeves cyan!);\n" +
+    "- Pure Yellow (#FFEE00): headwear & hair ornaments (hairpins, hats, ribbons, crowns, hairclips, horns);\n" +
+    "- Pure Red (#FF2222): jewelry & hanging accessories (earrings, tassels, necklaces, chokers, glasses, brooches);\n" +
+    "- Warm Peach (#FFCC99): head/face skin, ears, eyes, eyebrows, nose, mouth;\n" +
+    "- Hot Pink (#FF44AA): bare neck skin and any exposed bare collarbone/chest/shoulder skin;\n" +
+    "- Bright Green (#00DD44): outer sleeves, wide sleeves, off-shoulder wraps, jackets, coats, outer robes draped over the shoulders and arms;\n" +
+    "- Vivid Orange (#FF7700): bare arms, fitted inner sleeves/gloves, wrists, palms, hands, and fingers (especially any hand resting in front of the waist or chest!);\n" +
+    "- Bright Magenta (#DD00EE): main upper-torso garment / inner robe / shirt / blouse / bodice / collar;\n" +
+    "- Pure Light Gray (#DDDDDD): waist belt, waist sash, obi, corset, or waist tie;\n" +
+    "- Deep Purple (#7722FF): lower garment below the waist (skirt, lower robe, pants, shorts, legs).\n" +
+    "Output ONLY this single flat color-coded segmentation map image."
+  } else {
+    "Predict a dense, pixel-aligned PBR metalness and specular reflectance map of this 2D character on a pure solid black (#000000) background. " +
+    "Preserve the EXACT pixel coordinates and fine decorative details (do NOT shift or crop). " +
+    "Encode reflectance as grayscale: pure white (#FFFFFF) for metallic hardware, clasps, gold/silver embroidery, hairpins, jewelry frames, and gemstones; medium-bright gray (#909090-#C0C0C0) for satin/silk sheen and polished trims; dim gray (#282828-#484848) for soft hair highlights; pure black (#000000) for matte skin, matte cloth, and background. " +
+    "Output ONLY this single grayscale PBR metalness map image."
+  }
+}
+
+fn nb3_common_split_header() -> String {
+  "You are a master Live2D character rigger performing SINGLE-HOP high-fidelity multi-layer decomposition directly from " +
+  "Image 1 (ORIGINAL 2D artwork). Use Image 2 (3D White Clay Sculpture showing exact 3D volume and overlap creases) " +
+  "and Image 3 (Color-Coded Universal Semantic Part Map) strictly as spatial and occlusion guides.\n" +
+  "CRITICAL FIDELITY RULES:\n" +
+  "1. Preserve 100% of Image 1's EXACT original pixel coordinates, scale, silhouette, art style, lineart weight, shading, material transitions (bare skin vs sleeve/glove cuffs vs trims), and color palette on every visible pixel (do NOT brighten, flatten, oversharpen, shift cuffs, or invent details).\n" +
+  "2. You MUST output the exact number of SEPARATE full-canvas registered RGBA layer images listed below on transparent backgrounds, strictly back-to-front in z-order.\n" +
+  "3. Cleanly inpaint ONLY hidden areas occluded behind front parts so joint rotation and physics sway never open gaps.\n"
+}
+
+fn nb3_pad2(n : Int) -> String {
+  if n < 10 { "0" + n.to_string() } else { n.to_string() }
+}
+
+fn nb3_round2(v : Double) -> Double {
+  (v * 100.0).round() / 100.0
+}
+
+fn nb3_round4(v : Double) -> Double {
+  (v * 10000.0).round() / 10000.0
+}
+
+fn nb3_stem(path : String) -> String {
+  let mut start = 0
+  let mut i = 0
+  while i < path.length() {
+    let ch = path.code_unit_at(i)
+    if ch == 47 || ch == 92 { start = i + 1 }
+    i = i + 1
+  }
+  let base = path.slice(start, path.length())
+  let mut dot = base.length()
+  i = base.length() - 1
+  while i >= 0 {
+    if base.code_unit_at(i) == 46 { dot = i; break }
+    i = i - 1
+  }
+  let s = base.slice(0, dot)
+  if s.ends_with("_rgba") && s.length() > 5 { s.slice(0, s.length() - 5) } else { s }
+}
+
+fn nb3_load_rgba_2k(world : World, path : String) -> Result[codec::Image, String] {
+  let im = match codec::read_image(world, path) {
+    Ok(v) => v
+    Err(e) => return Err("read image " + path + ": " + e)
+  }
+  if im.width == NB3_W && im.height == NB3_H {
+    Ok(im)
+  } else {
+    Ok(cv::resize_lanczos(im, NB3_W, NB3_H))
+  }
+}
+
+fn nb3_resize_nearest_rgba(im : codec::Image, dst_w : Int, dst_h : Int) -> codec::Image {
+  if im.width == dst_w && im.height == dst_h { return im }
+  let out = codec::Image::new(dst_w, dst_h)
+  let sw = im.width
+  let sh = im.height
+  let mut y = 0
+  while y < dst_h {
+    let sy = (y * sh) / dst_h
+    let srow = sy * sw * 4
+    let drow = y * dst_w * 4
+    let mut x = 0
+    while x < dst_w {
+      let sx = (x * sw) / dst_w
+      let sp = srow + sx * 4
+      let dp = drow + x * 4
+      out.data[dp] = im.data[sp]
+      out.data[dp + 1] = im.data[sp + 1]
+      out.data[dp + 2] = im.data[sp + 2]
+      out.data[dp + 3] = im.data[sp + 3]
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+fn nb3_parse_semantic_masks(seg : codec::Image) -> Map[String, cv::Mask] {
+  let pal = nb3_palette()
+  let n_pal = pal.length()
+  let masks : Array[cv::Mask] = []
+  let mut k = 0
+  while k < n_pal {
+    masks.push(cv::Mask::new(NB3_W, NB3_H))
+    k = k + 1
+  }
+  let npix = NB3_W * NB3_H
+  let mut p = 0
+  while p < npix {
+    let sp = p * 4
+    let r = seg.data[sp].to_int()
+    let g = seg.data[sp + 1].to_int()
+    let b = seg.data[sp + 2].to_int()
+    let mut best_k = 0
+    let mut best_d = 1000000000
+    k = 0
+    while k < n_pal {
+      let c = pal[k]
+      let dr = r - c.r
+      let dg = g - c.g
+      let db = b - c.b
+      let d = dr * dr + dg * dg + db * db
+      if d < best_d {
+        best_d = d
+        best_k = k
+      }
+      k = k + 1
+    }
+    masks[best_k].data[p] = b'\xFF'
+    p = p + 1
+  }
+  let out : Map[String, cv::Mask] = Map::new()
+  k = 0
+  while k < n_pal {
+    out.set(pal[k].name, masks[k])
+    k = k + 1
+  }
+  out
+}
+
+fn nb3_clean_semantic_mask(mask : cv::Mask, min_comp_px : Int) -> cv::Mask {
+  let opened = cv::morph_open_ellipse(mask, 3, 3)
+  let cc = cv::connected_components(opened)
+  if cc.comps.length() == 0 { return mask }
+  let mut max_a = 0
+  let mut i = 0
+  while i < cc.comps.length() {
+    if cc.comps[i].area > max_a { max_a = cc.comps[i].area }
+    i = i + 1
+  }
+  let rel_thr = (max_a.to_double() * 0.015).to_int()
+  let thr = if min_comp_px > rel_thr { min_comp_px } else { rel_thr }
+  let keep_lbl : Map[Int, Bool] = Map::new()
+  let mut kept = 0
+  i = 0
+  while i < cc.comps.length() {
+    if cc.comps[i].area >= thr {
+      keep_lbl.set(cc.comps[i].label, true)
+      kept = kept + 1
+    }
+    i = i + 1
+  }
+  if kept == 0 { return mask }
+  let out = cv::Mask::new(mask.width, mask.height)
+  let n = mask.width * mask.height
+  let mut p = 0
+  while p < n {
+    let lbl = cc.labels[p]
+    if lbl > 0 && keep_lbl.contains(lbl) {
+      out.data[p] = b'\xFF'
+    }
+    p = p + 1
+  }
+  out
+}
+
+fn nb3_square_bbox_from_mask(
+  mask : cv::Mask,
+  pad : Double,
+  min_side : Int,
+  y_shift_frac : Double,
+) -> Array[Int] {
+  let cm = nb3_clean_semantic_mask(mask, 80)
+  match cm.bbox() {
+    None => [0, 0, NB3_W, NB3_H]
+    Some((x0, y0, x1_ex, y1_ex)) => {
+      let x1 = x1_ex - 1
+      let y1 = y1_ex - 1
+      let bw = x1 - x0
+      let bh = y1 - y0
+      let max_d = if bw > bh { bw } else { bh }
+      let pad_side = (max_d.to_double() * pad).to_int()
+      let mut side = if min_side > pad_side { min_side } else { pad_side }
+      if side > NB3_W { side = NB3_W }
+      let cx = (x0 + x1) / 2
+      let cy = (y0 + y1) / 2 + (bh.to_double() * y_shift_frac).to_int()
+      let mut ox = cx - side / 2
+      if ox < 0 { ox = 0 }
+      if ox > NB3_W - side { ox = NB3_W - side }
+      let mut oy = cy - side / 2
+      if oy < 0 { oy = 0 }
+      if oy > NB3_H - side { oy = NB3_H - side }
+      [ox, oy, ox + side, oy + side]
+    }
+  }
+}
+
+fn nb3_json_box(box_arr : Array[Int]) -> json::Json {
+  json::Json::arr([
+    json::Json::int(box_arr[0].to_int64()),
+    json::Json::int(box_arr[1].to_int64()),
+    json::Json::int(box_arr[2].to_int64()),
+    json::Json::int(box_arr[3].to_int64()),
+  ])
+}
+
+fn nb3_json_specs(specs : Array[(String, Bool)]) -> json::Json {
+  let arr : Array[json::Json] = []
+  let mut i = 0
+  while i < specs.length() {
+    let (nm, anc) = specs[i]
+    arr.push(json::Json::arr([json::Json::str(nm), json::Json::bool(anc)]))
+    i = i + 1
+  }
+  json::Json::arr(arr)
+}
+
+fn nb3_call_api(
+  world : World,
+  img_paths : Array[(String, String)],
+  prompt : String,
+  image_size : String,
+  out_dir : String,
+  tag : String,
+  thinking : String,
+  single_output : Bool,
+) -> Result[Array[String], String] {
+  let api_key = env_get(world, "GEMINI_API_KEY").unwrap_or("").trim()
+  if api_key.length() == 0 {
+    return Err("Missing GEMINI_API_KEY in environment")
+  }
+  let model = env_get(world, "NB3_MODEL").unwrap_or(NB3_DEFAULT_MODEL).trim()
+  let _ = fs_mkdir_p(world, out_dir)
+
+  let inputs : Array[json::Json] = []
+  let mut i = 0
+  while i < img_paths.length() {
+    let (lbl, p) = img_paths[i]
+    if lbl.length() > 0 {
+      inputs.push(json::Json::obj([("type", json::Json::str("text")), ("text", json::Json::str(lbl))]))
+    }
+    let raw_b = match fs_read_bytes(world, p) {
+      Ok(b) => b
+      Err(e) => return Err("read input image " + p + ": " + e)
+    }
+    let mime = if p.ends_with(".jpg") || p.ends_with(".jpeg") { "image/jpeg" } else { "image/png" }
+    inputs.push(json::Json::obj([
+      ("type", json::Json::str("image")),
+      ("mime_type", json::Json::str(mime)),
+      ("data", json::Json::str(base64::encode(raw_b))),
+    ]))
+    i = i + 1
+  }
+  inputs.push(json::Json::obj([("type", json::Json::str("text")), ("text", json::Json::str(prompt))]))
+
+  let payload = json::Json::obj([
+    ("model", json::Json::str(if model.length() > 0 { model } else { NB3_DEFAULT_MODEL })),
+    ("input", json::Json::arr(inputs)),
+    ("generation_config", json::Json::obj([("thinking_level", json::Json::str(thinking))])),
+    ("response_format", json::Json::obj([
+      ("type", json::Json::str("image")),
+      ("aspect_ratio", json::Json::str("1:1")),
+      ("mime_type", json::Json::str("image/png")),
+      ("image_size", json::Json::str(image_size)),
+    ])),
+  ])
+
+  let req_p = out_dir + "/" + tag + "_req.json"
+  let resp_p = out_dir + "/" + tag + "_resp.json"
+  let req_str = match json::stringify(payload) {
+    Ok(s) => s
+    Err(e) => return Err("stringify NB3 payload: " + e.message)
+  }
+  match fs_write(world, req_p, req_str) {
+    Ok(_) => ()
+    Err(e) => return Err("write req: " + e)
+  }
+
+  let curl_out = proc_exec_capture(world, [
+    "curl", "-sS", "--max-time", "360",
+    "-w", "\n%{http_code}",
+    "-X", "POST", NB3_ENDPOINT,
+    "-H", "x-goog-api-key: " + api_key,
+    "-H", "Content-Type: application/json",
+    "-H", "Api-Revision: " + NB3_API_REVISION,
+    "-d", "@" + req_p,
+    "-o", resp_p,
+  ])
+  let _ = fs_remove(world, req_p)
+  let http_code = match curl_out {
+    Ok(s) => {
+      let trimmed = s.trim()
+      let mut nl = trimmed.length() - 1
+      while nl >= 0 && trimmed.code_unit_at(nl) != 10 { nl = nl - 1 }
+      trimmed.slice(nl + 1, trimmed.length()).trim()
+    }
+    Err(_) => "000"
+  }
+  let raw = match fs_read(world, resp_p) {
+    Ok(s) => s
+    Err(_) => ""
+  }
+  let doc = match json::parse(raw) {
+    Ok(v) => v
+    Err(_) => {
+      let _ = fs_remove(world, resp_p)
+      return Err("[" + tag + "] non-JSON HTTP " + http_code + ": " + raw.slice(0, if raw.length() < 300 { raw.length() } else { 300 }))
+    }
+  }
+  let status_s = doc.get_str("status").unwrap_or("")
+  let imgs : Array[String] = []
+  match doc.get("steps") {
+    Some(json::Json::Array(steps)) => {
+      let mut si = 0
+      while si < steps.length() {
+        let st = steps[si]
+        if st.get_str("type").unwrap_or("") == "model_output" {
+          match st.get("content") {
+            Some(json::Json::Array(blocks)) => {
+              let mut bi = 0
+              while bi < blocks.length() {
+                let b = blocks[bi]
+                if b.get_str("type").unwrap_or("") == "image" {
+                  let d = b.get_str("data").unwrap_or("")
+                  if d.length() > 100 {
+                    // Deduplicate trailing duplicate final frame emitted occasionally by NB3
+                    if imgs.length() == 0 || imgs[imgs.length() - 1] != d {
+                      imgs.push(d)
+                    }
+                  }
+                }
+                bi = bi + 1
+              }
+            }
+            _ => ()
+          }
+        }
+        si = si + 1
+      }
+    }
+    _ => ()
+  }
+  let saved : Array[String] = []
+  let saved_j : Array[json::Json] = []
+  i = 0
+  while i < imgs.length() {
+    match base64::decode(imgs[i]) {
+      Ok(raw_png) => {
+        let lp = if single_output && imgs.length() == 1 {
+          out_dir + "/" + tag + ".png"
+        } else {
+          out_dir + "/" + tag + "_layer_" + nb3_pad2(i) + ".png"
+        }
+        let _ = fs_write_bytes(world, lp, raw_png)
+        saved.push(lp)
+        saved_j.push(json::Json::str(lp))
+      }
+      Err(_) => ()
+    }
+    i = i + 1
+  }
+  let _ = fs_remove(world, resp_p)
+  let meta = json::Json::obj([
+    ("tag", json::Json::str(tag)),
+    ("image_size", json::Json::str(image_size)),
+    ("thinking", json::Json::str(thinking)),
+    ("http_code", json::Json::str(http_code)),
+    ("status", json::Json::str(status_s)),
+    ("layers", json::Json::arr(saved_j)),
+  ])
+  let _ = fs_write(world, out_dir + "/" + tag + "_meta.json", json::stringify_pretty(meta, 2).unwrap_or("{}") + "\n")
+  io_println(world, "[" + tag + "] http=" + http_code + " imgs=" + saved.length().to_string() + " status=" + status_s)
+  if saved.length() == 0 {
+    return Err("[" + tag + "] returned 0 images (http=" + http_code + " status=" + status_s + ")")
+  }
+  Ok(saved)
+}
+
+fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tasks : Array[String]) -> Result[Unit, String] {
+  let s0 = out_root + "/stage0"
+  let _ = fs_mkdir_p(world, s0)
+  let orig_2k_p = s0 + "/orig_2k.png"
+  if !fs_exists(world, orig_2k_p) {
+    let im = match nb3_load_rgba_2k(world, orig_path) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    match codec::write_png(world, orig_2k_p, im) {
+      Ok(_) => ()
+      Err(e) => return Err("write orig_2k: " + e)
+    }
+  }
+  let todo = if only_tasks.length() > 0 {
+    only_tasks
+  } else {
+    ["depth", "normals", "clay", "part_seg", "metalness"]
+  }
+  let mut i = 0
+  while i < todo.length() {
+    let t = todo[i]
+    let dst = s0 + "/" + t + ".png"
+    if fs_exists(world, dst) {
+      io_println(world, "[stage0] " + t + ".png already exists, skipping.")
+    } else {
+      match nb3_call_api(world, [("", orig_2k_p)], nb3_stage0_prompt(t), "2K", s0, t, "high", true) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    i = i + 1
+  }
+  Ok(())
+}
+
+fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> Result[json::Json, String] {
+  let s0 = out_root + "/stage0"
+  let seg_raw = match codec::read_image(world, s0 + "/part_seg.png") {
+    Ok(v) => v
+    Err(e) => return Err("read part_seg.png: " + e)
+  }
+  let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
+  let masks = nb3_parse_semantic_masks(seg_2k)
+  let pal = nb3_palette()
+  let counts : Map[String, Int] = Map::new()
+  let counts_entries : Array[(String, json::Json)] = []
+  let mut pi = 0
+  while pi < pal.length() {
+    let nm = pal[pi].name
+    let cnt = match masks.get(nm) { Some(m) => m.count(); None => 0 }
+    counts.set(nm, cnt)
+    counts_entries.push((nm, json::Json::int(cnt.to_int64())))
+    pi = pi + 1
+  }
+  let cnt_of = fn(k : String) -> Int { counts.get(k).unwrap_or(0) }
+  let mask_of = fn(k : String) -> cv::Mask { masks.get(k).unwrap_or(cv::Mask::new(NB3_W, NB3_H)) }
+
+  let face_m = nb3_clean_semantic_mask(mask_of("face"), 80)
+  let head_box = nb3_square_bbox_from_mask(face_m, 2.15, 520, -0.12)
+  let eye_band = face_m.clone()
+  match face_m.bbox() {
+    Some((_, fy0, _, fy1_ex)) => {
+      let fy1 = fy1_ex - 1
+      let fh = (fy1 - fy0).to_double()
+      let cut_top = fy0 + (fh * 0.12).to_int()
+      let cut_bot = fy0 + (fh * 0.65).to_int()
+      let mut y = 0
+      while y < NB3_H {
+        if y < cut_top || y >= cut_bot {
+          let row = y * NB3_W
+          let mut x = 0
+          while x < NB3_W { eye_band.data[row + x] = b'\x00'; x = x + 1 }
+        }
+        y = y + 1
+      }
+    }
+    None => ()
+  }
+  let eyes_box = nb3_square_bbox_from_mask(eye_band, 1.40, 340, 0.0)
+  let hdr = nb3_common_split_header()
+  let tasks : Array[json::Json] = []
+  let task_ids : Array[String] = []
+
+  if cnt_of("back_hair") >= 1500 {
+    task_ids.push("back_hair")
+    tasks.push(json::Json::obj([
+      ("id", json::Json::str("back_hair")),
+      ("sem", json::Json::str("back_hair")),
+      ("stratum", json::Json::int(0L)),
+      ("size", json::Json::str("2K")),
+      ("crop", json::Json::null()),
+      ("layer_specs", nb3_json_specs([
+        ("back_hair_core", true),
+        ("back_hair_left_clump", true),
+        ("back_hair_right_clump", true),
+        ("back_hair_accent_strands", false),
+      ])),
+      ("prompt", json::Json::str(hdr +
+        "Decompose ONLY the back hair corresponding to the Dark Blue (#0033CC) region in Image 3 (Semantic Part Map) — " +
+        "including ALL hair visible behind the neck, shoulders, sleeves, or torso. Cleanly inpaint the hidden central sheet behind the head/neck/torso so head tilting never opens holes. " +
+        "Output 4 separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
+        "(1) back_hair_core: broad continuous central sheet of back hair behind head, neck, and torso;\n" +
+        "(2) back_hair_left_clump: viewer-left outer flowing hair clump for independent sway;\n" +
+        "(3) back_hair_right_clump: viewer-right outer flowing hair clump for independent sway;\n" +
+        "(4) back_hair_accent_strands: outermost delicate floating hair tips and stray wisps.")),
+    ]))
+  }
+
+  let tf_parts : Array[String] = []
+  let tf_specs : Array[(String, Bool)] = []
+  let tf_sems : Array[json::Json] = []
+  if cnt_of("neck_chest") >= 800 {
+    tf_parts.push("neck_and_chest_skin: ONLY the continuous bare neck cylinder and exposed collarbone/chest/shoulder skin (Hot Pink #FF44AA in Image 3), extending smoothly 40px upward BEHIND the jawline using shaded neck-shadow tone (NEVER draw a bright white face/chin outline on top of the neck!), and cleanly removing/inpainting behind any necklace, collar overlap, or draping hair")
+    tf_specs.push(("neck_chest_skin", true))
+    tf_sems.push(json::Json::str("neck_chest"))
+  }
+  if cnt_of("lower_garment") >= 1500 {
+    tf_parts.push("lower_garment_base: ONLY the lower garment below the waist (Deep Purple #7722FF in Image 3), cleanly extending slightly upward behind the waist belt/sash")
+    tf_specs.push(("lower_garment_base", true))
+    tf_sems.push(json::Json::str("lower_garment"))
+  }
+  if cnt_of("waist_belt") >= 1200 {
+    tf_parts.push("waist_belt: ONLY the waist belt, sash, obi, or corset (Light Gray #DDDDDD in Image 3), cleanly REMOVING and inpainting behind any Vivid Orange hand/fingers or ribbons resting in front of it")
+    tf_specs.push(("waist_belt", true))
+    tf_sems.push(json::Json::str("waist_belt"))
+  }
+  if tf_parts.length() > 0 {
+    let sb = StringBuilder::new()
+    let mut k = 0
+    while k < tf_parts.length() {
+      if k > 0 { sb.write_string(";\n") }
+      sb.write_string("(" + (k + 1).to_string() + ") " + tf_parts[k])
+      k = k + 1
+    }
+    task_ids.push("torso_foundation")
+    tasks.push(json::Json::obj([
+      ("id", json::Json::str("torso_foundation")),
+      ("sem", json::Json::str("multi")),
+      ("stratum", json::Json::int(1L)),
+      ("size", json::Json::str("2K")),
+      ("crop", json::Json::null()),
+      ("layer_specs", nb3_json_specs(tf_specs)),
+      ("layer_sems", json::Json::arr(tf_sems)),
+      ("prompt", json::Json::str(hdr +
+        "Decompose ONLY the torso foundation components listed below guided by Image 3 (Semantic Part Map) and Image 2 (White Clay). " +
+        "STRICTLY EXCLUDE hair, face, topwear/outer sleeves, and hands/arms (cleanly inpainting underneath front occluders!). " +
+        "Output " + tf_parts.length().to_string() + " separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
+        sb.to_string() + ".")),
+    ]))
+  }
+
+  let has_top = cnt_of("topwear") >= 1500
+  let has_slv = cnt_of("sleeves_outer") >= 1500
+  if has_top || has_slv {
+    let tw_parts : Array[String] = []
+    let tw_specs : Array[(String, Bool)] = []
+    let tw_sems : Array[json::Json] = []
+    if has_top {
+      tw_parts.push("topwear_base: the main upper-torso garment foundation / inner collar / shirt / bodice base (Bright Magenta #DD00EE in Image 3), cleanly inpainting behind any front lapels, crossover wrap, or hands")
+      tw_specs.push(("topwear_base", true))
+      tw_sems.push(json::Json::str("topwear"))
+      tw_parts.push("topwear_front_detail: the frontmost overlapping upper-garment sculptural folds, lapels, crossover wrap, chest cups, clasps, or central embroidery sitting on top of topwear_base (Bright Magenta #DD00EE in Image 3)")
+      tw_specs.push(("topwear_front_detail", true))
+      tw_sems.push(json::Json::str("topwear"))
+    }
+    if has_slv {
+      tw_parts.push("sleeve_outer_viewer_left: ONLY the viewer-left outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (viewer-left half of Bright Green #00DD44 in Image 3) — ZERO back hair curls!")
+      tw_specs.push(("sleeve_outer_viewer_left", true))
+      tw_sems.push(json::Json::str("sleeves_outer"))
+      tw_parts.push("sleeve_outer_viewer_right: ONLY the viewer-right outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (viewer-right half of Bright Green #00DD44 in Image 3) — ZERO back hair curls!")
+      tw_specs.push(("sleeve_outer_viewer_right", true))
+      tw_sems.push(json::Json::str("sleeves_outer"))
+    }
+    let sb = StringBuilder::new()
+    let mut k = 0
+    while k < tw_parts.length() {
+      if k > 0 { sb.write_string(";\n") }
+      sb.write_string("(" + (k + 1).to_string() + ") " + tw_parts[k])
+      k = k + 1
+    }
+    task_ids.push("topwear_sleeves")
+    tasks.push(json::Json::obj([
+      ("id", json::Json::str("topwear_sleeves")),
+      ("sem", json::Json::str("multi")),
+      ("stratum", json::Json::int(1L)),
+      ("size", json::Json::str("2K")),
+      ("crop", json::Json::null()),
+      ("layer_specs", nb3_json_specs(tw_specs)),
+      ("layer_sems", json::Json::arr(tw_sems)),
+      ("prompt", json::Json::str(hdr +
+        "Decompose ONLY the upper torso garment and outer sleeves guided by Image 3 (Bright Magenta #DD00EE = topwear, Bright Green #00DD44 = outer sleeves/robes) and Image 2 (White Clay). " +
+        "STRICTLY EXCLUDE hair, head, bare chest skin, waist belt, and Vivid Orange hands resting in front (cleanly inpaint cloth underneath any front hand!). " +
+        "Output " + tw_parts.length().to_string() + " separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
+        sb.to_string() + ".")),
+    ]))
+  }
+
+  if cnt_of("arms_hands") >= 1200 {
+    let ah_box = nb3_square_bbox_from_mask(mask_of("arms_hands"), 1.45, 360, 0.0)
+    let ah_side = ah_box[2] - ah_box[0]
+    task_ids.push("arms_hands")
+    if ah_side <= 950 {
+      tasks.push(json::Json::obj([
+        ("id", json::Json::str("arms_hands")),
+        ("sem", json::Json::str("arms_hands")),
+        ("stratum", json::Json::int(1L)),
+        ("size", json::Json::str("1K")),
+        ("crop", nb3_json_box(ah_box)),
+        ("layer_specs", nb3_json_specs([("hand_wrist_palm", true), ("hand_fingers", true)])),
+        ("prompt", json::Json::str(hdr +
+          "This zoomed super-resolution crop directly from Image 1 (ORIGINAL artwork) shows the visible hand/wrist (Vivid Orange #FF7700 in Image 3). " +
+          "STRICTLY EXCLUDE any sleeve, waist sash, belt, or torso cloth pixels behind the hand. " +
+          "Output 2 separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
+          "(1) hand_wrist_palm: the wrist, back of hand, palm, and thumb cleanly isolated with a rounded wrist cap;\n" +
+          "(2) hand_fingers: the articulated fingers extending cleanly from the palm.")),
+      ]))
+    } else {
+      tasks.push(json::Json::obj([
+        ("id", json::Json::str("arms_hands")),
+        ("sem", json::Json::str("arms_hands")),
+        ("stratum", json::Json::int(1L)),
+        ("size", json::Json::str("2K")),
+        ("crop", json::Json::null()),
+        ("layer_specs", nb3_json_specs([
+          ("arm_upper_viewer_left", true),
+          ("forearm_hand_viewer_left", true),
+          ("arm_upper_viewer_right", true),
+          ("forearm_hand_viewer_right", true),
+        ])),
+        ("prompt", json::Json::str(hdr +
+          "Decompose ONLY the arms, inner sleeves/gloves, wrists, palms, and hands corresponding to the Vivid Orange (#FF7700) region in Image 3 (Semantic Part Map). " +
+          "CRITICAL MATERIAL-CUFF RULE: Preserve Image 1's EXACT boundaries between bare skin, sleeves, gloves, cuffs, and bracelets at their EXACT pixel coordinates — NEVER raise or lower a glove/sleeve cuff! " +
+          "Round/inpaint each elbow joint cap cleanly so rotating the forearm never opens a gap. STRICTLY EXCLUDE outer green sleeves, waist belt, torso cloth, and back hair. " +
+          "If one side has only a hand/forearm visible (no separate upper arm), leave its upper-arm layer minimal/empty rather than inventing a fake limb. " +
+          "Output 4 separate full-canvas registered RGBA layers on transparent backgrounds:\n" +
+          "(1) arm_upper_viewer_left: viewer-left upper arm down to elbow with rounded elbow cap (if visible/present);\n" +
+          "(2) forearm_hand_viewer_left: viewer-left forearm, wrist, palm, and fingers starting cleanly at elbow/wrist;\n" +
+          "(3) arm_upper_viewer_right: viewer-right upper arm down to elbow with rounded elbow cap (if visible/present);\n" +
+          "(4) forearm_hand_viewer_right: viewer-right forearm, wrist, palm, and fingers starting cleanly at elbow/wrist.")),
+      ]))
+    }
+  }
+
+  task_ids.push("head_base")
+  tasks.push(json::Json::obj([
+    ("id", json::Json::str("head_base")),
+    ("sem", json::Json::str("face")),
+    ("stratum", json::Json::int(2L)),
+    ("size", json::Json::str("1K")),
+    ("crop", nb3_json_box(head_box)),
+    ("layer_specs", nb3_json_specs([
+      ("face_skin_complete", true),
+      ("ears", true),
+      ("eyebrows", false),
+      ("nose", false),
+      ("mouth_closed", false),
+    ])),
+    ("prompt", json::Json::str(hdr +
+      "This zoomed high-resolution crop directly from Image 1 (ORIGINAL artwork) shows the character's head (Warm Peach #FFCC99 in Image 3). " +
+      "CRITICAL ART-STYLE LOCK: Preserve 100% of Image 1's EXACT original skin hue, painterly grain/lineart, subtle cheek blush, eye-socket shading, and jawline contour — do NOT brighten, whiten, or flatten the face! " +
+      "Cut cleanly along the jawline/chin with ZERO neck or collar below the chin. " +
+      "Decompose into 5 separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order (STRICTLY EXCLUDE the eyes themselves — inpaint matching skin where the eyes sit):\n" +
+      "(1) face_skin_complete: complete bald head dome and face skin stopping cleanly at the chin/jawline, KEEPING all subtle original shading and blush, with ONLY front hair, eyes, eyebrows, nose, mouth, and ears cleanly removed and inpainted;\n" +
+      "(2) ears: left and/or right visible ears ONLY;\n" +
+      "(3) eyebrows: both eyebrows ONLY (exact original color and brushwork);\n" +
+      "(4) nose: exact original nose line, shadow, and highlight ONLY;\n" +
+      "(5) mouth_closed: exact original closed mouth line and subtle lip shading ONLY.")),
+  ]))
+
+  task_ids.push("eyes")
+  tasks.push(json::Json::obj([
+    ("id", json::Json::str("eyes")),
+    ("sem", json::Json::str("face")),
+    ("stratum", json::Json::int(2L)),
+    ("size", json::Json::str("1K")),
+    ("crop", nb3_json_box(eyes_box)),
+    ("layer_specs", nb3_json_specs([
+      ("sclera", true),
+      ("iris_base", true),
+      ("pupil_ring", false),
+      ("eye_highlights", false),
+      ("lower_eyelashes", false),
+      ("upper_eyelashes_crease", false),
+    ])),
+    ("prompt", json::Json::str(hdr +
+      "This ultra-zoomed super-resolution crop directly from Image 1 (ORIGINAL artwork) focuses on BOTH eyes. " +
+      "CRITICAL ART-STYLE LOCK: Preserve 100% of Image 1's EXACT original iris palette, upper-lid shadow, lash thickness, and contrast — do NOT oversaturate, brighten, or thicken any line! " +
+      "Extract ONLY eye components on transparent backgrounds (ZERO face skin, eyebrows, or hair bangs!). " +
+      "Output 6 separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
+      "(1) sclera: eye whites (sclera) with upper-lid cast shadow for both eyes;\n" +
+      "(2) iris_base: iris base color and gradient for both eyes (no dark pupil center, no white catchlights);\n" +
+      "(3) pupil_ring: dark central pupil and dark outer iris limbal ring for both eyes;\n" +
+      "(4) eye_highlights: specular catchlight dots and gleams inside both eyes;\n" +
+      "(5) lower_eyelashes: lower lash line and subtle under-eye lashes for both eyes;\n" +
+      "(6) upper_eyelashes_crease: upper eyelashes, lash-line shadow, and double-eyelid creases for both eyes.")),
+  ]))
+
+  if cnt_of("front_hair") >= 1200 {
+    let fh_clean = nb3_clean_semantic_mask(mask_of("front_hair"), 80)
+    let fh_union = if cnt_of("headwear") >= 1200 {
+      fh_clean.or_mask(nb3_clean_semantic_mask(mask_of("headwear"), 80))
+    } else {
+      fh_clean
+    }
+    let fh_box = nb3_square_bbox_from_mask(fh_union, 1.35, 520, 0.0)
+    let use_crop = (fh_box[2] - fh_box[0]) <= 1180
+    task_ids.push("front_hair")
+    tasks.push(json::Json::obj([
+      ("id", json::Json::str("front_hair")),
+      ("sem", json::Json::str("front_hair")),
+      ("stratum", json::Json::int(2L)),
+      ("size", json::Json::str(if use_crop { "1K" } else { "2K" })),
+      ("crop", if use_crop { nb3_json_box(fh_box) } else { json::Json::null() }),
+      ("layer_specs", nb3_json_specs([
+        ("hair_crown", true),
+        ("side_hair_viewer_left", true),
+        ("side_hair_viewer_right", true),
+        ("bangs_sides", true),
+        ("bangs_center", true),
+      ])),
+      ("prompt", json::Json::str(hdr +
+        "Decompose ONLY the front hair strictly corresponding to the Bright Cyan (#00EEFF) region in Image 3 (Semantic Part Map). " +
+        "CRITICAL OCCLUSION RULE: STRICTLY EXCLUDE ALL Dark Blue (#0033CC) back hair hanging behind the shoulders, sleeves, or torso, and EXCLUDE any Yellow headwear/hairpins (inpaint smooth continuous crown hair underneath any headwear!). " +
+        "Output 5 separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
+        "(1) hair_crown: top crown hair dome / hair bun and parted scalp hair (with headwear cleanly removed and hair inpainted underneath);\n" +
+        "(2) side_hair_viewer_left: viewer-left cheek lock and front side hair strictly inside the Cyan region;\n" +
+        "(3) side_hair_viewer_right: viewer-right cheek lock and front side hair strictly inside the Cyan region;\n" +
+        "(4) bangs_sides: viewer-left and viewer-right outer forehead bangs locks;\n" +
+        "(5) bangs_center: central forehead bangs wisps over the glabella/brows.")),
+    ]))
+  }
+
+  if cnt_of("headwear") >= 1200 {
+    let hw_box = nb3_square_bbox_from_mask(mask_of("headwear"), 1.45, 320, 0.0)
+    task_ids.push("headwear")
+    tasks.push(json::Json::obj([
+      ("id", json::Json::str("headwear")),
+      ("sem", json::Json::str("headwear")),
+      ("stratum", json::Json::int(2L)),
+      ("size", json::Json::str("1K")),
+      ("crop", nb3_json_box(hw_box)),
+      ("layer_specs", nb3_json_specs([("headwear_base", true), ("headwear_detail_front", true)])),
+      ("prompt", json::Json::str(hdr +
+        "This zoomed super-resolution crop directly from Image 1 (ORIGINAL artwork) shows the headwear / hair ornament (Pure Yellow #FFEE00 in Image 3). " +
+        "Extract ONLY the headwear/ornament at its EXACT pixel coordinates (ZERO hair pixels!). " +
+        "Output 2 separate full-canvas registered RGBA layers on transparent backgrounds, back-to-front:\n" +
+        "(1) headwear_base: the main hairpin shaft, band, hat base, or back decorative mount;\n" +
+        "(2) headwear_detail_front: the frontmost ornate crest, wings, gemstones, ribbons, or hanging ornament parts.")),
+    ]))
+  }
+
+  if cnt_of("accessories") >= 350 {
+    let acc_box = nb3_square_bbox_from_mask(mask_of("accessories"), 1.45, 320, 0.0)
+    task_ids.push("accessories")
+    tasks.push(json::Json::obj([
+      ("id", json::Json::str("accessories")),
+      ("sem", json::Json::str("accessories")),
+      ("stratum", json::Json::int(2L)),
+      ("size", json::Json::str("1K")),
+      ("crop", nb3_json_box(acc_box)),
+      ("single_output", json::Json::bool(true)),
+      ("layer_specs", nb3_json_specs([("accessories_all", true)])),
+      ("prompt", json::Json::str(hdr +
+        "This zoomed crop directly from Image 1 (ORIGINAL artwork) shows the jewelry/accessories (Pure Red #FF2222 in Image 3: earrings, tassels, necklace, glasses, or brooches). " +
+        "Extract ONLY these Pure Red accessories cleanly on a single transparent RGBA layer preserving Image 1's EXACT pixel coordinates and fine lines (ZERO hair, ear, skin, or clothing pixels!).")),
+    ]))
+  }
+
+  let plan = json::Json::obj([
+    ("orig", json::Json::str(orig_path)),
+    ("semantic_pixel_counts", json::Json::obj(counts_entries)),
+    ("tasks", json::Json::arr(tasks)),
+  ])
+  let _ = fs_mkdir_p(world, out_root)
+  let txt = match json::stringify_pretty(plan, 2) {
+    Ok(s) => s
+    Err(e) => return Err("stringify plan: " + e.message)
+  }
+  match fs_write(world, out_root + "/plan.json", txt + "\n") {
+    Ok(_) => ()
+    Err(e) => return Err("write plan.json: " + e)
+  }
+  io_println(world, "[plan] Scheduled " + task_ids.length().to_string() + " single-hop tasks: " + task_ids.join(", "))
+  Ok(plan)
+}
+
+fn nb3_parse_crop_box(v : Option[json::Json]) -> Option[Array[Int]] {
+  match v {
+    Some(json::Json::Array(arr)) => {
+      if arr.length() == 4 {
+        Some([
+          arr[0].as_i64().unwrap_or(0L).to_int(),
+          arr[1].as_i64().unwrap_or(0L).to_int(),
+          arr[2].as_i64().unwrap_or(NB3_W.to_int64()).to_int(),
+          arr[3].as_i64().unwrap_or(NB3_H.to_int64()).to_int(),
+        ])
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, only_ids : Array[String]) -> Result[Unit, String] {
+  let raw = match fs_read(world, out_root + "/plan.json") {
+    Ok(s) => s
+    Err(e) => return Err("read plan.json: " + e)
+  }
+  let plan = match json::parse(raw) {
+    Ok(v) => v
+    Err(_) => return Err("invalid plan.json")
+  }
+  let s0 = out_root + "/stage0"
+  let sp_dir = out_root + "/split_layers"
+  let inp_dir = sp_dir + "/_inputs"
+  let _ = fs_mkdir_p(world, inp_dir)
+
+  let orig = match nb3_load_rgba_2k(world, orig_path) { Ok(v) => v; Err(e) => return Err(e) }
+  let clay = match nb3_load_rgba_2k(world, s0 + "/clay.png") { Ok(v) => v; Err(e) => return Err(e) }
+  let seg = match nb3_load_rgba_2k(world, s0 + "/part_seg.png") { Ok(v) => v; Err(e) => return Err(e) }
+
+  match plan.get("tasks") {
+    Some(json::Json::Array(tasks)) => {
+      let mut ti = 0
+      while ti < tasks.length() {
+        let t = tasks[ti]
+        let tid = t.get_str("id").unwrap_or("")
+        let mut run_it = only_ids.length() == 0
+        if !run_it {
+          let mut j = 0
+          while j < only_ids.length() {
+            if only_ids[j] == tid { run_it = true; break }
+            j = j + 1
+          }
+        }
+        if run_it {
+          let imgs : Array[(String, String)] = []
+          match nb3_parse_crop_box(t.get("crop")) {
+            Some(bx) => {
+              let x0 = bx[0]; let y0 = bx[1]; let x1 = bx[2]; let y1 = bx[3]
+              let tri : Array[(String, String, codec::Image)] = [
+                ("Image 1 (ORIGINAL 2D artwork, cropped):", "orig", orig),
+                ("Image 2 (3D White Clay Sculpture, aligned):", "clay", clay),
+                ("Image 3 (Color-Coded Semantic Part Map, aligned):", "seg", seg),
+              ]
+              let mut k = 0
+              while k < tri.length() {
+                let (lbl, key, src_im) = tri[k]
+                let p = inp_dir + "/" + tid + "_in_" + key + ".png"
+                if !fs_exists(world, p) {
+                  let cropped = cv::resize_lanczos(src_im.crop(x0, y0, x1, y1), 1024, 1024)
+                  let _ = codec::write_png(world, p, cropped)
+                }
+                imgs.push((lbl, p))
+                k = k + 1
+              }
+            }
+            None => {
+              let p_orig = inp_dir + "/full_orig_2k.png"
+              if !fs_exists(world, p_orig) { let _ = codec::write_png(world, p_orig, orig) }
+              imgs.push(("Image 1 (ORIGINAL 2D artwork, 2K full canvas):", p_orig))
+              let p_clay = inp_dir + "/full_clay_1k.png"
+              if !fs_exists(world, p_clay) { let _ = codec::write_png(world, p_clay, cv::resize_lanczos(clay, 1024, 1024)) }
+              imgs.push(("Image 2 (3D White Clay Sculpture, aligned full canvas):", p_clay))
+              let p_seg = inp_dir + "/full_seg_1k.png"
+              if !fs_exists(world, p_seg) { let _ = codec::write_png(world, p_seg, cv::resize_lanczos(seg, 1024, 1024)) }
+              imgs.push(("Image 3 (Color-Coded Semantic Part Map, aligned full canvas):", p_seg))
+            }
+          }
+          let prompt = t.get_str("prompt").unwrap_or("")
+          let sz = t.get_str("size").unwrap_or("2K")
+          let single = t.get_bool("single_output").unwrap_or(false)
+          match nb3_call_api(world, imgs, prompt, sz, sp_dir, tid, "medium", single) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        ti = ti + 1
+      }
+    }
+    _ => return Err("plan.json missing tasks array")
+  }
+  Ok(())
+}

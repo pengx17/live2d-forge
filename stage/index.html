@@ -145,7 +145,7 @@
 <div id="face-pip"><video playsinline muted></video><span id="face-pip-st">面捕启动中…</span></div>
 <script type="module">
 import { P2LPlayer } from "./p2l.js?v=9.4.0";
-import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.21-v4";
+import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.21";
 import {
   damp, smoothstep01, makeHairPendulum, stepHairPendulum,
   makeWorldMass, stepWorldBreastMass, meshBBox,
@@ -204,24 +204,9 @@ let stageLang = (() => {
   return "zh";
 })();
 const stT = (zh, en) => (stageLang === "en" ? en : zh);
-const CHAR_EN = {
-  r1999_malachite: "Malachite Duchess",
-  r1999_malachite_nb3: "Malachite (NB3 · 60L)",
-  r1999_quicksilver: "Quicksilver Songstress",
-  r1999_bohemian: "Bohemian Fortune-Teller",
-  deepseek_dafeiyu: "DeepSeek Whale",
-  zzz_yixuan: "Yixuan",
-  obsidian_lyra: "Obsidian Lyra",
-  claude_code: "Claude Code",
-  guofeng_qinglan: "Shen Qinglan",
-  guofeng_qinglan_nb3: "Shen Qinglan (NB3 · 39L)",
-  otome_chenzhou: "Lu Chenzhou",
-  vocaloid_miku: "Hatsune Miku",
-  r1999_beryl: "Beryl",
-};
 const charLabel = (entry) => {
   if (!entry) return "";
-  if (stageLang === "en") return CHAR_EN[entry.id] || entry.id;
+  if (stageLang === "en") return entry.labelEn || entry.id;
   return entry.label.replace(/\s*\(.*?\)/g, "");
 };
 const HAIR_MAT_EN = {
@@ -3151,7 +3136,8 @@ function disconnectLiveSession(resetNote = true) {
 }
 
 function getPersonaConfig() {
-  return CHAR_PERSONAS[currentId] || {
+  const entry = manifest?.find?.(m => m.id === currentId);
+  return CHAR_PERSONAS[currentId] || (entry?.voiceId && CHAR_PERSONAS[entry.voiceId]) || {
     speaker: "1999 神秘学家 · Live",
     prompt: "你是一位《重返未来：1999》风格的神秘学淑女，温柔优雅地用简短自然的口语交谈，并在情绪变化时调用 set_character_emotion 工具更新表情与动作。",
   };
@@ -4796,6 +4782,9 @@ function stepDirector(dt, override = null, doDraw = true) {
 
   applySecondaryPhysicsDeformers(player);
 
+  if (player && player.isK2D && player.setActingEnabled) {
+    player.setActingEnabled(!override || Boolean(override.acting));
+  }
   if (doDraw) {
     player.draw();
     drawMotes(dt, t, true);

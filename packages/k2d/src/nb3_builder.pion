@@ -26,8 +26,9 @@ fn nb3_category(grp : String, nm : String) -> String {
   if gl.starts_with("headwear") ||
   nl.starts_with("headwear") ||
   nl.starts_with("hairpin") ||
-  nl.starts_with("dragonfly") ||
-  nl.starts_with("wings_") {
+  nl.starts_with("hat_") ||
+  nl.starts_with("crown_") ||
+  nl.starts_with("ornament_") {
     return "headwear"
   }
   if gl.starts_with("accessories") || nl.starts_with("accessory_") {
@@ -2136,6 +2137,108 @@ pub fn build_k2d_nb3_inner(
       }
     }
     oi = oi + 1
+  }
+  // Prune detached behind-cheek/behind-earring back-hair fragments leaked into NB3 front_hair
+  // (0% face overlap + >=90% covered by back_hair): prevents ghost shadow slabs from swinging across the jawline on fast drag.
+  let fh_solid = cv::Mask::from_alpha_gt(front_merged, 160)
+  let fh_cc = cv::connected_components(fh_solid)
+  if fh_cc.comps.length() > 1 {
+    let mut main_area = 0
+    let mut main_lbl = -1
+    let mut ci = 0
+    while ci < fh_cc.comps.length() {
+      if fh_cc.comps[ci].area > main_area {
+        main_area = fh_cc.comps[ci].area
+        main_lbl = fh_cc.comps[ci].label
+      }
+      ci = ci + 1
+    }
+    let drop_m = cv::Mask::new(w, h)
+    let keep_m = cv::Mask::new(w, h)
+    let mut dropped_any = false
+    ci = 0
+    while ci < fh_cc.comps.length() {
+      let c = fh_cc.comps[ci]
+      let mut drop_c = false
+      if c.label != main_lbl {
+        let mut f_ov = 0
+        let mut b_ov = 0
+        let mut py = c.y0
+        while py < c.y1 {
+          let row = py * w
+          let mut px = c.x0
+          while px < c.x1 {
+            let idx = row + px
+            if fh_cc.labels[idx] == c.label {
+              if face_up.data[idx * 4 + 3].to_int() > 128 { f_ov = f_ov + 1 }
+              if back_merged.data[idx * 4 + 3].to_int() > 180 { b_ov = b_ov + 1 }
+            }
+            px = px + 1
+          }
+          py = py + 1
+        }
+        if c.area < 400 || (c.area * 4 < main_area && f_ov * 50 < c.area && b_ov * 10 >= c.area * 9) {
+          drop_c = true
+          dropped_any = true
+        }
+      }
+      let mut py = c.y0
+      while py < c.y1 {
+        let row = py * w
+        let mut px = c.x0
+        while px < c.x1 {
+          let idx = row + px
+          if fh_cc.labels[idx] == c.label {
+            if drop_c { drop_m.data[idx] = b'\xFF' } else { keep_m.data[idx] = b'\xFF' }
+          }
+          px = px + 1
+        }
+        py = py + 1
+      }
+      ci = ci + 1
+    }
+    if dropped_any {
+      let drop_dil = cv::dilate_ellipse(drop_m, 33, 33)
+      let keep_dil = cv::dilate_ellipse(keep_m, 5, 5)
+      let mut idx = 0
+      while idx < w * h {
+        if drop_dil.data[idx] != b'\x00' && keep_dil.data[idx] == b'\x00' {
+          let sp = idx * 4
+          front_merged.data[sp] = b'\x00'
+          front_merged.data[sp + 1] = b'\x00'
+          front_merged.data[sp + 2] = b'\x00'
+          front_merged.data[sp + 3] = b'\x00'
+        }
+        idx = idx + 1
+      }
+    }
+  }
+  let fh_soft_cc = cv::connected_components(cv::Mask::from_alpha_gt(front_merged, 16))
+  if fh_soft_cc.comps.length() > 1 {
+    let mut ci = 0
+    while ci < fh_soft_cc.comps.length() {
+      let c = fh_soft_cc.comps[ci]
+      if c.area < 400 {
+        let mut py = c.y0
+        while py < c.y1 {
+          let row = py * w
+          let mut px = c.x0
+          while px < c.x1 {
+            let idx = row + px
+            if fh_soft_cc.labels[idx] == c.label {
+              let sp = idx * 4
+              front_merged.data[sp] = b'\x00'
+              front_merged.data[sp + 1] = b'\x00'
+              front_merged.data[sp + 2] = b'\x00'
+              front_merged.data[sp + 3] = b'\x00'
+            }
+            px = px + 1
+          }
+          py = py + 1
+        }
+      }
+      ci = ci + 1
+    }
   }
   let mut total_front_strands = 0
   if cv::Mask::from_alpha_gt(front_merged, 16).count() >= 150 {

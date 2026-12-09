@@ -141,7 +141,80 @@ fn median_face_rgb(face : codec::Image) -> (Int, Int, Int) {
 
 pub fn run_mutation_self_test(world : World, root : String) -> Int {
   let ctx = load_verify_ctx(world, root, "")
-  let cid = "zzz_yixuan"
+  let reg_ids : Array[String] = []
+  let reg_p = root + "/characters.json"
+  if fs_exists(world, reg_p) {
+    match fs_read(world, reg_p) {
+      Ok(raw) => match json::parse(raw) {
+        Ok(doc) => match doc.get("characters") {
+          Some(json::Json::Array(arr)) => {
+            let mut i = 0
+            while i < arr.length() {
+              let id = arr[i].get_str("id").unwrap_or("")
+              if id.length() > 0 && fs_exists(world, root + "/psd/" + id + ".psd") {
+                reg_ids.push(id)
+              }
+              i = i + 1
+            }
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+      Err(_) => ()
+    }
+  }
+  let find_bust_cups = fn(target_cid : String) -> Option[json::Json] {
+    let cands = [root + "/psd/" + target_cid + ".build_manifest.json", root + "/stage/" + target_cid + ".rig_manifest.json"]
+    let mut ci = 0
+    while ci < cands.length() {
+      if fs_exists(world, cands[ci]) {
+        match fs_read(world, cands[ci]) {
+          Ok(txt) => match json::parse(txt) {
+            Ok(d) => match d.get("bust_cups") {
+              Some(v) => if !v.is_null() { return Some(v) }
+              None => ()
+            }
+            Err(_) => ()
+          }
+          Err(_) => ()
+        }
+      }
+      ci = ci + 1
+    }
+    None
+  }
+  let mut cid = ""
+  let mut bc_opt : Option[json::Json] = None
+  let mut ri = 0
+  while ri < reg_ids.length() {
+    let cand = reg_ids[ri]
+    match find_bust_cups(cand) {
+      Some(bc) => {
+        // Prefer a fixture with sleeveless arm geometry (classic seethrough baseline)
+        if cid.length() == 0 {
+          cid = cand
+          bc_opt = Some(bc)
+        }
+        if fs_exists(world, root + "/seethrough_v4/out/" + cand + "/face.png") && fs_exists(world, root + "/psd/" + cand + ".build_manifest.json") {
+          match fs_read(world, root + "/psd/" + cand + ".build_manifest.json") {
+            Ok(txt) => if txt.contains("\"sleeveless\": true") || txt.contains("\"sleeveless\":true") {
+              cid = cand
+              bc_opt = Some(bc)
+              break
+            }
+            Err(_) => ()
+          }
+        }
+      }
+      None => ()
+    }
+    ri = ri + 1
+  }
+  if cid.length() == 0 {
+    io_eprintln(world, "mutation-test: no character with bust_cups and PSD found in characters.json")
+    return 1
+  }
   let doc = match codec::read_psd_parallel(world, root + "/psd/" + cid + ".psd") {
     Ok(v) => v
     Err(e) => {
@@ -151,27 +224,6 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   }
   let (layers, order) = doc.extract_canvas_layers()
   record_psd_layer_bboxes(ctx, doc)
-
-  let mut bc_opt : Option[json::Json] = None
-  let cands = [root + "/psd/" + cid + ".build_manifest.json", root + "/stage/" + cid + ".rig_manifest.json"]
-  let mut ci = 0
-  while ci < cands.length() {
-    if fs_exists(world, cands[ci]) {
-      match fs_read(world, cands[ci]) {
-        Ok(txt) => {
-          match json::parse(txt) {
-            Ok(d) => match d.get("bust_cups") {
-              Some(v) => if !v.is_null() { bc_opt = Some(v); break }
-              None => ()
-            }
-            Err(_) => ()
-          }
-        }
-        Err(_) => ()
-      }
-    }
-    ci = ci + 1
-  }
   let bc_base = match bc_opt {
     Some(v) => v
     None => {
@@ -184,15 +236,25 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   let mut top2_layers = layers
   let mut top2_ctx = ctx
   if !top2_layers.contains("上衣2") {
-    top2_cid = "r1999_beryl"
-    top2_ctx = clone_ctx_cow(ctx, ctx.layers_1k.keys())
-    match codec::read_psd_parallel(world, root + "/psd/" + top2_cid + ".psd") {
-      Ok(d2) => {
-        let (l2, _) = d2.extract_canvas_layers()
-        record_psd_layer_bboxes(top2_ctx, d2)
-        top2_layers = l2
+    ri = 0
+    while ri < reg_ids.length() {
+      let cand = reg_ids[ri]
+      if cand != cid {
+        match codec::read_psd_parallel(world, root + "/psd/" + cand + ".psd") {
+          Ok(d2) => {
+            let (l2, _) = d2.extract_canvas_layers()
+            if l2.contains("上衣2") {
+              top2_cid = cand
+              top2_ctx = clone_ctx_cow(ctx, ctx.layers_1k.keys())
+              record_psd_layer_bboxes(top2_ctx, d2)
+              top2_layers = l2
+              break
+            }
+          }
+          Err(_) => ()
+        }
       }
-      Err(_) => ()
+      ri = ri + 1
     }
   }
 
@@ -308,13 +370,17 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   fill_rect_rgba(arm4, ix - 36, iy - 36, ix + 36, iy + 36, 0, 0, 0, 0)
   results.push(("mut4_arm_upper_bite", !check_arm_upper_bite(world, clone_ctx_cow(ctx, ["腕"]), cid, m4).get_bool("ok").unwrap_or(true)))
 
-  // Mutation 5: shift left bust cup +180px outside torso onto arm
+  // Mutation 5: shift left bust cup clearly outside torso onto arm/background
   let l_arr = bc_base.get_array("l").unwrap_or([])
   let r_arr = bc_base.get_array("r").unwrap_or([])
   let mut bc5 = bc_base
   if l_arr.length() >= 4 {
+    let shift_x = {
+      let s = l_arr[2].as_f64().unwrap_or(90.0) * 3.2
+      if s > 320.0 { s } else { 320.0 }
+    }
     let nl = json::Json::arr([
-      json::Json::float(l_arr[0].as_f64().unwrap_or(0.0) + 180.0),
+      json::Json::float(l_arr[0].as_f64().unwrap_or(0.0) + shift_x),
       l_arr[1],
       l_arr[2],
       l_arr[3],
