@@ -6,20 +6,69 @@ fn round4(v : Double) -> Double {
   (v * 10000.0).round() / 10000.0
 }
 
+fn k2d_path_parent(path : String) -> String {
+  let mut last = -1
+  let mut i = 0
+  while i < path.length() {
+    if path.code_unit_at(i) == 47 { last = i }
+    i = i + 1
+  }
+  if last < 0 { "" } else if last == 0 { "/" } else { path.slice(0, last) }
+}
+
+fn k2d_path_stem(path : String) -> String {
+  let mut slash = -1
+  let mut i = 0
+  while i < path.length() {
+    if path.code_unit_at(i) == 47 { slash = i }
+    i = i + 1
+  }
+  let base = path.slice(slash + 1, path.length())
+  let mut dot = -1
+  i = 0
+  while i < base.length() {
+    if base.code_unit_at(i) == 46 { dot = i }
+    i = i + 1
+  }
+  if dot > 0 { base.slice(0, dot) } else { base }
+}
+
+fn k2d_strip_ext(path : String) -> String {
+  let mut slash = -1
+  let mut dot = -1
+  let mut i = 0
+  while i < path.length() {
+    let ch = path.code_unit_at(i)
+    if ch == 47 { slash = i }
+    if ch == 46 { dot = i }
+    i = i + 1
+  }
+  if dot > slash + 1 { path.slice(0, dot) } else { path }
+}
+
 fn find_orig_portrait(
   world : World,
   root : String,
+  psd_dir : String,
   char_name : String,
+  orig_override : String,
   w : Int,
   h : Int,
   layers : Map[String, codec::Image],
   order : Array[String],
 ) -> (codec::Image, String) {
-  let cands = [
-    root + "/work/" + char_name + "/" + char_name + "_rgba.png",
-    root + "/seethrough_v4/rgba/" + char_name + "_rgba.png",
-    root + "/seethrough_out/rgba/" + char_name + "_rgba.png",
-  ]
+  let cands : Array[String] = []
+  if orig_override.length() > 0 { cands.push(orig_override) }
+  if psd_dir.length() > 0 {
+    cands.push(psd_dir + "/" + char_name + "_rgba.png")
+    cands.push(psd_dir + "/clean_rgba.png")
+    cands.push(psd_dir + "/orig.png")
+  }
+  if root.length() > 0 {
+    cands.push(root + "/work/" + char_name + "/" + char_name + "_rgba.png")
+    cands.push(root + "/seethrough_v4/rgba/" + char_name + "_rgba.png")
+    cands.push(root + "/seethrough_out/rgba/" + char_name + "_rgba.png")
+  }
   let mut i = 0
   while i < cands.length() {
     let p = cands[i]
@@ -118,9 +167,37 @@ pub fn build_k2d_character(
   root : String,
   char_name : String,
 ) -> Result[Unit, String] {
-  match build_k2d_character_inner(world, root, char_name, true) {
+  match build_k2d_character_inner(world, root, char_name, root + "/psd/" + char_name + ".psd", "", "", "", root + "/models_k2d/" + char_name, true) {
     Ok(_) => Ok(())
     Err(e) => Err(e)
+  }
+}
+
+pub fn build_k2d_from_psd(
+  world : World,
+  psd_path : String,
+  out_path : String,
+  orig_path : String,
+  open_mouth_path : String,
+  build_manifest_path : String,
+  unpacked : Bool,
+  quality : Int,
+  force_lossless : Bool,
+) -> Result[(String, Int, Int), String] {
+  let char_name = k2d_path_stem(psd_path)
+  if unpacked {
+    match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, out_path, true) {
+      Ok((model_json, _)) => {
+        let nlayers = match model_json.get_array("layers") { Some(a) => a.length(); None => 0 }
+        Ok(("unpacked", 0, nlayers))
+      }
+      Err(e) => Err(e)
+    }
+  } else {
+    match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, "", false) {
+      Ok((model_json, pending)) => pack_to_k2d_file(world, char_name, model_json, pending, out_path, quality, force_lossless)
+      Err(e) => Err(e)
+    }
   }
 }
 
@@ -128,9 +205,13 @@ fn build_k2d_character_inner(
   world : World,
   root : String,
   char_name : String,
+  psd_path : String,
+  orig_override : String,
+  open_mouth_override : String,
+  build_manifest_override : String,
+  out_dir : String,
   write_pngs : Bool,
 ) -> Result[(json::Json, Array[PendingPng]), String] {
-  let psd_path = root + "/psd/" + char_name + ".psd"
   if !fs_exists(world, psd_path) {
     return Err("PSD not found: " + psd_path)
   }
@@ -142,9 +223,10 @@ fn build_k2d_character_inner(
   let h = doc.height
   let (raw_layers, order) = doc.extract_canvas_layers()
   if !raw_layers.contains("顔") && raw_layers.contains("face_complete") {
-    return build_k2d_nb3_inner(world, root, char_name, psd_path, doc, write_pngs)
+    return build_k2d_nb3_inner(world, root, char_name, psd_path, orig_override, open_mouth_override, out_dir, doc, write_pngs)
   }
-  let (orig_raw, orig_src) = find_orig_portrait(world, root, char_name, w, h, raw_layers, order)
+  let psd_dir = k2d_path_parent(psd_path)
+  let (orig_raw, orig_src) = find_orig_portrait(world, root, psd_dir, char_name, orig_override, w, h, raw_layers, order)
   let (piv_x, piv_y, rest_roll, up_deg) = compute_upright_transform(raw_layers)
 
   let up_cache : Map[String, Option[codec::Image]] = Map::new()
@@ -647,11 +729,13 @@ fn build_k2d_character_inner(
 
   let (front_clumps, _) = split_hair_lobe(front_up, 7, hx, r0, false, 1, 0.35, [], 0)
 
-  let model_dir = root + "/models_k2d/" + char_name
+  let model_dir = if out_dir.length() > 0 { out_dir } else { root + "/models_k2d/" + char_name }
   let parts_dir = model_dir + "/parts"
-  let _ = proc_exec_capture(world, ["rm", "-rf", parts_dir])
-  if !fs_mkdir_p(world, parts_dir) {
-    return Err("mkdir failed: " + parts_dir)
+  if write_pngs {
+    let _ = proc_exec_capture(world, ["rm", "-rf", parts_dir])
+    if !fs_mkdir_p(world, parts_dir) {
+      return Err("mkdir failed: " + parts_dir)
+    }
   }
 
   let st = LayerEmitState::{ parts_dir: parts_dir, w: w, h: h, lid: 0, layers: [], pending_pngs: [] }
@@ -971,9 +1055,9 @@ fn build_k2d_character_inner(
   let rigid_pins = emit_rigid_hairpins(world, st, raw_layers, order, piv_x, piv_y, up_deg, r0)
 
   let voices : Array[json::Json] = []
-  let stage_dir = root + "/stage"
+  let stage_dir = if root.length() > 0 { root + "/stage" } else { "" }
   let v_prefix = "voice_" + char_name
-  if fs_exists(world, stage_dir) {
+  if stage_dir.length() > 0 && fs_exists(world, stage_dir) {
     let names = fs_list_dir(world, stage_dir)
     let matched : Array[String] = []
     let mut ni = 0
@@ -1018,23 +1102,32 @@ fn build_k2d_character_inner(
   }
 
   let bust_cups_val = {
-    let bm_p = root + "/psd/" + char_name + ".build_manifest.json"
+    let bm_cands : Array[String] = []
+    if build_manifest_override.length() > 0 { bm_cands.push(build_manifest_override) }
+    bm_cands.push(k2d_strip_ext(psd_path) + ".build_manifest.json")
+    if root.length() > 0 { bm_cands.push(root + "/psd/" + char_name + ".build_manifest.json") }
     let mut bv = json::Json::null()
-    if fs_exists(world, bm_p) {
-      match fs_read(world, bm_p) {
-        Ok(bs) => match json::parse(bs) {
-          Ok(bm) => {
-            if bm.get_bool("bust_physics").unwrap_or(false) {
-              match bm.get("bust_cups") {
-                Some(bc) => { bv = bc }
-                None => ()
+    let mut bi = 0
+    while bi < bm_cands.length() {
+      let bm_p = bm_cands[bi]
+      if fs_exists(world, bm_p) {
+        match fs_read(world, bm_p) {
+          Ok(bs) => match json::parse(bs) {
+            Ok(bm) => {
+              if bm.get_bool("bust_physics").unwrap_or(false) {
+                match bm.get("bust_cups") {
+                  Some(bc) => { bv = bc }
+                  None => ()
+                }
               }
+              break
             }
+            Err(_) => ()
           }
           Err(_) => ()
         }
-        Err(_) => ()
       }
+      bi = bi + 1
     }
     bv
   }
@@ -1127,14 +1220,14 @@ fn build_k2d_character_inner(
   ])
   if write_pngs {
     flush_pending_pngs_parallel(world, st)
-  }
-  let txt = match json::stringify_pretty(model_json, 2) {
-    Ok(s) => s
-    Err(e) => return Err("stringify model.json: " + e.message)
-  }
-  match fs_write(world, model_dir + "/model.json", txt + "\n") {
-    Ok(_) => ()
-    Err(e) => return Err("write model.json: " + e)
+    let txt = match json::stringify_pretty(model_json, 2) {
+      Ok(s) => s
+      Err(e) => return Err("stringify model.json: " + e.message)
+    }
+    match fs_write(world, model_dir + "/model.json", txt + "\n") {
+      Ok(_) => ()
+      Err(e) => return Err("write model.json: " + e)
+    }
   }
   let eye_row = {
     let idx = eye_mid_y.to_int() - y0_f
@@ -1289,7 +1382,7 @@ pub fn build_k2d_command(
       io_println(world, "Skipping existing " + cid)
       if do_pack { fallback_pack.push(cid) }
     } else if do_pack {
-      match build_k2d_character_inner(world, root, cid, false) {
+      match build_k2d_character_inner(world, root, cid, root + "/psd/" + cid + ".psd", "", "", "", root + "/models_k2d/" + cid, false) {
         Ok((model_json, pending)) => {
           match pack_char_from_memory(world, root, cid, model_json, pending, quality, force_lossless) {
             Ok((h10, sz, nlayers)) => {

@@ -340,7 +340,7 @@ fn prep_stem(path : String) -> String {
   bs.slice(s, e).to_string()
 }
 
-pub fn cmd_prep_rgba(world : World, args : Array[String]) -> Int {
+pub fn cmd_prep(world : World, args : Array[String]) -> Int {
   let mut input_p = ""
   let mut out_rgba = ""
   let mut prev_p = ""
@@ -350,16 +350,17 @@ pub fn cmd_prep_rgba(world : World, args : Array[String]) -> Int {
   let mut i = 2
   while i < args.length() {
     let a = args[i]
-    if a == "--input" && i + 1 < args.length() { input_p = args[i + 1]; i = i + 2 }
-    else if a == "--out-rgba" && i + 1 < args.length() { out_rgba = args[i + 1]; i = i + 2 }
+    if (a == "--input" || a == "-i") && i + 1 < args.length() { input_p = args[i + 1]; i = i + 2 }
+    else if (a == "-o" || a == "--out" || a == "--out-rgba") && i + 1 < args.length() { out_rgba = args[i + 1]; i = i + 2 }
     else if a == "--preview-dark" && i + 1 < args.length() { prev_p = args[i + 1]; i = i + 2 }
-    else if a == "--audit-art" && i + 1 < args.length() { audit_art = args[i + 1]; i = i + 2 }
+    else if (a == "--vlm" || a == "--audit-art") && i + 1 < args.length() { audit_art = args[i + 1]; i = i + 2 }
     else if a == "--out-json" && i + 1 < args.length() { out_json = args[i + 1]; i = i + 2 }
     else if a == "--matte" && i + 1 < args.length() { matte_p = args[i + 1]; i = i + 2 }
+    else if !a.starts_with("-") && input_p.length() == 0 { input_p = a; i = i + 1 }
     else { i = i + 1 }
   }
   if input_p.length() == 0 || out_rgba.length() == 0 {
-    io_eprintln(world, "usage: live2d-forge prep-rgba --input <img > --out-rgba <png> [--matte <png>] [--audit-art auto|off] [--out-json <path>]")
+    io_eprintln(world, "usage: live2d-forge prep <input_img> -o <out_rgba.png> [--matte <png>] [--vlm auto|off|gemini|openai|codex] [--out-json <path>]")
     return 1
   }
   let src = match codec::read_image(world, input_p) {

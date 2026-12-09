@@ -1018,7 +1018,12 @@ fn nb3_flat_on_bg(im : codec::Image, bg_r : Double, bg_g : Double, bg_b : Double
   out
 }
 
-fn nb3_assemble_pipeline(world : World, orig_path : String, out_root : String) -> Result[Unit, String] {
+fn nb3_assemble_pipeline(
+  world : World,
+  orig_path : String,
+  out_root : String,
+  out_psd_override : String,
+) -> Result[Unit, String] {
   let s0 = out_root + "/stage0"
   let sp_dir = out_root + "/split_layers"
   let audit_dir = out_root + "/audit"
@@ -1357,7 +1362,13 @@ fn nb3_assemble_pipeline(world : World, orig_path : String, out_root : String) -
   )
 
   let char_name = nb3_stem(orig_path)
-  let psd_path = out_root + "/" + char_name + "_nb3_pro_" + anchored.length().to_string() + "layers.psd"
+  let psd_path = if out_psd_override.length() > 0 {
+    let pdir = nb3_parent_dir(out_psd_override)
+    if pdir != "." && pdir.length() > 0 { let _ = fs_mkdir_p(world, pdir) }
+    out_psd_override
+  } else {
+    out_root + "/" + char_name + "_nb3_pro_" + anchored.length().to_string() + "layers.psd"
+  }
   let lmap : Map[String, Nb3LayerItem] = Map::new()
   let mut ai = 0
   while ai < anchored.length() { lmap.set(anchored[ai].name, anchored[ai]); ai = ai + 1 }
@@ -1485,54 +1496,64 @@ fn nb3_split_csv(s : String) -> Array[String] {
   out
 }
 
-pub fn cmd_nb3_forge(world : World, args : Array[String]) -> Int {
-  if args.length() < 3 {
-    io_eprintln(world, "usage: live2d-forge nb3-forge stage0|plan|split|assemble|run --input <rgba.png> --out <dir> [--tasks t1,t2]")
-    return 1
+fn nb3_parent_dir(path : String) -> String {
+  let mut last = -1
+  let mut i = 0
+  while i < path.length() {
+    if path.code_unit_at(i) == 47 { last = i }
+    i = i + 1
   }
-  let sub = args[2]
-  let mut input_p = ""
-  let mut out_dir = ""
-  let mut tasks_csv = ""
-  let mut i = 3
-  while i < args.length() {
-    let a = args[i]
-    if a == "--input" && i + 1 < args.length() { input_p = args[i + 1]; i = i + 2 }
-    else if a == "--out" && i + 1 < args.length() { out_dir = args[i + 1]; i = i + 2 }
-    else if a == "--tasks" && i + 1 < args.length() { tasks_csv = args[i + 1]; i = i + 2 }
-    else { i = i + 1 }
+  if last <= 0 { "." } else { path.slice(0, last) }
+}
+
+pub fn run_nb3_decompose(
+  world : World,
+  input_p : String,
+  out_psd : String,
+  work_dir : String,
+  stage : String,
+  tasks_csv : String,
+) -> Int {
+  let out_dir = if work_dir.length() > 0 {
+    work_dir
+  } else if out_psd.length() > 0 {
+    let pdir = nb3_parent_dir(out_psd)
+    let stem = nb3_stem(out_psd)
+    (if pdir == "." { "." } else { pdir }) + "/." + stem + "_nb3_work"
+  } else {
+    ""
   }
   if input_p.length() == 0 || out_dir.length() == 0 {
-    io_eprintln(world, "nb3-forge requires --input <rgba.png> and --out <dir>")
+    io_eprintln(world, "decompose --backend nb3 requires <input_rgba.png> and -o <out.psd> (or --work-dir <dir>)")
     return 1
   }
   let only = nb3_split_csv(tasks_csv)
-  let res : Result[Unit, String] = if sub == "stage0" {
+  let res : Result[Unit, String] = if stage == "stage0" {
     nb3_run_stage0(world, input_p, out_dir, only)
-  } else if sub == "plan" {
+  } else if stage == "plan" {
     match nb3_build_auto_plan(world, input_p, out_dir) { Ok(_) => Ok(()); Err(e) => Err(e) }
-  } else if sub == "split" {
+  } else if stage == "split" {
     nb3_run_split_tasks(world, input_p, out_dir, only)
-  } else if sub == "assemble" {
-    nb3_assemble_pipeline(world, input_p, out_dir)
-  } else if sub == "run" {
+  } else if stage == "assemble" {
+    nb3_assemble_pipeline(world, input_p, out_dir, out_psd)
+  } else if stage == "all" || stage == "run" || stage.length() == 0 {
     match nb3_run_stage0(world, input_p, out_dir, []) {
       Err(e) => Err(e)
       Ok(_) => match nb3_build_auto_plan(world, input_p, out_dir) {
         Err(e) => Err(e)
         Ok(_) => match nb3_run_split_tasks(world, input_p, out_dir, []) {
           Err(e) => Err(e)
-          Ok(_) => nb3_assemble_pipeline(world, input_p, out_dir)
+          Ok(_) => nb3_assemble_pipeline(world, input_p, out_dir, out_psd)
         }
       }
     }
   } else {
-    Err("unknown nb3-forge subcommand: " + sub)
+    Err("unknown nb3 stage: " + stage + " (expected all|stage0|plan|split|assemble)")
   }
   match res {
     Ok(_) => 0
     Err(e) => {
-      io_eprintln(world, "nb3-forge error: " + e)
+      io_eprintln(world, "decompose (nb3) error: " + e)
       1
     }
   }

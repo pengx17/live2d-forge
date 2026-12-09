@@ -553,3 +553,130 @@ pub fn audit_localized_overlay(
     Err(e) => Err(e.message)
   }
 }
+
+fn flat_on_dark(im : codec::Image) -> codec::Image {
+  let w = im.width
+  let h = im.height
+  let out = codec::Image::new(w, h)
+  let n = w * h
+  let mut p = 0
+  while p < n {
+    let sp = p * 4
+    let a = im.data[sp + 3].to_int().to_double() / 255.0
+    out.data[sp] = codec::clamp_u8((im.data[sp].to_int().to_double() * a + 26.0 * (1.0 - a)).round().to_int())
+    out.data[sp + 1] = codec::clamp_u8((im.data[sp + 1].to_int().to_double() * a + 31.0 * (1.0 - a)).round().to_int())
+    out.data[sp + 2] = codec::clamp_u8((im.data[sp + 2].to_int().to_double() * a + 39.0 * (1.0 - a)).round().to_int())
+    out.data[sp + 3] = b'\xFF'
+    p = p + 1
+  }
+  out
+}
+
+pub fn audit_psd_composition(
+  world : World,
+  psd_path : String,
+  orig_path : String,
+  audit_dir : String,
+  provider : String,
+  effort : String,
+) -> Result[json::Json, String] {
+  let doc = match codec::read_psd_parallel(world, psd_path) {
+    Ok(v) => v
+    Err(e) => return Err("decode PSD failed (" + psd_path + "): " + e)
+  }
+  let (layers, order, _, visible_of) = doc.extract_canvas_layers_with_meta()
+  let comp = codec::Image::new(doc.width, doc.height)
+  let mut i = 0
+  while i < order.length() {
+    let nm = order[i]
+    if visible_of.get(nm).unwrap_or(true) &&
+    nm != "口腔" &&
+    nm != "上唇" &&
+    nm != "下唇" &&
+    !nm.starts_with("mouth_open_") {
+      match layers.get(nm) {
+        Some(im) => codec::alpha_over_in_place(comp, im)
+        None => ()
+      }
+    }
+    i = i + 1
+  }
+  let _ = fs_mkdir_p(world, audit_dir)
+  let sheet_p = audit_dir + "/vlm_psd_review.png"
+  let c_flat = flat_on_dark(comp)
+  let has_orig = orig_path.length() > 0 && fs_exists(world, orig_path)
+  if has_orig {
+    match codec::read_image(world, orig_path) {
+      Ok(orig_im) => {
+        let orig_sz = if orig_im.width != doc.width || orig_im.height != doc.height {
+          cv::resize_lanczos(orig_im, doc.width, doc.height)
+        } else {
+          orig_im
+        }
+        let o_flat = flat_on_dark(orig_sz)
+        let hm = codec::Image::new(doc.width, doc.height)
+        let n = doc.width * doc.height
+        let mut p = 0
+        while p < n {
+          let sp = p * 4
+          if orig_sz.data[sp + 3].to_int() > 20 {
+            let em = ((orig_sz.data[sp].to_int() - comp.data[sp].to_int()).abs() +
+              (orig_sz.data[sp + 1].to_int() - comp.data[sp + 1].to_int()).abs() +
+              (orig_sz.data[sp + 2].to_int() - comp.data[sp + 2].to_int()).abs()).to_double() / 3.0
+            let e5 = if em * 5.0 > 255.0 { 255.0 } else { em * 5.0 }
+            hm.data[sp] = codec::clamp_u8(e5.round().to_int())
+            let g5 = (e5 - 120.0) * 1.5
+            hm.data[sp + 1] = codec::clamp_u8(if g5 < 0.0 { 0 } else if g5 > 255.0 { 255 } else { g5.round().to_int() })
+            hm.data[sp + 2] = b'\x23'
+          }
+          hm.data[sp + 3] = b'\xFF'
+          p = p + 1
+        }
+        let ov = codec::Image::new(680 * 3, 680)
+        ov.blit_at(cv::resize_lanczos(o_flat, 680, 680), 0, 0)
+        ov.blit_at(cv::resize_lanczos(c_flat, 680, 680), 680, 0)
+        ov.blit_at(cv::resize_lanczos(hm, 680, 680), 1360, 0)
+        let _ = codec::write_png_fast(world, sheet_p, ov)
+      }
+      Err(_) => {
+        let _ = codec::write_png_fast(world, sheet_p, cv::resize_lanczos(c_flat, 1024, 1024))
+      }
+    }
+  } else {
+    let _ = codec::write_png_fast(world, sheet_p, cv::resize_lanczos(c_flat, 1024, 1024))
+  }
+  let prompt = if has_orig {
+    "You are an unforgiving Live2D QA inspector reviewing a decomposed PSD at rest. " +
+    "The image shows 3 panels left-to-right: (1) Original artwork, (2) Re-composited PSD layers at rest, (3) 5x amplified difference heatmap. " +
+    "Flag any z-order inversions, missing hair/cloth/limb pieces, seam lines across chest/neck/chin, face texture degradation, color shifts, or edge halos. " +
+    "Return ONLY strict JSON matching the schema. Set pass=true ONLY if scores >= 7.5 and ZERO blocker/major issues exist."
+  } else {
+    "You are an unforgiving Live2D QA inspector reviewing a re-composited multi-layer PSD at rest. " +
+    "Flag any z-order inversions, cut seams across chest/neck/chin, face artifacts, floating fragments, or edge halos. " +
+    "Return ONLY strict JSON matching the schema. Set pass=true ONLY if scores >= 7.5 and ZERO blocker/major issues exist."
+  }
+  let res = match run_vlm(world, provider, prompt, [sheet_p], art_audit_schema_str(), effort) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let mut has_bad = false
+  match res.get_array("issues") {
+    Some(arr) => {
+      let mut j = 0
+      while j < arr.length() {
+        let sev = arr[j].get_str("severity").unwrap_or("")
+        if sev == "blocker" || sev == "major" { has_bad = true }
+        j = j + 1
+      }
+    }
+    None => ()
+  }
+  let strict = res.get_bool("pass").unwrap_or(false) &&
+  res.get_f64("art_quality_score").unwrap_or(0.0) >= 7.5 &&
+  res.get_f64("riggability_score").unwrap_or(0.0) >= 7.0 &&
+  !has_bad
+  match res.set_field("strict_pass", json::Json::bool(strict)) {
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  }
+}

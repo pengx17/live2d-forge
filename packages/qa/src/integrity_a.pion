@@ -7,7 +7,17 @@ pub struct CharCfg {
   pub orig : String
   pub seethrough_dir : String
   pub seethrough_head_dir : String
+  pub build_manifest : String
   pub bust_physics : Bool
+}
+
+pub fn qa_resolve_path(world : World, root : String, p : String) -> String {
+  if p.length() == 0 { return "" }
+  if p.starts_with("/") || root.length() == 0 || root == "." || fs_exists(world, p) {
+    p
+  } else {
+    root + "/" + p
+  }
 }
 
 pub struct VerifyCtx {
@@ -45,6 +55,7 @@ pub fn load_verify_ctx(
                       orig: c.get_str("orig").unwrap_or(""),
                       seethrough_dir: c.get_str("seethrough_dir").unwrap_or(""),
                       seethrough_head_dir: c.get_str("seethrough_head_dir").unwrap_or(""),
+                      build_manifest: "",
                       bust_physics: c.get_bool("bust_physics").unwrap_or(true),
                     },
                   )
@@ -179,7 +190,7 @@ pub fn load_raw_layer(
     ctx.raw_cache.set(key, None)
     return None
   }
-  let p = ctx.root + "/" + cfg.seethrough_dir + "/" + name + ".png"
+  let p = qa_resolve_path(world, ctx.root, cfg.seethrough_dir + "/" + name + ".png")
   if !fs_exists(world, p) {
     ctx.raw_cache.set(key, None)
     return None
@@ -218,7 +229,7 @@ pub fn load_orig_image(
     Some(c) => if c.orig.length() > 0 { c.orig } else { "seethrough_v4/rgba/" + cid + "_rgba.png" }
     None => "seethrough_v4/rgba/" + cid + "_rgba.png"
   }
-  let p = ctx.root + "/" + rel
+  let p = qa_resolve_path(world, ctx.root, rel)
   if !fs_exists(world, p) {
     ctx.orig_cache.set(key, None)
     return None
@@ -261,7 +272,7 @@ pub fn preload_verify_refs(
       Some(c) => if c.orig.length() > 0 { c.orig } else { "seethrough_v4/rgba/" + cid + "_rgba.png" }
       None => "seethrough_v4/rgba/" + cid + "_rgba.png"
     }
-    let p = ctx.root + "/" + rel
+    let p = qa_resolve_path(world, ctx.root, rel)
     if fs_exists(world, p) {
       match fs_read_bytes(world, p) {
         Ok(b) => { orig_raw = b.take_imm(); has_orig = true }
@@ -279,7 +290,7 @@ pub fn preload_verify_refs(
           let rnm = raw_names[ri]
           let rk = cid + ":" + rnm + ":" + w.to_string() + "x" + h.to_string()
           if !ctx.raw_cache.contains(rk) {
-            let p = ctx.root + "/" + c.seethrough_dir + "/" + rnm + ".png"
+            let p = qa_resolve_path(world, ctx.root, c.seethrough_dir + "/" + rnm + ".png")
             if fs_exists(world, p) {
               match fs_read_bytes(world, p) {
                 Ok(b) => raw_jobs.push((rnm, b.take_imm()))
@@ -303,7 +314,7 @@ pub fn preload_verify_refs(
   match ctx.chars.get(cid) {
     Some(c) => {
       if c.seethrough_head_dir.length() > 0 && !ctx.raw_cache.contains(k_hface) {
-        let hd = ctx.root + "/" + c.seethrough_head_dir
+        let hd = qa_resolve_path(world, ctx.root, c.seethrough_head_dir)
         let meta_p = hd + "/head_crop_meta.json"
         let face_p = hd + "/face.png"
         if fs_exists(world, meta_p) && fs_exists(world, face_p) {

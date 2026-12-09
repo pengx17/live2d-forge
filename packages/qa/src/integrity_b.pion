@@ -635,7 +635,15 @@ pub fn check_bust_cups_geometry(
   }
   let mut bc_opt = bust_cups_override
   if bc_opt.is_none() {
-    let cands = [ctx.root + "/psd/" + cid + ".build_manifest.json", ctx.root + "/stage/" + cid + ".rig_manifest.json"]
+    let cands : Array[String] = []
+    match ctx.chars.get(cid) {
+      Some(c) => if c.build_manifest.length() > 0 { cands.push(c.build_manifest) }
+      None => ()
+    }
+    if ctx.root.length() > 0 {
+      cands.push(ctx.root + "/psd/" + cid + ".build_manifest.json")
+      cands.push(ctx.root + "/stage/" + cid + ".rig_manifest.json")
+    }
     let mut ci = 0
     while ci < cands.length() {
       if fs_exists(world, cands[ci]) {
@@ -1549,6 +1557,107 @@ pub fn run_layer_integrity(
   }
   checks.push(("ok", json::Json::bool(all_ok)))
   Ok(json::Json::obj(checks))
+}
+
+fn qa_path_stem(path : String) -> String {
+  let mut slash = -1
+  let mut i = 0
+  while i < path.length() {
+    if path.code_unit_at(i) == 47 { slash = i }
+    i = i + 1
+  }
+  let base = path.slice(slash + 1, path.length())
+  let mut dot = -1
+  i = 0
+  while i < base.length() {
+    if base.code_unit_at(i) == 46 { dot = i }
+    i = i + 1
+  }
+  if dot > 0 { base.slice(0, dot) } else { base }
+}
+
+fn qa_strip_ext(path : String) -> String {
+  let mut slash = -1
+  let mut dot = -1
+  let mut i = 0
+  while i < path.length() {
+    let ch = path.code_unit_at(i)
+    if ch == 47 { slash = i }
+    if ch == 46 { dot = i }
+    i = i + 1
+  }
+  if dot > slash + 1 { path.slice(0, dot) } else { path }
+}
+
+pub fn verify_psd_file(
+  world : World,
+  psd_path : String,
+  orig_path : String,
+  seethrough_dir : String,
+  bust_physics : Bool,
+  audit_dir : String,
+  out_json : String,
+) -> Int {
+  let _ = fs_mkdir_p(world, audit_dir)
+  let cid = qa_path_stem(psd_path)
+  let chars : Map[String, CharCfg] = Map::new()
+  chars.set(
+    cid,
+    CharCfg::{
+      id: cid,
+      orig: orig_path,
+      seethrough_dir: seethrough_dir,
+      seethrough_head_dir: "",
+      build_manifest: qa_strip_ext(psd_path) + ".build_manifest.json",
+      bust_physics: bust_physics,
+    },
+  )
+  let ctx = VerifyCtx::{
+    root: "",
+    audit_dir: audit_dir,
+    chars: chars,
+    orig_cache: Map::new(),
+    raw_cache: Map::new(),
+    layers_1k: Map::new(),
+    layer_bboxes: Map::new(),
+    orig_solid_cache: Map::new(),
+  }
+  let report_pairs : Array[(String, json::Json)] = []
+  let ok_rc = match run_layer_integrity(world, ctx, cid, psd_path) {
+    Ok(r) => {
+      let ok = r.get_bool("ok").unwrap_or(false)
+      let failed : Array[String] = []
+      match r.as_obj() {
+        Some(obj) => {
+          let es = obj.entries()
+          let mut ei = 0
+          while ei < es.length() {
+            let (k, v) = es[ei]
+            if k != "ok" && !v.get_bool("ok").unwrap_or(true) {
+              failed.push(k)
+            }
+            ei = ei + 1
+          }
+        }
+        None => ()
+      }
+      let status = if ok { "PASS (28/28)" } else { "FAIL [" + failed.join(", ") + "]" }
+      io_println(world, "[layer-integrity] " + cid + ": " + status)
+      report_pairs.push((cid, r))
+      if ok { 0 } else { 1 }
+    }
+    Err(e) => {
+      io_eprintln(world, "[layer-integrity] " + cid + " ERROR: " + e)
+      1
+    }
+  }
+  if out_json.length() > 0 {
+    match json::stringify_pretty(json::Json::obj(report_pairs), 2) {
+      Ok(s) => { let _ = fs_write(world, out_json, s + "\n") }
+      Err(_) => ()
+    }
+  }
+  ok_rc
 }
 
 pub fn verify_command(

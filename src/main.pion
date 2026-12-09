@@ -6,27 +6,32 @@ import "psd_pipeline"
 import "qa"
 
 fn print_usage(world : World) -> Unit {
-  io_println(world, "live2d-forge (Pion) — Zero-Python local Live2D Forge CLI")
+  io_println(world, "live2d-forge (Pion) — General-purpose single-image to Live2D (.psd / .k2d) CLI")
+  io_println(world, "")
   io_println(world, "Usage:")
-  io_println(world, "  live2d-forge status [--chars <c1...>] [--root <dir>]")
-  io_println(world, "  live2d-forge serve [port] [--dir <dir>]")
-  io_println(world, "  live2d-forge check-sync [--sync] [--root <dir>]")
-  io_println(world, "  live2d-forge prep-rgba --input <img> --out-rgba <png> [--matte <png>] [--audit-art auto|off]")
-  io_println(world, "  live2d-forge gen-art --desc <text> --out <png> [--ref <img...>]")
-  io_println(world, "  live2d-forge gen-guides --char <id> [--kinds back_hair open_mouth] [--provider auto|codex|gemini|openai]")
-  io_println(world, "  live2d-forge gen-voice --char-id <id> --label <name> [--mood stoic|warm|cheerful]")
-  io_println(world, "  live2d-forge nb3-forge stage0|plan|split|assemble|run --input <rgba.png> --out <dir> [--tasks t1,t2]")
-  io_println(world, "  live2d-forge build-psd [--char <id>] [--orig <png>] [--seethrough-dir <dir>] [--open-mouth-png <img>] [--out <psd>]")
-  io_println(world, "  live2d-forge build-k2d [--all] [--skip-existing] [--pack] [--quality <n>] [--lossless] [--root <dir>] <chars...>")
-  io_println(world, "  live2d-forge build [--chars <c1...>] [--force] [--pack] [--root <dir>]")
-  io_println(world, "  live2d-forge pack [--all] [--quality <n>] [--lossless] [--root <dir>] <chars...>")
-  io_println(world, "  live2d-forge verify --chars <c1> [c2...] [--psd <path>] [--audit-dir <dir>] [--out-json <path>]")
-  io_println(world, "  live2d-forge verify-self-test [--root <dir>]")
-  io_println(world, "  live2d-forge stage-qa [--chars <c1...>] [--root <dir>]")
-  io_println(world, "  live2d-forge critic audit-art|audit-rig|audit-overlay [options]")
-  io_println(world, "  live2d-forge deploy [--project <name>] [--branch <name>] [--dry-run] [--root <dir>]")
-  io_println(world, "  live2d-forge onboard --id <cid> --label <name> --image <img> [options]")
-  io_println(world, "  live2d-forge probe <png|jpg|webp|psd>")
+  io_println(world, "  live2d-forge prep <img> -o <rgba.png> [--matte <png>] [--vlm auto|off] [--out-json <path>]")
+  io_println(world, "  live2d-forge decompose <rgba.png> -o <out.psd> --backend nb3|seethrough [options]")
+  io_println(world, "  live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--no-pack] [--quality <n>] [--lossless]")
+  io_println(world, "  live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto|off] [--self-test] [options]")
+  io_println(world, "  live2d-forge run <img> -o <out.k2d> [--backend nb3|seethrough] [--work-dir <dir>] [--vlm auto|off]")
+  io_println(world, "  live2d-forge probe <png|jpg|webp|psd|k2d>")
+  io_println(world, "")
+  io_println(world, "Batch / Manifest mode (multi-character repositories):")
+  io_println(world, "  live2d-forge build --manifest <characters.json> [--chars <id...>] [--force] [--quality <n>]")
+  io_println(world, "  live2d-forge verify --manifest <characters.json> [--chars <id...>] [--out-json <path>]")
+  io_println(world, "")
+  io_println(world, "VLM visual review inside verify:")
+  io_println(world, "  live2d-forge verify <in.psd> --orig <rgba.png> --vlm auto|gemini|openai|codex")
+  io_println(world, "  live2d-forge verify --vlm-art <img> [--provider auto] [--out-json <path>]")
+  io_println(world, "  live2d-forge verify --vlm-rig <orig_vs_rest> --dynamic <img> --mouth <img> [--char-id <id>]")
+  io_println(world, "  live2d-forge verify --vlm-overlay <crop_dir> --char-id <id> [--rubric <json>] [--misses <jsonl>]")
+}
+
+fn read_u32_le(b : Bytes, off : Int) -> Int {
+  b[off].to_int() |
+  (b[off + 1].to_int() << 8) |
+  (b[off + 2].to_int() << 16) |
+  (b[off + 3].to_int() << 24)
 }
 
 fn cmd_probe(world : World, path : String) -> Int {
@@ -36,6 +41,40 @@ fn cmd_probe(world : World, path : String) -> Int {
       io_eprintln(world, "probe read failed: " + e)
       return 1
     }
+  }
+  if path.ends_with(".k2d") {
+    if raw.length() < 8 || raw[0] != b'K' || raw[1] != b'2' || raw[2] != b'D' {
+      io_eprintln(world, "probe: invalid .k2d header in " + path)
+      return 1
+    }
+    let meta_len = read_u32_le(raw, 4)
+    if meta_len <= 0 || 8 + meta_len > raw.length() {
+      io_eprintln(world, "probe: corrupted .k2d meta length in " + path)
+      return 1
+    }
+    let meta_str = raw.slice(8, 8 + meta_len).to_string()
+    let doc = match json::parse(meta_str) {
+      Ok(v) => v
+      Err(e) => { io_eprintln(world, "probe: invalid .k2d JSON: " + e.message); return 1 }
+    }
+    let nm = doc.get_str("name").unwrap_or("?")
+    let pipe = doc.get_str("pipeline").unwrap_or("seethrough")
+    let nlayers = match doc.get_array("layers") { Some(a) => a.length(); None => 0 }
+    let nphys = match doc.get_array("physics") { Some(a) => a.length(); None => 0 }
+    let has_mouth = match doc.get("p2lMouth") { Some(v) => !v.is_null(); None => false }
+    let mb = (raw.length().to_double() / 1048576.0 * 100.0).round() / 100.0
+    let sha10 = crypto::sha256_hex(raw).slice(0, 10)
+    let (cw, ch) = match doc.get_array("size") {
+      Some(s) => if s.length() >= 2 { (s[0].as_i64().unwrap_or(0L).to_int(), s[1].as_i64().unwrap_or(0L).to_int()) } else { (0, 0) }
+      None => (0, 0)
+    }
+    io_println(
+      world,
+      "K2D " + nm + " (" + cw.to_string() + "x" + ch.to_string() + ") pipeline=" + pipe +
+      " layers=" + nlayers.to_string() + " physics=" + nphys.to_string() +
+      " p2lMouth=" + has_mouth.to_string() + " size=" + mb.to_string() + "MB sha=" + sha10,
+    )
+    return 0
   }
   if path.ends_with(".psd") {
     match codec::decode_psd(raw) {
@@ -96,115 +135,93 @@ fn cmd_probe(world : World, path : String) -> Int {
   }
 }
 
-fn resolve_rel_path(root : String, p : String) -> String {
-  if p.length() == 0 || p.starts_with("/") || root == "." || root.length() == 0 {
-    p
-  } else {
-    root + "/" + p
-  }
-}
-
-fn cmd_build_psd(world : World, args : Array[String]) -> Int {
-  let mut root = "."
-  let mut char_id = ""
-  let mut orig_png = ""
-  let mut st_dir = ""
+fn cmd_decompose(world : World, args : Array[String]) -> Int {
+  let mut backend = "nb3"
+  let mut input_p = ""
   let mut out_psd = ""
+  let mut work_dir = ""
+  let mut stage = "all"
+  let mut tasks_csv = ""
+  let mut st_dir = ""
+  let mut st_head : Option[String] = None
   let mut open_mouth = ""
-  let mut studio_parts : Option[String] = None
   let mut bh_clean : Option[String] = None
   let mut bc_clean : Option[String] = None
-  let mut st_head : Option[String] = None
+  let mut studio_parts : Option[String] = None
   let mut tail_png : Option[String] = None
   let mut single_hw = false
   let mut bust_phys = true
+  let mut manifest_p = ""
+  let mut char_id = ""
   let mut i = 2
   while i < args.length() {
     let a = args[i]
-    if a == "--root" && i + 1 < args.length() {
-      root = args[i + 1]; i = i + 2
-    } else if a == "--char" && i + 1 < args.length() {
-      char_id = args[i + 1]; i = i + 2
-    } else if a == "--orig" && i + 1 < args.length() {
-      orig_png = args[i + 1]; i = i + 2
-    } else if a == "--seethrough-dir" && i + 1 < args.length() {
-      st_dir = args[i + 1]; i = i + 2
-    } else if a == "--seethrough-head-dir" && i + 1 < args.length() {
-      st_head = Some(args[i + 1]); i = i + 2
-    } else if a == "--open-mouth-png" && i + 1 < args.length() {
-      open_mouth = args[i + 1]; i = i + 2
-    } else if a == "--back-hair-clean" && i + 1 < args.length() {
-      bh_clean = Some(args[i + 1]); i = i + 2
-    } else if a == "--back-cape-clean" && i + 1 < args.length() {
-      bc_clean = Some(args[i + 1]); i = i + 2
-    } else if a == "--studio-parts-dir" && i + 1 < args.length() {
-      studio_parts = Some(args[i + 1]); i = i + 2
-    } else if a == "--tail-png" && i + 1 < args.length() {
-      tail_png = Some(args[i + 1]); i = i + 2
-    } else if a == "--out" && i + 1 < args.length() {
-      out_psd = args[i + 1]; i = i + 2
-    } else if a == "--single-headwear" {
-      single_hw = true; i = i + 1
-    } else if a == "--no-bust-physics" {
-      bust_phys = false; i = i + 1
-    } else {
-      i = i + 1
-    }
+    if (a == "--backend" || a == "--pipeline") && i + 1 < args.length() { backend = args[i + 1]; i = i + 2 }
+    else if (a == "-i" || a == "--input" || a == "--orig") && i + 1 < args.length() { input_p = args[i + 1]; i = i + 2 }
+    else if (a == "-o" || a == "--out") && i + 1 < args.length() { out_psd = args[i + 1]; i = i + 2 }
+    else if a == "--work-dir" && i + 1 < args.length() { work_dir = args[i + 1]; i = i + 2 }
+    else if a == "--stage" && i + 1 < args.length() { stage = args[i + 1]; i = i + 2 }
+    else if a == "--tasks" && i + 1 < args.length() { tasks_csv = args[i + 1]; i = i + 2 }
+    else if a == "--seethrough-dir" && i + 1 < args.length() { st_dir = args[i + 1]; i = i + 2 }
+    else if a == "--seethrough-head-dir" && i + 1 < args.length() { st_head = Some(args[i + 1]); i = i + 2 }
+    else if (a == "--open-mouth" || a == "--open-mouth-png") && i + 1 < args.length() { open_mouth = args[i + 1]; i = i + 2 }
+    else if a == "--back-hair-clean" && i + 1 < args.length() { bh_clean = Some(args[i + 1]); i = i + 2 }
+    else if a == "--back-cape-clean" && i + 1 < args.length() { bc_clean = Some(args[i + 1]); i = i + 2 }
+    else if a == "--studio-parts-dir" && i + 1 < args.length() { studio_parts = Some(args[i + 1]); i = i + 2 }
+    else if (a == "--tail" || a == "--tail-png") && i + 1 < args.length() { tail_png = Some(args[i + 1]); i = i + 2 }
+    else if a == "--single-headwear" { single_hw = true; i = i + 1 }
+    else if a == "--no-bust-physics" { bust_phys = false; i = i + 1 }
+    else if a == "--manifest" && i + 1 < args.length() { manifest_p = args[i + 1]; i = i + 2 }
+    else if a == "--char" && i + 1 < args.length() { char_id = args[i + 1]; i = i + 2 }
+    else if !a.starts_with("-") && input_p.length() == 0 { input_p = a; i = i + 1 }
+    else { i = i + 1 }
   }
-  if char_id.length() > 0 {
-    let reg_p = resolve_rel_path(root, "characters.json")
-    let raw = match fs_read(world, reg_p) {
-      Ok(s) => s
-      Err(e) => { io_eprintln(world, "failed to read " + reg_p + ": " + e); return 1 }
-    }
-    let doc = match json::parse(raw) {
+  if backend == "nb3" {
+    return run_nb3_decompose(world, input_p, out_psd, work_dir, stage, tasks_csv)
+  }
+  if backend != "seethrough" {
+    io_eprintln(world, "unknown backend: " + backend + " (expected nb3 or seethrough)")
+    return 1
+  }
+  if manifest_p.length() > 0 && char_id.length() > 0 {
+    let root = run_parent_dir(manifest_p)
+    let chars = match load_manifest_chars(world, manifest_p, [char_id]) {
       Ok(v) => v
-      Err(_) => { io_eprintln(world, "invalid JSON in " + reg_p); return 1 }
+      Err(e) => { io_eprintln(world, e); return 1 }
     }
-    let mut found = false
-    match doc.get("characters") {
-      Some(json::Json::Array(arr)) => {
-        let mut ci = 0
-        while ci < arr.length() {
-          let c = arr[ci]
-          if c.get_str("id").unwrap_or("") == char_id {
-            found = true
-            if orig_png.length() == 0 { orig_png = resolve_rel_path(root, c.get_str("orig").unwrap_or("")) }
-            if st_dir.length() == 0 { st_dir = resolve_rel_path(root, c.get_str("seethrough_dir").unwrap_or("")) }
-            if open_mouth.length() == 0 { open_mouth = resolve_rel_path(root, c.get_str("open_mouth_png").unwrap_or("")) }
-            if out_psd.length() == 0 { out_psd = resolve_rel_path(root, "psd/" + char_id + ".psd") }
-            if st_head.is_none() {
-              match c.get_str("seethrough_head_dir") { Some(s) => if s.length() > 0 { st_head = Some(resolve_rel_path(root, s)) }; None => () }
-            }
-            if bh_clean.is_none() {
-              match c.get_str("back_hair_clean_png") { Some(s) => if s.length() > 0 { bh_clean = Some(resolve_rel_path(root, s)) }; None => () }
-            }
-            if bc_clean.is_none() {
-              match c.get_str("back_cape_clean_png") { Some(s) => if s.length() > 0 { bc_clean = Some(resolve_rel_path(root, s)) }; None => () }
-            }
-            if studio_parts.is_none() {
-              match c.get_str("studio_parts_dir") { Some(s) => if s.length() > 0 { studio_parts = Some(resolve_rel_path(root, s)) }; None => () }
-            }
-            if tail_png.is_none() {
-              match c.get_str("tail_png") { Some(s) => if s.length() > 0 { tail_png = Some(resolve_rel_path(root, s)) }; None => () }
-            }
-            if !single_hw && c.get_bool("single_headwear").unwrap_or(false) { single_hw = true }
-            if c.get_bool("bust_physics").unwrap_or(true) == false { bust_phys = false }
-            break
-          }
-          ci = ci + 1
-        }
-      }
-      _ => ()
-    }
-    if !found {
-      io_eprintln(world, "character not found in characters.json: " + char_id)
+    if chars.length() == 0 {
+      io_eprintln(world, "character not found in " + manifest_p + ": " + char_id)
       return 1
     }
+    let cfg0 = manifest_build_cfg(root, chars[0])
+    let cfg = psd_pipeline::BuildConfig::{
+      seethrough_dir: if st_dir.length() > 0 { st_dir } else { cfg0.seethrough_dir },
+      orig_png: if input_p.length() > 0 { input_p } else { cfg0.orig_png },
+      out_psd: if out_psd.length() > 0 { out_psd } else { cfg0.out_psd },
+      open_mouth_png: if open_mouth.length() > 0 { open_mouth } else { cfg0.open_mouth_png },
+      studio_parts_dir: if studio_parts.is_some() { studio_parts } else { cfg0.studio_parts_dir },
+      back_hair_clean_png: if bh_clean.is_some() { bh_clean } else { cfg0.back_hair_clean_png },
+      back_cape_clean_png: if bc_clean.is_some() { bc_clean } else { cfg0.back_cape_clean_png },
+      seethrough_head_dir: if st_head.is_some() { st_head } else { cfg0.seethrough_head_dir },
+      tail_png: if tail_png.is_some() { tail_png } else { cfg0.tail_png },
+      single_headwear: single_hw || cfg0.single_headwear,
+      bust_physics: bust_phys && cfg0.bust_physics,
+    }
+    return match psd_pipeline::assemble_studio_psd(world, cfg) {
+      Ok(msg) => { io_println(world, msg); 0 }
+      Err(e) => { io_eprintln(world, "decompose (seethrough) error: " + e); 1 }
+    }
+  }
+  if input_p.length() == 0 || out_psd.length() == 0 || st_dir.length() == 0 {
+    io_eprintln(
+      world,
+      "usage: live2d-forge decompose <rgba.png> -o <out.psd> --backend seethrough --seethrough-dir <dir> [--open-mouth <img>] [--back-hair-clean <img>]",
+    )
+    return 1
   }
   let cfg = psd_pipeline::BuildConfig::{
     seethrough_dir: st_dir,
-    orig_png: orig_png,
+    orig_png: input_p,
     out_psd: out_psd,
     open_mouth_png: open_mouth,
     studio_parts_dir: studio_parts,
@@ -216,72 +233,88 @@ fn cmd_build_psd(world : World, args : Array[String]) -> Int {
     bust_physics: bust_phys,
   }
   match psd_pipeline::assemble_studio_psd(world, cfg) {
-    Ok(msg) => {
-      io_println(world, msg)
+    Ok(msg) => { io_println(world, msg); 0 }
+    Err(e) => { io_eprintln(world, "decompose (seethrough) error: " + e); 1 }
+  }
+}
+
+fn cmd_build(world : World, args : Array[String]) -> Int {
+  let mut psd_path = ""
+  let mut out_path = ""
+  let mut orig_path = ""
+  let mut open_mouth = ""
+  let mut build_manifest = ""
+  let mut manifest_p = ""
+  let mut force = false
+  let mut unpacked = false
+  let mut quality = 94
+  let mut lossless = false
+  let chars : Array[String] = []
+  let mut i = 2
+  while i < args.length() {
+    let a = args[i]
+    if (a == "-o" || a == "--out") && i + 1 < args.length() { out_path = args[i + 1]; i = i + 2 }
+    else if a == "--orig" && i + 1 < args.length() { orig_path = args[i + 1]; i = i + 2 }
+    else if (a == "--open-mouth" || a == "--open-mouth-png") && i + 1 < args.length() { open_mouth = args[i + 1]; i = i + 2 }
+    else if a == "--build-manifest" && i + 1 < args.length() { build_manifest = args[i + 1]; i = i + 2 }
+    else if a == "--manifest" && i + 1 < args.length() { manifest_p = args[i + 1]; i = i + 2 }
+    else if a == "--force" { force = true; i = i + 1 }
+    else if a == "--no-pack" { unpacked = true; i = i + 1 }
+    else if a == "--lossless" { lossless = true; i = i + 1 }
+    else if a == "--quality" && i + 1 < args.length() { quality = args[i + 1].to_int().unwrap_or(94); i = i + 2 }
+    else if a == "--chars" {
+      i = i + 1
+      while i < args.length() && !args[i].starts_with("-") { chars.push(args[i]); i = i + 1 }
+    } else if a == "--all" {
+      i = i + 1
+    } else if !a.starts_with("-") {
+      if psd_path.length() == 0 && a.ends_with(".psd") {
+        psd_path = a
+      } else {
+        chars.push(a)
+      }
+      i = i + 1
+    } else {
+      i = i + 1
+    }
+  }
+  if manifest_p.length() > 0 {
+    return cmd_build_manifest(world, manifest_p, chars, force, !unpacked, quality, lossless)
+  }
+  if psd_path.length() == 0 {
+    io_eprintln(
+      world,
+      "usage: live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--no-pack] [--quality <n>] [--lossless]\n" +
+      "   or: live2d-forge build --manifest <characters.json> [--chars <id...>] [--force]",
+    )
+    return 1
+  }
+  if out_path.length() == 0 {
+    let base = if psd_path.ends_with(".psd") { psd_path.slice(0, psd_path.length() - 4) } else { psd_path }
+    out_path = if unpacked { base + "_k2d" } else { base + ".k2d" }
+  }
+  match k2d::build_k2d_from_psd(world, psd_path, out_path, orig_path, open_mouth, build_manifest, unpacked, quality, lossless) {
+    Ok((h10, sz, nlayers)) => {
+      if unpacked {
+        io_println(world, "Built unpacked model -> " + out_path + " (" + nlayers.to_string() + " layers)")
+      } else {
+        let mb = (sz.to_double() / 1048576.0 * 100.0).round() / 100.0
+        io_println(
+          world,
+          "Packed " + out_path + " (" + mb.to_string() + " MB, " +
+          nlayers.to_string() + " layers, sha=" + h10 + ")",
+        )
+      }
       0
     }
     Err(e) => {
-      io_eprintln(world, "build-psd error: " + e)
+      io_eprintln(world, "build error: " + e)
       1
     }
   }
 }
 
-fn cmd_critic(world : World, args : Array[String]) -> Int {
-  if args.length() < 3 {
-    io_eprintln(world, "usage: live2d-forge critic audit-art|audit-rig|audit-overlay ...")
-    return 1
-  }
-  let sub = args[2]
-  let mut provider = "auto"
-  let mut effort = "medium"
-  let mut out_json = ""
-  let mut image_p = ""
-  let mut char_id = ""
-  let mut orig_vs_rest = ""
-  let mut dynamic_stress = ""
-  let mut mouth_prog = ""
-  let mut crop_dir = ""
-  let mut rubric_p = "qa_bank/qa_rubric.json"
-  let mut misses_p = "qa_bank/misses.jsonl"
-  let mut i = 3
-  while i < args.length() {
-    let a = args[i]
-    if a == "--provider" && i + 1 < args.length() {
-      provider = args[i + 1]; i = i + 2
-    } else if a == "--effort" && i + 1 < args.length() {
-      effort = args[i + 1]; i = i + 2
-    } else if a == "--out-json" && i + 1 < args.length() {
-      out_json = args[i + 1]; i = i + 2
-    } else if a == "--image" && i + 1 < args.length() {
-      image_p = args[i + 1]; i = i + 2
-    } else if a == "--char-id" && i + 1 < args.length() {
-      char_id = args[i + 1]; i = i + 2
-    } else if a == "--orig-vs-rest" && i + 1 < args.length() {
-      orig_vs_rest = args[i + 1]; i = i + 2
-    } else if a == "--dynamic-stress" && i + 1 < args.length() {
-      dynamic_stress = args[i + 1]; i = i + 2
-    } else if a == "--mouth-progression" && i + 1 < args.length() {
-      mouth_prog = args[i + 1]; i = i + 2
-    } else if a == "--crop-dir" && i + 1 < args.length() {
-      crop_dir = args[i + 1]; i = i + 2
-    } else if a == "--rubric" && i + 1 < args.length() {
-      rubric_p = args[i + 1]; i = i + 2
-    } else if a == "--misses" && i + 1 < args.length() {
-      misses_p = args[i + 1]; i = i + 2
-    } else {
-      i = i + 1
-    }
-  }
-  let res = if sub == "audit-art" {
-    qa::audit_input_artwork(world, image_p, provider, effort)
-  } else if sub == "audit-rig" {
-    qa::audit_live_rig(world, char_id, orig_vs_rest, dynamic_stress, mouth_prog, provider, effort)
-  } else if sub == "audit-overlay" {
-    qa::audit_localized_overlay(world, char_id, crop_dir, rubric_p, misses_p, provider, effort)
-  } else {
-    Err("unknown critic subcommand: " + sub)
-  }
+fn emit_vlm_result(world : World, res : Result[json::Json, String], out_json : String) -> Int {
   match res {
     Ok(doc) => {
       let txt = json::stringify_pretty(doc, 2).unwrap_or("{}")
@@ -292,10 +325,122 @@ fn cmd_critic(world : World, args : Array[String]) -> Int {
       if doc.get_bool("strict_pass").unwrap_or(false) { 0 } else { 2 }
     }
     Err(e) => {
-      io_eprintln(world, "critic error: " + e)
+      io_eprintln(world, "verify (vlm) error: " + e)
       1
     }
   }
+}
+
+fn cmd_verify(world : World, args : Array[String]) -> Int {
+  let mut psd_path = ""
+  let mut orig_path = ""
+  let mut seethrough_dir = ""
+  let mut bust_phys = true
+  let mut manifest_p = ""
+  let mut root = "."
+  let mut audit_dir = "/tmp/live2d_forge_audit"
+  let mut out_json = ""
+  let mut self_test = false
+  let mut vlm_mode = "off"
+  let mut vlm_art = ""
+  let mut vlm_rig = ""
+  let mut vlm_overlay = ""
+  let mut dynamic_stress = ""
+  let mut mouth_prog = ""
+  let mut char_id = ""
+  let mut effort = "medium"
+  let mut rubric_p = "qa_bank/qa_rubric.json"
+  let mut misses_p = "qa_bank/misses.jsonl"
+  let chars : Array[String] = []
+  let mut i = 2
+  while i < args.length() {
+    let a = args[i]
+    if a == "--self-test" { self_test = true; i = i + 1 }
+    else if a == "--orig" && i + 1 < args.length() { orig_path = args[i + 1]; i = i + 2 }
+    else if a == "--seethrough-dir" && i + 1 < args.length() { seethrough_dir = args[i + 1]; i = i + 2 }
+    else if a == "--no-bust-physics" { bust_phys = false; i = i + 1 }
+    else if a == "--manifest" && i + 1 < args.length() { manifest_p = args[i + 1]; i = i + 2 }
+    else if a == "--root" && i + 1 < args.length() { root = args[i + 1]; i = i + 2 }
+    else if a == "--audit-dir" && i + 1 < args.length() { audit_dir = args[i + 1]; i = i + 2 }
+    else if a == "--out-json" && i + 1 < args.length() { out_json = args[i + 1]; i = i + 2 }
+    else if (a == "--vlm" || a == "--provider") && i + 1 < args.length() { vlm_mode = args[i + 1]; i = i + 2 }
+    else if a == "--vlm-art" && i + 1 < args.length() { vlm_art = args[i + 1]; i = i + 2 }
+    else if (a == "--vlm-rig" || a == "--orig-vs-rest") && i + 1 < args.length() { vlm_rig = args[i + 1]; i = i + 2 }
+    else if (a == "--vlm-overlay" || a == "--crop-dir") && i + 1 < args.length() { vlm_overlay = args[i + 1]; i = i + 2 }
+    else if (a == "--dynamic" || a == "--dynamic-stress") && i + 1 < args.length() { dynamic_stress = args[i + 1]; i = i + 2 }
+    else if (a == "--mouth" || a == "--mouth-progression") && i + 1 < args.length() { mouth_prog = args[i + 1]; i = i + 2 }
+    else if a == "--char-id" && i + 1 < args.length() { char_id = args[i + 1]; i = i + 2 }
+    else if a == "--effort" && i + 1 < args.length() { effort = args[i + 1]; i = i + 2 }
+    else if a == "--rubric" && i + 1 < args.length() { rubric_p = args[i + 1]; i = i + 2 }
+    else if a == "--misses" && i + 1 < args.length() { misses_p = args[i + 1]; i = i + 2 }
+    else if a == "--psd" && i + 1 < args.length() { psd_path = args[i + 1]; i = i + 2 }
+    else if a == "--chars" {
+      i = i + 1
+      while i < args.length() && !args[i].starts_with("-") { chars.push(args[i]); i = i + 1 }
+    } else if !a.starts_with("-") {
+      if psd_path.length() == 0 && a.ends_with(".psd") {
+        psd_path = a
+      } else {
+        chars.push(a)
+      }
+      i = i + 1
+    } else {
+      i = i + 1
+    }
+  }
+  if self_test {
+    let st_root = if manifest_p.length() > 0 { run_parent_dir(manifest_p) } else { root }
+    return qa::run_mutation_self_test(world, st_root)
+  }
+  let prov = if vlm_mode == "off" { "auto" } else { vlm_mode }
+  if vlm_art.length() > 0 {
+    return emit_vlm_result(world, qa::audit_input_artwork(world, vlm_art, prov, effort), out_json)
+  }
+  if vlm_rig.length() > 0 {
+    return emit_vlm_result(world, qa::audit_live_rig(world, char_id, vlm_rig, dynamic_stress, mouth_prog, prov, effort), out_json)
+  }
+  if vlm_overlay.length() > 0 {
+    return emit_vlm_result(world, qa::audit_localized_overlay(world, char_id, vlm_overlay, rubric_p, misses_p, prov, effort), out_json)
+  }
+  if manifest_p.length() > 0 {
+    let mroot = run_parent_dir(manifest_p)
+    let target_chars = if chars.length() > 0 {
+      chars
+    } else {
+      match load_manifest_chars(world, manifest_p, []) {
+        Ok(arr) => {
+          let ids : Array[String] = []
+          let mut ci = 0
+          while ci < arr.length() {
+            if arr[ci].get_str("pipeline").unwrap_or("seethrough") != "nb3" {
+              let id = arr[ci].get_str("id").unwrap_or("")
+              if id.length() > 0 { ids.push(id) }
+            }
+            ci = ci + 1
+          }
+          ids
+        }
+        Err(e) => { io_eprintln(world, e); return 1 }
+      }
+    }
+    return qa::verify_command(world, mroot, target_chars, psd_path, audit_dir, out_json)
+  }
+  if psd_path.length() == 0 {
+    io_eprintln(
+      world,
+      "usage: live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto|off] [--out-json <path>]\n" +
+      "   or: live2d-forge verify --self-test | --manifest <characters.json> [--chars <id...>]\n" +
+      "   or: live2d-forge verify --vlm-art <img> | --vlm-rig <sheet> --dynamic <img> --mouth <img> | --vlm-overlay <dir>",
+    )
+    return 1
+  }
+  let rc = qa::verify_psd_file(world, psd_path, orig_path, seethrough_dir, bust_phys, audit_dir, out_json)
+  if vlm_mode != "off" {
+    let vlm_rc = emit_vlm_result(world, qa::audit_psd_composition(world, psd_path, orig_path, audit_dir, vlm_mode, effort), "")
+    if rc != 0 { return rc }
+    return vlm_rc
+  }
+  rc
 }
 
 pub fn main(world : World) -> Int {
@@ -309,233 +454,24 @@ pub fn main(world : World) -> Int {
     print_usage(world)
     return 0
   }
-  if cmd == "status" {
-    let mut root = "."
-    let chars : Array[String] = []
-    let mut i = 2
-    while i < args.length() {
-      if args[i] == "--root" && i + 1 < args.length() { root = args[i + 1]; i = i + 2 }
-      else if args[i] == "--chars" {
-        i = i + 1
-        while i < args.length() && !args[i].starts_with("--") { chars.push(args[i]); i = i + 1 }
-      } else { chars.push(args[i]); i = i + 1 }
-    }
-    return cmd_status(world, root, chars)
+  if cmd == "prep" {
+    return cmd_prep(world, args)
   }
-  if cmd == "prep-rgba" {
-    return cmd_prep_rgba(world, args)
-  }
-  if cmd == "gen-art" {
-    return cmd_gen_art(world, args)
-  }
-  if cmd == "gen-guides" {
-    return cmd_gen_guides(world, args)
-  }
-  if cmd == "gen-voice" {
-    return cmd_gen_voice(world, args)
+  if cmd == "decompose" {
+    return cmd_decompose(world, args)
   }
   if cmd == "build" {
-    let mut root = "."
-    let mut force = false
-    let mut do_pack = false
-    let chars : Array[String] = []
-    let mut i = 2
-    while i < args.length() {
-      if args[i] == "--root" && i + 1 < args.length() { root = args[i + 1]; i = i + 2 }
-      else if args[i] == "--force" { force = true; i = i + 1 }
-      else if args[i] == "--pack" { do_pack = true; i = i + 1 }
-      else if args[i] == "--chars" {
-        i = i + 1
-        while i < args.length() && !args[i].starts_with("--") { chars.push(args[i]); i = i + 1 }
-      } else { chars.push(args[i]); i = i + 1 }
-    }
-    return cmd_build_all(world, root, chars, force, do_pack)
-  }
-  if cmd == "stage-qa" {
-    let mut root = "."
-    let chars : Array[String] = []
-    let mut i = 2
-    while i < args.length() {
-      if args[i] == "--root" && i + 1 < args.length() { root = args[i + 1]; i = i + 2 }
-      else if args[i] == "--chars" {
-        i = i + 1
-        while i < args.length() && !args[i].starts_with("--") { chars.push(args[i]); i = i + 1 }
-      } else { chars.push(args[i]); i = i + 1 }
-    }
-    return cmd_stage_qa(world, root, chars)
-  }
-  if cmd == "deploy" {
-    return cmd_deploy(world, args)
-  }
-  if cmd == "onboard" {
-    return cmd_onboard(world, args)
-  }
-  if cmd == "serve" {
-    let mut port = match env_get(world, "PORT") {
-      Some(s) => s.to_int().unwrap_or(8798)
-      None => 8798
-    }
-    let mut dir = "stage"
-    let mut i = 2
-    while i < args.length() {
-      let a = args[i]
-      if a == "--dir" && i + 1 < args.length() {
-        dir = args[i + 1]
-        i = i + 2
-      } else {
-        match a.to_int() {
-          Some(p) => port = p
-          None => ()
-        }
-        i = i + 1
-      }
-    }
-    return serve_static(world, dir, port)
-  }
-  if cmd == "check-sync" {
-    let mut sync_mode = false
-    let mut root = "."
-    let mut i = 2
-    while i < args.length() {
-      if args[i] == "--sync" {
-        sync_mode = true
-        i = i + 1
-      } else if args[i] == "--root" && i + 1 < args.length() {
-        root = args[i + 1]
-        i = i + 2
-      } else {
-        i = i + 1
-      }
-    }
-    return check_stage_sync(world, root, sync_mode)
-  }
-  if cmd == "build-psd" {
-    return cmd_build_psd(world, args)
-  }
-  if cmd == "build-k2d" {
-    let mut all = false
-    let mut skip_existing = false
-    let mut do_pack = false
-    let mut quality = 94
-    let mut lossless = false
-    let mut root = "."
-    let chars : Array[String] = []
-    let mut i = 2
-    while i < args.length() {
-      let a = args[i]
-      if a == "--all" {
-        all = true; i = i + 1
-      } else if a == "--skip-existing" {
-        skip_existing = true; i = i + 1
-      } else if a == "--pack" {
-        do_pack = true; i = i + 1
-      } else if a == "--lossless" {
-        lossless = true; i = i + 1
-      } else if a == "--quality" && i + 1 < args.length() {
-        quality = args[i + 1].to_int().unwrap_or(94); i = i + 2
-      } else if a == "--root" && i + 1 < args.length() {
-        root = args[i + 1]; i = i + 2
-      } else {
-        chars.push(a); i = i + 1
-      }
-    }
-    match k2d::build_k2d_command(world, root, chars, all, skip_existing, do_pack, quality, lossless) {
-      Ok(_) => return 0
-      Err(e) => {
-        io_eprintln(world, "build-k2d error: " + e)
-        return 1
-      }
-    }
-  }
-  if cmd == "pack" {
-    let mut all = false
-    let mut quality = 94
-    let mut lossless = false
-    let mut root = "."
-    let chars : Array[String] = []
-    let mut i = 2
-    while i < args.length() {
-      let a = args[i]
-      if a == "--all" {
-        all = true
-        i = i + 1
-      } else if a == "--lossless" {
-        lossless = true
-        i = i + 1
-      } else if a == "--quality" && i + 1 < args.length() {
-        quality = args[i + 1].to_int().unwrap_or(94)
-        i = i + 2
-      } else if a == "--root" && i + 1 < args.length() {
-        root = args[i + 1]
-        i = i + 2
-      } else {
-        chars.push(a)
-        i = i + 1
-      }
-    }
-    match k2d::pack_command(world, root, chars, all, quality, lossless) {
-      Ok(_) => return 0
-      Err(e) => {
-        io_eprintln(world, "pack error: " + e)
-        return 1
-      }
-    }
+    return cmd_build(world, args)
   }
   if cmd == "verify" {
-    let mut root = "."
-    let mut psd_ov = ""
-    let mut audit_dir = "/tmp/gate_audit"
-    let mut out_json = "/tmp/gate_audit/layer_integrity_report.json"
-    let chars : Array[String] = []
-    let mut i = 2
-    while i < args.length() {
-      let a = args[i]
-      if a == "--chars" {
-        i = i + 1
-        while i < args.length() && !args[i].starts_with("--") {
-          chars.push(args[i])
-          i = i + 1
-        }
-      } else if a == "--psd" && i + 1 < args.length() {
-        psd_ov = args[i + 1]; i = i + 2
-      } else if a == "--audit-dir" && i + 1 < args.length() {
-        audit_dir = args[i + 1]; i = i + 2
-      } else if a == "--out-json" && i + 1 < args.length() {
-        out_json = args[i + 1]; i = i + 2
-      } else if a == "--root" && i + 1 < args.length() {
-        root = args[i + 1]; i = i + 2
-      } else {
-        chars.push(a)
-        i = i + 1
-      }
-    }
-    if chars.length() == 0 {
-      io_eprintln(world, "usage: live2d-forge verify --chars <c1> [c2...]")
-      return 1
-    }
-    return qa::verify_command(world, root, chars, psd_ov, audit_dir, out_json)
+    return cmd_verify(world, args)
   }
-  if cmd == "verify-self-test" {
-    let mut root = "."
-    let mut i = 2
-    while i < args.length() {
-      if args[i] == "--root" && i + 1 < args.length() {
-        root = args[i + 1]; i = i + 2
-      } else {
-        i = i + 1
-      }
-    }
-    return qa::run_mutation_self_test(world, root)
-  }
-  if cmd == "nb3-forge" {
-    return cmd_nb3_forge(world, args)
-  }
-  if cmd == "critic" {
-    return cmd_critic(world, args)
+  if cmd == "run" {
+    return cmd_run(world, args)
   }
   if cmd == "probe" {
     if args.length() < 3 {
-      io_eprintln(world, "usage: live2d-forge probe <file>")
+      io_eprintln(world, "usage: live2d-forge probe <png|jpg|webp|psd|k2d>")
       return 1
     }
     return cmd_probe(world, args[2])

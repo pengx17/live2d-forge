@@ -689,7 +689,9 @@ fn synth_open_mouth_from_closed(
 fn find_orig_portrait_nb3(
   world : World,
   root : String,
+  psd_dir : String,
   char_name : String,
+  orig_override : String,
   w : Int,
   h : Int,
   layers : Map[String, codec::Image],
@@ -697,12 +699,19 @@ fn find_orig_portrait_nb3(
   visible : Map[String, Bool],
 ) -> (codec::Image, String) {
   let base_name = strip_nb3_suffix(char_name)
-  let cands = [
-    root + "/work/" + char_name + "/" + char_name + "_rgba.png",
-    root + "/work/" + base_name + "/" + base_name + "_rgba.png",
-    root + "/seethrough_v4/rgba/" + base_name + "_rgba.png",
-    root + "/seethrough_out/rgba/" + base_name + "_rgba.png",
-  ]
+  let cands : Array[String] = []
+  if orig_override.length() > 0 { cands.push(orig_override) }
+  if psd_dir.length() > 0 {
+    cands.push(psd_dir + "/" + char_name + "_rgba.png")
+    cands.push(psd_dir + "/clean_rgba.png")
+    cands.push(psd_dir + "/orig.png")
+  }
+  if root.length() > 0 {
+    cands.push(root + "/work/" + char_name + "/" + char_name + "_rgba.png")
+    cands.push(root + "/work/" + base_name + "/" + base_name + "_rgba.png")
+    cands.push(root + "/seethrough_v4/rgba/" + base_name + "_rgba.png")
+    cands.push(root + "/seethrough_out/rgba/" + base_name + "_rgba.png")
+  }
   let mut i = 0
   while i < cands.length() {
     let p = cands[i]
@@ -739,21 +748,31 @@ fn find_orig_portrait_nb3(
 fn find_open_mouth_guide_nb3(
   world : World,
   root : String,
+  psd_dir : String,
   char_name : String,
+  open_mouth_override : String,
   w : Int,
   h : Int,
 ) -> Option[codec::Image] {
   let base_name = strip_nb3_suffix(char_name)
-  let cands = [
-    root + "/assets/guides/" + char_name + "_open_mouth.jpg",
-    root + "/assets/guides/" + char_name + "_open_mouth.png",
-    root + "/assets/guides/" + base_name + "_open_mouth.jpg",
-    root + "/assets/guides/" + base_name + "_open_mouth.png",
-    root + "/work/" + char_name + "/open_mouth.png",
-    root + "/work/" + char_name + "/open_mouth.jpg",
-    root + "/work/" + base_name + "/open_mouth.png",
-    root + "/work/" + base_name + "/open_mouth.jpg",
-  ]
+  let cands : Array[String] = []
+  if open_mouth_override.length() > 0 { cands.push(open_mouth_override) }
+  if psd_dir.length() > 0 {
+    cands.push(psd_dir + "/open_mouth.png")
+    cands.push(psd_dir + "/open_mouth.jpg")
+    cands.push(psd_dir + "/" + char_name + "_open_mouth.png")
+    cands.push(psd_dir + "/" + char_name + "_open_mouth.jpg")
+  }
+  if root.length() > 0 {
+    cands.push(root + "/assets/guides/" + char_name + "_open_mouth.jpg")
+    cands.push(root + "/assets/guides/" + char_name + "_open_mouth.png")
+    cands.push(root + "/assets/guides/" + base_name + "_open_mouth.jpg")
+    cands.push(root + "/assets/guides/" + base_name + "_open_mouth.png")
+    cands.push(root + "/work/" + char_name + "/open_mouth.png")
+    cands.push(root + "/work/" + char_name + "/open_mouth.jpg")
+    cands.push(root + "/work/" + base_name + "/open_mouth.png")
+    cands.push(root + "/work/" + base_name + "/open_mouth.jpg")
+  }
   let mut i = 0
   while i < cands.length() {
     let p = cands[i]
@@ -1007,13 +1026,17 @@ pub fn build_k2d_nb3_inner(
   root : String,
   char_name : String,
   psd_path : String,
+  orig_override : String,
+  open_mouth_override : String,
+  out_dir : String,
   doc : codec::PsdDoc,
   write_pngs : Bool,
 ) -> Result[(json::Json, Array[PendingPng]), String] {
   let w = doc.width
   let h = doc.height
+  let psd_dir = k2d_path_parent(psd_path)
   let (raw_layers, order, group_of, visible_of) = doc.extract_canvas_layers_with_meta()
-  let (orig_raw, orig_src) = find_orig_portrait_nb3(world, root, char_name, w, h, raw_layers, order, visible_of)
+  let (orig_raw, orig_src) = find_orig_portrait_nb3(world, root, psd_dir, char_name, orig_override, w, h, raw_layers, order, visible_of)
   let (piv_x, piv_y, rest_roll, up_deg) = compute_upright_transform_nb3(raw_layers)
 
   // Raw face metrics for classifying head-side earrings vs chest necklaces before upright rotation.
@@ -1360,7 +1383,7 @@ pub fn build_k2d_nb3_inner(
   let mut painted_llip = codec::Image::new(w, h)
   let mut painted_ulip = codec::Image::new(w, h)
   let mut closed_up = get_up_or("mouth_closed")
-  match (find_open_mouth_guide_nb3(world, root, char_name, w, h), raw_layers.get("face_complete"), raw_layers.get("mouth_closed")) {
+  match (find_open_mouth_guide_nb3(world, root, psd_dir, char_name, open_mouth_override, w, h), raw_layers.get("face_complete"), raw_layers.get("mouth_closed")) {
     (Some(open_guide), Some(face_raw), Some(mouth_raw)) => {
       // build_painted_mouth_layers uses 1024-reference pixel heuristics (matching stage45 before 2x pack).
       let (mw, mh) = if w > 1280 { (w / 2, h / 2) } else { (w, h) }
@@ -1689,11 +1712,13 @@ pub fn build_k2d_nb3_inner(
     oi = oi + 1
   }
 
-  let model_dir = root + "/models_k2d/" + char_name
+  let model_dir = if out_dir.length() > 0 { out_dir } else { root + "/models_k2d/" + char_name }
   let parts_dir = model_dir + "/parts"
-  let _ = proc_exec_capture(world, ["rm", "-rf", parts_dir])
-  if !fs_mkdir_p(world, parts_dir) {
-    return Err("mkdir failed: " + parts_dir)
+  if write_pngs {
+    let _ = proc_exec_capture(world, ["rm", "-rf", parts_dir])
+    if !fs_mkdir_p(world, parts_dir) {
+      return Err("mkdir failed: " + parts_dir)
+    }
   }
 
   let st = LayerEmitState::{ parts_dir: parts_dir, w: w, h: h, lid: 0, layers: [], pending_pngs: [] }
@@ -2343,10 +2368,10 @@ pub fn build_k2d_nb3_inner(
   }
 
   let voices : Array[json::Json] = []
-  let stage_dir = root + "/stage"
+  let stage_dir = if root.length() > 0 { root + "/stage" } else { "" }
   let v_base = strip_nb3_suffix(char_name)
   let v_prefix = "voice_" + v_base
-  if fs_exists(world, stage_dir) {
+  if stage_dir.length() > 0 && fs_exists(world, stage_dir) {
     let names = fs_list_dir(world, stage_dir)
     let matched : Array[String] = []
     let mut ni = 0
@@ -2479,14 +2504,14 @@ pub fn build_k2d_nb3_inner(
   ])
   if write_pngs {
     flush_pending_pngs_parallel(world, st)
-  }
-  let txt = match json::stringify_pretty(model_json, 2) {
-    Ok(s) => s
-    Err(e) => return Err("stringify model.json: " + e.message)
-  }
-  match fs_write(world, model_dir + "/model.json", txt + "\n") {
-    Ok(_) => ()
-    Err(e) => return Err("write model.json: " + e)
+    let txt = match json::stringify_pretty(model_json, 2) {
+      Ok(s) => s
+      Err(e) => return Err("stringify model.json: " + e.message)
+    }
+    match fs_write(world, model_dir + "/model.json", txt + "\n") {
+      Ok(_) => ()
+      Err(e) => return Err("write model.json: " + e)
+    }
   }
   io_println(
     world,

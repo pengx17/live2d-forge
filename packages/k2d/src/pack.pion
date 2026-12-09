@@ -294,12 +294,22 @@ fn write_pam_rgba(world : World, path : String, img : codec::Image) -> Bool {
   }
 }
 
-pub fn pack_char_from_memory(
+fn pack_parent_dir(path : String) -> String {
+  let mut last = -1
+  let mut i = 0
+  while i < path.length() {
+    if path.code_unit_at(i) == 47 { last = i }
+    i = i + 1
+  }
+  if last <= 0 { "." } else { path.slice(0, last) }
+}
+
+pub fn pack_to_k2d_file(
   world : World,
-  root : String,
   char_name : String,
   model : json::Json,
   pending : Array[PendingPng],
+  out_path : String,
   quality : Int,
   force_lossless : Bool,
 ) -> Result[(String, Int, Int), String] {
@@ -313,7 +323,7 @@ pub fn pack_char_from_memory(
     img_map.set(pending[pi].src_name, pending[pi].img)
     pi = pi + 1
   }
-  let tmp_dir = root + "/models_k2d/" + char_name + "/.webp_pam_tmp"
+  let tmp_dir = "/tmp/l2d_pack_" + char_name + "_" + layers.length().to_string()
   let use_cwebp = !force_lossless && quality < 100
   let mut batch_ok = false
   if use_cwebp {
@@ -429,13 +439,28 @@ pub fn pack_char_from_memory(
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  let out_path = root + "/stage/" + char_name + ".k2d"
+  let pdir = pack_parent_dir(out_path)
+  if pdir != "." {
+    let _ = fs_mkdir_p(world, pdir)
+  }
   match fs_write_bytes(world, out_path, payload) {
     Ok(_) => ()
     Err(e) => return Err("write " + out_path + " failed: " + e)
   }
   let h10 = crypto::sha256_hex(payload).slice(0, 10)
   Ok((h10, payload.length(), layers_out.length()))
+}
+
+pub fn pack_char_from_memory(
+  world : World,
+  root : String,
+  char_name : String,
+  model : json::Json,
+  pending : Array[PendingPng],
+  quality : Int,
+  force_lossless : Bool,
+) -> Result[(String, Int, Int), String] {
+  pack_to_k2d_file(world, char_name, model, pending, root + "/stage/" + char_name + ".k2d", quality, force_lossless)
 }
 
 pub fn update_stage_manifest_hashes(
