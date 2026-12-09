@@ -145,7 +145,7 @@
 <div id="face-pip"><video playsinline muted></video><span id="face-pip-st">面捕启动中…</span></div>
 <script type="module">
 import { P2LPlayer } from "./p2l.js?v=9.4.0";
-import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.20";
+import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.21-v4";
 import {
   damp, smoothstep01, makeHairPendulum, stepHairPendulum,
   makeWorldMass, stepWorldBreastMass, meshBBox,
@@ -5529,12 +5529,19 @@ function endPointer(e, canceled = false) {
     const r = canvas.getBoundingClientRect();
     const rx = (e.clientX - r.left) / r.width;
     const ry = (e.clientY - r.top) / r.height;
-    if (ry < 0.44) {
+    const sideS = rx < 0.5 ? -1 : 1;
+    if (ry < 0.28) {
       triggerGesture("pat", 1.85, rx);
-      setStatus(stT("摸头互动：害羞微倾 + 眼神回应", "Head pat: gentle tilt & gaze"));
+      if (player.isK2D && player.k2d.triggerActing) player.k2d.triggerActing("pat", sideS);
+      setStatus(stT("摸头互动：眯眼微倾 + 柔和回应", "Head pat: gentle squint & warm lean"));
+    } else if (ry < 0.48) {
+      triggerGesture("pat", 1.35, rx);
+      if (player.isK2D && player.k2d.triggerActing) player.k2d.triggerActing("cheek", sideS);
+      setStatus(stT("戳脸互动：微红偏头 + 回眸偷看", "Cheek poke: shy flush & peek back"));
     } else {
       triggerGesture("tap", 1.55, rx);
-      setStatus(stT("轻触互动：转头注视 + 微惊", "Tap: turn & react"));
+      if (player.isK2D && player.k2d.triggerActing) player.k2d.triggerActing("shoulder", sideS);
+      setStatus(stT("轻触互动：转头注视 + 微惊", "Tap: startled glance & bounce"));
     }
   }
 }

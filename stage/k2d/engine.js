@@ -1,6 +1,7 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.18';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.20';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.18';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.21-v4';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.21-v4';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.21-v4';
+import { createActingDirector } from './acting_director.js?v=10.0.21-v4';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
 const PARAMS = [
@@ -1589,8 +1590,14 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   let mode = q.get('mode') || 'mouse';
   const mouse = { x: 0, y: 0 };
+  let lastPointerMoveMs = -1e9;
   let dragAccX = 0, dragAccY = 0;
   let activeVoice = null;
+  const actingEnabled = q.get('acting') !== '0';
+  const dynOutlineEnabled = q.get('dynOutline') !== '0';
+  const faceInk = Array.isArray(model.faceInk) && model.faceInk.length >= 3 ? model.faceInk : [0.24, 0.19, 0.18];
+  const acting = createActingDirector({ enabled: actingEnabled, seed: 2026 });
+  let extActingOn = false;
 
   function setExpr(name, immediate = false) {
     if (!EXPR[name]) return;
@@ -1731,6 +1738,36 @@ export async function createK2DEngine(canvas, opts = {}) {
   function renderFrame(timeMs, dt, skipDraw = false) {
     frameT = timeMs;
     for (const p of PARAMS) F[p.key] = cur[p.key];
+    F._actingBreath = undefined;
+    if (actingEnabled && (mode !== 'manual' || extActingOn)) {
+      const ptrActive = (timeMs - lastPointerMoveMs) < 2200 && Math.hypot(mouse.x, mouse.y) > 0.08;
+      const act = acting.step(dt, timeMs, {
+        idle,
+        pointerActive: ptrActive,
+        speaking: Boolean(activeVoice && activeVoice.playing),
+      });
+      F._actingBreath = act.breath;
+      F.yaw = clamp(F.yaw + act.yaw, -30, 30);
+      F.pitch = clamp(F.pitch + act.pitch, -25, 25);
+      F.roll = clamp(F.roll + act.roll, -45, 45);
+      F.gazeX = clamp(F.gazeX + act.gazeX, -1, 1);
+      F.gazeY = clamp(F.gazeY + act.gazeY, -1, 1);
+      F.irisSize = clamp(F.irisSize + act.irisSize, -1, 1);
+      F.eyeR *= act.eyeMul;
+      F.eyeL *= act.eyeMul;
+      F.eyeSmile = clamp(F.eyeSmile + act.eyeSmile, 0, 1);
+      F.eyeTilt = clamp(F.eyeTilt + act.eyeTilt, -1, 1);
+      F.browY = clamp(F.browY + act.browY, -1.2, 1.2);
+      F.browAngle = clamp(F.browAngle + act.browAngle, -1.2, 1.2);
+      F.cheek = clamp(F.cheek + act.cheek, 0, 1);
+      F.mouthForm = clamp(F.mouthForm + act.mouthForm, -1.2, 1.2);
+      F.mouthOpen = clamp(F.mouthOpen + act.mouthOpen, 0, 1);
+      if (act.blinkTrig && !blink.steps) {
+        blink.steps = blinkSteps();
+        blink.i = 0;
+        blink.t0 = timeMs;
+      }
+    }
     const lookDown = 1 - 0.05 * clamp((-cur.pitch / 25) * tune.downMax / 31, 0, 1)
       - 0.07 * clamp(cur.gazeY, 0, 1)
       - 0.045 * Math.abs(clamp(cur.gazeX, -1, 1));
@@ -1849,6 +1886,20 @@ export async function createK2DEngine(canvas, opts = {}) {
         excludeFace: L.path === '頭/耳飾',
         tint: d.tint || null,
       });
+      if (dynOutlineEnabled && L.name === '輪郭ベース') {
+        const ptEye = [0, 0], ptChin = [0, 0];
+        surfMap(SKIN, HX, head.PY, ptEye); headPose(ptEye);
+        surfMap(SKIN, HX, CHIN_Y, ptChin); headPose(ptChin);
+        const toScrY = (wy) => 0.5 - (-(wy - view4[1]) * view4[3]) * 0.5;
+        const scrEyeY = toScrY(ptEye[1]);
+        const scrChinY = toScrY(ptChin[1]);
+        const jawStart = clamp(scrEyeY + 0.08 * (scrChinY - scrEyeY), 0, 1);
+        const jawEnd = clamp(scrEyeY + 0.36 * (scrChinY - scrEyeY), jawStart + 0.01, 1);
+        const yawRatio = clamp(Math.abs(pose.sinY) / 0.24, 0, 1);
+        const outAlpha = 0.14 + 0.56 * yawRatio;
+        const strokePx = Math.max(1.2, 1.55 * (canvas.height / 1080));
+        gpu.drawFaceOutline(faceInk, outAlpha, strokePx, jawStart, jawEnd);
+      }
     }
 
     gpu.endFrame();
@@ -1878,8 +1929,16 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   function setPointer(nx, ny) {
+    if (Math.hypot(nx - mouse.x, ny - mouse.y) > 0.004) lastPointerMoveMs = nowT;
     mouse.x = clamp(nx, -1, 1);
     mouse.y = clamp(ny, -1, 1);
+  }
+
+  function triggerActing(zone, side = 1) {
+    acting.triggerReaction(zone, nowT, side);
+    if (zone === 'pat') phys.injectImpulse(0, -140, 190);
+    else if (zone === 'cheek') phys.injectImpulse(-side * 160, -60, 90);
+    else if (zone === 'shoulder') phys.injectImpulse(side * 220, -180, 260);
   }
 
   function triggerBounce(strength = 1.0) {
@@ -1927,6 +1986,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   function stepExternal(dt, timeMs, ext = {}, doDraw = true) {
     nowT = timeMs;
     mode = 'manual';
+    extActingOn = !!ext.acting;
     if (typeof ext.idle === 'boolean') idle = ext.idle;
     if (ext.p2lMouthParams) Object.assign(p2lMouthParams, ext.p2lMouthParams);
     if (ext.limbDrive) Object.assign(limbDrive, ext.limbDrive);
@@ -1996,6 +2056,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     for (const k in p2lMouthParams) p2lMouthParams[k] = 0;
     head.reset();
     phys.reset(eyes);
+    acting.reset();
+    extActingOn = false;
   }
 
   function dispose() {
@@ -2193,6 +2255,17 @@ export async function createK2DEngine(canvas, opts = {}) {
     getExpr: () => exprName,
     setPointer,
     triggerBounce,
+    triggerActing,
+    getActingState: () => acting.getState(),
+    getFlowFields: () => {
+      const out = {};
+      if (CLUMPS) {
+        for (const [nm, info] of Object.entries(CLUMPS)) {
+          if (info && info.flow) out[nm] = info.flow;
+        }
+      }
+      return out;
+    },
     applyDragDelta,
     setPoseImmediate,
     stepExternal,

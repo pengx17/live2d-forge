@@ -725,7 +725,9 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const bm = tune.bodyMove * userBody;
     const bm1 = Math.min(bm, 1);
     const bp = timeMs * 0.0018;
-    const breath = idle ? Math.sin(bp + 0.45 * bm1 * Math.sin(bp)) : 0;
+    const breath = idle
+      ? (typeof F._actingBreath === 'number' ? F._actingBreath : Math.sin(bp + 0.45 * bm1 * Math.sin(bp)))
+      : 0;
     body.breath = (breath * 0.5 + 0.5) * (1 + 0.25 * bm1) * userBody;
     body.sh = idle ? (breath * 0.5 + 0.5) * 3.2 * bm : 0;
     body.hb = idle ? Math.sin(bp - 0.5 * bm1 + 0.45 * bm1 * Math.sin(bp - 0.5 * bm1)) * userBody : 0;

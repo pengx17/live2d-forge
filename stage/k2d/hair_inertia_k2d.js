@@ -101,6 +101,23 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
   const forcedPuru = q.has('puruT') ? +q.get('puruT') : null;
   const HAIR_BEND = q.has('hairBend') ? +q.get('hairBend') : 1;
   const HAIR_WRAP = clamp(q.has('hairWrap') ? +q.get('hairWrap') : (typeof model.hairWrap === 'number' ? model.hairWrap : 0), 0, 1);
+  const HAIR_FLOW = clamp(q.has('hairFlow') ? +q.get('hairFlow') : 1, 0, 2);
+
+  function sampleFlow(flow, x, y, outF) {
+    const gw = flow.w, gh = flow.h;
+    const fx = clamp(((x - flow.x) / Math.max(1, flow.bw)) * gw - 0.5, 0, gw - 1.001);
+    const fy = clamp(((y - flow.y) / Math.max(1, flow.bh)) * gh - 0.5, 0, gh - 1.001);
+    const x0 = Math.floor(fx), y0 = Math.floor(fy);
+    const x1 = Math.min(gw - 1, x0 + 1), y1 = Math.min(gh - 1, y0 + 1);
+    const ux = fx - x0, uy = fy - y0;
+    const i00 = y0 * gw + x0, i10 = y0 * gw + x1, i01 = y1 * gw + x0, i11 = y1 * gw + x1;
+    const tx = lerp(lerp(flow.tx[i00], flow.tx[i10], ux), lerp(flow.tx[i01], flow.tx[i11], ux), uy) * 0.01;
+    const ty = lerp(lerp(flow.ty[i00], flow.ty[i10], ux), lerp(flow.ty[i01], flow.ty[i11], ux), uy) * 0.01;
+    const nrm = Math.hypot(tx, ty) || 1;
+    outF[0] = tx / nrm;
+    outF[1] = ty / nrm;
+    outF[2] = lerp(lerp(flow.k[i00], flow.k[i10], ux), lerp(flow.k[i01], flow.k[i11], ux), uy) * 0.01;
+  }
 
   let accum = 0;
   let simTimeMs = 0;
@@ -437,6 +454,10 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       }
       const sigmaX = Math.max(88 * S, avgSp * 1.48);
       const sigmaY = 180 * S;
+      const flow = k.flow && k.flow.w > 1 && Array.isArray(k.flow.tx) ? k.flow : null;
+      const topRootY = Math.min(...strands.map((st) => st.ry));
+      const avgLen = strands.reduce((acc, st) => acc + st.len, 0) / strands.length;
+      const tmpF = [0, 1, 0];
       let stamp = -1;
       clumpResetters.push(() => { stamp = -1; });
       const part = {
@@ -449,7 +470,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             stamp = stF.time;
             for (let i = 0; i < strands.length; i++) strands[i].update(stF.time, stF.idle);
           }
-          let sumW = 0, accX = 0, accY = 0;
+          let sumW = 0, accX = 0, accY = 0, accPhi = 0, accPhi2 = 0, accW = 0;
           for (let i = 0; i < strands.length; i++) {
             const st = strands[i];
             const fracY = clamp((y - st.ry) / Math.max(1, st.ty - st.ry), 0, 1);
@@ -461,9 +482,46 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             sumW += w;
             accX += w * tmpD[0];
             accY += w * tmpD[1];
+            accPhi += w * st.s.phi;
+            accPhi2 += w * st.s.phi2;
+            accW += w * st.s.w;
           }
-          const sx = x + accX / sumW;
-          const sy = y + accY / sumW;
+          let dx0 = accX / sumW;
+          let dy0 = accY / sumW;
+          if (flow && HAIR_FLOW > 0.001) {
+            const rootFade = sstep(0.08, 0.34, clamp((y - topRootY) / Math.max(60 * S, avgLen), 0, 1));
+            if (rootFade > 0.001) {
+              sampleFlow(flow, x, y, tmpF);
+              const ftx = tmpF[0], fty = tmpF[1], fkap = tmpF[2];
+              const fnx = -fty, fny = ftx;
+              const avgPhi = accPhi / sumW;
+              const avgPhi2 = accPhi2 / sumW;
+              const avgW = accW / sumW;
+              // 1. Flow-aligned lateral sweep: redirect 36% of horizontal rod push along real brushstroke normal.
+              const mag = Math.hypot(dx0, dy0);
+              if (mag > 0.05) {
+                const dotN = dx0 * fnx + dy0 * fny;
+                const sgnN = dotN >= 0 ? 1 : -1;
+                const blendN = 0.36 * rootFade * Math.min(HAIR_FLOW, 1.4);
+                dx0 = lerp(dx0, sgnN * mag * fnx, blendN);
+                dy0 = lerp(dy0, sgnN * mag * fny, blendN);
+              }
+              // 2. Curvature-coupled curl breathing: S-wave ringlets uncoil along tangent on whip & recoil on return.
+              const curlDrive = clamp((avgPhi2 * 0.95 + avgW * 0.038) * fkap, -0.55, 0.55) * rootFade * HAIR_FLOW;
+              if (Math.abs(curlDrive) > 1e-4) {
+                const sideS = x < HX ? -1 : 1;
+                dx0 += ftx * curlDrive * 44 * S + fnx * Math.abs(curlDrive) * 16 * S * sideS;
+                dy0 += fty * curlDrive * 44 * S + fny * Math.abs(curlDrive) * 12 * S;
+              }
+              // 3. Traveling S-wave ripple along painted lock curvature.
+              const arcP = ((y - topRootY) / Math.max(90 * S, avgLen * 0.45)) * Math.PI;
+              const rip = Math.sin(arcP - avgPhi * 4.2) * fkap * (avgPhi2 - avgPhi * 0.85) * 34 * S * rootFade * HAIR_FLOW;
+              dx0 += fnx * rip;
+              dy0 += fny * rip * 0.55;
+            }
+          }
+          const sx = x + dx0;
+          const sy = y + dy0;
           surfMap(Sh, sx, sy, out);
           if (wrap > 0) {
             const z = wz * tune.depth;

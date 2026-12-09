@@ -1,0 +1,270 @@
+import "codec"
+import "cv"
+import "json"
+
+fn clamp_flow(v : Double, lo : Double, hi : Double) -> Double {
+  if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+// Extract a 32x32 brushstroke tangent & curl-curvature flow field from any composited hair layer
+// using a multi-scale 2D structure tensor (zero character-specific assumptions).
+pub fn extract_hair_flow_field(
+  img : codec::Image,
+  hx : Double,
+) -> Option[(json::Json, Double, Double)] {
+  let a_mask = cv::Mask::from_alpha_gt(img, 20)
+  if a_mask.count() < 400 { return None }
+  let (bx0, by0, bx1, by1) = match a_mask.bbox() {
+    Some(b) => b
+    None => return None
+  }
+  let bw = bx1 - bx0
+  let bh = by1 - by0
+  if bw < 32 || bh < 32 { return None }
+
+  let rw = 128
+  let rh = 128
+  let rn = rw * rh
+  let crop = img.crop(bx0, by0, bx1, by1)
+  let small = cv::resize_bilinear_rgba(crop, rw, rh)
+
+  let lum = FixedArray::make(rn, 0.0.to_float())
+  let alp = FixedArray::make(rn, 0.0.to_float())
+  let mut p = 0
+  while p < rn {
+    let sp = p * 4
+    let a = small.data[sp + 3].to_int().to_double() / 255.0
+    alp[p] = a.to_float()
+    let r = small.data[sp].to_int().to_double()
+    let g = small.data[sp + 1].to_int().to_double()
+    let b = small.data[sp + 2].to_int().to_double()
+    lum[p] = ((0.299 * r + 0.587 * g + 0.114 * b) / 255.0).to_float()
+    p = p + 1
+  }
+
+  let lum_sm = cv::gaussian_blur_f32(lum, rw, rh, 1.0)
+  let jxx = FixedArray::make(rn, 0.0.to_float())
+  let jxy = FixedArray::make(rn, 0.0.to_float())
+  let jyy = FixedArray::make(rn, 0.0.to_float())
+
+  let mut y = 1
+  while y < rh - 1 {
+    let row = y * rw
+    let up = (y - 1) * rw
+    let dn = (y + 1) * rw
+    let mut x = 1
+    while x < rw - 1 {
+      let idx = row + x
+      let a = alp[idx].to_double()
+      if a > 0.12 {
+        let gx_r = lum_sm[up + x + 1].to_double() + 2.0 * lum_sm[row + x + 1].to_double() + lum_sm[dn + x + 1].to_double()
+        let gx_l = lum_sm[up + x - 1].to_double() + 2.0 * lum_sm[row + x - 1].to_double() + lum_sm[dn + x - 1].to_double()
+        let gx = (gx_r - gx_l) * 0.25
+        let gy_d = lum_sm[dn + x - 1].to_double() + 2.0 * lum_sm[dn + x].to_double() + lum_sm[dn + x + 1].to_double()
+        let gy_u = lum_sm[up + x - 1].to_double() + 2.0 * lum_sm[up + x].to_double() + lum_sm[up + x + 1].to_double()
+        let gy = (gy_d - gy_u) * 0.25
+        let wt = a * a
+        jxx[idx] = (gx * gx * wt).to_float()
+        jxy[idx] = (gx * gy * wt).to_float()
+        jyy[idx] = (gy * gy * wt).to_float()
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+
+  let s_xx = cv::gaussian_blur_f32(jxx, rw, rh, 2.8)
+  let s_xy = cv::gaussian_blur_f32(jxy, rw, rh, 2.8)
+  let s_yy = cv::gaussian_blur_f32(jyy, rw, rh, 2.8)
+
+  let tx_f = FixedArray::make(rn, 0.0.to_float())
+  let ty_f = FixedArray::make(rn, 1.0.to_float())
+  let coh_f = FixedArray::make(rn, 0.0.to_float())
+
+  y = 0
+  while y < rh {
+    let wy = by0.to_double() + (y.to_double() + 0.5) * bh.to_double() / rh.to_double()
+    let _ = wy
+    let mut x = 0
+    while x < rw {
+      let idx = y * rw + x
+      let a = alp[idx].to_double()
+      if a > 0.10 {
+        let xx = s_xx[idx].to_double()
+        let xy = s_xy[idx].to_double()
+        let yy = s_yy[idx].to_double()
+        let tr = xx + yy
+        let diff = xx - yy
+        let rad = (diff * diff + 4.0 * xy * xy).sqrt()
+        let coh = if tr > 1.0e-7 { clamp_flow(rad / (tr + 1.0e-7), 0.0, 1.0) } else { 0.0 }
+        // Minor eigenvector of structure tensor points along the painted hair stroke.
+        let grad_ang = 0.5 * (2.0 * xy).atan2(diff)
+        let tang_ang = grad_ang + 1.5707963267948966
+        let mut tx = tang_ang.cos()
+        let mut ty = tang_ang.sin()
+        // Enforce consistent downward/outward stroke direction so tangents never flip 180deg along curls.
+        let wx = bx0.to_double() + (x.to_double() + 0.5) * bw.to_double() / rw.to_double()
+        if ty < -0.15 {
+          tx = -tx
+          ty = -ty
+        } else if ty.abs() <= 0.15 {
+          let side = if wx < hx { -1.0 } else { 1.0 }
+          if tx * side < 0.0 {
+            tx = -tx
+            ty = -ty
+          }
+        }
+        let blend = clamp_flow(coh * 1.45, 0.0, 1.0)
+        let bx = tx * blend
+        let by = ty * blend + (1.0 - blend)
+        let bn = (bx * bx + by * by).sqrt()
+        if bn > 1.0e-5 {
+          tx_f[idx] = (bx / bn).to_float()
+          ty_f[idx] = (by / bn).to_float()
+        }
+        coh_f[idx] = (coh * a).to_float()
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+
+  let tx_sm = cv::gaussian_blur_f32(tx_f, rw, rh, 3.4)
+  let ty_sm = cv::gaussian_blur_f32(ty_f, rw, rh, 3.4)
+
+  let gw = 32
+  let gh = 32
+  let gn = gw * gh
+  let g_tx = FixedArray::make(gn, 0.0)
+  let g_ty = FixedArray::make(gn, 1.0)
+  let g_al = FixedArray::make(gn, 0.0)
+
+  let mut gy = 0
+  while gy < gh {
+    let sy = clamp_flow((gy.to_double() + 0.5) * rh.to_double() / gh.to_double(), 0.0, (rh - 1).to_double()).to_int()
+    let mut gx = 0
+    while gx < gw {
+      let sx = clamp_flow((gx.to_double() + 0.5) * rw.to_double() / gw.to_double(), 0.0, (rw - 1).to_double()).to_int()
+      let sidx = sy * rw + sx
+      let mut tx = tx_sm[sidx].to_double()
+      let mut ty = ty_sm[sidx].to_double()
+      let nrm = (tx * tx + ty * ty).sqrt()
+      if nrm > 1.0e-5 {
+        tx = tx / nrm
+        ty = ty / nrm
+      } else {
+        tx = 0.0
+        ty = 1.0
+      }
+      let gidx = gy * gw + gx
+      g_tx[gidx] = tx
+      g_ty[gidx] = ty
+      g_al[gidx] = alp[sidx].to_double()
+      gx = gx + 1
+    }
+    gy = gy + 1
+  }
+
+  // Compute branch-cut-free signed curl curvature kappa = tx * d(ty)/ds - ty * d(tx)/ds along painted flow.
+  let tx_arr : Array[json::Json] = []
+  let ty_arr : Array[json::Json] = []
+  let k_arr : Array[json::Json] = []
+  let mut sum_abs_k = 0.0
+  let mut sum_abs_tx = 0.0
+  let mut active_cnt = 0
+
+  gy = 0
+  while gy < gh {
+    let ym = if gy > 0 { gy - 1 } else { 0 }
+    let yp = if gy + 1 < gh { gy + 1 } else { gh - 1 }
+    let mut gx = 0
+    while gx < gw {
+      let xm = if gx > 0 { gx - 1 } else { 0 }
+      let xp = if gx + 1 < gw { gx + 1 } else { gw - 1 }
+      let idx = gy * gw + gx
+      let tx = g_tx[idx]
+      let ty = g_ty[idx]
+      let dtx_dx = 0.5 * (g_tx[gy * gw + xp] - g_tx[gy * gw + xm])
+      let dtx_dy = 0.5 * (g_tx[yp * gw + gx] - g_tx[ym * gw + gx])
+      let dty_dx = 0.5 * (g_ty[gy * gw + xp] - g_ty[gy * gw + xm])
+      let dty_dy = 0.5 * (g_ty[yp * gw + gx] - g_ty[ym * gw + gx])
+      let dtx_ds = tx * dtx_dx + ty * dtx_dy
+      let dty_ds = tx * dty_dx + ty * dty_dy
+      let raw_k = (tx * dty_ds - ty * dtx_ds) * 3.8
+      let k = clamp_flow(raw_k, -1.0, 1.0)
+      if g_al[idx] > 0.25 {
+        sum_abs_k = sum_abs_k + k.abs()
+        sum_abs_tx = sum_abs_tx + tx.abs()
+        active_cnt = active_cnt + 1
+      }
+      tx_arr.push(json::Json::int((tx * 100.0).round().to_int().to_int64()))
+      ty_arr.push(json::Json::int((ty * 100.0).round().to_int().to_int64()))
+      k_arr.push(json::Json::int((k * 100.0).round().to_int().to_int64()))
+      gx = gx + 1
+    }
+    gy = gy + 1
+  }
+
+  let mean_curl = if active_cnt > 0 { sum_abs_k / active_cnt.to_double() } else { 0.0 }
+  let mean_tilt = if active_cnt > 0 { sum_abs_tx / active_cnt.to_double() } else { 0.0 }
+
+  let flow_json = json::Json::obj([
+    ("w", json::Json::int(gw.to_int64())),
+    ("h", json::Json::int(gh.to_int64())),
+    ("x", json::Json::int(bx0.to_int64())),
+    ("y", json::Json::int(by0.to_int64())),
+    ("bw", json::Json::int(bw.to_int64())),
+    ("bh", json::Json::int(bh.to_int64())),
+    ("tx", json::Json::arr(tx_arr)),
+    ("ty", json::Json::arr(ty_arr)),
+    ("k", json::Json::arr(k_arr)),
+  ])
+  Some((flow_json, mean_curl, mean_tilt))
+}
+
+// Sample character's authentic jawline ink color from lower cheek/chin boundary of face_complete
+// so WebGPU dynamic contour protection matches the illustration's exact linework palette.
+pub fn sample_face_outline_ink(
+  face_img : codec::Image,
+  eye_mid_y : Double,
+  chin_y : Int,
+) -> (Double, Double, Double) {
+  let w = face_img.width
+  let h = face_img.height
+  let fa = cv::Mask::from_alpha_gt(face_img, 128)
+  let inner = cv::erode_ellipse(fa, 5, 5)
+  let y0 = { let v = (eye_mid_y + 0.20 * (chin_y.to_double() - eye_mid_y)).to_int(); if v < 0 { 0 } else { v } }
+  let y1 = if chin_y + 2 < h { chin_y + 2 } else { h }
+  let rs : Array[Double] = []
+  let gs : Array[Double] = []
+  let bs : Array[Double] = []
+  let mut y = y0
+  while y < y1 {
+    let row = y * w
+    let mut x = 0
+    while x < w {
+      let idx = row + x
+      if fa.data[idx] != b'\x00' && inner.data[idx] == b'\x00' {
+        let sp = idx * 4
+        let r = face_img.data[sp].to_int().to_double()
+        let g = face_img.data[sp + 1].to_int().to_double()
+        let b = face_img.data[sp + 2].to_int().to_double()
+        let lum = (r + g + b) / 3.0
+        if lum < 175.0 {
+          rs.push(r); gs.push(g); bs.push(b)
+        }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  if rs.length() >= 12 {
+    (
+      clamp_flow(cv::percentile_f64(rs, 25.0) / 255.0, 0.08, 0.55),
+      clamp_flow(cv::percentile_f64(gs, 25.0) / 255.0, 0.06, 0.50),
+      clamp_flow(cv::percentile_f64(bs, 25.0) / 255.0, 0.06, 0.50),
+    )
+  } else {
+    (0.24, 0.19, 0.18)
+  }
+}

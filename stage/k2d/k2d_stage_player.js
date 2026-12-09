@@ -1,5 +1,5 @@
-import { createK2DEngine } from './engine.js?v=10.0.20';
-import { clamp } from './head3d_k2d.js?v=10.0.20';
+import { createK2DEngine } from './engine.js?v=10.0.21-v4';
+import { clamp } from './head3d_k2d.js?v=10.0.21-v4';
 
 export class K2DStagePlayer {
   constructor(canvas, k2d, opts = {}) {
@@ -190,6 +190,7 @@ export class K2DStagePlayer {
     this.k2d.stepExternal(dt, this._timeMs, {
       immediate: true,
       idle: this._advOn,
+      acting: this._advOn,
       yaw: rawYaw,
       pitch: rawPitch,
       roll: rawRoll,

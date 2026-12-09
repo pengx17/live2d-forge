@@ -31,9 +31,33 @@ fn vs_main(@location(0) aPos: vec2f, @location(1) aUV: vec2f) -> VSOut {
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4f {
   var c = textureSample(uTex, uSampler, in.uv);
-  c = vec4f(c.rgb * u.tintAlpha.rgb, c.a);
   let mode = u.params.x;
   let alpha = u.tintAlpha.a;
+  if (mode > 2.5) {
+    let uvS = clamp(in.scr, vec2f(0.0), vec2f(1.0));
+    let jawBand = smoothstep(u.sel1.z, u.sel1.w, uvS.y);
+    let c0 = textureSampleLevel(uMaskTex, uSampler, uvS, 0.0).r;
+    let dx = u.sel1.x;
+    let dy = u.sel1.y;
+    let d2 = 0.70710678;
+    let m1 = max(
+      max(textureSampleLevel(uMaskTex, uSampler, clamp(uvS + vec2f(dx, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).r,
+          textureSampleLevel(uMaskTex, uSampler, clamp(uvS + vec2f(-dx, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).r),
+      max(textureSampleLevel(uMaskTex, uSampler, clamp(uvS + vec2f(0.0, dy), vec2f(0.0), vec2f(1.0)), 0.0).r,
+          textureSampleLevel(uMaskTex, uSampler, clamp(uvS + vec2f(0.0, -dy), vec2f(0.0), vec2f(1.0)), 0.0).r)
+    );
+    let m2 = max(
+      max(textureSampleLevel(uMaskTex, uSampler, clamp(uvS + vec2f(dx * d2, dy * d2), vec2f(0.0), vec2f(1.0)), 0.0).r,
+          textureSampleLevel(uMaskTex, uSampler, clamp(uvS + vec2f(-dx * d2, dy * d2), vec2f(0.0), vec2f(1.0)), 0.0).r),
+      max(textureSampleLevel(uMaskTex, uSampler, clamp(uvS + vec2f(dx * d2, -dy * d2), vec2f(0.0), vec2f(1.0)), 0.0).r,
+          textureSampleLevel(uMaskTex, uSampler, clamp(uvS + vec2f(-dx * d2, -dy * d2), vec2f(0.0), vec2f(1.0)), 0.0).r)
+    );
+    let mMax = max(m1, m2);
+    let ring = smoothstep(0.08, 0.72, mMax) * (1.0 - smoothstep(0.32, 0.90, c0));
+    let a = ring * jawBand * alpha;
+    return vec4f(u.tintAlpha.rgb * a, a);
+  }
+  c = vec4f(c.rgb * u.tintAlpha.rgb, c.a);
   if (mode > 1.5) {
     let a = c.a * alpha;
     return vec4f(a, a, a, a);
@@ -567,6 +591,22 @@ export async function createWebGPURenderer(canvas) {
     activePass.drawIndexed(mesh.count);
   }
 
+  function drawFaceOutline(inkRgb, alpha, strokePx, jawStartScrY, jawEndScrY) {
+    if (alpha <= 0.004 || strokePx <= 0.1 || inLayerPass) return;
+    ensureMainPass();
+    const stepX = strokePx / Math.max(2, rtW);
+    const stepY = strokePx / Math.max(2, rtH);
+    const uOff = allocUniform([0, 0, 1, 1], [stepX, stepY, jawStartScrY, jawEndScrY], NONE_MASK, inkRgb || [0.22, 0.18, 0.17], alpha, 3, 0);
+    if (uOff < 0) return;
+    if (activePipe !== pipelines.normal) { activePass.setPipeline(pipelines.normal); activePipe = pipelines.normal; }
+    activePass.setBindGroup(0, maskBG0, [uOff]);
+    activePass.setBindGroup(1, WHITE.bg);
+    activePass.setVertexBuffer(0, fsQuad.posBuf);
+    activePass.setVertexBuffer(1, fsQuad.uvBuf);
+    activePass.setIndexBuffer(fsQuad.idxBuf, 'uint16');
+    activePass.drawIndexed(fsQuad.count);
+  }
+
   function makeLayer(drawFn, sel1, sel2, alpha = 1) {
     if (alpha <= 0.003) return;
     if (mainPass) { mainPass.end(); mainPass = null; }
@@ -638,6 +678,7 @@ export async function createWebGPURenderer(canvas) {
     drawMask,
     endMaskPass,
     drawMesh,
+    drawFaceOutline,
     makeLayer,
     endFrame,
     resizeTargets,

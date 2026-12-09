@@ -1772,11 +1772,19 @@ pub fn build_k2d_nb3_inner(
             total_back_strands = total_back_strands + 1
             k = k + 1
           }
-          hair_clumps_entries.push(("後ろ髪", json::Json::obj([
+          let back_fields : Array[(String, json::Json)] = [
             ("g", json::Json::str("back")),
             ("field", json::Json::bool(true)),
             ("strands", json::Json::arr(strands_j)),
-          ])))
+          ]
+          match extract_hair_flow_field(back_merged, hx) {
+            Some((fj, mc, mt)) => {
+              back_fields.push(("flow", fj))
+              io_println(world, "  [hair_flow] 後ろ髪 meanCurl=" + round2(mc).to_string() + ", meanTilt=" + round2(mt).to_string())
+            }
+            None => ()
+          }
+          hair_clumps_entries.push(("後ろ髪", json::Json::obj(back_fields)))
         }
       }
       None => ()
@@ -2149,11 +2157,19 @@ pub fn build_k2d_nb3_inner(
         total_front_strands = total_front_strands + 1
         k = k + 1
       }
-      hair_clumps_entries.push(("前髪", json::Json::obj([
+      let front_fields : Array[(String, json::Json)] = [
         ("g", json::Json::str("bangs")),
         ("field", json::Json::bool(true)),
         ("strands", json::Json::arr(f_strands)),
-      ])))
+      ]
+      match extract_hair_flow_field(front_merged, hx) {
+        Some((fj, mc, mt)) => {
+          front_fields.push(("flow", fj))
+          io_println(world, "  [hair_flow] 前髪 meanCurl=" + round2(mc).to_string() + ", meanTilt=" + round2(mt).to_string())
+        }
+        None => ()
+      }
+      hair_clumps_entries.push(("前髪", json::Json::obj(front_fields)))
     }
   }
 
@@ -2273,9 +2289,11 @@ pub fn build_k2d_nb3_inner(
     None => (w.to_double() * 0.5, h.to_double() * 0.5, 940.0)
   }
 
+  let (ink_r, ink_g, ink_b) = sample_face_outline_ink(face_up, eye_mid_y, y1_f)
   let model_json = json::Json::obj([
     ("name", json::Json::str(char_name)),
     ("pipeline", json::Json::str("nb3")),
+    ("faceInk", json::Json::arr([json::Json::float(round4(ink_r)), json::Json::float(round4(ink_g)), json::Json::float(round4(ink_b))])),
     ("size", json::Json::arr([json::Json::int(w.to_int64()), json::Json::int(h.to_int64())])),
     ("yMax", json::Json::int(h.to_int64())),
     ("waistY", json::Json::int(waist_y.to_int64())),
