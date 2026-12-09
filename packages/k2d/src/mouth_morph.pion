@@ -1,5 +1,6 @@
 import "base64"
 import "codec"
+import "cv"
 import "json"
 
 pub struct MouthCurves {
@@ -11,8 +12,20 @@ pub struct MouthCurves {
   pub close_w_ratio : Double
 }
 
+let pi_val : Double = 3.141592653589793
+
 fn clamp_d(v : Double, lo : Double, hi : Double) -> Double {
   if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn clamp_i(v : Int, lo : Int, hi : Int) -> Int {
+  if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn smoothstep_d(e0 : Double, e1 : Double, x : Double) -> Double {
+  let den = if e1 - e0 > 1.0e-6 { e1 - e0 } else { 1.0e-6 }
+  let t = clamp_d((x - e0) / den, 0.0, 1.0)
+  t * t * (3.0 - 2.0 * t)
 }
 
 fn sample_curve(arr : Array[Double], u : Double) -> Double {
@@ -24,6 +37,59 @@ fn sample_curve(arr : Array[Double], u : Double) -> Double {
   let i1 = if i0 + 1 < n { i0 + 1 } else { i0 }
   let f = t - i0.to_double()
   arr[i0] * (1.0 - f) + arr[i1] * f
+}
+
+fn interp_1d_sorted(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> Array[Double] {
+  let n = xs.length()
+  let m = xp.length()
+  let out : Array[Double] = Array::make(n, 0.0)
+  if m == 0 { return out }
+  let mut j = 0
+  let mut i = 0
+  while i < n {
+    let x = xs[i]
+    if x <= xp[0] {
+      out[i] = yp[0]
+    } else if x >= xp[m - 1] {
+      out[i] = yp[m - 1]
+    } else {
+      while j + 1 < m && xp[j + 1] < x { j = j + 1 }
+      let span = xp[j + 1] - xp[j]
+      let t = if span > 1.0e-9 { (x - xp[j]) / span } else { 0.0 }
+      out[i] = yp[j] * (1.0 - t) + yp[j + 1] * t
+    }
+    i = i + 1
+  }
+  out
+}
+
+fn gauss_1d_m(vals : Array[Double], sigma : Double) -> Array[Double] {
+  let n = vals.length()
+  if n <= 1 || sigma <= 0.05 { return vals.copy() }
+  let rad = { let r = (sigma * 3.0).ceil().to_int(); if r < 1 { 1 } else { r } }
+  let k = FixedArray::make(rad * 2 + 1, 0.0)
+  let mut wsum = 0.0
+  let mut j = -rad
+  while j <= rad {
+    let w = (-(j * j).to_double() / (2.0 * sigma * sigma)).exp()
+    k[j + rad] = w
+    wsum = wsum + w
+    j = j + 1
+  }
+  let out : Array[Double] = Array::make(n, 0.0)
+  let mut i = 0
+  while i < n {
+    let mut acc = 0.0
+    let mut d = -rad
+    while d <= rad {
+      let idx = clamp_i(i + d, 0, n - 1)
+      acc = acc + vals[idx] * k[d + rad]
+      d = d + 1
+    }
+    out[i] = acc / wsum
+    i = i + 1
+  }
+  out
 }
 
 fn b64_f32_le(vals : Array[Double]) -> String {
@@ -58,7 +124,7 @@ fn b64_i16_q20(deltas : Array[Double]) -> String {
   let mut i = 0
   while i < deltas.length() {
     let q_raw = (deltas[i] * 20.0).round().to_int()
-    let q = if q_raw < -32767 { -32767 } else if q_raw > 32767 { 32767 } else { q_raw }
+    let q = clamp_i(q_raw, -32767, 32767)
     let u = q & 0xFFFF
     out[i * 2] = (u & 0xFF).to_byte()
     out[i * 2 + 1] = ((u >> 8) & 0xFF).to_byte()
@@ -67,287 +133,1364 @@ fn b64_i16_q20(deltas : Array[Double]) -> String {
   base64::encode(out)
 }
 
-// Compute deformed vertex position for kind:
-// 0 = cavity (口腔), 1 = lower lip (下唇), 2 = upper lip (上唇), 3 = closed mouth (閉口).
-fn deform_mouth_vertex(
-  x : Double,
-  y : Double,
-  kind : Int,
-  curves : MouthCurves,
-  open_y : Double,
-  form : Double,
-  w_scale : Double,
-  h_scale : Double,
-  shift_x : Double,
-) -> (Double, Double) {
-  let xa = curves.xa.to_double()
-  let xb = curves.xb.to_double()
-  let span = if xb - xa > 4.0 { xb - xa } else { 4.0 }
-  let mx = 0.5 * (xa + xb)
-  let u = clamp_d((x - xa) / span, 0.0, 1.0)
-  let u_val = sample_curve(curves.u0, u)
-  let l_val = sample_curve(curves.l0, u)
-  let c_val = sample_curve(curves.c0, u)
-  let open_h = if l_val - u_val > 2.0 { l_val - u_val } else { 2.0 }
-
-  // Radial Gaussian falloff so outer skin around the lip crop stays locked to face.
-  let dx_n = (x - mx) / (0.65 * span)
-  let dy_n = (y - c_val) / (if open_h * 1.6 > 18.0 { open_h * 1.6 } else { 18.0 })
-  let r2 = dx_n * dx_n + dy_n * dy_n
-  let env = (-0.35 * r2).exp()
-
-  let s_open = open_y * h_scale
-  // Match measured closed-to-open corner width smoothly as oy -> 0; never shrink closed mouth at rest.
-  let close_w = if kind == 3 { 1.0 } else { 1.0 + (curves.close_w_ratio - 1.0) * (1.0 - open_y) }
-  let eff_w = (close_w + 0.12 * form) * w_scale
-  let nx = mx + (x - mx) * (1.0 + (eff_w - 1.0) * env) + shift_x * env
-
-  let corner_t = (2.0 * u - 1.0) * (2.0 * u - 1.0)
-  let smile_dy = -form * (0.24 * open_h + 2.0) * corner_t * env
-
-  let ny = if kind == 0 {
-    // Cavity: rest texture is fully open (oy=1); collapse toward c_val as oy -> 0.
-    let rel = y - c_val
-    c_val + rel * clamp_d(s_open, 0.02, 1.25) + smile_dy
-  } else if kind == 1 {
-    // Lower lip: rest texture is at l_val (oy=1); pull up to c_val as oy -> 0.
-    let drop_full = l_val - c_val
-    let target_dy = (s_open - 1.0) * drop_full
-    let below_w = clamp_d(1.0 - (y - l_val).abs() / (open_h * 2.2 + 12.0), 0.15, 1.0)
-    y + target_dy * below_w + smile_dy
-  } else if kind == 2 {
-    // Upper lip: rest texture is at u_val (oy=1); pull down to c_val as oy -> 0.
-    let rise_full = u_val - c_val
-    let target_dy = (s_open - 1.0) * rise_full
-    let above_w = clamp_d(1.0 - (y - u_val).abs() / (open_h * 2.2 + 12.0), 0.15, 1.0)
-    y + target_dy * above_w + smile_dy
-  } else {
-    // Closed mouth: stay anchored to the exact closed crease during crossfade (zero double-line ghost).
-    y + smile_dy
-  }
-  (nx, ny)
-}
-
-fn build_single_mouth_mesh(
-  mesh_id : String,
-  tex_name : String,
-  img : codec::Image,
-  kind : Int,
-  curves : MouthCurves,
-  gx : Int,
-  gy : Int,
-) -> Option[(codec::Image, json::Json)] {
-  let (bx0, by0, bx1, by1) = match img.bbox_alpha(4) {
-    Some(b) => b
-    None => return None
-  }
-  let pad = 4
-  let x0 = if bx0 - pad < 0 { 0 } else { bx0 - pad }
-  let y0 = if by0 - pad < 0 { 0 } else { by0 - pad }
-  let x1 = if bx1 + pad > img.width { img.width } else { bx1 + pad }
-  let y1 = if by1 + pad > img.height { img.height } else { by1 + pad }
-  let cw = x1 - x0
-  let ch = y1 - y0
-  if cw < 2 || ch < 2 {
-    return None
-  }
-  let crop = img.crop(x0, y0, x1, y1)
-
-  let nv = gx * gy
-  let rest_xy : Array[Double] = []
-  let uv_xy : Array[Double] = []
-  let mut j = 0
-  while j < gy {
-    let fv = j.to_double() / (gy - 1).to_double()
-    let py = y0.to_double() + fv * (ch - 1).to_double()
-    let mut i = 0
-    while i < gx {
-      let fu = i.to_double() / (gx - 1).to_double()
-      let px = x0.to_double() + fu * (cw - 1).to_double()
-      rest_xy.push(px)
-      rest_xy.push(py)
-      uv_xy.push(fu)
-      uv_xy.push(fv)
-      i = i + 1
-    }
-    j = j + 1
-  }
-
-  let idx : Array[Int] = []
-  j = 0
-  while j < gy - 1 {
-    let mut i = 0
-    while i < gx - 1 {
-      let v00 = j * gx + i
-      let v10 = v00 + 1
-      let v01 = v00 + gx
-      let v11 = v01 + 1
-      idx.push(v00); idx.push(v10); idx.push(v11)
-      idx.push(v00); idx.push(v11); idx.push(v01)
-      i = i + 1
-    }
-    j = j + 1
-  }
-
-  let open_keys = [0.0, 0.05, 0.12, 0.24, 0.42, 0.62, 1.0]
-  let form_keys = [-1.0, 0.0, 1.0]
-  let cells : Array[json::Json] = []
-  let mut oi = 0
-  while oi < open_keys.length() {
-    let oy = open_keys[oi]
-    let mut fi = 0
-    while fi < form_keys.length() {
-      let fm = form_keys[fi]
-      let deltas : Array[Double] = []
-      let mut vi = 0
-      while vi < nv {
-        let rx = rest_xy[vi * 2]
-        let ry = rest_xy[vi * 2 + 1]
-        let (dx_p, dy_p) = deform_mouth_vertex(rx, ry, kind, curves, oy, fm, 1.0, 1.0, 0.0)
-        deltas.push(dx_p - rx)
-        deltas.push(dy_p - ry)
-        vi = vi + 1
+fn alpha_over_crop(dst : codec::Image, src : codec::Image, x0 : Int, y0 : Int, span : Int) -> Unit {
+  let sw = src.width
+  let sh = src.height
+  let mut ry = 0
+  while ry < span {
+    let sy = y0 + ry
+    if sy >= 0 && sy < sh {
+      let mut rx = 0
+      while rx < span {
+        let sx = x0 + rx
+        if sx >= 0 && sx < sw {
+          let sp = (sy * sw + sx) * 4
+          let sa = src.data[sp + 3].to_int()
+          if sa > 0 {
+            let dp = (ry * span + rx) * 4
+            if sa >= 255 {
+              dst.data[dp] = src.data[sp]
+              dst.data[dp + 1] = src.data[sp + 1]
+              dst.data[dp + 2] = src.data[sp + 2]
+              dst.data[dp + 3] = b'\xff'
+            } else {
+              let fa = sa.to_double() / 255.0
+              let da = dst.data[dp + 3].to_int().to_double() / 255.0
+              let oa = fa + da * (1.0 - fa)
+              if oa > 1.0e-5 {
+                let mut ch = 0
+                while ch < 3 {
+                  let sv = src.data[sp + ch].to_int().to_double()
+                  let dv = dst.data[dp + ch].to_int().to_double()
+                  let out_v = (sv * fa + dv * da * (1.0 - fa)) / oa
+                  dst.data[dp + ch] = codec::clamp_u8(out_v.round().to_int())
+                  ch = ch + 1
+                }
+                dst.data[dp + 3] = codec::clamp_u8((oa * 255.0).round().to_int())
+              }
+            }
+          }
+        }
+        rx = rx + 1
       }
-      cells.push(json::Json::obj([
-        ("c", json::Json::arr([json::Json::int(oi.to_int64()), json::Json::int(fi.to_int64())])),
-        ("d", json::Json::str(b64_i16_q20(deltas))),
-      ]))
-      fi = fi + 1
     }
-    oi = oi + 1
+    ry = ry + 1
   }
-
-  let grid_j = json::Json::obj([
-    ("axes", json::Json::arr([
-      json::Json::obj([
-        ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([
-          json::Json::float(0.0), json::Json::float(0.05), json::Json::float(0.12),
-          json::Json::float(0.24), json::Json::float(0.42), json::Json::float(0.62), json::Json::float(1.0),
-        ])),
-      ]),
-      json::Json::obj([
-        ("p", json::Json::str("ParamMouthForm")),
-        ("k", json::Json::arr([json::Json::float(-1.0), json::Json::float(0.0), json::Json::float(1.0)])),
-      ]),
-    ])),
-    ("cells", json::Json::arr(cells)),
-  ])
-
-  // Vowel & expression additive bindings relative to neutral open pose (calibrated so O+Funnel stay proportional).
-  let bind_specs : Array[(String, Double, Double, Double)] = [
-    ("ParamA", 1.04, 1.08, 0.0),
-    ("ParamI", 1.12, 0.86, 0.0),
-    ("ParamU", 0.86, 0.94, 0.0),
-    ("ParamE", 1.07, 0.95, 0.0),
-    ("ParamO", 0.88, 1.04, 0.0),
-    ("ParamMouthFunnel", 0.91, 1.03, 0.0),
-    ("ParamMouthPuckerWiden", 1.08, 0.95, 0.0),
-    ("ParamMouthX", 1.0, 1.0, 6.0),
-  ]
-  let binds_out : Array[json::Json] = []
-  let mut bi = 0
-  while bi < bind_specs.length() {
-    let (pname, ws, hs, sx) = bind_specs[bi]
-    let d_pos : Array[Double] = []
-    let mut vi = 0
-    while vi < nv {
-      let rx = rest_xy[vi * 2]
-      let ry = rest_xy[vi * 2 + 1]
-      let (bx, by) = deform_mouth_vertex(rx, ry, kind, curves, 0.62, 0.0, 1.0, 1.0, 0.0)
-      let (tx, ty) = deform_mouth_vertex(rx, ry, kind, curves, 0.62, 0.0, ws, hs, sx)
-      d_pos.push(tx - bx)
-      d_pos.push(ty - by)
-      vi = vi + 1
-    }
-    binds_out.push(json::Json::obj([
-      ("p", json::Json::str(pname)),
-      ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0)])),
-      ("n", json::Json::int(0L)),
-      ("d", json::Json::arr([json::Json::null(), json::Json::str(b64_i16_q20(d_pos))])),
-    ]))
-    bi = bi + 1
-  }
-
-  // Exact complementary partition-of-unity crossfade (alpha_open + alpha_close == 1.0) eliminates double-mouth ghosting.
-  let op_ch = if kind == 0 || kind == 1 || kind == 2 {
-    json::Json::obj([
-      ("p", json::Json::str("ParamMouthOpenY")),
-      ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.02), json::Json::float(0.055), json::Json::float(1.0)])),
-      ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
-    ])
-  } else {
-    json::Json::obj([
-      ("p", json::Json::str("ParamMouthOpenY")),
-      ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.02), json::Json::float(0.055), json::Json::float(1.0)])),
-      ("v", json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(0.0), json::Json::float(0.0)])),
-    ])
-  }
-
-  let mul_ch = if kind == 0 {
-    json::Json::obj([
-      ("p", json::Json::str("ParamMouthOpenY")),
-      ("k", json::Json::arr([
-        json::Json::float(0.0), json::Json::float(0.05), json::Json::float(0.11),
-        json::Json::float(0.18), json::Json::float(1.0),
-      ])),
-      ("v", json::Json::arr([
-        json::Json::arr([json::Json::float(0.56), json::Json::float(0.52), json::Json::float(0.54)]),
-        json::Json::arr([json::Json::float(0.76), json::Json::float(0.73), json::Json::float(0.75)]),
-        json::Json::arr([json::Json::float(0.94), json::Json::float(0.93), json::Json::float(0.94)]),
-        json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
-        json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
-      ])),
-    ])
-  } else {
-    json::Json::null()
-  }
-
-  let mesh_j = json::Json::obj([
-    ("id", json::Json::str(mesh_id)),
-    ("tex", json::Json::str(tex_name)),
-    ("nv", json::Json::int(nv.to_int64())),
-    ("rest", json::Json::str(b64_f32_le(rest_xy))),
-    ("uv", json::Json::str(b64_f32_le(uv_xy))),
-    ("idx", json::Json::str(b64_u16_le(idx))),
-    ("grid", grid_j),
-    ("bindings", json::Json::arr(binds_out)),
-    ("opacity", json::Json::float(1.0)),
-    ("opCh", op_ch),
-    ("mulCh", mul_ch),
-    ("mul", json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)])),
-  ])
-  Some((crop, mesh_j))
 }
 
-// Synthesize PaintedMorph `p2lMouth` directly from upright PSD mouth layers (zero Java/PSD2Live needed).
+fn build_grid_tris(n_cols : Int, n_rows : Int, flip_winding : Bool, v_offset : Int) -> Array[Int] {
+  let tris : Array[Int] = []
+  let mut r = 0
+  while r < n_rows - 1 {
+    let mut c = 0
+    while c < n_cols - 1 {
+      let i00 = v_offset + r * n_cols + c
+      let i10 = i00 + 1
+      let i01 = v_offset + (r + 1) * n_cols + c
+      let i11 = i01 + 1
+      if !flip_winding {
+        tris.push(i00); tris.push(i10); tris.push(i11)
+        tris.push(i00); tris.push(i11); tris.push(i01)
+      } else {
+        tris.push(i00); tris.push(i11); tris.push(i10)
+        tris.push(i00); tris.push(i01); tris.push(i11)
+      }
+      c = c + 1
+    }
+    r = r + 1
+  }
+  tris
+}
+
+fn make_col_x(x_l : Double, x_r : Double, sw : Double, n_skirt : Int, n_mouth : Int) -> Array[Double] {
+  let out : Array[Double] = []
+  let mut i = 0
+  while i < n_skirt {
+    let t = i.to_double() / n_skirt.to_double()
+    out.push(x_l - sw * (1.0 - t))
+    i = i + 1
+  }
+  i = 0
+  while i < n_mouth {
+    let t = i.to_double() / (n_mouth - 1).to_double()
+    out.push(x_l * (1.0 - t) + x_r * t)
+    i = i + 1
+  }
+  i = 1
+  while i <= n_skirt {
+    let t = i.to_double() / n_skirt.to_double()
+    out.push(x_r + sw * t)
+    i = i + 1
+  }
+  out
+}
+
+fn build_flap_grid(
+  seam_x : Array[Double],
+  seam_y : Array[Double],
+  outer_x : Array[Double],
+  outer_y : Array[Double],
+  ring_frac : Array[Double],
+  is_upper : Bool,
+) -> Array[Double] {
+  let n_rows = ring_frac.length()
+  let n_cols = seam_x.length()
+  let pts : Array[Double] = Array::make(n_rows * n_cols * 2, 0.0)
+  let min_gap = 6.0
+  let sy_safe : Array[Double] = Array::make(n_cols, 0.0)
+  let mut c = 0
+  while c < n_cols {
+    sy_safe[c] = if is_upper {
+      let lim = outer_y[c] + min_gap
+      if seam_y[c] > lim { seam_y[c] } else { lim }
+    } else {
+      let lim = outer_y[c] - min_gap
+      if seam_y[c] < lim { seam_y[c] } else { lim }
+    }
+    c = c + 1
+  }
+  let mut r = 0
+  while r < n_rows {
+    let f = ring_frac[r]
+    c = 0
+    while c < n_cols {
+      let idx = (r * n_cols + c) * 2
+      pts[idx] = seam_x[c] * (1.0 - f) + outer_x[c] * f
+      pts[idx + 1] = sy_safe[c] * (1.0 - f) + outer_y[c] * f
+      c = c + 1
+    }
+    c = 1
+    while c < n_cols {
+      let prev_x = pts[(r * n_cols + (c - 1)) * 2]
+      let idx = (r * n_cols + c) * 2
+      if pts[idx] < prev_x + 0.5 { pts[idx] = prev_x + 0.5 }
+      c = c + 1
+    }
+    if r > 0 {
+      c = 0
+      while c < n_cols {
+        let prev_y = pts[((r - 1) * n_cols + c) * 2 + 1]
+        let idx = (r * n_cols + c) * 2 + 1
+        if is_upper {
+          if pts[idx] > prev_y - 0.5 { pts[idx] = prev_y - 0.5 }
+        } else {
+          if pts[idx] < prev_y + 0.5 { pts[idx] = prev_y + 0.5 }
+        }
+        c = c + 1
+      }
+    }
+    r = r + 1
+  }
+  pts
+}
+
+fn make_lip_tile_pair(
+  src_hi : codec::Image,
+  b_hi : codec::Image,
+  fa_hi : FixedArray[Float],
+  t_sz : Int,
+  x0 : Int,
+  y0 : Int,
+  scale : Double,
+  xs_c : Array[Double],
+  x_l : Double,
+  x_r : Double,
+  seam_up_c : Array[Double],
+  seam_lo_c : Array[Double],
+  mw : Double,
+  chin_y : Double,
+  inner_feather_up_px : Double,
+  inner_feather_lo_px : Double,
+  rim_inset_up_px : Double,
+  rim_inset_lo_px : Double,
+) -> (codec::Image, codec::Image) {
+  let n_px = t_sz * t_sz
+  let up_row : Array[Double] = Array::make(t_sz, 0.0)
+  let lo_row : Array[Double] = Array::make(t_sz, 0.0)
+  let mut col = 0
+  while col < t_sz {
+    up_row[col] = (seam_up_c[col] - y0.to_double()) * scale - 0.5
+    lo_row[col] = (seam_lo_c[col] - y0.to_double()) * scale - 0.5
+    col = col + 1
+  }
+  let lo_vals : Array[Double] = []
+  col = 0
+  while col < t_sz {
+    if xs_c[col] >= x_l && xs_c[col] <= x_r { lo_vals.push(seam_lo_c[col]) }
+    col = col + 1
+  }
+  let med_lo = if lo_vals.length() > 0 { cv::median_f64(lo_vals) } else { seam_lo_c[t_sz / 2] }
+  let max_lo = {
+    let c1 = chin_y - med_lo - 4.0
+    let c2 = if c1 < 0.50 * mw { c1 } else { 0.50 * mw }
+    if c2 > 0.30 * mw { c2 } else { 0.30 * mw }
+  }
+  let is_open_tile = inner_feather_up_px > 0.0 || inner_feather_lo_px > 0.0
+
+  let up_r = FixedArray::make(n_px, 0.0)
+  let up_g = FixedArray::make(n_px, 0.0)
+  let up_b = FixedArray::make(n_px, 0.0)
+  let up_a = FixedArray::make(n_px, 0.0)
+  let lo_r = FixedArray::make(n_px, 0.0)
+  let lo_g = FixedArray::make(n_px, 0.0)
+  let lo_b = FixedArray::make(n_px, 0.0)
+  let lo_a = FixedArray::make(n_px, 0.0)
+
+  let mut row = 0
+  while row < t_sz {
+    let row_off = row * t_sz
+    col = 0
+    while col < t_sz {
+      let idx = row_off + col
+      let sp = idx * 4
+      let xc = xs_c[col]
+      let dx_out = {
+        let a = x_l - xc
+        let b = xc - x_r
+        let m = if a > b { a } else { b }
+        if m > 0.0 { m } else { 0.0 }
+      }
+      let h_env = if is_open_tile {
+        // Keep subtle painted corner tips past [x_l..x_r] intact while dissolving far cheek skirt.
+        let h0 = clamp_d(1.0 - (dx_out - 0.04 * mw) / (0.14 * mw), 0.0, 1.0)
+        h0 * h0 * (3.0 - 2.0 * h0)
+      } else {
+        let h0 = clamp_d(1.0 - (dx_out - 0.06 * mw) / (0.16 * mw), 0.0, 1.0)
+        h0 * h0 * (3.0 - 2.0 * h0)
+      }
+      let fa_w = clamp_d(fa_hi[idx].to_double() * 1.4, 0.0, 1.0)
+      let sd_up = (row.to_double() - up_row[col]) / scale
+      let sd_lo = (row.to_double() - lo_row[col]) / scale
+      let up_dist = if -sd_up > 0.0 { -sd_up } else { 0.0 }
+      let lo_dist = if sd_lo > 0.0 { sd_lo } else { 0.0 }
+
+      let v_up0 = if inner_feather_up_px > 0.0 {
+        let den = if 0.095 * mw > 3.5 { 0.095 * mw } else { 3.5 }
+        clamp_d(1.0 - (up_dist - 0.045 * mw) / den, 0.0, 1.0)
+      } else {
+        clamp_d(1.0 - (up_dist - 0.14 * mw) / (0.20 * mw), 0.0, 1.0)
+      }
+      let mut v_up = v_up0 * v_up0 * (3.0 - 2.0 * v_up0)
+      let a_u = if inner_feather_up_px > 0.0 {
+        let in_m = 1.0 - smoothstep_d(0.0, 0.06 * mw, dx_out)
+        let f_in_u = smoothstep_d(0.0, inner_feather_up_px, -sd_up)
+        v_up = v_up * (1.0 - in_m * (1.0 - f_in_u))
+        let guard_u = (1.0 - in_m) * (1.0 - smoothstep_d(0.4, 2.0, sd_up))
+        (if sd_up <= 0.0 { h_env * v_up } else { h_env * guard_u }) * fa_w
+      } else {
+        (if sd_up <= 0.0 { h_env * v_up } else { h_env }) * fa_w
+      }
+
+      let v_lo0 = if inner_feather_lo_px > 0.0 {
+        let den = if 0.145 * mw > 5.5 { 0.145 * mw } else { 5.5 }
+        clamp_d(1.0 - (lo_dist - 0.095 * mw) / den, 0.0, 1.0)
+      } else {
+        let den = if 0.56 * max_lo > 8.0 { 0.56 * max_lo } else { 8.0 }
+        clamp_d(1.0 - (lo_dist - 0.36 * max_lo) / den, 0.0, 1.0)
+      }
+      let mut v_lo = v_lo0 * v_lo0 * (3.0 - 2.0 * v_lo0)
+      let a_l = if inner_feather_lo_px > 0.0 {
+        let in_m = 1.0 - smoothstep_d(0.0, 0.06 * mw, dx_out)
+        let f_in_l = smoothstep_d(0.0, inner_feather_lo_px, sd_lo)
+        v_lo = v_lo * (1.0 - in_m * (1.0 - f_in_l))
+        let guard_l = (1.0 - in_m) * (1.0 - smoothstep_d(0.4, 2.0, -sd_lo))
+        (if sd_lo >= 0.0 { h_env * v_lo } else { h_env * guard_l }) * fa_w
+      } else {
+        (if sd_lo >= 0.0 { h_env * v_lo } else { h_env }) * fa_w
+      }
+
+      let mut rim_u = clamp_d((0.78 - a_u) / 0.78, 0.0, 1.0) * 0.85
+      let mut rim_l = clamp_d((0.78 - a_l) / 0.78, 0.0, 1.0) * 0.85
+      if inner_feather_up_px > 0.0 {
+        if up_dist < inner_feather_up_px * 2.2 { rim_u = 0.0 }
+        let cf = smoothstep_d(0.02 * mw, 0.10 * mw, dx_out) * 0.96
+        if cf > rim_u { rim_u = cf }
+      }
+      if inner_feather_lo_px > 0.0 {
+        if lo_dist < inner_feather_lo_px * 2.2 { rim_l = 0.0 }
+        let cf = smoothstep_d(0.02 * mw, 0.10 * mw, dx_out) * 0.96
+        if cf > rim_l { rim_l = cf }
+      }
+
+      let sr = src_hi.data[sp].to_int().to_double()
+      let sg = src_hi.data[sp + 1].to_int().to_double()
+      let sb = src_hi.data[sp + 2].to_int().to_double()
+      let br = b_hi.data[sp].to_int().to_double()
+      let bg = b_hi.data[sp + 1].to_int().to_double()
+      let bb = b_hi.data[sp + 2].to_int().to_double()
+
+      up_r[idx] = sr * (1.0 - rim_u) + br * rim_u
+      up_g[idx] = sg * (1.0 - rim_u) + bg * rim_u
+      up_b[idx] = sb * (1.0 - rim_u) + bb * rim_u
+      up_a[idx] = a_u
+
+      lo_r[idx] = sr * (1.0 - rim_l) + br * rim_l
+      lo_g[idx] = sg * (1.0 - rim_l) + bg * rim_l
+      lo_b[idx] = sb * (1.0 - rim_l) + bb * rim_l
+      lo_a[idx] = a_l
+
+      col = col + 1
+    }
+    row = row + 1
+  }
+
+  // Edge-replicate guard bands strictly inside the mouth opening so bilinear sampling never pulls
+  // across the lip split seam or smears corner ink onto outer cheek skin.
+  let off_u_max = rim_inset_up_px * scale
+  let off_l_max = rim_inset_lo_px * scale
+  col = 0
+  while col < t_sz {
+    let xc = xs_c[col]
+    let in_span = { let a = xc - x_l; let b = x_r - xc; if a < b { a } else { b } }
+    let w_in = clamp_d(in_span / (if 0.08 * mw > 4.0 { 0.08 * mw } else { 4.0 }), 0.0, 1.0)
+    let ru = clamp_i((up_row[col] - off_u_max * w_in).floor().to_int(), 0, t_sz - 1)
+    let rl = clamp_i((lo_row[col] + 0.5 + off_l_max * w_in).ceil().to_int(), 0, t_sz - 1)
+    if xc >= x_l - 1.0 && xc <= x_r + 1.0 {
+      let src_u = ru * t_sz + col
+      let mut rr = ru + 1
+      while rr < t_sz {
+        let dst = rr * t_sz + col
+        up_r[dst] = up_r[src_u]; up_g[dst] = up_g[src_u]; up_b[dst] = up_b[src_u]
+        if inner_feather_up_px <= 0.0 { up_a[dst] = up_a[src_u] }
+        rr = rr + 1
+      }
+      let src_l = rl * t_sz + col
+      rr = 0
+      while rr < rl {
+        let dst = rr * t_sz + col
+        lo_r[dst] = lo_r[src_l]; lo_g[dst] = lo_g[src_l]; lo_b[dst] = lo_b[src_l]
+        if inner_feather_lo_px <= 0.0 { lo_a[dst] = lo_a[src_l] }
+        rr = rr + 1
+      }
+    } else {
+      let src_u = ru * t_sz + col
+      let mut rr = ru + 1
+      while rr < t_sz {
+        let dst = rr * t_sz + col
+        let bsp = dst * 4
+        up_r[dst] = b_hi.data[bsp].to_int().to_double()
+        up_g[dst] = b_hi.data[bsp + 1].to_int().to_double()
+        up_b[dst] = b_hi.data[bsp + 2].to_int().to_double()
+        if inner_feather_up_px <= 0.0 { up_a[dst] = up_a[src_u] }
+        rr = rr + 1
+      }
+      let src_l = rl * t_sz + col
+      rr = 0
+      while rr < rl {
+        let dst = rr * t_sz + col
+        let bsp = dst * 4
+        lo_r[dst] = b_hi.data[bsp].to_int().to_double()
+        lo_g[dst] = b_hi.data[bsp + 1].to_int().to_double()
+        lo_b[dst] = b_hi.data[bsp + 2].to_int().to_double()
+        if inner_feather_lo_px <= 0.0 { lo_a[dst] = lo_a[src_l] }
+        rr = rr + 1
+      }
+    }
+    col = col + 1
+  }
+
+  let tu = codec::Image::new(t_sz, t_sz)
+  let tl = codec::Image::new(t_sz, t_sz)
+  let mut p = 0
+  while p < n_px {
+    let sp = p * 4
+    tu.data[sp] = codec::clamp_u8((up_r[p] + 0.5).to_int())
+    tu.data[sp + 1] = codec::clamp_u8((up_g[p] + 0.5).to_int())
+    tu.data[sp + 2] = codec::clamp_u8((up_b[p] + 0.5).to_int())
+    tu.data[sp + 3] = codec::clamp_u8((up_a[p] * 255.0 + 0.5).to_int())
+
+    tl.data[sp] = codec::clamp_u8((lo_r[p] + 0.5).to_int())
+    tl.data[sp + 1] = codec::clamp_u8((lo_g[p] + 0.5).to_int())
+    tl.data[sp + 2] = codec::clamp_u8((lo_b[p] + 0.5).to_int())
+    tl.data[sp + 3] = codec::clamp_u8((lo_a[p] * 255.0 + 0.5).to_int())
+    p = p + 1
+  }
+  (tu, tl)
+}
+
+fn make_oral_tile(
+  o_cav_hi : codec::Image,
+  t_sz : Int,
+  x0 : Int,
+  y0 : Int,
+  scale : Double,
+  x_l_o : Double,
+  x_r_o : Double,
+  open_up_xs : Array[Double],
+  open_lo_xs : Array[Double],
+) -> codec::Image {
+  let out = codec::Image::new(t_sz, t_sz)
+  let mut p = 0
+  let n_px = t_sz * t_sz
+  while p < n_px {
+    let sp = p * 4
+    out.data[sp] = o_cav_hi.data[sp]
+    out.data[sp + 1] = o_cav_hi.data[sp + 1]
+    out.data[sp + 2] = o_cav_hi.data[sp + 2]
+    out.data[sp + 3] = b'\xff'
+    p = p + 1
+  }
+  let xl_hi = clamp_i(((x_l_o - x0.to_double()) * scale).round().to_int(), 1, t_sz - 2)
+  let xr_hi = clamp_i(((x_r_o - x0.to_double()) * scale).round().to_int(), xl_hi + 1, t_sz - 2)
+  let mut col = xl_hi
+  while col <= xr_hi {
+    let up_r = (open_up_xs[col] - y0.to_double()) * scale - 0.5
+    let lo_r = (open_lo_xs[col] - y0.to_double()) * scale - 0.5
+    let rt = clamp_i((up_r + 0.5).ceil().to_int(), 0, t_sz - 1)
+    let rb = clamp_i((lo_r - 0.5).floor().to_int(), rt, t_sz - 1)
+    let src_t = (rt * t_sz + col) * 4
+    let mut rr = 0
+    while rr < rt {
+      let dp = (rr * t_sz + col) * 4
+      out.data[dp] = out.data[src_t]
+      out.data[dp + 1] = out.data[src_t + 1]
+      out.data[dp + 2] = out.data[src_t + 2]
+      rr = rr + 1
+    }
+    let src_b = (rb * t_sz + col) * 4
+    rr = rb + 1
+    while rr < t_sz {
+      let dp = (rr * t_sz + col) * 4
+      out.data[dp] = out.data[src_b]
+      out.data[dp + 1] = out.data[src_b + 1]
+      out.data[dp + 2] = out.data[src_b + 2]
+      rr = rr + 1
+    }
+    col = col + 1
+  }
+  let mut row = 0
+  while row < t_sz {
+    let src_l = (row * t_sz + xl_hi) * 4
+    let mut cc = 0
+    while cc < xl_hi {
+      let dp = (row * t_sz + cc) * 4
+      out.data[dp] = out.data[src_l]
+      out.data[dp + 1] = out.data[src_l + 1]
+      out.data[dp + 2] = out.data[src_l + 2]
+      cc = cc + 1
+    }
+    let src_r = (row * t_sz + xr_hi) * 4
+    cc = xr_hi + 1
+    while cc < t_sz {
+      let dp = (row * t_sz + cc) * 4
+      out.data[dp] = out.data[src_r]
+      out.data[dp + 1] = out.data[src_r + 1]
+      out.data[dp + 2] = out.data[src_r + 2]
+      cc = cc + 1
+    }
+    row = row + 1
+  }
+  out
+}
+
+fn pack_side_by_side(left_im : codec::Image, right_im : codec::Image) -> codec::Image {
+  let tw = left_im.width
+  let th = left_im.height
+  let out = codec::Image::new(tw * 2, th)
+  let mut y = 0
+  while y < th {
+    let mut x = 0
+    while x < tw {
+      let sp = (y * tw + x) * 4
+      let dp_l = (y * (tw * 2) + x) * 4
+      let dp_r = (y * (tw * 2) + (tw + x)) * 4
+      out.data[dp_l] = left_im.data[sp]
+      out.data[dp_l + 1] = left_im.data[sp + 1]
+      out.data[dp_l + 2] = left_im.data[sp + 2]
+      out.data[dp_l + 3] = left_im.data[sp + 3]
+      out.data[dp_r] = right_im.data[sp]
+      out.data[dp_r + 1] = right_im.data[sp + 1]
+      out.data[dp_r + 2] = right_im.data[sp + 2]
+      out.data[dp_r + 3] = right_im.data[sp + 3]
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+// Synthesize PaintedMorph v6.1 co-registered Dual Split Flap + Curtain Oral `p2lMouth` directly in Pion.
+// - `ArtMeshMouth3` (口P2L_0): real painted oral cavity + teeth revealed like a curtain behind opaque lip flaps
+// - `ArtMeshMouth2` (口P2L_1): 33x6 seam-conforming painted lower lip
+// - `ArtMeshMouth`  (口P2L_2): 33x6 seam-conforming painted upper lip
+// - `ArtMeshMouthClose` (口P2L_3): dual split flap (closed_upper + closed_lower) split along DP-tracked ink crease
+//   bottom edge and co-registered vertex-for-vertex with open_upper & open_lower for zero-ghost optical morph.
 pub fn build_direct_p2l_mouth(
+  face_up : codec::Image,
   cav_up : codec::Image,
   llip_up : codec::Image,
   ulip_up : codec::Image,
   closed_up : codec::Image,
   curves : MouthCurves,
 ) -> (Array[(String, codec::Image)], json::Json) {
-  let specs : Array[(String, String, codec::Image, Int, Int, Int)] = [
-    ("ArtMeshMouth3", "口P2L_0", cav_up, 0, 15, 11),
-    ("ArtMeshMouth2", "口P2L_1", llip_up, 1, 18, 11),
-    ("ArtMeshMouth", "口P2L_2", ulip_up, 2, 18, 11),
-    ("ArtMeshMouthClose", "口P2L_3", closed_up, 3, 22, 14),
-  ]
-  let texs : Array[(String, codec::Image)] = []
-  let meshes : Array[json::Json] = []
-  let mut i = 0
-  while i < specs.length() {
-    let (mid, tnm, im, knd, gx, gy) = specs[i]
-    match build_single_mouth_mesh(mid, tnm, im, knd, curves, gx, gy) {
-      Some((crop, mj)) => {
-        texs.push((tnm, crop))
-        meshes.push(mj)
-      }
-      None => ()
+  let w = face_up.width
+  let h = face_up.height
+  let cl_m = cv::Mask::from_alpha_gt(closed_up, 24)
+  let cav_m = cv::Mask::from_alpha_gt(cav_up, 48)
+  let (ux0, uy0, ux1, uy1) = match (cl_m.bbox(), cav_m.bbox()) {
+    (Some((ax0, ay0, ax1, ay1)), Some((bx0, by0, bx1, by1))) => (
+      if ax0 < bx0 { ax0 } else { bx0 },
+      if ay0 < by0 { ay0 } else { by0 },
+      if ax1 > bx1 { ax1 } else { bx1 },
+      if ay1 > by1 { ay1 } else { by1 },
+    )
+    (Some(b), None) => b
+    (None, Some(b)) => b
+    (None, None) => return ([], json::Json::null())
+  }
+  let (cx0_cl, cy0_cl, cx1_cl, cy1_cl) = match cl_m.bbox() {
+    Some(b) => b
+    None => (ux0, uy0, ux1, uy1)
+  }
+  let hcx = 0.5 * (ux0 + ux1 - 1).to_double()
+  let hcy = 0.5 * (uy0 + uy1 - 1).to_double()
+  let hw = {
+    let dw = (ux1 - ux0).to_double()
+    if dw > 50.0 { dw } else { 50.0 }
+  }
+  let mut span = clamp_i((if hw * 2.8 > 224.0 { hw * 2.8 } else { 224.0 }).round().to_int(), 224, 340)
+  if span % 2 != 0 { span = span + 1 }
+  if span > w { span = w }
+  if span > h { span = h }
+  let x0 = clamp_i((hcx - 0.5 * span.to_double()).round().to_int(), 0, w - span)
+  let y0 = clamp_i((hcy + 0.08 * span.to_double() - 0.5 * span.to_double()).round().to_int(), 0, h - span)
+
+  // Build exact cropped patches in upright canvas coordinates.
+  let b_crop = codec::Image::new(span, span)
+  let mut ry = 0
+  while ry < span {
+    let sy = y0 + ry
+    let mut rx = 0
+    while rx < span {
+      let sp = (sy * w + (x0 + rx)) * 4
+      let dp = (ry * span + rx) * 4
+      b_crop.data[dp] = face_up.data[sp]
+      b_crop.data[dp + 1] = face_up.data[sp + 1]
+      b_crop.data[dp + 2] = face_up.data[sp + 2]
+      b_crop.data[dp + 3] = face_up.data[sp + 3]
+      rx = rx + 1
     }
+    ry = ry + 1
+  }
+  let c_crop = b_crop.clone()
+  alpha_over_crop(c_crop, closed_up, x0, y0, span)
+
+  let o_cav_crop = b_crop.clone()
+  alpha_over_crop(o_cav_crop, cav_up, x0, y0, span)
+
+  let o_crop = o_cav_crop.clone()
+  alpha_over_crop(o_crop, llip_up, x0, y0, span)
+  alpha_over_crop(o_crop, ulip_up, x0, y0, span)
+
+  // Compute chin_y inside face_in at mouth center.
+  let fa_crop_m = cv::erode_ellipse(cv::Mask::from_alpha_gt(b_crop, 180), 19, 19)
+  let mid_col_c = clamp_i((hcx - x0.to_double()).round().to_int(), 0, span - 1)
+  let mut chin_y = (y0 + span - 8).to_double()
+  let mut fy_s = span - 1
+  while fy_s >= 0 {
+    if fa_crop_m.data[fy_s * span + mid_col_c] != b'\x00' {
+      chin_y = (y0 + fy_s).to_double()
+      break
+    }
+    fy_s = fy_s - 1
+  }
+
+  // Supersample all crops to T=512 for razor-sharp seam splitting and sub-pixel anti-aliasing.
+  let t_sz = 512
+  let scale = t_sz.to_double() / span.to_double()
+  let b_hi = cv::resize_lanczos(b_crop, t_sz, t_sz)
+  let c_hi = cv::resize_lanczos(c_crop, t_sz, t_sz)
+  let o_hi = cv::resize_lanczos(o_crop, t_sz, t_sz)
+  let o_cav_hi = cv::resize_lanczos(o_cav_crop, t_sz, t_sz)
+
+  let n_px = t_sz * t_sz
+  let fa_hi = FixedArray::make(n_px, 0.0.to_float())
+  let fi_hi = cv::Mask::new(t_sz, t_sz)
+  let search_hi = cv::Mask::new(t_sz, t_sz)
+  let dark_hi = FixedArray::make(n_px, 0.0.to_float())
+  let diff_hi = FixedArray::make(n_px, 0.0.to_float())
+  let srch_y_min = clamp_i(((cy0_cl - y0 - 10).to_double() * scale).floor().to_int(), 0, t_sz - 1)
+  let srch_y_max = clamp_i(((cy1_cl - y0 + 14).to_double() * scale).ceil().to_int(), 0, t_sz - 1)
+  let srch_x_min = clamp_i(((cx0_cl - x0 - 14).to_double() * scale).floor().to_int(), 0, t_sz - 1)
+  let srch_x_max = clamp_i(((cx1_cl - x0 + 14).to_double() * scale).ceil().to_int(), 0, t_sz - 1)
+
+  let mut p = 0
+  while p < n_px {
+    let sp = p * 4
+    let a_f = b_hi.data[sp + 3].to_int().to_double() / 255.0
+    fa_hi[p] = a_f.to_float()
+    let py = p / t_sz
+    let px = p - py * t_sz
+    let sx_c = clamp_i((px.to_double() / scale).floor().to_int(), 0, span - 1)
+    let sy_c = clamp_i((py.to_double() / scale).floor().to_int(), 0, span - 1)
+    if fa_crop_m.data[sy_c * span + sx_c] != b'\x00' {
+      fi_hi.data[p] = b'\x01'
+      if py >= srch_y_min && py <= srch_y_max && px >= srch_x_min && px <= srch_x_max {
+        search_hi.data[p] = b'\x01'
+      }
+    }
+    let br = b_hi.data[sp].to_int().to_double()
+    let bg = b_hi.data[sp + 1].to_int().to_double()
+    let bb = b_hi.data[sp + 2].to_int().to_double()
+    let cr = c_hi.data[sp].to_int().to_double()
+    let cg = c_hi.data[sp + 1].to_int().to_double()
+    let cb = c_hi.data[sp + 2].to_int().to_double()
+    let d0 = (cr - br).abs()
+    let d1 = (cg - bg).abs()
+    let d2 = (cb - bb).abs()
+    let dmax = if d0 >= d1 && d0 >= d2 { d0 } else if d1 >= d2 { d1 } else { d2 }
+    diff_hi[p] = dmax.to_float()
+    let dk = (br + bg + bb - (cr + cg + cb)) / 3.0
+    dark_hi[p] = (if dk > 0.0 { dk } else { 0.0 }).to_float()
+    p = p + 1
+  }
+
+  // Exact DP closed-lip seam tracker (mirrors mouth_seam.py detect_lip_seam):
+  // traces the exact dark ink crease centerline, then offsets down by `delta_below` so the intact
+  // dark upper-lip stroke rides on `closed_upper` and clean lower-lip skin rides on `closed_lower`.
+  let dark_s = cv::gaussian_blur_f32(dark_hi, t_sz, t_sz, 0.65 * scale)
+  let diff_s = cv::gaussian_blur_f32(diff_hi, t_sz, t_sz, 0.85 * scale)
+  let m_raw = cv::Mask::new(t_sz, t_sz)
+  p = 0
+  while p < n_px {
+    if search_hi.data[p] != b'\x00' && diff_s[p].to_double() > 9.5 {
+      m_raw.data[p] = b'\x01'
+    }
+    p = p + 1
+  }
+  let m_cc = cv::connected_components(m_raw)
+  let m_sel = cv::Mask::new(t_sz, t_sz)
+  if m_cc.comps.length() > 0 {
+    let hc_x_hi = (0.5 * (cx0_cl + cx1_cl - 1).to_double() - x0.to_double()) * scale
+    let hc_y_hi = (0.5 * (cy0_cl + cy1_cl - 1).to_double() - y0.to_double()) * scale
+    let mut best_k = m_cc.comps[0].label
+    let mut best_sc = -1.0
+    let mut ci = 0
+    while ci < m_cc.comps.length() {
+      let cp = m_cc.comps[ci]
+      let dx = cp.cx - hc_x_hi
+      let dy = cp.cy - hc_y_hi
+      let dist = (dx * dx + dy * dy).sqrt()
+      let dn = dist / (35.0 * scale)
+      let sc = cp.area.to_double() / (1.0 + dn * dn)
+      if sc > best_sc { best_sc = sc; best_k = cp.label }
+      ci = ci + 1
+    }
+    p = 0
+    while p < n_px {
+      if m_cc.labels[p] == best_k { m_sel.data[p] = b'\x01' }
+      p = p + 1
+    }
+  }
+  let m_darks : Array[Double] = []
+  p = 0
+  while p < n_px {
+    if m_sel.data[p] != b'\x00' { m_darks.push(dark_s[p].to_double()) }
+    p = p + 1
+  }
+  let p99_dark = if m_darks.length() >= 10 { cv::percentile_f64(m_darks, 99.0) } else { 40.0 }
+  let thr_core = { let v = 0.16 * p99_dark; if v > 10.0 { v } else { 10.0 } }
+  let thr_soft = { let v = 0.095 * p99_dark; if v > 6.5 { v } else { 6.5 } }
+  let ink_core = cv::Mask::new(t_sz, t_sz)
+  let ink_soft = cv::Mask::new(t_sz, t_sz)
+  p = 0
+  while p < n_px {
+    if m_sel.data[p] != b'\x00' {
+      let ds = dark_s[p].to_double()
+      if ds > thr_core { ink_core.data[p] = b'\x01' }
+      if ds > thr_soft { ink_soft.data[p] = b'\x01' }
+    }
+    p = p + 1
+  }
+  let kw_br = clamp_i((7.0 * scale).round().to_int(), 5, 21) | 1
+  let kh_br = clamp_i((2.0 * scale).round().to_int(), 3, 9) | 1
+  let ink_bridged = cv::erode_rect(cv::dilate_rect(ink_core, kw_br, kh_br), kw_br, kh_br)
+  let kw_dl = clamp_i((5.0 * scale).round().to_int(), 3, 15) | 1
+  let kh_dl = clamp_i((3.0 * scale).round().to_int(), 3, 11) | 1
+  let ink_dil = cv::dilate_rect(ink_bridged, kw_dl, kh_dl)
+  let ink_m = ink_bridged.or_mask(ink_soft.and_mask(ink_dil))
+
+  let (xl_s, xr_s, ys0_s, ys1_s) = match (ink_m.bbox(), m_sel.bbox()) {
+    (Some((ix0, iy0, ix1, iy1)), Some((_, my0_s, _, my1_s))) =>
+    (ix0, ix1 - 1, if iy0 < my0_s { iy0 } else { my0_s }, if iy1 > my1_s { iy1 - 1 } else { my1_s - 1 })
+    (None, Some((mx0_s, my0_s, mx1_s, my1_s))) => (mx0_s, mx1_s - 1, my0_s, my1_s - 1)
+    _ => (
+      clamp_i(((curves.xa - x0).to_double() * scale).round().to_int(), 4, t_sz - 12),
+      clamp_i(((curves.xb - x0).to_double() * scale).round().to_int(), 12, t_sz - 5),
+      clamp_i(((cy0_cl - y0).to_double() * scale).round().to_int(), 4, t_sz - 12),
+      clamp_i(((cy1_cl - y0).to_double() * scale).round().to_int(), 12, t_sz - 5),
+    )
+  }
+  let ww = if xr_s - xl_s + 1 >= 4 { xr_s - xl_s + 1 } else { 4 }
+  let hh = if ys1_s - ys0_s + 1 >= 3 { ys1_s - ys0_s + 1 } else { 3 }
+  let kw_bd = clamp_i((3.0 * scale).round().to_int(), 3, 11) | 1
+  let ink_band = cv::dilate_rect(ink_m, kw_bd, kw_bd)
+
+  // 5-neighbor Viterbi DP minimizing `-dark_s` across closed-mouth columns.
+  let acc = FixedArray::make(hh * ww, 0.0)
+  let bp = FixedArray::make(hh * ww, 0)
+  let mut y_i = 0
+  while y_i < hh {
+    let gy = clamp_i(ys0_s + y_i, 0, t_sz - 1)
+    let gx = clamp_i(xl_s, 0, t_sz - 1)
+    let idx = gy * t_sz + gx
+    let pen = if ink_band.data[idx] != b'\x00' { 0.0 } else { 75.0 }
+    acc[y_i * ww] = -dark_s[idx].to_double() + pen
+    y_i = y_i + 1
+  }
+  let step_pen = 1.6
+  let mut x_i = 1
+  while x_i < ww {
+    let gx = clamp_i(xl_s + x_i, 0, t_sz - 1)
+    y_i = 0
+    while y_i < hh {
+      let mut best_v = 1.0e18
+      let mut best_d = 0
+      let mut d = -2
+      while d <= 2 {
+        let py = y_i + d
+        if py >= 0 && py < hh {
+          let spen = if d == 0 { 0.0 } else if d == -1 || d == 1 { step_pen } else { step_pen * 3.0 }
+          let v = acc[py * ww + (x_i - 1)] + spen
+          if v < best_v { best_v = v; best_d = d }
+        }
+        d = d + 1
+      }
+      let gy = clamp_i(ys0_s + y_i, 0, t_sz - 1)
+      let idx = gy * t_sz + gx
+      let pen = if ink_band.data[idx] != b'\x00' { 0.0 } else { 75.0 }
+      acc[y_i * ww + x_i] = best_v - dark_s[idx].to_double() + pen
+      bp[y_i * ww + x_i] = best_d
+      y_i = y_i + 1
+    }
+    x_i = x_i + 1
+  }
+  let mut y_end = 0
+  let mut best_end = acc[ww - 1]
+  y_i = 1
+  while y_i < hh {
+    let v = acc[y_i * ww + (ww - 1)]
+    if v < best_end { best_end = v; y_end = y_i }
+    y_i = y_i + 1
+  }
+  let seam_c_raw : Array[Double] = Array::make(ww, 0.0)
+  seam_c_raw[ww - 1] = (ys0_s + y_end).to_double()
+  x_i = ww - 1
+  while x_i > 0 {
+    y_end = y_end + bp[y_end * ww + x_i]
+    seam_c_raw[x_i - 1] = (ys0_s + y_end).to_double()
+    x_i = x_i - 1
+  }
+  let seam_c = gauss_1d_m(seam_c_raw, 0.9 * scale)
+
+  let delta_below_raw : Array[Double] = Array::make(ww, 0.75 * scale)
+  let max_dy_i = (2.4 * scale).round().to_int()
+  x_i = 0
+  while x_i < ww {
+    let xi = clamp_i(xl_s + x_i, 0, t_sz - 1)
+    let yc = clamp_i(seam_c[x_i].round().to_int(), 0, t_sz - 1)
+    let peak = { let v = dark_s[yc * t_sz + xi].to_double(); if v > 1.0 { v } else { 1.0 } }
+    let thr = peak * 0.48
+    let mut d_px = 1.65 * scale
+    let mut dy = 1
+    while dy <= max_dy_i {
+      let yy = clamp_i(yc + dy, 0, t_sz - 1)
+      let cur_v = dark_s[yy * t_sz + xi].to_double()
+      if cur_v <= thr {
+        let prev_v = dark_s[clamp_i(yy - 1, 0, t_sz - 1) * t_sz + xi].to_double()
+        let den = if prev_v - cur_v > 1.0e-4 { prev_v - cur_v } else { 1.0e-4 }
+        let frac = clamp_d((prev_v - thr) / den, 0.0, 1.0)
+        d_px = (dy - 1).to_double() + frac
+        break
+      }
+      dy = dy + 1
+    }
+    delta_below_raw[x_i] = clamp_d(d_px, 0.55 * scale, 1.75 * scale)
+    x_i = x_i + 1
+  }
+  let delta_below = gauss_1d_m(delta_below_raw, 2.2 * scale)
+  let seam_x_c : Array[Double] = Array::make(ww, 0.0)
+  let seam_y_cut_c : Array[Double] = Array::make(ww, 0.0)
+  x_i = 0
+  while x_i < ww {
+    let t = if ww > 1 { x_i.to_double() / (ww - 1).to_double() } else { 0.5 }
+    let edge = if t < 1.0 - t { t } else { 1.0 - t }
+    let taper = clamp_d(edge / 0.12, 0.35, 1.0)
+    let sc_y = seam_c[x_i] + delta_below[x_i] * taper
+    seam_x_c[x_i] = x0.to_double() + ((xl_s + x_i).to_double() + 0.5) / scale
+    seam_y_cut_c[x_i] = y0.to_double() + (sc_y + 0.5) / scale
+    x_i = x_i + 1
+  }
+  let x_l_c = seam_x_c[0]
+  let x_r_c = seam_x_c[ww - 1]
+  let mw_c = if x_r_c - x_l_c > 20.0 { x_r_c - x_l_c } else { 20.0 }
+
+  // Open mouth rim geometry (25 stations, preserving 1:1 artist-registered width & pointed corners).
+  let n_mouth = 25
+  let n_skirt = 4
+  let n_cols = n_mouth + 2 * n_skirt
+  let n_rows = 6
+  let n_orows = 7
+  let x_l_o = curves.xa.to_double()
+  let x_r_o = curves.xb.to_double()
+  let mw_o = if x_r_o - x_l_o > 16.0 { x_r_o - x_l_o } else { 16.0 }
+  let t_grid : Array[Double] = Array::make(n_mouth, 0.0)
+  let x_o : Array[Double] = Array::make(n_mouth, 0.0)
+  let y_up_o : Array[Double] = Array::make(n_mouth, 0.0)
+  let y_lo_o : Array[Double] = Array::make(n_mouth, 0.0)
+  let mut i = 0
+  while i < n_mouth {
+    let t = i.to_double() / (n_mouth - 1).to_double()
+    t_grid[i] = t
+    x_o[i] = x_l_o * (1.0 - t) + x_r_o * t
+    let mut uy = sample_curve(curves.u0, t)
+    let mut ly = sample_curve(curves.l0, t)
+    if ly < uy {
+      let ym = 0.5 * (uy + ly)
+      uy = ym; ly = ym
+    }
+    y_up_o[i] = uy
+    y_lo_o[i] = ly
     i = i + 1
   }
+  let ym_lo_0 = 0.5 * (y_up_o[0] + y_lo_o[0])
+  let ym_lo_1 = 0.5 * (y_up_o[n_mouth - 1] + y_lo_o[n_mouth - 1])
+  y_up_o[0] = ym_lo_0; y_lo_o[0] = ym_lo_0
+  y_up_o[n_mouth - 1] = ym_lo_1; y_lo_o[n_mouth - 1] = ym_lo_1
+
+  // Classify cel-lineart vs painterly lips directly from idle closed-lip contrast bands.
+  let xs_c : Array[Double] = Array::make(t_sz, 0.0)
+  let mut col = 0
+  while col < t_sz {
+    xs_c[col] = x0.to_double() + (col.to_double() + 0.5) / scale
+    col = col + 1
+  }
+  let seam_c_xs = interp_1d_sorted(xs_c, seam_x_c, seam_y_cut_c)
+  let open_up_xs = interp_1d_sorted(xs_c, x_o, y_up_o)
+  let open_lo_xs = interp_1d_sorted(xs_c, x_o, y_lo_o)
+
+  let mut up_tot = 0
+  let mut up_pig = 0
+  let mut lo_tot = 0
+  let mut lo_pig = 0
+  let mid_xl = x_l_c + 0.16 * mw_c
+  let mid_xr = x_r_c - 0.16 * mw_c
+  let mut r_c = 0
+  while r_c < t_sz {
+    let y_can = y0.to_double() + (r_c.to_double() + 0.5) / scale
+    col = 0
+    while col < t_sz {
+      let xc = xs_c[col]
+      if xc >= mid_xl && xc <= mid_xr {
+        let sd = y_can - seam_c_xs[col]
+        if (sd >= -11.5 && sd <= -3.5) || (sd >= 2.5 && sd <= 13.5) {
+          let sp = (r_c * t_sz + col) * 4
+          let (bl, _, _) = cv::rgb_to_lab(b_hi.data[sp].to_int(), b_hi.data[sp + 1].to_int(), b_hi.data[sp + 2].to_int())
+          let (cl, _, _) = cv::rgb_to_lab(c_hi.data[sp].to_int(), c_hi.data[sp + 1].to_int(), c_hi.data[sp + 2].to_int())
+          let dl = cl - bl
+          let is_p = dl < -2.0 && dl > -42.0
+          if sd < 0.0 {
+            up_tot = up_tot + 1
+            if is_p { up_pig = up_pig + 1 }
+          } else {
+            lo_tot = lo_tot + 1
+            if is_p { lo_pig = lo_pig + 1 }
+          }
+        }
+      }
+      col = col + 1
+    }
+    r_c = r_c + 2
+  }
+  let up_frac = if up_tot > 0 { up_pig.to_double() / up_tot.to_double() } else { 0.5 }
+  let lo_frac = if lo_tot > 0 { lo_pig.to_double() / lo_tot.to_double() } else { 0.5 }
+  let is_cel_lineart = up_frac < 0.42 && lo_frac < 0.52
+
+  // Build isolated 512x512 RGBA tiles (zero inner feather on closed flaps -> 0.000px closed gap!).
+  let (t_cu, t_cl) = make_lip_tile_pair(
+    c_hi, b_hi, fa_hi, t_sz, x0, y0, scale, xs_c, x_l_c, x_r_c, seam_c_xs, seam_c_xs, mw_c, chin_y, 0.0, 0.0, 0.0, 0.0,
+  )
+  let (f_up, r_up, f_lo, r_lo) = if is_cel_lineart {
+    (0.28, 0.10, 0.32, 0.20)
+  } else {
+    (0.60, 0.45, 0.65, 0.85)
+  }
+  let (t_ou, _) = make_lip_tile_pair(
+    o_hi, b_hi, fa_hi, t_sz, x0, y0, scale, xs_c, x_l_o, x_r_o, open_up_xs, open_lo_xs, mw_o, chin_y, f_up, 0.0, r_up, 0.0,
+  )
+  let (_, t_ol) = make_lip_tile_pair(
+    o_hi, b_hi, fa_hi, t_sz, x0, y0, scale, xs_c, x_l_o, x_r_o, open_up_xs, open_lo_xs, mw_o, chin_y, 0.0, f_lo, 0.0, r_lo,
+  )
+  let t_or = make_oral_tile(o_cav_hi, t_sz, x0, y0, scale, x_l_o, x_r_o, open_up_xs, open_lo_xs)
+  let t_closed_dual = pack_side_by_side(t_cu, t_cl)
+
+  // Build co-registered 33x6 flap geometry & 25x7 curtain oral mesh.
+  let ring_frac : Array[Double] = [0.0, 0.12, 0.28, 0.50, 0.74, 1.0]
+  let col_x_c = make_col_x(x_l_c, x_r_c, 0.22 * mw_c, n_skirt, n_mouth)
+  let col_y_c = interp_1d_sorted(col_x_c, seam_x_c, seam_y_cut_c)
+  let col_x_o = make_col_x(x_l_o, x_r_o, 0.22 * mw_o, n_skirt, n_mouth)
+  let col_yup_o = interp_1d_sorted(col_x_o, x_o, y_up_o)
+  let col_ylo_o = interp_1d_sorted(col_x_o, x_o, y_lo_o)
+
+  let mut up_peak_o = 0.0
+  let mut lo_peak_o = 0.0
+  let col_yc_med = cv::median_f64(col_y_c)
+  i = 0
+  while i < n_cols {
+    let du = col_y_c[i] - col_yup_o[i]
+    let dl = col_ylo_o[i] - col_y_c[i]
+    if du > up_peak_o { up_peak_o = du }
+    if dl > lo_peak_o { lo_peak_o = dl }
+    i = i + 1
+  }
+  let chin_room = { let v = chin_y - col_yc_med - 3.0; if v > 0.32 * mw_c { v } else { 0.32 * mw_c } }
+  let up_h = { let v = up_peak_o + 0.28 * mw_c; if v > 0.38 * mw_c { v } else { 0.38 * mw_c } }
+  let lo_h = {
+    let v = lo_peak_o + 0.34 * mw_c
+    let v2 = if v > 0.46 * mw_c { v } else { 0.46 * mw_c }
+    if v2 < chin_room { v2 } else { chin_room }
+  }
+  let up_outer_x = col_x_c.copy()
+  let up_outer_y : Array[Double] = Array::make(n_cols, 0.0)
+  let lo_outer_x = col_x_c.copy()
+  let lo_outer_y : Array[Double] = Array::make(n_cols, 0.0)
+  i = 0
+  while i < n_cols {
+    up_outer_y[i] = col_y_c[i] - up_h
+    lo_outer_y[i] = col_y_c[i] + lo_h
+    i = i + 1
+  }
+
+  let cu_ref = build_flap_grid(col_x_c, col_y_c, up_outer_x, up_outer_y, ring_frac, true)
+  let cl_ref = build_flap_grid(col_x_c, col_y_c, lo_outer_x, lo_outer_y, ring_frac, false)
+  let ou_ref = build_flap_grid(col_x_o, col_yup_o, up_outer_x, up_outer_y, ring_frac, true)
+  let ol_ref = build_flap_grid(col_x_o, col_ylo_o, lo_outer_x, lo_outer_y, ring_frac, false)
+
+  let v_frac : Array[Double] = Array::make(n_orows, 0.0)
+  i = 0
+  while i < n_orows { v_frac[i] = i.to_double() / (n_orows - 1).to_double(); i = i + 1 }
+  let oral_ref : Array[Double] = Array::make(n_orows * n_mouth * 2, 0.0)
+  let mut or_r = 0
+  while or_r < n_orows {
+    let vf = v_frac[or_r]
+    let mut oc = 0
+    while oc < n_mouth {
+      let idx = (or_r * n_mouth + oc) * 2
+      oral_ref[idx] = x_o[oc]
+      oral_ref[idx + 1] = y_up_o[oc] * (1.0 - vf) + y_lo_o[oc] * vf
+      oc = oc + 1
+    }
+    or_r = or_r + 1
+  }
+
+  let make_uv = fn(pts : Array[Double], u_off : Double, u_scale : Double) -> Array[Double] {
+    let nv = pts.length() / 2
+    let uvs : Array[Double] = Array::make(nv * 2, 0.0)
+    let mut k = 0
+    while k < nv {
+      let ul = clamp_d((pts[k * 2] - x0.to_double()) / span.to_double(), 0.002, 0.998)
+      let vl = clamp_d((pts[k * 2 + 1] - y0.to_double()) / span.to_double(), 0.002, 0.998)
+      uvs[k * 2] = u_off + ul * u_scale
+      uvs[k * 2 + 1] = vl
+      k = k + 1
+    }
+    uvs
+  }
+  let cu_uv = make_uv(cu_ref, 0.0, 0.5)
+  let cl_uv = make_uv(cl_ref, 0.5, 0.5)
+  let closed_uv : Array[Double] = []
+  i = 0; while i < cu_uv.length() { closed_uv.push(cu_uv[i]); i = i + 1 }
+  i = 0; while i < cl_uv.length() { closed_uv.push(cl_uv[i]); i = i + 1 }
+  let ou_uv = make_uv(ou_ref, 0.0, 1.0)
+  let ol_uv = make_uv(ol_ref, 0.0, 1.0)
+  let oral_uv = make_uv(oral_ref, 0.0, 1.0)
+
+  let open_ref = 0.62
+  let sin_col : Array[Double] = Array::make(n_cols, 0.0)
+  let arch : Array[Double] = Array::make(n_cols, 0.0)
+  let form_arch : Array[Double] = Array::make(n_cols, 0.0)
+  let sk_x_env : Array[Double] = Array::make(n_cols, 0.0)
+  let in_mouth : Array[Bool] = Array::make(n_cols, false)
+  i = 0
+  while i < n_cols {
+    let inm = i >= n_skirt && i < n_skirt + n_mouth
+    in_mouth[i] = inm
+    let ct = clamp_d((i - n_skirt).to_double() / (n_mouth - 1).to_double(), 0.0, 1.0)
+    let sc = { let v = (pi_val * ct).sin(); if v > 0.0 { v } else { 0.0 } }
+    sin_col[i] = sc
+    arch[i] = if inm && sc > 0.0 { sc.pow(1.22) } else { 0.0 }
+    form_arch[i] = if inm && sc > 0.0 { sc.pow(0.92) } else { 0.0 }
+    let d_sk = {
+      let a = (n_skirt - i).to_double()
+      let b = (i - (n_skirt + n_mouth - 1)).to_double()
+      let m = if a > b { a } else { b }
+      if m > 0.0 { m } else { 0.0 }
+    }
+    let e0 = clamp_d(1.0 - d_sk / n_skirt.to_double(), 0.0, 1.0)
+    sk_x_env[i] = e0 * e0 * (3.0 - 2.0 * e0)
+    i = i + 1
+  }
+  let m_arch : Array[Double] = Array::make(n_mouth, 0.0)
+  let nat_h : Array[Double] = Array::make(n_mouth, 1.0)
+  i = 0
+  while i < n_mouth {
+    let sv = { let v = (pi_val * t_grid[i]).sin(); if v > 0.0 { v } else { 0.0 } }
+    m_arch[i] = if sv > 0.0 { sv.pow(0.45) } else { 0.0 }
+    let dh = y_lo_o[i] - y_up_o[i]
+    nat_h[i] = if dh > 1.0 { dh } else { 1.0 }
+    i = i + 1
+  }
+
+  // Exact PaintedMorph v6.1 pose evaluator:
+  // returns (up_pts, lo_pts, closed_comb_pts, oral_pts) where closed_comb = concat(up_pts, lo_pts).
+  let eval_morph_pose = fn(
+    open_y : Double,
+    form : Double,
+    a_v : Double,
+    i_v : Double,
+    u_v : Double,
+    e_v : Double,
+    o_v : Double,
+    funnel : Double,
+    pucker_widen : Double,
+    mouth_x : Double,
+    press_open : Double,
+  ) -> (Array[Double], Array[Double], Array[Double], Array[Double]) {
+    let po_pos = if press_open > 0.0 { press_open } else { 0.0 }
+    let eff_open = clamp_d(open_y + 0.08 * a_v + 0.03 * e_v + 0.04 * o_v - 0.05 * i_v + 0.08 * po_pos, 0.0, 1.20)
+    let u_prog = eff_open / open_ref
+    let (s_w, s_h, extra_open) = if u_prog <= 1.0 {
+      (u_prog * u_prog * (3.0 - 2.0 * u_prog), if u_prog > 0.0 { u_prog.pow(1.12) } else { 0.0 }, 0.0)
+    } else {
+      (1.0, 1.0, u_prog - 1.0)
+    }
+
+    let seam_x : Array[Double] = Array::make(n_cols, 0.0)
+    let seam_yup : Array[Double] = Array::make(n_cols, 0.0)
+    let seam_ylo : Array[Double] = Array::make(n_cols, 0.0)
+    let mut c = 0
+    while c < n_cols {
+      seam_x[c] = col_x_c[c] * (1.0 - s_w) + col_x_o[c] * s_w
+      seam_yup[c] = col_y_c[c] * (1.0 - s_h) + col_yup_o[c] * s_h
+      seam_ylo[c] = col_y_c[c] * (1.0 - s_h) + col_ylo_o[c] * s_h
+      c = c + 1
+    }
+
+    if extra_open > 0.0 {
+      let rem_lo = { let v = lo_h - lo_peak_o - 8.0; if v > 6.0 { v } else { 6.0 } }
+      let d_max = 0.18 * mw_o
+      let d_lim = rem_lo * 0.78
+      let drop_extra = (if d_max < d_lim { d_max } else { d_lim }) * extra_open
+      c = 0
+      while c < n_cols {
+        seam_yup[c] = seam_yup[c] - (0.040 * mw_o * extra_open) * arch[c]
+        seam_ylo[c] = seam_ylo[c] + drop_extra * arch[c]
+        c = c + 1
+      }
+    }
+
+    let sx = clamp_d(
+      1.0 + 0.070 * form + 0.120 * i_v + 0.055 * e_v - 0.240 * u_v - 0.200 * o_v - 0.100 * funnel + 0.090 * pucker_widen,
+      0.64,
+      1.22,
+    )
+    let cur_cx = 0.5 * (seam_x[n_skirt] + seam_x[n_skirt + n_mouth - 1])
+    c = 0
+    while c < n_cols {
+      seam_x[c] = seam_x[c] + ((sx - 1.0) * (seam_x[c] - cur_cx) + 0.08 * mw_c * mouth_x) * sk_x_env[c]
+      c = c + 1
+    }
+
+    let ov_shape = clamp_d(o_v * 0.85 + u_v * 0.70 + funnel * 0.40, 0.0, 1.0)
+    if ov_shape > 0.0 && eff_open > 0.04 {
+      let ov_gate = clamp_d(eff_open / 0.35, 0.0, 1.0)
+      c = 0
+      while c < n_cols {
+        if in_mouth[c] && sin_col[c] > 0.0 {
+          let sc = sin_col[c]
+          let ov_arch = sc.pow(1.50)
+          let c_pinch = (1.0 - sc.pow(0.90)) * sc
+          seam_yup[c] = seam_yup[c] - (0.020 * mw_o * ov_shape * ov_gate) * ov_arch + (0.018 * mw_o * ov_shape * ov_gate) * c_pinch
+          seam_ylo[c] = seam_ylo[c] + (0.062 * mw_o * ov_shape * ov_gate) * ov_arch - (0.022 * mw_o * ov_shape * ov_gate) * c_pinch
+        }
+        c = c + 1
+      }
+    }
+    if i_v > 0.0 && eff_open > 0.05 {
+      let i_gate = clamp_d(eff_open / 0.40, 0.0, 1.0)
+      c = 0
+      while c < n_cols {
+        if in_mouth[c] && sin_col[c] > 0.0 {
+          seam_ylo[c] = seam_ylo[c] - (0.048 * mw_o * i_v * i_gate) * sin_col[c].pow(1.05)
+        }
+        c = c + 1
+      }
+    }
+    if form.abs() > 1.0e-4 {
+      c = 0
+      while c < n_cols {
+        let w_m = if in_mouth[c] { 1.0 } else { sk_x_env[c] }
+        let dy_form = -0.055 * mw_c * form * (1.0 - form_arch[c]) * w_m + 0.020 * mw_c * form * form_arch[c]
+        seam_yup[c] = seam_yup[c] + dy_form
+        seam_ylo[c] = seam_ylo[c] + dy_form
+        c = c + 1
+      }
+    }
+    c = 0
+    while c < n_cols {
+      if seam_ylo[c] < seam_yup[c] { seam_ylo[c] = seam_yup[c] }
+      c = c + 1
+    }
+
+    let up_pts = build_flap_grid(seam_x, seam_yup, up_outer_x, up_outer_y, ring_frac, true)
+    let lo_pts = build_flap_grid(seam_x, seam_ylo, lo_outer_x, lo_outer_y, ring_frac, false)
+    let closed_comb : Array[Double] = Array::make(up_pts.length() + lo_pts.length(), 0.0)
+    let mut k = 0
+    while k < up_pts.length() { closed_comb[k] = up_pts[k]; k = k + 1 }
+    k = 0
+    while k < lo_pts.length() { closed_comb[up_pts.length() + k] = lo_pts[k]; k = k + 1 }
+
+    // Curtain-revealed oral mesh behind opaque lip flaps (upper teeth stay unsquashed!).
+    let tuck = clamp_d(eff_open / 0.05, 0.0, 1.0) * 1.65
+    let u_cap = if u_prog < 1.0 { u_prog } else { 1.0 }
+    let oral_pts : Array[Double] = Array::make(n_orows * n_mouth * 2, 0.0)
+    let mut oc = 0
+    while oc < n_mouth {
+      let col_m = n_skirt + oc
+      let ux = up_pts[col_m * 2]
+      let uy = up_pts[col_m * 2 + 1]
+      let lx = lo_pts[col_m * 2]
+      let ly = lo_pts[col_m * 2 + 1]
+      let ox = 0.5 * (ux + lx)
+      let o_top = uy - tuck * m_arch[oc]
+      let curtain_h = nat_h[oc] * (0.55 + 0.45 * u_cap)
+      let max_safe_bot = ly + 0.22 * lo_h * m_arch[oc]
+      let o_bot_c = { let a = uy + curtain_h; if a < max_safe_bot { a } else { max_safe_bot } }
+      let o_bot_raw = { let a = ly + tuck * m_arch[oc]; if a > o_bot_c { a } else { o_bot_c } }
+      let o_bot = if eff_open <= 1.0e-4 {
+        o_top
+      } else {
+        if o_bot_raw > o_top + 0.5 { o_bot_raw } else { o_top + 0.5 }
+      }
+      let mut rr = 0
+      while rr < n_orows {
+        let vf = v_frac[rr]
+        let idx = (rr * n_mouth + oc) * 2
+        oral_pts[idx] = ox
+        oral_pts[idx + 1] = o_top * (1.0 - vf) + o_bot * vf
+        rr = rr + 1
+      }
+      oc = oc + 1
+    }
+    (up_pts, lo_pts, closed_comb, oral_pts)
+  }
+
+  let (rest_up, rest_lo, rest_cl, rest_or) = eval_morph_pose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  let (base_up, base_lo, base_cl, base_or) = eval_morph_pose(open_ref, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+  let open_keys : Array[Double] = [0.0, 0.05, 0.12, 0.24, 0.42, 0.62, 1.0]
+  let form_keys : Array[Double] = [-1.0, 0.0, 1.0]
+  let cells_or : Array[json::Json] = []
+  let cells_lo : Array[json::Json] = []
+  let cells_up : Array[json::Json] = []
+  let cells_cl : Array[json::Json] = []
+
+  let diff_pts = fn(cur_p : Array[Double], ref_p : Array[Double]) -> Array[Double] {
+    let n = cur_p.length()
+    let d : Array[Double] = Array::make(n, 0.0)
+    let mut k = 0
+    while k < n { d[k] = cur_p[k] - ref_p[k]; k = k + 1 }
+    d
+  }
+
+  let mut oi = 0
+  while oi < open_keys.length() {
+    let ov = open_keys[oi]
+    let mut fi = 0
+    while fi < form_keys.length() {
+      let fv = form_keys[fi]
+      let (up_c, lo_c, cl_c, or_c) = eval_morph_pose(ov, fv, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+      let coord = json::Json::arr([json::Json::int(oi.to_int64()), json::Json::int(fi.to_int64())])
+      cells_or.push(json::Json::obj([("c", coord), ("d", json::Json::str(b64_i16_q20(diff_pts(or_c, rest_or))))]))
+      cells_lo.push(json::Json::obj([("c", coord), ("d", json::Json::str(b64_i16_q20(diff_pts(lo_c, rest_lo))))]))
+      cells_up.push(json::Json::obj([("c", coord), ("d", json::Json::str(b64_i16_q20(diff_pts(up_c, rest_up))))]))
+      cells_cl.push(json::Json::obj([("c", coord), ("d", json::Json::str(b64_i16_q20(diff_pts(cl_c, rest_cl))))]))
+      fi = fi + 1
+    }
+    oi = oi + 1
+  }
+
+  // Evaluate 9 additive vowel/expression bindings strictly as pure deltas around OPEN_REF (0.62).
+  let binds_or : Array[json::Json] = []
+  let binds_lo : Array[json::Json] = []
+  let binds_up : Array[json::Json] = []
+  let binds_cl : Array[json::Json] = []
+
+  let add_bind_2 = fn(
+    pname : String,
+    a_v : Double, i_v : Double, u_v : Double, e_v : Double, o_v : Double, funnel : Double,
+  ) -> Unit {
+    let (up_p, lo_p, cl_p, or_p) = eval_morph_pose(open_ref, 0.0, a_v, i_v, u_v, e_v, o_v, funnel, 0.0, 0.0, 0.0)
+    let ks = json::Json::arr([json::Json::float(0.0), json::Json::float(1.0)])
+    binds_or.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(0L)), ("d", json::Json::arr([json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(or_p, base_or)))]))]))
+    binds_lo.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(0L)), ("d", json::Json::arr([json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(lo_p, base_lo)))]))]))
+    binds_up.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(0L)), ("d", json::Json::arr([json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(up_p, base_up)))]))]))
+    binds_cl.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(0L)), ("d", json::Json::arr([json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(cl_p, base_cl)))]))]))
+  }
+  add_bind_2("ParamA", 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  add_bind_2("ParamI", 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+  add_bind_2("ParamU", 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+  add_bind_2("ParamE", 0.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+  add_bind_2("ParamO", 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+  add_bind_2("ParamMouthFunnel", 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+  let add_bind_3 = fn(pname : String, which : Int) -> Unit {
+    let (up_n, lo_n, cl_n, or_n) = if which == 0 {
+      eval_morph_pose(open_ref, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0)
+    } else if which == 1 {
+      eval_morph_pose(open_ref, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0)
+    } else {
+      eval_morph_pose(open_ref, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0)
+    }
+    let (up_p, lo_p, cl_p, or_p) = if which == 0 {
+      eval_morph_pose(open_ref, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    } else if which == 1 {
+      eval_morph_pose(open_ref, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+    } else {
+      eval_morph_pose(open_ref, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    }
+    let ks = json::Json::arr([json::Json::float(-1.0), json::Json::float(0.0), json::Json::float(1.0)])
+    binds_or.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(1L)), ("d", json::Json::arr([json::Json::str(b64_i16_q20(diff_pts(or_n, base_or))), json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(or_p, base_or)))]))]))
+    binds_lo.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(1L)), ("d", json::Json::arr([json::Json::str(b64_i16_q20(diff_pts(lo_n, base_lo))), json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(lo_p, base_lo)))]))]))
+    binds_up.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(1L)), ("d", json::Json::arr([json::Json::str(b64_i16_q20(diff_pts(up_n, base_up))), json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(up_p, base_up)))]))]))
+    binds_cl.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(1L)), ("d", json::Json::arr([json::Json::str(b64_i16_q20(diff_pts(cl_n, base_cl))), json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(cl_p, base_cl)))]))]))
+  }
+  add_bind_3("ParamMouthPuckerWiden", 0)
+  add_bind_3("ParamMouthX", 1)
+  add_bind_3("ParamMouthPressLipOpen", 2)
+
+  let axes_j = json::Json::arr([
+    json::Json::obj([
+      ("p", json::Json::str("ParamMouthOpenY")),
+      ("k", json::Json::arr([
+        json::Json::float(0.0), json::Json::float(0.05), json::Json::float(0.12),
+        json::Json::float(0.24), json::Json::float(0.42), json::Json::float(0.62), json::Json::float(1.0),
+      ])),
+    ]),
+    json::Json::obj([
+      ("p", json::Json::str("ParamMouthForm")),
+      ("k", json::Json::arr([json::Json::float(-1.0), json::Json::float(0.0), json::Json::float(1.0)])),
+    ]),
+  ])
+
+  let (op_cl, op_lip, op_or, mul_or) = if is_cel_lineart {
+    (
+      json::Json::obj([
+        ("p", json::Json::str("ParamMouthOpenY")),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.03), json::Json::float(0.075), json::Json::float(0.13), json::Json::float(0.20), json::Json::float(1.0)])),
+        ("v", json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(0.62), json::Json::float(0.22), json::Json::float(0.0), json::Json::float(0.0)])),
+      ]),
+      json::Json::obj([
+        ("p", json::Json::str("ParamMouthOpenY")),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.03), json::Json::float(1.0)])),
+        ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
+      ]),
+      json::Json::obj([
+        ("p", json::Json::str("ParamMouthOpenY")),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.015), json::Json::float(0.070), json::Json::float(1.0)])),
+        ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
+      ]),
+      json::Json::obj([
+        ("p", json::Json::str("ParamMouthOpenY")),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.06), json::Json::float(0.13), json::Json::float(0.22), json::Json::float(1.0)])),
+        ("v", json::Json::arr([
+          json::Json::arr([json::Json::float(0.70), json::Json::float(0.64), json::Json::float(0.66)]),
+          json::Json::arr([json::Json::float(0.84), json::Json::float(0.80), json::Json::float(0.82)]),
+          json::Json::arr([json::Json::float(0.95), json::Json::float(0.94), json::Json::float(0.95)]),
+          json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
+          json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
+        ])),
+      ]),
+    )
+  } else {
+    (
+      json::Json::obj([
+        ("p", json::Json::str("ParamMouthOpenY")),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.045), json::Json::float(0.11), json::Json::float(0.19), json::Json::float(0.29), json::Json::float(0.38), json::Json::float(1.0)])),
+        ("v", json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(0.78), json::Json::float(0.42), json::Json::float(0.14), json::Json::float(0.0), json::Json::float(0.0)])),
+      ]),
+      json::Json::obj([
+        ("p", json::Json::str("ParamMouthOpenY")),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.045), json::Json::float(1.0)])),
+        ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
+      ]),
+      json::Json::obj([
+        ("p", json::Json::str("ParamMouthOpenY")),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.015), json::Json::float(0.075), json::Json::float(1.0)])),
+        ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
+      ]),
+      json::Json::obj([
+        ("p", json::Json::str("ParamMouthOpenY")),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.08), json::Json::float(0.16), json::Json::float(0.28), json::Json::float(1.0)])),
+        ("v", json::Json::arr([
+          json::Json::arr([json::Json::float(0.64), json::Json::float(0.58), json::Json::float(0.60)]),
+          json::Json::arr([json::Json::float(0.78), json::Json::float(0.74), json::Json::float(0.76)]),
+          json::Json::arr([json::Json::float(0.92), json::Json::float(0.90), json::Json::float(0.91)]),
+          json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
+          json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
+        ])),
+      ]),
+    )
+  }
+
+  let up_tris = build_grid_tris(n_cols, n_rows, true, 0)
+  let lo_tris = build_grid_tris(n_cols, n_rows, false, 0)
+  let n_flap_v = n_cols * n_rows
+  let cl_tris : Array[Int] = []
+  i = 0; while i < up_tris.length() { cl_tris.push(up_tris[i]); i = i + 1 }
+  let lo_tris_off = build_grid_tris(n_cols, n_rows, false, n_flap_v)
+  i = 0; while i < lo_tris_off.length() { cl_tris.push(lo_tris_off[i]); i = i + 1 }
+  let oral_tris = build_grid_tris(n_mouth, n_orows, false, 0)
+
+  let mk_mesh = fn(
+    mid : String,
+    tnm : String,
+    rest_p : Array[Double],
+    uv_p : Array[Double],
+    tris_p : Array[Int],
+    cells_p : Array[json::Json],
+    binds_p : Array[json::Json],
+    op_p : json::Json,
+    mul_p : json::Json,
+  ) -> json::Json {
+    json::Json::obj([
+      ("id", json::Json::str(mid)),
+      ("tex", json::Json::str(tnm)),
+      ("nv", json::Json::int((rest_p.length() / 2).to_int64())),
+      ("rest", json::Json::str(b64_f32_le(rest_p))),
+      ("uv", json::Json::str(b64_f32_le(uv_p))),
+      ("idx", json::Json::str(b64_u16_le(tris_p))),
+      ("grid", json::Json::obj([("axes", axes_j), ("cells", json::Json::arr(cells_p))])),
+      ("bindings", json::Json::arr(binds_p)),
+      ("opacity", json::Json::float(1.0)),
+      ("opCh", op_p),
+      ("mulCh", mul_p),
+      ("mul", json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)])),
+    ])
+  }
+
+  let texs : Array[(String, codec::Image)] = [
+    ("口P2L_0", t_or),
+    ("口P2L_1", t_ol),
+    ("口P2L_2", t_ou),
+    ("口P2L_3", t_closed_dual),
+  ]
+  let meshes : Array[json::Json] = [
+    mk_mesh("ArtMeshMouth3", "口P2L_0", rest_or, oral_uv, oral_tris, cells_or, binds_or, op_or, mul_or),
+    mk_mesh("ArtMeshMouth2", "口P2L_1", rest_lo, ol_uv, lo_tris, cells_lo, binds_lo, op_lip, json::Json::null()),
+    mk_mesh("ArtMeshMouth", "口P2L_2", rest_up, ou_uv, up_tris, cells_up, binds_up, op_lip, json::Json::null()),
+    mk_mesh("ArtMeshMouthClose", "口P2L_3", rest_cl, closed_uv, cl_tris, cells_cl, binds_cl, op_cl, json::Json::null()),
+  ]
   let p2l_j = json::Json::obj([
     ("qScale", json::Json::float(0.05)),
     ("meshes", json::Json::arr(meshes)),

@@ -774,6 +774,233 @@ fn find_open_mouth_guide_nb3(
   None
 }
 
+fn clean_nb3_neck_chin_seam(
+  neck_im : codec::Image,
+  face_im : codec::Image,
+  hx : Double,
+  r0 : Double,
+) -> codec::Image {
+  let w = neck_im.width
+  let h = neck_im.height
+  let out = neck_im.clone()
+  let face_bot = FixedArray::make(w, -1)
+  let mut x = 0
+  while x < w {
+    let mut y = h - 1
+    while y >= 0 {
+      if face_im.data[(y * w + x) * 4 + 3].to_int() > 20 {
+        face_bot[x] = y
+        break
+      }
+      y = y - 1
+    }
+    x = x + 1
+  }
+  let has_neck_col = FixedArray::make(w, false)
+  let x_lo_s = { let v = (hx - r0 * 1.15).floor().to_int(); if v < 0 { 0 } else { v } }
+  let x_hi_s = { let v = (hx + r0 * 1.15).ceil().to_int(); if v >= w { w - 1 } else { v } }
+  x = x_lo_s
+  while x <= x_hi_s {
+    let fb = face_bot[x]
+    if fb >= 0 {
+      let mut cnt = 0
+      let y_a = fb + 8
+      let y_b = if fb + 44 < h { fb + 44 } else { h - 1 }
+      let mut y = y_a
+      while y <= y_b {
+        if neck_im.data[(y * w + x) * 4 + 3].to_int() > 180 { cnt = cnt + 1 }
+        y = y + 1
+      }
+      if cnt >= 6 { has_neck_col[x] = true }
+    }
+    x = x + 1
+  }
+  let mut neck_x0 = -1
+  let mut neck_x1 = -1
+  let mut best_run_sc = -1.0
+  let mut rs = -1
+  x = x_lo_s
+  while x <= x_hi_s + 1 {
+    let on = x <= x_hi_s && has_neck_col[x]
+    if on {
+      if rs < 0 { rs = x }
+    } else if rs >= 0 {
+      let re = x - 1
+      let rlen = (re - rs + 1).to_double()
+      let rmid = 0.5 * (rs + re).to_double()
+      let dn = (rmid - hx).abs() / (if r0 > 1.0 { r0 } else { 1.0 })
+      let sc = rlen / (1.0 + dn * dn)
+      if sc > best_run_sc && re - rs + 1 >= 24 {
+        best_run_sc = sc
+        neck_x0 = rs
+        neck_x1 = re
+      }
+      rs = -1
+    }
+    x = x + 1
+  }
+  if neck_x0 < 0 || neck_x1 <= neck_x0 { return out }
+
+  // 1) Erase residual jawline/cheek contour arcs outside the true neck column and above the face edge.
+  x = 0
+  while x < w {
+    let fb = face_bot[x]
+    if fb >= 0 {
+      if x < neck_x0 || x > neck_x1 {
+        let y_end = if fb + 5 < h { fb + 5 } else { h - 1 }
+        let mut y = 0
+        while y <= y_end {
+          let sp = (y * w + x) * 4
+          if face_im.data[sp + 3].to_int() > 10 || y >= fb - 8 {
+            out.data[sp + 3] = b'\x00'
+          }
+          y = y + 1
+        }
+      } else {
+        let y_top_clear = if fb - 52 > 0 { fb - 52 } else { 0 }
+        let mut y = 0
+        while y < y_top_clear {
+          let sp = (y * w + x) * 4
+          if face_im.data[sp + 3].to_int() > 10 { out.data[sp + 3] = b'\x00' }
+          y = y + 1
+        }
+      }
+    }
+    x = x + 1
+  }
+
+  // 2) Sample clean shaded neck skin strictly below the jawline stroke (fb+9..fb+28) per column.
+  let nw = neck_x1 - neck_x0 + 1
+  let raw_r : Array[Double] = Array::make(nw, 195.0)
+  let raw_g : Array[Double] = Array::make(nw, 182.0)
+  let raw_b : Array[Double] = Array::make(nw, 174.0)
+  let has_col : Array[Bool] = Array::make(nw, false)
+  let mut i = 0
+  while i < nw {
+    let gx = neck_x0 + i
+    let fb = face_bot[gx]
+    if fb >= 0 {
+      let rs_c : Array[Double] = []
+      let gs_c : Array[Double] = []
+      let bs_c : Array[Double] = []
+      let y_a = if fb + 9 < h { fb + 9 } else { h - 1 }
+      let y_b = if fb + 28 < h { fb + 28 } else { h - 1 }
+      let mut y = y_a
+      while y <= y_b {
+        let sp = (y * w + gx) * 4
+        if neck_im.data[sp + 3].to_int() > 200 {
+          let rr = neck_im.data[sp].to_int().to_double()
+          let gg = neck_im.data[sp + 1].to_int().to_double()
+          let bb = neck_im.data[sp + 2].to_int().to_double()
+          let lum = 0.299 * rr + 0.587 * gg + 0.114 * bb
+          if lum > 95.0 {
+            rs_c.push(rr); gs_c.push(gg); bs_c.push(bb)
+          }
+        }
+        y = y + 1
+      }
+      if rs_c.length() >= 3 {
+        raw_r[i] = cv::percentile_f64(rs_c, 35.0)
+        raw_g[i] = cv::percentile_f64(gs_c, 35.0)
+        raw_b[i] = cv::percentile_f64(bs_c, 35.0)
+        has_col[i] = true
+      }
+    }
+    i = i + 1
+  }
+  let mut first_v = -1
+  i = 0
+  while i < nw { if has_col[i] { first_v = i; break }; i = i + 1 }
+  if first_v < 0 { return out }
+  i = 0
+  while i < first_v { raw_r[i] = raw_r[first_v]; raw_g[i] = raw_g[first_v]; raw_b[i] = raw_b[first_v]; i = i + 1 }
+  let mut last_v = first_v
+  i = first_v + 1
+  while i < nw {
+    if has_col[i] { last_v = i } else { raw_r[i] = raw_r[last_v]; raw_g[i] = raw_g[last_v]; raw_b[i] = raw_b[last_v] }
+    i = i + 1
+  }
+  let sm_r = gauss_1d_sigma(raw_r, 5.5)
+  let sm_g = gauss_1d_sigma(raw_g, 5.5)
+  let sm_b = gauss_1d_sigma(raw_b, 5.5)
+
+  // 3) Replace the etched jawline outline band (fb-50..fb+6) with clean shaded neck skin & soft blend below.
+  i = 0
+  while i < nw {
+    let gx = neck_x0 + i
+    let fb = face_bot[gx]
+    if fb >= 0 {
+      let edge_d = { let a = i; let b = nw - 1 - i; if a < b { a } else { b } }
+      let side_s = clamp_d(edge_d.to_double() / 6.0, 0.0, 1.0)
+      let side_w = side_s * side_s * (3.0 - 2.0 * side_s)
+      let plug_lum = 0.299 * sm_r[i] + 0.587 * sm_g[i] + 0.114 * sm_b[i]
+      let y_top = if fb - 50 > 0 { fb - 50 } else { 0 }
+      let y_bot = if fb + 13 < h { fb + 13 } else { h - 1 }
+      let mut y = y_top
+      while y <= y_bot {
+        let sp = (y * w + gx) * 4
+        let dy = y - fb
+        if dy <= 5 {
+          let up_d = if dy < 0 { -dy } else { 0 }
+          let shade = 1.0 - 0.0022 * up_d.to_double()
+          let pr = sm_r[i] * shade
+          let pg = sm_g[i] * shade
+          let pb = sm_b[i] * shade
+          let orig_a = out.data[sp + 3].to_int()
+          if dy <= -1 {
+            let t_top = clamp_d((y - y_top).to_double() / 16.0, 0.0, 1.0)
+            let top_w = t_top * t_top * (3.0 - 2.0 * t_top)
+            let up_in = 4.0 * clamp_d((-dy).to_double() / 18.0, 0.0, 1.0)
+            let s_up0 = clamp_d((edge_d.to_double() - up_in) / 6.0, 0.0, 1.0)
+            let s_up = s_up0 * s_up0 * (3.0 - 2.0 * s_up0)
+            let pa = (255.0 * top_w * s_up).round().to_int()
+            out.data[sp] = codec::clamp_u8(pr.round().to_int())
+            out.data[sp + 1] = codec::clamp_u8(pg.round().to_int())
+            out.data[sp + 2] = codec::clamp_u8(pb.round().to_int())
+            out.data[sp + 3] = codec::clamp_u8(pa)
+          } else {
+            let cw = if dy <= 1 { 1.0 } else { side_w }
+            let na = if orig_a > 0 {
+              orig_a
+            } else {
+              (255.0 * side_w).round().to_int()
+            }
+            if na > 0 {
+              let or_ = out.data[sp].to_int().to_double()
+              let og = out.data[sp + 1].to_int().to_double()
+              let ob = out.data[sp + 2].to_int().to_double()
+              out.data[sp] = codec::clamp_u8((or_ * (1.0 - cw) + pr * cw).round().to_int())
+              out.data[sp + 1] = codec::clamp_u8((og * (1.0 - cw) + pg * cw).round().to_int())
+              out.data[sp + 2] = codec::clamp_u8((ob * (1.0 - cw) + pb * cw).round().to_int())
+              out.data[sp + 3] = codec::clamp_u8(na)
+            }
+          }
+        } else {
+          let orig_a = out.data[sp + 3].to_int()
+          if orig_a > 20 && edge_d >= 4 {
+            let t0 = 1.0 - clamp_d((dy - 5).to_double() / 8.0, 0.0, 1.0)
+            let mut bw = t0 * t0 * (3.0 - 2.0 * t0) * side_w
+            let or_ = out.data[sp].to_int().to_double()
+            let og = out.data[sp + 1].to_int().to_double()
+            let ob = out.data[sp + 2].to_int().to_double()
+            let olum = 0.299 * or_ + 0.587 * og + 0.114 * ob
+            if olum < plug_lum - 16.0 && dy <= 9 {
+              let boost = clamp_d((plug_lum - 16.0 - olum) / 30.0, 0.0, 1.0) * side_w
+              if boost > bw { bw = boost }
+            }
+            out.data[sp] = codec::clamp_u8((or_ * (1.0 - bw) + sm_r[i] * bw).round().to_int())
+            out.data[sp + 1] = codec::clamp_u8((og * (1.0 - bw) + sm_g[i] * bw).round().to_int())
+            out.data[sp + 2] = codec::clamp_u8((ob * (1.0 - bw) + sm_b[i] * bw).round().to_int())
+          }
+        }
+        y = y + 1
+      }
+    }
+    i = i + 1
+  }
+  out
+}
+
 pub fn build_k2d_nb3_inner(
   world : World,
   root : String,
@@ -1720,7 +1947,11 @@ pub fn build_k2d_nb3_inner(
     match raw_layers.get(nm) {
       Some(im) => {
         if cat == "neck_chest" {
-          let _ = emit_layer(world, st, "首", "上半身", im, 1.0, false, 0, false)
+          let neck_clean = match raw_layers.get("face_complete") {
+            Some(fc_raw) => clean_nb3_neck_chin_seam(im, fc_raw, hx, r0)
+            None => im
+          }
+          let _ = emit_layer(world, st, "首", "上半身", neck_clean, 1.0, false, 0, false)
           if !emitted_chest_acc {
             let mut ci = 0
             while ci < chest_acc_names.length() {
@@ -1867,7 +2098,7 @@ pub fn build_k2d_nb3_inner(
   let _ = emit_layer(world, st, "下まつ毛L", "頭/顔/瞳L", eye_l.lower_lash, 1.0, false, 0, false)
   let _ = emit_layer(world, st, "上まつ毛L", "頭/顔/瞳L", eye_l.upper_lash, 1.0, false, 0, false)
 
-  let (mouth_texs, p2l_mouth_j) = build_direct_p2l_mouth(cav_up, llip_up, ulip_up, closed_up, mouth_curves)
+  let (mouth_texs, p2l_mouth_j) = build_direct_p2l_mouth(face_up, cav_up, llip_up, ulip_up, closed_up, mouth_curves)
   let p2l_mouth_val = if mouth_texs.length() > 0 {
     let mut ti = 0
     while ti < mouth_texs.length() {

@@ -864,7 +864,7 @@ fn build_k2d_character_inner(
   let _ = emit_layer(world, st, "下まつ毛L", "頭/顔/瞳L", eye_l.lower_lash, 1.0, false, 0, false)
   let _ = emit_layer(world, st, "上まつ毛L", "頭/顔/瞳L", eye_l.upper_lash, 1.0, false, 0, false)
 
-  let (mouth_texs, p2l_mouth_j) = build_direct_p2l_mouth(cav_up, llip_up, ulip_up, closed_up, mouth_curves)
+  let (mouth_texs, p2l_mouth_j) = build_direct_p2l_mouth(face_up, cav_up, llip_up, ulip_up, closed_up, mouth_curves)
   let p2l_mouth_val = if mouth_texs.length() > 0 {
     let mut ti = 0
     while ti < mouth_texs.length() {

@@ -955,12 +955,13 @@ def ensure_neck_chin_plug(
     face_idx = next((i for i, (n, _, v) in enumerate(anchored) if v and "face_complete" in n), None)
     if face_idx is None:
         return anchored
-    face_m = anchored[face_idx][1][..., 3] > 80
+    face_m = anchored[face_idx][1][..., 3] > 20
     if face_m.sum() < 500:
         return anchored
-    # Band strictly below chin (visible under-chin shadow strip, 1..14px outside face_m)
-    face_dil14 = ndi.binary_dilation(face_m, iterations=14)
-    under_chin_band = face_dil14 & (~face_m) & (orig_rgba[..., 3] > 200)
+    # Band strictly below chin (skip 0..4px jawline ink fringe so dark chin outline never stamps onto neck!)
+    face_dil4 = ndi.binary_dilation(face_m, iterations=4)
+    face_dil16 = ndi.binary_dilation(face_m, iterations=16)
+    under_chin_band = face_dil16 & (~face_dil4) & (orig_rgba[..., 3] > 200)
 
     # Also compute cumulative occlusion strictly above each layer k (excluding layers behind face)
     n = len(anchored)
@@ -994,40 +995,34 @@ def ensure_neck_chin_plug(
             cur[..., :3] = np.clip(cur_f * (1.0 - w[..., None]) + orig_rgba[..., :3].astype(np.float32) * w[..., None], 0, 255).astype(np.uint8)
 
         # 2) Universal 9DoF Hidden Neck Plug behind `face_complete`:
-        # Always replace/extrude ONLY the hidden region strictly inside `face_inner` (0px resting impact!)
-        # up to 44px above the chin line using smooth shaded neck-shadow skin sampled 8..18px below the chin
-        # (eliminates BOTH bright fake-chin plugs like Malachite AND missing neck caps like Qinglan!).
-        face_inner = ndi.binary_erosion(face_m, iterations=2)
+        # Wipe full `face_m` + 4px outer jawline ink fringe (never leaving a 2px floating chin contour ring!)
+        # and extrude a smooth 48px shaded neck column upward from clean neck shadow 9..26px below the chin.
         ys_nk = np.where(neck_m & under_chin_band)[0]
         if len(ys_nk) > 20:
             chin_y = int(np.percentile(ys_nk, 20))
-            ys_all, xs_all = np.where(neck_m & (~face_m) & (np.arange(H)[:, None] < chin_y + 55))
+            ys_all, xs_all = np.where(neck_m & (~face_dil4) & (np.arange(H)[:, None] < chin_y + 55))
             if len(xs_all) > 30:
                 x_min, x_max = int(np.percentile(xs_all, 3)), int(np.percentile(xs_all, 97))
-                # Build clean shaded neck-plug buffer strictly inside face_inner
                 plug_rgb = np.zeros((H, W, 3), dtype=np.float32)
                 plug_a = np.zeros((H, W), dtype=np.float32)
-                # Precompute per-column clean shaded neck color from 8..20px below the jawline (ignoring dark ink lines!)
                 col_colors = {}
                 for x in range(x_min, x_max + 1):
-                    col_ys = np.where(neck_m[:, x] & (~face_m[:, x]))[0]
+                    col_ys = np.where(neck_m[:, x] & (~face_dil4[:, x]))[0]
                     if len(col_ys) == 0:
                         continue
                     top_y = int(col_ys[0])
-                    s_lo, s_hi = min(H - 1, top_y + 6), min(H, top_y + 22)
+                    s_lo, s_hi = min(H - 1, top_y + 5), min(H, top_y + 22)
                     strip = cur[s_lo:s_hi, x, :3].astype(np.float32)
                     strip_a = cur[s_lo:s_hi, x, 3]
                     ok = strip_a > 180
                     if ok.sum() == 0:
                         continue
-                    # Pick 40th percentile luminance pixel (shaded neck skin, avoids dark outline & bright highlight)
                     vals = strip[ok]
                     lums = 0.299 * vals[:, 0] + 0.587 * vals[:, 1] + 0.114 * vals[:, 2]
-                    good = vals[lums > 85.0]
+                    good = vals[lums > 95.0]
                     if len(good) == 0:
                         good = vals
                     col_colors[x] = (top_y, np.percentile(good, 35, axis=0))
-                # Smooth colors horizontally across neck width so zero vertical streaks ever form!
                 xs_sorted = sorted(col_colors.keys())
                 if len(xs_sorted) >= 5:
                     raw_c = np.array([col_colors[x][1] for x in xs_sorted], dtype=np.float32)
@@ -1035,15 +1030,16 @@ def ensure_neck_chin_plug(
                     for idx_x, x in enumerate(xs_sorted):
                         top_y = col_colors[x][0]
                         c_rgb = sm_c[idx_x]
-                        for dy in range(0, 44):
+                        for dy in range(0, 52):
                             yy = top_y - dy
-                            if yy < 0 or not face_inner[yy, x]:
+                            if yy < 0:
                                 continue
-                            fade = max(0.0, 1.0 - max(0, dy - 30) / 14.0)
-                            plug_rgb[yy, x] = c_rgb * (1.0 - 0.0025 * dy)
+                            fade = max(0.0, 1.0 - max(0, dy - 36) / 16.0)
+                            plug_rgb[yy, x] = c_rgb * (1.0 - 0.0022 * dy)
                             plug_a[yy, x] = fade
-                # Clear any bright fake-chin pixels higher up inside face_inner, replace with clean plug
-                cur[face_inner] = 0
+                # Clear full face_m + jawline fringe (eliminating floating cheek/chin lines), replace with clean plug
+                cur[face_dil4 & (above_non_face < 0.05)] = 0
+                cur[face_m] = 0
                 pm = plug_a > 0.01
                 cur[pm, :3] = np.clip(plug_rgb[pm], 0, 255).astype(np.uint8)
                 cur[pm, 3] = np.clip(plug_a[pm] * 255.0, 0, 255).astype(np.uint8)
