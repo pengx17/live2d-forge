@@ -386,7 +386,17 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const AMAX = st.g === 'bangs' ? 0.20 : st.g === 'side' ? 0.30 : 0.35;
     const IN_MAX = 0.09;
     const sgIn = st.g === 'side' ? (u < 0 ? -1 : 1) : 0;
-    const tab = new Float32Array((CL_N + 1) * 3);
+    const tab = new Float32Array((CL_N + 1) * 5);
+    const ttP1 = new Float32Array(CL_N + 1);
+    const ttP2 = new Float32Array(CL_N + 1);
+    const ttSq = new Float32Array(CL_N + 1);
+    for (let i = 1; i <= CL_N; i++) {
+      const tt = clamp((i * stepLen / len - t0) / (1 - t0), 0, 1.3);
+      ttP1[i] = Math.pow(tt, 1.55);
+      ttP2[i] = 0.68 * Math.pow(tt, 2.35);
+      ttSq[i] = tt * tt;
+    }
+    const nCap = Math.max(1, 110 * S);
     let lastTipDeg = 0;
 
     const update = (frameT, idle) => {
@@ -398,19 +408,19 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const phi2 = (s.phi2 - s.w2 * lag * 1.35) * sp + wind * 1.35;
       const by = s.by * u * 1.15;
       let X = 0, Y = 0, a0 = 0;
-      tab[0] = 0; tab[1] = 0; tab[2] = 0;
+      tab[0] = 0; tab[1] = 0; tab[2] = 0; tab[3] = 1; tab[4] = 0;
       for (let i = 1; i <= CL_N; i++) {
-        const tt = clamp((i * stepLen / len - t0) / (1 - t0), 0, 1.3);
-        let a = HAIR_BEND * (phi * Math.pow(tt, 1.55) + phi2 * 0.68 * Math.pow(tt, 2.35) + by * tt * tt);
+        let a = HAIR_BEND * (phi * ttP1[i] + phi2 * ttP2[i] + by * ttSq[i]);
         a = AMAX * Math.tanh(a / AMAX);
         if (sgIn && a * sgIn < 0) a = -sgIn * IN_MAX * Math.tanh(-a * sgIn / IN_MAX);
-        const am = (a + a0) / 2;
+        const am = (a + a0) * 0.5;
         X += Math.cos(am) * stepLen;
         Y += Math.sin(am) * stepLen;
         a0 = a;
-        tab[i * 3] = X; tab[i * 3 + 1] = Y; tab[i * 3 + 2] = a;
+        const j = i * 5;
+        tab[j] = X; tab[j + 1] = Y; tab[j + 2] = a; tab[j + 3] = Math.cos(a); tab[j + 4] = Math.sin(a);
       }
-      lastTipDeg = Math.abs(tab[CL_N * 3 + 2]) / DEG;
+      lastTipDeg = Math.abs(tab[CL_N * 5 + 2]) / DEG;
       if (lastTipDeg > s.maxPeakDeg) s.maxPeakDeg = lastTipDeg;
     };
 
@@ -418,20 +428,18 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const a = (x - rx) * ux + (y - ry) * uy;
       if (a <= 0) { outD[0] = 0; outD[1] = 0; return; }
       const n = (x - rx) * wx + (y - ry) * wy;
-      const fi = Math.min(a / stepLen, CL_N - 1e-3), i = Math.floor(fi), fr = fi - i, j = i * 3;
-      const th = tab[j + 2] + (tab[j + 5] - tab[j + 2]) * fr;
-      const c = Math.cos(th), sn = Math.sin(th);
+      const fi = Math.min(a / stepLen, CL_N - 1e-3), i = fi | 0, fr = fi - i, j = i * 5;
+      const c = tab[j + 3] + (tab[j + 8] - tab[j + 3]) * fr;
+      const sn = tab[j + 4] + (tab[j + 9] - tab[j + 4]) * fr;
       const ex = a - Math.min(a, span);
-      // Soft-limit lateral beam rotation so wide curved hair curtains never pinch or self-fold on the concave side.
-      const nCap = 110 * S;
-      const nSoft = nCap * Math.tanh(n / Math.max(nCap, 1));
-      const X = tab[j] + (tab[j + 3] - tab[j]) * fr + ex * c - nSoft * sn * 0.58;
-      const Y = tab[j + 1] + (tab[j + 4] - tab[j + 1]) * fr + ex * sn + n + nSoft * (c - 1) * 0.58;
+      const nSoft58 = nCap * Math.tanh(n / nCap) * 0.58;
+      const X = tab[j] + (tab[j + 5] - tab[j]) * fr + ex * c - nSoft58 * sn;
+      const Y = tab[j + 1] + (tab[j + 6] - tab[j + 1]) * fr + ex * sn + n + nSoft58 * (c - 1);
       outD[0] = (rx + ux * X + wx * Y) - x;
       outD[1] = (ry + uy * X + wy * Y) - y;
     };
 
-    return { rx, ry, tx, ty, len, s, update, disp, getTipDeg: () => lastTipDeg };
+    return { rx, ry, tx, ty, ux, uy, wx, wy, span, stepLen, nCap, tab, len, s, update, disp, getTipDeg: () => lastTipDeg };
   }
 
   function clumpPart(L, k, getFrameT) {
@@ -458,12 +466,149 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const topRootY = Math.min(...strands.map((st) => st.ry));
       const avgLen = strands.reduce((acc, st) => acc + st.len, 0) / strands.length;
       const tmpF = [0, 1, 0];
+      const tmpOut = [0, 0];
       let stamp = -1;
+      let meshCache = null;
       clumpResetters.push(() => { stamp = -1; });
+      const ensureCache = (mesh) => {
+        if (meshCache && meshCache.n === mesh.n) return meshCache;
+        const nv = mesh.n, M = strands.length, rest = mesh.rest;
+        const vW = new Float32Array(nv * M);
+        const vJ = new Int32Array(nv * M);
+        const vFr = new Float32Array(nv * M);
+        const vEx = new Float32Array(nv * M);
+        const vN = new Float32Array(nv * M);
+        const vNS58 = new Float32Array(nv * M);
+        const vFlow = flow ? new Float32Array(nv * 6) : null;
+        const lenDen = Math.max(60 * S, avgLen);
+        const arcDen = Math.max(90 * S, avgLen * 0.45);
+        for (let vi = 0; vi < nv; vi++) {
+          const x = rest[vi * 2], y = rest[vi * 2 + 1];
+          let sumW = 0;
+          const base = vi * M;
+          for (let i = 0; i < M; i++) {
+            const st = strands[i];
+            const fracY = clamp((y - st.ry) / Math.max(1, st.ty - st.ry), 0, 1);
+            const cx = lerp(st.rx, st.tx, fracY);
+            const dx = (x - cx) / sigmaX;
+            const overY = Math.max(0, y - (st.ty + 48 * S)) / sigmaY;
+            const w = Math.exp(-(dx * dx + overY * overY)) + 1e-6;
+            vW[base + i] = w;
+            sumW += w;
+            const a = (x - st.rx) * st.ux + (y - st.ry) * st.uy;
+            if (a <= 0) {
+              vJ[base + i] = -1;
+            } else {
+              const n = (x - st.rx) * st.wx + (y - st.ry) * st.wy;
+              const fi = Math.min(a / st.stepLen, CL_N - 1e-3);
+              const idx = fi | 0;
+              vJ[base + i] = idx * 5;
+              vFr[base + i] = fi - idx;
+              vEx[base + i] = a - Math.min(a, st.span);
+              vN[base + i] = n;
+              vNS58[base + i] = st.nCap * Math.tanh(n / st.nCap) * 0.58;
+            }
+          }
+          const invSum = 1 / sumW;
+          for (let i = 0; i < M; i++) vW[base + i] *= invSum;
+          if (vFlow) {
+            const rootFade = sstep(0.08, 0.34, clamp((y - topRootY) / lenDen, 0, 1));
+            const fb = vi * 6;
+            if (rootFade > 0.001) {
+              sampleFlow(flow, x, y, tmpF);
+              vFlow[fb] = tmpF[0];
+              vFlow[fb + 1] = tmpF[1];
+              vFlow[fb + 2] = tmpF[2];
+              vFlow[fb + 3] = rootFade;
+              vFlow[fb + 4] = ((y - topRootY) / arcDen) * Math.PI;
+              vFlow[fb + 5] = x < HX ? -1 : 1;
+            } else {
+              vFlow[fb + 3] = 0;
+            }
+          }
+        }
+        meshCache = { n: nv, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow };
+        return meshCache;
+      };
       const part = {
         cell: Math.max(12, Math.round(22 * S)),
+        maxDiv: 40,
         clump: strands[0].s,
         getTipDeg: () => Math.max(...strands.map((st) => st.getTipDeg())),
+        deformMesh: (mesh) => {
+          const stF = getFrameT();
+          if (stamp !== stF.time) {
+            stamp = stF.time;
+            for (let i = 0; i < strands.length; i++) strands[i].update(stF.time, stF.idle);
+          }
+          const cache = ensureCache(mesh);
+          const { n: nv, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow } = cache;
+          const rest = mesh.rest, dst = mesh.pos;
+          const useFlow = vFlow !== null && HAIR_FLOW > 0.001;
+          const flowBlendBase = 0.36 * Math.min(HAIR_FLOW, 1.4);
+          const zWrap = wrap > 0 ? wz * tune.depth : 0;
+          const wrapCosY = pose.cosY, wrapSinY = pose.sinY, wrapTilt = pose.tiltT;
+          for (let vi = 0; vi < nv; vi++) {
+            const x = rest[vi * 2], y = rest[vi * 2 + 1];
+            const base = vi * M;
+            let dx0 = 0, dy0 = 0, avgPhi = 0, avgPhi2 = 0, avgW = 0;
+            for (let i = 0; i < M; i++) {
+              const w = vW[base + i];
+              const st = strands[i];
+              const j = vJ[base + i];
+              if (j >= 0) {
+                const tab = st.tab;
+                const fr = vFr[base + i];
+                const c = tab[j + 3] + (tab[j + 8] - tab[j + 3]) * fr;
+                const sn = tab[j + 4] + (tab[j + 9] - tab[j + 4]) * fr;
+                const ex = vEx[base + i];
+                const ns58 = vNS58[base + i];
+                const X = tab[j] + (tab[j + 5] - tab[j]) * fr + ex * c - ns58 * sn;
+                const Y = tab[j + 1] + (tab[j + 6] - tab[j + 1]) * fr + ex * sn + vN[base + i] + ns58 * (c - 1);
+                dx0 += w * ((st.rx + st.ux * X + st.wx * Y) - x);
+                dy0 += w * ((st.ry + st.uy * X + st.wy * Y) - y);
+              }
+              if (useFlow) {
+                avgPhi += w * st.s.phi;
+                avgPhi2 += w * st.s.phi2;
+                avgW += w * st.s.w;
+              }
+            }
+            if (useFlow) {
+              const fb = vi * 6;
+              const rootFade = vFlow[fb + 3];
+              if (rootFade > 0.001) {
+                const ftx = vFlow[fb], fty = vFlow[fb + 1], fkap = vFlow[fb + 2];
+                const fnx = -fty, fny = ftx;
+                const mag = Math.hypot(dx0, dy0);
+                if (mag > 0.05) {
+                  const sgnN = (dx0 * fnx + dy0 * fny) >= 0 ? 1 : -1;
+                  const blendN = flowBlendBase * rootFade;
+                  dx0 += (sgnN * mag * fnx - dx0) * blendN;
+                  dy0 += (sgnN * mag * fny - dy0) * blendN;
+                }
+                const curlDrive = clamp((avgPhi2 * 0.95 + avgW * 0.038) * fkap, -0.55, 0.55) * rootFade * HAIR_FLOW;
+                if (Math.abs(curlDrive) > 1e-4) {
+                  const absC = Math.abs(curlDrive);
+                  dx0 += ftx * curlDrive * 44 * S + fnx * absC * 16 * S * vFlow[fb + 5];
+                  dy0 += fty * curlDrive * 44 * S + fny * absC * 12 * S;
+                }
+                const rip = Math.sin(vFlow[fb + 4] - avgPhi * 4.2) * fkap * (avgPhi2 - avgPhi * 0.85) * 34 * S * rootFade * HAIR_FLOW;
+                dx0 += fnx * rip;
+                dy0 += fny * rip * 0.55;
+              }
+            }
+            const sx = x + dx0, sy = y + dy0;
+            surfMap(Sh, sx, sy, tmpOut);
+            if (wrap > 0) {
+              tmpOut[0] = lerp(tmpOut[0], sx + wcx * (wrapCosY - 1) + zWrap * wrapSinY + wrapTilt * (sy - TILT_Y0), wrap);
+              tmpOut[1] = lerp(tmpOut[1], pitchY(sy, zWrap * wrapCosY), wrap);
+            }
+            clumpPose(sx, sy, tmpOut);
+            dst[vi * 2] = tmpOut[0];
+            dst[vi * 2 + 1] = tmpOut[1];
+          }
+        },
         deform: (x, y, out) => {
           const stF = getFrameT();
           if (stamp !== stF.time) {
@@ -541,6 +686,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     clumpResetters.push(() => { stamp = -1; });
     const part = {
       cell: Math.max(12, Math.round(24 * S)),
+      maxDiv: 32,
       clump: sc.s,
       getTipDeg: () => sc.getTipDeg(),
       deform: (x, y, out) => {
@@ -573,6 +719,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const ampL = 1 + 0.18 * Math.sin(cxL * 3.1 + 1.3);
     return {
       cell: Math.max(16, Math.round(40 * S)),
+      maxDiv: 28,
       deform: (x, y, out) => {
         const t = clamp((y - root) / Math.max(1, Math.abs(len)), 0, 1);
         let sx = x;

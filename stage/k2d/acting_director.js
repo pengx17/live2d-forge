@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep, TAU, smoother } from './head3d_k2d.js?v=10.0.21';
+import { clamp, lerp, sstep, TAU, smoother } from './head3d_k2d.js?v=10.0.22';
 
 // Narrative micro-expression director: replaces mechanical sine-wave idle with physiological breathing,
 // natural micro-saccades + pupil focus pulse, periodic narrative beats, and zone-aware tactile reactions.

@@ -388,9 +388,10 @@ export async function createWebGPURenderer(canvas) {
     };
   }
 
-  function gridMesh(L, cell) {
-    const nx = Math.max(2, Math.ceil(L.w / cell));
-    const ny = Math.max(2, Math.ceil(L.h / cell));
+  function gridMesh(L, cell, maxDiv = 0) {
+    const effCell = maxDiv > 0 ? Math.max(cell, Math.ceil(Math.max(L.w, L.h) / maxDiv)) : cell;
+    const nx = Math.max(2, Math.ceil(L.w / effCell));
+    const ny = Math.max(2, Math.ceil(L.h / effCell));
     const n = (nx + 1) * (ny + 1);
     const rest = new Float32Array(n * 2);
     const uv = new Float32Array(n * 2);
@@ -438,6 +439,11 @@ export async function createWebGPURenderer(canvas) {
 
   // Fullscreen NDC quad: vertex shader negates y so aPos.y=-1 maps to NDC y=+1 (top, uv.y=0).
   const fsQuad = makeMesh(
+    new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+    new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
+    new Uint16Array([0, 1, 2, 1, 3, 2]),
+  );
+  const outlineQuad = makeMesh(
     new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
     new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
     new Uint16Array([0, 1, 2, 1, 3, 2]),
@@ -591,7 +597,7 @@ export async function createWebGPURenderer(canvas) {
     activePass.drawIndexed(mesh.count);
   }
 
-  function drawFaceOutline(inkRgb, alpha, strokePx, jawStartScrY, jawEndScrY) {
+  function drawFaceOutline(inkRgb, alpha, strokePx, jawStartScrY, jawEndScrY, ndcBox = null) {
     if (alpha <= 0.004 || strokePx <= 0.1 || inLayerPass) return;
     ensureMainPass();
     const stepX = strokePx / Math.max(2, rtW);
@@ -601,7 +607,21 @@ export async function createWebGPURenderer(canvas) {
     if (activePipe !== pipelines.normal) { activePass.setPipeline(pipelines.normal); activePipe = pipelines.normal; }
     activePass.setBindGroup(0, maskBG0, [uOff]);
     activePass.setBindGroup(1, WHITE.bg);
-    activePass.setVertexBuffer(0, fsQuad.posBuf);
+    if (ndcBox) {
+      const p = outlineQuad.pos;
+      p[0] = ndcBox[0]; p[1] = ndcBox[1];
+      p[2] = ndcBox[2]; p[3] = ndcBox[1];
+      p[4] = ndcBox[0]; p[5] = ndcBox[3];
+      p[6] = ndcBox[2]; p[7] = ndcBox[3];
+      const off = stagePos(outlineQuad, 8);
+      if (off >= 0) {
+        activePass.setVertexBuffer(0, dynVB, off, 32);
+      } else {
+        activePass.setVertexBuffer(0, fsQuad.posBuf);
+      }
+    } else {
+      activePass.setVertexBuffer(0, fsQuad.posBuf);
+    }
     activePass.setVertexBuffer(1, fsQuad.uvBuf);
     activePass.setIndexBuffer(fsQuad.idxBuf, 'uint16');
     activePass.drawIndexed(fsQuad.count);

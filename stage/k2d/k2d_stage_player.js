@@ -1,5 +1,5 @@
-import { createK2DEngine } from './engine.js?v=10.0.21';
-import { clamp } from './head3d_k2d.js?v=10.0.21';
+import { createK2DEngine } from './engine.js?v=10.0.22';
+import { clamp } from './head3d_k2d.js?v=10.0.22';
 
 export class K2DStagePlayer {
   constructor(canvas, k2d, opts = {}) {
@@ -28,6 +28,18 @@ export class K2DStagePlayer {
     this._advOn = true;
     this._actingOn = true;
     this._disposed = false;
+    this._cssW = 800;
+    this._cssH = 600;
+    this._topInset = 0;
+    this._layoutDirty = true;
+    this._topEl = document.querySelector('header.topbar');
+    this._onResize = () => { this._layoutDirty = true; };
+    window.addEventListener('resize', this._onResize, { passive: true });
+    this._ro = typeof ResizeObserver === 'function' ? new ResizeObserver(this._onResize) : null;
+    if (this._ro) {
+      this._ro.observe(canvas);
+      if (this._topEl) this._ro.observe(this._topEl);
+    }
     k2d.stop();
     k2d.setMode('manual');
   }
@@ -46,10 +58,17 @@ export class K2DStagePlayer {
     }
   }
   meshVertices() { return []; }
-  layout() {
+  _refreshLayout() {
     const rect = this.canvas.getBoundingClientRect();
-    const cssW = Math.max(2, rect.width || window.innerWidth || 800);
-    const cssH = Math.max(2, rect.height || window.innerHeight || 600);
+    this._cssW = Math.max(2, rect.width || window.innerWidth || 800);
+    this._cssH = Math.max(2, rect.height || window.innerHeight || 600);
+    const topEl = this._topEl || (this._topEl = document.querySelector('header.topbar'));
+    this._topInset = (topEl && getComputedStyle(topEl).display !== 'none') ? Math.min(120, topEl.getBoundingClientRect().height || 0) : 0;
+    this._layoutDirty = false;
+  }
+  layout() {
+    this._refreshLayout();
+    const cssW = this._cssW, cssH = this._cssH;
     const halfY = this.k2d.VIEW.half || 1000;
     const scale = cssH / (2 * halfY);
     const left = cssW * 0.5 - this.k2d.VIEW.cx * scale;
@@ -120,9 +139,9 @@ export class K2DStagePlayer {
   }
 
   _syncCanvasAndView() {
-    const rect = this.canvas.getBoundingClientRect();
-    const cssW = Math.max(2, rect.width || window.innerWidth || 800);
-    const cssH = Math.max(2, rect.height || window.innerHeight || 600);
+    if (this._layoutDirty) this._refreshLayout();
+    const cssW = this._cssW;
+    const cssH = this._cssH;
     const dpr = Math.min(window.devicePixelRatio || 1, this.maxDpr);
     const bw = Math.max(2, Math.round(cssW * dpr));
     const bh = Math.max(2, Math.round(cssH * dpr));
@@ -133,9 +152,7 @@ export class K2DStagePlayer {
     const z = Math.max(0.25, this.view.zoom || 1.0);
     const half = (this.k2d.VIEW0.half * 1.14) / z;
     const upp = (2 * half) / cssH;
-    const topEl = document.querySelector('header.topbar');
-    const topInset = (topEl && getComputedStyle(topEl).display !== 'none') ? Math.min(120, topEl.getBoundingClientRect().height || 0) : 0;
-    const shiftY = ((this.view.y || 0) - this.baseOffsetY) + topInset * 0.65;
+    const shiftY = ((this.view.y || 0) - this.baseOffsetY) + this._topInset * 0.65;
     this.k2d.VIEW.half = half;
     this.k2d.VIEW.cx = this.k2d.VIEW0.cx - (this.view.x || 0) * upp;
     this.k2d.VIEW.cy = this.k2d.VIEW0.cy - shiftY * upp;
@@ -229,6 +246,8 @@ export class K2DStagePlayer {
   dispose() {
     if (this._disposed) return;
     this._disposed = true;
+    window.removeEventListener('resize', this._onResize);
+    if (this._ro) { try { this._ro.disconnect(); } catch (_) {} this._ro = null; }
     this.k2d.dispose();
   }
 }

@@ -1,7 +1,7 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.21';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.21';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.21';
-import { createActingDirector } from './acting_director.js?v=10.0.21';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.22';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.22';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.22';
+import { createActingDirector } from './acting_director.js?v=10.0.22';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
 const PARAMS = [
@@ -242,12 +242,13 @@ export async function createK2DEngine(canvas, opts = {}) {
         sleeveExitS, pivX, pivY,
         theta1: 0, omega1: 0, prevOmega1: 0,
         theta2: 0, omega2: 0, liftY: 0,
+        c1: 1, s1: 0, c2: 1, s2: 0,
         lastWristDx: 0, lastWristDy: 0,
       };
     });
     const bySide = {};
     for (const a of arms) bySide[a.side] = a;
-    const legs = { theta: 0, omega: 0, spread: 0, weightY: 0, waistY };
+    const legs = { theta: 0, omega: 0, c: 1, s: 0, spread: 0, weightY: 0, waistY };
     return { arms, bySide, legs };
   })();
 
@@ -419,6 +420,16 @@ export async function createK2DEngine(canvas, opts = {}) {
       lg.spread = kOn * (0.008 * (breathRaw - 0.5) + 0.006 * Math.sin(t * 0.55 + 1.1) + (isJelly ? Math.abs(jSqNorm) * 0.018 : 0));
       lg.weightY = kOn * (2.4 * cs * Math.sin(t * 0.43 + 0.40) + bodyZ * 0.38 * cs);
     }
+    for (let i = 0; i < limbs.arms.length; i++) {
+      const a = limbs.arms[i];
+      a.c1 = Math.cos(a.theta1);
+      a.s1 = Math.sin(a.theta1);
+      const thTot = a.theta1 + a.theta2;
+      a.c2 = Math.cos(thTot);
+      a.s2 = Math.sin(thTot);
+    }
+    limbs.legs.c = Math.cos(limbs.legs.theta);
+    limbs.legs.s = Math.sin(limbs.legs.theta);
   }
 
   function armDeform(a, x, y, out) {
@@ -447,7 +458,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         return;
       }
       const px = x - a.pivX, py = y - a.pivY;
-      const c1 = Math.cos(th1), s1 = Math.sin(th1);
+      const c1 = a.c1, s1 = a.s1;
       const tx1 = a.pivX + (px * c1 + py * s1);
       const ty1 = a.pivY + (-px * s1 + py * c1);
       bodyT(x + (tx1 - x) * bellW, y + (ty1 - y) * bellW, out);
@@ -467,7 +478,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         bodyT(x, y, out);
         return;
       }
-      const c1 = Math.cos(th1), s1 = Math.sin(th1);
+      const c1 = a.c1, s1 = a.s1;
       const tx1 = a.pivX + (px * c1 + py * s1);
       const ty1 = a.pivY + (-px * s1 + py * c1);
       let tx = tx1, ty = ty1;
@@ -476,8 +487,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const elDx = a.elX - a.pivX, elDy = a.elY - a.pivY;
         const rotElX = a.pivX + (elDx * c1 + elDy * s1);
         const rotElY = a.pivY + (-elDx * s1 + elDy * c1);
-        const thTot = th1 + th2;
-        const c2 = Math.cos(thTot), s2 = Math.sin(thTot);
+        const c2 = a.c2, s2 = a.s2;
         const ex = x - a.elX, ey = y - a.elY;
         const tx2 = rotElX + (ex * c2 + ey * s2);
         const ty2 = rotElY + (-ex * s2 + ey * c2);
@@ -493,7 +503,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       bodyT(x, y, out);
       return;
     }
-    const c1 = Math.cos(th1), s1 = Math.sin(th1);
+    const c1 = a.c1, s1 = a.s1;
     const tx1 = a.shX + (ox * c1 + oy * s1);
     const ty1 = a.shY + (-ox * s1 + oy * c1);
     let tx = tx1, ty = ty1;
@@ -503,8 +513,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       const elDx = a.elX - a.shX, elDy = a.elY - a.shY;
       const rotElX = a.shX + (elDx * c1 + elDy * s1);
       const rotElY = a.shY + (-elDx * s1 + elDy * c1);
-      const thTot = th1 + th2;
-      const c2 = Math.cos(thTot), s2 = Math.sin(thTot);
+      const c2 = a.c2, s2 = a.s2;
       const ex = x - a.elX, ey = y - a.elY;
       const tx2 = rotElX + (ex * c2 + ey * s2);
       const ty2 = rotElY + (-ex * s2 + ey * c2);
@@ -549,7 +558,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (w > 1e-4) {
       const dx = x - HX;
       const dy = y - waistY;
-      const c = Math.cos(lg.theta), s = Math.sin(lg.theta);
+      const c = lg.c, s = lg.s;
       const rx = HX + (dx * c + dy * s) * (1 + lg.spread * w);
       const ry = waistY + (-dx * s + dy * c) + lg.weightY * (dx >= 0 ? 1 : -1) * w * 0.35;
       out[0] += (rx - x) * w;
@@ -1142,7 +1151,7 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   function skinPart(sel) {
     const Sh = sel === FACE ? SHADE : SKIN;
-    return { cell: Math.max(12, Math.round(28 * S)), sel1: sel || NONE, deform: (x, y, out) => { surfMap(Sh, x, y, out); headPose(out); } };
+    return { cell: Math.max(12, Math.round(28 * S)), maxDiv: 32, sel1: sel || NONE, deform: (x, y, out) => { surfMap(Sh, x, y, out); headPose(out); } };
   }
 
   function classify(L) {
@@ -1151,7 +1160,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     if ((model.eyeAttach || []).includes(n)) return eyeFollowPart(FACE);
     if (model.rigidPins && model.rigidPins[n]) {
       const f = pinFrame(n);
-      return { cell: Math.max(14, Math.round(32 * S)), deform: (x, y, out) => f.apply(x, y, out) };
+      return { cell: Math.max(14, Math.round(32 * S)), maxDiv: 24, deform: (x, y, out) => f.apply(x, y, out) };
     }
     if (CLUMPS && CLUMPS[n]) return clumpPart(L, CLUMPS[n], getFrameState);
     if (path === '結び髪') {
@@ -1167,12 +1176,13 @@ export async function createK2DEngine(canvas, opts = {}) {
       const y985 = head.fy(985), y1130 = head.fy(1130), y1060 = head.fy(1060), y1300 = head.fy(1300), y1045 = head.fy(1045);
       return {
         cell: Math.max(14, Math.round(40 * S)),
+        maxDiv: 28,
         deform: (x0, y, out) => {
           const x = NECK_COMPLETE ? x0 : HX + (x0 - HX) * lerp(0.3, 1, sstep(y985, y1130, y));
           bodyT(x, y, out);
           const w = (1 - sstep(y1060, y1300, y)) * 0.55;
           if (w > 0) {
-            const a = pose.headRollDelta + body.roll, ca = Math.cos(a), sa = Math.sin(a);
+            const ca = pose.neckCr, sa = pose.neckSr;
             const rx = x - PIV[0], ry = y - PIV[1];
             tmpNeck[0] = PIV[0] + rx * ca - ry * sa + pose.ox;
             tmpNeck[1] = PIV[1] + rx * sa + ry * ca + pose.oy;
@@ -1187,17 +1197,18 @@ export async function createK2DEngine(canvas, opts = {}) {
       };
     }
     if (L.dressHem || path === '下装' || n === '下装') {
-      return { cell: Math.max(18, Math.round(38 * S)), deform: lowerLimbDeform };
+      return { cell: Math.max(18, Math.round(38 * S)), maxDiv: 28, deform: lowerLimbDeform };
     }
     if ((path === '上半身/腕' || typeof L.limbSide === 'number') && limbs.bySide[L.limbSide]) {
       const arm = limbs.bySide[L.limbSide];
-      return { cell: Math.max(14, Math.round(32 * S)), deform: (x, y, out) => armDeform(arm, x, y, out) };
+      return { cell: Math.max(14, Math.round(32 * S)), maxDiv: 28, deform: (x, y, out) => armDeform(arm, x, y, out) };
     }
     if (path.startsWith('カーディガン') || path.startsWith('上半身') || path === '体') {
       if (/^リボン[12]/.test(n) || n === 'リボン1 影R' || n === 'リボン1 影L') {
         const s = SWAY.ribbon, root = head.fy(1500), len = 260 * S, isTail = /リボン2/.test(n);
         return {
           cell: Math.max(16, Math.round(40 * S)),
+          maxDiv: 24,
           deform: (x, y, out) => {
             const t = clamp((y - root) / len, 0, 1);
             bodyT(x + (isTail ? len * s.phi * 0.5 * t * t : 0), y, out);
@@ -1206,10 +1217,10 @@ export async function createK2DEngine(canvas, opts = {}) {
       }
       if (L.bustTarget || n === '上衣' || n === '上衣2' || n === '上衣_後' || n === '外套前襟') {
         if (bust) {
-          return { cell: Math.max(16, Math.round(32 * S)), deform: topwearDeform };
+          return { cell: Math.max(16, Math.round(32 * S)), maxDiv: 28, deform: topwearDeform };
         }
       }
-      return { cell: Math.max(20, Math.round(52 * S)), deform: bodyT };
+      return { cell: Math.max(20, Math.round(52 * S)), maxDiv: 20, deform: bodyT };
     }
     if (path === '頭/耳') return { cell: Math.max(10, Math.round(24 * S)), deform: earDeform };
     if (path === '頭/顔/輪郭/前髪影') {
@@ -1378,7 +1389,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     const p = classify(L);
     if (!p) return null;
     p.L = L;
-    p.mesh = gpu.gridMesh(L, p.cell);
+    p.mesh = gpu.gridMesh(L, p.cell, p.maxDiv || 0);
     p.tex = gpu.makeTexture(L.img);
     p.alpha = p.alpha || ONE;
     p.sel1 = p.sel1 || NONE;
@@ -1832,11 +1843,19 @@ export async function createK2DEngine(canvas, opts = {}) {
 
     const o = [0, 0];
     for (const p of parts) {
-      const m = p.mesh, r = m.rest, d = m.pos;
-      for (let k = 0; k < m.n; k++) {
-        p.deform(r[k * 2], r[k * 2 + 1], o);
-        d[k * 2] = o[0];
-        d[k * 2 + 1] = o[1];
+      if (p !== pFace && p !== pWhiteR && p !== pWhiteL) {
+        if ((p.L.hidden && !p.diff) || (p.diff && p.alpha() <= 0.003)) continue;
+      }
+      const m = p.mesh;
+      if (p.deformMesh) {
+        p.deformMesh(m);
+      } else {
+        const r = m.rest, d = m.pos;
+        for (let k = 0; k < m.n; k++) {
+          p.deform(r[k * 2], r[k * 2 + 1], o);
+          d[k * 2] = o[0];
+          d[k * 2 + 1] = o[1];
+        }
       }
       gpu.uploadPos(m);
     }
@@ -1898,7 +1917,24 @@ export async function createK2DEngine(canvas, opts = {}) {
         const yawRatio = clamp(Math.abs(pose.sinY) / 0.24, 0, 1);
         const outAlpha = 0.14 + 0.56 * yawRatio;
         const strokePx = Math.max(1.2, 1.55 * (canvas.height / 1080));
-        gpu.drawFaceOutline(faceInk, outAlpha, strokePx, jawStart, jawEnd);
+        const fPos = p.mesh.pos;
+        let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+        for (let i = 0; i < fPos.length; i += 2) {
+          const fx = fPos[i], fy = fPos[i + 1];
+          if (fx < minX) minX = fx;
+          if (fx > maxX) maxX = fx;
+          if (fy < minY) minY = fy;
+          if (fy > maxY) maxY = fy;
+        }
+        const padX = (strokePx * 4) / Math.max(2, canvas.width) * 2;
+        const padY = (strokePx * 4) / Math.max(2, canvas.height) * 2;
+        const x0 = clamp((minX - view4[0]) * view4[2] - padX, -1, 1);
+        const x1 = clamp((maxX - view4[0]) * view4[2] + padX, -1, 1);
+        const y0 = clamp((minY - view4[1]) * view4[3] - padY, -1, 1);
+        const y1 = clamp((maxY - view4[1]) * view4[3] + padY, -1, 1);
+        if (x1 > x0 && y1 > y0) {
+          gpu.drawFaceOutline(faceInk, outAlpha, strokePx, jawStart, jawEnd, [x0, y0, x1, y1]);
+        }
       }
     }
 
@@ -2042,9 +2078,11 @@ export async function createK2DEngine(canvas, opts = {}) {
     for (const a of limbs.arms) {
       a.theta1 = a.omega1 = a.prevOmega1 = 0;
       a.theta2 = a.omega2 = a.liftY = 0;
+      a.c1 = 1; a.s1 = 0; a.c2 = 1; a.s2 = 0;
       a.lastWristDx = a.lastWristDy = 0;
     }
     limbs.legs.theta = limbs.legs.omega = limbs.legs.spread = limbs.legs.weightY = 0;
+    limbs.legs.c = 1; limbs.legs.s = 0;
     if (bust) {
       bust.rx = bust.ry = bust.rvx = bust.rvy = 0;
       bust.lx = bust.ly = bust.lvx = bust.lvy = 0;

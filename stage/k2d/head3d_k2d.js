@@ -28,9 +28,15 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   const BODY_SPAN = Math.max(200 * S, BODY_BOTTOM - CHIN_Y);
   const EDGE_BAND = 44 * S;
 
-  const pose = { sinY: 0, cosY: 1, sinP: 0, cosP: 1, sr: 0, cr: 1, ox: 0, oy: 0, down: 0, tiltT: 0, restRoll: (model.headRestRoll || 0) * DEG, headRollDelta: 0, anchorDx: 0, anchorDy: 0 };
+  const initCr = Math.cos((model.headRestRoll || 0) * DEG);
+  const initSr = Math.sin((model.headRestRoll || 0) * DEG);
+  const pose = {
+    sinY: 0, cosY: 1, sinP: 0, cosP: 1, sr: initSr, cr: initCr,
+    clumpC1: initCr, clumpS1: initSr, hairC1: initCr, hairS1: initSr, neckCr: 1, neckSr: 0,
+    ox: 0, oy: 0, down: 0, tiltT: 0, restRoll: (model.headRestRoll || 0) * DEG, headRollDelta: 0, anchorDx: 0, anchorDy: 0,
+  };
   const body = {
-    breath: 0, sway: 0, roll: 0, act: 0, tw: 0, sh: 0,
+    breath: 0, sway: 0, roll: 0, cr: 1, sr: 0, act: 0, tw: 0, sh: 0,
     sv: 0, sx: null, rv: 0, rx: null, tv: 0, hb: 0,
     bounceY: 0, bounceV: 0, hemPhi: 0, hemW: 0,
   };
@@ -273,7 +279,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   function bodyT(x, y, out) {
     const k = clamp((BODY_BOTTOM - y) / Math.max(1, BODY_SPAN), 0, 1.3);
     const dx = x - HX, dy = y - BODY_BOTTOM;
-    const cr = Math.cos(body.roll), sr = Math.sin(body.roll);
+    const cr = body.cr, sr = body.sr;
     const sx = body.sway * 0.18 * S * Math.min(k, 1);
     // Rigid torso/belly: vertical bounce translates whole upper body cleanly from anchored feet.
     const bounceLift = body.bounceY * Math.min(k, 1);
@@ -419,9 +425,19 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   }
 
   const tmpPose = [0, 0];
+  const hairPoseY0 = CHIN_Y - 0.11 * FACE_H, hairPoseY1 = CHIN_Y + 0.41 * FACE_H;
+  const clumpPoseY0 = CHIN_Y + 0.09 * FACE_H, clumpPoseY1 = CHIN_Y + 0.55 * FACE_H;
   function hairPose(x, y, out) {
-    const h = sstep(CHIN_Y - 0.11 * FACE_H, CHIN_Y + 0.41 * FACE_H, y) * 0.8;
-    const a = pose.restRoll + lerp(pose.headRollDelta, 0, h) + body.roll, ca = Math.cos(a), sa = Math.sin(a);
+    const h = sstep(hairPoseY0, hairPoseY1, y) * 0.8;
+    let ca, sa;
+    if (y <= hairPoseY0 || Math.abs(pose.headRollDelta) < 1e-4) {
+      ca = pose.cr; sa = pose.sr;
+    } else if (y >= hairPoseY1) {
+      ca = pose.hairC1; sa = pose.hairS1;
+    } else {
+      const a = pose.restRoll + pose.headRollDelta * (1 - h) + body.roll;
+      ca = Math.cos(a); sa = Math.sin(a);
+    }
     const rx = out[0] - PIV[0], ry = out[1] - PIV[1];
     bodyT(x, y, tmpPose);
     out[0] = PIV[0] + rx * ca - ry * sa + lerp(pose.ox, tmpPose[0] - x, h);
@@ -429,8 +445,16 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   }
 
   function clumpPose(x, y, out) {
-    const h = sstep(CHIN_Y + 0.09 * FACE_H, CHIN_Y + 0.55 * FACE_H, y) * 0.7;
-    const a = pose.restRoll + lerp(pose.headRollDelta, 0, h) + body.roll, ca = Math.cos(a), sa = Math.sin(a);
+    const h = sstep(clumpPoseY0, clumpPoseY1, y) * 0.7;
+    let ca, sa;
+    if (y <= clumpPoseY0 || Math.abs(pose.headRollDelta) < 1e-4) {
+      ca = pose.cr; sa = pose.sr;
+    } else if (y >= clumpPoseY1) {
+      ca = pose.clumpC1; sa = pose.clumpS1;
+    } else {
+      const a = pose.restRoll + pose.headRollDelta * (1 - h) + body.roll;
+      ca = Math.cos(a); sa = Math.sin(a);
+    }
     const rx = out[0] - PIV[0], ry = out[1] - PIV[1];
     bodyT(x, y, tmpPose);
     out[0] = PIV[0] + rx * ca - ry * sa + lerp(pose.ox, tmpPose[0] - x, h);
@@ -753,6 +777,8 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     }
     body.sway = lerp(swayT, body.sx, bm1);
     body.roll = lerp(rollT, body.rx, bm1);
+    body.cr = Math.cos(body.roll);
+    body.sr = Math.sin(body.roll);
 
     const yawMaxSide = safeYawDeg < 0
       ? (typeof tune.yawLeftMax === 'number' ? tune.yawLeftMax : tune.yawMax)
@@ -780,6 +806,12 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     pose.sinP = Math.sin(pitch); pose.cosP = Math.cos(pitch);
     pose.tiltT = tune.headTilt * TILT_K * pose.sinP * pose.sinY;
     pose.sr = Math.sin(roll); pose.cr = Math.cos(roll);
+    const clumpRoll1 = pose.restRoll + headRollDelta * 0.3 + body.roll;
+    pose.clumpC1 = Math.cos(clumpRoll1); pose.clumpS1 = Math.sin(clumpRoll1);
+    const hairRoll1 = pose.restRoll + headRollDelta * 0.2 + body.roll;
+    pose.hairC1 = Math.cos(hairRoll1); pose.hairS1 = Math.sin(hairRoll1);
+    const neckRoll = headRollDelta + body.roll;
+    pose.neckCr = Math.cos(neckRoll); pose.neckSr = Math.sin(neckRoll);
     pose.down = clamp((-safePitchDeg / 25) * tune.downMax / 31, 0, 1);
 
     pose.anchorDx = 0;
@@ -800,9 +832,12 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     pose.sinY = 0; pose.cosY = 1;
     pose.sinP = 0; pose.cosP = 1;
     pose.sr = Math.sin(pose.restRoll); pose.cr = Math.cos(pose.restRoll);
+    pose.clumpC1 = pose.cr; pose.clumpS1 = pose.sr;
+    pose.hairC1 = pose.cr; pose.hairS1 = pose.sr;
+    pose.neckCr = 1; pose.neckSr = 0;
     pose.ox = 0; pose.oy = 0; pose.down = 0; pose.tiltT = 0;
     pose.headRollDelta = 0; pose.anchorDx = 0; pose.anchorDy = 0;
-    body.breath = 0; body.sway = 0; body.roll = 0; body.act = 0; body.tw = 0; body.sh = 0;
+    body.breath = 0; body.sway = 0; body.roll = 0; body.cr = 1; body.sr = 0; body.act = 0; body.tw = 0; body.sh = 0;
     body.sv = 0; body.sx = null; body.rv = 0; body.rx = null; body.tv = 0; body.hb = 0;
     body.bounceY = 0; body.bounceV = 0; body.hemPhi = 0; body.hemW = 0;
   }

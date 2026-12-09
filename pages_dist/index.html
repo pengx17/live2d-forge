@@ -1570,9 +1570,23 @@ const VO = (function s4(){
   function setT(t){ try{ aud.currentTime = t; }catch(_){} render(t); }
   const ico = $("#playIco");
   $("#play").addEventListener("click",()=>{ if(aud.paused){ if(cur>=dur-0.05) setT(0); aud.play().catch(()=>{}); } else aud.pause(); });
-  aud.addEventListener("play",()=>ico.innerHTML='<path d="M2 1h3.5v12H2zM8.5 1H12v12H8.5z"/>');
-  aud.addEventListener("pause",()=>ico.innerHTML='<path d="M2 1 L13 7 L2 13 Z"/>');
-  (function loop(){ if(!aud.paused) render(aud.currentTime); requestAnimationFrame(loop); })();
+  let audRaf = 0;
+  function audLoop(){
+    audRaf = 0;
+    if(aud.paused) return;
+    render(aud.currentTime);
+    audRaf = requestAnimationFrame(audLoop);
+  }
+  aud.addEventListener("play",()=>{
+    ico.innerHTML='<path d="M2 1h3.5v12H2zM8.5 1H12v12H8.5z"/>';
+    if(!audRaf) audRaf = requestAnimationFrame(audLoop);
+  });
+  const stopAudLoop = ()=>{
+    ico.innerHTML='<path d="M2 1 L13 7 L2 13 Z"/>';
+    if(audRaf){ cancelAnimationFrame(audRaf); audRaf = 0; }
+  };
+  aud.addEventListener("pause", stopAudLoop);
+  aud.addEventListener("ended", stopAudLoop);
   onLang(renderTimeline);
   renderTimeline();
   return { open: V.tracks.open, fps: V.fps };
