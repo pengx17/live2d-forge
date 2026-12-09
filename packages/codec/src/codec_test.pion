@@ -93,6 +93,11 @@ test "psd encode/decode roundtrip with unicode names and groups" {
   }
   check(rib.get_b(10, 8) == 235, "rib b")
   check(rib.get_a(10, 8) == 200, "rib a")
+  let (_, m_order, m_grps, m_vis) = doc.extract_canvas_layers_with_meta()
+  check(m_order.length() == 2, "meta order len")
+  check(m_grps.get("顔").unwrap_or("") == "頭", "face group")
+  check(m_grps.get("頭飾リボン").unwrap_or("") == "頭", "rib group")
+  check(m_vis.get("顔").unwrap_or(false), "face visible")
 }
 
 test "encode_png_fast lossless roundtrip and alpha_over_roi exactness" {

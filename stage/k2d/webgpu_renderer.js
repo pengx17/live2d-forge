@@ -41,10 +41,12 @@ fn fs_main(in: VSOut) -> @location(0) vec4f {
   var f = 1.0;
   let s1 = dot(u.sel1, vec4f(1.0));
   let s2 = dot(u.sel2, vec4f(1.0));
-  if (s1 > 0.5 || s2 > 0.5) {
+  let invFace = u.params.y;
+  if (s1 > 0.5 || s2 > 0.5 || invFace > 0.5) {
     let m = textureSample(uMaskTex, uSampler, clamp(in.scr, vec2f(0.0), vec2f(1.0)));
     if (s1 > 0.5) { f *= dot(m, u.sel1); }
     if (s2 > 0.5) { f *= dot(m, u.sel2); }
+    if (invFace > 0.5) { f *= (1.0 - m.r); }
   }
   c *= alpha * f;
   if (mode > 0.5) {
@@ -431,7 +433,7 @@ export async function createWebGPURenderer(canvas) {
   let inLayerPass = false;
   let pendingStaticUploads = [];
 
-  function allocUniform(view4, sel1, sel2, tint, alpha, mode) {
+  function allocUniform(view4, sel1, sel2, tint, alpha, mode, invFace = 0) {
     if (drawCount >= MAX_DRAWS_PER_FRAME) return -1;
     const off = drawCount * (UNIFORM_STRIDE / 4);
     const s = uniformStage;
@@ -439,7 +441,7 @@ export async function createWebGPURenderer(canvas) {
     s[off + 4] = sel1[0]; s[off + 5] = sel1[1]; s[off + 6] = sel1[2]; s[off + 7] = sel1[3];
     s[off + 8] = sel2[0]; s[off + 9] = sel2[1]; s[off + 10] = sel2[2]; s[off + 11] = sel2[3];
     s[off + 12] = tint[0]; s[off + 13] = tint[1]; s[off + 14] = tint[2]; s[off + 15] = alpha;
-    s[off + 16] = mode; s[off + 17] = 0; s[off + 18] = 0; s[off + 19] = 0;
+    s[off + 16] = mode; s[off + 17] = invFace; s[off + 18] = 0; s[off + 19] = 0;
     const byteOff = drawCount * UNIFORM_STRIDE;
     drawCount++;
     return byteOff;
@@ -548,7 +550,8 @@ export async function createWebGPURenderer(canvas) {
     const mode = multiply ? 1 : 0;
     const pipe = inLayerPass ? pipelines.layerAdd : (multiply ? pipelines.multiply : pipelines.normal);
     if (!inLayerPass) ensureMainPass();
-    const uOff = allocUniform(view4, inLayerPass ? NONE_MASK : sel1, inLayerPass ? NONE_MASK : sel2, tint, alpha, mode);
+    const invFace = !inLayerPass && opts.excludeFace ? 1 : 0;
+    const uOff = allocUniform(view4, inLayerPass ? NONE_MASK : sel1, inLayerPass ? NONE_MASK : sel2, tint, alpha, mode, invFace);
     if (uOff < 0) return;
     const bg0 = inLayerPass ? dummyMaskBG0 : maskBG0;
     if (activePipe !== pipe) { activePass.setPipeline(pipe); activePipe = pipe; }

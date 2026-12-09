@@ -1,6 +1,6 @@
-import { createWebGPURenderer } from './webgpu_renderer.js';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.18';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.14';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.14';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.18';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
 const PARAMS = [
@@ -206,7 +206,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   const waistY = (model.limbs && model.limbs.legs && model.limbs.legs.waistY) || model.waistY || (CHIN_Y + 0.45 * (BODY_BOTTOM - CHIN_Y));
   const limbs = (() => {
     const rawArms = (model.limbs && Array.isArray(model.limbs.arms)) ? model.limbs.arms : [];
-    const twL = byName['上衣'];
+    const twL = byName['上衣'] || LAYERS.find((L) => L.bustTarget || (L.path === '上半身' && L.name !== '首'));
     const arms = rawArms.map((sp) => {
       const shX = sp.sh[0], shY = sp.sh[1];
       const elX = sp.el[0], elY = sp.el[1];
@@ -1203,7 +1203,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           },
         };
       }
-      if (n === '上衣' || n === '上衣2' || n === '上衣_後' || n === '外套前襟') {
+      if (L.bustTarget || n === '上衣' || n === '上衣2' || n === '上衣_後' || n === '外套前襟') {
         if (bust) {
           return { cell: Math.max(16, Math.round(32 * S)), deform: topwearDeform };
         }
@@ -1845,6 +1845,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         multiply: L.blend === 'multiply',
         sel1: p.lashFree && tune.lash > 0 ? NONE : p.sel1,
         sel2: p.sel2,
+        excludeFace: L.path === '頭/耳飾',
         tint: d.tint || null,
       });
     }
@@ -2126,7 +2127,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   function getSleeveSeamDiagnostics() {
-    const pTw = parts.find((p) => p.L.name === '上衣');
+    const pTw = parts.find((p) => p.L.name === '上衣' || p.L.bustTarget || (p.L.path === '上半身' && p.L.name !== '首'));
     const outA = [0, 0], outB = [0, 0], outC = [0, 0];
     const items = [];
     for (const a of limbs.arms) {

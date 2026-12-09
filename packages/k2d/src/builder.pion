@@ -141,6 +141,9 @@ fn build_k2d_character_inner(
   let w = doc.width
   let h = doc.height
   let (raw_layers, order) = doc.extract_canvas_layers()
+  if !raw_layers.contains("顔") && raw_layers.contains("face_complete") {
+    return build_k2d_nb3_inner(world, root, char_name, psd_path, doc, write_pngs)
+  }
   let (orig_raw, orig_src) = find_orig_portrait(world, root, char_name, w, h, raw_layers, order)
   let (piv_x, piv_y, rest_roll, up_deg) = compute_upright_transform(raw_layers)
 
@@ -780,10 +783,11 @@ fn build_k2d_character_inner(
                 ("stand", json::Json::bool(true)),
                 ("anchor", json::Json::arr([json::Json::float(round1(ex + ew * 0.5)), json::Json::float(round1(ey + eh * 0.08))])),
               ])),
-              ("gain", json::Json::float(1.35)),
-              ("k", json::Json::int(66L)),
-              ("c", json::Json::float(2.8)),
+              ("gain", json::Json::float(0.72)),
+              ("k", json::Json::int(72L)),
+              ("c", json::Json::float(5.2)),
               ("grav", json::Json::float(1.0)),
+              ("max", json::Json::float(0.38)),
             ]))
           }
           None => ()
@@ -798,7 +802,13 @@ fn build_k2d_character_inner(
   while ei < ear_specs.length() {
     let (enm, pid, lbl) = ear_specs[ei]
     if raw_layers.contains(enm) {
-      if find_order_index(order, enm) > front_psd_idx {
+      let mut e_idx = -1
+      let mut k = 0
+      while k < order.length() {
+        if order[k] == enm { e_idx = k }
+        k = k + 1
+      }
+      if front_psd_idx >= 0 && e_idx > front_psd_idx {
         fg_ear_specs.push((enm, pid, lbl))
       } else {
         emit_earring(enm, pid, lbl)

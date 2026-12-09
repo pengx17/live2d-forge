@@ -1,0 +1,1935 @@
+import "codec"
+import "cv"
+import "json"
+
+fn strip_nb3_suffix(s : String) -> String {
+  if s.ends_with("_nb3") && s.length() > 4 {
+    s.slice(0, s.length() - 4)
+  } else {
+    s
+  }
+}
+
+fn nb3_category(grp : String, nm : String) -> String {
+  let gl = ascii_lower(grp)
+  let nl = ascii_lower(nm)
+  if gl.starts_with("back_hair") || nl.starts_with("back_hair") {
+    return "back_hair"
+  }
+  if gl.starts_with("front_hair") ||
+  nl.starts_with("hair_crown") ||
+  nl.starts_with("side_hair") ||
+  nl.starts_with("bangs") {
+    return "front_hair"
+  }
+  if gl.starts_with("headwear") ||
+  nl.starts_with("headwear") ||
+  nl.starts_with("hairpin") ||
+  nl.starts_with("dragonfly") ||
+  nl.starts_with("wings_") {
+    return "headwear"
+  }
+  if gl.starts_with("accessories") || nl.starts_with("accessory_") {
+    return "accessories"
+  }
+  if gl.starts_with("head") ||
+  nl == "face_complete" ||
+  nl.starts_with("sclera_") ||
+  nl.starts_with("iris_") ||
+  nl.starts_with("pupil_") ||
+  nl.starts_with("highlights_") ||
+  nl.starts_with("upper_lash_") ||
+  nl.starts_with("lower_lash_") ||
+  nl.starts_with("mouth_") ||
+  nl == "nose" ||
+  nl.starts_with("brow_") ||
+  nl == "ears" ||
+  nl == "ear_r" ||
+  nl == "ear_l" {
+    return "head_face"
+  }
+  if gl.contains("neck_chest") || nl.contains("neck_chest") {
+    return "neck_chest"
+  }
+  if gl.contains("lower_garment") || nl.starts_with("skirt_") || nl.starts_with("lower_garment") {
+    return "lower_garment"
+  }
+  if gl.contains("waist_belt") || nl.contains("corset") || nl.contains("waist_belt") {
+    return "waist_belt"
+  }
+  if gl.contains("sleeves_outer") || nl.starts_with("sleeve_") {
+    return "sleeves_outer"
+  }
+  if gl.starts_with("arm") ||
+  gl.starts_with("hand") ||
+  nl.contains("arm_") ||
+  nl.starts_with("hand_") ||
+  nl.starts_with("palm_") ||
+  nl.starts_with("fingers_") {
+    return "arms"
+  }
+  "topwear"
+}
+
+fn compute_upright_transform_nb3(
+  layers : Map[String, codec::Image],
+) -> (Double, Double, Double, Double) {
+  let face = match layers.get("face_complete") {
+    Some(v) => v
+    None => return (1024.0, 600.0, 0.0, 0.0)
+  }
+  let fa = cv::Mask::from_alpha_gt(face, 24)
+  let (_, fy0, _, fy1_ex) = match fa.bbox() {
+    Some(b) => b
+    None => return (1024.0, 600.0, 0.0, 0.0)
+  }
+  let fy1 = fy1_ex - 1
+  let face_h = { let v = (fy1 - fy0 + 1).to_double(); if v > 1.0 { v } else { 1.0 } }
+  let mut chin_sx = 0.0
+  let mut chin_cnt = 0
+  let mut y = if fy1 - 3 < 0 { 0 } else { fy1 - 3 }
+  while y <= fy1 {
+    let row = y * face.width
+    let mut x = 0
+    while x < face.width {
+      if fa.data[row + x] != b'\x00' {
+        chin_sx = chin_sx + x.to_double()
+        chin_cnt = chin_cnt + 1
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let mut px = if chin_cnt > 0 { chin_sx / chin_cnt.to_double() } else { face.width.to_double() * 0.5 }
+  let mut py = fy1.to_double() - 0.025 * face_h
+
+  let mut rest_roll = 0.0
+  match (layers.get("sclera_R"), layers.get("sclera_L")) {
+    (Some(er), Some(el)) => {
+      let (rx, ry) = mask_centroid(cv::largest_component_mask(cv::Mask::from_alpha_gt(er, 24)))
+      let (lx, ly) = mask_centroid(cv::largest_component_mask(cv::Mask::from_alpha_gt(el, 24)))
+      let dx = if lx - rx > 1.0 { lx - rx } else { 1.0 }
+      rest_roll = (ly - ry).atan2(dx) * 180.0 / 3.141592653589793
+      if rest_roll.abs() < 1.2 { rest_roll = 0.0 }
+    }
+    _ => ()
+  }
+  let up_deg = -rest_roll
+  if up_deg.abs() >= 1.0e-4 {
+    let mut iter = 0
+    while iter < 3 {
+      let f_up = cv::rotate_premul(face, px, py, up_deg)
+      let fua = cv::Mask::from_alpha_gt(f_up, 24)
+      match fua.bbox() {
+        Some((_, uy0, _, uy1_ex)) => {
+          let uy1 = uy1_ex - 1
+          let fh = { let v = (uy1 - uy0 + 1).to_double(); if v > 1.0 { v } else { 1.0 } }
+          let mut sx = 0.0
+          let mut cnt = 0
+          let mut ry = if uy1 - 3 < 0 { 0 } else { uy1 - 3 }
+          while ry <= uy1 {
+            let row = ry * f_up.width
+            let mut x = 0
+            while x < f_up.width {
+              if fua.data[row + x] != b'\x00' { sx = sx + x.to_double(); cnt = cnt + 1 }
+              x = x + 1
+            }
+            ry = ry + 1
+          }
+          let p_ux = if cnt > 0 { sx / cnt.to_double() } else { px }
+          let p_uy = uy1.to_double() - 0.025 * fh
+          let dx = p_ux - px
+          let dy = p_uy - py
+          if (dx * dx + dy * dy).sqrt() < 0.4 { break }
+          let ang = -up_deg * 3.141592653589793 / 180.0
+          px = px + dx * ang.cos() - dy * ang.sin()
+          py = py + dx * ang.sin() + dy * ang.cos()
+        }
+        None => break
+      }
+      iter = iter + 1
+    }
+  }
+  (px, py, rest_roll, up_deg)
+}
+
+fn crop_img_to_rect(img : codec::Image, rx0 : Int, ry0 : Int, rx1 : Int, ry1 : Int) -> codec::Image {
+  let w = img.width
+  let h = img.height
+  let out = codec::Image::new(w, h)
+  let x0 = if rx0 < 0 { 0 } else { rx0 }
+  let y0 = if ry0 < 0 { 0 } else { ry0 }
+  let x1 = if rx1 > w { w } else { rx1 }
+  let y1 = if ry1 > h { h } else { ry1 }
+  let mut y = y0
+  while y < y1 {
+    let mut x = x0
+    while x < x1 {
+      let sp = (y * w + x) * 4
+      out.data[sp] = img.data[sp]
+      out.data[sp + 1] = img.data[sp + 1]
+      out.data[sp + 2] = img.data[sp + 2]
+      out.data[sp + 3] = img.data[sp + 3]
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+fn extend_iris_top(iris_in : codec::Image, sclera_y0 : Int, px_abs : Double, py_abs : Double, rx_i : Double) -> codec::Image {
+  let w = iris_in.width
+  let h = iris_in.height
+  let out = iris_in.clone()
+  let im = cv::Mask::from_alpha_gt(iris_in, 32)
+  let (ix0, iy0, ix1, iy1) = match im.bbox() {
+    Some(b) => b
+    None => return out
+  }
+  // Only pad upward if the painted iris was clipped near the upper lid line (so gaze-down never shows a flat white gap).
+  if iy0 > sclera_y0 + 3 {
+    return out
+  }
+  let top_rs : Array[Double] = []
+  let top_gs : Array[Double] = []
+  let top_bs : Array[Double] = []
+  let mut y = iy0
+  let y_sample_end = if iy0 + 6 < iy1 { iy0 + 6 } else { iy1 }
+  while y < y_sample_end {
+    let mut x = ix0
+    while x < ix1 {
+      let sp = (y * w + x) * 4
+      if iris_in.data[sp + 3].to_int() > 140 {
+        top_rs.push(iris_in.data[sp].to_int().to_double())
+        top_gs.push(iris_in.data[sp + 1].to_int().to_double())
+        top_bs.push(iris_in.data[sp + 2].to_int().to_double())
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let td_r = if top_rs.length() >= 4 { cv::percentile_f64(top_rs, 25.0) } else { 48.0 }
+  let td_g = if top_gs.length() >= 4 { cv::percentile_f64(top_gs, 25.0) } else { 46.0 }
+  let td_b = if top_bs.length() >= 4 { cv::percentile_f64(top_bs, 25.0) } else { 46.0 }
+  let pad_h = 8
+  let ry_ext = if rx_i > 8.0 { rx_i } else { 8.0 }
+  let y_start = if iy0 - pad_h < 0 { 0 } else { iy0 - pad_h }
+  let x_start = if ix0 - 2 < 0 { 0 } else { ix0 - 2 }
+  let x_end = if ix1 + 2 > w { w } else { ix1 + 2 }
+  y = y_start
+  while y < iy0 + 3 && y < h {
+    let mut x = x_start
+    while x < x_end {
+      let sp = (y * w + x) * 4
+      let cur_a = out.data[sp + 3].to_int()
+      if cur_a < 220 {
+        let dx = (x.to_double() - px_abs) / (if rx_i > 6.0 { rx_i } else { 6.0 })
+        let dy = (y.to_double() - py_abs) / ry_ext
+        let dp = (dx * dx + dy * dy).sqrt()
+        if dp <= 1.02 {
+          let av = (clamp_d((1.02 - dp) / 0.12, 0.0, 1.0) * 255.0).to_int()
+          if av > cur_a {
+            let k = 0.85 + 0.15 * (if 1.0 - dp > 0.0 { 1.0 - dp } else { 0.0 })
+            out.set_rgba(x, y, (td_r * k).to_int(), (td_g * k).to_int(), (td_b * k).to_int(), av)
+          }
+        }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+struct Nb3EyeBuild {
+  sclera : codec::Image
+  iris : codec::Image
+  pupil : Option[codec::Image]
+  highlights : Option[codec::Image]
+  lid_skin : codec::Image
+  lower_lash : codec::Image
+  upper_lash : codec::Image
+  curve : json::Json
+  iris_x : Double
+  iris_y : Double
+}
+
+fn build_nb3_eye(
+  face_up : codec::Image,
+  front_occ : codec::Image,
+  sclera_in : codec::Image,
+  iris_in : Option[codec::Image],
+  pupil_in : Option[codec::Image],
+  hl_in : Option[codec::Image],
+  lo_lash_in : Option[codec::Image],
+  up_lash_in : Option[codec::Image],
+) -> Nb3EyeBuild {
+  let w = sclera_in.width
+  let h = sclera_in.height
+  let ea_raw = cv::Mask::from_alpha_gt(sclera_in, 24)
+  let ea = cv::largest_component_mask(ea_raw)
+  let (x0, y0, x1, y1) = match ea.bbox() {
+    Some(b) => b
+    None => return Nb3EyeBuild::{
+      sclera: codec::Image::new(w, h),
+      iris: codec::Image::new(w, h),
+      pupil: None,
+      highlights: None,
+      lid_skin: codec::Image::new(w, h),
+      lower_lash: codec::Image::new(w, h),
+      upper_lash: codec::Image::new(w, h),
+      curve: json::Json::obj([]),
+      iris_x: w.to_double() * 0.5,
+      iris_y: h.to_double() * 0.4,
+    }
+  }
+  let xa = x0
+  let xb = x1 - 1
+  let cw = x1 - x0
+  let ch = y1 - y0
+  let u_arr : Array[Double] = []
+  let l_arr : Array[Double] = []
+  let mut x = xa
+  while x <= xb {
+    let mut mn = h
+    let mut mx = -1
+    let mut cnt = 0
+    let mut y = y0
+    while y < y1 {
+      if ea.data[y * w + x] != b'\x00' {
+        cnt = cnt + 1
+        if y < mn { mn = y }
+        if y > mx { mx = y }
+      }
+      y = y + 1
+    }
+    if cnt >= 2 {
+      u_arr.push(mn.to_double())
+      l_arr.push(mx.to_double())
+    } else {
+      u_arr.push(if u_arr.length() > 0 { u_arr[u_arr.length() - 1] } else { 0.5 * (y0 + y1).to_double() })
+      l_arr.push(if l_arr.length() > 0 { l_arr[l_arr.length() - 1] } else { 0.5 * (y0 + y1).to_double() })
+    }
+    x = x + 1
+  }
+  let u_sm = gauss_1d(u_arr, 5)
+  let l_sm = gauss_1d(l_arr, 5)
+
+  let sclera_clean = crop_img_to_rect(sclera_in, x0 - 8, y0 - 8, x1 + 8, y1 + 8)
+  let pad_lx = { let v = (cw.to_double() * 0.52).round().to_int(); if v < 36 { 36 } else { v } }
+  let pad_lu = { let v = (ch.to_double() * 0.95).round().to_int(); if v < 32 { 32 } else { v } }
+  let pad_ld = { let v = (ch.to_double() * 0.65).round().to_int(); if v < 22 { 22 } else { v } }
+
+  let mut ix_abs = 0.5 * (x0 + x1 - 1).to_double()
+  let mut iy_abs = 0.5 * (y0 + y1 - 1).to_double()
+  let mut rx_i = 0.25 * cw.to_double()
+  let iris_clean = match iris_in {
+    Some(ip) => {
+      let ic = crop_img_to_rect(ip, x0 - 16, y0 - 20, x1 + 16, y1 + 16)
+      let im = cv::largest_component_mask(cv::Mask::from_alpha_gt(ic, 32))
+      match im.bbox() {
+        Some((ix0, iy0, ix1, iy1)) => {
+          ix_abs = 0.5 * (ix0 + ix1 - 1).to_double()
+          iy_abs = 0.5 * (iy0 + iy1 - 1).to_double()
+          let r_x = 0.5 * (ix1 - 1 - ix0).to_double() + 0.8
+          rx_i = if r_x > 10.0 { r_x } else { 10.0 }
+        }
+        None => ()
+      }
+      extend_iris_top(ic, y0, ix_abs, iy_abs, rx_i)
+    }
+    None => codec::Image::new(w, h)
+  }
+  let pupil_clean = match pupil_in {
+    Some(pp) => Some(crop_img_to_rect(pp, x0 - 16, y0 - 20, x1 + 16, y1 + 16))
+    None => None
+  }
+  let hl_clean = match hl_in {
+    Some(hp) => Some(crop_img_to_rect(hp, x0 - 16, y0 - 20, x1 + 16, y1 + 16))
+    None => None
+  }
+  let lower_lash_clean = match lo_lash_in {
+    Some(lp) => crop_img_to_rect(lp, x0 - pad_lx, y0 - pad_lu, x1 + pad_lx, y1 + pad_ld)
+    None => codec::Image::new(w, h)
+  }
+  let upper_lash_clean = match up_lash_in {
+    Some(up) => crop_img_to_rect(up, x0 - pad_lx, y0 - pad_lu, x1 + pad_lx, y1 + pad_ld)
+    None => codec::Image::new(w, h)
+  }
+
+  let mut vis_xa = xb
+  let mut vis_xb = xa
+  let mut vy = y0
+  while vy < y1 {
+    let mut vx = x0
+    while vx < x1 {
+      let gi = vy * w + vx
+      if ea.data[gi] != b'\x00' && front_occ.data[gi * 4 + 3].to_int() <= 110 {
+        if vx < vis_xa { vis_xa = vx }
+        if vx > vis_xb { vis_xb = vx }
+      }
+      vx = vx + 1
+    }
+    vy = vy + 1
+  }
+  if vis_xb < vis_xa { vis_xa = xa; vis_xb = xb }
+
+  let rx0 = if x0 - pad_lx < 0 { 0 } else { x0 - pad_lx }
+  let ry0 = if y0 - pad_lu < 0 { 0 } else { y0 - pad_lu }
+  let rx1 = if x1 + pad_lx > w { w } else { x1 + pad_lx }
+  let ry1 = if y1 + pad_ld > h { h } else { y1 + pad_ld }
+  let rw = rx1 - rx0
+  let rh = ry1 - ry0
+
+  let xs_u : Array[Double] = Array::make(cw, 0.0)
+  let mut k = 0
+  while k < cw { xs_u[k] = (xa + k).to_double(); k = k + 1 }
+  let rx_arr : Array[Double] = Array::make(rw, 0.0)
+  k = 0
+  while k < rw { rx_arr[k] = (rx0 + k).to_double(); k = k + 1 }
+  let u_ext = interp_linear(rx_arr, xs_u, u_sm)
+  let l_ext = interp_linear(rx_arr, xs_u, l_sm)
+
+  let lid_top = { let v = ch.to_double() * 0.34; if v > 14.0 { v } else { 14.0 } }
+  let lid_skin_full = codec::Image::new(w, h)
+  let cheek_rs : Array[Double] = []
+  let cheek_gs : Array[Double] = []
+  let cheek_bs : Array[Double] = []
+  let cheek_h = { let v = ch.to_double() * 0.55; if v > 24.0 { v } else { 24.0 } }
+  let mut ry = 0
+  while ry < rh {
+    let fy = (ry0 + ry).to_double()
+    let mut rx = 0
+    while rx < rw {
+      let fx = (rx0 + rx).to_double()
+      let gsp = ((ry0 + ry) * w + (rx0 + rx)) * 4
+      if face_up.data[gsp + 3].to_int() > 32 &&
+      front_occ.data[gsp + 3].to_int() <= 110 &&
+      fx >= xa.to_double() &&
+      fx <= xb.to_double() &&
+      fy >= l_ext[rx] + 6.0 &&
+      fy <= l_ext[rx] + cheek_h {
+        cheek_rs.push(face_up.data[gsp].to_int().to_double())
+        cheek_gs.push(face_up.data[gsp + 1].to_int().to_double())
+        cheek_bs.push(face_up.data[gsp + 2].to_int().to_double())
+      }
+      rx = rx + 1
+    }
+    ry = ry + 1
+  }
+  let med_r = if cheek_rs.length() >= 16 { cv::median_f64(cheek_rs) } else { 240.0 }
+  let med_g = if cheek_gs.length() >= 16 { cv::median_f64(cheek_gs) } else { 215.0 }
+  let med_b = if cheek_bs.length() >= 16 { cv::median_f64(cheek_bs) } else { 200.0 }
+
+  ry = 0
+  while ry < rh {
+    let fy = (ry0 + ry).to_double()
+    let mut rx = 0
+    while rx < rw {
+      let fx = (rx0 + rx).to_double()
+      let gsp = ((ry0 + ry) * w + (rx0 + rx)) * 4
+      if face_up.data[gsp + 3].to_int() > 32 &&
+      fy >= u_ext[rx] - lid_top &&
+      fy <= u_ext[rx] + 5.0 &&
+      fx >= (xa - 5).to_double() &&
+      fx <= (xb + 5).to_double() {
+        let t_top = clamp_d((fy - (u_ext[rx] - lid_top)) / 7.0, 0.0, 1.0)
+        let t_bot = clamp_d(((u_ext[rx] + 5.0) - fy) / 4.0, 0.0, 1.0)
+        let t_x = clamp_d((fx - (xa - 5).to_double()) / 6.0, 0.0, 1.0) *
+        clamp_d(((xb + 5).to_double() - fx) / 6.0, 0.0, 1.0)
+        let ls_a = t_top * t_bot * t_x
+        if ls_a > 0.004 {
+          let sh = 1.0 - 0.03 * clamp_d(1.0 - (fy - u_ext[rx]).abs() / 4.5, 0.0, 1.0)
+          let fr = face_up.data[gsp].to_int().to_double()
+          let fg = face_up.data[gsp + 1].to_int().to_double()
+          let fb = face_up.data[gsp + 2].to_int().to_double()
+          let rr = (fr * 0.55 + med_r * 0.45) * sh
+          let rg = (fg * 0.55 + med_g * 0.45) * sh
+          let rb = (fb * 0.55 + med_b * 0.45) * sh
+          lid_skin_full.set_rgba(rx0 + rx, ry0 + ry, rr.to_int(), rg.to_int(), rb.to_int(), (ls_a * 255.0).to_int())
+        }
+      }
+      rx = rx + 1
+    }
+    ry = ry + 1
+  }
+
+  let u_j : Array[json::Json] = []
+  let l_j : Array[json::Json] = []
+  k = 0
+  while k < u_sm.length() {
+    u_j.push(json::Json::float(round2(u_sm[k])))
+    l_j.push(json::Json::float(round2(l_sm[k])))
+    k = k + 1
+  }
+  let ix_r = round2(ix_abs)
+  let iy_r = round2(iy_abs)
+  let curve = json::Json::obj([
+    ("xa", json::Json::int(xa.to_int64())),
+    ("xb", json::Json::int(xb.to_int64())),
+    ("visXa", json::Json::int(vis_xa.to_int64())),
+    ("visXb", json::Json::int(vis_xb.to_int64())),
+    ("U", json::Json::arr(u_j)),
+    ("L", json::Json::arr(l_j)),
+    ("iris", json::Json::arr([json::Json::float(ix_r), json::Json::float(iy_r)])),
+  ])
+  Nb3EyeBuild::{
+    sclera: sclera_clean,
+    iris: iris_clean,
+    pupil: pupil_clean,
+    highlights: hl_clean,
+    lid_skin: lid_skin_full,
+    lower_lash: lower_lash_clean,
+    upper_lash: upper_lash_clean,
+    curve: curve,
+    iris_x: ix_r,
+    iris_y: iy_r,
+  }
+}
+
+// Synthesize soft, illustration-harmonized watercolor open-mouth layers directly from face_up + closed_up.
+fn synth_open_mouth_from_closed(
+  face_up : codec::Image,
+  closed_up : codec::Image,
+  m_xa : Int,
+  m_xb : Int,
+  m_mean_y : Double,
+) -> (codec::Image, codec::Image, codec::Image) {
+  let w = face_up.width
+  let h = face_up.height
+  let cav = codec::Image::new(w, h)
+  let llip = codec::Image::new(w, h)
+  let ulip = codec::Image::new(w, h)
+
+  // Sample character's own local skin tone around mouth & original closed-mouth ink/lip tone.
+  let skin_rs : Array[Double] = []
+  let skin_gs : Array[Double] = []
+  let skin_bs : Array[Double] = []
+  let ink_rs : Array[Double] = []
+  let ink_gs : Array[Double] = []
+  let ink_bs : Array[Double] = []
+  let lip_rs : Array[Double] = []
+  let lip_gs : Array[Double] = []
+  let lip_bs : Array[Double] = []
+  let s_x0 = { let v = m_xa - 24; if v < 0 { 0 } else { v } }
+  let s_x1 = { let v = m_xb + 24; if v > w { w } else { v } }
+  let s_y0 = { let v = m_mean_y.to_int() - 28; if v < 0 { 0 } else { v } }
+  let s_y1 = { let v = m_mean_y.to_int() + 30; if v > h { h } else { v } }
+  let mut sy = s_y0
+  while sy < s_y1 {
+    let mut sx = s_x0
+    while sx < s_x1 {
+      let sp = (sy * w + sx) * 4
+      let ca = closed_up.data[sp + 3].to_int()
+      let fa = face_up.data[sp + 3].to_int()
+      if ca > 80 {
+        let r = closed_up.data[sp].to_int().to_double()
+        let g = closed_up.data[sp + 1].to_int().to_double()
+        let b = closed_up.data[sp + 2].to_int().to_double()
+        lip_rs.push(r); lip_gs.push(g); lip_bs.push(b)
+        if r + g + b < 460.0 {
+          ink_rs.push(r); ink_gs.push(g); ink_bs.push(b)
+        }
+      } else if fa > 180 {
+        skin_rs.push(face_up.data[sp].to_int().to_double())
+        skin_gs.push(face_up.data[sp + 1].to_int().to_double())
+        skin_bs.push(face_up.data[sp + 2].to_int().to_double())
+      }
+      sx = sx + 1
+    }
+    sy = sy + 1
+  }
+  let sk_r = if skin_rs.length() >= 16 { cv::median_f64(skin_rs) } else { 236.0 }
+  let sk_g = if skin_gs.length() >= 16 { cv::median_f64(skin_gs) } else { 222.0 }
+  let sk_b = if skin_bs.length() >= 16 { cv::median_f64(skin_bs) } else { 214.0 }
+  let ink_r = if ink_rs.length() >= 8 { cv::percentile_f64(ink_rs, 25.0) } else { sk_r * 0.45 }
+  let ink_g = if ink_gs.length() >= 8 { cv::percentile_f64(ink_gs, 25.0) } else { sk_g * 0.36 }
+  let ink_b = if ink_bs.length() >= 8 { cv::percentile_f64(ink_bs, 25.0) } else { sk_b * 0.36 }
+  let lp_r = if lip_rs.length() >= 8 { cv::median_f64(lip_rs) } else { sk_r * 0.85 }
+  let lp_g = if lip_gs.length() >= 8 { cv::median_f64(lip_gs) } else { sk_g * 0.68 }
+  let lp_b = if lip_bs.length() >= 8 { cv::median_f64(lip_bs) } else { sk_b * 0.66 }
+
+  // Measure active dark lip crease span so cavity matches delicate anime proportions (like build_painted_mouth_layers).
+  let mut act_x0 = m_xb
+  let mut act_x1 = m_xa
+  let mut act_y_sum = 0.0
+  let mut act_w_sum = 0.0
+  sy = s_y0
+  while sy < s_y1 {
+    let mut sx = m_xa
+    while sx <= m_xb {
+      let sp = (sy * w + sx) * 4
+      let ca = closed_up.data[sp + 3].to_int()
+      if ca > 90 {
+        let lum = (closed_up.data[sp].to_int() + closed_up.data[sp + 1].to_int() + closed_up.data[sp + 2].to_int()).to_double() / 3.0
+        let sk_lum = (sk_r + sk_g + sk_b) / 3.0
+        if sk_lum - lum > 22.0 {
+          if sx < act_x0 { act_x0 = sx }
+          if sx > act_x1 { act_x1 = sx }
+          let wt = (sk_lum - lum) * (ca.to_double() / 255.0)
+          act_y_sum = act_y_sum + sy.to_double() * wt
+          act_w_sum = act_w_sum + wt
+        }
+      }
+      sx = sx + 1
+    }
+    sy = sy + 1
+  }
+  let (cx, cy_base, closed_w) = if act_x1 - act_x0 >= 14 && act_w_sum > 1.0 {
+    (0.5 * (act_x0 + act_x1).to_double(), act_y_sum / act_w_sum, (act_x1 - act_x0).to_double())
+  } else {
+    (0.5 * (m_xa + m_xb).to_double(), m_mean_y, (m_xb - m_xa).to_double() * 0.72)
+  }
+
+  let rx = clamp_d(closed_w * 0.47, 19.0, 30.0)
+  let ry = clamp_d(rx * 0.52, 9.0, 14.5)
+  let cy = cy_base + 0.30 * ry
+  let y_lo = { let v = (cy - ry - 14.0).to_int(); if v < 0 { 0 } else { v } }
+  let y_hi = { let v = (cy + ry + 16.0).to_int(); if v > h { h } else { v } }
+  let x_lo = { let v = (cx - rx - 14.0).to_int(); if v < 0 { 0 } else { v } }
+  let x_hi = { let v = (cx + rx + 14.0).to_int(); if v > w { w } else { v } }
+
+  // Muted watercolor cavity palette harmonized to character's own skin & lip ink.
+  let cav_top_r = clamp_d(sk_r * 0.46 + ink_r * 0.36 + 14.0, 48.0, 150.0)
+  let cav_top_g = clamp_d(sk_g * 0.36 + ink_g * 0.36 + 2.0, 34.0, 112.0)
+  let cav_top_b = clamp_d(sk_b * 0.37 + ink_b * 0.36 + 2.0, 36.0, 112.0)
+  let tth_r = clamp_d(sk_r * 0.88 + 26.0, 190.0, 246.0)
+  let tth_g = clamp_d(sk_g * 0.87 + 23.0, 182.0, 240.0)
+  let tth_b = clamp_d(sk_b * 0.86 + 20.0, 178.0, 236.0)
+  let tng_r = clamp_d(sk_r * 0.68 + lp_r * 0.22 + 12.0, 120.0, 212.0)
+  let tng_g = clamp_d(sk_g * 0.50 + lp_g * 0.24 - 4.0, 74.0, 152.0)
+  let tng_b = clamp_d(sk_b * 0.50 + lp_b * 0.24 - 2.0, 76.0, 150.0)
+  let rim_u_r = 0.48 * ink_r + 0.26 * lp_r + 0.26 * sk_r
+  let rim_u_g = 0.48 * ink_g + 0.26 * lp_g + 0.26 * sk_g
+  let rim_u_b = 0.48 * ink_b + 0.26 * lp_b + 0.26 * sk_b
+  let rim_l_r = 0.22 * ink_r + 0.38 * lp_r + 0.40 * sk_r
+  let rim_l_g = 0.22 * ink_g + 0.38 * lp_g + 0.40 * sk_g
+  let rim_l_b = 0.22 * ink_b + 0.38 * lp_b + 0.40 * sk_b
+
+  let mut y = y_lo
+  while y < y_hi {
+    let mut x = x_lo
+    while x < x_hi {
+      let u = (x.to_double() - cx) / rx
+      let au = u.abs()
+      let arch = if au < 1.0 { (1.0 - u * u).pow(0.68) } else { 0.0 }
+      let y_top = cy - ry * 0.72 * arch
+      let y_bot = cy + ry * 1.05 * arch
+      let span_y = y_bot - y_top
+      if au < 1.08 && span_y > 0.5 {
+        let d_top = y.to_double() - y_top
+        let d_bot = y_bot - y.to_double()
+        let a_v = clamp_d((d_top + 1.4) / 2.6, 0.0, 1.0) * clamp_d((d_bot + 1.4) / 2.6, 0.0, 1.0)
+        let a_h = clamp_d((1.04 - au) / 0.14, 0.0, 1.0)
+        let a_c = a_v * a_h
+        if a_c > 0.01 {
+          let yn = clamp_d((y.to_double() - y_top) / span_y, 0.0, 1.0)
+          // Smooth watercolor gradient: soft upper teeth -> muted deep shadow -> warm dusty-rose lower tongue.
+          let w_teeth = clamp_d((0.30 - yn) / 0.14, 0.0, 1.0) * clamp_d((0.86 - au) / 0.25, 0.0, 1.0) * 0.78
+          let w_tng = clamp_d((yn - 0.48) / 0.34, 0.0, 1.0) * 0.85
+          let base_r = cav_top_r * (1.0 - w_tng) + tng_r * w_tng
+          let base_g = cav_top_g * (1.0 - w_tng) + tng_g * w_tng
+          let base_b = cav_top_b * (1.0 - w_tng) + tng_b * w_tng
+          let cr = base_r * (1.0 - w_teeth) + tth_r * w_teeth
+          let cg = base_g * (1.0 - w_teeth) + tth_g * w_teeth
+          let cb = base_b * (1.0 - w_teeth) + tth_b * w_teeth
+          // Soft dark-ink occlusion right inside the upper lip edge
+          let top_sh = 1.0 - 0.18 * clamp_d(1.0 - d_top.abs() / 2.6, 0.0, 1.0)
+          cav.set_rgba(x, y, (cr * top_sh).to_int(), (cg * top_sh).to_int(), (cb * top_sh).to_int(), (a_c * 255.0).to_int())
+        }
+      }
+      let sp = (y * w + x) * 4
+      if face_up.data[sp + 3].to_int() > 80 {
+        let wx = clamp_d(1.0 - (au - 0.82) / 0.42, 0.0, 1.0)
+        if wx > 0.01 {
+          let fr = face_up.data[sp].to_int().to_double()
+          let fg = face_up.data[sp + 1].to_int().to_double()
+          let fb = face_up.data[sp + 2].to_int().to_double()
+          // Upper lip collar: skin-matched pixels + subtle feathered ink crease along y_top
+          if y.to_double() <= y_top + 1.6 && y.to_double() >= y_top - 11.0 {
+            let wu = clamp_d((y.to_double() - (y_top - 11.0)) / 6.0, 0.0, 1.0) *
+            clamp_d(((y_top + 1.6) - y.to_double()) / 2.4, 0.0, 1.0) * wx
+            if wu > 0.015 {
+              let rim = clamp_d(1.0 - (y_top - y.to_double()).abs() / 2.0, 0.0, 1.0) * 0.62
+              ulip.set_rgba(
+                x, y,
+                (fr * (1.0 - rim) + rim_u_r * rim).to_int(),
+                (fg * (1.0 - rim) + rim_u_g * rim).to_int(),
+                (fb * (1.0 - rim) + rim_u_b * rim).to_int(),
+                (wu * 255.0).to_int(),
+              )
+            }
+          }
+          // Lower lip collar: skin-matched pixels + soft rosy lower shadow below y_bot
+          if y.to_double() >= y_bot - 1.6 && y.to_double() <= y_bot + 13.0 {
+            let wl = clamp_d(((y_bot + 13.0) - y.to_double()) / 7.0, 0.0, 1.0) *
+            clamp_d((y.to_double() - (y_bot - 1.6)) / 2.4, 0.0, 1.0) * wx
+            if wl > 0.015 {
+              let rim = clamp_d(1.0 - (y.to_double() - y_bot).abs() / 2.8, 0.0, 1.0) * 0.42
+              llip.set_rgba(
+                x, y,
+                (fr * (1.0 - rim) + rim_l_r * rim).to_int(),
+                (fg * (1.0 - rim) + rim_l_g * rim).to_int(),
+                (fb * (1.0 - rim) + rim_l_b * rim).to_int(),
+                (wl * 255.0).to_int(),
+              )
+            }
+          }
+        }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  (cav, llip, ulip)
+}
+
+fn find_orig_portrait_nb3(
+  world : World,
+  root : String,
+  char_name : String,
+  w : Int,
+  h : Int,
+  layers : Map[String, codec::Image],
+  order : Array[String],
+  visible : Map[String, Bool],
+) -> (codec::Image, String) {
+  let base_name = strip_nb3_suffix(char_name)
+  let cands = [
+    root + "/work/" + char_name + "/" + char_name + "_rgba.png",
+    root + "/work/" + base_name + "/" + base_name + "_rgba.png",
+    root + "/seethrough_v4/rgba/" + base_name + "_rgba.png",
+    root + "/seethrough_out/rgba/" + base_name + "_rgba.png",
+  ]
+  let mut i = 0
+  while i < cands.length() {
+    let p = cands[i]
+    if fs_exists(world, p) {
+      match codec::read_image(world, p) {
+        Ok(im) => {
+          let sized = if im.width != w || im.height != h {
+            cv::resize_lanczos(im, w, h)
+          } else {
+            im
+          }
+          return (sized, p)
+        }
+        Err(_) => ()
+      }
+    }
+    i = i + 1
+  }
+  let comp = codec::Image::new(w, h)
+  i = 0
+  while i < order.length() {
+    let nm = order[i]
+    if visible.get(nm).unwrap_or(true) && !nm.starts_with("mouth_open_") {
+      match layers.get(nm) {
+        Some(im) => codec::alpha_over_in_place(comp, im)
+        None => ()
+      }
+    }
+    i = i + 1
+  }
+  (comp, "psd_composite")
+}
+
+pub fn build_k2d_nb3_inner(
+  world : World,
+  root : String,
+  char_name : String,
+  psd_path : String,
+  doc : codec::PsdDoc,
+  write_pngs : Bool,
+) -> Result[(json::Json, Array[PendingPng]), String] {
+  let w = doc.width
+  let h = doc.height
+  let (raw_layers, order, group_of, visible_of) = doc.extract_canvas_layers_with_meta()
+  let (orig_raw, orig_src) = find_orig_portrait_nb3(world, root, char_name, w, h, raw_layers, order, visible_of)
+  let (piv_x, piv_y, rest_roll, up_deg) = compute_upright_transform_nb3(raw_layers)
+
+  // Raw face metrics for classifying head-side earrings vs chest necklaces before upright rotation.
+  let (hx_raw, r0_raw, chin_y_raw, face_h_raw) = match raw_layers.get("face_complete") {
+    Some(fc) => {
+      let fm = cv::Mask::from_alpha_gt(fc, 24)
+      match fm.bbox() {
+        Some((fx0, fy0, fx1, fy1)) => {
+          let fw = (fx1 - fx0).to_double()
+          let fh = (fy1 - fy0).to_double()
+          (0.5 * (fx0 + fx1).to_double(), 0.5 * fw, (fy1 - 1).to_double(), fh)
+        }
+        None => (w.to_double() * 0.5, 180.0, 700.0, 450.0)
+      }
+    }
+    None => return Err("empty face_complete in " + psd_path)
+  }
+
+  let is_earring_acc : Map[String, Bool] = Map::new()
+  let head_rot_keys : Array[String] = []
+  let mut first_front_hair_idx = order.length()
+  let mut oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    let grp = group_of.get(nm).unwrap_or("")
+    let cat = nb3_category(grp, nm)
+    if cat == "front_hair" && oi < first_front_hair_idx {
+      first_front_hair_idx = oi
+    }
+    if cat == "accessories" {
+      let is_ear = match raw_layers.get(nm) {
+        Some(im) => {
+          let m = cv::Mask::from_alpha_gt(im, 24)
+          match m.bbox() {
+            Some((_, ay0, _, _)) => {
+              let (acx, _) = mask_centroid(m)
+              ay0.to_double() <= chin_y_raw + 0.08 * face_h_raw && (acx - hx_raw).abs() > 0.25 * r0_raw
+            }
+            None => false
+          }
+        }
+        None => false
+      }
+      is_earring_acc.set(nm, is_ear)
+      if is_ear { head_rot_keys.push(nm) }
+    } else if cat == "back_hair" || cat == "head_face" || cat == "front_hair" || cat == "headwear" {
+      head_rot_keys.push(nm)
+    }
+    oi = oi + 1
+  }
+
+  let up_cache : Map[String, Option[codec::Image]] = Map::new()
+  if up_deg.abs() >= 1.0e-4 {
+    let rot_jobs : Array[(String, Int, Int, Int, Int, ImmBytes)] = []
+    let mut ri = 0
+    while ri < head_rot_keys.length() {
+      let rk = head_rot_keys[ri]
+      match raw_layers.get(rk) {
+        Some(im) => match im.bbox_alpha(0) {
+          Some((x0, y0, x1, y1)) => {
+            let cr = im.crop(x0, y0, x1, y1)
+            rot_jobs.push((rk, x0, y0, x1 - x0, y1 - y0, cr.to_imm_bytes()))
+          }
+          None => up_cache.set(rk, Some(codec::Image::new(w, h)))
+        }
+        None => ()
+      }
+      ri = ri + 1
+    }
+    let rch : Channel[RotLayerDone] = Channel::new(if rot_jobs.length() > 0 { rot_jobs.length() } else { 1 })
+    scope(world, fn(s : Scope) -> Unit {
+      let mut ji = 0
+      while ji < rot_jobs.length() {
+        let (nm, cx0, cy0, cw, ch, rgba_imm) = rot_jobs[ji]
+        spawn(s, fn() -> Unit {
+          match codec::Image::from_imm_bytes(cw, ch, rgba_imm) {
+            Ok(cr) => {
+              let (dx0, dy0, rot) = cv::rotate_premul_crop(cr, cx0, cy0, w, h, piv_x, piv_y, up_deg)
+              let _ = rch.send(RotLayerDone::{
+                name: nm, dx0: dx0, dy0: dy0, dw: rot.width, dh: rot.height,
+                rgba: if rot.width > 0 && rot.height > 0 { rot.to_imm_bytes() } else { ImmBytes::new() },
+              })
+            }
+            Err(_) => ()
+          }
+        })
+        ji = ji + 1
+      }
+    })
+    rch.close()
+    let mut rdone = false
+    while !rdone {
+      match rch.recv() {
+        Some(res) => {
+          let full = codec::Image::new(w, h)
+          if res.dw > 0 && res.dh > 0 {
+            match codec::Image::from_imm_bytes(res.dw, res.dh, res.rgba) {
+              Ok(cr) => full.blit_at(cr, res.dx0, res.dy0)
+              Err(_) => ()
+            }
+          }
+          up_cache.set(res.name, Some(full))
+        }
+        None => rdone = true
+      }
+    }
+  }
+
+  let get_up = fn(nm : String) -> Option[codec::Image] {
+    match up_cache.get(nm) {
+      Some(cached) => return cached
+      None => ()
+    }
+    let res = match raw_layers.get(nm) {
+      Some(im) => if up_deg.abs() >= 1.0e-4 { Some(cv::rotate_premul(im, piv_x, piv_y, up_deg)) } else { Some(im) }
+      None => None
+    }
+    up_cache.set(nm, res)
+    res
+  }
+  let empty_im = codec::Image::new(w, h)
+  let get_up_or = fn(nm : String) -> codec::Image {
+    match get_up(nm) {
+      Some(im) => im
+      None => empty_im.clone()
+    }
+  }
+
+  let face_up = get_up_or("face_complete")
+  let front_occ = codec::Image::new(w, h)
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    let grp = group_of.get(nm).unwrap_or("")
+    if nb3_category(grp, nm) == "front_hair" {
+      match get_up(nm) {
+        Some(im) => codec::alpha_over_in_place(front_occ, im)
+        None => ()
+      }
+    }
+    oi = oi + 1
+  }
+
+  let eye_r = build_nb3_eye(
+    face_up, front_occ,
+    get_up_or("sclera_R"), get_up("iris_base_R"), get_up("pupil_ring_R"),
+    get_up("highlights_R"), get_up("lower_lash_R"), get_up("upper_lash_R"),
+  )
+  let eye_l = build_nb3_eye(
+    face_up, front_occ,
+    get_up_or("sclera_L"), get_up("iris_base_L"), get_up("pupil_ring_L"),
+    get_up("highlights_L"), get_up("lower_lash_L"), get_up("upper_lash_L"),
+  )
+
+  let fa = cv::Mask::from_alpha_gt(face_up, 24)
+  let (_, y0_raw, _, y1_f_ex) = match fa.bbox() {
+    Some(b) => b
+    None => return Err("empty face_complete in " + psd_path)
+  }
+  let y1_f = y1_f_ex - 1
+  // Exclude separate ear silhouettes outside eye-corner margin and bald crown dome above forehead
+  // from face_curve measurement so 3/4 ear width never inflates baseYawEst or adds a step-cliff to RL/RR.
+  let fa_curve = fa.clone()
+  let ear_sub = cv::Mask::new(w, h)
+  let eye_guard_l = (eye_r.iris_x - 56.0).to_int()
+  let eye_guard_r = (eye_l.iris_x + 56.0).to_int()
+  for ear_nm in ["ear_R", "ear_L", "ears"] {
+    match get_up(ear_nm) {
+      Some(eim) => {
+        let em = cv::dilate_rect(cv::Mask::from_alpha_gt(eim, 24), 5, 5)
+        let mut ey = 0
+        while ey < h {
+          let row = ey * w
+          let mut ex = 0
+          while ex < w {
+            if em.data[row + ex] != b'\x00' && (ex < eye_guard_l || ex > eye_guard_r) {
+              ear_sub.data[row + ex] = b'\x01'
+            }
+            ex = ex + 1
+          }
+          ey = ey + 1
+        }
+      }
+      None => ()
+    }
+  }
+  let mut fp = 0
+  while fp < w * h {
+    if ear_sub.data[fp] != b'\x00' { fa_curve.data[fp] = b'\x00' }
+    fp = fp + 1
+  }
+  let mut chin_sx = 0.0
+  let mut chin_cnt = 0
+  let mut cy = if y1_f - 3 < 0 { 0 } else { y1_f - 3 }
+  while cy <= y1_f {
+    let row = cy * w
+    let mut cx = 0
+    while cx < w {
+      if fa_curve.data[row + cx] != b'\x00' { chin_sx = chin_sx + cx.to_double(); chin_cnt = chin_cnt + 1 }
+      cx = cx + 1
+    }
+    cy = cy + 1
+  }
+  let chin_x = if chin_cnt > 0 { chin_sx / chin_cnt.to_double() } else { w.to_double() * 0.5 }
+  let eye_mid_x = 0.5 * (eye_r.iris_x + eye_l.iris_x)
+  let eye_mid_y = 0.5 * (eye_r.iris_y + eye_l.iris_y)
+  let hx = round2(0.5 * (eye_mid_x + chin_x))
+  let y0_cap = (eye_mid_y - 1.05 * (y1_f.to_double() - eye_mid_y)).round().to_int()
+  let y0_f = if y0_cap > y0_raw && y0_cap < y1_f - 40 { y0_cap } else { y0_raw }
+  let face_h = (y1_f - y0_f + 1).to_double()
+
+  let rl_raw : Array[Double] = []
+  let rr_raw : Array[Double] = []
+  let mut y = y0_f
+  while y <= y1_f {
+    let row = y * w
+    let mut x_lo = w
+    let mut x_hi = -1
+    let mut cnt = 0
+    let mut x = 0
+    while x < w {
+      if fa_curve.data[row + x] != b'\x00' {
+        cnt = cnt + 1
+        if x < x_lo { x_lo = x }
+        if x > x_hi { x_hi = x }
+      }
+      x = x + 1
+    }
+    let rl = if cnt >= 2 {
+      let v = hx - x_lo.to_double(); if v > 8.0 { v } else { 8.0 }
+    } else if rl_raw.length() > 0 {
+      rl_raw[rl_raw.length() - 1]
+    } else {
+      10.0
+    }
+    let rr = if cnt >= 2 {
+      let v = x_hi.to_double() - hx; if v > 8.0 { v } else { 8.0 }
+    } else if rr_raw.length() > 0 {
+      rr_raw[rr_raw.length() - 1]
+    } else {
+      10.0
+    }
+    rl_raw.push(rl)
+    rr_raw.push(rr)
+    y = y + 1
+  }
+  // Cap forehead temple overhang above the ear-excluded eye/cheek band so RL/RR stay smooth without a step-cliff.
+  let eye_idx = clamp_d((eye_mid_y - y0_f.to_double()).round(), 0.0, (rl_raw.length() - 1).to_double()).to_int()
+  let cheek_end = {
+    let v = eye_idx + (0.14 * face_h).to_int()
+    if v < rl_raw.length() { v } else { rl_raw.length() - 1 }
+  }
+  let mut cap_rl = rl_raw[eye_idx]
+  let mut cap_rr = rr_raw[eye_idx]
+  let mut ci_f = eye_idx
+  while ci_f <= cheek_end {
+    if rl_raw[ci_f] > cap_rl { cap_rl = rl_raw[ci_f] }
+    if rr_raw[ci_f] > cap_rr { cap_rr = rr_raw[ci_f] }
+    ci_f = ci_f + 1
+  }
+  cap_rl = cap_rl + 6.0
+  cap_rr = cap_rr + 6.0
+  let r_raw : Array[Double] = []
+  let mut yi = 0
+  while yi < rl_raw.length() {
+    if yi < eye_idx {
+      if rl_raw[yi] > cap_rl { rl_raw[yi] = cap_rl }
+      if rr_raw[yi] > cap_rr { rr_raw[yi] = cap_rr }
+    }
+    r_raw.push(0.5 * (rl_raw[yi] + rr_raw[yi]))
+    yi = yi + 1
+  }
+  let rl_sm = gauss_1d(rl_raw, 25)
+  let rr_sm = gauss_1d(rr_raw, 25)
+  let r_sm = gauss_1d(r_raw, 25)
+  let mut r0 = 10.0
+  let mut ri = 0
+  while ri < r_sm.length() {
+    if r_sm[ri] > r0 { r0 = r_sm[ri] }
+    ri = ri + 1
+  }
+  let face_curve = json::Json::obj([
+    ("cx", json::Json::float(hx)),
+    ("chinX", json::Json::float(round2(chin_x))),
+    ("y0", json::Json::int(y0_f.to_int64())),
+    ("R", json_float_arr(r_sm)),
+    ("RL", json_float_arr(rl_sm)),
+    ("RR", json_float_arr(rr_sm)),
+  ])
+
+  let mut closed_up = get_up_or("mouth_closed")
+  let ma_cc = cv::connected_components(cv::Mask::from_alpha_gt(closed_up, 24))
+  if ma_cc.comps.length() > 1 {
+    let mut best_id = ma_cc.comps[0].label
+    let mut best_sc = -1.0
+    let denom = if 0.35 * r0 > 1.0 { 0.35 * r0 } else { 1.0 }
+    let mut ci = 0
+    while ci < ma_cc.comps.length() {
+      let c = ma_cc.comps[ci]
+      if c.area >= 18 {
+        let dx_c = (c.cx - hx).abs() / denom
+        let sc = c.area.to_double() / (1.0 + dx_c * dx_c)
+        if sc > best_sc { best_sc = sc; best_id = c.label }
+      }
+      ci = ci + 1
+    }
+    let keep_m = cv::Mask::new(w, h)
+    let mut p = 0
+    while p < w * h { if ma_cc.labels[p] == best_id { keep_m.data[p] = b'\x01' }; p = p + 1 }
+    closed_up = mask_rgba(closed_up, cv::dilate_rect(keep_m, 7, 7))
+  }
+  let ma = cv::Mask::from_alpha_gt(closed_up, 24)
+  let (m_xa, m_y0, m_xb_ex, m_y1_ex) = match ma.bbox() {
+    Some(b) => b
+    None => ((hx - 20.0).to_int(), y1_f - 40, (hx + 20.0).to_int(), y1_f - 30)
+  }
+  let m_xb = m_xb_ex - 1
+  let (_, m_mean_y) = mask_centroid(ma)
+  let m_y_arr : Array[Double] = []
+  let mut mx = m_xa
+  while mx <= m_xb {
+    let mut sy = 0.0
+    let mut cnt = 0
+    let mut my = m_y0
+    while my < m_y1_ex {
+      if ma.data[my * w + mx] != b'\x00' { sy = sy + my.to_double(); cnt = cnt + 1 }
+      my = my + 1
+    }
+    if cnt > 0 {
+      m_y_arr.push(sy / cnt.to_double())
+    } else if m_y_arr.length() > 0 {
+      m_y_arr.push(m_y_arr[m_y_arr.length() - 1])
+    } else {
+      m_y_arr.push(m_mean_y)
+    }
+    mx = mx + 1
+  }
+  let mouth_curve = json::Json::obj([
+    ("xa", json::Json::int(m_xa.to_int64())),
+    ("xb", json::Json::int(m_xb.to_int64())),
+    ("Y", json_float_arr(m_y_arr)),
+  ])
+
+  // Always derive open-mouth layers harmonized to the character's own skin & closed-mouth ink tone
+  // (avoids NB3 inventing garish saturated lipstick stickers that clash with muted watercolor art styles).
+  let (cav_init, llip_init, ulip_init) = synth_open_mouth_from_closed(face_up, closed_up, m_xa, m_xb, m_mean_y)
+  let mut cav_up = cav_init
+  let mut llip_up = llip_init
+  let mut ulip_up = ulip_init
+  let closed_cx = 0.5 * (m_xa + m_xb).to_double()
+  match cv::Mask::from_alpha_gt(cav_up, 48).bbox() {
+    Some((cx0, _, cx1_ex, _)) => {
+      let open_cx = 0.5 * (cx0 + cx1_ex - 1).to_double()
+      if (open_cx - closed_cx).abs() > 10.0 {
+        let dx_open = (closed_cx - open_cx).round().to_int()
+        cav_up = shift_image_x(cav_up, dx_open)
+        ulip_up = shift_image_x(ulip_up, dx_open)
+        llip_up = shift_image_x(llip_up, dx_open)
+      }
+    }
+    None => ()
+  }
+
+  let mut vis_cav = cv::Mask::new(w, h)
+  let mut p = 0
+  while p < w * h {
+    let sp = p * 4
+    if cav_up.data[sp + 3].to_int() > 105 && ulip_up.data[sp + 3].to_int() < 180 && llip_up.data[sp + 3].to_int() < 180 {
+      vis_cav.data[p] = b'\x01'
+    }
+    p = p + 1
+  }
+  if vis_cav.count() < 24 {
+    vis_cav = cv::Mask::from_alpha_gt(cav_up, 120)
+  }
+  vis_cav = cv::largest_component_mask(vis_cav)
+  let (o_xa, o_y0, o_xb_ex, o_y1_ex) = match vis_cav.bbox() {
+    Some(b) => b
+    None => (m_xa, m_y0, m_xb + 1, m_y1_ex)
+  }
+  let o_xb = o_xb_ex - 1
+  let o_span = if o_xb - o_xa > 4 { o_xb - o_xa } else { 4 }
+  let u_raw : Array[Double] = Array::make(o_span + 1, m_mean_y - 4.0)
+  let l_raw : Array[Double] = Array::make(o_span + 1, m_mean_y + 4.0)
+  let mut xi = 0
+  while xi <= o_span {
+    let gx = o_xa + xi
+    let mut mn = h
+    let mut mx_y = -1
+    if gx >= 0 && gx < w {
+      let mut gy = o_y0
+      while gy < o_y1_ex {
+        if vis_cav.data[gy * w + gx] != b'\x00' {
+          if gy < mn { mn = gy }
+          if gy > mx_y { mx_y = gy }
+        }
+        gy = gy + 1
+      }
+    }
+    if mx_y >= mn {
+      u_raw[xi] = mn.to_double()
+      l_raw[xi] = mx_y.to_double()
+    } else if xi > 0 {
+      u_raw[xi] = u_raw[xi - 1]
+      l_raw[xi] = l_raw[xi - 1]
+    }
+    xi = xi + 1
+  }
+  let u_blur = gauss_1d_sigma(u_raw, 1.4)
+  let l_blur = gauss_1d_sigma(l_raw, 1.4)
+  let nm_pts = 33
+  let us_m : Array[Double] = Array::make(nm_pts, 0.0)
+  let xp_m : Array[Double] = Array::make(o_span + 1, 0.0)
+  xi = 0
+  while xi <= o_span { xp_m[xi] = xi.to_double(); xi = xi + 1 }
+  let mut mi = 0
+  while mi < nm_pts {
+    us_m[mi] = mi.to_double() * o_span.to_double() / (nm_pts - 1).to_double()
+    mi = mi + 1
+  }
+  let u0_arr = interp_linear(us_m, xp_m, u_blur)
+  let l0_arr = interp_linear(us_m, xp_m, l_blur)
+  let y_corner_l = 0.5 * (u0_arr[0] + l0_arr[0])
+  let y_corner_r = 0.5 * (u0_arr[nm_pts - 1] + l0_arr[nm_pts - 1])
+  let o_mid_x = 0.5 * (o_xa + o_xb).to_double()
+  let mut yw_sum = 0.0
+  let mut w_sum = 0.0
+  let mut yw_cnt = 0
+  let mut cy_m = m_y0
+  while cy_m < m_y1_ex {
+    let mut cx_m = m_xa
+    while cx_m <= m_xb {
+      let sp = (cy_m * w + cx_m) * 4
+      if closed_up.data[sp + 3].to_int() > 80 && (cx_m.to_double() - o_mid_x).abs() <= 0.25 * o_span.to_double() {
+        let mean_rgb = (closed_up.data[sp].to_int() + closed_up.data[sp + 1].to_int() + closed_up.data[sp + 2].to_int()).to_double() / 3.0
+        let lum_inv = { let v = 255.0 - mean_rgb; if v > 1.0 { v } else { 1.0 } }
+        let wt = lum_inv * lum_inv
+        yw_sum = yw_sum + cy_m.to_double() * wt
+        w_sum = w_sum + wt
+        yw_cnt = yw_cnt + 1
+      }
+      cx_m = cx_m + 1
+    }
+    cy_m = cy_m + 1
+  }
+  let y_close_mid = if yw_cnt >= 4 && w_sum > 0.0 { yw_sum / w_sum } else { 0.5 * (y_corner_l + y_corner_r) }
+  let c0_arr : Array[Double] = Array::make(nm_pts, 0.0)
+  mi = 0
+  while mi < nm_pts {
+    let t = mi.to_double() / (nm_pts - 1).to_double()
+    let edge_d = if t < 1.0 - t { t } else { 1.0 - t }
+    let p_raw = clamp_d(edge_d / 0.08, 0.0, 1.0)
+    let pinch = p_raw * p_raw * (3.0 - 2.0 * p_raw)
+    let yc = if t < 0.5 { y_corner_l } else { y_corner_r }
+    u0_arr[mi] = yc + (u0_arr[mi] - yc) * pinch
+    l0_arr[mi] = yc + (l0_arr[mi] - yc) * pinch
+    if l0_arr[mi] < u0_arr[mi] {
+      let mid_ul = 0.5 * (u0_arr[mi] + l0_arr[mi])
+      u0_arr[mi] = mid_ul; l0_arr[mi] = mid_ul
+    }
+    let y_chord = y_corner_l * (1.0 - t) + y_corner_r * t
+    let bow = clamp_d(y_close_mid - 0.5 * (y_corner_l + y_corner_r), -2.5, 2.5) * (4.0 * t * (1.0 - t))
+    let y_p2l = u0_arr[mi] + 0.30 * (l0_arr[mi] - u0_arr[mi])
+    c0_arr[mi] = clamp_d(0.65 * (y_chord + bow) + 0.35 * y_p2l, u0_arr[mi], l0_arr[mi])
+    mi = mi + 1
+  }
+  let mouth_open_curve = json::Json::obj([
+    ("xa", json::Json::int(o_xa.to_int64())),
+    ("xb", json::Json::int(o_xb.to_int64())),
+    ("U0", json_float_arr(u0_arr)),
+    ("L0", json_float_arr(l0_arr)),
+    ("C0", json_float_arr(c0_arr)),
+  ])
+  let mouth_curves = MouthCurves::{ xa: o_xa, xb: o_xb, u0: u0_arr, l0: l0_arr, c0: c0_arr }
+
+  let brow_r_up = get_up_or("brow_R")
+  let brow_l_up = get_up_or("brow_L")
+  let nose_up = get_up_or("nose")
+  let (brx, bry) = mask_centroid(cv::Mask::from_alpha_gt(brow_r_up, 24))
+  let (blx, bly) = mask_centroid(cv::Mask::from_alpha_gt(brow_l_up, 24))
+  let (nx_raw, _) = mask_centroid(cv::Mask::from_alpha_gt(nose_up, 24))
+  let nose_ax = round2(nx_raw)
+
+  let clip_anchors : Array[(Double, Double)] = []
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "headwear" {
+      match get_up(nm) {
+        Some(im) => {
+          let m = cv::Mask::from_alpha_gt(im, 24)
+          if m.count() > 0 { clip_anchors.push(mask_centroid(m)) }
+        }
+        None => ()
+      }
+    }
+    oi = oi + 1
+  }
+
+  let model_dir = root + "/models_k2d/" + char_name
+  let parts_dir = model_dir + "/parts"
+  let _ = proc_exec_capture(world, ["rm", "-rf", parts_dir])
+  if !fs_mkdir_p(world, parts_dir) {
+    return Err("mkdir failed: " + parts_dir)
+  }
+
+  let st = LayerEmitState::{ parts_dir: parts_dir, w: w, h: h, lid: 0, layers: [], pending_pngs: [] }
+  let hair_clumps_entries : Array[(String, json::Json)] = []
+  let hair_rigid_list : Array[json::Json] = [json::Json::str("後頭部")]
+  let physics_specs : Array[json::Json] = []
+  let rigid_pins : Array[(String, json::Json)] = []
+
+  // 1. Back Hair: rigid under-skull cap + ONE cohesive continuous-field curtain (zero overlapping ghost slabs).
+  let back_names : Array[String] = []
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "back_hair" {
+      back_names.push(nm)
+    }
+    oi = oi + 1
+  }
+  let back_merged = codec::Image::new(w, h)
+  let mut bi = 0
+  while bi < back_names.length() {
+    match get_up(back_names[bi]) {
+      Some(src_b) => codec::alpha_over_in_place(back_merged, src_b)
+      None => ()
+    }
+    bi = bi + 1
+  }
+  let back_under = back_merged.clone()
+  let crown_den = if 0.34 * face_h > 1.0 { 0.34 * face_h } else { 1.0 }
+  let rad_den = if 0.32 * r0 > 1.0 { 0.32 * r0 } else { 1.0 }
+  let mut yy_u = 0
+  while yy_u < h {
+    let cw_v = clamp_d((y1_f.to_double() + 0.18 * face_h - yy_u.to_double()) / crown_den, 0.0, 1.0)
+    let mut xx_u = 0
+    while xx_u < w {
+      let rw_v = clamp_d((1.28 * r0 - (xx_u.to_double() - hx).abs()) / rad_den, 0.0, 1.0)
+      let sp = (yy_u * w + xx_u) * 4 + 3
+      let a_old = back_under.data[sp].to_int().to_double()
+      back_under.data[sp] = codec::clamp_u8((a_old * cw_v * rw_v).to_int())
+      xx_u = xx_u + 1
+    }
+    yy_u = yy_u + 1
+  }
+  let _ = emit_layer(world, st, "後頭部", "後ろ髪", back_under, 1.0, false, 0, false)
+
+  let mut total_back_strands = 0
+  let mut any_twintail = false
+  let ba_merged = cv::Mask::from_alpha_gt(back_merged, 16)
+  if ba_merged.count() >= 200 {
+    let _ = emit_layer(world, st, "後ろ髪", "後ろ髪", back_merged, 1.0, false, 0, false)
+    match ba_merged.bbox() {
+      Some((bx0, _, bx1_ex, _)) => {
+        let bw = (bx1_ex - 1 - bx0).to_double()
+        let n_sub = if bw < 1.8 * r0 { 3 } else if bw < 3.0 * r0 { 4 } else { 6 }
+        let (subs, is_tt) = split_hair_lobe(back_merged, n_sub, hx, r0, true, 2, 0.38, clip_anchors, y1_f)
+        if is_tt { any_twintail = true }
+        if subs.length() > 0 {
+          let strands_j : Array[json::Json] = []
+          let max_root_y = y1_f.to_double() + 0.35 * face_h
+          let clamp_root_y = y1_f.to_double() + 0.20 * face_h
+          let mut k = 0
+          while k < subs.length() {
+            let s = subs[k]
+            let (srx, sry) = if s.root_y > max_root_y {
+              (round1(clamp_d(s.root_x, hx - 1.65 * r0, hx + 1.65 * r0)), round1(clamp_root_y))
+            } else {
+              (s.root_x, s.root_y)
+            }
+            let sty = if s.tip_y < sry + 40.0 { round1(sry + 40.0) } else { s.tip_y }
+            let sf : Array[(String, json::Json)] = [
+              ("g", json::Json::str("back")),
+              ("root", json::Json::arr([json::Json::float(srx), json::Json::float(sry)])),
+              ("tip", json::Json::arr([json::Json::float(s.tip_x), json::Json::float(sty)])),
+            ]
+            if s.group_id.length() > 0 { sf.push(("groupId", json::Json::str(s.group_id))) }
+            strands_j.push(json::Json::obj(sf))
+            total_back_strands = total_back_strands + 1
+            k = k + 1
+          }
+          hair_clumps_entries.push(("後ろ髪", json::Json::obj([
+            ("g", json::Json::str("back")),
+            ("field", json::Json::bool(true)),
+            ("strands", json::Json::arr(strands_j)),
+          ])))
+        }
+      }
+      None => ()
+    }
+  }
+
+  // 2. Body, Lower Garment, Neck, Sleeves, Waist, Topwear, Bust Cups, Chest Accessories & Articulated Arms (exact DAG Z-order).
+  let n_px = w * h
+  let tw_union_m = cv::Mask::new(w, h)
+  let bw_union_m = cv::Mask::new(w, h)
+  let mut first_tw_idx = order.length()
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
+    if cat == "topwear" || cat == "sleeves_outer" || cat == "waist_belt" {
+      if oi < first_tw_idx { first_tw_idx = oi }
+      match raw_layers.get(nm) {
+        Some(im) => {
+          let m = cv::Mask::from_alpha_gt(im, 40)
+          let mut q = 0
+          while q < n_px { if m.data[q] != b'\x00' { tw_union_m.data[q] = b'\x01' }; q = q + 1 }
+        }
+        None => ()
+      }
+    } else if cat == "lower_garment" {
+      match raw_layers.get(nm) {
+        Some(im) => {
+          let m = cv::Mask::from_alpha_gt(im, 60)
+          let mut q = 0
+          while q < n_px { if m.data[q] != b'\x00' { bw_union_m.data[q] = b'\x01' }; q = q + 1 }
+        }
+        None => ()
+      }
+    }
+    oi = oi + 1
+  }
+  let torso_dil = cv::dilate_ellipse(tw_union_m.or_mask(bw_union_m), 25, 25)
+
+  let arm_side_of : Map[String, Int] = Map::new()
+  let arm_union_r = cv::Mask::new(w, h)
+  let arm_union_l = cv::Mask::new(w, h)
+  let arm_behind_r = cv::Mask::new(w, h)
+  let arm_behind_l = cv::Mask::new(w, h)
+  let mut long_arm_r = false
+  let mut long_arm_l = false
+  let mut arm_r_cnt = 0
+  let mut arm_l_cnt = 0
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    let grp = group_of.get(nm).unwrap_or("")
+    if nb3_category(grp, nm) == "arms" {
+      let nl = ascii_lower(nm)
+      let gl = ascii_lower(grp)
+      let side_sgn = if nl.ends_with("_r") || nl.contains("_r_") || gl.contains("_r ") || gl.ends_with("_r") {
+        -1
+      } else if nl.ends_with("_l") || nl.contains("_l_") || gl.contains("_l ") || gl.ends_with("_l") {
+        1
+      } else {
+        match raw_layers.get(nm) {
+          Some(im) => {
+            let (acx, _) = mask_centroid(cv::Mask::from_alpha_gt(im, 20))
+            if acx < hx_raw { -1 } else { 1 }
+          }
+          None => -1
+        }
+      }
+      arm_side_of.set(nm, side_sgn)
+      let is_long_part = nl.contains("upper") || nl.contains("forearm")
+      match raw_layers.get(nm) {
+        Some(im) => {
+          let m = cv::Mask::from_alpha_gt(im, 20)
+          let behind = oi < first_tw_idx
+          let mut q = 0
+          while q < n_px {
+            if m.data[q] != b'\x00' {
+              if side_sgn < 0 {
+                arm_union_r.data[q] = b'\x01'
+                if behind { arm_behind_r.data[q] = b'\x01' }
+              } else {
+                arm_union_l.data[q] = b'\x01'
+                if behind { arm_behind_l.data[q] = b'\x01' }
+              }
+            }
+            q = q + 1
+          }
+          if side_sgn < 0 {
+            arm_r_cnt = arm_r_cnt + 1
+            if is_long_part { long_arm_r = true }
+          } else {
+            arm_l_cnt = arm_l_cnt + 1
+            if is_long_part { long_arm_l = true }
+          }
+        }
+        None => ()
+      }
+    }
+    oi = oi + 1
+  }
+
+  let limbs_arms : Array[json::Json] = []
+  let mut arm_r_rigged = false
+  let mut arm_l_rigged = false
+  if arm_r_cnt > 0 && long_arm_r {
+    match build_arm_joint_spec(arm_union_r, -1, hx, r0, "腕R", tw_union_m, arm_behind_r, torso_dil) {
+      Some(sp) => { limbs_arms.push(sp); arm_r_rigged = true }
+      None => ()
+    }
+  }
+  if arm_l_cnt > 0 && long_arm_l {
+    match build_arm_joint_spec(arm_union_l, 1, hx, r0, "腕L", tw_union_m, arm_behind_l, torso_dil) {
+      Some(sp) => { limbs_arms.push(sp); arm_l_rigged = true }
+      None => ()
+    }
+  }
+
+  // Derive bust cups directly when separate cup_R and cup_L layers exist.
+  let (bust_cups_val, has_bust_cups) = match (raw_layers.get("cup_R"), raw_layers.get("cup_L")) {
+    (Some(cr_im), Some(cl_im)) => {
+      let mr = cv::Mask::from_alpha_gt(cr_im, 40)
+      let ml = cv::Mask::from_alpha_gt(cl_im, 40)
+      match (mr.bbox(), ml.bbox()) {
+        (Some((rx0, ry0, rx1, ry1)), Some((lx0, ly0, lx1, ly1))) => {
+          let (rcx, rcy) = mask_centroid(mr)
+          let (lcx, lcy) = mask_centroid(ml)
+          let r_rx = clamp_d((rx1 - rx0).to_double() * 0.32, 36.0, 0.58 * r0)
+          let r_ry = clamp_d((ry1 - ry0).to_double() * 0.30, 36.0, 0.56 * r0)
+          let l_rx = clamp_d((lx1 - lx0).to_double() * 0.32, 36.0, 0.58 * r0)
+          let l_ry = clamp_d((ly1 - ly0).to_double() * 0.30, 36.0, 0.56 * r0)
+          let min_y = if ry0 < ly0 { ry0.to_double() } else { ly0.to_double() }
+          let sh_y = min_y - 0.14 * face_h
+          let ch_y = 0.5 * (rcy + lcy)
+          (json::Json::obj([
+            ("canvas", json::Json::int(w.to_int64())),
+            ("shoulderY", json::Json::float(round1(sh_y))),
+            ("chestCy", json::Json::float(round1(ch_y))),
+            ("r", json::Json::arr([json::Json::float(round1(rcx)), json::Json::float(round1(rcy)), json::Json::float(round1(r_rx)), json::Json::float(round1(r_ry))])),
+            ("l", json::Json::arr([json::Json::float(round1(lcx)), json::Json::float(round1(lcy)), json::Json::float(round1(l_rx)), json::Json::float(round1(l_ry))])),
+          ]), true)
+        }
+        _ => (json::Json::null(), false)
+      }
+    }
+    _ => (json::Json::null(), false)
+  }
+
+  let mut waist_y = {
+    let v = y1_f + (0.72 * (h - y1_f).to_double()).to_int()
+    if v < h - 60 { v } else { h - 60 }
+  }
+  let mut has_lower_limb = false
+  let mut emitted_chest_acc = false
+  let chest_acc_names : Array[String] = []
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "accessories" && !is_earring_acc.get(nm).unwrap_or(false) {
+      chest_acc_names.push(nm)
+    }
+    oi = oi + 1
+  }
+
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
+    match raw_layers.get(nm) {
+      Some(im) => {
+        if cat == "neck_chest" {
+          let _ = emit_layer(world, st, "首", "上半身", im, 1.0, false, 0, false)
+          if !emitted_chest_acc {
+            let mut ci = 0
+            while ci < chest_acc_names.length() {
+              let anm = chest_acc_names[ci]
+              match raw_layers.get(anm) {
+                Some(aim) => { let _ = emit_layer(world, st, anm, "上半身", aim, 1.0, false, 0, false) }
+                None => ()
+              }
+              ci = ci + 1
+            }
+            emitted_chest_acc = true
+          }
+        } else if cat == "lower_garment" {
+          if !has_lower_limb {
+            match cv::Mask::from_alpha_gt(im, 24).bbox() {
+              Some((_, by0, _, _)) => { waist_y = by0; has_lower_limb = true }
+              None => ()
+            }
+          }
+          let _ = emit_layer(world, st, nm, "下装", im, 1.0, false, 0, true)
+        } else if cat == "arms" {
+          let side_sgn = arm_side_of.get(nm).unwrap_or(0)
+          let rigged = (side_sgn < 0 && arm_r_rigged) || (side_sgn > 0 && arm_l_rigged)
+          if rigged {
+            let _ = emit_layer(world, st, nm, "上半身/腕", im, 1.0, false, side_sgn, false)
+          } else {
+            let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, 0, false)
+          }
+        } else if cat == "topwear" {
+          let _ = emit_layer_ex(world, st, nm, "上半身", im, 1.0, false, 0, false, has_bust_cups)
+        } else if cat == "sleeves_outer" || cat == "waist_belt" {
+          let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, 0, false)
+        }
+      }
+      None => ()
+    }
+    oi = oi + 1
+  }
+  if !emitted_chest_acc {
+    let mut ci = 0
+    while ci < chest_acc_names.length() {
+      let anm = chest_acc_names[ci]
+      match raw_layers.get(anm) {
+        Some(aim) => { let _ = emit_layer(world, st, anm, "上半身", aim, 1.0, false, 0, false) }
+        None => ()
+      }
+      ci = ci + 1
+    }
+  }
+
+  // 3. Ears & Behind-Front-Hair Earrings.
+  let emit_earring_nb3 = fn(anm : String, idx_n : Int) -> Unit {
+    match get_up(anm) {
+      Some(im) => {
+        match emit_layer(world, st, anm, "頭/耳飾", im, 1.0, false, 0, false) {
+          Some((ex_i, ey_i, ew_i, eh_i)) => {
+            let ex = ex_i.to_double()
+            let ey = ey_i.to_double()
+            let ew = ew_i.to_double()
+            let eh = eh_i.to_double()
+            let side_tag = if ex + ew * 0.5 < hx { "R" } else { "L" }
+            physics_specs.push(json::Json::obj([
+              ("id", json::Json::str("earring_" + side_tag + "_" + idx_n.to_string())),
+              ("label", json::Json::str("耳饰" + side_tag)),
+              ("type", json::Json::str("pendulum")),
+              ("stiff", json::Json::bool(false)),
+              ("layers", json::Json::arr([json::Json::str(anm)])),
+              ("pivot", json::Json::arr([json::Json::float(0.5), json::Json::float(0.08)])),
+              ("frame", json::Json::obj([
+                ("surf", json::Json::str("ear")),
+                ("stand", json::Json::bool(true)),
+                ("anchor", json::Json::arr([json::Json::float(round1(ex + ew * 0.5)), json::Json::float(round1(ey + eh * 0.08))])),
+              ])),
+              ("gain", json::Json::float(0.72)),
+              ("k", json::Json::int(72L)),
+              ("c", json::Json::float(5.2)),
+              ("grav", json::Json::float(1.0)),
+              ("max", json::Json::float(0.38)),
+            ]))
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  match get_up("ear_R") {
+    Some(im) => { let _ = emit_layer(world, st, "右耳", "頭/耳", im, 1.0, false, 0, false) }
+    None => ()
+  }
+  match get_up("ear_L") {
+    Some(im) => { let _ = emit_layer(world, st, "左耳", "頭/耳", im, 1.0, false, 0, false) }
+    None => ()
+  }
+  match get_up("ears") {
+    Some(im) => { let _ = emit_layer(world, st, "耳", "頭/耳", im, 1.0, false, 0, false) }
+    None => ()
+  }
+  let fg_earrings : Array[String] = []
+  let mut ear_idx = 0
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    if is_earring_acc.get(nm).unwrap_or(false) {
+      if oi > first_front_hair_idx {
+        fg_earrings.push(nm)
+      } else {
+        emit_earring_nb3(nm, ear_idx)
+        ear_idx = ear_idx + 1
+      }
+    }
+    oi = oi + 1
+  }
+
+  // 4. Face, Nose, 7-Layer Artisan Eyes, Mouth, Brows.
+  let _ = emit_layer(world, st, "輪郭ベース", "頭/顔/輪郭", face_up, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "鼻", "頭/顔/鼻", nose_up, 1.0, false, 0, false)
+
+  let _ = emit_layer(world, st, "白目R", "頭/顔/瞳R", eye_r.sclera, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "瞳ベースR", "頭/顔/瞳R", eye_r.iris, 1.0, false, 0, false)
+  match eye_r.pupil {
+    Some(im) => { let _ = emit_layer(world, st, "瞳孔R", "頭/顔/瞳R", im, 1.0, false, 0, false) }
+    None => ()
+  }
+  match eye_r.highlights {
+    Some(im) => { let _ = emit_layer(world, st, "ハイライト1R", "頭/顔/瞳R", im, 1.0, false, 0, false) }
+    None => ()
+  }
+  let _ = emit_layer(world, st, "上まぶた肌R", "頭/顔/瞳R", eye_r.lid_skin, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "下まつ毛R", "頭/顔/瞳R", eye_r.lower_lash, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "上まつ毛R", "頭/顔/瞳R", eye_r.upper_lash, 1.0, false, 0, false)
+
+  let _ = emit_layer(world, st, "白目L", "頭/顔/瞳L", eye_l.sclera, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "瞳ベースL", "頭/顔/瞳L", eye_l.iris, 1.0, false, 0, false)
+  match eye_l.pupil {
+    Some(im) => { let _ = emit_layer(world, st, "瞳孔L", "頭/顔/瞳L", im, 1.0, false, 0, false) }
+    None => ()
+  }
+  match eye_l.highlights {
+    Some(im) => { let _ = emit_layer(world, st, "ハイライト1L", "頭/顔/瞳L", im, 1.0, false, 0, false) }
+    None => ()
+  }
+  let _ = emit_layer(world, st, "上まぶた肌L", "頭/顔/瞳L", eye_l.lid_skin, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "下まつ毛L", "頭/顔/瞳L", eye_l.lower_lash, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "上まつ毛L", "頭/顔/瞳L", eye_l.upper_lash, 1.0, false, 0, false)
+
+  let (mouth_texs, p2l_mouth_j) = build_direct_p2l_mouth(cav_up, llip_up, ulip_up, closed_up, mouth_curves)
+  let p2l_mouth_val = if mouth_texs.length() > 0 {
+    let mut ti = 0
+    while ti < mouth_texs.length() {
+      let (tnm, tim) = mouth_texs[ti]
+      let _ = emit_raw_layer(world, st, tnm, "頭/顔/口P2L", tim)
+      ti = ti + 1
+    }
+    p2l_mouth_j
+  } else {
+    let _ = emit_layer(world, st, "閉口", "頭/顔/口", closed_up, 1.0, false, 0, false)
+    json::Json::null()
+  }
+
+  let _ = emit_layer(world, st, "眉R", "頭/顔/眉毛", brow_r_up, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, "眉L", "頭/顔/眉毛", brow_l_up, 1.0, false, 0, false)
+
+  // 5. Cohesive Front Hair: composite overlapping NB3 front_hair locks into ONE continuous multi-strand field
+  // (zero overlapping ghost copies or wobbling sticks; preserves crisp NB3 Stage-0 silhouette & behind-face inpaint).
+  let front_merged = codec::Image::new(w, h)
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "front_hair" {
+      match get_up(nm) {
+        Some(fim) => codec::alpha_over_in_place(front_merged, fim)
+        None => ()
+      }
+    }
+    oi = oi + 1
+  }
+  let mut total_front_strands = 0
+  if cv::Mask::from_alpha_gt(front_merged, 16).count() >= 150 {
+    let _ = emit_layer(world, st, "前髪", "頭/前髪", front_merged, 1.0, false, 0, false)
+    let (front_clumps, _) = split_hair_lobe(front_merged, 7, hx, r0, false, 1, 0.35, [], 0)
+    if front_clumps.length() > 0 {
+      let f_strands : Array[json::Json] = []
+      let mut k = 0
+      while k < front_clumps.length() {
+        let fc = front_clumps[k]
+        let grp = if (fc.root_x - hx).abs() <= 0.65 * r0 { "bangs" } else { "side" }
+        let sf : Array[(String, json::Json)] = [
+          ("g", json::Json::str(grp)),
+          ("root", json::Json::arr([json::Json::float(fc.root_x), json::Json::float(fc.root_y)])),
+          ("tip", json::Json::arr([json::Json::float(fc.tip_x), json::Json::float(fc.tip_y)])),
+        ]
+        if fc.group_id.length() > 0 { sf.push(("groupId", json::Json::str(fc.group_id))) }
+        f_strands.push(json::Json::obj(sf))
+        total_front_strands = total_front_strands + 1
+        k = k + 1
+      }
+      hair_clumps_entries.push(("前髪", json::Json::obj([
+        ("g", json::Json::str("bangs")),
+        ("field", json::Json::bool(true)),
+        ("strands", json::Json::arr(f_strands)),
+      ])))
+    }
+  }
+
+  let mut fgei = 0
+  while fgei < fg_earrings.length() {
+    emit_earring_nb3(fg_earrings[fgei], ear_idx)
+    ear_idx = ear_idx + 1
+    fgei = fgei + 1
+  }
+
+  // 6. Multi-Layer Cohesive Headwear.
+
+  let hw_names : Array[String] = []
+  let mut hw_x0 = w
+  let mut hw_x1 = -1
+  let mut hw_sx = 0.0
+  let mut hw_sy = 0.0
+  let mut hw_cnt = 0
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "headwear" {
+      hw_names.push(nm)
+      match get_up(nm) {
+        Some(im) => {
+          let m = cv::Mask::from_alpha_gt(im, 24)
+          match m.bbox() {
+            Some((x0, _, x1, _)) => {
+              if x0 < hw_x0 { hw_x0 = x0 }
+              if x1 > hw_x1 { hw_x1 = x1 }
+              let (cx, cy_m) = mask_centroid(m)
+              let area = m.count().to_double()
+              hw_sx = hw_sx + cx * area
+              hw_sy = hw_sy + cy_m * area
+              hw_cnt = hw_cnt + m.count()
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+    }
+    oi = oi + 1
+  }
+  let hw_compact = hw_x1 > hw_x0 && (hw_x1 - hw_x0).to_double() <= 1.65 * r0 && hw_cnt > 0
+  let hw_ax = if hw_cnt > 0 { round1(hw_sx / hw_cnt.to_double()) } else { hx }
+  let hw_ay = if hw_cnt > 0 { round1(hw_sy / hw_cnt.to_double()) } else { y0_f.to_double() }
+  let mut hi = 0
+  while hi < hw_names.length() {
+    let hnm = hw_names[hi]
+    match get_up(hnm) {
+      Some(him) => {
+        match emit_layer(world, st, hnm, "頭/ピン留め", him, 1.0, false, 0, false) {
+          Some(_) => {
+            if hw_compact {
+              rigid_pins.push((hnm, json::Json::obj([
+                ("anchor", json::Json::arr([json::Json::float(hw_ax), json::Json::float(hw_ay)])),
+                ("surf", json::Json::str("clumpFront")),
+              ])))
+            }
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+    hi = hi + 1
+  }
+
+  let voices : Array[json::Json] = []
+  let stage_dir = root + "/stage"
+  let v_base = strip_nb3_suffix(char_name)
+  let v_prefix = "voice_" + v_base
+  if fs_exists(world, stage_dir) {
+    let names = fs_list_dir(world, stage_dir)
+    let matched : Array[String] = []
+    let mut ni = 0
+    while ni < names.length() {
+      let nm = names[ni]
+      if nm.starts_with(v_prefix) && nm.ends_with(".json") {
+        let stem = nm.slice(0, nm.length() - 5)
+        let rest_after = stem.slice(v_prefix.length(), stem.length())
+        if (rest_after.length() == 0 || rest_after.starts_with("_")) &&
+        fs_exists(world, stage_dir + "/" + stem + ".mp3") {
+          matched.push(stem)
+        }
+      }
+      ni = ni + 1
+    }
+    sort_strings(matched)
+    ni = 0
+    while ni < matched.length() {
+      let stem = matched[ni]
+      let rest_tag = stem.slice(v_prefix.length(), stem.length())
+      let tag_clean = if rest_tag.starts_with("_") { rest_tag.slice(1, rest_tag.length()) } else { rest_tag }
+      let tag_u = if tag_clean.length() > 0 { ascii_upper(tag_clean) } else { "ZH" }
+      voices.push(json::Json::obj([
+        ("label", json::Json::str("语音 (" + tag_u + ")")),
+        ("json", json::Json::str("/stage_voices/" + stem + ".json")),
+        ("audio", json::Json::str("/stage_voices/" + stem + ".mp3")),
+      ]))
+      ni = ni + 1
+    }
+  }
+
+  let (view_cx, view_cy, view_half) = match cv::Mask::from_alpha_gt(orig_raw, 16).bbox() {
+    Some((ox0, oy0, ox1_ex, oy1_ex)) => {
+      let ox1 = ox1_ex - 1
+      let oy1 = oy1_ex - 1
+      let vcx = round1(0.5 * (ox0 + ox1).to_double())
+      let vcy = round1(0.5 * (oy0 + oy1).to_double())
+      let dh = (oy1 - oy0).to_double()
+      let dw = (ox1 - ox0).to_double() * 0.65
+      let vh = round1((if dh > dw { dh } else { dw }) * 0.53)
+      (vcx, vcy, vh)
+    }
+    None => (w.to_double() * 0.5, h.to_double() * 0.5, 940.0)
+  }
+
+  let model_json = json::Json::obj([
+    ("name", json::Json::str(char_name)),
+    ("pipeline", json::Json::str("nb3")),
+    ("size", json::Json::arr([json::Json::int(w.to_int64()), json::Json::int(h.to_int64())])),
+    ("yMax", json::Json::int(h.to_int64())),
+    ("waistY", json::Json::int(waist_y.to_int64())),
+    ("bustCups", bust_cups_val),
+    ("headRestRoll", json::Json::float(round4(rest_roll))),
+    ("head3dMode", json::Json::str("true3d")),
+    ("hideExprUI", json::Json::bool(true)),
+    ("cornealGloss", json::Json::bool(false)),
+    ("cheekBulge", json::Json::float(0.25)),
+    ("view", json::Json::obj([
+      ("cx", json::Json::float(view_cx)),
+      ("cy", json::Json::float(view_cy)),
+      ("half", json::Json::float(view_half)),
+      ("zoom", json::Json::float(1.0)),
+    ])),
+    ("pitch", json::Json::obj([
+      ("top", json::Json::float(0.0)),
+      ("upK", json::Json::float(0.90)),
+      ("downK", json::Json::float(0.96)),
+      ("chinUp", json::Json::float(0.14)),
+      ("cheekUpZ", json::Json::float(-0.10)),
+      ("jawUpZ", json::Json::float(-0.04)),
+    ])),
+    ("noseSpec", json::Json::obj([
+      ("ax", json::Json::float(nose_ax)),
+      ("z", json::Json::float(0.88)),
+      ("asym", json::Json::float(0.16)),
+      ("lead", json::Json::float(0.02)),
+    ])),
+    ("backShellZ", json::Json::arr([json::Json::float(-0.14), json::Json::float(-0.26)])),
+    ("tune", json::Json::obj([
+      ("yawMax", json::Json::int(26L)), ("upMax", json::Json::int(16L)),
+      ("downMax", json::Json::int(24L)), ("rollMax", json::Json::int(16L)),
+      ("depth", json::Json::float(0.92)), ("sway", json::Json::float(2.0)),
+      ("inertia", json::Json::float(1.05)), ("solid", json::Json::float(0.80)),
+      ("faceFit", json::Json::int(1L)), ("mouthFit", json::Json::int(1L)),
+      ("mouthDownSize", json::Json::int(0L)), ("mouthPitchBend", json::Json::int(0L)),
+      ("eyeFit", json::Json::float(0.85)), ("headTilt", json::Json::float(0.82)),
+      ("faceDown", json::Json::float(0.72)), ("turn", json::Json::float(1.25)),
+      ("strand", json::Json::float(1.1)), ("fluff", json::Json::float(1.15)),
+      ("exprLive", json::Json::int(1L)), ("link", json::Json::float(0.75)),
+      ("browBounce", json::Json::float(0.65)), ("bodyMove", json::Json::int(1L)),
+      ("lash", json::Json::int(0L)),
+    ])),
+    ("params", json::Json::obj([
+      ("mouthForm", json::Json::int(0L)),
+      ("mouthWidth", json::Json::int(1L)),
+      ("browShow", json::Json::float(0.25)),
+    ])),
+    ("neck", json::Json::obj([("complete", json::Json::bool(true))])),
+    ("eyeTune", json::Json::obj([
+      ("puru", json::Json::float(0.45)), ("lens", json::Json::float(0.5)),
+      ("shimmer", json::Json::float(0.45)), ("gazeBounce", json::Json::float(0.75)),
+    ])),
+    ("browAmp", json::Json::int(8L)),
+    ("hairWrap", json::Json::float(if any_twintail { 0.28 } else { 0.55 })),
+    ("hairRigid", json::Json::arr(hair_rigid_list)),
+    ("hairClumps", json::Json::obj(hair_clumps_entries)),
+    ("rigidPins", json::Json::obj(rigid_pins)),
+    ("physics", json::Json::arr(physics_specs)),
+    ("limbs", json::Json::obj([
+      ("arms", json::Json::arr(limbs_arms)),
+      ("legs", json::Json::obj([
+        ("waistY", json::Json::int(waist_y.to_int64())),
+        ("hasLower", json::Json::bool(has_lower_limb)),
+      ])),
+    ])),
+    ("voices", json::Json::arr(voices)),
+    ("p2lMouth", p2l_mouth_val),
+    ("curves", json::Json::obj([
+      ("face", face_curve),
+      ("eyeR", eye_r.curve),
+      ("eyeL", eye_l.curve),
+      ("browR", json::Json::arr([json::Json::float(round2(brx)), json::Json::float(round2(bry))])),
+      ("browL", json::Json::arr([json::Json::float(round2(blx)), json::Json::float(round2(bly))])),
+      ("mouth", mouth_curve),
+      ("mouthOpen", mouth_open_curve),
+    ])),
+    ("layers", json::Json::arr(st.layers)),
+  ])
+  if write_pngs {
+    flush_pending_pngs_parallel(world, st)
+  }
+  let txt = match json::stringify_pretty(model_json, 2) {
+    Ok(s) => s
+    Err(e) => return Err("stringify model.json: " + e.message)
+  }
+  match fs_write(world, model_dir + "/model.json", txt + "\n") {
+    Ok(_) => ()
+    Err(e) => return Err("write model.json: " + e)
+  }
+  io_println(
+    world,
+    "Built [NB3] " + char_name + ": " + st.layers.length().to_string() + " layers, " +
+    total_back_strands.to_string() + " back strands, " +
+    total_front_strands.to_string() + " front strands, arms=" + limbs_arms.length().to_string() +
+    ", bust=" + has_bust_cups.to_string() +
+    ", pins=" + rigid_pins.length().to_string() +
+    ", phys=" + physics_specs.length().to_string() +
+    ", restRoll=" + round2(rest_roll).to_string() + "d, HX=" + hx.to_string() +
+    ", orig=" + orig_src,
+  )
+  Ok((model_json, st.pending_pngs))
+}

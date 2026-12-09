@@ -917,6 +917,32 @@ pub fn PsdDoc::extract_canvas_layers(
   (out, order)
 }
 
+pub fn PsdDoc::extract_canvas_layers_with_meta(
+  self : PsdDoc,
+) -> (Map[String, Image], Array[String], Map[String, String], Map[String, Bool]) {
+  let (out, order) = self.extract_canvas_layers()
+  let groups : Map[String, String] = Map::new()
+  let visible : Map[String, Bool] = Map::new()
+  let stack : Array[String] = []
+  let mut i = self.layers.length() - 1
+  while i >= 0 {
+    let lyr = self.layers[i]
+    if lyr.is_group_open {
+      stack.push(lyr.name)
+    } else if lyr.is_group_close {
+      if stack.length() > 0 {
+        let _ = stack.pop()
+      }
+    } else {
+      let top_grp = if stack.length() > 0 { stack[0] } else { "" }
+      groups.set(lyr.name, top_grp)
+      visible.set(lyr.name, lyr.visible)
+    }
+    i = i - 1
+  }
+  (out, order, groups, visible)
+}
+
 fn write_u16_be(sb : StringBuilder, v : Int) -> Unit {
   sb.write_byte(((v >> 8) & 0xFF).to_byte())
   sb.write_byte((v & 0xFF).to_byte())
