@@ -654,94 +654,83 @@ pub fn build_painted_mouth_layers(
   let mut upper_lip = cut_lip(true)
   let mut lower_lip = cut_lip(false)
 
-  let c_half = { let v = ((mx1 - mx0).to_double() * 0.22).to_int(); if v > 6 { v } else { 6 } }
-  let cx_i = mcx.round().to_int()
-  let mut y_closed_crease = mcy
-  let mut peak_c = 30.0
-  let mut best_row_sc = -1.0
-  y = my0
-  while y <= my1 {
-    let vals : Array[Double] = []
-    let x0c = if cx_i - c_half > mx0 { cx_i - c_half } else { mx0 }
-    let x1c = if cx_i + c_half < mx1 { cx_i + c_half } else { mx1 }
-    let mut xx = x0c
-    while xx <= x1c {
-      let idx = y * w + xx
-      vals.push(dark_c[idx].to_double() + 0.35 * chroma_c[idx].to_double())
-      xx = xx + 1
-    }
-    if vals.length() > 0 {
-      let sc = cv::percentile_f64(vals, 75.0)
-      if sc > best_row_sc { best_row_sc = sc; y_closed_crease = y.to_double(); peak_c = sc }
-    }
-    y = y + 1
-  }
-  let yc_lo = if y_closed_crease.to_int() - 6 < 0 { 0 } else { y_closed_crease.to_int() - 6 }
-  let yc_hi = if y_closed_crease.to_int() + 7 > h { h } else { y_closed_crease.to_int() + 7 }
-  let c_thr = if peak_c * 0.28 > 16.0 { peak_c * 0.28 } else { 16.0 }
-  let act_n = mx1 - mx0 + 1
-  let act_m = cv::Mask::new(act_n, 1)
-  x = mx0
-  while x <= mx1 {
-    let mut pk = 0.0
-    let mut yy = yc_lo
-    while yy < yc_hi {
-      let idx = yy * w + x
-      let v = dark_c[idx].to_double() + 0.35 * chroma_c[idx].to_double()
-      if v > pk { pk = v }
-      yy = yy + 1
-    }
-    if pk >= c_thr { act_m.data[x - mx0] = b'\x01' }
-    x = x + 1
-  }
-  let act_cl = cv::erode_rect(cv::dilate_rect(act_m, 5, 1), 5, 1)
-  let mut best_cl = 0
-  let mut best_cx0 = mx0
-  let mut best_cx1 = mx1
-  let mut cur_s = -1
-  i = 0
-  while i < act_n {
-    if act_cl.data[i] != b'\x00' {
-      if cur_s < 0 { cur_s = i }
-    } else if cur_s >= 0 {
-      if i - cur_s > best_cl { best_cl = i - cur_s; best_cx0 = mx0 + cur_s; best_cx1 = mx0 + i - 1 }
-      cur_s = -1
-    }
-    i = i + 1
-  }
-  if cur_s >= 0 && act_n - cur_s > best_cl { best_cl = act_n - cur_s; best_cx0 = mx0 + cur_s; best_cx1 = mx0 + act_n - 1 }
-  let closed_w = if best_cl >= 16 { (best_cx1 - best_cx0).to_double() } else {
-    let v = (mx1 - mx0).to_double() * 0.72; if v > 44.0 { v } else { 44.0 }
-  }
-  let closed_cx = if best_cl >= 16 { 0.5 * (best_cx0 + best_cx1).to_double() } else { mcx }
-
+  // Rigid face-ring registration between open_img and orig (zero hardcoded seam ratios or mouth size clamps):
+  // open_mouth guides are in-place edits of orig; measure any sub-image translation on the rigid surrounding face
+  // outside the mouth ROI and preserve the artist's painted mouth position, width, and anatomy untouched.
   let oh = if yb_max - yt_min > 8.0 { yb_max - yt_min } else { 8.0 }
-  let cav_cx = 0.5 * (ox_left + ox_right).to_double()
-  let mid_t : Array[Double] = []
-  let mid_b : Array[Double] = []
-  let m0 = span_n / 3
-  let m1 = (2 * span_n) / 3
-  i = m0
-  while i <= m1 && i < span_n { mid_t.push(yt_span[i]); mid_b.push(yb_span[i]); i = i + 1 }
-  let y_open_seam = 0.86 * cv::median_f64(mid_t) + 0.14 * cv::median_f64(mid_b)
-  let target_w = clamp_d(closed_w * 0.96, 32.0, 56.0)
-  let sx = { let v = target_w / ow.to_double(); if v < 1.0 { v } else { 1.0 } }
-  let ow_fin = ow.to_double() * sx
-  let target_h = clamp_d(oh * sx, ow_fin * 0.44, ow_fin * 0.62)
-  let sy0 = { let v = target_h / oh; if v < 1.05 { v } else { 1.05 } }
-  let sy = clamp_d(sy0, sx * 0.82, sx * 1.15)
-  let tx = closed_cx - sx * cav_cx
-  let ty = y_closed_crease - sy * y_open_seam
-
-  oral = cv::warp_affine_premul(oral, sx, 0.0, tx, 0.0, sy, ty, w, h)
-  upper_lip = cv::warp_affine_premul(upper_lip, sx, 0.0, tx, 0.0, sy, ty, w, h)
-  lower_lip = cv::warp_affine_premul(lower_lip, sx, 0.0, tx, 0.0, sy, ty, w, h)
+  let sample_xs : Array[Int] = []
+  let sample_ys : Array[Int] = []
+  let (fx0_r, fy0_r, fx1_r, fy1_r) = match face_in.bbox() {
+    Some(b) => b
+    None => (0, 0, w, h)
+  }
+  let mut ry_s = fy0_r + 6
+  while ry_s < fy1_r - 6 {
+    let mut rx_s = fx0_r + 6
+    while rx_s < fx1_r - 6 {
+      let in_mouth_box = rx_s >= mx0 - 20 && rx_s <= mx1 + 20 && ry_s >= my0 - 14 && ry_s <= my1 + 26
+      if !in_mouth_box && face_in.data[ry_s * w + rx_s] != b'\x00' {
+        sample_xs.push(rx_s)
+        sample_ys.push(ry_s)
+      }
+      rx_s = rx_s + 4
+    }
+    ry_s = ry_s + 4
+  }
+  let mut reg_dx = 0
+  let mut reg_dy = 0
+  if sample_xs.length() >= 80 {
+    let eval_shift = fn(dx : Int, dy : Int) -> Double {
+      let mut sum = 0.0
+      let mut cnt = 0
+      let mut k = 0
+      while k < sample_xs.length() {
+        let sx = sample_xs[k]
+        let sy = sample_ys[k]
+        let ox = sx - dx
+        let oy = sy - dy
+        if ox >= 0 && ox < w && oy >= 0 && oy < h {
+          let sp0 = (sy * w + sx) * 4
+          let sp1 = (oy * w + ox) * 4
+          let dr = (orig.data[sp0].to_int() - open_img.data[sp1].to_int()).abs()
+          let dg = (orig.data[sp0 + 1].to_int() - open_img.data[sp1 + 1].to_int()).abs()
+          let db = (orig.data[sp0 + 2].to_int() - open_img.data[sp1 + 2].to_int()).abs()
+          sum = sum + (dr + dg + db).to_double() / 3.0
+          cnt = cnt + 1
+        }
+        k = k + 1
+      }
+      if cnt > 0 { sum / cnt.to_double() } else { 1.0e9 }
+    }
+    let mad0 = eval_shift(0, 0)
+    let mut best_mad = mad0
+    let mut dy_c = -6
+    while dy_c <= 6 {
+      let mut dx_c = -6
+      while dx_c <= 6 {
+        if dx_c != 0 || dy_c != 0 {
+          let m_val = eval_shift(dx_c, dy_c)
+          if m_val + 0.5 < best_mad {
+            best_mad = m_val
+            reg_dx = dx_c
+            reg_dy = dy_c
+          }
+        }
+        dx_c = dx_c + 1
+      }
+      dy_c = dy_c + 1
+    }
+  }
+  if reg_dx != 0 || reg_dy != 0 {
+    oral = cv::warp_affine_premul(oral, 1.0, 0.0, reg_dx.to_double(), 0.0, 1.0, reg_dy.to_double(), w, h)
+    upper_lip = cv::warp_affine_premul(upper_lip, 1.0, 0.0, reg_dx.to_double(), 0.0, 1.0, reg_dy.to_double(), w, h)
+    lower_lip = cv::warp_affine_premul(lower_lip, 1.0, 0.0, reg_dx.to_double(), 0.0, 1.0, reg_dy.to_double(), w, h)
+  }
 
   io_println(
     world,
-    "  [painted_mouth] raw_cav=(" + ow.to_string() + "x" + oh.round().to_int().to_string() +
-    ") closed_w=" + closed_w.round().to_int().to_string() + " -> scale=(" +
-    ((sx * 100.0).round() / 100.0).to_string() + "," + ((sy * 100.0).round() / 100.0).to_string() + ")",
+    "  [painted_mouth] cav=(" + ow.to_string() + "x" + oh.round().to_int().to_string() +
+    ") reg_shift=(" + reg_dx.to_string() + "," + reg_dy.to_string() + ") (1:1 artist-registered)",
   )
 
   let out_m : Map[String, codec::Image] = Map::new()

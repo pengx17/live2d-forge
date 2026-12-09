@@ -1,5 +1,5 @@
 import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.18';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.14';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.19';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.18';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
@@ -1233,10 +1233,11 @@ export async function createK2DEngine(canvas, opts = {}) {
       p.deform = (x, y, out) => {
         let yy = y;
         if (isBase && mouthRig && mouthRig.open > 0.005 && y > mouthYc0) {
-          const wY = sstep(mouthYc0, CHIN_Y, y);
-          const dxN = (x - mouthRig.cx) / Math.max(1, 0.68 * R0);
-          const wX = Math.exp(-dxN * dxN);
-          yy += mouthRig.open * Math.min(7.5 * S, mouthRig.maxH * 0.24) * wX * wY;
+          // Rigid mandible hinge: strictly linear in (y - mouthYc0) and uniform across jaw width,
+          // so straight/convex jawlines never bend into rubber S-waves when speaking.
+          const jawDrop = mouthRig.open * Math.min(3.2 * S, mouthRig.maxH * 0.11);
+          const span = Math.max(12 * S, CHIN_Y - mouthYc0);
+          yy += jawDrop * ((y - mouthYc0) / span);
         }
         surfMap(Sh, x, yy, out);
         headPose(out);

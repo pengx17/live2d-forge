@@ -119,10 +119,8 @@ fn deform_mouth_vertex(
     let above_w = clamp_d(1.0 - (y - u_val).abs() / (open_h * 2.2 + 12.0), 0.15, 1.0)
     y + target_dy * above_w + smile_dy
   } else {
-    // Closed mouth: rest texture is closed (oy=0); track onset opening gently without shifting upward.
-    let onset = clamp_d(s_open, 0.0, 0.22)
-    let dy_open = onset * (l_val - c_val) * 0.22
-    y + dy_open * env + smile_dy
+    // Closed mouth: stay anchored to the exact closed crease during crossfade (zero double-line ghost).
+    y + smile_dy
   }
   (nx, ny)
 }
@@ -268,29 +266,18 @@ fn build_single_mouth_mesh(
     bi = bi + 1
   }
 
-  let op_ch = if kind == 0 {
+  // Exact complementary partition-of-unity crossfade (alpha_open + alpha_close == 1.0) eliminates double-mouth ghosting.
+  let op_ch = if kind == 0 || kind == 1 || kind == 2 {
     json::Json::obj([
       ("p", json::Json::str("ParamMouthOpenY")),
-      ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.02), json::Json::float(1.0)])),
-      ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
-    ])
-  } else if kind == 1 || kind == 2 {
-    json::Json::obj([
-      ("p", json::Json::str("ParamMouthOpenY")),
-      ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.025), json::Json::float(1.0)])),
-      ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
+      ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.02), json::Json::float(0.055), json::Json::float(1.0)])),
+      ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
     ])
   } else {
     json::Json::obj([
       ("p", json::Json::str("ParamMouthOpenY")),
-      ("k", json::Json::arr([
-        json::Json::float(0.0), json::Json::float(0.025), json::Json::float(0.06),
-        json::Json::float(0.11), json::Json::float(0.17), json::Json::float(1.0),
-      ])),
-      ("v", json::Json::arr([
-        json::Json::float(1.0), json::Json::float(1.0), json::Json::float(0.62),
-        json::Json::float(0.22), json::Json::float(0.0), json::Json::float(0.0),
-      ])),
+      ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.02), json::Json::float(0.055), json::Json::float(1.0)])),
+      ("v", json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(0.0), json::Json::float(0.0)])),
     ])
   }
 

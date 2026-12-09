@@ -1328,7 +1328,8 @@ pub fn build_k2d_nb3_inner(
     cy_m = cy_m + 1
   }
   let y_close_mid = if yw_cnt >= 4 && w_sum > 0.0 { yw_sum / w_sum } else { 0.5 * (y_corner_l + y_corner_r) }
-  let c0_arr : Array[Double] = Array::make(nm_pts, 0.0)
+  // Measure closure curve C0(x) directly from closed_up dark lip crease per column (zero hardcoded vertical split ratio).
+  let c0_raw : Array[Double] = Array::make(nm_pts, y_close_mid)
   mi = 0
   while mi < nm_pts {
     let t = mi.to_double() / (nm_pts - 1).to_double()
@@ -1342,10 +1343,36 @@ pub fn build_k2d_nb3_inner(
       let mid_ul = 0.5 * (u0_arr[mi] + l0_arr[mi])
       u0_arr[mi] = mid_ul; l0_arr[mi] = mid_ul
     }
-    let y_chord = y_corner_l * (1.0 - t) + y_corner_r * t
-    let bow = clamp_d(y_close_mid - 0.5 * (y_corner_l + y_corner_r), -5.0, 5.0) * (4.0 * t * (1.0 - t))
-    let y_p2l = u0_arr[mi] + 0.16 * (l0_arr[mi] - u0_arr[mi])
-    c0_arr[mi] = clamp_d(0.45 * (y_chord + bow) + 0.55 * y_p2l, u0_arr[mi], l0_arr[mi])
+    let gx_c = (o_xa.to_double() + us_m[mi]).round().to_int()
+    let mut c_ysum = 0.0
+    let mut c_wsum = 0.0
+    let mut dx_c = -3
+    while dx_c <= 3 {
+      let xx = gx_c + dx_c
+      if xx >= m_xa && xx <= m_xb && xx >= 0 && xx < w {
+        let mut yy = m_y0
+        while yy < m_y1_ex {
+          let sp = (yy * w + xx) * 4
+          if closed_up.data[sp + 3].to_int() > 80 {
+            let mrgb = (closed_up.data[sp].to_int() + closed_up.data[sp + 1].to_int() + closed_up.data[sp + 2].to_int()).to_double() / 3.0
+            let linv = { let v = 255.0 - mrgb; if v > 1.0 { v } else { 1.0 } }
+            let wt = linv * linv
+            c_ysum = c_ysum + yy.to_double() * wt
+            c_wsum = c_wsum + wt
+          }
+          yy = yy + 1
+        }
+      }
+      dx_c = dx_c + 1
+    }
+    c0_raw[mi] = if c_wsum > 0.0 { c_ysum / c_wsum } else { y_corner_l * (1.0 - t) + y_corner_r * t }
+    mi = mi + 1
+  }
+  let c0_sm = gauss_1d_sigma(c0_raw, 1.5)
+  let c0_arr : Array[Double] = Array::make(nm_pts, 0.0)
+  mi = 0
+  while mi < nm_pts {
+    c0_arr[mi] = c0_sm[mi]
     mi = mi + 1
   }
   let mouth_open_curve = json::Json::obj([

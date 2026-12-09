@@ -182,17 +182,13 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
 
   function faceDepth3D(x, y) {
     const dx = x - HX;
-    const Rloc = (SKIN.R_side ? SKIN.R_side(y, dx) : SKIN.R(y)) + EDGE_BAND;
-    // Lower jaw & V-chin sit on a smooth 3D skull/jawbone rather than a pinched narrow cone:
-    // blending R toward R0 below the mouth eliminates both UP chin-flattening and DL/L chin-skew lag.
-    const lowerJawT = sstep(yMid3D + 0.08 * FACE_H, CHIN_Y, y);
-    const Rdome = lerp(Rloc, Math.max(Rloc, R0 + EDGE_BAND), 0.78 * lowerJawT);
-    const u = clamp(dx / Math.max(Rdome, 8 * S), -1, 1);
-    const v = clamp((y - yMid3D) / Math.max(1, 0.56 * FACE_H), -1, 1);
+    // Smooth rigid convex skull ellipsoid: never divide by V-chin silhouette Rloc(y) or ramp lowerJawT,
+    // so the mandible jawline remains geometrically rigid and never forms a rubber S-curve on yaw.
+    const Rskull = 1.22 * (R0 + EDGE_BAND);
+    const u = clamp(dx / Math.max(Rskull, 8 * S), -1, 1);
+    const v = clamp((y - yMid3D) / Math.max(1, 0.78 * FACE_H), -1, 1);
     const horiz = Math.cos(Math.PI * 0.5 * u);
-    const vert = v <= 0
-      ? (0.42 + 0.58 * Math.cos(Math.PI * 0.5 * v))
-      : (0.76 + 0.24 * Math.cos(Math.PI * 0.5 * v));
+    const vert = 0.72 + 0.28 * Math.cos(Math.PI * 0.5 * v);
     return zMaxFace * tune.depth * horiz * vert;
   }
 
