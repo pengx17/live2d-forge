@@ -119,9 +119,9 @@ fn deform_mouth_vertex(
     let above_w = clamp_d(1.0 - (y - u_val).abs() / (open_h * 2.2 + 12.0), 0.15, 1.0)
     y + target_dy * above_w + smile_dy
   } else {
-    // Closed mouth: rest texture is closed (oy=0); track onset opening cleanly before fade-out.
-    let onset = clamp_d(s_open, 0.0, 0.25)
-    let dy_open = onset * (l_val - c_val) * 0.45
+    // Closed mouth: rest texture is closed (oy=0); track onset opening gently without shifting upward.
+    let onset = clamp_d(s_open, 0.0, 0.22)
+    let dy_open = onset * (l_val - c_val) * 0.22
     y + dy_open * env + smile_dy
   }
   (nx, ny)
@@ -233,15 +233,15 @@ fn build_single_mouth_mesh(
     ("cells", json::Json::arr(cells)),
   ])
 
-  // Vowel & expression additive bindings relative to neutral open pose.
+  // Vowel & expression additive bindings relative to neutral open pose (calibrated so O+Funnel stay proportional).
   let bind_specs : Array[(String, Double, Double, Double)] = [
-    ("ParamA", 1.04, 1.10, 0.0),
-    ("ParamI", 1.14, 0.84, 0.0),
-    ("ParamU", 0.78, 0.90, 0.0),
-    ("ParamE", 1.08, 0.94, 0.0),
-    ("ParamO", 0.82, 1.08, 0.0),
-    ("ParamMouthFunnel", 0.80, 1.04, 0.0),
-    ("ParamMouthPuckerWiden", 1.12, 0.92, 0.0),
+    ("ParamA", 1.04, 1.08, 0.0),
+    ("ParamI", 1.12, 0.86, 0.0),
+    ("ParamU", 0.86, 0.94, 0.0),
+    ("ParamE", 1.07, 0.95, 0.0),
+    ("ParamO", 0.88, 1.04, 0.0),
+    ("ParamMouthFunnel", 0.91, 1.03, 0.0),
+    ("ParamMouthPuckerWiden", 1.08, 0.95, 0.0),
     ("ParamMouthX", 1.0, 1.0, 6.0),
   ]
   let binds_out : Array[json::Json] = []

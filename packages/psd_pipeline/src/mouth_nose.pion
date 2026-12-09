@@ -723,11 +723,11 @@ pub fn build_painted_mouth_layers(
   let m1 = (2 * span_n) / 3
   i = m0
   while i <= m1 && i < span_n { mid_t.push(yt_span[i]); mid_b.push(yb_span[i]); i = i + 1 }
-  let y_open_seam = 0.62 * cv::median_f64(mid_t) + 0.38 * cv::median_f64(mid_b)
-  let target_w = clamp_d(closed_w * 0.88, 32.0, 44.0)
+  let y_open_seam = 0.86 * cv::median_f64(mid_t) + 0.14 * cv::median_f64(mid_b)
+  let target_w = clamp_d(closed_w * 0.96, 32.0, 56.0)
   let sx = { let v = target_w / ow.to_double(); if v < 1.0 { v } else { 1.0 } }
   let ow_fin = ow.to_double() * sx
-  let target_h = clamp_d(oh * sx, ow_fin * 0.48, ow_fin * 0.64)
+  let target_h = clamp_d(oh * sx, ow_fin * 0.44, ow_fin * 0.62)
   let sy0 = { let v = target_h / oh; if v < 1.05 { v } else { 1.05 } }
   let sy = clamp_d(sy0, sx * 0.82, sx * 1.15)
   let tx = closed_cx - sx * cav_cx

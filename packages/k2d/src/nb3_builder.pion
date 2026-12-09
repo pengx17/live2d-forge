@@ -1343,9 +1343,9 @@ pub fn build_k2d_nb3_inner(
       u0_arr[mi] = mid_ul; l0_arr[mi] = mid_ul
     }
     let y_chord = y_corner_l * (1.0 - t) + y_corner_r * t
-    let bow = clamp_d(y_close_mid - 0.5 * (y_corner_l + y_corner_r), -2.5, 2.5) * (4.0 * t * (1.0 - t))
-    let y_p2l = u0_arr[mi] + 0.30 * (l0_arr[mi] - u0_arr[mi])
-    c0_arr[mi] = clamp_d(0.65 * (y_chord + bow) + 0.35 * y_p2l, u0_arr[mi], l0_arr[mi])
+    let bow = clamp_d(y_close_mid - 0.5 * (y_corner_l + y_corner_r), -5.0, 5.0) * (4.0 * t * (1.0 - t))
+    let y_p2l = u0_arr[mi] + 0.16 * (l0_arr[mi] - u0_arr[mi])
+    c0_arr[mi] = clamp_d(0.45 * (y_chord + bow) + 0.55 * y_p2l, u0_arr[mi], l0_arr[mi])
     mi = mi + 1
   }
   let mouth_open_curve = json::Json::obj([
@@ -1359,7 +1359,59 @@ pub fn build_k2d_nb3_inner(
 
   let brow_r_up = get_up_or("brow_R")
   let brow_l_up = get_up_or("brow_L")
-  let nose_up = get_up_or("nose")
+  let nose_up = match (raw_layers.get("face_complete"), raw_layers.get("nose")) {
+    (Some(face_raw), Some(nose_raw)) => {
+      let (mw, mh) = if w > 1280 { (w / 2, h / 2) } else { (w, h) }
+      let o_m = if mw != w { cv::resize_lanczos(orig_raw, mw, mh) } else { orig_raw }
+      let f_m = if mw != w { cv::resize_lanczos(face_raw, mw, mh) } else { face_raw }
+      let n_m = (if mw != w { cv::resize_lanczos(nose_raw, mw, mh) } else { nose_raw }).clone()
+      // Exclude mouth & eye regions from NB3 soft-halo nose mask so build_seamless_nose never captures lips or lashes.
+      match raw_layers.get("mouth_closed") {
+        Some(mr_raw) => {
+          let mr_m = if mw != w { cv::resize_lanczos(mr_raw, mw, mh) } else { mr_raw }
+          match cv::Mask::from_alpha_gt(mr_m, 20).bbox() {
+            Some((_, my0_m, _, _)) => {
+              let cut_y = if my0_m - 6 > 0 { my0_m - 6 } else { 0 }
+              let mut yy_n = cut_y
+              while yy_n < mh {
+                let row = yy_n * mw
+                let mut xx_n = 0
+                while xx_n < mw {
+                  let sp = (row + xx_n) * 4
+                  n_m.data[sp] = b'\x00'; n_m.data[sp + 1] = b'\x00'; n_m.data[sp + 2] = b'\x00'; n_m.data[sp + 3] = b'\x00'
+                  xx_n = xx_n + 1
+                }
+                yy_n = yy_n + 1
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      for eye_k in ["sclera_R", "sclera_L", "upper_lash_R", "upper_lash_L", "lower_lash_R", "lower_lash_L", "brow_R", "brow_L"] {
+        match raw_layers.get(eye_k) {
+          Some(ek_raw) => {
+            let ek_m = if mw != w { cv::resize_lanczos(ek_raw, mw, mh) } else { ek_raw }
+            let em_d = cv::dilate_ellipse(cv::Mask::from_alpha_gt(ek_m, 20), 7, 7)
+            let mut q = 0
+            while q < mw * mh {
+              if em_d.data[q] != b'\x00' {
+                let sp = q * 4
+                n_m.data[sp] = b'\x00'; n_m.data[sp + 1] = b'\x00'; n_m.data[sp + 2] = b'\x00'; n_m.data[sp + 3] = b'\x00'
+              }
+              q = q + 1
+            }
+          }
+          None => ()
+        }
+      }
+      let n_clean = psd_pipeline::build_seamless_nose(o_m, f_m, n_m)
+      let n_rot = rot_mouth(up_mouth_layer(n_clean, mw, mh))
+      if cv::Mask::from_alpha_gt(n_rot, 24).count() >= 16 { n_rot } else { get_up_or("nose") }
+    }
+    _ => get_up_or("nose")
+  }
   let (brx, bry) = mask_centroid(cv::Mask::from_alpha_gt(brow_r_up, 24))
   let (blx, bly) = mask_centroid(cv::Mask::from_alpha_gt(brow_l_up, 24))
   let (nx_raw, _) = mask_centroid(cv::Mask::from_alpha_gt(nose_up, 24))

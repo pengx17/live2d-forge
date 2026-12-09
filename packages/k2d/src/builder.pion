@@ -520,9 +520,9 @@ fn build_k2d_character_inner(
       u0_arr[mi] = mid_ul; l0_arr[mi] = mid_ul
     }
     let y_chord = y_corner_l * (1.0 - t) + y_corner_r * t
-    let bow = clamp_d(y_close_mid - 0.5 * (y_corner_l + y_corner_r), -2.5, 2.5) * (4.0 * t * (1.0 - t))
-    let y_p2l = u0_arr[mi] + 0.30 * (l0_arr[mi] - u0_arr[mi])
-    c0_arr[mi] = clamp_d(0.65 * (y_chord + bow) + 0.35 * y_p2l, u0_arr[mi], l0_arr[mi])
+    let bow = clamp_d(y_close_mid - 0.5 * (y_corner_l + y_corner_r), -5.0, 5.0) * (4.0 * t * (1.0 - t))
+    let y_p2l = u0_arr[mi] + 0.16 * (l0_arr[mi] - u0_arr[mi])
+    c0_arr[mi] = clamp_d(0.45 * (y_chord + bow) + 0.55 * y_p2l, u0_arr[mi], l0_arr[mi])
     mi = mi + 1
   }
   let mouth_open_curve = json::Json::obj([

@@ -9,7 +9,7 @@
     "voiceZh": true,
     "voiceEn": true,
     "k2d": "./r1999_malachite_nb3.k2d",
-    "k2dHash": "a82d72f6ee"
+    "k2dHash": "1bbb349995"
   },
   {
     "id": "guofeng_qinglan_nb3",
@@ -23,7 +23,7 @@
     "gender": "male",
     "mouthMood": "stoic",
     "k2d": "./guofeng_qinglan_nb3.k2d",
-    "k2dHash": "d2592177ff"
+    "k2dHash": "10bdde8dd2"
   },
   {
     "id": "r1999_malachite",
@@ -36,7 +36,7 @@
     "voiceEn": true,
     "hash": "1c8eb63ce4",
     "k2d": "./r1999_malachite.k2d",
-    "k2dHash": "3ba2f8b1cd"
+    "k2dHash": "53f863372c"
   },
   {
     "id": "r1999_quicksilver",
@@ -132,7 +132,7 @@
     "gender": "male",
     "mouthMood": "stoic",
     "k2d": "./guofeng_qinglan.k2d",
-    "k2dHash": "8aecc78772"
+    "k2dHash": "27a2482b1b"
   },
   {
     "id": "otome_chenzhou",
