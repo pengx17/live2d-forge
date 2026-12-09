@@ -1,8 +1,8 @@
 # Live2D Forge
 
-General-purpose, single-binary **single-image-to-Live2D** compiler CLI (`live2d-forge`) and pure-WebGPU interactive browser stage: turn any static anime/illustration portrait into a layered 2K `.psd`, a compact single-file `.k2d` character bundle (~1.2–2.0 MB), and a 60 fps real-time browser avatar with true-3D skull projection, brushstroke hair-flow physics, dual-flap mouth morphs, dynamic jawline ink, eye gaze, lip-sync, and webcam face tracking.
+General-purpose, single-binary **single-image-to-Live2D** compiler CLI (`live2d-forge`) and pure-WebGPU browser player: turn any static anime/illustration portrait into a layered 2K `.psd`, a compact single-file `.k2d` character bundle (~1.2–2.0 MB), and a 60 fps real-time browser avatar with true-3D skull projection, brushstroke hair-flow physics, dual-flap mouth morphs, dynamic jawline ink, eye gaze, lip-sync, and webcam face tracking.
 
-All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD assembly, `.k2d` rigging & direct mouth morph synthesis, 28-gate pixel integrity verifier, and VLM visual critic) is compiled to a single native binary in **[Pion](https://github.com/AFK-surf/pion)** with zero local Python, zero Java/PSD2Live, and zero native C dependencies.
+All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD assembly, `.k2d` rigging & direct mouth morph synthesis, 28-gate pixel integrity verifier, and VLM visual critic) compiles to a single native binary in **[Pion](https://github.com/AFK-surf/pion)** with zero local Python, zero Java/PSD2Live, and zero native C dependencies.
 
 - **Interactive Workflow Explainer**: https://live2d-workflow.pages.dev
 - **Live WebGPU Stage (13 Characters)**: https://live2d-workflow.pages.dev/stage/
@@ -11,61 +11,158 @@ All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD a
 
 ```mermaid
 flowchart TD
-    IN["Single Portrait (PNG / JPG)"] --> PREP["1. prep — Cutout + Normalize + Entry VLM Audit"]
-    PREP --> DEC{"2. decompose — Dual Backends"}
-    DEC -- "--backend seethrough (Free GPU)" --> ST["See-through Layers -> Pure-Pion 2K PSD"]
+    IN["Single Portrait (PNG / JPG)"] --> PREP["1. prep — Cutout + Normalize"]
+    PREP --> VLM1{"Entry VLM Audit — Framing / Occlusion / Riggability"}
+    VLM1 -- "Reject / Revise" --> IN
+    VLM1 -- "Pass" --> DEC{"2. decompose — Choose Backend"}
+
+    DEC -- "--backend seethrough (Free GPU)" --> ST["See-through Layers + Optional Guides -> Pure-Pion 2K PSD"]
     DEC -- "--backend nb3 (GPU-free API)" --> NB["NanoBanana 3 Perception + Pyramid <=6-Layer Split -> PSD"]
+
     ST --> PSD["Layered 2K PSD"]
     NB --> PSD
+
     PSD --> BUILD["3. build — Auto-detect Backend · Hair Flow · Rigging -> .k2d"]
     BUILD --> K2D["Single-file avatar.k2d"]
+
     PSD --> VER{"4. verify — 28-Gate Integrity + VLM Visual Critic"}
     K2D --> VER
-    VER --> OUT["Deliverable .k2d + .psd"]
+
+    VER -- "Fail (Pinpoint Defect)" --> DEC
+    VER -- "Pass" --> OUT["Deliverable .k2d + .psd"]
 ```
+
+## Prerequisites & Build
+
+- **[Pion](https://github.com/AFK-surf/pion)** toolchain (`pionc`, `qbe`, `libpionrt.a` — see `toolchain.toml` for the pinned commit)
+- Optional: `cwebp` on `PATH` for smaller lossy WebP textures inside `.k2d` (falls back automatically to built-in pure-Pion lossless WebP if absent)
+- Optional: **Node.js 22+** for showcase site ops (`scripts/site.mjs`), headless WebGPU QA (`scripts/capture_qa.mjs`), and auxiliary tools (`tools/`)
+
+```bash
+# Run unit tests (15 pure-Pion codec/CV/k2d tests)
+pionc test
+
+# Build the standalone native CLI binary (~2.2 MB)
+pionc build --release -o ./live2d-forge
+./live2d-forge --help
+```
+
+## Choosing a Decomposition Backend
+
+`live2d-forge` keeps **both** decomposition routes as first-class backends sharing the exact same `.k2d` compiler, physics engine, and WebGPU stage:
+
+| Backend | Flag | Hardware / Cost | Output | Best For |
+|---|---|---|---|---|
+| **NanoBanana 3** | `--backend nb3` | No GPU required · `GEMINI_API_KEY` | 35–60 layers (5 perception maps + `<=6`-layer pyramid split + auto Z-order DAG) | Running anywhere without a 24 GB GPU; fine separated eyes, hair locks, and accessories |
+| **See-through** | `--backend seethrough` | Free Colab T4 / local 24 GB GPU · $0 API | ~31–37 layers (dual-scale body + 2× head decomposition + pure-Pion 6-stage assembly) | Zero API cost, fast batch builds, continuous painted back hair |
+
+`live2d-forge build` auto-detects whether an input `.psd` came from `nb3` or `seethrough` — no manual flag needed downstream.
 
 ## Core CLI (`live2d-forge`)
 
-`live2d-forge` is **file-first** and works in any directory with zero repository coupling (`input -> output`):
+`live2d-forge` is **file-first** and runs in any directory with zero repository coupling (`input -> output`):
 
 | Command | Usage | Purpose |
 |---|---|---|
-| `prep` | `live2d-forge prep <img> -o <rgba.png> [--matte <png>] [--vlm auto\|off]` | Background cutout, 1024 RGBA normalization, and entry VLM artwork audit |
-| `decompose` | `live2d-forge decompose <rgba.png> -o <out.psd> --backend nb3\|seethrough [options]` | Dual-backend layer decomposition: **NanoBanana 3** (no GPU needed) or **See-through** (free Colab/local GPU) |
-| `build` | `live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--no-pack]` | Auto-detects PSD backend, extracts face/hair-flow/mouth/limb rigs, and packs single-file `.k2d` |
-| `verify` | `live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto\|off] [--self-test]` | 28-gate pixel/geometric integrity verifier + integrated VLM visual critic (`--vlm`, `--vlm-art`, `--vlm-rig`, `--vlm-overlay`) |
-| `run` | `live2d-forge run <img> -o <out.k2d> [--backend nb3\|seethrough] [--vlm auto\|off]` | End-to-end `prep -> decompose -> build -> verify` in one command |
-| `probe` | `live2d-forge probe <png\|jpg\|webp\|psd\|k2d>` | Fast inspection of image dimensions, PSD layer tree, or `.k2d` bundle metadata |
+| `prep` | `live2d-forge prep <img> -o <rgba.png> [--matte <png>] [--vlm auto\|off]` | Background cutout (with light-color protection), 1024 RGBA normalization, and entry VLM artwork audit |
+| `decompose` | `live2d-forge decompose <rgba.png> -o <out.psd> --backend nb3\|seethrough [options]` | Run NanoBanana 3 pyramid split (`--stage all\|stage0\|plan\|split\|assemble`) or assemble See-through layers into a 2K PSD |
+| `build` | `live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--no-pack] [--quality 94] [--lossless]` | Auto-detect PSD backend, extract head/face curves, brushstroke hair-flow fields, dual-flap mouth morphs, limb/bust/accessory physics, and pack `.k2d` |
+| `verify` | `live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto\|off] [--self-test]` | Run 28-gate pixel/geometric integrity checks + integrated VLM visual critic (`--vlm`, `--vlm-art`, `--vlm-rig`, `--vlm-overlay`) |
+| `run` | `live2d-forge run <img> -o <out.k2d> [--backend nb3\|seethrough] [--work-dir <dir>] [--skip-prep] [--vlm auto\|off]` | End-to-end `prep -> decompose -> build -> verify` in one command |
+| `probe` | `live2d-forge probe <png\|jpg\|webp\|psd\|k2d>` | Fast inspection of image dimensions/alpha, PSD layer tree, or `.k2d` bundle metadata & SHA |
 
-Multi-character repositories can also invoke `build --manifest characters.json` and `verify --manifest characters.json`.
-
-## Quick Start
+### Quick Start: NanoBanana 3 Backend (No GPU)
 
 ```bash
-# Build and test the native Pion CLI
-pionc test
-pionc build --release -o ./live2d-forge
+export GEMINI_API_KEY="your-key"
 
-# End-to-end single image -> .k2d (GPU-free NanoBanana 3 backend; requires GEMINI_API_KEY)
+# One-shot: single portrait -> .k2d (writes intermediates to .avatar_forge/)
 ./live2d-forge run portrait.png -o avatar.k2d --backend nb3
 
-# Or step-by-step with the free-GPU See-through backend
-./live2d-forge prep portrait.png -o clean_rgba.png
-./live2d-forge decompose clean_rgba.png -o avatar.psd --backend seethrough --seethrough-dir ./seethrough_out
-./live2d-forge build avatar.psd -o avatar.k2d --orig clean_rgba.png
-./live2d-forge verify avatar.psd --orig clean_rgba.png --seethrough-dir ./seethrough_out --vlm auto
+# Or step-by-step (supports resuming/re-running individual NB3 stages)
+./live2d-forge prep portrait.png -o clean.png --vlm auto
+./live2d-forge decompose clean.png -o avatar.psd --backend nb3 --work-dir ./nb3_work
+./live2d-forge build avatar.psd -o avatar.k2d --orig clean.png
+./live2d-forge verify avatar.psd --orig clean.png --vlm auto
 ./live2d-forge probe avatar.k2d
 ```
 
-## Showcase Site & Auxiliary Tools (Outside Core CLI)
-
-Operations specific to this repository's showcase site live cleanly in `scripts/` and `tools/` (zero-dependency Node 22):
+### Quick Start: See-through Backend (Free GPU)
 
 ```bash
-# Batch-build characters from characters.json
-./live2d-forge build --manifest characters.json --chars zzz_yixuan --force
+# 1. Prepare clean transparent RGBA (optional: run colab/run_birefnet_colab.sh for opaque backgrounds)
+./live2d-forge prep portrait.png -o clean.png --vlm auto
 
-# Run showcase site status, local preview, headless WebGPU QA, sync, and Cloudflare Pages deploy
+# 2. Run See-through semantic decomposition on a Colab/local GPU (produces ./seethrough_out and ./seethrough_head)
+bash colab/run_seethrough_colab.sh my_char clean.png
+
+# 3. Assemble 2K PSD, compile .k2d, and verify (one-shot or step-by-step)
+./live2d-forge run clean.png -o avatar.k2d --backend seethrough --skip-prep \
+  --seethrough-dir ./seethrough_out \
+  --seethrough-head-dir ./seethrough_head \
+  --vlm auto
+```
+
+### Multi-Character Manifest Mode
+
+Repositories managing multiple characters via `characters.json` can batch-build and batch-verify:
+
+```bash
+./live2d-forge build --manifest characters.json --chars zzz_yixuan r1999_malachite_nb3 --force
+./live2d-forge verify --manifest characters.json --chars zzz_yixuan
+```
+
+## Quality Gates & VLM Visual Critic
+
+Generative layer decomposition can fail semantically (z-order inversions, chest/neck seams, unnatural open-mouth styling) in ways pure pixel heuristics miss. Quality gating is built into the core loop in two stages:
+
+1. **Entry Artwork Audit (`prep --vlm auto` or `verify --vlm-art <img>`)**: grades framing, hair/hand occlusion, sheer fabric hazards, cutout halos, and riggability before spending decomposition time.
+2. **Post-Decomposition & Rig Audit (`verify`)**:
+   - **28 deterministic pixel/geometric gates** (`live2d-forge verify avatar.psd --orig clean.png`): catches flush cuts, accessory leaks, back-hair slivers, eyelash bloat, neck flares/bites, jawline skirts, bust-cup drift, and rest fidelity.
+   - **PSD composition VLM review** (`--vlm auto`): renders a 3-panel `Original | PSD Rest Composite | 5x Diff Heatmap` sheet and grades z-order, seams, and texture integrity.
+   - **Live rig & 1:1 crop VLM audits**: `verify --vlm-rig <orig_vs_rest.png> --dynamic <stress.png> --mouth <prog.png>` and `verify --vlm-overlay <crop_dir> --char-id <id>`.
+   - **Verifier self-test**: `live2d-forge verify --self-test` verifies 11/11 synthetic defect mutations are caught with 0 false positives on clean baselines.
+
+### Environment Variables
+
+| Variable | Used By | Default |
+|---|---|---|
+| `GEMINI_API_KEY` | `--backend nb3`, `--vlm auto\|gemini`, `tools/gen_guides.mjs` | — |
+| `NB3_MODEL` | `--backend nb3` | `gemini-nano-banana-3` |
+| `GEMINI_CRITIC_MODEL` | `verify --vlm gemini` / `prep --vlm gemini` | `gemini-2.5-flash` |
+| `OPENAI_API_KEY` | `verify --vlm auto\|openai` / `prep --vlm auto\|openai` | — |
+| `OPENAI_CRITIC_MODEL` | `verify --vlm openai` | `gpt-4o` |
+
+When `--vlm auto` is set with no API keys, `live2d-forge` also auto-detects logged-in local multimodal CLIs (`codex`, `claude`, `agy`).
+
+## WebGPU Stage & Embedding `.k2d`
+
+Any `.k2d` bundle produced by `live2d-forge build` loads directly in browsers with WebGPU via `stage/k2d/k2d_stage_player.js` (<1 ms/frame JS CPU, 60 fps default cap):
+
+```js
+import { K2DStagePlayer } from "./stage/k2d/k2d_stage_player.js";
+
+const bytes = new Uint8Array(await (await fetch("./avatar.k2d")).arrayBuffer());
+const player = await K2DStagePlayer.fromBytes(document.querySelector("canvas"), bytes);
+player.setParameter("ParamAngleX", 12);
+player.update(1 / 60);
+player.draw();
+```
+
+Useful stage URL parameters on `/stage/`:
+- `?char=<id>` — select character
+- `?fps=60|120|0` — frame rate cap (default `60`; `0` unlocks native display refresh)
+- `?hairFlow=0|1|1.5` — toggle or scale brushstroke hair-flow elasticity
+- `?acting=0` — disable narrative micro-expression idle director
+- `?dynOutline=0` — disable screen-space dynamic jawline ink
+- `?debug=1` — show real-time hair chains, torso spine, limbs, and pendulum overlay
+
+## Showcase Site & Auxiliary Tools (Outside Core CLI)
+
+Operations specific to this repository's demo website live cleanly outside `live2d-forge` in `scripts/` and `tools/` (zero-dependency Node 22):
+
+```bash
+# Showcase site status, local preview, headless WebGPU physics + i18n QA, sync, and Cloudflare Pages deploy
 node scripts/site.mjs status
 node scripts/site.mjs serve 8798
 node scripts/site.mjs qa --chars r1999_malachite guofeng_qinglan r1999_bohemian
@@ -74,7 +171,9 @@ sh tools/fetch_stage_extras.sh
 node scripts/site.mjs deploy --project live2d-workflow --branch main
 
 # Optional auxiliary helpers (outside core compiler)
-node tools/gen_guides.mjs --mode open-mouth --input clean_rgba.png -o open_mouth.png
+node tools/gen_guides.mjs --mode open-mouth --input clean.png -o open_mouth.png
+node tools/gen_guides.mjs --mode back-hair --input clean.png --back-hair raw_backhair.png -o backhair_clean.png
+node tools/gen_guides.mjs --mode art --desc "anime portrait..." -o portrait.png
 node tools/voice/gen_voice.mjs --char-id my_char --label "My Char" --out-dir stage
 ```
 
@@ -84,6 +183,7 @@ node tools/voice/gen_voice.mjs --char-id my_char --label "My Char" --out-dir sta
 live2d-forge/
 ├── pion.toml             # Pion multi-package workspace manifest
 ├── pion.lock             # Locked AFK-surf/pion-packages dependencies
+├── toolchain.toml        # Pinned Pion & Node toolchain versions
 ├── src/                  # Slim 6-command CLI (`main`, `prep`, `nb3_forge_plan`, `nb3_forge_asm`, `run`)
 ├── packages/
 │   ├── codec/            # Pure-Pion PNG, JPEG, WebP, and layered PSD reader/writer
@@ -109,7 +209,8 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 | Project | License | Role in Live2D Forge |
 |---|---|---|
 | **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, PSD assembly, `.k2d` builder, and 28-gate verifier |
-| **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (LayerDiff 3D + pseudo-depth) |
+| **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (`--backend seethrough`, LayerDiff 3D + pseudo-depth) |
+| **NanoBanana 3 / Gemini Image** | API | GPU-free 5-map perception and pyramid `<=6`-layer semantic decomposition (`--backend nb3`) |
 | **[Keshin2D](https://github.com/rotejin/Keshin2D)** (by `@rotejin`) | MIT | Core inspiration and architectural reference for Stage B (`stage/k2d/`): 3D head projection, multi-strand continuous hair inertia, and keyshape eyelids — rewritten in pure WebGPU WGSL and extended with automatic extreme-pose safe envelopes, brushstroke hair-flow fields, dynamic jawline ink, and anti-convergence binocular gaze |
 | **[BiRefNet-HR](https://github.com/ZhengPeng7/BiRefNet)** (`ZhengPeng7/BiRefNet_HR-matting`) | MIT | Optional high-resolution alpha matting for non-transparent portraits (`colab/`) |
 | **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)** (`RealESRGAN_x4plus_anime_6B`) | BSD-3-Clause | 2× face-pass super-resolution prior to facial decomposition |
