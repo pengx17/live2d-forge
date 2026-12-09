@@ -8,6 +8,7 @@ pub struct MouthCurves {
   pub u0 : Array[Double]
   pub l0 : Array[Double]
   pub c0 : Array[Double]
+  pub close_w_ratio : Double
 }
 
 fn clamp_d(v : Double, lo : Double, hi : Double) -> Double {
@@ -96,7 +97,9 @@ fn deform_mouth_vertex(
   let env = (-0.35 * r2).exp()
 
   let s_open = open_y * h_scale
-  let eff_w = (1.0 + 0.12 * form - 0.05 * (1.0 - open_y)) * w_scale
+  // Match measured closed-to-open corner width smoothly as oy -> 0; never shrink closed mouth at rest.
+  let close_w = if kind == 3 { 1.0 } else { 1.0 + (curves.close_w_ratio - 1.0) * (1.0 - open_y) }
+  let eff_w = (close_w + 0.12 * form) * w_scale
   let nx = mx + (x - mx) * (1.0 + (eff_w - 1.0) * env) + shift_x * env
 
   let corner_t = (2.0 * u - 1.0) * (2.0 * u - 1.0)

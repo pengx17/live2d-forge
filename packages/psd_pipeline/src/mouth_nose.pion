@@ -298,7 +298,7 @@ pub fn build_painted_mouth_layers(
     }
     p = p + 1
   }
-  let cav_filled = cv::morph_open_ellipse(cv::binary_fill_holes(cv::morph_close_ellipse(dark_oral, 5, 5)), 5, 5)
+  let cav_filled = cv::binary_fill_holes(cv::morph_close_ellipse(dark_oral, 3, 3))
   let cav_cc = cv::connected_components(cav_filled)
   if cav_cc.comps.length() == 0 {
     return Err("Painted open-mouth cavity not detected in open_mouth_png")
@@ -344,8 +344,6 @@ pub fn build_painted_mouth_layers(
   let valid_x : Array[Double] = []
   let valid_yt : Array[Double] = []
   let valid_yb : Array[Double] = []
-  let valid_h : Array[Double] = []
-  let col_h = FixedArray::make(w, 0.0)
   let mut x = raw_x0
   while x <= raw_x1 {
     let mut mn = h
@@ -362,82 +360,39 @@ pub fn build_painted_mouth_layers(
       valid_x.push(x.to_double())
       valid_yt.push(mn.to_double())
       valid_yb.push(mx.to_double())
-      let ch = (mx - mn).to_double()
-      valid_h.push(ch)
-      col_h[x] = ch
     }
     x = x + 1
   }
-  let h_peak = if valid_h.length() > 0 { cv::percentile_f64(valid_h, 90.0) } else { 14.0 }
-  let h_thr = if h_peak * 0.28 > 3.5 { h_peak * 0.28 } else { 3.5 }
-  let mut ox_left = raw_x0
-  let mut ox_right = raw_x1
-  let mut best_seg_len = 0
-  let mut seg_s = -1
-  let mut seg_e = -1
-  x = raw_x0
-  while x <= raw_x1 {
-    if col_h[x] >= h_thr {
-      if seg_s < 0 || x - seg_e > 2 {
-        if seg_s >= 0 && seg_e - seg_s + 1 > best_seg_len {
-          best_seg_len = seg_e - seg_s + 1
-          ox_left = if seg_s - 2 > raw_x0 { seg_s - 2 } else { raw_x0 }
-          ox_right = if seg_e + 2 < raw_x1 { seg_e + 2 } else { raw_x1 }
-        }
-        seg_s = x; seg_e = x
-      } else {
-        seg_e = x
-      }
-    }
-    x = x + 1
-  }
-  if seg_s >= 0 && seg_e - seg_s + 1 > best_seg_len && seg_e - seg_s + 1 >= 12 {
-    ox_left = if seg_s - 2 > raw_x0 { seg_s - 2 } else { raw_x0 }
-    ox_right = if seg_e + 2 < raw_x1 { seg_e + 2 } else { raw_x1 }
-  }
-  let ow = if ox_right - ox_left > 20 { ox_right - ox_left } else { 20 }
+  // Preserve the full connected-component span including pointed 1-3px lip corners.
+  let ox_left = raw_x0
+  let ox_right = raw_x1
+  let ow = if ox_right - ox_left > 12 { ox_right - ox_left } else { 12 }
   let span_n = ox_right - ox_left + 1
   let xs_span : Array[Double] = Array::make(span_n, 0.0)
   let mut i = 0
   while i < span_n { xs_span[i] = (ox_left + i).to_double(); i = i + 1 }
-  let sig_s0 = { let v = ow.to_double() * 0.055; if v > 1.8 { v } else { 1.8 } }
-  let yt_s0 = gauss_1d_sig(interp_1d(xs_span, valid_x, valid_yt), sig_s0)
-  let yb_s0 = gauss_1d_sig(interp_1d(xs_span, valid_x, valid_yb), sig_s0)
+  let yt_s0 = gauss_1d_sig(interp_1d(xs_span, valid_x, valid_yt), 1.2)
+  let yb_s0 = gauss_1d_sig(interp_1d(xs_span, valid_x, valid_yb), 1.2)
 
   let y_mid_l = 0.5 * (yt_s0[0] + yb_s0[0])
   let y_mid_r = 0.5 * (yt_s0[span_n - 1] + yb_s0[span_n - 1])
-  let up_obs : Array[Double] = []
-  let dn_obs : Array[Double] = []
-  i = 0
-  while i < span_n {
-    let u = if span_n > 1 { -1.0 + 2.0 * i.to_double() / (span_n - 1).to_double() } else { 0.0 }
-    let yc = 0.5 * (1.0 - u) * y_mid_l + 0.5 * (1.0 + u) * y_mid_r
-    up_obs.push(if yc - yt_s0[i] > 0.0 { yc - yt_s0[i] } else { 0.0 })
-    dn_obs.push(if yb_s0[i] - yc > 0.0 { yb_s0[i] - yc } else { 0.0 })
-    i = i + 1
-  }
-  let h_dn = { let v = cv::percentile_f64(dn_obs, 78.0); if v > 5.5 { v } else { 5.5 } }
-  let h_up_raw = { let v = cv::percentile_f64(up_obs, 82.0); if v > 3.5 { v } else { 3.5 } }
-  let h_up = clamp_d(h_up_raw, 0.30 * h_dn, 0.58 * h_dn)
-
   let yt_sp0 : Array[Double] = Array::make(span_n, 0.0)
   let yb_sp0 : Array[Double] = Array::make(span_n, 0.0)
   i = 0
   while i < span_n {
-    let u = if span_n > 1 { -1.0 + 2.0 * i.to_double() / (span_n - 1).to_double() } else { 0.0 }
-    let yc = 0.5 * (1.0 - u) * y_mid_l + 0.5 * (1.0 + u) * y_mid_r
-    let dom = clamp_d(1.0 - u * u, 0.0, 1.0)
-    let au = yc - h_up * dom.pow(0.72)
-    let ad = yc + h_dn * dom.pow(0.78)
-    let tb = 0.40 * yt_s0[i] + 0.60 * au
-    let tcap = yc - 0.65 * h_up * dom.pow(0.74)
-    yt_sp0[i] = if tb < tcap { tb } else { tcap }
-    let bb = 0.45 * yb_s0[i] + 0.55 * ad
-    yb_sp0[i] = if bb < ad + 1.2 { bb } else { ad + 1.2 }
+    let mut yt_v = yt_s0[i]
+    let mut yb_v = yb_s0[i]
+    if yb_v < yt_v {
+      let ym = 0.5 * (yt_v + yb_v)
+      yt_v = ym
+      yb_v = ym
+    }
+    yt_sp0[i] = yt_v
+    yb_sp0[i] = yb_v
     i = i + 1
   }
-  let yt_span = gauss_1d_sig(yt_sp0, 1.1)
-  let yb_span = gauss_1d_sig(yb_sp0, 1.1)
+  let yt_span = gauss_1d_sig(yt_sp0, 0.9)
+  let yb_span = gauss_1d_sig(yb_sp0, 0.9)
   yt_span[0] = y_mid_l; yb_span[0] = y_mid_l
   yt_span[span_n - 1] = y_mid_r; yb_span[span_n - 1] = y_mid_r
 
@@ -520,7 +475,7 @@ pub fn build_painted_mouth_layers(
         let m2 = if a > b { a } else { b }
         if m2 > 0.0 { m2 } else { 0.0 }
       }
-      let ek0 = clamp_d(1.0 - dx_e / 2.6, 0.0, 1.0)
+      let ek0 = clamp_d(1.0 - dx_e / 5.5, 0.0, 1.0)
       let ek = ek0 * ek0 * (3.0 - 2.0 * ek0)
       lip_p0[idx] = (lp * ek).to_float()
       xx = xx + 1
@@ -585,7 +540,7 @@ pub fn build_painted_mouth_layers(
         if is_upper {
           let u_loc = ((xs - mid_ox) / half_ow).abs()
           let cr = clamp_d(1.0 - (if u_loc - 0.55 > 0.0 { u_loc - 0.55 } else { 0.0 }) / 0.45, 0.0, 1.0)
-          ye = ye + 0.85 * cr
+          ye = ye + 0.35 * cr
         }
         let dist_out = if is_upper { ye - ys } else { ys - ye }
         let ia0 = clamp_d((dist_out + 0.30) / 1.50, 0.0, 1.0)

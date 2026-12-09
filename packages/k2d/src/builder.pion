@@ -559,7 +559,8 @@ fn build_k2d_character_inner(
     ("L0", json_float_arr(l0_arr)),
     ("C0", json_float_arr(c0_arr)),
   ])
-  let mouth_curves = MouthCurves::{ xa: o_xa, xb: o_xb, u0: u0_arr, l0: l0_arr, c0: c0_arr }
+  let close_w_ratio = clamp_d((m_xb - m_xa).to_double() / o_span.to_double(), 0.92, 1.18)
+  let mouth_curves = MouthCurves::{ xa: o_xa, xb: o_xb, u0: u0_arr, l0: l0_arr, c0: c0_arr, close_w_ratio }
 
   let brow_r_up = get_up_or("右眉")
   let brow_l_up = get_up_or("左眉")

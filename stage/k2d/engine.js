@@ -1,5 +1,5 @@
 import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.18';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.19';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.20';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.18';
 import { setupKeyShapes } from './keyshape_k2d.js';
 

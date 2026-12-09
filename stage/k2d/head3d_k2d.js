@@ -395,7 +395,14 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   const tmpEar = [0, 0];
   function earDeform(x, y, out) {
     if (isTrue3D) {
-      project3DPoint(x, y, -0.22 * R0 * tune.depth, out);
+      const sgn = x < HX ? -1 : 1;
+      const Rf = (sgn < 0 && SKIN.RL ? SKIN.RL(y) : sgn > 0 && SKIN.RR ? SKIN.RR(y) : SKIN.R(y)) + EDGE_BAND;
+      const xe = HX + sgn * Rf;
+      // Couple ear/earring Z to the local cheek silhouette depth so turning to expose that side never
+      // tears open a gap against the jawline, while turning away smoothly tucks it behind the cheek.
+      const tuck = sstep(0, 0.35, sgn * pose.sinY);
+      const zEar = faceDepth3D(xe, y) - 0.14 * R0 * tune.depth * tuck;
+      project3DPoint(x, y, zEar, out);
       headPose(out);
       return;
     }
