@@ -9,7 +9,7 @@
     "voiceZh": true,
     "voiceEn": true,
     "k2d": "./r1999_malachite_nb3.k2d",
-    "k2dHash": "dcdc14b017"
+    "k2dHash": "a82d72f6ee"
   },
   {
     "id": "guofeng_qinglan_nb3",
@@ -23,7 +23,7 @@
     "gender": "male",
     "mouthMood": "stoic",
     "k2d": "./guofeng_qinglan_nb3.k2d",
-    "k2dHash": "1e4a0bea7b"
+    "k2dHash": "d2592177ff"
   },
   {
     "id": "r1999_malachite",

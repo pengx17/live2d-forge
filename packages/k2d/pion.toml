@@ -5,6 +5,7 @@ version = "0.1.0"
 [dependencies]
 codec = { path = "../codec" }
 cv = { path = "../cv" }
+psd_pipeline = { path = "../psd_pipeline" }
 json = { workspace = true }
 crypto = { workspace = true }
 webp = { workspace = true }

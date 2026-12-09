@@ -1,6 +1,7 @@
 import "codec"
 import "cv"
 import "json"
+import "psd_pipeline"
 
 fn strip_nb3_suffix(s : String) -> String {
   if s.ends_with("_nb3") && s.length() > 4 {
@@ -734,6 +735,45 @@ fn find_orig_portrait_nb3(
   (comp, "psd_composite")
 }
 
+fn find_open_mouth_guide_nb3(
+  world : World,
+  root : String,
+  char_name : String,
+  w : Int,
+  h : Int,
+) -> Option[codec::Image] {
+  let base_name = strip_nb3_suffix(char_name)
+  let cands = [
+    root + "/assets/guides/" + char_name + "_open_mouth.jpg",
+    root + "/assets/guides/" + char_name + "_open_mouth.png",
+    root + "/assets/guides/" + base_name + "_open_mouth.jpg",
+    root + "/assets/guides/" + base_name + "_open_mouth.png",
+    root + "/work/" + char_name + "/open_mouth.png",
+    root + "/work/" + char_name + "/open_mouth.jpg",
+    root + "/work/" + base_name + "/open_mouth.png",
+    root + "/work/" + base_name + "/open_mouth.jpg",
+  ]
+  let mut i = 0
+  while i < cands.length() {
+    let p = cands[i]
+    if fs_exists(world, p) {
+      match codec::read_image(world, p) {
+        Ok(im) => {
+          let sized = if im.width != w || im.height != h {
+            cv::resize_lanczos(im, w, h)
+          } else {
+            im
+          }
+          return Some(sized)
+        }
+        Err(_) => ()
+      }
+    }
+    i = i + 1
+  }
+  None
+}
+
 pub fn build_k2d_nb3_inner(
   world : World,
   root : String,
@@ -1036,26 +1076,120 @@ pub fn build_k2d_nb3_inner(
     ("RR", json_float_arr(rr_sm)),
   ])
 
-  let mut closed_up = get_up_or("mouth_closed")
-  let ma_cc = cv::connected_components(cv::Mask::from_alpha_gt(closed_up, 24))
-  if ma_cc.comps.length() > 1 {
-    let mut best_id = ma_cc.comps[0].label
-    let mut best_sc = -1.0
-    let denom = if 0.35 * r0 > 1.0 { 0.35 * r0 } else { 1.0 }
-    let mut ci = 0
-    while ci < ma_cc.comps.length() {
-      let c = ma_cc.comps[ci]
-      if c.area >= 18 {
-        let dx_c = (c.cx - hx).abs() / denom
-        let sc = c.area.to_double() / (1.0 + dx_c * dx_c)
-        if sc > best_sc { best_sc = sc; best_id = c.label }
-      }
-      ci = ci + 1
+  let rot_mouth = fn(im : codec::Image) -> codec::Image {
+    if up_deg.abs() >= 1.0e-4 {
+      cv::rotate_premul(im, piv_x, piv_y, up_deg)
+    } else {
+      im
     }
-    let keep_m = cv::Mask::new(w, h)
-    let mut p = 0
-    while p < w * h { if ma_cc.labels[p] == best_id { keep_m.data[p] = b'\x01' }; p = p + 1 }
-    closed_up = mask_rgba(closed_up, cv::dilate_rect(keep_m, 7, 7))
+  }
+  let up_mouth_layer = fn(im : codec::Image, mw : Int, mh : Int) -> codec::Image {
+    if im.width == w && im.height == h {
+      return im
+    }
+    let out = codec::Image::new(w, h)
+    match im.bbox_alpha(1) {
+      Some((bx0, by0, bx1, by1)) => {
+        let sx0 = if bx0 - 4 < 0 { 0 } else { bx0 - 4 }
+        let sy0 = if by0 - 4 < 0 { 0 } else { by0 - 4 }
+        let sx1 = if bx1 + 4 > mw { mw } else { bx1 + 4 }
+        let sy1 = if by1 + 4 > mh { mh } else { by1 + 4 }
+        let sub = im.crop(sx0, sy0, sx1, sy1)
+        let dx0 = (sx0 * w) / mw
+        let dy0 = (sy0 * h) / mh
+        let dx1 = (sx1 * w + mw - 1) / mw
+        let dy1 = (sy1 * h + mh - 1) / mh
+        let dw = if dx1 - dx0 > 1 { dx1 - dx0 } else { 1 }
+        let dh = if dy1 - dy0 > 1 { dy1 - dy0 } else { 1 }
+        let bled = cv::bleed_rgba(sub, 15)
+        let rgb_up = cv::resize_bilinear_rgba(bled, dw, dh)
+        let a_src = FixedArray::make(sub.width * sub.height, b'\x00')
+        let mut q = 0
+        while q < sub.width * sub.height {
+          a_src[q] = sub.data[q * 4 + 3]
+          q = q + 1
+        }
+        let a_up = cv::resize_bilinear_u8_plane(a_src, sub.width, sub.height, dw, dh)
+        q = 0
+        while q < dw * dh {
+          let av = a_up[q].to_int()
+          let sp = q * 4
+          if av < 4 {
+            rgb_up.data[sp] = b'\x00'; rgb_up.data[sp + 1] = b'\x00'; rgb_up.data[sp + 2] = b'\x00'; rgb_up.data[sp + 3] = b'\x00'
+          } else {
+            rgb_up.data[sp + 3] = a_up[q]
+          }
+          q = q + 1
+        }
+        out.blit_at(rgb_up, dx0, dy0)
+      }
+      None => ()
+    }
+    out
+  }
+  let mut used_painted_mouth = false
+  let mut painted_cav = codec::Image::new(w, h)
+  let mut painted_llip = codec::Image::new(w, h)
+  let mut painted_ulip = codec::Image::new(w, h)
+  let mut closed_up = get_up_or("mouth_closed")
+  match (find_open_mouth_guide_nb3(world, root, char_name, w, h), raw_layers.get("face_complete"), raw_layers.get("mouth_closed")) {
+    (Some(open_guide), Some(face_raw), Some(mouth_raw)) => {
+      // build_painted_mouth_layers uses 1024-reference pixel heuristics (matching stage45 before 2x pack).
+      let (mw, mh) = if w > 1280 { (w / 2, h / 2) } else { (w, h) }
+      let o_m = if mw != w { cv::resize_lanczos(orig_raw, mw, mh) } else { orig_raw }
+      let f_m = if mw != w { cv::resize_lanczos(face_raw, mw, mh) } else { face_raw }
+      let m_m = if mw != w { cv::resize_lanczos(mouth_raw, mw, mh) } else { mouth_raw }
+      let g_m = if mw != w { cv::resize_lanczos(open_guide, mw, mh) } else { open_guide }
+      match psd_pipeline::build_painted_mouth_layers(world, o_m, f_m, m_m, g_m) {
+        Ok(ml) => {
+          match (ml.get("口腔"), ml.get("下唇"), ml.get("上唇")) {
+            (Some(c_im), Some(l_im), Some(u_im)) => {
+              let c_rot = rot_mouth(up_mouth_layer(c_im, mw, mh))
+              if cv::Mask::from_alpha_gt(c_rot, 48).count() >= 40 {
+                painted_cav = c_rot
+                painted_llip = rot_mouth(up_mouth_layer(l_im, mw, mh))
+                painted_ulip = rot_mouth(up_mouth_layer(u_im, mw, mh))
+                match ml.get("閉口") {
+                  Some(cl_im) => {
+                    let cl_rot = rot_mouth(up_mouth_layer(cl_im, mw, mh))
+                    if cv::Mask::from_alpha_gt(cl_rot, 24).count() >= 16 {
+                      closed_up = cl_rot
+                    }
+                  }
+                  None => ()
+                }
+                used_painted_mouth = true
+              }
+            }
+            _ => ()
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    _ => ()
+  }
+  if !used_painted_mouth {
+    let ma_cc = cv::connected_components(cv::Mask::from_alpha_gt(closed_up, 24))
+    if ma_cc.comps.length() > 1 {
+      let mut best_id = ma_cc.comps[0].label
+      let mut best_sc = -1.0
+      let denom = if 0.35 * r0 > 1.0 { 0.35 * r0 } else { 1.0 }
+      let mut ci = 0
+      while ci < ma_cc.comps.length() {
+        let c = ma_cc.comps[ci]
+        if c.area >= 18 {
+          let dx_c = (c.cx - hx).abs() / denom
+          let sc = c.area.to_double() / (1.0 + dx_c * dx_c)
+          if sc > best_sc { best_sc = sc; best_id = c.label }
+        }
+        ci = ci + 1
+      }
+      let keep_m = cv::Mask::new(w, h)
+      let mut p = 0
+      while p < w * h { if ma_cc.labels[p] == best_id { keep_m.data[p] = b'\x01' }; p = p + 1 }
+      closed_up = mask_rgba(closed_up, cv::dilate_rect(keep_m, 7, 7))
+    }
   }
   let ma = cv::Mask::from_alpha_gt(closed_up, 24)
   let (m_xa, m_y0, m_xb_ex, m_y1_ex) = match ma.bbox() {
@@ -1089,9 +1223,11 @@ pub fn build_k2d_nb3_inner(
     ("Y", json_float_arr(m_y_arr)),
   ])
 
-  // Always derive open-mouth layers harmonized to the character's own skin & closed-mouth ink tone
-  // (avoids NB3 inventing garish saturated lipstick stickers that clash with muted watercolor art styles).
-  let (cav_init, llip_init, ulip_init) = synth_open_mouth_from_closed(face_up, closed_up, m_xa, m_xb, m_mean_y)
+  let (cav_init, llip_init, ulip_init) = if used_painted_mouth {
+    (painted_cav, painted_llip, painted_ulip)
+  } else {
+    synth_open_mouth_from_closed(face_up, closed_up, m_xa, m_xb, m_mean_y)
+  }
   let mut cav_up = cav_init
   let mut llip_up = llip_init
   let mut ulip_up = ulip_init
