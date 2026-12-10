@@ -1,6 +1,6 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.35';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.22';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.29';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.36';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.36';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.36';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
@@ -603,7 +603,15 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
     const lash = c.lash, xm = (c.xa + c.xb) / 2, xh = Math.max(1, (c.xb - c.xa) / 2);
     e.lineDy = (x) => {
-      if (bc || !lash) { const j = clamp(Math.round(x - e.xa), 0, n - 1); return e.Ut[j] - e.U[j]; }
+      if (bc || !lash) {
+        const xf = clamp(x - e.xa, 0, n - 1);
+        const j = Math.round(xf);
+        const d0 = e.Ut[j] - e.U[j];
+        const edgeW = 1 - sstep(0, Math.min(12, n * 0.22), Math.min(xf, n - 1 - xf));
+        if (edgeW <= 0.001) return d0;
+        const jIn = xf < n * 0.5 ? Math.min(n - 1, Math.round(n * 0.18)) : Math.max(0, Math.round(n * 0.82));
+        return lerp(d0, (e.Ut[jIn] - e.U[jIn]) * 0.45 + d0 * 0.55, edgeW);
+      }
       const i = clamp(Math.round(x - lash.xa), 0, lash.Y.length - 1);
       return (closedY(clamp((x - xm) / xh, -1.45, 1.45), e.smile) - lash.Y[i]) * (1 - e.open);
     };
@@ -1374,7 +1382,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (path === '頭/ピン留め') {
       return model.pinAttach === 'skin'
         ? { cell: Math.max(12, Math.round(30 * S)), deform: (x, y, out) => { surfMap(SKIN, x, y, out); headPose(out); } }
-        : { cell: Math.max(12, Math.round(28 * S)), deform: (x, y, out) => { surfMap(SHELL.clumpFront, x, y, out); headPose(out); } };
+        : { cell: Math.max(12, Math.round(28 * S)), deform: (x, y, out) => { surfMap(SHELL.accessory || SHELL.clumpFront, x, y, out); headPose(out); } };
     }
     if (path === '頭/帽子') return hairPart(L, 'bangs', SHELL.hat, L.y, L.h, HAT_SWAY);
     if (path.startsWith('表情差分')) {

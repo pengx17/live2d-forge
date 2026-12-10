@@ -139,6 +139,12 @@
     #live-drawer { top: 64px; left: 8px; right: 8px; width: auto; max-height: calc(100dvh - 150px); overflow-y: auto; -webkit-overflow-scrolling: touch; }
     #subtitle { bottom: 84px; padding: 8px 14px; }
   }
+  @media (max-width: 520px) {
+    header.topbar { flex-direction: column; align-items: stretch; gap: 5px; }
+    #char-tabs { width: 100%; }
+    header.topbar > .pill-group:last-child { align-self: flex-end; }
+    header.topbar button.btn, header.topbar a.btn-back-wf { min-height: 30px; padding: 4px 9px; font-size: 11.5px; }
+  }
   #error {
     position: absolute; top: 64px; left: 50%; transform: translateX(-50%); z-index: 20;
     background: rgba(160, 28, 42, 0.92); color: #fff; padding: 8px 14px; border-radius: 10px;

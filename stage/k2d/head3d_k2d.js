@@ -158,6 +158,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     bun: shell(1.26, -0.25, 1),
     clumpFront: { R: () => 1.587 * R0, Zc: (y) => lerp(0.55, 0.90, sstep(y40, y620, y)) * R0, Z0: zero, band: 0, k: 1, bulge: () => 0.08 },
     clumpBack: { R: () => 1.686 * R0, Zc: (y) => lerp(backZ[0], backZ[1], sstep(y40, y620, y)) * R0, Z0: zero, band: 0, k: 1, bulge: () => 0.08 },
+    accessory: { R: () => 1.62 * R0, Zc: (y) => lerp(0.70, 1.05, sstep(y40, y620, y)) * R0, Z0: zero, band: 0, k: 1, bulge: () => 0.08 },
     hat: HD
       ? {
           R: () => 2.38 * R0,
@@ -182,8 +183,8 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
 
   const isTrue3D = model.head3dMode === 'true3d';
   const yMid3D = eyeMidY + 0.08 * FACE_H;
-  const fLens = 11.0 * R0;
-  const zMaxFace = 0.56 * R0;
+  const fLens = 8.8 * R0;
+  const zMaxFace = 0.62 * R0;
   const tmp3D = [0, 0, 0];
 
   function faceDepth3D(x, y) {
@@ -213,22 +214,61 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   function surfMap(Sh, x, y, out) {
     if (isTrue3D) {
       let z0;
+      let px = x;
+      let py = y;
       if (Sh === SKIN || Sh === SHADE) {
         z0 = faceDepth3D(x, y);
       } else if (Sh === SHELL.clumpBack || Sh === SHELL.back1 || Sh === SHELL.back2 || Sh === SHELL.cap || Sh === SHELL.bun) {
         const dx = x - HX;
         const u = clamp(dx / (1.85 * R0), -1, 1);
-        z0 = -0.24 * R0 * tune.depth * (0.45 + 0.55 * Math.cos(Math.PI * 0.5 * u));
+        const skullW = 1 - sstep(CHIN_Y - 0.14 * FACE_H, CHIN_Y + 0.48 * FACE_H, y);
+        const crownW = 1 - sstep(FACE_TOP - 0.18 * FACE_H, eyeMidY, y);
+        const zSkull = -0.44 * R0 * tune.depth * (0.42 + 0.58 * Math.cos(Math.PI * 0.5 * u));
+        const zDrape = -0.24 * R0 * tune.depth * (0.45 + 0.55 * Math.cos(Math.PI * 0.5 * u));
+        z0 = lerp(zDrape, zSkull, skullW);
+        if (pose.down > 0.001 && crownW > 0.001) {
+          const dLift = crownW * pose.down * tune.depth;
+          py -= 0.075 * R0 * dLift;
+          px = HX + dx * (1 + 0.024 * dLift);
+        }
       } else {
         const dx = x - HX;
+        const absDx = Math.abs(dx);
         const fz = faceDepth3D(x, y);
-        const u = clamp(dx / (1.65 * R0), -1, 1);
-        const v = clamp((y - yMid3D) / Math.max(1, 0.75 * FACE_H), -1, 1);
-        const outerZ = (0.08 + 0.34 * Math.cos(Math.PI * 0.5 * u) * (0.45 + 0.55 * Math.cos(Math.PI * 0.5 * v))) * R0 * tune.depth;
-        const innerW = 1 - sstep(0.75 * R0, 1.35 * R0, Math.abs(dx));
-        z0 = lerp(outerZ, fz + 0.045 * R0 * tune.depth, innerW);
+        const u = clamp(dx / (1.68 * R0), -1, 1);
+        const v = clamp((y - yMid3D) / Math.max(1, 0.78 * FACE_H), -1, 1);
+        const headVertW = 1 - sstep(CHIN_Y - 0.04 * FACE_H, CHIN_Y + 0.56 * FACE_H, y);
+        const bangsReliefW = sstep(FACE_TOP - 0.16 * FACE_H, eyeMidY, y);
+        const topCrownW = 1 - sstep(FACE_TOP - 0.22 * FACE_H, FACE_TOP + 0.22 * FACE_H, y);
+        const outerZHead = (0.10 + 0.34 * Math.cos(Math.PI * 0.5 * u) * (0.45 + 0.55 * Math.cos(Math.PI * 0.5 * v))) * R0 * tune.depth;
+        const outerZDrape = (0.16 + 0.18 * Math.cos(Math.PI * 0.5 * u)) * R0 * tune.depth;
+        const outerZ = lerp(outerZDrape, outerZHead, headVertW);
+        const innerW = 1 - sstep(0.72 * R0, 1.34 * R0, absDx);
+        const frontFaceZ = fz + lerp(-0.18, 0.13, bangsReliefW) * R0 * tune.depth;
+        z0 = lerp(outerZ, frontFaceZ, innerW);
+        const sideFrac = sstep(0.48 * R0, 1.12 * R0, absDx);
+        let farAmt = 0;
+        if (sideFrac > 0.001 && Math.abs(pose.sinY) > 1e-4) {
+          const prod = (dx * pose.sinY) / Math.max(R0, 1);
+          if (prod > 0) {
+            farAmt = clamp(prod, 0, 1) * sideFrac * headVertW;
+            px -= Math.sign(dx) * 0.095 * R0 * farAmt;
+            z0 -= 0.12 * R0 * tune.depth * farAmt;
+          } else {
+            const nearAmt = clamp(-prod, 0, 1) * sideFrac;
+            z0 += 0.10 * R0 * tune.depth * nearAmt * lerp(0.55, 1.0, headVertW);
+          }
+        }
+        if (Sh === SHELL.accessory) {
+          z0 += 0.068 * R0 * tune.depth * (1 - 0.85 * farAmt);
+        }
+        if (pose.down > 0.001 && topCrownW > 0.001) {
+          const dLift = topCrownW * pose.down * tune.depth;
+          py -= 0.065 * R0 * dLift;
+          z0 -= 0.24 * R0 * dLift;
+        }
       }
-      project3DPoint(x, y, z0, out);
+      project3DPoint(px, py, z0, out);
       return;
     }
     const dx = x - HX;
@@ -312,7 +352,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       const eps = 6 * S;
       const sampleZ = (x, y) => {
         const base = faceDepth3D(x, y);
-        const extra = opt && opt.isNose ? 0.14 * R0 * tune.depth : 0.03 * R0 * tune.depth * clamp(zRel - 0.65, -0.2, 0.35);
+        const extra = opt && opt.isNose ? 0.18 * R0 * tune.depth : 0.03 * R0 * tune.depth * clamp(zRel - 0.65, -0.2, 0.35);
         return base + extra;
       };
       g.update = () => {
@@ -404,11 +444,20 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       const sgn = x < HX ? -1 : 1;
       const Rf = (sgn < 0 && SKIN.RL ? SKIN.RL(y) : sgn > 0 && SKIN.RR ? SKIN.RR(y) : SKIN.R(y)) + EDGE_BAND;
       const xe = HX + sgn * Rf;
-      // Couple ear/earring Z to the local cheek silhouette depth so turning to expose that side never
-      // tears open a gap against the jawline, while turning away smoothly tucks it behind the cheek.
-      const tuck = sstep(0, 0.35, sgn * pose.sinY);
-      const zEar = faceDepth3D(xe, y) - 0.14 * R0 * tune.depth * tuck;
-      project3DPoint(x, y, zEar, out);
+      // Keep ear root locked flush to local cheek silhouette depth so turning never opens a seam gap;
+      // taper occlusion tuck and profile exposure outward across the pinna.
+      const pinnaT = clamp((Math.abs(x - HX) - Rf) / Math.max(24 * S, 0.42 * R0), 0, 1);
+      const tuck = sstep(0, 0.34, sgn * pose.sinY);
+      const expose = sstep(0, 0.34, -sgn * pose.sinY);
+      let px = x;
+      if (tuck > 0.001 && pinnaT > 0.001) {
+        px = lerp(x, xe + (x - xe) * 0.62, tuck * pinnaT);
+      } else if (expose > 0.001 && pinnaT > 0.001) {
+        px = x + sgn * 0.055 * R0 * expose * pinnaT;
+      }
+      const pitchBack = 0.10 * R0 * tune.depth * Math.abs(pose.sinP) * (0.35 + 0.65 * pinnaT);
+      const zEar = faceDepth3D(xe, y) - (0.16 * tuck + 0.22 * tuck * pinnaT + 0.08 * expose * pinnaT) * R0 * tune.depth - pitchBack;
+      project3DPoint(px, y, zEar, out);
       headPose(out);
       return;
     }
@@ -489,7 +538,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const mapSkin = (x, y, o) => surfMap(SKIN, x, y, o);
     const mapFeat = (x, y, zMul, o, isNose = false) => {
       if (isTrue3D) {
-        const z = faceDepth3D(x, y) + (isNose ? 0.14 * R0 * tune.depth : 0.02 * R0 * tune.depth);
+        const z = faceDepth3D(x, y) + (isNose ? 0.18 * R0 * tune.depth : 0.02 * R0 * tune.depth);
         project3DPoint(x, y, z, o);
       } else {
         rotMap(x, y, zMul * R0 * tune.depth, o);
@@ -545,10 +594,10 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const eyeWMinRatio = Math.min(eyeRW, eyeLW);
     const eyeWMaxRatio = Math.max(eyeRW, eyeLW);
     const eyeMarginOk = isTrue3D
-      ? (curMarginL >= Math.max(restMarginL * 0.62, 0.045 * R0)
-        && curMarginR >= Math.max(restMarginR * 0.62, 0.045 * R0)
-        && eyeWMinRatio >= 0.80
-        && eyeWMaxRatio <= 1.115)
+      ? (curMarginL >= Math.max(restMarginL * 0.56, 0.040 * R0)
+        && curMarginR >= Math.max(restMarginR * 0.56, 0.040 * R0)
+        && eyeWMinRatio >= 0.76
+        && eyeWMaxRatio <= 1.15)
       : ((irisR[0] - pA[0]) >= 0.14 * R0
         && (pB[0] - irisL[0]) >= 0.14 * R0
         && eyeWMinRatio >= 0.52);
@@ -602,9 +651,9 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     );
     const restChinPos = (CHIN_X - (HX - rlJaw)) / Math.max(1, restJawW);
     const curChinPos = (pChin[0] - pJawL[0]) / Math.max(1, curJawW);
-    const chinAlignOk = !isTrue3D || (chinSkewDeg <= 4.2 && Math.abs(curChinPos - restChinPos) <= 0.065 && mouthMarginOk);
-    const chinOk = (curChinDrop / restChinDrop) >= (isTrue3D ? 0.66 : 0.45)
-      && aspectRatio >= 0.84 && aspectRatio <= (isTrue3D ? 1.12 : 1.22)
+    const chinAlignOk = !isTrue3D || (chinSkewDeg <= 5.2 && Math.abs(curChinPos - restChinPos) <= 0.080 && mouthMarginOk);
+    const chinOk = (curChinDrop / restChinDrop) >= (isTrue3D ? 0.60 : 0.45)
+      && aspectRatio >= 0.82 && aspectRatio <= (isTrue3D ? 1.16 : 1.22)
       && chinAlignOk;
 
     // Projected midline-to-cheek symmetry: catches over-turning a 3/4 portrait's narrow side automatically.
@@ -645,19 +694,20 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     }
     // Rotation-invariant singular-value bounds (maxSigma catches cheek inflation/texture stretch on 3/4 narrow side;
     // minSigma & minJac catch compression/folding; kappa guards interior shear).
-    const minJacLim = isTrue3D ? 0.66 : 0.34;
-    const maxKappaLim = isTrue3D ? 1.32 : 1.95;
+    const minJacLim = isTrue3D ? 0.62 : 0.34;
+    const maxKappaLim = isTrue3D ? 1.38 : 1.95;
     const jacOk = isTrue3D
-      ? (minJac >= minJacLim && maxKappa <= maxKappaLim && maxSigma <= 1.155 && minSigma >= 0.77)
+      ? (minJac >= minJacLim && maxKappa <= maxKappaLim && maxSigma <= 1.19 && minSigma >= 0.72)
       : (minJac >= minJacLim && maxKappa <= maxKappaLim);
 
     const baseYawEst = Math.atan2(rlEye - rrEye, rlEye + rrEye) / DEG * 1.45;
     const dYaw = yaw / DEG;
     const effYaw = baseYawEst + dYaw;
     const effPitch = pitch / DEG;
+    const pitchBudget = effPitch < 0 ? 19.5 : 13.5;
     const budgetOk = !isTrue3D || (
-      Math.hypot(effYaw / 24.0, effPitch / 12.5) <= 1.0
-      && Math.hypot(dYaw / 11.0, effPitch / 10.5) <= 1.0
+      Math.hypot(effYaw / 26.5, effPitch / pitchBudget) <= 1.0
+      && Math.hypot(dYaw / 17.5, effPitch / pitchBudget) <= 1.0
     );
 
     Object.assign(pose, saved);
@@ -843,7 +893,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   }
 
   return {
-    HX, PY, FACE_TOP, FACE_H, CHIN_Y, R0, S, PIV, BODY_BOTTOM, EDGE_BAND, TILT_Y0,
+    HX, PY, FACE_TOP, FACE_H, CHIN_Y, R0, S, PIV, BODY_BOTTOM, EDGE_BAND, TILT_Y0, isTrue3D,
     FIT_Z, MOUTH_ROUND, EYE_XZ, MOUTH_LEAD_FIT, fy,
     SKIN, SHADE, SHELL, pose, body,
     surfMap, pitchY, rotMap, headPose, bodyT, dressHemT, makeGroup, earDeform, hairPose, clumpPose, updateHeadPose,

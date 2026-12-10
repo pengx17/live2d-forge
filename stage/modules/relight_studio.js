@@ -99,14 +99,19 @@ function injectStyles() {
   s.id = 'cinema-mood-css';
   s.textContent = `
     #cinema-bar {
-      position: absolute; bottom: 72px; left: 50%; transform: translateX(-50%);
-      z-index: 18; display: none; align-items: center; gap: 5px;
+      position: relative;
+      z-index: 21; display: none; align-items: center; gap: 5px;
+      max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none;
       padding: 5px 8px; border-radius: 999px;
-      background: rgba(15, 13, 20, 0.82);
-      border: 1px solid rgba(255, 224, 194, 0.22);
+      background: rgba(15, 13, 20, 0.86);
+      border: 1px solid rgba(255, 224, 194, 0.24);
       backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.46);
       pointer-events: auto; white-space: nowrap;
+    }
+    #cinema-bar::-webkit-scrollbar { display: none; }
+    #cinema-bar.floating {
+      position: absolute; bottom: 72px; left: 50%; transform: translateX(-50%);
     }
     #cinema-bar.open { display: flex; }
     body.embed-mode #cinema-bar { display: none !important; }
@@ -136,8 +141,6 @@ function injectStyles() {
       color: #fff;
     }
     @media (max-width: 720px) {
-      #cinema-bar { bottom: 76px; max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none; }
-      #cinema-bar::-webkit-scrollbar { display: none; }
       #cinema-bar button { padding: 5px 9px; font-size: 11.5px; }
     }
   `;
@@ -167,7 +170,14 @@ export function mountRelightStudio(opts) {
 
   const bar = document.createElement('div');
   bar.id = 'cinema-bar';
-  stageWrap.appendChild(bar);
+  const dockEl = document.querySelector('footer.dock');
+  const dockBar = dockEl ? dockEl.querySelector('.dock-bar') : null;
+  if (dockEl && dockBar) {
+    dockEl.insertBefore(bar, dockBar);
+  } else {
+    bar.classList.add('floating');
+    stageWrap.appendChild(bar);
+  }
 
   const liveCfg = {
     enabled: false,

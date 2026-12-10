@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js';
+import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.0.35';
 
 export const FIXED_DT = 1 / 240;
 
@@ -19,24 +19,28 @@ export function puruXY(dt, out) {
 }
 
 export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, user, q = new URLSearchParams()) {
-  const { HX, R0, S, TILT_Y0, SKIN, SHELL, pose, body, surfMap, pitchY, headPose, bodyT, clumpPose, hairPose } = head;
+  const { HX, R0, S, CHIN_Y, FACE_H, TILT_Y0, isTrue3D, SKIN, SHELL, pose, body, surfMap, pitchY, headPose, bodyT, clumpPose, hairPose } = head;
 
-  // Weighty silk-curtain multi-clump profiles (zeta ~ 0.36-0.44) for fluid sweeping hair waves without stiff stick whipping.
   const SWAY = {
-    bangs: { k: 210, c: 13.0, gain: 0.50, grav: 0.10, z: 1.0, turn: 0.90, drag: 0.32 },
-    side: { k: 108, c: 8.6, gain: 0.78, grav: 0.24, z: 0.75, turn: 1.20, drag: 0.65 },
-    back: { k: 72, c: 7.0, gain: 0.92, grav: 0.30, z: -0.8, turn: 1.28, drag: 0.76 },
-    tail: { k: 56, c: 5.8, gain: 1.08, grav: 0.38, z: -0.9, turn: 1.35, drag: 0.85 },
-    ahoge: { k: 150, c: 6.2, gain: 1.30, grav: 0.14, z: 0.5, turn: 1.10, drag: 0.55 },
-    ribbon: { k: 120, c: 9.2, gain: 0.72, grav: 0.22, z: -0.6, turn: 1.05, drag: 0.55 },
+    bangs: { k: 215, c: 13.0, gain: 0.54, grav: 0.10, z: 1.0, turn: 0.92, drag: 0.34 },
+    side: { k: 132, c: 9.2, gain: 0.88, grav: 0.25, z: 0.75, turn: 1.24, drag: 0.68 },
+    back: { k: 116, c: 8.4, gain: 1.02, grav: 0.32, z: -0.82, turn: 1.32, drag: 0.78 },
+    tail: { k: 96, c: 7.4, gain: 1.15, grav: 0.38, z: -0.90, turn: 1.38, drag: 0.86 },
+    ahoge: { k: 155, c: 6.4, gain: 1.32, grav: 0.14, z: 0.5, turn: 1.10, drag: 0.55 },
+    ribbon: { k: 124, c: 9.2, gain: 0.74, grav: 0.22, z: -0.6, turn: 1.05, drag: 0.55 },
   };
   const CLUMP_SWAY = {
-    bangs: { k: 210, c: 12.5, gain: 0.52, grav: 0.09, z: 0.90, turn: 0.92, drag: 0.32, seed: 1.1, tipK: 0.78, tipC: 0.72, tipMul: 1.18 },
-    side: { k: 118, c: 8.8, gain: 0.78, grav: 0.22, z: 0.72, turn: 1.18, drag: 0.62, seed: 2.7, tipK: 0.72, tipC: 0.68, tipMul: 1.24 },
-    back: { k: 82, c: 7.4, gain: 0.88, grav: 0.28, z: -0.80, turn: 1.25, drag: 0.72, seed: 4.3, tipK: 0.68, tipC: 0.66, tipMul: 1.28 },
+    bangs: { k: 215, c: 12.6, gain: 0.56, grav: 0.10, z: 0.90, turn: 0.95, drag: 0.34, seed: 1.1 },
+    side: { k: 132, c: 9.2, gain: 0.90, grav: 0.24, z: 0.72, turn: 1.24, drag: 0.66, seed: 2.7 },
+    back: { k: 116, c: 8.4, gain: 1.02, grav: 0.30, z: -0.82, turn: 1.32, drag: 0.76, seed: 4.3 },
   };
   for (const k in SWAY) {
-    Object.assign(SWAY[k], { phi: 0, w: 0, phi2: 0, w2: 0, by: 0, wy: 0, seed: 1.7 + Object.keys(SWAY).indexOf(k) * 1.9, yv: 0, ys: 0, lenScale: 1 });
+    Object.assign(SWAY[k], {
+      phi: 0, w: 0, phi2: 0, w2: 0,
+      q1: 0, w1: 0, q2: 0, w2c: 0, q3: 0, w3: 0,
+      by: 0, wy: 0, by2: 0, wy2: 0, yv: 0, ys: 0,
+      seed: 1.7 + Object.keys(SWAY).indexOf(k) * 1.9, lenScale: 1, lenPx: 760 * S, longW: 0.5,
+    });
   }
 
   const SWAY_INST = [];
@@ -47,11 +51,17 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
   function swayInst(grp, clump = false, lenPx = 0, groupId = null) {
     const g = (clump && CLUMP_SWAY[grp]) || SWAY[grp];
     const i = SWAY_INST.length;
-    const refLen = (grp === 'bangs' ? 420 : grp === 'side' ? 760 : 960) * S;
-    const lenScale = lenPx > 1 ? clamp(Math.sqrt(refLen / lenPx), 0.72, 1.26) : 1;
+    const faceRef = Math.max(FACE_H, 100);
+    const refFace = grp === 'bangs' ? 0.95 : grp === 'side' ? 1.45 : 2.15;
+    const effLen = lenPx > 1 ? lenPx : refFace * faceRef;
+    const lenFace = effLen / faceRef;
+    const lenScale = clamp(Math.sqrt(refFace / Math.max(0.35, lenFace)), 0.62, 1.28);
+    const longW = sstep(0.95, 2.35, lenFace);
     const s = {
-      g, grp, clump, lenScale, groupId,
-      phi: 0, w: 0, phi2: 0, w2: 0, by: 0, wy: 0, yv: 0, ys: 0,
+      g, grp, clump, lenScale, lenPx: effLen, lenFace, longW, groupId,
+      phi: 0, w: 0, phi2: 0, w2: 0,
+      q1: 0, w1: 0, q2: 0, w2c: 0, q3: 0, w3: 0,
+      by: 0, wy: 0, by2: 0, wy2: 0, yv: 0, ys: 0,
       vk: Math.sin(i * 2.4 + 0.5),
       vc: Math.sin(i * 4.1 + 1.1),
       vg: Math.sin(i * 1.3 + 2.0),
@@ -177,13 +187,14 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const follow = 1 - Math.exp(-h * 38);
     const amt = swayGain / 1.5;
 
+    let blinkKick = 0;
     for (const key of ['R', 'L']) {
       const e = eyes[key];
       if (!e) continue;
       const j = e.jig, late = key === 'L';
       const op = Math.min(e.open, 1);
       if (op < 0.4 * eyeRest) j.armed = true;
-      else if (j.armed && op >= 0.94 * eyeRest) { j.armed = false; j.t0 = ts + (late ? 0.026 : 0); }
+      else if (j.armed && op >= 0.94 * eyeRest) { j.armed = false; j.t0 = ts + (late ? 0.026 : 0); blinkKick = 1; }
       if (forcedPuru !== null) {
         puruXY(forcedPuru, puruTmp);
         j.px = puruTmp[0]; j.py = puruTmp[1]; j.sh = 0;
@@ -266,8 +277,8 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
 
     const oneSway = (s, g, K, C, G, seed) => {
       if (forcedSway !== null) {
-        s.phi = s.phi2 = forcedSway;
-        s.by = q.has('swayBy') ? +q.get('swayBy') : 0;
+        s.phi = s.q1 = s.q2 = s.q3 = s.phi2 = forcedSway;
+        s.by = s.by2 = q.has('swayBy') ? +q.get('swayBy') : 0;
         return;
       }
       const refR0 = R0 * invS;
@@ -275,41 +286,59 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const dyv = yv - s.yv;
       s.yv = yv;
       s.ys += (yv - s.ys) * (1 - Math.exp(-h * 12));
-      const flow = clamp(s.ys * 0.00022 * g.drag * swayGain / 1.5, -0.18, 0.18);
-      // Travelling breath-coupled breeze wave + vertical tip float (idle loop: calm head, living silky hair wave!)
+      const flow = clamp(s.ys * 0.00024 * g.drag * swayGain / 1.5, -0.20, 0.20);
       // Strictly gated by breezeOn (windX/windY != 0) so breeze=false physics-law tests keep zero residual energy.
       const breezeOn = idle ? clamp(Math.hypot(windX, windY) / 2.2, 0, 1) : 0;
       const d2 = g.drag * g.drag;
       const idleWave = breezeOn * d2 * user.sway * (
-        0.044 * Math.sin(ts * 2.20 + seed * 0.55) +
-        0.022 * Math.sin(ts * 1.36 + seed * 1.15 + 0.8)
+        0.048 * Math.sin(ts * 2.15 + seed * 0.55) +
+        0.026 * Math.sin(ts * 1.28 + seed * 1.15 + 0.8)
       );
-      const rest = -roll * g.grav - flow + windX * 0.011 * g.drag * user.sway + idleWave + 0.006 * Math.sin(simTimeMs * 0.0011 + seed) * (idle ? 1 : 0);
+      const rest = -roll * g.grav - flow + windX * 0.011 * g.drag * user.sway + idleWave + 0.006 * Math.sin(simTimeMs * 0.0011 + seed) * breezeOn;
       const byRest = breezeOn * d2 * user.sway * (
-        -windY * 0.0045 + 0.024 * Math.sin(ts * 2.20 + seed * 0.50 - 0.65)
+        -windY * 0.0048 + 0.026 * Math.sin(ts * 2.15 + seed * 0.50 - 0.65)
       );
 
-      // Soft-limit violent mouse-drag velocity spikes so fast flicks produce silky sweeps rather than rubber-stick whips.
       const impX = 4200 * Math.tanh((dv + dyv) / 4200);
       const impY = 3600 * Math.tanh(dvy / 3600);
-      s.w -= (impX * G * swayGain) / 960;
-      s.wy -= (impY * G * swayGain) / 1500;
+      s.w -= (impX * G * swayGain) / 880;
+      s.wy -= (impY * G * swayGain) / 1380;
+      if (blinkKick && breezeOn > 0.01 && (s.grp === 'bangs' || s.grp === 'side')) {
+        s.wy += 0.14 * breezeOn * user.sway;
+      }
 
+      const lw = s.longW ?? 0.5;
       s.w += (-K * (s.phi - rest) - C * s.w) * h;
       s.phi += s.w * h;
-      if (s.clump) {
-        const tK = g.tipK || 0.70, tC = g.tipC || 0.66, tM = g.tipMul || 1.24;
-        s.w2 += (-K * tK * (s.phi2 - s.phi * tM) - C * tC * s.w2) * h;
-      } else {
-        s.w2 += (-K * 0.58 * (s.phi2 - s.phi * 1.42) - C * 0.54 * s.w2) * h;
-      }
-      s.phi2 += s.w2 * h;
-      s.wy += (-K * 1.25 * (s.by - byRest) - C * 0.56 * s.wy) * h;
+
+      const k1 = K * lerp(0.96, 0.88, lw), c1 = C * lerp(0.92, 0.80, lw), m1 = lerp(1.05, 1.12, lw);
+      const k2 = K * lerp(0.86, 0.68, lw), c2 = C * lerp(0.80, 0.64, lw), m2 = lerp(1.04, 1.10, lw);
+      const k3 = K * lerp(0.76, 0.52, lw), c3 = C * lerp(0.70, 0.52, lw), m3 = lerp(1.03, 1.08, lw);
+
+      const wv1 = breezeOn * d2 * user.sway * 0.020 * Math.sin(ts * 2.15 + seed * 0.55 - 0.75);
+      const wv2 = breezeOn * d2 * user.sway * 0.026 * Math.sin(ts * 2.15 + seed * 0.55 - 1.50);
+      const wv3 = breezeOn * d2 * user.sway * 0.032 * Math.sin(ts * 2.15 + seed * 0.55 - 2.25);
+
+      s.w1 += (-k1 * (s.q1 - (s.phi * m1 + wv1)) - c1 * s.w1) * h;
+      s.q1 += s.w1 * h;
+      s.w2c += (-k2 * (s.q2 - (s.q1 * m2 + wv2)) - c2 * s.w2c) * h;
+      s.q2 += s.w2c * h;
+      s.w3 += (-k3 * (s.q3 - (s.q2 * m3 + wv3)) - c3 * s.w3) * h;
+      s.q3 += s.w3 * h;
+
+      s.wy += (-K * 1.15 * (s.by - byRest) - C * 0.54 * s.wy) * h;
       s.by += s.wy * h;
+      s.wy2 += (-K * 0.76 * (s.by2 - s.by * 1.15) - C * 0.44 * s.wy2) * h;
+      s.by2 += s.wy2 * h;
 
       s.phi = clamp(s.phi, -0.34, 0.34);
-      s.phi2 = clamp(s.phi2, -0.48, 0.48);
-      s.by = clamp(s.by, -0.10, 0.10);
+      s.q1 = clamp(s.q1, -0.44, 0.44);
+      s.q2 = clamp(s.q2, -0.54, 0.54);
+      s.q3 = clamp(s.q3, -0.62, 0.62);
+      s.phi2 = s.q3;
+      s.w2 = s.w3;
+      s.by = clamp(s.by, -0.12, 0.12);
+      s.by2 = clamp(s.by2, -0.15, 0.15);
     };
 
     for (const key in SWAY) {
@@ -320,25 +349,48 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const dampScale = clamp(1 / Math.sqrt(Math.max(0.5, inertia)), 0.78, 1.3);
     for (const s of SWAY_INST) {
       const g = s.g, v = s.field ? sv * 0.35 : sv * 0.65;
-      const K = g.k * s.lenScale * (1 + 0.08 * s.vk * v);
-      const C = g.c * dampScale * (1 + 0.07 * s.vc * v);
-      const G = g.gain * (1 + 0.08 * s.vg * v);
+      const longSide = s.grp === 'side' ? s.longW : 0;
+      const baseK = lerp(g.k, 114, longSide * 0.75);
+      const baseC = lerp(g.c, 8.0, longSide * 0.75);
+      const baseG = lerp(g.gain, 1.04, longSide * 0.75);
+      const K = baseK * s.lenScale * (1 + 0.09 * s.vk * v);
+      const C = baseC * dampScale * (1 + 0.08 * s.vc * v);
+      const G = baseG * (1 + 0.09 * s.vg * v);
       oneSway(s, g, K, C, G, g.seed + s.ds * sv);
     }
-    // Strong elastic cohesion among neighboring ribbons keeps hair flowing as one silky curtain rather than separate sticks.
-    const coh = {};
+    // Length-similarity-weighted, root-strong / tip-light cohesion: prevents continuous mesh tearing
+    // while letting long side braids and fine wisps keep distinct natural period and phase lag.
+    const byGrp = {};
     for (const s of SWAY_INST) {
       if (!s.groupId) continue;
-      const e = coh[s.groupId] || (coh[s.groupId] = { n: 0, phi: 0, phi2: 0, by: 0 });
-      e.n++; e.phi += s.phi; e.phi2 += s.phi2; e.by += s.by;
+      (byGrp[s.groupId] || (byGrp[s.groupId] = [])).push(s);
     }
-    const cohPull = 1 - Math.exp(-h * 34);
-    for (const s of SWAY_INST) {
-      const e = s.groupId && coh[s.groupId];
-      if (!e || e.n < 2) continue;
-      s.phi += (e.phi / e.n - s.phi) * cohPull * 0.88;
-      s.phi2 += (e.phi2 / e.n - s.phi2) * cohPull * 0.82;
-      s.by += (e.by / e.n - s.by) * cohPull * 0.80;
+    const p0 = 1 - Math.exp(-h * 18);
+    const p1 = 1 - Math.exp(-h * 11);
+    const p2 = 1 - Math.exp(-h * 6);
+    const p3 = 1 - Math.exp(-h * 3.5);
+    for (const grpKey in byGrp) {
+      const arr = byGrp[grpKey];
+      const n = arr.length;
+      if (n < 2) continue;
+      for (let i = 0; i < n; i++) {
+        const si = arr[i];
+        let sw = 0, m0 = 0, m1 = 0, m2 = 0, m3 = 0, mby = 0;
+        for (let j = 0; j < n; j++) {
+          const sj = arr[j];
+          const relL = (si.lenPx - sj.lenPx) / Math.max(1, 0.35 * Math.max(si.lenPx, sj.lenPx));
+          const w = Math.exp(-relL * relL);
+          sw += w;
+          m0 += w * sj.phi; m1 += w * sj.q1; m2 += w * sj.q2; m3 += w * sj.q3; mby += w * sj.by;
+        }
+        const inv = 1 / sw;
+        si.phi += (m0 * inv - si.phi) * p0 * 0.72;
+        si.q1 += (m1 * inv - si.q1) * p1 * 0.46;
+        si.q2 += (m2 * inv - si.q2) * p2 * 0.26;
+        si.q3 += (m3 * inv - si.q3) * p3 * 0.14;
+        si.phi2 = si.q3;
+        si.by += (mby * inv - si.by) * p1 * 0.48;
+      }
     }
   }
 
@@ -393,21 +445,48 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const grp = SWAY[st.g] ? st.g : 'bangs';
     const s = st.shared ? SWAY[grp] : swayInst(grp, true, len, st.groupId || null);
     const u = clamp((tx - HX) / (1.15 * R0), -1, 1);
-    const t0 = back ? 0.07 : 0.18;
+    const longW = s.longW ?? sstep(0.95, 2.35, len / Math.max(FACE_H, 100));
+    const t0 = back ? 0.07 : lerp(0.18, 0.10, longW);
     const ph = SWAY_INST.length * 1.3;
     const span = len * 1.35, stepLen = span / CL_N;
-    const AMAX = st.g === 'bangs' ? 0.20 : st.g === 'side' ? 0.30 : 0.35;
-    const IN_MAX = 0.09;
+    const AMAX_BASE = st.g === 'bangs' ? 0.24 : st.g === 'side' ? lerp(0.32, 0.46, longW) : lerp(0.36, 0.48, longW);
+    const IN_MAX = 0.095;
     const sgIn = st.g === 'side' ? (u < 0 ? -1 : 1) : 0;
     const tab = new Float32Array((CL_N + 1) * 5);
-    const ttP1 = new Float32Array(CL_N + 1);
-    const ttP2 = new Float32Array(CL_N + 1);
+    const bW0 = new Float32Array(CL_N + 1);
+    const bW1 = new Float32Array(CL_N + 1);
+    const bW2 = new Float32Array(CL_N + 1);
+    const bW3 = new Float32Array(CL_N + 1);
     const ttSq = new Float32Array(CL_N + 1);
+    const faceGuard = new Float32Array(CL_N + 1);
+    const aMaxArr = new Float32Array(CL_N + 1);
+    // Clamped-root uniform cubic B-spline over [0, 0, 0, q0, q1, q2, q3, q3, q3] guarantees a(0)=a'(0)=0 and C2 S-curves.
     for (let i = 1; i <= CL_N; i++) {
-      const tt = clamp((i * stepLen / len - t0) / (1 - t0), 0, 1.3);
-      ttP1[i] = Math.pow(tt, 1.55);
-      ttP2[i] = 0.68 * Math.pow(tt, 2.35);
+      const arc = i * stepLen;
+      const tt = clamp((arc / len - t0) / (1 - t0), 0, 1.25);
+      const sp = clamp(tt, 0, 1.12) * 5.0;
+      const seg = Math.min(5, sp | 0);
+      const f = sp - seg;
+      const omf = 1 - f;
+      const bs = [
+        (omf * omf * omf) / 6,
+        (3 * f * f * f - 6 * f * f + 4) / 6,
+        (-3 * f * f * f + 3 * f * f + 3 * f + 1) / 6,
+        (f * f * f) / 6,
+      ];
+      let w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+      for (let k = 0; k < 4; k++) {
+        const ci = seg + k;
+        if (ci === 3) w0 += bs[k];
+        else if (ci === 4) w1 += bs[k];
+        else if (ci === 5) w2 += bs[k];
+        else if (ci >= 6) w3 += bs[k];
+      }
+      bW0[i] = w0; bW1[i] = w1; bW2[i] = w2; bW3[i] = w3;
       ttSq[i] = tt * tt;
+      const sampleY = ry + uy * arc;
+      faceGuard[i] = sgIn ? (1 - sstep(CHIN_Y + 0.06 * FACE_H, CHIN_Y + 0.42 * FACE_H, sampleY)) : 0;
+      aMaxArr[i] = lerp(AMAX_BASE * 0.72, AMAX_BASE, sstep(0.15, 0.75, tt));
     }
     const nCap = Math.max(1, 110 * S);
     let lastTipDeg = 0;
@@ -415,20 +494,28 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const update = (frameT, idle) => {
       const f = tune.fluff;
       const sp = forcedSway !== null ? 1 + swaySpread * (s.vk || 0) : 1;
-      const lag = 0.018 * u * (1 + 0.35 * f);
+      const lag = 0.016 * u * (1 + 0.35 * f);
       const wind = forcedSway !== null ? 0 : f * (idle ? 1 : 0.35) * 0.008 * Math.sin(frameT * 0.00125 + u * 2.2 + ph);
-      const phi = (s.phi - s.w * lag) * sp + wind;
-      const phi2 = (s.phi2 - s.w2 * lag * 1.35) * sp + wind * 1.35;
-      const by = s.by * u * 1.15;
+      const q0 = (s.phi - s.w * lag) * sp + wind;
+      const q1 = (s.q1 - s.w1 * lag * 1.15) * sp + wind * 1.15;
+      const q2 = (s.q2 - s.w2c * lag * 1.30) * sp + wind * 1.30;
+      const q3 = (s.q3 - s.w3 * lag * 1.45) * sp + wind * 1.45;
+      const bloom = s.by2 * u * 1.05;
+      const vStretch = clamp(s.by * 0.24, -0.042, 0.042);
       let X = 0, Y = 0, a0 = 0;
       tab[0] = 0; tab[1] = 0; tab[2] = 0; tab[3] = 1; tab[4] = 0;
       for (let i = 1; i <= CL_N; i++) {
-        let a = HAIR_BEND * (phi * ttP1[i] + phi2 * ttP2[i] + by * ttSq[i]);
-        a = AMAX * Math.tanh(a / AMAX);
-        if (sgIn && a * sgIn < 0) a = -sgIn * IN_MAX * Math.tanh(-a * sgIn / IN_MAX);
+        let a = HAIR_BEND * (bW0[i] * q0 + bW1[i] * q1 + bW2[i] * q2 + bW3[i] * q3 + bloom * ttSq[i]);
+        const amax = aMaxArr[i];
+        a = amax * Math.tanh(a / amax);
+        if (sgIn && faceGuard[i] > 0.001 && a * sgIn < 0) {
+          const clamped = -sgIn * IN_MAX * Math.tanh(-a * sgIn / IN_MAX);
+          a = lerp(a, clamped, faceGuard[i]);
+        }
         const am = (a + a0) * 0.5;
-        X += Math.cos(am) * stepLen;
-        Y += Math.sin(am) * stepLen;
+        const ds = stepLen * (1 + vStretch * Math.min(ttSq[i], 1));
+        X += Math.cos(am) * ds;
+        Y += Math.sin(am) * ds;
         a0 = a;
         const j = i * 5;
         tab[j] = X; tab[j + 1] = Y; tab[j + 2] = a; tab[j + 3] = Math.cos(a); tab[j + 4] = Math.sin(a);
@@ -460,7 +547,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const Sh = back ? SHELL.clumpBack : SHELL.clumpFront;
     const wcx = L.x + L.w / 2 - HX;
     const wz = -0.5 * R0 * Math.sqrt(Math.max(0, 1 - (wcx / (1.75 * R0)) ** 2));
-    const wrap = back && !k.shared ? HAIR_WRAP : 0;
+    const wrap = back && !k.shared && !isTrue3D ? HAIR_WRAP : 0;
     const tmpD = [0, 0];
 
     if (k.field && Array.isArray(k.strands) && k.strands.length) {
@@ -564,7 +651,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           for (let vi = 0; vi < nv; vi++) {
             const x = rest[vi * 2], y = rest[vi * 2 + 1];
             const base = vi * M;
-            let dx0 = 0, dy0 = 0, avgPhi = 0, avgPhi2 = 0, avgW = 0;
+            let dx0 = 0, dy0 = 0, avgPhi = 0, avgQ1 = 0, avgQ2 = 0, avgPhi2 = 0, avgW = 0;
             for (let i = 0; i < M; i++) {
               const w = vW[base + i];
               const st = strands[i];
@@ -583,6 +670,8 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
               }
               if (useFlow) {
                 avgPhi += w * st.s.phi;
+                avgQ1 += w * st.s.q1;
+                avgQ2 += w * st.s.q2;
                 avgPhi2 += w * st.s.phi2;
                 avgW += w * st.s.w;
               }
@@ -600,13 +689,14 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
                   dx0 += (sgnN * mag * fnx - dx0) * blendN;
                   dy0 += (sgnN * mag * fny - dy0) * blendN;
                 }
-                const curlDrive = clamp((avgPhi2 * 0.95 + avgW * 0.038) * fkap, -0.55, 0.55) * rootFade * HAIR_FLOW;
+                const curlDrive = clamp((avgPhi2 * 0.90 + avgW * 0.036) * fkap, -0.55, 0.55) * rootFade * HAIR_FLOW;
                 if (Math.abs(curlDrive) > 1e-4) {
                   const absC = Math.abs(curlDrive);
-                  dx0 += ftx * curlDrive * 44 * S + fnx * absC * 16 * S * vFlow[fb + 5];
-                  dy0 += fty * curlDrive * 44 * S + fny * absC * 12 * S;
+                  dx0 += ftx * curlDrive * 42 * S + fnx * absC * 15 * S * vFlow[fb + 5];
+                  dy0 += fty * curlDrive * 42 * S + fny * absC * 11 * S;
                 }
-                const rip = Math.sin(vFlow[fb + 4] - avgPhi * 4.2) * fkap * (avgPhi2 - avgPhi * 0.85) * 34 * S * rootFade * HAIR_FLOW;
+                const waveFlex = clamp((avgQ2 - avgPhi) * 0.75 + (avgPhi2 - avgQ1) * 0.55, -0.65, 0.65);
+                const rip = Math.sin(vFlow[fb + 4] - avgPhi * 4.2) * fkap * waveFlex * 28 * S * rootFade * HAIR_FLOW;
                 dx0 += fnx * rip;
                 dy0 += fny * rip * 0.55;
               }
@@ -628,7 +718,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             stamp = stF.time;
             for (let i = 0; i < strands.length; i++) strands[i].update(stF.time, stF.idle);
           }
-          let sumW = 0, accX = 0, accY = 0, accPhi = 0, accPhi2 = 0, accW = 0;
+          let sumW = 0, accX = 0, accY = 0, accPhi = 0, accQ1 = 0, accQ2 = 0, accPhi2 = 0, accW = 0;
           for (let i = 0; i < strands.length; i++) {
             const st = strands[i];
             const fracY = clamp((y - st.ry) / Math.max(1, st.ty - st.ry), 0, 1);
@@ -641,6 +731,8 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             accX += w * tmpD[0];
             accY += w * tmpD[1];
             accPhi += w * st.s.phi;
+            accQ1 += w * st.s.q1;
+            accQ2 += w * st.s.q2;
             accPhi2 += w * st.s.phi2;
             accW += w * st.s.w;
           }
@@ -653,9 +745,10 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
               const ftx = tmpF[0], fty = tmpF[1], fkap = tmpF[2];
               const fnx = -fty, fny = ftx;
               const avgPhi = accPhi / sumW;
+              const avgQ1 = accQ1 / sumW;
+              const avgQ2 = accQ2 / sumW;
               const avgPhi2 = accPhi2 / sumW;
               const avgW = accW / sumW;
-              // 1. Flow-aligned lateral sweep: redirect 36% of horizontal rod push along real brushstroke normal.
               const mag = Math.hypot(dx0, dy0);
               if (mag > 0.05) {
                 const dotN = dx0 * fnx + dy0 * fny;
@@ -664,16 +757,15 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
                 dx0 = lerp(dx0, sgnN * mag * fnx, blendN);
                 dy0 = lerp(dy0, sgnN * mag * fny, blendN);
               }
-              // 2. Curvature-coupled curl breathing: S-wave ringlets uncoil along tangent on whip & recoil on return.
-              const curlDrive = clamp((avgPhi2 * 0.95 + avgW * 0.038) * fkap, -0.55, 0.55) * rootFade * HAIR_FLOW;
+              const curlDrive = clamp((avgPhi2 * 0.90 + avgW * 0.036) * fkap, -0.55, 0.55) * rootFade * HAIR_FLOW;
               if (Math.abs(curlDrive) > 1e-4) {
                 const sideS = x < HX ? -1 : 1;
-                dx0 += ftx * curlDrive * 44 * S + fnx * Math.abs(curlDrive) * 16 * S * sideS;
-                dy0 += fty * curlDrive * 44 * S + fny * Math.abs(curlDrive) * 12 * S;
+                dx0 += ftx * curlDrive * 42 * S + fnx * Math.abs(curlDrive) * 15 * S * sideS;
+                dy0 += fty * curlDrive * 42 * S + fny * Math.abs(curlDrive) * 11 * S;
               }
-              // 3. Traveling S-wave ripple along painted lock curvature.
               const arcP = ((y - topRootY) / Math.max(90 * S, avgLen * 0.45)) * Math.PI;
-              const rip = Math.sin(arcP - avgPhi * 4.2) * fkap * (avgPhi2 - avgPhi * 0.85) * 34 * S * rootFade * HAIR_FLOW;
+              const waveFlex = clamp((avgQ2 - avgPhi) * 0.75 + (avgPhi2 - avgQ1) * 0.55, -0.65, 0.65);
+              const rip = Math.sin(arcP - avgPhi * 4.2) * fkap * waveFlex * 28 * S * rootFade * HAIR_FLOW;
               dx0 += fnx * rip;
               dy0 += fny * rip * 0.55;
             }
@@ -872,10 +964,10 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     pendingKickX = pendingKickY = 0;
     for (const k in SWAY) {
       const s = SWAY[k];
-      s.phi = s.w = s.phi2 = s.w2 = s.by = s.wy = s.yv = s.ys = 0;
+      s.phi = s.w = s.phi2 = s.w2 = s.q1 = s.w1 = s.q2 = s.w2c = s.q3 = s.w3 = s.by = s.wy = s.by2 = s.wy2 = s.yv = s.ys = 0;
     }
     for (const s of SWAY_INST) {
-      s.phi = s.w = s.phi2 = s.w2 = s.by = s.wy = s.yv = s.ys = 0;
+      s.phi = s.w = s.phi2 = s.w2 = s.q1 = s.w1 = s.q2 = s.w2c = s.q3 = s.w3 = s.by = s.wy = s.by2 = s.wy2 = s.yv = s.ys = 0;
       s.maxPeakDeg = 0;
     }
     for (const s of PHYS) {
