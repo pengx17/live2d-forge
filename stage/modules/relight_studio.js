@@ -60,22 +60,22 @@ const MOODS = {
   },
   moon: {
     bgMode: 'darkCool',
-    skyAmb: [0.085, 0.112, 0.195],
-    gndAmb: [0.055, 0.066, 0.118],
-    aoStrength: 0.66,
-    sssStrength: 0.68,
-    keyDir: [0.84, 0.46, 0.26],
-    keyCol: [0.72, 0.82, 1.00],
+    skyAmb: [0.082, 0.104, 0.172],
+    gndAmb: [0.052, 0.062, 0.108],
+    aoStrength: 0.62,
+    sssStrength: 0.66,
+    keyDir: [0.88, 0.40, 0.18],
+    keyCol: [0.74, 0.83, 0.98],
     keyWrap: 0.14,
-    selfShadowStrength: 0.70,
-    rimDir: [0.38, 0.94, -0.56],
-    rimStrength: 0.78,
-    rimCol: [0.78, 0.88, 1.0],
+    selfShadowStrength: 0.68,
+    rimDir: [0.68, 0.72, -0.52],
+    rimStrength: 0.74,
+    rimCol: [0.80, 0.89, 1.0],
     rimPower: 2.5,
-    rayStrength: 0.96,
-    rayShadow: 0.80,
+    rayStrength: 0.92,
+    rayShadow: 0.72,
     metalGain: 1.40,
-    hairGain: 0.58,
+    hairGain: 0.55,
     bgExposure: 0.72,
     lanternColor: [1.18, 0.72, 0.32],
     flicker: 0.0,
@@ -213,20 +213,10 @@ export function mountRelightStudio(opts) {
         ];
         liveCfg.rimDir = m.rimDir;
       } else {
+        // Keep physical sun/moon rock-steady so character normals rotate smoothly through fixed light without temporal ripples
         liveCfg.keyCol = m.keyCol;
-        const pScale = lanternOn ? 0.0 : 1.0;
-        const driftX = 0.035 * Math.sin(timeSec * 0.55) - (viewX - 0.5) * 0.24 * pScale;
-        const driftY = 0.022 * Math.cos(timeSec * 0.42) + (viewY - 0.45) * 0.14 * pScale;
-        liveCfg.rimDir = [
-          Math.max(-0.92, Math.min(0.92, m.rimDir[0] + driftX)),
-          Math.max(-0.90, Math.min(0.95, m.rimDir[1] + driftY)),
-          m.rimDir[2],
-        ];
-        liveCfg.keyDir = [
-          m.keyDir[0] + driftX * 0.45,
-          m.keyDir[1] + driftY * 0.35,
-          m.keyDir[2],
-        ];
+        liveCfg.rimDir = m.rimDir;
+        liveCfg.keyDir = m.keyDir;
       }
       const targetFade = lanternOn ? (ptrInside ? 1.0 : 0.85) : 0.0;
       lanternFade += (targetFade - lanternFade) * (1 - Math.exp(-step * 8.0));

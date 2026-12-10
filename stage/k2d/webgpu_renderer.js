@@ -319,28 +319,29 @@ fn decodeNorm(gn: vec4f) -> vec3f {
   return select(vec3f(0.0, 0.0, 1.0), nDec / nl, nl > 0.05);
 }
 
+// Smooth geometric multi-scale soft-area shadow (weighted average, NOT max-step):
+// Eliminates 8px step-skipping ripple waves while keeping silky soft 3D shadows under bangs, chin, and arms.
 fn marchSelfShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32) -> f32 {
-  let stepUV = vec2f(L3.x / max(0.5, aspect), -L3.y) * 0.0058;
-  let zStep = max(L3.z, 0.16) * 0.0115;
-  var occ = 0.0;
-  for (var s: i32 = 1; s <= 10; s = s + 1) {
-    let fi = f32(s);
-    let p = uv + stepUV * fi;
-    if (p.x < 0.002 || p.x > 0.998 || p.y < 0.002 || p.y > 0.998) {
-      break;
-    }
-    let gd = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
-    if (gd.a > 0.45) {
-      let dHit = gd.r / gd.a;
-      let rayD = D + zStep * fi;
-      let dz = dHit - rayD;
-      if (dz > 0.042 && dz < 0.25) {
-        let hitW = smoothstep(0.042, 0.105, dz) * smoothstep(0.25, 0.14, dz) * (1.0 - fi / 13.0);
-        occ = max(occ, hitW);
+  let dirUV = vec2f(L3.x / max(0.5, aspect), -L3.y);
+  let zSlope = max(L3.z, 0.18) * 1.45;
+  let dists = array<f32, 6>(0.0045, 0.0095, 0.0165, 0.0255, 0.0370, 0.0520);
+  let wts   = array<f32, 6>(0.24,   0.22,   0.19,   0.15,   0.12,   0.08);
+  var occSum = 0.0;
+  for (var s: i32 = 0; s < 6; s = s + 1) {
+    let d = dists[s];
+    let p = uv + dirUV * d;
+    if (p.x >= 0.002 && p.x <= 0.998 && p.y >= 0.002 && p.y <= 0.998) {
+      let gd = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
+      if (gd.a > 0.45) {
+        let dHit = gd.r / gd.a;
+        let rayD = D + zSlope * d;
+        let dz = dHit - rayD;
+        let hitW = smoothstep(0.038, 0.135, dz) * smoothstep(0.30, 0.16, dz);
+        occSum += hitW * wts[s];
       }
     }
   }
-  return 1.0 - clamp(occ, 0.0, 0.82);
+  return 1.0 - clamp(occSum * 1.35, 0.0, 0.72);
 }
 
 @fragment
@@ -381,10 +382,13 @@ fn fs_post(in: POut) -> @location(0) vec4f {
   var bgRgb = vec3f(0.0);
   let bgUV = coverUV(uv, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w);
   let vig = 1.0 - 0.34 * smoothstep(0.32, 0.98, length((uv - vec2f(0.5, 0.45)) * vec2f(aspect * 0.72, 1.0)));
-  let sunUV = vec2f(0.5 + clamp(r.rimDir.x, -1.0, 1.0) * 0.38, 0.5 - clamp(r.rimDir.y, -1.0, 1.0) * 0.38);
-  let toPix = uv - sunUV;
-  let distToSun = length(toPix * vec2f(aspect, 1.0));
   let lanOn = r.lanternPos.w > 0.005;
+
+  // Far-field sun/moon direction in screen UV space (parallel-diagonal cinema rays from outside the frame,
+  // never a radial point bulb exploding inside the room!)
+  let rayOrigin = select(vec2f(-0.34, -0.36), vec2f(1.36, -0.42), bgMode >= 2.5);
+  let toLightUV = rayOrigin - uv;
+  let lightDirUV = toLightUV / max(0.001, length(toLightUV));
 
   if (bgMode > 0.5 && bgMode < 1.5) {
     let rawBg = textureSampleLevel(uBgTex, rSampler, bgUV, 0.0).rgb;
@@ -395,11 +399,11 @@ fn fs_post(in: POut) -> @location(0) vec4f {
     bgRgb = mix(vec3f(0.24, 0.125, 0.068), vec3f(0.018, 0.015, 0.026), smoothstep(0.04, 0.88, dGlow));
     bgRgb = screenBlend(bgRgb, vec3f(1.0, 0.62, 0.24) * exp(-dGlow * 6.5) * 0.26);
   } else if (bgMode >= 2.5) {
-    let skyCloud = fbm3(vec2f(uv.x * aspect * 2.2 - tSec * 0.024, uv.y * 3.1 + 1.4));
-    bgRgb = mix(vec3f(0.045, 0.074, 0.150), vec3f(0.010, 0.016, 0.038), smoothstep(0.08, 1.05, distToSun));
-    let moonCorona = exp(-distToSun * 6.4) * 0.36 + exp(-distToSun * 2.2) * 0.11;
-    let cloudRim = smoothstep(0.38, 0.78, skyCloud) * exp(-distToSun * 1.45) * 0.16;
-    bgRgb = screenBlend(bgRgb, vec3f(0.72, 0.86, 1.0) * (moonCorona + cloudRim));
+    let skyGrad = smoothstep(0.0, 1.25, length((uv - vec2f(0.92, 0.06)) * vec2f(aspect * 0.65, 1.0)));
+    let skyCloud = fbm3(vec2f(uv.x * aspect * 1.8 - tSec * 0.018, uv.y * 2.6 + 1.4));
+    bgRgb = mix(vec3f(0.072, 0.102, 0.182), vec3f(0.016, 0.023, 0.048), skyGrad);
+    let cloudMist = smoothstep(0.36, 0.78, skyCloud) * (1.0 - skyGrad * 0.65) * 0.12;
+    bgRgb = screenBlend(bgRgb, vec3f(0.76, 0.86, 1.0) * cloudMist);
   }
 
   let rayStr = r.volCfg.x;
@@ -407,68 +411,84 @@ fn fs_post(in: POut) -> @location(0) vec4f {
   let rimColor = r.rimCol.rgb;
   let L_rim = normalize(r.rimDir.xyz);
 
+  // Far-field parallel-diagonal volumetric scattering:
+  // In Golden mode, marches up-left along the true window sunlight angle and scatters ONLY from bright window glass panes,
+  // softly attenuated by the character's live silhouette (zero backwards spokes, zero hard black cutout triangle!).
+  // In Moon mode, softly streams high-altitude cloud-break moonlight down-left across the velvet sky.
   var volBeam = 0.0;
   var volShadow = 0.0;
   var volWrap = 0.0;
   if (rayStr > 0.005 || rayShad > 0.005) {
-    let dir2 = toPix / max(0.0005, length(toPix));
-    let perp = vec2f(-dir2.y / max(0.5, aspect), dir2.x);
-    let aperture = select(0.012, 0.015, bgMode > 0.5 && bgMode < 1.5);
-    let offs = array<f32, 3>(-1.0, 0.0, 1.0);
-    let wts = array<f32, 3>(0.26, 0.48, 0.26);
-    var transSum = 0.0;
-    var wrapSum = 0.0;
-
-    for (var ri: i32 = 0; ri < 3; ri = ri + 1) {
-      let src = sunUV + perp * (offs[ri] * aperture);
-      let rayVec = uv - src;
-      let stepLen = length(rayVec * vec2f(aspect, 1.0)) / 44.0;
-      let sigma = 28.0 * stepLen;
-      let sigmaWrap = 6.5 * stepLen;
-      var od = 0.0;
-      var odWrap = 0.0;
-      for (var s: i32 = 0; s < 44; s = s + 1) {
-        let t = (f32(s) + dither) / 44.0;
-        let p = src + rayVec * (0.03 + 0.94 * t);
-        if (p.x >= 0.0 && p.x <= 1.0 && p.y >= 0.0 && p.y <= 1.0) {
-          let rawA = textureSampleLevel(uSceneColor, rSampler, p, 0.0).a;
-          let occ = smoothstep(0.24, 0.86, rawA);
-          od += occ * sigma;
-          odWrap += occ * sigmaWrap;
-        }
-      }
-      transSum += wts[ri] * exp(-od);
-      wrapSum += wts[ri] * exp(-odWrap);
-    }
-
-    var winMod = 1.0;
+    let perp = vec2f(-lightDirUV.y / max(0.5, aspect), lightDirUV.x);
     if (bgMode > 0.5 && bgMode < 1.5) {
-      let pW1 = clamp(sunUV + dir2 * 0.055, vec2f(0.01), vec2f(0.99));
-      let pW2 = clamp(sunUV + dir2 * 0.125, vec2f(0.01), vec2f(0.99));
-      let pW3 = clamp(sunUV + dir2 * 0.205, vec2f(0.01), vec2f(0.99));
-      let b1 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW1, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
-      let b2 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW2, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
-      let b3 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW3, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
-      winMod = mix(0.42, 1.24, smoothstep(0.24, 0.78, b1 * 0.40 + b2 * 0.40 + b3 * 0.20));
-    } else if (bgMode >= 2.5) {
-      let c1 = fbm3(vec2f((sunUV.x + dir2.x * 0.13) * aspect * 7.2 - tSec * 0.04, (sunUV.y + dir2.y * 0.13) * 7.6));
-      let c2 = fbm3(vec2f((sunUV.x + dir2.x * 0.24) * aspect * 5.2 - tSec * 0.03, (sunUV.y + dir2.y * 0.24) * 5.8 + 4.1));
-      let cloudBreak = 1.0 - smoothstep(0.30, 0.72, c1 * 0.58 + c2 * 0.42);
-      winMod = mix(1.0, mix(0.18, 1.42, cloudBreak), smoothstep(0.02, 0.16, distToSun));
-    }
+      let stepLen = 0.021;
+      var scatter = 0.0;
+      var od = 0.0;
+      var odSoft = 0.0;
+      var decay = 1.0;
+      var wNorm = 0.0;
+      for (var s: i32 = 1; s <= 32; s = s + 1) {
+        let fi = f32(s) - 0.5 + (dither - 0.5) * 0.85;
+        let p = uv + lightDirUV * (stepLen * fi);
+        if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) {
+          break;
+        }
+        // Soft wide window-aperture occlusion (2-tap lateral average gives natural feathered penumbra, never a harsh stencil)
+        let aC = textureSampleLevel(uSceneColor, rSampler, p, 0.0).a;
+        let aL = textureSampleLevel(uSceneColor, rSampler, clamp(p - perp * 0.018, vec2f(0.0), vec2f(1.0)), 0.0).a;
+        let aR = textureSampleLevel(uSceneColor, rSampler, clamp(p + perp * 0.018, vec2f(0.0), vec2f(1.0)), 0.0).a;
+        let occ = smoothstep(0.20, 0.85, aC * 0.50 + (aL + aR) * 0.25);
+        od += occ * 0.19;
+        odSoft += occ * 0.085;
 
-    let farFade = smoothstep(1.68, 0.16, distToSun);
-    let nearTame = mix(0.14, 1.0, smoothstep(0.03, 0.24, distToSun));
-    let coneShape = exp(-distToSun * 0.44) * farFade;
-    volBeam = transSum * winMod * coneShape * nearTame;
-    volShadow = (1.0 - transSum) * farFade * smoothstep(0.10, 0.30, distToSun);
-    volWrap = wrapSum * winMod * exp(-distToSun * 0.52) * farFade;
+        let pBgUV = coverUV(p, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w);
+        let bl = dot(textureSampleLevel(uBgTex, rSampler, pBgUV, 0.0).rgb, vec3f(0.299, 0.587, 0.114));
+        let winEmit = smoothstep(0.46, 0.84, bl);
+        scatter += decay * winEmit * exp(-od);
+        wNorm += decay;
+        decay *= 0.965;
+      }
+      let normS = scatter / max(0.001, wNorm);
+      // Soft diagonal reach across the sunlit room (peaks mid-room, fades cleanly into far shadows)
+      let diagReach = smoothstep(1.30, 0.18, uv.x * 0.92 + uv.y * 0.32);
+      volBeam = normS * 1.45 * diagReach;
+      volShadow = (1.0 - exp(-od * 0.65)) * diagReach * smoothstep(0.18, 0.55, uv.x);
+      volWrap = clamp(exp(-odSoft) * diagReach, 0.0, 1.0);
+    } else if (bgMode >= 2.5) {
+      // High-altitude parallel-diagonal moonlight through drifting clouds (soft & ethereal, zero black triangle!)
+      let stepLen = 0.022;
+      var od = 0.0;
+      var odSoft = 0.0;
+      for (var s: i32 = 1; s <= 28; s = s + 1) {
+        let fi = f32(s) - 0.5 + (dither - 0.5) * 0.85;
+        let p = uv + lightDirUV * (stepLen * fi);
+        if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) {
+          break;
+        }
+        let aC = textureSampleLevel(uSceneColor, rSampler, p, 0.0).a;
+        let aL = textureSampleLevel(uSceneColor, rSampler, clamp(p - perp * 0.026, vec2f(0.0), vec2f(1.0)), 0.0).a;
+        let aR = textureSampleLevel(uSceneColor, rSampler, clamp(p + perp * 0.026, vec2f(0.0), vec2f(1.0)), 0.0).a;
+        let occ = smoothstep(0.20, 0.85, aC * 0.44 + (aL + aR) * 0.28);
+        od += occ * 0.14;
+        odSoft += occ * 0.065;
+      }
+      // Project pixel onto perpendicular axis of the parallel moonbeam -> natural soft parallel cloud-break shafts!
+      let shaftCoord = dot(uv * vec2f(aspect, 1.0), vec2f(0.62, 0.78));
+      let cBand1 = fbm3(vec2f(shaftCoord * 3.2 - tSec * 0.028, 1.7));
+      let cBand2 = fbm3(vec2f(shaftCoord * 6.4 - tSec * 0.020, 5.3));
+      let cloudShaft = smoothstep(0.28, 0.74, cBand1 * 0.65 + cBand2 * 0.35);
+      let topFalloff = smoothstep(1.25, -0.05, uv.y * 0.85 + (1.0 - uv.x) * 0.55);
+      let softVis = mix(0.28, 1.0, exp(-od));
+      volBeam = cloudShaft * topFalloff * softVis * 0.62;
+      volShadow = (1.0 - exp(-od * 0.55)) * topFalloff * 0.42;
+      volWrap = clamp(exp(-odSoft) * topFalloff, 0.0, 1.0);
+    }
   }
 
   if (hasBgOpaque) {
     let bgLuma = dot(bgRgb, vec3f(0.299, 0.587, 0.114));
-    bgRgb *= (1.0 - clamp(volShadow * rayShad * 0.62, 0.0, 0.56));
-    let beamGain = volBeam * rayStr * 0.86 * (1.0 - bgLuma * 0.48);
+    bgRgb *= (1.0 - clamp(volShadow * rayShad * 0.46, 0.0, 0.40));
+    let beamGain = volBeam * rayStr * 0.72 * (1.0 - bgLuma * 0.52);
     bgRgb = screenBlend(bgRgb, rimColor * beamGain);
   }
 
@@ -495,29 +515,33 @@ fn fs_post(in: POut) -> @location(0) vec4f {
                        (1.0 - eyeLayer);
     let skinMask = clamp(max(skinLayer, warmBareSkin * select(0.0, 0.92, hasMaps)), 0.0, 1.0);
 
-    // Depth-aware smooth normal for body/neck/face skin (keeps macro 3D form, removes clay noise)
+    // Depth-aware bilateral normal pre-filter on ALL surfaces (tight 3.5px on cloth/hair, wider 8.5px on skin):
+    // Completely removes 8-bit WebP normal quantization ripples while preserving crisp 3D folds & jewelry!
     var N_use = N_sharp;
-    if (hasMaps && skinMask > 0.05) {
-      let nr = vec2f(0.0082 / max(0.5, aspect), 0.0082);
+    if (hasMaps) {
+      let filtPx = mix(0.0036, 0.0088, skinMask);
+      let nr = vec2f(filtPx / max(0.5, aspect), filtPx);
       let nOffs = array<vec2f, 4>(vec2f(nr.x, 0.0), vec2f(-nr.x, 0.0), vec2f(0.0, nr.y), vec2f(0.0, -nr.y));
-      var nSum = N_sharp * 0.28;
-      var wSum = 0.28;
+      let centerW = mix(0.42, 0.24, skinMask);
+      var nSum = N_sharp * centerW;
+      var wSum = centerW;
       for (var k: i32 = 0; k < 4; k = k + 1) {
         let p = clamp(uv + nOffs[k], vec2f(0.001), vec2f(0.999));
         let gnk = textureSampleLevel(uGbufNorm, rSampler, p, 0.0);
         let gdk = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
         if (gnk.a > 0.25 && gdk.a > 0.25) {
           let dk = gdk.r / gdk.a;
-          let dw = smoothstep(0.14, 0.02, abs(dk - D));
+          let dw = smoothstep(0.12, 0.02, abs(dk - D));
           nSum += decodeNorm(gnk) * dw;
           wSum += dw;
         }
       }
       let nSmooth = normalize(nSum / max(0.001, wSum));
-      N_use = normalize(mix(N_sharp, nSmooth, skinMask * 0.78));
+      let blendAmt = mix(0.62, 0.86, skinMask);
+      N_use = normalize(mix(N_sharp, nSmooth, blendAmt));
     }
 
-    // 8-tap screen-space 3D depth AO (grounded creases under bangs, chin, collarbone, cloth folds)
+    // Soft low-frequency 8-tap depth AO (no discrete concentric halo rings)
     var ao = 1.0;
     if (hasMaps && r.skyAmb.w > 0.01) {
       let aoDirs = array<vec2f, 8>(
@@ -526,16 +550,16 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       );
       var aoOcc = 0.0;
       for (var k: i32 = 0; k < 8; k = k + 1) {
-        let rad = select(0.018, 0.009, (k & 1) == 0);
+        let rad = select(0.016, 0.0085, (k & 1) == 0);
         let p = clamp(uv + vec2f(aoDirs[k].x / max(0.5, aspect), aoDirs[k].y) * rad, vec2f(0.001), vec2f(0.999));
         let gdk = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
-        if (gdk.a > 0.40) {
+        if (gdk.a > 0.42) {
           let dz = (gdk.r / gdk.a) - D;
-          aoOcc += smoothstep(0.024, 0.075, dz) * smoothstep(0.24, 0.11, dz);
+          aoOcc += smoothstep(0.032, 0.12, dz) * smoothstep(0.28, 0.14, dz);
         }
       }
-      let aoScale = 1.0 - eyeLayer * 0.80 - faceLayer * 0.35;
-      ao = 1.0 - clamp((aoOcc * 0.125) * r.skyAmb.w * aoScale, 0.0, 0.42);
+      let aoScale = 1.0 - eyeLayer * 0.82 - faceLayer * 0.45;
+      ao = 1.0 - clamp((aoOcc * 0.125) * r.skyAmb.w * aoScale, 0.0, 0.34);
     }
 
     let re = vec2f(0.0028 / max(0.5, aspect), 0.0028);
@@ -634,8 +658,9 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       specLin += mix(baseLin, r.keyCol.rgb, 0.45) * mSpec;
     }
     if (nonSkin > 0.05) {
-      let hairSheen = pow(ndoth, 24.0) * smoothstep(-0.04, 0.46, ndotl) * selfShad * keyAtt * r.matCfg.y * 0.14 * smoothstep(0.16, 0.52, luma);
-      let velvetSheen = pow(1.0 - clamp(N_sharp.z, 0.0, 1.0), 2.6) * smoothstep(-0.18, 0.52, ndotl) * selfShad * keyAtt * 0.13 * smoothstep(0.40, 0.08, luma);
+      let ndothSmooth = max(dot(N_use, H), 0.0);
+      let hairSheen = pow(ndothSmooth, 20.0) * smoothstep(-0.04, 0.48, ndotl) * selfShad * keyAtt * r.matCfg.y * 0.13 * smoothstep(0.16, 0.52, luma);
+      let velvetSheen = pow(1.0 - clamp(N_use.z, 0.0, 1.0), 2.6) * smoothstep(-0.18, 0.52, ndotl) * selfShad * keyAtt * 0.12 * smoothstep(0.40, 0.08, luma);
       specLin += mix(baseLin, r.keyCol.rgb, 0.45) * (hairSheen + velvetSheen) * nonSkin;
     }
     litLin += specLin * lineProtect;
