@@ -79,6 +79,18 @@
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
     box-shadow: 0 10px 28px rgba(0,0,0,0.40);
   }
+  #char-credit {
+    pointer-events: none;
+    max-width: min(560px, calc(100vw - 24px));
+    font-size: 11px; line-height: 1.35; letter-spacing: 0.01em;
+    color: rgba(242, 239, 231, 0.56);
+    text-align: center;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.72);
+    display: none;
+  }
+  #char-credit.on { display: block; }
+  body.bg-paper #char-credit { color: rgba(45, 38, 32, 0.58); text-shadow: none; }
+  body.embed-mode #char-credit { display: none !important; }
   #more-drawer {
     pointer-events: auto; display: none; flex-direction: column; gap: 9px;
     width: min(460px, calc(100vw - 24px));

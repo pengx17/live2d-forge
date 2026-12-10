@@ -10,7 +10,9 @@
     "voiceZh": true,
     "voiceEn": true,
     "k2d": "./r1999_malachite_nb3.k2d",
-    "k2dHash": "ead43d4e88"
+    "k2dHash": "ead43d4e88",
+    "creditZh": "演示立绘灵感参考《重返未来：1999》贝丽尔（© Bluepoch）· 仅作非商业开源技术演示",
+    "creditEn": "Demo art inspired by Beryl from Reverse: 1999 (© Bluepoch) · Non-commercial open-source tech demo"
   },
   {
     "id": "guofeng_qinglan_nb3",
@@ -39,7 +41,9 @@
     "voiceEn": true,
     "mouthMood": "cheerful",
     "k2d": "./vocaloid_miku_nb3.k2d",
-    "k2dHash": "912ac0d82a"
+    "k2dHash": "912ac0d82a",
+    "creditZh": "演示角色：初音未来（© Crypton Future Media）· 仅作非商业开源技术演示",
+    "creditEn": "Demo character: Hatsune Miku (© Crypton Future Media) · Non-commercial open-source tech demo"
   },
   {
     "id": "r1999_malachite",
@@ -53,7 +57,9 @@
     "voiceEn": true,
     "hash": "1c8eb63ce4",
     "k2d": "./r1999_malachite.k2d",
-    "k2dHash": "78eb107470"
+    "k2dHash": "78eb107470",
+    "creditZh": "演示立绘灵感参考《重返未来：1999》贝丽尔（© Bluepoch）· 仅作非商业开源技术演示",
+    "creditEn": "Demo art inspired by Beryl from Reverse: 1999 (© Bluepoch) · Non-commercial open-source tech demo"
   },
   {
     "id": "r1999_quicksilver",
@@ -67,7 +73,9 @@
     "voiceEn": true,
     "hash": "11d9ebe314",
     "k2d": "./r1999_quicksilver.k2d",
-    "k2dHash": "344b27cb17"
+    "k2dHash": "344b27cb17",
+    "creditZh": "演示立绘风格参考《重返未来：1999》（© Bluepoch）· 仅作非商业开源技术演示",
+    "creditEn": "Demo art styled after Reverse: 1999 (© Bluepoch) · Non-commercial open-source tech demo"
   },
   {
     "id": "r1999_bohemian",
@@ -81,7 +89,9 @@
     "voiceEn": true,
     "hash": "ede0983a88",
     "k2d": "./r1999_bohemian.k2d",
-    "k2dHash": "a95d4dd63a"
+    "k2dHash": "a95d4dd63a",
+    "creditZh": "演示立绘风格参考《重返未来：1999》（© Bluepoch）· 仅作非商业开源技术演示",
+    "creditEn": "Demo art styled after Reverse: 1999 (© Bluepoch) · Non-commercial open-source tech demo"
   },
   {
     "id": "deepseek_dafeiyu",
@@ -95,7 +105,9 @@
     "voiceEn": true,
     "hash": "779b4d7b5d",
     "k2d": "./deepseek_dafeiyu.k2d",
-    "k2dHash": "de4388853f"
+    "k2dHash": "de4388853f",
+    "creditZh": "社区技术形象拟人测试（DeepSeek）· 仅作非商业开源技术演示",
+    "creditEn": "Community mascot-themed test (DeepSeek) · Non-commercial open-source tech demo"
   },
   {
     "id": "zzz_yixuan",
@@ -110,7 +122,9 @@
     "mouthMood": "stoic",
     "hash": "bb03643293",
     "k2d": "./zzz_yixuan.k2d",
-    "k2dHash": "e04ca83c2a"
+    "k2dHash": "e04ca83c2a",
+    "creditZh": "演示角色：仪玄《绝区零》（© HoYoverse / 米哈游）· 仅作非商业开源技术演示",
+    "creditEn": "Demo character: Yixuan from Zenless Zone Zero (© HoYoverse) · Non-commercial open-source tech demo"
   },
   {
     "id": "obsidian_lyra",
@@ -140,7 +154,9 @@
     "mouthMood": "warm",
     "hash": "c3e5729699",
     "k2d": "./claude_code.k2d",
-    "k2dHash": "0f1ca56da6"
+    "k2dHash": "0f1ca56da6",
+    "creditZh": "社区技术形象拟人测试（Claude Code）· 仅作非商业开源技术演示",
+    "creditEn": "Community mascot-themed test (Claude Code) · Non-commercial open-source tech demo"
   },
   {
     "id": "guofeng_qinglan",
@@ -187,7 +203,9 @@
     "voiceEn": true,
     "mouthMood": "cheerful",
     "k2d": "./vocaloid_miku.k2d",
-    "k2dHash": "536ed16764"
+    "k2dHash": "536ed16764",
+    "creditZh": "演示角色：初音未来（© Crypton Future Media）· 仅作非商业开源技术演示",
+    "creditEn": "Demo character: Hatsune Miku (© Crypton Future Media) · Non-commercial open-source tech demo"
   },
   {
     "id": "r1999_beryl",
@@ -202,6 +220,8 @@
     "voiceEn": true,
     "mouthMood": "warm",
     "k2d": "./r1999_beryl.k2d",
-    "k2dHash": "7dca796f25"
+    "k2dHash": "7dca796f25",
+    "creditZh": "演示角色：贝丽尔《重返未来：1999》（© Bluepoch）· 仅作非商业开源技术演示",
+    "creditEn": "Demo character: Beryl from Reverse: 1999 (© Bluepoch) · Non-commercial open-source tech demo"
   }
 ]
