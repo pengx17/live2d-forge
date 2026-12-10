@@ -613,7 +613,7 @@ fn fs_post(in: POut) -> @location(0) vec4f {
     // Pre-integrated linear skin SSS at the 3D shadow terminator
     let termVal = ndotl * mix(0.60, 1.0, selfShad);
     let sssBand = exp(-pow((termVal - 0.06) / 0.24, 2.0)) * skinMask * (1.0 - eyeLayer) * lineProtect;
-    let sssHue = select(vec3f(0.30, 0.065, 0.015), vec3f(0.11, 0.055, 0.095), bgMode >= 2.5);
+    let sssHue = select(vec3f(0.30, 0.065, 0.015), vec3f(0.20, 0.08, 0.09), bgMode >= 2.5);
     let sssLin = sssHue * sssBand * r.gndAmb.w * keyAtt;
 
     var totalIrrad = ambLin + r.keyCol.rgb * (diff * keyAtt) + sssLin;

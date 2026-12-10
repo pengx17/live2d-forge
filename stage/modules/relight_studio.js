@@ -60,14 +60,14 @@ const MOODS = {
   },
   moon: {
     bgMode: 'darkCool',
-    skyAmb: [0.082, 0.104, 0.172],
-    gndAmb: [0.052, 0.062, 0.108],
-    aoStrength: 0.62,
-    sssStrength: 0.66,
-    keyDir: [0.88, 0.40, 0.18],
-    keyCol: [0.74, 0.83, 0.98],
-    keyWrap: 0.14,
-    selfShadowStrength: 0.68,
+    skyAmb: [0.11, 0.132, 0.215],
+    gndAmb: [0.085, 0.088, 0.140],
+    aoStrength: 0.60,
+    sssStrength: 0.78,
+    keyDir: [0.76, 0.44, 0.48],
+    keyCol: [0.88, 0.94, 1.06],
+    keyWrap: 0.18,
+    selfShadowStrength: 0.62,
     rimDir: [0.68, 0.72, -0.52],
     rimStrength: 0.74,
     rimCol: [0.80, 0.89, 1.0],
@@ -401,6 +401,7 @@ export function mountRelightStudio(opts) {
     setMood,
     setLantern: (on, x, y) => {
       lanternOn = Boolean(on);
+      if (!lanternOn) lanternFade = 0;
       if (typeof x === 'number' && typeof y === 'number') {
         ptrX = smX = x; ptrY = smY = y; ptrInside = true;
         lanternFade = lanternOn ? 1.0 : 0.0;
