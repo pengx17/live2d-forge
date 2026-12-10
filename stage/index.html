@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>单图转 Live2D · 实时 WebGPU 互动舞台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="./stage.css?v=10.0.22">
+<link rel="stylesheet" href="./stage.css?v=10.0.23">
 </head>
 <body>
 <div id="app">
@@ -139,6 +139,7 @@
       </select>
       <button class="btn" id="btn-more-toggle">更多 ▾</button>
     </div>
+    <div id="char-credit"></div>
   </footer>
 </div>
 
@@ -209,6 +210,13 @@ const charLabel = (entry) => {
   if (stageLang === "en") return entry.labelEn || entry.id;
   return entry.label.replace(/\s*\(.*?\)/g, "");
 };
+function updateCharCredit(entry) {
+  const el = document.getElementById("char-credit");
+  if (!el) return;
+  const txt = entry ? (stageLang === "en" ? (entry.creditEn || "") : (entry.creditZh || "")) : "";
+  el.textContent = txt;
+  el.classList.toggle("on", Boolean(txt));
+}
 const HAIR_MAT_EN = {
   auto: "Auto",
   heavy_curl: "Heavy Curl",
@@ -321,6 +329,7 @@ function applyStageLang(lang, persist = false) {
     exprEl.value = curVal;
   }
   const curEnt = Array.isArray(manifest) ? manifest.find(m => m.id === currentId) : null;
+  updateCharCredit(curEnt);
   if (curEnt && player && statusEl) {
     const engineLabel = player.isK2D
       ? (en ? `Stage B · ${player.k2d.phys.getTelemetry().clumpCount} hair clumps` : `Stage B · ${player.k2d.phys.getTelemetry().clumpCount} 束发丝`)
@@ -3644,6 +3653,7 @@ async function loadCharacter(entry) {
   );
   if (player) { player.dispose(); player = null; }
   currentId = entry.id;
+  updateCharCredit(entry);
   const vtsDl = document.getElementById("vts-dl");
   if (vtsDl) { vtsDl.href = `./vts/${entry.id}.zip`; vtsDl.setAttribute("download", `${entry.id}_vtube_studio.zip`); }
   for (const b of tabsEl.querySelectorAll("button.char-btn")) {
