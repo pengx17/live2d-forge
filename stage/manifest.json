@@ -28,6 +28,20 @@
     "k2dHash": "90313778b2"
   },
   {
+    "id": "vocaloid_miku_nb3",
+    "label": "初音未来 · NB3 40层",
+    "labelEn": "Hatsune Miku (NB3 · 40L)",
+    "rigManifest": false,
+    "voiceId": "vocaloid_miku",
+    "zoom": 1.06,
+    "offsetY": 38,
+    "voiceZh": true,
+    "voiceEn": true,
+    "mouthMood": "cheerful",
+    "k2d": "./vocaloid_miku_nb3.k2d",
+    "k2dHash": "912ac0d82a"
+  },
+  {
     "id": "r1999_malachite",
     "label": "孔雀石暗绒女爵 (1999)",
     "labelEn": "Malachite Duchess",

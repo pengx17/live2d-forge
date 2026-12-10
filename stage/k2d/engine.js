@@ -1,4 +1,4 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.22';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.23';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.22';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.22';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
@@ -1746,6 +1746,11 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
   }
 
+  const invCanvasW = 1 / ((model.size && model.size[0]) || 2048);
+  const invCanvasH = 1 / ((model.size && model.size[1]) || 2048);
+  let relightConfig = null;
+  const ZERO_ROT = [0, 0, 0];
+
   function renderFrame(timeMs, dt, skipDraw = false) {
     frameT = timeMs;
     for (const p of PARAMS) F[p.key] = cur[p.key];
@@ -1839,7 +1844,8 @@ export async function createK2DEngine(canvas, opts = {}) {
 
     const aspect = Math.max(1, canvas.width) / Math.max(1, canvas.height);
     const view4 = [VIEW.cx, VIEW.cy, 1 / (VIEW.half * aspect), 1 / VIEW.half];
-    gpu.beginFrame(view4);
+    const useRelight = Boolean(relightConfig && relightConfig.enabled);
+    gpu.beginFrame(view4, useRelight);
 
     const o = [0, 0];
     for (const p of parts) {
@@ -1938,7 +1944,42 @@ export async function createK2DEngine(canvas, opts = {}) {
       }
     }
 
-    gpu.endFrame();
+    if (useRelight && gpu.beginGbufPass()) {
+      const hYaw = clamp(pose.sinY || 0, -0.5, 0.5) * 0.72;
+      const hPitch = clamp(pose.sinP || 0, -0.45, 0.45) * 0.65;
+      const hRoll = clamp(pose.sinR || 0, -0.4, 0.4) * 0.65;
+      const headRot = [hYaw, hPitch, hRoll];
+      const bodyRot = [hYaw * 0.18, hPitch * 0.12, hRoll * 0.15];
+      for (const d of draws) {
+        if (!d.p) continue;
+        const p = d.p, L = p.L;
+        if (L.blend === 'multiply') continue;
+        if (!showHair && /^(結び髪|後ろ髪|頭\/前髪|頭\/帽子|頭\/ピン留め|頭\/顔\/輪郭\/前髪影)/.test(L.path)) continue;
+        const a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
+        if (a <= 0.05) continue;
+        const isHeadLayer = /^頭\//.test(L.path || '') || /^(前髪|後ろ髪|結び髪)/.test(L.path || '');
+        gpu.drawGbufMesh(
+          p.mesh,
+          p.tex,
+          [L.x * invCanvasW, L.y * invCanvasH, L.w * invCanvasW, L.h * invCanvasH],
+          isHeadLayer ? headRot : bodyRot,
+          {
+            sel1: p.lashFree && tune.lash > 0 ? NONE : p.sel1,
+            sel2: p.sel2,
+            excludeFace: L.path === '頭/耳飾',
+          },
+        );
+      }
+      gpu.endGbufPass();
+    }
+
+    if (useRelight) {
+      relightConfig.parallaxX = clamp(-(pose.sinY || 0) * 0.028, -0.025, 0.025);
+      relightConfig.parallaxY = clamp((pose.sinP || 0) * 0.022, -0.020, 0.020);
+      gpu.endFrame(relightConfig);
+    } else {
+      gpu.endFrame();
+    }
   }
 
   let rafId = 0, lastRaf = 0, running = false;
@@ -2312,6 +2353,10 @@ export async function createK2DEngine(canvas, opts = {}) {
     playVoice,
     stopVoice,
     dispose,
+    setRelightConfig: (cfg) => { relightConfig = cfg || null; },
+    setRelightMaps: (n, d) => { gpu.setRelightMaps(n, d); },
+    setRelightBg: (bg) => { gpu.setRelightBg(bg); },
+    hasRelightMaps: () => gpu.hasRelightMaps(),
     renderNow: () => renderFrame(nowT, 0, false),
     getClosedEyeGlossDraws: () => lastGlossDraws,
     getSkeletonOverlay,
