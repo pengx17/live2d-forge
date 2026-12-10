@@ -256,10 +256,6 @@ fn coverUV(uv: vec2f, scrAspect: f32, texAspect: f32, px: f32, py: f32) -> vec2f
   return clamp(c, vec2f(0.002), vec2f(0.998));
 }
 
-fn ignHash(p: vec2f) -> f32 {
-  return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
-}
-
 fn vHash(p: vec2f) -> f32 {
   let q = fract(p * vec2f(0.1031, 0.1030));
   let h = q + dot(q, q.yx + 33.33);
@@ -351,7 +347,6 @@ fn fs_post(in: POut) -> @location(0) vec4f {
   let hasMaps = r.flags.y > 0.5;
   let aspect = r.flags.z;
   let bgMode = r.flags.w;
-  let dither = ignHash(in.pos.xy);
   let sc = textureSampleLevel(uSceneColor, rSampler, uv, 0.0);
   let a = clamp(sc.a, 0.0, 1.0);
 
@@ -421,14 +416,14 @@ fn fs_post(in: POut) -> @location(0) vec4f {
   if (rayStr > 0.005 || rayShad > 0.005) {
     let perp = vec2f(-lightDirUV.y / max(0.5, aspect), lightDirUV.x);
     if (bgMode > 0.5 && bgMode < 1.5) {
-      let stepLen = 0.021;
+      let stepLen = 0.0115;
       var scatter = 0.0;
       var od = 0.0;
       var odSoft = 0.0;
       var decay = 1.0;
       var wNorm = 0.0;
-      for (var s: i32 = 1; s <= 32; s = s + 1) {
-        let fi = f32(s) - 0.5 + (dither - 0.5) * 0.85;
+      for (var s: i32 = 1; s <= 56; s = s + 1) {
+        let fi = f32(s) - 0.5;
         let p = uv + lightDirUV * (stepLen * fi);
         if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) {
           break;
@@ -438,15 +433,15 @@ fn fs_post(in: POut) -> @location(0) vec4f {
         let aL = textureSampleLevel(uSceneColor, rSampler, clamp(p - perp * 0.018, vec2f(0.0), vec2f(1.0)), 0.0).a;
         let aR = textureSampleLevel(uSceneColor, rSampler, clamp(p + perp * 0.018, vec2f(0.0), vec2f(1.0)), 0.0).a;
         let occ = smoothstep(0.20, 0.85, aC * 0.50 + (aL + aR) * 0.25);
-        od += occ * 0.19;
-        odSoft += occ * 0.085;
+        od += occ * 0.105;
+        odSoft += occ * 0.048;
 
         let pBgUV = coverUV(p, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w);
         let bl = dot(textureSampleLevel(uBgTex, rSampler, pBgUV, 0.0).rgb, vec3f(0.299, 0.587, 0.114));
-        let winEmit = smoothstep(0.46, 0.84, bl);
+        let winEmit = smoothstep(0.46, 0.84, bl) * smoothstep(0.68, 0.42, p.y);
         scatter += decay * winEmit * exp(-od);
         wNorm += decay;
-        decay *= 0.965;
+        decay *= 0.980;
       }
       let normS = scatter / max(0.001, wNorm);
       // Soft diagonal reach across the sunlit room (peaks mid-room, fades cleanly into far shadows)
@@ -460,7 +455,7 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       var od = 0.0;
       var odSoft = 0.0;
       for (var s: i32 = 1; s <= 28; s = s + 1) {
-        let fi = f32(s) - 0.5 + (dither - 0.5) * 0.85;
+        let fi = f32(s) - 0.5;
         let p = uv + lightDirUV * (stepLen * fi);
         if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) {
           break;
@@ -595,13 +590,15 @@ fn fs_post(in: POut) -> @location(0) vec4f {
     let hemi = N_use.y * 0.5 + 0.5;
     let oppBounce = max(dot(N_use, -L_key), 0.0) * 0.24;
     var ambLin = (mix(r.gndAmb.rgb, r.skyAmb.rgb, hemi) + r.gndAmb.rgb * oppBounce) * ao;
-    ambLin = mix(ambLin, max(ambLin, vec3f(0.32, 0.34, 0.42)), eyeLayer * 0.72);
+    ambLin = mix(ambLin, max(ambLin, vec3f(0.36, 0.38, 0.46)), eyeLayer * 0.78);
 
     let ndotl = dot(N_use, L_key);
+    let nEye = normalize(vec3f(N_use.x * 0.35, N_use.y * 0.55, max(N_use.z, 0.72)));
     let kw = r.keyCol.w;
     let clothDiff = smoothstep(-kw - 0.06, 0.56, ndotl) * mix(0.28, 1.0, selfShad);
     let skinDiff = smoothstep(-kw - 0.02, 0.54, ndotl) * mix(0.45, 1.0, selfShad);
-    let eyeDiff = mix(0.58, 1.0, skinDiff);
+    let eyeBaseDiff = smoothstep(-kw - 0.02, 0.54, dot(nEye, L_key)) * mix(0.68, 1.0, selfShad);
+    let eyeDiff = mix(0.72, 1.0, eyeBaseDiff);
     var diff = mix(clothDiff, skinDiff, skinMask);
     diff = mix(diff, eyeDiff, eyeLayer);
 
@@ -627,7 +624,8 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       let lNdotL = dot(N_use, Ll);
       let lCloth = smoothstep(-0.20, 0.54, lNdotL) * mix(0.28, 1.0, lShad);
       let lSkin = smoothstep(-0.18, 0.54, lNdotL) * mix(0.45, 1.0, lShad);
-      let lDiff = mix(mix(lCloth, lSkin, skinMask), mix(0.58, 1.0, lSkin), eyeLayer);
+      let lEye = mix(0.72, 1.0, smoothstep(-0.18, 0.54, dot(nEye, Ll)) * mix(0.68, 1.0, lShad));
+      let lDiff = mix(mix(lCloth, lSkin, skinMask), lEye, eyeLayer);
       let lSss = exp(-pow((lNdotL * mix(0.65, 1.0, lShad) - 0.06) / 0.24, 2.0)) * skinMask * (1.0 - eyeLayer) * lineProtect * solidAlpha;
       totalIrrad += r.lanternCol.rgb * (lDiff * lAtt) + vec3f(0.28, 0.06, 0.015) * lSss * lAtt * 0.80;
 

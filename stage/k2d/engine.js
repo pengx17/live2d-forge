@@ -1,4 +1,4 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.29';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.30';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.22';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.29';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
@@ -1954,15 +1954,14 @@ export async function createK2DEngine(canvas, opts = {}) {
         if (!d.p) continue;
         const p = d.p, L = p.L;
         if (L.blend === 'multiply') continue;
+        if (/^頭\/顔\//.test(L.path || '') && L.name !== '輪郭ベース') continue;
         if (!showHair && /^(結び髪|後ろ髪|頭\/前髪|頭\/帽子|頭\/ピン留め|頭\/顔\/輪郭\/前髪影)/.test(L.path)) continue;
         const a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
         if (a <= 0.004) continue;
         const isHeadLayer = /^頭\//.test(L.path || '') || /^(前髪|後ろ髪|結び髪)/.test(L.path || '');
-        const isEyeLayer = /^頭\/顔\/.*(目|白目|瞳|ハイライト)/.test(L.path || '');
         const isFaceBase = L.name === '輪郭ベース';
-        const isFaceSkin = !isEyeLayer && (isFaceBase || /^頭\/顔/.test(L.path || ''));
         const isNeckSkin = L.name === '首' || L.path === '頭/耳';
-        const matType = isFaceSkin ? 3 : (isNeckSkin ? 2 : 0);
+        const matType = isFaceBase ? 3 : (isNeckSkin ? 2 : 0);
         gpu.drawGbufMesh(
           p.mesh,
           p.tex,

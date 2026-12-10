@@ -284,8 +284,8 @@ export function mountRelightStudio(opts) {
     }
     try {
       const [n, d] = await Promise.all([
-        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.24`),
-        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.24`),
+        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.30`),
+        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.30`),
       ]);
       mapCache.set(alias, { n, d });
       if (seq !== mapSeq) return;
