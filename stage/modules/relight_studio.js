@@ -16,59 +16,68 @@ const MOODS = {
   off: null,
   golden: {
     bgMode: 'img',
-    shadowTint: [0.80, 0.79, 0.87],
-    litTint: [1.04, 0.99, 0.92],
-    celThresh: 0.06,
-    dirX: -0.48,
-    dirY: 0.92,
-    dirZ: -0.52,
-    rimStrength: 0.74,
-    rimCol: [1.0, 0.85, 0.52],
-    rimThresh: 0.74,
-    rayStrength: 1.08,
+    skyAmb: [0.16, 0.20, 0.32],
+    gndAmb: [0.15, 0.11, 0.10],
+    aoStrength: 0.62,
+    sssStrength: 0.82,
+    keyDir: [-0.82, 0.44, 0.36],
+    keyCol: [1.06, 0.78, 0.44],
+    keyWrap: 0.18,
+    selfShadowStrength: 0.72,
+    rimDir: [-0.48, 0.92, -0.52],
+    rimStrength: 0.78,
+    rimCol: [1.0, 0.84, 0.48],
+    rimPower: 2.5,
+    rayStrength: 1.06,
     rayShadow: 0.82,
-    metalGain: 1.15,
-    silkGain: 0.24,
+    metalGain: 1.35,
+    hairGain: 0.65,
     bgExposure: 0.68,
-    lanternColor: [1.0, 0.84, 0.60],
+    lanternColor: [1.18, 0.72, 0.32],
     flicker: 0.0,
   },
   candle: {
     bgMode: 'darkWarm',
-    shadowTint: [0.60, 0.56, 0.68],
-    litTint: [1.07, 0.96, 0.84],
-    celThresh: -0.02,
-    dirX: -0.68,
-    dirY: -0.24,
-    dirZ: 0.62,
-    rimStrength: 0.42,
-    rimCol: [1.0, 0.74, 0.42],
-    rimThresh: 0.76,
+    skyAmb: [0.055, 0.052, 0.088],
+    gndAmb: [0.095, 0.050, 0.038],
+    aoStrength: 0.70,
+    sssStrength: 0.90,
+    keyDir: [0.25, 0.62, 0.88],
+    keyCol: [1.46, 0.74, 0.26],
+    keyWrap: 0.16,
+    selfShadowStrength: 0.72,
+    rimDir: [0.72, 0.55, -0.45],
+    rimStrength: 0.14,
+    rimCol: [0.58, 0.66, 0.82],
+    rimPower: 3.0,
     rayStrength: 0.0,
     rayShadow: 0.0,
-    metalGain: 1.40,
-    silkGain: 0.20,
+    metalGain: 1.55,
+    hairGain: 0.55,
     bgExposure: 0.72,
-    lanternColor: [1.0, 0.74, 0.44],
+    lanternColor: [1.46, 0.74, 0.26],
     flicker: 1.0,
   },
   moon: {
     bgMode: 'darkCool',
-    shadowTint: [0.58, 0.65, 0.84],
-    litTint: [0.95, 0.99, 1.06],
-    celThresh: 0.04,
-    dirX: 0.38,
-    dirY: 0.94,
-    dirZ: -0.56,
-    rimStrength: 0.82,
-    rimCol: [0.68, 0.86, 1.0],
-    rimThresh: 0.72,
+    skyAmb: [0.085, 0.112, 0.195],
+    gndAmb: [0.055, 0.066, 0.118],
+    aoStrength: 0.66,
+    sssStrength: 0.68,
+    keyDir: [0.84, 0.46, 0.26],
+    keyCol: [0.72, 0.82, 1.00],
+    keyWrap: 0.14,
+    selfShadowStrength: 0.70,
+    rimDir: [0.38, 0.94, -0.56],
+    rimStrength: 0.78,
+    rimCol: [0.78, 0.88, 1.0],
+    rimPower: 2.5,
     rayStrength: 0.96,
     rayShadow: 0.80,
-    metalGain: 1.28,
-    silkGain: 0.22,
+    metalGain: 1.40,
+    hairGain: 0.58,
     bgExposure: 0.72,
-    lanternColor: [0.76, 0.90, 1.0],
+    lanternColor: [1.18, 0.72, 0.32],
     flicker: 0.0,
   },
 };
@@ -161,24 +170,27 @@ export function mountRelightStudio(opts) {
   const liveCfg = {
     enabled: false,
     bgMode: 'img',
-    shadowTint: [0.80, 0.79, 0.87],
-    litTint: [1.04, 0.99, 0.92],
-    celThresh: 0.06,
-    dirX: -0.78,
-    dirY: 0.68,
-    dirZ: -0.48,
-    rimStrength: 0.54,
-    rimCol: [1.0, 0.88, 0.66],
-    rimThresh: 0.76,
-    rayStrength: 0.72,
-    rayShadow: 0.34,
-    metalGain: 1.05,
-    silkGain: 0.28,
-    bgExposure: 0.76,
+    skyAmb: [0.34, 0.40, 0.54],
+    gndAmb: [0.30, 0.25, 0.24],
+    aoStrength: 0.68,
+    sssStrength: 0.78,
+    keyDir: [-0.82, 0.44, 0.36],
+    keyCol: [1.34, 1.08, 0.72],
+    keyWrap: 0.16,
+    selfShadowStrength: 0.80,
+    rimDir: [-0.48, 0.92, -0.52],
+    rimStrength: 0.76,
+    rimCol: [1.0, 0.84, 0.48],
+    rimPower: 2.4,
+    rayStrength: 1.06,
+    rayShadow: 0.82,
+    metalGain: 1.35,
+    hairGain: 0.72,
+    bgExposure: 0.68,
     parallaxX: 0,
     parallaxY: 0,
     timeSec: 0,
-    lantern: { x: 0.38, y: 0.38, z: 0.76, strength: 0, color: [1.0, 0.84, 0.60], falloffK: 17.5 },
+    lantern: { x: 0.38, y: 0.42, z: 0.88, strength: 0, color: [1.45, 1.06, 0.62], falloffK: 3.0 },
     tick(timeSec, dt) {
       liveCfg.timeSec = timeSec || 0;
       const m = MOODS[mood];
@@ -192,28 +204,39 @@ export function mountRelightStudio(opts) {
       liveCfg.parallaxY = -(viewY - 0.45) * 0.018;
 
       if (m.flicker > 0) {
-        const pulse = 1.0 + 0.028 * Math.sin(timeSec * 3.4) + 0.015 * Math.sin(timeSec * 6.1 + 1.2);
-        liveCfg.litTint = [m.litTint[0] * pulse, m.litTint[1] * pulse, m.litTint[2]];
-        liveCfg.dirX = m.dirX + 0.045 * Math.sin(timeSec * 1.9);
-        liveCfg.dirY = m.dirY + 0.03 * Math.cos(timeSec * 2.3);
+        const pulse = 1.0 + 0.055 * Math.sin(timeSec * 3.8) + 0.028 * Math.sin(timeSec * 7.1 + 1.2);
+        liveCfg.keyCol = [m.keyCol[0] * pulse, m.keyCol[1] * pulse, m.keyCol[2] * (0.97 + 0.03 * pulse)];
+        liveCfg.keyDir = [
+          m.keyDir[0] + 0.014 * Math.sin(timeSec * 2.1),
+          m.keyDir[1] + 0.012 * Math.cos(timeSec * 2.7),
+          m.keyDir[2],
+        ];
+        liveCfg.rimDir = m.rimDir;
       } else {
-        liveCfg.litTint = m.litTint;
+        liveCfg.keyCol = m.keyCol;
         const pScale = lanternOn ? 0.0 : 1.0;
         const driftX = 0.035 * Math.sin(timeSec * 0.55) - (viewX - 0.5) * 0.24 * pScale;
         const driftY = 0.022 * Math.cos(timeSec * 0.42) + (viewY - 0.45) * 0.14 * pScale;
-        liveCfg.dirX = Math.max(-0.92, Math.min(0.92, m.dirX + driftX));
-        liveCfg.dirY = Math.max(-0.90, Math.min(0.92, m.dirY + driftY));
+        liveCfg.rimDir = [
+          Math.max(-0.92, Math.min(0.92, m.rimDir[0] + driftX)),
+          Math.max(-0.90, Math.min(0.95, m.rimDir[1] + driftY)),
+          m.rimDir[2],
+        ];
+        liveCfg.keyDir = [
+          m.keyDir[0] + driftX * 0.45,
+          m.keyDir[1] + driftY * 0.35,
+          m.keyDir[2],
+        ];
       }
-      // Smooth handheld lantern inertia (invisible cursor light — no ugly orb UI)
-      const targetFade = lanternOn ? (ptrInside ? 1.0 : 0.72) : 0.0;
-      lanternFade += (targetFade - lanternFade) * (1 - Math.exp(-step * 7.5));
-      const tx = ptrInside ? ptrX : (0.42 + 0.14 * Math.sin(timeSec * 0.75));
-      const ty = ptrInside ? ptrY : (0.38 + 0.08 * Math.cos(timeSec * 0.55));
-      smX += (tx - smX) * (1 - Math.exp(-step * 10.0));
-      smY += (ty - smY) * (1 - Math.exp(-step * 10.0));
+      const targetFade = lanternOn ? (ptrInside ? 1.0 : 0.85) : 0.0;
+      lanternFade += (targetFade - lanternFade) * (1 - Math.exp(-step * 8.0));
+      const tx = ptrInside ? ptrX : (0.38 + 0.16 * Math.sin(timeSec * 0.85));
+      const ty = ptrInside ? ptrY : (0.44 + 0.10 * Math.cos(timeSec * 0.65));
+      smX += (tx - smX) * (1 - Math.exp(-step * 11.0));
+      smY += (ty - smY) * (1 - Math.exp(-step * 11.0));
       liveCfg.lantern.x = smX;
       liveCfg.lantern.y = smY;
-      liveCfg.lantern.strength = lanternFade * 1.15;
+      liveCfg.lantern.strength = lanternFade * 1.45;
       liveCfg.lantern.color = m.lanternColor;
     },
   };
@@ -231,19 +254,22 @@ export function mountRelightStudio(opts) {
     liveCfg.enabled = Boolean(m);
     if (m) {
       liveCfg.bgMode = m.bgMode;
-      liveCfg.shadowTint = m.shadowTint.slice();
-      liveCfg.litTint = m.litTint.slice();
-      liveCfg.celThresh = m.celThresh;
-      liveCfg.dirX = m.dirX;
-      liveCfg.dirY = m.dirY;
-      liveCfg.dirZ = m.dirZ;
+      liveCfg.skyAmb = m.skyAmb.slice();
+      liveCfg.gndAmb = m.gndAmb.slice();
+      liveCfg.aoStrength = m.aoStrength;
+      liveCfg.sssStrength = m.sssStrength;
+      liveCfg.keyDir = m.keyDir.slice();
+      liveCfg.keyCol = m.keyCol.slice();
+      liveCfg.keyWrap = m.keyWrap;
+      liveCfg.selfShadowStrength = m.selfShadowStrength;
+      liveCfg.rimDir = m.rimDir.slice();
       liveCfg.rimStrength = m.rimStrength;
       liveCfg.rimCol = m.rimCol.slice();
-      liveCfg.rimThresh = m.rimThresh;
+      liveCfg.rimPower = m.rimPower;
       liveCfg.rayStrength = m.rayStrength;
       liveCfg.rayShadow = m.rayShadow;
       liveCfg.metalGain = m.metalGain;
-      liveCfg.silkGain = m.silkGain;
+      liveCfg.hairGain = m.hairGain;
       liveCfg.bgExposure = m.bgExposure;
       liveCfg.lantern.color = m.lanternColor.slice();
     }

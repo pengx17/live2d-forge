@@ -150,8 +150,8 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   var f = 1.0;
   let s1 = dot(u.sel1, vec4f(1.0));
   let s2 = dot(u.sel2, vec4f(1.0));
-  let isSkin = step(1.5, u.rotAlpha.w);
-  let invFace = u.rotAlpha.w - isSkin * 2.0;
+  let matType = floor(u.rotAlpha.w * 0.5 + 0.01);
+  let invFace = u.rotAlpha.w - matType * 2.0;
   if (s1 > 0.5 || s2 > 0.5 || invFace > 0.5) {
     let m = textureSampleLevel(uMaskTex, uSampler, clamp(in.scr, vec2f(0.0), vec2f(1.0)), 0.0);
     if (s1 > 0.5) { f *= dot(m, u.sel1); }
@@ -166,15 +166,25 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   let ns = textureSampleLevel(uNormMap, uSampler, cuv, 0.0).rgb;
   let dm = textureSampleLevel(uDepthMap, uSampler, cuv, 0.0);
   let ds = dm.r;
-  let ms = dm.g * (1.0 - isSkin);
-  let faceM = textureSampleLevel(uMaskTex, uSampler, clamp(in.scr, vec2f(0.0), vec2f(1.0)), 0.0).r;
-  let skinOut = max(isSkin, faceM);
+  let ms = dm.g * select(0.0, 1.0, matType < 0.5);
+  let matEnc = clamp(matType / 3.0, 0.0, 1.0);
   var n = ns * 2.0 - vec3f(1.0);
   let nlen = length(n);
   if (nlen < 0.1) {
     n = vec3f(0.0, 0.0, 1.0);
   } else {
     n = n / nlen;
+  }
+  // Anime 3D face-ellipsoid normal blend (Genshin/Honkai technique):
+  // Keeps smooth macro 3D cheek/brow/jaw shading while eliminating clay nostril & eye-socket bumps.
+  if (matType > 2.5) {
+    let fx = clamp((in.uv.x - 0.5) * 1.85, -0.92, 0.92);
+    let fy = clamp((0.52 - in.uv.y) * 1.35, -0.78, 0.78);
+    let fz = sqrt(max(0.14, 1.0 - fx * fx * 0.72 - fy * fy * 0.48));
+    let nSphere = normalize(vec3f(fx, fy, fz));
+    n = normalize(mix(n, nSphere, 0.78));
+  } else if (matType > 0.5 && matType < 1.5) {
+    n = normalize(mix(n, vec3f(0.0, 0.0, 1.0), 0.72));
   }
   let yaw = u.rotAlpha.x;
   let pitch = u.rotAlpha.y;
@@ -193,22 +203,24 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   var out: GbufOut;
   let nEnc = n * 0.5 + vec3f(0.5);
   out.norm = vec4f(nEnc * a, a);
-  out.depth = vec4f(dVal * a, ms * a, skinOut * a, a);
+  out.depth = vec4f(dVal * a, ms * a, matEnc * a, a);
   return out;
 }
 `;
 
 const RELIGHT_POST_WGSL = `
 struct RelightUniforms {
-  flags: vec4f,      // x=unused, y=hasMaps, z=aspect, w=bgMode(0=transparent,1=img,2=darkWarm,3=darkCool)
-  shadowTint: vec4f, // rgb=unlit ambient tint, w=faceSoftness
-  litTint: vec4f,    // rgb=lit key tint, w=celThresh
-  dirVec: vec4f,     // xyz=key light dir, w=rimStrength
-  rimCol: vec4f,     // rgb=rim & ray color, w=rimThresh
-  godRay: vec4f,     // x=rayStrength, y=rayShadow, z=parallaxX, w=parallaxY
-  metalSpec: vec4f,  // x=metalGain, y=silkGain, z=bgAspect, w=bgExposure
+  flags: vec4f,      // x=timeSec, y=hasMaps, z=aspect, w=bgMode(0=trans,1=img,2=candle,3=moon)
+  skyAmb: vec4f,     // rgb=sky/upper ambient, w=aoStrength
+  gndAmb: vec4f,     // rgb=ground/bounce ambient, w=sssStrength
+  keyDir: vec4f,     // xyz=3D key dir (or 3D candle pos when bgMode==2), w=selfShadowStrength
+  keyCol: vec4f,     // rgb=3D key HDR color, w=keyWrap
+  rimDir: vec4f,     // xyz=3D backlit rim & sunUV dir, w=rimStrength
+  rimCol: vec4f,     // rgb=rim & volumetric ray color, w=rimPower
+  volCfg: vec4f,     // x=rayStrength, y=rayShadow, z=parallaxX, w=parallaxY
+  matCfg: vec4f,     // x=metalGain, y=hairGain, z=bgAspect, w=bgExposure
   lanternPos: vec4f, // x=u, y=v, z=depthZ, w=strength
-  lanternCol: vec4f, // rgb=lantern color, w=falloffK
+  lanternCol: vec4f, // rgb=lantern HDR color, w=falloffK
 };
 
 @group(0) @binding(0) var<uniform> r: RelightUniforms;
@@ -283,32 +295,77 @@ fn screenBlend(base: vec3f, addCol: vec3f) -> vec3f {
   return vec3f(1.0) - (vec3f(1.0) - b) * (vec3f(1.0) - c);
 }
 
+fn toLinear(c: vec3f) -> vec3f {
+  return pow(max(c, vec3f(0.0)), vec3f(2.2));
+}
+
+fn toSrgb(c: vec3f) -> vec3f {
+  return pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.2));
+}
+
+fn filmicShoulderLin(c: vec3f) -> vec3f {
+  let x = max(c, vec3f(0.0));
+  let excess = max(x - vec3f(0.68), vec3f(0.0));
+  let comp = vec3f(0.68) + excess / (vec3f(1.0) + excess * 2.4);
+  return clamp(select(x, comp, x > vec3f(0.68)), vec3f(0.0), vec3f(1.0));
+}
+
+fn decodeNorm(gn: vec4f) -> vec3f {
+  if (gn.a <= 0.01) {
+    return vec3f(0.0, 0.0, 1.0);
+  }
+  let nDec = (gn.rgb / gn.a) * 2.0 - vec3f(1.0);
+  let nl = length(nDec);
+  return select(vec3f(0.0, 0.0, 1.0), nDec / nl, nl > 0.05);
+}
+
+fn marchSelfShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32) -> f32 {
+  let stepUV = vec2f(L3.x / max(0.5, aspect), -L3.y) * 0.0058;
+  let zStep = max(L3.z, 0.16) * 0.0115;
+  var occ = 0.0;
+  for (var s: i32 = 1; s <= 10; s = s + 1) {
+    let fi = f32(s);
+    let p = uv + stepUV * fi;
+    if (p.x < 0.002 || p.x > 0.998 || p.y < 0.002 || p.y > 0.998) {
+      break;
+    }
+    let gd = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
+    if (gd.a > 0.45) {
+      let dHit = gd.r / gd.a;
+      let rayD = D + zStep * fi;
+      let dz = dHit - rayD;
+      if (dz > 0.042 && dz < 0.25) {
+        let hitW = smoothstep(0.042, 0.105, dz) * smoothstep(0.25, 0.14, dz) * (1.0 - fi / 13.0);
+        occ = max(occ, hitW);
+      }
+    }
+  }
+  return 1.0 - clamp(occ, 0.0, 0.82);
+}
+
 @fragment
 fn fs_post(in: POut) -> @location(0) vec4f {
   let uv = in.uv;
+  let tSec = r.flags.x;
+  let hasMaps = r.flags.y > 0.5;
   let aspect = r.flags.z;
+  let bgMode = r.flags.w;
+  let dither = ignHash(in.pos.xy);
   let sc = textureSampleLevel(uSceneColor, rSampler, uv, 0.0);
   let a = clamp(sc.a, 0.0, 1.0);
-  let hasMaps = r.flags.y > 0.5;
-  let bgMode = r.flags.w;
 
-  // Decode live deformed normal, depth, metalness, and exact face mask
-  var N = vec3f(0.0, 0.0, 1.0);
+  var N_sharp = vec3f(0.0, 0.0, 1.0);
   var D = 0.55;
   var metalRaw = 0.0;
-  var faceMask = 0.0;
+  var matEnc = 0.0;
   if (hasMaps) {
     let gn = textureSampleLevel(uGbufNorm, rSampler, uv, 0.0);
     let gd = textureSampleLevel(uGbufDepth, rSampler, uv, 0.0);
-    if (gn.a > 0.01) {
-      let nDec = (gn.rgb / gn.a) * 2.0 - vec3f(1.0);
-      let nl = length(nDec);
-      N = select(vec3f(0.0, 0.0, 1.0), nDec / nl, nl > 0.05);
-    }
+    N_sharp = decodeNorm(gn);
     if (gd.a > 0.01) {
       D = clamp(gd.r / gd.a, 0.0, 1.0);
       metalRaw = clamp(gd.g / gd.a, 0.0, 1.0);
-      faceMask = clamp(gd.b / gd.a, 0.0, 1.0);
+      matEnc = clamp(gd.b / gd.a, 0.0, 1.0);
     }
   } else if (a > 0.01) {
     let eps = vec2f(0.0042 / max(0.5, aspect), 0.0042);
@@ -316,41 +373,39 @@ fn fs_post(in: POut) -> @location(0) vec4f {
     let aL = textureSampleLevel(uSceneColor, rSampler, clamp(uv - vec2f(eps.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).a;
     let aU = textureSampleLevel(uSceneColor, rSampler, clamp(uv - vec2f(0.0, eps.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
     let aD = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, eps.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
-    N = normalize(vec3f((aL - aR) * 1.4, (aD - aU) * 1.4, 0.85));
+    N_sharp = normalize(vec3f((aL - aR) * 1.4, (aD - aU) * 1.4, 0.85));
     D = clamp(0.48 + 0.35 * (1.0 - length(uv - vec2f(0.5, 0.44))), 0.15, 0.90);
   }
 
   let hasBgOpaque = bgMode > 0.5;
   var bgRgb = vec3f(0.0);
-  let bgUV = coverUV(uv, aspect, r.metalSpec.z, r.godRay.z, r.godRay.w);
+  let bgUV = coverUV(uv, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w);
   let vig = 1.0 - 0.34 * smoothstep(0.32, 0.98, length((uv - vec2f(0.5, 0.45)) * vec2f(aspect * 0.72, 1.0)));
-  let sunUV = vec2f(0.5 + clamp(r.dirVec.x, -1.0, 1.0) * 0.38, 0.5 - clamp(r.dirVec.y, -1.0, 1.0) * 0.38);
+  let sunUV = vec2f(0.5 + clamp(r.rimDir.x, -1.0, 1.0) * 0.38, 0.5 - clamp(r.rimDir.y, -1.0, 1.0) * 0.38);
   let toPix = uv - sunUV;
   let distToSun = length(toPix * vec2f(aspect, 1.0));
+  let lanOn = r.lanternPos.w > 0.005;
 
-  let tSec = r.flags.x;
   if (bgMode > 0.5 && bgMode < 1.5) {
     let rawBg = textureSampleLevel(uBgTex, rSampler, bgUV, 0.0).rgb;
-    bgRgb = pow(clamp(rawBg, vec3f(0.0), vec3f(1.0)), vec3f(1.12)) * r.metalSpec.w * vig;
+    bgRgb = pow(clamp(rawBg, vec3f(0.0), vec3f(1.0)), vec3f(1.12)) * r.matCfg.w * vig;
   } else if (bgMode >= 1.5 && bgMode < 2.5) {
-    let dGlow = length((uv - vec2f(0.28, 0.62)) * vec2f(aspect * 0.72, 1.0));
-    bgRgb = mix(vec3f(0.18, 0.105, 0.075), vec3f(0.030, 0.022, 0.034), smoothstep(0.04, 0.88, dGlow));
+    let cPos = select(r.keyDir.xy, r.lanternPos.xy, lanOn);
+    let dGlow = length((uv - cPos) * vec2f(aspect * 0.78, 1.0));
+    bgRgb = mix(vec3f(0.24, 0.125, 0.068), vec3f(0.018, 0.015, 0.026), smoothstep(0.04, 0.88, dGlow));
+    bgRgb = screenBlend(bgRgb, vec3f(1.0, 0.62, 0.24) * exp(-dGlow * 6.5) * 0.26);
   } else if (bgMode >= 2.5) {
     let skyCloud = fbm3(vec2f(uv.x * aspect * 2.2 - tSec * 0.024, uv.y * 3.1 + 1.4));
-    bgRgb = mix(vec3f(0.045, 0.074, 0.150), vec3f(0.012, 0.018, 0.042), smoothstep(0.08, 1.05, distToSun));
+    bgRgb = mix(vec3f(0.045, 0.074, 0.150), vec3f(0.010, 0.016, 0.038), smoothstep(0.08, 1.05, distToSun));
     let moonCorona = exp(-distToSun * 6.4) * 0.36 + exp(-distToSun * 2.2) * 0.11;
     let cloudRim = smoothstep(0.38, 0.78, skyCloud) * exp(-distToSun * 1.45) * 0.16;
     bgRgb = screenBlend(bgRgb, vec3f(0.72, 0.86, 1.0) * (moonCorona + cloudRim));
   }
 
-  // Physical 3-ray cumulative-transmittance volumetric scattering:
-  // Marching sunUV -> uv with optical depth exp(-od) prevents light leaks through solid torso
-  // while tightly resolving individual hair curls, twintail gaps, and finite-aperture penumbra.
-  let dirLen = max(0.001, length(r.dirVec.xyz));
-  let Ldir = r.dirVec.xyz / dirLen;
-  let rayStr = r.godRay.x;
-  let rayShad = r.godRay.y;
+  let rayStr = r.volCfg.x;
+  let rayShad = r.volCfg.y;
   let rimColor = r.rimCol.rgb;
+  let L_rim = normalize(r.rimDir.xyz);
 
   var volBeam = 0.0;
   var volShadow = 0.0;
@@ -359,7 +414,6 @@ fn fs_post(in: POut) -> @location(0) vec4f {
     let dir2 = toPix / max(0.0005, length(toPix));
     let perp = vec2f(-dir2.y / max(0.5, aspect), dir2.x);
     let aperture = select(0.012, 0.015, bgMode > 0.5 && bgMode < 1.5);
-    let dither = ignHash(in.pos.xy);
     let offs = array<f32, 3>(-1.0, 0.0, 1.0);
     let wts = array<f32, 3>(0.26, 0.48, 0.26);
     var transSum = 0.0;
@@ -368,13 +422,13 @@ fn fs_post(in: POut) -> @location(0) vec4f {
     for (var ri: i32 = 0; ri < 3; ri = ri + 1) {
       let src = sunUV + perp * (offs[ri] * aperture);
       let rayVec = uv - src;
-      let stepLen = length(rayVec * vec2f(aspect, 1.0)) / 48.0;
+      let stepLen = length(rayVec * vec2f(aspect, 1.0)) / 44.0;
       let sigma = 28.0 * stepLen;
       let sigmaWrap = 6.5 * stepLen;
       var od = 0.0;
       var odWrap = 0.0;
-      for (var s: i32 = 0; s < 48; s = s + 1) {
-        let t = (f32(s) + dither) / 48.0;
+      for (var s: i32 = 0; s < 44; s = s + 1) {
+        let t = (f32(s) + dither) / 44.0;
         let p = src + rayVec * (0.03 + 0.94 * t);
         if (p.x >= 0.0 && p.x <= 1.0 && p.y >= 0.0 && p.y <= 1.0) {
           let rawA = textureSampleLevel(uSceneColor, rSampler, p, 0.0).a;
@@ -392,9 +446,9 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       let pW1 = clamp(sunUV + dir2 * 0.055, vec2f(0.01), vec2f(0.99));
       let pW2 = clamp(sunUV + dir2 * 0.125, vec2f(0.01), vec2f(0.99));
       let pW3 = clamp(sunUV + dir2 * 0.205, vec2f(0.01), vec2f(0.99));
-      let b1 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW1, aspect, r.metalSpec.z, r.godRay.z, r.godRay.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
-      let b2 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW2, aspect, r.metalSpec.z, r.godRay.z, r.godRay.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
-      let b3 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW3, aspect, r.metalSpec.z, r.godRay.z, r.godRay.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
+      let b1 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW1, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
+      let b2 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW2, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
+      let b3 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW3, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
       winMod = mix(0.42, 1.24, smoothstep(0.24, 0.78, b1 * 0.40 + b2 * 0.40 + b3 * 0.20));
     } else if (bgMode >= 2.5) {
       let c1 = fbm3(vec2f((sunUV.x + dir2.x * 0.13) * aspect * 7.2 - tSec * 0.04, (sunUV.y + dir2.y * 0.13) * 7.6));
@@ -414,120 +468,205 @@ fn fs_post(in: POut) -> @location(0) vec4f {
   if (hasBgOpaque) {
     let bgLuma = dot(bgRgb, vec3f(0.299, 0.587, 0.114));
     bgRgb *= (1.0 - clamp(volShadow * rayShad * 0.62, 0.0, 0.56));
-    let beamGain = volBeam * rayStr * 0.88 * (1.0 - bgLuma * 0.48);
+    let beamGain = volBeam * rayStr * 0.86 * (1.0 - bgLuma * 0.48);
     bgRgb = screenBlend(bgRgb, rimColor * beamGain);
   }
 
-  // Subtle background glow for invisible handheld lantern (when active)
-  let lanOn = r.lanternPos.w > 0.005;
-  if (hasBgOpaque && lanOn) {
+  if (hasBgOpaque && lanOn && !(bgMode >= 1.5 && bgMode < 2.5)) {
     let ld = length((r.lanternPos.xy - uv) * vec2f(aspect, 1.0));
-    bgRgb = screenBlend(bgRgb, r.lanternCol.rgb * exp(-ld * 4.2) * r.lanternPos.w * 0.16);
+    bgRgb = screenBlend(bgRgb, r.lanternCol.rgb * exp(-ld * 4.6) * r.lanternPos.w * 0.16);
   }
 
-  // Character shading: LAYER-AWARE 2D PAINTERLY ATMOSPHERE
-  // Skin NEVER gets 3D normal-map sphere/clay bumps (eliminates plastic doll look completely!);
-  // Cloth/hair get restrained 2D directional tone + backlit rim; Metal/jewelry get real metalness.png sparkle!
   var charRgb = vec3f(0.0);
   if (a > 0.002) {
     let baseRgb = clamp(sc.rgb / a, vec3f(0.0), vec3f(1.0));
+    let baseLin = toLinear(baseRgb);
     let luma = dot(baseRgb, vec3f(0.299, 0.587, 0.114));
-    let lineProtect = smoothstep(0.06, 0.22, luma);
+    let lineProtect = smoothstep(0.07, 0.24, luma);
 
-    // Combine exact layer skinMask (face/neck/chest/ears) with bare-hand detector (warm pale pixels with zero metalness)
-    let warmSkin = step(baseRgb.b, baseRgb.r) * smoothstep(0.42, 0.68, luma) * smoothstep(0.07, 0.02, metalRaw);
-    let skinMask = clamp(max(faceMask, warmSkin * select(0.0, 0.85, hasMaps)), 0.0, 1.0);
+    // matEnc: 0.0=cloth/hair, 0.333=eye, 0.667=neck/ear skin, 1.0=face skin
+    let eyeLayer = smoothstep(0.18, 0.30, matEnc) * (1.0 - smoothstep(0.38, 0.52, matEnc));
+    let skinLayer = smoothstep(0.52, 0.64, matEnc);
+    let faceLayer = smoothstep(0.84, 0.96, matEnc);
+    let warmBareSkin = smoothstep(0.42, 0.70, luma) *
+                       smoothstep(0.055, 0.14, baseRgb.r - baseRgb.b) *
+                       smoothstep(0.01, 0.06, baseRgb.r - baseRgb.g) *
+                       smoothstep(0.08, 0.02, metalRaw) *
+                       (1.0 - eyeLayer);
+    let skinMask = clamp(max(skinLayer, warmBareSkin * select(0.0, 0.92, hasMaps)), 0.0, 1.0);
 
-    // Tight ~2.5px outer silhouette contour mask (ONLY true outer silhouette edges, zero interior seams)
-    let re = vec2f(0.0026 / max(0.5, aspect), 0.0026);
+    // Depth-aware smooth normal for body/neck/face skin (keeps macro 3D form, removes clay noise)
+    var N_use = N_sharp;
+    if (hasMaps && skinMask > 0.05) {
+      let nr = vec2f(0.0082 / max(0.5, aspect), 0.0082);
+      let nOffs = array<vec2f, 4>(vec2f(nr.x, 0.0), vec2f(-nr.x, 0.0), vec2f(0.0, nr.y), vec2f(0.0, -nr.y));
+      var nSum = N_sharp * 0.28;
+      var wSum = 0.28;
+      for (var k: i32 = 0; k < 4; k = k + 1) {
+        let p = clamp(uv + nOffs[k], vec2f(0.001), vec2f(0.999));
+        let gnk = textureSampleLevel(uGbufNorm, rSampler, p, 0.0);
+        let gdk = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
+        if (gnk.a > 0.25 && gdk.a > 0.25) {
+          let dk = gdk.r / gdk.a;
+          let dw = smoothstep(0.14, 0.02, abs(dk - D));
+          nSum += decodeNorm(gnk) * dw;
+          wSum += dw;
+        }
+      }
+      let nSmooth = normalize(nSum / max(0.001, wSum));
+      N_use = normalize(mix(N_sharp, nSmooth, skinMask * 0.78));
+    }
+
+    // 8-tap screen-space 3D depth AO (grounded creases under bangs, chin, collarbone, cloth folds)
+    var ao = 1.0;
+    if (hasMaps && r.skyAmb.w > 0.01) {
+      let aoDirs = array<vec2f, 8>(
+        vec2f(1.0, 0.0), vec2f(-1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, -1.0),
+        vec2f(0.707, 0.707), vec2f(-0.707, 0.707), vec2f(0.707, -0.707), vec2f(-0.707, -0.707)
+      );
+      var aoOcc = 0.0;
+      for (var k: i32 = 0; k < 8; k = k + 1) {
+        let rad = select(0.018, 0.009, (k & 1) == 0);
+        let p = clamp(uv + vec2f(aoDirs[k].x / max(0.5, aspect), aoDirs[k].y) * rad, vec2f(0.001), vec2f(0.999));
+        let gdk = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
+        if (gdk.a > 0.40) {
+          let dz = (gdk.r / gdk.a) - D;
+          aoOcc += smoothstep(0.024, 0.075, dz) * smoothstep(0.24, 0.11, dz);
+        }
+      }
+      let aoScale = 1.0 - eyeLayer * 0.80 - faceLayer * 0.35;
+      ao = 1.0 - clamp((aoOcc * 0.125) * r.skyAmb.w * aoScale, 0.0, 0.42);
+    }
+
+    let re = vec2f(0.0028 / max(0.5, aspect), 0.0028);
     let aMin = min(
       min(textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(re.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).a,
           textureSampleLevel(uSceneColor, rSampler, clamp(uv - vec2f(re.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).a),
       min(textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, re.y), vec2f(0.0), vec2f(1.0)), 0.0).a,
           textureSampleLevel(uSceneColor, rSampler, clamp(uv - vec2f(0.0, re.y), vec2f(0.0), vec2f(1.0)), 0.0).a)
     );
-    let edgeMask = 1.0 - smoothstep(0.26, 0.96, aMin);
+    let edgeMask = 1.0 - smoothstep(0.24, 0.96, aMin);
 
-    // 1. Directional shading:
-    // - On Hair & Cloth: restrained 2D painterly cel direction (preserves original artwork brushwork!)
-    // - On Skin: ZERO 3D normal-map sphere shading! Only a super-gentle 2D canvas-wide light bounce gradient
-    //   so skin stays 100% flat painterly illustration and NEVER looks like plastic/PVC!
-    let ndotl = dot(N, Ldir);
-    let celThresh = r.litTint.w;
-    let clothCel = mix(0.30, 1.0, smoothstep(celThresh - 0.18, celThresh + 0.24, ndotl));
-    let canvasDir = dot((uv - vec2f(0.5, 0.44)) * vec2f(1.0, -1.0), normalize(Ldir.xy + vec2f(1e-4)));
-    let skin2DBounce = mix(0.58, 0.94, smoothstep(-0.48, 0.42, canvasDir));
-    let shade = mix(clothCel, skin2DBounce, skinMask);
+    let isCandlePoint = bgMode >= 1.5 && bgMode < 2.5;
+    var L_key = vec3f(-0.7, 0.5, 0.5);
+    var keyAtt = 1.0;
+    if (isCandlePoint) {
+      let cPos = select(r.keyDir.xyz, r.lanternPos.xyz, lanOn);
+      let dxy = (cPos.xy - uv) * vec2f(aspect, 1.0);
+      let dz = (cPos.z - D) * 0.48;
+      let toC = vec3f(dxy.x, -dxy.y, dz);
+      let d2 = dot(toC, toC);
+      L_key = toC / sqrt(max(d2, 0.0008));
+      keyAtt = 1.0 / (1.0 + d2 * 2.6);
+    } else {
+      L_key = normalize(r.keyDir.xyz);
+      if (lanOn) {
+        keyAtt = mix(1.0, 0.48, clamp(r.lanternPos.w, 0.0, 1.0));
+      }
+    }
 
-    // Pure multiplicative tonal harmony (character sits INSIDE the room, never overexposed sticker)
-    var lightMul = mix(r.shadowTint.rgb, r.litTint.rgb, shade);
+    var selfShad = 1.0;
+    if (hasMaps && r.keyDir.w > 0.01) {
+      let rawShad = marchSelfShadow(uv, D, L_key, aspect);
+      let shadGain = r.keyDir.w * mix(mix(1.0, 0.56, skinMask), 0.36, faceLayer);
+      selfShad = mix(1.0, rawShad, shadGain);
+    }
 
-    // 2. Invisible handheld Lantern (when toggled ON — soft 2D atmospheric warmth on skin, 3D relief on cloth & metal!)
-    var lanternSpec = vec3f(0.0);
-    if (lanOn) {
+    // All character lighting evaluated in LINEAR space for physically rich shadow color & zero highlight blowout!
+    let hemi = N_use.y * 0.5 + 0.5;
+    let oppBounce = max(dot(N_use, -L_key), 0.0) * 0.24;
+    var ambLin = (mix(r.gndAmb.rgb, r.skyAmb.rgb, hemi) + r.gndAmb.rgb * oppBounce) * ao;
+    ambLin = mix(ambLin, max(ambLin, vec3f(0.30, 0.32, 0.40)), eyeLayer * 0.72);
+
+    let ndotl = dot(N_use, L_key);
+    let kw = r.keyCol.w;
+    let clothDiff = smoothstep(-kw - 0.06, 0.56, ndotl) * mix(0.26, 1.0, selfShad);
+    let skinDiff = smoothstep(-kw - 0.02, 0.54, ndotl) * mix(0.42, 1.0, selfShad);
+    let eyeDiff = mix(0.58, 1.0, skinDiff);
+    var diff = mix(clothDiff, skinDiff, skinMask);
+    diff = mix(diff, eyeDiff, eyeLayer);
+
+    // Pre-integrated linear skin SSS at the 3D shadow terminator
+    let termVal = ndotl * mix(0.60, 1.0, selfShad);
+    let sssBand = exp(-pow((termVal - 0.06) / 0.24, 2.0)) * skinMask * (1.0 - eyeLayer) * lineProtect;
+    let sssHue = select(vec3f(0.30, 0.065, 0.015), vec3f(0.11, 0.055, 0.095), bgMode >= 2.5);
+    let sssLin = sssHue * sssBand * r.gndAmb.w * keyAtt;
+
+    var totalIrrad = ambLin + r.keyCol.rgb * (diff * keyAtt) + sssLin;
+
+    // Interactive 3D Handheld Lantern point light (linear PBR + moving 3D shadows + SSS)
+    var lanSpecLin = vec3f(0.0);
+    if (lanOn && !isCandlePoint) {
       let dxy = (r.lanternPos.xy - uv) * vec2f(aspect, 1.0);
-      let dz = (r.lanternPos.z - D) * 0.65;
+      let dz = (r.lanternPos.z - D) * 0.48;
       let toL = vec3f(dxy.x, -dxy.y, dz);
       let d2 = dot(toL, toL);
-      let dist = sqrt(max(d2, 0.0005));
-      let Ll = toL / dist;
-      let att = r.lanternPos.w / (1.0 + d2 * r.lanternCol.w);
-      let lCloth = smoothstep(-0.08, 0.36, dot(N, Ll));
-      // On skin: smooth radial warmth WITHOUT 3D normal-map plastic bumps!
-      let lSkin = 0.78;
-      let lShade = mix(lCloth, lSkin, skinMask);
-      // Multiplicative lift toward warm key (never washes pale skin to flat white!)
-      let targetMul = max(lightMul, r.litTint.rgb * (vec3f(0.95) + r.lanternCol.rgb * 0.14));
-      lightMul = mix(lightMul, targetMul, clamp(att * lShade * 0.85, 0.0, 0.88));
+      let Ll = toL / sqrt(max(d2, 0.0008));
+      let lAtt = r.lanternPos.w / (1.0 + d2 * r.lanternCol.w);
+      var lShad = 1.0;
+      if (hasMaps) {
+        lShad = mix(1.0, marchSelfShadow(uv, D, Ll, aspect), 0.68 * mix(mix(1.0, 0.56, skinMask), 0.36, faceLayer));
+      }
+      let lNdotL = dot(N_use, Ll);
+      let lCloth = smoothstep(-0.20, 0.54, lNdotL) * mix(0.26, 1.0, lShad);
+      let lSkin = smoothstep(-0.18, 0.54, lNdotL) * mix(0.42, 1.0, lShad);
+      let lDiff = mix(mix(lCloth, lSkin, skinMask), mix(0.58, 1.0, lSkin), eyeLayer);
+      let lSss = exp(-pow((lNdotL * mix(0.60, 1.0, lShad) - 0.06) / 0.24, 2.0)) * skinMask * (1.0 - eyeLayer) * lineProtect;
+      totalIrrad += r.lanternCol.rgb * (lDiff * lAtt) + vec3f(0.28, 0.06, 0.015) * lSss * lAtt * 0.80;
+
       let Hl = normalize(Ll + vec3f(0.0, 0.0, 1.0));
-      let mMaskL = smoothstep(0.48, 0.86, metalRaw) * (1.0 - skinMask);
-      let spL = pow(max(dot(N, Hl), 0.0), 38.0) * mMaskL * att * r.metalSpec.x;
-      lanternSpec = mix(baseRgb, r.lanternCol.rgb, 0.55) * spL * 1.25;
+      let mMaskL = smoothstep(0.72, 0.94, metalRaw) * (1.0 - skinMask) * (1.0 - eyeLayer);
+      let spL = (pow(max(dot(N_sharp, Hl), 0.0), 48.0) * 1.40 + pow(max(dot(N_sharp, Hl), 0.0), 14.0) * 0.22) * mMaskL * lAtt * lShad * r.matCfg.x;
+      lanSpecLin = mix(baseLin, r.lanternCol.rgb, 0.45) * spL;
     }
 
-    var litRgb = baseRgb * lightMul;
+    var litLin = baseLin * totalIrrad;
 
-    // 3. Razor-clean 2D Backlit Rim Light:
-    // - On Hair/Cloth: hugs outer contour + grazing curl edges facing the light
-    // - On Skin: ONLY on the exact 2.5px outer silhouette contour facing the light (ZERO interior sheen!)
-    let rimStr = r.dirVec.w;
+    // 3D Material speculars in linear space (metalness > 0.72 strictly isolates true jewelry/embroidery from hair!)
+    let metalMask = smoothstep(0.72, 0.94, metalRaw) * (1.0 - skinMask) * (1.0 - eyeLayer);
+    let nonSkin = (1.0 - skinMask) * (1.0 - eyeLayer) * (1.0 - metalMask);
+    let H = normalize(L_key + vec3f(0.0, 0.0, 1.0));
+    let ndoth = max(dot(N_sharp, H), 0.0);
+
+    var specLin = lanSpecLin;
+    if (metalMask > 0.01) {
+      let mSpec = (pow(ndoth, 52.0) * 1.65 + pow(ndoth, 14.0) * 0.28) * metalMask * selfShad * keyAtt * r.matCfg.x;
+      specLin += mix(baseLin, r.keyCol.rgb, 0.45) * mSpec;
+    }
+    if (nonSkin > 0.05) {
+      let hairSheen = pow(ndoth, 24.0) * smoothstep(-0.04, 0.46, ndotl) * selfShad * keyAtt * r.matCfg.y * 0.14 * smoothstep(0.16, 0.52, luma);
+      let velvetSheen = pow(1.0 - clamp(N_sharp.z, 0.0, 1.0), 2.6) * smoothstep(-0.18, 0.52, ndotl) * selfShad * keyAtt * 0.13 * smoothstep(0.40, 0.08, luma);
+      specLin += mix(baseLin, r.keyCol.rgb, 0.45) * (hairSheen + velvetSheen) * nonSkin;
+    }
+    litLin += specLin * lineProtect;
+
+    // True 3D Grazing Fresnel Backlit Rim Light (in linear space; softened saturation prevents neon tint on pale hair)
+    let rimStr = r.rimDir.w;
     if (rimStr > 0.005) {
-      let fresnel = pow(1.0 - clamp(N.z, 0.0, 1.0), 2.1);
-      let nxyL = length(N.xy);
-      let lxyL = length(Ldir.xy);
+      let fres = pow(1.0 - clamp(N_use.z, 0.0, 1.0), r.rimCol.w);
+      let nxyL = length(N_use.xy);
+      let lxyL = length(L_rim.xy);
       var rimAlign = 0.5;
       if (nxyL > 0.04 && lxyL > 0.04) {
-        rimAlign = smoothstep(-0.10, 0.72, dot(N.xy / nxyL, Ldir.xy / lxyL));
+        rimAlign = smoothstep(-0.10, 0.74, dot(N_use.xy / nxyL, L_rim.xy / lxyL));
       }
-      let clothRim = smoothstep(r.rimCol.w - 0.14, r.rimCol.w + 0.06, fresnel * 0.62 + edgeMask * 0.62);
-      let skinContourRim = edgeMask * 0.75;
-      let rimBand = mix(clothRim, skinContourRim, skinMask);
-      let rimAdd = rimColor * rimBand * rimAlign * rimStr * lineProtect;
-      litRgb = screenBlend(litRgb, rimAdd * (0.40 + 0.60 * baseRgb));
+      let clothRim = max(fres * 0.78, edgeMask * 0.72);
+      let skinRim = max(fres * 0.24, edgeMask * 0.80);
+      let rimBand = mix(clothRim, skinRim, skinMask) * (1.0 - eyeLayer * 0.88);
+      let rimTintLin = mix(vec3f(1.0), toLinear(rimColor), 0.62);
+      let rimLin = rimTintLin * rimBand * rimAlign * rimStr * lineProtect * mix(0.45, 1.0, volWrap);
+      litLin += rimLin * (0.28 + 0.72 * baseLin);
     }
 
-    // 4. Real NB3 metalness.png glint (ONLY true metal: jewelry / gold embroidery / hairpins / frog buttons > 0.68!)
-    let metalMask = smoothstep(0.68, 0.92, metalRaw) * (1.0 - skinMask);
-    let silkMask = smoothstep(0.26, 0.56, metalRaw) * (1.0 - metalMask) * (1.0 - skinMask);
-    if (metalMask > 0.01 || silkMask > 0.01) {
-      let Lglint = normalize(vec3f(Ldir.x, Ldir.y, max(0.38, Ldir.z + 0.82)));
-      let H = normalize(Lglint + vec3f(0.0, 0.0, 1.0));
-      let ndoth = max(dot(N, H), 0.0);
-      let sharpGlint = pow(ndoth, 48.0) * 1.15 + pow(ndoth, 14.0) * 0.22;
-      let metalTint = mix(baseRgb, rimColor, 0.50);
-      let glint = metalTint * sharpGlint * metalMask * r.metalSpec.x +
-                  rimColor * pow(ndoth, 16.0) * silkMask * r.metalSpec.y * 0.14;
-      litRgb = screenBlend(litRgb, (glint + lanternSpec) * lineProtect);
-    } else if (lanOn) {
-      litRgb = screenBlend(litRgb, lanternSpec * lineProtect);
-    }
-
+    // 3D Depth-Based Aerial Perspective (back hair sits gently inside backlit misty/dusty air without tinting blonde hair blue)
     if (rayStr > 0.005) {
-      let tipWrap = rimColor * volWrap * rayStr * (edgeMask * 0.56 + (1.0 - skinMask) * (1.0 - luma * 0.50) * 0.34);
-      litRgb = screenBlend(litRgb, tipWrap);
+      let depthFog = mix(1.0, 0.08, smoothstep(0.24, 0.72, D));
+      let airTint = mix(vec3f(1.0), toLinear(rimColor), 0.55);
+      let airLin = airTint * volWrap * rayStr * (edgeMask * 0.20 + depthFog * (1.0 - skinMask * 0.82) * 0.12);
+      litLin += airLin;
     }
 
-    charRgb = clamp(litRgb, vec3f(0.0), vec3f(1.0));
+    charRgb = toSrgb(filmicShoulderLin(litLin));
   }
 
   if (hasBgOpaque) {
@@ -667,7 +806,7 @@ export async function createWebGPURenderer(canvas) {
 
   const relightLayout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 144 } },
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 176 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -682,10 +821,10 @@ export async function createWebGPURenderer(canvas) {
     primitive: { topology: 'triangle-list' },
   });
   const relightUniformBuf = device.createBuffer({
-    size: 160,
+    size: 176,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const relightUniformData = new Float32Array(40);
+  const relightUniformData = new Float32Array(44);
 
   const mipLayout = device.createBindGroupLayout({
     entries: [
@@ -1288,14 +1427,14 @@ export async function createWebGPURenderer(canvas) {
     const sel1 = opts.sel1 || NONE_MASK;
     const sel2 = opts.sel2 || NONE_MASK;
     const invFace = opts.excludeFace ? 1 : 0;
-    const isSkin = opts.isSkin ? 2 : 0;
+    const matType = opts.matType !== undefined ? opts.matType : (opts.isSkin ? 2 : 0);
     const off = drawCount * (UNIFORM_STRIDE / 4);
     const s = uniformStage;
     s[off] = currentView[0]; s[off + 1] = currentView[1]; s[off + 2] = currentView[2]; s[off + 3] = currentView[3];
     s[off + 4] = sel1[0]; s[off + 5] = sel1[1]; s[off + 6] = sel1[2]; s[off + 7] = sel1[3];
     s[off + 8] = sel2[0]; s[off + 9] = sel2[1]; s[off + 10] = sel2[2]; s[off + 11] = sel2[3];
     s[off + 12] = rect4[0]; s[off + 13] = rect4[1]; s[off + 14] = rect4[2]; s[off + 15] = rect4[3];
-    s[off + 16] = rot3[0]; s[off + 17] = rot3[1]; s[off + 18] = rot3[2]; s[off + 19] = invFace + isSkin;
+    s[off + 16] = rot3[0]; s[off + 17] = rot3[1]; s[off + 18] = rot3[2]; s[off + 19] = invFace + matType * 2;
     const uOff = drawCount * UNIFORM_STRIDE;
     drawCount++;
     activePass.setBindGroup(0, gbufBG0, [uOff]);
@@ -1325,33 +1464,35 @@ export async function createWebGPURenderer(canvas) {
         : relightCfg.bgMode === 'darkCool' ? 3
         : (relightCfg.bgMode === 'img' && hasRelightBg ? 1 : 0);
       u[0] = relightCfg.timeSec || 0; u[1] = hasRelightMaps ? 1 : 0; u[2] = Math.max(1, rtW) / Math.max(1, rtH); u[3] = bgM;
-      const sh = relightCfg.shadowTint || [0.76, 0.76, 0.84];
-      u[4] = sh[0]; u[5] = sh[1]; u[6] = sh[2]; u[7] = relightCfg.faceSoftness ?? 0.65;
-      const lt = relightCfg.litTint || [1.06, 0.99, 0.90];
-      u[8] = lt[0]; u[9] = lt[1]; u[10] = lt[2]; u[11] = relightCfg.celThresh ?? 0.08;
-      u[12] = relightCfg.dirX ?? -0.78;
-      u[13] = relightCfg.dirY ?? 0.70;
-      u[14] = relightCfg.dirZ ?? -0.50;
-      u[15] = relightCfg.rimStrength ?? 0.55;
-      const rc = relightCfg.rimCol || [1.0, 0.88, 0.66];
-      u[16] = rc[0]; u[17] = rc[1]; u[18] = rc[2]; u[19] = relightCfg.rimThresh ?? 0.76;
-      u[20] = relightCfg.rayStrength ?? 0.75;
-      u[21] = relightCfg.rayShadow ?? 0.35;
-      u[22] = relightCfg.parallaxX ?? 0;
-      u[23] = relightCfg.parallaxY ?? 0;
-      u[24] = relightCfg.metalGain ?? 0.90;
-      u[25] = relightCfg.silkGain ?? 0.35;
-      u[26] = relightBgAspect;
-      u[27] = relightCfg.bgExposure ?? 0.76;
+      const sa = relightCfg.skyAmb || [0.30, 0.36, 0.50];
+      u[4] = sa[0]; u[5] = sa[1]; u[6] = sa[2]; u[7] = relightCfg.aoStrength ?? 0.65;
+      const ga = relightCfg.gndAmb || [0.26, 0.22, 0.22];
+      u[8] = ga[0]; u[9] = ga[1]; u[10] = ga[2]; u[11] = relightCfg.sssStrength ?? 0.72;
+      const kd = relightCfg.keyDir || [-0.82, 0.44, 0.36];
+      u[12] = kd[0]; u[13] = kd[1]; u[14] = kd[2]; u[15] = relightCfg.selfShadowStrength ?? 0.78;
+      const kc = relightCfg.keyCol || [1.38, 1.14, 0.78];
+      u[16] = kc[0]; u[17] = kc[1]; u[18] = kc[2]; u[19] = relightCfg.keyWrap ?? 0.16;
+      const rd = relightCfg.rimDir || [-0.48, 0.92, -0.52];
+      u[20] = rd[0]; u[21] = rd[1]; u[22] = rd[2]; u[23] = relightCfg.rimStrength ?? 0.72;
+      const rc = relightCfg.rimCol || [1.0, 0.85, 0.52];
+      u[24] = rc[0]; u[25] = rc[1]; u[26] = rc[2]; u[27] = relightCfg.rimPower ?? 2.4;
+      u[28] = relightCfg.rayStrength ?? 1.0;
+      u[29] = relightCfg.rayShadow ?? 0.78;
+      u[30] = relightCfg.parallaxX ?? 0;
+      u[31] = relightCfg.parallaxY ?? 0;
+      u[32] = relightCfg.metalGain ?? 1.25;
+      u[33] = relightCfg.hairGain ?? 0.65;
+      u[34] = relightBgAspect;
+      u[35] = relightCfg.bgExposure ?? 0.68;
       const lan = relightCfg.lantern;
       if (lan && lan.strength > 0.005) {
-        u[28] = lan.x; u[29] = lan.y; u[30] = lan.z ?? 0.78; u[31] = lan.strength;
-        u[32] = lan.color[0]; u[33] = lan.color[1]; u[34] = lan.color[2]; u[35] = lan.falloffK ?? 18.0;
+        u[36] = lan.x; u[37] = lan.y; u[38] = lan.z ?? 0.86; u[39] = lan.strength;
+        u[40] = lan.color[0]; u[41] = lan.color[1]; u[42] = lan.color[2]; u[43] = lan.falloffK ?? 2.8;
       } else {
-        u[28] = 0.5; u[29] = 0.5; u[30] = 0.78; u[31] = 0;
-        u[32] = 1; u[33] = 0.85; u[34] = 0.65; u[35] = 18.0;
+        u[36] = 0.5; u[37] = 0.5; u[38] = 0.86; u[39] = 0;
+        u[40] = 1.4; u[41] = 1.05; u[42] = 0.65; u[43] = 2.8;
       }
-      device.queue.writeBuffer(relightUniformBuf, 0, u, 0, 36);
+      device.queue.writeBuffer(relightUniformBuf, 0, u, 0, 44);
       const postPass = encoder.beginRenderPass({
         colorAttachments: [{
           view: swapView,
