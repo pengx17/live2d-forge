@@ -1,4 +1,4 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.23';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.24';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.22';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.22';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
@@ -1958,6 +1958,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
         if (a <= 0.05) continue;
         const isHeadLayer = /^頭\//.test(L.path || '') || /^(前髪|後ろ髪|結び髪)/.test(L.path || '');
+        const isSkinLayer = L.name === '輪郭ベース' || L.name === '首' || /^頭\/顔/.test(L.path || '') || L.path === '頭/耳';
         gpu.drawGbufMesh(
           p.mesh,
           p.tex,
@@ -1967,6 +1968,7 @@ export async function createK2DEngine(canvas, opts = {}) {
             sel1: p.lashFree && tune.lash > 0 ? NONE : p.sel1,
             sel2: p.sel2,
             excludeFace: L.path === '頭/耳飾',
+            isSkin: isSkinLayer,
           },
         );
       }
@@ -1974,8 +1976,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
 
     if (useRelight) {
-      relightConfig.parallaxX = clamp(-(pose.sinY || 0) * 0.028, -0.025, 0.025);
-      relightConfig.parallaxY = clamp((pose.sinP || 0) * 0.022, -0.020, 0.020);
+      if (typeof relightConfig.tick === 'function') relightConfig.tick(timeMs / 1000, dt);
+      relightConfig.parallaxX = clamp(-(pose.sinY || 0) * 0.024, -0.022, 0.022);
+      relightConfig.parallaxY = clamp((pose.sinP || 0) * 0.018, -0.018, 0.018);
       gpu.endFrame(relightConfig);
     } else {
       gpu.endFrame();
