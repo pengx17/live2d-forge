@@ -227,7 +227,9 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const a = 3200 * Math.tanh(rawA / 3200);
       const ay = 2800 * Math.tanh(rawAy / 2800);
       const exA = s.expr ? (s.expr[exprName] || 0) * DEG : 0;
-      const rest = -(onBody ? body.roll : roll) * s.grav * (s.type === 'pendulum' || s.type === 'sprout' ? -1 : 1) + 0.004 * Math.sin(simTimeMs * 0.0013 + s.seed) * (idle ? 1 : 0) + exA;
+      const breezeOn = idle ? clamp(Math.hypot(windX, windY) / 2.2, 0, 1) : 0;
+      const physBreeze = (windX * 0.007 + 0.012 * Math.sin(ts * 2.15 + s.seed)) * breezeOn * user.sway * (s.type === 'rigid' ? 0 : 1);
+      const rest = -(onBody ? body.roll : roll) * s.grav * (s.type === 'pendulum' || s.type === 'sprout' ? -1 : 1) + 0.004 * Math.sin(simTimeMs * 0.0013 + s.seed) * (idle ? 1 : 0) + physBreeze + exA;
       const sg = s.gain * user.sway * s.ug * inertia;
       s.w -= (a * sg) / (s.type === 'pendulum' ? 920 : 520);
       if (s.twitch && idle) {
@@ -274,7 +276,18 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       s.yv = yv;
       s.ys += (yv - s.ys) * (1 - Math.exp(-h * 12));
       const flow = clamp(s.ys * 0.00022 * g.drag * swayGain / 1.5, -0.18, 0.18);
-      const rest = -roll * g.grav - flow + windX * 0.010 * g.drag * user.sway + 0.006 * Math.sin(simTimeMs * 0.0011 + seed) * (idle ? 1 : 0);
+      // Travelling breath-coupled breeze wave + vertical tip float (idle loop: calm head, living silky hair wave!)
+      // Strictly gated by breezeOn (windX/windY != 0) so breeze=false physics-law tests keep zero residual energy.
+      const breezeOn = idle ? clamp(Math.hypot(windX, windY) / 2.2, 0, 1) : 0;
+      const d2 = g.drag * g.drag;
+      const idleWave = breezeOn * d2 * user.sway * (
+        0.044 * Math.sin(ts * 2.20 + seed * 0.55) +
+        0.022 * Math.sin(ts * 1.36 + seed * 1.15 + 0.8)
+      );
+      const rest = -roll * g.grav - flow + windX * 0.011 * g.drag * user.sway + idleWave + 0.006 * Math.sin(simTimeMs * 0.0011 + seed) * (idle ? 1 : 0);
+      const byRest = breezeOn * d2 * user.sway * (
+        -windY * 0.0045 + 0.024 * Math.sin(ts * 2.20 + seed * 0.50 - 0.65)
+      );
 
       // Soft-limit violent mouse-drag velocity spikes so fast flicks produce silky sweeps rather than rubber-stick whips.
       const impX = 4200 * Math.tanh((dv + dyv) / 4200);
@@ -291,7 +304,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
         s.w2 += (-K * 0.58 * (s.phi2 - s.phi * 1.42) - C * 0.54 * s.w2) * h;
       }
       s.phi2 += s.w2 * h;
-      s.wy += (-K * 1.25 * s.by - C * 0.56 * s.wy) * h;
+      s.wy += (-K * 1.25 * (s.by - byRest) - C * 0.56 * s.wy) * h;
       s.by += s.wy * h;
 
       s.phi = clamp(s.phi, -0.34, 0.34);

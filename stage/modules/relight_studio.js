@@ -1,0 +1,435 @@
+const NB3_MAP_ALIAS = {
+  r1999_malachite_nb3: 'r1999_malachite_nb3',
+  r1999_malachite: 'r1999_malachite_nb3',
+  guofeng_qinglan_nb3: 'guofeng_qinglan_nb3',
+  guofeng_qinglan: 'guofeng_qinglan_nb3',
+  vocaloid_miku_nb3: 'vocaloid_miku_nb3',
+  vocaloid_miku: 'vocaloid_miku_nb3',
+};
+
+const BG_URLS = {
+  balcony: './relight_maps/bg_balcony.webp',
+  atelier: './relight_maps/bg_atelier.webp',
+};
+
+const MOODS = {
+  off: null,
+  golden: {
+    bgMode: 'img',
+    skyAmb: [0.16, 0.20, 0.32],
+    gndAmb: [0.15, 0.11, 0.10],
+    aoStrength: 0.62,
+    sssStrength: 0.82,
+    keyDir: [-0.82, 0.44, 0.36],
+    keyCol: [1.06, 0.78, 0.44],
+    keyWrap: 0.18,
+    selfShadowStrength: 0.72,
+    rimDir: [-0.48, 0.92, -0.52],
+    rimStrength: 0.78,
+    rimCol: [1.0, 0.84, 0.48],
+    rimPower: 2.5,
+    rayStrength: 1.06,
+    rayShadow: 0.82,
+    metalGain: 1.35,
+    hairGain: 0.65,
+    bgExposure: 0.68,
+    lanternColor: [1.18, 0.72, 0.32],
+    flicker: 0.0,
+  },
+  candle: {
+    bgMode: 'darkWarm',
+    skyAmb: [0.055, 0.052, 0.088],
+    gndAmb: [0.095, 0.050, 0.038],
+    aoStrength: 0.70,
+    sssStrength: 0.90,
+    keyDir: [0.25, 0.62, 0.88],
+    keyCol: [1.46, 0.74, 0.26],
+    keyWrap: 0.16,
+    selfShadowStrength: 0.72,
+    rimDir: [0.72, 0.55, -0.45],
+    rimStrength: 0.14,
+    rimCol: [0.58, 0.66, 0.82],
+    rimPower: 3.0,
+    rayStrength: 0.0,
+    rayShadow: 0.0,
+    metalGain: 1.55,
+    hairGain: 0.55,
+    bgExposure: 0.72,
+    lanternColor: [1.46, 0.74, 0.26],
+    flicker: 1.0,
+  },
+  moon: {
+    bgMode: 'darkCool',
+    skyAmb: [0.11, 0.132, 0.215],
+    gndAmb: [0.085, 0.088, 0.140],
+    aoStrength: 0.60,
+    sssStrength: 0.78,
+    keyDir: [0.76, 0.44, 0.48],
+    keyCol: [0.88, 0.94, 1.06],
+    keyWrap: 0.18,
+    selfShadowStrength: 0.62,
+    rimDir: [0.68, 0.72, -0.52],
+    rimStrength: 0.74,
+    rimCol: [0.80, 0.89, 1.0],
+    rimPower: 2.5,
+    rayStrength: 0.92,
+    rayShadow: 0.72,
+    metalGain: 1.40,
+    hairGain: 0.55,
+    bgExposure: 0.72,
+    lanternColor: [1.18, 0.72, 0.32],
+    flicker: 0.0,
+  },
+};
+
+function loadImg(url) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.crossOrigin = 'anonymous';
+    im.onload = () => resolve(im);
+    im.onerror = () => reject(new Error('load failed: ' + url));
+    im.src = url;
+  });
+}
+
+function injectStyles() {
+  if (document.getElementById('cinema-mood-css')) return;
+  const s = document.createElement('style');
+  s.id = 'cinema-mood-css';
+  s.textContent = `
+    #cinema-bar {
+      position: absolute; bottom: 72px; left: 50%; transform: translateX(-50%);
+      z-index: 18; display: none; align-items: center; gap: 5px;
+      padding: 5px 8px; border-radius: 999px;
+      background: rgba(15, 13, 20, 0.82);
+      border: 1px solid rgba(255, 224, 194, 0.22);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.46);
+      pointer-events: auto; white-space: nowrap;
+    }
+    #cinema-bar.open { display: flex; }
+    body.embed-mode #cinema-bar { display: none !important; }
+    #cinema-bar button {
+      background: transparent; border: 1px solid transparent;
+      color: #d6cbc3; font-size: 12px; font-weight: 500;
+      padding: 5px 11px; border-radius: 999px; cursor: pointer;
+      transition: background .16s, color .16s, border-color .16s;
+    }
+    #cinema-bar button:hover { background: rgba(255,255,255,0.10); color: #fff; }
+    #cinema-bar button.active {
+      background: rgba(223, 165, 110, 0.26);
+      border-color: rgba(235, 186, 136, 0.72);
+      color: #fff6ec; font-weight: 600;
+    }
+    #cinema-bar .cm-sep {
+      width: 1px; height: 14px; background: rgba(255,255,255,0.16); margin: 0 2px;
+    }
+    button.btn.btn-relight {
+      border-color: rgba(223, 165, 110, 0.42);
+      background: rgba(223, 165, 110, 0.14);
+      color: #f7dfc6; font-weight: 600;
+    }
+    button.btn.btn-relight.active {
+      background: rgba(223, 165, 110, 0.34);
+      border-color: rgba(242, 198, 152, 0.85);
+      color: #fff;
+    }
+    @media (max-width: 720px) {
+      #cinema-bar { bottom: 76px; max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none; }
+      #cinema-bar::-webkit-scrollbar { display: none; }
+      #cinema-bar button { padding: 5px 9px; font-size: 11.5px; }
+    }
+  `;
+  document.head.appendChild(s);
+}
+
+export function mountRelightStudio(opts) {
+  injectStyles();
+  const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed } = opts;
+  const mapCache = new Map();
+  const bgCache = new Map();
+  let currentCharId = null;
+  let mapSeq = 0;
+  let bgSeq = 0;
+
+  let barOpen = false;
+  let mood = 'off'; // 'off' | 'golden' | 'candle' | 'moon'
+  let lanternOn = false;
+  let ptrX = 0.5, ptrY = 0.45;
+  let smX = 0.38, smY = 0.38;
+  let lanVx = 0, lanVy = 0;
+  let viewX = 0.5, viewY = 0.45;
+  let ptrInside = false;
+  let lanternFade = 0;
+
+  const t = (zh, en) => (getLang() === 'en' ? en : zh);
+
+  const bar = document.createElement('div');
+  bar.id = 'cinema-bar';
+  stageWrap.appendChild(bar);
+
+  const liveCfg = {
+    enabled: false,
+    bgMode: 'img',
+    skyAmb: [0.34, 0.40, 0.54],
+    gndAmb: [0.30, 0.25, 0.24],
+    aoStrength: 0.68,
+    sssStrength: 0.78,
+    keyDir: [-0.82, 0.44, 0.36],
+    keyCol: [1.34, 1.08, 0.72],
+    keyWrap: 0.16,
+    selfShadowStrength: 0.80,
+    rimDir: [-0.48, 0.92, -0.52],
+    rimStrength: 0.76,
+    rimCol: [1.0, 0.84, 0.48],
+    rimPower: 2.4,
+    rayStrength: 1.06,
+    rayShadow: 0.82,
+    metalGain: 1.35,
+    hairGain: 0.72,
+    bgExposure: 0.68,
+    parallaxX: 0,
+    parallaxY: 0,
+    timeSec: 0,
+    lantern: { x: 0.38, y: 0.42, z: 1.18, strength: 0, color: [1.45, 1.06, 0.62], falloffK: 3.0 },
+    tick(timeSec, dt) {
+      liveCfg.timeSec = timeSec || 0;
+      const m = MOODS[mood];
+      if (!m) return;
+      const step = Math.min(0.1, Math.max(0.001, dt || 1 / 60));
+      const vxTarget = ptrInside ? ptrX : 0.5;
+      const vyTarget = ptrInside ? ptrY : 0.45;
+      viewX += (vxTarget - viewX) * (1 - Math.exp(-step * 4.5));
+      viewY += (vyTarget - viewY) * (1 - Math.exp(-step * 4.5));
+      liveCfg.parallaxX = -(viewX - 0.5) * 0.026;
+      liveCfg.parallaxY = -(viewY - 0.45) * 0.018;
+
+      if (m.flicker > 0) {
+        const pulse = 1.0 + 0.055 * Math.sin(timeSec * 3.8) + 0.028 * Math.sin(timeSec * 7.1 + 1.2);
+        liveCfg.keyCol = [m.keyCol[0] * pulse, m.keyCol[1] * pulse, m.keyCol[2] * (0.97 + 0.03 * pulse)];
+        liveCfg.keyDir = [
+          m.keyDir[0] + 0.014 * Math.sin(timeSec * 2.1),
+          m.keyDir[1] + 0.012 * Math.cos(timeSec * 2.7),
+          m.keyDir[2],
+        ];
+        liveCfg.rimDir = m.rimDir;
+      } else {
+        // Keep physical sun/moon rock-steady so character normals rotate smoothly through fixed light without temporal ripples
+        liveCfg.keyCol = m.keyCol;
+        liveCfg.rimDir = m.rimDir;
+        liveCfg.keyDir = m.keyDir;
+      }
+      const targetFade = lanternOn ? (ptrInside ? 1.0 : 0.85) : 0.0;
+      lanternFade += (targetFade - lanternFade) * (1 - Math.exp(-step * 8.0));
+      const tx = ptrInside ? ptrX : (0.47 + 0.24 * Math.cos(timeSec * 0.72));
+      const ty = ptrInside ? ptrY : (0.28 + 0.14 * Math.sin(timeSec * 0.72));
+      const prevX = smX, prevY = smY;
+      smX += (tx - smX) * (1 - Math.exp(-step * 11.0));
+      smY += (ty - smY) * (1 - Math.exp(-step * 11.0));
+      const vAlpha = 1 - Math.exp(-step * 9.0);
+      lanVx += (((smX - prevX) / step) - lanVx) * vAlpha;
+      lanVy += (((smY - prevY) / step) - lanVy) * vAlpha;
+      liveCfg.lantern.x = smX;
+      liveCfg.lantern.y = smY;
+      liveCfg.lantern.z = 1.18;
+      liveCfg.lantern.strength = lanternFade * 1.90;
+      liveCfg.lantern.color = m.lanternColor;
+    },
+  };
+
+  stageWrap.addEventListener('pointermove', (e) => {
+    const r = stageWrap.getBoundingClientRect();
+    ptrX = Math.max(0.05, Math.min(0.95, (e.clientX - r.left) / Math.max(1, r.width)));
+    ptrY = Math.max(0.05, Math.min(0.95, (e.clientY - r.top) / Math.max(1, r.height)));
+    ptrInside = true;
+  }, { passive: true });
+  stageWrap.addEventListener('pointerleave', () => { ptrInside = false; }, { passive: true });
+
+  function applyMoodPreset() {
+    const m = MOODS[mood];
+    liveCfg.enabled = Boolean(m);
+    if (m) {
+      liveCfg.bgMode = m.bgMode;
+      liveCfg.skyAmb = m.skyAmb.slice();
+      liveCfg.gndAmb = m.gndAmb.slice();
+      liveCfg.aoStrength = m.aoStrength;
+      liveCfg.sssStrength = m.sssStrength;
+      liveCfg.keyDir = m.keyDir.slice();
+      liveCfg.keyCol = m.keyCol.slice();
+      liveCfg.keyWrap = m.keyWrap;
+      liveCfg.selfShadowStrength = m.selfShadowStrength;
+      liveCfg.rimDir = m.rimDir.slice();
+      liveCfg.rimStrength = m.rimStrength;
+      liveCfg.rimCol = m.rimCol.slice();
+      liveCfg.rimPower = m.rimPower;
+      liveCfg.rayStrength = m.rayStrength;
+      liveCfg.rayShadow = m.rayShadow;
+      liveCfg.metalGain = m.metalGain;
+      liveCfg.hairGain = m.hairGain;
+      liveCfg.bgExposure = m.bgExposure;
+      liveCfg.lantern.color = m.lanternColor.slice();
+    }
+    const p = getPlayer();
+    if (p && p.isK2D && p.setRelightConfig) {
+      p.setRelightConfig(liveCfg.enabled ? liveCfg : null);
+    }
+    if (toggleBtn) toggleBtn.classList.toggle('active', barOpen || mood !== 'off');
+  }
+
+  async function ensureCharMaps(charId) {
+    currentCharId = charId;
+    const p = getPlayer();
+    if (!p || !p.isK2D || !p.setRelightMaps) return;
+    const alias = NB3_MAP_ALIAS[charId];
+    if (!alias) { p.setRelightMaps(null, null); return; }
+    const seq = ++mapSeq;
+    if (mapCache.has(alias)) {
+      const { n, d } = mapCache.get(alias);
+      p.setRelightMaps(n, d);
+      return;
+    }
+    try {
+      const [n, d] = await Promise.all([
+        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.30`),
+        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.30`),
+      ]);
+      mapCache.set(alias, { n, d });
+      if (seq !== mapSeq) return;
+      const pNow = getPlayer();
+      if (pNow && pNow.isK2D && pNow.setRelightMaps) pNow.setRelightMaps(n, d);
+    } catch (_) {
+      if (seq === mapSeq) p.setRelightMaps(null, null);
+    }
+  }
+
+  async function ensureCharBg(charId) {
+    const p = getPlayer();
+    if (!p || !p.isK2D || !p.setRelightBg) return;
+    const key = /^r1999_|^obsidian_|^guofeng_/.test(charId || '') ? 'atelier' : 'balcony';
+    const seq = ++bgSeq;
+    if (bgCache.has(key)) { p.setRelightBg(bgCache.get(key)); return; }
+    try {
+      const im = await loadImg(BG_URLS[key] + '?v=10.0.24');
+      bgCache.set(key, im);
+      if (seq !== bgSeq) return;
+      const pNow = getPlayer();
+      if (pNow && pNow.isK2D && pNow.setRelightBg) pNow.setRelightBg(im);
+    } catch (_) {}
+  }
+
+  function renderBar() {
+    bar.innerHTML = '';
+    const items = [
+      ['off',    t('原画', 'Pure 2D')],
+      ['golden', t('暮光', 'Golden')],
+      ['candle', t('烛火', 'Candle')],
+      ['moon',   t('月夜', 'Moon')],
+    ];
+    for (const [id, lbl] of items) {
+      const b = document.createElement('button');
+      b.textContent = lbl;
+      b.className = mood === id ? 'active' : '';
+      b.onclick = () => setMood(id);
+      bar.appendChild(b);
+    }
+    const sep = document.createElement('span');
+    sep.className = 'cm-sep';
+    bar.appendChild(sep);
+    const lb = document.createElement('button');
+    lb.textContent = t('🏮 提灯', '🏮 Lantern');
+    lb.className = lanternOn ? 'active' : '';
+    lb.onclick = () => {
+      lanternOn = !lanternOn;
+      if (lanternOn && mood === 'off') setMood('candle');
+      else renderBar();
+    };
+    bar.appendChild(lb);
+  }
+
+  function setMood(nextMood) {
+    if (isEmbed) return;
+    mood = MOODS[nextMood] !== undefined ? nextMood : 'off';
+    if (mood === 'off') lanternOn = false;
+    applyMoodPreset();
+    if (mood !== 'off' && currentCharId) {
+      ensureCharMaps(currentCharId);
+      ensureCharBg(currentCharId);
+    }
+    renderBar();
+  }
+
+  function setBarOpen(open) {
+    if (isEmbed) return;
+    barOpen = Boolean(open);
+    bar.classList.toggle('open', barOpen);
+    if (barOpen && mood === 'off') {
+      setMood('golden');
+    } else {
+      if (toggleBtn) toggleBtn.classList.toggle('active', barOpen || mood !== 'off');
+      renderBar();
+    }
+  }
+
+  if (toggleBtn) {
+    toggleBtn.onclick = () => setBarOpen(!barOpen);
+  }
+
+  function onCharacterLoaded(charId) {
+    currentCharId = charId;
+    applyMoodPreset();
+    if (mood !== 'off') {
+      ensureCharMaps(charId);
+      ensureCharBg(charId);
+    }
+  }
+
+  function setLang() {
+    if (toggleBtn) toggleBtn.textContent = t('✨ 氛围', '✨ Mood');
+    renderBar();
+  }
+
+  const qs = new URLSearchParams(location.search);
+  const qMood = qs.get('mood') || (qs.get('relight') === '1' ? 'golden' : '');
+  if (qMood && MOODS[qMood] !== undefined && !isEmbed) {
+    mood = qMood;
+    barOpen = true;
+    bar.classList.add('open');
+  }
+  if (qs.get('lantern') === '1' && !isEmbed) {
+    lanternOn = true;
+    if (mood === 'off') { mood = 'candle'; barOpen = true; bar.classList.add('open'); }
+  }
+
+  const api = {
+    open: () => setBarOpen(true),
+    close: () => { barOpen = false; bar.classList.remove('open'); setMood('off'); },
+    isOpen: () => barOpen,
+    setMood,
+    setLantern: (on, x, y) => {
+      lanternOn = Boolean(on);
+      if (!lanternOn) lanternFade = 0;
+      if (typeof x === 'number' && typeof y === 'number') {
+        ptrX = smX = x; ptrY = smY = y; ptrInside = true;
+        lanternFade = lanternOn ? 1.0 : 0.0;
+      }
+      if (lanternOn && mood === 'off') setMood('candle');
+      else renderBar();
+    },
+    getMood: () => mood,
+    getLanternState: () => ({
+      active: Boolean(liveCfg.enabled && (lanternOn || liveCfg.lantern.strength > 0.05)),
+      x: liveCfg.lantern.x,
+      y: liveCfg.lantern.y,
+      vx: lanVx,
+      vy: lanVy,
+      strength: liveCfg.lantern.strength,
+      ptrInside,
+    }),
+    onCharacterLoaded,
+    setLang,
+  };
+  window.__relight = api;
+  window.__cinema = api;
+  renderBar();
+  return api;
+}
