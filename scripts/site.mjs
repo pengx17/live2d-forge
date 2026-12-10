@@ -291,7 +291,7 @@ async function cmdReleaseGate(root, chars, opts) {
         process.execPath,
         [path.join(root, "scripts", "capture_qa.mjs"), "k2d-live", "--url", `http://127.0.0.1:${port}/stage`, "--chars", ...k2dChars, "--out-json", path.join(outDir, "k2d_live.json")],
       );
-      if (rc2 !== 0) failedStages.push("k2d-live(Laws8-12)");
+      if (rc2 !== 0) failedStages.push("k2d-live(Laws8-13)");
 
       const sArgs = [path.join(root, "scripts", "capture_qa.mjs"), "release-sheet", "--url", `http://127.0.0.1:${port}/stage`, "--out-dir", outDir, "--chars", ...k2dChars];
       if (opts.orig && fs.existsSync(opts.orig)) sArgs.push("--orig", opts.orig);
@@ -313,15 +313,18 @@ async function cmdReleaseGate(root, chars, opts) {
       const s1 = path.join(outDir, `${cid}_orig_vs_rest.png`);
       const s2 = path.join(outDir, `${cid}_dynamic_stress.png`);
       const s3 = path.join(outDir, `${cid}_mouth_blink.png`);
+      const s4 = path.join(outDir, `${cid}_micro_face.png`);
       if (!fs.existsSync(s1) || !fs.existsSync(s2) || !fs.existsSync(s3)) {
         failedStages.push(`vlm-rig-missing-sheets:${cid}`);
         continue;
       }
       const outJ = path.join(outDir, `${cid}_vlm_rig.json`);
-      const rcVlm = await runChildAsync(cliBin, [
+      const vlmArgs = [
         "verify", "--vlm-rig", s1, "--dynamic", s2, "--mouth", s3,
-        "--char-id", cid, "--vlm-provider", vlmProv, "--out-json", outJ,
-      ]);
+        "--char-id", cid, "--vlm", vlmProv, "--out-json", outJ,
+      ];
+      if (fs.existsSync(s4)) vlmArgs.push("--micro-face", s4);
+      const rcVlm = await runChildAsync(cliBin, vlmArgs);
       if (rcVlm !== 0) failedStages.push(`vlm-rig(${vlmProv}):${cid}`);
     }
   }

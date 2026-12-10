@@ -234,6 +234,7 @@ pub fn build_painted_mouth_layers(
   let roi_m = cv::Mask::new(w, h)
   let skin_ring = cv::Mask::new(w, h)
   let sr_lums : Array[Double] = []
+  let sr_rbs : Array[Double] = []
   let mut sr_cnt = 0
   y = ry0
   while y < ry1 {
@@ -250,6 +251,7 @@ pub fn build_painted_mouth_layers(
         if (dr * dr + dg * dg + db * db).sqrt() < 14.0 && closed_sig[idx].to_double() < 12.0 {
           skin_ring.data[idx] = b'\x01'
           sr_lums.push(open_lum[idx].to_double())
+          sr_rbs.push(open_img.data[sp].to_int().to_double() - open_img.data[sp + 2].to_int().to_double())
           sr_cnt = sr_cnt + 1
         }
       }
@@ -289,6 +291,7 @@ pub fn build_painted_mouth_layers(
     }
   }
   let skin_lum_med = if sr_lums.length() >= 30 { cv::median_f64(sr_lums) } else { 225.0 }
+  let skin_rb_med = if sr_rbs.length() >= 30 { cv::median_f64(sr_rbs) } else { 45.0 }
 
   let dark_oral = cv::Mask::new(w, h)
   p = 0
@@ -319,7 +322,54 @@ pub fn build_painted_mouth_layers(
   if best_area < 80 {
     return Err("Painted open-mouth cavity too small (<80px)")
   }
-  let cav_core = cv::Mask::new(w, h)
+  let cav_seed = cv::Mask::new(w, h)
+  y = 0
+  while y < h {
+    let row = y * w
+    let mut x = 0
+    while x < w {
+      if cav_cc.labels[row + x] == best_lbl {
+        cav_seed.data[row + x] = b'\x01'
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  // Include bright neutral upper teeth directly bordering the dark cavity so painterly lips
+  // without a dark top outline do not carve an M-shaped notch through the teeth.
+  let cav_near = cv::dilate_ellipse(cav_seed, 7, 7)
+  let teeth_cand = cv::Mask::new(w, h)
+  p = 0
+  while p < n {
+    if roi_m.data[p] != b'\x00' {
+      let sp = p * 4
+      let op_rb = open_img.data[sp].to_int().to_double() - open_img.data[sp + 2].to_int().to_double()
+      if (open_lum[p].to_double() - skin_lum_med) > -18.0 && (skin_rb_med - op_rb) > 16.0 {
+        teeth_cand.data[p] = b'\x01'
+      }
+    }
+    p = p + 1
+  }
+  let teeth_cc = cv::connected_components(teeth_cand)
+  let keep_t = FixedArray::make(teeth_cc.comps.length() + 1, false)
+  p = 0
+  while p < n {
+    let tl = teeth_cc.labels[p]
+    if tl > 0 && cav_near.data[p] != b'\x00' {
+      keep_t[tl] = true
+    }
+    p = p + 1
+  }
+  let cav_union = cv::Mask::new(w, h)
+  p = 0
+  while p < n {
+    let tl = teeth_cc.labels[p]
+    if cav_seed.data[p] != b'\x00' || (tl > 0 && keep_t[tl]) {
+      cav_union.data[p] = b'\x01'
+    }
+    p = p + 1
+  }
+  let cav_core = cv::binary_fill_holes(cv::morph_close_ellipse(cav_union, 5, 5))
   let mut raw_x0 = w
   let mut raw_x1 = -1
   let mut raw_y0 = h
@@ -329,8 +379,7 @@ pub fn build_painted_mouth_layers(
     let row = y * w
     let mut x = 0
     while x < w {
-      if cav_cc.labels[row + x] == best_lbl {
-        cav_core.data[row + x] = b'\x01'
+      if cav_core.data[row + x] != b'\x00' {
         if x < raw_x0 { raw_x0 = x }
         if x > raw_x1 { raw_x1 = x }
         if y < raw_y0 { raw_y0 = y }
@@ -371,8 +420,8 @@ pub fn build_painted_mouth_layers(
   let xs_span : Array[Double] = Array::make(span_n, 0.0)
   let mut i = 0
   while i < span_n { xs_span[i] = (ox_left + i).to_double(); i = i + 1 }
-  let yt_s0 = gauss_1d_sig(interp_1d(xs_span, valid_x, valid_yt), 1.2)
-  let yb_s0 = gauss_1d_sig(interp_1d(xs_span, valid_x, valid_yb), 1.2)
+  let yt_s0 = gauss_1d_sig(interp_1d(xs_span, valid_x, valid_yt), 2.0)
+  let yb_s0 = gauss_1d_sig(interp_1d(xs_span, valid_x, valid_yb), 1.4)
 
   let y_mid_l = 0.5 * (yt_s0[0] + yb_s0[0])
   let y_mid_r = 0.5 * (yt_s0[span_n - 1] + yb_s0[span_n - 1])

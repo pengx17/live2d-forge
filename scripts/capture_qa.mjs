@@ -643,6 +643,9 @@ async function runK2dLive(baseUrl, chars, outJson) {
       if (restTel.armCouplingViolations && restTel.armCouplingViolations.length) {
         charErrs.push(`Law12 unrigged arm-coupled layer: ${JSON.stringify(restTel.armCouplingViolations)}`);
       }
+      if (restTel.upperLashViolations && restTel.upperLashViolations.length) {
+        charErrs.push(`Law13 upper-lash lower-eyelid leak: ${JSON.stringify(restTel.upperLashViolations)}`);
+      }
 
       let maxInward1 = 0, maxInward2 = 0;
       for (const x of [260, 520, 860, 1180, 920, 420]) {
@@ -709,9 +712,10 @@ async function runK2dLive(baseUrl, chars, outJson) {
         law10_runtime_errors: runtimeErrs.length,
         law11_topbar_layout: uiLayout,
         law12_arm_coupling: restTel.armCouplingViolations || [],
+        law13_upper_lash_leak: restTel.upperLashViolations || [],
         errors: charErrs,
       };
-      console.log(`[k2d-live] ${cid}: ${charErrs.length === 0 ? "PASS (Laws 8-12)" : "FAIL (" + charErrs.join("; ") + ")"}`);
+      console.log(`[k2d-live] ${cid}: ${charErrs.length === 0 ? "PASS (Laws 8-13)" : "FAIL (" + charErrs.join("; ") + ")"}`);
       if (charErrs.length) errors.push(`${cid}: ${charErrs.join("; ")}`);
     }
   } finally {
@@ -733,12 +737,13 @@ function runFfmpeg(args) {
 
 async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
   fs.mkdirSync(outDir, { recursive: true });
-  const { cdp, close } = await launchCdp(900, 1100, 1);
+  const dpr = 2;
+  const { cdp, close } = await launchCdp(900, 1100, dpr);
   try {
     for (const cid of chars) {
       const tmp = path.join(outDir, `_raw_${cid}`);
       fs.mkdirSync(tmp, { recursive: true });
-      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 900, height: 1100, deviceScaleFactor: 1, mobile: false });
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 900, height: 1100, deviceScaleFactor: dpr, mobile: false });
       await cdp.send("Page.navigate", { url: `${baseUrl}/?char=${cid}` });
       await cdp.waitFor(`window.__loadedCharId === ${JSON.stringify(cid)} && Boolean(window.__k2d)`, 25000);
       await new Promise((r) => setTimeout(r, 900));
@@ -795,10 +800,13 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
         lanShots[tag] = await shot(`15_lan_${tag}`);
       }
 
-      const fR = rects?.face || { x: 250, y: 60, w: 400, h: 400 };
-      const nR = rects?.neckShoulder || { x: 220, y: 200, w: 460, h: 420 };
+      const scR = (r) => ({ x: Math.round(r.x * dpr), y: Math.round(r.y * dpr), w: Math.round(r.w * dpr), h: Math.round(r.h * dpr) });
+      const fR = scR(rects?.face || { x: 250, y: 60, w: 400, h: 400 });
+      const eR = scR(rects?.eyes || { x: 320, y: 150, w: 220, h: 110 });
+      const mR = scR(rects?.mouth || { x: 380, y: 230, w: 120, h: 100 });
+      const nR = scR(rects?.neckShoulder || { x: 220, y: 200, w: 460, h: 420 });
       const wList = (rects?.wrists && rects.wrists.length) ? rects.wrists : [{ side: 1, x: 480, y: 680, w: 320, h: 360 }];
-      const wPick = wList.find((w) => w.side > 0) || wList[0];
+      const wPick = scR(wList.find((w) => w.side > 0) || wList[0]);
 
       const sheet1 = path.join(outDir, `${cid}_orig_vs_rest.png`);
       if (origPath && fs.existsSync(origPath)) {
@@ -862,7 +870,20 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
         sheet3,
       ]);
 
-      console.log(`[release-sheet] ${cid}: saved 3 audit sheets -> ${outDir}/${cid}_{orig_vs_rest,dynamic_stress,mouth_blink}.png`);
+      const sheet4 = path.join(outDir, `${cid}_micro_face.png`);
+      runFfmpeg([
+        "-i", pBlkF, "-i", pBlkH, "-i", pM35, "-i", pM70, "-i", pM100,
+        "-filter_complex",
+        `[0:v]crop=${eR.w}:${eR.h}:${eR.x}:${eR.y},scale=600:420:force_original_aspect_ratio=decrease:flags=lanczos,pad=600:420:(ow-iw)/2:(oh-ih)/2:color=#141218[ef];` +
+        `[1:v]crop=${eR.w}:${eR.h}:${eR.x}:${eR.y},scale=600:420:force_original_aspect_ratio=decrease:flags=lanczos,pad=600:420:(ow-iw)/2:(oh-ih)/2:color=#141218[eh];` +
+        `[2:v]crop=${mR.w}:${mR.h}:${mR.x}:${mR.y},scale=400:420:force_original_aspect_ratio=decrease:flags=lanczos,pad=400:420:(ow-iw)/2:(oh-ih)/2:color=#141218[m1];` +
+        `[3:v]crop=${mR.w}:${mR.h}:${mR.x}:${mR.y},scale=400:420:force_original_aspect_ratio=decrease:flags=lanczos,pad=400:420:(ow-iw)/2:(oh-ih)/2:color=#141218[m2];` +
+        `[4:v]crop=${mR.w}:${mR.h}:${mR.x}:${mR.y},scale=400:420:force_original_aspect_ratio=decrease:flags=lanczos,pad=400:420:(ow-iw)/2:(oh-ih)/2:color=#141218[m3];` +
+        `[ef][eh]hstack=inputs=2[r1];[m1][m2][m3]hstack=inputs=3[r2];[r1][r2]vstack=inputs=2`,
+        sheet4,
+      ]);
+
+      console.log(`[release-sheet] ${cid}: saved 4 audit sheets -> ${outDir}/${cid}_{orig_vs_rest,dynamic_stress,mouth_blink,micro_face}.png`);
     }
   } finally {
     close();

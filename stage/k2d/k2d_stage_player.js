@@ -1,4 +1,4 @@
-import { createK2DEngine } from './engine.js?v=10.0.34';
+import { createK2DEngine } from './engine.js?v=10.0.35';
 import { clamp } from './head3d_k2d.js?v=10.0.22';
 
 export class K2DStagePlayer {
@@ -135,7 +135,11 @@ export class K2DStagePlayer {
     };
     const [ex, ey] = toScr(jp.eyeCenter[0], jp.eyeCenter[1]);
     const rScr = jp.r0 * lay.scale;
-    const face = clampRect(ex, ey + rScr * 0.08, rScr * 1.65, rScr * 1.65);
+    const face = clampRect(ex, ey + rScr * 0.14, rScr * 1.65, rScr * 1.65);
+    const eyes = clampRect(ex, ey + rScr * 0.04, rScr * 1.06, rScr * 0.52);
+    const mc = jp.mouthCenter || [jp.hx, jp.chinY - jp.r0 * 0.42];
+    const [mx, my] = toScr(mc[0], mc[1]);
+    const mouth = clampRect(mx, my + rScr * 0.10, rScr * 0.62, rScr * 0.50);
     const [nx, ny] = toScr(jp.hx, jp.chinY + jp.r0 * 0.55);
     const neckShoulder = clampRect(nx, ny, rScr * 2.1, rScr * 1.85);
     const wrists = (jp.arms || []).map((a) => {
@@ -144,11 +148,11 @@ export class K2DStagePlayer {
       const [sx, sy] = toScr(wx, wy);
       return Object.assign({ side: a.side }, clampRect(sx, sy, rScr * 1.35, rScr * 1.55));
     });
-    return { cssW: this._cssW, cssH: this._cssH, face, neckShoulder, wrists };
+    return { cssW: this._cssW, cssH: this._cssH, face, eyes, mouth, neckShoulder, wrists };
   }
 
-  setRelightMaps(normSource, depthSource) {
-    if (!this._disposed && this.k2d.setRelightMaps) this.k2d.setRelightMaps(normSource, depthSource);
+  setRelightMaps(normSource, depthSource, matSource = null) {
+    if (!this._disposed && this.k2d.setRelightMaps) this.k2d.setRelightMaps(normSource, depthSource, matSource);
   }
 
   setRelightBg(bgSource) {

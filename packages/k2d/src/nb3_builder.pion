@@ -59,6 +59,9 @@ fn nb3_category(grp : String, nm : String) -> String {
   if gl.contains("waist_belt") || nl.contains("corset") || nl.contains("waist_belt") {
     return "waist_belt"
   }
+  if nl.contains("placket") || nl.contains("cardigan_front") || nl.contains("lapel") {
+    return "topwear"
+  }
   if gl.contains("sleeves_outer") || nl.starts_with("sleeve_") {
     return "sleeves_outer"
   }
@@ -391,6 +394,65 @@ fn build_nb3_eye(
   while k < rw { rx_arr[k] = (rx0 + k).to_double(); k = k + 1 }
   let u_ext = interp_linear(rx_arr, xs_u, u_sm)
   let l_ext = interp_linear(rx_arr, xs_u, l_sm)
+
+  // NB3 sometimes paints a full closed eye-ring (upper + lower lashes) into upper_lash.
+  // Strip any pixels below the eye midline out of upper_lash and move them into lower_lash
+  // so rest open-eye appearance is preserved while full blink cleanly fades lower lashes out.
+  let mut l_max_eye = l_sm[0]
+  k = 1
+  while k < l_sm.length() {
+    if l_sm[k] > l_max_eye { l_max_eye = l_sm[k] }
+    k = k + 1
+  }
+  let mut sly = 0
+  while sly < rh {
+    let gy = ry0 + sly
+    let fy = gy.to_double()
+    let mut slx = 0
+    while slx < rw {
+      let gx = rx0 + slx
+      let gsp = (gy * w + gx) * 4
+      let ua = upper_lash_clean.data[gsp + 3].to_int()
+      if ua > 0 {
+        let corner_d = if gx < xa {
+          0.0
+        } else if gx > xb {
+          0.0
+        } else {
+          let dl = (gx - xa).to_double()
+          let dr = (xb - gx).to_double()
+          clamp_d((if dl < dr { dl } else { dr }) / 6.0, 0.0, 1.0)
+        }
+        let mid_cut = 0.45 * u_ext[slx] + 0.55 * l_ext[slx]
+        let corner_cut = u_ext[slx] - 2.5
+        let cut_raw = corner_cut * (1.0 - corner_d) + mid_cut * corner_d
+        let cut_cap = l_max_eye - 3.0
+        let cut_y = if cut_raw < cut_cap { cut_raw } else { cut_cap }
+        let keep_u = clamp_d((cut_y + 0.8 - fy) / 1.8, 0.0, 1.0)
+        if keep_u < 0.999 {
+          let rem_a = (ua.to_double() * (1.0 - keep_u)).round().to_int()
+          let cur_la = lower_lash_clean.data[gsp + 3].to_int()
+          if rem_a > cur_la && rem_a >= 4 {
+            lower_lash_clean.data[gsp] = upper_lash_clean.data[gsp]
+            lower_lash_clean.data[gsp + 1] = upper_lash_clean.data[gsp + 1]
+            lower_lash_clean.data[gsp + 2] = upper_lash_clean.data[gsp + 2]
+            lower_lash_clean.data[gsp + 3] = codec::clamp_u8(rem_a)
+          }
+          let new_ua = (ua.to_double() * keep_u).round().to_int()
+          if new_ua < 4 {
+            upper_lash_clean.data[gsp] = b'\x00'
+            upper_lash_clean.data[gsp + 1] = b'\x00'
+            upper_lash_clean.data[gsp + 2] = b'\x00'
+            upper_lash_clean.data[gsp + 3] = b'\x00'
+          } else {
+            upper_lash_clean.data[gsp + 3] = codec::clamp_u8(new_ua)
+          }
+        }
+      }
+      slx = slx + 1
+    }
+    sly = sly + 1
+  }
 
   let lid_top = { let v = ch.to_double() * 0.34; if v > 14.0 { v } else { 14.0 } }
   let lid_skin_full = codec::Image::new(w, h)

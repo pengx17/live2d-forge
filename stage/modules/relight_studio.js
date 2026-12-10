@@ -283,24 +283,26 @@ export function mountRelightStudio(opts) {
     const p = getPlayer();
     if (!p || !p.isK2D || !p.setRelightMaps) return;
     const alias = NB3_MAP_ALIAS[charId];
-    if (!alias) { p.setRelightMaps(null, null); return; }
+    if (!alias) { p.setRelightMaps(null, null, null); return; }
     const seq = ++mapSeq;
     if (mapCache.has(alias)) {
-      const { n, d } = mapCache.get(alias);
-      p.setRelightMaps(n, d);
+      const { n, d, m } = mapCache.get(alias);
+      p.setRelightMaps(n, d, m);
       return;
     }
     try {
-      const [n, d] = await Promise.all([
-        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.30`),
-        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.30`),
+      const hasMat = alias === 'oc_celeste';
+      const [n, d, m] = await Promise.all([
+        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.35`),
+        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.35`),
+        hasMat ? loadImg(`./relight_maps/${alias}_material.webp?v=10.0.35`).catch(() => null) : Promise.resolve(null),
       ]);
-      mapCache.set(alias, { n, d });
+      mapCache.set(alias, { n, d, m });
       if (seq !== mapSeq) return;
       const pNow = getPlayer();
-      if (pNow && pNow.isK2D && pNow.setRelightMaps) pNow.setRelightMaps(n, d);
+      if (pNow && pNow.isK2D && pNow.setRelightMaps) pNow.setRelightMaps(n, d, m);
     } catch (_) {
-      if (seq === mapSeq) p.setRelightMaps(null, null);
+      if (seq === mapSeq) p.setRelightMaps(null, null, null);
     }
   }
 

@@ -1,4 +1,4 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.31';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.35';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.22';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.29';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
@@ -1105,14 +1105,21 @@ export async function createK2DEngine(canvas, opts = {}) {
     } else if (n.startsWith('上まつ毛')) {
       p.lashFree = true;
       p.cell = Math.max(4, Math.round(7 * S));
-      p.deform = (x, y, out) => e.group.apply(e.lashX(x), y + e.lineDy(x), out);
+      p.deform = (x, y, out) => {
+        const j = clamp(Math.round(x - e.xa), 0, e.n - 1);
+        const yRef = e.U[j];
+        const comp = y > yRef ? (1 - 0.65 * e.close) : (1 - 0.50 * e.close);
+        const yFlat = yRef + (y - yRef) * comp;
+        e.group.apply(e.lashX(x), yFlat + e.lineDy(x), out);
+      };
     } else if (n.startsWith('下まつ毛')) {
       p.cell = Math.max(4, Math.round(7 * S));
       p.deform = (x, y, out) => {
         const j = clamp(Math.round(x - e.xa), 0, e.n - 1);
-        e.group.apply(x, y + (e.Lt[j] - e.L[j]), out);
+        const tuck = (1 - clamp(e.open, 0, 1)) * 2.5 * S;
+        e.group.apply(x, y + (e.Lt[j] - e.L[j]) - tuck, out);
       };
-      p.alpha = () => sstep(0.05, 0.35, e.open);
+      p.alpha = () => sstep(0.58, 0.92, e.open);
     } else {
       if (/^(アイライン線|アイラインハイライト|まつげ|二重)/.test(n)) {
         if (!n.startsWith('二重')) p.lashFree = true;
@@ -2383,7 +2390,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       return l && l.strength > 0.05 ? { active: true, x: l.x, y: l.y, strength: l.strength } : null;
     },
     getEyeModelCenter: () => [0.5 * (eyes.R.cx + eyes.L.cx), 0.5 * (eyes.R.cy + eyes.L.cy)],
-    setRelightMaps: (n, d) => { gpu.setRelightMaps(n, d); },
+    setRelightMaps: (n, d, m = null) => { gpu.setRelightMaps(n, d, m); },
     setRelightBg: (bg) => { gpu.setRelightBg(bg); },
     hasRelightMaps: () => gpu.hasRelightMaps(),
     renderNow: () => renderFrame(nowT, 0, false),
@@ -2457,13 +2464,38 @@ export async function createK2DEngine(canvas, opts = {}) {
           }
         }
       }
+      const upperLashViolations = [];
+      for (const side of ['R', 'L']) {
+        const ec = model.curves && model.curves['eye' + side];
+        const ul = byName['上まつ毛' + side];
+        if (!ec || !ul || !Array.isArray(ec.L) || !ec.L.length) continue;
+        let lMax = -1e9;
+        for (let k = 0; k < ec.L.length; k++) if (ec.L[k] > lMax) lMax = ec.L[k];
+        const ulBot = ul.y + ul.h;
+        if (ulBot > lMax + 0.5) {
+          upperLashViolations.push({
+            side,
+            ulBot,
+            lowerMax: +lMax.toFixed(1),
+            overhangPx: +(ulBot - lMax).toFixed(1),
+          });
+        }
+      }
       const faceL = byName['輪郭ベース'];
+      const eRot = [0, 0], mRot = [0, 0], cRot = [0, 0];
+      surfMap(SKIN, 0.5 * (eyes.R.cx + eyes.L.cx), 0.5 * (eyes.R.cy + eyes.L.cy), eRot);
+      headPose(eRot);
+      surfMap(SKIN, mouthCx, mouthYc0, mRot);
+      headPose(mRot);
+      surfMap(SKIN, HX, CHIN_Y, cRot);
+      headPose(cRot);
       const jointModelPts = {
         size: [model.size[0], model.size[1]],
-        hx: +HX.toFixed(1),
+        hx: +cRot[0].toFixed(1),
         r0: +R0.toFixed(1),
-        eyeCenter: [+(0.5 * (eyes.R.cx + eyes.L.cx)).toFixed(1), +(0.5 * (eyes.R.cy + eyes.L.cy)).toFixed(1)],
-        chinY: +CHIN_Y.toFixed(1),
+        eyeCenter: [+eRot[0].toFixed(1), +eRot[1].toFixed(1)],
+        mouthCenter: [+mRot[0].toFixed(1), +mRot[1].toFixed(1)],
+        chinY: +cRot[1].toFixed(1),
         faceBox: faceL ? [faceL.x, faceL.y, faceL.w, faceL.h] : null,
         arms: limbs.arms.map((a) => ({
           side: a.side,
@@ -2487,6 +2519,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         })),
         armSandwich,
         armCouplingViolations,
+        upperLashViolations,
         jointModelPts,
         glossDraws: lastGlossDraws,
         layers: parts.length,

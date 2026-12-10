@@ -1046,8 +1046,8 @@ pub fn build_direct_p2l_mouth(
   let chin_room = { let v = chin_y - col_yc_med - 3.0; if v > 0.32 * mw_c { v } else { 0.32 * mw_c } }
   let up_h = { let v = up_peak_o + 0.28 * mw_c; if v > 0.38 * mw_c { v } else { 0.38 * mw_c } }
   let lo_h = {
-    let v = lo_peak_o + 0.62 * mw_c
-    let v2 = if v > 0.68 * mw_c { v } else { 0.68 * mw_c }
+    let v = lo_peak_o + 0.38 * mw_c
+    let v2 = if v > 0.48 * mw_c { v } else { 0.48 * mw_c }
     if v2 < chin_room { v2 } else { chin_room }
   }
   let up_outer_x = col_x_c.copy()
@@ -1105,7 +1105,7 @@ pub fn build_direct_p2l_mouth(
   let ol_uv = make_uv(ol_ref, 0.0, 1.0)
   let oral_uv = make_uv(oral_ref, 0.0, 1.0)
 
-  let open_ref = 0.66
+  let open_ref = 0.62
   let sin_col : Array[Double] = Array::make(n_cols, 0.0)
   let arch : Array[Double] = Array::make(n_cols, 0.0)
   let form_arch : Array[Double] = Array::make(n_cols, 0.0)
@@ -1118,7 +1118,7 @@ pub fn build_direct_p2l_mouth(
     let ct = clamp_d((i - n_skirt).to_double() / (n_mouth - 1).to_double(), 0.0, 1.0)
     let sc = { let v = (pi_val * ct).sin(); if v > 0.0 { v } else { 0.0 } }
     sin_col[i] = sc
-    arch[i] = if inm && sc > 0.0 { sc.pow(1.22) } else { 0.0 }
+    arch[i] = if inm && sc > 0.0 { sc.pow(0.88) } else { 0.0 }
     form_arch[i] = if inm && sc > 0.0 { sc.pow(0.92) } else { 0.0 }
     let d_sk = {
       let a = (n_skirt - i).to_double()
@@ -1177,13 +1177,13 @@ pub fn build_direct_p2l_mouth(
     }
 
     if extra_open > 0.0 {
-      let rem_lo = { let v = lo_h - lo_peak_o - 4.0; if v > 10.0 { v } else { 10.0 } }
-      let d_max = 0.52 * mw_o
-      let d_lim = rem_lo * 0.88
+      let rem_lo = { let v = lo_h - lo_peak_o - 8.0; if v > 6.0 { v } else { 6.0 } }
+      let d_max = 0.22 * mw_o
+      let d_lim = rem_lo * 0.78
       let drop_extra = (if d_max < d_lim { d_max } else { d_lim }) * extra_open
       c = 0
       while c < n_cols {
-        seam_yup[c] = seam_yup[c] - (0.095 * mw_o * extra_open) * arch[c]
+        seam_yup[c] = seam_yup[c] - (0.042 * mw_o * extra_open) * arch[c]
         seam_ylo[c] = seam_ylo[c] + drop_extra * arch[c]
         c = c + 1
       }

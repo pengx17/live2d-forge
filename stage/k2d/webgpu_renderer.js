@@ -120,6 +120,7 @@ struct GbufUniforms {
 @group(0) @binding(2) var uMaskTex: texture_2d<f32>;
 @group(0) @binding(3) var uNormMap: texture_2d<f32>;
 @group(0) @binding(4) var uDepthMap: texture_2d<f32>;
+@group(0) @binding(5) var uMatMap: texture_2d<f32>;
 @group(1) @binding(0) var uTex: texture_2d<f32>;
 
 struct VSOut {
@@ -132,6 +133,7 @@ struct VSOut {
 struct GbufOut {
   @location(0) norm: vec4f,
   @location(1) depth: vec4f,
+  @location(2) mat: vec4f,
 };
 
 @vertex
@@ -166,9 +168,14 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   let cuv = clamp(in.cuv, vec2f(0.001), vec2f(0.999));
   let ns = textureSampleLevel(uNormMap, uSampler, cuv, 0.0).rgb;
   let dm = textureSampleLevel(uDepthMap, uSampler, cuv, 0.0);
+  let matS = textureSampleLevel(uMatMap, uSampler, cuv, 0.0);
+  let hasMat = u.faceCenter.z > 0.5;
   var ds = max(dm.r, 0.28);
   let isSkinOut = select(0.0, 1.0, matType > 1.5);
-  let ms = dm.g * (1.0 - isSkinOut);
+  let ms = select(dm.g, matS.g, hasMat) * (1.0 - isSkinOut);
+  let roughOut = select(0.65, matS.r, hasMat);
+  let sheenOut = select(0.55, matS.b, hasMat);
+  let aoOut = select(1.0, matS.a, hasMat);
   var n = ns * 2.0 - vec3f(1.0);
   let nlen = length(n);
   if (nlen < 0.1) {
@@ -182,11 +189,15 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let fcx = select(0.50, u.faceCenter.x, u.faceCenter.x > 0.05);
     let fcy = select(0.65, u.faceCenter.y, u.faceCenter.y > 0.05);
     let fx = clamp((in.uv.x - fcx) * 1.80, -0.90, 0.90);
-    let fy = clamp((fcy - in.uv.y) * 0.80 + 0.08, -0.32, 0.50);
+    let fy = clamp((fcy - in.uv.y) * 0.76 + 0.02, -0.30, 0.46);
     let fz = sqrt(max(0.18, 1.0 - fx * fx * 0.68 - fy * fy * 0.42));
     let nSphere = normalize(vec3f(fx, fy, fz));
-    n = normalize(mix(n, nSphere, 0.78));
-    ds = mix(max(dm.r, 0.35), 0.66 + 0.10 * fz, 0.50);
+    n = normalize(mix(n, nSphere, 0.62));
+    ds = mix(max(dm.r, 0.35), 0.66 + 0.10 * fz, 0.45);
+  } else if (matType > 1.5) {
+    let nNeckSoft = normalize(vec3f(n.x * 0.72, max(n.y, 0.04), max(n.z, 0.76)));
+    n = normalize(mix(n, nNeckSoft, 0.56));
+    ds = mix(ds, 0.68, 0.30);
   }
   let yaw = u.rotAlpha.x;
   let pitch = u.rotAlpha.y;
@@ -206,6 +217,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   let nEnc = n * 0.5 + vec3f(0.5);
   out.norm = vec4f(nEnc * a, a);
   out.depth = vec4f(dVal * a, ms * a, isSkinOut * a, a);
+  out.mat = vec4f(roughOut * a, sheenOut * a, aoOut * a, a);
   return out;
 }
 `;
@@ -232,6 +244,7 @@ struct RelightUniforms {
 @group(0) @binding(4) var uGbufDepth: texture_2d<f32>;
 @group(0) @binding(5) var uBgTex: texture_2d<f32>;
 @group(0) @binding(6) var uMaskTex: texture_2d<f32>;
+@group(0) @binding(7) var uGbufMat: texture_2d<f32>;
 
 struct POut {
   @builtin(position) pos: vec4f,
@@ -304,9 +317,14 @@ fn toSrgb(c: vec3f) -> vec3f {
 
 fn filmicShoulderLin(c: vec3f) -> vec3f {
   let x = max(c, vec3f(0.0));
-  let excess = max(x - vec3f(0.58), vec3f(0.0));
-  let comp = vec3f(0.58) + excess / (vec3f(1.0) + excess * 2.8);
-  return clamp(select(x, comp, x > vec3f(0.58)), vec3f(0.0), vec3f(1.0));
+  let lum = dot(x, vec3f(0.2126, 0.7152, 0.0722));
+  if (lum <= 0.60) {
+    return clamp(x, vec3f(0.0), vec3f(1.0));
+  }
+  let excess = lum - 0.60;
+  let lumOut = 0.60 + excess / (1.0 + excess * 2.5);
+  let scaled = x * (lumOut / max(lum, 0.0001));
+  return clamp(scaled / (vec3f(1.0) + max(scaled - vec3f(0.92), vec3f(0.0)) * 1.4), vec3f(0.0), vec3f(1.0));
 }
 
 fn decodeNorm(gn: vec4f) -> vec3f {
@@ -357,14 +375,23 @@ fn fs_post(in: POut) -> @location(0) vec4f {
   var D = 0.55;
   var metalRaw = 0.0;
   var matEnc = 0.0;
+  var roughVal = 0.65;
+  var sheenVal = 0.55;
+  var bakedAO = 1.0;
   if (hasMaps) {
     let gn = textureSampleLevel(uGbufNorm, rSampler, uv, 0.0);
     let gd = textureSampleLevel(uGbufDepth, rSampler, uv, 0.0);
+    let gm = textureSampleLevel(uGbufMat, rSampler, uv, 0.0);
     N_sharp = decodeNorm(gn);
     if (gd.a > 0.01) {
       D = clamp(gd.r / gd.a, 0.0, 1.0);
       metalRaw = clamp(gd.g / gd.a, 0.0, 1.0);
       matEnc = clamp(gd.b / gd.a, 0.0, 1.0);
+    }
+    if (gm.a > 0.01) {
+      roughVal = clamp(gm.r / gm.a, 0.05, 1.0);
+      sheenVal = clamp(gm.g / gm.a, 0.0, 1.0);
+      bakedAO = clamp(gm.b / gm.a, 0.45, 1.0);
     }
   } else if (a > 0.01) {
     let eps = vec2f(0.0042 / max(0.5, aspect), 0.0042);
@@ -563,6 +590,7 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       let aoScale = (1.0 - eyeLayer * 0.90) * (1.0 - faceLayer * 0.25) * solidAlpha;
       ao = 1.0 - clamp((aoOcc * 0.125) * r.skyAmb.w * aoScale, 0.0, 0.30);
     }
+    ao *= mix(1.0, bakedAO, 0.75 * solidAlpha * (1.0 - eyeLayer));
 
     let isCandlePoint = bgMode >= 1.5 && bgMode < 2.5;
     var L_key = vec3f(-0.7, 0.5, 0.5);
@@ -582,10 +610,11 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       }
     }
 
+    let matteW = smoothstep(0.68, 0.92, roughVal);
     var selfShad = 1.0;
     if (hasMaps && r.keyDir.w > 0.01) {
       let rawShad = marchSelfShadow(uv, D, L_key, aspect);
-      let shadGain = r.keyDir.w * mix(mix(0.88, 0.44, skinMask), 0.38, faceLayer) * solidAlpha;
+      let shadGain = r.keyDir.w * mix(mix(0.84, 0.62, matteW), 0.40, skinMask) * solidAlpha;
       selfShad = mix(1.0, rawShad, shadGain);
     }
 
@@ -597,8 +626,8 @@ fn fs_post(in: POut) -> @location(0) vec4f {
     let ndotl = dot(N_use, L_key);
     let nEye = normalize(vec3f(N_use.x * 0.35, N_use.y * 0.55, max(N_use.z, 0.72)));
     let kw = r.keyCol.w;
-    let clothDiff = smoothstep(-kw - 0.06, 0.56, ndotl) * mix(0.28, 1.0, selfShad);
-    let skinDiff = smoothstep(-kw - 0.02, 0.54, ndotl) * mix(0.45, 1.0, selfShad);
+    let clothDiff = smoothstep(-kw - 0.06 - matteW * 0.14, 0.56 + matteW * 0.14, ndotl) * mix(mix(0.28, 0.42, matteW), 1.0, selfShad);
+    let skinDiff = smoothstep(-kw - 0.02, 0.54, ndotl) * mix(0.46, 1.0, selfShad);
     let eyeBaseDiff = smoothstep(-kw - 0.02, 0.54, dot(nEye, L_key)) * mix(0.68, 1.0, selfShad);
     let eyeDiff = mix(0.72, 1.0, eyeBaseDiff);
     var diff = mix(clothDiff, skinDiff, skinMask);
@@ -621,25 +650,31 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       let lAtt = r.lanternPos.w / (1.0 + d2 * r.lanternCol.w);
       var lShad = 1.0;
       if (hasMaps) {
-        lShad = mix(1.0, marchSelfShadow(uv, D, Ll, aspect), 0.65 * mix(mix(0.88, 0.44, skinMask), 0.38, faceLayer) * solidAlpha);
+        lShad = mix(1.0, marchSelfShadow(uv, D, Ll, aspect), 0.65 * mix(mix(0.84, 0.60, matteW), 0.40, skinMask) * solidAlpha);
       }
       let lNdotL = dot(N_use, Ll);
-      let lCloth = smoothstep(-0.20, 0.54, lNdotL) * mix(0.28, 1.0, lShad);
-      let lSkin = smoothstep(-0.18, 0.54, lNdotL) * mix(0.45, 1.0, lShad);
+      let lCloth = smoothstep(-0.20 - matteW * 0.12, 0.54 + matteW * 0.14, lNdotL) * mix(mix(0.28, 0.42, matteW), 1.0, lShad);
+      let lSkin = smoothstep(-0.18, 0.54, lNdotL) * mix(0.46, 1.0, lShad);
       let lEye = mix(0.72, 1.0, smoothstep(-0.18, 0.54, dot(nEye, Ll)) * mix(0.68, 1.0, lShad));
       let lDiff = mix(mix(lCloth, lSkin, skinMask), lEye, eyeLayer);
       let lSss = exp(-pow((lNdotL * mix(0.65, 1.0, lShad) - 0.06) / 0.24, 2.0)) * skinMask * (1.0 - eyeLayer) * lineProtect * solidAlpha;
-      totalIrrad += r.lanternCol.rgb * (lDiff * lAtt) + vec3f(0.28, 0.06, 0.015) * lSss * lAtt * 0.80;
+      totalIrrad += r.lanternCol.rgb * (lDiff * lAtt) + vec3f(0.22, 0.075, 0.025) * lSss * lAtt * 0.65;
 
       let Hl = normalize(Ll + vec3f(0.0, 0.0, 1.0));
-      let mMaskL = smoothstep(0.72, 0.94, metalRaw) * (1.0 - skinMask) * (1.0 - eyeLayer) * solidAlpha;
+      let mMaskL = smoothstep(0.60, 0.88, metalRaw) * (1.0 - skinMask) * (1.0 - eyeLayer) * solidAlpha;
       let spL = (pow(max(dot(N_sharp, Hl), 0.0), 48.0) * 1.40 + pow(max(dot(N_sharp, Hl), 0.0), 14.0) * 0.22) * mMaskL * lAtt * lShad * r.matCfg.x;
       lanSpecLin = mix(baseLin, r.lanternCol.rgb, 0.45) * spL;
+      if (sheenVal > 0.08 && matteW < 0.45) {
+        let nonSkinL = (1.0 - skinMask) * (1.0 - eyeLayer) * (1.0 - mMaskL) * solidAlpha;
+        let sExpL = mix(10.0, 26.0, clamp(1.0 - roughVal, 0.0, 1.0));
+        let shL = pow(max(dot(N_use, Hl), 0.0), sExpL) * smoothstep(-0.04, 0.48, lNdotL) * lShad * lAtt * sheenVal * (1.0 - matteW) * 0.14 * smoothstep(0.10, 0.48, luma);
+        lanSpecLin += mix(baseLin, r.lanternCol.rgb, 0.45) * shL * nonSkinL;
+      }
     }
 
     var litLin = baseLin * totalIrrad;
 
-    let metalMask = smoothstep(0.72, 0.94, metalRaw) * (1.0 - skinMask) * (1.0 - eyeLayer) * solidAlpha;
+    let metalMask = smoothstep(0.60, 0.88, metalRaw) * (1.0 - skinMask) * (1.0 - eyeLayer) * solidAlpha;
     let nonSkin = (1.0 - skinMask) * (1.0 - eyeLayer) * (1.0 - metalMask) * solidAlpha;
     let H = normalize(L_key + vec3f(0.0, 0.0, 1.0));
     let ndoth = max(dot(N_sharp, H), 0.0);
@@ -649,15 +684,17 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       let mSpec = (pow(ndoth, 52.0) * 1.65 + pow(ndoth, 14.0) * 0.28) * metalMask * selfShad * keyAtt * r.matCfg.x;
       specLin += mix(baseLin, r.keyCol.rgb, 0.45) * mSpec;
     }
-    if (nonSkin > 0.05) {
+    if (nonSkin > 0.05 && sheenVal > 0.02) {
       let ndothSmooth = max(dot(N_use, H), 0.0);
-      let hairSheen = pow(ndothSmooth, 20.0) * smoothstep(-0.04, 0.48, ndotl) * selfShad * keyAtt * r.matCfg.y * 0.13 * smoothstep(0.16, 0.52, luma);
-      let velvetSheen = pow(1.0 - clamp(N_use.z, 0.0, 1.0), 2.6) * smoothstep(-0.18, 0.52, ndotl) * selfShad * keyAtt * 0.12 * smoothstep(0.40, 0.08, luma);
+      let smoothF = clamp(1.0 - roughVal, 0.0, 1.0);
+      let specExp = mix(8.0, 26.0, smoothF);
+      let hairSheen = pow(ndothSmooth, specExp) * smoothstep(-0.04, 0.48, ndotl) * selfShad * keyAtt * r.matCfg.y * 0.15 * sheenVal * smoothstep(0.10, 0.48, luma);
+      let velvetSheen = pow(1.0 - clamp(N_use.z, 0.0, 1.0), 2.8) * smoothstep(-0.18, 0.52, ndotl) * selfShad * keyAtt * 0.10 * sheenVal * (1.0 - matteW) * smoothstep(0.40, 0.08, luma);
       specLin += mix(baseLin, r.keyCol.rgb, 0.45) * (hairSheen + velvetSheen) * nonSkin;
     }
     litLin += specLin * lineProtect;
 
-    // Pure 3D Fresnel backlit rim ONLY (ZERO 2D alpha-erosion chalk outline around arms/waist/shadowed hair!)
+    // Pure 3D Fresnel backlit rim ONLY (roughness-damped on matte wool/pleats so fabric never turns PVC!)
     let rimStr = r.rimDir.w;
     if (rimStr > 0.005) {
       let fres = pow(1.0 - clamp(N_use.z, 0.0, 1.0), r.rimCol.w + 0.5);
@@ -667,7 +704,8 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       if (nxyL > 0.08 && lxyL > 0.04) {
         rimAlign = smoothstep(0.12, 0.84, dot(N_use.xy / nxyL, L_rim.xy / lxyL));
       }
-      let rimBand = fres * mix(0.85, 0.35, skinMask) * (1.0 - eyeLayer * 0.90) * solidAlpha;
+      let matRimScale = mix(1.0, 0.34, matteW);
+      let rimBand = fres * mix(0.85 * matRimScale, 0.38, skinMask) * (1.0 - eyeLayer * 0.90) * solidAlpha;
       let rimTintLin = mix(vec3f(1.0), toLinear(rimColor), 0.60);
       let rimLin = rimTintLin * rimBand * rimAlign * rimStr * lineProtect * mix(0.45, 1.0, volWrap);
       litLin += rimLin * (0.28 + 0.72 * baseLin);
@@ -803,6 +841,7 @@ export async function createWebGPURenderer(canvas) {
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   });
   const gbufPipeline = device.createRenderPipeline({
@@ -812,6 +851,7 @@ export async function createWebGPURenderer(canvas) {
       module: gbufMod,
       entryPoint: 'fs_gbuf',
       targets: [
+        { format: 'rgba8unorm', blend: premulBlend },
         { format: 'rgba8unorm', blend: premulBlend },
         { format: 'rgba8unorm', blend: premulBlend },
       ],
@@ -828,6 +868,7 @@ export async function createWebGPURenderer(canvas) {
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   });
   const relightPipeline = device.createRenderPipeline({
@@ -914,6 +955,17 @@ export async function createWebGPURenderer(canvas) {
     { bytesPerRow: 8 },
     [2, 2],
   );
+  const dummyMatTex = device.createTexture({
+    size: [2, 2],
+    format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  device.queue.writeTexture(
+    { texture: dummyMatTex },
+    new Uint8Array([166, 0, 140, 255, 166, 0, 140, 255, 166, 0, 140, 255, 166, 0, 140, 255]),
+    { bytesPerRow: 8 },
+    [2, 2],
+  );
   const dummyMaskBG0 = device.createBindGroup({
     layout: group0Layout,
     entries: [
@@ -929,9 +981,11 @@ export async function createWebGPURenderer(canvas) {
   let sceneColorTex = null, sceneColorView = null;
   let gbufNormTex = null, gbufNormView = null;
   let gbufDepthTex = null, gbufDepthView = null;
-  let relightNormTex = null, relightDepthTex = null, relightBgTex = null;
+  let gbufMatTex = null, gbufMatView = null;
+  let relightNormTex = null, relightDepthTex = null, relightMatTex = null, relightBgTex = null;
   let relightBgAspect = 4 / 3;
   let hasRelightMaps = false;
+  let hasRelightMatMap = false;
   let hasRelightBg = false;
   let gbufBG0 = null;
   let relightBG = null;
@@ -947,9 +1001,10 @@ export async function createWebGPURenderer(canvas) {
         { binding: 2, resource: maskView },
         { binding: 3, resource: (relightNormTex || dummyNormTex).createView() },
         { binding: 4, resource: (relightDepthTex || dummyDepthTex).createView() },
+        { binding: 5, resource: (relightMatTex || dummyMatTex).createView() },
       ],
     });
-    if (sceneColorView && gbufNormView && gbufDepthView) {
+    if (sceneColorView && gbufNormView && gbufDepthView && gbufMatView) {
       relightBG = device.createBindGroup({
         layout: relightLayout,
         entries: [
@@ -960,6 +1015,7 @@ export async function createWebGPURenderer(canvas) {
           { binding: 4, resource: gbufDepthView },
           { binding: 5, resource: (relightBgTex || dummyDepthTex).createView() },
           { binding: 6, resource: maskView },
+          { binding: 7, resource: gbufMatView },
         ],
       });
     }
@@ -970,6 +1026,7 @@ export async function createWebGPURenderer(canvas) {
     if (sceneColorTex) sceneColorTex.destroy();
     if (gbufNormTex) gbufNormTex.destroy();
     if (gbufDepthTex) gbufDepthTex.destroy();
+    if (gbufMatTex) gbufMatTex.destroy();
     const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
     sceneColorTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
     sceneColorView = sceneColorTex.createView();
@@ -977,6 +1034,8 @@ export async function createWebGPURenderer(canvas) {
     gbufNormView = gbufNormTex.createView();
     gbufDepthTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
     gbufDepthView = gbufDepthTex.createView();
+    gbufMatTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
+    gbufMatView = gbufMatTex.createView();
     rebuildRelightBindGroups();
   }
 
@@ -996,15 +1055,23 @@ export async function createWebGPURenderer(canvas) {
     return { tex, w, h };
   }
 
-  function setRelightMaps(normSource, depthSource) {
+  function setRelightMaps(normSource, depthSource, matSource = null) {
     if (relightNormTex) { try { relightNormTex.destroy(); } catch (_) {} relightNormTex = null; }
     if (relightDepthTex) { try { relightDepthTex.destroy(); } catch (_) {} relightDepthTex = null; }
+    if (relightMatTex) { try { relightMatTex.destroy(); } catch (_) {} relightMatTex = null; }
     if (normSource && depthSource) {
       relightNormTex = uploadRawTex(normSource).tex;
       relightDepthTex = uploadRawTex(depthSource).tex;
+      if (matSource) {
+        relightMatTex = uploadRawTex(matSource).tex;
+        hasRelightMatMap = true;
+      } else {
+        hasRelightMatMap = false;
+      }
       hasRelightMaps = true;
     } else {
       hasRelightMaps = false;
+      hasRelightMatMap = false;
     }
     rebuildRelightBindGroups();
   }
@@ -1066,6 +1133,7 @@ export async function createWebGPURenderer(canvas) {
       sceneColorTex.destroy(); sceneColorTex = null;
       if (gbufNormTex) { gbufNormTex.destroy(); gbufNormTex = null; }
       if (gbufDepthTex) { gbufDepthTex.destroy(); gbufDepthTex = null; }
+      if (gbufMatTex) { gbufMatTex.destroy(); gbufMatTex = null; }
     }
     rebuildRelightBindGroups();
   }
@@ -1432,6 +1500,7 @@ export async function createWebGPURenderer(canvas) {
       colorAttachments: [
         { view: gbufNormView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
         { view: gbufDepthView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+        { view: gbufMatView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
       ],
     });
     activePass.setPipeline(gbufPipeline);
@@ -1453,7 +1522,7 @@ export async function createWebGPURenderer(canvas) {
     s[off + 12] = rect4[0]; s[off + 13] = rect4[1]; s[off + 14] = rect4[2]; s[off + 15] = rect4[3];
     const fc = opts.faceCenter;
     s[off + 16] = rot3[0]; s[off + 17] = rot3[1]; s[off + 18] = rot3[2]; s[off + 19] = invFace + matType * 2;
-    s[off + 20] = fc ? fc[0] : 0; s[off + 21] = fc ? fc[1] : 0; s[off + 22] = 0; s[off + 23] = 0;
+    s[off + 20] = fc ? fc[0] : 0; s[off + 21] = fc ? fc[1] : 0; s[off + 22] = hasRelightMatMap ? 1 : 0; s[off + 23] = 0;
     const uOff = drawCount * UNIFORM_STRIDE;
     drawCount++;
     activePass.setBindGroup(0, gbufBG0, [uOff]);
@@ -1549,12 +1618,15 @@ export async function createWebGPURenderer(canvas) {
     try { if (sceneColorTex) sceneColorTex.destroy(); } catch (_) {}
     try { if (gbufNormTex) gbufNormTex.destroy(); } catch (_) {}
     try { if (gbufDepthTex) gbufDepthTex.destroy(); } catch (_) {}
+    try { if (gbufMatTex) gbufMatTex.destroy(); } catch (_) {}
     try { if (relightNormTex) relightNormTex.destroy(); } catch (_) {}
     try { if (relightDepthTex) relightDepthTex.destroy(); } catch (_) {}
+    try { if (relightMatTex) relightMatTex.destroy(); } catch (_) {}
     try { if (relightBgTex) relightBgTex.destroy(); } catch (_) {}
     try { dummyMaskTex.destroy(); } catch (_) {}
     try { dummyNormTex.destroy(); } catch (_) {}
     try { dummyDepthTex.destroy(); } catch (_) {}
+    try { dummyMatTex.destroy(); } catch (_) {}
     try { uniformBuf.destroy(); } catch (_) {}
     try { relightUniformBuf.destroy(); } catch (_) {}
     try { dynVB.destroy(); } catch (_) {}

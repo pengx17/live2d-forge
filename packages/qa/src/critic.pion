@@ -98,13 +98,13 @@ fn prepare_vlm_images(
   while i < imgs.length() {
     let p = imgs[i]
     let sz = fs_size(world, p)
-    if sz > 520000L {
+    if sz > 1800000L {
       match codec::read_image(world, p) {
         Ok(im) => {
           let mx = if im.width > im.height { im.width } else { im.height }
-          let resized = if mx > 1280 {
-            let nw = im.width * 1280 / mx
-            let nh = im.height * 1280 / mx
+          let resized = if mx > 1600 {
+            let nw = im.width * 1600 / mx
+            let nh = im.height * 1600 / mx
             cv::resize_lanczos(im, if nw > 1 { nw } else { 1 }, if nh > 1 { nh } else { 1 })
           } else {
             im
@@ -186,8 +186,8 @@ fn prepare_vlm_image_bytes(world : World, path : String) -> Result[(String, Byte
   match codec::read_image(world, path) {
     Ok(im) => {
       let max_dim = if im.width > im.height { im.width } else { im.height }
-      let scaled = if max_dim > 1280 {
-        let s = 1280.0 / max_dim.to_double()
+      let scaled = if max_dim > 1600 {
+        let s = 1600.0 / max_dim.to_double()
         let nw = (im.width.to_double() * s).round().to_int()
         let nh = (im.height.to_double() * s).round().to_int()
         cv::resize_lanczos(im, if nw < 1 { 1 } else { nw }, if nh < 1 { 1 } else { nh })
@@ -498,15 +498,25 @@ pub fn audit_live_rig(
   orig_vs_rest : String,
   dynamic_stress : String,
   mouth_prog : String,
+  micro_face : String,
   provider : String,
   effort : String,
 ) -> Result[json::Json, String] {
-  let imgs = [orig_vs_rest, dynamic_stress, mouth_prog]
+  let imgs : Array[String] = [orig_vs_rest, dynamic_stress, mouth_prog]
+  let has_micro = micro_face.length() > 0 && fs_exists(world, micro_face)
+  if has_micro { imgs.push(micro_face) }
+  let micro_clause = if has_micro {
+    "4. micro_face: Ultra-zoomed 4x Retina macro crops — Top row: Full-Blink Eyes (left) & Half-Blink Eyes (right); Bottom row: Mouth Open 0.35 (left), 0.70 (center), 1.00 (right). Inspect EVERY pixel of eyelashes, eyelid crease, upper teeth, and lower lip. Aggressively flag as BLOCKER/MAJOR: (a) floating lower-eyelash arcs, dark eye-bags, or stray eyelash lines sitting below the closed upper eyelid during Full-Blink or Half-Blink; (b) pinched/pointy V-beak mouth shapes, notched/missing upper teeth center, broken lip seams, or jagged double lips at 0.35–1.00.\n"
+  } else {
+    ""
+  }
+  let sheet_n = if has_micro { "4" } else { "3" }
   let prompt = "You are an unforgiving AAA Live2D Art Director & QA Lead inspecting character `" + char_id +
-  "` BEFORE release. Do NOT run any shell commands or tools — inspect the 3 attached audit sheets directly and return ONLY strict JSON matching the schema.\n" +
-  "1. orig_vs_rest: Original Artwork (when available) + Live WebGPU Rest + 4 Relight Moods (Golden, Candle, Moon, Lantern). Check silhouette fidelity, phantom hair protruding outside sleeves/torso, white halos, Moonlight/Lantern face-vs-neck tonal mismatch, and whether the top UI bar wraps/overlaps the character's head.\n" +
-  "2. dynamic_stress: Top row = Rest, Extreme Yaw L, Extreme Yaw R, Fast Whip Peak; Bottom row = Pitch Up, Pitch Down, 1:1 Auto-Cropped Neck/Shoulder/Hair Seam (Yaw L vs R), 1:1 Auto-Cropped Wrists/Cuffs/Accessories (Yaw L vs R). Aggressively flag floating/detached wrist bracelets or rings, static outer sleeves separating from swinging forearms/hands, duplicate front/back hair braid ghosting, arm-through-torso clipping, or neck gaps.\n" +
-  "3. mouth_progression: Tight 1:1 face crops covering Half-Blink, Full-Blink, Mouth [0.15, 0.35, 0.70, 1.00], Yaw+OpenMouth, and 4-Direction Lantern Eye Gaze. Aggressively flag blink/lash glitches, stalled mouth progression (e.g. 0.35/0.70/1.00 barely opening wider), double-mouth ghosting, or eyes failing to follow the lantern.\n" +
+  "` BEFORE release. Do NOT run any shell commands or tools — inspect the " + sheet_n + " attached audit sheets directly and return ONLY strict JSON matching the schema.\n" +
+  "1. orig_vs_rest: Original Artwork (when available) + Live WebGPU Rest + 4 Relight Moods (Golden, Candle, Moon, Lantern). Check silhouette fidelity, phantom hair protruding outside sleeves/torso, white halos, plastic/PVC specular highlights on matte wool sweaters or pleated skirts, Moonlight/Lantern face-vs-neck tonal mismatch, and whether the top UI bar wraps/overlaps the character's head.\n" +
+  "2. dynamic_stress: Top row = Rest, Extreme Yaw L, Extreme Yaw R, Fast Whip Peak; Bottom row = Pitch Up, Pitch Down, 1:1 Auto-Cropped Neck/Shoulder/Hair Seam (Yaw L vs R), 1:1 Auto-Cropped Wrists/Cuffs/Accessories (Yaw L vs R). Aggressively flag floating/detached wrist bracelets or rings, static outer sleeves separating from swinging forearms/hands, duplicate hair bows or braid ghosting, arm-through-torso clipping, or neck gaps.\n" +
+  "3. mouth_progression: Tight 1:1 face crops covering Half-Blink, Full-Blink, Mouth [0.15, 0.35, 0.70, 1.00], Yaw+OpenMouth, and 4-Direction Lantern Eye Gaze. Aggressively flag blink/lash glitches, stalled or ugly mouth progression, double-mouth ghosting, or eyes failing to follow the lantern.\n" +
+  micro_clause +
   "Set pass=true ONLY if overall_score >= 7.5, every sub-score >= 7, and ZERO blocker/major defects exist."
   let res = match run_vlm(world, provider, prompt, imgs, rig_audit_schema_str(), effort) {
     Ok(v) => v
