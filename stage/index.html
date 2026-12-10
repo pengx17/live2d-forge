@@ -147,7 +147,7 @@
 <div id="face-pip"><video playsinline muted></video><span id="face-pip-st">面捕启动中…</span></div>
 <script type="module">
 import { P2LPlayer } from "./p2l.js?v=9.4.0";
-import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.30";
+import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.31";
 import {
   damp, smoothstep01, makeHairPendulum, stepHairPendulum,
   makeWorldMass, stepWorldBreastMass, meshBBox,
@@ -160,7 +160,7 @@ import { applyGroundedBodyV2, createSkirtWaveState, stepSkirtWaveState } from ".
 import { computeTopMeshRaster, traceVisibleStrands } from "./modules/top_raster.js?v=9.4.0";
 import { CHAR_PERSONAS } from "./modules/char_personas.js?v=9.4.0";
 import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.5";
-import { mountRelightStudio } from "./modules/relight_studio.js?v=10.0.30";
+import { mountRelightStudio } from "./modules/relight_studio.js?v=10.0.31";
 import {
   DIRECTOR_VERSION,
   EMOTION_LABELS,
@@ -3901,11 +3901,32 @@ function stepDirector(dt, override = null, doDraw = true) {
     }
   }
   const speakingPreview = Boolean(voicePlaying || talking || (liveState && (liveState.connected || liveState.demoActive)));
+  const lanStudio = relightStudio && relightStudio.getLanternState ? relightStudio.getLanternState() : null;
+  const lanExt = player && player.getRelightLantern ? player.getRelightLantern() : null;
+  const lanTrack = !override && ((lanExt && lanExt.active) ? lanExt : (lanStudio && lanStudio.active ? lanStudio : null));
+  let lanWindX = 0;
+  if (lanTrack) {
+    const safeDtLan = Math.max(0.004, Math.min(0.05, dt || 1 / 60));
+    const vxRaw = (typeof lanTrack.vx === "number")
+      ? lanTrack.vx
+      : (typeof sm._prevLanX === "number" ? (lanTrack.x - sm._prevLanX) / safeDtLan : 0);
+    sm._prevLanX = lanTrack.x;
+    sm._lanVxSm = damp(sm._lanVxSm || 0, vxRaw, 8.0, safeDtLan);
+    lanWindX = Math.max(-5.5, Math.min(5.5, sm._lanVxSm * 3.2));
+  } else {
+    sm._prevLanX = undefined;
+    sm._lanVxSm = damp(sm._lanVxSm || 0, 0, 6.0, Math.max(0.004, Math.min(0.05, dt || 1 / 60)));
+  }
+
   let gxTarget = targetNx, gyTarget = targetNy;
   let desiredEyeContact = 0.0;
-  if (pointerActive && !override) {
+  if (lanTrack) {
     saccCx = curNx; saccCy = curNy; saccTx = curNx; saccTy = curNy;
-    // When cursor/finger is near the character's face/center, lock warm eye contact; when far out, track pointer!
+    gxTarget = Math.max(-1, Math.min(1, (lanTrack.x - 0.5) * 2.25));
+    gyTarget = Math.max(-1, Math.min(1, (0.30 - lanTrack.y) * 2.45));
+    desiredEyeContact = 0.0;
+  } else if (pointerActive && !override) {
+    saccCx = curNx; saccCy = curNy; saccTx = curNx; saccTy = curNy;
     const ptrDist = Math.hypot(targetNx, targetNy);
     desiredEyeContact = Math.max(0.15, Math.min(0.85, 1.0 - ptrDist * 0.65));
   } else if (!pointerActive && !override) {
@@ -3957,7 +3978,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   const headRate = override ? 19.71 : 5.2;
   const runLiveGestures = !override || Boolean(override.liveGestures);
   const hasOverrideMouse = Boolean(override && override.mouse);
-  const mouseTarget = hasOverrideMouse ? (override.mouseGain ?? 1.0) : (pointerActive ? 1.0 : 0.0);
+  const mouseTarget = hasOverrideMouse ? (override.mouseGain ?? 1.0) : ((pointerActive || lanTrack) ? 1.0 : 0.0);
   if (!sm._gxInit) {
     sm._gxInit = true;
     sm._prevGx = gxTarget;
@@ -3970,10 +3991,10 @@ function stepDirector(dt, override = null, doDraw = true) {
     const gyNow = gy0 + (gyTarget - gy0) * u;
     curNx = damp(curNx, gxNow, eyeRate, poseDt);
     curNy = damp(curNy, gyNow, eyeRate, poseDt);
-    const hgX = (!pointerActive && !override && idleFixMode === "viewer")
+    const hgX = (!pointerActive && !lanTrack && !override && idleFixMode === "viewer")
       ? (idleHeadCx * 0.75 + curNx * 0.25)
       : curNx;
-    const hgY = (!pointerActive && !override && idleFixMode === "viewer")
+    const hgY = (!pointerActive && !lanTrack && !override && idleFixMode === "viewer")
       ? (idleHeadCy * 0.75 + curNy * 0.25)
       : curNy;
     headLagX = damp(headLagX, hgX, headRate, poseDt);
@@ -4067,8 +4088,10 @@ function stepDirector(dt, override = null, doDraw = true) {
   const vorY = -vorHeadPitchNorm * 0.44 * eyeContactWeight;
   const microEyeX = idleAlive ? (0.032 * Math.sin(t * 1.7 + 0.4) * eyeContactWeight) : 0;
   const microEyeY = idleAlive ? (0.020 * Math.cos(t * 1.3) * eyeContactWeight) : 0;
-  let eyeX = Math.max(-0.98, Math.min(0.98, curNx * 0.92 + vorX + microEyeX));
-  let eyeY = Math.max(-0.78, Math.min(0.78, curNy * 0.74 + vorY + microEyeY));
+  const eyeGainX = lanTrack ? 1.0 : 0.92;
+  const eyeGainY = lanTrack ? 0.92 : 0.74;
+  let eyeX = Math.max(-1.0, Math.min(1.0, curNx * eyeGainX + vorX + microEyeX));
+  let eyeY = Math.max(-0.92, Math.min(0.92, curNy * eyeGainY + vorY + microEyeY));
 
   // 4. Natural asymmetric blink + eyelid gaze-follow (looking down lowers upper lid softly; looking up opens brightly!)
   const lidGazeDelta = eyeY < 0 ? (eyeY * 0.11) : (eyeY * 0.045);
@@ -4347,7 +4370,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   dragPhys.worldX += stepDxRig;
   dragPhys.worldY += stepDyRig;
 
-  const breeze = ((effBreezeOn ? (9.0 * Math.sin(t * 0.65) + 5.0 * Math.sin(t * 1.18 + 1.1)) : 0) * (1 - 0.65 * dragMag) - dragNormX * 26.0) * 0.45;
+  const breeze = ((effBreezeOn ? (9.0 * Math.sin(t * 0.65) + 5.0 * Math.sin(t * 1.18 + 1.1)) : 0) * (1 - 0.65 * dragMag) - dragNormX * 26.0 + lanWindX) * 0.45;
   const windY = ((effBreezeOn ? (-3.0 * Math.sin(t * 0.85 + 0.4)) : 0) * (1 - 0.65 * dragMag) + dragNormY * 18.0) * 0.45;
   player.wind(breeze, windY);
 

@@ -450,11 +450,10 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       volShadow = (1.0 - exp(-od * 0.65)) * diagReach * smoothstep(0.18, 0.55, uv.x);
       volWrap = clamp(exp(-odSoft) * diagReach, 0.0, 1.0);
     } else if (bgMode >= 2.5) {
-      // High-altitude parallel-diagonal moonlight through drifting clouds (soft & ethereal, zero black triangle!)
-      let stepLen = 0.022;
+      let stepLen = 0.0115;
       var od = 0.0;
       var odSoft = 0.0;
-      for (var s: i32 = 1; s <= 28; s = s + 1) {
+      for (var s: i32 = 1; s <= 56; s = s + 1) {
         let fi = f32(s) - 0.5;
         let p = uv + lightDirUV * (stepLen * fi);
         if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) {
@@ -464,8 +463,8 @@ fn fs_post(in: POut) -> @location(0) vec4f {
         let aL = textureSampleLevel(uSceneColor, rSampler, clamp(p - perp * 0.026, vec2f(0.0), vec2f(1.0)), 0.0).a;
         let aR = textureSampleLevel(uSceneColor, rSampler, clamp(p + perp * 0.026, vec2f(0.0), vec2f(1.0)), 0.0).a;
         let occ = smoothstep(0.20, 0.85, aC * 0.44 + (aL + aR) * 0.28);
-        od += occ * 0.14;
-        odSoft += occ * 0.065;
+        od += occ * 0.070;
+        odSoft += occ * 0.0325;
       }
       // Project pixel onto perpendicular axis of the parallel moonbeam -> natural soft parallel cloud-break shafts!
       let shaftCoord = dot(uv * vec2f(aspect, 1.0), vec2f(0.62, 0.78));

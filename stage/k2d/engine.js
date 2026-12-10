@@ -1,4 +1,4 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.30';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.31';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.22';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.29';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
@@ -634,15 +634,14 @@ export async function createK2DEngine(canvas, opts = {}) {
     const roomL = Math.max(0, irisX0 - visXa);
     const roomR = Math.max(0, visXb - irisX1);
     e.visW = visW;
-    // Outward (abduction) moves freely; inward (adduction) preserves inner-canthus cushion to prevent cross-eye.
     if (key === 'R') {
-      e.gxNeg = Math.min(13.5 * S, Math.max(2.5 * S, roomL * 0.56), visW * 0.145);
-      e.gxPos = Math.min(10.0 * S, Math.max(1.0 * S, (roomR - 1.8 * S) * 0.50), visW * 0.105);
+      e.gxNeg = Math.min(16.0 * S, Math.max(visW * 0.175, roomL * 0.65));
+      e.gxPos = Math.min(12.5 * S, Math.max(visW * 0.135, (roomR - 1.2 * S) * 0.55));
     } else {
-      e.gxNeg = Math.min(10.0 * S, Math.max(1.0 * S, (roomL - 1.8 * S) * 0.50), visW * 0.105);
-      e.gxPos = Math.min(13.5 * S, Math.max(2.5 * S, roomR * 0.56), visW * 0.145);
+      e.gxNeg = Math.min(12.5 * S, Math.max(visW * 0.135, (roomL - 1.2 * S) * 0.55));
+      e.gxPos = Math.min(16.0 * S, Math.max(visW * 0.175, roomR * 0.65));
     }
-    e.gyMax = Math.min(11 * S, Math.max(3.2 * S, e.H * 0.22));
+    e.gyMax = Math.min(12.5 * S, Math.max(5.5 * S, e.H * 0.28));
     e.update = (open, smile, gx, gy) => {
       e.open = open; e.smile = smile; e.gx = gx; e.gy = gy;
       const o1 = Math.min(1, open * 3);
@@ -691,9 +690,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     L: makeEye(model.curves.eyeL, 'L'),
   };
   {
-    eyes.L.gxNeg = Math.min(eyes.L.gxNeg, eyes.R.gxNeg * 0.78);
+    eyes.L.gxNeg = Math.min(eyes.L.gxNeg, eyes.R.gxNeg * 0.86);
     eyes.R.gxNeg = Math.min(eyes.R.gxNeg, eyes.L.gxNeg + eyes.R.visW * 0.085);
-    eyes.R.gxPos = Math.min(eyes.R.gxPos, eyes.L.gxPos * 0.78);
+    eyes.R.gxPos = Math.min(eyes.R.gxPos, eyes.L.gxPos * 0.86);
     eyes.L.gxPos = Math.min(eyes.L.gxPos, eyes.R.gxPos + eyes.L.visW * 0.085);
     eyes.R.gyMax = eyes.L.gyMax = Math.min(eyes.R.gyMax, eyes.L.gyMax);
   }
@@ -2360,6 +2359,10 @@ export async function createK2DEngine(canvas, opts = {}) {
     stopVoice,
     dispose,
     setRelightConfig: (cfg) => { relightConfig = cfg || null; },
+    getRelightLantern: () => {
+      const l = relightConfig && relightConfig.enabled && relightConfig.lantern;
+      return l && l.strength > 0.05 ? { active: true, x: l.x, y: l.y, strength: l.strength } : null;
+    },
     setRelightMaps: (n, d) => { gpu.setRelightMaps(n, d); },
     setRelightBg: (bg) => { gpu.setRelightBg(bg); },
     hasRelightMaps: () => gpu.hasRelightMaps(),

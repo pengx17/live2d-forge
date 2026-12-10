@@ -157,6 +157,7 @@ export function mountRelightStudio(opts) {
   let lanternOn = false;
   let ptrX = 0.5, ptrY = 0.45;
   let smX = 0.38, smY = 0.38;
+  let lanVx = 0, lanVy = 0;
   let viewX = 0.5, viewY = 0.45;
   let ptrInside = false;
   let lanternFade = 0;
@@ -190,7 +191,7 @@ export function mountRelightStudio(opts) {
     parallaxX: 0,
     parallaxY: 0,
     timeSec: 0,
-    lantern: { x: 0.38, y: 0.42, z: 0.88, strength: 0, color: [1.45, 1.06, 0.62], falloffK: 3.0 },
+    lantern: { x: 0.38, y: 0.42, z: 1.18, strength: 0, color: [1.45, 1.06, 0.62], falloffK: 3.0 },
     tick(timeSec, dt) {
       liveCfg.timeSec = timeSec || 0;
       const m = MOODS[mood];
@@ -220,13 +221,18 @@ export function mountRelightStudio(opts) {
       }
       const targetFade = lanternOn ? (ptrInside ? 1.0 : 0.85) : 0.0;
       lanternFade += (targetFade - lanternFade) * (1 - Math.exp(-step * 8.0));
-      const tx = ptrInside ? ptrX : (0.38 + 0.16 * Math.sin(timeSec * 0.85));
-      const ty = ptrInside ? ptrY : (0.44 + 0.10 * Math.cos(timeSec * 0.65));
+      const tx = ptrInside ? ptrX : (0.47 + 0.24 * Math.cos(timeSec * 0.72));
+      const ty = ptrInside ? ptrY : (0.28 + 0.14 * Math.sin(timeSec * 0.72));
+      const prevX = smX, prevY = smY;
       smX += (tx - smX) * (1 - Math.exp(-step * 11.0));
       smY += (ty - smY) * (1 - Math.exp(-step * 11.0));
+      const vAlpha = 1 - Math.exp(-step * 9.0);
+      lanVx += (((smX - prevX) / step) - lanVx) * vAlpha;
+      lanVy += (((smY - prevY) / step) - lanVy) * vAlpha;
       liveCfg.lantern.x = smX;
       liveCfg.lantern.y = smY;
-      liveCfg.lantern.strength = lanternFade * 1.45;
+      liveCfg.lantern.z = 1.18;
+      liveCfg.lantern.strength = lanternFade * 1.90;
       liveCfg.lantern.color = m.lanternColor;
     },
   };
@@ -410,6 +416,15 @@ export function mountRelightStudio(opts) {
       else renderBar();
     },
     getMood: () => mood,
+    getLanternState: () => ({
+      active: Boolean(liveCfg.enabled && (lanternOn || liveCfg.lantern.strength > 0.05)),
+      x: liveCfg.lantern.x,
+      y: liveCfg.lantern.y,
+      vx: lanVx,
+      vy: lanVy,
+      strength: liveCfg.lantern.strength,
+      ptrInside,
+    }),
     onCharacterLoaded,
     setLang,
   };

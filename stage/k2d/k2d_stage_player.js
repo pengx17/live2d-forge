@@ -1,4 +1,4 @@
-import { createK2DEngine } from './engine.js?v=10.0.30';
+import { createK2DEngine } from './engine.js?v=10.0.31';
 import { clamp } from './head3d_k2d.js?v=10.0.22';
 
 export class K2DStagePlayer {
@@ -104,6 +104,10 @@ export class K2DStagePlayer {
 
   setRelightConfig(cfg) {
     if (!this._disposed && this.k2d.setRelightConfig) this.k2d.setRelightConfig(cfg);
+  }
+
+  getRelightLantern() {
+    return (!this._disposed && this.k2d.getRelightLantern) ? this.k2d.getRelightLantern() : null;
   }
 
   setRelightMaps(normSource, depthSource) {
