@@ -541,6 +541,57 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
 .rig-legend i{width:9px;height:9px;border-radius:50%;display:inline-block}
 @media (max-width:820px){.bar .lang-btn{min-height:34px;display:inline-flex;align-items:center}}
 
+/* v12.0 NB3 showcase, CLI strip & interactive perception panel */
+.showcase-band{margin-top:34px;border-top:1px solid var(--ink);padding-top:26px;display:grid;grid-template-columns:minmax(270px,380px) minmax(0,1fr);gap:36px;align-items:start}
+.film-card .plate{aspect-ratio:3/4;background:#111412}
+.film-card video{display:block;width:100%;height:100%;object-fit:cover;background:#111412}
+.showcase-side{display:flex;flex-direction:column;gap:18px;min-width:0}
+.showcase-side h3{font:400 24px/1.25 var(--serif);margin:6px 0 0}
+.showcase-side .lead-p{font:14px/1.7 var(--sans);color:var(--ink-2);margin:0}
+.route-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.route-box{background:var(--card);border:1px solid var(--rule);border-radius:2px;padding:14px 16px}
+.route-box.hi{border-color:var(--indigo);background:linear-gradient(180deg,#faf8f2,var(--card))}
+.route-box .rb-k{font:600 10px/1.2 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--gold)}
+.route-box.hi .rb-k{color:var(--indigo)}
+.route-box h4{font:600 14.5px/1.35 var(--sans);margin:5px 0 4px;color:var(--ink)}
+.route-box p{font:12.5px/1.55 var(--sans);color:var(--ink-2);margin:0}
+.route-box .rb-m{margin-top:8px;padding-top:8px;border-top:1px dotted var(--rule);font:11px/1.5 var(--mono);color:var(--ink-3)}
+.cli-box{background:var(--plate);color:var(--plate-ink);border-radius:2px;padding:15px 18px;min-width:0}
+.cli-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.cli-head .ck{font:600 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:#d6b874}
+.cli-links{display:flex;gap:8px;flex-wrap:wrap}
+.cli-links a{font:600 11px/1 var(--mono);text-decoration:none;color:#f2efe7;border:1px solid rgba(242,239,231,.28);padding:5px 9px;border-radius:2px;transition:border-color .2s,background .2s}
+.cli-links a:hover{border-color:#ffd67a;background:rgba(255,214,122,.12)}
+.cli-links a.pri{background:#f2efe7;color:var(--ink);border-color:#f2efe7}
+.cli-links a.pri:hover{background:#ffd67a;border-color:#ffd67a}
+.cli-box pre{margin:0;font:11.5px/1.65 var(--mono);overflow-x:auto;color:#e7e2d5;white-space:pre}
+.cli-box pre b{color:#ffd67a;font-weight:600}
+.cli-box pre i{font-style:normal;color:#8e8a7d}
+.nb3-panel{display:grid;grid-template-columns:minmax(260px,380px) minmax(0,1fr);gap:28px;align-items:start;margin-bottom:14px}
+.nb3-viewer{position:relative;aspect-ratio:1;background:var(--plate);border-radius:2px;overflow:hidden}
+.nb3-viewer img{width:100%;height:100%;object-fit:contain}
+.nb3-viewer .pl{position:absolute;left:12px;top:10px;font:600 10px var(--mono);letter-spacing:.14em;color:#f2efe7;background:rgba(13,14,19,.72);padding:3px 7px;border-radius:2px;text-transform:uppercase}
+.nb3-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.nb3-card{all:unset;box-sizing:border-box;cursor:pointer;display:block;background:var(--card);border:1px solid var(--rule);border-radius:2px;overflow:hidden;transition:border-color .2s,transform .2s}
+.nb3-card:hover,.nb3-card.on{border-color:var(--indigo);transform:translateY(-2px)}
+.nb3-card.on{box-shadow:0 0 0 1px var(--indigo)}
+.nb3-card .thumb{aspect-ratio:1;background:var(--plate);overflow:hidden}
+.nb3-card .thumb img{width:100%;height:100%;object-fit:contain}
+.nb3-card .cap2{padding:7px 9px 8px;display:flex;justify-content:space-between;align-items:baseline;gap:6px}
+.nb3-card .cap2 b{font:600 12px/1.25 var(--sans);color:var(--ink)}
+.nb3-card .cap2 span{font:10px var(--mono);color:var(--ink-3)}
+.nb3-note{margin-top:12px;padding:12px 14px;background:var(--card);border-left:2px solid var(--indigo);font:12.5px/1.65 var(--sans);color:var(--ink-2)}
+.nb3-note b{color:var(--ink)}
+.cast a.card .badge-nb3{position:absolute;left:10px;top:10px;z-index:2;font:600 10px/1 var(--mono);letter-spacing:.08em;color:#f2efe7;background:rgba(40,51,110,.92);border:1px solid rgba(255,214,122,.5);padding:4px 7px;border-radius:2px}
+@media (max-width:900px){
+  .showcase-band,.nb3-panel{grid-template-columns:minmax(0,1fr);gap:24px}
+  .film-card{max-width:420px;margin:0 auto;width:100%}
+  .route-grid{grid-template-columns:1fr}
+}
+@media (max-width:600px){
+  .nb3-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
 </style>
 </head>
 <body>
@@ -562,14 +613,14 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
     <div>
       <div class="cap" data-i18n="heroCap">Image to Live2D · 全自动工作流</div>
       <h1 data-i18n-html="heroH1">一张立绘，<br>如何成为<em>会呼吸、会说话</em>的角色</h1>
-      <p class="sub" data-i18n="heroSub">输入一张二次元立绘，云端拆层 + 本地 3 秒纯 Pion 组装绑骨，自动做成能在浏览器纯 WebGPU 里实时动、会说话的 Live2D 角色。</p>
+      <p class="sub" data-i18n="heroSub">输入一张二次元立绘：Nano Banana 3 感知图免 GPU 单跳拆 60 层（或免费 Colab GPU See-through）+ 纯 Pion 6 命令单二进制绑骨，自动生成 0.69 ms/帧的纯 WebGPU V4 实时可动 Live2D。</p>
     </div>
     <div class="meta">
-      <div data-i18n-html="meta1">输入 <b>1 张静态立绘</b></div>
-      <div data-i18n-html="meta2">云端拆层 <b>Google Colab GPU（T4 / L4）</b></div>
-      <div data-i18n-html="meta3">本地构建 <b>纯 Pion CPU 约 3 秒</b>（PSD + 28 门禁 + .k2d）</div>
-      <div data-i18n-html="meta4">运行底座 <b>纯 WebGPU 单路径</b>（.k2d WebP 1.2–2.0 MB 秒开）</div>
-      <div data-i18n-html="meta5">开源仓库 <b><a href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">github.com/pengx17/live2d-forge</a></b>（MIT）</div>
+      <div data-i18n-html="meta1">输入 <b>1 张静态立绘（PNG / JPG）</b></div>
+      <div data-i18n-html="meta2">双拆层路线 <b>Nano Banana 3（免 GPU · 60 层）</b> / <b>See-through（Colab GPU）</b></div>
+      <div data-i18n-html="meta3">本地工具链 <b>纯 Pion 6 命令单二进制</b>（28 门禁 + VLM + .k2d）</div>
+      <div data-i18n-html="meta4">V4 实时舞台 <b>纯 WebGPU 0.69 ms/帧</b>（发流场 + 演技 + 动态颌线）</div>
+      <div data-i18n-html="meta5">开源 MIT <b><a href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">github.com/pengx17/live2d-forge</a></b> · <a href="https://github.com/pengx17/live2d-forge/releases" target="_blank" rel="noopener" data-i18n="metaRel">预编译下载 ↗</a></div>
     </div>
   </div>
 
@@ -580,47 +631,94 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
     <svg class="lead" id="lead"></svg>
   </div>
 
+  <div class="showcase-band" id="nb3-showcase">
+    <figure class="film-card">
+      <div class="plate">
+        <video id="showcaseVideo" controls playsinline preload="metadata" poster="assets/nb3_showcase_poster.webp">
+          <source src="assets/nb3_showcase.mp4" type="video/mp4">
+        </video>
+      </div>
+      <div class="fc"><b>Film</b><span data-i18n="filmCap">20.8s 实机全流程：原画 → 5 张感知图 → 60 层单跳拆层 → DAG 自动排序 → WebGPU 实机演活。</span></div>
+    </figure>
+    <div class="showcase-side">
+      <div>
+        <div class="cap" data-i18n="scBandCap">NEW · PERCEPTION-GROUNDED NB3 + V4 WEBGPU STAGE</div>
+        <h3 data-i18n="scBandH3">先看懂，再拆图：双拆层路线 + 通用 6 命令纯 Pion CLI</h3>
+      </div>
+      <p class="lead-p" data-i18n="scBandP">以往多跳递归盲拆越拆越糊；新版先让 Nano Banana 3 输出 5 张逐像素对齐的感知图（泥塑、深度、法线、金属度、11 类部件拆分），再按语义掩码从原画直裁单跳拆出 39–60 层，零本地显卡即可跑通，同时完整保留免费 Colab GPU 的 See-through 路线。</p>
+      <div class="route-grid">
+        <div class="route-box hi">
+          <div class="rb-k" data-i18n="rb1K">新路线 · 免本地 GPU</div>
+          <h4 data-i18n="rb1H">--backend nb3（Nano Banana 3）</h4>
+          <p data-i18n="rb1P">5 张感知图引导单跳多尺度 ≤6 层拆分，自动 DAG 前后排序，眼部 7 层独立不露白，误差 7.06 → 3.11。</p>
+          <div class="rb-m" data-i18n="rb1M">39–60 层 · 全程 API · 零 24G 显存门槛</div>
+        </div>
+        <div class="route-box">
+          <div class="rb-k" data-i18n="rb2K">经典路线 · 零 API 费</div>
+          <h4 data-i18n="rb2H">--backend seethrough（Colab GPU）</h4>
+          <p data-i18n="rb2P">开源 See-through + 2× 脸部精拆 + 纯 Pion 2K PSD 缝合；同步共享全部 V4 发流场、双瓣口型与 6× CPU 优化。</p>
+          <div class="rb-m" data-i18n="rb2M">30–35 层 · 免费 T4/L4 GPU · 批量零边际成本</div>
+        </div>
+      </div>
+      <div class="cli-box">
+        <div class="cli-head">
+          <span class="ck" data-i18n="cliTitle">通用 FILE-FIRST 纯 PION CLI · 零本地 PYTHON / JAVA</span>
+          <div class="cli-links">
+            <a class="pri" id="tryNb3Link" href="./stage/?char=r1999_malachite_nb3" target="_blank" rel="noopener" data-i18n="tryNb3Btn">试玩 NB3 60 层 ↗</a>
+            <a href="https://github.com/pengx17/live2d-forge/releases" target="_blank" rel="noopener" data-i18n="dlBinBtn">下载预编译二进制 ↗</a>
+          </div>
+        </div>
+        <pre data-i18n-html="cliPre"><b>live2d-forge</b> prep      in.png -o clean.png           <i># 透明底规范化 + 入口 VLM 体检</i>
+<b>live2d-forge</b> decompose clean.png -o out.psd --backend nb3|seethrough
+<b>live2d-forge</b> build     out.psd -o avatar.k2d         <i># 发流场 + 双瓣口型 + 自动绑骨</i>
+<b>live2d-forge</b> verify    out.psd --vlm auto            <i># 28 项像素硬门禁 + VLM 视觉评审</i>
+<b>live2d-forge</b> run       in.png -o avatar.k2d --backend nb3  <i># 一键闭环</i>
+<b>live2d-forge</b> probe     avatar.k2d                    <i># 检查 PNG / PSD / .k2d 元数据</i></pre>
+      </div>
+    </div>
+  </div>
+
   <div class="stack-band">
     <div class="stack-band-h">
       <h3 data-i18n="stackH3">怎么跑起来的：模型与算力分工</h3>
-      <span class="sub-cap" data-i18n="stackSub">重计算在云端 Colab GPU，组装与绑骨在本地纯 Pion 单二进制，成品是纯静态网页</span>
+      <span class="sub-cap" data-i18n="stackSub">云端按需选 NB3 API 或 Colab GPU 拆层，本地纯 Pion 单二进制组装绑骨，成品是 0.69 ms/帧纯静态 WebGPU 网页</span>
     </div>
     <div class="stack-grid">
       <div class="stack-card">
-        <div class="step" data-i18n="sc0Step">00 · 原画</div>
-        <div class="model">Codex (GPT Image)</div>
-        <span class="env" data-i18n="sc0Env">透明底直出</span>
-        <div class="desc" data-i18n="sc0Desc">按「好拆」的规则画原画，自带透明通道，不用抠图。</div>
+        <div class="step" data-i18n="sc0Step">00 · 入口体检</div>
+        <div class="model">prep + VLM</div>
+        <span class="env" data-i18n="sc0Env">扣底规范化 + 构图评估</span>
+        <div class="desc" data-i18n="sc0Desc">透明底直通或 BiRefNet 抠图，入口 VLM 提前识别遮挡与难拆构图。</div>
       </div>
       <div class="stack-card">
-        <div class="step" data-i18n="sc1Step">01 · 语义拆层</div>
-        <div class="model">See-through + Marigold</div>
-        <span class="env">Google Colab GPU (T4 / L4)</span>
-        <div class="desc" data-i18n="sc1Desc">把立绘拆成几十个部件并估出伪深度，约 10–15 分钟。</div>
+        <div class="step" data-i18n="sc1Step">01 · 双路线拆层</div>
+        <div class="model">NB3 / See-through</div>
+        <span class="env" data-i18n="sc1Env">免 GPU API 或 Colab T4</span>
+        <div class="desc" data-i18n="sc1Desc">NB3 出 5 感知图单跳拆 60 层；或用 See-through 免费 GPU 拆层。</div>
       </div>
       <div class="stack-card">
-        <div class="step" data-i18n="sc2Step">02 · 遮挡补绘</div>
-        <div class="model">Gemini / GPT Image</div>
-        <span class="env" data-i18n="sc2Env">多模态 API + 本地分割</span>
-        <div class="desc" data-i18n="sc2Desc">补画被挡住的后发、口腔和衣服里层。</div>
+        <div class="step" data-i18n="sc2Step">02 · 遮挡补绘 &amp; DAG</div>
+        <div class="model">Single-Hop + Z-DAG</div>
+        <span class="env" data-i18n="sc2Env">原图直裁 + 自动前后序</span>
+        <div class="desc" data-i18n="sc2Desc">每个部件只从原画拆一次不套娃，按语义掩码与深度自动判 21 条前后序。</div>
       </div>
       <div class="stack-card">
         <div class="step" data-i18n="sc3Step">03 · 组装与绑骨</div>
         <div class="model">live2d-forge (Pure Pion)</div>
-        <span class="env" data-i18n="sc3Env">本地 CPU 单二进制（~3 秒）</span>
-        <div class="desc" data-i18n="sc3Desc">零 Python / 零 Java，完成 2K PSD 缝合、自动绑骨与 .k2d 打包。</div>
+        <span class="env" data-i18n="sc3Env">本地单二进制（~3–6 秒）</span>
+        <div class="desc" data-i18n="sc3Desc">零 Python / Java：提取发流场、PaintedMorph v6.1 双瓣口型、臂骨并打包 .k2d。</div>
       </div>
       <div class="stack-card">
-        <div class="step" data-i18n="sc4Step">04 · 配音演活</div>
-        <div class="model">Edge / Gemini TTS + WebGPU</div>
-        <span class="env" data-i18n="sc4Env">语音合成 + 纯 WebGPU 舞台</span>
-        <div class="desc" data-i18n="sc4Desc">中英配音、口型和表情；浏览器 WGSL 60 FPS 实时渲染，支持摄像头面捕。</div>
+        <div class="step" data-i18n="sc4Step">04 · V4 WebGPU 舞台</div>
+        <div class="model">WGSL + Acting + TTS</div>
+        <span class="env" data-i18n="sc4Env">0.69 ms/帧 · 60 FPS</span>
+        <div class="desc" data-i18n="sc4Desc">丝绸发流场、演技微表情、动态恒宽颌线、面部反遮罩耳饰与摄像头面捕。</div>
       </div>
       <div class="stack-card">
         <div class="step" data-i18n="sc5Step">05 · 自动验收</div>
-        <div class="model" data-i18n="sc5Model">28 门禁 + Node CDP + VLM</div>
-        <span class="env" data-i18n="sc5Env">自动质检 → Cloudflare Pages</span>
-        <div class="desc" data-i18n="sc5Desc">10/10 变异自测 + 28 项完整度 + WebGPU 物理回归 + VLM 盲审，全绿才上线。</div>
+        <div class="model" data-i18n="sc5Model">28 门禁 + 7 律 + VLM</div>
+        <span class="env" data-i18n="sc5Env">verify 内置 VLM 评审</span>
+        <div class="desc" data-i18n="sc5Desc">11/11 变异自测 + 28 项完整度 + 7 律 WebGPU 物理 + VLM 盲审，全绿放行。</div>
       </div>
     </div>
   </div>
@@ -632,11 +730,24 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
 <section class="stage" id="s1">
   <div class="sh">
     <div class="num">01<small>STEP</small></div>
-    <div><h2 data-i18n="s1H2">拆部件：把一张画拆成几十张可动「纸片」</h2><div class="en">See-through · Full body + 2× Face Pass on Colab GPU</div></div>
-    <div class="lede-w"><p class="lede" data-i18n-html="s1Lede">原画由 <b>Codex</b> 直接画成透明底，并提前避开难拆的构图（手持物被衣服挡住、头发压手臂、半透明布料、贴肤挂坠）。再用开源模型 <b>See-through</b> 按语义拆成头发、五官、衣服、饰品等图层；脸部放大 2 倍再拆一遍，保住睫毛、耳坠这类细节。外来的不透明原画先用 <b>BiRefNet</b> 抠图。</p>
-      <div class="src" data-i18n="s1Src">鼠标移到右侧图层上，左边会标出它的位置。</div></div>
+    <div><h2 data-i18n="s1H2">拆部件：感知引导单跳 60 层 · 或 See-through 免费 GPU</h2><div class="en">Dual Backends · Nano Banana 3 (No GPU) &amp; See-through (Colab GPU)</div></div>
+    <div class="lede-w"><p class="lede" data-i18n-html="s1Lede"><code>live2d-forge decompose</code> 提供两条并列路线：<b>NB3 新路线</b>先由 <b>Nano Banana 3</b> 从原画生成 5 张逐像素对齐的 3D 感知图，再按语义掩码从原画直裁单跳拆出 39–60 层（免本地 GPU、零代际画质衰减）；<b>See-through 经典路线</b>则用免费 Colab GPU 拆出语义层并做 2× 脸部精拆。两条路线在后端统一产出标准 2K PSD。</p>
+      <div class="src" data-i18n="s1Src">先点选下方 6 张 NB3 感知图对照原画；再滑到下方体验 See-through 部件框选。</div></div>
   </div>
 
+  <div class="sub-h" style="margin-top:0"><span class="i">1.1</span><h3 data-i18n="s11H3">NB3 新路线：5 张对齐感知图 → 单跳多尺度 60 层（免 GPU）</h3><span class="en">Nano Banana 3 · Stage 0 Perception + Single-Hop &le;6-Layer Split</span></div>
+  <div class="nb3-panel" id="nb3Panel">
+    <figure>
+      <div class="nb3-viewer"><span class="pl" id="nb3ViewLabel">ORIGINAL · 原画</span><img loading="lazy" decoding="async" id="nb3ViewImg" src="assets/nb3_part_seg.webp" alt="Nano Banana 3 perception map"></div>
+      <div class="fc"><b>Fig 1.0</b><span data-i18n="fig10">点击或悬停右侧任意感知图放大检视，全部与 2K 原画逐像素对齐（轮廓重合 IoU 0.990–0.994）。</span></div>
+    </figure>
+    <div>
+      <div class="nb3-grid" id="nb3Grid"></div>
+      <div class="nb3-note" data-i18n-html="nb3Note"><b>为什么是「感知引导单跳」而不是多跳套娃？</b> 先用 <code>part_seg</code> 判定每个像素归属，再自动为眼、头、腕、饰品生成多尺度裁切框，每组 ≤6 层任务都直接吃<b>「原画直裁 + 泥塑 + 部件拆分」</b>——离原画永远只有 1 跳，既保住水彩笔触与尖锐睫毛，又靠深度 + 语义掩码自动解出 21 条前后次序（同一张孔雀石：33 层 → 60 层，合成 MAE 7.06 → 3.11）。</div>
+    </div>
+  </div>
+
+  <div class="sub-h"><span class="i">1.2</span><h3 data-i18n="s12H3">See-through 经典路线：免费 Colab GPU 全身 + 2× 脸部精拆</h3><span class="en">See-through · Full body + 2× Face Pass on Colab GPU</span></div>
   <div class="grid g-57">
     <figure>
       <div class="s1-src checker" id="s1src">
@@ -740,10 +851,10 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
     <div>
       <div class="files" id="files"></div>
       <div class="ops-compact">
-        <div><div class="k" data-i18n="op1K">01 · 发丝与四肢</div><h4 data-i18n-html="op1H4">连续发束场 + C<sup>∞</sup> 防翻折 + 肩肘腕 2-Bone FK</h4><p data-i18n-html="op1P">后发与刘海按发束分布自动生成连续骨骼场，形变杠杆臂受 C<sup>∞</sup> 曲率安全半径约束（大甩动凹侧零三角翻折）；双臂自动沿可见像素中心锚定肩、肘、腕三关节。</p></div>
-        <div><div class="k" data-i18n="op2K">02 · 颈椎联动与体块锁步</div><h4 data-i18n="op2H4">6 自由度颈椎绑定 + 自动双杯体块 + 衣裤锁步</h4><p data-i18n="op2P">转头歪头脖子贴合下巴不断裂，胸部整块柔和起伏且锁骨 0 位移，下装沿腰胯支点线自然跟随。</p></div>
-        <div><div class="k" data-i18n="op3K">03 · 脸部锁定与硬质颈饰</div><h4 data-i18n="op3H4">21 格 p2lMouth 不扯脸 + 宽颈圈硬锁</h4><p data-i18n="op3P">纯 Pion 直接合成 21 格 2D 元音口型网格，张嘴不拉扯脸颊；贴颈项圈硬锁 0°，垂坠耳饰/挂件独立摆动。</p></div>
-        <div><div class="k" data-i18n="op4K">04 · 纯 Pion 原生交付</div><h4 data-i18n="op4H4">单二进制 ~3 秒直出 · .k2d + 2K PSD</h4><p data-i18n="op4P">零本地 Python/Java 依赖，直接吐 1.2–2.0 MB 网页秒开包与可进 Cubism 二改的标准 2K PSD。</p></div>
+        <div><div class="k" data-i18n="op1K">01 · 发流场与臂骨</div><h4 data-i18n-html="op1H4">画师笔触切向发流场 + 丝绸阻尼 + 袖口 2-Bone FK</h4><p data-i18n-html="op1P">编译期用多尺度结构张量提取 <code>32×32</code> 真实发丝切向与卷曲曲率，快拖加速度 <code>tanh</code> 软限幅收敛至 ±20° 丝绸波浪；双臂绕袖口关节自然垂摆、叉腰手稳锚胯部。</p></div>
+        <div><div class="k" data-i18n="op2K">02 · 反遮罩耳饰与颈椎</div><h4 data-i18n="op2H4">面部反遮罩耳饰 + 6-DoF 颈椎 + 体块锁步</h4><p data-i18n-html="op2P">WebGPU <code>excludeFace = 1 − maskTex.r</code> 让转到脸后的耳饰逐像素精准隐去、零穿脸；颈椎贴合下巴不断裂，胸部整块柔和起伏且锁骨 0 位移。</p></div>
+        <div><div class="k" data-i18n="op3K">03 · 双瓣口型与 7 层眼</div><h4 data-i18n="op3H4">PaintedMorph v6.1 双瓣口型 + 7 层独立眼部</h4><p data-i18n="op3P">DP 暗缝追踪切分上下唇双瓣共配准 + 25×7 幕布口腔，1:1 刚体配准零鬼影不扯脸；NB3 每只眼拆至 7 层独立组件，闭眼彻底零露白。</p></div>
+        <div><div class="k" data-i18n="op4K">04 · 纯 Pion 通用 CLI</div><h4 data-i18n="op4H4">6 命令单二进制（~2.2 MB）· .k2d + 2K PSD</h4><p data-i18n="op4P">零本地 Python/Java 依赖，任意目录文件优先输入→输出，直出 1.2–2.0 MB 秒开 .k2d 与可进 Cubism 二改的标准 2K PSD。</p></div>
       </div>
     </div>
   </div>
@@ -773,9 +884,9 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
 <section class="stage" id="s5">
   <div class="sh">
     <div class="num">05<small>STEP</small></div>
-    <div><h2 data-i18n="s5H2">浏览器里实时演活：六套运动引擎各管一块</h2><div class="en">Pure WebGPU WGSL (.k2d) · 60 FPS live motion</div></div>
-    <div class="lede-w"><p class="lede" data-i18n-html="s5Lede">角色不是预录视频，而是浏览器每一帧通过<b>纯 WebGPU WGSL 渲染管线</b>（<code>stage/k2d/</code>，零 WebGL/Stage A 兜底）实时算出来的。左边就是实时舞台，骨骼线跟着变形网格一起动；独立舞台还能开本地 MediaPipe 摄像头面捕当 VTuber 套皮，「更多 → 调试」里可查看全身骨架。</p>
-      <div class="src" data-i18n="s5Src">切换右侧六项；在画面上横向拖动试甩。</div></div>
+    <div><h2 data-i18n="s5H2">浏览器里实时演活：V4 纯 WebGPU 舞台（0.69 ms/帧）</h2><div class="en">Pure WebGPU WGSL (.k2d) · V4 Flow + Acting + Dynamic Outline · 60 FPS</div></div>
+    <div class="lede-w"><p class="lede" data-i18n-html="s5Lede">每一帧由浏览器<b>纯 WebGPU WGSL 管线</b>（<code>stage/k2d/</code>）实时计算，经网格上限裁剪、静态权重预计算与局部描边包围盒优化后，单帧 JS CPU 从 <code>4.14 ms</code> 降至 <b><code>0.69 ms</code>（6× 提速）</b>并默认锁 60 FPS。内置 <b>V4 三件套</b>（画师发流场、微表情演技导演摸头/戳脸反馈、动态恒宽下颌描边），独立舞台支持本地 MediaPipe 摄像头面捕。</p>
+      <div class="src" data-i18n="s5Src">切换右侧六项；在画面上横向拖动试甩，或轻点额头/脸颊触发互动。</div></div>
   </div>
   <div class="dir">
     <figure>
@@ -790,18 +901,18 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
 <section class="stage" id="s6">
   <div class="sh">
     <div class="num">06<small>STEP</small></div>
-    <div><h2 data-i18n="s6H2">自动质检：做新角色不靠人眼找茬</h2><div class="en">28-Gate Pure Pion Verifier + Node CDP + VLM QA</div></div>
-    <div class="lede-w"><p class="lede" data-i18n="s6Lede">每个新角色都必须经过不可绕过的硬锁质检：先对验证器自身跑 6 洁净 + 10 突变自测（约 0.26s），再过纯 Pion 28 项图层完整度与原图 1:1 像素对齐（约 0.35s）、零依赖 Node CDP WebGPU 六定律物理压测、6 角度极限实拍与多模态 VLM 盲审，签发带哈希校验的收据后才允许上线。</p>
+    <div><h2 data-i18n="s6H2">自动质检：28 项像素硬门禁 + 内置 VLM 视觉评审</h2><div class="en">28-Gate Pure Pion Verifier + Integrated VLM + 7-Law WebGPU QA</div></div>
+    <div class="lede-w"><p class="lede" data-i18n="s6Lede">新角色必须通过不可绕过的双阶段质检：先由纯 Pion <code>live2d-forge verify</code> 跑 11/11 变异自测、28 项单层完整度门禁与内置多模态 VLM 视觉评审（自动拼合原画｜PSD 静息｜5× 差分热力图）；展示站发布前再由零依赖 Node 22 CDP 跑完 7 律 WebGPU 物理与中英全量巡检。</p>
       <div class="src" data-i18n="s6Src">左右拖动，对比原画和实时渲染。</div></div>
   </div>
 
   <div class="grid g-57">
     <figure><div class="curtain plate" id="curtain"></div><div class="fc"><b>Fig 6.1</b><span data-i18n="fig61">左：原画；右：实时渲染。</span></div></figure>
     <div class="qa-list">
-      <div class="qa-item"><div class="qi">01</div><div><h4 data-i18n="qa1H4">验证器变异自测（6 洁净 + 10/10 召回率）</h4><p data-i18n="qa1P">跑门禁前先人工注入 10 类已知缺陷（腋下双皮、后发碎块、原图失真、胸杯偏位、上衣2穿洞等），确保验证器 100% 拦截且对 6 组洁净样例 0 误报，杜绝「门禁放水」。</p></div></div>
-      <div class="qa-item"><div class="qi">02</div><div><h4 data-i18n="qa2H4">28 项单层完整度 + 原画 1:1 像素保真</h4><p data-i18n="qa2P">逐层查齐边切口、无袖单归属肩部、前发与饰品遮挡穿透、后发孔洞，并对比静止合成图与原画 1:1 像素差异，每个真实漏检都沉淀为通用门禁。</p></div></div>
-      <div class="qa-item"><div class="qi">03</div><div><h4 data-i18n="qa3H4">WebGPU 6 定律物理 + 6 角度极限连拍</h4><p data-i18n="qa3P">通过零依赖 Node 22 CDP（<code>capture_qa.mjs</code>）实机验证发根 0 漂移、弧长守恒、阻尼单次回弹、帧率无关性、骨骼锚定，并连拍左右转头、仰俯、甩臂、张嘴极限画面。</p></div></div>
-      <div class="qa-item"><div class="qi">04</div><div><h4 data-i18n="qa4H4">原子化 VLM 1:1 盲审 &amp; 发布收据硬锁</h4><p data-i18n-html="qa4P">将 8 张 1:1 局部与「原画｜WebGPU 实机」并排图送多模态 VLM 逐条盲审，签发含 PSD/模型 SHA-256 的 <code>qa_receipt.json</code>；<code>live2d-forge deploy</code> 校验全绿且哈希匹配才放行上线。</p></div></div>
+      <div class="qa-item"><div class="qi">01</div><div><h4 data-i18n="qa1H4">验证器变异自测（11/11 动态基准召回率）</h4><p data-i18n="qa1P">跑门禁前先人工注入 11 类已知缺陷（腋下双皮、后发碎块、原图失真、胸杯偏位、上衣2穿洞等），确保验证器 100% 拦截且对洁净样例 0 误报，杜绝「门禁放水」。</p></div></div>
+      <div class="qa-item"><div class="qi">02</div><div><h4 data-i18n="qa2H4">28 项单层完整度 + 原画 1:1 像素保真</h4><p data-i18n="qa2P">逐层查齐边切口、无袖单归属肩部、前发脱离残片与饰品遮挡穿透、后发孔洞，并对比静止合成图与原画 1:1 像素差异，每个真实漏检都沉淀为通用规则。</p></div></div>
+      <div class="qa-item"><div class="qi">03</div><div><h4 data-i18n="qa3H4">WebGPU 7 定律物理 + 中英全量零漏字</h4><p data-i18n-html="qa3P">通过零依赖 Node 22 CDP（<code>scripts/capture_qa.mjs</code>）实机验证发根 0 漂移、弧长守恒、阻尼回弹、帧率无关性、袖口-臂缝贴合与叉腰手稳锚（Law 7），并扫描中英文零漏字。</p></div></div>
+      <div class="qa-item"><div class="qi">04</div><div><h4 data-i18n="qa4H4">集成进 verify 的两阶段 VLM 视觉评审</h4><p data-i18n-html="qa4P"><code>prep --vlm auto</code> 做入口原画体检，<code>verify --vlm auto</code> 自动拼图送多模态 VLM 抓语义级失真（嘴唇画风突兀、闭眼露白、胸口错位），支持 Gemini / OpenAI API 及本地 CLI 回退。</p></div></div>
     </div>
   </div>
 
@@ -809,7 +920,7 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
 
 <!-- ================= 试玩 ================= -->
 <section class="stage demo-band" id="cast-sec">
-  <div class="demo-h"><h3 data-i18n="castH3">同一条流程做出的 11 个 2K 角色（点击试玩）</h3><a class="demo-go" id="castStageGo" href="./stage/" target="_blank" rel="noopener" data-i18n="openStage">打开实时舞台 ↗</a></div>
+  <div class="demo-h"><h3 data-i18n="castH3">同一底座驱动的 13 个 2K 角色（含 NB3 60 层 / 39 层，点击试玩）</h3><a class="demo-go" id="castStageGo" href="./stage/" target="_blank" rel="noopener" data-i18n="openStage">打开实时舞台 ↗</a></div>
   <div class="cast" id="cast"></div>
 </section>
 
@@ -823,6 +934,7 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
 
   <div class="sub-h"><span class="i">7.1</span><h3 data-i18n="s71H3">试过、放弃的做法</h3><span class="en">Dropped approaches</span></div>
   <div class="lrows">
+    <div class="lrow"><img loading="lazy" decoding="async" src="assets/lesson_cascading.webp" alt=""><div><b data-i18n="l0T">多跳递归盲拆（Multi-hop Cascading）</b><p data-i18n="l0P">把第一轮拆出的图喂给下一轮继续拆五官和部件，每多一跳就洗糊一层水彩笔触并放大上游错切。→ 改为 5 张感知图引导的「单跳多尺度直裁」，每组直接吃原画。</p></div></div>
     <div class="lrow"><img loading="lazy" decoding="async" src="assets/lesson_liveportrait.webp" alt=""><div><b data-i18n="l1T">LivePortrait / THA4 神经网络直接驱动</b><p data-i18n="l1P">不拆层，直接生成动画。LivePortrait 把真人的嘴角和牙套到二次元脸上，一笑就恐怖谷；THA4 只有 512px，嘴型发糊。</p></div></div>
     <div class="lrow"><img loading="lazy" decoding="async" src="assets/lesson_spine.webp" alt=""><div><b data-i18n="l2T">整图切块 / 网格拉伸（Spine）</b><p data-i18n="l2P">转头像在拉一张橡胶面具，切口一动就露。→ 改为拆成独立部件分层。</p></div></div>
     <div class="lrow"><img loading="lazy" decoding="async" src="assets/lesson_3way.webp" alt=""><div><b data-i18n="l3T">各部件分开重画再拼回去</b><p data-i18n="l3P">还没动，五官就已经错位。→ 改为在原图上原位拆层。</p></div></div>
@@ -853,6 +965,15 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
   </div>
 
   <div class="credits-grid">
+    <div class="credit-item">
+      <div class="credit-head">
+        <a href="https://ai.google.dev/" target="_blank" rel="noopener">Nano Banana 3 · Gemini Image ↗</a>
+        <span class="credit-lic">API</span>
+      </div>
+      <div class="credit-role" data-i18n="crNb3Role">感知引导单跳拆层 · 5 感知图 + 免 GPU 60 层拆分</div>
+      <p data-i18n="crNb3P">承担 NB3 拆层后端的 Stage 0 五感知图（泥塑/深度/法线/金属度/11 类部件拆分）与单跳多尺度 ≤6 层精细拆层，零本地显卡即可产出 39–60 层 PSD。</p>
+    </div>
+
     <div class="credit-item">
       <div class="credit-head">
         <a href="https://github.com/AFK-surf/pion" target="_blank" rel="noopener">Pion · AFK-surf ↗</a>
@@ -936,15 +1057,15 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
   </div>
 
   <div class="credit-note" data-i18n-html="creditNote">
-    <b>其他工具与声明：</b>本地编解码、CV 算子、2K PSD 合成、<code>.k2d</code> 绑骨与 28 门禁均以纯 Pion 实现（零本地 Python / OpenCV / Java）；无头 WebGPU 物理回归使用零依赖 Node 22 CDP（<code>scripts/capture_qa.mjs</code>）；仅云端 Colab 拆层/抠图使用 PyTorch；原画、遮挡补绘与演示配音使用 OpenAI GPT Image、Google Gemini 与 Edge TTS。本项目为独立开源项目，与 Live2D Inc. 无隶属或赞助关系，不包含亦不分发 Live2D Cubism SDK 专有组件（Live2D / Cubism 为 Live2D Inc. 商标）。
+    <b>其他工具与声明：</b>核心 6 命令通用 CLI（<code>prep / decompose / build / verify / run / probe</code>）的全部本地编解码、CV 算子、NB3/See-through 2K PSD 组装、<code>.k2d</code> 绑骨与 28 门禁均以纯 Pion 实现（零本地 Python / OpenCV / Java）；展示站运维与无头 WebGPU 7 律物理回归使用零依赖 Node 22（<code>scripts/site.mjs</code> + <code>scripts/capture_qa.mjs</code>）；仅可选 Colab 抠图/旧拆层脚本使用 PyTorch；感知拆层、VLM 评审与演示配音使用 Google Gemini (Nano Banana 3)、OpenAI 与 Edge TTS。本项目为独立开源项目，与 Live2D Inc. 无隶属或赞助关系，不包含亦不分发 Live2D Cubism SDK 专有组件（Live2D / Cubism 为 Live2D Inc. 商标）。
   </div>
 </section>
 
 
 </main>
 <footer><div class="wrap fw">
-  <div data-i18n-html="footL">一张立绘如何活起来 · 单图转 Live2D 全自动工作流 · <a href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">GitHub (MIT)</a></div>
-  <div>v11.0 · See-through (Colab GPU) · Pure Pion CLI (~3 s) · Pure WebGPU Stage B (.k2d) · 28-Gate QA</div>
+  <div data-i18n-html="footL">一张立绘如何活起来 · 单图转 Live2D 全自动工作流 · <a href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">GitHub (MIT)</a> · <a href="https://github.com/pengx17/live2d-forge/releases" target="_blank" rel="noopener">Releases</a></div>
+  <div>v12.0 · NB3 Single-Hop (60L) &amp; See-through · Pure Pion 6-Cmd CLI · V4 WebGPU (0.69 ms/frame) · 28-Gate + VLM QA</div>
 </div></footer>
 
 <audio id="aud" preload="metadata"></audio>
@@ -969,23 +1090,49 @@ const EN = {
   tryLive: "Try Live ↗",
   heroCap: "Image to Live2D · Automated Pipeline",
   heroH1: "How one illustration<br>becomes a <em>breathing, speaking</em> rig",
-  heroSub: "Feed in a single anime illustration: cloud layer splitting + a ~3 s pure-Pion native local build produce a real-time, talking Live2D rig running on pure WebGPU.",
-  meta1: "Input <b>1 static illustration</b>",
-  meta2: "Cloud split <b>Google Colab GPU (T4 / L4)</b>",
-  meta3: "Local build <b>Pure Pion CPU ~3 s</b> (PSD + 28 gates + .k2d)",
-  meta4: "Runtime <b>Pure WebGPU</b> (.k2d WebP 1.2–2.0 MB instant load)",
-  meta5: 'Open source <b><a href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">github.com/pengx17/live2d-forge</a></b> (MIT)',
+  heroSub: "Feed in a single anime illustration: perception-grounded Nano Banana 3 single-hop splitting into 60 layers (zero local GPU) or free Colab GPU See-through + a 6-command pure-Pion binary build a 0.69 ms/frame V4 WebGPU Live2D character.",
+  meta1: "Input <b>1 static illustration (PNG / JPG)</b>",
+  meta2: "Dual backends <b>Nano Banana 3 (No GPU · 60L)</b> / <b>See-through (Colab GPU)</b>",
+  meta3: "Local CLI <b>Pure Pion 6-command binary</b> (28 gates + VLM + .k2d)",
+  meta4: "V4 Stage <b>Pure WebGPU 0.69 ms/frame</b> (hair flow + acting + outline)",
+  meta5: 'Open source (MIT) <b><a href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">github.com/pengx17/live2d-forge</a></b> · <a href="https://github.com/pengx17/live2d-forge/releases" target="_blank" rel="noopener">Prebuilt Releases ↗</a>',
+  metaRel: "Prebuilt Releases ↗",
+  filmCap: "20.8 s end-to-end reel: Original → 5 perception maps → 60 single-hop layers → DAG Z-order → live WebGPU stage.",
+  scBandCap: "NEW · PERCEPTION-GROUNDED NB3 + V4 WEBGPU STAGE",
+  scBandH3: "Understand First, Then Cut: Dual Split Backends + 6-Command Pure-Pion CLI",
+  scBandP: "Multi-hop cascading blurs painterly brushwork with every generation. The new pipeline lets Nano Banana 3 read the illustration first via 5 pixel-aligned perception maps (clay, depth, normals, metalness, 11-class part map), then slices 39–60 layers in a single hop straight from the original—no local GPU required—while keeping free Colab GPU See-through side by side.",
+  rb1K: "NEW ROUTE · ZERO LOCAL GPU",
+  rb1H: "--backend nb3 (Nano Banana 3)",
+  rb1P: "5 perception maps guide single-hop multi-scale ≤6-layer cuts, automated DAG Z-order, 7-layer eyes with zero white flash, composite MAE 7.06 → 3.11.",
+  rb1M: "39–60 layers · Pure API · Zero 24 GB VRAM barrier",
+  rb2K: "CLASSIC ROUTE · ZERO API COST",
+  rb2H: "--backend seethrough (Colab GPU)",
+  rb2P: "Open-source See-through + 2× face pass + pure-Pion 2K PSD assembly; shares the exact same V4 hair flow, dual-flap mouth, and 6× CPU optimization.",
+  rb2M: "30–35 layers · Free T4/L4 GPU · Zero marginal API cost",
+  cliTitle: "FILE-FIRST PURE-PION CLI · ZERO LOCAL PYTHON / JAVA",
+  tryNb3Btn: "Try NB3 60L Live ↗",
+  dlBinBtn: "Download Prebuilt Binary ↗",
+  cliPre: `<b>live2d-forge</b> prep      in.png -o clean.png           <i># normalize RGBA + entry VLM gate</i>
+<b>live2d-forge</b> decompose clean.png -o out.psd --backend nb3|seethrough
+<b>live2d-forge</b> build     out.psd -o avatar.k2d         <i># hair flow + dual-flap mouth + rig</i>
+<b>live2d-forge</b> verify    out.psd --vlm auto            <i># 28 pixel gates + VLM visual audit</i>
+<b>live2d-forge</b> run       in.png -o avatar.k2d --backend nb3  <i># full loop in one command</i>
+<b>live2d-forge</b> probe     avatar.k2d                    <i># inspect PNG / PSD / .k2d metadata</i>`,
   stackH3: "How it runs: model & compute split",
-  stackSub: "Heavy diffusion runs on Colab GPU; assembly & rigging run in a pure-Pion native binary; output is a static web bundle",
-  sc0Step: "00 · Key Art", sc0Env: "Native RGBA", sc0Desc: "Generates split-friendly anime art with native alpha—no matting required.",
-  sc1Step: "01 · Semantic Split", sc1Desc: "Splits the illustration into dozens of semantic parts with pseudo-depth (~10–15 min).",
-  sc2Step: "02 · Occlusion Inpaint", sc2Env: "Multimodal API + local masks", sc2Desc: "Inpaints hidden back hair, open oral cavity, and under-layers behind arms/clothes.",
-  sc3Step: "03 · Assembly & Rig", sc3Env: "Local CPU single binary (~3 s)", sc3Desc: "Zero Python / zero Java: 2K PSD stitching, auto-rigging, physics, and .k2d packing.",
-  sc4Step: "04 · Voice & Stage", sc4Env: "TTS + Pure WebGPU Stage", sc4Desc: "ZH/EN voice, vowel lip-sync & emotions; 60 FPS WGSL rendering with webcam face tracking.",
-  sc5Step: "05 · Auto QA", sc5Model: "28 Gates + Node CDP + VLM", sc5Env: "Automated QA → Cloudflare Pages", sc5Desc: "10/10 mutation self-test + 28 integrity gates + WebGPU physics + VLM blind audit.",
-  s1H2: "Part Splitting: turning one flat image into movable layers",
-  s1Lede: "Art is generated natively with transparency while avoiding split-hostile layouts (occluded props, hair over arms, sheer lace, skin-hugging pendants). Open-source <b>See-through</b> decomposes hair, face, clothes, and accessories; a 2× face pass preserves lashes and earrings. External opaque art is matted first with <b>BiRefNet</b>.",
-  s1Src: "Hover over any part tile on the right to highlight its bounding box on the left.",
+  stackSub: "Pick NB3 API (no GPU) or Colab GPU for splitting; assemble & rig in a pure-Pion binary; deliver a 0.69 ms/frame static WebGPU bundle",
+  sc0Step: "00 · Entry Gate", sc0Env: "RGBA Prep + VLM", sc0Desc: "Native alpha pass-through or BiRefNet matting, plus entry VLM composition audit.",
+  sc1Step: "01 · Dual Split", sc1Env: "No-GPU API or Colab T4", sc1Desc: "NB3 generates 5 perception maps for 60 single-hop layers, or See-through runs free on GPU.",
+  sc2Step: "02 · Inpaint & DAG", sc2Env: "Single-Hop + Auto Z-Order", sc2Desc: "Every part cuts once straight from the original—no cascading blur—with 21 automated Z-order rules.",
+  sc3Step: "03 · Assembly & Rig", sc3Env: "Local binary (~3–6 s)", sc3Desc: "Zero Python / Java: extracts hair flow field, PaintedMorph v6.1 mouth, 2-bone arms, and .k2d.",
+  sc4Step: "04 · V4 WebGPU Stage", sc4Env: "0.69 ms/frame · 60 FPS", sc4Desc: "Tangent hair flow, acting director, dynamic jawline outline, excludeFace earrings & webcam tracking.",
+  sc5Step: "05 · Auto QA", sc5Model: "28 Gates + 7 Laws + VLM", sc5Env: "VLM built into verify", sc5Desc: "11/11 mutation self-test + 28 pixel gates + 7-law WebGPU physics + VLM blind audit.",
+  s1H2: "Part Splitting: Perception-Guided 60L Single-Hop or Free-GPU See-through",
+  s1Lede: "<code>live2d-forge decompose</code> offers two co-equal routes: the new <b>NB3 backend</b> asks <b>Nano Banana 3</b> for 5 pixel-aligned 3D perception maps and cuts 39–60 layers in a single hop straight from the original (zero local GPU, zero cascading blur), while the classic <b>See-through backend</b> runs free on Colab GPU with a 2× face pass. Both output standard 2K layered PSDs.",
+  s1Src: "Inspect the 6 aligned NB3 perception maps below, then hover See-through tiles further down.",
+  s11H3: "NB3 Route: 5 Aligned Perception Maps → Single-Hop Multi-Scale 60 Layers (No GPU)",
+  fig10: "Click or hover any perception map on the right to inspect at scale—all pixel-aligned to the 2K original (IoU 0.990–0.994).",
+  nb3Note: "<b>Why perception-guided single-hop instead of multi-hop cascading?</b> <code>part_seg</code> assigns every pixel first so crops for eyes, head, wrists, and accessories are computed automatically. Every ≤6-layer task reads <b>original crop + clay + part_seg</b> directly—always 1 hop from the source art—preserving painterly texture while solving 21 draw-order edges from depth and masks (Malachite: 33 → 60 layers, composite MAE 7.06 → 3.11).",
+  s12H3: "Classic See-through Route: Free Colab GPU Full-Body + 2× Face Pass",
   fig11: "The single input. The red box marks the auto-cropped 2× face pass.",
   s1ScaleArrow: "2× high-res face pass (preserving lashes, irises & earrings)",
   fig13: "High-resolution facial layers extracted by the 2× face pass.",
@@ -1009,45 +1156,47 @@ const EN = {
   s3Src: "Toggle the live .k2d deformation meshes and skeleton groups below.",
   s3Pl: "LIVE .K2D DEFORMATION MESH + RIG",
   fig31: "Extracted directly from the current Stage B .k2d bundle: continuous hair clump chains, 2-bone FK arms, 6-DoF cervical spine/head rig, and earring pendulums.",
-  op1K: "01 · HAIR & LIMBS",
-  op1H4: "Continuous Hair Fields + C<sup>∞</sup> Anti-Fold + 2-Bone FK Arms",
-  op1P: "Back hair and bangs generate continuous multi-strand fields clamped by a C<sup>∞</sup> curvature safety radius (zero concave triangle folding on hard whips); arms anchor shoulder, elbow, and wrist along visible pixel centers.",
-  op2K: "02 · CERVICAL & BODY LOCKSTEP",
-  op2H4: "6-DoF Cervical Neck + Volumetric Bust + Lower-Body Lockstep",
-  op2P: "Neck tracks chin seamlessly across yaw/pitch/roll; volumetric bust moves coherently with zero clavicle drift; lower garments follow the waist pivot.",
-  op3K: "03 · FACE LOCK & RIGID COLLARS",
-  op3H4: "21-Cell p2lMouth (Zero Cheek Pull) + Hard-Locked Collars",
-  op3P: "Pure Pion synthesizes a 21-cell 2D vowel mouth mesh directly—speaking never pulls cheeks. Wide chokers lock at 0° while dangling pendants swing freely.",
-  op4K: "04 · PURE PION SINGLE BINARY",
-  op4H4: "~3 s Native Build · .k2d Bundle + 2K PSD",
-  op4P: "Zero local Python or Java runtime. Outputs both a 1.2–2.0 MB instant-load WebGPU .k2d bundle and a Cubism-ready 2K layered PSD.",
+  op1K: "01 · HAIR FLOW & ARMS",
+  op1H4: "Artist Tangent Hair Flow + Silk Damping + Cuff 2-Bone FK",
+  op1P: "Build-time multi-scale structure tensors extract a <code>32×32</code> hair tangent and curvature field; fast drags soft-clamp via <code>tanh</code> to ±20° silk waves while arms pivot cleanly at sleeve cuffs with anchored akimbo hands.",
+  op2K: "02 · EXCLUDEFACE & CERVICAL",
+  op2H4: "Face-Masked Earrings + 6-DoF Neck + Volumetric Lockstep",
+  op2P: "WebGPU <code>excludeFace = 1 − maskTex.r</code> hides earrings pixel-accurately behind the turned cheek with zero face bleed; cervical neck stays welded to the chin and bust moves coherently with zero clavicle drift.",
+  op3K: "03 · DUAL-FLAP MOUTH & 7-LAYER EYES",
+  op3H4: "PaintedMorph v6.1 Dual-Flap Mouth + 7-Layer Eyes",
+  op3P: "DP dark-seam tracking splits co-registered upper/lower lip flaps over a 25×7 curtain oral cavity with 1:1 rigid registration and zero crossfade ghosting; NB3 splits each eye into 7 independent layers for zero blink flash.",
+  op4K: "04 · PURE-PION GENERIC CLI",
+  op4H4: "6-Command Single Binary (~2.2 MB) · .k2d + 2K PSD",
+  op4P: "Zero local Python or Java runtime. File-first CLI runs in any directory, outputting both a 1.2–2.0 MB instant-load WebGPU .k2d bundle and a Cubism-ready 2K layered PSD.",
   s4H2: "Speaking: one line of script → voice + lip-sync + expression",
   s4Lede: "Type a line: <b>Edge TTS / Gemini 2.5</b> generates ZH/EN voice, then vowel envelopes (A/I/U/E/O) and per-clause emotion curves are extracted directly from the audio. Live voice chat is also built into the stage.",
   s4Src: "Press play to scrub along; click any emotion snapshot below to jump to that line.",
   fig42: "Live captures of four distinct emotional states.",
-  s5H2: "Alive in the Browser: six motion engines working in concert",
-  s5Lede: "Not a pre-rendered video—every frame is deformed live in the browser via a <b>pure WebGPU WGSL pipeline</b> (<code>stage/k2d/</code>, zero WebGL/Stage A fallback). The live stage on the left renders real-time bones over meshes; the standalone stage also supports local MediaPipe webcam face tracking.",
-  s5Src: "Switch the six tabs on the right; drag horizontally on the stage to whip physics.",
+  s5H2: "Alive in the Browser: V4 Pure WebGPU Stage (0.69 ms/frame)",
+  s5Lede: "Every frame deforms live via a <b>pure WebGPU WGSL pipeline</b> (<code>stage/k2d/</code>). Adaptive mesh caps, precomputed static weights, and face-bbox outline quads cut JS CPU time from <code>4.14 ms</code> to <b><code>0.69 ms</code> (6× faster)</b> with a 60 FPS cap. Includes the <b>V4 trio</b> (tangent hair flow, acting director touch reactions, dynamic constant-width jawline outline) plus local MediaPipe webcam tracking.",
+  s5Src: "Switch the six tabs on the right; drag horizontally to whip or tap forehead/cheek to interact.",
   dirLoading: "Loading live WebGPU stage…",
-  dirHint: "Drag horizontally to whip · Tap to bounce",
+  dirHint: "Drag horizontally to whip · Tap to react",
   fig51: "Live WebGPU stage with real-time skeleton overlay tracking the mesh.",
-  s6H2: "Automated QA: catching defects without eyeballing every layer",
-  s6Lede: "Every new character passes a hard-locked QA gate: 6 clean + 10 mutation self-tests on the verifier itself (~0.26 s), 28 pure-Pion layer integrity & 1:1 original-pixel fidelity gates (~0.35 s), zero-dependency Node CDP 6-law WebGPU physics tests, 6 extreme-pose captures, and multimodal VLM blind review before deploy.",
+  s6H2: "Automated QA: 28 Pixel Hard Gates + Integrated VLM Audit",
+  s6Lede: "Every character goes through an unbypassable two-stage gate: pure-Pion <code>live2d-forge verify</code> runs an 11/11 mutation self-test, 28 layer-integrity gates, and built-in multimodal VLM review (auto-composing Original | PSD Rest | 5× Diff Heatmap), followed by zero-dependency Node 22 CDP 7-law WebGPU physics and bilingual leak audits.",
   s6Src: "Drag left/right to compare the original illustration against the live WebGPU render.",
   fig61: "Left: original illustration; Right: live WebGPU render.",
-  qa1H4: "Verifier Mutation Self-Test (6 Clean + 10/10 Recall)",
-  qa1P: "Injects 10 known defect classes (double underarm skin, stray back-hair islands, rest drift, bust offset, topwear holes) before every run to guarantee 100% catch rate and 0 false positives.",
+  qa1H4: "Verifier Mutation Self-Test (11/11 Dynamic Recall)",
+  qa1P: "Injects 11 known defect classes (double underarm skin, stray back-hair islands, rest drift, bust offset, topwear holes) before every run to guarantee 100% catch rate and 0 false positives.",
   qa2H4: "28 Layer-Integrity Gates + 1:1 Pixel Fidelity",
-  qa2P: "Audits hard-edge cuts, sleeveless shoulder ownership, front-hair/accessory bleed, back-hair holes, and 1:1 rest composite fidelity against the input illustration.",
-  qa3H4: "6-Law WebGPU Physics + 6 Extreme-Pose Captures",
-  qa3P: "Uses zero-dependency Node 22 CDP (capture_qa.mjs) to verify zero hair-root drift, arc-length preservation, damped single bounce, frame-rate independence, and bone anchoring across extreme yaw/pitch/whip/mouth poses.",
-  qa4H4: "Atomic VLM 1:1 Blind Audit & Hash-Locked Deploy Receipt",
-  qa4P: "Sends 8 1:1 crops and side-by-side Original | Live WebGPU frames to multimodal VLM review, signing <code>qa_receipt.json</code> with PSD/model SHA-256; <code>live2d-forge deploy</code> refuses to publish unless every hash matches.",
-  castH3: "11 2K Characters Built with the Exact Same Pipeline (Click to Play)",
+  qa2P: "Audits hard-edge cuts, sleeveless shoulder ownership, detached front-hair islands, accessory bleed, back-hair holes, and 1:1 rest composite fidelity against the source illustration.",
+  qa3H4: "7-Law WebGPU Physics + Zero Bilingual Leaks",
+  qa3P: "Uses zero-dependency Node 22 CDP (<code>scripts/capture_qa.mjs</code>) to verify zero hair-root drift, arc-length preservation, damped bounce, frame-rate independence, sleeve-arm seam continuity &amp; anchored hand stability (Law 7), and 0 CJK leaks in English mode.",
+  qa4H4: "Two-Stage VLM Review Built into verify",
+  qa4P: "<code>prep --vlm auto</code> audits source composition upfront, while <code>verify --vlm auto</code> sends auto-generated comparison sheets to multimodal VLMs (Gemini / OpenAI API or local CLI fallback) to catch semantic art/rig issues.",
+  castH3: "13 Playable 2K Characters on the Same Runtime (Including NB3 60L / 39L)",
   openStage: "Open Live Stage ↗",
   s7H2: "Dead Ends & Limitations",
   s7Lede: "Approaches we tried and dropped, plus the honest boundaries of single-image automation.",
   s71H3: "Approaches we tried and dropped",
+  l0T: "Multi-hop recursive cascading splits",
+  l0P: "Feeding Pass-1 outputs back into Pass 2/3 washes out watercolor brushwork and compounds upstream mask errors. → Replaced with 5-map perception-guided single-hop crops straight from the original.",
   l1T: "Direct neural video/portrait drivers (LivePortrait / THA4)",
   l1P: "No layering—drives the flat image directly. LivePortrait pastes realistic human teeth onto anime faces (uncanny valley); THA4 caps at 512 px with blurry mouths.",
   l2T: "Flat slicing / rubber-sheet mesh warping (Spine)",
@@ -1073,6 +1222,8 @@ const EN = {
   lim6: "<b>Not a drop-in replacement for bespoke commercial rigs</b>: built for rapid, consistent interactive characters; source art quality remains the biggest lever.",
   s8H2: "Credits & Open-Source Foundations",
   s8Lede: "This pipeline stands on the work of many open-source authors and researchers. Key upstream foundations are credited below.",
+  crNb3Role: "Perception-guided single-hop splitting · 5 maps + 60 layers (No GPU)",
+  crNb3P: "Powers the NB3 backend's Stage 0 perception maps (clay, depth, normals, metalness, 11-class part map) and single-hop multi-scale ≤6-layer splits into 39–60 layer PSDs without local GPUs.",
   crPionRole: "Pure native toolchain · Zero-dependency single binary",
   crPionP: "All local <code>live2d-forge</code> tooling (PNG/JPEG/WebP/PSD codecs, CV kernels, 2K PSD stitching, <code>.k2d</code> rigging/packing, 28-gate verifier &amp; self-test) compiles in pure Pion into one native binary running end-to-end in ~3 s.",
   crStRole: "Semantic layer decomposition · LayerDiff 3D + pseudo-depth",
@@ -1089,10 +1240,10 @@ const EN = {
   crMarP: "Diffusion monocular depth backbone underlying See-through's depth branch for automatic z-order sorting.",
   crMpRole: "In-browser webcam face tracking · @mediapipe/tasks-vision",
   crMpP: "Local WASM facial landmarks and 52-D blendshapes driving real-time blinking, head turns, and mouth motion.",
-  crL2dRole: "Pure-Pion CLI · 2K PSD stitching · .k2d rigging · WebGPU stage · 28-gate QA",
-  crL2dP: "Integrates all stages into an end-to-end MIT-licensed automated pipeline, inpainting rulebook, pure-WebGPU stage, and visual/physics regression suite.",
-  creditNote: "<b>Additional tools &amp; notice:</b> Local codecs, CV kernels, 2K PSD assembly, <code>.k2d</code> rigging, and 28-gate QA are implemented in pure Pion (zero local Python / OpenCV / Java); headless WebGPU physics regression runs via zero-dependency Node 22 CDP (<code>scripts/capture_qa.mjs</code>); PyTorch is isolated strictly to Colab GPU scripts (<code>colab/</code>). Independent open-source project unaffiliated with Live2D Inc.; contains no Live2D Cubism SDK proprietary components (Live2D / Cubism are trademarks of Live2D Inc.).",
-  footL: 'How One Illustration Comes Alive · Single-Image to Live2D Workflow · <a href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">GitHub (MIT)</a>',
+  crL2dRole: "Pure-Pion 6-cmd CLI · NB3 & See-through · .k2d rigging · V4 WebGPU · 28-gate + VLM QA",
+  crL2dP: "Integrates all stages into a general-purpose file-first MIT-licensed pipeline, V4 WebGPU stage, and automated visual/physics regression suite.",
+  creditNote: "<b>Additional tools &amp; notice:</b> The 6-command file-first CLI (<code>prep / decompose / build / verify / run / probe</code>) implements all local codecs, CV kernels, NB3/See-through 2K PSD assembly, <code>.k2d</code> rigging, and 28-gate QA in pure Pion (zero local Python / OpenCV / Java); showcase ops and 7-law WebGPU QA run on zero-dependency Node 22 (<code>scripts/site.mjs</code> + <code>scripts/capture_qa.mjs</code>); PyTorch is isolated strictly to optional Colab GPU scripts (<code>colab/</code>). Independent open-source project unaffiliated with Live2D Inc.; contains no Live2D Cubism SDK proprietary components (Live2D / Cubism are trademarks of Live2D Inc.).",
+  footL: 'How One Illustration Comes Alive · Single-Image to Live2D Workflow · <a href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">GitHub (MIT)</a> · <a href="https://github.com/pengx17/live2d-forge/releases" target="_blank" rel="noopener">Releases</a>',
 };
 const ZH_ORIG = {};
 function captureZhDefaults() {
@@ -1117,7 +1268,9 @@ function applyLang(lang, persist) {
   });
   const lb = $("#langBtn");
   if (lb) lb.textContent = LANG === "en" ? "中文" : "EN";
-  $("#liveLink").href = stageUrl(CID);
+  $("#liveLink").href = stageUrl("r1999_malachite_nb3");
+  const tnb = $("#tryNb3Link");
+  if (tnb) tnb.href = stageUrl("r1999_malachite_nb3");
   const cgo = $("#castStageGo");
   if (cgo) cgo.href = "./stage/" + (LANG === "en" ? "?lang=en" : "");
   const en = LANG === "en";
@@ -1164,12 +1317,12 @@ const moodCol = k => (MOOD[k] ? MOOD[k][2] : "#8a857a");
   const C = D.psd_crop, cw = C[2]-C[0], ch = C[3]-C[1];
   const P = (x,y)=>[(x-C[0])/cw,(y-C[1])/ch];
   const tags = [
-    {s:1, side:"l", t:["拆部件","Split Parts"], e:["云端 GPU","Colab GPU"], d:["拆成几十个部件。","Decompose into semantic parts."], p:P(770,300)},
-    {s:2, side:"l", t:["拆衣补背面","Inpaint Occlusions"], e:["生图模型","Multimodal AI"], d:["补画被挡住的部分。","Inpaint back hair & mouth."], p:P(916,612)},
-    {s:3, side:"l", t:["自动绑骨与物理","Auto-Rig & Physics"], e:["纯 Pion CPU · ~3 秒","Pure Pion CPU · ~3 s"], d:["直出 .k2d 骨骼与物理。","Direct .k2d rig & physics."], p:P(552,1600)},
-    {s:4, side:"r", t:["开口与实时对话","Lip-Sync & Voice"], e:["Edge / Gemini TTS","Edge / Gemini TTS"], d:["配音、口型、表情。","Voice, vowels & emotions."], p:P(1062,742)},
-    {s:5, side:"r", t:["浏览器实时演活","Live WebGPU Stage"], e:["纯 WebGPU WGSL","Pure WebGPU WGSL"], d:["浏览器里 60 FPS 实时渲染。","60 FPS real-time WGSL stage."], p:P(1404,1150)},
-    {s:6, side:"r", t:["自动质检上线","Automated QA"], e:["28 门禁 + VLM","28 Gates + VLM"], d:["过关才上线。","Hash-locked deploy."], p:P(1282,1900)},
+    {s:1, side:"l", t:["双路线拆部件","Dual-Backend Split"], e:["NB3 免 GPU / Colab","NB3 No-GPU / Colab"], d:["5 感知图单跳拆 60 层，或免费 GPU。","5 perception maps → 60L, or free GPU."], p:P(770,300)},
+    {s:2, side:"l", t:["单跳补背面与排序","Single-Hop & Z-DAG"], e:["原画直裁 · 零套娃","Direct Crop · Zero Blur"], d:["补全遮挡并用深度自动排前后序。","Inpaint occlusions & auto Z-order."], p:P(916,612)},
+    {s:3, side:"l", t:["纯 Pion 绑骨物理","Pure-Pion Auto-Rig"], e:["6 命令单二进制 · ~3 秒","6-Cmd Binary · ~3 s"], d:["发流场、双瓣口型、臂骨直出 .k2d。","Flow field, dual-flap mouth & .k2d."], p:P(552,1600)},
+    {s:4, side:"r", t:["开口与实时对话","Lip-Sync & Voice"], e:["Edge / Gemini TTS","Edge / Gemini TTS"], d:["配音、双瓣口型、逐句情绪曲线。","Voice, dual-flap vowels & emotions."], p:P(1062,742)},
+    {s:5, side:"r", t:["V4 WebGPU 演活","V4 WebGPU Stage"], e:["0.69 ms/帧 · 60 FPS","0.69 ms/frame · 60 FPS"], d:["发流场、演技微表情与动态颌线。","Hair flow, acting & dynamic outline."], p:P(1404,1150)},
+    {s:6, side:"r", t:["28 门禁 + VLM","28 Gates + VLM"], e:["内置 verify 质检","Built into verify"], d:["11/11 自测 + 7 律物理 + VLM 评审。","11/11 self-test + 7 laws + VLM."], p:P(1282,1900)},
   ];
   const L = $("#colL"), R = $("#colR");
   const svg = $("#lead"), atlas = $("#atlas"), img = $("#heroImg");
@@ -1225,7 +1378,43 @@ const moodCol = k => (MOOD[k] ? MOOD[k][2] : "#8a857a");
   document.querySelectorAll("section.stage").forEach(s=>io.observe(s));
 })();
 
-/* ---------------- STAGE 1 ---------------- */
+/* ---------------- STAGE 1 (NB3 Perception + See-through) ---------------- */
+(function s1Nb3(){
+  const MAPS = [
+    { id: "orig", src: "assets/nb3_orig.webp", tag: "INPUT", zh: "2K 原画", en: "2K Original", meta: "RGBA" },
+    { id: "clay", src: "assets/nb3_clay.webp", tag: "CLAY", zh: "泥塑白模", en: "3D Clay", meta: "IoU 0.993" },
+    { id: "depth", src: "assets/nb3_depth.webp", tag: "DEPTH", zh: "相对深度", en: "Depth Map", meta: "IoU 0.992" },
+    { id: "normals", src: "assets/nb3_normals.webp", tag: "NORMALS", zh: "表面法线", en: "Surface Normals", meta: "IoU 0.991" },
+    { id: "metalness", src: "assets/nb3_metalness.webp", tag: "METAL", zh: "材质金属度", en: "Metalness", meta: "IoU 0.990" },
+    { id: "part_seg", src: "assets/nb3_part_seg.webp", tag: "PART_SEG", zh: "11 类部件拆分", en: "11-Class Parts", meta: "60 Layers" },
+  ];
+  let active = "part_seg";
+  const grid = $("#nb3Grid"), viewImg = $("#nb3ViewImg"), viewLbl = $("#nb3ViewLabel");
+  if (!grid || !viewImg || !viewLbl) return;
+  function select(id) {
+    active = id;
+    const m = MAPS.find(x => x.id === id) || MAPS[0];
+    viewImg.src = m.src;
+    viewImg.alt = LANG === "en" ? m.en : m.zh;
+    viewLbl.textContent = `${m.tag} · ${LANG === "en" ? m.en : m.zh} (${m.meta})`;
+    grid.querySelectorAll(".nb3-card").forEach(c => c.classList.toggle("on", c.dataset.id === id));
+  }
+  function render() {
+    grid.innerHTML = "";
+    MAPS.forEach(m => {
+      const title = LANG === "en" ? m.en : m.zh;
+      const btn = el("button", { type: "button", class: "nb3-card" + (m.id === active ? " on" : ""), "data-id": m.id },
+        `<div class="thumb"><img loading="lazy" decoding="async" src="${m.src}" alt="${title}"></div><div class="cap2"><b>${title}</b><span>${m.meta}</span></div>`);
+      btn.addEventListener("mouseenter", () => select(m.id));
+      btn.addEventListener("click", () => select(m.id));
+      grid.appendChild(btn);
+    });
+    select(active);
+  }
+  onLang(render);
+  render();
+})();
+
 (function s1(){
   $("#s1img").src = D.src;
   const hm = D.head_meta.box, B = $("#s1box");
@@ -1600,20 +1789,20 @@ const VO = (function s4(){
   const W = 680, H = 760;
   const laws = LY.laws, peaks = laws.law4_bone_peak_deg_root_to_tip;
   const TABS_ZH = [
-    {id:"hair", t:"发丝惯性甩动", e:"Hair follow-through", m:"可拖动试甩", body:`<p>每束头发是一条连续骨骼场：发根钉住，越往发梢越滞后，停下时顺滑收稳。</p>`},
-    {id:"body", t:"全身脊柱·颈椎与双臂联动", e:"Breathing, cervical neck &amp; 2-bone FK arms", m:"默认 Q 弹软萌", body:`<p>以腰胯为支点随呼吸起伏，颈椎全轴贴合下巴不断裂；双臂按 2-Bone FK 自然垂摆。</p><div class="btns" style="margin:10px 0 4px" id="styleBtns"><button class="btn on" data-st="jelly">Q 弹软萌</button><button class="btn" data-st="elegant">优雅克制</button></div>`},
+    {id:"hair", t:"画师发流场与丝绸惯性", e:"Tangent hair flow &amp; silk damping", m:"可拖动试甩", body:`<p>沿编译期提取的 32×32 发丝切向与曲率顺笔触舒展回卷，快拖经 tanh 软限幅收敛至 ±20° 丝绸波浪，零橡胶棍与碎发。</p>`},
+    {id:"body", t:"脊柱·颈椎·袖口臂骨与演技", e:"Acting director, 6-DoF neck &amp; cuff FK arms", m:"默认 Q 弹软萌", body:`<p>非机械呼吸、微扫视与摸头/戳脸分区反馈；颈椎全轴贴合下巴不断裂，双臂绕袖口 2-Bone FK 自然垂摆、叉腰手稳锚胯部。</p><div class="btns" style="margin:10px 0 4px" id="styleBtns"><button class="btn on" data-st="jelly">Q 弹软萌</button><button class="btn" data-st="elegant">优雅克制</button></div>`},
     {id:"bust", t:"胸部体积惯性与软组织缓冲", e:"Cohesive volumetric bust physics", m:"可拖动试晃", body:`<p>整块体积一起起伏，锁骨以上不动；被拖动时柔和回弹一次，不来回乱抖。</p>`},
-    {id:"persp", t:"转头立体透视", e:"2.5D head turn", m:"分层不脱节", body:`<p>转头时脸、五官、刘海和上身一起做近大远小，后发放在更深一层。</p>`},
-    {id:"chin", t:"张嘴联动软下巴", e:"Soft jaw drop", m:"同步配音", body:`<p>说话时只让嘴线以下的下巴轻微下沉，眼睛和脸颊不动。</p>`},
-    {id:"acc", t:"耳坠、项链与头饰摇曳", e:"Accessory pendulums", m:"独立摆动", body:`<p>耳坠、项链、头饰各自找到支点独立摆动；贴颈的项圈不摆。</p>`},
+    {id:"persp", t:"2.5D 转头与动态恒宽颌线", e:"2.5D head turn &amp; dynamic jawline ink", m:"转头不糊线", body:`<p>单一光滑凸颅投影配屏幕空间动态恒宽下颌描边（自动采样角色自身墨色），转头颌线始终锐利无果冻弯折。</p>`},
+    {id:"chin", t:"双瓣水彩口型与仿射下颌", e:"PaintedMorph v6.1 &amp; affine jaw hinge", m:"同步配音", body:`<p>上下唇双瓣共配准 + 幕布式口腔展开，1:1 刚体配准零鬼影；下颌线性仿射微沉，保住直下颌线不扯脸颊。</p>`},
+    {id:"acc", t:"面部反遮罩耳饰与摆锤", e:"excludeFace earrings &amp; pendulums", m:"转头零穿脸", body:`<p>WebGPU 面部反遮罩（excludeFace）让转到脸后的耳饰逐像素精准隐去、零穿脸；垂坠挂件限幅柔和摆动，贴颈项圈硬锁 0°。</p>`},
   ];
   const TABS_EN = [
-    {id:"hair", t:"Hair Follow-Through", e:"Continuous clump inertia", m:"Drag to whip", body:`<p>Each hair clump runs a continuous spring field: roots stay pinned while tips lag naturally and settle cleanly.</p>`},
-    {id:"body", t:"Spine, Cervical Neck & Arms", e:"Breathing, 6-DoF neck &amp; 2-bone FK arms", m:"Bouncy default", body:`<p>Torso breathes around the waist pivot, cervical neck stays welded to the chin, and 2-bone FK arms swing naturally by pose.</p><div class="btns" style="margin:10px 0 4px" id="styleBtns"><button class="btn on" data-st="jelly">Bouncy</button><button class="btn" data-st="elegant">Subtle</button></div>`},
+    {id:"hair", t:"Tangent Hair Flow & Silk Inertia", e:"32×32 curvature flow &amp; tanh damping", m:"Drag to whip", body:`<p>Follows the build-time 32×32 artist brushstroke tangent and curvature field; fast whips soft-clamp via tanh to ±20° silk waves with zero rubbery bending.</p>`},
+    {id:"body", t:"Acting, Cervical Neck & Cuff Arms", e:"Acting director, 6-DoF neck &amp; 2-bone FK", m:"Bouncy default", body:`<p>Organic breathing, micro-saccades, and head-pat/cheek-poke reactions; cervical neck stays welded to the chin while 2-bone FK arms pivot cleanly at sleeve cuffs.</p><div class="btns" style="margin:10px 0 4px" id="styleBtns"><button class="btn on" data-st="jelly">Bouncy</button><button class="btn" data-st="elegant">Subtle</button></div>`},
     {id:"bust", t:"Volumetric Bust Cushioning", e:"Cohesive soft-tissue spring", m:"Drag to test", body:`<p>Moves as a cohesive volume with zero clavicle drift; settles in a single damped bounce without oscillation.</p>`},
-    {id:"persp", t:"2.5D Head Turn Perspective", e:"Parallax &amp; depth layers", m:"Zero drift", body:`<p>Face, features, bangs, and upper torso project coherently while back hair tracks a deeper parallax plane.</p>`},
-    {id:"chin", t:"Speech-Coupled Soft Jaw", e:"Lip-sync jaw drop", m:"Audio synced", body:`<p>Only the chin below the mouth line lowers gently during speech—eyes and cheeks stay locked.</p>`},
-    {id:"acc", t:"Earrings & Pendant Pendulums", e:"Independent swing pivots", m:"Independent", body:`<p>Earrings and dangling pendants swing independently around detected pivots; tight neck collars stay locked.</p>`},
+    {id:"persp", t:"2.5D Turn & Dynamic Jawline Outline", e:"Convex head projection &amp; screen-space ink", m:"Crisp jawline", body:`<p>Smooth convex cranial projection paired with auto-sampled constant-width jawline ink so turns stay razor-sharp with zero jelly warp.</p>`},
+    {id:"chin", t:"Dual-Flap Mouth & Affine Jaw", e:"PaintedMorph v6.1 &amp; linear jaw hinge", m:"Audio synced", body:`<p>Co-registered dual lip flaps unveil a curtain oral cavity with 1:1 registration and zero crossfade ghosting, paired with a straight-preserving affine jaw drop.</p>`},
+    {id:"acc", t:"Face-Masked Earrings & Pendulums", e:"excludeFace stencil &amp; damped pivots", m:"Zero face bleed", body:`<p>WebGPU excludeFace masking clips turned-away earrings pixel-accurately behind the cheek; dangling pendants swing softly while tight chokers lock at 0°.</p>`},
   ];
   const tabs = $("#tabs"); let mode = "hair", style = "jelly";
   const liveFrame = $("#dirLive"), ovBtn = $("#dirOvBtn");
@@ -1728,10 +1917,12 @@ const VO = (function s4(){
   cu.addEventListener("touchmove",ev=>{ ev.preventDefault(); }, {passive:false});
 
   const CAST = [
+    ["r1999_malachite_nb3", ["孔雀石 · NB3 60 层", "Malachite · NB3 60L"], ["NB3 感知图单跳 60 层 + V4 卷发流场 + 面部反遮罩耳饰", "NB3 60-layer single-hop + V4 curl flow + excludeFace earrings"], "r1999_malachite", "NB3 · 60L"],
+    ["guofeng_qinglan_nb3", ["沈清岚 · NB3 39 层", "Shen Qinglan · NB3 39L"], ["NB3 7 层独立眼部零露白 + 双瓣水彩口型 + V4 演技导演", "NB3 7-layer blink-clean eyes + dual-flap mouth + V4 acting"], "guofeng_qinglan", "NB3 · 39L"],
     ["vocaloid_miku", ["初音未来 · 葱绿舞台", "Hatsune Miku · Stage"], ["2K 葱绿长双马尾链式物理 + 无袖舞台装", "2K twin-tail clump physics + sleeveless stage dress"]],
     ["guofeng_qinglan", ["沈清岚 · 新中式古风", "Shen Qinglan · Neo-Chinese"], ["2K 墨韵立领重垂长发 + 6 自由度颈椎联动", "2K weighted long ink hair + 6-DoF cervical neck"]],
     ["otome_chenzhou", ["陆沉舟 · 现代乙游男主", "Lu Chenzhou · Modern Male"], ["2K 利落短发贴颈锚定 + 西装双臂自然垂坠", "2K short hair collar anchor + natural suit FK arms"]],
-    ["r1999_malachite", ["复古厚涂礼服", "Malachite Velvet Gown"], ["本文示例 · 2K 8 层服饰拆解 + 原生眉睫", "Featured · 2K 8-group split + 2× native lashes"]],
+    ["r1999_malachite", ["复古厚涂礼服（经典版）", "Malachite Velvet (Classic)"], ["See-through 路线示例 · 2K 8 组拆解 + 2× 原生眉睫", "See-through reference · 2K 8-group split + 2× lashes"]],
     ["r1999_beryl", ["贝丽尔 · 蕾丝礼服", "Beryl · Lace Velvet Gown"], ["2K 蕾丝高领 + 翡翠吊坠 + 连续长卷发物理", "2K lace high collar + emerald pendant + curled hair"]],
     ["claude_code", ["学院派奇幻少女", "Academy Fantasy Mage"], ["2K 橘红长卷发 + 典籍手指精确前后遮挡", "2K auburn curls + precise hand/book z-ordering"]],
     ["obsidian_lyra", ["星象奇幻立绘", "Obsidian Astrolabe · Lyra"], ["2K 银紫渐层领口垂发逐行升入前发", "2K silver-violet locks + layered collar depth"]],
@@ -1739,12 +1930,12 @@ const VO = (function s4(){
     ["deepseek_dafeiyu", ["日系赛璐璐萌系", "DeepSeek Dafeiyu · Cel"], ["2K 鲸鱼尾巴摆动 + 完整荷叶边与高对比口型", "2K whale-tail pendulum + crisp cel-shaded lip-sync"]],
     ["r1999_quicksilver", ["暗黑礼服厚涂", "Quicksilver · Gothic Gown"], ["2K 宽颈圈硬锁 0° + 青翠长卷发顺滑补绘", "2K hard-locked choker + smooth inpainted back hair"]],
     ["r1999_bohemian", ["古典油画风格", "Bohemian · Oil Painting"], ["2K 复古颈圈硬锁 + 多层蕾丝与厚卷物理", "2K vintage collar lock + layered lace & thick curls"]],
-  ].filter(([id]) => D.portraits[id]);
+  ].filter(([id, , , imgId]) => D.portraits[imgId || id]);
 
   function renderCast() {
     const li = LANG === "en" ? 1 : 0;
-    $("#cast").innerHTML = CAST.map(([id, title, desc]) =>
-      `<a class="card" href="${stageUrl(id)}" target="_blank" rel="noopener"><div class="plate"><img loading="lazy" decoding="async" src="${D.portraits[id]}" alt="${title[li]}"></div><div class="cn"><span>${title[li]}</span><span class="try">${LANG==="en"?"Try Live ↗":"在线试玩 ↗"}</span></div><div class="ct">${desc[li]}</div></a>`
+    $("#cast").innerHTML = CAST.map(([id, title, desc, imgId, badge]) =>
+      `<a class="card" href="${stageUrl(id)}" target="_blank" rel="noopener"><div class="plate">${badge ? `<span class="badge-nb3">${badge}</span>` : ""}<img loading="lazy" decoding="async" src="${D.portraits[imgId || id]}" alt="${title[li]}"></div><div class="cn"><span>${title[li]}</span><span class="try">${LANG==="en"?"Try Live ↗":"在线试玩 ↗"}</span></div><div class="ct">${desc[li]}</div></a>`
     ).join("");
   }
   onLang(() => { renderCurtain(); renderCast(); });

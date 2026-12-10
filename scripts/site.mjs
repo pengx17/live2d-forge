@@ -20,6 +20,7 @@ const MIME = {
   ".k2d": "application/octet-stream",
   ".p2lrt": "application/octet-stream",
   ".mp3": "audio/mpeg",
+  ".mp4": "video/mp4",
   ".wav": "audio/wav",
   ".woff2": "font/woff2",
 };

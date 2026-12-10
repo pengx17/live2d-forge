@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach prebuilt binaries to (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  PION_REV: "31737990452420c152819938832c065dbb756611"
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-14
+            target: darwin-arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore Pion toolchain
+        id: pion-toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-toolchain
+          key: pion-toolchain-${{ matrix.target }}-${{ env.PION_REV }}
+
+      - name: Build Pion toolchain (cache miss only)
+        if: steps.pion-toolchain.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          git clone --depth 1 https://github.com/AFK-surf/pion.git /tmp/pion-src
+          git -C /tmp/pion-src fetch --depth 1 origin "$PION_REV"
+          git -C /tmp/pion-src checkout --detach "$PION_REV"
+          (cd /tmp/pion-src && sh scripts/build-release.sh)
+          mkdir -p "$HOME/.cache/pion-toolchain/bin" "$HOME/.cache/pion-toolchain/lib"
+          cp /tmp/pion-src/out/pionc_release "$HOME/.cache/pion-toolchain/bin/pionc"
+          cp /tmp/pion-src/out/qbe "$HOME/.cache/pion-toolchain/bin/qbe"
+          cp /tmp/pion-src/out/libpionrt.a "$HOME/.cache/pion-toolchain/lib/libpionrt.a"
+          cp /tmp/pion-src/out/libpionrt_simd.a "$HOME/.cache/pion-toolchain/lib/libpionrt_simd.a"
+          rm -rf /tmp/pion-src
+
+      - name: Save Pion toolchain
+        if: steps.pion-toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/pion-toolchain
+          key: pion-toolchain-${{ matrix.target }}-${{ env.PION_REV }}
+
+      - name: Test and build release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cache/pion-toolchain/bin:$PATH"
+          export PION_QBE="$HOME/.cache/pion-toolchain/bin/qbe"
+          export PION_RT_LIB="$HOME/.cache/pion-toolchain/lib/libpionrt.a"
+          export PION_CACHE_DIR="$HOME/.cache/pion/cas"
+
+          pionc test --json | grep -q '"failed":0'
+          pionc build --release -o ./live2d-forge
+          chmod +x ./live2d-forge
+          ./live2d-forge --help
+
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          fi
+          PKG="live2d-forge-${TAG}-${{ matrix.target }}"
+          mkdir -p "dist/${PKG}"
+          cp ./live2d-forge README.md LICENSE "dist/${PKG}/"
+          tar -czf "dist/${PKG}.tar.gz" -C dist "${PKG}"
+          rm -rf "dist/${PKG}"
+          ls -lh "dist/${PKG}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          fi
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS.txt \
+              --title "Live2D Forge ${TAG}" \
+              --generate-notes
+          fi

@@ -32,7 +32,19 @@ flowchart TD
     VER -- "Pass" --> OUT["Deliverable .k2d + .psd"]
 ```
 
-## Prerequisites & Build
+## Install / Build
+
+### Prebuilt Binaries (Recommended — No Toolchain Required)
+
+Download the standalone native `live2d-forge` binary (~2.2 MB, zero Python/Java dependencies) from **[GitHub Releases](https://github.com/pengx17/live2d-forge/releases)** (`darwin-arm64`, `linux-x86_64`, `linux-arm64`):
+
+```bash
+# Example: macOS Apple Silicon (replace v0.1.0 / target as needed)
+curl -fsSL https://github.com/pengx17/live2d-forge/releases/latest/download/live2d-forge-v0.1.0-darwin-arm64.tar.gz | tar -xz
+./live2d-forge-v0.1.0-darwin-arm64/live2d-forge --help
+```
+
+### Build from Source
 
 - **[Pion](https://github.com/AFK-surf/pion)** toolchain (`pionc`, `qbe`, `libpionrt.a` — see `toolchain.toml` for the pinned commit)
 - Optional: `cwebp` on `PATH` for smaller lossy WebP textures inside `.k2d` (falls back automatically to built-in pure-Pion lossless WebP if absent)
