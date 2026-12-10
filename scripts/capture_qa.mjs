@@ -45,6 +45,8 @@ class CdpSession {
         this.pending.delete(msg.id);
         if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
         else resolve(msg.result);
+      } else if (this.onEvent) {
+        this.onEvent(msg);
       }
     });
   }
@@ -614,6 +616,92 @@ async function runEnAudit(baseUrl, outDir) {
   return 0;
 }
 
+async function runK2dLive(baseUrl, chars, outJson) {
+  const { cdp, close } = await launchCdp(1440, 900, 1);
+  const report = {};
+  const errors = [];
+  const runtimeErrs = [];
+  cdp.onEvent = (msg) => {
+    if (msg.method === "Runtime.exceptionThrown") {
+      runtimeErrs.push(msg.params?.exceptionDetails?.text || "exception");
+    } else if (msg.method === "Runtime.consoleAPICalled" && msg.params?.type === "error") {
+      runtimeErrs.push((msg.params.args || []).map((a) => a.value || a.description).join(" "));
+    }
+  };
+  try {
+    for (const cid of chars) {
+      runtimeErrs.length = 0;
+      const charErrs = [];
+      await cdp.send("Page.navigate", { url: `${baseUrl}/?char=${cid}&mood=moon&lantern=1` });
+      await cdp.waitFor(`window.__loadedCharId === ${JSON.stringify(cid)} && Boolean(window.__k2d)`, 25000);
+      await new Promise((r) => setTimeout(r, 800));
+
+      const restTel = await cdp.evalJs(`window.__k2d.getTelemetry()`);
+      if (restTel.armSandwich && restTel.armSandwich.length) {
+        charErrs.push(`Law8 arm z-order sandwich: ${JSON.stringify(restTel.armSandwich)}`);
+      }
+
+      let maxInward1 = 0, maxInward2 = 0;
+      for (const x of [260, 520, 860, 1180, 920, 420]) {
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y: 500, button: "none" });
+        await new Promise((r) => setTimeout(r, 240));
+        const t = await cdp.evalJs(`window.__k2d.getTelemetry()`);
+        for (const a of (t.armAngles || [])) {
+          if (a.handAnchored) continue;
+          const in1 = -a.side * a.theta1;
+          const in2 = -a.side * a.theta2;
+          if (in1 > maxInward1) maxInward1 = in1;
+          if (in2 > maxInward2) maxInward2 = in2;
+        }
+      }
+      if (maxInward1 > 0.025) charErrs.push(`Law8 arm inward theta1 ${maxInward1.toFixed(4)} > 0.025`);
+      if (maxInward2 > 0.032) charErrs.push(`Law8 arm inward theta2 ${maxInward2.toFixed(4)} > 0.032`);
+
+      const dirs = [
+        ["left",  520, 260, (o) => o.rx <= -5.0 && o.lx <= -5.0],
+        ["top",   720,  80, (o) => o.ry <= -3.5 && o.ly <= -3.5],
+        ["right", 920, 260, (o) => o.rx >=  5.0 && o.lx >=  5.0],
+        ["down",  720, 560, (o) => o.ry >=  3.5 && o.ly >=  3.5],
+      ];
+      const gazeLog = {};
+      for (const [name, x, y, check] of dirs) {
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
+        await new Promise((r) => setTimeout(r, 700));
+        const st = await cdp.evalJs(`({ tel: window.__k2d.getTelemetry(), lan: window.__relight?.getLanternState?.() || null })`);
+        gazeLog[name] = { iris: st.tel.irisOffsetPx, ptrInside: st.lan?.ptrInside };
+        if (!st.lan || !st.lan.ptrInside) charErrs.push(`Law9 ${name} (${x},${y}) lost ptrInside`);
+        if (!st.tel.irisOffsetPx || !check(st.tel.irisOffsetPx)) {
+          charErrs.push(`Law9 ${name} weak iris shift ${JSON.stringify(st.tel.irisOffsetPx)}`);
+        }
+      }
+
+      for (const m of ["golden", "candle", "moon"]) {
+        await cdp.evalJs(`window.__relight && window.__relight.setMood(${JSON.stringify(m)})`);
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      if (runtimeErrs.length) charErrs.push(`Law10 runtime errors: ${runtimeErrs.slice(0, 3).join(" | ")}`);
+
+      report[cid] = {
+        ok: charErrs.length === 0,
+        law8_max_inward_rad: [+maxInward1.toFixed(4), +maxInward2.toFixed(4)],
+        law8_arm_sandwich: restTel.armSandwich || [],
+        law9_gaze_4dir: gazeLog,
+        law10_runtime_errors: runtimeErrs.length,
+        errors: charErrs,
+      };
+      console.log(`[k2d-live] ${cid}: ${charErrs.length === 0 ? "PASS (Laws 8-10)" : "FAIL (" + charErrs.join("; ") + ")"}`);
+      if (charErrs.length) errors.push(`${cid}: ${charErrs.join("; ")}`);
+    }
+  } finally {
+    close();
+  }
+  if (outJson) {
+    fs.mkdirSync(path.dirname(outJson), { recursive: true });
+    fs.writeFileSync(outJson, JSON.stringify(report, null, 2) + "\n");
+  }
+  return errors.length === 0 ? 0 : 1;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const mode = args[0];
@@ -631,14 +719,16 @@ async function main() {
     } else chars.push(a);
   }
   if (!mode || (mode !== "en-audit" && !chars.length)) {
-    console.error("Usage: node scripts/capture_qa.mjs <physics|capture|en-audit> --url <url> [--chars <c1> ...]");
+    console.error("Usage: node scripts/capture_qa.mjs <physics|k2d-live|capture|en-audit> --url <url> [--chars <c1> ...]");
     process.exit(1);
   }
   const rc = mode === "physics"
     ? await runPhysics(url, chars, outJson)
-    : mode === "en-audit"
-      ? await runEnAudit(url, outDir)
-      : await runCapture(url, chars, outDir);
+    : mode === "k2d-live"
+      ? await runK2dLive(url, chars, outJson)
+      : mode === "en-audit"
+        ? await runEnAudit(url, outDir)
+        : await runCapture(url, chars, outDir);
   process.exit(rc);
 }
 

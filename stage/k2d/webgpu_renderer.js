@@ -179,8 +179,8 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   // flattened NB3 map NEVER stamp ghost imprints onto moving cheeks or jawline.
   if (matType > 2.5) {
     let fx = clamp((in.uv.x - 0.5) * 1.85, -0.92, 0.92);
-    let fy = clamp((0.52 - in.uv.y) * 1.35, -0.78, 0.78);
-    let fz = sqrt(max(0.14, 1.0 - fx * fx * 0.72 - fy * fy * 0.48));
+    let fy = clamp((0.65 - in.uv.y) * 0.95, -0.36, 0.56);
+    let fz = sqrt(max(0.18, 1.0 - fx * fx * 0.70 - fy * fy * 0.45));
     let nSphere = normalize(vec3f(fx, fy, fz));
     n = normalize(mix(n, nSphere, 0.94));
     ds = 0.72 + 0.16 * fz;

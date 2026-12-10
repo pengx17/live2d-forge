@@ -15,6 +15,20 @@
     "creditEn": "Demo art inspired by Beryl from Reverse: 1999 (© Bluepoch) · Non-commercial open-source tech demo"
   },
   {
+    "id": "oc_celeste",
+    "label": "塞莱斯特 · 原创 (NB3 42层)",
+    "labelEn": "Celeste · Original (NB3 42L)",
+    "rigManifest": false,
+    "zoom": 1.12,
+    "offsetY": 44,
+    "voiceZh": false,
+    "voiceEn": false,
+    "k2d": "./oc_celeste.k2d",
+    "k2dHash": "d8178da26f",
+    "creditZh": "Live2D Forge 原创看板娘立绘（NB3 自动拆层 + WebGPU 3D 实时打光）",
+    "creditEn": "Live2D Forge original mascot illustration (NB3 auto-decomposed + WebGPU 3D relighting)"
+  },
+  {
     "id": "guofeng_qinglan_nb3",
     "label": "沈清岚 · NB3 39层",
     "labelEn": "Shen Qinglan (NB3 · 39L)",

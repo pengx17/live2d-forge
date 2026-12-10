@@ -511,14 +511,40 @@ fn nb3_apply_safe_semantic_gate(
 ) -> (Array[Nb3LayerItem], Array[String]) {
   let npix = NB3_W * NB3_H
   let empty_m = cv::Mask::new(NB3_W, NB3_H)
-  let orig_sil = cv::dilate_ellipse(cv::Mask::from_alpha_gt(orig, 6), 9, 9)
-  let bg_m = seg_masks.get("bg").unwrap_or(cv::Mask::from_alpha_gt(orig, 6).invert())
+  let orig_exact = cv::Mask::from_alpha_gt(orig, 6)
+  let orig_sil = cv::dilate_ellipse(orig_exact, 9, 9)
+  let bg_m = seg_masks.get("bg").unwrap_or(orig_exact.invert())
   let flat_layers : Array[Nb3LayerItem] = []
   let flat_sems : Array[String] = []
   let mut ui = 0
   while ui < sorted_units.length() {
     let u = sorted_units[ui]
     let own = seg_masks.get(u.sem).unwrap_or(empty_m)
+    let mut bh_x0 = 0
+    let mut bh_x1 = NB3_W - 1
+    let mut bh_y1 = NB3_H - 1
+    if u.sem == "back_hair" {
+      let own_c = nb3_clean_semantic_mask(own, 400)
+      let mut min_x = NB3_W
+      let mut max_x = -1
+      let mut max_y = -1
+      let mut q = 0
+      while q < npix {
+        if own_c.data[q] != b'\x00' {
+          let qx = q % NB3_W
+          let qy = q / NB3_W
+          if qx < min_x { min_x = qx }
+          if qx > max_x { max_x = qx }
+          if qy > max_y { max_y = qy }
+        }
+        q = q + 1
+      }
+      if max_x >= min_x && max_y >= 0 {
+        bh_x0 = if min_x - 96 > 0 { min_x - 96 } else { 0 }
+        bh_x1 = if max_x + 96 < NB3_W - 1 { max_x + 96 } else { NB3_W - 1 }
+        bh_y1 = if max_y + 110 < NB3_H - 1 { max_y + 110 } else { NB3_H - 1 }
+      }
+    }
     let occ_m = cv::Mask::new(NB3_W, NB3_H)
     match reachable.get(u.id) {
       Some(rset) => {
@@ -554,7 +580,19 @@ fn nb3_apply_safe_semantic_gate(
         let is_occ = occ_m.data[p] != b'\x00'
         let is_bg = bg_m.data[p] != b'\x00'
         let behind_other = !is_own && !is_occ && !is_bg
-        if is_own || (own_wide.data[p] != b'\x00' && !behind_other) || own_tight.data[p] != b'\x00' || occ_pad.data[p] != b'\x00' {
+        let in_bh_box = if u.sem == "back_hair" {
+          let px = p % NB3_W
+          let py = p / NB3_W
+          px >= bh_x0 && px <= bh_x1 && py <= bh_y1
+        } else {
+          true
+        }
+        let allow_occ = if u.sem == "back_hair" {
+          occ_pad.data[p] != b'\x00' && orig_exact.data[p] != b'\x00' && in_bh_box
+        } else {
+          occ_pad.data[p] != b'\x00'
+        }
+        if in_bh_box && (is_own || (own_wide.data[p] != b'\x00' && !behind_other) || own_tight.data[p] != b'\x00' || allow_occ) {
           allowed.data[p] = b'\xFF'
         }
       }

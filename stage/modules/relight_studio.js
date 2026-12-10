@@ -1,4 +1,5 @@
 const NB3_MAP_ALIAS = {
+  oc_celeste: 'oc_celeste',
   r1999_malachite_nb3: 'r1999_malachite_nb3',
   r1999_malachite: 'r1999_malachite_nb3',
   guofeng_qinglan_nb3: 'guofeng_qinglan_nb3',
@@ -306,7 +307,7 @@ export function mountRelightStudio(opts) {
   async function ensureCharBg(charId) {
     const p = getPlayer();
     if (!p || !p.isK2D || !p.setRelightBg) return;
-    const key = /^r1999_|^obsidian_|^guofeng_/.test(charId || '') ? 'atelier' : 'balcony';
+    const key = /^oc_|^r1999_|^obsidian_|^guofeng_/.test(charId || '') ? 'atelier' : 'balcony';
     const seq = ++bgSeq;
     if (bgCache.has(key)) { p.setRelightBg(bgCache.get(key)); return; }
     try {

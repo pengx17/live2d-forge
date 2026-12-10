@@ -77,10 +77,13 @@ function cmdSync(root, checkOnly) {
         ["p2lrt", "hash", `./${cid}.p2lrt`],
         ["k2d", "k2dHash", `./${cid}.k2d`],
       ]) {
-        if (fpath === "k2d" && !e[fpath]) continue;
+        if (!e[fpath]) continue;
         const rel = stripRel(e[fpath] || defRel);
         const asset = path.join(stageDir, rel);
-        if (!fs.existsSync(asset)) continue;
+        if (!fs.existsSync(asset)) {
+          drifts.push(`missing asset referenced by manifest.json (${cid}:${fpath}): ${rel}`);
+          continue;
+        }
         const actual = sha256File(asset).slice(0, 10);
         if (e[fhash] !== actual) {
           if (!checkOnly) {
@@ -183,12 +186,25 @@ async function cmdQa(root, chars) {
   const srv = await startStaticServer(distRoot, 0);
   const port = srv.address().port;
   const targetChars = chars.length ? chars : ["r1999_malachite", "guofeng_qinglan", "r1999_bohemian"];
+  const k2dLiveChars = chars.length
+    ? chars.filter((c) => fs.existsSync(path.join(root, "stage", `${c}.k2d`)))
+    : ["r1999_malachite_nb3"];
+  const p2lChars = targetChars.filter((c) => fs.existsSync(path.join(root, "stage", `${c}.rig_manifest.json`)));
   try {
-    const rc1 = await runChildAsync(
-      process.execPath,
-      [path.join(root, "scripts", "capture_qa.mjs"), "physics", "--url", `http://127.0.0.1:${port}/stage`, "--chars", ...targetChars],
-    );
-    if (rc1 !== 0) return rc1;
+    if (p2lChars.length) {
+      const rc1 = await runChildAsync(
+        process.execPath,
+        [path.join(root, "scripts", "capture_qa.mjs"), "physics", "--url", `http://127.0.0.1:${port}/stage`, "--chars", ...p2lChars],
+      );
+      if (rc1 !== 0) return rc1;
+    }
+    if (k2dLiveChars.length) {
+      const rc2 = await runChildAsync(
+        process.execPath,
+        [path.join(root, "scripts", "capture_qa.mjs"), "k2d-live", "--url", `http://127.0.0.1:${port}/stage`, "--chars", ...k2dLiveChars],
+      );
+      if (rc2 !== 0) return rc2;
+    }
     return await runChildAsync(
       process.execPath,
       [path.join(root, "scripts", "capture_qa.mjs"), "en-audit", "--url", `http://127.0.0.1:${port}`],

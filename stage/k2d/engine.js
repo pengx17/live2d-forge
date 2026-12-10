@@ -637,13 +637,13 @@ export async function createK2DEngine(canvas, opts = {}) {
     const roomR = Math.max(0, visXb - irisX1);
     e.visW = visW;
     if (key === 'R') {
-      e.gxNeg = Math.min(18.0 * S, Math.max(visW * 0.21, roomL * 0.72));
-      e.gxPos = Math.min(15.5 * S, Math.max(visW * 0.185, (roomR - 1.0 * S) * 0.62));
+      e.gxNeg = Math.min(visW * 0.26, Math.max(visW * 0.20, roomL * 0.72));
+      e.gxPos = Math.min(visW * 0.22, Math.max(visW * 0.17, (roomR - 1.0 * S) * 0.62));
     } else {
-      e.gxNeg = Math.min(15.5 * S, Math.max(visW * 0.185, (roomL - 1.0 * S) * 0.62));
-      e.gxPos = Math.min(18.0 * S, Math.max(visW * 0.21, roomR * 0.72));
+      e.gxNeg = Math.min(visW * 0.22, Math.max(visW * 0.17, (roomL - 1.0 * S) * 0.62));
+      e.gxPos = Math.min(visW * 0.26, Math.max(visW * 0.20, roomR * 0.72));
     }
-    e.gyMax = Math.min(14.5 * S, Math.max(7.5 * S, e.H * 0.36));
+    e.gyMax = Math.min(e.H * 0.40, Math.max(e.H * 0.30, 6.5 * S));
     e.update = (open, smile, gx, gy) => {
       e.open = open; e.smile = smile; e.gx = gx; e.gy = gy;
       const o1 = Math.min(1, open * 3);
@@ -2376,16 +2376,52 @@ export async function createK2DEngine(canvas, opts = {}) {
     getClosedEyeGlossDraws: () => lastGlossDraws,
     getSkeletonOverlay,
     getSleeveSeamDiagnostics,
-    getTelemetry: () => Object.assign(phys.getTelemetry(), {
-      model: modelName,
-      expr: exprName,
-      apertR: +(eyes.R.ke ? eyes.R.ke.apert : eyes.R.open).toFixed(3),
-      apertL: +(eyes.L.ke ? eyes.L.ke.apert : eyes.L.open).toFixed(3),
-      glossDraws: lastGlossDraws,
-      layers: parts.length,
-      armCount: limbs.arms.length,
-      clamp: head.getLastClamp(),
-      safeEnv: head.getSafeEnvelope(),
-    }),
+    getTelemetry: () => {
+      const irisOff = (e, key) => {
+        const partner = eyes[key === 'R' ? 'L' : 'R'];
+        const inward = (key === 'R' && e.gx > 0) || (key === 'L' && e.gx < 0);
+        const foreshort = inward ? clamp(partner.group.sx / Math.max(e.group.sx, 0.5), 0.55, 1.0) : 1.0;
+        const dx = (e.gx < 0 ? e.gx * e.gxNeg : e.gx * e.gxPos) * foreshort;
+        const dy = e.gy * e.gyMax;
+        return [+dx.toFixed(2), +dy.toFixed(2)];
+      };
+      const [rx, ry] = irisOff(eyes.R, 'R');
+      const [lx, ly] = irisOff(eyes.L, 'L');
+      let maxSkirtIdx = -1, minTopIdx = 1e9;
+      for (let i = 0; i < LAYERS.length; i++) {
+        const Lp = LAYERS[i].path || '';
+        if (Lp === '下装' || LAYERS[i].dressHem) maxSkirtIdx = Math.max(maxSkirtIdx, i);
+        if (Lp === '上半身') minTopIdx = Math.min(minTopIdx, i);
+      }
+      const armSandwich = [];
+      for (let i = 0; i < LAYERS.length; i++) {
+        const L = LAYERS[i];
+        if (L.path === '上半身/腕' && typeof L.limbSide === 'number') {
+          const arm = limbs.bySide[L.limbSide];
+          if (arm && !arm.handAnchored && maxSkirtIdx >= 0 && minTopIdx < 1e9 && i > maxSkirtIdx && i < minTopIdx) {
+            armSandwich.push({ name: L.name, idx: i, maxSkirtIdx, minTopIdx });
+          }
+        }
+      }
+      return Object.assign(phys.getTelemetry(), {
+        model: modelName,
+        expr: exprName,
+        apertR: +(eyes.R.ke ? eyes.R.ke.apert : eyes.R.open).toFixed(3),
+        apertL: +(eyes.L.ke ? eyes.L.ke.apert : eyes.L.open).toFixed(3),
+        irisOffsetPx: { rx, ry, lx, ly },
+        armAngles: limbs.arms.map((a) => ({
+          side: a.side,
+          handAnchored: !!a.handAnchored,
+          theta1: +a.theta1.toFixed(4),
+          theta2: +a.theta2.toFixed(4),
+        })),
+        armSandwich,
+        glossDraws: lastGlossDraws,
+        layers: parts.length,
+        armCount: limbs.arms.length,
+        clamp: head.getLastClamp(),
+        safeEnv: head.getSafeEnvelope(),
+      });
+    },
   };
 }
