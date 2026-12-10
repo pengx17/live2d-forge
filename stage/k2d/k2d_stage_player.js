@@ -1,4 +1,4 @@
-import { createK2DEngine } from './engine.js?v=10.0.31';
+import { createK2DEngine } from './engine.js?v=10.0.32';
 import { clamp } from './head3d_k2d.js?v=10.0.22';
 
 export class K2DStagePlayer {
@@ -108,6 +108,15 @@ export class K2DStagePlayer {
 
   getRelightLantern() {
     return (!this._disposed && this.k2d.getRelightLantern) ? this.k2d.getRelightLantern() : null;
+  }
+
+  getEyeScreenUV() {
+    if (this._disposed || !this.k2d.getEyeModelCenter) return [0.5, 0.30];
+    const [ex, ey] = this.k2d.getEyeModelCenter();
+    const lay = this.layout();
+    const u = (lay.left + ex * lay.scale) / Math.max(1, this._cssW);
+    const v = (lay.top + ey * lay.scale) / Math.max(1, this._cssH);
+    return [u, v, this._cssW, this._cssH];
   }
 
   setRelightMaps(normSource, depthSource) {

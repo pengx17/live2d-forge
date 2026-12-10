@@ -360,7 +360,8 @@ export async function createK2DEngine(canvas, opts = {}) {
         const jellyFlare = isJelly ? (side * jSqNorm * 0.068 - jellyBend * 0.52) : (side * jSqNorm * 0.036);
         const rawT1 = kOn * a.poseGain * ((breathFloat + speakDrive + turnCounter + dragTrail + gestureArm1) * jAmp + jellyFlare);
         const max1 = isJelly ? 0.125 : 0.088;
-        const tgt1 = max1 * Math.tanh(rawT1 / max1);
+        const max1Eff = (!a.handAnchored && (-side * rawT1 > 0)) ? Math.min(max1, 0.016) : max1;
+        const tgt1 = max1Eff * Math.tanh(rawT1 / max1Eff);
 
         a.prevOmega1 = a.omega1;
         const w1 = isJelly ? 4.3 : 4.0, z1 = isJelly ? 0.52 : 0.78;
@@ -384,7 +385,8 @@ export async function createK2DEngine(canvas, opts = {}) {
           )
         );
         const max2 = isJelly ? 0.155 : 0.105;
-        const tgt2 = max2 * Math.tanh(rawT2 / max2);
+        const max2Eff = (!a.handAnchored && (-side * rawT2 > 0)) ? Math.min(max2, 0.020) : max2;
+        const tgt2 = max2Eff * Math.tanh(rawT2 / max2Eff);
         const w2 = isJelly ? 3.8 : 3.4, z2 = isJelly ? 0.48 : 0.74;
         if (stepDt > 1e-6) {
           const acc2 = w2 * w2 * (tgt2 - a.theta2) - 2 * z2 * w2 * a.omega2;
@@ -635,13 +637,13 @@ export async function createK2DEngine(canvas, opts = {}) {
     const roomR = Math.max(0, visXb - irisX1);
     e.visW = visW;
     if (key === 'R') {
-      e.gxNeg = Math.min(16.0 * S, Math.max(visW * 0.175, roomL * 0.65));
-      e.gxPos = Math.min(12.5 * S, Math.max(visW * 0.135, (roomR - 1.2 * S) * 0.55));
+      e.gxNeg = Math.min(18.0 * S, Math.max(visW * 0.21, roomL * 0.72));
+      e.gxPos = Math.min(15.5 * S, Math.max(visW * 0.185, (roomR - 1.0 * S) * 0.62));
     } else {
-      e.gxNeg = Math.min(12.5 * S, Math.max(visW * 0.135, (roomL - 1.2 * S) * 0.55));
-      e.gxPos = Math.min(16.0 * S, Math.max(visW * 0.175, roomR * 0.65));
+      e.gxNeg = Math.min(15.5 * S, Math.max(visW * 0.185, (roomL - 1.0 * S) * 0.62));
+      e.gxPos = Math.min(18.0 * S, Math.max(visW * 0.21, roomR * 0.72));
     }
-    e.gyMax = Math.min(12.5 * S, Math.max(5.5 * S, e.H * 0.28));
+    e.gyMax = Math.min(14.5 * S, Math.max(7.5 * S, e.H * 0.36));
     e.update = (open, smile, gx, gy) => {
       e.open = open; e.smile = smile; e.gx = gx; e.gy = gy;
       const o1 = Math.min(1, open * 3);
@@ -1755,18 +1757,21 @@ export async function createK2DEngine(canvas, opts = {}) {
     for (const p of PARAMS) F[p.key] = cur[p.key];
     F._actingBreath = undefined;
     if (actingEnabled && (mode !== 'manual' || extActingOn)) {
-      const ptrActive = (timeMs - lastPointerMoveMs) < 2200 && Math.hypot(mouse.x, mouse.y) > 0.08;
+      const lanOnNow = Boolean(relightConfig && relightConfig.enabled && relightConfig.lantern && relightConfig.lantern.strength > 0.05);
+      const ptrActive = lanOnNow || ((timeMs - lastPointerMoveMs) < 2200 && Math.hypot(mouse.x, mouse.y) > 0.08);
       const act = acting.step(dt, timeMs, {
         idle,
         pointerActive: ptrActive,
         speaking: Boolean(activeVoice && activeVoice.playing),
       });
       F._actingBreath = act.breath;
-      F.yaw = clamp(F.yaw + act.yaw, -30, 30);
-      F.pitch = clamp(F.pitch + act.pitch, -25, 25);
-      F.roll = clamp(F.roll + act.roll, -45, 45);
-      F.gazeX = clamp(F.gazeX + act.gazeX, -1, 1);
-      F.gazeY = clamp(F.gazeY + act.gazeY, -1, 1);
+      if (!lanOnNow) {
+        F.yaw = clamp(F.yaw + act.yaw, -30, 30);
+        F.pitch = clamp(F.pitch + act.pitch, -25, 25);
+        F.roll = clamp(F.roll + act.roll, -45, 45);
+        F.gazeX = clamp(F.gazeX + act.gazeX, -1, 1);
+        F.gazeY = clamp(F.gazeY + act.gazeY, -1, 1);
+      }
       F.irisSize = clamp(F.irisSize + act.irisSize, -1, 1);
       F.eyeR *= act.eyeMul;
       F.eyeL *= act.eyeMul;
@@ -2363,6 +2368,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       const l = relightConfig && relightConfig.enabled && relightConfig.lantern;
       return l && l.strength > 0.05 ? { active: true, x: l.x, y: l.y, strength: l.strength } : null;
     },
+    getEyeModelCenter: () => [0.5 * (eyes.R.cx + eyes.L.cx), 0.5 * (eyes.R.cy + eyes.L.cy)],
     setRelightMaps: (n, d) => { gpu.setRelightMaps(n, d); },
     setRelightBg: (bg) => { gpu.setRelightBg(bg); },
     hasRelightMaps: () => gpu.hasRelightMaps(),

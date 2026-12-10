@@ -237,13 +237,14 @@ export function mountRelightStudio(opts) {
     },
   };
 
-  stageWrap.addEventListener('pointermove', (e) => {
+  window.addEventListener('pointermove', (e) => {
     const r = stageWrap.getBoundingClientRect();
-    ptrX = Math.max(0.05, Math.min(0.95, (e.clientX - r.left) / Math.max(1, r.width)));
-    ptrY = Math.max(0.05, Math.min(0.95, (e.clientY - r.top) / Math.max(1, r.height)));
+    if (!r.width || !r.height) return;
+    ptrX = Math.max(0.03, Math.min(0.97, (e.clientX - r.left) / r.width));
+    ptrY = Math.max(0.03, Math.min(0.97, (e.clientY - r.top) / r.height));
     ptrInside = true;
   }, { passive: true });
-  stageWrap.addEventListener('pointerleave', () => { ptrInside = false; }, { passive: true });
+  document.addEventListener('pointerleave', () => { ptrInside = false; }, { passive: true });
 
   function applyMoodPreset() {
     const m = MOODS[mood];

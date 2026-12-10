@@ -147,7 +147,7 @@
 <div id="face-pip"><video playsinline muted></video><span id="face-pip-st">面捕启动中…</span></div>
 <script type="module">
 import { P2LPlayer } from "./p2l.js?v=9.4.0";
-import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.31";
+import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.32";
 import {
   damp, smoothstep01, makeHairPendulum, stepHairPendulum,
   makeWorldMass, stepWorldBreastMass, meshBBox,
@@ -160,7 +160,7 @@ import { applyGroundedBodyV2, createSkirtWaveState, stepSkirtWaveState } from ".
 import { computeTopMeshRaster, traceVisibleStrands } from "./modules/top_raster.js?v=9.4.0";
 import { CHAR_PERSONAS } from "./modules/char_personas.js?v=9.4.0";
 import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.5";
-import { mountRelightStudio } from "./modules/relight_studio.js?v=10.0.31";
+import { mountRelightStudio } from "./modules/relight_studio.js?v=10.0.32";
 import {
   DIRECTOR_VERSION,
   EMOTION_LABELS,
@@ -3922,8 +3922,14 @@ function stepDirector(dt, override = null, doDraw = true) {
   let desiredEyeContact = 0.0;
   if (lanTrack) {
     saccCx = curNx; saccCy = curNy; saccTx = curNx; saccTy = curNy;
-    gxTarget = Math.max(-1, Math.min(1, (lanTrack.x - 0.5) * 2.25));
-    gyTarget = Math.max(-1, Math.min(1, (0.30 - lanTrack.y) * 2.45));
+    const eyeUV = (player && player.getEyeScreenUV) ? player.getEyeScreenUV() : [0.5, 0.30, canvas.clientWidth || 720, canvas.clientHeight || 960];
+    const cssW = Math.max(1, eyeUV[2] || canvas.clientWidth || 720);
+    const cssH = Math.max(1, eyeUV[3] || canvas.clientHeight || 960);
+    const refPx = Math.max(80, cssH * 0.24);
+    const dxPx = (lanTrack.x - eyeUV[0]) * cssW;
+    const dyPx = (eyeUV[1] - lanTrack.y) * cssH;
+    gxTarget = Math.max(-1, Math.min(1, dxPx / refPx));
+    gyTarget = Math.max(-1, Math.min(1, dyPx / refPx));
     desiredEyeContact = 0.0;
   } else if (pointerActive && !override) {
     saccCx = curNx; saccCy = curNy; saccTx = curNx; saccTy = curNy;
@@ -4423,8 +4429,8 @@ function stepDirector(dt, override = null, doDraw = true) {
   sm.handRX = damp(sm.handRX, Math.max(-1, Math.min(1, idleHandRX + actHandRX + gHandRX + dragHandX)), rateHand, dt);
   sm.handRY = damp(sm.handRY, Math.max(-1, Math.min(1, idleHandRY + actHandRY + gHandRY + dragHandY)), rateHand, dt);
   sm.armSwing = damp(sm.armSwing, Math.max(-1, Math.min(1, armSwing + gArm)), rateHand, dt);
-  sm.gazeX = damp(sm.gazeX, Math.max(-0.95, Math.min(0.95, ft ? ft.gazeX : eyeX + actGazeX)), override ? 60.0 : 12.0, dt);
-  sm.gazeY = damp(sm.gazeY, Math.max(-0.75, Math.min(0.75, ft ? ft.gazeY : eyeY + actGazeY)), override ? 60.0 : 12.0, dt);
+  sm.gazeX = damp(sm.gazeX, Math.max(-1.0, Math.min(1.0, ft ? ft.gazeX : eyeX + (lanTrack ? 0 : actGazeX))), override ? 60.0 : (lanTrack ? 18.0 : 12.0), dt);
+  sm.gazeY = damp(sm.gazeY, Math.max(-0.95, Math.min(0.95, ft ? ft.gazeY : eyeY + (lanTrack ? 0 : actGazeY))), override ? 60.0 : (lanTrack ? 18.0 : 12.0), dt);
   sm.browY = damp(sm.browY, ft ? ft.brow : (idleBrowY + actBrowY + gBrowY), rateExpr, dt);
   sm.browAng = damp(sm.browAng, actBrowAng + gBrowAng, rateExpr, dt);
   sm.browForm = damp(sm.browForm, actBrowForm, rateExpr, dt);
