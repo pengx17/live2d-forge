@@ -19,17 +19,17 @@ const MOODS = {
     shadowTint: [0.80, 0.79, 0.87],
     litTint: [1.04, 0.99, 0.92],
     celThresh: 0.06,
-    dirX: -0.78,
-    dirY: 0.68,
-    dirZ: -0.48,
-    rimStrength: 0.54,
-    rimCol: [1.0, 0.88, 0.66],
-    rimThresh: 0.76,
-    rayStrength: 0.72,
-    rayShadow: 0.34,
-    metalGain: 1.05,
-    silkGain: 0.28,
-    bgExposure: 0.76,
+    dirX: -0.48,
+    dirY: 0.92,
+    dirZ: -0.52,
+    rimStrength: 0.74,
+    rimCol: [1.0, 0.85, 0.52],
+    rimThresh: 0.74,
+    rayStrength: 1.08,
+    rayShadow: 0.82,
+    metalGain: 1.15,
+    silkGain: 0.24,
+    bgExposure: 0.68,
     lanternColor: [1.0, 0.84, 0.60],
     flicker: 0.0,
   },
@@ -41,32 +41,32 @@ const MOODS = {
     dirX: -0.68,
     dirY: -0.24,
     dirZ: 0.62,
-    rimStrength: 0.34,
-    rimCol: [1.0, 0.76, 0.46],
-    rimThresh: 0.78,
+    rimStrength: 0.42,
+    rimCol: [1.0, 0.74, 0.42],
+    rimThresh: 0.76,
     rayStrength: 0.0,
     rayShadow: 0.0,
-    metalGain: 1.38,
-    silkGain: 0.34,
+    metalGain: 1.40,
+    silkGain: 0.20,
     bgExposure: 0.72,
     lanternColor: [1.0, 0.74, 0.44],
     flicker: 1.0,
   },
   moon: {
     bgMode: 'darkCool',
-    shadowTint: [0.62, 0.68, 0.84],
+    shadowTint: [0.58, 0.65, 0.84],
     litTint: [0.95, 0.99, 1.06],
     celThresh: 0.04,
-    dirX: 0.76,
-    dirY: 0.68,
-    dirZ: -0.52,
-    rimStrength: 0.58,
-    rimCol: [0.74, 0.89, 1.0],
-    rimThresh: 0.74,
-    rayStrength: 0.48,
-    rayShadow: 0.28,
-    metalGain: 1.22,
-    silkGain: 0.32,
+    dirX: 0.38,
+    dirY: 0.94,
+    dirZ: -0.56,
+    rimStrength: 0.82,
+    rimCol: [0.68, 0.86, 1.0],
+    rimThresh: 0.72,
+    rayStrength: 0.96,
+    rayShadow: 0.80,
+    metalGain: 1.28,
+    silkGain: 0.22,
     bgExposure: 0.72,
     lanternColor: [0.76, 0.90, 1.0],
     flicker: 0.0,
@@ -146,8 +146,9 @@ export function mountRelightStudio(opts) {
   let barOpen = false;
   let mood = 'off'; // 'off' | 'golden' | 'candle' | 'moon'
   let lanternOn = false;
-  let ptrX = 0.38, ptrY = 0.38;
+  let ptrX = 0.5, ptrY = 0.45;
   let smX = 0.38, smY = 0.38;
+  let viewX = 0.5, viewY = 0.45;
   let ptrInside = false;
   let lanternFade = 0;
 
@@ -176,12 +177,20 @@ export function mountRelightStudio(opts) {
     bgExposure: 0.76,
     parallaxX: 0,
     parallaxY: 0,
+    timeSec: 0,
     lantern: { x: 0.38, y: 0.38, z: 0.76, strength: 0, color: [1.0, 0.84, 0.60], falloffK: 17.5 },
     tick(timeSec, dt) {
+      liveCfg.timeSec = timeSec || 0;
       const m = MOODS[mood];
       if (!m) return;
       const step = Math.min(0.1, Math.max(0.001, dt || 1 / 60));
-      // Subtle organic firelight breath in Candlelight mood (zero artificial strobe)
+      const vxTarget = ptrInside ? ptrX : 0.5;
+      const vyTarget = ptrInside ? ptrY : 0.45;
+      viewX += (vxTarget - viewX) * (1 - Math.exp(-step * 4.5));
+      viewY += (vyTarget - viewY) * (1 - Math.exp(-step * 4.5));
+      liveCfg.parallaxX = -(viewX - 0.5) * 0.026;
+      liveCfg.parallaxY = -(viewY - 0.45) * 0.018;
+
       if (m.flicker > 0) {
         const pulse = 1.0 + 0.028 * Math.sin(timeSec * 3.4) + 0.015 * Math.sin(timeSec * 6.1 + 1.2);
         liveCfg.litTint = [m.litTint[0] * pulse, m.litTint[1] * pulse, m.litTint[2]];
@@ -189,8 +198,11 @@ export function mountRelightStudio(opts) {
         liveCfg.dirY = m.dirY + 0.03 * Math.cos(timeSec * 2.3);
       } else {
         liveCfg.litTint = m.litTint;
-        liveCfg.dirX = m.dirX;
-        liveCfg.dirY = m.dirY;
+        const pScale = lanternOn ? 0.0 : 1.0;
+        const driftX = 0.035 * Math.sin(timeSec * 0.55) - (viewX - 0.5) * 0.24 * pScale;
+        const driftY = 0.022 * Math.cos(timeSec * 0.42) + (viewY - 0.45) * 0.14 * pScale;
+        liveCfg.dirX = Math.max(-0.92, Math.min(0.92, m.dirX + driftX));
+        liveCfg.dirY = Math.max(-0.90, Math.min(0.92, m.dirY + driftY));
       }
       // Smooth handheld lantern inertia (invisible cursor light — no ugly orb UI)
       const targetFade = lanternOn ? (ptrInside ? 1.0 : 0.72) : 0.0;

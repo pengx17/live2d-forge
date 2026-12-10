@@ -1,4 +1,4 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.24';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.25';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.22';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.22';
 import { createActingDirector } from './acting_director.js?v=10.0.22';

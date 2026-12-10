@@ -248,6 +248,35 @@ fn ignHash(p: vec2f) -> f32 {
   return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
 }
 
+fn vHash(p: vec2f) -> f32 {
+  let q = fract(p * vec2f(0.1031, 0.1030));
+  let h = q + dot(q, q.yx + 33.33);
+  return fract((h.x + h.y) * h.x);
+}
+
+fn vNoise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(vHash(i), vHash(i + vec2f(1.0, 0.0)), u.x),
+    mix(vHash(i + vec2f(0.0, 1.0)), vHash(i + vec2f(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+fn fbm3(p: vec2f) -> f32 {
+  var v = 0.0;
+  var amp = 0.54;
+  var q = p;
+  for (var i: i32 = 0; i < 3; i = i + 1) {
+    v += amp * vNoise(q);
+    q = q * 2.04 + vec2f(13.7, 7.3);
+    amp *= 0.48;
+  }
+  return v;
+}
+
 fn screenBlend(base: vec3f, addCol: vec3f) -> vec3f {
   let b = clamp(base, vec3f(0.0), vec3f(1.0));
   let c = clamp(addCol, vec3f(0.0), vec3f(1.0));
@@ -291,70 +320,102 @@ fn fs_post(in: POut) -> @location(0) vec4f {
     D = clamp(0.48 + 0.35 * (1.0 - length(uv - vec2f(0.5, 0.44))), 0.15, 0.90);
   }
 
-  // Background atmosphere (cinematic, low-glare so foreground character stays clear focal point)
   let hasBgOpaque = bgMode > 0.5;
   var bgRgb = vec3f(0.0);
   let bgUV = coverUV(uv, aspect, r.metalSpec.z, r.godRay.z, r.godRay.w);
   let vig = 1.0 - 0.34 * smoothstep(0.32, 0.98, length((uv - vec2f(0.5, 0.45)) * vec2f(aspect * 0.72, 1.0)));
+  let sunUV = vec2f(0.5 + clamp(r.dirVec.x, -1.0, 1.0) * 0.38, 0.5 - clamp(r.dirVec.y, -1.0, 1.0) * 0.38);
+  let toPix = uv - sunUV;
+  let distToSun = length(toPix * vec2f(aspect, 1.0));
+
+  let tSec = r.flags.x;
   if (bgMode > 0.5 && bgMode < 1.5) {
     let rawBg = textureSampleLevel(uBgTex, rSampler, bgUV, 0.0).rgb;
     bgRgb = pow(clamp(rawBg, vec3f(0.0), vec3f(1.0)), vec3f(1.12)) * r.metalSpec.w * vig;
   } else if (bgMode >= 1.5 && bgMode < 2.5) {
-    // Candlelight velvet salon backdrop
-    let dGlow = length((uv - vec2f(0.34, 0.56)) * vec2f(aspect * 0.72, 1.0));
-    bgRgb = mix(vec3f(0.16, 0.095, 0.075), vec3f(0.032, 0.024, 0.036), smoothstep(0.04, 0.86, dGlow));
+    let dGlow = length((uv - vec2f(0.28, 0.62)) * vec2f(aspect * 0.72, 1.0));
+    bgRgb = mix(vec3f(0.18, 0.105, 0.075), vec3f(0.030, 0.022, 0.034), smoothstep(0.04, 0.88, dGlow));
   } else if (bgMode >= 2.5) {
-    // Moonlit indigo night backdrop
-    let dMoon = length((uv - vec2f(0.76, 0.18)) * vec2f(aspect * 0.75, 1.0));
-    bgRgb = mix(vec3f(0.11, 0.16, 0.27), vec3f(0.024, 0.032, 0.062), smoothstep(0.05, 0.92, dMoon));
+    let skyCloud = fbm3(vec2f(uv.x * aspect * 2.2 - tSec * 0.024, uv.y * 3.1 + 1.4));
+    bgRgb = mix(vec3f(0.045, 0.074, 0.150), vec3f(0.012, 0.018, 0.042), smoothstep(0.08, 1.05, distToSun));
+    let moonCorona = exp(-distToSun * 6.4) * 0.36 + exp(-distToSun * 2.2) * 0.11;
+    let cloudRim = smoothstep(0.38, 0.78, skyCloud) * exp(-distToSun * 1.45) * 0.16;
+    bgRgb = screenBlend(bgRgb, vec3f(0.72, 0.86, 1.0) * (moonCorona + cloudRim));
   }
 
-  // Restrained volumetric God Rays (ONLY into background space + 3px silhouette hair-tip wrap, ZERO fog over face!)
+  // Physical 3-ray cumulative-transmittance volumetric scattering:
+  // Marching sunUV -> uv with optical depth exp(-od) prevents light leaks through solid torso
+  // while tightly resolving individual hair curls, twintail gaps, and finite-aperture penumbra.
   let dirLen = max(0.001, length(r.dirVec.xyz));
   let Ldir = r.dirVec.xyz / dirLen;
   let rayStr = r.godRay.x;
   let rayShad = r.godRay.y;
   let rimColor = r.rimCol.rgb;
 
-  var rayShaft = 0.0;
-  var rayShadow = 0.0;
+  var volBeam = 0.0;
+  var volShadow = 0.0;
+  var volWrap = 0.0;
   if (rayStr > 0.005 || rayShad > 0.005) {
-    let sunUV = vec2f(0.5 + clamp(r.dirVec.x, -1.1, 1.1) * 0.42, 0.5 - clamp(r.dirVec.y, -1.1, 1.1) * 0.42);
-    let delta = (sunUV - uv) / 30.0;
+    let dir2 = toPix / max(0.0005, length(toPix));
+    let perp = vec2f(-dir2.y / max(0.5, aspect), dir2.x);
+    let aperture = select(0.012, 0.015, bgMode > 0.5 && bgMode < 1.5);
     let dither = ignHash(in.pos.xy);
-    var curUV = uv + delta * dither;
-    var weight = 1.0;
-    var wSum = 0.0;
-    for (var s: i32 = 0; s < 30; s = s + 1) {
-      let inB = curUV.x >= 0.0 && curUV.x <= 1.0 && curUV.y >= 0.0 && curUV.y <= 1.0;
-      if (inB) {
-        let occ = textureSampleLevel(uSceneColor, rSampler, curUV, 0.0).a;
-        var srcL = 0.55;
-        if (bgMode > 0.5 && bgMode < 1.5) {
-          let sBgUV = coverUV(curUV, aspect, r.metalSpec.z, r.godRay.z, r.godRay.w);
-          let bl = dot(textureSampleLevel(uBgTex, rSampler, sBgUV, 0.0).rgb, vec3f(0.299, 0.587, 0.114));
-          srcL = 0.12 + 0.95 * smoothstep(0.45, 0.92, bl);
-        } else {
-          let sd = length((curUV - sunUV) * vec2f(aspect, 1.0));
-          srcL = 0.06 + 0.95 * exp(-sd * 3.6);
+    let offs = array<f32, 3>(-1.0, 0.0, 1.0);
+    let wts = array<f32, 3>(0.26, 0.48, 0.26);
+    var transSum = 0.0;
+    var wrapSum = 0.0;
+
+    for (var ri: i32 = 0; ri < 3; ri = ri + 1) {
+      let src = sunUV + perp * (offs[ri] * aperture);
+      let rayVec = uv - src;
+      let stepLen = length(rayVec * vec2f(aspect, 1.0)) / 48.0;
+      let sigma = 28.0 * stepLen;
+      let sigmaWrap = 6.5 * stepLen;
+      var od = 0.0;
+      var odWrap = 0.0;
+      for (var s: i32 = 0; s < 48; s = s + 1) {
+        let t = (f32(s) + dither) / 48.0;
+        let p = src + rayVec * (0.03 + 0.94 * t);
+        if (p.x >= 0.0 && p.x <= 1.0 && p.y >= 0.0 && p.y <= 1.0) {
+          let rawA = textureSampleLevel(uSceneColor, rSampler, p, 0.0).a;
+          let occ = smoothstep(0.24, 0.86, rawA);
+          od += occ * sigma;
+          odWrap += occ * sigmaWrap;
         }
-        rayShaft += weight * (1.0 - occ) * srcL;
-        rayShadow += weight * occ;
       }
-      wSum += weight;
-      weight *= 0.94;
-      curUV += delta;
+      transSum += wts[ri] * exp(-od);
+      wrapSum += wts[ri] * exp(-odWrap);
     }
-    let nf = 1.0 / max(0.001, wSum);
-    let sDist = length((uv - sunUV) * vec2f(aspect, 1.0));
-    let fall = 0.35 + 0.75 * exp(-sDist * 1.15);
-    rayShaft = rayShaft * nf * fall;
-    rayShadow = rayShadow * nf * fall;
+
+    var winMod = 1.0;
+    if (bgMode > 0.5 && bgMode < 1.5) {
+      let pW1 = clamp(sunUV + dir2 * 0.055, vec2f(0.01), vec2f(0.99));
+      let pW2 = clamp(sunUV + dir2 * 0.125, vec2f(0.01), vec2f(0.99));
+      let pW3 = clamp(sunUV + dir2 * 0.205, vec2f(0.01), vec2f(0.99));
+      let b1 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW1, aspect, r.metalSpec.z, r.godRay.z, r.godRay.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
+      let b2 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW2, aspect, r.metalSpec.z, r.godRay.z, r.godRay.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
+      let b3 = dot(textureSampleLevel(uBgTex, rSampler, coverUV(pW3, aspect, r.metalSpec.z, r.godRay.z, r.godRay.w), 0.0).rgb, vec3f(0.299, 0.587, 0.114));
+      winMod = mix(0.42, 1.24, smoothstep(0.24, 0.78, b1 * 0.40 + b2 * 0.40 + b3 * 0.20));
+    } else if (bgMode >= 2.5) {
+      let c1 = fbm3(vec2f((sunUV.x + dir2.x * 0.13) * aspect * 7.2 - tSec * 0.04, (sunUV.y + dir2.y * 0.13) * 7.6));
+      let c2 = fbm3(vec2f((sunUV.x + dir2.x * 0.24) * aspect * 5.2 - tSec * 0.03, (sunUV.y + dir2.y * 0.24) * 5.8 + 4.1));
+      let cloudBreak = 1.0 - smoothstep(0.30, 0.72, c1 * 0.58 + c2 * 0.42);
+      winMod = mix(1.0, mix(0.18, 1.42, cloudBreak), smoothstep(0.02, 0.16, distToSun));
+    }
+
+    let farFade = smoothstep(1.68, 0.16, distToSun);
+    let nearTame = mix(0.14, 1.0, smoothstep(0.03, 0.24, distToSun));
+    let coneShape = exp(-distToSun * 0.44) * farFade;
+    volBeam = transSum * winMod * coneShape * nearTame;
+    volShadow = (1.0 - transSum) * farFade * smoothstep(0.10, 0.30, distToSun);
+    volWrap = wrapSum * winMod * exp(-distToSun * 0.52) * farFade;
   }
 
   if (hasBgOpaque) {
-    bgRgb *= (1.0 - clamp(rayShadow * rayShad * 0.65, 0.0, 0.52));
-    bgRgb = screenBlend(bgRgb, rimColor * rayShaft * rayStr * 0.42);
+    let bgLuma = dot(bgRgb, vec3f(0.299, 0.587, 0.114));
+    bgRgb *= (1.0 - clamp(volShadow * rayShad * 0.62, 0.0, 0.56));
+    let beamGain = volBeam * rayStr * 0.88 * (1.0 - bgLuma * 0.48);
+    bgRgb = screenBlend(bgRgb, rimColor * beamGain);
   }
 
   // Subtle background glow for invisible handheld lantern (when active)
@@ -461,9 +522,8 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       litRgb = screenBlend(litRgb, lanternSpec * lineProtect);
     }
 
-    // 5. Delicate hair-tip edge light-wrap ONLY (zero haze on face or chest skin!)
     if (rayStr > 0.005) {
-      let tipWrap = rimColor * rayShaft * rayStr * edgeMask * (1.0 - skinMask * 0.85) * 0.15;
+      let tipWrap = rimColor * volWrap * rayStr * (edgeMask * 0.56 + (1.0 - skinMask) * (1.0 - luma * 0.50) * 0.34);
       litRgb = screenBlend(litRgb, tipWrap);
     }
 
@@ -474,7 +534,13 @@ fn fs_post(in: POut) -> @location(0) vec4f {
     let outRgb = mix(bgRgb, charRgb, a);
     return vec4f(clamp(outRgb, vec3f(0.0), vec3f(1.0)), 1.0);
   } else {
-    return vec4f(charRgb * a, a);
+    let premul = charRgb * a;
+    if (rayStr > 0.005) {
+      let addR = rimColor * volBeam * rayStr * (1.0 - a * 0.72) * 0.65;
+      let ra = clamp(max(addR.r, max(addR.g, addR.b)), 0.0, 1.0);
+      return vec4f(clamp(premul + addR, vec3f(0.0), vec3f(1.0)), clamp(a + ra * (1.0 - a), 0.0, 1.0));
+    }
+    return vec4f(premul, a);
   }
 }
 `;
@@ -1258,7 +1324,7 @@ export async function createWebGPURenderer(canvas) {
       const bgM = relightCfg.bgMode === 'darkWarm' ? 2
         : relightCfg.bgMode === 'darkCool' ? 3
         : (relightCfg.bgMode === 'img' && hasRelightBg ? 1 : 0);
-      u[0] = 0; u[1] = hasRelightMaps ? 1 : 0; u[2] = Math.max(1, rtW) / Math.max(1, rtH); u[3] = bgM;
+      u[0] = relightCfg.timeSec || 0; u[1] = hasRelightMaps ? 1 : 0; u[2] = Math.max(1, rtW) / Math.max(1, rtH); u[3] = bgM;
       const sh = relightCfg.shadowTint || [0.76, 0.76, 0.84];
       u[4] = sh[0]; u[5] = sh[1]; u[6] = sh[2]; u[7] = relightCfg.faceSoftness ?? 0.65;
       const lt = relightCfg.litTint || [1.06, 0.99, 0.90];

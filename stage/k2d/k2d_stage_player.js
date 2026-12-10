@@ -1,4 +1,4 @@
-import { createK2DEngine } from './engine.js?v=10.0.24';
+import { createK2DEngine } from './engine.js?v=10.0.25';
 import { clamp } from './head3d_k2d.js?v=10.0.22';
 
 export class K2DStagePlayer {
