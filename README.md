@@ -234,6 +234,18 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 
 Live2D Forge is an independent open-source project and is not affiliated with or endorsed by Live2D Inc. (no proprietary Cubism SDK components are included).
 
+### Showcase Character & Artwork Notice
+
+Several portraits hosted on the live showcase (`live2d-workflow.pages.dev`) and shown in demo videos are based on or directly inspired by existing characters, used strictly for **non-commercial open-source technical demonstration and rigging benchmarks**:
+
+- **Beryl** (`r1999_beryl`) and design/style-inspired demo portraits (**Malachite** `r1999_malachite` / `r1999_malachite_nb3`, `r1999_quicksilver`, `r1999_bohemian`): referencing *Reverse: 1999* (© Bluepoch)
+- **Yixuan** (`zzz_yixuan`): *Zenless Zone Zero* (© HoYoverse / miHoYo)
+- **Hatsune Miku** (`vocaloid_miku`): © Crypton Future Media
+- **DeepSeek Whale** (`deepseek_dafeiyu`) & **Claude Code** (`claude_code`): community mascot-themed test portraits
+- Remaining characters (`guofeng_qinglan`, `otome_chenzhou`, `obsidian_lyra`): original test portraits
+
+All third-party characters, names, and copyrights belong to their respective owners, with no affiliation or endorsement implied. If any rightsholder prefers a demo portrait removed, please open a [GitHub Issue](https://github.com/pengx17/live2d-forge/issues) and it will be taken down promptly.
+
 ## License
 
 [MIT](LICENSE)
