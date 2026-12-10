@@ -481,6 +481,165 @@ fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tas
   Ok(())
 }
 
+struct Nb3OcclusionReport {
+  topwear_px : Int
+  occl_px : Int
+  occl_ratio : Double
+  n_major_comps : Int
+  occluders : Array[String]
+  triggered_2hop : Bool
+}
+
+fn nb3_median_depth_on_mask(mask : cv::Mask, depth_u8 : FixedArray[Byte]) -> Int {
+  let hist = FixedArray::make(256, 0)
+  let n = mask.width * mask.height
+  let mut tot = 0
+  let mut i = 0
+  while i < n {
+    if mask.data[i] != b'\x00' {
+      let d = depth_u8[i].to_int()
+      hist[d] = hist[d] + 1
+      tot = tot + 1
+    }
+    i = i + 1
+  }
+  if tot == 0 { return 128 }
+  let half = tot / 2
+  let mut acc = 0
+  let mut v = 0
+  while v < 256 {
+    acc = acc + hist[v]
+    if acc >= half { return v }
+    v = v + 1
+  }
+  128
+}
+
+fn nb3_analyze_topwear_occlusion(
+  masks : Map[String, cv::Mask],
+  depth_u8 : FixedArray[Byte],
+  orig_fg : cv::Mask,
+) -> Nb3OcclusionReport {
+  let w = orig_fg.width
+  let h = orig_fg.height
+  let empty_m = cv::Mask::new(w, h)
+  let tw_raw = masks.get("topwear").unwrap_or(empty_m)
+  let scale = (w.to_double() * h.to_double()) / (NB3_W.to_double() * NB3_H.to_double())
+  let min_tw_px = (1500.0 * scale).round().to_int()
+  let min_tw_eff = if min_tw_px < 16 { 16 } else { min_tw_px }
+  let tw_area_raw = tw_raw.count()
+  if tw_area_raw < min_tw_eff {
+    return Nb3OcclusionReport::{
+      topwear_px: tw_area_raw,
+      occl_px: 0,
+      occl_ratio: 0.0,
+      n_major_comps: 0,
+      occluders: [],
+      triggered_2hop: false,
+    }
+  }
+  let tw_clean = if w >= 512 { nb3_clean_semantic_mask(tw_raw, 150) } else { tw_raw }
+  let tw_area = tw_clean.count()
+  let cc = cv::connected_components(tw_clean)
+  let min_comp_abs = (1200.0 * scale).round().to_int()
+  let min_comp_rel = (tw_area.to_double() * 0.08).to_int()
+  let comp_thr = if min_comp_abs > min_comp_rel {
+    if min_comp_abs < 8 { 8 } else { min_comp_abs }
+  } else {
+    if min_comp_rel < 8 { 8 } else { min_comp_rel }
+  }
+  let mut n_major = 0
+  let mut ci = 0
+  while ci < cc.comps.length() {
+    if cc.comps[ci].area >= comp_thr { n_major = n_major + 1 }
+    ci = ci + 1
+  }
+  let (tx0, ty0, tx1, ty1) = match tw_clean.bbox() {
+    Some(b) => b
+    None => return Nb3OcclusionReport::{
+      topwear_px: 0,
+      occl_px: 0,
+      occl_ratio: 0.0,
+      n_major_comps: 0,
+      occluders: [],
+      triggered_2hop: false,
+    }
+  }
+  let tw_w = tx1 - tx0
+  let tw_h = ty1 - ty0
+  let bx0 = tx0 + (tw_w.to_double() * 0.06).to_int()
+  let bx1 = tx1 - (tw_w.to_double() * 0.06).to_int()
+  let by0 = ty0 + (tw_h.to_double() * 0.04).to_int()
+  let by1 = ty1 - (tw_h.to_double() * 0.04).to_int()
+  let d_tw = nb3_median_depth_on_mask(tw_clean, depth_u8)
+
+  let occ_names = ["arms_hands", "sleeves_outer", "front_hair", "accessories"]
+  let occ_masks : Array[cv::Mask] = []
+  let occ_counts = FixedArray::make(4, 0)
+  let mut oi = 0
+  while oi < occ_names.length() {
+    occ_masks.push(masks.get(occ_names[oi]).unwrap_or(empty_m))
+    oi = oi + 1
+  }
+
+  let mut tw_in_box = 0
+  let mut occl_total = 0
+  let mut y = by0
+  while y < by1 {
+    let row = y * w
+    let mut x = bx0
+    while x < bx1 {
+      let idx = row + x
+      if orig_fg.data[idx] != b'\x00' {
+        if tw_clean.data[idx] != b'\x00' {
+          tw_in_box = tw_in_box + 1
+        } else if depth_u8[idx].to_int() >= d_tw + 8 {
+          oi = 0
+          while oi < occ_masks.length() {
+            if occ_masks[oi].data[idx] != b'\x00' {
+              occl_total = occl_total + 1
+              occ_counts[oi] = occ_counts[oi] + 1
+              break
+            }
+            oi = oi + 1
+          }
+        }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+
+  let denom = tw_in_box + occl_total
+  let ratio = if denom > 0 { occl_total.to_double() / denom.to_double() } else { 0.0 }
+  let min_occ_single = (18000.0 * scale).round().to_int()
+  let min_occ_split = (12000.0 * scale).round().to_int()
+  let min_occ_tag = (3000.0 * scale).round().to_int()
+  let occ_single_eff = if min_occ_single < 40 { 40 } else { min_occ_single }
+  let occ_split_eff = if min_occ_split < 24 { 24 } else { min_occ_split }
+  let occ_tag_eff = if min_occ_tag < 8 { 8 } else { min_occ_tag }
+
+  let occluders : Array[String] = []
+  oi = 0
+  while oi < occ_names.length() {
+    if occ_counts[oi] >= occ_tag_eff {
+      occluders.push(occ_names[oi])
+    }
+    oi = oi + 1
+  }
+  let triggered = (ratio >= 0.36 && occl_total >= occ_single_eff) ||
+  (n_major >= 2 && ratio >= 0.24 && occl_total >= occ_split_eff)
+
+  Nb3OcclusionReport::{
+    topwear_px: tw_area,
+    occl_px: occl_total,
+    occl_ratio: nb3_round4(ratio),
+    n_major_comps: n_major,
+    occluders: occluders,
+    triggered_2hop: triggered,
+  }
+}
+
 fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> Result[json::Json, String] {
   let s0 = out_root + "/stage0"
   let seg_raw = match codec::read_image(world, s0 + "/part_seg.png") {
@@ -489,6 +648,31 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   }
   let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
   let masks = nb3_parse_semantic_masks(seg_2k)
+  let orig_2k = match nb3_load_rgba_2k(world, orig_path) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let orig_fg = cv::Mask::from_alpha_gt(orig_2k, 20)
+  let npix_plan = NB3_W * NB3_H
+  let depth_u8_plan = FixedArray::make(npix_plan, b'\x80')
+  if fs_exists(world, s0 + "/depth.png") {
+    match codec::read_image(world, s0 + "/depth.png") {
+      Ok(dep_raw) => {
+        let dep_2k = nb3_resize_nearest_rgba(dep_raw, NB3_W, NB3_H)
+        let mut dp = 0
+        while dp < npix_plan {
+          let sp = dp * 4
+          let lum = (0.299 * dep_2k.data[sp].to_int().to_double() +
+            0.587 * dep_2k.data[sp + 1].to_int().to_double() +
+            0.114 * dep_2k.data[sp + 2].to_int().to_double()).round().to_int()
+          depth_u8_plan[dp] = codec::clamp_u8(lum)
+          dp = dp + 1
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  let occl = nb3_analyze_topwear_occlusion(masks, depth_u8_plan, orig_fg)
   let pal = nb3_palette()
   let counts : Map[String, Int] = Map::new()
   let counts_entries : Array[(String, json::Json)] = []
@@ -599,6 +783,23 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
 
   let has_top = cnt_of("topwear") >= 1500
   let has_slv = cnt_of("sleeves_outer") >= 1500
+  if has_top && occl.triggered_2hop {
+    let occ_desc = if occl.occluders.length() > 0 { occl.occluders.join(", ") } else { "arms_hands, sleeves_outer, front_hair" }
+    task_ids.push("topwear_peel_base")
+    tasks.push(json::Json::obj([
+      ("id", json::Json::str("topwear_peel_base")),
+      ("sem", json::Json::str("topwear")),
+      ("stratum", json::Json::int(1L)),
+      ("size", json::Json::str("2K")),
+      ("crop", json::Json::null()),
+      ("single_output", json::Json::bool(true)),
+      ("guide_only", json::Json::bool(true)),
+      ("layer_specs", nb3_json_specs([("topwear_peel_base", true)])),
+      ("prompt", json::Json::str(hdr +
+        "SELECTIVE 2-HOP ONION-PEEL (HOP 1): Heavy foreground occluders (" + occ_desc + ") hide a large portion of the upper-torso garment (Bright Magenta #DD00EE in Image 3). " +
+        "Peel away ALL foreground occluders (" + occ_desc + "), head, hair, waist belt, and lower garment, and output a SINGLE clean full-canvas 2K RGBA layer of the complete, continuous upper-torso garment with the hidden chest/torso cloth faithfully reconstructed in Image 1's exact art style and lighting.")),
+    ]))
+  }
   if has_top || has_slv {
     let tw_parts : Array[String] = []
     let tw_specs : Array[(String, Bool)] = []
@@ -626,8 +827,12 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       sb.write_string("(" + (k + 1).to_string() + ") " + tw_parts[k])
       k = k + 1
     }
-    task_ids.push("topwear_sleeves")
-    tasks.push(json::Json::obj([
+    let hop2_note = if has_top && occl.triggered_2hop {
+      " Use Image 4 (Hop-1 Peeled Unoccluded Upper-Torso Base) as the structural guide for areas hidden behind heavy front occluders while locking all directly visible pixels to Image 1."
+    } else {
+      ""
+    }
+    let tw_fields : Array[(String, json::Json)] = [
       ("id", json::Json::str("topwear_sleeves")),
       ("sem", json::Json::str("multi")),
       ("stratum", json::Json::int(1L)),
@@ -636,11 +841,16 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       ("layer_specs", nb3_json_specs(tw_specs)),
       ("layer_sems", json::Json::arr(tw_sems)),
       ("prompt", json::Json::str(hdr +
-        "Decompose ONLY the upper torso garment and outer sleeves guided by Image 3 (Bright Magenta #DD00EE = topwear, Bright Green #00DD44 = outer sleeves/robes) and Image 2 (White Clay). " +
+        "Decompose ONLY the upper torso garment and outer sleeves guided by Image 3 (Bright Magenta #DD00EE = topwear, Bright Green #00DD44 = outer sleeves/robes) and Image 2 (White Clay)." + hop2_note + " " +
         "STRICTLY EXCLUDE hair, head, bare chest skin, waist belt, and Vivid Orange hands resting in front (cleanly inpaint cloth underneath any front hand!). " +
         "Output " + tw_parts.length().to_string() + " separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
         sb.to_string() + ".")),
-    ]))
+    ]
+    if has_top && occl.triggered_2hop {
+      tw_fields.push(("depends_on", json::Json::str("topwear_peel_base")))
+    }
+    task_ids.push("topwear_sleeves")
+    tasks.push(json::Json::obj(tw_fields))
   }
 
   if cnt_of("arms_hands") >= 1200 {
@@ -743,6 +953,26 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       "(6) upper_eyelashes_crease: upper eyelashes, lash-line shadow, and double-eyelid creases for both eyes.")),
   ]))
 
+  task_ids.push("open_mouth")
+  tasks.push(json::Json::obj([
+    ("id", json::Json::str("open_mouth")),
+    ("sem", json::Json::str("face")),
+    ("stratum", json::Json::int(2L)),
+    ("size", json::Json::str("1K")),
+    ("crop", nb3_json_box(head_box)),
+    ("single_output", json::Json::bool(true)),
+    ("guide_only", json::Json::bool(true)),
+    ("input_mode", json::Json::str("orig_only")),
+    ("layer_specs", nb3_json_specs([("open_mouth_guide", false)])),
+    ("prompt", json::Json::str(
+      "You are a master 2D anime illustrator creating an open-mouth reference frame for Live2D rigging by editing ONLY the mouth of Image 1 (ORIGINAL artwork).\n" +
+      "CRITICAL PIXEL-LOCK RULES:\n" +
+      "1. Keep 100% of the face contour, eyes, eyebrows, nose, hair, ears, accessories, skin shading, blush, and transparent background at their EXACT original pixel coordinates and colors — ZERO head shift, ZERO scale change, ZERO brightening or restyling!\n" +
+      "2. Open ONLY the mouth naturally into a clean mid-wide speaking vowel 'Ah' pose: anchor the upper lip tightly along the original closed-mouth seam and lower the bottom lip naturally.\n" +
+      "3. Paint a cohesive oral cavity matching Image 1's exact painterly brushwork and palette: crisp subtle upper teeth band, warm shaded dark-rose interior mouth depth, soft tongue hint at the bottom, and clean sharp mouth corners.\n" +
+      "Output ONLY this single edited full-frame image matching Image 1's exact framing.")),
+  ]))
+
   if cnt_of("front_hair") >= 1200 {
     let fh_clean = nb3_clean_semantic_mask(mask_of("front_hair"), 80)
     let fh_union = if cnt_of("headwear") >= 1200 {
@@ -814,9 +1044,23 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     ]))
   }
 
+  let occ_arr : Array[json::Json] = []
+  let mut oai = 0
+  while oai < occl.occluders.length() {
+    occ_arr.push(json::Json::str(occl.occluders[oai]))
+    oai = oai + 1
+  }
   let plan = json::Json::obj([
     ("orig", json::Json::str(orig_path)),
     ("semantic_pixel_counts", json::Json::obj(counts_entries)),
+    ("occlusion_analysis", json::Json::obj([
+      ("topwear_px", json::Json::int(occl.topwear_px.to_int64())),
+      ("occl_px", json::Json::int(occl.occl_px.to_int64())),
+      ("occl_ratio", json::Json::float(occl.occl_ratio)),
+      ("n_major_comps", json::Json::int(occl.n_major_comps.to_int64())),
+      ("occluders", json::Json::arr(occ_arr)),
+      ("triggered_2hop", json::Json::bool(occl.triggered_2hop)),
+    ])),
     ("tasks", json::Json::arr(tasks)),
   ])
   let _ = fs_mkdir_p(world, out_root)
@@ -828,7 +1072,11 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     Ok(_) => ()
     Err(e) => return Err("write plan.json: " + e)
   }
-  io_println(world, "[plan] Scheduled " + task_ids.length().to_string() + " single-hop tasks: " + task_ids.join(", "))
+  io_println(
+    world,
+    "[plan] Scheduled " + task_ids.length().to_string() + " tasks (2hop=" + occl.triggered_2hop.to_string() +
+    ", topwear_occl=" + nb3_round2(occl.occl_ratio * 100.0).to_string() + "%): " + task_ids.join(", "),
+  )
   Ok(plan)
 }
 
@@ -883,15 +1131,27 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
           }
         }
         if run_it {
+          let single = t.get_bool("single_output").unwrap_or(false)
+          let out_probe = if single { sp_dir + "/" + tid + ".png" } else { sp_dir + "/" + tid + "_layer_00.png" }
+          if only_ids.length() == 0 && fs_exists(world, out_probe) {
+            io_println(world, "[split] " + tid + " already exists, skipping.")
+            ti = ti + 1
+            continue
+          }
+          let input_mode = t.get_str("input_mode").unwrap_or("standard")
           let imgs : Array[(String, String)] = []
           match nb3_parse_crop_box(t.get("crop")) {
             Some(bx) => {
               let x0 = bx[0]; let y0 = bx[1]; let x1 = bx[2]; let y1 = bx[3]
-              let tri : Array[(String, String, codec::Image)] = [
-                ("Image 1 (ORIGINAL 2D artwork, cropped):", "orig", orig),
-                ("Image 2 (3D White Clay Sculpture, aligned):", "clay", clay),
-                ("Image 3 (Color-Coded Semantic Part Map, aligned):", "seg", seg),
-              ]
+              let tri : Array[(String, String, codec::Image)] = if input_mode == "orig_only" {
+                [("Image 1 (ORIGINAL 2D artwork, cropped):", "orig", orig)]
+              } else {
+                [
+                  ("Image 1 (ORIGINAL 2D artwork, cropped):", "orig", orig),
+                  ("Image 2 (3D White Clay Sculpture, aligned):", "clay", clay),
+                  ("Image 3 (Color-Coded Semantic Part Map, aligned):", "seg", seg),
+                ]
+              }
               let mut k = 0
               while k < tri.length() {
                 let (lbl, key, src_im) = tri[k]
@@ -908,17 +1168,25 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
               let p_orig = inp_dir + "/full_orig_2k.png"
               if !fs_exists(world, p_orig) { let _ = codec::write_png(world, p_orig, orig) }
               imgs.push(("Image 1 (ORIGINAL 2D artwork, 2K full canvas):", p_orig))
-              let p_clay = inp_dir + "/full_clay_1k.png"
-              if !fs_exists(world, p_clay) { let _ = codec::write_png(world, p_clay, cv::resize_lanczos(clay, 1024, 1024)) }
-              imgs.push(("Image 2 (3D White Clay Sculpture, aligned full canvas):", p_clay))
-              let p_seg = inp_dir + "/full_seg_1k.png"
-              if !fs_exists(world, p_seg) { let _ = codec::write_png(world, p_seg, cv::resize_lanczos(seg, 1024, 1024)) }
-              imgs.push(("Image 3 (Color-Coded Semantic Part Map, aligned full canvas):", p_seg))
+              if input_mode != "orig_only" {
+                let p_clay = inp_dir + "/full_clay_1k.png"
+                if !fs_exists(world, p_clay) { let _ = codec::write_png(world, p_clay, cv::resize_lanczos(clay, 1024, 1024)) }
+                imgs.push(("Image 2 (3D White Clay Sculpture, aligned full canvas):", p_clay))
+                let p_seg = inp_dir + "/full_seg_1k.png"
+                if !fs_exists(world, p_seg) { let _ = codec::write_png(world, p_seg, cv::resize_lanczos(seg, 1024, 1024)) }
+                imgs.push(("Image 3 (Color-Coded Semantic Part Map, aligned full canvas):", p_seg))
+              }
+            }
+          }
+          let dep_id = t.get_str("depends_on").unwrap_or("")
+          if dep_id.length() > 0 {
+            let dep_p = sp_dir + "/" + dep_id + ".png"
+            if fs_exists(world, dep_p) {
+              imgs.push(("Image 4 (Hop-1 Peeled Unoccluded Under-Layer Reference):", dep_p))
             }
           }
           let prompt = t.get_str("prompt").unwrap_or("")
           let sz = t.get_str("size").unwrap_or("2K")
-          let single = t.get_bool("single_output").unwrap_or(false)
           match nb3_call_api(world, imgs, prompt, sz, sp_dir, tid, "medium", single) {
             Ok(_) => ()
             Err(e) => return Err(e)

@@ -240,6 +240,12 @@ pub fn cmd_run(world : World, args : Array[String]) -> Int {
   if backend == "nb3" {
     let rc2 = run_nb3_decompose(world, clean_rgba, psd_path, wdir + "/nb3", "all", "")
     if rc2 != 0 { return rc2 }
+    if open_mouth.length() == 0 {
+      let c1 = wdir + "/" + stem + "_open_mouth.png"
+      let c2 = wdir + "/nb3/open_mouth.png"
+      if fs_exists(world, c1) { open_mouth = c1 }
+      else if fs_exists(world, c2) { open_mouth = c2 }
+    }
   } else {
     if seethrough_dir.length() == 0 || !fs_exists(world, seethrough_dir + "/face.png") {
       io_eprintln(world, "[run] --backend seethrough requires --seethrough-dir <dir> containing See-through layers (face.png, ...)")

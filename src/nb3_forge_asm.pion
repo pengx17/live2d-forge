@@ -49,6 +49,55 @@ fn nb3_clean_layer(im : codec::Image, alpha_thr : Int) -> codec::Image {
   out
 }
 
+fn nb3_blend_open_mouth_crop_to_2k(
+  orig : codec::Image,
+  crop_im : codec::Image,
+  bx : Array[Int],
+) -> codec::Image {
+  let out = orig.clone()
+  let x0 = bx[0]
+  let y0 = bx[1]
+  let side = bx[2] - x0
+  if side <= 0 { return out }
+  let resized = cv::resize_lanczos(crop_im, side, side)
+  let border = side.to_double() * 0.12
+  let mut ly = 0
+  while ly < side {
+    let gy = y0 + ly
+    if gy >= 0 && gy < out.height {
+      let dy = if ly.to_double() < (side - 1 - ly).to_double() { ly.to_double() } else { (side - 1 - ly).to_double() }
+      let wy = if border <= 1.0 || dy >= border { 1.0 } else { nb3_clamp_d(dy / border, 0.0, 1.0) }
+      let mut lx = 0
+      while lx < side {
+        let gx = x0 + lx
+        if gx >= 0 && gx < out.width {
+          let dx = if lx.to_double() < (side - 1 - lx).to_double() { lx.to_double() } else { (side - 1 - lx).to_double() }
+          let wx = if border <= 1.0 || dx >= border { 1.0 } else { nb3_clamp_d(dx / border, 0.0, 1.0) }
+          let t = wx * wy
+          if t > 0.0 {
+            let s = t * t * (3.0 - 2.0 * t)
+            let dp = (gy * out.width + gx) * 4
+            let sp = (ly * side + lx) * 4
+            let a_c = resized.data[sp + 3].to_int()
+            if a_c > 8 {
+              let mut ch = 0
+              while ch < 3 {
+                let ov = out.data[dp + ch].to_int().to_double()
+                let cv_v = resized.data[sp + ch].to_int().to_double()
+                out.data[dp + ch] = codec::clamp_u8((ov * (1.0 - s) + cv_v * s).round().to_int())
+                ch = ch + 1
+              }
+            }
+          }
+        }
+        lx = lx + 1
+      }
+    }
+    ly = ly + 1
+  }
+  out
+}
+
 fn nb3_paste_crop_to_2k(world : World, path : String, bx : Array[Int]) -> Result[codec::Image, String] {
   let im = match codec::read_image(world, path) {
     Ok(v) => v
@@ -1059,6 +1108,7 @@ fn nb3_assemble_pipeline(
   let head_layers : Array[Nb3LayerItem] = []
   let eye_layers : Array[Nb3LayerItem] = []
   let mut eyes_slot_idx = -1
+  let mut open_mouth_crop_box : Option[Array[Int]] = None
 
   match plan.get("tasks") {
     Some(json::Json::Array(tasks)) => {
@@ -1069,7 +1119,15 @@ fn nb3_assemble_pipeline(
         let t_sem = t.get_str("sem").unwrap_or("")
         let t_stratum = t.get_i64("stratum").unwrap_or(1L).to_int()
         let single = t.get_bool("single_output").unwrap_or(false)
+        let guide_only = t.get_bool("guide_only").unwrap_or(false)
         let bx_opt = nb3_parse_crop_box(t.get("crop"))
+        if guide_only || tid == "open_mouth" || tid == "topwear_peel_base" {
+          if tid == "open_mouth" {
+            open_mouth_crop_box = bx_opt
+          }
+          ti = ti + 1
+          continue
+        }
         let load_i = fn(idx : Int) -> Option[codec::Image] {
           let path = if single {
             sp_dir + "/" + tid + ".png"
@@ -1400,6 +1458,31 @@ fn nb3_assemble_pipeline(
     Err(e) => return Err("write psd: " + e)
   }
 
+  let mut open_mouth_saved = ""
+  let om_raw_path = sp_dir + "/open_mouth.png"
+  if fs_exists(world, om_raw_path) {
+    match codec::read_image(world, om_raw_path) {
+      Ok(om_im) => {
+        let om_2k = match open_mouth_crop_box {
+          Some(bx) => nb3_blend_open_mouth_crop_to_2k(orig, om_im, bx)
+          None => if om_im.width == NB3_W && om_im.height == NB3_H { om_im } else { cv::resize_lanczos(om_im, NB3_W, NB3_H) }
+        }
+        let work_om = out_root + "/open_mouth.png"
+        let _ = codec::write_png_fast(world, work_om, om_2k)
+        open_mouth_saved = work_om
+        let pdir = nb3_parent_dir(psd_path)
+        let pstem = nb3_stem(psd_path)
+        let beside_om = (if pdir == "." { "." } else { pdir }) + "/" + pstem + "_open_mouth.png"
+        if beside_om != work_om {
+          let _ = codec::write_png_fast(world, beside_om, om_2k)
+          open_mouth_saved = beside_om
+        }
+        io_println(world, "[open_mouth] Saved painted open-mouth guide -> " + open_mouth_saved)
+      }
+      Err(_) => ()
+    }
+  }
+
   let clean_dir = out_root + "/clean_layers"
   let _ = fs_mkdir_p(world, clean_dir)
   let manifest_j : Array[json::Json] = []
@@ -1439,6 +1522,7 @@ fn nb3_assemble_pipeline(
       ("character", json::Json::str(char_name)),
       ("layer_count", json::Json::int(anchored.length().to_int64())),
       ("psd_file", json::Json::str(psd_path)),
+      ("open_mouth_guide", json::Json::str(open_mouth_saved)),
       ("psd_mb", json::Json::float(psd_mb)),
       ("sil_iou", json::Json::float(nb3_round4(iou))),
       ("raw_mae", json::Json::float(nb3_round2(raw_mae))),

@@ -1,0 +1,145 @@
+import "codec"
+import "cv"
+
+fn fill_rect_mask(m : cv::Mask, x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> Unit {
+  let mut y = y0
+  while y < y1 {
+    let row = y * m.width
+    let mut x = x0
+    while x < x1 {
+      m.data[row + x] = b'\xFF'
+      x = x + 1
+    }
+    y = y + 1
+  }
+}
+
+fn fill_rect_depth(d : FixedArray[Byte], w : Int, x0 : Int, y0 : Int, x1 : Int, y1 : Int, v : Byte) -> Unit {
+  let mut y = y0
+  while y < y1 {
+    let row = y * w
+    let mut x = x0
+    while x < x1 {
+      d[row + x] = v
+      x = x + 1
+    }
+    y = y + 1
+  }
+}
+
+test "nb3 selective 2-hop stays single-hop on clean lightly occluded torso" {
+  let w = 128
+  let h = 128
+  let fg = cv::Mask::new(w, h)
+  let tw = cv::Mask::new(w, h)
+  let arms = cv::Mask::new(w, h)
+  let depth = FixedArray::make(w * h, b'\x80')
+  fill_rect_mask(fg, 24, 24, 104, 104)
+  fill_rect_mask(tw, 32, 32, 96, 96)
+  fill_rect_depth(depth, w, 32, 32, 96, 96, b'\x80')
+  // Small hand resting on lower corner (~4% overlap)
+  fill_rect_mask(arms, 82, 82, 96, 96)
+  fill_rect_depth(depth, w, 82, 82, 96, 96, b'\xB0')
+  // Clear topwear where hand is visible in front
+  let mut y = 82
+  while y < 96 {
+    let mut x = 82
+    while x < 96 {
+      tw.data[y * w + x] = b'\x00'
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let masks : Map[String, cv::Mask] = Map::new()
+  masks.set("topwear", tw)
+  masks.set("arms_hands", arms)
+  let rep = nb3_analyze_topwear_occlusion(masks, depth, fg)
+  if rep.triggered_2hop {
+    panic("expected single-hop for lightly occluded torso, got 2-hop ratio=" + rep.occl_ratio.to_string())
+  }
+  if rep.n_major_comps != 1 {
+    panic("expected 1 major topwear component, got " + rep.n_major_comps.to_string())
+  }
+}
+
+test "nb3 selective 2-hop triggers on heavily occluded bisected torso" {
+  let w = 128
+  let h = 128
+  let fg = cv::Mask::new(w, h)
+  let tw = cv::Mask::new(w, h)
+  let arms = cv::Mask::new(w, h)
+  let depth = FixedArray::make(w * h, b'\x80')
+  fill_rect_mask(fg, 20, 20, 108, 108)
+  // Upper and lower topwear halves bisected by thick crossed arms strictly in front
+  fill_rect_mask(tw, 28, 24, 100, 48)
+  fill_rect_mask(tw, 28, 80, 100, 104)
+  fill_rect_depth(depth, w, 28, 24, 100, 104, b'\x70')
+  fill_rect_mask(arms, 28, 48, 100, 80)
+  fill_rect_depth(depth, w, 28, 48, 100, 80, b'\xC0')
+  let masks : Map[String, cv::Mask] = Map::new()
+  masks.set("topwear", tw)
+  masks.set("arms_hands", arms)
+  let rep = nb3_analyze_topwear_occlusion(masks, depth, fg)
+  if !rep.triggered_2hop {
+    panic("expected 2-hop peel trigger for crossed-arm bisected torso, ratio=" + rep.occl_ratio.to_string())
+  }
+  if rep.n_major_comps < 2 {
+    panic("expected >=2 bisected topwear components, got " + rep.n_major_comps.to_string())
+  }
+}
+
+test "nb3 selective 2-hop ignores deeper background layers behind topwear" {
+  let w = 128
+  let h = 128
+  let fg = cv::Mask::new(w, h)
+  let tw = cv::Mask::new(w, h)
+  let slv = cv::Mask::new(w, h)
+  let depth = FixedArray::make(w * h, b'\x80')
+  fill_rect_mask(fg, 20, 20, 108, 108)
+  fill_rect_mask(tw, 28, 24, 100, 48)
+  fill_rect_mask(tw, 28, 80, 100, 104)
+  fill_rect_depth(depth, w, 28, 24, 100, 104, b'\xB0')
+  // Deeper region behind topwear (depth 0x50 < 0xB0) must not trigger foreground peel
+  fill_rect_mask(slv, 28, 48, 100, 80)
+  fill_rect_depth(depth, w, 28, 48, 100, 80, b'\x50')
+  let masks : Map[String, cv::Mask] = Map::new()
+  masks.set("topwear", tw)
+  masks.set("sleeves_outer", slv)
+  let rep = nb3_analyze_topwear_occlusion(masks, depth, fg)
+  if rep.triggered_2hop {
+    panic("background layer behind topwear must not trigger 2-hop")
+  }
+}
+
+test "nb3 open_mouth crop blend locks outer pixels and blends mouth center" {
+  let orig = codec::Image::new(64, 64)
+  let crop = codec::Image::new(32, 32)
+  let mut y = 0
+  while y < 64 {
+    let mut x = 0
+    while x < 64 {
+      orig.set_rgba(x, y, 200, 180, 160, 255)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  y = 0
+  while y < 32 {
+    let mut x = 0
+    while x < 32 {
+      crop.set_rgba(x, y, 80, 30, 40, 255)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let out = nb3_blend_open_mouth_crop_to_2k(orig, crop, [16, 16, 48, 48])
+  if out.get_r(4, 4) != 200 || out.get_g(4, 4) != 180 || out.get_b(4, 4) != 160 {
+    panic("outer pixel outside head_box mutated")
+  }
+  if out.get_r(16, 16) != 200 || out.get_g(16, 16) != 180 {
+    panic("head_box border pixel not locked")
+  }
+  if out.get_r(32, 32) != 80 || out.get_g(32, 32) != 30 || out.get_b(32, 32) != 40 {
+    panic("inner mouth center did not transfer cleanly")
+  }
+}
