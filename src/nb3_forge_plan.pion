@@ -284,27 +284,22 @@ fn nb3_json_specs(specs : Array[(String, Bool)]) -> json::Json {
   json::Json::arr(arr)
 }
 
-fn nb3_call_api(
-  world : World,
-  img_paths : Array[(String, String)],
-  prompt : String,
-  image_size : String,
-  out_dir : String,
-  tag : String,
-  thinking : String,
-  single_output : Bool,
-) -> Result[Array[String], String] {
-  let api_key = env_get(world, "GEMINI_API_KEY").unwrap_or("").trim()
-  if api_key.length() == 0 {
-    return Err("Missing GEMINI_API_KEY in environment")
-  }
-  let model = env_get(world, "NB3_MODEL").unwrap_or(NB3_DEFAULT_MODEL).trim()
-  let _ = fs_mkdir_p(world, out_dir)
+struct Nb3ApiJob {
+  img_paths : Array[(String, String)]
+  prompt : String
+  image_size : String
+  out_dir : String
+  tag : String
+  thinking : String
+  single_output : Bool
+}
 
+fn nb3_write_req_json(world : World, job : Nb3ApiJob, model : String) -> Result[String, String] {
+  let _ = fs_mkdir_p(world, job.out_dir)
   let inputs : Array[json::Json] = []
   let mut i = 0
-  while i < img_paths.length() {
-    let (lbl, p) = img_paths[i]
+  while i < job.img_paths.length() {
+    let (lbl, p) = job.img_paths[i]
     if lbl.length() > 0 {
       inputs.push(json::Json::obj([("type", json::Json::str("text")), ("text", json::Json::str(lbl))]))
     }
@@ -312,7 +307,13 @@ fn nb3_call_api(
       Ok(b) => b
       Err(e) => return Err("read input image " + p + ": " + e)
     }
-    let mime = if p.ends_with(".jpg") || p.ends_with(".jpeg") { "image/jpeg" } else { "image/png" }
+    let mime = if p.ends_with(".jpg") || p.ends_with(".jpeg") {
+      "image/jpeg"
+    } else if p.ends_with(".webp") {
+      "image/webp"
+    } else {
+      "image/png"
+    }
     inputs.push(json::Json::obj([
       ("type", json::Json::str("image")),
       ("mime_type", json::Json::str(mime)),
@@ -320,105 +321,239 @@ fn nb3_call_api(
     ]))
     i = i + 1
   }
-  inputs.push(json::Json::obj([("type", json::Json::str("text")), ("text", json::Json::str(prompt))]))
+  inputs.push(json::Json::obj([("type", json::Json::str("text")), ("text", json::Json::str(job.prompt))]))
 
   let payload = json::Json::obj([
-    ("model", json::Json::str(if model.length() > 0 { model } else { NB3_DEFAULT_MODEL })),
+    ("model", json::Json::str(model)),
+    ("background", json::Json::bool(true)),
     ("input", json::Json::arr(inputs)),
-    ("generation_config", json::Json::obj([("thinking_level", json::Json::str(thinking))])),
+    ("generation_config", json::Json::obj([("thinking_level", json::Json::str(job.thinking))])),
     ("response_format", json::Json::obj([
       ("type", json::Json::str("image")),
       ("aspect_ratio", json::Json::str("1:1")),
       ("mime_type", json::Json::str("image/png")),
-      ("image_size", json::Json::str(image_size)),
+      ("image_size", json::Json::str(job.image_size)),
     ])),
   ])
 
-  let req_p = out_dir + "/" + tag + "_req.json"
-  let resp_p = out_dir + "/" + tag + "_resp.json"
+  let req_p = job.out_dir + "/" + job.tag + "_req.json"
   let req_str = match json::stringify(payload) {
     Ok(s) => s
     Err(e) => return Err("stringify NB3 payload: " + e.message)
   }
   match fs_write(world, req_p, req_str) {
-    Ok(_) => ()
-    Err(e) => return Err("write req: " + e)
+    Ok(_) => Ok(req_p)
+    Err(e) => Err("write req: " + e)
   }
+}
 
-  let curl_out = proc_exec_capture(world, [
-    "curl", "-sS", "--max-time", "360",
-    "-w", "\n%{http_code}",
-    "-X", "POST", NB3_ENDPOINT,
-    "-H", "x-goog-api-key: " + api_key,
-    "-H", "Content-Type: application/json",
-    "-H", "Api-Revision: " + NB3_API_REVISION,
-    "-d", "@" + req_p,
-    "-o", resp_p,
-  ])
-  let _ = fs_remove(world, req_p)
-  let http_code = match curl_out {
-    Ok(s) => {
-      let trimmed = s.trim()
-      let mut nl = trimmed.length() - 1
-      while nl >= 0 && trimmed.code_unit_at(nl) != 10 { nl = nl - 1 }
-      trimmed.slice(nl + 1, trimmed.length()).trim()
-    }
-    Err(_) => "000"
+fn nb3_j_skip_ws(s : String, start : Int) -> Int {
+  let n = s.length()
+  let mut p = start
+  while p < n {
+    let c = s.code_unit_at(p)
+    if c == 32 || c == 9 || c == 10 || c == 13 { p = p + 1 } else { break }
   }
-  let raw = match fs_read(world, resp_p) {
-    Ok(s) => s
-    Err(_) => ""
+  p
+}
+
+// Returns (inner_start, inner_end, next_pos) for a JSON string starting at quote index `start`.
+fn nb3_j_scan_str(s : String, start : Int) -> Result[(Int, Int, Int), String] {
+  let n = s.length()
+  if start >= n || s.code_unit_at(start) != 34 {
+    return Err("expected '\"' at " + start.to_string())
   }
-  let doc = match json::parse(raw) {
-    Ok(v) => v
-    Err(_) => {
-      let _ = fs_remove(world, resp_p)
-      return Err("[" + tag + "] non-JSON HTTP " + http_code + ": " + raw.slice(0, if raw.length() < 300 { raw.length() } else { 300 }))
+  let mut p = start + 1
+  while p < n {
+    let c = s.code_unit_at(p)
+    if c == 92 {
+      p = p + 2
+    } else if c == 34 {
+      return Ok((start + 1, p, p + 1))
+    } else {
+      p = p + 1
     }
   }
-  let status_s = doc.get_str("status").unwrap_or("")
-  let imgs : Array[String] = []
-  match doc.get("steps") {
-    Some(json::Json::Array(steps)) => {
-      let mut si = 0
-      while si < steps.length() {
-        let st = steps[si]
-        if st.get_str("type").unwrap_or("") == "model_output" {
-          match st.get("content") {
-            Some(json::Json::Array(blocks)) => {
-              let mut bi = 0
-              while bi < blocks.length() {
-                let b = blocks[bi]
-                if b.get_str("type").unwrap_or("") == "image" {
-                  let d = b.get_str("data").unwrap_or("")
-                  if d.length() > 100 {
-                    // Deduplicate trailing duplicate final frame emitted occasionally by NB3
-                    if imgs.length() == 0 || imgs[imgs.length() - 1] != d {
-                      imgs.push(d)
-                    }
-                  }
-                }
-                bi = bi + 1
-              }
-            }
-            _ => ()
-          }
-        }
-        si = si + 1
+  Err("unterminated JSON string")
+}
+
+fn nb3_j_skip_val(s : String, start : Int) -> Result[Int, String] {
+  let n = s.length()
+  let mut p = nb3_j_skip_ws(s, start)
+  if p >= n { return Err("unexpected EOF in JSON value") }
+  let c0 = s.code_unit_at(p)
+  if c0 == 34 {
+    match nb3_j_scan_str(s, p) { Ok((_, _, np)) => Ok(np); Err(e) => Err(e) }
+  } else if c0 == 123 || c0 == 91 {
+    let mut depth = 0
+    while p < n {
+      let c = s.code_unit_at(p)
+      if c == 34 {
+        match nb3_j_scan_str(s, p) { Ok((_, _, np)) => p = np; Err(e) => return Err(e) }
+      } else if c == 123 || c == 91 {
+        depth = depth + 1; p = p + 1
+      } else if c == 125 || c == 93 {
+        depth = depth - 1; p = p + 1
+        if depth == 0 { return Ok(p) }
+      } else {
+        p = p + 1
       }
     }
-    _ => ()
+    Err("unterminated JSON container")
+  } else {
+    while p < n {
+      let c = s.code_unit_at(p)
+      if c == 44 || c == 125 || c == 93 || c == 32 || c == 9 || c == 10 || c == 13 { break }
+      p = p + 1
+    }
+    Ok(p)
   }
+}
+
+// Streaming extractor for NB3 Interactions API responses: returns (id, status, model_output_images)
+// without hitting json::parse's max_string_bytes cap on 10-30 MB 2K PNG base64 payloads.
+fn nb3_extract_interaction_images(raw : String) -> Result[(String, String, Array[String]), String] {
+  let n = raw.length()
+  let mut p = nb3_j_skip_ws(raw, 0)
+  if p >= n || raw.code_unit_at(p) != 123 { return Err("expected root JSON object") }
+  p = p + 1
+  let mut id_s = ""
+  let mut status_s = ""
+  let imgs : Array[String] = []
+
+  while p < n {
+    p = nb3_j_skip_ws(raw, p)
+    if p >= n { return Err("unterminated root object") }
+    if raw.code_unit_at(p) == 125 { break }
+    let (ks, ke, kp) = match nb3_j_scan_str(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+    let key = raw.slice(ks, ke)
+    p = nb3_j_skip_ws(raw, kp)
+    if p >= n || raw.code_unit_at(p) != 58 { return Err("expected ':'") }
+    p = nb3_j_skip_ws(raw, p + 1)
+
+    if key == "id" && p < n && raw.code_unit_at(p) == 34 {
+      let (vs, ve, vp) = match nb3_j_scan_str(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+      id_s = raw.slice(vs, ve)
+      p = vp
+    } else if key == "status" && p < n && raw.code_unit_at(p) == 34 {
+      let (vs, ve, vp) = match nb3_j_scan_str(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+      status_s = raw.slice(vs, ve)
+      p = vp
+    } else if key == "steps" && p < n && raw.code_unit_at(p) == 91 {
+      p = p + 1
+      while p < n {
+        p = nb3_j_skip_ws(raw, p)
+        if p >= n { return Err("unterminated steps array") }
+        if raw.code_unit_at(p) == 93 { p = p + 1; break }
+        if raw.code_unit_at(p) != 123 {
+          p = match nb3_j_skip_val(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+        } else {
+          p = p + 1
+          let mut st_type = ""
+          let st_imgs : Array[(Int, Int)] = []
+          while p < n {
+            p = nb3_j_skip_ws(raw, p)
+            if p >= n { return Err("unterminated step object") }
+            if raw.code_unit_at(p) == 125 { p = p + 1; break }
+            let (sks, ske, skp) = match nb3_j_scan_str(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+            let skey = raw.slice(sks, ske)
+            p = nb3_j_skip_ws(raw, skp)
+            if p >= n || raw.code_unit_at(p) != 58 { return Err("expected ':' in step") }
+            p = nb3_j_skip_ws(raw, p + 1)
+            if skey == "type" && p < n && raw.code_unit_at(p) == 34 {
+              let (vs, ve, vp) = match nb3_j_scan_str(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+              st_type = raw.slice(vs, ve)
+              p = vp
+            } else if skey == "content" && p < n && raw.code_unit_at(p) == 91 {
+              p = p + 1
+              while p < n {
+                p = nb3_j_skip_ws(raw, p)
+                if p >= n { return Err("unterminated content array") }
+                if raw.code_unit_at(p) == 93 { p = p + 1; break }
+                if raw.code_unit_at(p) != 123 {
+                  p = match nb3_j_skip_val(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+                } else {
+                  p = p + 1
+                  let mut blk_type = ""
+                  let mut data_s = -1
+                  let mut data_e = -1
+                  while p < n {
+                    p = nb3_j_skip_ws(raw, p)
+                    if p >= n { return Err("unterminated content block") }
+                    if raw.code_unit_at(p) == 125 { p = p + 1; break }
+                    let (bks, bke, bkp) = match nb3_j_scan_str(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+                    let bkey = raw.slice(bks, bke)
+                    p = nb3_j_skip_ws(raw, bkp)
+                    if p >= n || raw.code_unit_at(p) != 58 { return Err("expected ':' in block") }
+                    p = nb3_j_skip_ws(raw, p + 1)
+                    if bkey == "type" && p < n && raw.code_unit_at(p) == 34 {
+                      let (vs, ve, vp) = match nb3_j_scan_str(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+                      blk_type = raw.slice(vs, ve)
+                      p = vp
+                    } else if bkey == "data" && p < n && raw.code_unit_at(p) == 34 {
+                      let (vs, ve, vp) = match nb3_j_scan_str(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+                      data_s = vs; data_e = ve
+                      p = vp
+                    } else {
+                      p = match nb3_j_skip_val(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+                    }
+                    p = nb3_j_skip_ws(raw, p)
+                    if p < n && raw.code_unit_at(p) == 44 { p = p + 1 }
+                  }
+                  if blk_type == "image" && data_s >= 0 && data_e - data_s > 100 {
+                    st_imgs.push((data_s, data_e))
+                  }
+                }
+                p = nb3_j_skip_ws(raw, p)
+                if p < n && raw.code_unit_at(p) == 44 { p = p + 1 }
+              }
+            } else {
+              p = match nb3_j_skip_val(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+            }
+            p = nb3_j_skip_ws(raw, p)
+            if p < n && raw.code_unit_at(p) == 44 { p = p + 1 }
+          }
+          if st_type == "model_output" {
+            let mut si = 0
+            while si < st_imgs.length() {
+              let (ds, de) = st_imgs[si]
+              let d = raw.slice(ds, de)
+              if imgs.length() == 0 || imgs[imgs.length() - 1] != d {
+                imgs.push(d)
+              }
+              si = si + 1
+            }
+          }
+        }
+        p = nb3_j_skip_ws(raw, p)
+        if p < n && raw.code_unit_at(p) == 44 { p = p + 1 }
+      }
+    } else {
+      p = match nb3_j_skip_val(raw, p) { Ok(v) => v; Err(e) => return Err(e) }
+    }
+    p = nb3_j_skip_ws(raw, p)
+    if p < n && raw.code_unit_at(p) == 44 { p = p + 1 }
+  }
+  Ok((id_s, status_s, imgs))
+}
+
+fn nb3_save_extracted_images(
+  world : World,
+  job : Nb3ApiJob,
+  http_code : String,
+  status_s : String,
+  imgs : Array[String],
+) -> Result[Array[String], String] {
   let saved : Array[String] = []
   let saved_j : Array[json::Json] = []
-  i = 0
+  let mut i = 0
   while i < imgs.length() {
     match base64::decode(imgs[i]) {
       Ok(raw_png) => {
-        let lp = if single_output && imgs.length() == 1 {
-          out_dir + "/" + tag + ".png"
+        let lp = if job.single_output && imgs.length() == 1 {
+          job.out_dir + "/" + job.tag + ".png"
         } else {
-          out_dir + "/" + tag + "_layer_" + nb3_pad2(i) + ".png"
+          job.out_dir + "/" + job.tag + "_layer_" + nb3_pad2(i) + ".png"
         }
         let _ = fs_write_bytes(world, lp, raw_png)
         saved.push(lp)
@@ -428,35 +563,265 @@ fn nb3_call_api(
     }
     i = i + 1
   }
-  let _ = fs_remove(world, resp_p)
   let meta = json::Json::obj([
-    ("tag", json::Json::str(tag)),
-    ("image_size", json::Json::str(image_size)),
-    ("thinking", json::Json::str(thinking)),
+    ("tag", json::Json::str(job.tag)),
+    ("image_size", json::Json::str(job.image_size)),
+    ("thinking", json::Json::str(job.thinking)),
     ("http_code", json::Json::str(http_code)),
     ("status", json::Json::str(status_s)),
     ("layers", json::Json::arr(saved_j)),
   ])
-  let _ = fs_write(world, out_dir + "/" + tag + "_meta.json", json::stringify_pretty(meta, 2).unwrap_or("{}") + "\n")
-  io_println(world, "[" + tag + "] http=" + http_code + " imgs=" + saved.length().to_string() + " status=" + status_s)
+  let _ = fs_write(world, job.out_dir + "/" + job.tag + "_meta.json", json::stringify_pretty(meta, 2).unwrap_or("{}") + "\n")
+  io_println(world, "[" + job.tag + "] http=" + http_code + " imgs=" + saved.length().to_string() + " status=" + status_s)
   if saved.length() == 0 {
-    return Err("[" + tag + "] returned 0 images (http=" + http_code + " status=" + status_s + ")")
+    return Err("[" + job.tag + "] returned 0 images (http=" + http_code + " status=" + status_s + ")")
   }
   Ok(saved)
+}
+
+fn nb3_curl_http_code(res : Result[String, String]) -> String {
+  match res {
+    Ok(s) => {
+      let trimmed = s.trim()
+      let mut nl = trimmed.length() - 1
+      while nl >= 0 && trimmed.code_unit_at(nl) != 10 { nl = nl - 1 }
+      let code = trimmed.slice(nl + 1, trimmed.length()).trim()
+      if code.length() > 0 { code } else { "000" }
+    }
+    Err(_) => "000"
+  }
+}
+
+fn nb3_is_transient_http(code : String) -> Bool {
+  code == "502" || code == "503" || code == "504" || code == "429" || code == "000"
+}
+
+fn nb3_submit_one_job(
+  world : World,
+  j : Nb3ApiJob,
+  model : String,
+  api_key : String,
+) -> Result[(Bool, String), String] {
+  let pend_p = j.out_dir + "/" + j.tag + "_pending.txt"
+  let rp = match nb3_write_req_json(world, j, model) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let resp_p = j.out_dir + "/" + j.tag + "_resp.json"
+  let mut attempt = 0
+  let mut last_err = ""
+  while attempt < 5 {
+    let http_code = nb3_curl_http_code(proc_exec_capture(world, [
+      "curl", "-sS", "--http1.1", "--max-time", "90",
+      "-w", "\n%{http_code}",
+      "-X", "POST", NB3_ENDPOINT,
+      "-H", "Expect:",
+      "-H", "x-goog-api-key: " + api_key,
+      "-H", "Content-Type: application/json",
+      "-H", "Api-Revision: " + NB3_API_REVISION,
+      "--data-binary", "@" + rp,
+      "-o", resp_p,
+    ]))
+    let raw = fs_read(world, resp_p).unwrap_or("")
+    let _ = fs_remove(world, resp_p)
+    if http_code == "200" {
+      match nb3_extract_interaction_images(raw) {
+        Ok((iid, st, imgs)) => {
+          if st == "completed" {
+            let _ = fs_remove(world, rp)
+            match nb3_save_extracted_images(world, j, http_code, st, imgs) {
+              Ok(_) => return Ok((true, ""))
+              Err(e) => return Err(e)
+            }
+          } else if iid.length() > 0 && st != "failed" && st != "cancelled" {
+            let _ = fs_remove(world, rp)
+            let _ = fs_write(world, pend_p, iid + "\n")
+            io_println(world, "[" + j.tag + "] submitted id=" + iid + " (" + st + ")")
+            return Ok((false, iid))
+          } else {
+            last_err = "[" + j.tag + "] submit failed status=" + st + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 })
+            if attempt < 4 {
+              io_println(world, "[" + j.tag + "] submit status=" + st + ", retrying (" + (attempt + 2).to_string() + "/5)...")
+              let _ = proc_exec_capture(world, ["sleep", "3"])
+            } else {
+              break
+            }
+          }
+        }
+        Err(e) => {
+          last_err = "[" + j.tag + "] submit parse (" + e + "): " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 })
+          break
+        }
+      }
+    } else {
+      last_err = "[" + j.tag + "] submit HTTP " + http_code + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 })
+      if attempt < 4 && nb3_is_transient_http(http_code) {
+        io_println(world, "[" + j.tag + "] transient submit HTTP " + http_code + ", retrying (" + (attempt + 2).to_string() + "/5)...")
+        let _ = proc_exec_capture(world, ["sleep", "2"])
+      } else {
+        break
+      }
+    }
+    attempt = attempt + 1
+  }
+  let _ = fs_remove(world, rp)
+  Err(last_err)
+}
+
+fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, String] {
+  if jobs.length() == 0 { return Ok(()) }
+  let api_key = env_get(world, "GEMINI_API_KEY").unwrap_or("").trim()
+  if api_key.length() == 0 {
+    return Err("Missing GEMINI_API_KEY in environment")
+  }
+  let m_raw = env_get(world, "NB3_MODEL").unwrap_or(NB3_DEFAULT_MODEL).trim()
+  let model = if m_raw.length() > 0 { m_raw } else { NB3_DEFAULT_MODEL }
+  let conc_raw = env_get(world, "NB3_CONCURRENCY").unwrap_or("5").trim().to_int().unwrap_or(5)
+  let max_conc = if conc_raw < 1 { 1 } else if conc_raw > 10 { 10 } else { conc_raw }
+
+  let mut start = 0
+  while start < jobs.length() {
+    let end = if start + max_conc < jobs.length() { start + max_conc } else { jobs.length() }
+    let pending_jobs : Array[Nb3ApiJob] = []
+    let pending_ids : Array[String] = []
+    let pending_done : Array[Bool] = []
+    let pending_retries : Array[Int] = []
+
+    // Submit batch via background=true so every POST returns immediately and runs concurrently server-side.
+    let mut k = start
+    while k < end {
+      let j = jobs[k]
+      let pend_p = j.out_dir + "/" + j.tag + "_pending.txt"
+      let existing_id = fs_read(world, pend_p).unwrap_or("").trim()
+      if existing_id.length() > 8 {
+        io_println(world, "[" + j.tag + "] resuming pending id=" + existing_id)
+        pending_jobs.push(j)
+        pending_ids.push(existing_id)
+        pending_done.push(false)
+        pending_retries.push(0)
+        k = k + 1
+        continue
+      }
+      match nb3_submit_one_job(world, j, model, api_key) {
+        Ok((done_now, iid)) => {
+          if !done_now {
+            pending_jobs.push(j)
+            pending_ids.push(iid)
+            pending_done.push(false)
+            pending_retries.push(0)
+          }
+        }
+        Err(e) => return Err(e)
+      }
+      k = k + 1
+    }
+
+    // Poll active background interactions until all complete.
+    let mut rem = pending_jobs.length()
+    let mut poll_iter = 0
+    while rem > 0 {
+      if poll_iter > 160 {
+        return Err("NB3 background polling timed out after 480s (" + rem.to_string() + " jobs pending)")
+      }
+      if poll_iter > 0 {
+        let _ = proc_exec_capture(world, ["sleep", "3"])
+      }
+      poll_iter = poll_iter + 1
+      let mut pi = 0
+      while pi < pending_jobs.length() {
+        if !pending_done[pi] {
+          let j = pending_jobs[pi]
+          let iid = pending_ids[pi]
+          let pend_p = j.out_dir + "/" + j.tag + "_pending.txt"
+          let resp_p = j.out_dir + "/" + j.tag + "_resp.json"
+          let http_code = nb3_curl_http_code(proc_exec_capture(world, [
+            "curl", "-sS", "--http1.1", "--compressed", "--max-time", "180",
+            "-w", "\n%{http_code}",
+            NB3_ENDPOINT + "/" + iid,
+            "-H", "x-goog-api-key: " + api_key,
+            "-H", "Api-Revision: " + NB3_API_REVISION,
+            "-o", resp_p,
+          ]))
+          let raw = fs_read(world, resp_p).unwrap_or("")
+          let _ = fs_remove(world, resp_p)
+          if http_code == "200" {
+            match nb3_extract_interaction_images(raw) {
+              Ok((_, st, imgs)) => {
+                if st == "completed" {
+                  match nb3_save_extracted_images(world, j, http_code, st, imgs) {
+                    Ok(_) => { let _ = fs_remove(world, pend_p); pending_done[pi] = true; rem = rem - 1 }
+                    Err(e) => {
+                      let _ = fs_remove(world, pend_p)
+                      if pending_retries[pi] < 2 {
+                        pending_retries[pi] = pending_retries[pi] + 1
+                        io_println(world, "[" + j.tag + "] empty/bad completion (" + e + "), resubmitting (" + pending_retries[pi].to_string() + "/2)...")
+                        let _ = proc_exec_capture(world, ["sleep", "3"])
+                        match nb3_submit_one_job(world, j, model, api_key) {
+                          Ok((done_now, new_iid)) => {
+                            if done_now { pending_done[pi] = true; rem = rem - 1 } else { pending_ids[pi] = new_iid }
+                          }
+                          Err(se) => return Err(se)
+                        }
+                      } else {
+                        return Err(e)
+                      }
+                    }
+                  }
+                } else if st == "failed" || st == "cancelled" {
+                  let _ = fs_remove(world, pend_p)
+                  if pending_retries[pi] < 2 {
+                    pending_retries[pi] = pending_retries[pi] + 1
+                    io_println(world, "[" + j.tag + "] interaction " + st + ", resubmitting (" + pending_retries[pi].to_string() + "/2)...")
+                    let _ = proc_exec_capture(world, ["sleep", "3"])
+                    match nb3_submit_one_job(world, j, model, api_key) {
+                      Ok((done_now, new_iid)) => {
+                        if done_now { pending_done[pi] = true; rem = rem - 1 } else { pending_ids[pi] = new_iid }
+                      }
+                      Err(se) => return Err(se)
+                    }
+                  } else {
+                    return Err("[" + j.tag + "] interaction " + st + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 }))
+                  }
+                }
+              }
+              Err(e) => {
+                io_println(world, "[" + j.tag + "] poll parse transient (" + e + "), retrying...")
+              }
+            }
+          } else if !nb3_is_transient_http(http_code) {
+            let _ = fs_remove(world, pend_p)
+            return Err("[" + j.tag + "] poll HTTP " + http_code + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 }))
+          }
+        }
+        pi = pi + 1
+      }
+    }
+    start = end
+  }
+  Ok(())
 }
 
 fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tasks : Array[String]) -> Result[Unit, String] {
   let s0 = out_root + "/stage0"
   let _ = fs_mkdir_p(world, s0)
   let orig_2k_p = s0 + "/orig_2k.png"
-  if !fs_exists(world, orig_2k_p) {
+  let orig_api_p = s0 + "/orig_1k.webp"
+  if !fs_exists(world, orig_2k_p) || !fs_exists(world, orig_api_p) {
     let im = match nb3_load_rgba_2k(world, orig_path) {
       Ok(v) => v
       Err(e) => return Err(e)
     }
-    match codec::write_png(world, orig_2k_p, im) {
-      Ok(_) => ()
-      Err(e) => return Err("write orig_2k: " + e)
+    if !fs_exists(world, orig_2k_p) {
+      match codec::write_png(world, orig_2k_p, im) {
+        Ok(_) => ()
+        Err(e) => return Err("write orig_2k: " + e)
+      }
+    }
+    if !fs_exists(world, orig_api_p) {
+      match nb3_write_api_input_img(world, orig_api_p, cv::resize_lanczos(im, 1024, 1024)) {
+        Ok(_) => ()
+        Err(e) => return Err("write orig_1k: " + e)
+      }
     }
   }
   let todo = if only_tasks.length() > 0 {
@@ -464,6 +829,8 @@ fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tas
   } else {
     ["depth", "normals", "clay", "part_seg", "metalness"]
   }
+  let s0_thinking = env_get(world, "NB3_STAGE0_THINKING").unwrap_or("medium").trim()
+  let jobs : Array[Nb3ApiJob] = []
   let mut i = 0
   while i < todo.length() {
     let t = todo[i]
@@ -471,14 +838,19 @@ fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tas
     if fs_exists(world, dst) {
       io_println(world, "[stage0] " + t + ".png already exists, skipping.")
     } else {
-      match nb3_call_api(world, [("", orig_2k_p)], nb3_stage0_prompt(t), "2K", s0, t, "high", true) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      jobs.push(Nb3ApiJob::{
+        img_paths: [("", orig_api_p)],
+        prompt: nb3_stage0_prompt(t),
+        image_size: "2K",
+        out_dir: s0,
+        tag: t,
+        thinking: if s0_thinking.length() > 0 { s0_thinking } else { "medium" },
+        single_output: true,
+      })
     }
     i = i + 1
   }
-  Ok(())
+  nb3_run_api_jobs(world, jobs)
 }
 
 struct Nb3OcclusionReport {
@@ -890,11 +1262,11 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
           "CRITICAL MATERIAL-CUFF RULE: Preserve Image 1's EXACT boundaries between bare skin, sleeves, gloves, cuffs, and bracelets at their EXACT pixel coordinates — NEVER raise or lower a glove/sleeve cuff! " +
           "Round/inpaint each elbow joint cap cleanly so rotating the forearm never opens a gap. STRICTLY EXCLUDE outer green sleeves, waist belt, torso cloth, and back hair. " +
           "If one side has only a hand/forearm visible (no separate upper arm), leave its upper-arm layer minimal/empty rather than inventing a fake limb. " +
-          "Output 4 separate full-canvas registered RGBA layers on transparent backgrounds:\n" +
-          "(1) arm_upper_viewer_left: viewer-left upper arm down to elbow with rounded elbow cap (if visible/present);\n" +
-          "(2) forearm_hand_viewer_left: viewer-left forearm, wrist, palm, and fingers starting cleanly at elbow/wrist;\n" +
-          "(3) arm_upper_viewer_right: viewer-right upper arm down to elbow with rounded elbow cap (if visible/present);\n" +
-          "(4) forearm_hand_viewer_right: viewer-right forearm, wrist, palm, and fingers starting cleanly at elbow/wrist.")),
+          "Output 4 DISTINCT full-canvas registered RGBA layers on transparent backgrounds (NEVER duplicate the viewer-left arm into layer 3 or 4! Layers 1–2 live on the LEFT half of the canvas; layers 3–4 live on the RIGHT half of the canvas):\n" +
+          "(1) arm_upper_viewer_left: viewer-left (left half of canvas) upper arm down to elbow with rounded elbow cap (if visible/present);\n" +
+          "(2) forearm_hand_viewer_left: viewer-left (left half of canvas) forearm, wrist, palm, and fingers starting cleanly at elbow/wrist;\n" +
+          "(3) arm_upper_viewer_right: viewer-right (right half of canvas) upper arm down to elbow with rounded elbow cap (if visible/present);\n" +
+          "(4) forearm_hand_viewer_right: viewer-right (right half of canvas) forearm, wrist, palm, and fingers starting cleanly at elbow/wrist.")),
       ]))
     }
   }
@@ -1098,6 +1470,86 @@ fn nb3_parse_crop_box(v : Option[json::Json]) -> Option[Array[Int]] {
   }
 }
 
+fn nb3_write_api_input_img(world : World, path : String, im : codec::Image) -> Result[Unit, String] {
+  if path.ends_with(".webp") {
+    match codec::encode_webp_lossless(im, false) {
+      Ok(b) => fs_write_bytes(world, path, b)
+      Err(e) => Err(e)
+    }
+  } else {
+    codec::write_png(world, path, im)
+  }
+}
+
+fn nb3_build_split_job(
+  world : World,
+  t : json::Json,
+  sp_dir : String,
+  inp_dir : String,
+  orig : codec::Image,
+  clay : codec::Image,
+  seg : codec::Image,
+) -> Nb3ApiJob {
+  let tid = t.get_str("id").unwrap_or("")
+  let single = t.get_bool("single_output").unwrap_or(false)
+  let input_mode = t.get_str("input_mode").unwrap_or("standard")
+  let imgs : Array[(String, String)] = []
+  match nb3_parse_crop_box(t.get("crop")) {
+    Some(bx) => {
+      let x0 = bx[0]; let y0 = bx[1]; let x1 = bx[2]; let y1 = bx[3]
+      let tri : Array[(String, String, codec::Image)] = if input_mode == "orig_only" {
+        [("Image 1 (ORIGINAL 2D artwork, cropped):", "orig", orig)]
+      } else {
+        [
+          ("Image 1 (ORIGINAL 2D artwork, cropped):", "orig", orig),
+          ("Image 2 (3D White Clay Sculpture, aligned):", "clay", clay),
+          ("Image 3 (Color-Coded Semantic Part Map, aligned):", "seg", seg),
+        ]
+      }
+      let mut k = 0
+      while k < tri.length() {
+        let (lbl, key, src_im) = tri[k]
+        let p = inp_dir + "/" + tid + "_in_" + key + ".webp"
+        if !fs_exists(world, p) {
+          let cropped = cv::resize_lanczos(src_im.crop(x0, y0, x1, y1), 1024, 1024)
+          let _ = nb3_write_api_input_img(world, p, cropped)
+        }
+        imgs.push((lbl, p))
+        k = k + 1
+      }
+    }
+    None => {
+      let p_orig = inp_dir + "/full_orig_1k.webp"
+      if !fs_exists(world, p_orig) { let _ = nb3_write_api_input_img(world, p_orig, cv::resize_lanczos(orig, 1024, 1024)) }
+      imgs.push(("Image 1 (ORIGINAL 2D artwork, full canvas):", p_orig))
+      if input_mode != "orig_only" {
+        let p_clay = inp_dir + "/full_clay_1k.webp"
+        if !fs_exists(world, p_clay) { let _ = nb3_write_api_input_img(world, p_clay, cv::resize_lanczos(clay, 1024, 1024)) }
+        imgs.push(("Image 2 (3D White Clay Sculpture, aligned full canvas):", p_clay))
+        let p_seg = inp_dir + "/full_seg_1k.webp"
+        if !fs_exists(world, p_seg) { let _ = nb3_write_api_input_img(world, p_seg, cv::resize_lanczos(seg, 1024, 1024)) }
+        imgs.push(("Image 3 (Color-Coded Semantic Part Map, aligned full canvas):", p_seg))
+      }
+    }
+  }
+  let dep_id = t.get_str("depends_on").unwrap_or("")
+  if dep_id.length() > 0 {
+    let dep_p = sp_dir + "/" + dep_id + ".png"
+    if fs_exists(world, dep_p) {
+      imgs.push(("Image 4 (Hop-1 Peeled Unoccluded Under-Layer Reference):", dep_p))
+    }
+  }
+  Nb3ApiJob::{
+    img_paths: imgs,
+    prompt: t.get_str("prompt").unwrap_or(""),
+    image_size: t.get_str("size").unwrap_or("2K"),
+    out_dir: sp_dir,
+    tag: tid,
+    thinking: "medium",
+    single_output: single,
+  }
+}
+
 fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, only_ids : Array[String]) -> Result[Unit, String] {
   let raw = match fs_read(world, out_root + "/plan.json") {
     Ok(s) => s
@@ -1116,6 +1568,8 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   let clay = match nb3_load_rgba_2k(world, s0 + "/clay.png") { Ok(v) => v; Err(e) => return Err(e) }
   let seg = match nb3_load_rgba_2k(world, s0 + "/part_seg.png") { Ok(v) => v; Err(e) => return Err(e) }
 
+  let wave1 : Array[json::Json] = []
+  let wave2 : Array[json::Json] = []
   match plan.get("tasks") {
     Some(json::Json::Array(tasks)) => {
       let mut ti = 0
@@ -1135,61 +1589,10 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
           let out_probe = if single { sp_dir + "/" + tid + ".png" } else { sp_dir + "/" + tid + "_layer_00.png" }
           if only_ids.length() == 0 && fs_exists(world, out_probe) {
             io_println(world, "[split] " + tid + " already exists, skipping.")
-            ti = ti + 1
-            continue
-          }
-          let input_mode = t.get_str("input_mode").unwrap_or("standard")
-          let imgs : Array[(String, String)] = []
-          match nb3_parse_crop_box(t.get("crop")) {
-            Some(bx) => {
-              let x0 = bx[0]; let y0 = bx[1]; let x1 = bx[2]; let y1 = bx[3]
-              let tri : Array[(String, String, codec::Image)] = if input_mode == "orig_only" {
-                [("Image 1 (ORIGINAL 2D artwork, cropped):", "orig", orig)]
-              } else {
-                [
-                  ("Image 1 (ORIGINAL 2D artwork, cropped):", "orig", orig),
-                  ("Image 2 (3D White Clay Sculpture, aligned):", "clay", clay),
-                  ("Image 3 (Color-Coded Semantic Part Map, aligned):", "seg", seg),
-                ]
-              }
-              let mut k = 0
-              while k < tri.length() {
-                let (lbl, key, src_im) = tri[k]
-                let p = inp_dir + "/" + tid + "_in_" + key + ".png"
-                if !fs_exists(world, p) {
-                  let cropped = cv::resize_lanczos(src_im.crop(x0, y0, x1, y1), 1024, 1024)
-                  let _ = codec::write_png(world, p, cropped)
-                }
-                imgs.push((lbl, p))
-                k = k + 1
-              }
-            }
-            None => {
-              let p_orig = inp_dir + "/full_orig_2k.png"
-              if !fs_exists(world, p_orig) { let _ = codec::write_png(world, p_orig, orig) }
-              imgs.push(("Image 1 (ORIGINAL 2D artwork, 2K full canvas):", p_orig))
-              if input_mode != "orig_only" {
-                let p_clay = inp_dir + "/full_clay_1k.png"
-                if !fs_exists(world, p_clay) { let _ = codec::write_png(world, p_clay, cv::resize_lanczos(clay, 1024, 1024)) }
-                imgs.push(("Image 2 (3D White Clay Sculpture, aligned full canvas):", p_clay))
-                let p_seg = inp_dir + "/full_seg_1k.png"
-                if !fs_exists(world, p_seg) { let _ = codec::write_png(world, p_seg, cv::resize_lanczos(seg, 1024, 1024)) }
-                imgs.push(("Image 3 (Color-Coded Semantic Part Map, aligned full canvas):", p_seg))
-              }
-            }
-          }
-          let dep_id = t.get_str("depends_on").unwrap_or("")
-          if dep_id.length() > 0 {
-            let dep_p = sp_dir + "/" + dep_id + ".png"
-            if fs_exists(world, dep_p) {
-              imgs.push(("Image 4 (Hop-1 Peeled Unoccluded Under-Layer Reference):", dep_p))
-            }
-          }
-          let prompt = t.get_str("prompt").unwrap_or("")
-          let sz = t.get_str("size").unwrap_or("2K")
-          match nb3_call_api(world, imgs, prompt, sz, sp_dir, tid, "medium", single) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
+          } else if t.get_str("depends_on").unwrap_or("").length() > 0 {
+            wave2.push(t)
+          } else {
+            wave1.push(t)
           }
         }
         ti = ti + 1
@@ -1197,5 +1600,23 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
     }
     _ => return Err("plan.json missing tasks array")
   }
-  Ok(())
+
+  let jobs1 : Array[Nb3ApiJob] = []
+  let mut i = 0
+  while i < wave1.length() {
+    jobs1.push(nb3_build_split_job(world, wave1[i], sp_dir, inp_dir, orig, clay, seg))
+    i = i + 1
+  }
+  match nb3_run_api_jobs(world, jobs1) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+
+  let jobs2 : Array[Nb3ApiJob] = []
+  i = 0
+  while i < wave2.length() {
+    jobs2.push(nb3_build_split_job(world, wave2[i], sp_dir, inp_dir, orig, clay, seg))
+    i = i + 1
+  }
+  nb3_run_api_jobs(world, jobs2)
 }

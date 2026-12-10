@@ -143,3 +143,24 @@ test "nb3 open_mouth crop blend locks outer pixels and blends mouth center" {
     panic("inner mouth center did not transfer cleanly")
   }
 }
+
+test "nb3 streaming interaction extractor skips thought images and handles large payloads" {
+  let sb = StringBuilder::with_capacity(200000)
+  let mut k = 0
+  while k < 2000 { sb.write_string("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd"); k = k + 1 }
+  let big_a = sb.to_string()
+  let big_b = big_a + "EXTRA"
+  let payload = "{\"id\":\"v1\",\"status\":\"completed\",\"steps\":[" +
+  "{\"type\":\"thought\",\"content\":[{\"type\":\"text\",\"text\":\"escaped \\\"quote\\\" and ]}\"},{\"type\":\"image\",\"data\":\"" + big_a + "\"}]}," +
+  "{\"content\":[{\"data\":\"" + big_a + "\",\"mime_type\":\"image/png\",\"type\":\"image\"},{\"type\":\"image\",\"data\":\"" + big_a + "\"},{\"data\":\"" + big_b + "\",\"type\":\"image\"}],\"type\":\"model_output\"}" +
+  "]}"
+  match nb3_extract_interaction_images(payload) {
+    Ok((iid, st, imgs)) => {
+      if iid != "v1" { panic("bad id: " + iid) }
+      if st != "completed" { panic("bad status: " + st) }
+      if imgs.length() != 2 { panic("expected 2 deduped model_output images, got " + imgs.length().to_string()) }
+      if imgs[0] != big_a || imgs[1] != big_b { panic("extracted payloads did not match") }
+    }
+    Err(e) => panic("extractor failed: " + e)
+  }
+}

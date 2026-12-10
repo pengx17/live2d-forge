@@ -154,6 +154,72 @@ fn extract_cli_json(stdout : String) -> Result[json::Json, String] {
   Ok(doc)
 }
 
+fn strip_gemini_schema_keys(j : json::Json) -> json::Json {
+  match j {
+    json::Json::Object(obj) => {
+      let es = obj.entries()
+      let kept : Array[(String, json::Json)] = []
+      let mut i = 0
+      while i < es.length() {
+        let (k, v) = es[i]
+        if k != "additionalProperties" {
+          kept.push((k, strip_gemini_schema_keys(v)))
+        }
+        i = i + 1
+      }
+      json::Json::obj(kept)
+    }
+    json::Json::Array(arr) => {
+      let out : Array[json::Json] = []
+      let mut i = 0
+      while i < arr.length() {
+        out.push(strip_gemini_schema_keys(arr[i]))
+        i = i + 1
+      }
+      json::Json::arr(out)
+    }
+    _ => j
+  }
+}
+
+fn prepare_vlm_image_bytes(world : World, path : String) -> Result[(String, Bytes), String] {
+  match codec::read_image(world, path) {
+    Ok(im) => {
+      let max_dim = if im.width > im.height { im.width } else { im.height }
+      let scaled = if max_dim > 1280 {
+        let s = 1280.0 / max_dim.to_double()
+        let nw = (im.width.to_double() * s).round().to_int()
+        let nh = (im.height.to_double() * s).round().to_int()
+        cv::resize_lanczos(im, if nw < 1 { 1 } else { nw }, if nh < 1 { 1 } else { nh })
+      } else {
+        im
+      }
+      match codec::encode_webp_lossless(scaled, false) {
+        Ok(b) => Ok(("image/webp", b))
+        Err(_) => {
+          match codec::encode_png(scaled) {
+            Ok(b) => Ok(("image/png", b))
+            Err(e) => Err(e)
+          }
+        }
+      }
+    }
+    Err(_) => {
+      let mime = if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+        "image/jpeg"
+      } else if path.ends_with(".webp") {
+        "image/webp"
+      } else {
+        "image/png"
+      }
+      match fs_read_bytes(world, path) {
+        Ok(raw) => Ok((mime, raw))
+        Err(e) => Err("read image failed: " + e)
+      }
+    }
+  }
+}
+
 fn run_vlm(
   world : World,
   provider : String,
@@ -251,25 +317,24 @@ fn run_vlm(
     }
   } else if prov == "gemini" {
     let api_key = env_get(world, "GEMINI_API_KEY").unwrap_or("").trim()
-    let model = env_get(world, "GEMINI_CRITIC_MODEL").unwrap_or("gemini-2.5-flash")
+    let model = env_get(world, "GEMINI_CRITIC_MODEL").unwrap_or("gemini-3.5-flash")
     let url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"
     let parts : Array[json::Json] = [json::Json::obj([("text", json::Json::str(prompt))])]
     let mut i = 0
     while i < imgs.length() {
       let p = imgs[i]
-      let mime = if p.ends_with(".jpg") || p.ends_with(".jpeg") { "image/jpeg" } else { "image/png" }
-      match fs_read_bytes(world, p) {
-        Ok(raw) => {
+      match prepare_vlm_image_bytes(world, p) {
+        Ok((mime, raw)) => {
           let b64 = base64::encode(raw)
           parts.push(json::Json::obj([
             ("inlineData", json::Json::obj([("mimeType", json::Json::str(mime)), ("data", json::Json::str(b64))])),
           ]))
         }
-        Err(e) => return Err("read image failed: " + e)
+        Err(e) => return Err(e)
       }
       i = i + 1
     }
-    let schema_j = json::parse(schema_str).unwrap_or(json::Json::obj([]))
+    let schema_j = strip_gemini_schema_keys(json::parse(schema_str).unwrap_or(json::Json::obj([])))
     let req_j = json::Json::obj([
       ("contents", json::Json::arr([json::Json::obj([("parts", json::Json::arr(parts))])])),
       ("generationConfig", json::Json::obj([
@@ -280,22 +345,48 @@ fn run_vlm(
     ])
     let req_p = tmp_dir + "/req.json"
     let _ = fs_write(world, req_p, json::stringify(req_j).unwrap_or("{}"))
-    let resp = match proc_exec_capture(world, [
-      "curl", "-sS", "--max-time", "180", "-X", "POST", url,
-      "-H", "Content-Type: application/json",
-      "-H", "x-goog-api-key: " + api_key,
-      "--data-binary", "@" + req_p,
-    ]) {
-      Ok(v) => v
-      Err(e) => return Err("gemini curl failed: " + e)
+    let mut resp = ""
+    let mut doc = json::Json::null()
+    let mut parsed_ok = false
+    let mut last_err = ""
+    let mut attempt = 0
+    while attempt < 3 && !parsed_ok {
+      match proc_exec_capture(world, [
+        "curl", "-sS", "--http1.1", "--max-time", "180", "-X", "POST", url,
+        "-H", "Expect:",
+        "-H", "Content-Type: application/json",
+        "-H", "x-goog-api-key: " + api_key,
+        "--data-binary", "@" + req_p,
+      ]) {
+        Ok(v) => {
+          resp = v
+          match json::parse(resp) {
+            Ok(d) => { doc = d; parsed_ok = true }
+            Err(e) => {
+              let snip = resp.slice(0, if resp.length() < 200 { resp.length() } else { 200 })
+              last_err = "gemini response parse failed: " + e.message + " (raw: " + snip + ")"
+              if attempt < 2 { let _ = proc_exec_capture(world, ["sleep", "2"]) }
+            }
+          }
+        }
+        Err(e) => {
+          last_err = "gemini curl failed: " + e
+          if attempt < 2 { let _ = proc_exec_capture(world, ["sleep", "2"]) }
+        }
+      }
+      attempt = attempt + 1
     }
-    let doc = match json::parse(resp) {
-      Ok(v) => v
-      Err(e) => return Err("gemini response parse failed: " + e.message)
-    }
+    if !parsed_ok { return Err(last_err) }
     let txt = match doc.pointer("/candidates/0/content/parts/0/text") {
       Ok(Some(v)) => v.as_str().unwrap_or("")
-      _ => return Err("unexpected gemini response")
+      _ => {
+        let emsg = match doc.pointer("/error/message") {
+          Ok(Some(ev)) => ev.as_str().unwrap_or("")
+          _ => ""
+        }
+        let detail = if emsg.length() > 0 { emsg } else { resp.slice(0, if resp.length() < 240 { resp.length() } else { 240 }) }
+        return Err("unexpected gemini response: " + detail)
+      }
     }
     match json::parse(txt) {
       Ok(v) => Ok(v)
@@ -367,7 +458,9 @@ pub fn audit_input_artwork(
   effort : String,
 ) -> Result[json::Json, String] {
   let prompt = "You are an uncompromising AAA Game Character Art Director & Senior Live2D Rigging Supervisor. " +
-  "Do NOT run any tools or commands; inspect the attached character portrait image directly and return ONLY valid JSON matching the schema.\n\n" +
+  "Do NOT run any tools or commands; inspect the attached character portrait image directly and return ONLY valid JSON matching the schema.\n" +
+  "NOTE: This preview composites the character's transparent RGBA cutout over a uniform dark slate backdrop (#1A1F27) so cutout halos are visible. " +
+  "That uniform dark slate backdrop represents transparent alpha — do NOT report the dark backdrop itself as a missing transparent background; only flag leftover white fringes, opaque background remnants, or holes.\n\n" +
   "Evaluate art_quality_score (1-10), pose_naturalness_score (1-10), riggability_score (1-10), recommended_mouth_mood (stoic|warm|cheerful).\n" +
   "Check every known pipeline limit; any clear violation is a `major` issue:\n" +
   audit_checklist() +
