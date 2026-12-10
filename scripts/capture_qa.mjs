@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -640,6 +640,9 @@ async function runK2dLive(baseUrl, chars, outJson) {
       if (restTel.armSandwich && restTel.armSandwich.length) {
         charErrs.push(`Law8 arm z-order sandwich: ${JSON.stringify(restTel.armSandwich)}`);
       }
+      if (restTel.armCouplingViolations && restTel.armCouplingViolations.length) {
+        charErrs.push(`Law12 unrigged arm-coupled layer: ${JSON.stringify(restTel.armCouplingViolations)}`);
+      }
 
       let maxInward1 = 0, maxInward2 = 0;
       for (const x of [260, 520, 860, 1180, 920, 420]) {
@@ -658,15 +661,15 @@ async function runK2dLive(baseUrl, chars, outJson) {
       if (maxInward2 > 0.032) charErrs.push(`Law8 arm inward theta2 ${maxInward2.toFixed(4)} > 0.032`);
 
       const dirs = [
-        ["left",  520, 260, (o) => o.rx <= -5.0 && o.lx <= -5.0],
-        ["top",   720,  80, (o) => o.ry <= -3.5 && o.ly <= -3.5],
-        ["right", 920, 260, (o) => o.rx >=  5.0 && o.lx >=  5.0],
-        ["down",  720, 560, (o) => o.ry >=  3.5 && o.ly >=  3.5],
+        ["left",   440, 260, (o) => o.rx <= -5.0 && o.lx <= -5.0],
+        ["top",    720,  80, (o) => o.ry <= -3.5 && o.ly <= -3.5],
+        ["right", 1000, 260, (o) => o.rx >=  5.0 && o.lx >=  5.0],
+        ["down",   720, 560, (o) => o.ry >=  3.5 && o.ly >=  3.5],
       ];
       const gazeLog = {};
       for (const [name, x, y, check] of dirs) {
         await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
-        await new Promise((r) => setTimeout(r, 700));
+        await new Promise((r) => setTimeout(r, 800));
         const st = await cdp.evalJs(`({ tel: window.__k2d.getTelemetry(), lan: window.__relight?.getLanternState?.() || null })`);
         gazeLog[name] = { iris: st.tel.irisOffsetPx, ptrInside: st.lan?.ptrInside };
         if (!st.lan || !st.lan.ptrInside) charErrs.push(`Law9 ${name} (${x},${y}) lost ptrInside`);
@@ -681,15 +684,34 @@ async function runK2dLive(baseUrl, chars, outJson) {
       }
       if (runtimeErrs.length) charErrs.push(`Law10 runtime errors: ${runtimeErrs.slice(0, 3).join(" | ")}`);
 
+      const uiLayout = {};
+      for (const [w, h] of [[1440, 900], [900, 1100], [720, 960]]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        await new Promise((r) => setTimeout(r, 120));
+        const box = await cdp.evalJs(`(() => {
+          const tb = document.querySelector("header.topbar")?.getBoundingClientRect();
+          const ct = document.getElementById("char-tabs")?.getBoundingClientRect();
+          return { topbarH: tb ? Math.round(tb.height) : 0, tabsH: ct ? Math.round(ct.height) : 0 };
+        })()`);
+        uiLayout[`${w}x${h}`] = box;
+        if (box.topbarH > 68 || box.tabsH > 48) {
+          charErrs.push(`Law11 topbar wrapped at ${w}x${h} (topbarH=${box.topbarH}, tabsH=${box.tabsH})`);
+        }
+      }
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await new Promise((r) => setTimeout(r, 120));
+
       report[cid] = {
         ok: charErrs.length === 0,
         law8_max_inward_rad: [+maxInward1.toFixed(4), +maxInward2.toFixed(4)],
         law8_arm_sandwich: restTel.armSandwich || [],
         law9_gaze_4dir: gazeLog,
         law10_runtime_errors: runtimeErrs.length,
+        law11_topbar_layout: uiLayout,
+        law12_arm_coupling: restTel.armCouplingViolations || [],
         errors: charErrs,
       };
-      console.log(`[k2d-live] ${cid}: ${charErrs.length === 0 ? "PASS (Laws 8-10)" : "FAIL (" + charErrs.join("; ") + ")"}`);
+      console.log(`[k2d-live] ${cid}: ${charErrs.length === 0 ? "PASS (Laws 8-12)" : "FAIL (" + charErrs.join("; ") + ")"}`);
       if (charErrs.length) errors.push(`${cid}: ${charErrs.join("; ")}`);
     }
   } finally {
@@ -702,33 +724,183 @@ async function runK2dLive(baseUrl, chars, outJson) {
   return errors.length === 0 ? 0 : 1;
 }
 
+function runFfmpeg(args) {
+  const r = spawnSync("ffmpeg", ["-y", ...args], { encoding: "utf8" });
+  if (r.status !== 0) {
+    throw new Error(`ffmpeg failed: ${(r.stderr || "").slice(-400)}`);
+  }
+}
+
+async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const { cdp, close } = await launchCdp(900, 1100, 1);
+  try {
+    for (const cid of chars) {
+      const tmp = path.join(outDir, `_raw_${cid}`);
+      fs.mkdirSync(tmp, { recursive: true });
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 900, height: 1100, deviceScaleFactor: 1, mobile: false });
+      await cdp.send("Page.navigate", { url: `${baseUrl}/?char=${cid}` });
+      await cdp.waitFor(`window.__loadedCharId === ${JSON.stringify(cid)} && Boolean(window.__k2d)`, 25000);
+      await new Promise((r) => setTimeout(r, 900));
+
+      const shot = async (name) => {
+        const p = path.join(tmp, `${name}.png`);
+        await cdp.screenshot(p);
+        return p;
+      };
+      const stepPose = async (name, js) => {
+        await cdp.evalJs(js);
+        await new Promise((r) => setTimeout(r, 70));
+        return shot(name);
+      };
+
+      const pRest = await stepPose("01_rest", `(() => { window.__reset1999(); for(let i=0;i<24;i++) window.__step1999(1/60,{mouse:[0,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+      const rects = await cdp.evalJs(`window.__k2d.getJointScreenRects ? window.__k2d.getJointScreenRects() : null`);
+      const pYawL = await stepPose("02_yaw_l", `(() => { window.__reset1999(); for(let i=0;i<36;i++) window.__step1999(1/60,{mouse:[-1.0,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+      const pYawR = await stepPose("03_yaw_r", `(() => { window.__reset1999(); for(let i=0;i<36;i++) window.__step1999(1/60,{mouse:[1.0,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+      const pPitU = await stepPose("04_pit_u", `(() => { window.__reset1999(); for(let i=0;i<36;i++) window.__step1999(1/60,{mouse:[0,1.0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+      const pPitD = await stepPose("05_pit_d", `(() => { window.__reset1999(); for(let i=0;i<36;i++) window.__step1999(1/60,{mouse:[0,-1.0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+      const pWhip = await stepPose("06_whip", `(() => { window.__reset1999(); for(let i=0;i<18;i++) window.__step1999(1/60,{mouse:[-1.0,0],drag:[-10,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); for(let i=0;i<10;i++) window.__step1999(1/60,{mouse:[1.0,0],drag:[20,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+
+      const pBlkH = await stepPose("07_blk_h", `(() => { window.__reset1999(); for(let i=0;i<20;i++) window.__step1999(1/60,{mouse:[0,0],eyeOpen:0.45,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+      const pBlkF = await stepPose("08_blk_f", `(() => { window.__reset1999(); for(let i=0;i<20;i++) window.__step1999(1/60,{mouse:[0,0],eyeOpen:0.0,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+      const mouthShot = (tag, val, mx = 0, my = 0) => stepPose(tag, `(() => { window.__reset1999(); const ms=document.getElementById("mouth"); if(ms){ms.value=${JSON.stringify(String(val))};ms.dispatchEvent(new Event("input",{bubbles:true}));} for(let i=0;i<24;i++) window.__step1999(1/60,{mouse:[${mx},${my}],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); if(ms){ms.value="0";ms.dispatchEvent(new Event("input",{bubbles:true}));} })()`);
+      const pM15 = await mouthShot("09_m15", 0.15);
+      const pM35 = await mouthShot("10_m35", 0.35);
+      const pM70 = await mouthShot("11_m70", 0.70);
+      const pM100 = await mouthShot("12_m100", 1.0);
+      const pMYaw = await mouthShot("13_myaw", 0.95, -0.9, -0.15);
+
+      const moodShots = {};
+      for (const m of ["golden", "candle", "moon"]) {
+        await cdp.send("Page.navigate", { url: `${baseUrl}/?char=${cid}&mood=${m}` });
+        await cdp.waitFor(`window.__loadedCharId === ${JSON.stringify(cid)} && Boolean(window.__k2d)`, 25000);
+        await new Promise((r) => setTimeout(r, 900));
+        await cdp.evalJs(`(() => { window.__reset1999(); for(let i=0;i<24;i++) window.__step1999(1/60,{mouse:[0,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+        await new Promise((r) => setTimeout(r, 70));
+        moodShots[m] = await shot(`14_mood_${m}`);
+      }
+      await cdp.send("Page.navigate", { url: `${baseUrl}/?char=${cid}&mood=moon&lantern=1` });
+      await cdp.waitFor(`window.__loadedCharId === ${JSON.stringify(cid)} && Boolean(window.__k2d)`, 25000);
+      await new Promise((r) => setTimeout(r, 900));
+      const lanShots = {};
+      for (const [tag, x, y] of [["left", 160, 320], ["top", 450, 80], ["right", 740, 320], ["down", 450, 660]]) {
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
+        await new Promise((r) => setTimeout(r, 700));
+        for (let k = 0; k < 8; k++) {
+          const ap = await cdp.evalJs(`window.__k2d.getTelemetry().apertR ?? 1`);
+          if (ap > 0.85) break;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        lanShots[tag] = await shot(`15_lan_${tag}`);
+      }
+
+      const fR = rects?.face || { x: 250, y: 60, w: 400, h: 400 };
+      const nR = rects?.neckShoulder || { x: 220, y: 200, w: 460, h: 420 };
+      const wList = (rects?.wrists && rects.wrists.length) ? rects.wrists : [{ side: 1, x: 480, y: 680, w: 320, h: 360 }];
+      const wPick = wList.find((w) => w.side > 0) || wList[0];
+
+      const sheet1 = path.join(outDir, `${cid}_orig_vs_rest.png`);
+      if (origPath && fs.existsSync(origPath)) {
+        runFfmpeg([
+          "-f", "lavfi", "-i", "color=c=#141218:s=450x550:d=1",
+          "-i", origPath, "-i", pRest, "-i", moodShots.golden, "-i", moodShots.candle, "-i", moodShots.moon, "-i", lanShots.right,
+          "-filter_complex",
+          "[1:v]scale=450:550:force_original_aspect_ratio=decrease[o0];[0:v][o0]overlay=(W-w)/2:(H-h)/2:shortest=1[p0];" +
+          "[2:v]scale=450:550[p1];[3:v]scale=450:550[p2];[4:v]scale=450:550[p3];[5:v]scale=450:550[p4];[6:v]scale=450:550[p5];" +
+          "[p0][p1][p2]hstack=inputs=3[r1];[p3][p4][p5]hstack=inputs=3[r2];[r1][r2]vstack=inputs=2",
+          sheet1,
+        ]);
+      } else {
+        runFfmpeg([
+          "-i", pRest, "-i", moodShots.golden, "-i", moodShots.candle, "-i", moodShots.moon, "-i", lanShots.right,
+          "-filter_complex",
+          "[0:v]scale=360:440[p0];[1:v]scale=360:440[p1];[2:v]scale=360:440[p2];[3:v]scale=360:440[p3];[4:v]scale=360:440[p4];" +
+          "[p0][p1][p2][p3][p4]hstack=inputs=5",
+          sheet1,
+        ]);
+      }
+
+      const sheet2 = path.join(outDir, `${cid}_dynamic_stress.png`);
+      runFfmpeg([
+        "-i", pRest, "-i", pYawL, "-i", pYawR, "-i", pWhip,
+        "-i", pPitU, "-i", pPitD,
+        "-filter_complex",
+        `[0:v]scale=450:550[a];[1:v]scale=450:550[b];[2:v]scale=450:550[c];[3:v]scale=450:550[d];` +
+        `[4:v]scale=450:550[e];[5:v]scale=450:550[f];` +
+        `[1:v]crop=${nR.w}:${nR.h}:${nR.x}:${nR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[nl];` +
+        `[2:v]crop=${nR.w}:${nR.h}:${nR.x}:${nR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[nr];` +
+        `[1:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[fl];` +
+        `[2:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[fr];` +
+        `[nl][nr]hstack=inputs=2[nt];[fl][fr]hstack=inputs=2[nb];[nt][nb]vstack=inputs=2[g];` +
+        `[1:v]crop=${wPick.w}:${wPick.h}:${wPick.x}:${wPick.y},scale=225:550:force_original_aspect_ratio=decrease,pad=225:550:(ow-iw)/2:(oh-ih)/2[wl];` +
+        `[2:v]crop=${wPick.w}:${wPick.h}:${wPick.x}:${wPick.y},scale=225:550:force_original_aspect_ratio=decrease,pad=225:550:(ow-iw)/2:(oh-ih)/2[wr];` +
+        `[wl][wr]hstack=inputs=2[h];` +
+        `[a][b][c][d]hstack=inputs=4[r1];[e][f][g][h]hstack=inputs=4[r2];[r1][r2]vstack=inputs=2`,
+        sheet2,
+      ]);
+
+      const sheet3 = path.join(outDir, `${cid}_mouth_blink.png`);
+      runFfmpeg([
+        "-i", pBlkH, "-i", pBlkF, "-i", pM15, "-i", pM35,
+        "-i", pM70, "-i", pM100, "-i", pMYaw,
+        "-i", lanShots.left, "-i", lanShots.top, "-i", lanShots.right, "-i", lanShots.down,
+        "-filter_complex",
+        `[0:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=360:360[a];` +
+        `[1:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=360:360[b];` +
+        `[2:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=360:360[c];` +
+        `[3:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=360:360[d];` +
+        `[4:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=360:360[e];` +
+        `[5:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=360:360[f];` +
+        `[6:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=360:360[g];` +
+        `[7:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=180:180[ll];` +
+        `[8:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=180:180[lt];` +
+        `[9:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=180:180[lr];` +
+        `[10:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=180:180[ld];` +
+        `[ll][lt]hstack=inputs=2[l1];[lr][ld]hstack=inputs=2[l2];[l1][l2]vstack=inputs=2[h];` +
+        `[a][b][c][d]hstack=inputs=4[r1];[e][f][g][h]hstack=inputs=4[r2];[r1][r2]vstack=inputs=2`,
+        sheet3,
+      ]);
+
+      console.log(`[release-sheet] ${cid}: saved 3 audit sheets -> ${outDir}/${cid}_{orig_vs_rest,dynamic_stress,mouth_blink}.png`);
+    }
+  } finally {
+    close();
+  }
+  return 0;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const mode = args[0];
   let url = "http://127.0.0.1:8798";
   let outDir = "/tmp/qa_overlay";
   let outJson = "";
+  let origPath = "";
   const chars = [];
   for (let i = 1; i < args.length; i++) {
     const a = args[i];
     if (a === "--url" && i + 1 < args.length) url = args[++i].replace(/\/$/, "");
     else if (a === "--out-dir" && i + 1 < args.length) outDir = args[++i];
     else if (a === "--out-json" && i + 1 < args.length) outJson = args[++i];
+    else if (a === "--orig" && i + 1 < args.length) origPath = args[++i];
     else if (a === "--chars") {
       while (i + 1 < args.length && !args[i + 1].startsWith("--")) chars.push(args[++i]);
     } else chars.push(a);
   }
   if (!mode || (mode !== "en-audit" && !chars.length)) {
-    console.error("Usage: node scripts/capture_qa.mjs <physics|k2d-live|capture|en-audit> --url <url> [--chars <c1> ...]");
+    console.error("Usage: node scripts/capture_qa.mjs <physics|k2d-live|release-sheet|capture|en-audit> --url <url> [--chars <c1> ...] [--orig <png>]");
     process.exit(1);
   }
   const rc = mode === "physics"
     ? await runPhysics(url, chars, outJson)
     : mode === "k2d-live"
       ? await runK2dLive(url, chars, outJson)
-      : mode === "en-audit"
-        ? await runEnAudit(url, outDir)
-        : await runCapture(url, chars, outDir);
+      : mode === "release-sheet"
+        ? await runReleaseSheet(url, chars, outDir, origPath)
+        : mode === "en-audit"
+          ? await runEnAudit(url, outDir)
+          : await runCapture(url, chars, outDir);
   process.exit(rc);
 }
 

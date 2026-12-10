@@ -66,7 +66,7 @@ const MOODS = {
     aoStrength: 0.60,
     sssStrength: 0.78,
     keyDir: [0.76, 0.44, 0.48],
-    keyCol: [0.88, 0.94, 1.06],
+    keyCol: [0.84, 0.87, 0.94],
     keyWrap: 0.18,
     selfShadowStrength: 0.62,
     rimDir: [0.68, 0.72, -0.52],
@@ -233,7 +233,7 @@ export function mountRelightStudio(opts) {
       liveCfg.lantern.x = smX;
       liveCfg.lantern.y = smY;
       liveCfg.lantern.z = 1.18;
-      liveCfg.lantern.strength = lanternFade * 1.90;
+      liveCfg.lantern.strength = lanternFade * 1.16;
       liveCfg.lantern.color = m.lanternColor;
     },
   };

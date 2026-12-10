@@ -1,4 +1,4 @@
-import { createK2DEngine } from './engine.js?v=10.0.33';
+import { createK2DEngine } from './engine.js?v=10.0.34';
 import { clamp } from './head3d_k2d.js?v=10.0.22';
 
 export class K2DStagePlayer {
@@ -117,6 +117,34 @@ export class K2DStagePlayer {
     const u = (lay.left + ex * lay.scale) / Math.max(1, this._cssW);
     const v = (lay.top + ey * lay.scale) / Math.max(1, this._cssH);
     return [u, v, this._cssW, this._cssH];
+  }
+
+  getJointScreenRects() {
+    if (this._disposed) return null;
+    const tel = this.k2d.getTelemetry();
+    const jp = tel && tel.jointModelPts;
+    if (!jp) return null;
+    const lay = this.layout();
+    const toScr = (mx, my) => [lay.left + mx * lay.scale, lay.top + my * lay.scale];
+    const clampRect = (cx, cy, halfW, halfH) => {
+      const w = Math.min(this._cssW, Math.max(64, Math.round(halfW * 2)));
+      const h = Math.min(this._cssH, Math.max(64, Math.round(halfH * 2)));
+      const x = Math.max(0, Math.min(this._cssW - w, Math.round(cx - w * 0.5)));
+      const y = Math.max(0, Math.min(this._cssH - h, Math.round(cy - h * 0.5)));
+      return { x, y, w, h };
+    };
+    const [ex, ey] = toScr(jp.eyeCenter[0], jp.eyeCenter[1]);
+    const rScr = jp.r0 * lay.scale;
+    const face = clampRect(ex, ey + rScr * 0.08, rScr * 1.65, rScr * 1.65);
+    const [nx, ny] = toScr(jp.hx, jp.chinY + jp.r0 * 0.55);
+    const neckShoulder = clampRect(nx, ny, rScr * 2.1, rScr * 1.85);
+    const wrists = (jp.arms || []).map((a) => {
+      const wx = a.el[0] * 0.35 + a.tip[0] * 0.65;
+      const wy = a.el[1] * 0.35 + a.tip[1] * 0.65;
+      const [sx, sy] = toScr(wx, wy);
+      return Object.assign({ side: a.side }, clampRect(sx, sy, rScr * 1.35, rScr * 1.55));
+    });
+    return { cssW: this._cssW, cssH: this._cssH, face, neckShoulder, wrists };
   }
 
   setRelightMaps(normSource, depthSource) {

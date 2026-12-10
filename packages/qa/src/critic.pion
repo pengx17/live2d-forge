@@ -504,10 +504,9 @@ pub fn audit_live_rig(
   let imgs = [orig_vs_rest, dynamic_stress, mouth_prog]
   let prompt = "You are an unforgiving AAA Live2D Art Director & QA Lead inspecting character `" + char_id +
   "` BEFORE release. Do NOT run any shell commands or tools — inspect the 3 attached audit sheets directly and return ONLY strict JSON matching the schema.\n" +
-  "1. orig_vs_rest: Left=Original Artwork, Right=Live WebGPU Rest Render.\n" +
-  "2. dynamic_stress: 6 panels under motion (Rest, Turn L/R, Fast Whip, Upper Crop, Lower Seam Crop).\n" +
-  "3. mouth_progression: 6 tight 1:1 face crops across speech onset [0.00, 0.14, 0.28, 0.48, 0.78, Smile].\n" +
-  "Flag double-mouth ghosting, foreign garment color bleed, cape notches, detached sleeves, neck spikes, blurry eyelashes, or chin boxes.\n" +
+  "1. orig_vs_rest: Original Artwork (when available) + Live WebGPU Rest + 4 Relight Moods (Golden, Candle, Moon, Lantern). Check silhouette fidelity, phantom hair protruding outside sleeves/torso, white halos, Moonlight/Lantern face-vs-neck tonal mismatch, and whether the top UI bar wraps/overlaps the character's head.\n" +
+  "2. dynamic_stress: Top row = Rest, Extreme Yaw L, Extreme Yaw R, Fast Whip Peak; Bottom row = Pitch Up, Pitch Down, 1:1 Auto-Cropped Neck/Shoulder/Hair Seam (Yaw L vs R), 1:1 Auto-Cropped Wrists/Cuffs/Accessories (Yaw L vs R). Aggressively flag floating/detached wrist bracelets or rings, static outer sleeves separating from swinging forearms/hands, duplicate front/back hair braid ghosting, arm-through-torso clipping, or neck gaps.\n" +
+  "3. mouth_progression: Tight 1:1 face crops covering Half-Blink, Full-Blink, Mouth [0.15, 0.35, 0.70, 1.00], Yaw+OpenMouth, and 4-Direction Lantern Eye Gaze. Aggressively flag blink/lash glitches, stalled mouth progression (e.g. 0.35/0.70/1.00 barely opening wider), double-mouth ghosting, or eyes failing to follow the lantern.\n" +
   "Set pass=true ONLY if overall_score >= 7.5, every sub-score >= 7, and ZERO blocker/major defects exist."
   let res = match run_vlm(world, provider, prompt, imgs, rig_audit_schema_str(), effort) {
     Ok(v) => v

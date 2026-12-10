@@ -112,6 +112,7 @@ struct GbufUniforms {
   sel2: vec4f,
   rect: vec4f,
   rotAlpha: vec4f,
+  faceCenter: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> u: GbufUniforms;
@@ -178,12 +179,14 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   // Face uses live analytical 3D ellipsoid normal + depth so static hair curls/earrings in the
   // flattened NB3 map NEVER stamp ghost imprints onto moving cheeks or jawline.
   if (matType > 2.5) {
-    let fx = clamp((in.uv.x - 0.5) * 1.85, -0.92, 0.92);
-    let fy = clamp((0.65 - in.uv.y) * 0.95, -0.36, 0.56);
-    let fz = sqrt(max(0.18, 1.0 - fx * fx * 0.70 - fy * fy * 0.45));
+    let fcx = select(0.50, u.faceCenter.x, u.faceCenter.x > 0.05);
+    let fcy = select(0.65, u.faceCenter.y, u.faceCenter.y > 0.05);
+    let fx = clamp((in.uv.x - fcx) * 1.80, -0.90, 0.90);
+    let fy = clamp((fcy - in.uv.y) * 0.80 + 0.08, -0.32, 0.50);
+    let fz = sqrt(max(0.18, 1.0 - fx * fx * 0.68 - fy * fy * 0.42));
     let nSphere = normalize(vec3f(fx, fy, fz));
-    n = normalize(mix(n, nSphere, 0.94));
-    ds = 0.72 + 0.16 * fz;
+    n = normalize(mix(n, nSphere, 0.78));
+    ds = mix(max(dm.r, 0.35), 0.66 + 0.10 * fz, 0.50);
   }
   let yaw = u.rotAlpha.x;
   let pitch = u.rotAlpha.y;
@@ -301,9 +304,9 @@ fn toSrgb(c: vec3f) -> vec3f {
 
 fn filmicShoulderLin(c: vec3f) -> vec3f {
   let x = max(c, vec3f(0.0));
-  let excess = max(x - vec3f(0.68), vec3f(0.0));
-  let comp = vec3f(0.68) + excess / (vec3f(1.0) + excess * 2.4);
-  return clamp(select(x, comp, x > vec3f(0.68)), vec3f(0.0), vec3f(1.0));
+  let excess = max(x - vec3f(0.58), vec3f(0.0));
+  let comp = vec3f(0.58) + excess / (vec3f(1.0) + excess * 2.8);
+  return clamp(select(x, comp, x > vec3f(0.58)), vec3f(0.0), vec3f(1.0));
 }
 
 fn decodeNorm(gn: vec4f) -> vec3f {
@@ -557,7 +560,7 @@ fn fs_post(in: POut) -> @location(0) vec4f {
           aoOcc += smoothstep(0.048, 0.145, dz) * smoothstep(0.30, 0.16, dz);
         }
       }
-      let aoScale = (1.0 - eyeLayer * 0.90) * (1.0 - faceLayer * 0.65) * solidAlpha;
+      let aoScale = (1.0 - eyeLayer * 0.90) * (1.0 - faceLayer * 0.25) * solidAlpha;
       ao = 1.0 - clamp((aoOcc * 0.125) * r.skyAmb.w * aoScale, 0.0, 0.30);
     }
 
@@ -582,7 +585,7 @@ fn fs_post(in: POut) -> @location(0) vec4f {
     var selfShad = 1.0;
     if (hasMaps && r.keyDir.w > 0.01) {
       let rawShad = marchSelfShadow(uv, D, L_key, aspect);
-      let shadGain = r.keyDir.w * mix(mix(0.88, 0.50, skinMask), 0.22, faceLayer) * solidAlpha;
+      let shadGain = r.keyDir.w * mix(mix(0.88, 0.44, skinMask), 0.38, faceLayer) * solidAlpha;
       selfShad = mix(1.0, rawShad, shadGain);
     }
 
@@ -602,8 +605,8 @@ fn fs_post(in: POut) -> @location(0) vec4f {
     diff = mix(diff, eyeDiff, eyeLayer);
 
     let termVal = ndotl * mix(0.65, 1.0, selfShad);
-    let sssBand = exp(-pow((termVal - 0.06) / 0.24, 2.0)) * skinMask * (1.0 - eyeLayer) * lineProtect * solidAlpha;
-    let sssHue = select(vec3f(0.30, 0.065, 0.015), vec3f(0.20, 0.08, 0.09), bgMode >= 2.5);
+    let sssBand = exp(-pow((termVal - 0.14) / 0.34, 2.0)) * skinMask * (1.0 - eyeLayer) * lineProtect * solidAlpha * 0.80;
+    let sssHue = select(vec3f(0.30, 0.065, 0.015), vec3f(0.18, 0.095, 0.085), bgMode >= 2.5);
     let sssLin = sssHue * sssBand * r.gndAmb.w * keyAtt;
 
     var totalIrrad = ambLin + r.keyCol.rgb * (diff * keyAtt) + sssLin;
@@ -618,7 +621,7 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       let lAtt = r.lanternPos.w / (1.0 + d2 * r.lanternCol.w);
       var lShad = 1.0;
       if (hasMaps) {
-        lShad = mix(1.0, marchSelfShadow(uv, D, Ll, aspect), 0.65 * mix(mix(0.88, 0.50, skinMask), 0.22, faceLayer) * solidAlpha);
+        lShad = mix(1.0, marchSelfShadow(uv, D, Ll, aspect), 0.65 * mix(mix(0.88, 0.44, skinMask), 0.38, faceLayer) * solidAlpha);
       }
       let lNdotL = dot(N_use, Ll);
       let lCloth = smoothstep(-0.20, 0.54, lNdotL) * mix(0.28, 1.0, lShad);
@@ -795,7 +798,7 @@ export async function createWebGPURenderer(canvas) {
 
   const gbufGroup0Layout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 80 } },
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 96 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -939,7 +942,7 @@ export async function createWebGPURenderer(canvas) {
     gbufBG0 = device.createBindGroup({
       layout: gbufGroup0Layout,
       entries: [
-        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 80 } },
+        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 96 } },
         { binding: 1, resource: linearSampler },
         { binding: 2, resource: maskView },
         { binding: 3, resource: (relightNormTex || dummyNormTex).createView() },
@@ -1047,7 +1050,7 @@ export async function createWebGPURenderer(canvas) {
     maskBG0 = device.createBindGroup({
       layout: group0Layout,
       entries: [
-        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 80 } },
+        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 96 } },
         { binding: 1, resource: linearSampler },
         { binding: 2, resource: maskView },
       ],
@@ -1448,7 +1451,9 @@ export async function createWebGPURenderer(canvas) {
     s[off + 4] = sel1[0]; s[off + 5] = sel1[1]; s[off + 6] = sel1[2]; s[off + 7] = sel1[3];
     s[off + 8] = sel2[0]; s[off + 9] = sel2[1]; s[off + 10] = sel2[2]; s[off + 11] = sel2[3];
     s[off + 12] = rect4[0]; s[off + 13] = rect4[1]; s[off + 14] = rect4[2]; s[off + 15] = rect4[3];
+    const fc = opts.faceCenter;
     s[off + 16] = rot3[0]; s[off + 17] = rot3[1]; s[off + 18] = rot3[2]; s[off + 19] = invFace + matType * 2;
+    s[off + 20] = fc ? fc[0] : 0; s[off + 21] = fc ? fc[1] : 0; s[off + 22] = 0; s[off + 23] = 0;
     const uOff = drawCount * UNIFORM_STRIDE;
     drawCount++;
     activePass.setBindGroup(0, gbufBG0, [uOff]);

@@ -33,7 +33,8 @@ Usage:
   node scripts/site.mjs serve [port] [--dir pages_dist|stage]
   node scripts/site.mjs deploy [--project <name>] [--branch <name>] [--dry-run] [--root <dir>]
   node scripts/site.mjs status [--chars <id...>] [--root <dir>]
-  node scripts/site.mjs qa [--chars <id...>] [--root <dir>]`);
+  node scripts/site.mjs qa [--chars <id...>] [--root <dir>]
+  node scripts/site.mjs release-gate --char <id> [--orig <png>] [--out-dir <dir>] [--vlm codex|gemini|auto|off] [--root <dir>]`);
 }
 
 function sha256File(p) {
@@ -214,7 +215,127 @@ async function cmdQa(root, chars) {
   }
 }
 
-function cmdDeploy(root, project, branch, dryRun) {
+async function smokeCheckLive(root, baseUrl) {
+  const manPath = path.join(root, "stage", "manifest.json");
+  const entries = JSON.parse(fs.readFileSync(manPath, "utf8"));
+  const urls = ["/stage/manifest.json"];
+  for (const e of entries) {
+    if (e.k2d) urls.push(`/stage/${stripRel(e.k2d)}`);
+    if (e.p2lrt) urls.push(`/stage/${stripRel(e.p2lrt)}`);
+  }
+  const mapDir = path.join(root, "stage", "relight_maps");
+  if (fs.existsSync(mapDir)) {
+    for (const f of fs.readdirSync(mapDir).sort()) {
+      if (f.endsWith(".webp")) urls.push(`/stage/relight_maps/${f}`);
+    }
+  }
+  const failures = [];
+  for (const rel of urls) {
+    const fullUrl = `${baseUrl}${rel}`;
+    try {
+      const resp = await fetch(fullUrl, { method: "HEAD" });
+      const ct = (resp.headers.get("content-type") || "").toLowerCase();
+      if (resp.status !== 200 || ct.includes("text/html")) {
+        failures.push(`${rel} -> HTTP ${resp.status} (${ct || "no-ct"})`);
+      }
+    } catch (err) {
+      failures.push(`${rel} -> ${err.message}`);
+    }
+  }
+  if (failures.length) {
+    console.error(`[deploy-smoke] FAIL (${failures.length}/${urls.length} failed on ${baseUrl}):`);
+    for (const f of failures) console.error(`  - ${f}`);
+    return 1;
+  }
+  console.log(`[deploy-smoke] PASS (${urls.length}/${urls.length} live assets HTTP 200 non-HTML on ${baseUrl})`);
+  return 0;
+}
+
+async function cmdReleaseGate(root, chars, opts) {
+  const targets = chars.length ? chars : ["r1999_malachite_nb3"];
+  const outDir = opts.outDir || `/tmp/release_gate_${targets[0]}`;
+  const vlmProv = opts.vlm || "codex";
+  const cliBin = path.resolve(root, "live2d-forge");
+  fs.mkdirSync(outDir, { recursive: true });
+  const failedStages = [];
+
+  if (cmdSync(root, false) !== 0) failedStages.push("site-sync");
+
+  if (fs.existsSync(cliBin)) {
+    for (const cid of targets) {
+      const psdPath = path.join(root, "psd", `${cid}.psd`);
+      if (!fs.existsSync(psdPath)) continue;
+      const vArgs = ["verify", psdPath, "--vlm", "off"];
+      if (opts.orig && fs.existsSync(opts.orig)) vArgs.push("--orig", opts.orig);
+      const rcV = await runChildAsync(cliBin, vArgs);
+      if (rcV !== 0) failedStages.push(`verify-28:${cid}`);
+    }
+  }
+
+  const distRoot = path.join(root, "pages_dist");
+  const srv = await startStaticServer(distRoot, 0);
+  const port = srv.address().port;
+  try {
+    const p2lChars = targets.filter((c) => fs.existsSync(path.join(root, "stage", `${c}.rig_manifest.json`)));
+    if (p2lChars.length) {
+      const rc1 = await runChildAsync(
+        process.execPath,
+        [path.join(root, "scripts", "capture_qa.mjs"), "physics", "--url", `http://127.0.0.1:${port}/stage`, "--chars", ...p2lChars],
+      );
+      if (rc1 !== 0) failedStages.push("physics-laws");
+    }
+
+    const k2dChars = targets.filter((c) => fs.existsSync(path.join(root, "stage", `${c}.k2d`)));
+    if (k2dChars.length) {
+      const rc2 = await runChildAsync(
+        process.execPath,
+        [path.join(root, "scripts", "capture_qa.mjs"), "k2d-live", "--url", `http://127.0.0.1:${port}/stage`, "--chars", ...k2dChars, "--out-json", path.join(outDir, "k2d_live.json")],
+      );
+      if (rc2 !== 0) failedStages.push("k2d-live(Laws8-12)");
+
+      const sArgs = [path.join(root, "scripts", "capture_qa.mjs"), "release-sheet", "--url", `http://127.0.0.1:${port}/stage`, "--out-dir", outDir, "--chars", ...k2dChars];
+      if (opts.orig && fs.existsSync(opts.orig)) sArgs.push("--orig", opts.orig);
+      const rc3 = await runChildAsync(process.execPath, sArgs);
+      if (rc3 !== 0) failedStages.push("release-sheet");
+    }
+
+    const rc4 = await runChildAsync(
+      process.execPath,
+      [path.join(root, "scripts", "capture_qa.mjs"), "en-audit", "--url", `http://127.0.0.1:${port}`],
+    );
+    if (rc4 !== 0) failedStages.push("en-audit");
+  } finally {
+    srv.close();
+  }
+
+  if (vlmProv !== "off" && fs.existsSync(cliBin)) {
+    for (const cid of targets) {
+      const s1 = path.join(outDir, `${cid}_orig_vs_rest.png`);
+      const s2 = path.join(outDir, `${cid}_dynamic_stress.png`);
+      const s3 = path.join(outDir, `${cid}_mouth_blink.png`);
+      if (!fs.existsSync(s1) || !fs.existsSync(s2) || !fs.existsSync(s3)) {
+        failedStages.push(`vlm-rig-missing-sheets:${cid}`);
+        continue;
+      }
+      const outJ = path.join(outDir, `${cid}_vlm_rig.json`);
+      const rcVlm = await runChildAsync(cliBin, [
+        "verify", "--vlm-rig", s1, "--dynamic", s2, "--mouth", s3,
+        "--char-id", cid, "--vlm-provider", vlmProv, "--out-json", outJ,
+      ]);
+      if (rcVlm !== 0) failedStages.push(`vlm-rig(${vlmProv}):${cid}`);
+    }
+  }
+
+  if (failedStages.length) {
+    console.error(`[release-gate] BLOCKED — failed stage(s): ${failedStages.join(", ")}`);
+    console.error(`[release-gate] Audit sheets & logs saved in: ${outDir}`);
+    return 1;
+  }
+  console.log(`[release-gate] ALL GREEN (${targets.join(", ")}) — sheets in ${outDir}`);
+  return 0;
+}
+
+async function cmdDeploy(root, project, branch, dryRun) {
   if (cmdSync(root, false) !== 0) return 1;
   const pagesDir = path.join(root, "pages_dist");
   if (!fs.existsSync(path.join(pagesDir, "index.html")) || !fs.existsSync(path.join(pagesDir, "stage", "manifest.json"))) {
@@ -225,8 +346,10 @@ function cmdDeploy(root, project, branch, dryRun) {
     console.log(`[site-deploy] dry-run OK: ${pagesDir} validated for ${project} (${branch})`);
     return 0;
   }
-  const r = spawnSync("npx", ["wrangler", "pages", "deploy", pagesDir, "--project-name", project, "--branch", branch], { stdio: "inherit" });
-  return r.status ?? 1;
+  const r = spawnSync("npx", ["-y", "wrangler", "pages", "deploy", pagesDir, "--project-name", project, "--branch", branch, "--commit-dirty=true"], { stdio: "inherit" });
+  if ((r.status ?? 1) !== 0) return r.status ?? 1;
+  const liveBase = branch === "main" ? `https://${project}.pages.dev` : `https://${branch}.${project}.pages.dev`;
+  return await smokeCheckLive(root, liveBase);
 }
 
 async function main() {
@@ -241,6 +364,9 @@ async function main() {
   let project = "live2d-workflow";
   let branch = "main";
   let dryRun = false;
+  let orig = "";
+  let outDir = "";
+  let vlm = "codex";
   const chars = [];
 
   for (let i = 1; i < args.length; i++) {
@@ -251,6 +377,10 @@ async function main() {
     else if (a === "--project" && args[i + 1]) project = args[++i];
     else if (a === "--branch" && args[i + 1]) branch = args[++i];
     else if (a === "--dry-run") dryRun = true;
+    else if (a === "--orig" && args[i + 1]) orig = args[++i];
+    else if (a === "--out-dir" && args[i + 1]) outDir = args[++i];
+    else if (a === "--vlm" && args[i + 1]) vlm = args[++i];
+    else if (a === "--char" && args[i + 1]) chars.push(args[++i]);
     else if (a === "--chars") {
       while (args[i + 1] && !args[i + 1].startsWith("-")) chars.push(args[++i]);
     } else if (cmd === "serve" && /^\d+$/.test(a)) {
@@ -262,8 +392,9 @@ async function main() {
 
   if (cmd === "sync") process.exit(cmdSync(root, checkOnly));
   if (cmd === "status") process.exit(cmdStatus(root, chars));
-  if (cmd === "deploy") process.exit(cmdDeploy(root, project, branch, dryRun));
+  if (cmd === "deploy") process.exit(await cmdDeploy(root, project, branch, dryRun));
   if (cmd === "qa") process.exit(await cmdQa(root, chars));
+  if (cmd === "release-gate") process.exit(await cmdReleaseGate(root, chars, { orig, outDir, vlm }));
   if (cmd === "serve") {
     const targetDir = path.resolve(root, dir);
     const srv = await startStaticServer(targetDir, port);

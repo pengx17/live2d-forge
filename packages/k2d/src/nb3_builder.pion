@@ -1192,7 +1192,7 @@ pub fn build_k2d_nb3_inner(
   )
 
   let fa = cv::Mask::from_alpha_gt(face_up, 24)
-  let (_, y0_raw, _, y1_f_ex) = match fa.bbox() {
+  let (fx0_raw, y0_raw, fx1_raw, y1_f_ex) = match fa.bbox() {
     Some(b) => b
     None => return Err("empty face_complete in " + psd_path)
   }
@@ -1693,8 +1693,12 @@ pub fn build_k2d_nb3_inner(
   }
   let (brx, bry) = mask_centroid(cv::Mask::from_alpha_gt(brow_r_up, 24))
   let (blx, bly) = mask_centroid(cv::Mask::from_alpha_gt(brow_l_up, 24))
-  let (nx_raw, _) = mask_centroid(cv::Mask::from_alpha_gt(nose_up, 24))
+  let (nx_raw, ny_raw) = mask_centroid(cv::Mask::from_alpha_gt(nose_up, 24))
   let nose_ax = round2(nx_raw)
+  let face_w_u = if fx1_raw - fx0_raw > 1 { (fx1_raw - fx0_raw).to_double() } else { 1.0 }
+  let face_h_u = if y1_f_ex - y0_raw > 1 { (y1_f_ex - y0_raw).to_double() } else { 1.0 }
+  let face_uv_cx = clamp_d((0.5 * (eye_r.iris_x + eye_l.iris_x) - fx0_raw.to_double()) / face_w_u, 0.25, 0.75)
+  let face_uv_cy = clamp_d((0.5 * (eye_mid_y + ny_raw) - y0_raw.to_double()) / face_h_u, 0.35, 0.80)
 
   let clip_anchors : Array[(Double, Double)] = []
   oi = 0
@@ -1745,6 +1749,24 @@ pub fn build_k2d_nb3_inner(
       None => ()
     }
     bi = bi + 1
+  }
+  let front_dedup = cv::erode_ellipse(cv::Mask::from_alpha_gt(front_occ, 180), 3, 3)
+  let dedup_y0 = { let v = (y1_f.to_double() + 0.14 * face_h).to_int(); if v < 0 { 0 } else if v > h { h } else { v } }
+  let mut dy_d = dedup_y0
+  while dy_d < h {
+    let row = dy_d * w
+    let mut dx_d = 0
+    while dx_d < w {
+      if front_dedup.data[row + dx_d] != b'\x00' {
+        let sp = (row + dx_d) * 4
+        back_merged.data[sp] = b'\x00'
+        back_merged.data[sp + 1] = b'\x00'
+        back_merged.data[sp + 2] = b'\x00'
+        back_merged.data[sp + 3] = b'\x00'
+      }
+      dx_d = dx_d + 1
+    }
+    dy_d = dy_d + 1
   }
   let back_under = back_merged.clone()
   let crown_den = if 0.34 * face_h > 1.0 { 0.34 * face_h } else { 1.0 }
@@ -1826,7 +1848,7 @@ pub fn build_k2d_nb3_inner(
   while oi < order.length() {
     let nm = order[oi]
     let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
-    if cat == "topwear" || cat == "sleeves_outer" || cat == "waist_belt" {
+    if cat == "topwear" || cat == "waist_belt" {
       if oi < first_tw_idx { first_tw_idx = oi }
       match raw_layers.get(nm) {
         Some(im) => {
@@ -1851,6 +1873,8 @@ pub fn build_k2d_nb3_inner(
   let torso_dil = cv::dilate_ellipse(tw_union_m.or_mask(bw_union_m), 25, 25)
 
   let arm_side_of : Map[String, Int] = Map::new()
+  let coupled_sleeve_side : Map[String, Int] = Map::new()
+  let arm_acc_side : Map[String, Int] = Map::new()
   let arm_union_r = cv::Mask::new(w, h)
   let arm_union_l = cv::Mask::new(w, h)
   let arm_behind_r = cv::Mask::new(w, h)
@@ -1912,6 +1936,65 @@ pub fn build_k2d_nb3_inner(
     oi = oi + 1
   }
 
+  let arm_r_dil = cv::dilate_ellipse(arm_union_r, 11, 11)
+  let arm_l_dil = cv::dilate_ellipse(arm_union_l, 11, 11)
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    let grp = group_of.get(nm).unwrap_or("")
+    if nb3_category(grp, nm) == "sleeves_outer" {
+      match raw_layers.get(nm) {
+        Some(im) => {
+          let sm = cv::Mask::from_alpha_gt(im, 24)
+          match sm.bbox() {
+            Some((sx0, _, sx1, _)) => {
+              let straddles = sx0.to_double() < hx_raw - 0.25 * r0_raw && sx1.to_double() > hx_raw + 0.25 * r0_raw
+              if !straddles {
+                let (scx, _) = mask_centroid(sm)
+                let side_sgn = if scx < hx_raw { -1 } else { 1 }
+                let target_dil = if side_sgn < 0 { arm_r_dil } else { arm_l_dil }
+                let mut ov = 0
+                let mut q = 0
+                while q < n_px {
+                  if sm.data[q] != b'\x00' && target_dil.data[q] != b'\x00' { ov = ov + 1 }
+                  q = q + 1
+                }
+                if ov >= 60 {
+                  coupled_sleeve_side.set(nm, side_sgn)
+                  let behind = oi < first_tw_idx
+                  q = 0
+                  while q < n_px {
+                    if sm.data[q] != b'\x00' {
+                      if side_sgn < 0 {
+                        arm_union_r.data[q] = b'\x01'
+                        if behind { arm_behind_r.data[q] = b'\x01' }
+                      } else {
+                        arm_union_l.data[q] = b'\x01'
+                        if behind { arm_behind_l.data[q] = b'\x01' }
+                      }
+                    }
+                    q = q + 1
+                  }
+                  if side_sgn < 0 { arm_r_cnt = arm_r_cnt + 1; long_arm_r = true }
+                  else { arm_l_cnt = arm_l_cnt + 1; long_arm_l = true }
+                } else {
+                  let mut q2 = 0
+                  while q2 < n_px { if sm.data[q2] != b'\x00' { tw_union_m.data[q2] = b'\x01' }; q2 = q2 + 1 }
+                }
+              } else {
+                let mut q2 = 0
+                while q2 < n_px { if sm.data[q2] != b'\x00' { tw_union_m.data[q2] = b'\x01' }; q2 = q2 + 1 }
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+    }
+    oi = oi + 1
+  }
+
   let limbs_arms : Array[json::Json] = []
   let mut arm_r_rigged = false
   let mut arm_l_rigged = false
@@ -1964,12 +2047,40 @@ pub fn build_k2d_nb3_inner(
   }
   let mut has_lower_limb = false
   let mut emitted_chest_acc = false
+  let arm_r_full_dil = cv::dilate_ellipse(arm_union_r, 9, 9)
+  let arm_l_full_dil = cv::dilate_ellipse(arm_union_l, 9, 9)
   let chest_acc_names : Array[String] = []
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
     if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "accessories" && !is_earring_acc.get(nm).unwrap_or(false) {
-      chest_acc_names.push(nm)
+      let mut bound_side = 0
+      match raw_layers.get(nm) {
+        Some(aim) => {
+          let am = cv::Mask::from_alpha_gt(aim, 24)
+          let acnt = am.count()
+          if acnt > 0 {
+            let mut ov_r = 0
+            let mut ov_l = 0
+            let mut q = 0
+            while q < n_px {
+              if am.data[q] != b'\x00' {
+                if arm_r_rigged && arm_r_full_dil.data[q] != b'\x00' { ov_r = ov_r + 1 }
+                if arm_l_rigged && arm_l_full_dil.data[q] != b'\x00' { ov_l = ov_l + 1 }
+              }
+              q = q + 1
+            }
+            if ov_r * 100 >= acnt * 35 && ov_r >= ov_l { bound_side = -1 }
+            else if ov_l * 100 >= acnt * 35 && ov_l > ov_r { bound_side = 1 }
+          }
+        }
+        None => ()
+      }
+      if bound_side != 0 {
+        arm_acc_side.set(nm, bound_side)
+      } else {
+        chest_acc_names.push(nm)
+      }
     }
     oi = oi + 1
   }
@@ -2016,8 +2127,17 @@ pub fn build_k2d_nb3_inner(
           }
         } else if cat == "topwear" {
           let _ = emit_layer_ex(world, st, nm, "上半身", im, 1.0, false, 0, false, has_bust_cups)
-        } else if cat == "sleeves_outer" || cat == "waist_belt" {
+        } else if cat == "sleeves_outer" {
+          let sl_side = coupled_sleeve_side.get(nm).unwrap_or(0)
+          let rigged = (sl_side < 0 && arm_r_rigged) || (sl_side > 0 && arm_l_rigged)
+          let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, if rigged { sl_side } else { 0 }, false)
+        } else if cat == "waist_belt" {
           let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, 0, false)
+        } else if cat == "accessories" {
+          match arm_acc_side.get(nm) {
+            Some(a_side) => { let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, a_side, false) }
+            None => ()
+          }
         }
       }
       None => ()
@@ -2422,6 +2542,7 @@ pub fn build_k2d_nb3_inner(
     ("name", json::Json::str(char_name)),
     ("pipeline", json::Json::str("nb3")),
     ("faceInk", json::Json::arr([json::Json::float(round4(ink_r)), json::Json::float(round4(ink_g)), json::Json::float(round4(ink_b))])),
+    ("faceCenterUV", json::Json::arr([json::Json::float(round4(face_uv_cx)), json::Json::float(round4(face_uv_cy))])),
     ("size", json::Json::arr([json::Json::int(w.to_int64()), json::Json::int(h.to_int64())])),
     ("yMax", json::Json::int(h.to_int64())),
     ("waistY", json::Json::int(waist_y.to_int64())),

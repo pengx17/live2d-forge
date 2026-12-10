@@ -41,15 +41,23 @@
 
   header.topbar {
     position: absolute; top: max(12px, env(safe-area-inset-top)); left: 14px; right: 14px; z-index: 10;
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; pointer-events: none;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; pointer-events: none;
   }
   .pill-group {
-    pointer-events: auto; display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+    pointer-events: auto; display: flex; align-items: center; gap: 5px; flex-wrap: nowrap;
     background: rgba(16, 14, 20, 0.78); border: 1px solid var(--border); border-radius: 12px;
     padding: 5px 8px;
     backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
     box-shadow: 0 8px 24px rgba(0,0,0,0.32);
   }
+  #char-tabs {
+    flex: 1 1 auto; min-width: 0;
+    flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start;
+    touch-action: pan-x; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  }
+  #char-tabs::-webkit-scrollbar { display: none; }
+  #char-tabs button.btn { flex: 0 0 auto; white-space: nowrap; }
+  header.topbar > .pill-group:last-child { flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap; }
   button.btn, select.sel {
     background: rgba(255,255,255,0.06); color: #f3ece4;
     border: 1px solid rgba(255,255,255,0.12); border-radius: 8px;

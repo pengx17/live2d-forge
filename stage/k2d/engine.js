@@ -1954,6 +1954,19 @@ export async function createK2DEngine(canvas, opts = {}) {
       const hRoll = clamp(pose.sinR || 0, -0.4, 0.4) * 0.65;
       const headRot = [hYaw, hPitch, hRoll];
       const bodyRot = [hYaw * 0.18, hPitch * 0.12, hRoll * 0.15];
+      const faceCenterUV = (() => {
+        if (Array.isArray(model.faceCenterUV) && model.faceCenterUV.length >= 2) return model.faceCenterUV;
+        const fL = byName['輪郭ベース'];
+        if (!fL || fL.w <= 1 || fL.h <= 1) return [0.5, 0.65];
+        const eyeCx = 0.5 * (eyes.R.cx + eyes.L.cx);
+        const eyeCy = 0.5 * (eyes.R.cy + eyes.L.cy);
+        const noseL = byName['鼻'];
+        const noseCy = noseL ? (noseL.y + noseL.h * 0.5) : (eyeCy + R0 * 0.35);
+        return [
+          clamp((eyeCx - fL.x) / fL.w, 0.25, 0.75),
+          clamp((0.5 * (eyeCy + noseCy) - fL.y) / fL.h, 0.35, 0.80),
+        ];
+      })();
       for (const d of draws) {
         if (!d.p) continue;
         const p = d.p, L = p.L;
@@ -1976,6 +1989,7 @@ export async function createK2DEngine(canvas, opts = {}) {
             sel2: p.sel2,
             excludeFace: L.path === '頭/耳飾',
             matType,
+            faceCenter: isFaceBase ? faceCenterUV : null,
           },
         );
       }
@@ -2394,6 +2408,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         if (Lp === '上半身') minTopIdx = Math.min(minTopIdx, i);
       }
       const armSandwich = [];
+      const armBboxBySide = {};
       for (let i = 0; i < LAYERS.length; i++) {
         const L = LAYERS[i];
         if (L.path === '上半身/腕' && typeof L.limbSide === 'number') {
@@ -2401,8 +2416,63 @@ export async function createK2DEngine(canvas, opts = {}) {
           if (arm && !arm.handAnchored && maxSkirtIdx >= 0 && minTopIdx < 1e9 && i > maxSkirtIdx && i < minTopIdx) {
             armSandwich.push({ name: L.name, idx: i, maxSkirtIdx, minTopIdx });
           }
+          const b = armBboxBySide[L.limbSide] || [1e9, 1e9, -1e9, -1e9];
+          b[0] = Math.min(b[0], L.x);
+          b[1] = Math.min(b[1], L.y);
+          b[2] = Math.max(b[2], L.x + L.w);
+          b[3] = Math.max(b[3], L.y + L.h);
+          armBboxBySide[L.limbSide] = b;
         }
       }
+      const armCouplingViolations = [];
+      for (const a of limbs.arms) {
+        const ab = armBboxBySide[a.side];
+        if (!ab) continue;
+        const aArea = Math.max(1, (ab[2] - ab[0]) * (ab[3] - ab[1]));
+        for (let i = 0; i < LAYERS.length; i++) {
+          const L = LAYERS[i];
+          if (L.hidden || L.path !== '上半身' || typeof L.limbSide === 'number' || L.name === '首' || L.bustTarget) continue;
+          const straddlesCenter = L.x < HX - R0 * 0.25 && (L.x + L.w) > HX + R0 * 0.25;
+          if (straddlesCenter) continue;
+          const moveY = (a.handAnchored || a.sleeveExitS >= 0.40)
+            ? (a.elY + 0.35 * Math.max(80, a.tipY - a.elY))
+            : Math.max(a.elY, a.pivY || a.shY);
+          if ((L.y + L.h) <= moveY + 24) continue;
+          const ox0 = Math.max(L.x, ab[0]), oy0 = Math.max(L.y, ab[1]);
+          const ox1 = Math.min(L.x + L.w, ab[2]), oy1 = Math.min(L.y + L.h, ab[3]);
+          if (ox1 <= ox0 || oy1 <= oy0) continue;
+          const ovArea = (ox1 - ox0) * (oy1 - oy0);
+          const lArea = Math.max(1, L.w * L.h);
+          const selfRatio = ovArea / lArea;
+          const armRatio = ovArea / aArea;
+          const isSleeve = L.name.toLowerCase().includes('sleeve');
+          if (selfRatio >= 0.35 || isSleeve || armRatio >= 0.20) {
+            armCouplingViolations.push({
+              name: L.name,
+              side: a.side,
+              reason: selfRatio >= 0.35 ? 'arm_accessory_unrigged' : 'sleeve_unrigged_over_arm',
+              overlapSelf: +selfRatio.toFixed(3),
+              overlapArm: +armRatio.toFixed(3),
+            });
+          }
+        }
+      }
+      const faceL = byName['輪郭ベース'];
+      const jointModelPts = {
+        size: [model.size[0], model.size[1]],
+        hx: +HX.toFixed(1),
+        r0: +R0.toFixed(1),
+        eyeCenter: [+(0.5 * (eyes.R.cx + eyes.L.cx)).toFixed(1), +(0.5 * (eyes.R.cy + eyes.L.cy)).toFixed(1)],
+        chinY: +CHIN_Y.toFixed(1),
+        faceBox: faceL ? [faceL.x, faceL.y, faceL.w, faceL.h] : null,
+        arms: limbs.arms.map((a) => ({
+          side: a.side,
+          sh: [+a.shX.toFixed(1), +a.shY.toFixed(1)],
+          el: [+a.elX.toFixed(1), +a.elY.toFixed(1)],
+          tip: [+a.tipX.toFixed(1), +a.tipY.toFixed(1)],
+          box: armBboxBySide[a.side] || null,
+        })),
+      };
       return Object.assign(phys.getTelemetry(), {
         model: modelName,
         expr: exprName,
@@ -2416,6 +2486,8 @@ export async function createK2DEngine(canvas, opts = {}) {
           theta2: +a.theta2.toFixed(4),
         })),
         armSandwich,
+        armCouplingViolations,
+        jointModelPts,
         glossDraws: lastGlossDraws,
         layers: parts.length,
         armCount: limbs.arms.length,
