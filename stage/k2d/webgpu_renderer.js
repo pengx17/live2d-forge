@@ -241,9 +241,9 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   if (matType > 2.5) {
     let fcx = select(0.50, u.faceCenter.x, u.faceCenter.x > 0.05);
     let fcy = select(0.65, u.faceCenter.y, u.faceCenter.y > 0.05);
-    let fx = clamp((in.uv.x - fcx) * 1.12, -0.56, 0.56);
-    let fy = clamp((fcy - in.uv.y) * 0.48 + 0.06, -0.10, 0.36);
-    let fz = sqrt(max(0.48, 1.0 - fx * fx * 0.50 - fy * fy * 0.34));
+    let fx = clamp((in.uv.x - fcx) * 1.48, -0.76, 0.76);
+    let fy = clamp((fcy - in.uv.y) * 0.58 + 0.05, -0.18, 0.42);
+    let fz = sqrt(max(0.36, 1.0 - fx * fx * 0.62 - fy * fy * 0.42));
     let nSphere = normalize(vec3f(fx, fy, fz));
     var matOcc = 0.0;
     if (hasMat) {
@@ -260,7 +260,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let centerSculpt = exp(-pow((in.uv.x - fcx) / 0.22, 2.0) - pow((in.uv.y - fcy) / 0.26, 2.0));
     let nDev = smoothstep(0.24, 0.54, length(n - nSphere)) * (1.0 - centerSculpt * 0.72);
     let occMask = clamp(max(matOcc, nDev), 0.0, 1.0);
-    n = normalize(mix(n, nSphere, mix(0.38, 0.96, occMask)));
+    n = normalize(mix(n, nSphere, mix(0.26, 0.94, occMask)));
     ds = mix(max(dm.r, 0.35), 0.64 + 0.08 * fz, mix(0.28, 0.94, occMask));
     aoOut = mix(aoOut, 1.0, occMask * 0.90);
   } else if (matType > 1.5) {
@@ -602,8 +602,8 @@ fn sampleEnvIBL(R: vec3f, rough: f32, bgMode: f32, L_key: vec3f, keyCol: vec3f, 
 
 fn marchSelfShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32) -> f32 {
   let dirUV = vec2f(L3.x / max(0.5, aspect), -L3.y);
-  let zSlope = max(L3.z, 0.18) * 1.45;
-  let dists = array<f32, 6>(0.0045, 0.0095, 0.0165, 0.0255, 0.0370, 0.0520);
+  let zSlope = max(L3.z, 0.16) * 1.32;
+  let dists = array<f32, 6>(0.0050, 0.0110, 0.0195, 0.0305, 0.0440, 0.0620);
   let wts   = array<f32, 6>(0.24,   0.22,   0.19,   0.15,   0.12,   0.08);
   var occSum = 0.0;
   for (var s: i32 = 0; s < 6; s = s + 1) {
@@ -615,22 +615,22 @@ fn marchSelfShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32) -> f32 {
         let dHit = gd.r / gd.a;
         let rayD = D + zSlope * d;
         let dz = dHit - rayD;
-        let hitW = smoothstep(0.038, 0.135, dz) * smoothstep(0.30, 0.16, dz);
+        let hitW = smoothstep(0.032, 0.120, dz) * smoothstep(0.32, 0.16, dz);
         occSum += hitW * wts[s];
       }
     }
   }
-  return 1.0 - clamp(occSum * 1.35, 0.0, 0.72);
+  return 1.0 - clamp(occSum * 1.65, 0.0, 0.86);
 }
 
 fn marchHairCastShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32, zoomScale: f32) -> vec2f {
-  let rawDir = vec2f(L3.x, -L3.y) + vec2f(0.0, -0.32);
-  let rLen = max(0.20, length(rawDir));
-  let reach = clamp(length(L3.xy) * 0.82 + 0.46, 0.52, 1.12) * clamp(zoomScale, 0.55, 4.5);
+  let rawDir = vec2f(L3.x, -L3.y) + vec2f(0.0, -0.22);
+  let rLen = max(0.18, length(rawDir));
+  let reach = clamp(length(L3.xy) * 1.25 + 0.34, 0.42, 1.52) * clamp(zoomScale, 0.55, 4.5);
   let dirUV = vec2f((rawDir.x / rLen) / max(0.5, aspect), rawDir.y / rLen) * reach;
   let perpUV = vec2f(-dirUV.y / max(0.5, aspect), dirUV.x * max(0.5, aspect));
-  let dists = array<f32, 8>(0.0010, 0.0022, 0.0038, 0.0058, 0.0082, 0.0110, 0.0142, 0.0178);
-  let wts   = array<f32, 8>(0.24,   0.21,   0.17,   0.13,   0.095,  0.068,  0.048,  0.039);
+  let dists = array<f32, 8>(0.0014, 0.0032, 0.0056, 0.0086, 0.0124, 0.0168, 0.0220, 0.0282);
+  let wts   = array<f32, 8>(0.22,   0.20,   0.17,   0.135,  0.10,   0.075,  0.055,  0.045);
   var contactSum = 0.0;
   var softSum = 0.0;
   for (var s: i32 = 0; s < 8; s = s + 1) {
@@ -900,8 +900,8 @@ fn computePost(uv: vec2f) -> PostResult {
   } else if (bgMode >= 1.5 && bgMode < 2.5) {
     let cPos = select(r.keyDir.xy, r.lanternPos.xy, lanOn);
     let dGlow = length((uv - cPos) * vec2f(aspect * 0.78, 1.0));
-    bgRgb = mix(vec3f(0.24, 0.125, 0.068), vec3f(0.018, 0.015, 0.026), smoothstep(0.04, 0.88, dGlow));
-    bgRgb = screenBlend(bgRgb, vec3f(1.0, 0.62, 0.24) * exp(-dGlow * 6.5) * 0.26);
+    bgRgb = mix(vec3f(0.16, 0.125, 0.105), vec3f(0.016, 0.016, 0.026), smoothstep(0.04, 0.86, dGlow));
+    bgRgb = screenBlend(bgRgb, vec3f(1.0, 0.88, 0.70) * exp(-dGlow * 6.0) * 0.24);
   } else if (bgMode >= 2.5) {
     let skyGrad = smoothstep(0.0, 1.25, length((uv - vec2f(0.92, 0.06)) * vec2f(aspect * 0.65, 1.0)));
     let skyCloud = fbm3(vec2f(uv.x * aspect * 1.8 - tSec * 0.018, uv.y * 2.6 + 1.4));
@@ -1192,23 +1192,23 @@ fn computePost(uv: vec2f) -> PostResult {
     if (isCandlePoint) {
       let cPos = select(r.keyDir.xyz, r.lanternPos.xyz, lanOn);
       let dxy = (cPos.xy - uv) * vec2f(aspect, 1.0);
-      let dz = (cPos.z - D) * 0.48;
+      let dz = clamp((cPos.z - D) * 0.22, 0.11, 0.24);
       let toC = vec3f(dxy.x, -dxy.y, dz);
       let d2 = dot(toC, toC);
       L_key = toC / sqrt(max(d2, 0.0008));
-      keyAtt = 1.0 / (1.0 + d2 * 2.6);
+      keyAtt = 1.0 / (1.0 + d2 * 4.2);
     } else {
       L_key = normalize(r.keyDir.xyz);
       if (lanOn) {
-        keyAtt = mix(1.0, 0.48, clamp(r.lanternPos.w, 0.0, 1.0));
+        keyAtt = mix(1.0, 0.36, clamp(r.lanternPos.w, 0.0, 1.0));
       }
     }
 
     var selfShad = 1.0;
     if (hasMaps && r.keyDir.w > 0.01) {
       let rawShad = marchSelfShadow(uv, D, L_key, aspect);
-      let faceSoftShad = mix(1.0, 0.58, faceLayer);
-      let shadGain = r.keyDir.w * mix(mix(0.84, 0.62, matteW), 0.42 * faceSoftShad, skinMask) * solidAlpha;
+      let faceSoftShad = mix(1.0, 0.78, faceLayer);
+      let shadGain = r.keyDir.w * mix(mix(0.92, 0.76, matteW), 0.74 * faceSoftShad, skinMask) * solidAlpha;
       selfShad = mix(1.0, rawShad, shadGain);
     }
 
@@ -1217,38 +1217,38 @@ fn computePost(uv: vec2f) -> PostResult {
     if (hasMaps && fxHairShad > 0.01 && canReceiveHairCast > 0.05) {
       hairCastKey = marchHairCastShadow(uv, D, L_key, aspect, zoomScale) * canReceiveHairCast * fxHairShad;
     }
-    let castTintWarm = mix(vec3f(0.62, 0.38, 0.40), vec3f(0.50, 0.30, 0.34), hairCastKey.x);
-    let castTintCool = mix(vec3f(0.46, 0.52, 0.72), vec3f(0.36, 0.42, 0.64), hairCastKey.x);
+    let castTintWarm = mix(vec3f(0.46, 0.42, 0.52), vec3f(0.36, 0.34, 0.46), hairCastKey.x);
+    let castTintCool = mix(vec3f(0.40, 0.46, 0.68), vec3f(0.30, 0.38, 0.62), hairCastKey.x);
     let castTint = select(castTintWarm, castTintCool, bgMode >= 2.5);
-    let keyCastCol = mix(vec3f(1.0), castTint, clamp(hairCastKey.y * 0.68 + hairCastKey.x * 0.40, 0.0, 0.76));
-    let ambContact = mix(vec3f(1.0), castTint, clamp(hairCastKey.x * 0.34, 0.0, 0.34));
+    let keyCastCol = mix(vec3f(1.0), castTint, clamp(hairCastKey.y * 0.82 + hairCastKey.x * 0.48, 0.0, 0.88));
+    let ambContact = mix(vec3f(1.0), castTint, clamp(hairCastKey.x * 0.44 + hairCastKey.y * 0.18, 0.0, 0.48));
 
     let hemi = N_use.y * 0.5 + 0.5;
-    let oppBounce = max(dot(N_use, -L_key), 0.0) * 0.22;
+    let oppBounce = max(dot(N_use, -L_key), 0.0) * 0.16;
     let isMoon = bgMode >= 2.5;
     var ambLin = (mix(r.gndAmb.rgb, r.skyAmb.rgb, hemi) + r.gndAmb.rgb * oppBounce) * ao * ambContact;
     if (isMoon && faceLayer > 0.1) {
       let moonFaceWarm = mix(vec3f(1.0), vec3f(1.09, 1.01, 0.90), faceLayer * 0.72);
       ambLin *= moonFaceWarm;
     }
-    ambLin = mix(ambLin, max(ambLin, vec3f(0.36, 0.38, 0.46)), eyeLayer * 0.78);
+    ambLin = mix(ambLin, max(ambLin, vec3f(0.32, 0.34, 0.42)), eyeLayer * 0.72);
 
     let ndotl = dot(N_use, L_key);
-    let nEye = normalize(vec3f(N_use.x * 0.35, N_use.y * 0.55, max(N_use.z, 0.72)));
-    let kw = r.keyCol.w;
-    let clothDiff = smoothstep(-kw - 0.06 - matteW * 0.14, 0.56 + matteW * 0.14, ndotl) * mix(mix(0.28, 0.42, matteW), 1.0, selfShad);
-    let skinFloor = mix(0.46, 0.56, faceLayer);
-    let skinDiff = smoothstep(-kw - 0.10, 0.58, ndotl) * mix(skinFloor, 1.0, selfShad);
-    let eyeBaseDiff = smoothstep(-kw - 0.02, 0.54, dot(nEye, L_key)) * mix(0.68, 1.0, selfShad);
-    let eyeDiff = mix(0.72, 1.0, eyeBaseDiff);
+    let nEye = normalize(vec3f(N_use.x * 0.45, N_use.y * 0.55, max(N_use.z, 0.68)));
+    let kwEff = r.keyCol.w * 0.52;
+    let clothDiff = smoothstep(-kwEff - 0.04 - matteW * 0.08, 0.76 + matteW * 0.08, ndotl) * mix(mix(0.14, 0.26, matteW), 1.0, selfShad);
+    let skinFloor = mix(0.24, 0.32, faceLayer);
+    let skinDiff = smoothstep(-kwEff - 0.05, 0.74, ndotl) * mix(skinFloor, 1.0, selfShad);
+    let eyeBaseDiff = smoothstep(-kwEff - 0.02, 0.64, dot(nEye, L_key)) * mix(0.56, 1.0, selfShad);
+    let eyeDiff = mix(0.60, 1.0, eyeBaseDiff);
     var diff = mix(clothDiff, skinDiff, skinMask);
     diff = mix(diff, eyeDiff, eyeLayer);
 
-    let termVal = ndotl * mix(0.66, 1.0, selfShad);
-    let sssTerm = exp(-pow((termVal - 0.04) / 0.30, 2.0));
-    let sssFill = smoothstep(-0.55, 0.28, termVal) * (1.0 - smoothstep(0.22, 0.76, termVal)) * 0.52;
-    let sssBand = (sssTerm * 0.78 + sssFill) * skinMask * (1.0 - eyeLayer) * lineProtect * solidAlpha;
-    let sssHue = select(vec3f(0.36, 0.105, 0.068), vec3f(0.28, 0.135, 0.125), isMoon);
+    let termVal = ndotl * mix(0.62, 1.0, selfShad);
+    let sssTerm = exp(-pow((termVal - 0.06) / 0.26, 2.0));
+    let sssFill = smoothstep(-0.42, 0.28, termVal) * (1.0 - smoothstep(0.24, 0.72, termVal)) * 0.38;
+    let sssBand = (sssTerm * 0.72 + sssFill) * skinMask * (1.0 - eyeLayer) * lineProtect * solidAlpha;
+    let sssHue = select(vec3f(0.24, 0.115, 0.115), vec3f(0.22, 0.125, 0.155), isMoon);
     let sssLin = sssHue * sssBand * r.gndAmb.w * keyAtt * keyCastCol;
 
     var keySkinCol = r.keyCol.rgb;
@@ -1307,31 +1307,31 @@ fn computePost(uv: vec2f) -> PostResult {
     if (lanOn && !isCandlePoint) {
       lanActive = true;
       let dxy = (r.lanternPos.xy - uv) * vec2f(aspect, 1.0);
-      let dz = (r.lanternPos.z - D) * 0.48;
+      let dz = clamp((r.lanternPos.z - D) * 0.22, 0.11, 0.24);
       let toL = vec3f(dxy.x, -dxy.y, dz);
       let d2 = dot(toL, toL);
       let Ll = toL / sqrt(max(d2, 0.0008));
-      let lAtt = r.lanternPos.w / (1.0 + d2 * r.lanternCol.w);
+      let lAtt = r.lanternPos.w / (1.0 + d2 * 4.2);
       var lShad = 1.0;
       if (hasMaps) {
-        lShad = mix(1.0, marchSelfShadow(uv, D, Ll, aspect), 0.65 * mix(mix(0.84, 0.60, matteW), 0.40, skinMask) * solidAlpha);
+        lShad = mix(1.0, marchSelfShadow(uv, D, Ll, aspect), 0.82 * mix(mix(0.92, 0.74, matteW), 0.72, skinMask) * solidAlpha);
       }
       var lCastCol = vec3f(1.0);
       if (hasMaps && fxHairShad > 0.01 && canReceiveHairCast > 0.05) {
         let hcL = marchHairCastShadow(uv, D, Ll, aspect, zoomScale) * canReceiveHairCast * fxHairShad;
-        lCastCol = mix(vec3f(1.0), vec3f(0.68, 0.50, 0.48), clamp(hcL.y * 0.58 + hcL.x * 0.28, 0.0, 0.62));
+        lCastCol = mix(vec3f(1.0), vec3f(0.44, 0.42, 0.54), clamp(hcL.y * 0.76 + hcL.x * 0.42, 0.0, 0.80));
       }
       Ll_save = Ll;
       lAtt_save = lAtt;
       lShad_save = lShad;
 
       let lNdotL = dot(N_use, Ll);
-      let lCloth = smoothstep(-0.20 - matteW * 0.12, 0.54 + matteW * 0.14, lNdotL) * mix(mix(0.28, 0.42, matteW), 1.0, lShad);
-      let lSkin = smoothstep(-0.18, 0.54, lNdotL) * mix(0.46, 1.0, lShad);
-      let lEye = mix(0.72, 1.0, smoothstep(-0.18, 0.54, dot(nEye, Ll)) * mix(0.68, 1.0, lShad));
+      let lCloth = smoothstep(-0.10 - matteW * 0.08, 0.74 + matteW * 0.08, lNdotL) * mix(mix(0.16, 0.28, matteW), 1.0, lShad);
+      let lSkin = smoothstep(-0.10, 0.72, lNdotL) * mix(0.26, 1.0, lShad);
+      let lEye = mix(0.62, 1.0, smoothstep(-0.10, 0.64, dot(nEye, Ll)) * mix(0.56, 1.0, lShad));
       let lDiff = mix(mix(lCloth, lSkin, skinMask), lEye, eyeLayer);
       let lSss = exp(-pow((lNdotL * mix(0.65, 1.0, lShad) - 0.06) / 0.24, 2.0)) * skinMask * (1.0 - eyeLayer) * lineProtect * solidAlpha;
-      totalIrrad += r.lanternCol.rgb * (lDiff * lAtt) * lCastCol + vec3f(0.22, 0.075, 0.025) * lSss * lAtt * 0.65 * lCastCol;
+      totalIrrad += r.lanternCol.rgb * (lDiff * lAtt) * lCastCol + vec3f(0.20, 0.095, 0.095) * lSss * lAtt * 0.55 * lCastCol;
 
       let Hl = normalize(Ll + V_base);
       let mMaskL = metalMask;
@@ -1377,10 +1377,10 @@ fn computePost(uv: vec2f) -> PostResult {
       let cDirK = normalize(vec2f(-L_key.x, L_key.y) + vec2f(0.0, 0.30));
       let caustK = pow(clamp(dot(outDir, cDirK), 0.0, 1.0), 2.1) * irisRing * openGate * keyAtt;
       let irisGlowCol = pow(max(baseLin, vec3f(0.06, 0.09, 0.20)), vec3f(0.76)) * mix(vec3f(0.92, 0.98, 1.22), r.keyCol.rgb, 0.36);
-      litLin += irisGlowCol * caustK * 1.35 * fxEye;
+      litLin += irisGlowCol * caustK * 1.65 * fxEye;
 
       let hEyeK = normalize(L_key + V_live);
-      let catchK = (pow(max(dot(nCornea, hEyeK), 0.0), 115.0) * 1.15 + pow(max(dot(nCornea, hEyeK), 0.0), 28.0) * 0.18) * irisMask * openGate * keyAtt * fxEye;
+      let catchK = (pow(max(dot(nCornea, hEyeK), 0.0), 105.0) * 1.55 + pow(max(dot(nCornea, hEyeK), 0.0), 26.0) * 0.24) * irisMask * openGate * keyAtt * fxEye;
       let catchColK = mix(vec3f(1.0, 0.99, 1.0), r.keyCol.rgb, 0.32) * catchK;
       litLin += catchColK;
       if (fxBloom > 0.01) {
@@ -1547,15 +1547,15 @@ fn computePost(uv: vec2f) -> PostResult {
       let kk1K = kajiyaKay(T1, Hk, 108.0);
       let kk2K = kajiyaKay(T2, Hk, 22.0);
       let scalpGuard = 1.0 - smoothstep(0.36, 0.62, luma);
-      let hairVisK = smoothstep(-0.14, 0.44, ndotl) * mix(0.28, 1.0, selfShad) * keyAtt * hairMask * solidAlpha * r.matCfg.y * fxHairAniso * scalpGuard;
-      let hairPrimaryCol = mix(r.keyCol.rgb, vec3f(1.0, 0.95, 0.90), 0.22);
+      let hairVisK = smoothstep(-0.04, 0.50, ndotl) * mix(0.20, 1.0, selfShad) * keyAtt * hairMask * solidAlpha * r.matCfg.y * fxHairAniso * scalpGuard;
+      let hairPrimaryCol = mix(r.keyCol.rgb, vec3f(1.0, 0.97, 0.94), 0.28);
       let hairSecCol = pow(max(baseLin, vec3f(0.04, 0.025, 0.065)), vec3f(0.62)) * vec3f(1.38, 0.94, 1.62) * mix(vec3f(0.95), r.keyCol.rgb, 0.58);
       let R_hair = reflect(-V_live, N_use);
       let hairIbl = sampleEnvIBL(R_hair, 0.34, bgMode, L_key, r.keyCol.rgb, rimColor) * pow(1.0 - clamp(dot(N_use, V_live), 0.0, 1.0), 2.4) * 0.22 * hairSecCol;
-      let hairLobeK = (hairPrimaryCol * kk1K * 0.48 + hairSecCol * kk2K * 0.58) * hairVisK + hairIbl * hairMask * solidAlpha * scalpGuard * fxHairAniso;
+      let hairLobeK = (hairPrimaryCol * kk1K * 0.56 + hairSecCol * kk2K * 0.72) * hairVisK + hairIbl * hairMask * solidAlpha * scalpGuard * fxHairAniso;
       specLin += hairLobeK;
       if (fxBloom > 0.01) {
-        bloomEmit += max(hairPrimaryCol * kk1K * 0.48 * hairVisK - vec3f(0.66), vec3f(0.0)) * 0.24;
+        bloomEmit += max(hairPrimaryCol * kk1K * 0.56 * hairVisK - vec3f(0.64), vec3f(0.0)) * 0.22;
       }
       if (lanActive) {
         let Hl = normalize(Ll_save + V_live);
