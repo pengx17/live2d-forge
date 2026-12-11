@@ -1816,8 +1816,13 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     let tw_parts : Array[String] = []
     let tw_specs : Array[(String, Bool)] = []
     let tw_sems : Array[json::Json] = []
+    if has_top && has_slv {
+      tw_parts.push("outerwear_back: if the character wears an open cardigan, jacket, coat, or draped outer wrap over inner topwear, paint the continuous SHADED back interior and back collar/drape of that outer garment seen BEHIND the neck, shoulders, armpits, inner topwear, and waist so torso or sleeve motion never opens dark background holes (use natural shadowed interior tones, strictly inside the outerwear silhouette; leave transparent if there is no open outer wrap)")
+      tw_specs.push(("outerwear_back", false))
+      tw_sems.push(json::Json::str("outerwear_back"))
+    }
     if has_top {
-      tw_parts.push("topwear_base: the main upper-torso garment foundation / inner collar / shirt / bodice base (Bright Magenta #DD00EE in Image 3), cleanly inpainting behind any front lapels, crossover wrap, or hands")
+      tw_parts.push("topwear_base: the main upper-torso garment foundation / inner collar / shirt / bodice base (Bright Magenta #DD00EE in Image 3), cleanly inpainting behind any front hair braids, lapels, crossover wrap, or hands with continuous fabric texture (ZERO horizontal edge smear or stray specks)")
       tw_specs.push(("topwear_base", true))
       tw_sems.push(json::Json::str("topwear"))
       tw_parts.push("topwear_front_detail: the frontmost overlapping upper-garment sculptural folds, lapels, crossover wrap, chest cups, clasps, or central embroidery sitting on top of topwear_base (Bright Magenta #DD00EE in Image 3)")
@@ -1825,10 +1830,10 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       tw_sems.push(json::Json::str("topwear"))
     }
     if has_slv {
-      tw_parts.push("sleeve_outer_viewer_left: ONLY the viewer-left outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (viewer-left half of Bright Green #00DD44 in Image 3) — ZERO back hair curls!")
+      tw_parts.push("sleeve_outer_viewer_left: ONLY the viewer-left outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (viewer-left half of Bright Green #00DD44 in Image 3) — cleanly inpaint behind any front hair/braid/ribbon with ZERO hair strands, ZERO ghost ribbon outlines, and ZERO back hair curls!")
       tw_specs.push(("sleeve_outer_viewer_left", true))
       tw_sems.push(json::Json::str("sleeves_outer"))
-      tw_parts.push("sleeve_outer_viewer_right: ONLY the viewer-right outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (viewer-right half of Bright Green #00DD44 in Image 3) — ZERO back hair curls!")
+      tw_parts.push("sleeve_outer_viewer_right: ONLY the viewer-right outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (viewer-right half of Bright Green #00DD44 in Image 3) — cleanly tucked with continuous knit/fabric texture and ZERO smeared vertical borders or back hair curls!")
       tw_specs.push(("sleeve_outer_viewer_right", true))
       tw_sems.push(json::Json::str("sleeves_outer"))
     }

@@ -50,6 +50,9 @@ fn nb3_category(grp : String, nm : String) -> String {
   nl == "ear_l" {
     return "head_face"
   }
+  if gl.contains("outerwear_back") || nl.contains("outerwear_back") || nl.contains("cardigan_back") || nl.contains("coat_back") || nl.contains("jacket_back") {
+    return "outerwear_back"
+  }
   if gl.contains("neck_chest") || nl.contains("neck_chest") {
     return "neck_chest"
   }
@@ -3363,9 +3366,28 @@ pub fn build_k2d_nb3_inner(
   while oi < order.length() {
     let nm = order[oi]
     let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
+    if cat == "outerwear_back" {
+      match raw_layers.get(nm) {
+        Some(im) => {
+          if cv::Mask::from_alpha_gt(im, 20).count() >= 120 {
+            let _ = emit_layer(world, st, nm, "上半身/上着後ろ", im, 1.0, false, 0, false)
+          }
+        }
+        None => ()
+      }
+    }
+    oi = oi + 1
+  }
+
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
     match raw_layers.get(nm) {
       Some(im) => {
-        if cat == "neck_chest" {
+        if cat == "outerwear_back" {
+          ()
+        } else if cat == "neck_chest" {
           let neck_clean = match raw_layers.get("face_complete") {
             Some(fc_raw) => clean_nb3_neck_chin_seam(im, fc_raw, hx, r0)
             None => im

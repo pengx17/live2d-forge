@@ -1,5 +1,5 @@
-import { createK2DEngine } from './engine.js?v=10.0.49';
-import { clamp } from './head3d_k2d.js?v=10.0.49';
+import { createK2DEngine } from './engine.js?v=10.0.50';
+import { clamp } from './head3d_k2d.js?v=10.0.50';
 
 export class K2DStagePlayer {
   constructor(canvas, k2d, opts = {}) {
@@ -161,6 +161,14 @@ export class K2DStagePlayer {
 
   hasRelightMaps() {
     return Boolean(!this._disposed && this.k2d.hasRelightMaps && this.k2d.hasRelightMaps());
+  }
+
+  resetRelightParticles() {
+    if (!this._disposed && this.k2d.resetRelightParticles) this.k2d.resetRelightParticles();
+  }
+
+  getFrameStats() {
+    return (!this._disposed && this.k2d.getFrameStats) ? this.k2d.getFrameStats() : null;
   }
 
   setParameter(id, val) {

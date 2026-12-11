@@ -1,7 +1,7 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.42';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.49';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.49';
-import { createLimbPhysics } from './limb_physics_k2d.js?v=10.0.49';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.50';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.50';
+import { createLimbPhysics } from './limb_physics_k2d.js?v=10.0.50';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
@@ -1405,6 +1405,24 @@ export async function createK2DEngine(canvas, opts = {}) {
   const pFace = parts.find((p) => p.L.name === '輪郭ベース');
   const pWhiteR = parts.find((p) => p.L.name === '白目R');
   const pWhiteL = parts.find((p) => p.L.name === '白目L');
+  const pIrisR = parts.find((p) => p.L.name === '瞳ベースR');
+  const pIrisL = parts.find((p) => p.L.name === '瞳ベースL');
+
+  const flowTexByLayer = {};
+  if (CLUMPS && gpu.makeFlowTexture) {
+    for (const [nm, info] of Object.entries(CLUMPS)) {
+      const fl = info && info.flow;
+      const L = byName[nm];
+      if (!fl || !L || !fl.bw || !fl.bh) continue;
+      const ft = gpu.makeFlowTexture(fl);
+      if (ft) {
+        flowTexByLayer[nm] = {
+          tex: ft,
+          map: [L.w / fl.bw, L.h / fl.bh, (L.x - fl.x) / fl.bw, (L.y - fl.y) / fl.bh],
+        };
+      }
+    }
+  }
 
   const MV = model.view || {};
   const VIEW = {
@@ -1785,6 +1803,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (pFace) gpu.drawMask(0, pFace.mesh, pFace.tex, 1);
     if (pWhiteR) gpu.drawMask(1, pWhiteR.mesh, pWhiteR.tex, pWhiteR.alpha());
     if (pWhiteL) gpu.drawMask(2, pWhiteL.mesh, pWhiteL.tex, pWhiteL.alpha());
+    if (pIrisR) gpu.drawMask(3, pIrisR.mesh, pIrisR.tex, pIrisR.alpha());
+    if (pIrisL) gpu.drawMask(3, pIrisL.mesh, pIrisL.tex, pIrisL.alpha());
     gpu.endMaskPass();
 
     lastGlossDraws = 0;
@@ -1898,6 +1918,12 @@ export async function createK2DEngine(canvas, opts = {}) {
         const isFaceBase = L.name === '輪郭ベース';
         const isNeckSkin = L.name === '首' || L.name === '顎裏' || L.path === '頭/耳';
         const isHairMat = /^(後ろ髪|結び髪|頭\/中髪|頭\/前髪)/.test(L.path || '') || /^(前髪|中髪|後ろ髪|後頭部|頭頂発冠|左横髪|右横髪|横前髪|中央前髪|後髪)/.test(L.name || '');
+        const isAccessory = L.path === '頭/耳飾' || L.path === '頭/ピン留め'
+          || /accessory|jewel|gem|pendant|earring|hairpin|necklace|bracelet|brooch|crown|tiara|ring|choker|buckle/i.test(L.name || '')
+          || /耳飾|ピン留め|アクセ|首飾|腕輪|宝石/.test((L.path || '') + (L.name || ''));
+        const isFrontHair = L.path === '頭/前髪' || L.path === '頭/中髪' || /^(前髪|中髪|横髪|横前髪|中央前髪)/.test(L.name || '');
+        const isFrontCaster = isFrontHair || isAccessory;
+        const flowRec = flowTexByLayer[L.name] || null;
         const matType = isFaceBase ? 3 : (isNeckSkin ? 2 : (isHairMat ? 1 : 0));
         gpu.drawGbufMesh(
           p.mesh,
@@ -1912,6 +1938,11 @@ export async function createK2DEngine(canvas, opts = {}) {
             faceCenter: isFaceBase ? faceCenterUV : null,
             cuvRoll: isHeadLayer ? headCuvRoll : null,
             canvasAspect,
+            isAccessory,
+            isFrontCaster,
+            flowTex: flowRec ? flowRec.tex : null,
+            flowMap: flowRec ? flowRec.map : null,
+            layerAspect: L.w / Math.max(1, L.h),
           },
         );
       }
@@ -1922,6 +1953,9 @@ export async function createK2DEngine(canvas, opts = {}) {
       if (typeof relightConfig.tick === 'function') relightConfig.tick(timeMs / 1000, dt);
       relightConfig.parallaxX = clamp(-(pose.sinY || 0) * 0.024, -0.022, 0.022);
       relightConfig.parallaxY = clamp((pose.sinP || 0) * 0.018, -0.018, 0.018);
+      relightConfig.headState = [pose.sinY || 0, pose.sinP || 0, pose.sinR || 0, 0.5 * (eyes.R.open + eyes.L.open)];
+      relightConfig.zoomScale = VIEW0.half / Math.max(1, VIEW.half);
+      relightConfig.dtSec = dt || 0;
       gpu.endFrame(relightConfig);
     } else {
       gpu.endFrame();
@@ -2068,6 +2102,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     phys.reset(eyes);
     acting.reset();
     extActingOn = false;
+    if (gpu.resetParticles) gpu.resetParticles();
   }
 
   function dispose() {
@@ -2314,6 +2349,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     setRelightMaps: (n, d, m = null) => { gpu.setRelightMaps(n, d, m); },
     setRelightBg: (bg) => { gpu.setRelightBg(bg); },
     hasRelightMaps: () => gpu.hasRelightMaps(),
+    resetRelightParticles: () => { if (gpu.resetParticles) gpu.resetParticles(); },
+    getFrameStats: () => (gpu.getFrameStats ? gpu.getFrameStats() : null),
     renderNow: () => renderFrame(nowT, 0, false),
     getClosedEyeGlossDraws: () => lastGlossDraws,
     getSkeletonOverlay,

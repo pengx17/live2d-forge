@@ -323,6 +323,16 @@ fn nb3_solve_stratum_dag(
       if ov_cnt < 120 { j = j + 1; continue }
       let si = units[i].sem
       let sj = units[j].sem
+      if si == "back_hair" && sj == "outerwear_back" {
+        edge_w[i * n + j] = 100.0
+        j = j + 1
+        continue
+      }
+      if si == "outerwear_back" && sj == "back_hair" {
+        edge_w[j * n + i] = 100.0
+        j = j + 1
+        continue
+      }
       if si == sj {
         let only_i = unit_masks[i].sub_mask(unit_masks[j])
         let only_j = unit_masks[j].sub_mask(unit_masks[i])
@@ -600,7 +610,21 @@ fn nb3_apply_safe_semantic_gate(
   let mut ui = 0
   while ui < sorted_units.length() {
     let u = sorted_units[ui]
-    let own = if u.sem == "sleeves_outer" {
+    let own = if u.sem == "outerwear_back" {
+      let slv_m = seg_masks.get("sleeves_outer").unwrap_or(empty_m)
+      let top_m = seg_masks.get("topwear").unwrap_or(empty_m)
+      let nck_m = seg_masks.get("neck_chest").unwrap_or(empty_m)
+      let low_m = seg_masks.get("lower_garment").unwrap_or(empty_m)
+      let merged = cv::Mask::new(NB3_W, NB3_H)
+      let mut mq = 0
+      while mq < npix {
+        if slv_m.data[mq] != b'\x00' || top_m.data[mq] != b'\x00' || nck_m.data[mq] != b'\x00' || low_m.data[mq] != b'\x00' {
+          merged.data[mq] = b'\xFF'
+        }
+        mq = mq + 1
+      }
+      merged
+    } else if u.sem == "sleeves_outer" {
       let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
       let arm_m = seg_masks.get("arms_hands").unwrap_or(empty_m)
       let acc_m = seg_masks.get("accessories").unwrap_or(empty_m)
@@ -681,11 +705,21 @@ fn nb3_apply_safe_semantic_gate(
     } else {
       None
     }
+    let bh_sil_fill = if u.sem == "back_hair" {
+      cv::erode_ellipse(cv::binary_fill_holes(cv::dilate_ellipse(orig_sil, 9, 9)), 9, 9).or_mask(orig_sil)
+    } else {
+      orig_sil
+    }
     let build_gate_soft = fn(is_bh_clump : Bool) -> (cv::Mask, FixedArray[Float]) {
       let allowed = cv::Mask::new(NB3_W, NB3_H)
       let mut p = 0
       while p < npix {
-        if orig_sil.data[p] != b'\x00' {
+        let in_sil = if u.sem == "back_hair" && !is_bh_clump {
+          bh_sil_fill.data[p] != b'\x00'
+        } else {
+          orig_sil.data[p] != b'\x00'
+        }
+        if in_sil {
           let is_own = own.data[p] != b'\x00'
           let is_hw = hw_m.data[p] != b'\x00'
           let is_acc = acc_m.data[p] != b'\x00'
@@ -1357,6 +1391,7 @@ fn nb3_apply_layer_overrides(
   units : Array[Nb3Unit],
   override_dirs : Array[String],
 ) -> Int {
+  let mut has_ow_back = false
   let mut applied = 0
   let mut ui = 0
   while ui < units.length() {
@@ -1364,6 +1399,7 @@ fn nb3_apply_layer_overrides(
     let mut li = 0
     while li < u.layers.length() {
       let it = u.layers[li]
+      if it.name == "outerwear_back" { has_ow_back = true }
       let mut picked = ""
       let mut di = 0
       while di < override_dirs.length() {
@@ -1384,6 +1420,31 @@ fn nb3_apply_layer_overrides(
       li = li + 1
     }
     ui = ui + 1
+  }
+  if !has_ow_back {
+    let mut picked = ""
+    let mut di = 0
+    while di < override_dirs.length() {
+      let cand = override_dirs[di] + "/outerwear_back.png"
+      if fs_exists(world, cand) { picked = cand }
+      di = di + 1
+    }
+    if picked.length() > 0 {
+      match nb3_load_rgba_2k(world, picked) {
+        Ok(im) => {
+          units.push(Nb3Unit::{
+            id: "outerwear_back",
+            sem: "outerwear_back",
+            stratum: 0,
+            title: "outerwear_back (1L)",
+            layers: [Nb3LayerItem::{ name: "outerwear_back", img: im, visible: true, allow_anchor: false }],
+          })
+          io_println(world, "  [override+] outerwear_back <- " + picked)
+          applied = applied + 1
+        }
+        Err(e) => io_eprintln(world, "  [override+] failed to load " + picked + ": " + e)
+      }
+    }
   }
   applied
 }
@@ -1669,9 +1730,10 @@ fn nb3_assemble_pipeline(
             let mut si = 0
             while si < sem_order.length() {
               let sk = sem_order[si]
+              let unit_stratum = if sk == "outerwear_back" { 0 } else { t_stratum }
               match by_sem.get(sk) {
                 Some(llist) => units.push(Nb3Unit::{
-                  id: tid + "_" + sk, sem: sk, stratum: t_stratum,
+                  id: tid + "_" + sk, sem: sk, stratum: unit_stratum,
                   title: sk + " (" + llist.length().to_string() + "L)",
                   layers: llist,
                 })

@@ -9,6 +9,7 @@ const NB3_MAP_ALIAS = {
   vocaloid_miku: 'vocaloid_miku_nb3',
 };
 const HAS_MAT_MAP = new Set(['oc_celeste', 'r1999_beryl_official']);
+const HAS_TRIPO_MAP = new Set(['oc_celeste']);
 
 const BG_URLS = {
   balcony: './relight_maps/bg_balcony.webp',
@@ -165,6 +166,25 @@ export function mountRelightStudio(opts) {
 
   let barOpen = false;
   let mood = 'off';
+  const initQs = new URLSearchParams(location.search);
+  const reqSrc = initQs.get('relightSrc');
+  let mapSource = reqSrc === 'nb3' ? 'nb3' : (reqSrc === 'tripo' ? 'tripo' : 'auto');
+  const parseFxNum = (key, defVal) => {
+    if (!initQs.has(key)) return defVal;
+    const v = Number(initQs.get(key));
+    return Number.isFinite(v) ? Math.max(0, Math.min(2, v)) : defVal;
+  };
+  const matfxDefault = initQs.get('matfx') === '0' ? false : true;
+  const matfxState = {
+    enabled: matfxDefault,
+    jewel: parseFxNum('matfxJewel', 1),
+    hairShadow: parseFxNum('matfxHairShadow', 1),
+    hairAniso: parseFxNum('matfxHairAniso', 1),
+    eye: parseFxNum('matfxEye', 1),
+    impasto: parseFxNum('matfxImpasto', 1),
+    bloom: parseFxNum('matfxBloom', 1),
+    particles: initQs.has('particles') ? parseFxNum('particles', 1) : (matfxDefault ? 1 : 0),
+  };
   let lanternOn = false;
   let ptrX = 0.5, ptrY = 0.45;
   let smX = 0.38, smY = 0.38;
@@ -210,7 +230,9 @@ export function mountRelightStudio(opts) {
     parallaxX: 0,
     parallaxY: 0,
     timeSec: 0,
-    lantern: { x: 0.38, y: 0.42, z: 1.18, strength: 0, color: [1.45, 1.06, 0.62], falloffK: 2.2 },
+    dtSec: 0,
+    matfx: matfxState,
+    lantern: { x: 0.38, y: 0.42, z: 1.18, vx: 0, vy: 0, strength: 0, color: [1.45, 1.06, 0.62], falloffK: 2.2 },
     tick(timeSec, dt) {
       liveCfg.timeSec = timeSec || 0;
       const m = MOODS[mood];
@@ -261,6 +283,8 @@ export function mountRelightStudio(opts) {
       lanVy += (((smY - prevY) / step) - lanVy) * vAlpha;
       liveCfg.lantern.x = smX;
       liveCfg.lantern.y = smY;
+      liveCfg.lantern.vx = lanVx;
+      liveCfg.lantern.vy = lanVy;
       liveCfg.lantern.z = 1.18;
       liveCfg.lantern.strength = lanternFade * 0.94;
       liveCfg.lantern.color = m.lanternColor;
@@ -320,12 +344,20 @@ export function mountRelightStudio(opts) {
     if (toggleBtn) toggleBtn.classList.toggle('active', barOpen || mood !== 'off');
   }
 
+  function resolveMapSource(baseAlias) {
+    if (mapSource === 'nb3') return 'nb3';
+    if (mapSource === 'tripo') return HAS_TRIPO_MAP.has(baseAlias) ? 'tripo' : 'nb3';
+    return HAS_TRIPO_MAP.has(baseAlias) ? 'tripo' : 'nb3';
+  }
+
   async function ensureCharMaps(charId) {
     currentCharId = charId;
     const p = getPlayer();
     if (!p || !p.isK2D || !p.setRelightMaps) return;
-    const alias = NB3_MAP_ALIAS[charId];
-    if (!alias) { p.setRelightMaps(null, null, null); return; }
+    const baseAlias = NB3_MAP_ALIAS[charId];
+    if (!baseAlias) { p.setRelightMaps(null, null, null); return; }
+    const effSrc = resolveMapSource(baseAlias);
+    const alias = effSrc === 'tripo' ? `${baseAlias}_tripo` : baseAlias;
     const seq = ++mapSeq;
     if (mapCache.has(alias)) {
       const { n, d, m } = mapCache.get(alias);
@@ -333,11 +365,11 @@ export function mountRelightStudio(opts) {
       return;
     }
     try {
-      const hasMat = HAS_MAT_MAP.has(alias);
+      const hasMat = effSrc === 'tripo' || HAS_MAT_MAP.has(baseAlias);
       const [n, d, m] = await Promise.all([
-        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.42`),
-        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.42`),
-        hasMat ? loadImg(`./relight_maps/${alias}_material.webp?v=10.0.42`).catch(() => null) : Promise.resolve(null),
+        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.50`),
+        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.50`),
+        hasMat ? loadImg(`./relight_maps/${alias}_material.webp?v=10.0.50`).catch(() => null) : Promise.resolve(null),
       ]);
       mapCache.set(alias, { n, d, m });
       if (seq !== mapSeq) return;
@@ -455,11 +487,48 @@ export function mountRelightStudio(opts) {
     close: () => { barOpen = false; bar.classList.remove('open'); setMood('off'); },
     isOpen: () => barOpen,
     setMood,
+    setMapSource: async (src) => {
+      mapSource = src === 'nb3' ? 'nb3' : (src === 'tripo' ? 'tripo' : 'auto');
+      if (currentCharId) await ensureCharMaps(currentCharId);
+    },
+    getMapSource: () => {
+      const baseAlias = NB3_MAP_ALIAS[currentCharId];
+      return baseAlias ? resolveMapSource(baseAlias) : (mapSource === 'auto' ? 'nb3' : mapSource);
+    },
+    setMatFx: (val) => {
+      if (typeof val === 'boolean' || typeof val === 'number') {
+        matfxState.enabled = Boolean(val);
+        matfxState.particles = matfxState.enabled ? 1 : 0;
+      } else if (val && typeof val === 'object') {
+        if (typeof val.enabled === 'boolean') matfxState.enabled = val.enabled;
+        for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles']) {
+          if (typeof val[k] === 'number' || typeof val[k] === 'boolean') {
+            matfxState[k] = Number(val[k]);
+          }
+        }
+      }
+    },
+    getMatFx: () => Object.assign({}, matfxState),
+    resetParticles: () => {
+      const p = getPlayer();
+      if (p && p.resetRelightParticles) p.resetRelightParticles();
+    },
+    getFrameStats: () => {
+      const p = getPlayer();
+      return (p && p.getFrameStats) ? p.getFrameStats() : null;
+    },
     setLantern: (on, x, y) => {
       lanternOn = Boolean(on);
-      if (!lanternOn) lanternFade = 0;
+      if (!lanternOn) {
+        lanternFade = 0;
+        ptrInside = false;
+        touchLightLocked = false;
+        viewX = 0.5;
+        viewY = 0.45;
+      }
       if (typeof x === 'number' && typeof y === 'number') {
         ptrX = smX = x; ptrY = smY = y; ptrInside = true; touchLightLocked = true;
+        viewX = x; viewY = y;
         lanternFade = lanternOn ? 1.0 : 0.0;
       }
       if (lanternOn && mood === 'off') setMood('candle');
