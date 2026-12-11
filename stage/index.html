@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Live2D Forge · 实时 WebGPU 互动舞台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="./stage.css?v=10.0.38">
+<link rel="stylesheet" href="./stage.css?v=10.0.39">
 </head>
 <body>
 <div id="app">
@@ -127,10 +127,10 @@
 
 <div id="face-pip"><video playsinline muted></video><span id="face-pip-st">面捕启动中…</span></div>
 <script type="module">
-import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.38";
-import { CHAR_PERSONAS } from "./modules/char_personas.js?v=10.0.38";
-import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.38";
-import { mountRelightStudio } from "./modules/relight_studio.js?v=10.0.38";
+import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.39";
+import { CHAR_PERSONAS } from "./modules/char_personas.js?v=10.0.39";
+import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.39";
+import { mountRelightStudio } from "./modules/relight_studio.js?v=10.0.39";
 
 const damp = (cur, tgt, rate, dt) => cur + (tgt - cur) * (1 - Math.exp(-rate * Math.max(0, dt)));
 const smoothstep01 = (x) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
@@ -175,7 +175,7 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener("scroll", syncAppViewportHeight, { passive: true });
 }
 
-const ASSET_VER = "10.0.38";
+const ASSET_VER = "10.0.39";
 const INIT_QS = new URLSearchParams(location.search);
 const EMBED_PAGE = INIT_QS.get("embed") === "1";
 const EMBED_VOICE = INIT_QS.get("voice") === "1";
@@ -253,8 +253,8 @@ let lastVoiceEmoIdx = -1;
 
 let pointerActive = false, targetNx = 0, targetNy = 0, touchGazeClock = 0;
 let curNx = 0, curNy = 0, headLagX = 0, headLagY = 0, mouseGainCur = 0;
-let saccCx = 0, saccCy = 0, saccTx = 0, saccTy = 0, saccClock = 1.6, idleFixMode = "viewer";
-let idleHeadCx = 0, idleHeadCy = 0, idleHeadTx = 0, idleHeadTy = 0, idleHeadClock = 1.8;
+let saccCx = 0, saccCy = 0, saccTx = 0, saccTy = 0, saccClock = 3.4, idleFixMode = "viewer";
+let idleHeadCx = 0, idleHeadCy = 0, idleHeadTx = 0, idleHeadTy = 0, idleHeadClock = 3.4;
 let eyeContactWeight = 0.72;
 let blinkPhase = -1, blinkClock = 2.6, blinkPendingDouble = false;
 let lastTapSide = 1;
@@ -1156,22 +1156,22 @@ function stepDirector(dt, override = null, doDraw = true) {
   } else if (!pointerActive && !override) {
     idleHeadClock -= dt;
     if (idleHeadClock <= 0) {
-      idleHeadClock = 3.4 + Math.random() * 2.6;
-      const ampX = speakingPreview ? 0.34 : 0.62, ampY = speakingPreview ? 0.20 : 0.34;
+      idleHeadClock = 3.6 + Math.random() * 2.8;
+      const ampX = speakingPreview ? 0.30 : 0.48, ampY = speakingPreview ? 0.14 : 0.20;
       idleHeadTx = (Math.random() - 0.5) * 2.0 * ampX;
-      idleHeadTy = (Math.random() - 0.44) * 2.0 * ampY;
+      idleHeadTy = (Math.random() - 0.56) * 2.0 * ampY;
     }
     idleHeadCx = damp(idleHeadCx, idleHeadTx, 1.35, dt);
     idleHeadCy = damp(idleHeadCy, idleHeadTy, 1.35, dt);
     saccClock -= dt;
     if (saccClock <= 0) {
-      if (Math.random() < (speakingPreview ? 0.78 : 0.68)) {
-        idleFixMode = "viewer"; saccClock = 2.4 + Math.random() * 2.2;
-        saccTx = (Math.random() - 0.5) * 0.14; saccTy = (Math.random() - 0.48) * 0.10;
+      if (Math.random() < (speakingPreview ? 0.84 : 0.78)) {
+        idleFixMode = "viewer"; saccClock = 2.8 + Math.random() * 2.4;
+        saccTx = (Math.random() - 0.5) * 0.10; saccTy = (Math.random() - 0.58) * 0.08;
       } else {
-        idleFixMode = "glance"; saccClock = 1.2 + Math.random() * 1.1;
-        saccTx = (Math.random() < 0.5 ? -1 : 1) * (0.45 + Math.random() * 0.38);
-        saccTy = (Math.random() - 0.42) * 0.44;
+        idleFixMode = "glance"; saccClock = 1.1 + Math.random() * 1.0;
+        saccTx = (Math.random() < 0.5 ? -1 : 1) * (0.36 + Math.random() * 0.30);
+        saccTy = (Math.random() - 0.62) * 0.28;
       }
     }
     const sDamp = Math.min(1, dt * 16.0);
@@ -1266,7 +1266,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   let eyeY = Math.max(-0.92, Math.min(0.92, curNy * eyeGainY + vorY + (idleAlive ? 0.020 * Math.cos(t * 1.3) * eyeContactWeight : 0)));
 
   const lidGazeDelta = eyeY < 0 ? eyeY * 0.11 : eyeY * 0.045;
-  const idleLidBase = idleAlive ? Math.max(0.82, Math.min(1.0, 0.95 + 0.025 * Math.sin(t * 0.55) + lidGazeDelta)) : 1.0;
+  const idleLidBase = idleAlive ? Math.max(0.92, Math.min(1.0, 0.99 + 0.01 * Math.sin(t * 0.55) + lidGazeDelta * 0.55)) : 1.0;
   let eyeL = idleLidBase, eyeR = idleLidBase;
   if (override && typeof override.eyeOpen === "number") { eyeL = eyeR = override.eyeOpen; }
   else {
@@ -1287,8 +1287,8 @@ function stepDirector(dt, override = null, doDraw = true) {
   }
 
   const isRestrained = isStoic || isMale;
-  const voiceMouthScale = typeof curEntry?.mouthScale === "number" ? curEntry.mouthScale : (isStoic ? 0.62 : (isMale ? 0.66 : 1.0));
-  const voiceVowelScale = isRestrained ? 0.68 : 1.0;
+  const voiceMouthScale = typeof curEntry?.mouthScale === "number" ? curEntry.mouthScale : (isStoic ? 0.54 : (isMale ? 0.56 : 0.62));
+  const voiceVowelScale = isRestrained ? 0.64 : 0.85;
   let mouthOpen = manualMouth, mouthForm = isStoic ? -0.10 : 0.0;
   let vA = 0, vI = 0, vU = 0, vE = 0, vO = 0, mFunnel = 0, mPucker = 0, mPress = 0, mJaw = 0;
   let actNodY = 0, actTiltZ = 0, actYawX = 0, actBodyX = 0, actBodyZ = 0, actLean = 0;
@@ -1325,8 +1325,9 @@ function stepDirector(dt, override = null, doDraw = true) {
     mouthEl.value = mouthOpen.toFixed(2);
   } else if (useVoiceTime !== null && voiceData) {
     const tr = voiceData.tracks, vfps = voiceData.fps;
-    mouthOpen = sampleTrack(tr.open, useVoiceTime, vfps) * voiceMouthScale;
-    if (isRestrained) mouthOpen = Math.min(0.68, mouthOpen);
+    const rawVoiceOpen = Math.max(0, Math.min(1, sampleTrack(tr.open, useVoiceTime, vfps)));
+    mouthOpen = Math.pow(rawVoiceOpen, 1.32) * voiceMouthScale;
+    if (isRestrained) mouthOpen = Math.min(0.48, mouthOpen);
     vA = sampleTrack(tr.A, useVoiceTime, vfps) * voiceVowelScale;
     vI = sampleTrack(tr.I, useVoiceTime, vfps) * voiceVowelScale;
     vU = sampleTrack(tr.U, useVoiceTime, vfps) * voiceVowelScale;
@@ -1623,14 +1624,23 @@ function updatePointerGaze(e, isTouchHold = false) {
   const u = Math.max(0.02, Math.min(0.98, (e.clientX - r.left) / r.width));
   const v = Math.max(0.02, Math.min(0.98, (e.clientY - r.top) / r.height));
   pointerActive = true;
-  targetNx = Math.max(-1, Math.min(1, u * 2 - 1));
-  targetNy = Math.max(-1, Math.min(1, 1 - v * 2));
+  const eyeUV = player?.getEyeScreenUV ? player.getEyeScreenUV() : [0.5, 0.28, r.width, r.height];
+  const cssW = Math.max(1, eyeUV[2] || r.width), cssH = Math.max(1, eyeUV[3] || r.height);
+  const refX = Math.max(60, Math.min(cssW * 0.36, cssH * 0.24));
+  const upRefY = Math.max(50, eyeUV[1] * cssH * 0.72);
+  const downRefY = Math.max(80, Math.min(cssW * 0.56, cssH * 0.30));
+  const dxPx = (u - eyeUV[0]) * cssW;
+  const dyPx = (eyeUV[1] - v) * cssH;
+  targetNx = Math.max(-1, Math.min(1, dxPx / refX));
+  targetNy = Math.max(-1, Math.min(1, dyPx / (dyPx > 0 ? upRefY : downRefY)));
   if (isTouchHold || e.pointerType === "touch") {
-    touchGazeClock = 6.0;
+    touchGazeClock = 7.5;
     if (relightStudio && relightStudio.setPointerUV) relightStudio.setPointerUV(u, v, true);
   }
 }
 
+canvas.addEventListener("touchstart", (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+canvas.addEventListener("touchmove", (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
 canvas.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: false });
 canvas.addEventListener("gesturechange", (e) => e.preventDefault(), { passive: false });
 canvas.onpointerdown = (e) => {
@@ -1676,10 +1686,7 @@ canvas.onpointermove = (e) => {
       dragPhys.ptrVx = dragPhys.ptrVx * 0.45 + (dxPtr / dtPtr) * 0.55;
       dragPhys.ptrVy = dragPhys.ptrVy * 0.45 + (dyPtr / dtPtr) * 0.55;
       drag.lastX = e.clientX; drag.lastY = e.clientY; drag.lastT = nowT;
-      if (isTouch) {
-        // Mobile 1-finger drag steers gaze + light + subtle hair breeze WITHOUT dragging character off-center!
-        if (player.applyDrag) player.applyDrag(dxPtr * 0.35, dyPtr * 0.25, dtPtr);
-      } else {
+      if (!isTouch) {
         const clamped = clampStageView(drag.vx + (e.clientX - drag.x), drag.vy + (e.clientY - drag.y));
         player.view.x = clamped.x; player.view.y = clamped.y;
         if (player.applyDrag) player.applyDrag(dxPtr, dyPtr, dtPtr);
@@ -1718,14 +1725,16 @@ function endPointer(e, canceled = false) {
       return;
     }
     lastTapInfo = { t: nowT, x: e.clientX, y: e.clientY };
-    updatePointerGaze(e, true);
-    const r = canvas.getBoundingClientRect();
-    const rx = (e.clientX - r.left) / r.width, ry = (e.clientY - r.top) / r.height;
-    const onFaceCenter = Math.abs(rx - 0.5) < 0.14 && ry > 0.12 && ry < 0.36;
-    if (onFaceCenter) {
-      const sideS = rx < 0.5 ? -1 : 1;
-      triggerGesture("pat", 1.6, rx);
-      if (player.k2d?.triggerActing) player.k2d.triggerActing(ry < 0.24 ? "pat" : "cheek", sideS);
+    updatePointerGaze(e, d.pointerType === "touch");
+    if (d.pointerType !== "touch") {
+      const r = canvas.getBoundingClientRect();
+      const rx = (e.clientX - r.left) / r.width, ry = (e.clientY - r.top) / r.height;
+      const onFaceCenter = Math.abs(rx - 0.5) < 0.14 && ry > 0.12 && ry < 0.36;
+      if (onFaceCenter) {
+        const sideS = rx < 0.5 ? -1 : 1;
+        triggerGesture("pat", 1.6, rx);
+        if (player.k2d?.triggerActing) player.k2d.triggerActing(ry < 0.24 ? "pat" : "cheek", sideS);
+      }
     }
   }
 }

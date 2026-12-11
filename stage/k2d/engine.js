@@ -1,6 +1,6 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.38';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.38';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.38';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.39';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.39';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.39';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
@@ -369,6 +369,10 @@ export async function createK2DEngine(canvas, opts = {}) {
           const acc1 = w1 * w1 * (tgt1 - a.theta1) - 2 * z1 * w1 * a.omega1;
           a.omega1 += acc1 * stepDt;
           a.theta1 += a.omega1 * stepDt;
+          if (!a.handAnchored && -side * a.theta1 > 0.020) {
+            a.theta1 = -side * 0.020;
+            if (-side * a.omega1 > 0) a.omega1 = 0;
+          }
         }
 
         const alpha1 = stepDt > 1e-6 ? clamp((a.omega1 - a.prevOmega1) / Math.max(stepDt, 1e-4), -14, 14) : 0;
@@ -392,6 +396,10 @@ export async function createK2DEngine(canvas, opts = {}) {
           const acc2 = w2 * w2 * (tgt2 - a.theta2) - 2 * z2 * w2 * a.omega2;
           a.omega2 += acc2 * stepDt;
           a.theta2 += a.omega2 * stepDt;
+          if (!a.handAnchored && -side * a.theta2 > 0.024) {
+            a.theta2 = -side * 0.024;
+            if (-side * a.omega2 > 0) a.omega2 = 0;
+          }
         }
 
         a.liftY = kOn * a.poseGain * (
@@ -651,7 +659,9 @@ export async function createK2DEngine(canvas, opts = {}) {
       e.gxNeg = Math.min(visW * 0.22, Math.max(visW * 0.17, (roomL - 1.0 * S) * 0.62));
       e.gxPos = Math.min(visW * 0.26, Math.max(visW * 0.20, roomR * 0.72));
     }
-    e.gyMax = Math.min(e.H * 0.40, Math.max(e.H * 0.30, 6.5 * S));
+    e.gyUp = Math.min(e.H * 0.22, Math.max(e.H * 0.16, 4.2 * S));
+    e.gyDown = Math.min(e.H * 0.32, Math.max(e.H * 0.24, 5.8 * S));
+    e.gyMax = e.gyDown;
     e.update = (open, smile, gx, gy) => {
       e.open = open; e.smile = smile; e.gx = gx; e.gy = gy;
       const o1 = Math.min(1, open * 3);
@@ -704,7 +714,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     eyes.R.gxNeg = Math.min(eyes.R.gxNeg, eyes.L.gxNeg + eyes.R.visW * 0.085);
     eyes.R.gxPos = Math.min(eyes.R.gxPos, eyes.L.gxPos * 0.86);
     eyes.L.gxPos = Math.min(eyes.L.gxPos, eyes.R.gxPos + eyes.L.visW * 0.085);
-    eyes.R.gyMax = eyes.L.gyMax = Math.min(eyes.R.gyMax, eyes.L.gyMax);
+    eyes.R.gyUp = eyes.L.gyUp = Math.min(eyes.R.gyUp, eyes.L.gyUp);
+    eyes.R.gyDown = eyes.L.gyDown = Math.min(eyes.R.gyDown, eyes.L.gyDown);
+    eyes.R.gyMax = eyes.L.gyMax = eyes.R.gyDown;
   }
   const brows = {
     R: makeGroup(model.curves.browR[0], model.curves.browR[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ }),
@@ -1080,7 +1092,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const inward = (key === 'R' && e.gx > 0) || (key === 'L' && e.gx < 0);
         const foreshort = inward ? clamp(partner.group.sx / Math.max(e.group.sx, 0.5), 0.55, 1.0) : 1.0;
         const gxPx = (e.gx < 0 ? e.gx * e.gxNeg : e.gx * e.gxPos) * foreshort * hl;
-        const gyPx = e.gy * e.gyMax * hl;
+        const gyPx = (e.gy < 0 ? e.gy * e.gyUp : e.gy * e.gyDown) * hl;
         e.group.apply(px + gxPx, py + gyPx + (1 - Math.min(e.open, 1)) * 10 * S, out);
       };
       if (n.startsWith('瞳孔')) {

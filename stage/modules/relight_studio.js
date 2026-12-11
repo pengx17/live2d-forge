@@ -217,8 +217,9 @@ export function mountRelightStudio(opts) {
       const hasPtr = ptrInside || touchLightLocked;
       const vxTarget = hasPtr ? ptrX : 0.5;
       const vyTarget = hasPtr ? ptrY : 0.45;
-      viewX += (vxTarget - viewX) * (1 - Math.exp(-step * 6.5));
-      viewY += (vyTarget - viewY) * (1 - Math.exp(-step * 6.5));
+      const trackRate = touchLightLocked ? 20.0 : 8.5;
+      viewX += (vxTarget - viewX) * (1 - Math.exp(-step * trackRate));
+      viewY += (vyTarget - viewY) * (1 - Math.exp(-step * trackRate));
       liveCfg.parallaxX = -(viewX - 0.5) * 0.026;
       liveCfg.parallaxY = -(viewY - 0.45) * 0.018;
 
@@ -238,9 +239,9 @@ export function mountRelightStudio(opts) {
         liveCfg.rimDir = m.rimDir;
         if (touchLightLocked && !lanternOn) {
           liveCfg.keyDir = norm3(
-            m.keyDir[0] * 0.45 + (viewX - 0.5) * 1.35,
-            m.keyDir[1] * 0.55 + (0.48 - viewY) * 0.95,
-            Math.max(0.32, m.keyDir[2])
+            (viewX - 0.5) * 2.1,
+            (0.42 - viewY) * 1.65,
+            0.72
           );
         } else {
           liveCfg.keyDir = m.keyDir;
@@ -332,9 +333,9 @@ export function mountRelightStudio(opts) {
     try {
       const hasMat = alias === 'oc_celeste';
       const [n, d, m] = await Promise.all([
-        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.38`),
-        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.38`),
-        hasMat ? loadImg(`./relight_maps/${alias}_material.webp?v=10.0.38`).catch(() => null) : Promise.resolve(null),
+        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.39`),
+        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.39`),
+        hasMat ? loadImg(`./relight_maps/${alias}_material.webp?v=10.0.39`).catch(() => null) : Promise.resolve(null),
       ]);
       mapCache.set(alias, { n, d, m });
       if (seq !== mapSeq) return;

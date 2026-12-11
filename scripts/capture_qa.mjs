@@ -716,14 +716,27 @@ async function runK2dLive(baseUrl, chars, outJson) {
         };
       })()`);
       if (mobLayout.gapPx < 4) charErrs.push(`Law14 mobile cinema-bar overlaps dock-bar (gap=${mobLayout.gapPx})`);
-      // Dispatch real touch tap on right side (x=310, y=300) and verify gazeX > 0.25 AND lantern x > 0.60!
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 325, y: 260, id: 1 }] });
+      // Dispatch real touch tap below-right of eyes (x=325, y=460) and verify eye-centered gazeX > 0.25, gazeY < -0.10 & lantern x > 0.62!
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 325, y: 460, id: 1 }] });
       await new Promise((r) => setTimeout(r, 60));
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await new Promise((r) => setTimeout(r, 950));
+      await new Promise((r) => setTimeout(r, 650));
       const mobTouch = await cdp.evalJs(`window.__getTouchState ? window.__getTouchState() : null`);
-      if (!mobTouch || mobTouch.gazeX < 0.25 || !(mobTouch.relight && mobTouch.relight.x > 0.62)) {
-        charErrs.push(`Law14 mobile touch tap did not steer gaze & light (${JSON.stringify(mobTouch)})`);
+      if (!mobTouch || mobTouch.gazeX < 0.25 || mobTouch.gazeY > -0.10 || !(mobTouch.relight && mobTouch.relight.x > 0.62)) {
+        charErrs.push(`Law14 mobile touch tap did not steer eye-centered gaze & light (${JSON.stringify(mobTouch)})`);
+      }
+      // Dispatch 1-finger drag to upper-left (x=75, y=100) and verify gaze flips up-left WITHOUT body pan (viewX==0)!
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 240, y: 340, id: 2 }] });
+      await new Promise((r) => setTimeout(r, 50));
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 140, y: 200, id: 2 }] });
+      await new Promise((r) => setTimeout(r, 50));
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 75, y: 100, id: 2 }] });
+      await new Promise((r) => setTimeout(r, 50));
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await new Promise((r) => setTimeout(r, 650));
+      const mobDrag = await cdp.evalJs(`window.__getTouchState ? window.__getTouchState() : null`);
+      if (!mobDrag || mobDrag.gazeX > -0.25 || mobDrag.gazeY < 0.10 || Math.abs(mobDrag.viewX) > 2 || !(mobDrag.relight && mobDrag.relight.x < 0.35)) {
+        charErrs.push(`Law14 mobile 1-finger drag failed (${JSON.stringify(mobDrag)})`);
       }
       // Female bust physics active check on oc_celeste
       const bustInfo = { active: !!restTel.bustActive, disp: restTel.bustDisp || null };

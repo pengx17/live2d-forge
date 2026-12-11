@@ -182,7 +182,14 @@ fn crop_img_to_rect(img : codec::Image, rx0 : Int, ry0 : Int, rx1 : Int, ry1 : I
   out
 }
 
-fn extend_iris_top(iris_in : codec::Image, sclera_y0 : Int, px_abs : Double, py_abs : Double, rx_i : Double) -> codec::Image {
+fn complete_iris_circle(
+  iris_in : codec::Image,
+  sclera_y0 : Int,
+  sclera_y1 : Int,
+  px_abs : Double,
+  py_abs : Double,
+  rx_i : Double,
+) -> codec::Image {
   let w = iris_in.width
   let h = iris_in.height
   let out = iris_in.clone()
@@ -191,51 +198,202 @@ fn extend_iris_top(iris_in : codec::Image, sclera_y0 : Int, px_abs : Double, py_
     Some(b) => b
     None => return out
   }
-  // Only pad upward if the painted iris was clipped near the upper lid line (so gaze-down never shows a flat white gap).
-  if iy0 > sclera_y0 + 3 {
+  let iris_w = (ix1 - ix0).to_double()
+  let iris_h = (iy1 - iy0).to_double()
+  let need_top = iy0 <= sclera_y0 + 5 || iris_h < iris_w * 0.92
+  let need_bot = iy1 >= sclera_y1 - 5 || iris_h < iris_w * 0.92
+  if !need_top && !need_bot {
     return out
   }
+  let rx_use = if rx_i > 8.0 { rx_i } else { 8.0 }
+  let ry_use = rx_use * 0.96
+  let cy_use = 0.5 * (iy0 + iy1 - 1).to_double()
   let top_rs : Array[Double] = []
   let top_gs : Array[Double] = []
   let top_bs : Array[Double] = []
+  let bot_rs : Array[Double] = []
+  let bot_gs : Array[Double] = []
+  let bot_bs : Array[Double] = []
   let mut y = iy0
-  let y_sample_end = if iy0 + 6 < iy1 { iy0 + 6 } else { iy1 }
-  while y < y_sample_end {
+  while y < iy1 {
     let mut x = ix0
     while x < ix1 {
       let sp = (y * w + x) * 4
-      if iris_in.data[sp + 3].to_int() > 140 {
-        top_rs.push(iris_in.data[sp].to_int().to_double())
-        top_gs.push(iris_in.data[sp + 1].to_int().to_double())
-        top_bs.push(iris_in.data[sp + 2].to_int().to_double())
+      if iris_in.data[sp + 3].to_int() > 160 {
+        if y < iy0 + 5 {
+          top_rs.push(iris_in.data[sp].to_int().to_double())
+          top_gs.push(iris_in.data[sp + 1].to_int().to_double())
+          top_bs.push(iris_in.data[sp + 2].to_int().to_double())
+        }
+        if y >= iy1 - 5 {
+          bot_rs.push(iris_in.data[sp].to_int().to_double())
+          bot_gs.push(iris_in.data[sp + 1].to_int().to_double())
+          bot_bs.push(iris_in.data[sp + 2].to_int().to_double())
+        }
       }
       x = x + 1
     }
     y = y + 1
   }
-  let td_r = if top_rs.length() >= 4 { cv::percentile_f64(top_rs, 25.0) } else { 48.0 }
-  let td_g = if top_gs.length() >= 4 { cv::percentile_f64(top_gs, 25.0) } else { 46.0 }
-  let td_b = if top_bs.length() >= 4 { cv::percentile_f64(top_bs, 25.0) } else { 46.0 }
-  let pad_h = 8
-  let ry_ext = if rx_i > 8.0 { rx_i } else { 8.0 }
-  let y_start = if iy0 - pad_h < 0 { 0 } else { iy0 - pad_h }
+  let td_r = if top_rs.length() >= 4 { cv::percentile_f64(top_rs, 30.0) } else { 48.0 }
+  let td_g = if top_gs.length() >= 4 { cv::percentile_f64(top_gs, 30.0) } else { 46.0 }
+  let td_b = if top_bs.length() >= 4 { cv::percentile_f64(top_bs, 30.0) } else { 62.0 }
+  let bd_r = if bot_rs.length() >= 4 { cv::percentile_f64(bot_rs, 45.0) } else { td_r }
+  let bd_g = if bot_gs.length() >= 4 { cv::percentile_f64(bot_gs, 45.0) } else { td_g }
+  let bd_b = if bot_bs.length() >= 4 { cv::percentile_f64(bot_bs, 45.0) } else { td_b }
+  let pad_h = 12
+  let y_start = if need_top {
+    let v = iy0 - pad_h
+    if v < 0 { 0 } else { v }
+  } else { iy0 }
+  let y_end = if need_bot {
+    let v = iy1 + pad_h
+    if v > h { h } else { v }
+  } else { iy1 }
   let x_start = if ix0 - 2 < 0 { 0 } else { ix0 - 2 }
   let x_end = if ix1 + 2 > w { w } else { ix1 + 2 }
-  y = y_start
-  while y < iy0 + 3 && y < h {
-    let mut x = x_start
-    while x < x_end {
+  let mut x = x_start
+  while x < x_end {
+    let mut col_top_y = -1
+    let mut col_bot_y = -1
+    let mut sy = iy0
+    while sy < iy1 {
+      if iris_in.data[(sy * w + x) * 4 + 3].to_int() > 170 {
+        if col_top_y < 0 { col_top_y = sy }
+        col_bot_y = sy
+      }
+      sy = sy + 1
+    }
+    let mut ctr = td_r
+    let mut ctg = td_g
+    let mut ctb = td_b
+    if col_top_y >= 0 {
+      let sp = (col_top_y * w + x) * 4
+      ctr = 0.65 * iris_in.data[sp].to_int().to_double() + 0.35 * td_r
+      ctg = 0.65 * iris_in.data[sp + 1].to_int().to_double() + 0.35 * td_g
+      ctb = 0.65 * iris_in.data[sp + 2].to_int().to_double() + 0.35 * td_b
+    }
+    let mut cbr = bd_r
+    let mut cbg = bd_g
+    let mut cbb = bd_b
+    if col_bot_y >= 0 {
+      let sp = (col_bot_y * w + x) * 4
+      cbr = 0.68 * iris_in.data[sp].to_int().to_double() + 0.32 * bd_r
+      cbg = 0.68 * iris_in.data[sp + 1].to_int().to_double() + 0.32 * bd_g
+      cbb = 0.68 * iris_in.data[sp + 2].to_int().to_double() + 0.32 * bd_b
+    }
+    let dx = (x.to_double() - px_abs) / rx_use
+    let mut yy = y_start
+    while yy < y_end {
+      let in_top = need_top && (col_top_y < 0 || yy <= col_top_y + 2)
+      let in_bot = need_bot && (col_bot_y < 0 || yy >= col_bot_y - 2)
+      if in_top || in_bot {
+        let sp = (yy * w + x) * 4
+        let cur_a = out.data[sp + 3].to_int()
+        if cur_a < 235 {
+          let dy = (yy.to_double() - cy_use) / ry_use
+          let dp = (dx * dx + dy * dy).sqrt()
+          if dp <= 1.02 {
+            let av = (clamp_d((1.02 - dp) / 0.14, 0.0, 1.0) * 255.0).to_int()
+            if av > cur_a {
+              let is_upper = yy.to_double() <= cy_use
+              let br = if is_upper { ctr } else { cbr }
+              let bg = if is_upper { ctg } else { cbg }
+              let bb = if is_upper { ctb } else { cbb }
+              let rim_dark = 1.0 - 0.28 * clamp_d((dp - 0.72) / 0.30, 0.0, 1.0)
+              let top_shade = if is_upper { 0.88 } else { 0.96 }
+              let k = rim_dark * top_shade
+              let nr = (br * k).to_int()
+              let ng = (bg * k).to_int()
+              let nb = (bb * k).to_int()
+              if cur_a > 12 {
+                let fa = cur_a.to_double() / 255.0
+                let mr = (out.data[sp].to_int().to_double() * fa + nr.to_double() * (1.0 - fa)).to_int()
+                let mg = (out.data[sp + 1].to_int().to_double() * fa + ng.to_double() * (1.0 - fa)).to_int()
+                let mb = (out.data[sp + 2].to_int().to_double() * fa + nb.to_double() * (1.0 - fa)).to_int()
+                out.set_rgba(x, yy, mr, mg, mb, av)
+              } else {
+                out.set_rgba(x, yy, nr, ng, nb, av)
+              }
+            }
+          }
+        }
+      }
+      yy = yy + 1
+    }
+    x = x + 1
+  }
+  out
+}
+
+fn sanitize_pupil_layer(
+  pupil_in : codec::Image,
+  iris_in : codec::Image,
+  px_abs : Double,
+  py_abs : Double,
+  rx_i : Double,
+) -> codec::Image {
+  let w = pupil_in.width
+  let h = pupil_in.height
+  let out = codec::Image::new(w, h)
+  let r_use = if rx_i > 8.0 { rx_i } else { 8.0 }
+  let x0 = { let v = (px_abs - r_use * 1.3).to_int(); if v < 0 { 0 } else { v } }
+  let y0 = { let v = (py_abs - r_use * 1.3).to_int(); if v < 0 { 0 } else { v } }
+  let x1 = { let v = (px_abs + r_use * 1.3).to_int() + 1; if v > w { w } else { v } }
+  let y1 = { let v = (py_abs + r_use * 1.3).to_int() + 1; if v > h { h } else { v } }
+
+  let mut core_luma = 0.0
+  let mut core_n = 0
+  let mut mid_luma = 0.0
+  let mut mid_n = 0
+  let mut y = y0
+  while y < y1 {
+    let mut x = x0
+    while x < x1 {
       let sp = (y * w + x) * 4
-      let cur_a = out.data[sp + 3].to_int()
-      if cur_a < 220 {
-        let dx = (x.to_double() - px_abs) / (if rx_i > 6.0 { rx_i } else { 6.0 })
-        let dy = (y.to_double() - py_abs) / ry_ext
-        let dp = (dx * dx + dy * dy).sqrt()
-        if dp <= 1.02 {
-          let av = (clamp_d((1.02 - dp) / 0.12, 0.0, 1.0) * 255.0).to_int()
-          if av > cur_a {
-            let k = 0.85 + 0.15 * (if 1.0 - dp > 0.0 { 1.0 - dp } else { 0.0 })
-            out.set_rgba(x, y, (td_r * k).to_int(), (td_g * k).to_int(), (td_b * k).to_int(), av)
+      if iris_in.data[sp + 3].to_int() > 160 {
+        let dx = (x.to_double() - px_abs) / r_use
+        let dy = (y.to_double() - py_abs) / r_use
+        let rn = (dx * dx + dy * dy).sqrt()
+        let lum = 0.299 * iris_in.data[sp].to_int().to_double() +
+          0.587 * iris_in.data[sp + 1].to_int().to_double() +
+          0.114 * iris_in.data[sp + 2].to_int().to_double()
+        if rn <= 0.30 {
+          core_luma = core_luma + lum
+          core_n = core_n + 1
+        } else if rn >= 0.45 && rn <= 0.80 {
+          mid_luma = mid_luma + lum
+          mid_n = mid_n + 1
+        }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let iris_has_pupil = core_n >= 8 && mid_n >= 16 && (core_luma / core_n.to_double()) < (mid_luma / mid_n.to_double()) * 0.80
+  let alpha_scale = if iris_has_pupil { 0.28 } else { 0.85 }
+
+  y = y0
+  while y < y1 {
+    let mut x = x0
+    while x < x1 {
+      let sp = (y * w + x) * 4
+      let pa = pupil_in.data[sp + 3].to_int()
+      if pa > 4 {
+        let dx = (x.to_double() - px_abs) / r_use
+        let dy = (y.to_double() - py_abs) / (r_use * 0.95)
+        let rn = (dx * dx + dy * dy).sqrt()
+        let keep = clamp_d((0.46 - rn) / 0.14, 0.0, 1.0)
+        if keep > 0.01 {
+          let na = (pa.to_double() * keep * alpha_scale).round().to_int()
+          if na >= 4 {
+            out.set_rgba(
+              x, y,
+              pupil_in.data[sp].to_int(),
+              pupil_in.data[sp + 1].to_int(),
+              pupil_in.data[sp + 2].to_int(),
+              na,
+            )
           }
         }
       }
@@ -341,12 +499,15 @@ fn build_nb3_eye(
         }
         None => ()
       }
-      extend_iris_top(ic, y0, ix_abs, iy_abs, rx_i)
+      complete_iris_circle(ic, y0, y1, ix_abs, iy_abs, rx_i)
     }
     None => codec::Image::new(w, h)
   }
   let pupil_clean = match pupil_in {
-    Some(pp) => Some(crop_img_to_rect(pp, x0 - 16, y0 - 20, x1 + 16, y1 + 16))
+    Some(pp) => {
+      let pc = crop_img_to_rect(pp, x0 - 16, y0 - 20, x1 + 16, y1 + 16)
+      Some(sanitize_pupil_layer(pc, iris_clean, ix_abs, iy_abs, rx_i))
+    }
     None => None
   }
   let hl_clean = match hl_in {
