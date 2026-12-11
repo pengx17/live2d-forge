@@ -765,16 +765,16 @@ fn evalPearlLight(baseLin: vec3f, N_sharp: vec3f, V: vec3f, L: vec3f, Lcol: vec3
   let ndotv = clamp(dot(N_sharp, V), 0.05, 1.0);
   let H = normalize(L + V);
   let ndoth = max(dot(N_sharp, H), 0.0);
-  let iridAiry = evalIridescence(ndotv, 420.0 + dot(N_sharp.xy, L.xy) * 110.0 + ndoth * 75.0);
-  let iridNacre = mix(vec3f(0.98, 0.95, 0.94), iridAiry * vec3f(1.08, 0.98, 1.12), 0.56);
-  let orientRing = (0.30 + 0.84 * pow(1.0 - ndotv, 1.35)) * smoothstep(-0.36, 0.52, ndotl) * 0.78;
-  let sssPearl = exp(-pow((ndotl - 0.08) / 0.52, 2.0)) * vec3f(0.34, 0.24, 0.22) * 0.48;
-  let satinSpec = ggxIso(N_sharp, V, L, 0.18) * 0.50 + ggxIso(N_sharp, V, L, 0.07) * 0.45;
-  let pearlLcol = mix(vec3f(0.97, 0.96, 1.02), Lcol, 0.44);
-  let vis = mix(0.48, 1.0, shad) * att;
+  let iridAiry = evalIridescence(ndotv, 465.0 + dot(N_sharp.xy, L.xy) * 105.0 + ndoth * 80.0);
+  let iridNacre = mix(vec3f(0.92, 0.96, 1.05), iridAiry * vec3f(0.88, 1.00, 1.24), 0.62);
+  let orientRing = (0.32 + 0.86 * pow(1.0 - ndotv, 1.35)) * smoothstep(-0.36, 0.52, ndotl) * 0.80;
+  let sssPearl = exp(-pow((ndotl - 0.08) / 0.52, 2.0)) * vec3f(0.18, 0.22, 0.30) * 0.46;
+  let satinSpec = ggxIso(N_sharp, V, L, 0.17) * 0.52 + ggxIso(N_sharp, V, L, 0.07) * 0.46;
+  let pearlLcol = mix(vec3f(0.94, 0.97, 1.08), Lcol, 0.18);
+  let vis = mix(0.50, 1.0, shad) * att;
   let addCol = (iridNacre * (orientRing + satinSpec) + sssPearl) * pearlLcol * vis;
   res.addLin = addCol;
-  res.bloomLin = max(iridNacre * satinSpec * pearlLcol * vis - vec3f(0.68), vec3f(0.0)) * 0.38;
+  res.bloomLin = max(iridNacre * satinSpec * pearlLcol * vis - vec3f(0.68), vec3f(0.0)) * 0.36;
   return res;
 }
 
@@ -1018,9 +1018,9 @@ fn computePost(uv: vec2f) -> PostResult {
       let lumaPre = dot(baseRgb, vec3f(0.299, 0.587, 0.114));
       let isCoarseKnit = smoothstep(0.84, 0.96, roughVal) * (1.0 - skinLayer) * (1.0 - hairMask);
       oilProtect = (1.0 - eyeLayer * 0.96) * (1.0 - accMask * 0.90) * smoothstep(0.07, 0.22, lumaPre);
-      let brushRad = mix(mix(2.75, 1.85, isCoarseKnit), 1.45, faceLayer) * clamp(zoomScale, 0.72, 2.25) * r.styleCfg.y;
+      let brushRad = mix(mix(2.65, 1.85, isCoarseKnit), 1.45, max(faceLayer, hairMask * 0.65)) * clamp(zoomScale, 0.72, 2.25) * r.styleCfg.y;
       let oilRes = evalOilKuwahara(uv, baseRgb, brushRad, dimsPost);
-      let brushBlend = clamp(styleOil * oilProtect * mix(mix(0.80, 0.56, isCoarseKnit), 0.38, faceLayer), 0.0, 0.88);
+      let brushBlend = clamp(styleOil * oilProtect * mix(mix(0.80, 0.56, isCoarseKnit), 0.42, max(faceLayer, hairMask * 0.55)), 0.0, 0.88);
       baseRgb = mix(baseRgb, oilRes.rgb, brushBlend);
       oilRidgeN = oilRes.ridgeN * oilProtect;
     }
@@ -1066,14 +1066,15 @@ fn computePost(uv: vec2f) -> PostResult {
     }
 
     if (styleOil > 0.01 && oilProtect > 0.02) {
-      let pCanvas = uv * dimsPost;
-      let yarnWobbleA = vNoise(pCanvas * 0.048) * 1.95 + vNoise(pCanvas * 0.17) * 0.55;
-      let yarnWobbleB = vNoise(pCanvas * 0.048 + vec2f(13.7, 7.1)) * 1.95 + vNoise(pCanvas * 0.17 + vec2f(3.3, 9.7)) * 0.55;
-      let warp = cos(pCanvas.x * 1.28 + yarnWobbleA);
-      let weft = cos(pCanvas.y * 1.28 + yarnWobbleB);
-      let skinQuiet = mix(1.0, 0.22, skinMask);
-      let canvasN = vec2f(warp * 0.13, weft * 0.13) * r.styleCfg.z * skinQuiet;
-      let oilN = (oilRidgeN * mix(0.86, 0.30, skinMask) + canvasN) * styleOil;
+      let pCanvas = uv * vec2f(aspect, 1.0) * 1450.0;
+      let yarnWobbleA = vNoise(pCanvas * 0.042) * 2.4 + vNoise(pCanvas * 0.14) * 0.75;
+      let yarnWobbleB = vNoise(pCanvas * 0.042 + vec2f(13.7, 7.1)) * 2.4 + vNoise(pCanvas * 0.14 + vec2f(3.3, 9.7)) * 0.75;
+      let warp = cos(pCanvas.x * 1.15 + yarnWobbleA);
+      let weft = cos(pCanvas.y * 1.15 + yarnWobbleB);
+      let canvasQuiet = mix(1.0, 0.20, skinMask) * (1.0 - hairMask * 0.88);
+      let canvasN = vec2f(warp * 0.052, weft * 0.052) * r.styleCfg.z * canvasQuiet;
+      let ridgeQuiet = mix(0.82, 0.28, skinMask) * (1.0 - hairMask * 0.65);
+      let oilN = (oilRidgeN * ridgeQuiet + canvasN) * styleOil;
       N_use = normalize(N_use + vec3f(oilN.x, oilN.y, 0.0));
     }
 
@@ -1226,8 +1227,9 @@ fn computePost(uv: vec2f) -> PostResult {
                    smoothstep(1.40, 1.85, baseRgb.r / max(baseRgb.b, 0.02));
     let metalMask = smoothstep(0.60, 0.88, metalRaw) * (1.0 - skinMask) * (1.0 - eyeLayer) * solidAlpha;
     let wGem = accMask * clamp(max(isCoolGem, isRedGem), 0.0, 1.0) * smoothstep(0.05, 0.14, luma) * solidAlpha * fxJewel;
-    let wPearl = accMask * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * smoothstep(0.46, 0.68, luma) * smoothstep(0.32, 0.14, sat) * solidAlpha * fxJewel;
-    let wGold = max(accMask * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * (1.0 - smoothstep(0.46, 0.68, luma) * smoothstep(0.32, 0.14, sat)) * smoothstep(0.08, 0.22, luma), metalMask * (1.0 - accMask)) * solidAlpha * fxJewel;
+    let pearlGate = smoothstep(0.54, 0.72, luma) * smoothstep(0.38, 0.20, sat);
+    let wPearl = accMask * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * pearlGate * solidAlpha * fxJewel;
+    let wGold = max(accMask * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * (1.0 - pearlGate) * smoothstep(0.08, 0.22, luma), metalMask * (1.0 - accMask)) * solidAlpha * fxJewel;
 
     // Virtual crystalline facet normal for gemstones
     var N_facet = N_sharp;
@@ -1309,6 +1311,11 @@ fn computePost(uv: vec2f) -> PostResult {
     if (wGold > 0.01) {
       litLin = mix(litLin, litLin * 0.60, wGold * 0.62);
     }
+    if (wPearl > 0.01) {
+      let pearlLum = dot(litLin, vec3f(0.28, 0.56, 0.16));
+      let coolNacreBase = vec3f(pearlLum) * vec3f(0.93, 0.98, 1.09);
+      litLin = mix(litLin, coolNacreBase, wPearl * 0.50);
+    }
 
     // Dynamic upper-eyelid occlusion shadow & translucent iris caustic / catchlight
     if (fxEye > 0.01 && eyeLayer > 0.05) {
@@ -1370,8 +1377,9 @@ fn computePost(uv: vec2f) -> PostResult {
       }
       if (wPearl > 0.01) {
         let envPearl = sampleEnvIBL(R_sharp, 0.24, bgMode, L_key, r.keyCol.rgb, rimColor);
+        let envPearlCool = mix(envPearl, vec3f(dot(envPearl, vec3f(0.28, 0.56, 0.16))) * vec3f(0.92, 0.98, 1.12), 0.58);
         let fPearl = schlickFresnel(vec3f(0.05), ndvS);
-        specLin += envPearl * fPearl * wPearl * 0.42;
+        specLin += envPearlCool * fPearl * wPearl * 0.46;
       }
     }
     if (fxEye > 0.01 && eyeLayer > 0.05) {
@@ -1456,7 +1464,7 @@ fn computePost(uv: vec2f) -> PostResult {
           let breatheP = 0.22 + 0.78 * pow(0.5 + 0.5 * sin(tSec * (1.05 + 0.40 * pHash2) + pHash2 * 6.283 + angDrive * 0.45), 6.0);
           let pearlApex = smoothstep(0.90, 0.985, luma);
           let pSpark = pearlApex * breatheP * wPearl * litAtt;
-          let pCol = vec3f(1.04, 1.02, 1.08);
+          let pCol = vec3f(0.95, 1.00, 1.14);
           specLin += pCol * pSpark * 0.45;
           starEmit += pSpark * 1.45;
         }
@@ -1529,25 +1537,26 @@ fn computePost(uv: vec2f) -> PostResult {
         let silkT = normalize(vec3f(-N_use.y, N_use.x + 0.001, 0.0));
         let silkB = normalize(cross(N_use, silkT));
         let silkSpec = ggxAniso(N_use, V_live, L_key, silkT, silkB, 0.16, 0.42) * smoothstep(-0.08, 0.52, ndotl) * mix(0.36, 1.0, selfShad) * keyAtt;
-        let silkIrid = mix(vec3f(1.0, 0.97, 0.94), evalIridescence(ndvCloth, 520.0), 0.22);
+        let silkIrid = mix(vec3f(0.96, 0.98, 1.04), evalIridescence(ndvCloth, 465.0) * vec3f(0.92, 0.99, 1.14), 0.24);
         let silkFres = schlickFresnel(vec3f(0.045), ndvCloth);
         let R_silk = reflect(-V_live, N_use);
         let envSilk = sampleEnvIBL(R_silk, 0.28, bgMode, L_key, r.keyCol.rgb, rimColor);
+        let envSilkCool = mix(envSilk, vec3f(dot(envSilk, vec3f(0.28, 0.56, 0.16))) * vec3f(0.96, 0.99, 1.06), 0.42);
         let silkRim = pow(1.0 - ndvCloth, 2.0) * smoothstep(-0.12, 0.55, ndotl) * keyAtt * 0.42;
-        specLin += (mix(baseLin, r.keyCol.rgb, 0.42) * (silkSpec * 0.56 + silkRim) + envSilk * silkFres * 0.36) * silkIrid * silkCloth * fxImpasto;
+        specLin += (mix(baseLin, mix(vec3f(0.98, 0.99, 1.04), r.keyCol.rgb, 0.55), 0.36) * (silkSpec * 0.56 + silkRim) + envSilkCool * silkFres * 0.36) * silkIrid * silkCloth * fxImpasto;
         if (lanActive) {
           let silkSpecL = ggxAniso(N_use, V_live, Ll_save, silkT, silkB, 0.16, 0.42) * smoothstep(-0.08, 0.52, dot(N_use, Ll_save)) * mix(0.36, 1.0, lShad_save) * lAtt_save;
-          specLin += mix(baseLin, r.lanternCol.rgb, 0.42) * silkSpecL * 0.52 * silkIrid * silkCloth * fxImpasto;
+          specLin += mix(baseLin, mix(vec3f(0.98, 0.99, 1.04), r.lanternCol.rgb, 0.62), 0.38) * silkSpecL * 0.52 * silkIrid * silkCloth * fxImpasto;
         }
       }
     }
 
     if (styleOil > 0.01 && oilProtect > 0.02) {
-      let varnishK = ggxIso(N_use, V_live, L_key, 0.26) * smoothstep(-0.08, 0.55, ndotl) * mix(0.4, 1.0, selfShad) * keyAtt;
-      let varnishG = r.styleCfg.w * styleOil * oilProtect * mix(0.24, 0.09, faceLayer);
+      let varnishK = ggxIso(N_use, V_live, L_key, 0.30) * smoothstep(-0.08, 0.55, ndotl) * mix(0.4, 1.0, selfShad) * keyAtt;
+      let varnishG = r.styleCfg.w * styleOil * oilProtect * mix(0.18, 0.07, skinMask) * (1.0 - hairMask * 0.82);
       specLin += mix(vec3f(1.0, 0.96, 0.90), r.keyCol.rgb, 0.55) * varnishK * varnishG;
       if (lanActive) {
-        let varnishL = ggxIso(N_use, V_live, Ll_save, 0.26) * smoothstep(-0.08, 0.55, dot(N_use, Ll_save)) * lAtt_save;
+        let varnishL = ggxIso(N_use, V_live, Ll_save, 0.30) * smoothstep(-0.08, 0.55, dot(N_use, Ll_save)) * lAtt_save;
         specLin += r.lanternCol.rgb * varnishL * varnishG * 1.15;
       }
     }
