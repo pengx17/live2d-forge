@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.0.47';
+import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.0.48';
 
 export const FIXED_DT = 1 / 240;
 
@@ -170,7 +170,8 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const dvy = (vy - headVY) + dragAccY * h + pendingKickY;
     headVY = vy;
 
-    const yawV = prevYawS === null ? 0 : (yawS - prevYawS) / h;
+    const yawComp = clamp(24 / Math.max(10, tune.yawMax || 24), 1.0, 1.55);
+    const yawV = prevYawS === null ? 0 : ((yawS - prevYawS) / h) * yawComp;
     prevYawS = yawS;
 
     pendingKickX = 0;

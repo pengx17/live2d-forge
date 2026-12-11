@@ -1157,10 +1157,10 @@ pub fn build_direct_p2l_mouth(
     press_open : Double,
   ) -> (Array[Double], Array[Double], Array[Double], Array[Double]) {
     let po_pos = if press_open > 0.0 { press_open } else { 0.0 }
-    let eff_open = clamp_d(open_y + 0.08 * a_v + 0.03 * e_v + 0.04 * o_v - 0.05 * i_v + 0.08 * po_pos, 0.0, 1.20)
+    let eff_open = clamp_d(open_y + 0.13 * a_v + 0.04 * e_v + 0.05 * o_v - 0.05 * i_v + 0.08 * po_pos, 0.0, 1.24)
     let u_prog = eff_open / open_ref
     let (s_w, s_h, extra_open) = if u_prog <= 1.0 {
-      (u_prog * u_prog * (3.0 - 2.0 * u_prog), if u_prog > 0.0 { u_prog.pow(1.12) } else { 0.0 }, 0.0)
+      (u_prog * u_prog * (3.0 - 2.0 * u_prog), if u_prog > 0.0 { u_prog.pow(0.94) } else { 0.0 }, 0.0)
     } else {
       (1.0, 1.0, u_prog - 1.0)
     }
@@ -1168,11 +1168,20 @@ pub fn build_direct_p2l_mouth(
     let seam_x : Array[Double] = Array::make(n_cols, 0.0)
     let seam_yup : Array[Double] = Array::make(n_cols, 0.0)
     let seam_ylo : Array[Double] = Array::make(n_cols, 0.0)
+    let mid_bell = if u_prog > 0.0 && u_prog < 1.0 { 4.0 * u_prog * (1.0 - u_prog) } else { 0.0 }
     let mut c = 0
     while c < n_cols {
       seam_x[c] = col_x_c[c] * (1.0 - s_w) + col_x_o[c] * s_w
-      seam_yup[c] = col_y_c[c] * (1.0 - s_h) + col_yup_o[c] * s_h
-      seam_ylo[c] = col_y_c[c] * (1.0 - s_h) + col_ylo_o[c] * s_h
+      let corner_soft = if in_mouth[c] {
+        let sc = sin_col[c]
+        // Keep mouth corners smoothly tapered in shallow openings (0.15-0.45) to prevent pointed-corner wedge pinches.
+        1.0 - mid_bell * 0.42 * (1.0 - sc * sc)
+      } else {
+        1.0
+      }
+      let sh_c = s_h * corner_soft
+      seam_yup[c] = col_y_c[c] * (1.0 - sh_c) + col_yup_o[c] * sh_c
+      seam_ylo[c] = col_y_c[c] * (1.0 - sh_c) + col_ylo_o[c] * sh_c
       c = c + 1
     }
 
@@ -1190,9 +1199,9 @@ pub fn build_direct_p2l_mouth(
     }
 
     let sx = clamp_d(
-      1.0 + 0.070 * form + 0.120 * i_v + 0.055 * e_v - 0.240 * u_v - 0.200 * o_v - 0.100 * funnel + 0.090 * pucker_widen,
-      0.64,
-      1.22,
+      1.0 + 0.080 * form + 0.140 * i_v + 0.070 * e_v - 0.300 * u_v - 0.260 * o_v - 0.120 * funnel + 0.100 * pucker_widen,
+      0.58,
+      1.24,
     )
     let cur_cx = 0.5 * (seam_x[n_skirt] + seam_x[n_skirt + n_mouth - 1])
     c = 0
@@ -1210,8 +1219,8 @@ pub fn build_direct_p2l_mouth(
           let sc = sin_col[c]
           let ov_arch = sc.pow(1.50)
           let c_pinch = (1.0 - sc.pow(0.90)) * sc
-          seam_yup[c] = seam_yup[c] - (0.020 * mw_o * ov_shape * ov_gate) * ov_arch + (0.018 * mw_o * ov_shape * ov_gate) * c_pinch
-          seam_ylo[c] = seam_ylo[c] + (0.062 * mw_o * ov_shape * ov_gate) * ov_arch - (0.022 * mw_o * ov_shape * ov_gate) * c_pinch
+          seam_yup[c] = seam_yup[c] - (0.026 * mw_o * ov_shape * ov_gate) * ov_arch + (0.022 * mw_o * ov_shape * ov_gate) * c_pinch
+          seam_ylo[c] = seam_ylo[c] + (0.085 * mw_o * ov_shape * ov_gate) * ov_arch - (0.026 * mw_o * ov_shape * ov_gate) * c_pinch
         }
         c = c + 1
       }
@@ -1416,26 +1425,26 @@ pub fn build_direct_p2l_mouth(
     (
       json::Json::obj([
         ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.045), json::Json::float(0.11), json::Json::float(0.19), json::Json::float(0.29), json::Json::float(0.38), json::Json::float(1.0)])),
-        ("v", json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(0.78), json::Json::float(0.42), json::Json::float(0.14), json::Json::float(0.0), json::Json::float(0.0)])),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.03), json::Json::float(0.075), json::Json::float(0.13), json::Json::float(0.20), json::Json::float(1.0)])),
+        ("v", json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(0.60), json::Json::float(0.20), json::Json::float(0.0), json::Json::float(0.0)])),
       ]),
       json::Json::obj([
         ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.045), json::Json::float(1.0)])),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.03), json::Json::float(1.0)])),
         ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
       ]),
       json::Json::obj([
         ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.015), json::Json::float(0.075), json::Json::float(1.0)])),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.015), json::Json::float(0.070), json::Json::float(1.0)])),
         ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
       ]),
       json::Json::obj([
         ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.08), json::Json::float(0.16), json::Json::float(0.28), json::Json::float(1.0)])),
+        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.06), json::Json::float(0.13), json::Json::float(0.22), json::Json::float(1.0)])),
         ("v", json::Json::arr([
-          json::Json::arr([json::Json::float(0.64), json::Json::float(0.58), json::Json::float(0.60)]),
-          json::Json::arr([json::Json::float(0.78), json::Json::float(0.74), json::Json::float(0.76)]),
-          json::Json::arr([json::Json::float(0.92), json::Json::float(0.90), json::Json::float(0.91)]),
+          json::Json::arr([json::Json::float(0.72), json::Json::float(0.66), json::Json::float(0.68)]),
+          json::Json::arr([json::Json::float(0.86), json::Json::float(0.82), json::Json::float(0.84)]),
+          json::Json::arr([json::Json::float(0.96), json::Json::float(0.95), json::Json::float(0.96)]),
           json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
           json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
         ])),

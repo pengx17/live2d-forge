@@ -1,7 +1,7 @@
 import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.42';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.47';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.47';
-import { createLimbPhysics } from './limb_physics_k2d.js?v=10.0.47';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.48';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.48';
+import { createLimbPhysics } from './limb_physics_k2d.js?v=10.0.48';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
@@ -437,7 +437,8 @@ export async function createK2DEngine(canvas, opts = {}) {
         const C = lerp(e.Cc[i], e.Cs[i], smile);
         e.Ut[i] = C + (e.U[i] - C) * open;
         const raised = e.L[i] - (smile * 0.24 + (e.lift || 0)) * H * Math.pow(Math.max(0, 1 - u * u), 0.8);
-        e.Lt[i] = C + (raised - C) * o1;
+        const lowOpen = e.paintedLid ? Math.pow(o1, 0.32) : o1;
+        e.Lt[i] = C + (raised - C) * lowOpen;
       }
       if (e.ke) {
         e.ke.update(open, smile, F.eyeTilt || 0, F.eyeJito || 0, F.eyeShut || 0);
@@ -946,7 +947,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       p.cell = Math.max(4, Math.round(7 * S));
       p.deform = (x, y, out) => {
         const j = clamp(Math.round(x - e.xa), 0, e.n - 1);
-        const tuck = (1 - clamp(e.open, 0, 1)) * 2.5 * S;
+        const tuck = e.paintedLid ? 0 : (1 - clamp(e.open, 0, 1)) * 2.5 * S;
         e.group.apply(x, y + (e.Lt[j] - e.L[j]) - tuck, out);
       };
       p.alpha = () => sstep(0.58, 0.92, e.open);
@@ -1108,10 +1109,10 @@ export async function createK2DEngine(canvas, opts = {}) {
       const isBase = n === '輪郭ベース' || isLine;
       p.deform = (x, y, out) => {
         let yy = y;
-        if (isBase && mouthRig && mouthRig.open > 0.005 && y > mouthYc0) {
-          // Rigid mandible hinge: strictly linear in (y - mouthYc0) and uniform across jaw width,
-          // so straight/convex jawlines never bend into rubber S-waves when speaking.
-          const jawDrop = mouthRig.open * Math.min(3.2 * S, mouthRig.maxH * 0.11);
+        const mOpenJaw = mouthRig ? mouthRig.open : clamp(F.mouthOpen, 0, 1);
+        if (isBase && mOpenJaw > 0.005 && y > mouthYc0) {
+          const maxJaw = mouthRig ? Math.min(3.6 * S, mouthRig.maxH * 0.12) : 3.6 * S;
+          const jawDrop = mOpenJaw * maxJaw;
           const span = Math.max(12 * S, CHIN_Y - mouthYc0);
           yy += jawDrop * ((y - mouthYc0) / span);
         }

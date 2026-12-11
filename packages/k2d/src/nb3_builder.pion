@@ -2506,20 +2506,22 @@ pub fn build_k2d_nb3_inner(
     if ascii_lower(back_names[bi]) == "back_hair_core" { has_back_core = true }
     bi = bi + 1
   }
-  let back_core_src = if has_back_core {
-    get_up_or("back_hair_core").clone()
-  } else {
-    let m_all = codec::Image::new(w, h)
-    bi = 0
-    while bi < back_names.length() {
-      match get_up(back_names[bi]) {
-        Some(src_b) => codec::alpha_over_in_place(m_all, src_b)
+  let back_full = codec::Image::new(w, h)
+  if has_back_core {
+    codec::alpha_over_in_place(back_full, get_up_or("back_hair_core"))
+  }
+  bi = 0
+  while bi < back_names.length() {
+    let bnm = back_names[bi]
+    if !has_back_core || ascii_lower(bnm) != "back_hair_core" {
+      match get_up(bnm) {
+        Some(src_b) => codec::alpha_over_in_place(back_full, prune_tiny_hair_islands(src_b, 280))
         None => ()
       }
-      bi = bi + 1
     }
-    m_all
+    bi = bi + 1
   }
+  let back_core_src = back_full
   let face_inner_m = cv::erode_ellipse(cv::Mask::from_alpha_gt(face_up, 40), 15, 15)
   let mut fi_tot = 0
   let mut fi_cov = 0
@@ -2617,72 +2619,33 @@ pub fn build_k2d_nb3_inner(
 
   let mut total_back_strands = 0
   let mut any_twintail = false
-  if has_back_core && back_names.length() >= 2 {
-    let _ = emit_layer(world, st, "後頭部", "後ろ髪", back_core_src, 1.0, false, 0, false)
-    bi = 0
-    while bi < back_names.length() {
-      let bnm = back_names[bi]
-      let bl = ascii_lower(bnm)
-      if bl != "back_hair_core" {
-        match get_up(bnm) {
-          Some(bim_raw) => {
-            let bim = prune_tiny_hair_islands(bim_raw, 280)
-            if cv::Mask::from_alpha_gt(bim, 20).count() >= 200 {
-              let out_nm = if bl.contains("left") {
-                "後髪左束"
-              } else if bl.contains("right") {
-                "後髪右束"
-              } else if bl.contains("accent") {
-                "後髪細束"
-              } else {
-                "後髪_" + bnm
-              }
-              let _ = emit_layer(world, st, out_nm, "後ろ髪", bim, 1.0, false, 0, false)
-              let (spec_opt, n_st, is_tt) = make_nb3_clump_spec(world, out_nm, bim, "back", "clumpBack", 3, hx, r0, true, clip_anchors, y1_f, face_h)
-              if is_tt { any_twintail = true }
-              match spec_opt {
-                Some(sj) => {
-                  hair_clumps_entries.push((out_nm, sj))
-                  total_back_strands = total_back_strands + n_st
-                }
-                None => ()
-              }
-            }
-          }
-          None => ()
-        }
-      }
-      bi = bi + 1
+  let back_under = back_core_src.clone()
+  let crown_den = if 0.34 * face_h > 1.0 { 0.34 * face_h } else { 1.0 }
+  let rad_den = if 0.32 * r0 > 1.0 { 0.32 * r0 } else { 1.0 }
+  let mut yy_u = 0
+  while yy_u < h {
+    let cw_v = clamp_d((y1_f.to_double() + 0.18 * face_h - yy_u.to_double()) / crown_den, 0.0, 1.0)
+    let mut xx_u = 0
+    while xx_u < w {
+      let rw_v = clamp_d((1.28 * r0 - (xx_u.to_double() - hx).abs()) / rad_den, 0.0, 1.0)
+      let sp = (yy_u * w + xx_u) * 4 + 3
+      let a_old = back_under.data[sp].to_int().to_double()
+      back_under.data[sp] = codec::clamp_u8((a_old * cw_v * rw_v).to_int())
+      xx_u = xx_u + 1
     }
-  } else {
-    let back_under = back_core_src.clone()
-    let crown_den = if 0.34 * face_h > 1.0 { 0.34 * face_h } else { 1.0 }
-    let rad_den = if 0.32 * r0 > 1.0 { 0.32 * r0 } else { 1.0 }
-    let mut yy_u = 0
-    while yy_u < h {
-      let cw_v = clamp_d((y1_f.to_double() + 0.18 * face_h - yy_u.to_double()) / crown_den, 0.0, 1.0)
-      let mut xx_u = 0
-      while xx_u < w {
-        let rw_v = clamp_d((1.28 * r0 - (xx_u.to_double() - hx).abs()) / rad_den, 0.0, 1.0)
-        let sp = (yy_u * w + xx_u) * 4 + 3
-        let a_old = back_under.data[sp].to_int().to_double()
-        back_under.data[sp] = codec::clamp_u8((a_old * cw_v * rw_v).to_int())
-        xx_u = xx_u + 1
+    yy_u = yy_u + 1
+  }
+  let _ = emit_layer(world, st, "後頭部", "後ろ髪", back_under, 1.0, false, 0, false)
+  if cv::Mask::from_alpha_gt(back_core_src, 16).count() >= 200 {
+    let _ = emit_layer(world, st, "後ろ髪", "後ろ髪", back_core_src, 1.0, false, 0, false)
+    let (spec_opt, n_st, is_tt) = make_nb3_clump_spec(world, "後ろ髪", back_core_src, "back", "clumpBack", 6, hx, r0, true, clip_anchors, y1_f, face_h)
+    if is_tt { any_twintail = true }
+    match spec_opt {
+      Some(sj) => {
+        hair_clumps_entries.push(("後ろ髪", sj))
+        total_back_strands = total_back_strands + n_st
       }
-      yy_u = yy_u + 1
-    }
-    let _ = emit_layer(world, st, "後頭部", "後ろ髪", back_under, 1.0, false, 0, false)
-    if cv::Mask::from_alpha_gt(back_core_src, 16).count() >= 200 {
-      let _ = emit_layer(world, st, "後ろ髪", "後ろ髪", back_core_src, 1.0, false, 0, false)
-      let (spec_opt, n_st, is_tt) = make_nb3_clump_spec(world, "後ろ髪", back_core_src, "back", "clumpBack", 4, hx, r0, true, clip_anchors, y1_f, face_h)
-      if is_tt { any_twintail = true }
-      match spec_opt {
-        Some(sj) => {
-          hair_clumps_entries.push(("後ろ髪", sj))
-          total_back_strands = total_back_strands + n_st
-        }
-        None => ()
-      }
+      None => ()
     }
   }
 
@@ -3413,8 +3376,8 @@ pub fn build_k2d_nb3_inner(
   let _ = emit_layer(world, st, "眉R", "頭/顔/眉毛", brow_r_up, 1.0, false, 0, false)
   let _ = emit_layer(world, st, "眉L", "頭/顔/眉毛", brow_l_up, 1.0, false, 0, false)
 
-  // 5. Native Independent Multi-Hair Front Layers: preserve NB3 crown, side braids/locks, side bangs, and center bangs
-  // as distinct 3D shells with independent 4-node S-wave physics (zero single-cake collapse, zero jaw-hole carving).
+  // Unify front-hair PSD sublayers in z-order into one root-to-tip mesh driven by a continuous
+  // multi-strand flow field so crown, temples, bangs, and braids never tear at mid-hair seams.
   let front_names : Array[String] = []
   oi = 0
   while oi < order.length() {
@@ -3425,110 +3388,30 @@ pub fn build_k2d_nb3_inner(
     oi = oi + 1
   }
   let mut total_front_strands = 0
-  if front_names.length() >= 2 {
-    let bangs_tips_m = cv::Mask::new(w, h)
-    let bangs_cut_y = (y0_f.to_double() + 0.12 * face_h).round().to_int()
+  if front_names.length() > 0 {
+    let front_full = codec::Image::new(w, h)
     let mut fi = 0
     while fi < front_names.length() {
-      let fl = ascii_lower(front_names[fi])
-      if fl.contains("bangs") || fl.contains("side") {
-        match get_up(front_names[fi]) {
-          Some(bim) => {
-            let mut py = if bangs_cut_y > 0 { bangs_cut_y } else { 0 }
-            while py < h {
-              let row = py * w
-              let mut px = 0
-              while px < w {
-                if bim.data[(row + px) * 4 + 3].to_int() > 36 { bangs_tips_m.data[row + px] = b'\xFF' }
-                px = px + 1
-              }
-              py = py + 1
-            }
-          }
-          None => ()
-        }
-      }
-      fi = fi + 1
-    }
-    let bangs_tips_dil = cv::dilate_ellipse(bangs_tips_m, 13, 13)
-    let bangs_tips_soft = cv::gaussian_blur_mask(bangs_tips_dil, 2.2)
-    fi = 0
-    while fi < front_names.length() {
-      let fnm = front_names[fi]
-      let fl = ascii_lower(fnm)
-      match get_up(fnm) {
+      match get_up(front_names[fi]) {
         Some(fim_raw) => {
           let fim = prune_tiny_hair_islands(fim_raw, 280)
-          if cv::Mask::from_alpha_gt(fim, 20).count() >= 150 {
-            if fl.contains("crown") {
-              let crown_im = fim.clone()
-              let mut py = if bangs_cut_y > 0 { bangs_cut_y } else { 0 }
-              while py < h {
-                let row = py * w
-                let tf = clamp_d((py - bangs_cut_y).to_double() / 28.0, 0.0, 1.0)
-                let fade = tf * tf * (3.0 - 2.0 * tf)
-                if fade > 0.001 {
-                  let mut px = 0
-                  while px < w {
-                    let idx = row + px
-                    let bm = bangs_tips_soft[idx].to_double()
-                    if bm > 0.004 {
-                      let sp = idx * 4 + 3
-                      let a0 = crown_im.data[sp].to_int().to_double()
-                      crown_im.data[sp] = codec::clamp_u8((a0 * (1.0 - fade * bm)).round().to_int())
-                    }
-                    px = px + 1
-                  }
-                }
-                py = py + 1
-              }
-              let _ = emit_layer(world, st, "頭頂発冠", "頭/前髪", crown_im, 1.0, false, 0, false)
-              hair_rigid_list.push(json::Json::str("頭頂発冠"))
-            } else {
-              let (out_nm, grp, shell_nm, max_st) = if fl.contains("side") && fl.contains("left") {
-                ("左横髪", "side", "sideL", 3)
-              } else if fl.contains("side") && fl.contains("right") {
-                ("右横髪", "side", "sideR", 2)
-              } else if fl.contains("bangs") && fl.contains("center") {
-                ("中央前髪", "bangs", "bangs", 2)
-              } else if fl.contains("bangs") {
-                ("横前髪", "bangs", "bangs", 4)
-              } else {
-                ("前髪_" + fnm, "bangs", "clumpFront", 3)
-              }
-              let _ = emit_layer(world, st, out_nm, "頭/前髪", fim, 1.0, false, 0, false)
-              let (spec_opt, n_st, _) = make_nb3_clump_spec(world, out_nm, fim, grp, shell_nm, max_st, hx, r0, false, [], y1_f, face_h)
-              match spec_opt {
-                Some(sj) => {
-                  hair_clumps_entries.push((out_nm, sj))
-                  total_front_strands = total_front_strands + n_st
-                }
-                None => ()
-              }
-            }
-          }
+          codec::alpha_over_in_place(front_full, fim)
         }
         None => ()
       }
       fi = fi + 1
     }
-  } else if front_names.length() == 1 {
-    match get_up(front_names[0]) {
-      Some(fim_raw) => {
-        let fim = prune_tiny_hair_islands(fim_raw, 280)
-        if cv::Mask::from_alpha_gt(fim, 16).count() >= 150 {
-          let _ = emit_layer(world, st, "前髪", "頭/前髪", fim, 1.0, false, 0, false)
-          let (spec_opt, n_st, _) = make_nb3_clump_spec(world, "前髪", fim, "bangs", "clumpFront", 7, hx, r0, false, [], y1_f, face_h)
-          match spec_opt {
-            Some(sj) => {
-              hair_clumps_entries.push(("前髪", sj))
-              total_front_strands = total_front_strands + n_st
-            }
-            None => ()
-          }
+    if cv::Mask::from_alpha_gt(front_full, 16).count() >= 150 {
+      let _ = emit_layer(world, st, "前髪", "頭/前髪", front_full, 1.0, false, 0, false)
+      let max_front_st = if front_names.length() >= 3 { 8 } else { 7 }
+      let (spec_opt, n_st, _) = make_nb3_clump_spec(world, "前髪", front_full, "bangs", "clumpFront", max_front_st, hx, r0, false, [], y1_f, face_h)
+      match spec_opt {
+        Some(sj) => {
+          hair_clumps_entries.push(("前髪", sj))
+          total_front_strands = total_front_strands + n_st
         }
+        None => ()
       }
-      None => ()
     }
   }
 
@@ -3586,7 +3469,8 @@ pub fn build_k2d_nb3_inner(
             if hw_compact {
               rigid_pins.push((hnm, json::Json::obj([
                 ("anchor", json::Json::arr([json::Json::float(hw_ax), json::Json::float(hw_ay)])),
-                ("surf", json::Json::str(if front_names.length() >= 2 { "crown" } else { "clumpFront" })),
+                ("follow", json::Json::str("前髪")),
+                ("surf", json::Json::str("clumpFront")),
               ])))
             }
           }
