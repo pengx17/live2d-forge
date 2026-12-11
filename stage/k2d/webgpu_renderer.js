@@ -202,7 +202,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   if (isAcc > 0.5) {
     roughOut = min(roughOut, 0.24);
   }
-  let sheenOut = select(select(0.55, matS.b, hasMat), min(select(0.58, matS.b, hasMat), 0.72), isHairLayer);
+  var sheenOut = select(select(0.55, matS.b, hasMat), min(select(0.58, matS.b, hasMat), 0.72), isHairLayer);
   var aoOut = select(1.0, matS.a, hasMat);
   var n = ns * 2.0 - vec3f(1.0);
   let nlen = length(n);
@@ -214,9 +214,10 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   if (isHairLayer && rawMetal > 0.28) {
     n = normalize(mix(n, vec3f(0.0, 0.08, 0.996), clamp((rawMetal - 0.28) * 2.2, 0.0, 0.92)));
   }
-  if (isAcc > 0.5) {
+  let isDetailRelief = isFrontCaster > 0.5 && !isHairLayer && isAcc < 0.5;
+  if (isAcc > 0.5 || isDetailRelief) {
     let dim = vec2f(textureDimensions(uTex, 0));
-    let stp = vec2f(1.35) / max(dim, vec2f(4.0));
+    let stp = vec2f(select(1.35, 2.20, isDetailRelief)) / max(dim, vec2f(4.0));
     let cR = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(stp.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
     let cL = textureSampleLevel(uTex, uSampler, clamp(in.uv - vec2f(stp.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
     let cU = textureSampleLevel(uTex, uSampler, clamp(in.uv - vec2f(0.0, stp.y), vec2f(0.0), vec2f(1.0)), 0.0);
@@ -226,9 +227,16 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let lL = dot(cL.rgb / max(cL.a, 0.05), vec3f(0.299, 0.587, 0.114));
     let lU = dot(cU.rgb / max(cU.a, 0.05), vec3f(0.299, 0.587, 0.114));
     let lD = dot(cD.rgb / max(cD.a, 0.05), vec3f(0.299, 0.587, 0.114));
-    let lGrad = clamp(vec2f(lL - lR, lD - lU), vec2f(-0.40), vec2f(0.40));
-    let nLocal = normalize(vec3f(aGrad.x * 1.15 + lGrad.x * 0.65, aGrad.y * 1.15 + lGrad.y * 0.65, 0.88));
-    n = normalize(mix(n, nLocal, 0.46));
+    let lGrad = clamp(vec2f(lL - lR, lD - lU), vec2f(-0.45), vec2f(0.45));
+    let aGain = select(1.15, 1.35, isDetailRelief);
+    let lGain = select(0.65, 0.92, isDetailRelief);
+    let nLocal = normalize(vec3f(aGrad.x * aGain + lGrad.x * lGain, aGrad.y * aGain + lGrad.y * lGain, select(0.88, 0.78, isDetailRelief)));
+    n = normalize(mix(n, nLocal, select(0.46, 0.58, isDetailRelief)));
+    if (isDetailRelief) {
+      ds = clamp(ds + 0.036, 0.0, 1.0);
+      roughOut = min(roughOut, 0.42);
+      sheenOut = max(sheenOut, 0.52);
+    }
   }
   if (matType > 2.5) {
     let fcx = select(0.50, u.faceCenter.x, u.faceCenter.x > 0.05);

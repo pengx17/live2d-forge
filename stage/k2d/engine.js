@@ -1058,8 +1058,30 @@ export async function createK2DEngine(canvas, opts = {}) {
         };
       }
       const hasSeam = Boolean(limbs.topwearSeamMeta[n]);
+      const isFrontDetailLayer = /front_detail|ribbon|bow|tie|cravat/i.test(n) || /リボン|ネクタイ|蝶結/.test(n);
       if (L.bustTarget || n === '上衣' || n === '上衣2' || n === '上衣_後' || n === '外套前襟') {
         if (bust) {
+          if (isFrontDetailLayer && path === '上半身') {
+            const sRib = SWAY.ribbon || SWAY.sideL || SWAY.front;
+            const knotY = L.y + L.h * 0.32;
+            const tailSpan = Math.max(18 * S, L.h * 0.68);
+            const ribAmp = Math.min(18 * S, Math.max(6 * S, tailSpan * 0.09));
+            return {
+              cell: Math.max(10, Math.round(20 * S)),
+              maxDiv: 28,
+              deform: (x, y, out) => {
+                topwearDeform(x, y, out);
+                if (hasSeam) applyTopwearSeamFollow(n, x, y, out);
+                const tR = clamp((y - knotY) / tailSpan, 0, 1);
+                if (tR > 0.001) {
+                  const phi = sRib ? sRib.phi : 0;
+                  const dxR = (phi * 0.72 - (body.roll || 0) * 0.42 + (pose.sinY || 0) * 0.14) * ribAmp * tR * tR;
+                  out[0] += dxR;
+                  out[1] += Math.abs(dxR) * 0.08;
+                }
+              },
+            };
+          }
           return {
             cell: Math.max(14, Math.round(28 * S)),
             maxDiv: hasSeam ? 34 : 28,
@@ -1956,7 +1978,8 @@ export async function createK2DEngine(canvas, opts = {}) {
           || /accessory|jewel|gem|pendant|earring|hairpin|necklace|bracelet|brooch|crown|tiara|ring|choker|buckle/i.test(L.name || '')
           || /耳飾|ピン留め|アクセ|首飾|腕輪|宝石/.test((L.path || '') + (L.name || ''));
         const isFrontHair = L.path === '頭/前髪' || L.path === '頭/中髪' || /^(前髪|中髪|横髪|横前髪|中央前髪)/.test(L.name || '');
-        const isFrontCaster = isFrontHair || isAccessory;
+        const isFrontDetail = /front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '');
+        const isFrontCaster = isFrontHair || isAccessory || isFrontDetail;
         const flowRec = flowTexByLayer[L.name] || null;
         const matType = isFaceBase ? 3 : (isNeckSkin ? 2 : (isHairMat ? 1 : 0));
         gpu.drawGbufMesh(

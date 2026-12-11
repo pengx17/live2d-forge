@@ -1731,6 +1731,7 @@ fn make_nb3_clump_spec(
   clip_anchors : Array[(Double, Double)],
   y1_f : Int,
   face_h : Double,
+  gather_side : String,
 ) -> (Option[json::Json], Int, Bool) {
   let m = cv::Mask::from_alpha_gt(im, 20)
   let (bx0, by0, bx1_ex, by1_ex) = match m.bbox() {
@@ -1776,6 +1777,12 @@ fn make_nb3_clump_spec(
     ("field", json::Json::bool(true)),
     ("strands", json::Json::arr(strands_j)),
   ]
+  if is_back && gather_side != "" {
+    let gx = round1(hx + (if gather_side == "left" { -0.46 * r0 } else { 0.46 * r0 }))
+    let gy = round1(y1_f.to_double() + 0.42 * face_h)
+    fields.push(("gatherSide", json::Json::str(gather_side)))
+    fields.push(("gatherPt", json::Json::arr([json::Json::float(gx), json::Json::float(gy)])))
+  }
   match extract_hair_flow_field(im, hx) {
     Some((fj, mc, mt)) => {
       fields.push(("flow", fj))
@@ -2734,6 +2741,13 @@ pub fn build_k2d_nb3_inner(
   let has_mid_l = front_names.length() > 0 && below_jaw_l >= 600
   let has_mid_r = front_names.length() > 0 && below_jaw_r >= 600
   let has_mid_hair = has_mid_l || has_mid_r
+  let gather_side = if has_mid_l && !has_mid_r {
+    "left"
+  } else if has_mid_r && !has_mid_l {
+    "right"
+  } else {
+    ""
+  }
   let front_emit_img = if has_mid_hair { codec::Image::new(w, h) } else { front_full }
   let mid_hair = codec::Image::new(w, h)
   if has_mid_hair {
@@ -2894,7 +2908,7 @@ pub fn build_k2d_nb3_inner(
   let _ = emit_layer(world, st, "後頭部", "後ろ髪", back_under, 1.0, false, 0, false)
   if cv::Mask::from_alpha_gt(back_core_src, 16).count() >= 200 {
     let _ = emit_layer(world, st, "後ろ髪", "後ろ髪", back_core_src, 1.0, false, 0, false)
-    let (spec_opt, n_st, is_tt) = make_nb3_clump_spec(world, "後ろ髪", back_core_src, "back", "clumpBack", 6, hx, r0, true, clip_anchors, y1_f, face_h)
+    let (spec_opt, n_st, is_tt) = make_nb3_clump_spec(world, "後ろ髪", back_core_src, "back", "clumpBack", 6, hx, r0, true, clip_anchors, y1_f, face_h, gather_side)
     if is_tt { any_twintail = true }
     match spec_opt {
       Some(sj) => {
@@ -3456,7 +3470,7 @@ pub fn build_k2d_nb3_inner(
   let mut total_mid_strands = 0
   if has_mid_hair && cv::Mask::from_alpha_gt(mid_hair, 16).count() >= 150 {
     let _ = emit_layer(world, st, "中髪", "頭/中髪", mid_hair, 1.0, false, 0, false)
-    let (mspec_opt, m_st, _) = make_nb3_clump_spec(world, "中髪", mid_hair, "side", "midHair", 6, hx, r0, false, [], y1_f, face_h)
+    let (mspec_opt, m_st, _) = make_nb3_clump_spec(world, "中髪", mid_hair, "side", "midHair", 6, hx, r0, false, [], y1_f, face_h, "")
     match mspec_opt {
       Some(sj) => {
         hair_clumps_entries.push(("中髪", sj))
@@ -3671,7 +3685,7 @@ pub fn build_k2d_nb3_inner(
     if cv::Mask::from_alpha_gt(front_emit_img, 16).count() >= 150 {
       let _ = emit_layer(world, st, "前髪", "頭/前髪", front_emit_img, 1.0, false, 0, false)
       let max_front_st = if has_mid_hair { 6 } else if front_names.length() >= 3 { 8 } else { 7 }
-      let (spec_opt, n_st, _) = make_nb3_clump_spec(world, "前髪", front_emit_img, "bangs", "clumpFront", max_front_st, hx, r0, false, [], y1_f, face_h)
+      let (spec_opt, n_st, _) = make_nb3_clump_spec(world, "前髪", front_emit_img, "bangs", "clumpFront", max_front_st, hx, r0, false, [], y1_f, face_h, "")
       match spec_opt {
         Some(sj) => {
           hair_clumps_entries.push(("前髪", sj))

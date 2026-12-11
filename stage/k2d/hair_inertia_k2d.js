@@ -574,6 +574,19 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const anchorXL = meanRx(leftSts, anchorXAll);
       const anchorXR = meanRx(rightSts, anchorXAll);
       const bilateralTraction = leftSts.length > 0 && rightSts.length > 0;
+      let gatherSide = back ? (k.gatherSide || '') : '';
+      if (back && !gatherSide && CLUMP_DEF && CLUMP_DEF['中髪'] && Array.isArray(CLUMP_DEF['中髪'].strands) && CLUMP_DEF['中髪'].strands.length) {
+        const ms = CLUMP_DEF['中髪'].strands;
+        const mL = ms.filter((st) => st.root[0] < HX).length;
+        const mR = ms.length - mL;
+        if (mL > 0 && mR === 0) gatherSide = 'left';
+        else if (mR > 0 && mL === 0) gatherSide = 'right';
+      }
+      const oppSign = gatherSide === 'left' ? 1 : (gatherSide === 'right' ? -1 : 0);
+      const hasNapeGather = back && oppSign !== 0;
+      const gatherAnchorX = hasNapeGather
+        ? (Array.isArray(k.gatherPt) ? k.gatherPt[0] : HX - oppSign * 0.46 * R0)
+        : HX;
       const anchorY = Math.max(topRootY + 0.16 * FACE_H, CHIN_Y - 0.26 * FACE_H);
       const restCr = Math.cos(pose.restRoll), restSr = Math.sin(pose.restRoll);
       const pivX = head.PIV[0], pivY = head.PIV[1];
@@ -583,10 +596,17 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       ];
       const restL = mkRestPt(anchorXL);
       const restR = mkRestPt(anchorXR);
+      const restGather = mkRestPt(gatherAnchorX);
       const rootWorld = [0, 0];
       const bodyRef = [0, 0];
-      let rootDxL = 0, rootDyL = 0, rootDxR = 0, rootDyR = 0;
+      let rootDxL = 0, rootDyL = 0, rootDxR = 0, rootDyR = 0, gatherDx = 0, gatherDy = 0;
       const updateRootTraction = () => {
+        if (hasNapeGather) {
+          surfMap(Sh, gatherAnchorX, anchorY, rootWorld);
+          headPose(rootWorld);
+          gatherDx = rootWorld[0] - restGather[0];
+          gatherDy = rootWorld[1] - restGather[1];
+        }
         if (!isLongSideDrape) return;
         surfMap(Sh, anchorXL, anchorY, rootWorld);
         headPose(rootWorld);
@@ -601,6 +621,23 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           rootDxR = rootDxL;
           rootDyR = rootDyL;
         }
+      };
+      const applyNapeGather = (x, y, sx, sy, outPt) => {
+        if (!hasNapeGather) return;
+        const oppW = sstep(-0.12 * R0, 0.52 * R0, (x - HX) * oppSign);
+        if (oppW <= 0.001) return;
+        const napeT = sstep(CHIN_Y - 0.34 * FACE_H, CHIN_Y + 0.30 * FACE_H, y);
+        const wG = oppW * napeT;
+        if (wG <= 0.001) return;
+        const rxS = sx - pivX, ryS = sy - pivY;
+        const wx0 = pivX + rxS * restCr - ryS * restSr;
+        const wy0 = pivY + rxS * restSr + ryS * restCr;
+        bodyT(wx0, wy0, bodyRef);
+        const pullIn = -oppSign * 14 * S * Math.max(0, oppSign * pose.sinY);
+        const targetX = bodyRef[0] + gatherDx * 0.62 + 0.14 * R0 * pose.sinY + pullIn;
+        const targetY = bodyRef[1] + gatherDy * 0.45;
+        outPt[0] = lerp(outPt[0], targetX, wG * 0.58);
+        outPt[1] = lerp(outPt[1], targetY, wG * 0.52);
       };
       const applySideTraction = (x, y, sx, sy, outPt) => {
         if (!isLongSideDrape) return;
@@ -761,6 +798,13 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
                 dy0 += fny * rip * 0.55;
               }
             }
+            if (hasNapeGather) {
+              const oppW = sstep(-0.12 * R0, 0.52 * R0, (x - HX) * oppSign);
+              const napeT = sstep(CHIN_Y - 0.34 * FACE_H, CHIN_Y + 0.30 * FACE_H, y);
+              const dampG = 1 - 0.72 * oppW * napeT;
+              dx0 *= dampG;
+              dy0 *= dampG;
+            }
             const sx = x + dx0, sy = y + dy0;
             surfMap(Sh, sx, sy, tmpOut);
             if (wrap > 0) {
@@ -769,6 +813,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             }
             clumpPose(sx, sy, tmpOut);
             applySideTraction(x, y, sx, sy, tmpOut);
+            applyNapeGather(x, y, sx, sy, tmpOut);
             dst[vi * 2] = tmpOut[0];
             dst[vi * 2 + 1] = tmpOut[1];
           }
