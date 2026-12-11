@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.0.46';
+import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.0.47';
 
 // 240Hz fixed-substep 3-tier articulated limb, torso-masked wide-sleeve, and lower-garment physics.
 // References:
@@ -238,61 +238,60 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
       const breathPhase = breathRaw - 0.5;
       const breathFloat = side * (
-        0.009 * breathPhase +
-        0.005 * Math.sin(t * 0.52 + phase) +
-        0.003 * Math.sin(t * 0.89 + phase * 1.7 + 0.55)
+        0.004 * breathPhase +
+        0.002 * Math.sin(t * 0.52 + phase)
       );
       const hX = side < 0 ? handRX : handLX;
       const hY = side < 0 ? handRY : handLY;
-      const speakDrive = hX * 0.026;
+      const speakDrive = hX * 0.008;
 
-      const gravPendulum = -body.roll * (a.handAnchored ? 0.24 : 0.78);
-      const shoulderInert = -clamp(bodyAccX * 0.00009, -0.024, 0.024) - clamp(bodyAccR * 0.006, -0.016, 0.016);
-      const turnCounter = -bodyZ * 0.0028 - bodyX * 0.0014 - outYaw * 0.0008 - headTilt * 0.0010 - velYaw * 0.0007;
-      const dragTrail = -dragNormX * 0.055;
+      const gravPendulum = -body.roll * (a.handAnchored ? 0.24 : 0.85);
+      const shoulderInert = -clamp(bodyAccX * 0.00005, -0.014, 0.014) - clamp(bodyAccR * 0.004, -0.010, 0.010);
+      const turnCounter = -bodyZ * 0.0014 - bodyX * 0.0008 - outYaw * 0.0004 - headTilt * 0.0005 - velYaw * 0.0004;
+      const dragTrail = -dragNormX * 0.038;
       const isTappedSide = (side * tapSide) > 0 ? 1.0 : 0.45;
-      const gestureArm1 = tapW * (side * 0.032 * isTappedSide) + patW * (-side * 0.022);
-      const jellyFlare = isJelly ? (side * jSqNorm * 0.045 - jellyBend * 0.34) : (side * jSqNorm * 0.012);
+      const gestureArm1 = tapW * (side * 0.024 * isTappedSide) + patW * (-side * 0.016);
+      const jellyFlare = isJelly ? (side * jSqNorm * 0.040 - jellyBend * 0.30) : (side * jSqNorm * 0.007);
 
       const rawT1 = kOn * a.poseGain * (
         (breathFloat + speakDrive + turnCounter + dragTrail + gestureArm1 + gravPendulum + shoulderInert) * jAmp + jellyFlare
       );
-      const max1 = isJelly ? 0.085 : 0.032;
-      const max1Eff = (!a.handAnchored && (-side * rawT1 > 0)) ? Math.min(max1, 0.012) : max1;
+      const max1 = isJelly ? 0.075 : 0.015;
+      const max1Eff = (!a.handAnchored && (-side * rawT1 > 0)) ? Math.min(max1, 0.010) : max1;
       const tgt1 = max1Eff * Math.tanh(rawT1 / max1Eff);
 
       a.prevOmega1 = a.omega1;
-      const w1 = (isJelly ? 9.2 : 7.8) * a.lenScale1;
-      const z1 = isJelly ? 0.58 : 0.78;
+      const w1 = (isJelly ? 9.2 : 7.4) * a.lenScale1;
+      const z1 = isJelly ? 0.60 : 0.84;
       let acc1 = w1 * w1 * (tgt1 - a.theta1) - 2 * z1 * w1 * a.omega1;
       if (!a.handAnchored) {
-        acc1 += applyUnilateralWall(a.theta1, a.omega1, side, w1, 0.005, 0.015).extraAcc;
+        acc1 += applyUnilateralWall(a.theta1, a.omega1, side, w1, 0.004, 0.012).extraAcc;
       }
       a.omega1 += acc1 * h;
       a.theta1 += a.omega1 * h;
-      if (!a.handAnchored && (-side * a.theta1 > 0.015)) {
-        a.theta1 = -side * 0.015;
+      if (!a.handAnchored && (-side * a.theta1 > 0.012)) {
+        a.theta1 = -side * 0.012;
         if (-side * a.omega1 > 0) a.omega1 = 0;
       }
 
-      const lag2 = -Math.tanh(a.omega1 * 0.04) * (isJelly ? 0.012 : 0.007);
-      const breathElbow = side * (0.003 * Math.sin(t * 0.52 - 0.65 + phase));
+      const lag2 = -Math.tanh(a.omega1 * 0.03) * (isJelly ? 0.010 : 0.004);
+      const breathElbow = side * (0.0015 * Math.sin(t * 0.52 - 0.65 + phase));
       const anchBoost = a.handAnchored ? 1.50 : 1.0;
       const rawT2 = kOn * a.poseGain * anchBoost * (
-        (a.handAnchored ? a.theta1 * 0.60 : -a.theta1 * 0.35 - body.roll * 0.16) +
-        lag2 + breathElbow - side * (hY * 0.008)
+        (a.handAnchored ? a.theta1 * 0.55 : -a.theta1 * 0.32 - body.roll * 0.12) +
+        lag2 + breathElbow
       );
-      const max2In = isJelly ? 0.022 : 0.018;
-      const max2Out = a.handAnchored ? (isJelly ? 0.12 : 0.065) : (isJelly ? 0.018 : 0.008);
+      const max2In = isJelly ? 0.020 : 0.010;
+      const max2Out = a.handAnchored ? (isJelly ? 0.11 : 0.055) : (isJelly ? 0.014 : 0.005);
       const lim2 = (!a.handAnchored && (-side * rawT2 > 0)) ? max2In : max2Out;
       const tgt2 = lim2 * Math.tanh(rawT2 / Math.max(lim2, 1e-4));
 
       a.prevOmega2 = a.omega2;
-      const w2 = (isJelly ? 8.4 : 7.2) * a.lenScale2;
-      const z2 = isJelly ? 0.56 : 0.76;
+      const w2 = (isJelly ? 8.4 : 7.0) * a.lenScale2;
+      const z2 = isJelly ? 0.58 : 0.82;
       let acc2 = w2 * w2 * (tgt2 - a.theta2) - 2 * z2 * w2 * a.omega2;
       if (!a.handAnchored) {
-        acc2 += applyUnilateralWall(a.theta2, a.omega2, side, w2, 0.010, max2In).extraAcc;
+        acc2 += applyUnilateralWall(a.theta2, a.omega2, side, w2, 0.006, max2In).extraAcc;
       }
       a.omega2 += acc2 * h;
       a.theta2 += a.omega2 * h;
@@ -306,30 +305,30 @@ export function createLimbPhysics(model, layers, byName, head, user) {
         }
       }
 
-      const lag3 = -Math.tanh((a.omega1 + a.omega2) * 0.03) * (isJelly ? 0.010 : 0.006);
-      const breathWrist = side * (0.004 * Math.sin(t * 0.52 - 1.25 + phase));
+      const lag3 = -Math.tanh((a.omega1 + a.omega2) * 0.025) * (isJelly ? 0.008 : 0.004);
+      const breathWrist = side * (0.002 * Math.sin(t * 0.52 - 1.25 + phase));
       const rawT3 = kOn * a.poseGain * (lag3 + breathWrist);
-      const max3 = isJelly ? 0.020 : 0.010;
+      const max3 = isJelly ? 0.016 : 0.006;
       const tgt3 = max3 * Math.tanh(rawT3 / max3);
-      const w3 = isJelly ? 7.6 : 6.8;
-      const z3 = isJelly ? 0.56 : 0.74;
+      const w3 = isJelly ? 7.6 : 6.6;
+      const z3 = isJelly ? 0.58 : 0.80;
       let acc3 = w3 * w3 * (tgt3 - a.theta3) - 2 * z3 * w3 * a.omega3;
       a.omega3 += acc3 * h;
       a.theta3 = clamp(a.theta3 + a.omega3 * h, -max3, max3);
 
       const tgtLiftY = kOn * a.poseGain * (
-        -3.2 * cs * breathPhase -
-        hY * 1.8 * cs +
-        1.1 * cs * Math.sin(t * 0.52 - 0.35 + phase) -
-        tapW * 3.0 * cs * isTappedSide -
-        patW * 1.6 * cs -
-        clamp(bodyAccY * 0.005, -3.5 * cs, 3.5 * cs) -
-        (isJelly ? jSqNorm * 4.5 * cs : jSqNorm * 1.8 * cs)
+        -2.2 * cs * breathPhase -
+        hY * 0.8 * cs +
+        0.6 * cs * Math.sin(t * 0.52 - 0.35 + phase) -
+        tapW * 2.2 * cs * isTappedSide -
+        patW * 1.2 * cs -
+        clamp(bodyAccY * 0.004, -2.5 * cs, 2.5 * cs) -
+        (isJelly ? jSqNorm * 4.0 * cs : jSqNorm * 1.2 * cs)
       );
-      const wLift = 5.0, zLift = 0.78;
+      const wLift = 4.8, zLift = 0.82;
       a.liftVy += (wLift * wLift * (tgtLiftY - a.liftY) - 2 * zLift * wLift * a.liftVy) * h;
-      a.liftY = clamp(a.liftY + a.liftVy * h, -9 * cs, 9 * cs);
-      a.cuffDropY = kOn * a.poseGain * (1.2 * cs * Math.sin(t * 0.52 - 1.1 + phase) - a.liftVy * 0.035);
+      a.liftY = clamp(a.liftY + a.liftVy * h, -7 * cs, 7 * cs);
+      a.cuffDropY = kOn * a.poseGain * (0.6 * cs * Math.sin(t * 0.52 - 1.1 + phase) - a.liftVy * 0.025);
     }
 
     for (let i = 0; i < wideSleeves.length; i++) {

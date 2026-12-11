@@ -45,7 +45,7 @@
       </div>
       <div class="live-row" id="live-model-row">
         <label id="lbl-live-model">模型</label>
-        <input class="live-inp" id="live-model" value="models/gemini-2.5-flash-native-audio-preview-12-2025" spellcheck="false">
+        <input class="live-inp" id="live-model" value="models/gemini-4-live" spellcheck="false">
       </div>
       <div class="live-row" id="live-voice-row">
         <label id="lbl-live-voice">声线</label>
@@ -127,8 +127,8 @@
 
 <div id="face-pip"><video playsinline muted></video><span id="face-pip-st">面捕启动中…</span></div>
 <script type="module">
-import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.46";
-import { CHAR_PERSONAS } from "./modules/char_personas.js?v=10.0.46";
+import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.47";
+import { CHAR_PERSONAS } from "./modules/char_personas.js?v=10.0.47";
 import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.40";
 import { mountRelightStudio } from "./modules/relight_studio.js?v=10.0.42";
 
@@ -530,7 +530,7 @@ function syncLiveUI() {
   if (liveTextRow) liveTextRow.style.display = isMic ? "none" : "flex";
   if (liveModelEl && !liveState.connected) {
     if (isOai && /gemini/i.test(liveModelEl.value)) liveModelEl.value = "gpt-realtime";
-    if (prov === "gemini" && !/gemini/i.test(liveModelEl.value)) liveModelEl.value = "models/gemini-2.5-flash-native-audio-preview-12-2025";
+    if (prov === "gemini" && !/gemini/i.test(liveModelEl.value)) liveModelEl.value = "models/gemini-4-live";
   }
   if (liveKeyEl && !isMic) {
     const saved = sessionStorage.getItem(`l2d_live_key_${prov}`) || "";
@@ -936,7 +936,7 @@ if (liveConnectBtn) {
         sessionStorage.setItem(`l2d_live_key_${prov}`, key);
         const model = (liveModelEl.value || "").trim(), wantMic = Boolean(liveMicChk?.checked);
         if (prov === "openai") await connectOpenAIRealtime(key, model || "gpt-realtime", liveVoiceEl.value || "shimmer", wantMic);
-        else await connectGeminiLive(key, model || "models/gemini-2.5-flash-native-audio-preview-12-2025", wantMic);
+        else await connectGeminiLive(key, model || "models/gemini-4-live", wantMic);
       }
     } catch (err) { disconnectLiveSession(false); setLiveNote("❌ " + (err?.message || String(err))); }
   };
