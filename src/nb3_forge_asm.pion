@@ -515,6 +515,86 @@ fn nb3_apply_safe_semantic_gate(
   let orig_exact = cv::Mask::from_alpha_gt(orig, 6)
   let orig_sil = cv::dilate_ellipse(orig_exact, 9, 9)
   let bg_m = seg_masks.get("bg").unwrap_or(orig_exact.invert())
+  // Reclaim front braids / shoulder locks misclassified as back_hair in coarse Stage-0 part_seg:
+  // any painted front_hair pixel inside back_hair that lies directly above a below-chin front_hair column
+  // belongs continuously to the front braid (and non-core back clumps yield there).
+  let fh_bridge_m = cv::Mask::new(NB3_W, NB3_H)
+  let fh_seg0 = seg_masks.get("front_hair").unwrap_or(empty_m)
+  let bh_seg0 = seg_masks.get("back_hair").unwrap_or(empty_m)
+  let face_seg0 = seg_masks.get("face").unwrap_or(empty_m)
+  let neck_seg0 = seg_masks.get("neck_chest").unwrap_or(empty_m)
+  let neck_core_keep = cv::dilate_ellipse(neck_seg0, 14, 14)
+  let face_bot_y = {
+    let cc_f = cv::connected_components(face_seg0)
+    let mut best_a = 0
+    let mut best_y1 = NB3_H / 3
+    let mut ci = 0
+    while ci < cc_f.comps.length() {
+      if cc_f.comps[ci].area > best_a {
+        best_a = cc_f.comps[ci].area
+        best_y1 = cc_f.comps[ci].y1
+      }
+      ci = ci + 1
+    }
+    best_y1
+  }
+  if fh_seg0.count() > 200 && bh_seg0.count() > 200 {
+    let col_fh_max : Array[Int] = Array::make(NB3_W, -1)
+    let mut yq = face_bot_y + 20
+    while yq < NB3_H {
+      let row = yq * NB3_W
+      let mut xq = 0
+      while xq < NB3_W {
+        if fh_seg0.data[row + xq] != b'\x00' { col_fh_max[xq] = yq }
+        xq = xq + 1
+      }
+      yq = yq + 1
+    }
+    let corridor_y : Array[Int] = Array::make(NB3_W, -1)
+    let mut xq = 0
+    while xq < NB3_W {
+      let x0 = if xq - 116 > 0 { xq - 116 } else { 0 }
+      let x1 = if xq + 116 < NB3_W - 1 { xq + 116 } else { NB3_W - 1 }
+      let mut mx = -1
+      let mut xx = x0
+      while xx <= x1 {
+        if col_fh_max[xx] > mx { mx = col_fh_max[xx] }
+        xx = xx + 1
+      }
+      corridor_y[xq] = mx
+      xq = xq + 1
+    }
+    let mut u_idx = 0
+    while u_idx < sorted_units.length() {
+      let fu = sorted_units[u_idx]
+      if fu.sem == "front_hair" {
+        let mut fli = 0
+        while fli < fu.layers.length() {
+          let fit = fu.layers[fli]
+          if fit.visible {
+            let mut yp = 0
+            while yp < NB3_H {
+              let row = yp * NB3_W
+              let mut xp = 0
+              while xp < NB3_W {
+                let cy = corridor_y[xp]
+                if cy > face_bot_y + 20 && yp < cy {
+                  let idx = row + xp
+                  if bh_seg0.data[idx] != b'\x00' && orig_sil.data[idx] != b'\x00' && fit.img.data[idx * 4 + 3].to_int() >= 40 {
+                    fh_bridge_m.data[idx] = b'\xFF'
+                  }
+                }
+                xp = xp + 1
+              }
+              yp = yp + 1
+            }
+          }
+          fli = fli + 1
+        }
+      }
+      u_idx = u_idx + 1
+    }
+  }
   let flat_layers : Array[Nb3LayerItem] = []
   let flat_sems : Array[String] = []
   let mut ui = 0
@@ -540,6 +620,17 @@ fn nb3_apply_safe_semantic_gate(
       let mut mq = 0
       while mq < npix {
         if base_own.data[mq] != b'\x00' || acc_m.data[mq] != b'\x00' {
+          merged.data[mq] = b'\xFF'
+        }
+        mq = mq + 1
+      }
+      merged
+    } else if u.sem == "front_hair" {
+      let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
+      let merged = cv::Mask::new(NB3_W, NB3_H)
+      let mut mq = 0
+      while mq < npix {
+        if base_own.data[mq] != b'\x00' || fh_bridge_m.data[mq] != b'\x00' {
           merged.data[mq] = b'\xFF'
         }
         mq = mq + 1
@@ -619,8 +710,10 @@ fn nb3_apply_safe_semantic_gate(
               !is_own && !is_hw && (bh_m.data[p] != b'\x00' || (is_acc && ed_bh.dist[p].to_double() + 2.0 < ed_fh.dist[p].to_double()))
             None => false
           }
-          let blocked_clump_fh = is_bh_clump && !is_own && fh_m_all.data[p] != b'\x00'
-          if !blocked_by_bh && !blocked_clump_fh && (is_own || is_am || (own_wide.data[p] != b'\x00' && !behind_other) || own_tight.data[p] != b'\x00' || allow_occ) {
+          let blocked_clump_fh = is_bh_clump && ((!is_own && fh_m_all.data[p] != b'\x00') || fh_bridge_m.data[p] != b'\x00')
+          // Below chin outside face/neck, yield back_hair_core where a continuous front braid owns the exterior silhouette.
+          let blocked_core_braid = u.sem == "back_hair" && !is_bh_clump && (p / NB3_W) >= face_bot_y && face_m_all.data[p] == b'\x00' && neck_core_keep.data[p] == b'\x00' && (fh_bridge_m.data[p] != b'\x00' || fh_m_all.data[p] != b'\x00')
+          if !blocked_by_bh && !blocked_clump_fh && !blocked_core_braid && (is_own || is_am || (own_wide.data[p] != b'\x00' && !behind_other) || own_tight.data[p] != b'\x00' || allow_occ) {
             allowed.data[p] = b'\xFF'
           }
         }

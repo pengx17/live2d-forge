@@ -437,8 +437,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const C = lerp(e.Cc[i], e.Cs[i], smile);
         e.Ut[i] = C + (e.U[i] - C) * open;
         const raised = e.L[i] - (smile * 0.24 + (e.lift || 0)) * H * Math.pow(Math.max(0, 1 - u * u), 0.8);
-        const lowOpen = e.paintedLid ? Math.pow(o1, 0.32) : o1;
-        e.Lt[i] = C + (raised - C) * lowOpen;
+        e.Lt[i] = e.paintedLid ? raised : C + (raised - C) * o1;
       }
       if (e.ke) {
         e.ke.update(open, smile, F.eyeTilt || 0, F.eyeJito || 0, F.eyeShut || 0);
@@ -950,7 +949,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const tuck = e.paintedLid ? 0 : (1 - clamp(e.open, 0, 1)) * 2.5 * S;
         e.group.apply(x, y + (e.Lt[j] - e.L[j]) - tuck, out);
       };
-      p.alpha = () => sstep(0.58, 0.92, e.open);
+      p.alpha = () => (e.paintedLid ? sstep(0.30, 0.78, e.open) : sstep(0.58, 0.92, e.open));
     } else {
       if (/^(アイライン線|アイラインハイライト|まつげ|二重)/.test(n)) {
         if (!n.startsWith('二重')) p.lashFree = true;

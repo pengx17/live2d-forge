@@ -890,22 +890,31 @@ fn build_nb3_eye(
                 lid_skin_full.set_rgba(gx, gy, or_v.round().to_int(), og_v.round().to_int(), ob_v.round().to_int(), (ls_a * 255.0).round().to_int())
               }
             }
-            if fy >= y_top && fy <= c_ext[rx] + 15.0 {
+            if fy >= y_top && fy <= c_ext[rx] + 6.0 {
               let t_top = clamp_d((fy - y_top) / 10.0, 0.0, 1.0)
-              let t_bot = clamp_d(((c_ext[rx] + 15.0) - fy) / 9.0, 0.0, 1.0)
-              let ce_a = t_top * t_bot * t_x
-              if ce_a > 0.008 && cg.data[gsp + 3].to_int() > 32 {
+              let t_bot = clamp_d(((c_ext[rx] + 6.0) - fy) / 3.8, 0.0, 1.0)
+              if t_top * t_bot * t_x > 0.008 && cg.data[gsp + 3].to_int() > 32 {
                 let bg_w = clamp_d((front_occ.data[gsp + 3].to_int().to_double() / 255.0 - 0.08) / 0.36, 0.0, 1.0)
                 let or_v = cg.data[gsp].to_int().to_double() * (1.0 - bg_w) + (face_up.data[gsp].to_int().to_double() * 0.6 + med_r * 0.4) * bg_w
                 let og_v = cg.data[gsp + 1].to_int().to_double() * (1.0 - bg_w) + (face_up.data[gsp + 1].to_int().to_double() * 0.6 + med_g * 0.4) * bg_w
                 let ob_v = cg.data[gsp + 2].to_int().to_double() * (1.0 - bg_w) + (face_up.data[gsp + 2].to_int().to_double() * 0.6 + med_b * 0.4) * bg_w
-                closed_im.set_rgba(
-                  gx, gy,
-                  or_v.round().to_int(),
-                  og_v.round().to_int(),
-                  ob_v.round().to_int(),
-                  (ce_a * 255.0).round().to_int(),
-                )
+                // Strip bright cheek skin and long downward spikes below the closed lash arc so half-blink
+                // keeps a crisp lash occlusion edge without pale skin bands or dark scalloped spurs over the iris.
+                let cheek_lum = 0.299 * med_r + 0.587 * med_g + 0.114 * med_b
+                let px_lum = 0.299 * or_v + 0.587 * og_v + 0.114 * ob_v
+                let lash_k = clamp_d((cheek_lum - 30.0 - px_lum) / 48.0, 0.0, 1.0)
+                let skin_keep = clamp_d(((c_ext[rx] + 1.8) - fy) / 1.8, 0.0, 1.0)
+                let bot_keep = { let b2 = lash_k * t_bot; if skin_keep > b2 { skin_keep } else { b2 } }
+                let ce_a = t_top * bot_keep * t_x
+                if ce_a > 0.008 {
+                  closed_im.set_rgba(
+                    gx, gy,
+                    or_v.round().to_int(),
+                    og_v.round().to_int(),
+                    ob_v.round().to_int(),
+                    (ce_a * 255.0).round().to_int(),
+                  )
+                }
               }
             }
           }

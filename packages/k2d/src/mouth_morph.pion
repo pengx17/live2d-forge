@@ -1172,14 +1172,14 @@ pub fn build_direct_p2l_mouth(
     let mut c = 0
     while c < n_cols {
       seam_x[c] = col_x_c[c] * (1.0 - s_w) + col_x_o[c] * s_w
-      let corner_soft = if in_mouth[c] {
+      let sh_c = if in_mouth[c] {
         let sc = sin_col[c]
-        // Keep mouth corners smoothly tapered in shallow openings (0.15-0.45) to prevent pointed-corner wedge pinches.
-        1.0 - mid_bell * 0.42 * (1.0 - sc * sc)
+        let corner_soft = 1.0 - mid_bell * 0.52 * (1.0 - sc * sc)
+        let center_round = 1.0 + mid_bell * 0.16 * sc.pow(1.4)
+        clamp_d(s_h * corner_soft * center_round, 0.0, 1.0)
       } else {
-        1.0
+        s_h
       }
-      let sh_c = s_h * corner_soft
       seam_yup[c] = col_y_c[c] * (1.0 - sh_c) + col_yup_o[c] * sh_c
       seam_ylo[c] = col_y_c[c] * (1.0 - sh_c) + col_ylo_o[c] * sh_c
       c = c + 1
