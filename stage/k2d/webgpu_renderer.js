@@ -1192,23 +1192,23 @@ fn computePost(uv: vec2f) -> PostResult {
     if (isCandlePoint) {
       let cPos = select(r.keyDir.xyz, r.lanternPos.xyz, lanOn);
       let dxy = (cPos.xy - uv) * vec2f(aspect, 1.0);
-      let dz = clamp((cPos.z - D) * 0.22, 0.11, 0.24);
+      let dz = clamp((cPos.z - D) * 0.28, 0.16, 0.28);
       let toC = vec3f(dxy.x, -dxy.y, dz);
       let d2 = dot(toC, toC);
       L_key = toC / sqrt(max(d2, 0.0008));
-      keyAtt = 1.0 / (1.0 + d2 * 4.2);
+      keyAtt = 1.0 / (1.0 + d2 * 3.4);
     } else {
       L_key = normalize(r.keyDir.xyz);
       if (lanOn) {
-        keyAtt = mix(1.0, 0.36, clamp(r.lanternPos.w, 0.0, 1.0));
+        keyAtt = mix(1.0, 0.40, clamp(r.lanternPos.w, 0.0, 1.0));
       }
     }
 
     var selfShad = 1.0;
     if (hasMaps && r.keyDir.w > 0.01) {
       let rawShad = marchSelfShadow(uv, D, L_key, aspect);
-      let faceSoftShad = mix(1.0, 0.78, faceLayer);
-      let shadGain = r.keyDir.w * mix(mix(0.92, 0.76, matteW), 0.74 * faceSoftShad, skinMask) * solidAlpha;
+      let faceSoftShad = mix(1.0, 0.56, faceLayer);
+      let shadGain = r.keyDir.w * mix(mix(0.90, 0.74, matteW), 0.62 * faceSoftShad, skinMask) * solidAlpha;
       selfShad = mix(1.0, rawShad, shadGain);
     }
 
@@ -1235,12 +1235,12 @@ fn computePost(uv: vec2f) -> PostResult {
 
     let ndotl = dot(N_use, L_key);
     let nEye = normalize(vec3f(N_use.x * 0.45, N_use.y * 0.55, max(N_use.z, 0.68)));
-    let kwEff = r.keyCol.w * 0.52;
-    let clothDiff = smoothstep(-kwEff - 0.04 - matteW * 0.08, 0.76 + matteW * 0.08, ndotl) * mix(mix(0.14, 0.26, matteW), 1.0, selfShad);
-    let skinFloor = mix(0.24, 0.32, faceLayer);
-    let skinDiff = smoothstep(-kwEff - 0.05, 0.74, ndotl) * mix(skinFloor, 1.0, selfShad);
-    let eyeBaseDiff = smoothstep(-kwEff - 0.02, 0.64, dot(nEye, L_key)) * mix(0.56, 1.0, selfShad);
-    let eyeDiff = mix(0.60, 1.0, eyeBaseDiff);
+    let kwEff = r.keyCol.w * 0.62;
+    let clothDiff = smoothstep(-kwEff - 0.04 - matteW * 0.08, 0.74 + matteW * 0.08, ndotl) * mix(mix(0.18, 0.30, matteW), 1.0, selfShad);
+    let skinFloor = mix(0.32, 0.44, faceLayer);
+    let skinDiff = smoothstep(-kwEff - 0.08, 0.68, ndotl) * mix(skinFloor, 1.0, selfShad);
+    let eyeBaseDiff = smoothstep(-kwEff - 0.04, 0.58, dot(nEye, L_key)) * mix(0.68, 1.0, selfShad);
+    let eyeDiff = mix(0.72, 1.0, eyeBaseDiff);
     var diff = mix(clothDiff, skinDiff, skinMask);
     diff = mix(diff, eyeDiff, eyeLayer);
 
