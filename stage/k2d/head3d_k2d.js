@@ -338,7 +338,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   function bodyT(x, y, out) {
     const k = clamp((BODY_BOTTOM - y) / Math.max(1, BODY_SPAN), 0, 1.3);
     const k1 = Math.min(k, 1);
-    const leanSc = 1 + body.lean * 0.036 * k1;
+    const leanSc = 1 + body.lean * 0.022 * k1;
     const dx = (x - HX) * leanSc, dy = (y - BODY_BOTTOM) * leanSc;
     const cr = body.cr, sr = body.sr;
     const sx = body.sway * 0.22 * S * k1;
@@ -826,9 +826,9 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     body.sh = idle ? (breath * 0.5 + 0.5) * 3.2 * bm : 0;
     body.hb = idle ? Math.sin(bp - 0.5 * bm1 + 0.45 * bm1 * Math.sin(bp - 0.5 * bm1)) * userBody : 0;
 
-    const swayT = F.bodyX * 56 + safeYawDeg * 0.55 + (idle ? Math.sin(timeMs * 0.0007) * 4 * userBody : 0);
-    const rollT = F.roll * DEG * 0.14 + F.bodyX * 0.025 + (F.bodyZ || 0) * 0.072;
-    const liftT = (F.bodyY || 0) * 26 * S;
+    const swayT = F.bodyX * 20 + safeYawDeg * 0.32 + (idle ? Math.sin(timeMs * 0.0007) * 2.0 * userBody : 0);
+    const rollT = F.roll * DEG * 0.055 + F.bodyX * 0.008 + (F.bodyZ || 0) * 0.018;
+    const liftT = (F.bodyY || 0) * 12 * S;
     const leanT = clamp(F.bodyLean || 0, -1, 1);
     const twT = Math.sin((safeYawDeg / 30) * tune.yawMax * DEG) * 0.1 * bm;
 

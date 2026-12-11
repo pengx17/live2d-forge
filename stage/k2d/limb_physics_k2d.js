@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.0.45';
+import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.0.46';
 
 // 240Hz fixed-substep 3-tier articulated limb, torso-masked wide-sleeve, and lower-garment physics.
 // References:
@@ -238,66 +238,61 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
       const breathPhase = breathRaw - 0.5;
       const breathFloat = side * (
-        0.020 * breathPhase +
-        0.013 * Math.sin(t * 0.52 + phase) +
-        0.008 * Math.sin(t * 0.89 + phase * 1.7 + 0.55) +
-        0.005 * Math.cos(t * 0.31 + (side < 0 ? 0.2 : 2.8))
+        0.009 * breathPhase +
+        0.005 * Math.sin(t * 0.52 + phase) +
+        0.003 * Math.sin(t * 0.89 + phase * 1.7 + 0.55)
       );
       const hX = side < 0 ? handRX : handLX;
       const hY = side < 0 ? handRY : handLY;
-      const speakDrive = hX * 0.042 + side * mouthOpen * (0.016 * Math.sin(t * 1.62 + phase) + 0.008 * Math.cos(t * 2.45 + phase));
+      const speakDrive = hX * 0.026;
 
-      const gravPendulum = -body.roll * (a.handAnchored ? 0.20 : 0.36);
-      const shoulderInert = -clamp(bodyAccX * 0.00014, -0.040, 0.040) - clamp(bodyAccR * 0.009, -0.024, 0.024);
-      const turnCounter = -bodyZ * 0.0058 - bodyX * 0.0028 - outYaw * 0.0014 - headTilt * 0.0018 - velYaw * 0.0011;
-      const dragTrail = -dragNormX * 0.085;
+      const gravPendulum = -body.roll * (a.handAnchored ? 0.24 : 0.78);
+      const shoulderInert = -clamp(bodyAccX * 0.00009, -0.024, 0.024) - clamp(bodyAccR * 0.006, -0.016, 0.016);
+      const turnCounter = -bodyZ * 0.0028 - bodyX * 0.0014 - outYaw * 0.0008 - headTilt * 0.0010 - velYaw * 0.0007;
+      const dragTrail = -dragNormX * 0.055;
       const isTappedSide = (side * tapSide) > 0 ? 1.0 : 0.45;
-      const gestureArm1 = tapW * (side * 0.045 * isTappedSide) + patW * (-side * 0.032);
-      const jellyFlare = isJelly ? (side * jSqNorm * 0.058 - jellyBend * 0.42) : (side * jSqNorm * 0.022);
+      const gestureArm1 = tapW * (side * 0.032 * isTappedSide) + patW * (-side * 0.022);
+      const jellyFlare = isJelly ? (side * jSqNorm * 0.045 - jellyBend * 0.34) : (side * jSqNorm * 0.012);
 
       const rawT1 = kOn * a.poseGain * (
         (breathFloat + speakDrive + turnCounter + dragTrail + gestureArm1 + gravPendulum + shoulderInert) * jAmp + jellyFlare
       );
-      const max1 = isJelly ? 0.105 : 0.048;
+      const max1 = isJelly ? 0.085 : 0.032;
       const max1Eff = (!a.handAnchored && (-side * rawT1 > 0)) ? Math.min(max1, 0.012) : max1;
       const tgt1 = max1Eff * Math.tanh(rawT1 / max1Eff);
 
       a.prevOmega1 = a.omega1;
-      const w1 = (isJelly ? 9.6 : 8.6) * a.lenScale1;
-      const z1 = isJelly ? 0.52 : 0.70;
+      const w1 = (isJelly ? 9.2 : 7.8) * a.lenScale1;
+      const z1 = isJelly ? 0.58 : 0.78;
       let acc1 = w1 * w1 * (tgt1 - a.theta1) - 2 * z1 * w1 * a.omega1;
       if (!a.handAnchored) {
-        acc1 += applyUnilateralWall(a.theta1, a.omega1, side, w1, 0.005, 0.016).extraAcc;
+        acc1 += applyUnilateralWall(a.theta1, a.omega1, side, w1, 0.005, 0.015).extraAcc;
       }
       a.omega1 += acc1 * h;
       a.theta1 += a.omega1 * h;
-      if (!a.handAnchored && (-side * a.theta1 > 0.016)) {
-        a.theta1 = -side * 0.016;
+      if (!a.handAnchored && (-side * a.theta1 > 0.015)) {
+        a.theta1 = -side * 0.015;
         if (-side * a.omega1 > 0) a.omega1 = 0;
       }
 
-      // Anatomical gravity counter-drape: opening upper arm lets forearm hang vertical/slightly inward, never backwards hyperextension.
-      const lag2 = -Math.tanh(a.omega1 * 0.05) * (isJelly ? 0.016 : 0.011);
-      const breathElbow = side * (
-        0.007 * Math.sin(t * 0.52 - 0.65 + phase) +
-        0.005 * Math.cos(t * 1.12 + phase * 1.35)
-      );
+      const lag2 = -Math.tanh(a.omega1 * 0.04) * (isJelly ? 0.012 : 0.007);
+      const breathElbow = side * (0.003 * Math.sin(t * 0.52 - 0.65 + phase));
       const anchBoost = a.handAnchored ? 1.50 : 1.0;
       const rawT2 = kOn * a.poseGain * anchBoost * (
-        (a.handAnchored ? a.theta1 * 0.65 : -a.theta1 * 0.48 - body.roll * 0.22) +
-        lag2 + breathElbow - side * (hY * 0.014)
+        (a.handAnchored ? a.theta1 * 0.60 : -a.theta1 * 0.35 - body.roll * 0.16) +
+        lag2 + breathElbow - side * (hY * 0.008)
       );
-      const max2In = isJelly ? 0.026 : 0.022;
-      const max2Out = a.handAnchored ? (isJelly ? 0.14 : 0.08) : (isJelly ? 0.024 : 0.012);
+      const max2In = isJelly ? 0.022 : 0.018;
+      const max2Out = a.handAnchored ? (isJelly ? 0.12 : 0.065) : (isJelly ? 0.018 : 0.008);
       const lim2 = (!a.handAnchored && (-side * rawT2 > 0)) ? max2In : max2Out;
       const tgt2 = lim2 * Math.tanh(rawT2 / Math.max(lim2, 1e-4));
 
       a.prevOmega2 = a.omega2;
-      const w2 = (isJelly ? 8.8 : 7.8) * a.lenScale2;
-      const z2 = isJelly ? 0.48 : 0.66;
+      const w2 = (isJelly ? 8.4 : 7.2) * a.lenScale2;
+      const z2 = isJelly ? 0.56 : 0.76;
       let acc2 = w2 * w2 * (tgt2 - a.theta2) - 2 * z2 * w2 * a.omega2;
       if (!a.handAnchored) {
-        acc2 += applyUnilateralWall(a.theta2, a.omega2, side, w2, 0.012, max2In).extraAcc;
+        acc2 += applyUnilateralWall(a.theta2, a.omega2, side, w2, 0.010, max2In).extraAcc;
       }
       a.omega2 += acc2 * h;
       a.theta2 += a.omega2 * h;
@@ -311,33 +306,30 @@ export function createLimbPhysics(model, layers, byName, head, user) {
         }
       }
 
-      const lag3 = -Math.tanh((a.omega1 + a.omega2) * 0.04) * (isJelly ? 0.014 : 0.010);
-      const breathWrist = side * (
-        0.008 * Math.sin(t * 0.52 - 1.25 + phase) +
-        0.005 * Math.cos(t * 1.28 + phase)
-      );
+      const lag3 = -Math.tanh((a.omega1 + a.omega2) * 0.03) * (isJelly ? 0.010 : 0.006);
+      const breathWrist = side * (0.004 * Math.sin(t * 0.52 - 1.25 + phase));
       const rawT3 = kOn * a.poseGain * (lag3 + breathWrist);
-      const max3 = isJelly ? 0.028 : 0.016;
+      const max3 = isJelly ? 0.020 : 0.010;
       const tgt3 = max3 * Math.tanh(rawT3 / max3);
-      const w3 = isJelly ? 8.0 : 7.2;
-      const z3 = isJelly ? 0.48 : 0.64;
+      const w3 = isJelly ? 7.6 : 6.8;
+      const z3 = isJelly ? 0.56 : 0.74;
       let acc3 = w3 * w3 * (tgt3 - a.theta3) - 2 * z3 * w3 * a.omega3;
       a.omega3 += acc3 * h;
       a.theta3 = clamp(a.theta3 + a.omega3 * h, -max3, max3);
 
       const tgtLiftY = kOn * a.poseGain * (
-        -5.0 * cs * breathPhase -
-        hY * 4.2 * cs +
-        2.4 * cs * Math.sin(t * 0.52 - 0.35 + phase) -
-        tapW * 4.2 * cs * isTappedSide -
-        patW * 2.4 * cs -
-        clamp(bodyAccY * 0.007, -5 * cs, 5 * cs) -
-        (isJelly ? jSqNorm * 6.5 * cs : jSqNorm * 3.0 * cs)
+        -3.2 * cs * breathPhase -
+        hY * 1.8 * cs +
+        1.1 * cs * Math.sin(t * 0.52 - 0.35 + phase) -
+        tapW * 3.0 * cs * isTappedSide -
+        patW * 1.6 * cs -
+        clamp(bodyAccY * 0.005, -3.5 * cs, 3.5 * cs) -
+        (isJelly ? jSqNorm * 4.5 * cs : jSqNorm * 1.8 * cs)
       );
-      const wLift = 5.4, zLift = 0.66;
+      const wLift = 5.0, zLift = 0.78;
       a.liftVy += (wLift * wLift * (tgtLiftY - a.liftY) - 2 * zLift * wLift * a.liftVy) * h;
-      a.liftY = clamp(a.liftY + a.liftVy * h, -14 * cs, 14 * cs);
-      a.cuffDropY = kOn * a.poseGain * (2.6 * cs * Math.sin(t * 0.52 - 1.1 + phase) - a.liftVy * 0.055);
+      a.liftY = clamp(a.liftY + a.liftVy * h, -9 * cs, 9 * cs);
+      a.cuffDropY = kOn * a.poseGain * (1.2 * cs * Math.sin(t * 0.52 - 1.1 + phase) - a.liftVy * 0.035);
     }
 
     for (let i = 0; i < wideSleeves.length; i++) {
@@ -381,46 +373,46 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     const lg = legs;
     const breathPhase = breathRaw - 0.5;
     const rawHip = kOn * (
-      0.020 * Math.sin(t * 0.43 + 0.40) +
-      bodyX * 0.0062 +
-      bodyZ * 0.0056 +
-      outYaw * 0.00105 -
-      dragNormX * 0.072 -
-      clamp(bodyAccX * 0.00014, -0.036, 0.036) +
-      (isJelly ? jellyBend * 0.28 : 0)
+      0.006 * Math.sin(t * 0.43 + 0.40) +
+      bodyX * 0.0024 +
+      bodyZ * 0.0020 +
+      outYaw * 0.0005 -
+      dragNormX * 0.045 -
+      clamp(bodyAccX * 0.00009, -0.020, 0.020) +
+      (isJelly ? jellyBend * 0.20 : 0)
     );
-    const maxHip = isJelly ? 0.072 : 0.056;
+    const maxHip = isJelly ? 0.042 : 0.020;
     const tgtHip = maxHip * Math.tanh(rawHip / maxHip);
     lg.prevOmega = lg.omega;
-    const wHip = isJelly ? 8.6 : 8.0, zHip = isJelly ? 0.50 : 0.66;
+    const wHip = isJelly ? 8.2 : 7.4, zHip = isJelly ? 0.56 : 0.78;
     lg.omega += (wHip * wHip * (tgtHip - lg.theta) - 2 * zHip * wHip * lg.omega) * h;
     lg.theta += lg.omega * h;
 
-    const lagHem = -Math.tanh(lg.omega * 0.07) * (isJelly ? 0.020 : 0.014);
+    const lagHem = -Math.tanh(lg.omega * 0.06) * (isJelly ? 0.014 : 0.008);
     const rawHem = kOn * (
-      lg.theta * 0.94 +
+      lg.theta * 0.55 +
       lagHem +
-      0.018 * Math.sin(t * 0.43 - 0.78)
+      0.005 * Math.sin(t * 0.43 - 0.78)
     );
-    const maxHem = isJelly ? 0.105 : 0.082;
+    const maxHem = isJelly ? 0.055 : 0.024;
     const tgtHem = maxHem * Math.tanh(rawHem / maxHem);
-    const wHem = isJelly ? 7.4 : 6.8, zHem = isJelly ? 0.44 : 0.52;
+    const wHem = isJelly ? 7.2 : 6.4, zHem = isJelly ? 0.50 : 0.70;
     lg.hemOmega += (wHem * wHem * (tgtHem - lg.hemTheta) - 2 * zHem * wHem * lg.hemOmega) * h;
     lg.hemTheta += lg.hemOmega * h;
 
     lg.spread = kOn * (
-      0.010 * breathPhase +
-      0.007 * Math.sin(t * 0.52 + 1.0) +
-      Math.abs(lg.hemTheta) * 0.22 +
-      (isJelly ? Math.abs(jSqNorm) * 0.020 : Math.abs(jSqNorm) * 0.009)
+      0.005 * breathPhase +
+      0.003 * Math.sin(t * 0.52 + 1.0) +
+      Math.abs(lg.hemTheta) * 0.14 +
+      (isJelly ? Math.abs(jSqNorm) * 0.014 : Math.abs(jSqNorm) * 0.005)
     );
     const tgtWeightY = kOn * (
-      3.0 * cs * Math.sin(t * 0.43 + 0.40) +
-      bodyZ * 0.42 * cs +
-      bodyX * 0.22 * cs
+      1.4 * cs * Math.sin(t * 0.43 + 0.40) +
+      bodyZ * 0.22 * cs +
+      bodyX * 0.12 * cs
     );
-    lg.weightVy += (22 * (tgtWeightY - lg.weightY) - 6.6 * lg.weightVy) * h;
-    lg.weightY = clamp(lg.weightY + lg.weightVy * h, -10 * cs, 10 * cs);
+    lg.weightVy += (22 * (tgtWeightY - lg.weightY) - 7.6 * lg.weightVy) * h;
+    lg.weightY = clamp(lg.weightY + lg.weightVy * h, -6 * cs, 6 * cs);
   }
 
   function step(dt, timeMs, state) {
