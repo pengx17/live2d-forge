@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.0.40';
+import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.0.44';
 
 // 240Hz fixed-substep 3-tier articulated limb, torso-masked wide-sleeve, and lower-garment physics.
 // References:
@@ -245,7 +245,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       );
       const hX = side < 0 ? handRX : handLX;
       const hY = side < 0 ? handRY : handLY;
-      const speakDrive = hX * 0.088 + side * mouthOpen * (0.044 * Math.sin(t * 1.62 + phase) + 0.022 * Math.cos(t * 2.45 + phase));
+      const speakDrive = hX * 0.092 + side * mouthOpen * (0.042 * Math.sin(t * 1.62 + phase) + 0.020 * Math.cos(t * 2.45 + phase));
 
       const gravPendulum = -body.roll * (a.handAnchored ? 0.22 : 0.44);
       const shoulderInert = -clamp(bodyAccX * 0.00018, -0.055, 0.055) - clamp(bodyAccR * 0.012, -0.032, 0.032);
@@ -258,7 +258,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       const rawT1 = kOn * a.poseGain * (
         (breathFloat + speakDrive + turnCounter + dragTrail + gestureArm1 + gravPendulum + shoulderInert) * jAmp + jellyFlare
       );
-      const max1 = isJelly ? 0.128 : 0.092;
+      const max1 = isJelly ? 0.135 : 0.084;
       const max1Eff = (!a.handAnchored && (-side * rawT1 > 0)) ? Math.min(max1, 0.012) : max1;
       const tgt1 = max1Eff * Math.tanh(rawT1 / max1Eff);
 
@@ -287,9 +287,9 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       const anchBoost = a.handAnchored ? 1.50 : 1.0;
       const rawT2 = kOn * a.poseGain * anchBoost * (
         a.theta1 * 0.80 + lag2 + gestureArm2 + breathElbow +
-        side * (hY * 0.092 + mouthOpen * 0.044 * Math.cos(t * 1.72 + phase) + (isJelly ? jSqNorm * 0.055 : 0))
+        side * (hY * 0.102 + mouthOpen * 0.042 * Math.cos(t * 1.72 + phase) + (isJelly ? jSqNorm * 0.055 : 0))
       );
-      const max2 = isJelly ? 0.175 : 0.130;
+      const max2 = isJelly ? 0.180 : 0.112;
       const max2Eff = (!a.handAnchored && (-side * rawT2 > 0)) ? Math.min(max2, 0.014) : max2;
       const tgt2 = max2Eff * Math.tanh(rawT2 / max2Eff);
 

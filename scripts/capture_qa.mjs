@@ -857,13 +857,22 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
         lanShots[tag] = await shot(`15_lan_${tag}`);
       }
 
-      const scR = (r) => ({ x: Math.round(r.x * dpr), y: Math.round(r.y * dpr), w: Math.round(r.w * dpr), h: Math.round(r.h * dpr) });
+      const scR = (r) => {
+        const x = Math.max(0, Math.min(900 * dpr - 8, Math.round(r.x * dpr)));
+        const y = Math.max(0, Math.min(1100 * dpr - 8, Math.round(r.y * dpr)));
+        const w = Math.max(8, Math.min(900 * dpr - x, Math.round(r.w * dpr)));
+        const h = Math.max(8, Math.min(1100 * dpr - y, Math.round(r.h * dpr)));
+        return { x, y, w, h };
+      };
       const fR = scR(rects?.face || { x: 250, y: 60, w: 400, h: 400 });
       const eR = scR(rects?.eyes || { x: 320, y: 150, w: 220, h: 110 });
       const mR = scR(rects?.mouth || { x: 380, y: 230, w: 120, h: 100 });
       const nR = scR(rects?.neckShoulder || { x: 220, y: 200, w: 460, h: 420 });
-      const wList = (rects?.wrists && rects.wrists.length) ? rects.wrists : [{ side: 1, x: 480, y: 680, w: 320, h: 360 }];
-      const wPick = scR(wList.find((w) => w.side > 0) || wList[0]);
+      const nL = scR({ x: (rects?.neckShoulder?.x ?? 220) - 20, y: (rects?.neckShoulder?.y ?? 200) - 20, w: Math.round((rects?.neckShoulder?.w ?? 460) * 0.56), h: Math.round((rects?.neckShoulder?.h ?? 420) * 0.88) });
+      const nRight = scR({ x: (rects?.neckShoulder?.x ?? 220) + Math.round((rects?.neckShoulder?.w ?? 460) * 0.44), y: (rects?.neckShoulder?.y ?? 200) - 20, w: Math.round((rects?.neckShoulder?.w ?? 460) * 0.58), h: Math.round((rects?.neckShoulder?.h ?? 420) * 0.88) });
+      const wList = (rects?.wrists && rects.wrists.length) ? rects.wrists : [];
+      const wL = scR(wList.find((w) => w.side < 0) || { x: 110, y: 680, w: 300, h: 360 });
+      const wR = scR(wList.find((w) => w.side > 0) || { x: 490, y: 680, w: 300, h: 360 });
 
       const sheet1 = path.join(outDir, `${cid}_orig_vs_rest.png`);
       if (origPath && fs.existsSync(origPath)) {
@@ -887,20 +896,23 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
       }
 
       const sheet2 = path.join(outDir, `${cid}_dynamic_stress.png`);
+      // Inspect BOTH neck/earring/shoulder junctions (L & R) and BOTH wrists (L & R) under extreme yaw so no severed wrist or shoulder notch can escape QA.
       runFfmpeg([
         "-i", pRest, "-i", pYawL, "-i", pYawR, "-i", pWhip,
         "-i", pPitU, "-i", pPitD,
         "-filter_complex",
         `[0:v]scale=450:550[a];[1:v]scale=450:550[b];[2:v]scale=450:550[c];[3:v]scale=450:550[d];` +
         `[4:v]scale=450:550[e];[5:v]scale=450:550[f];` +
-        `[1:v]crop=${nR.w}:${nR.h}:${nR.x}:${nR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[nl];` +
-        `[2:v]crop=${nR.w}:${nR.h}:${nR.x}:${nR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[nr];` +
-        `[1:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[fl];` +
-        `[2:v]crop=${fR.w}:${fR.h}:${fR.x}:${fR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[fr];` +
-        `[nl][nr]hstack=inputs=2[nt];[fl][fr]hstack=inputs=2[nb];[nt][nb]vstack=inputs=2[g];` +
-        `[1:v]crop=${wPick.w}:${wPick.h}:${wPick.x}:${wPick.y},scale=225:550:force_original_aspect_ratio=decrease,pad=225:550:(ow-iw)/2:(oh-ih)/2[wl];` +
-        `[2:v]crop=${wPick.w}:${wPick.h}:${wPick.x}:${wPick.y},scale=225:550:force_original_aspect_ratio=decrease,pad=225:550:(ow-iw)/2:(oh-ih)/2[wr];` +
-        `[wl][wr]hstack=inputs=2[h];` +
+        `[2:v]crop=${nL.w}:${nL.h}:${nL.x}:${nL.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[nl];` +
+        `[1:v]crop=${nRight.w}:${nRight.h}:${nRight.x}:${nRight.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[nr];` +
+        `[1:v]crop=${nR.w}:${nR.h}:${nR.x}:${nR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[sl];` +
+        `[2:v]crop=${nR.w}:${nR.h}:${nR.x}:${nR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[sr];` +
+        `[nl][nr]hstack=inputs=2[nt];[sl][sr]hstack=inputs=2[nb];[nt][nb]vstack=inputs=2[g];` +
+        `[1:v]crop=${wL.w}:${wL.h}:${wL.x}:${wL.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[wll];` +
+        `[1:v]crop=${wR.w}:${wR.h}:${wR.x}:${wR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[wrl];` +
+        `[2:v]crop=${wL.w}:${wL.h}:${wL.x}:${wL.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[wlr];` +
+        `[2:v]crop=${wR.w}:${wR.h}:${wR.x}:${wR.y},scale=225:275:force_original_aspect_ratio=decrease,pad=225:275:(ow-iw)/2:(oh-ih)/2[wrr];` +
+        `[wll][wrl]hstack=inputs=2[wt];[wlr][wrr]hstack=inputs=2[wb];[wt][wb]vstack=inputs=2[h];` +
         `[a][b][c][d]hstack=inputs=4[r1];[e][f][g][h]hstack=inputs=4[r2];[r1][r2]vstack=inputs=2`,
         sheet2,
       ]);

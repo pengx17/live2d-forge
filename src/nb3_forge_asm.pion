@@ -506,6 +506,7 @@ fn nb3_apply_safe_semantic_gate(
   world : World,
   sorted_units : Array[Nb3Unit],
   seg_masks : Map[String, cv::Mask],
+  amodal_masks : Map[String, cv::Mask],
   reachable : Map[String, Map[String, Bool]],
   orig : codec::Image,
 ) -> (Array[Nb3LayerItem], Array[String]) {
@@ -519,24 +520,7 @@ fn nb3_apply_safe_semantic_gate(
   let mut ui = 0
   while ui < sorted_units.length() {
     let u = sorted_units[ui]
-    let own = if u.sem == "front_hair" {
-      let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
-      match seg_masks.get("back_hair") {
-        Some(bh_m) => {
-          let merged = cv::Mask::new(NB3_W, NB3_H)
-          let mut mq = 0
-          while mq < npix {
-            if base_own.data[mq] != b'\x00' || bh_m.data[mq] != b'\x00' {
-              merged.data[mq] = b'\xFF'
-            }
-            mq = mq + 1
-          }
-          merged
-        }
-        None => base_own
-      }
-    } else if u.sem == "sleeves_outer" {
-      // Allow sleeves_outer to retain ruffled cuffs / sleeve embroidery that part_seg may label as arms_hands or accessories.
+    let own = if u.sem == "sleeves_outer" {
       let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
       let arm_m = seg_masks.get("arms_hands").unwrap_or(empty_m)
       let acc_m = seg_masks.get("accessories").unwrap_or(empty_m)
@@ -564,31 +548,7 @@ fn nb3_apply_safe_semantic_gate(
     } else {
       seg_masks.get(u.sem).unwrap_or(empty_m)
     }
-    let mut bh_x0 = 0
-    let mut bh_x1 = NB3_W - 1
-    let mut bh_y1 = NB3_H - 1
-    if u.sem == "back_hair" {
-      let own_c = nb3_clean_semantic_mask(own, 400)
-      let mut min_x = NB3_W
-      let mut max_x = -1
-      let mut max_y = -1
-      let mut q = 0
-      while q < npix {
-        if own_c.data[q] != b'\x00' {
-          let qx = q % NB3_W
-          let qy = q / NB3_W
-          if qx < min_x { min_x = qx }
-          if qx > max_x { max_x = qx }
-          if qy > max_y { max_y = qy }
-        }
-        q = q + 1
-      }
-      if max_x >= min_x && max_y >= 0 {
-        bh_x0 = if min_x - 96 > 0 { min_x - 96 } else { 0 }
-        bh_x1 = if max_x + 96 < NB3_W - 1 { max_x + 96 } else { NB3_W - 1 }
-        bh_y1 = if max_y + 110 < NB3_H - 1 { max_y + 110 } else { NB3_H - 1 }
-      }
-    }
+    let am_m = amodal_masks.get(u.sem).unwrap_or(empty_m)
     let occ_m = cv::Mask::new(NB3_W, NB3_H)
     match reachable.get(u.id) {
       Some(rset) => {
@@ -616,34 +576,61 @@ fn nb3_apply_safe_semantic_gate(
     let own_wide = cv::dilate_ellipse(own, 21, 21)
     let own_tight = if u.sem == "front_hair" { cv::dilate_ellipse(own, 5, 5) } else { cv::dilate_ellipse(own, 9, 9) }
     let occ_pad = cv::dilate_ellipse(occ_m, 17, 17)
-    let allowed = cv::Mask::new(NB3_W, NB3_H)
-    let mut p = 0
-    while p < npix {
-      if orig_sil.data[p] != b'\x00' {
-        let is_own = own.data[p] != b'\x00'
-        let is_occ = occ_m.data[p] != b'\x00'
-        let is_bg = bg_m.data[p] != b'\x00'
-        let behind_other = !is_own && !is_occ && !is_bg
-        let in_bh_box = if u.sem == "back_hair" {
-          let px = p % NB3_W
-          let py = p / NB3_W
-          px >= bh_x0 && px <= bh_x1 && py <= bh_y1
-        } else {
-          true
-        }
-        let allow_occ = if u.sem == "back_hair" {
-          occ_pad.data[p] != b'\x00' && orig_exact.data[p] != b'\x00' && in_bh_box
-        } else {
-          occ_pad.data[p] != b'\x00'
-        }
-        if in_bh_box && (is_own || (own_wide.data[p] != b'\x00' && !behind_other) || own_tight.data[p] != b'\x00' || allow_occ) {
-          allowed.data[p] = b'\xFF'
-        }
-      }
-      p = p + 1
+    let hw_m = seg_masks.get("headwear").unwrap_or(empty_m)
+    let acc_m = seg_masks.get("accessories").unwrap_or(empty_m)
+    let fh_m_all = seg_masks.get("front_hair").unwrap_or(empty_m)
+    let face_m_all = seg_masks.get("face").unwrap_or(empty_m)
+    let face_mid_y = match face_m_all.bbox() {
+      Some((_, fy0, _, fy1)) => fy0 + ((fy1 - fy0).to_double() * 0.42).round().to_int()
+      None => NB3_H / 4
     }
-    let sigma = if u.sem == "front_hair" { 0.9 } else { 1.5 }
-    let gate_soft = cv::gaussian_blur_mask(allowed, sigma)
+    let bh_excl = if u.sem == "front_hair" {
+      let bh_m = seg_masks.get("back_hair").unwrap_or(empty_m)
+      if bh_m.count() > 200 { Some((bh_m, cv::edt_to_nonzero(bh_m), cv::edt_to_nonzero(own))) } else { None }
+    } else {
+      None
+    }
+    let build_gate_soft = fn(is_bh_clump : Bool) -> (cv::Mask, FixedArray[Float]) {
+      let allowed = cv::Mask::new(NB3_W, NB3_H)
+      let mut p = 0
+      while p < npix {
+        if orig_sil.data[p] != b'\x00' {
+          let is_own = own.data[p] != b'\x00'
+          let is_hw = hw_m.data[p] != b'\x00'
+          let is_acc = acc_m.data[p] != b'\x00'
+          let is_am_raw = am_m.data[p] != b'\x00'
+          // For swaying back_hair clumps (non-core), restrict amodal fill to behind earrings/jaw/neck below brow
+          // so moving back clumps never duplicate upper front_hair crown/bangs (back_hair_core retains 100% solid skull).
+          let is_am = if is_bh_clump {
+            is_am_raw && ((p / NB3_W) >= face_mid_y) && fh_m_all.data[p] == b'\x00'
+          } else {
+            is_am_raw
+          }
+          let is_occ = occ_m.data[p] != b'\x00'
+          let is_bg = bg_m.data[p] != b'\x00'
+          let behind_other = !is_own && !is_occ && !is_bg
+          let allow_occ = if u.sem == "back_hair" || u.sem == "front_hair" {
+            is_am
+          } else {
+            occ_pad.data[p] != b'\x00' || is_am
+          }
+          let blocked_by_bh = match bh_excl {
+            Some((bh_m, ed_bh, ed_fh)) =>
+              !is_own && !is_hw && (bh_m.data[p] != b'\x00' || (is_acc && ed_bh.dist[p].to_double() + 2.0 < ed_fh.dist[p].to_double()))
+            None => false
+          }
+          let blocked_clump_fh = is_bh_clump && !is_own && fh_m_all.data[p] != b'\x00'
+          if !blocked_by_bh && !blocked_clump_fh && (is_own || is_am || (own_wide.data[p] != b'\x00' && !behind_other) || own_tight.data[p] != b'\x00' || allow_occ) {
+            allowed.data[p] = b'\xFF'
+          }
+        }
+        p = p + 1
+      }
+      let sigma = if u.sem == "front_hair" { 0.9 } else { 1.5 }
+      (allowed, cv::gaussian_blur_mask(allowed, sigma))
+    }
+    let (allowed_main, gate_soft_main) = build_gate_soft(false)
+    let mut gate_clump_opt : Option[(cv::Mask, FixedArray[Float])] = None
     let mut li = 0
     while li < u.layers.length() {
       let item = u.layers[li]
@@ -651,17 +638,34 @@ fn nb3_apply_safe_semantic_gate(
         flat_layers.push(item)
         flat_sems.push(u.sem)
       } else {
+        let is_bh_clump = u.sem == "back_hair" && item.name != "back_hair_core"
+        let (allowed_use, gate_soft) = if is_bh_clump {
+          match gate_clump_opt {
+            Some(g) => g
+            None => {
+              let g = build_gate_soft(true)
+              gate_clump_opt = Some(g)
+              g
+            }
+          }
+        } else {
+          (allowed_main, gate_soft_main)
+        }
         let clipped = item.img.clone()
         let mut b_px = 0
         let mut a_px = 0
-        p = 0
+        let mut p = 0
         while p < npix {
           let sp = p * 4
           let a0 = clipped.data[sp + 3].to_int()
           if a0 > 20 { b_px = b_px + 1 }
           if a0 > 0 {
             let g0 = gate_soft[p].to_double()
-            let g = if own.data[p] != b'\x00' { 1.0 } else { nb3_clamp_d(g0, 0.0, 1.0) }
+            let g = if allowed_use.data[p] != b'\x00' && (own.data[p] != b'\x00' || (!is_bh_clump && am_m.data[p] != b'\x00')) {
+              1.0
+            } else {
+              nb3_clamp_d(g0, 0.0, 1.0)
+            }
             let a1 = (a0.to_double() * g).to_int()
             if a1 <= 0 {
               clipped.data[sp] = b'\x00'
@@ -674,6 +678,47 @@ fn nb3_apply_safe_semantic_gate(
             }
           }
           p = p + 1
+        }
+        if (u.sem == "front_hair" || is_bh_clump) && a_px > 400 {
+          if is_bh_clump {
+            let er_core = cv::erode_ellipse(cv::Mask::from_alpha_gt(clipped, 24), 9, 9)
+            if er_core.count() >= 400 {
+              let keep_core = cv::dilate_ellipse(er_core, 21, 21)
+              let mut q = 0
+              while q < npix {
+                if keep_core.data[q] == b'\x00' {
+                  let sp = q * 4
+                  clipped.data[sp] = b'\x00'; clipped.data[sp + 1] = b'\x00'; clipped.data[sp + 2] = b'\x00'; clipped.data[sp + 3] = b'\x00'
+                }
+                q = q + 1
+              }
+            }
+          }
+          let cc_h = cv::connected_components(cv::Mask::from_alpha_gt(clipped, 20))
+          if cc_h.comps.length() > 1 {
+            let mut max_a = 0
+            let mut ci = 0
+            while ci < cc_h.comps.length() {
+              if cc_h.comps[ci].area > max_a { max_a = cc_h.comps[ci].area }
+              ci = ci + 1
+            }
+            let keep_c : Map[Int, Bool] = Map::new()
+            ci = 0
+            while ci < cc_h.comps.length() {
+              let c = cc_h.comps[ci]
+              if c.area >= 450 || c.area == max_a { keep_c.set(c.label, true) }
+              ci = ci + 1
+            }
+            let mut q = 0
+            while q < npix {
+              let lbl = cc_h.labels[q]
+              if lbl > 0 && !keep_c.contains(lbl) {
+                let sp = q * 4
+                clipped.data[sp] = b'\x00'; clipped.data[sp + 1] = b'\x00'; clipped.data[sp + 2] = b'\x00'; clipped.data[sp + 3] = b'\x00'
+              }
+              q = q + 1
+            }
+          }
         }
         if b_px - a_px > 1500 {
           io_println(world, "  [safe-gate] " + item.name + " (" + u.sem + "): trimmed " + (b_px - a_px).to_string() + " leak px")
@@ -732,25 +777,65 @@ fn nb3_optical_anchor_stack(
       k = k + 1
       continue
     }
-    let ab = above_a[k]
+    // For iris_base, ignore soft pupil_ring above it when computing visibility so the 2K original iris+pupil brushwork locks cleanly.
+    let is_iris = it.name.contains("iris_base")
+    let ab = if is_iris {
+      let ab_ir = FixedArray::make(npix, 0.0f)
+      let mut j = n - 1
+      while j > k {
+        if flat_layers[j].visible && !flat_layers[j].name.contains("pupil_ring") {
+          let jim = flat_layers[j].img
+          let mut pj = 0
+          while pj < npix {
+            let a = jim.data[pj * 4 + 3].to_int().to_double() / 255.0
+            let r = ab_ir[pj].to_double()
+            ab_ir[pj] = (r + a * (1.0 - r)).to_float()
+            pj = pj + 1
+          }
+        }
+        j = j - 1
+      }
+      ab_ir
+    } else {
+      above_a[k]
+    }
+    let is_face_skin = it.name.contains("face_complete")
+    let is_acc_or_hw = it.name.contains("accessory") || it.name.contains("headwear")
+    let is_eye_part = is_iris || it.name.contains("sclera") || it.name.contains("highlights") || it.name.contains("lash")
+    let is_face_feature = it.name.contains("brow") || it.name.contains("nose") || it.name.contains("mouth")
+    let is_fine_detail = is_acc_or_hw || is_eye_part || is_face_feature
     let occ_m = cv::Mask::new(NB3_W, NB3_H)
     let mut p = 0
     while p < npix {
       if ab[p].to_double() > 0.05 { occ_m.data[p] = b'\xFF' }
       p = p + 1
     }
-    let occ5 = cv::dilate_ellipse(occ_m, 11, 11)
-    let occ10 = cv::dilate_ellipse(occ_m, 21, 21)
+    let occ_near = if is_fine_detail {
+      cv::dilate_ellipse(occ_m, 3, 3)
+    } else if is_face_skin {
+      cv::dilate_ellipse(occ_m, 5, 5)
+    } else {
+      cv::dilate_ellipse(occ_m, 7, 7)
+    }
+    let occ_deep = if is_fine_detail {
+      cv::dilate_ellipse(occ_m, 5, 5)
+    } else if is_face_skin {
+      cv::dilate_ellipse(occ_m, 9, 9)
+    } else {
+      cv::dilate_ellipse(occ_m, 13, 13)
+    }
     let vis_hard = cv::Mask::new(NB3_W, NB3_H)
-    let is_face_skin = it.name.contains("face_complete")
-    let bias_inlier_max = if is_face_skin { 72.0 } else { 35.0 }
-    let bias_clamp = if is_face_skin { 72.0 } else { 28.0 }
+    let vis_alpha_thr = if is_fine_detail { 160 } else { 230 }
+    let min_vh = if is_fine_detail { 24 } else { 180 }
+    let min_inlier = if is_fine_detail { 12 } else { 90 }
+    let bias_inlier_max = if is_face_skin || is_acc_or_hw || is_eye_part { 76.0 } else { 40.0 }
+    let bias_clamp = if is_face_skin { 72.0 } else if is_acc_or_hw || is_eye_part { 48.0 } else { 28.0 }
     let mut vh_cnt = 0
     let mut inlier_cnt = 0
     p = 0
     while p < npix {
       let sp = p * 4
-      if arr.data[sp + 3].to_int() > 234 && occ5.data[p] == b'\x00' && orig.data[sp + 3].to_int() > 234 {
+      if arr.data[sp + 3].to_int() > vis_alpha_thr && occ_near.data[p] == b'\x00' && orig.data[sp + 3].to_int() > 200 {
         vis_hard.data[p] = b'\xFF'
         vh_cnt = vh_cnt + 1
         let d_mean = ((orig.data[sp].to_int() - arr.data[sp].to_int()).abs() +
@@ -760,7 +845,7 @@ fn nb3_optical_anchor_stack(
       }
       p = p + 1
     }
-    if vh_cnt < 350 {
+    if vh_cnt < min_vh {
       out.push(Nb3LayerItem::{ name: it.name, img: arr, visible: true, allow_anchor: true })
       k = k + 1
       continue
@@ -769,7 +854,7 @@ fn nb3_optical_anchor_stack(
     let br_ds = FixedArray::make(ds_n, 0.0f)
     let bg_ds = FixedArray::make(ds_n, 0.0f)
     let bb_ds = FixedArray::make(ds_n, 0.0f)
-    if inlier_cnt >= 180 {
+    if inlier_cnt >= min_inlier {
       let w_ds = FixedArray::make(ds_n, 0.0f)
       let dr_ds = FixedArray::make(ds_n, 0.0f)
       let dg_ds = FixedArray::make(ds_n, 0.0f)
@@ -818,8 +903,24 @@ fn nb3_optical_anchor_stack(
       }
     }
 
-    let own_sem_er = cv::erode_ellipse(seg_masks.get(flat_sems[k]).unwrap_or(empty_m), 7, 7)
-    let vis_er = cv::erode_ellipse(vis_hard, 3, 3)
+    let raw_sem = seg_masks.get(flat_sems[k]).unwrap_or(empty_m)
+    let own_sem_er = if is_fine_detail {
+      raw_sem
+    } else if is_face_skin {
+      cv::erode_ellipse(raw_sem, 3, 3)
+    } else {
+      cv::erode_ellipse(raw_sem, 7, 7)
+    }
+    let vis_er = if is_fine_detail { vis_hard } else { cv::erode_ellipse(vis_hard, 3, 3) }
+    let md_hi = if is_acc_or_hw || is_iris || it.name.contains("sclera") {
+      74.0
+    } else if is_face_skin || is_eye_part {
+      56.0
+    } else {
+      38.0
+    }
+    let md_span = if is_fine_detail { 24.0 } else { 18.0 }
+    let allow_deep_uncond = !it.name.contains("lash") && !is_face_feature && !it.name.contains("highlights")
     let lock_f = FixedArray::make(npix, 0.0f)
     let mut y = 0
     while y < NB3_H {
@@ -829,7 +930,7 @@ fn nb3_optical_anchor_stack(
         let p_idx = y * NB3_W + x
         let sp = p_idx * 4
         let ak = arr.data[sp + 3].to_int()
-        if ak > 234 && orig.data[sp + 3].to_int() > 234 {
+        if ak > vis_alpha_thr && orig.data[sp + 3].to_int() > 200 {
           let dp = dy * ds_w + x / 4
           let rh = nb3_clamp_d(arr.data[sp].to_int().to_double() + br_ds[dp].to_double(), 0.0, 255.0)
           let gh = nb3_clamp_d(arr.data[sp + 1].to_int().to_double() + bg_ds[dp].to_double(), 0.0, 255.0)
@@ -837,16 +938,22 @@ fn nb3_optical_anchor_stack(
           let md = ((orig.data[sp].to_int().to_double() - rh).abs() +
             (orig.data[sp + 1].to_int().to_double() - gh).abs() +
             (orig.data[sp + 2].to_int().to_double() - bh).abs()) / 3.0
-          let mat_ok = nb3_clamp_d((34.0 - md) / 16.0, 0.0, 1.0)
-          let deep = occ10.data[p_idx] == b'\x00' && own_sem_er.data[p_idx] != b'\x00'
-          let v_lock = if deep { 1.0 } else if vis_er.data[p_idx] != b'\x00' { mat_ok } else { 0.0 }
+          let mat_ok = nb3_clamp_d((md_hi - md) / md_span, 0.0, 1.0)
+          let deep = allow_deep_uncond && occ_deep.data[p_idx] == b'\x00' && own_sem_er.data[p_idx] != b'\x00'
+          let v_lock = if deep {
+            if is_face_skin || is_acc_or_hw || is_iris || it.name.contains("sclera") { 1.0 } else { mat_ok }
+          } else if vis_er.data[p_idx] != b'\x00' {
+            mat_ok
+          } else {
+            0.0
+          }
           lock_f[p_idx] = v_lock.to_float()
         }
         x = x + 1
       }
       y = y + 1
     }
-    let w_vis_blur = cv::gaussian_blur_f32(lock_f, NB3_W, NB3_H, 1.5)
+    let w_vis_blur = cv::gaussian_blur_f32(lock_f, NB3_W, NB3_H, if is_fine_detail { 0.8 } else { 1.2 })
     let res = arr.clone()
     y = 0
     while y < NB3_H {
@@ -866,7 +973,7 @@ fn nb3_optical_anchor_stack(
           let gh = nb3_clamp_d(arr.data[sp + 1].to_int().to_double() + bg_ds[dp].to_double(), 0.0, 255.0)
           let bh = nb3_clamp_d(arr.data[sp + 2].to_int().to_double() + bb_ds[dp].to_double(), 0.0, 255.0)
           let ak = a_u8.to_double() / 255.0
-          let wv = w_vis_blur[p_idx].to_double() * nb3_clamp_d((ak - 0.5) * 2.0, 0.0, 1.0) * nb3_clamp_d(1.0 - ab[p_idx].to_double() * 4.0, 0.0, 1.0)
+          let wv = w_vis_blur[p_idx].to_double() * nb3_clamp_d((ak - 0.45) * 2.0, 0.0, 1.0) * nb3_clamp_d(1.0 - ab[p_idx].to_double() * 4.0, 0.0, 1.0)
           res.data[sp] = codec::clamp_u8((rh * (1.0 - wv) + orig.data[sp].to_int().to_double() * wv).round().to_int())
           res.data[sp + 1] = codec::clamp_u8((gh * (1.0 - wv) + orig.data[sp + 1].to_int().to_double() * wv).round().to_int())
           res.data[sp + 2] = codec::clamp_u8((bh * (1.0 - wv) + orig.data[sp + 2].to_int().to_double() * wv).round().to_int())
@@ -1152,6 +1259,80 @@ fn nb3_flat_on_bg(im : codec::Image, bg_r : Double, bg_g : Double, bg_b : Double
   out
 }
 
+fn nb3_apply_layer_overrides(
+  world : World,
+  units : Array[Nb3Unit],
+  override_dirs : Array[String],
+) -> Int {
+  let mut applied = 0
+  let mut ui = 0
+  while ui < units.length() {
+    let u = units[ui]
+    let mut li = 0
+    while li < u.layers.length() {
+      let it = u.layers[li]
+      let mut picked = ""
+      let mut di = 0
+      while di < override_dirs.length() {
+        let cand = override_dirs[di] + "/" + it.name + ".png"
+        if fs_exists(world, cand) { picked = cand }
+        di = di + 1
+      }
+      if picked.length() > 0 {
+        match nb3_load_rgba_2k(world, picked) {
+          Ok(im) => {
+            u.layers[li] = Nb3LayerItem::{ name: it.name, img: im, visible: it.visible, allow_anchor: it.allow_anchor }
+            io_println(world, "  [override] " + it.name + " <- " + picked)
+            applied = applied + 1
+          }
+          Err(e) => io_eprintln(world, "  [override] failed to load " + picked + ": " + e)
+        }
+      }
+      li = li + 1
+    }
+    ui = ui + 1
+  }
+  applied
+}
+
+fn nb3_load_or_compute_amodal_masks(
+  world : World,
+  out_root : String,
+  seg_masks : Map[String, cv::Mask],
+  depth_u8 : FixedArray[Byte],
+  orig : codec::Image,
+) -> Map[String, cv::Mask] {
+  let orig_fg = cv::Mask::from_alpha_gt(orig, 20)
+  let topo = nb3_compute_amodal_topology(seg_masks, depth_u8, orig_fg)
+  let am_dir = out_root + "/stage0/amodal_masks"
+  if fs_exists(world, am_dir) {
+    let ks = topo.amodal_masks.keys()
+    let mut i = 0
+    while i < ks.length() {
+      let k = ks[i]
+      let mp = am_dir + "/amodal_" + k + ".png"
+      if fs_exists(world, mp) {
+        match codec::read_image(world, mp) {
+          Ok(im) => {
+            let im2 = nb3_resize_nearest_rgba(im, NB3_W, NB3_H)
+            let m = cv::Mask::new(NB3_W, NB3_H)
+            let npix = NB3_W * NB3_H
+            let mut p = 0
+            while p < npix {
+              if im2.data[p * 4].to_int() > 127 { m.data[p] = b'\xFF' }
+              p = p + 1
+            }
+            topo.amodal_masks.set(k, m)
+          }
+          Err(_) => ()
+        }
+      }
+      i = i + 1
+    }
+  }
+  topo.amodal_masks
+}
+
 fn nb3_assemble_pipeline(
   world : World,
   orig_path : String,
@@ -1194,6 +1375,7 @@ fn nb3_assemble_pipeline(
   let eye_layers : Array[Nb3LayerItem] = []
   let mut eyes_slot_idx = -1
   let mut open_mouth_crop_box : Option[Array[Int]] = None
+  let mut eyes_crop_box : Option[Array[Int]] = None
 
   match plan.get("tasks") {
     Some(json::Json::Array(tasks)) => {
@@ -1247,20 +1429,21 @@ fn nb3_assemble_pipeline(
             (None, Some(fm)) => head_layers.push(Nb3LayerItem::{ name: "face_complete", img: fm, visible: true, allow_anchor: true })
             _ => ()
           }
-          match mouth { Some(mm) => head_layers.push(Nb3LayerItem::{ name: "mouth_closed", img: mm, visible: true, allow_anchor: false }); None => () }
+          match mouth { Some(mm) => head_layers.push(Nb3LayerItem::{ name: "mouth_closed", img: mm, visible: true, allow_anchor: true }); None => () }
           eyes_slot_idx = head_layers.length()
-          match nose { Some(nm) => head_layers.push(Nb3LayerItem::{ name: "nose", img: nm, visible: true, allow_anchor: false }); None => () }
+          match nose { Some(nm) => head_layers.push(Nb3LayerItem::{ name: "nose", img: nm, visible: true, allow_anchor: true }); None => () }
           match brows {
             Some(bm) => match nb3_find_lr_split_x(bm) {
               Some(bx) => {
-                head_layers.push(Nb3LayerItem::{ name: "brow_R", img: nb3_zero_cols(bm, bx, NB3_W), visible: true, allow_anchor: false })
-                head_layers.push(Nb3LayerItem::{ name: "brow_L", img: nb3_zero_cols(bm, 0, bx), visible: true, allow_anchor: false })
+                head_layers.push(Nb3LayerItem::{ name: "brow_R", img: nb3_zero_cols(bm, bx, NB3_W), visible: true, allow_anchor: true })
+                head_layers.push(Nb3LayerItem::{ name: "brow_L", img: nb3_zero_cols(bm, 0, bx), visible: true, allow_anchor: true })
               }
-              None => head_layers.push(Nb3LayerItem::{ name: "brows", img: bm, visible: true, allow_anchor: false })
+              None => head_layers.push(Nb3LayerItem::{ name: "brows", img: bm, visible: true, allow_anchor: true })
             }
             None => ()
           }
         } else if tid == "eyes" {
+          eyes_crop_box = bx_opt
           let ey : Array[Option[codec::Image]] = [load_i(0), load_i(1), load_i(2), load_i(3), load_i(4), load_i(5)]
           match ey[0] {
             Some(scl) => {
@@ -1282,7 +1465,7 @@ fn nb3_assemble_pipeline(
                 None => ()
               }
               let names_ey = ["sclera", "iris_base", "pupil_ring", "highlights", "lower_lash", "upper_lash"]
-              let anc_ey = [true, true, false, false, false, false]
+              let anc_ey = [true, true, false, true, true, true]
               match nb3_find_lr_split_x(scl) {
                 Some(ex) => {
                   let sides : Array[(String, Bool)] = [("R", true), ("L", false)]
@@ -1455,6 +1638,18 @@ fn nb3_assemble_pipeline(
     })
   }
 
+  let char_stem = if out_psd_override.length() > 0 { nb3_stem(out_psd_override) } else { nb3_stem(orig_path) }
+  let ov_dirs : Array[String] = [
+    out_root + "/overrides",
+    nb3_parent_dir(out_root) + "/overrides",
+    "work/" + char_stem + "/overrides",
+  ]
+  let n_ov = nb3_apply_layer_overrides(world, units, ov_dirs)
+  if n_ov > 0 {
+    io_println(world, "[overrides] Applied " + n_ov.to_string() + " reproducible layer override(s)")
+  }
+  let amodal_masks = nb3_load_or_compute_amodal_masks(world, out_root, seg_masks, depth_u8, orig)
+
   let (sorted_units, dag_logs, reachable) = nb3_solve_stratum_dag(units, seg_masks, depth_u8)
   io_println(world, "=== AUTO-SOLVED Z-ORDER (back -> front) ===")
   let mut ui = 0
@@ -1464,7 +1659,7 @@ fn nb3_assemble_pipeline(
     ui = ui + 1
   }
 
-  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, sorted_units, seg_masks, reachable, orig)
+  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, sorted_units, seg_masks, amodal_masks, reachable, orig)
   let raw_comp = nb3_over_all(gated)
   let anchored0 = nb3_optical_anchor_stack(gated, flat_sems, seg_masks, orig)
   let anchored = nb3_ensure_neck_chin_plug(anchored0, flat_sems, orig)
@@ -1496,12 +1691,82 @@ fn nb3_assemble_pipeline(
   let raw_mae = if m_cnt > 0 { raw_sum / m_cnt.to_double() } else { 0.0 }
   let fin_mae = if m_cnt > 0 { fin_sum / m_cnt.to_double() } else { 0.0 }
   let iou = if uni > 0 { inter.to_double() / uni.to_double() } else { 0.0 }
+  let (face_mae, face_ssim) = {
+    let fm_raw = seg_masks.get("face").unwrap_or(cv::Mask::new(NB3_W, NB3_H))
+    let fm = if fm_raw.count() > 200 { nb3_clean_semantic_mask(fm_raw, 80) } else { fm_raw }
+    match fm.bbox() {
+      Some((fx0, fy0, fx1, fy1)) => {
+        let pad_x = ((fx1 - fx0).to_double() * 0.16).round().to_int()
+        let pad_y = ((fy1 - fy0).to_double() * 0.10).round().to_int()
+        let x0 = if fx0 - pad_x < 0 { 0 } else { fx0 - pad_x }
+        let y0 = if fy0 - pad_y < 0 { 0 } else { fy0 - pad_y }
+        let x1 = if fx1 + pad_x > NB3_W { NB3_W } else { fx1 + pad_x }
+        let y1 = if fy1 + pad_y > NB3_H { NB3_H } else { fy1 + pad_y }
+        let mut f_sum = 0.0
+        let mut f_cnt = 0
+        let mut ssim_sum = 0.0
+        let mut ssim_blk = 0
+        let mut by = y0
+        while by + 8 <= y1 {
+          let mut bx = x0
+          while bx + 8 <= x1 {
+            let mut sx = 0.0; let mut sy = 0.0; let mut sxx = 0.0; let mut syy = 0.0; let mut sxy = 0.0
+            let mut bn = 0
+            let mut dy = 0
+            while dy < 8 {
+              let mut dx = 0
+              while dx < 8 {
+                let sp = ((by + dy) * NB3_W + (bx + dx)) * 4
+                if orig.data[sp + 3].to_int() > 180 {
+                  let r0 = orig.data[sp].to_int().to_double()
+                  let g0 = orig.data[sp + 1].to_int().to_double()
+                  let b0 = orig.data[sp + 2].to_int().to_double()
+                  let r1 = final_comp.data[sp].to_int().to_double()
+                  let g1 = final_comp.data[sp + 1].to_int().to_double()
+                  let b1 = final_comp.data[sp + 2].to_int().to_double()
+                  f_sum = f_sum + ((r0 - r1).abs() + (g0 - g1).abs() + (b0 - b1).abs()) / 3.0
+                  f_cnt = f_cnt + 1
+                  let l0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0
+                  let l1 = 0.299 * r1 + 0.587 * g1 + 0.114 * b1
+                  sx = sx + l0; sy = sy + l1; sxx = sxx + l0 * l0; syy = syy + l1 * l1; sxy = sxy + l0 * l1
+                  bn = bn + 1
+                }
+                dx = dx + 1
+              }
+              dy = dy + 1
+            }
+            if bn >= 32 {
+              let n_d = bn.to_double()
+              let mx = sx / n_d; let my = sy / n_d
+              let vx = { let v = sxx / n_d - mx * mx; if v > 0.0 { v } else { 0.0 } }
+              let vy = { let v = syy / n_d - my * my; if v > 0.0 { v } else { 0.0 } }
+              let vxy = sxy / n_d - mx * my
+              let c1 = 6.5025
+              let c2 = 58.5225
+              let s = ((2.0 * mx * my + c1) * (2.0 * vxy + c2)) / ((mx * mx + my * my + c1) * (vx + vy + c2))
+              ssim_sum = ssim_sum + s
+              ssim_blk = ssim_blk + 1
+            }
+            bx = bx + 8
+          }
+          by = by + 8
+        }
+        (
+          if f_cnt > 0 { f_sum / f_cnt.to_double() } else { 0.0 },
+          if ssim_blk > 0 { ssim_sum / ssim_blk.to_double() } else { 1.0 },
+        )
+      }
+      None => (0.0, 1.0)
+    }
+  }
   io_println(
     world,
     "[QA] Layers=" + anchored.length().to_string() +
     " | sil_IoU=" + nb3_round4(iou).to_string() +
     " | RAW MAE=" + nb3_round2(raw_mae).to_string() +
-    " | FINAL MAE=" + nb3_round2(fin_mae).to_string(),
+    " | FINAL MAE=" + nb3_round2(fin_mae).to_string() +
+    " | Face MAE=" + nb3_round2(face_mae).to_string() +
+    " | Face SSIM=" + nb3_round4(face_ssim).to_string(),
   )
 
   let char_name = nb3_stem(orig_path)
@@ -1563,6 +1828,35 @@ fn nb3_assemble_pipeline(
           open_mouth_saved = beside_om
         }
         io_println(world, "[open_mouth] Saved painted open-mouth guide -> " + open_mouth_saved)
+      }
+      Err(_) => ()
+    }
+  }
+  let ce_ovr_path = nb3_parent_dir(out_root) + "/overrides/closed_eyes.png"
+  let ce_sp_path = sp_dir + "/closed_eyes.png"
+  let ce_src_path = if fs_exists(world, ce_ovr_path) {
+    ce_ovr_path
+  } else if fs_exists(world, ce_sp_path) {
+    ce_sp_path
+  } else {
+    ""
+  }
+  if ce_src_path.length() > 0 {
+    match codec::read_image(world, ce_src_path) {
+      Ok(ce_im) => {
+        let ce_2k = match eyes_crop_box {
+          Some(bx) => nb3_blend_open_mouth_crop_to_2k(orig, ce_im, bx)
+          None => if ce_im.width == NB3_W && ce_im.height == NB3_H { ce_im } else { cv::resize_lanczos(ce_im, NB3_W, NB3_H) }
+        }
+        let work_ce = out_root + "/closed_eyes.png"
+        let _ = codec::write_png_fast(world, work_ce, ce_2k)
+        let pdir = nb3_parent_dir(psd_path)
+        let pstem = nb3_stem(psd_path)
+        let beside_ce = (if pdir == "." { "." } else { pdir }) + "/" + pstem + "_closed_eyes.png"
+        if beside_ce != work_ce {
+          let _ = codec::write_png_fast(world, beside_ce, ce_2k)
+        }
+        io_println(world, "[closed_eyes] Saved painted closed-eyes guide -> " + beside_ce)
       }
       Err(_) => ()
     }
@@ -1714,6 +2008,48 @@ pub fn run_nb3_decompose(
     nb3_run_stage0(world, input_p, out_dir, only)
   } else if stage == "plan" {
     match nb3_build_auto_plan(world, input_p, out_dir) { Ok(_) => Ok(()); Err(e) => Err(e) }
+  } else if stage == "prep-waves" {
+    let s0 = out_dir + "/stage0"
+    match (nb3_load_rgba_2k(world, input_p), codec::read_image(world, s0 + "/part_seg.png")) {
+      (Ok(orig_2k), Ok(seg_raw)) => {
+        let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
+        let masks = nb3_parse_semantic_masks(seg_2k)
+        let orig_fg = cv::Mask::from_alpha_gt(orig_2k, 20)
+        let npix = NB3_W * NB3_H
+        let depth_u8 = FixedArray::make(npix, b'\x80')
+        if fs_exists(world, s0 + "/depth.png") {
+          match codec::read_image(world, s0 + "/depth.png") {
+            Ok(dep_raw) => {
+              let dep_2k = nb3_resize_nearest_rgba(dep_raw, NB3_W, NB3_H)
+              let mut dp = 0
+              while dp < npix {
+                let sp = dp * 4
+                let lum = (0.299 * dep_2k.data[sp].to_int().to_double() +
+                  0.587 * dep_2k.data[sp + 1].to_int().to_double() +
+                  0.114 * dep_2k.data[sp + 2].to_int().to_double()).round().to_int()
+                depth_u8[dp] = codec::clamp_u8(lum)
+                dp = dp + 1
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        let topo = nb3_compute_amodal_topology(masks, depth_u8, orig_fg)
+        nb3_prepare_wave_assets(world, out_dir, orig_2k, masks, topo)
+        let ks = topo.occ_graph.keys()
+        let mut ki = 0
+        while ki < ks.length() {
+          let k = ks[ki]
+          let occs = topo.occ_graph.get(k).unwrap_or([])
+          let apx = topo.amodal_px.get(k).unwrap_or(0)
+          io_println(world, "  [amodal-topo] " + k + " occ=[" + occs.join(",") + "] amodal_px=" + apx.to_string())
+          ki = ki + 1
+        }
+        Ok(())
+      }
+      (Err(e), _) => Err(e)
+      (_, Err(e)) => Err("read part_seg.png: " + e)
+    }
   } else if stage == "split" {
     nb3_run_split_tasks(world, input_p, out_dir, only)
   } else if stage == "assemble" {
@@ -1730,7 +2066,7 @@ pub fn run_nb3_decompose(
       }
     }
   } else {
-    Err("unknown nb3 stage: " + stage + " (expected all|stage0|plan|split|assemble)")
+    Err("unknown nb3 stage: " + stage + " (expected all|stage0|plan|prep-waves|split|assemble)")
   }
   match res {
     Ok(_) => 0

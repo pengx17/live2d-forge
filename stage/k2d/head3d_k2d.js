@@ -38,6 +38,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   const body = {
     breath: 0, sway: 0, roll: 0, cr: 1, sr: 0, act: 0, tw: 0, sh: 0,
     sv: 0, sx: null, rv: 0, rx: null, tv: 0, hb: 0,
+    liftY: 0, liftV: 0, lean: 0, leanV: 0,
     bounceY: 0, bounceV: 0, hemPhi: 0, hemW: 0,
   };
 
@@ -152,6 +153,9 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   const SHELL = {
     bangs: shell(1.091, 1.1, 1),
     side: shell(1.26, 1.1, 0.2),
+    sideL: shell(1.30, 0.95, 0.25),
+    sideR: shell(1.30, 0.95, 0.25),
+    crown: shell(1.24, 0.42, 0.65),
     cap: shell(1.26, -0.1, 1),
     back1: shell(1.26, -0.3, 1),
     back2: shell(1.26, -0.5, 1),
@@ -231,6 +235,20 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
           py -= 0.075 * R0 * dLift;
           px = HX + dx * (1 + 0.024 * dLift);
         }
+      } else if (Sh === SHELL.crown) {
+        // Cranial crown dome shell: hugs scalp behind bangs and expands naturally upward on downward pitch
+        // (anatomical 3D head-rigging technique inspired by @NatsuPP3 / @jenny178888 / 乾物ひもの).
+        const dx = x - HX;
+        const u = clamp(dx / (1.58 * R0), -1, 1);
+        const topW = 1 - sstep(FACE_TOP - 0.28 * FACE_H, eyeMidY, y);
+        const fz = faceDepth3D(x, y);
+        z0 = lerp(fz - 0.05 * R0 * tune.depth, 0.16 * R0 * tune.depth * Math.cos(Math.PI * 0.5 * u), topW);
+        if (pose.down > 0.001 && topW > 0.001) {
+          const dLift = topW * pose.down * tune.depth;
+          py -= 0.105 * R0 * dLift;
+          px = HX + dx * (1 + 0.032 * dLift);
+          z0 -= 0.22 * R0 * dLift;
+        }
       } else {
         const dx = x - HX;
         const absDx = Math.abs(dx);
@@ -244,19 +262,20 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
         const outerZDrape = (0.16 + 0.18 * Math.cos(Math.PI * 0.5 * u)) * R0 * tune.depth;
         const outerZ = lerp(outerZDrape, outerZHead, headVertW);
         const innerW = 1 - sstep(0.72 * R0, 1.34 * R0, absDx);
-        const frontFaceZ = fz + lerp(-0.18, 0.13, bangsReliefW) * R0 * tune.depth;
+        const frontFaceZ = fz + lerp(-0.18, Sh === SHELL.bangs ? 0.15 : 0.12, bangsReliefW) * R0 * tune.depth;
         z0 = lerp(outerZ, frontFaceZ, innerW);
         const sideFrac = sstep(0.48 * R0, 1.12 * R0, absDx);
         let farAmt = 0;
         if (sideFrac > 0.001 && Math.abs(pose.sinY) > 1e-4) {
           const prod = (dx * pose.sinY) / Math.max(R0, 1);
+          const sideBoost = (Sh === SHELL.sideL || Sh === SHELL.sideR) ? 1.22 : 1.0;
           if (prod > 0) {
             farAmt = clamp(prod, 0, 1) * sideFrac * headVertW;
-            px -= Math.sign(dx) * 0.095 * R0 * farAmt;
-            z0 -= 0.12 * R0 * tune.depth * farAmt;
+            px -= Math.sign(dx) * 0.095 * sideBoost * R0 * farAmt;
+            z0 -= 0.12 * sideBoost * R0 * tune.depth * farAmt;
           } else {
             const nearAmt = clamp(-prod, 0, 1) * sideFrac;
-            z0 += 0.10 * R0 * tune.depth * nearAmt * lerp(0.55, 1.0, headVertW);
+            z0 += 0.10 * sideBoost * R0 * tune.depth * nearAmt * lerp(0.55, 1.0, headVertW);
           }
         }
         if (Sh === SHELL.accessory) {
@@ -318,14 +337,15 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   const waistY = model.waistY || (CHIN_Y + 0.45 * BODY_SPAN);
   function bodyT(x, y, out) {
     const k = clamp((BODY_BOTTOM - y) / Math.max(1, BODY_SPAN), 0, 1.3);
-    const dx = x - HX, dy = y - BODY_BOTTOM;
+    const k1 = Math.min(k, 1);
+    const leanSc = 1 + body.lean * 0.036 * k1;
+    const dx = (x - HX) * leanSc, dy = (y - BODY_BOTTOM) * leanSc;
     const cr = body.cr, sr = body.sr;
-    const sx = body.sway * 0.18 * S * Math.min(k, 1);
-    // Rigid torso/belly: vertical bounce translates whole upper body cleanly from anchored feet.
-    const bounceLift = body.bounceY * Math.min(k, 1);
+    const sx = body.sway * 0.22 * S * k1;
+    const bounceLift = (body.bounceY + body.liftY) * k1;
     const breathLift = body.breath * 6 * S * k;
     out[0] = HX + dx * cr - dy * sr + sx + dx * 0.003 * body.breath * k;
-    out[1] = BODY_BOTTOM + dx * sr + dy * cr - breathLift - body.act * S * Math.min(k, 1) - bounceLift - body.sh * S * Math.min(Math.abs(dx) / (600 * S), 1.0) * Math.min(k, 1) * 0.5;
+    out[1] = BODY_BOTTOM + dx * sr + dy * cr - breathLift - body.act * S * k1 - bounceLift - body.sh * S * Math.min(Math.abs(dx) / (600 * S), 1.0) * k1 * 0.5;
   }
 
   function dressHemT(x, y, out) {
@@ -806,15 +826,18 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     body.sh = idle ? (breath * 0.5 + 0.5) * 3.2 * bm : 0;
     body.hb = idle ? Math.sin(bp - 0.5 * bm1 + 0.45 * bm1 * Math.sin(bp - 0.5 * bm1)) * userBody : 0;
 
-    const swayT = F.bodyX * 46 + safeYawDeg * 0.55 + (idle ? Math.sin(timeMs * 0.0007) * 4 * userBody : 0);
-    const rollT = F.roll * DEG * 0.12 + F.bodyX * 0.02;
+    const swayT = F.bodyX * 56 + safeYawDeg * 0.55 + (idle ? Math.sin(timeMs * 0.0007) * 4 * userBody : 0);
+    const rollT = F.roll * DEG * 0.14 + F.bodyX * 0.025 + (F.bodyZ || 0) * 0.072;
+    const liftT = (F.bodyY || 0) * 26 * S;
+    const leanT = clamp(F.bodyLean || 0, -1, 1);
     const twT = Math.sin((safeYawDeg / 30) * tune.yawMax * DEG) * 0.1 * bm;
 
     if (body.sx === null || bm <= 0) {
       body.sx = swayT; body.rx = rollT; body.tw = twT;
-      body.sv = body.rv = body.tv = 0;
+      body.liftY = liftT; body.lean = leanT;
+      body.sv = body.rv = body.tv = body.liftV = body.leanV = 0;
     } else if (dt > 1e-5) {
-      const om = TAU * 1.5, d = 0.62;
+      const om = TAU * 1.65, d = 0.62;
       const nS = Math.max(1, Math.ceil(dt / (1 / 240))), hS = dt / nS;
       for (let i = 0; i < nS; i++) {
         body.sv += (om * om * (swayT - body.sx) - 2 * d * om * body.sv) * hS;
@@ -823,6 +846,10 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
         body.rx += body.rv * hS;
         body.tv += (om * om * (twT - body.tw) - 2 * d * om * body.tv) * hS;
         body.tw += body.tv * hS;
+        body.liftV += (om * om * (liftT - body.liftY) - 2 * 0.58 * om * body.liftV) * hS;
+        body.liftY += body.liftV * hS;
+        body.leanV += (om * om * (leanT - body.lean) - 2 * 0.72 * om * body.leanV) * hS;
+        body.lean += body.leanV * hS;
       }
     }
     body.sway = lerp(swayT, body.sx, bm1);
@@ -889,14 +916,33 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     pose.headRollDelta = 0; pose.anchorDx = 0; pose.anchorDy = 0;
     body.breath = 0; body.sway = 0; body.roll = 0; body.cr = 1; body.sr = 0; body.act = 0; body.tw = 0; body.sh = 0;
     body.sv = 0; body.sx = null; body.rv = 0; body.rx = null; body.tv = 0; body.hb = 0;
+    body.liftY = 0; body.liftV = 0; body.lean = 0; body.leanV = 0;
     body.bounceY = 0; body.bounceV = 0; body.hemPhi = 0; body.hemW = 0;
+  }
+
+  function jawUndersideDeform(x, y, out) {
+    const underSpan = Math.max(14 * S, 0.16 * FACE_H);
+    const v = clamp((y - (CHIN_Y - 8 * S)) / underSpan, 0, 1);
+    const upReveal = clamp(pose.sinP / 0.28, 0, 1);
+    const dx = x - HX;
+    if (isTrue3D) {
+      const zRim = faceDepth3D(x, Math.min(y, CHIN_Y));
+      const zUnder = zRim - 0.56 * R0 * tune.depth * v;
+      const px = HX + dx * lerp(0.92, 0.68, v);
+      const py = Math.min(y, CHIN_Y) + v * underSpan * (0.16 + 0.68 * upReveal);
+      project3DPoint(px, py, zUnder, out);
+      headPose(out);
+      return;
+    }
+    surfMap(SKIN, HX + dx * lerp(0.92, 0.68, v), Math.min(y, CHIN_Y) + v * underSpan * upReveal, out);
+    headPose(out);
   }
 
   return {
     HX, PY, FACE_TOP, FACE_H, CHIN_Y, R0, S, PIV, BODY_BOTTOM, EDGE_BAND, TILT_Y0, isTrue3D,
     FIT_Z, MOUTH_ROUND, EYE_XZ, MOUTH_LEAD_FIT, fy,
     SKIN, SHADE, SHELL, pose, body,
-    surfMap, pitchY, rotMap, headPose, bodyT, dressHemT, makeGroup, earDeform, hairPose, clumpPose, updateHeadPose,
+    surfMap, pitchY, rotMap, headPose, bodyT, dressHemT, makeGroup, earDeform, jawUndersideDeform, hairPose, clumpPose, updateHeadPose,
     reset,
     solveSafeEnvelope, clampPoseToSafeEnvelope, evaluatePoseInvariants,
     getSafeEnvelope: () => safeEnvReport,

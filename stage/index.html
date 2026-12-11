@@ -127,8 +127,8 @@
 
 <div id="face-pip"><video playsinline muted></video><span id="face-pip-st">面捕启动中…</span></div>
 <script type="module">
-import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.43";
-import { CHAR_PERSONAS } from "./modules/char_personas.js?v=10.0.43";
+import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.44";
+import { CHAR_PERSONAS } from "./modules/char_personas.js?v=10.0.44";
 import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.40";
 import { mountRelightStudio } from "./modules/relight_studio.js?v=10.0.42";
 
@@ -1252,7 +1252,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   const angY = (sy >= 0 ? sy * (6.2 * mouseGainCur + 4.8 * idleGazeGain) : sy * (10.5 * mouseGainCur + 7.5 * idleGazeGain)) + breathLag * 0.10 + idleAlive * idleSpeakAtten * (breathRaw - 0.5);
   const angZ = sx * (2.6 * mouseGainCur + 1.8 * idleGazeGain) + idleAlive * idleSpeakAtten * (1.15 * swayWaveHead);
 
-  const use25d = !override;
+  const use25d = !override || typeof override.voiceTime === "number";
   const bodyX = use25d ? (sx * (5.2 * mouseGainCur + 3.6 * idleGazeGain) + idleSpeakAtten * 0.95 * swayWaveBody) : 0.0;
   const bodyY = use25d ? (sy * (2.2 * mouseGainCur + 1.2 * idleGazeGain) + 0.55 * (breathRaw - 0.5)) : 0.0;
   const bodyZ = use25d ? (sx * (2.6 * mouseGainCur + 1.8 * idleGazeGain) + idleSpeakAtten * 0.75 * swayWaveBody) : 0.0;
@@ -1296,7 +1296,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   const voiceVowelScale = isRestrained ? 0.64 : 0.85;
   let mouthOpen = manualMouth, mouthForm = isStoic ? -0.10 : 0.0;
   let vA = 0, vI = 0, vU = 0, vE = 0, vO = 0, mFunnel = 0, mPucker = 0, mPress = 0, mJaw = 0;
-  let actNodY = 0, actTiltZ = 0, actYawX = 0, actBodyX = 0, actBodyZ = 0, actLean = 0;
+  let actNodY = 0, actTiltZ = 0, actYawX = 0, actBodyX = 0, actBodyY = 0, actBodyZ = 0, actLean = 0;
   let actGazeX = 0, actGazeY = 0, actBrowY = 0, actBrowAng = 0, actBrowForm = 0, actSquint = 0, actCheek = 0;
   let actHandLX = 0, actHandLY = 0, actHandRX = 0, actHandRY = 0;
   let eyeSmile = isStoic ? 0.0 : (0.08 + 0.05 * breathRaw);
@@ -1343,14 +1343,15 @@ function stepDirector(dt, override = null, doDraw = true) {
     mPress = sampleTrack(tr.press, useVoiceTime, vfps);
     mJaw = sampleTrack(tr.jaw, useVoiceTime, vfps) * voiceMouthScale;
     mouthForm = sampleTrack(tr.form, useVoiceTime, vfps);
-    actNodY = sampleTrack(tr.nodY, useVoiceTime, vfps) * 0.48;
-    actTiltZ = sampleTrack(tr.tiltZ, useVoiceTime, vfps) * 0.36;
-    actYawX = sampleTrack(tr.yawX, useVoiceTime, vfps) * 0.48;
-    if (tr.bodyX) actBodyX = sampleTrack(tr.bodyX, useVoiceTime, vfps) * 0.42;
-    if (tr.bodyZ) actBodyZ = sampleTrack(tr.bodyZ, useVoiceTime, vfps) * 0.36;
-    if (tr.bodyLean) actLean = sampleTrack(tr.bodyLean, useVoiceTime, vfps) * 0.55;
-    if (tr.gazeX) actGazeX = sampleTrack(tr.gazeX, useVoiceTime, vfps) * 0.55;
-    if (tr.gazeY) actGazeY = sampleTrack(tr.gazeY, useVoiceTime, vfps) * 0.55;
+    actNodY = sampleTrack(tr.nodY, useVoiceTime, vfps) * 0.85;
+    actTiltZ = sampleTrack(tr.tiltZ, useVoiceTime, vfps) * 0.82;
+    actYawX = sampleTrack(tr.yawX, useVoiceTime, vfps) * 0.85;
+    if (tr.bodyX) actBodyX = sampleTrack(tr.bodyX, useVoiceTime, vfps) * 0.95;
+    if (tr.bodyY) actBodyY = sampleTrack(tr.bodyY, useVoiceTime, vfps) * 1.0;
+    if (tr.bodyZ) actBodyZ = sampleTrack(tr.bodyZ, useVoiceTime, vfps) * 0.95;
+    if (tr.bodyLean) actLean = sampleTrack(tr.bodyLean, useVoiceTime, vfps) * 1.0;
+    if (tr.gazeX) actGazeX = sampleTrack(tr.gazeX, useVoiceTime, vfps) * 0.85;
+    if (tr.gazeY) actGazeY = sampleTrack(tr.gazeY, useVoiceTime, vfps) * 0.85;
     actBrowY = sampleTrack(tr.browY, useVoiceTime, vfps);
     if (tr.browAngle) actBrowAng = sampleTrack(tr.browAngle, useVoiceTime, vfps);
     actBrowForm = sampleTrack(tr.browForm, useVoiceTime, vfps);
@@ -1430,7 +1431,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   const tgtHP = ft ? ft.pitch : (angY + actNodY + gPitch);
   const tgtHT = ft ? ft.roll : (angZ + actTiltZ + gTilt);
   const tgtBX = ft ? ft.yaw * 0.28 : (bodyX + actBodyX + actYawX * 0.18 + gBodyX - dragNormX * 0.22);
-  const tgtBY = bodyY + actNodY * 0.18 + gBodyY;
+  const tgtBY = bodyY + actBodyY + actNodY * 0.18 + gBodyY;
   const tgtBZ = ft ? ft.roll * 0.35 : (bodyZ + actBodyZ + actTiltZ * 0.22 + gBodyZ - dragNormX * 0.16);
   const tgtLn = Math.max(-1, Math.min(1, bodyLean + actLean + gLean - dragNormY * 0.12));
   if (!sm._prevInit) { sm._prevInit = true; sm._pHY = tgtHY; sm._pHP = tgtHP; sm._pHT = tgtHT; sm._pBX = tgtBX; sm._pBY = tgtBY; sm._pBZ = tgtBZ; sm._pLn = tgtLn; }

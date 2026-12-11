@@ -265,17 +265,21 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     ("sleeveless_double_skin", check_sleeveless_double_skin(world, ctx, cid, layers)),
     ("backhair_arm_slivers", check_backhair_detached_arm_slivers(world, ctx, cid, layers)),
     ("orig_rest_fidelity", check_orig_rest_fidelity(world, ctx, cid, layers, order)),
+    ("amodal_margin", check_amodal_margin(ctx, layers)),
+    ("back_hair_skull_solid", check_back_hair_skull_solid(ctx, layers)),
+    ("hair_dedup_iou", check_hair_dedup_iou(ctx, layers)),
+    ("face_rest_fidelity", check_face_rest_fidelity(world, ctx, cid, layers, order)),
   ]
   let mut bi = 0
   while bi < base_checks.length() {
     let (nm, res) = base_checks[bi]
     if !res.get_bool("ok").unwrap_or(false) {
-      io_eprintln(world, "FAIL: false positive on clean baseline " + nm)
+      io_eprintln(world, "FAIL: false positive on clean baseline " + nm + " -> " + json::stringify(res).unwrap_or(""))
       return 1
     }
     bi = bi + 1
   }
-  io_println(world, "[baseline " + cid + "] 6/6 clean gates PASS (0 false positives)")
+  io_println(world, "[baseline " + cid + "] " + base_checks.length().to_string() + "/" + base_checks.length().to_string() + " clean gates PASS (0 false positives)")
 
   let results : Array[(String, Bool)] = []
 
@@ -554,6 +558,90 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     None => ()
   }
   results.push(("mut10_orig_backhair_hole", !check_orig_rest_fidelity(world, clone_ctx_cow(ctx, mut10_keys), cid, m10, order).get_bool("ok").unwrap_or(true)))
+
+  // Mutation 12: carve jawline cookie-cutter notch out of all back-hair layers inside face silhouette
+  let bh_keys_all : Array[String] = []
+  let lks = layers.keys()
+  let mut li_m = 0
+  while li_m < lks.length() {
+    if qa_is_back_hair_name(lks[li_m]) { bh_keys_all.push(lks[li_m]) }
+    li_m = li_m + 1
+  }
+  let m12 = clone_layers_cow(layers, bh_keys_all)
+  match qa_find_face_layer(layers) {
+    Some((_, f_im12)) => {
+      let fm12 = cv::Mask::from_alpha_gt(f_im12, 120)
+      let mut bki = 0
+      while bki < bh_keys_all.length() {
+        match m12.get(bh_keys_all[bki]) {
+          Some(bim) => {
+            let np = bim.width * bim.height
+            let mut p = 0
+            while p < np {
+              if fm12.data[p] != b'\x00' {
+                let sp = p * 4
+                bim.data[sp] = b'\x00'; bim.data[sp + 1] = b'\x00'; bim.data[sp + 2] = b'\x00'; bim.data[sp + 3] = b'\x00'
+              }
+              p = p + 1
+            }
+          }
+          None => ()
+        }
+        bki = bki + 1
+      }
+    }
+    None => ()
+  }
+  results.push(("mut12_amodal_cookie_notch", !check_amodal_margin(clone_ctx_cow(ctx, bh_keys_all), m12).get_bool("ok").unwrap_or(true)))
+
+  // Mutation 13: carve a transparent face cutout inside back_hair skull projection
+  results.push(("mut13_back_hair_face_hole", !check_back_hair_skull_solid(clone_ctx_cow(ctx, bh_keys_all), m12).get_bool("ok").unwrap_or(true)))
+
+  // Mutation 14: duplicate back hair pixels onto front hair (reproduces front_hair | back_hair overlap bug)
+  let fh_target = if layers.contains("前髪") {
+    "前髪"
+  } else if layers.contains("左横髪") {
+    "左横髪"
+  } else {
+    "side_hair_viewer_left"
+  }
+  let m14 = clone_layers_cow(layers, [fh_target])
+  match (m14.get(fh_target), layers.get(bh_k)) {
+    (Some(fim14), Some(bim14)) => codec::alpha_over_in_place(fim14, bim14)
+    _ => ()
+  }
+  results.push(("mut14_hair_front_back_dup", !check_hair_dedup_iou(clone_ctx_cow(ctx, [fh_target]), m14).get_bool("ok").unwrap_or(true)))
+
+  // Mutation 15: wash out / flatten face & eyes with flat peach fill
+  let face_k15 = match qa_find_face_layer(layers) { Some((fk, _)) => fk; None => "顔" }
+  let wash_keys : Array[String] = []
+  li_m = 0
+  while li_m < lks.length() {
+    let nm = lks[li_m]
+    if nm == face_k15 || nm.contains("目") || nm.contains("瞳") || nm.contains("まつ毛") || nm.contains("iris") || nm.contains("sclera") || nm.contains("lash") {
+      wash_keys.push(nm)
+    }
+    li_m = li_m + 1
+  }
+  let m15 = clone_layers_cow(layers, wash_keys)
+  match m15.get(face_k15) {
+    Some(f15) => match cv::Mask::from_alpha_gt(f15, 160).bbox() {
+      Some((fx0, fy0, fx1, fy1)) => {
+        let mut wi = 0
+        while wi < wash_keys.length() {
+          let wk = wash_keys[wi]
+          if wk != face_k15 {
+            match m15.get(wk) { Some(im) => fill_rect_rgba(im, fx0, fy0, fx1, fy1, 0, 0, 0, 0); None => () }
+          }
+          wi = wi + 1
+        }
+        fill_rect_rgba(f15, fx0 + (fx1 - fx0) / 5, fy0 + (fy1 - fy0) / 5, fx1 - (fx1 - fx0) / 5, fy1 - (fy1 - fy0) / 5, 232, 210, 198, 255)
+      }
+      None => ()
+    }
+    None => ()
+  }
+  results.push(("mut15_face_eye_washout", !check_face_rest_fidelity(world, clone_ctx_cow(ctx, wash_keys), cid, m15, order).get_bool("ok").unwrap_or(true)))
 
   let mut caught_n = 0
   let mut ri = 0

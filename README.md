@@ -144,7 +144,7 @@ Generative layer decomposition can fail semantically (z-order inversions, chest/
 |---|---|---|
 | `GEMINI_API_KEY` | `--backend nb3`, `--vlm auto\|gemini`, `tools/gen_guides.mjs` | — |
 | `NB3_MODEL` | `--backend nb3` | `gemini-nano-banana-3` |
-| `GEMINI_CRITIC_MODEL` | `verify --vlm gemini` / `prep --vlm gemini` | `gemini-2.5-flash` |
+| `GEMINI_CRITIC_MODEL` | `verify --vlm gemini` / `prep --vlm gemini` | `gemini-3.5-flash` |
 | `OPENAI_API_KEY` | `verify --vlm auto\|openai` / `prep --vlm auto\|openai` | — |
 | `OPENAI_CRITIC_MODEL` | `verify --vlm openai` | `gpt-4o` |
 

@@ -1,5 +1,5 @@
-import { createK2DEngine } from './engine.js?v=10.0.43';
-import { clamp } from './head3d_k2d.js?v=10.0.40';
+import { createK2DEngine } from './engine.js?v=10.0.44';
+import { clamp } from './head3d_k2d.js?v=10.0.44';
 
 export class K2DStagePlayer {
   constructor(canvas, k2d, opts = {}) {
@@ -230,6 +230,9 @@ export class K2DStagePlayer {
     const rawPitch = typeof p.ParamAngleY === 'number' ? clamp(p.ParamAngleY * 1.85, -25, 25) : 0;
     const rawRoll = typeof p.ParamAngleZ === 'number' ? clamp(p.ParamAngleZ * 1.15, -25, 25) : 0;
     const bodyX = typeof p.ParamBodyAngleX === 'number' ? clamp(p.ParamBodyAngleX / 11, -1, 1) : 0;
+    const bodyY = typeof p.ParamBodyAngleY === 'number' ? clamp(p.ParamBodyAngleY / 7, -1, 1) : 0;
+    const bodyZ = typeof p.ParamBodyAngleZ === 'number' ? clamp(p.ParamBodyAngleZ / 8, -1, 1) : 0;
+    const bodyLean = typeof p.ParamBodyLean === 'number' ? clamp(p.ParamBodyLean, -1, 1) : 0;
     const normEye = (v) => (typeof v === 'number' ? (v >= 0.88 ? 1.0 : clamp(v / 0.88, 0, 1)) : 1.0);
     const eyeL = normEye(p.ParamEyeLOpen);
     const eyeR = normEye(p.ParamEyeROpen);
@@ -278,6 +281,9 @@ export class K2DStagePlayer {
       pitch: rawPitch,
       roll: rawRoll,
       bodyX,
+      bodyY,
+      bodyZ,
+      bodyLean,
       eyeL,
       eyeR,
       eyeSmile,

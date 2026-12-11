@@ -1,7 +1,7 @@
 import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.42';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.40';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.40';
-import { createLimbPhysics } from './limb_physics_k2d.js?v=10.0.40';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.44';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.44';
+import { createLimbPhysics } from './limb_physics_k2d.js?v=10.0.44';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
@@ -10,6 +10,9 @@ const PARAMS = [
   { key: 'pitch', min: -25, max: 25, def: 0, k: 9 },
   { key: 'roll', min: -45, max: 45, def: 0, k: 9 },
   { key: 'bodyX', min: -1, max: 1, def: 0, k: 5 },
+  { key: 'bodyY', min: -1, max: 1, def: 0, k: 7 },
+  { key: 'bodyZ', min: -1, max: 1, def: 0, k: 6 },
+  { key: 'bodyLean', min: -1, max: 1, def: 0, k: 5 },
   { key: 'eyeR', min: 0, max: 1.2, def: 1, k: 45 },
   { key: 'eyeL', min: 0, max: 1.2, def: 1, k: 45 },
   { key: 'eyeSmile', min: 0, max: 1, def: 0, k: 18 },
@@ -327,7 +330,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     const y0 = (c.U[0] + c.L[0]) / 2, y1 = (c.U[n - 1] + c.L[n - 1]) / 2;
     const bc = byName[key === 'R' ? '閉じ目R' : '閉じ目L'];
     const bs = byName[key === 'R' ? '笑い目R' : '笑い目L'];
-    const paintedLid = !!(bc && c.paintedLid && Array.isArray(c.C) && c.C.length === n);
+    const paintedLid = !!(bc && (c.paintedLid || model.paintedBlink) && Array.isArray(c.C) && c.C.length === n);
     const closedY = (u, smile) => {
       const base = lerp(y0, y1, (u + 1) / 2), arch = 1 - u * u;
       if (paintedLid) {
@@ -346,8 +349,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     };
     for (let i = 0; i < n; i++) {
       const u = (i / (n - 1)) * 2 - 1;
-      e.Cc[i] = closedY(u, 0);
-      e.Cs[i] = closedY(u, 1);
+      e.Cc[i] = (Array.isArray(c.C) && c.C.length === n) ? c.C[i] : closedY(u, 0);
+      e.Cs[i] = (Array.isArray(c.C) && c.C.length === n) ? c.C[i] - H * 0.10 * (1 - u * u) : closedY(u, 1);
     }
     const lash = c.lash, xm = (c.xa + c.xb) / 2, xh = Math.max(1, (c.xb - c.xa) / 2);
     e.lineDy = (x) => {
@@ -423,6 +426,9 @@ export async function createK2DEngine(canvas, opts = {}) {
         e.ob = W[0]; e.cb = W[K.length - 1];
       } else if (e.paintedLid) {
         e.ob = sstep(0.02, 0.16, open);
+      } else if (model.paintedBlink) {
+        e.cb = sstep(0.74, 0.92, e.close);
+        e.ob = 1 - sstep(0.84, 0.96, e.close);
       } else {
         e.ob = 1 - e.cb;
       }
@@ -430,7 +436,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const u = (i / (n - 1)) * 2 - 1;
         const C = lerp(e.Cc[i], e.Cs[i], smile);
         e.Ut[i] = C + (e.U[i] - C) * open;
-        const raised = e.L[i] - (smile * 0.05 + (e.lift || 0)) * H * (1 - u * u);
+        const raised = e.L[i] - (smile * 0.24 + (e.lift || 0)) * H * Math.pow(Math.max(0, 1 - u * u), 0.8);
         e.Lt[i] = C + (raised - C) * o1;
       }
       if (e.ke) {
@@ -442,7 +448,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     e.lidDy = (x, y) => {
       const i = clamp(Math.round(x - e.xa), 0, n - 1);
       const Uy = e.U[i], Ly = e.L[i];
-      if (e.paintedLid) {
+      if (e.paintedLid || model.paintedBlink) {
         const t = sstep(0, 1, (y - Uy) / Math.max(Ly - Uy, 24 * S));
         return (e.Lt[i] - Ly) * t;
       }
@@ -455,12 +461,11 @@ export async function createK2DEngine(canvas, opts = {}) {
       const j0 = Math.floor(xf), j1 = Math.min(n - 1, j0 + 1), jf = xf - j0;
       const yO = lerp(e.U[j0], e.U[j1], jf);
       const yC = lerp(e.Cc[j0], e.Cc[j1], jf);
-      const uCorner = Math.min(1.15, Math.abs(x - xm) / (xh * 1.08));
-      const archBell = Math.pow(Math.max(0, 1 - uCorner * uCorner * 0.72), 0.85);
-      const closeLocal = Math.min(1, Math.pow(Math.max(0, e.close), 1.0 + 0.42 * (1 - archBell)));
+      const u = clamp((x - xm) / xh, -1, 1);
+      const archKeep = Math.sin(Math.PI * clamp(e.close, 0, 1)) * (1 - u * u) * 3.2 * S;
       curTmp[0] = yO;
       curTmp[1] = yC;
-      curTmp[2] = yO + (yC - yO) * closeLocal;
+      curTmp[2] = yO + (yC - yO) * clamp(e.close, 0, 1) - archKeep;
       return curTmp;
     };
     return e;
@@ -765,6 +770,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     const resolve = () => {
       if (spec.follow && CLUMP_DEF[spec.follow]) Ffn = CLUMP_DEF[spec.follow];
       else if (spec.surf === 'skin') Ffn = (x, y, o) => { surfMap(SKIN, x, y, o); headPose(o); };
+      else if (spec.surf === 'crown') Ffn = (x, y, o) => { surfMap(SHELL.crown, x, y, o); hairPose(x, y, o); };
       else if (spec.surf === 'ear') Ffn = earDeform;
       else if (spec.surf === 'side') {
         g = makeGroup(ax, ay, (typeof spec.z === 'number' ? spec.z : 0.3) * R0, typeof spec.zx === 'number' ? spec.zx : 1, 0);
@@ -874,15 +880,19 @@ export async function createK2DEngine(canvas, opts = {}) {
         p.cell = Math.max(3, Math.round(4 * S));
         const rigidBand = Math.max(5, e.H * 0.28);
         const browSpan = Math.max(20, e.H * 0.72);
+        const xmE = 0.5 * (e.xa + e.xb), xhE = Math.max(1, 0.5 * (e.xb - e.xa));
         p.deform = (x, y, out) => {
           const cv = e.curY(x);
           const yO = cv[0], yC = cv[1], yCur = cv[2];
+          const u = clamp((x - xmE) / xhE, -1, 1);
+          const archUp = -clamp(e.smile, 0, 1) * e.H * 0.18 * (1 - u * u) * e.close;
+          const yCurS = yCur + archUp;
           const yAnchor = yO - browSpan;
           const closTop = yC - rigidBand;
-          const curTop = yCur - rigidBand;
+          const curTop = yCurS - rigidBand;
           let yOut;
           if (y >= closTop) {
-            yOut = y + (yCur - yC);
+            yOut = y + (yCurS - yC);
           } else if (y > yAnchor) {
             const t = (y - yAnchor) / Math.max(1, closTop - yAnchor);
             yOut = yAnchor + t * (curTop - yAnchor);
@@ -897,7 +907,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         p.alpha = () => e.cb * (e.hasSmile ? (sm ? e.smile : 1 - e.smile) : 1);
       }
     } else if (n.startsWith('上まぶた肌')) {
-      p.cell = Math.max(4, Math.round(7 * S));
+      p.cell = Math.max(3, Math.round(5 * S));
       const lidTop = L.y + L.h * 0.12;
       p.deform = (x, y, out) => {
         const j = clamp(Math.round(x - e.xa), 0, e.n - 1);
@@ -906,10 +916,10 @@ export async function createK2DEngine(canvas, opts = {}) {
         const w = sstep(lidTop, uY, y);
         e.group.apply(x, y + dyMax * w, out);
       };
-      p.alpha = e.paintedLid ? () => 0 : () => sstep(0.12, 0.34, e.close);
+      p.alpha = e.paintedLid ? () => 0 : () => sstep(0.06, 0.28, e.close);
     } else if (n.startsWith('上まつ毛')) {
       p.lashFree = true;
-      p.cell = Math.max(3, Math.round(5 * S));
+      p.cell = Math.max(2, Math.round(3 * S));
       if (e.paintedLid) {
         p.deform = (x, y, out) => {
           const cv = e.curY(x);
@@ -917,13 +927,19 @@ export async function createK2DEngine(canvas, opts = {}) {
         };
         p.alpha = () => 1 - sstep(0.06, 0.24, e.close);
       } else {
+        const sideSgn = key === 'R' ? -1 : 1;
+        const eyeMidX = 0.5 * (e.xa + e.xb);
+        const eyeHalfW = Math.max(8 * S, 0.5 * (e.xb - e.xa));
         p.deform = (x, y, out) => {
           const xf = clamp(x - e.xa, 0, e.n - 1);
           const j0 = Math.floor(xf), j1 = Math.min(e.n - 1, j0 + 1), jf = xf - j0;
           const yRef = lerp(e.U[j0], e.U[j1], jf);
           const comp = y > yRef ? (1 - 0.84 * e.close) : (1 - 0.62 * e.close);
           const yFlat = yRef + (y - yRef) * comp;
-          e.group.apply(e.lashX(x), yFlat + e.lineDy(x), out);
+          const gatherX = eyeMidX + (x - eyeMidX) * (1 - 0.07 * e.close);
+          const outerT = sstep(0.55, 1.05, ((x - eyeMidX) * sideSgn) / eyeHalfW);
+          const cornerLift = -2.2 * S * outerT * e.close - 1.8 * S * outerT * e.smile;
+          e.group.apply(e.lashX(gatherX), yFlat + e.lineDy(x) + cornerLift, out);
         };
       }
     } else if (n.startsWith('下まつ毛')) {
@@ -1063,6 +1079,14 @@ export async function createK2DEngine(canvas, opts = {}) {
       return { cell: Math.max(20, Math.round(52 * S)), maxDiv: 20, deform: bodyT };
     }
     if (path === '頭/耳') return { cell: Math.max(10, Math.round(24 * S)), deform: earDeform };
+    if (path === '頭/顔/顎裏' || n === '顎裏') {
+      return {
+        cell: Math.max(10, Math.round(20 * S)),
+        maxDiv: 24,
+        deform: head.jawUndersideDeform,
+        alpha: () => 0.80 * sstep(0.06, 0.24, pose.sinP),
+      };
+    }
     if (path === '頭/顔/輪郭/前髪影') {
       const src = byName[n.replace('影', '')] || L, root = src.y, len = src.h;
       let s = SWAY[bangsGroup(n)];
@@ -1202,7 +1226,10 @@ export async function createK2DEngine(canvas, opts = {}) {
       }
       if (n === '上唇' || n === '下唇') return null;
     }
-    if (path === '頭/前髪') return hairPart(L, (model.hairRigid || []).includes(n) ? null : bangsGroup(n), CLUMPS ? SHELL.clumpFront : SHELL.bangs, L.y, L.h);
+    if (path === '頭/前髪') {
+      if (n === '頭頂発冠') return hairPart(L, null, SHELL.crown, L.y, L.h);
+      return hairPart(L, (model.hairRigid || []).includes(n) ? null : bangsGroup(n), CLUMPS ? SHELL.clumpFront : SHELL.bangs, L.y, L.h);
+    }
     if (path === '頭/ピン留め') {
       return model.pinAttach === 'skin'
         ? { cell: Math.max(12, Math.round(30 * S)), deform: (x, y, out) => { surfMap(SKIN, x, y, out); headPose(out); } }
@@ -1236,6 +1263,48 @@ export async function createK2DEngine(canvas, opts = {}) {
     p.sel2 = p.sel2 || NONE;
     parts.push(p);
     return p;
+  }
+
+  const hasNativeBlush = Boolean(byName['頬'] || byName['赤面']);
+  const blushTex = (() => {
+    if (hasNativeBlush) return null;
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 64;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
+    g.addColorStop(0.0, 'rgba(232, 104, 102, 0.85)');
+    g.addColorStop(0.45, 'rgba(235, 118, 114, 0.48)');
+    g.addColorStop(0.78, 'rgba(238, 136, 128, 0.14)');
+    g.addColorStop(1.0, 'rgba(238, 136, 128, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    return gpu.makeTexture(c, false);
+  })();
+  const blushMeshes = blushTex ? [
+    gpu.makeMesh(new Float32Array(8), new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), new Uint16Array([0, 1, 2, 1, 3, 2])),
+    gpu.makeMesh(new Float32Array(8), new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), new Uint16Array([0, 1, 2, 1, 3, 2])),
+  ] : null;
+  const blushPt = [0, 0];
+  function drawProceduralBlush() {
+    if (!blushTex || !blushMeshes) return;
+    const a = clamp(F.cheek || 0, 0, 1) * 0.44;
+    if (a <= 0.005) return;
+    const rx = R0 * 0.30, ry = R0 * 0.165;
+    const specs = [
+      { cx: eyes.R.cx - R0 * 0.04, cy: eyes.R.cy + FACE_H * 0.165, g: cheeks[0], m: blushMeshes[0] },
+      { cx: eyes.L.cx + R0 * 0.04, cy: eyes.L.cy + FACE_H * 0.165, g: cheeks[1], m: blushMeshes[1] },
+    ];
+    for (const s of specs) {
+      const pos = s.m.pos;
+      const pts = [[s.cx - rx, s.cy - ry], [s.cx + rx, s.cy - ry], [s.cx - rx, s.cy + ry], [s.cx + rx, s.cy + ry]];
+      for (let i = 0; i < 4; i++) {
+        s.g.apply(pts[i][0], pts[i][1], blushPt);
+        pos[i * 2] = blushPt[0];
+        pos[i * 2 + 1] = blushPt[1];
+      }
+      gpu.uploadPos(s.m);
+      gpu.drawMesh(s.m, blushTex, a, { sel1: FACE });
+    }
   }
 
   const enableCornealGloss = model.cornealGloss === true || (model.cornealGloss !== false && !byName['ハイライト1R']);
@@ -1754,6 +1823,9 @@ export async function createK2DEngine(canvas, opts = {}) {
         excludeFace: L.path === '頭/耳飾',
         tint: d.tint || null,
       });
+      if (L.name === '輪郭ベース') {
+        drawProceduralBlush();
+      }
       if (dynOutlineEnabled && L.name === '輪郭ベース') {
         const ptEye = [0, 0], ptChin = [0, 0];
         surfMap(SKIN, HX, head.PY, ptEye); headPose(ptEye);
@@ -1764,8 +1836,8 @@ export async function createK2DEngine(canvas, opts = {}) {
         const jawStart = clamp(scrEyeY + 0.08 * (scrChinY - scrEyeY), 0, 1);
         const jawEnd = clamp(scrEyeY + 0.36 * (scrChinY - scrEyeY), jawStart + 0.01, 1);
         const yawRatio = clamp(Math.abs(pose.sinY) / 0.24, 0, 1);
-        const outAlpha = 0.14 + 0.56 * yawRatio;
-        const strokePx = Math.max(1.2, 1.55 * (canvas.height / 1080));
+        const outAlpha = model.faceOutlineless ? (0.28 + 0.26 * yawRatio) : (0.14 + 0.56 * yawRatio);
+        const strokePx = Math.max(model.faceOutlineless ? 0.95 : 1.15, (model.faceOutlineless ? 1.15 : 1.50) * (canvas.height / 1080));
         const fPos = p.mesh.pos;
         let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
         for (let i = 0; i < fPos.length; i += 2) {
@@ -1815,14 +1887,14 @@ export async function createK2DEngine(canvas, opts = {}) {
         if (!d.p) continue;
         const p = d.p, L = p.L;
         if (L.blend === 'multiply') continue;
-        if (/^頭\/顔\//.test(L.path || '') && L.name !== '輪郭ベース') continue;
+        if (/^頭\/顔\//.test(L.path || '') && L.name !== '輪郭ベース' && L.name !== '顎裏') continue;
         if (!showHair && /^(結び髪|後ろ髪|頭\/前髪|頭\/帽子|頭\/ピン留め|頭\/顔\/輪郭\/前髪影)/.test(L.path)) continue;
         const a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
         if (a <= 0.004) continue;
         const isHeadLayer = /^頭\//.test(L.path || '') || /^(前髪|後ろ髪|結び髪)/.test(L.path || '');
         const isFaceBase = L.name === '輪郭ベース';
-        const isNeckSkin = L.name === '首' || L.path === '頭/耳';
-        const isHairMat = /^(後ろ髪|結び髪|頭\/前髪)/.test(L.path || '') || /^(前髪|後ろ髪|後頭部)/.test(L.name || '');
+        const isNeckSkin = L.name === '首' || L.name === '顎裏' || L.path === '頭/耳';
+        const isHairMat = /^(後ろ髪|結び髪|頭\/前髪)/.test(L.path || '') || /^(前髪|後ろ髪|後頭部|頭頂発冠|左横髪|右横髪|横前髪|中央前髪|後髪)/.test(L.name || '');
         const matType = isFaceBase ? 3 : (isNeckSkin ? 2 : (isHairMat ? 1 : 0));
         gpu.drawGbufMesh(
           p.mesh,
