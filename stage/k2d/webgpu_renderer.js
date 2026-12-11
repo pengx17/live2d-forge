@@ -203,7 +203,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     roughOut = min(roughOut, 0.24);
   }
   let sheenOut = select(select(0.55, matS.b, hasMat), min(select(0.58, matS.b, hasMat), 0.72), isHairLayer);
-  let aoOut = select(1.0, matS.a, hasMat);
+  var aoOut = select(1.0, matS.a, hasMat);
   var n = ns * 2.0 - vec3f(1.0);
   let nlen = length(n);
   if (nlen < 0.1) {
@@ -237,12 +237,39 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let fy = clamp((fcy - in.uv.y) * 0.48 + 0.06, -0.10, 0.36);
     let fz = sqrt(max(0.48, 1.0 - fx * fx * 0.50 - fy * fy * 0.34));
     let nSphere = normalize(vec3f(fx, fy, fz));
-    n = normalize(mix(n, nSphere, 0.38));
-    ds = mix(max(dm.r, 0.35), 0.64 + 0.08 * fz, 0.28);
+    var matOcc = 0.0;
+    if (hasMat) {
+      let mStep = vec2f(0.0045, 0.0045);
+      let mR = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+      let mL = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+      let mU = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(0.0, mStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let mD = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(0.0, mStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let maxSheen = max(matS.b, max(max(mR.b, mL.b), max(mU.b, mD.b)));
+      let minRough = min(matS.r, min(min(mR.r, mL.r), min(mU.r, mD.r)));
+      let maxMetal = max(rawMetal, max(max(mR.g, mL.g), max(mU.g, mD.g)));
+      matOcc = clamp(max(smoothstep(0.16, 0.38, maxSheen), max(smoothstep(0.52, 0.40, minRough), smoothstep(0.14, 0.36, maxMetal))), 0.0, 1.0);
+    }
+    let centerSculpt = exp(-pow((in.uv.x - fcx) / 0.22, 2.0) - pow((in.uv.y - fcy) / 0.26, 2.0));
+    let nDev = smoothstep(0.24, 0.54, length(n - nSphere)) * (1.0 - centerSculpt * 0.72);
+    let occMask = clamp(max(matOcc, nDev), 0.0, 1.0);
+    n = normalize(mix(n, nSphere, mix(0.38, 0.96, occMask)));
+    ds = mix(max(dm.r, 0.35), 0.64 + 0.08 * fz, mix(0.28, 0.94, occMask));
+    aoOut = mix(aoOut, 1.0, occMask * 0.90);
   } else if (matType > 1.5) {
     let nNeckSoft = normalize(vec3f(n.x * 0.78, clamp(n.y, -0.06, 0.38), max(n.z, 0.76)));
-    n = normalize(mix(n, nNeckSoft, 0.38));
-    ds = mix(max(dm.r, 0.35), 0.65, 0.28);
+    var neckOcc = 0.0;
+    if (hasMat) {
+      let mStep = vec2f(0.0040, 0.0040);
+      let mR = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+      let mL = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+      let maxSheen = max(matS.b, max(mR.b, mL.b));
+      let maxMetal = max(rawMetal, max(mR.g, mL.g));
+      let minRough = min(matS.r, min(mR.r, mL.r));
+      neckOcc = clamp(max(smoothstep(0.18, 0.42, maxSheen), max(smoothstep(0.16, 0.40, maxMetal), smoothstep(0.50, 0.38, minRough))), 0.0, 1.0);
+    }
+    n = normalize(mix(n, nNeckSoft, mix(0.38, 0.94, neckOcc)));
+    ds = mix(max(dm.r, 0.35), 0.65, mix(0.28, 0.88, neckOcc));
+    aoOut = mix(aoOut, 1.0, neckOcc * 0.85);
   }
   let yaw = u.rotAlpha.x;
   let pitch = u.rotAlpha.y;
@@ -339,6 +366,8 @@ struct RelightUniforms {
   headState: vec4f,  // x=sinY, y=sinP, z=sinR, w=eyeOpenAvg
   lanVel: vec4f,     // x=lanVx, y=lanVy, z=dtSec, w=zoomScale
   styleCfg: vec4f,   // x=styleOil, y=oilBrush, z=canvasGrain, w=varnishGain
+  eyeCenters: vec4f, // xy=rightEyeUV, zw=leftEyeUV
+  eyeRadii: vec4f,   // xy=rightEyeRadUV, zw=leftEyeRadUV
 };
 
 @group(0) @binding(0) var<uniform> r: RelightUniforms;
@@ -975,31 +1004,37 @@ fn computePost(uv: vec2f) -> PostResult {
     let eyeLayer = clamp(max(maskVal.g, maskVal.b), 0.0, 1.0) * smoothstep(0.35, 0.85, skinLayer);
     let irisMask = clamp(maskVal.a, 0.0, 1.0) * eyeLayer;
 
-    var eyeGrad = vec2f(0.0);
+    var eyeLocal = vec2f(0.0);
+    var hasEyeDome = false;
     var lidOcc = 0.0;
+    var lowerTear = 0.0;
     if (fxEye > 0.01 && eyeLayer > 0.05) {
       let zEye = clamp(zoomScale, 0.65, 3.5);
-      let gStep = vec2f(0.0014 * zEye / max(0.5, aspect), 0.0014 * zEye);
-      let iR = textureSampleLevel(uMaskTex, rSampler, clamp(uv + vec2f(gStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).a;
-      let iL = textureSampleLevel(uMaskTex, rSampler, clamp(uv - vec2f(gStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).a;
-      let iU = textureSampleLevel(uMaskTex, rSampler, clamp(uv - vec2f(0.0, gStep.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
-      let iD = textureSampleLevel(uMaskTex, rSampler, clamp(uv + vec2f(0.0, gStep.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
-      eyeGrad = vec2f(iR - iL, iD - iU);
+      let dR = (uv - r.eyeCenters.xy) / max(r.eyeRadii.xy, vec2f(0.002));
+      let dL = (uv - r.eyeCenters.zw) / max(r.eyeRadii.zw, vec2f(0.002));
+      let useR = dot(dR, dR) <= dot(dL, dL);
+      let eRad = select(r.eyeRadii.zw, r.eyeRadii.xy, useR);
+      let pRaw = select(dL, dR, useR);
+      if (eRad.x > 0.0035 && length(pRaw) < 2.2) {
+        eyeLocal = clamp(pRaw, vec2f(-1.2), vec2f(1.2));
+        hasEyeDome = true;
+      }
 
-      if (irisMask > 0.45) {
-        let viewOff = vec2f(-r.headState.x * 0.0022 + r.volCfg.z * 0.05, r.headState.y * 0.0018 - r.volCfg.w * 0.04) * zEye;
-        let domeShift = -eyeGrad * vec2f(0.0012 * zEye / max(0.5, aspect), 0.0012 * zEye) + viewOff * vec2f(1.0 / max(0.5, aspect), 1.0);
-        let ruv = clamp(uv + domeShift, vec2f(0.002), vec2f(0.998));
+      if (hasEyeDome && irisMask > 0.25) {
+        let r2 = clamp(dot(eyeLocal, eyeLocal), 0.0, 1.0);
+        let depthK = (1.0 - r2 * 0.78);
+        let refractShift = (vec2f(r.headState.x * 0.16 - r.volCfg.z * 2.8, -r.headState.y * 0.14 + r.volCfg.w * 2.4) - eyeLocal * 0.08) * eRad * depthK;
+        let ruv = clamp(uv + refractShift, vec2f(0.002), vec2f(0.998));
         let rMask = textureSampleLevel(uMaskTex, rSampler, ruv, 0.0);
-        let rValid = smoothstep(0.45, 0.85, rMask.a * max(rMask.g, rMask.b));
+        let rValid = smoothstep(0.35, 0.85, rMask.a * max(rMask.g, rMask.b));
         let rSc = textureSampleLevel(uSceneColor, rSampler, ruv, 0.0);
         if (rSc.a > 0.45 && rValid > 0.05) {
           let rRgb = clamp(rSc.rgb / max(rSc.a, 0.012), vec3f(0.0), vec3f(1.0));
-          baseRgb = mix(baseRgb, rRgb, rValid * smoothstep(0.45, 0.85, irisMask) * 0.62 * fxEye);
+          baseRgb = mix(baseRgb, rRgb, rValid * smoothstep(0.30, 0.80, irisMask) * 0.72 * fxEye);
         }
       }
 
-      let lidDists = array<f32, 5>(0.0011, 0.0023, 0.0038, 0.0056, 0.0078);
+      let lidDists = array<f32, 5>(0.0012, 0.0025, 0.0042, 0.0062, 0.0086);
       let lidWts   = array<f32, 5>(0.34,   0.26,   0.19,   0.13,   0.08);
       var aboveMissing = 0.0;
       for (var s: i32 = 0; s < 5; s = s + 1) {
@@ -1008,8 +1043,11 @@ fn computePost(uv: vec2f) -> PostResult {
         let openUp = max(mUp.g, mUp.b);
         aboveMissing += (1.0 - openUp) * lidWts[s];
       }
-      let blinkDeepen = 1.0 + (1.0 - clamp(r.headState.w, 0.0, 1.0)) * 0.65 + clamp(-r.headState.y, 0.0, 0.5) * 0.80;
-      lidOcc = clamp(aboveMissing * 1.22 * blinkDeepen, 0.0, 0.78) * eyeLayer * fxEye;
+      let pDn = clamp(uv + vec2f(0.0, 0.0024 * zEye), vec2f(0.001), vec2f(0.999));
+      let mDn = textureSampleLevel(uMaskTex, rSampler, pDn, 0.0);
+      lowerTear = (1.0 - max(mDn.g, mDn.b)) * eyeLayer * fxEye;
+      let blinkDeepen = 1.0 + (1.0 - clamp(r.headState.w, 0.0, 1.0)) * 0.72 + clamp(-r.headState.y, 0.0, 0.5) * 0.85;
+      lidOcc = clamp(aboveMissing * 1.32 * blinkDeepen, 0.0, 0.82) * eyeLayer * fxEye;
     }
 
     var oilRidgeN = vec2f(0.0);
@@ -1317,40 +1355,48 @@ fn computePost(uv: vec2f) -> PostResult {
       litLin = mix(litLin, coolNacreBase, wPearl * 0.50);
     }
 
-    // Dynamic upper-eyelid occlusion shadow & translucent iris caustic / catchlight
     if (fxEye > 0.01 && eyeLayer > 0.05) {
-      let lidTint = select(vec3f(0.60, 0.56, 0.70), vec3f(0.50, 0.54, 0.72), bgMode >= 2.5);
+      let lidTint = select(vec3f(0.56, 0.52, 0.68), vec3f(0.46, 0.50, 0.70), bgMode >= 2.5);
       litLin *= mix(vec3f(1.0), lidTint, lidOcc);
 
-      let gLen = length(eyeGrad);
-      let outDir = select(vec2f(0.0, 1.0), -eyeGrad / gLen, gLen > 0.03);
-      let irisRing = irisMask * smoothstep(0.12, 0.44, luma) * smoothstep(0.88, 0.58, luma);
-      let openGate = smoothstep(0.20, 0.55, r.headState.w) * (1.0 - lidOcc * 0.75);
+      let pE = select(vec2f(0.0, 0.45), eyeLocal, hasEyeDome);
+      let rE = length(pE);
+      let outDir = select(vec2f(0.0, 1.0), pE / max(rE, 0.001), rE > 0.05);
+      let nCornea = normalize(vec3f(pE.x * 0.78, -pE.y * 0.78, sqrt(max(0.28, 1.0 - min(rE * rE, 0.92) * 0.58))));
+      let irisRing = irisMask * smoothstep(0.10, 0.42, luma) * smoothstep(0.90, 0.58, luma) * smoothstep(0.16, 0.74, rE) * smoothstep(1.12, 0.84, rE);
+      let openGate = smoothstep(0.18, 0.52, r.headState.w) * (1.0 - lidOcc * 0.72);
 
-      let cDirK = normalize(vec2f(-L_key.x, L_key.y) + vec2f(0.0, 0.48));
-      let caustK = pow(clamp(dot(outDir, cDirK), 0.0, 1.0), 2.0) * irisRing * openGate * keyAtt;
-      let irisGlowCol = pow(max(baseLin, vec3f(0.05, 0.08, 0.16)), vec3f(0.82)) * mix(vec3f(0.92, 0.96, 1.15), r.keyCol.rgb, 0.38);
-      litLin += irisGlowCol * caustK * 0.92 * fxEye;
+      let cDirK = normalize(vec2f(-L_key.x, L_key.y) + vec2f(0.0, 0.30));
+      let caustK = pow(clamp(dot(outDir, cDirK), 0.0, 1.0), 2.1) * irisRing * openGate * keyAtt;
+      let irisGlowCol = pow(max(baseLin, vec3f(0.06, 0.09, 0.20)), vec3f(0.76)) * mix(vec3f(0.92, 0.98, 1.22), r.keyCol.rgb, 0.36);
+      litLin += irisGlowCol * caustK * 1.35 * fxEye;
 
-      let nCornea = normalize(vec3f(-eyeGrad.x * 2.5, eyeGrad.y * 2.5, 1.0));
       let hEyeK = normalize(L_key + V_live);
-      let catchK = pow(max(dot(nCornea, hEyeK), 0.0), 180.0) * irisMask * openGate * keyAtt * 0.85 * fxEye;
-      let catchColK = mix(vec3f(1.0), r.keyCol.rgb, 0.35) * catchK;
+      let catchK = (pow(max(dot(nCornea, hEyeK), 0.0), 115.0) * 1.15 + pow(max(dot(nCornea, hEyeK), 0.0), 28.0) * 0.18) * irisMask * openGate * keyAtt * fxEye;
+      let catchColK = mix(vec3f(1.0, 0.99, 1.0), r.keyCol.rgb, 0.32) * catchK;
       litLin += catchColK;
       if (fxBloom > 0.01) {
-        bloomEmit += max(catchColK - vec3f(0.45), vec3f(0.0)) * 0.45;
+        bloomEmit += max(catchColK - vec3f(0.50), vec3f(0.0)) * 0.42;
+      }
+
+      if (lowerTear > 0.05) {
+        let tearGlint = lowerTear * smoothstep(-0.15, 0.55, dot(nCornea, L_key)) * openGate * keyAtt * 0.42;
+        litLin += mix(vec3f(0.92, 0.96, 1.05), r.keyCol.rgb, 0.35) * tearGlint;
       }
 
       if (lanActive) {
-        let cDirL = normalize(vec2f(-Ll_save.x, Ll_save.y) + vec2f(0.0, 0.48));
+        let cDirL = normalize(vec2f(-Ll_save.x, Ll_save.y) + vec2f(0.0, 0.24));
         let caustL = pow(clamp(dot(outDir, cDirL), 0.0, 1.0), 2.0) * irisRing * openGate * lAtt_save;
-        litLin += pow(max(baseLin, vec3f(0.05, 0.08, 0.16)), vec3f(0.82)) * mix(vec3f(1.0), r.lanternCol.rgb, 0.65) * caustL * 0.85 * fxEye;
+        litLin += pow(max(baseLin, vec3f(0.06, 0.09, 0.20)), vec3f(0.76)) * mix(vec3f(1.0), r.lanternCol.rgb, 0.62) * caustL * 1.45 * fxEye;
         let hEyeL = normalize(Ll_save + V_live);
-        let catchL = pow(max(dot(nCornea, hEyeL), 0.0), 190.0) * irisMask * openGate * lAtt_save * 1.05 * fxEye;
-        let catchColL = mix(vec3f(1.0), r.lanternCol.rgb, 0.45) * catchL;
+        let catchL = (pow(max(dot(nCornea, hEyeL), 0.0), 125.0) * 1.35 + pow(max(dot(nCornea, hEyeL), 0.0), 32.0) * 0.22) * irisMask * openGate * lAtt_save * fxEye;
+        let catchColL = mix(vec3f(1.0), r.lanternCol.rgb, 0.42) * catchL;
         litLin += catchColL;
         if (fxBloom > 0.01) {
-          bloomEmit += max(catchColL - vec3f(0.45), vec3f(0.0)) * 0.55;
+          bloomEmit += max(catchColL - vec3f(0.50), vec3f(0.0)) * 0.52;
+        }
+        if (lowerTear > 0.05) {
+          litLin += mix(vec3f(0.96, 0.98, 1.04), r.lanternCol.rgb, 0.50) * lowerTear * openGate * lAtt_save * 0.50;
         }
       }
     }
@@ -1382,13 +1428,14 @@ fn computePost(uv: vec2f) -> PostResult {
         specLin += envPearlCool * fPearl * wPearl * 0.46;
       }
     }
-    if (fxEye > 0.01 && eyeLayer > 0.05) {
-      let nCorneaIbl = normalize(vec3f(-eyeGrad.x * 2.1, eyeGrad.y * 2.1, 1.0));
+    if (fxEye > 0.01 && eyeLayer > 0.05 && hasEyeDome) {
+      let rE2 = min(dot(eyeLocal, eyeLocal), 0.92);
+      let nCorneaIbl = normalize(vec3f(eyeLocal.x * 0.78, -eyeLocal.y * 0.78, sqrt(max(0.28, 1.0 - rE2 * 0.58))));
       let R_eye = reflect(-V_live, nCorneaIbl);
-      let envEye = sampleEnvIBL(R_eye, 0.05, bgMode, L_key, r.keyCol.rgb, rimColor);
-      let fEye = schlickFresnel(vec3f(0.04), clamp(dot(nCorneaIbl, V_live), 0.05, 1.0));
-      let openGateIbl = smoothstep(0.20, 0.55, r.headState.w) * (1.0 - lidOcc * 0.75);
-      specLin += envEye * fEye * irisMask * openGateIbl * 0.52 * fxEye;
+      let envEye = sampleEnvIBL(R_eye, 0.04, bgMode, L_key, r.keyCol.rgb, rimColor);
+      let fEye = schlickFresnel(vec3f(0.05), clamp(dot(nCorneaIbl, V_live), 0.05, 1.0));
+      let openGateIbl = smoothstep(0.18, 0.52, r.headState.w) * (1.0 - lidOcc * 0.72);
+      specLin += envEye * fEye * irisMask * openGateIbl * 0.78 * fxEye;
     }
 
     // Shader 1: Jewelry (Sapphire/Gem Refraction & Dispersion + Antique Brushed Gold Aniso GGX + Pearlescent Nacre)
@@ -1431,42 +1478,49 @@ fn computePost(uv: vec2f) -> PostResult {
       }
       let anyJewel = max(wGem, max(wGold, wPearl));
       if (anyJewel > 0.05) {
-        let pieceCell = floor(uv * vec2f(aspect, 1.0) * 16.0);
-        let pHash = vHash(pieceCell);
-        let pFreq = 1.35 + 0.55 * vHash(pieceCell + vec2f(7.1, 3.3));
-        let angDrive = r.headState.x * 8.5 + r.headState.y * 5.5 + r.headState.z * 10.0 + r.lanternPos.x * 7.2 + r.lanternPos.y * 4.8;
-        let breatheG = 0.42 + 0.58 * pow(0.5 + 0.5 * sin(tSec * pFreq + pHash * 6.283 + angDrive * 0.72), 4.0);
-        let moveGate = smoothstep(0.02, 0.20, abs(r.headState.x) + abs(r.headState.y) + abs(r.headState.z) + r.lanternPos.w * 0.6);
-        let moveBurst = pow(0.5 + 0.5 * cos(angDrive * 1.55 + pHash * 6.283), 8.0) * moveGate * 0.95;
-        let litAtt = clamp(keyAtt + lAtt_save * 0.9, 0.42, 1.75);
+        let microCell = floor(uv * vec2f(aspect, 1.0) * 44.0);
+        let pHash = vHash(microCell);
+        let pHashB = vHash(microCell + vec2f(17.3, 9.7));
+        let nMicro = normalize(N_sharp + vec3f((pHash - 0.5) * 0.72, (pHashB - 0.5) * 0.72, 0.25));
+        let H_kLive = normalize(L_key + V_live);
+        let alignK = pow(max(dot(nMicro, H_kLive), 0.0), 42.0) * keyAtt * mix(0.30, 1.0, selfShad);
+        var alignL = 0.0;
+        if (lanActive) {
+          let H_lLive = normalize(Ll_save + V_live);
+          alignL = pow(max(dot(nMicro, H_lLive), 0.0), 36.0) * lAtt_save * mix(0.30, 1.0, lShad_save) * 1.45;
+        }
+        let angSweep = r.headState.x * 16.0 + r.headState.y * 12.0 + r.headState.z * 20.0 + L_key.x * 11.0 + L_key.y * 9.0 + r.lanternPos.x * 18.0 + r.lanternPos.y * 14.0;
+        let angleWave = pow(max(0.0, sin(angSweep + tSec * (0.95 + 0.45 * pHashB) + pHash * 6.283)), 9.0);
+        let physFlash = clamp(max(alignK, alignL) * 1.55 + angleWave * (0.55 + 0.85 * max(alignK, alignL)), 0.0, 2.0);
+        let litAtt = clamp(keyAtt + lAtt_save * 0.9, 0.35, 1.80);
         if (wGem > 0.05) {
-          let gemPin = smoothstep(0.76, 0.96, cMax) * smoothstep(0.08, 0.44, sat);
-          let physPin = smoothstep(0.62, 1.65, gemPhysPeak) * smoothstep(0.68, 0.92, cMax);
-          let gSpark = max(gemPin * (breatheG + moveBurst), physPin * (0.68 + 0.55 * breatheG)) * wGem * litAtt;
+          let gemFacet = smoothstep(0.42, 0.88, cMax) * smoothstep(0.10, 0.46, sat);
+          let physBoost = smoothstep(0.55, 1.65, gemPhysPeak);
+          let gSpark = physFlash * max(gemFacet, physBoost * 0.85) * wGem * litAtt;
           let gCol = mix(vec3f(0.65, 0.88, 1.48), vec3f(1.0, 0.99, 0.97), 0.45);
-          specLin += gCol * gSpark * smoothstep(0.84, 0.97, cMax) * 0.42;
-          bloomEmit += gCol * gSpark * 0.30;
-          starEmit += gSpark * 4.2;
+          specLin += gCol * gSpark * 0.55;
+          bloomEmit += gCol * gSpark * 0.34;
+          starEmit += gSpark * 4.4;
         }
         if (wGold > 0.12) {
-          let gHash2 = vHash(pieceCell + vec2f(13.7, 5.9));
-          let breatheM = 0.28 + 0.72 * pow(0.5 + 0.5 * sin(tSec * (1.20 + 0.45 * gHash2) + gHash2 * 6.283 + angDrive * 0.58), 5.0);
-          let goldApex = smoothstep(0.80, 0.97, luma) * smoothstep(0.14, 0.42, sat);
-          let goldBoost = smoothstep(0.75, 1.95, goldPhysPeak) * smoothstep(0.74, 0.94, luma);
-          let mSpark = max(goldApex * (breatheM + moveBurst * 0.85), goldBoost * 0.78) * wGold * litAtt;
+          let goldWave = pow(max(0.0, sin(angSweep * 0.88 + tSec * (0.85 + 0.42 * pHash) + pHashB * 6.283)), 11.0);
+          let goldFlash = clamp(max(alignK, alignL) * 1.45 + goldWave * (0.42 + 0.85 * max(alignK, alignL)), 0.0, 1.85);
+          let goldFacet = smoothstep(0.56, 0.92, luma) * smoothstep(0.14, 0.42, sat);
+          let goldBoost = smoothstep(0.70, 1.85, goldPhysPeak);
+          let mSpark = goldFlash * max(goldFacet, goldBoost * 0.80) * wGold * litAtt;
           let mCol = vec3f(1.30, 1.04, 0.58);
-          specLin += mCol * mSpark * 0.65;
-          bloomEmit += mCol * mSpark * 0.32;
-          starEmit += mSpark * 3.2;
+          specLin += mCol * mSpark * 0.72;
+          bloomEmit += mCol * mSpark * 0.34;
+          starEmit += mSpark * 3.4;
         }
         if (wPearl > 0.15) {
-          let pHash2 = vHash(pieceCell + vec2f(3.7, 19.1));
-          let breatheP = 0.22 + 0.78 * pow(0.5 + 0.5 * sin(tSec * (1.05 + 0.40 * pHash2) + pHash2 * 6.283 + angDrive * 0.45), 6.0);
-          let pearlApex = smoothstep(0.90, 0.985, luma);
-          let pSpark = pearlApex * breatheP * wPearl * litAtt;
+          let pearlWave = pow(max(0.0, sin(angSweep * 0.78 + tSec * (0.75 + 0.35 * pHashB) + pHash * 6.283)), 12.0);
+          let pearlFlash = clamp(max(alignK, alignL) * 1.10 + pearlWave * 0.55, 0.0, 1.40);
+          let pearlApex = smoothstep(0.76, 0.97, luma);
+          let pSpark = pearlApex * pearlFlash * wPearl * litAtt;
           let pCol = vec3f(0.95, 1.00, 1.14);
-          specLin += pCol * pSpark * 0.45;
-          starEmit += pSpark * 1.45;
+          specLin += pCol * pSpark * 0.48;
+          starEmit += pSpark * 1.65;
         }
       }
     } else if (metalMask > 0.01) {
@@ -1998,7 +2052,7 @@ export async function createWebGPURenderer(canvas) {
 
   const relightLayout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 256 } },
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 288 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -2030,10 +2084,10 @@ export async function createWebGPURenderer(canvas) {
     primitive: { topology: 'triangle-list' },
   });
   const relightUniformBuf = device.createBuffer({
-    size: 256,
+    size: 288,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const relightUniformData = new Float32Array(64);
+  const relightUniformData = new Float32Array(72);
 
   const bloomLayout = device.createBindGroupLayout({
     entries: [
@@ -3000,7 +3054,11 @@ export async function createWebGPURenderer(canvas) {
       u[56] = lanVx; u[57] = lanVy; u[58] = dtSec; u[59] = zoomScale;
       const styleOil = mfx ? (mfx.styleOil ?? 0) : 0;
       u[60] = styleOil; u[61] = 1.0; u[62] = 1.0; u[63] = 1.0;
-      device.queue.writeBuffer(relightUniformBuf, 0, u, 0, 64);
+      const ec = relightCfg.eyeCenters || [0, 0, 0, 0];
+      const er = relightCfg.eyeRadii || [0.001, 0.001, 0.001, 0.001];
+      u[64] = ec[0] || 0; u[65] = ec[1] || 0; u[66] = ec[2] || 0; u[67] = ec[3] || 0;
+      u[68] = er[0] || 0.001; u[69] = er[1] || 0.001; u[70] = er[2] || 0.001; u[71] = er[3] || 0.001;
+      device.queue.writeBuffer(relightUniformBuf, 0, u, 0, 72);
 
       const useParticles = particlesGain > 0.01 && bgM > 0.5;
       if (useParticles) {

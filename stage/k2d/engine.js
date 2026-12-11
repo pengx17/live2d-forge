@@ -1076,6 +1076,40 @@ export async function createK2DEngine(canvas, opts = {}) {
           deform: (x, y, out) => { bodyT(x, y, out); applyTopwearSeamFollow(n, x, y, out); },
         };
       }
+      const isCollarAcc = path === '上半身'
+        && (/accessory|jewel|gem|pendant|necklace|choker|locket|brooch|collar/i.test(n) || /アクセ|首飾|宝石/.test(n))
+        && (L.y + L.h * 0.5 >= CHIN_Y - 0.15 * FACE_H)
+        && (L.y < (bust ? bust.chestCy + 0.30 * FACE_H : CHIN_Y + 2.5 * FACE_H))
+        && (Math.abs((L.x + L.w * 0.5) - HX) < R0 * 1.6);
+      if (isCollarAcc) {
+        const y1060 = head.fy(1060), y1300 = head.fy(1300);
+        const topY = L.y, spanH = Math.max(24 * S, L.h);
+        const sPend = SWAY.ribbon || SWAY.sideL || SWAY.front;
+        const pendAmp = Math.min(28 * S, Math.max(10 * S, spanH * 0.14));
+        return {
+          cell: Math.max(10, Math.round(20 * S)),
+          maxDiv: 24,
+          deform: (x, y, out) => {
+            bodyT(x, y, out);
+            const w = (1 - sstep(y1060, y1300, y)) * 0.55;
+            if (w > 0) {
+              const ca = pose.neckCr, sa = pose.neckSr;
+              const rx = x - PIV[0], ry = y - PIV[1];
+              tmpNeck[0] = PIV[0] + rx * ca - ry * sa + pose.ox;
+              tmpNeck[1] = PIV[1] + rx * sa + ry * ca + pose.oy;
+              out[0] = lerp(out[0], tmpNeck[0], w);
+              out[1] = lerp(out[1], tmpNeck[1], w);
+            }
+            const tP = clamp((y - topY) / spanH, 0, 1);
+            const t2 = tP * tP;
+            const swayPhi = sPend ? sPend.phi : 0;
+            const dxPend = (swayPhi * 0.95 - (body.roll || 0) * 0.55 + (pose.sinY || 0) * 0.22 + (pose.sinR || 0) * 0.35) * pendAmp * t2;
+            const dyPend = (pose.oy || 0) * 0.16 * tP + Math.abs(dxPend) * 0.08;
+            out[0] += dxPend;
+            out[1] += dyPend;
+          },
+        };
+      }
       return { cell: Math.max(20, Math.round(52 * S)), maxDiv: 20, deform: bodyT };
     }
     if (path === '頭/耳') return { cell: Math.max(10, Math.round(24 * S)), deform: earDeform };
@@ -1954,6 +1988,28 @@ export async function createK2DEngine(canvas, opts = {}) {
       relightConfig.parallaxX = clamp(-(pose.sinY || 0) * 0.024, -0.022, 0.022);
       relightConfig.parallaxY = clamp((pose.sinP || 0) * 0.018, -0.018, 0.018);
       relightConfig.headState = [pose.sinY || 0, pose.sinP || 0, pose.sinR || 0, 0.5 * (eyes.R.open + eyes.L.open)];
+      const eyeUvBox = (part) => {
+        if (!part || !part.mesh || !part.mesh.n) return [0, 0, 0.01, 0.01];
+        const pos = part.mesh.pos;
+        let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+        for (let k = 0; k < part.mesh.n; k++) {
+          const px = pos[k * 2], py = pos[k * 2 + 1];
+          if (px < x0) x0 = px; if (px > x1) x1 = px;
+          if (py < y0) y0 = py; if (py > y1) y1 = py;
+        }
+        const cx = 0.5 * (x0 + x1), cy = 0.5 * (y0 + y1);
+        const rx = Math.max(4, 0.5 * (x1 - x0)), ry = Math.max(4, 0.5 * (y1 - y0));
+        return [
+          0.5 + (cx - view4[0]) * view4[2] * 0.5,
+          0.5 + (cy - view4[1]) * view4[3] * 0.5,
+          Math.max(0.003, rx * view4[2] * 0.5),
+          Math.max(0.003, ry * view4[3] * 0.5),
+        ];
+      };
+      const ebR = eyeUvBox(pIrisR);
+      const ebL = eyeUvBox(pIrisL);
+      relightConfig.eyeCenters = [ebR[0], ebR[1], ebL[0], ebL[1]];
+      relightConfig.eyeRadii = [ebR[2], ebR[3], ebL[2], ebL[3]];
       relightConfig.zoomScale = VIEW0.half / Math.max(1, VIEW.half);
       relightConfig.dtSec = dt || 0;
       gpu.endFrame(relightConfig);
