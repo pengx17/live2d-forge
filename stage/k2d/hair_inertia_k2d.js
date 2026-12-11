@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.0.48';
+import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.0.49';
 
 export const FIXED_DT = 1 / 240;
 
@@ -566,27 +566,49 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const flow = k.flow && k.flow.w > 1 && Array.isArray(k.flow.tx) ? k.flow : null;
       const topRootY = Math.min(...strands.map((st) => st.ry));
       const maxTipY = Math.max(...strands.map((st) => st.ty));
-      const isLongSideDrape = !back && (k.g === 'side' || k.shell === 'sideL' || k.shell === 'sideR') && maxTipY > CHIN_Y + 0.20 * FACE_H;
-      const anchorX = strands.reduce((acc, st) => acc + st.rx, 0) / strands.length;
+      const isLongSideDrape = !back && (k.g === 'side' || k.shell === 'sideL' || k.shell === 'sideR' || k.shell === 'midHair') && maxTipY > CHIN_Y + 0.20 * FACE_H;
+      const leftSts = strands.filter((st) => st.rx < HX);
+      const rightSts = strands.filter((st) => st.rx >= HX);
+      const meanRx = (arr, fb) => arr.length ? arr.reduce((acc, st) => acc + st.rx, 0) / arr.length : fb;
+      const anchorXAll = meanRx(strands, HX);
+      const anchorXL = meanRx(leftSts, anchorXAll);
+      const anchorXR = meanRx(rightSts, anchorXAll);
+      const bilateralTraction = leftSts.length > 0 && rightSts.length > 0;
       const anchorY = Math.max(topRootY + 0.16 * FACE_H, CHIN_Y - 0.26 * FACE_H);
       const restCr = Math.cos(pose.restRoll), restSr = Math.sin(pose.restRoll);
       const pivX = head.PIV[0], pivY = head.PIV[1];
-      const restRootX = pivX + (anchorX - pivX) * restCr - (anchorY - pivY) * restSr;
-      const restRootY = pivY + (anchorX - pivX) * restSr + (anchorY - pivY) * restCr;
-      const rootWorld = [restRootX, restRootY];
+      const mkRestPt = (ax) => [
+        pivX + (ax - pivX) * restCr - (anchorY - pivY) * restSr,
+        pivY + (ax - pivX) * restSr + (anchorY - pivY) * restCr,
+      ];
+      const restL = mkRestPt(anchorXL);
+      const restR = mkRestPt(anchorXR);
+      const rootWorld = [0, 0];
       const bodyRef = [0, 0];
-      let rootDx = 0, rootDy = 0;
+      let rootDxL = 0, rootDyL = 0, rootDxR = 0, rootDyR = 0;
       const updateRootTraction = () => {
         if (!isLongSideDrape) return;
-        surfMap(Sh, anchorX, anchorY, rootWorld);
+        surfMap(Sh, anchorXL, anchorY, rootWorld);
         headPose(rootWorld);
-        rootDx = rootWorld[0] - restRootX;
-        rootDy = rootWorld[1] - restRootY;
+        rootDxL = rootWorld[0] - restL[0];
+        rootDyL = rootWorld[1] - restL[1];
+        if (bilateralTraction) {
+          surfMap(Sh, anchorXR, anchorY, rootWorld);
+          headPose(rootWorld);
+          rootDxR = rootWorld[0] - restR[0];
+          rootDyR = rootWorld[1] - restR[1];
+        } else {
+          rootDxR = rootDxL;
+          rootDyR = rootDyL;
+        }
       };
       const applySideTraction = (x, y, sx, sy, outPt) => {
         if (!isLongSideDrape) return;
-        const drapeT = sstep(CHIN_Y - 0.06 * FACE_H, CHIN_Y + 0.54 * FACE_H, y);
+        const drapeT = sstep(CHIN_Y - 0.04 * FACE_H, CHIN_Y + 0.52 * FACE_H, y);
         if (drapeT <= 0.001) return;
+        const sideW = bilateralTraction ? sstep(HX - 0.25 * R0, HX + 0.25 * R0, x) : 0;
+        const rootDx = lerp(rootDxL, rootDxR, sideW);
+        const rootDy = lerp(rootDyL, rootDyR, sideW);
         const tipT = clamp((y - CHIN_Y) / Math.max(40 * S, maxTipY - CHIN_Y), 0, 1);
         const pullX = lerp(0.94, 0.62, tipT) * rootDx;
         const effDy = rootDy < 0 ? rootDy * 0.20 : rootDy * 0.68;

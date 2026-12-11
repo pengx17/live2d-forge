@@ -1174,14 +1174,16 @@ pub fn build_direct_p2l_mouth(
       seam_x[c] = col_x_c[c] * (1.0 - s_w) + col_x_o[c] * s_w
       let sh_c = if in_mouth[c] {
         let sc = sin_col[c]
-        let corner_soft = 1.0 - mid_bell * 0.52 * (1.0 - sc * sc)
-        let center_round = 1.0 + mid_bell * 0.16 * sc.pow(1.4)
+        let corner_soft = 1.0 - mid_bell * 0.14 * (1.0 - sc * sc)
+        let center_round = 1.0 + mid_bell * 0.08 * sc.pow(1.2)
         clamp_d(s_h * corner_soft * center_round, 0.0, 1.0)
       } else {
-        s_h
+        s_w
       }
-      seam_yup[c] = col_y_c[c] * (1.0 - sh_c) + col_yup_o[c] * sh_c
-      seam_ylo[c] = col_y_c[c] * (1.0 - sh_c) + col_ylo_o[c] * sh_c
+      let y_mid_c = 0.5 * (col_yup_o[c] + col_ylo_o[c])
+      let y_base = col_y_c[c] * (1.0 - s_w) + y_mid_c * s_w
+      seam_yup[c] = y_base + (col_yup_o[c] - y_mid_c) * sh_c
+      seam_ylo[c] = y_base + (col_ylo_o[c] - y_mid_c) * sh_c
       c = c + 1
     }
 

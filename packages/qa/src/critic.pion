@@ -499,24 +499,33 @@ pub fn audit_live_rig(
   dynamic_stress : String,
   mouth_prog : String,
   micro_face : String,
+  hair_stress : String,
   provider : String,
   effort : String,
 ) -> Result[json::Json, String] {
   let imgs : Array[String] = [orig_vs_rest, dynamic_stress, mouth_prog]
   let has_micro = micro_face.length() > 0 && fs_exists(world, micro_face)
+  let has_hair = hair_stress.length() > 0 && fs_exists(world, hair_stress)
   if has_micro { imgs.push(micro_face) }
+  if has_hair { imgs.push(hair_stress) }
   let micro_clause = if has_micro {
     "4. micro_face: Ultra-zoomed 4x Retina macro crops — Top row: Full-Blink Eyes (left) & Half-Blink Eyes (right); Bottom row: Mouth Open 0.35 (left), 0.70 (center), 1.00 (right). Inspect EVERY pixel of eyelashes, eyelid crease, upper teeth, and lower lip. Aggressively flag as BLOCKER/MAJOR: (a) floating lower-eyelash arcs, dark eye-bags, or stray eyelash lines sitting below the closed upper eyelid during Full-Blink or Half-Blink; (b) pinched/pointy V-beak mouth shapes, notched/missing upper teeth center, broken lip seams, or jagged double lips at 0.35–1.00.\n"
   } else {
     ""
   }
-  let sheet_n = if has_micro { "4" } else { "3" }
+  let hair_clause = if has_hair {
+    "5. hair_stress: High-resolution 2x Retina 6-panel dynamic hair stress macro (Top: Rest, Extreme Yaw R, Extreme Yaw L; Bottom: Pitch Down, Fast Whip R, Fast Whip L) focused tightly on the crown, temples, cheekbones, jawline, earrings, neck, and chest-draping braids/side-hair. Aggressively flag as BLOCKER/MAJOR: (a) side hair or braids sliding IN FRONT of the lower cheek or slicing a dark concave bite across the jawline/chin during yaw or whip; (b) empty transparent gaps/V-holes/horizontal tear seams anywhere inside hair strands or between temple hair and lower braid; (c) hair separating from the cheek/ear with a harsh straight vertical cut edge or exposing unpainted black/blank holes on the shoulder/neck behind the braid.\n"
+  } else {
+    ""
+  }
+  let sheet_n = imgs.length().to_string()
   let prompt = "You are an unforgiving AAA Live2D Art Director & QA Lead inspecting character `" + char_id +
   "` BEFORE release. Do NOT run any shell commands or tools — inspect the " + sheet_n + " attached audit sheets directly and return ONLY strict JSON matching the schema.\n" +
   "1. orig_vs_rest: Original Artwork (when available) + Live WebGPU Rest + 4 Relight Moods (Golden, Candle, Moon, Lantern). Check silhouette fidelity, phantom hair protruding outside sleeves/torso, white halos, plastic/PVC specular highlights on matte wool sweaters or pleated skirts, Moonlight/Lantern face-vs-neck tonal mismatch, and whether the top UI bar wraps/overlaps the character's head.\n" +
   "2. dynamic_stress: Top row = Rest, Extreme Yaw L, Extreme Yaw R, Fast Whip Peak; Bottom row = Pitch Up, Pitch Down, 1:1 Auto-Cropped Neck/Shoulder/Hair Seam (Yaw L vs R), 1:1 Auto-Cropped Wrists/Cuffs/Accessories (Yaw L vs R). Aggressively flag floating/detached wrist bracelets or rings, static outer sleeves separating from swinging forearms/hands, duplicate hair bows or braid ghosting, arm-through-torso clipping, or neck gaps.\n" +
   "3. mouth_progression: Tight 1:1 face crops covering Half-Blink, Full-Blink, Mouth [0.15, 0.35, 0.70, 1.00], Yaw+OpenMouth, and 4-Direction Lantern Eye Gaze. Aggressively flag blink/lash glitches, stalled or ugly mouth progression, double-mouth ghosting, or eyes failing to follow the lantern.\n" +
   micro_clause +
+  hair_clause +
   "Set pass=true ONLY if overall_score >= 7.5, every sub-score >= 7, and ZERO blocker/major defects exist."
   let res = match run_vlm(world, provider, prompt, imgs, rig_audit_schema_str(), effort) {
     Ok(v) => v

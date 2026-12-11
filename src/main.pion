@@ -348,6 +348,7 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
   let mut dynamic_stress = ""
   let mut mouth_prog = ""
   let mut micro_face = ""
+  let mut hair_stress = ""
   let mut char_id = ""
   let mut effort = "medium"
   let mut rubric_p = "qa_bank/qa_rubric.json"
@@ -371,6 +372,7 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
     else if (a == "--dynamic" || a == "--dynamic-stress") && i + 1 < args.length() { dynamic_stress = args[i + 1]; i = i + 2 }
     else if (a == "--mouth" || a == "--mouth-progression") && i + 1 < args.length() { mouth_prog = args[i + 1]; i = i + 2 }
     else if a == "--micro-face" && i + 1 < args.length() { micro_face = args[i + 1]; i = i + 2 }
+    else if a == "--hair-stress" && i + 1 < args.length() { hair_stress = args[i + 1]; i = i + 2 }
     else if a == "--char-id" && i + 1 < args.length() { char_id = args[i + 1]; i = i + 2 }
     else if a == "--effort" && i + 1 < args.length() { effort = args[i + 1]; i = i + 2 }
     else if a == "--rubric" && i + 1 < args.length() { rubric_p = args[i + 1]; i = i + 2 }
@@ -399,7 +401,7 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
     return emit_vlm_result(world, qa::audit_input_artwork(world, vlm_art, prov, effort), out_json)
   }
   if vlm_rig.length() > 0 {
-    return emit_vlm_result(world, qa::audit_live_rig(world, char_id, vlm_rig, dynamic_stress, mouth_prog, micro_face, prov, effort), out_json)
+    return emit_vlm_result(world, qa::audit_live_rig(world, char_id, vlm_rig, dynamic_stress, mouth_prog, micro_face, hair_stress, prov, effort), out_json)
   }
   if vlm_overlay.length() > 0 {
     return emit_vlm_result(world, qa::audit_localized_overlay(world, char_id, vlm_overlay, rubric_p, misses_p, prov, effort), out_json)

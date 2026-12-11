@@ -1,7 +1,7 @@
 import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.42';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.48';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.48';
-import { createLimbPhysics } from './limb_physics_k2d.js?v=10.0.48';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.49';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.49';
+import { createLimbPhysics } from './limb_physics_k2d.js?v=10.0.49';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
@@ -1226,6 +1226,9 @@ export async function createK2DEngine(canvas, opts = {}) {
       }
       if (n === '上唇' || n === '下唇') return null;
     }
+    if (path === '頭/中髪') {
+      return hairPart(L, 'side', SHELL.midHair || SHELL.side, L.y, L.h);
+    }
     if (path === '頭/前髪') {
       if (n === '頭頂発冠') return hairPart(L, null, SHELL.crown, L.y, L.h);
       return hairPart(L, (model.hairRigid || []).includes(n) ? null : bangsGroup(n), CLUMPS ? SHELL.clumpFront : SHELL.bangs, L.y, L.h);
@@ -1813,7 +1816,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         continue;
       }
       const p = d.p, L = p.L;
-      if (!showHair && /^(結び髪|後ろ髪|頭\/前髪|頭\/帽子|頭\/ピン留め|頭\/顔\/輪郭\/前髪影)/.test(L.path)) continue;
+      if (!showHair && /^(結び髪|後ろ髪|頭\/中髪|頭\/前髪|頭\/帽子|頭\/ピン留め|頭\/顔\/輪郭\/前髪影)/.test(L.path)) continue;
       const a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
       if (a <= 0.003) continue;
       gpu.drawMesh(p.mesh, p.tex, a, {
@@ -1888,13 +1891,13 @@ export async function createK2DEngine(canvas, opts = {}) {
         const p = d.p, L = p.L;
         if (L.blend === 'multiply') continue;
         if (/^頭\/顔\//.test(L.path || '') && L.name !== '輪郭ベース' && L.name !== '顎裏') continue;
-        if (!showHair && /^(結び髪|後ろ髪|頭\/前髪|頭\/帽子|頭\/ピン留め|頭\/顔\/輪郭\/前髪影)/.test(L.path)) continue;
+        if (!showHair && /^(結び髪|後ろ髪|頭\/中髪|頭\/前髪|頭\/帽子|頭\/ピン留め|頭\/顔\/輪郭\/前髪影)/.test(L.path)) continue;
         const a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
         if (a <= 0.004) continue;
-        const isHeadLayer = /^頭\//.test(L.path || '') || /^(前髪|後ろ髪|結び髪)/.test(L.path || '');
+        const isHeadLayer = /^頭\//.test(L.path || '') || /^(前髪|中髪|後ろ髪|結び髪)/.test(L.path || '');
         const isFaceBase = L.name === '輪郭ベース';
         const isNeckSkin = L.name === '首' || L.name === '顎裏' || L.path === '頭/耳';
-        const isHairMat = /^(後ろ髪|結び髪|頭\/前髪)/.test(L.path || '') || /^(前髪|後ろ髪|後頭部|頭頂発冠|左横髪|右横髪|横前髪|中央前髪|後髪)/.test(L.name || '');
+        const isHairMat = /^(後ろ髪|結び髪|頭\/中髪|頭\/前髪)/.test(L.path || '') || /^(前髪|中髪|後ろ髪|後頭部|頭頂発冠|左横髪|右横髪|横前髪|中央前髪|後髪)/.test(L.name || '');
         const matType = isFaceBase ? 3 : (isNeckSkin ? 2 : (isHairMat ? 1 : 0));
         gpu.drawGbufMesh(
           p.mesh,
@@ -2399,6 +2402,39 @@ export async function createK2DEngine(canvas, opts = {}) {
           });
         }
       }
+      const hairStratumViolations = [];
+      if (model.pipeline === 'nb3') {
+        const faceIdx = LAYERS.findIndex((L) => L.name === '輪郭ベース');
+        let upperBodyMaxIdx = -1;
+        for (let li = 0; li < LAYERS.length; li++) {
+          const pth = LAYERS[li].path || '';
+          if (pth.startsWith('上半身') || pth.startsWith('下装')) upperBodyMaxIdx = li;
+        }
+        const midHairIdx = LAYERS.findIndex((L) => L.path === '頭/中髪' || L.name === '中髪');
+        const frontHairIdx = LAYERS.findIndex((L) => L.path === '頭/前髪');
+        for (const L of LAYERS) {
+          if (L.path === '頭/前髪' && L.y + L.h > CHIN_Y + 0.18 * FACE_H) {
+            hairStratumViolations.push({
+              name: L.name,
+              reason: 'front_hair_below_chin_missing_mid_stratum',
+              y1: L.y + L.h,
+              chinLimit: +(CHIN_Y + 0.18 * FACE_H).toFixed(1),
+            });
+          }
+        }
+        if (midHairIdx >= 0) {
+          if (!(upperBodyMaxIdx < midHairIdx && (faceIdx < 0 || midHairIdx < faceIdx) && (frontHairIdx < 0 || faceIdx < frontHairIdx))) {
+            hairStratumViolations.push({
+              name: LAYERS[midHairIdx].name,
+              reason: 'mid_hair_zorder_broken',
+              upperBodyMaxIdx,
+              midHairIdx,
+              faceIdx,
+              frontHairIdx,
+            });
+          }
+        }
+      }
       const faceL = byName['輪郭ベース'];
       const eRot = [0, 0], mRot = [0, 0], cRot = [0, 0];
       surfMap(SKIN, 0.5 * (eyes.R.cx + eyes.L.cx), 0.5 * (eyes.R.cy + eyes.L.cy), eRot);
@@ -2449,6 +2485,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         armSandwich,
         armCouplingViolations,
         upperLashViolations,
+        hairStratumViolations,
         jointModelPts,
         glossDraws: lastGlossDraws,
         layers: parts.length,

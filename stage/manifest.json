@@ -11,7 +11,7 @@
     "voiceZh": true,
     "voiceEn": true,
     "k2d": "./oc_celeste.k2d",
-    "k2dHash": "abd7c91b0a",
+    "k2dHash": "394bb17a6f",
     "creditZh": "Live2D Forge 原创角色 · 塞莱斯特（NB3 43 层自动拆层 + WebGPU PBR 3D 实时打光）",
     "creditEn": "Live2D Forge Original · Celeste (NB3 43L auto-decomposed + WebGPU PBR 3D relighting)"
   },
@@ -28,7 +28,7 @@
     "voiceEn": false,
     "noSpeech": true,
     "k2d": "./r1999_beryl_official.k2d",
-    "k2dHash": "54894a8d74",
+    "k2dHash": "049678df85",
     "creditZh": "《重返未来：1999》3.2 官方角色 · 贝丽尔（© 深蓝互动 / Bluepoch）· 仅作非商业开源技术演示",
     "creditEn": "Reverse: 1999 v3.2 Official Character · Beryl (© Bluepoch) · Non-commercial open-source tech demo"
   },
@@ -46,7 +46,7 @@
     "gender": "male",
     "mouthMood": "stoic",
     "k2d": "./guofeng_qinglan_nb3.k2d",
-    "k2dHash": "5c0b00eacc",
+    "k2dHash": "26a03f5488",
     "creditZh": "Live2D Forge 原创角色 · 沈清岚（NB3 39 层）",
     "creditEn": "Live2D Forge Original · Shen Qinglan (NB3 39L)"
   },
@@ -95,7 +95,7 @@
     "voiceZh": true,
     "voiceEn": true,
     "k2d": "./r1999_malachite_nb3.k2d",
-    "k2dHash": "8547419d89",
+    "k2dHash": "7e6cb596f7",
     "creditZh": "演示立绘灵感参考《重返未来：1999》贝丽尔（© Bluepoch）· 仅作非商业开源技术演示",
     "creditEn": "Demo art inspired by Beryl from Reverse: 1999 (© Bluepoch) · Non-commercial open-source tech demo"
   },

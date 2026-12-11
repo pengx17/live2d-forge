@@ -644,6 +644,9 @@ async function runK2dLive(baseUrl, chars, outJson) {
       if (restTel.upperLashViolations && restTel.upperLashViolations.length) {
         charErrs.push(`Law13 upper-lash lower-eyelid leak: ${JSON.stringify(restTel.upperLashViolations)}`);
       }
+      if (restTel.hairStratumViolations && restTel.hairStratumViolations.length) {
+        charErrs.push(`Law15 3-stratum hair violation: ${JSON.stringify(restTel.hairStratumViolations)}`);
+      }
 
       let maxInward1 = 0, maxInward2 = 0;
       for (const x of [260, 520, 860, 1180, 920, 420]) {
@@ -770,9 +773,10 @@ async function runK2dLive(baseUrl, chars, outJson) {
         law12_arm_coupling: restTel.armCouplingViolations || [],
         law13_upper_lash_leak: restTel.upperLashViolations || [],
         law14_mobile_and_bust: { mobLayout, mobTouch, bustInfo },
+        law15_hair_stratum: restTel.hairStratumViolations || [],
         errors: charErrs,
       };
-      console.log(`[k2d-live] ${cid}: ${charErrs.length === 0 ? "PASS (Laws 8-14)" : "FAIL (" + charErrs.join("; ") + ")"}`);
+      console.log(`[k2d-live] ${cid}: ${charErrs.length === 0 ? "PASS (Laws 8-15)" : "FAIL (" + charErrs.join("; ") + ")"}`);
       if (charErrs.length) errors.push(`${cid}: ${charErrs.join("; ")}`);
     }
   } finally {
@@ -823,6 +827,7 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
       const pPitU = await stepPose("04_pit_u", `(() => { window.__reset1999(); for(let i=0;i<36;i++) window.__step1999(1/60,{mouse:[0,1.0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
       const pPitD = await stepPose("05_pit_d", `(() => { window.__reset1999(); for(let i=0;i<36;i++) window.__step1999(1/60,{mouse:[0,-1.0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
       const pWhip = await stepPose("06_whip", `(() => { window.__reset1999(); for(let i=0;i<18;i++) window.__step1999(1/60,{mouse:[-1.0,0],drag:[-10,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); for(let i=0;i<10;i++) window.__step1999(1/60,{mouse:[1.0,0],drag:[20,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+      const pWhipL = await stepPose("06b_whip_l", `(() => { window.__reset1999(); for(let i=0;i<18;i++) window.__step1999(1/60,{mouse:[1.0,0],drag:[10,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); for(let i=0;i<10;i++) window.__step1999(1/60,{mouse:[-1.0,0],drag:[-20,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
 
       const pBlkH = await stepPose("07_blk_h", `(() => { window.__reset1999(); for(let i=0;i<20;i++) window.__step1999(1/60,{mouse:[0,0],eyeOpen:0.45,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
       const pBlkF = await stepPose("08_blk_f", `(() => { window.__reset1999(); for(let i=0;i<20;i++) window.__step1999(1/60,{mouse:[0,0],eyeOpen:0.0,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
@@ -952,7 +957,27 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
         sheet4,
       ]);
 
-      console.log(`[release-sheet] ${cid}: saved 4 audit sheets -> ${outDir}/${cid}_{orig_vs_rest,dynamic_stress,mouth_blink,micro_face}.png`);
+      const sheet5 = path.join(outDir, `${cid}_hair_stress.png`);
+      const hR = scR({
+        x: Math.max(0, (rects?.face?.x ?? 250) - 90),
+        y: Math.max(0, (rects?.face?.y ?? 60) - 35),
+        w: Math.min(900, Math.round((rects?.face?.w ?? 400) * 1.48)),
+        h: Math.min(1060, Math.round((rects?.face?.h ?? 400) * 1.68)),
+      });
+      runFfmpeg([
+        "-i", pRest, "-i", pYawR, "-i", pYawL, "-i", pPitD, "-i", pWhip, "-i", pWhipL,
+        "-filter_complex",
+        `[0:v]crop=${hR.w}:${hR.h}:${hR.x}:${hR.y},scale=480:540:force_original_aspect_ratio=decrease:flags=lanczos,pad=480:540:(ow-iw)/2:(oh-ih)/2:color=#141218[h0];` +
+        `[1:v]crop=${hR.w}:${hR.h}:${hR.x}:${hR.y},scale=480:540:force_original_aspect_ratio=decrease:flags=lanczos,pad=480:540:(ow-iw)/2:(oh-ih)/2:color=#141218[h1];` +
+        `[2:v]crop=${hR.w}:${hR.h}:${hR.x}:${hR.y},scale=480:540:force_original_aspect_ratio=decrease:flags=lanczos,pad=480:540:(ow-iw)/2:(oh-ih)/2:color=#141218[h2];` +
+        `[3:v]crop=${hR.w}:${hR.h}:${hR.x}:${hR.y},scale=480:540:force_original_aspect_ratio=decrease:flags=lanczos,pad=480:540:(ow-iw)/2:(oh-ih)/2:color=#141218[h3];` +
+        `[4:v]crop=${hR.w}:${hR.h}:${hR.x}:${hR.y},scale=480:540:force_original_aspect_ratio=decrease:flags=lanczos,pad=480:540:(ow-iw)/2:(oh-ih)/2:color=#141218[h4];` +
+        `[5:v]crop=${hR.w}:${hR.h}:${hR.x}:${hR.y},scale=480:540:force_original_aspect_ratio=decrease:flags=lanczos,pad=480:540:(ow-iw)/2:(oh-ih)/2:color=#141218[h5];` +
+        `[h0][h1][h2]hstack=inputs=3[r1];[h3][h4][h5]hstack=inputs=3[r2];[r1][r2]vstack=inputs=2`,
+        sheet5,
+      ]);
+
+      console.log(`[release-sheet] ${cid}: saved 5 audit sheets -> ${outDir}/${cid}_{orig_vs_rest,dynamic_stress,mouth_blink,micro_face,hair_stress}.png`);
     }
   } finally {
     close();

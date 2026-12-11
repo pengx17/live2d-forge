@@ -275,12 +275,20 @@ async function cmdReleaseGate(root, chars, opts) {
         process.execPath,
         [path.join(root, "scripts", "capture_qa.mjs"), "k2d-live", "--url", `http://127.0.0.1:${port}/stage`, "--chars", ...k2dChars, "--out-json", path.join(outDir, "k2d_live.json")],
       );
-      if (rc2 !== 0) failedStages.push("k2d-live(Laws8-14)");
+      if (rc2 !== 0) failedStages.push("k2d-live(Laws8-15)");
 
-      const sArgs = [path.join(root, "scripts", "capture_qa.mjs"), "release-sheet", "--url", `http://127.0.0.1:${port}/stage`, "--out-dir", outDir, "--chars", ...k2dChars];
-      if (opts.orig && fs.existsSync(opts.orig)) sArgs.push("--orig", opts.orig);
-      const rc3 = await runChildAsync(process.execPath, sArgs);
-      if (rc3 !== 0) failedStages.push("release-sheet");
+      for (const cid of k2dChars) {
+        const sArgs = [path.join(root, "scripts", "capture_qa.mjs"), "release-sheet", "--url", `http://127.0.0.1:${port}/stage`, "--out-dir", outDir, "--chars", cid];
+        const autoOrig = opts.orig && fs.existsSync(opts.orig)
+          ? opts.orig
+          : [
+              path.join(root, "work", cid, "nb3_work", "stage0", "orig_2k.png"),
+              path.join(root, "work", cid, "orig.png"),
+            ].find((p) => fs.existsSync(p));
+        if (autoOrig) sArgs.push("--orig", autoOrig);
+        const rc3 = await runChildAsync(process.execPath, sArgs);
+        if (rc3 !== 0) failedStages.push(`release-sheet:${cid}`);
+      }
     }
 
     const rc4 = await runChildAsync(
@@ -298,6 +306,7 @@ async function cmdReleaseGate(root, chars, opts) {
       const s2 = path.join(outDir, `${cid}_dynamic_stress.png`);
       const s3 = path.join(outDir, `${cid}_mouth_blink.png`);
       const s4 = path.join(outDir, `${cid}_micro_face.png`);
+      const s5 = path.join(outDir, `${cid}_hair_stress.png`);
       if (!fs.existsSync(s1) || !fs.existsSync(s2) || !fs.existsSync(s3)) {
         failedStages.push(`vlm-rig-missing-sheets:${cid}`);
         continue;
@@ -308,6 +317,7 @@ async function cmdReleaseGate(root, chars, opts) {
         "--char-id", cid, "--vlm", vlmProv, "--out-json", outJ,
       ];
       if (fs.existsSync(s4)) vlmArgs.push("--micro-face", s4);
+      if (fs.existsSync(s5)) vlmArgs.push("--hair-stress", s5);
       const rcVlm = await runChildAsync(cliBin, vlmArgs);
       if (rcVlm !== 0) failedStages.push(`vlm-rig(${vlmProv}):${cid}`);
     }

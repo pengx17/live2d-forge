@@ -161,6 +161,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     back2: shell(1.26, -0.5, 1),
     bun: shell(1.26, -0.25, 1),
     clumpFront: { R: () => 1.587 * R0, Zc: (y) => lerp(0.55, 0.90, sstep(y40, y620, y)) * R0, Z0: zero, band: 0, k: 1, bulge: () => 0.08 },
+    midHair: { R: () => 1.587 * R0, Zc: (y) => lerp(0.45, 0.65, sstep(y40, y620, y)) * R0, Z0: zero, band: 0, k: 1, bulge: () => 0.06 },
     clumpBack: { R: () => 1.686 * R0, Zc: (y) => lerp(backZ[0], backZ[1], sstep(y40, y620, y)) * R0, Z0: zero, band: 0, k: 1, bulge: () => 0.08 },
     accessory: { R: () => 1.62 * R0, Zc: (y) => lerp(0.70, 1.05, sstep(y40, y620, y)) * R0, Z0: zero, band: 0, k: 1, bulge: () => 0.08 },
     hat: HD
@@ -248,6 +249,34 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
           py -= 0.105 * R0 * dLift;
           px = HX + dx * (1 + 0.032 * dLift);
           z0 -= 0.22 * R0 * dLift;
+        }
+      } else if (Sh === SHELL.midHair) {
+        const dx = x - HX;
+        const absDx = Math.abs(dx);
+        const fz = faceDepth3D(x, y);
+        const u = clamp(dx / (1.68 * R0), -1, 1);
+        const v = clamp((y - yMid3D) / Math.max(1, 0.78 * FACE_H), -1, 1);
+        const headVertW = 1 - sstep(CHIN_Y - 0.04 * FACE_H, CHIN_Y + 0.56 * FACE_H, y);
+        const outerZHead = (0.10 + 0.34 * Math.cos(Math.PI * 0.5 * u) * (0.45 + 0.55 * Math.cos(Math.PI * 0.5 * v))) * R0 * tune.depth;
+        const outerZDrape = (0.14 + 0.16 * Math.cos(Math.PI * 0.5 * u)) * R0 * tune.depth;
+        const outerZ = lerp(outerZDrape, outerZHead, headVertW);
+        const innerW = 1 - sstep(0.72 * R0, 1.34 * R0, absDx);
+        const belowCheekW = sstep(eyeMidY + 0.08 * FACE_H, CHIN_Y - 0.06 * FACE_H, y);
+        const upperTempleZ = fz + 0.10 * R0 * tune.depth;
+        const behindJawZ = fz - 0.06 * R0 * tune.depth;
+        const innerZ = lerp(upperTempleZ, behindJawZ, belowCheekW);
+        z0 = lerp(outerZ, innerZ, innerW);
+        const sideFrac = sstep(0.48 * R0, 1.12 * R0, absDx);
+        if (sideFrac > 0.001 && Math.abs(pose.sinY) > 1e-4) {
+          const prod = (dx * pose.sinY) / Math.max(R0, 1);
+          if (prod > 0) {
+            const farAmt = clamp(prod, 0, 1) * sideFrac * headVertW;
+            px -= Math.sign(dx) * 0.08 * R0 * farAmt;
+            z0 -= 0.10 * R0 * tune.depth * farAmt;
+          } else {
+            const nearAmt = clamp(-prod, 0, 1) * sideFrac;
+            z0 += 0.08 * R0 * tune.depth * nearAmt * lerp(0.55, 1.0, headVertW);
+          }
         }
       } else {
         const dx = x - HX;

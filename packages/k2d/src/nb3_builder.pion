@@ -2524,7 +2524,35 @@ pub fn build_k2d_nb3_inner(
     let bnm = back_names[bi]
     if !has_back_core || ascii_lower(bnm) != "back_hair_core" {
       match get_up(bnm) {
-        Some(src_b) => codec::alpha_over_in_place(back_full, prune_tiny_hair_islands(src_b, 280))
+        Some(src_b) => {
+          let clean_b = prune_tiny_hair_islands(src_b, 280)
+          if has_back_core {
+            // Composite secondary back-hair clumps BEHIND solid back_hair_core so protruding
+            // tips/twintails are preserved without overwriting clean core hair with clump smears.
+            let n_bp = w * h
+            let mut bp = 0
+            while bp < n_bp {
+              let sp = bp * 4
+              let a_dst = back_full.data[sp + 3].to_int()
+              let a_src = clean_b.data[sp + 3].to_int()
+              if a_src > 0 && a_dst < 255 {
+                let da = a_dst.to_double() / 255.0
+                let sa = a_src.to_double() / 255.0
+                let rem = (1.0 - da) * sa
+                let oa = da + rem
+                if oa > 1.0e-5 {
+                  back_full.data[sp] = codec::clamp_u8(((back_full.data[sp].to_int().to_double() * da + clean_b.data[sp].to_int().to_double() * rem) / oa).round().to_int())
+                  back_full.data[sp + 1] = codec::clamp_u8(((back_full.data[sp + 1].to_int().to_double() * da + clean_b.data[sp + 1].to_int().to_double() * rem) / oa).round().to_int())
+                  back_full.data[sp + 2] = codec::clamp_u8(((back_full.data[sp + 2].to_int().to_double() * da + clean_b.data[sp + 2].to_int().to_double() * rem) / oa).round().to_int())
+                  back_full.data[sp + 3] = codec::clamp_u8((oa * 255.0).round().to_int())
+                }
+              }
+              bp = bp + 1
+            }
+          } else {
+            codec::alpha_over_in_place(back_full, clean_b)
+          }
+        }
         None => ()
       }
     }
@@ -2623,6 +2651,222 @@ pub fn build_k2d_nb3_inner(
         }
       }
       fy = fy + 1
+    }
+  }
+
+  // 1.5. Unified Front/Mid Hair 3-Stratum Partition (computed before emitting 後ろ髪 so outer
+  // chest-draping side-braid curls are never duplicated across 後ろ髪, 中髪, and 前髪).
+  let front_names : Array[String] = []
+  oi = 0
+  while oi < order.length() {
+    let nm = order[oi]
+    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "front_hair" {
+      front_names.push(nm)
+    }
+    oi = oi + 1
+  }
+  let front_full = codec::Image::new(w, h)
+  let mut fi_pre = 0
+  while fi_pre < front_names.length() {
+    match get_up(front_names[fi_pre]) {
+      Some(fim_raw) => {
+        let fim = prune_tiny_hair_islands(fim_raw, 280)
+        codec::alpha_over_in_place(front_full, fim)
+      }
+      None => ()
+    }
+    fi_pre = fi_pre + 1
+  }
+  let eye_bot_y = {
+    let mut eb = eye_mid_y + 0.06 * face_h
+    match cv::Mask::from_alpha_gt(eye_r.sclera, 40).bbox() {
+      Some((_, _, _, y1e)) => if y1e.to_double() > eb { eb = y1e.to_double() }
+      None => ()
+    }
+    match cv::Mask::from_alpha_gt(eye_l.sclera, 40).bbox() {
+      Some((_, _, _, y1e)) => if y1e.to_double() > eb { eb = y1e.to_double() }
+      None => ()
+    }
+    eb
+  }
+  let y_mid_ov_top = {
+    let v = (eye_mid_y - 0.22 * face_h).round().to_int()
+    if v < 0 { 0 } else if v >= h { h - 1 } else { v }
+  }
+  let y_cheek_cut = {
+    let v = (eye_mid_y + 0.02 * face_h).round().to_int()
+    if v < y_mid_ov_top + 12 { y_mid_ov_top + 12 } else if v >= h { h - 1 } else { v }
+  }
+  let y_jaw_cut = {
+    let v = (eye_bot_y + 0.07 * face_h).round().to_int()
+    let cap = y1_f - (0.16 * face_h).round().to_int()
+    let v2 = if cap > y_cheek_cut + 12 && v > cap { cap } else { v }
+    if v2 < y_cheek_cut + 12 { y_cheek_cut + 12 } else if v2 >= h { h - 1 } else { v2 }
+  }
+  let y_chin_keep = {
+    let v = (y1_f.to_double() - 0.14 * face_h).round().to_int()
+    if v < y_jaw_cut { y_jaw_cut } else if v >= h { h - 1 } else { v }
+  }
+  let hx_i = hx.round().to_int()
+  let mut below_jaw_l = 0
+  let mut below_jaw_r = 0
+  if front_names.length() > 0 {
+    let y_chk = {
+      let v = (y1_f.to_double() - 0.06 * face_h).round().to_int()
+      if v < 0 { 0 } else if v > h { h } else { v }
+    }
+    let mut yb = y_chk
+    while yb < h {
+      let row = yb * w
+      let mut xb = 0
+      while xb < w {
+        if front_full.data[(row + xb) * 4 + 3].to_int() > 40 {
+          if xb < hx_i { below_jaw_l = below_jaw_l + 1 } else { below_jaw_r = below_jaw_r + 1 }
+        }
+        xb = xb + 1
+      }
+      yb = yb + 1
+    }
+  }
+  let has_mid_l = front_names.length() > 0 && below_jaw_l >= 600
+  let has_mid_r = front_names.length() > 0 && below_jaw_r >= 600
+  let has_mid_hair = has_mid_l || has_mid_r
+  let front_emit_img = if has_mid_hair { codec::Image::new(w, h) } else { front_full }
+  let mid_hair = codec::Image::new(w, h)
+  if has_mid_hair {
+    let face_up_m = cv::Mask::from_alpha_gt(face_up, 100)
+    let in_face_core = cv::erode_ellipse(face_up_m, 19, 19)
+    let front_opaque = cv::Mask::from_alpha_gt(front_full, 180)
+    let front_core = cv::erode_ellipse(front_opaque, 11, 11)
+    let mid_src_m = cv::Mask::new(w, h)
+    let ov_span = (y_cheek_cut - y_mid_ov_top).to_double() + 1.0
+    let cut_span = (y_jaw_cut - y_cheek_cut).to_double() + 1.0
+    let mut yh = 0
+    while yh < h {
+      let row = yh * w
+      let mut xh = 0
+      while xh < w {
+        let idx = row + xh
+        let sp = idx * 4
+        let a_i = front_full.data[sp + 3].to_int()
+        if a_i > 0 {
+          let rr = front_full.data[sp]
+          let gg = front_full.data[sp + 1]
+          let bb = front_full.data[sp + 2]
+          let side_active = (xh < hx_i && has_mid_l) || (xh >= hx_i && has_mid_r)
+          let in_fc = in_face_core.data[idx] != b'\x00'
+          let wf = if !side_active || yh < y_cheek_cut {
+            1.0
+          } else if in_fc && yh < y_chin_keep {
+            1.0
+          } else if yh < y_jaw_cut {
+            let t = clamp_d((yh - y_cheek_cut).to_double() / cut_span, 0.0, 1.0)
+            1.0 - t * t * (3.0 - 2.0 * t)
+          } else {
+            0.0
+          }
+          let af = codec::clamp_u8((a_i.to_double() * wf).round().to_int())
+          if af.to_int() > 0 {
+            front_emit_img.data[sp] = rr
+            front_emit_img.data[sp + 1] = gg
+            front_emit_img.data[sp + 2] = bb
+            front_emit_img.data[sp + 3] = af
+          }
+          if side_active && yh >= y_mid_ov_top {
+            let wm = if yh >= y_cheek_cut {
+              1.0
+            } else if front_core.data[idx] != b'\x00' {
+              let t = clamp_d((yh - y_mid_ov_top).to_double() / ov_span, 0.0, 1.0)
+              t * t * (3.0 - 2.0 * t)
+            } else {
+              0.0
+            }
+            let am = codec::clamp_u8((a_i.to_double() * wm).round().to_int())
+            if am.to_int() > 0 {
+              mid_hair.data[sp] = rr
+              mid_hair.data[sp + 1] = gg
+              mid_hair.data[sp + 2] = bb
+              mid_hair.data[sp + 3] = am
+              if yh >= y_cheek_cut - 4 && !in_fc && am.to_int() >= 140 {
+                mid_src_m.data[idx] = b'\xFF'
+              }
+            }
+          }
+        }
+        xh = xh + 1
+      }
+      yh = yh + 1
+    }
+    if mid_src_m.count() >= 200 {
+      let edt_mid = cv::edt_to_nonzero(mid_src_m)
+      let (nn_mx, nn_my) = cv::edt_nn_to_nonzero(mid_src_m)
+      let tuck_y1 = if y1_f + 4 < h { y1_f + 4 } else { h - 1 }
+      let mut yt = y_cheek_cut
+      while yt <= tuck_y1 {
+        let row = yt * w
+        let mut xt = 0
+        while xt < w {
+          let side_active = (xt < hx_i && has_mid_l) || (xt >= hx_i && has_mid_r)
+          let idx = row + xt
+          if side_active && face_up_m.data[idx] != b'\x00' {
+            let d = edt_mid.dist[idx].to_double()
+            if d > 0.0 && d <= 44.0 {
+              let nx = nn_mx[idx]
+              let ny = nn_my[idx]
+              if nx >= 0 && nx < w && ny >= 0 && ny < h {
+                let sp = idx * 4
+                let nsp = (ny * w + nx) * 4
+                let tuck_a = (255.0 * clamp_d((44.0 - d) / 14.0, 0.0, 1.0)).round().to_int()
+                let cur_a = mid_hair.data[sp + 3].to_int()
+                if tuck_a > cur_a {
+                  let shade = 0.84
+                  mid_hair.data[sp] = codec::clamp_u8((mid_hair.data[nsp].to_int().to_double() * shade).round().to_int())
+                  mid_hair.data[sp + 1] = codec::clamp_u8((mid_hair.data[nsp + 1].to_int().to_double() * shade).round().to_int())
+                  mid_hair.data[sp + 2] = codec::clamp_u8((mid_hair.data[nsp + 2].to_int().to_double() * shade).round().to_int())
+                  mid_hair.data[sp + 3] = codec::clamp_u8(tuck_a)
+                }
+              }
+            }
+          }
+          xt = xt + 1
+        }
+        yt = yt + 1
+      }
+      // Trim duplicate outer side-braid wisps from 後ろ髪 on active mid_hair sides outside the
+      // solid skull/neck core so fast whips never expose a lagging duplicate contour behind 中髪.
+      let mid_pad = cv::dilate_ellipse(cv::Mask::from_alpha_gt(mid_hair, 20), 65, 65)
+      let y_bh_fade0 = (eye_mid_y - 0.16 * face_h).round().to_int()
+      let y_bh_fade1 = (eye_mid_y + 0.06 * face_h).round().to_int()
+      let y_bh_span = (y_bh_fade1 - y_bh_fade0).to_double() + 1.0
+      let r_in = 0.72 * r0
+      let r_out = 0.98 * r0
+      let r_span = (r_out - r_in) + 1.0
+      let mut yb = if y_bh_fade0 > 0 { y_bh_fade0 } else { 0 }
+      while yb < h {
+        let vt = clamp_d((yb - y_bh_fade0).to_double() / y_bh_span, 0.0, 1.0)
+        let vw = vt * vt * (3.0 - 2.0 * vt)
+        let row = yb * w
+        let mut xb = 0
+        while xb < w {
+          let side_active = (xb < hx_i && has_mid_l) || (xb >= hx_i && has_mid_r)
+          if side_active {
+            let idx = row + xb
+            let sp = idx * 4 + 3
+            let a_old = back_core_src.data[sp].to_int()
+            if a_old > 0 && mid_pad.data[idx] != b'\x00' {
+              let adx = (xb.to_double() - hx).abs()
+              if adx > r_in {
+                let rt = clamp_d((adx - r_in) / r_span, 0.0, 1.0)
+                let rw = rt * rt * (3.0 - 2.0 * rt)
+                let keep = 1.0 - vw * rw
+                back_core_src.data[sp] = codec::clamp_u8((a_old.to_double() * keep).round().to_int())
+              }
+            }
+          }
+          xb = xb + 1
+        }
+        yb = yb + 1
+      }
     }
   }
 
@@ -3186,6 +3430,20 @@ pub fn build_k2d_nb3_inner(
     }
   }
 
+  // 2.5. Emit 頭/中髪 (above 上半身 torso/cardigan, behind 頭/耳 & 輪郭ベース).
+  let mut total_mid_strands = 0
+  if has_mid_hair && cv::Mask::from_alpha_gt(mid_hair, 16).count() >= 150 {
+    let _ = emit_layer(world, st, "中髪", "頭/中髪", mid_hair, 1.0, false, 0, false)
+    let (mspec_opt, m_st, _) = make_nb3_clump_spec(world, "中髪", mid_hair, "side", "midHair", 6, hx, r0, false, [], y1_f, face_h)
+    match mspec_opt {
+      Some(sj) => {
+        hair_clumps_entries.push(("中髪", sj))
+        total_mid_strands = total_mid_strands + m_st
+      }
+      None => ()
+    }
+  }
+
   // 3. Ears & Behind-Front-Hair Earrings.
   let emit_earring_nb3 = fn(anm : String, idx_n : Int) -> Unit {
     match get_up(anm) {
@@ -3385,35 +3643,13 @@ pub fn build_k2d_nb3_inner(
   let _ = emit_layer(world, st, "眉R", "頭/顔/眉毛", brow_r_up, 1.0, false, 0, false)
   let _ = emit_layer(world, st, "眉L", "頭/顔/眉毛", brow_l_up, 1.0, false, 0, false)
 
-  // Unify front-hair PSD sublayers in z-order into one root-to-tip mesh driven by a continuous
-  // multi-strand flow field so crown, temples, bangs, and braids never tear at mid-hair seams.
-  let front_names : Array[String] = []
-  oi = 0
-  while oi < order.length() {
-    let nm = order[oi]
-    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "front_hair" {
-      front_names.push(nm)
-    }
-    oi = oi + 1
-  }
-  let mut total_front_strands = 0
+  // 5. Crown & Forehead/Temple Bangs (頭/前髪, above 輪郭ベース).
+  let mut total_front_strands = total_mid_strands
   if front_names.length() > 0 {
-    let front_full = codec::Image::new(w, h)
-    let mut fi = 0
-    while fi < front_names.length() {
-      match get_up(front_names[fi]) {
-        Some(fim_raw) => {
-          let fim = prune_tiny_hair_islands(fim_raw, 280)
-          codec::alpha_over_in_place(front_full, fim)
-        }
-        None => ()
-      }
-      fi = fi + 1
-    }
-    if cv::Mask::from_alpha_gt(front_full, 16).count() >= 150 {
-      let _ = emit_layer(world, st, "前髪", "頭/前髪", front_full, 1.0, false, 0, false)
-      let max_front_st = if front_names.length() >= 3 { 8 } else { 7 }
-      let (spec_opt, n_st, _) = make_nb3_clump_spec(world, "前髪", front_full, "bangs", "clumpFront", max_front_st, hx, r0, false, [], y1_f, face_h)
+    if cv::Mask::from_alpha_gt(front_emit_img, 16).count() >= 150 {
+      let _ = emit_layer(world, st, "前髪", "頭/前髪", front_emit_img, 1.0, false, 0, false)
+      let max_front_st = if has_mid_hair { 6 } else if front_names.length() >= 3 { 8 } else { 7 }
+      let (spec_opt, n_st, _) = make_nb3_clump_spec(world, "前髪", front_emit_img, "bangs", "clumpFront", max_front_st, hx, r0, false, [], y1_f, face_h)
       match spec_opt {
         Some(sj) => {
           hair_clumps_entries.push(("前髪", sj))
