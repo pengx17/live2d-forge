@@ -728,9 +728,9 @@ fn build_nb3_eye(
         let mid_blend = 0.62 * u_ext[slx] + 0.38 * l_ext[slx]
         let mid_cap = u_ext[slx] + 9.0
         let mid_cut = if mid_blend < mid_cap { mid_blend } else { mid_cap }
-        let corner_cut = u_ext[slx] - 2.5
+        let corner_cut = 0.5 * (u_ext[slx] + l_ext[slx]) + 2.5
         let cut_raw = corner_cut * (1.0 - corner_d) + mid_cut * corner_d
-        let cut_cap = l_max_eye - 3.0
+        let cut_cap = l_max_eye - 2.0
         let cut_y = if cut_raw < cut_cap { cut_raw } else { cut_cap }
         let keep_u = clamp_d((cut_y + 0.8 - fy) / 1.8, 0.0, 1.0)
         if keep_u < 0.999 {
@@ -765,7 +765,9 @@ fn build_nb3_eye(
       let v = u_ext[csx].round().to_int() + 8
       if v >= ry1 { ry1 - 1 } else if v < ry0 { ry0 } else { v }
     }
-    let mut top_dark_y = y_start + 1
+    let mut seen_lash = false
+    let mut gap_run = 0
+    let mut detach_y = ry0 - 1
     let mut gy = y_start
     while gy >= ry0 {
       let gsp = (gy * w + gx) * 4
@@ -773,8 +775,18 @@ fn build_nb3_eye(
       let ulum = 0.299 * upper_lash_clean.data[gsp].to_int().to_double() +
         0.587 * upper_lash_clean.data[gsp + 1].to_int().to_double() +
         0.114 * upper_lash_clean.data[gsp + 2].to_int().to_double()
-      if ua >= 64 && ulum < 96.0 {
-        top_dark_y = gy
+      if ua >= 24 && ulum < 134.0 {
+        if !seen_lash {
+          seen_lash = true
+          gap_run = 0
+        } else if gap_run >= 1 && gy.to_double() < u_ext[csx] - 4.0 {
+          detach_y = gy
+          break
+        } else {
+          gap_run = 0
+        }
+      } else if seen_lash {
+        gap_run = gap_run + 1
       }
       gy = gy - 1
     }
@@ -782,12 +794,11 @@ fn build_nb3_eye(
     while gy >= ry0 {
       let gsp = (gy * w + gx) * 4
       let ua = upper_lash_clean.data[gsp + 3].to_int()
-      if ua > 0 && gy < top_dark_y - 1 {
-        let ur = upper_lash_clean.data[gsp].to_int().to_double()
-        let ug = upper_lash_clean.data[gsp + 1].to_int().to_double()
-        let ub = upper_lash_clean.data[gsp + 2].to_int().to_double()
-        let ulum = 0.299 * ur + 0.587 * ug + 0.114 * ub
-        if top_dark_y > y_start || ulum > 102.0 || gy < top_dark_y - 2 {
+      if ua > 0 {
+        let ulum = 0.299 * upper_lash_clean.data[gsp].to_int().to_double() +
+          0.587 * upper_lash_clean.data[gsp + 1].to_int().to_double() +
+          0.114 * upper_lash_clean.data[gsp + 2].to_int().to_double()
+        if (detach_y >= ry0 && gy <= detach_y) || (ulum > 134.0 && gy.to_double() < u_ext[csx] - 4.0) {
           upper_lash_clean.data[gsp] = b'\x00'
           upper_lash_clean.data[gsp + 1] = b'\x00'
           upper_lash_clean.data[gsp + 2] = b'\x00'
@@ -798,8 +809,8 @@ fn build_nb3_eye(
     }
     csx = csx + 1
   }
-  let ul_core = cv::largest_component_mask(cv::Mask::from_alpha_gt(upper_lash_clean, 48))
-  let ul_keep = cv::dilate_ellipse(ul_core, 2, 2)
+  let ul_core = cv::largest_component_mask(cv::Mask::from_alpha_gt(upper_lash_clean, 36))
+  let ul_keep = cv::dilate_ellipse(ul_core, 3, 3)
   let mut uly = ry0
   while uly < ry1 {
     let mut ulx = rx0
