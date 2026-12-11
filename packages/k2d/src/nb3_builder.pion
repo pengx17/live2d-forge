@@ -11,6 +11,78 @@ fn strip_nb3_suffix(s : String) -> String {
   }
 }
 
+fn is_nb3_front_ornament_name(nm : String) -> Bool {
+  let nl = ascii_lower(nm)
+  nl.contains("front_detail") || nl.contains("ribbon") || nl.contains("bow") || nl.contains("tie") || nl.contains("cravat") || nm.contains("リボン") || nm.contains("ネクタイ") || nm.contains("蝶結")
+}
+
+fn split_nb3_front_ornament(im : codec::Image) -> Option[(codec::Image, Option[codec::Image])] {
+  let w = im.width
+  let h = im.height
+  let n_px = w * h
+  let m_all = cv::Mask::from_alpha_gt(im, 20)
+  if m_all.count() < 1200 { return None }
+  let m_er = cv::erode_ellipse(m_all, 9, 9)
+  if m_er.count() < 180 { return None }
+  let m_op = cv::dilate_ellipse(m_er, 13, 13)
+  let m_cand = m_op.and_mask(m_all)
+  let cc = cv::connected_components(m_cand)
+  if cc.comps.length() == 0 { return None }
+  let keep_lbl : Array[Bool] = Array::make(cc.comps.length() + 1, false)
+  let mut kept_any = false
+  let mut ci = 0
+  while ci < cc.comps.length() {
+    let c = cc.comps[ci]
+    if c.area >= 1200 {
+      keep_lbl[c.label] = true
+      kept_any = true
+    }
+    ci = ci + 1
+  }
+  if !kept_any { return None }
+  let bow_core = cv::Mask::new(w, h)
+  let mut i = 0
+  while i < n_px {
+    let lbl = cc.labels[i]
+    if lbl > 0 && lbl < keep_lbl.length() && keep_lbl[lbl] {
+      bow_core.data[i] = b'\x01'
+    }
+    i = i + 1
+  }
+  let bow_mask = cv::dilate_ellipse(bow_core, 5, 5).and_mask(cv::Mask::from_alpha_gt(im, 2))
+  let bow_im = codec::Image::new(w, h)
+  let trim_im = codec::Image::new(w, h)
+  let mut bow_cnt = 0
+  let mut trim_cnt = 0
+  i = 0
+  while i < n_px {
+    let p = i * 4
+    let a = im.data[p + 3].to_int()
+    if a > 2 {
+      if bow_mask.data[i] != b'\x00' {
+        bow_im.data[p] = im.data[p]
+        bow_im.data[p + 1] = im.data[p + 1]
+        bow_im.data[p + 2] = im.data[p + 2]
+        bow_im.data[p + 3] = im.data[p + 3]
+        if a > 20 { bow_cnt = bow_cnt + 1 }
+      } else {
+        trim_im.data[p] = im.data[p]
+        trim_im.data[p + 1] = im.data[p + 1]
+        trim_im.data[p + 2] = im.data[p + 2]
+        trim_im.data[p + 3] = im.data[p + 3]
+        if a > 20 { trim_cnt = trim_cnt + 1 }
+      }
+    }
+    i = i + 1
+  }
+  if bow_cnt < 1200 { return None }
+  if trim_cnt >= 120 {
+    Some((bow_im, Some(trim_im)))
+  } else {
+    Some((bow_im, None))
+  }
+}
+
 fn nb3_category(grp : String, nm : String) -> String {
   let gl = ascii_lower(grp)
   let nl = ascii_lower(nm)
@@ -3436,7 +3508,22 @@ pub fn build_k2d_nb3_inner(
             let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, 0, false)
           }
         } else if cat == "topwear" {
-          let _ = emit_layer_ex(world, st, nm, "上半身", im, 1.0, false, 0, false, has_bust_cups)
+          if is_nb3_front_ornament_name(nm) {
+            match split_nb3_front_ornament(im) {
+              Some((bow_im, Some(trim_im))) => {
+                let _ = emit_layer_ex(world, st, nm, "上半身", trim_im, 1.0, false, 0, false, has_bust_cups)
+                let _ = emit_layer_ex(world, st, nm + "_bow", "上半身/リボン", bow_im, 1.0, false, 0, false, has_bust_cups)
+              }
+              Some((bow_im, None)) => {
+                let _ = emit_layer_ex(world, st, nm, "上半身/リボン", bow_im, 1.0, false, 0, false, has_bust_cups)
+              }
+              None => {
+                let _ = emit_layer_ex(world, st, nm, "上半身", im, 1.0, false, 0, false, has_bust_cups)
+              }
+            }
+          } else {
+            let _ = emit_layer_ex(world, st, nm, "上半身", im, 1.0, false, 0, false, has_bust_cups)
+          }
         } else if cat == "sleeves_outer" {
           let sl_side = coupled_sleeve_side.get(nm).unwrap_or(0)
           let rigged = (sl_side < 0 && arm_r_rigged) || (sl_side > 0 && arm_l_rigged)

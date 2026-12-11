@@ -230,6 +230,49 @@ export async function createK2DEngine(canvas, opts = {}) {
     };
   })();
 
+  const hasDedicatedBowLayer = model.layers.some(l => l.path === '上半身/リボン');
+  const bowPhys = {
+    phiL: 0, vL: 0,
+    phiR: 0, vR: 0,
+    lift: 0, vLift: 0,
+    prevRoll: 0, prevSway: 0, prevBreath: 0, prevYaw: 0,
+  };
+
+  function stepBow(dt, timeMs) {
+    const totalDt = Math.min(Math.max(dt, 0), 0.12);
+    if (totalDt <= 1e-6) return;
+    const t = timeMs * 0.001;
+    const active = user.body > 0.01 && (idle || limbDrive.active || Boolean(activeVoice && activeVoice.playing));
+    const kOn = active ? Math.max(0.45, user.body) : 0;
+    const dRoll = clamp((body.roll - bowPhys.prevRoll) / totalDt, -6, 6);
+    const dSway = clamp((body.sway - bowPhys.prevSway) / totalDt, -160, 160);
+    const dBreath = clamp((body.breath - bowPhys.prevBreath) / totalDt, -8, 8);
+    const dYaw = clamp((F.yaw - bowPhys.prevYaw) / totalDt, -180, 180);
+    bowPhys.prevRoll = body.roll;
+    bowPhys.prevSway = body.sway;
+    bowPhys.prevBreath = body.breath;
+    bowPhys.prevYaw = F.yaw;
+    const breeze = (idle ? 1.0 : 0.35) * kOn;
+    const windL = breeze * (0.28 * Math.sin(t * 1.55 + 0.4) + 0.16 * Math.sin(t * 2.85 + 1.1));
+    const windR = breeze * (0.28 * Math.sin(t * 1.48 + 0.95) + 0.17 * Math.sin(t * 2.72 + 2.0));
+    const driveBase = (-body.roll * 2.4 - dRoll * 0.38 - dSway * 0.0085 - dYaw * 0.0042 + (pose.sinY || 0) * 0.34) * kOn;
+    const tgtL = clamp(driveBase + windL, -1.65, 1.65);
+    const tgtR = clamp(driveBase * 0.94 + windR, -1.65, 1.65);
+    const tgtLift = clamp((body.breath * 0.65 + dBreath * 0.24 + Math.abs(dSway) * 0.003 + Math.abs(windL) * 0.45) * kOn, -1.0, 1.4);
+    const nS = Math.max(1, Math.ceil(totalDt / 0.008)), hS = totalDt / nS;
+    for (let i = 0; i < nS; i++) {
+      bowPhys.vL += (108 * (tgtL - bowPhys.phiL) - 7.8 * bowPhys.vL) * hS;
+      bowPhys.phiL += bowPhys.vL * hS;
+      bowPhys.vR += (94 * (tgtR - bowPhys.phiR) - 7.2 * bowPhys.vR) * hS;
+      bowPhys.phiR += bowPhys.vR * hS;
+      bowPhys.vLift += (126 * (tgtLift - bowPhys.lift) - 9.4 * bowPhys.vLift) * hS;
+      bowPhys.lift += bowPhys.vLift * hS;
+    }
+    bowPhys.phiL = clamp(bowPhys.phiL, -1.9, 1.9);
+    bowPhys.phiR = clamp(bowPhys.phiR, -1.9, 1.9);
+    bowPhys.lift = clamp(bowPhys.lift, -1.2, 1.6);
+  }
+
   function stepBust(dt) {
     if (!bust) return;
     const totalDt = Math.min(Math.max(dt, 0), 0.12);
@@ -1057,31 +1100,45 @@ export async function createK2DEngine(canvas, opts = {}) {
           },
         };
       }
+      if (path === '上半身/リボン') {
+        const hasSeam = Boolean(limbs.topwearSeamMeta[n]);
+        const knotX = L.x + L.w * 0.50;
+        const knotY = L.y + L.h * 0.16;
+        const tailStartY = knotY + L.h * 0.10;
+        const tailSpan = Math.max(20 * S, L.y + L.h - tailStartY);
+        const earSpanX = Math.max(16 * S, L.w * 0.50);
+        const tailAmp = Math.min(28 * S, Math.max(12 * S, tailSpan * 0.24));
+        const baseFn = bust && L.bustTarget ? topwearDeform : bodyT;
+        return {
+          cell: Math.max(6, Math.round(12 * S)),
+          maxDiv: 32,
+          deform: (x, y, out) => {
+            baseFn(x, y, out);
+            if (hasSeam) applyTopwearSeamFollow(n, x, y, out);
+            const dxK = x - knotX;
+            const earU = clamp(Math.abs(dxK) / earSpanX, 0, 1);
+            const earZone = 1 - sstep(knotY + L.h * 0.14, knotY + L.h * 0.34, y);
+            if (earZone > 0.001 && earU > 0.05) {
+              const earW = earZone * earU * earU;
+              const sideSgn = dxK >= 0 ? 1 : -1;
+              out[0] += sideSgn * bowPhys.lift * earW * L.w * 0.022 - dxK * (pose.sinY || 0) * 0.08 * earW;
+              out[1] -= bowPhys.lift * earW * L.h * 0.055;
+            }
+            const tR = clamp((y - tailStartY) / tailSpan, 0, 1);
+            if (tR > 0.001) {
+              const sideMix = sstep(-L.w * 0.08, L.w * 0.08, dxK);
+              const phi = bowPhys.phiL * (1 - sideMix) + bowPhys.phiR * sideMix;
+              const bend = Math.pow(tR, 1.55);
+              const swayX = phi * tailAmp * bend;
+              out[0] += swayX;
+              out[1] += Math.abs(swayX) * 0.14 - bowPhys.lift * L.h * 0.03 * tR;
+            }
+          },
+        };
+      }
       const hasSeam = Boolean(limbs.topwearSeamMeta[n]);
-      const isFrontDetailLayer = /front_detail|ribbon|bow|tie|cravat/i.test(n) || /リボン|ネクタイ|蝶結/.test(n);
       if (L.bustTarget || n === '上衣' || n === '上衣2' || n === '上衣_後' || n === '外套前襟') {
         if (bust) {
-          if (isFrontDetailLayer && path === '上半身') {
-            const sRib = SWAY.ribbon || SWAY.sideL || SWAY.front;
-            const knotY = L.y + L.h * 0.32;
-            const tailSpan = Math.max(18 * S, L.h * 0.68);
-            const ribAmp = Math.min(18 * S, Math.max(6 * S, tailSpan * 0.09));
-            return {
-              cell: Math.max(10, Math.round(20 * S)),
-              maxDiv: 28,
-              deform: (x, y, out) => {
-                topwearDeform(x, y, out);
-                if (hasSeam) applyTopwearSeamFollow(n, x, y, out);
-                const tR = clamp((y - knotY) / tailSpan, 0, 1);
-                if (tR > 0.001) {
-                  const phi = sRib ? sRib.phi : 0;
-                  const dxR = (phi * 0.72 - (body.roll || 0) * 0.42 + (pose.sinY || 0) * 0.14) * ribAmp * tR * tR;
-                  out[0] += dxR;
-                  out[1] += Math.abs(dxR) * 0.08;
-                }
-              },
-            };
-          }
           return {
             cell: Math.max(14, Math.round(28 * S)),
             maxDiv: hasSeam ? 34 : 28,
@@ -1818,6 +1875,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     phys.step(dt, { eyes, eyeRest, idle, exprName, dragAccX, dragAccY });
     stepLimbs(dt, timeMs);
     stepBust(dt);
+    stepBow(dt, timeMs);
     dragAccX *= Math.exp(-dt * 18);
     dragAccY *= Math.exp(-dt * 18);
 
@@ -1978,7 +2036,8 @@ export async function createK2DEngine(canvas, opts = {}) {
           || /accessory|jewel|gem|pendant|earring|hairpin|necklace|bracelet|brooch|crown|tiara|ring|choker|buckle/i.test(L.name || '')
           || /耳飾|ピン留め|アクセ|首飾|腕輪|宝石/.test((L.path || '') + (L.name || ''));
         const isFrontHair = L.path === '頭/前髪' || L.path === '頭/中髪' || /^(前髪|中髪|横髪|横前髪|中央前髪)/.test(L.name || '');
-        const isFrontDetail = /front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '');
+        const isFrontDetail = L.path === '上半身/リボン'
+          || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
         const isFrontCaster = isFrontHair || isAccessory || isFrontDetail;
         const flowRec = flowTexByLayer[L.name] || null;
         const matType = isFaceBase ? 3 : (isNeckSkin ? 2 : (isHairMat ? 1 : 0));
@@ -2173,6 +2232,8 @@ export async function createK2DEngine(canvas, opts = {}) {
       bust.lx = bust.ly = bust.lvx = bust.lvy = 0;
       bust.prevBounceY = bust.prevSway = bust.prevBreath = bust.prevYaw = bust.prevPitch = 0;
     }
+    bowPhys.phiL = bowPhys.vL = bowPhys.phiR = bowPhys.vR = bowPhys.lift = bowPhys.vLift = 0;
+    bowPhys.prevRoll = bowPhys.prevSway = bowPhys.prevBreath = bowPhys.prevYaw = 0;
     kmVow.a = kmVow.i = kmVow.u = kmVow.e = kmVow.o = kmVow.vol = 0;
     kmDirect = null;
     for (const k in exMouth) delete exMouth[k];
