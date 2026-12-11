@@ -1,4 +1,4 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.40';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.42';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.40';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.40';
 import { createLimbPhysics } from './limb_physics_k2d.js?v=10.0.40';
@@ -341,12 +341,12 @@ export async function createK2DEngine(canvas, opts = {}) {
     e.lineDy = (x) => {
       if (bc || !lash) {
         const xf = clamp(x - e.xa, 0, n - 1);
-        const j = Math.round(xf);
-        const d0 = e.Ut[j] - e.U[j];
-        const edgeW = 1 - sstep(0, Math.min(12, n * 0.22), Math.min(xf, n - 1 - xf));
+        const j0 = Math.floor(xf), j1 = Math.min(n - 1, j0 + 1), jf = xf - j0;
+        const d0 = lerp(e.Ut[j0] - e.U[j0], e.Ut[j1] - e.U[j1], jf);
+        const edgeW = 1 - sstep(0, Math.min(18, n * 0.30), Math.min(xf, n - 1 - xf));
         if (edgeW <= 0.001) return d0;
-        const jIn = xf < n * 0.5 ? Math.min(n - 1, Math.round(n * 0.18)) : Math.max(0, Math.round(n * 0.82));
-        return lerp(d0, (e.Ut[jIn] - e.U[jIn]) * 0.45 + d0 * 0.55, edgeW);
+        const jIn = xf < n * 0.5 ? Math.min(n - 1, Math.round(n * 0.24)) : Math.max(0, Math.round(n * 0.76));
+        return lerp(d0, (e.Ut[jIn] - e.U[jIn]) * 0.74 + d0 * 0.26, edgeW);
       }
       const i = clamp(Math.round(x - lash.xa), 0, lash.Y.length - 1);
       return (closedY(clamp((x - xm) / xh, -1.45, 1.45), e.smile) - lash.Y[i]) * (1 - e.open);
@@ -852,11 +852,12 @@ export async function createK2DEngine(canvas, opts = {}) {
       p.alpha = () => sstep(0.12, 0.34, e.close);
     } else if (n.startsWith('上まつ毛')) {
       p.lashFree = true;
-      p.cell = Math.max(4, Math.round(7 * S));
+      p.cell = Math.max(3, Math.round(5 * S));
       p.deform = (x, y, out) => {
-        const j = clamp(Math.round(x - e.xa), 0, e.n - 1);
-        const yRef = e.U[j];
-        const comp = y > yRef ? (1 - 0.65 * e.close) : (1 - 0.50 * e.close);
+        const xf = clamp(x - e.xa, 0, e.n - 1);
+        const j0 = Math.floor(xf), j1 = Math.min(e.n - 1, j0 + 1), jf = xf - j0;
+        const yRef = lerp(e.U[j0], e.U[j1], jf);
+        const comp = y > yRef ? (1 - 0.84 * e.close) : (1 - 0.62 * e.close);
         const yFlat = yRef + (y - yRef) * comp;
         e.group.apply(e.lashX(x), yFlat + e.lineDy(x), out);
       };
@@ -1740,6 +1741,11 @@ export async function createK2DEngine(canvas, opts = {}) {
           clamp((0.5 * (eyeCy + noseCy) - fL.y) / fL.h, 0.35, 0.80),
         ];
       })();
+      const restRollRad = (model.headRestRoll || 0) * Math.PI / 180;
+      const headCuvRoll = Math.abs(restRollRad) > 1e-4
+        ? [head.PIV[0] * invCanvasW, head.PIV[1] * invCanvasH, Math.cos(restRollRad), Math.sin(restRollRad)]
+        : null;
+      const canvasAspect = invCanvasH / Math.max(1e-6, invCanvasW);
       for (const d of draws) {
         if (!d.p) continue;
         const p = d.p, L = p.L;
@@ -1764,6 +1770,8 @@ export async function createK2DEngine(canvas, opts = {}) {
             excludeFace: L.path === '頭/耳飾',
             matType,
             faceCenter: isFaceBase ? faceCenterUV : null,
+            cuvRoll: isHeadLayer ? headCuvRoll : null,
+            canvasAspect,
           },
         );
       }

@@ -1,5 +1,6 @@
 const NB3_MAP_ALIAS = {
   oc_celeste: 'oc_celeste',
+  r1999_beryl_official: 'r1999_beryl_official',
   r1999_malachite_nb3: 'r1999_malachite_nb3',
   r1999_malachite: 'r1999_malachite_nb3',
   guofeng_qinglan_nb3: 'guofeng_qinglan_nb3',
@@ -7,6 +8,7 @@ const NB3_MAP_ALIAS = {
   vocaloid_miku_nb3: 'vocaloid_miku_nb3',
   vocaloid_miku: 'vocaloid_miku_nb3',
 };
+const HAS_MAT_MAP = new Set(['oc_celeste', 'r1999_beryl_official']);
 
 const BG_URLS = {
   balcony: './relight_maps/bg_balcony.webp',
@@ -67,7 +69,7 @@ const MOODS = {
     sssStrength: 0.78,
     keyDir: [0.76, 0.44, 0.48],
     keyCol: [0.84, 0.87, 0.94],
-    keyWrap: 0.18,
+    keyWrap: 0.30,
     selfShadowStrength: 0.62,
     rimDir: [0.68, 0.72, -0.52],
     rimStrength: 0.74,
@@ -331,11 +333,11 @@ export function mountRelightStudio(opts) {
       return;
     }
     try {
-      const hasMat = alias === 'oc_celeste';
+      const hasMat = HAS_MAT_MAP.has(alias);
       const [n, d, m] = await Promise.all([
-        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.39`),
-        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.39`),
-        hasMat ? loadImg(`./relight_maps/${alias}_material.webp?v=10.0.39`).catch(() => null) : Promise.resolve(null),
+        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.42`),
+        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.42`),
+        hasMat ? loadImg(`./relight_maps/${alias}_material.webp?v=10.0.42`).catch(() => null) : Promise.resolve(null),
       ]);
       mapCache.set(alias, { n, d, m });
       if (seq !== mapSeq) return;

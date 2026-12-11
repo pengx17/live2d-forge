@@ -535,6 +535,32 @@ fn nb3_apply_safe_semantic_gate(
         }
         None => base_own
       }
+    } else if u.sem == "sleeves_outer" {
+      // Allow sleeves_outer to retain ruffled cuffs / sleeve embroidery that part_seg may label as arms_hands or accessories.
+      let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
+      let arm_m = seg_masks.get("arms_hands").unwrap_or(empty_m)
+      let acc_m = seg_masks.get("accessories").unwrap_or(empty_m)
+      let merged = cv::Mask::new(NB3_W, NB3_H)
+      let mut mq = 0
+      while mq < npix {
+        if base_own.data[mq] != b'\x00' || arm_m.data[mq] != b'\x00' || acc_m.data[mq] != b'\x00' {
+          merged.data[mq] = b'\xFF'
+        }
+        mq = mq + 1
+      }
+      merged
+    } else if u.sem == "arms_hands" {
+      let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
+      let acc_m = seg_masks.get("accessories").unwrap_or(empty_m)
+      let merged = cv::Mask::new(NB3_W, NB3_H)
+      let mut mq = 0
+      while mq < npix {
+        if base_own.data[mq] != b'\x00' || acc_m.data[mq] != b'\x00' {
+          merged.data[mq] = b'\xFF'
+        }
+        mq = mq + 1
+      }
+      merged
     } else {
       seg_masks.get(u.sem).unwrap_or(empty_m)
     }
@@ -716,6 +742,9 @@ fn nb3_optical_anchor_stack(
     let occ5 = cv::dilate_ellipse(occ_m, 11, 11)
     let occ10 = cv::dilate_ellipse(occ_m, 21, 21)
     let vis_hard = cv::Mask::new(NB3_W, NB3_H)
+    let is_face_skin = it.name.contains("face_complete")
+    let bias_inlier_max = if is_face_skin { 72.0 } else { 35.0 }
+    let bias_clamp = if is_face_skin { 72.0 } else { 28.0 }
     let mut vh_cnt = 0
     let mut inlier_cnt = 0
     p = 0
@@ -727,7 +756,7 @@ fn nb3_optical_anchor_stack(
         let d_mean = ((orig.data[sp].to_int() - arr.data[sp].to_int()).abs() +
           (orig.data[sp + 1].to_int() - arr.data[sp + 1].to_int()).abs() +
           (orig.data[sp + 2].to_int() - arr.data[sp + 2].to_int()).abs()).to_double() / 3.0
-        if d_mean < 35.0 { inlier_cnt = inlier_cnt + 1 }
+        if d_mean < bias_inlier_max { inlier_cnt = inlier_cnt + 1 }
       }
       p = p + 1
     }
@@ -757,7 +786,7 @@ fn nb3_optical_anchor_stack(
             let dr = (orig.data[sp].to_int() - arr.data[sp].to_int()).to_double()
             let dg = (orig.data[sp + 1].to_int() - arr.data[sp + 1].to_int()).to_double()
             let db = (orig.data[sp + 2].to_int() - arr.data[sp + 2].to_int()).to_double()
-            if (dr.abs() + dg.abs() + db.abs()) / 3.0 < 35.0 {
+            if (dr.abs() + dg.abs() + db.abs()) / 3.0 < bias_inlier_max {
               let dp = dy * ds_w + dx
               w_ds[dp] = 1.0f
               dr_ds[dp] = dr.to_float()
@@ -782,9 +811,9 @@ fn nb3_optical_anchor_stack(
         let wn = { let v = w_near[dp].to_double(); if v > 1.0e-4 { v } else { 1.0e-4 } }
         let wf = { let v = w_far[dp].to_double(); if v > 1.0e-4 { v } else { 1.0e-4 } }
         let mix = nb3_clamp_d(w_near[dp].to_double() / 0.08, 0.0, 1.0)
-        br_ds[dp] = nb3_clamp_d(mix * (nr_near[dp].to_double() / wn) + (1.0 - mix) * (nr_far[dp].to_double() / wf), -28.0, 28.0).to_float()
-        bg_ds[dp] = nb3_clamp_d(mix * (ng_near[dp].to_double() / wn) + (1.0 - mix) * (ng_far[dp].to_double() / wf), -28.0, 28.0).to_float()
-        bb_ds[dp] = nb3_clamp_d(mix * (nb_near[dp].to_double() / wn) + (1.0 - mix) * (nb_far[dp].to_double() / wf), -28.0, 28.0).to_float()
+        br_ds[dp] = nb3_clamp_d(mix * (nr_near[dp].to_double() / wn) + (1.0 - mix) * (nr_far[dp].to_double() / wf), -bias_clamp, bias_clamp).to_float()
+        bg_ds[dp] = nb3_clamp_d(mix * (ng_near[dp].to_double() / wn) + (1.0 - mix) * (ng_far[dp].to_double() / wf), -bias_clamp, bias_clamp).to_float()
+        bb_ds[dp] = nb3_clamp_d(mix * (nb_near[dp].to_double() / wn) + (1.0 - mix) * (nb_far[dp].to_double() / wf), -bias_clamp, bias_clamp).to_float()
         dp = dp + 1
       }
     }
@@ -1534,6 +1563,19 @@ fn nb3_assemble_pipeline(
           open_mouth_saved = beside_om
         }
         io_println(world, "[open_mouth] Saved painted open-mouth guide -> " + open_mouth_saved)
+      }
+      Err(_) => ()
+    }
+  }
+  let bm_raw_path = out_root + "/stage0/bust_landmarks.png"
+  if fs_exists(world, bm_raw_path) {
+    match codec::read_image(world, bm_raw_path) {
+      Ok(bm_im) => {
+        let pdir = nb3_parent_dir(psd_path)
+        let pstem = nb3_stem(psd_path)
+        let beside_bm = (if pdir == "." { "." } else { pdir }) + "/" + pstem + "_bust_landmarks.png"
+        let _ = codec::write_png_fast(world, beside_bm, bm_im)
+        io_println(world, "[bust_landmarks] Saved NB3 bust landmark mask -> " + beside_bm)
       }
       Err(_) => ()
     }

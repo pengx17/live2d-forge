@@ -5,7 +5,7 @@ General-purpose, single-binary **single-image-to-Live2D** compiler CLI (`live2d-
 All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD assembly, `.k2d` rigging & direct mouth morph synthesis, 28-gate pixel integrity verifier, and VLM visual critic) compiles to a single native binary in **[Pion](https://github.com/AFK-surf/pion)** with zero local Python, zero Java/PSD2Live, and zero native C dependencies.
 
 - **Interactive Workflow Explainer (Celeste Flagship)**: https://live2d-workflow.pages.dev
-- **Live WebGPU Stage (4 Original Characters)**: https://live2d-workflow.pages.dev/stage/
+- **Live WebGPU Stage (Celeste + Official Reverse: 1999 Beryl)**: https://live2d-workflow.pages.dev/stage/
 
 ## Pipeline Workflow
 
@@ -229,7 +229,7 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 | **Kavan et al. (I3D 2007 / TOG 2008), Perlin (SIGGRAPH 2002) & Thomas & Johnston (1981)** | Academic / Animation Reference | Mathematical basis for `stage/k2d/limb_physics_k2d.js`: 2D SE(2) volume-preserving rotational skinning, $C^2$ quintic smootherstep joint blending, and 3-stage cascaded proximal-to-distal overlapping action for arms, torso-masked wide sleeves, and lower-garment hems |
 | **[@jenny178888 — Nijicon 7 Showcase](https://x.com/jenny178888/status/2130894303325303219)** | Creative Reference | Benchmark reference for high-emotion micro-expressions and accessory optical micro-interactions (explored in an isolated branch, held back pending higher fidelity) |
 | **[Keshin2D](https://github.com/rotejin/Keshin2D)** (by `@rotejin`) | MIT | Core inspiration and architectural reference for Stage B (`stage/k2d/`): 3D head projection, multi-strand continuous hair inertia, and keyshape eyelids — rewritten in pure WebGPU WGSL and extended with 3-MRT PBR relighting, automatic female dual-cup bust physics, automatic extreme-pose safe envelopes, brushstroke hair-flow fields, dynamic jawline ink, and anti-convergence binocular gaze |
-| **NanoBanana 3 & Gemini 2.5 Native TTS** | API | GPU-free 5-map perception, single-hop multi-scale `<=6`-layer semantic decomposition (`--backend nb3`), PBR normal/material maps, and bilingual Celeste voice acting / Live WebSocket chat |
+| **NanoBanana 3 & Gemini 2.5 Native TTS** | API | GPU-free 6-map perception (including anatomical `bust_landmarks` mask), single-hop multi-scale `<=6`-layer semantic decomposition (`--backend nb3`), 4-channel PBR normal/material maps with `headRestRoll` inverse alignment, and bilingual Celeste voice acting / Live WebSocket chat |
 | **[BiRefNet-HR](https://github.com/ZhengPeng7/BiRefNet)** (`ZhengPeng7/BiRefNet_HR-matting`) | MIT | Optional high-resolution alpha matting for non-transparent portraits (`colab/`) |
 | **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)** (`RealESRGAN_x4plus_anime_6B`) | BSD-3-Clause | 2× face-pass super-resolution prior to facial decomposition |
 | **[Marigold](https://github.com/prs-eth/Marigold)** | Apache-2.0 | Monocular depth diffusion backbone used by See-through's depth ordering pass |
@@ -239,9 +239,12 @@ Live2D Forge is an independent open-source project and is not affiliated with or
 
 ### Showcase Character & Artwork Notice
 
-The public showcase (`live2d-workflow.pages.dev` and default `/stage/` tabs) displays **4 purely original characters**: **Celeste** (`oc_celeste`, flagship), **Shen Qinglan** (`guofeng_qinglan_nb3`), **Obsidian Lyra** (`obsidian_lyra`), and **Lu Chenzhou** (`otome_chenzhou`).
+The public showcase (`live2d-workflow.pages.dev` and default `/stage/` tabs) displays **2 characters**:
 
-Historical non-commercial technical test assets inspired by third-party works (`r1999_*`, `zzz_yixuan`, `vocaloid_miku`, `deepseek_dafeiyu`, `claude_code`) remain hidden (`"hidden": true` in `stage/manifest.json`) strictly for offline regression benchmarking and are not featured on the public showcase. All third-party names and copyrights belong to their respective owners, with no affiliation or endorsement implied. If any rightsholder prefers a test asset removed, please open a [GitHub Issue](https://github.com/pengx17/live2d-forge/issues) and it will be taken down promptly.
+1. **Celeste** (`oc_celeste`, flagship) — original character created for Live2D Forge with full bilingual Gemini 2.5 Native TTS acting and live voice chat.
+2. **Beryl** (`r1999_beryl_official`) — official character from *Reverse: 1999* v3.2 (`© Bluepoch / 深蓝互动`), included strictly as a **non-commercial open-source technical demonstration** of single-image decomposition, 4-channel PBR relighting, and real-time WebGPU animation (speech / AI voice synthesis is intentionally disabled for official third-party characters).
+
+Additional original characters (`guofeng_qinglan_nb3`, `obsidian_lyra`, `otome_chenzhou`) and historical technical test assets (`r1999_*`, `zzz_yixuan`, `vocaloid_miku`, `deepseek_dafeiyu`, `claude_code`) remain retained on disk with `"hidden": true` in `stage/manifest.json` strictly for offline regression benchmarking. All third-party names and copyrights belong to their respective owners, with no affiliation or endorsement implied. If any rightsholder prefers an asset removed, please open a [GitHub Issue](https://github.com/pengx17/live2d-forge/issues) and it will be taken down promptly.
 
 ## License
 

@@ -67,11 +67,20 @@ fn nb3_stage0_prompt(task : String) -> String {
     "- Pure Light Gray (#DDDDDD): waist belt, waist sash, obi, corset, or waist tie;\n" +
     "- Deep Purple (#7722FF): lower garment below the waist (skirt, lower robe, pants, shorts, legs).\n" +
     "Output ONLY this single flat color-coded segmentation map image."
-  } else {
+  } else if task == "metalness" {
     "Predict a dense, pixel-aligned PBR metalness and specular reflectance map of this 2D character on a pure solid black (#000000) background. " +
     "Preserve the EXACT pixel coordinates and fine decorative details (do NOT shift or crop). " +
     "Encode reflectance as grayscale: pure white (#FFFFFF) for metallic hardware, clasps, gold/silver embroidery, hairpins, jewelry frames, and gemstones; medium-bright gray (#909090-#C0C0C0) for satin/silk sheen and polished trims; dim gray (#282828-#484848) for soft hair highlights; pure black (#000000) for matte skin, matte cloth, and background. " +
     "Output ONLY this single grayscale PBR metalness map image."
+  } else if task == "bust_landmarks" {
+    "Paint an exact 1:1 pixel-aligned Live2D bust-cup anatomical landmark mask over this character on a pure solid black (#000000) background (DO NOT move, crop, rescale, or alter the character pose). " +
+    "If the character is male or flat-chested, output pure solid #000000 black everywhere. Otherwise paint ONLY three clean flat solid shapes at the EXACT anatomical positions:\n" +
+    "1. Viewer-LEFT breast dome (character right breast): ONE smooth solid bright RED (#FF0000) filled circle/oval centered on the real rounded breast dome (even if partially crossed by hair or shawl folds).\n" +
+    "2. Viewer-RIGHT breast dome (character left breast): ONE smooth solid bright CYAN (#00FFFF) filled circle/oval centered on the real rounded breast dome (never center on a ribbon bow between breasts — the cleavage sits cleanly BETWEEN the red and cyan circles).\n" +
+    "3. Clavicle / collarbone zero-drift line: ONE thin bright GREEN (#00FF00) horizontal bar right across the collarbones.\n" +
+    "Everything else MUST be pure #000000 black."
+  } else {
+    "Output ONLY this single flat color-coded map image."
   }
 }
 
@@ -827,7 +836,7 @@ fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tas
   let todo = if only_tasks.length() > 0 {
     only_tasks
   } else {
-    ["depth", "normals", "clay", "part_seg", "metalness"]
+    ["depth", "normals", "clay", "part_seg", "metalness", "bust_landmarks"]
   }
   let s0_thinking = env_get(world, "NB3_STAGE0_THINKING").unwrap_or("medium").trim()
   let jobs : Array[Nb3ApiJob] = []

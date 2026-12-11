@@ -113,6 +113,7 @@ struct GbufUniforms {
   rect: vec4f,
   rotAlpha: vec4f,
   faceCenter: vec4f,
+  cuvRoll: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> u: GbufUniforms;
@@ -143,7 +144,16 @@ fn vs_gbuf(@location(0) aPos: vec2f, @location(1) aUV: vec2f) -> VSOut {
   out.pos = vec4f(p, 0.0, 1.0);
   out.uv = aUV;
   out.scr = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-  out.cuv = u.rect.xy + aUV * u.rect.zw;
+  var cuv = u.rect.xy + aUV * u.rect.zw;
+  if (abs(u.cuvRoll.w) > 1e-4) {
+    let asp = select(1.0, u.faceCenter.w, u.faceCenter.w > 0.1);
+    let d = vec2f((cuv.x - u.cuvRoll.x) * asp, cuv.y - u.cuvRoll.y);
+    cuv = vec2f(
+      u.cuvRoll.x + (d.x * u.cuvRoll.z - d.y * u.cuvRoll.w) / asp,
+      u.cuvRoll.y + (d.x * u.cuvRoll.w + d.y * u.cuvRoll.z),
+    );
+  }
+  out.cuv = cuv;
   return out;
 }
 
@@ -194,11 +204,11 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   if (matType > 2.5) {
     let fcx = select(0.50, u.faceCenter.x, u.faceCenter.x > 0.05);
     let fcy = select(0.65, u.faceCenter.y, u.faceCenter.y > 0.05);
-    let fx = clamp((in.uv.x - fcx) * 1.80, -0.90, 0.90);
-    let fy = clamp((fcy - in.uv.y) * 0.76 + 0.02, -0.30, 0.46);
-    let fz = sqrt(max(0.18, 1.0 - fx * fx * 0.68 - fy * fy * 0.42));
+    let fx = clamp((in.uv.x - fcx) * 1.15, -0.58, 0.58);
+    let fy = clamp((fcy - in.uv.y) * 0.55 + 0.08, -0.10, 0.40);
+    let fz = sqrt(max(0.45, 1.0 - fx * fx * 0.52 - fy * fy * 0.36));
     let nSphere = normalize(vec3f(fx, fy, fz));
-    n = normalize(mix(n, nSphere, 0.56));
+    n = normalize(mix(n, nSphere, 0.62));
     ds = mix(max(dm.r, 0.35), 0.64 + 0.08 * fz, 0.40);
   } else if (matType > 1.5) {
     let nNeckSoft = normalize(vec3f(n.x * 0.66, max(n.y, 0.06), max(n.z, 0.80)));
@@ -843,7 +853,7 @@ export async function createWebGPURenderer(canvas) {
 
   const gbufGroup0Layout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 96 } },
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 112 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -1003,7 +1013,7 @@ export async function createWebGPURenderer(canvas) {
     gbufBG0 = device.createBindGroup({
       layout: gbufGroup0Layout,
       entries: [
-        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 96 } },
+        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 112 } },
         { binding: 1, resource: linearSampler },
         { binding: 2, resource: maskView },
         { binding: 3, resource: (relightNormTex || dummyNormTex).createView() },
@@ -1124,7 +1134,7 @@ export async function createWebGPURenderer(canvas) {
     maskBG0 = device.createBindGroup({
       layout: group0Layout,
       entries: [
-        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 96 } },
+        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 112 } },
         { binding: 1, resource: linearSampler },
         { binding: 2, resource: maskView },
       ],
@@ -1528,8 +1538,10 @@ export async function createWebGPURenderer(canvas) {
     s[off + 8] = sel2[0]; s[off + 9] = sel2[1]; s[off + 10] = sel2[2]; s[off + 11] = sel2[3];
     s[off + 12] = rect4[0]; s[off + 13] = rect4[1]; s[off + 14] = rect4[2]; s[off + 15] = rect4[3];
     const fc = opts.faceCenter;
+    const cr = opts.cuvRoll;
     s[off + 16] = rot3[0]; s[off + 17] = rot3[1]; s[off + 18] = rot3[2]; s[off + 19] = invFace + matType * 2;
-    s[off + 20] = fc ? fc[0] : 0; s[off + 21] = fc ? fc[1] : 0; s[off + 22] = hasRelightMatMap ? 1 : 0; s[off + 23] = 0;
+    s[off + 20] = fc ? fc[0] : 0; s[off + 21] = fc ? fc[1] : 0; s[off + 22] = hasRelightMatMap ? 1 : 0; s[off + 23] = opts.canvasAspect || 1;
+    s[off + 24] = cr ? cr[0] : 0; s[off + 25] = cr ? cr[1] : 0; s[off + 26] = cr ? cr[2] : 1; s[off + 27] = cr ? cr[3] : 0;
     const uOff = drawCount * UNIFORM_STRIDE;
     drawCount++;
     activePass.setBindGroup(0, gbufBG0, [uOff]);

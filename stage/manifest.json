@@ -11,12 +11,29 @@
     "voiceZh": true,
     "voiceEn": true,
     "k2d": "./oc_celeste.k2d",
-    "k2dHash": "9d02758b52",
+    "k2dHash": "70f062dd1d",
     "creditZh": "Live2D Forge 原创角色 · 塞莱斯特（NB3 42 层自动拆层 + WebGPU PBR 3D 实时打光）",
     "creditEn": "Live2D Forge Original · Celeste (NB3 42L auto-decomposed + WebGPU PBR 3D relighting)"
   },
   {
+    "id": "r1999_beryl_official",
+    "label": "贝丽尔 · 1999",
+    "labelEn": "Beryl · R1999",
+    "rigManifest": false,
+    "zoom": 0.94,
+    "offsetY": 30,
+    "mouthScale": 0.54,
+    "voiceZh": false,
+    "voiceEn": false,
+    "noSpeech": true,
+    "k2d": "./r1999_beryl_official.k2d",
+    "k2dHash": "54894a8d74",
+    "creditZh": "《重返未来：1999》3.2 官方角色 · 贝丽尔（© 深蓝互动 / Bluepoch）· 仅作非商业开源技术演示",
+    "creditEn": "Reverse: 1999 v3.2 Official Character · Beryl (© Bluepoch) · Non-commercial open-source tech demo"
+  },
+  {
     "id": "guofeng_qinglan_nb3",
+    "hidden": true,
     "label": "沈清岚",
     "labelEn": "Shen Qinglan",
     "rigManifest": false,
@@ -34,6 +51,7 @@
   },
   {
     "id": "obsidian_lyra",
+    "hidden": true,
     "label": "莱拉",
     "labelEn": "Obsidian Lyra",
     "rigManifest": true,
@@ -49,6 +67,7 @@
   },
   {
     "id": "otome_chenzhou",
+    "hidden": true,
     "label": "陆沉舟",
     "labelEn": "Lu Chenzhou",
     "rigManifest": true,

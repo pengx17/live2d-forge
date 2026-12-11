@@ -127,10 +127,10 @@
 
 <div id="face-pip"><video playsinline muted></video><span id="face-pip-st">面捕启动中…</span></div>
 <script type="module">
-import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.40";
+import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.42";
 import { CHAR_PERSONAS } from "./modules/char_personas.js?v=10.0.40";
 import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.40";
-import { mountRelightStudio } from "./modules/relight_studio.js?v=10.0.40";
+import { mountRelightStudio } from "./modules/relight_studio.js?v=10.0.42";
 
 const damp = (cur, tgt, rate, dt) => cur + (tgt - cur) * (1 - Math.exp(-rate * Math.max(0, dt)));
 const smoothstep01 = (x) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
@@ -175,7 +175,7 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener("scroll", syncAppViewportHeight, { passive: true });
 }
 
-const ASSET_VER = "10.0.40";
+const ASSET_VER = "10.0.42";
 const INIT_QS = new URLSearchParams(location.search);
 const EMBED_PAGE = INIT_QS.get("embed") === "1";
 const EMBED_VOICE = INIT_QS.get("voice") === "1";
@@ -1038,6 +1038,11 @@ async function loadCharacter(entry) {
     voiceDataZh = voiceAudioZh = voiceDataEn = voiceAudioEn = null;
     if (voiceBtn) voiceBtn.style.display = entry.voiceZh ? "" : "none";
     if (voiceEnBtn) voiceEnBtn.style.display = entry.voiceEn ? "" : "none";
+    const liveToggleBtn = document.getElementById("btn-live-toggle");
+    if (liveToggleBtn) liveToggleBtn.style.display = entry.noSpeech ? "none" : "";
+    if (entry.noSpeech) {
+      document.getElementById("live-drawer")?.classList.remove("open");
+    }
     const voiceId = entry.voiceId || entry.id;
     const loadVoices = !EMBED_PAGE || EMBED_VOICE;
     const voiceTasks = [];

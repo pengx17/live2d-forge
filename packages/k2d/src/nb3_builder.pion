@@ -584,7 +584,9 @@ fn build_nb3_eye(
           let dr = (xb - gx).to_double()
           clamp_d((if dl < dr { dl } else { dr }) / 6.0, 0.0, 1.0)
         }
-        let mid_cut = 0.45 * u_ext[slx] + 0.55 * l_ext[slx]
+        let mid_blend = 0.62 * u_ext[slx] + 0.38 * l_ext[slx]
+        let mid_cap = u_ext[slx] + 9.0
+        let mid_cut = if mid_blend < mid_cap { mid_blend } else { mid_cap }
         let corner_cut = u_ext[slx] - 2.5
         let cut_raw = corner_cut * (1.0 - corner_d) + mid_cut * corner_d
         let cut_cap = l_max_eye - 3.0
@@ -613,6 +615,49 @@ fn build_nb3_eye(
       slx = slx + 1
     }
     sly = sly + 1
+  }
+
+  // Move soft/light double-eyelid crease arcs floating above a transparent gap over the main upper lash
+  // onto face_up (strictly skipping dark opaque curved eyelash whiskers so lash tips never detach).
+  let mut csx = 0
+  while csx < rw {
+    let gx = rx0 + csx
+    let y_start = {
+      let v = u_ext[csx].round().to_int() + 8
+      if v >= ry1 { ry1 - 1 } else if v < ry0 { ry0 } else { v }
+    }
+    let mut seen_core = false
+    let mut gap_run = 0
+    let mut detached = false
+    let mut gy = y_start
+    while gy >= ry0 {
+      let gsp = (gy * w + gx) * 4
+      let ua = upper_lash_clean.data[gsp + 3].to_int()
+      let ulum = 0.299 * upper_lash_clean.data[gsp].to_int().to_double() +
+        0.587 * upper_lash_clean.data[gsp + 1].to_int().to_double() +
+        0.114 * upper_lash_clean.data[gsp + 2].to_int().to_double()
+      if !seen_core {
+        if ua >= 72 && ulum < 120.0 {
+          seen_core = true
+          gap_run = 0
+        }
+      } else if !detached {
+        if ua < 42 || (ua < 110 && ulum > 145.0) {
+          gap_run = gap_run + 1
+          if gap_run >= 2 { detached = true }
+        } else {
+          gap_run = 0
+        }
+      }
+      if detached && ua > 0 && ulum > 68.0 {
+        upper_lash_clean.data[gsp] = b'\x00'
+        upper_lash_clean.data[gsp + 1] = b'\x00'
+        upper_lash_clean.data[gsp + 2] = b'\x00'
+        upper_lash_clean.data[gsp + 3] = b'\x00'
+      }
+      gy = gy - 1
+    }
+    csx = csx + 1
   }
 
   let lid_top = { let v = ch.to_double() * 0.34; if v > 14.0 { v } else { 14.0 } }
@@ -1202,8 +1247,10 @@ fn clean_nb3_neck_chin_seam(
             out.data[sp + 2] = codec::clamp_u8(pb.round().to_int())
             out.data[sp + 3] = codec::clamp_u8(pa)
           } else {
-            let cw = if dy <= 1 { 1.0 } else { side_w }
-            let na = if orig_a > 0 {
+            let cw = if dy <= 1 { 1.0 } else if edge_d < 5 { 1.0 } else { side_w }
+            let na = if edge_d < 5 {
+              (orig_a.to_double() * side_w).round().to_int()
+            } else if orig_a > 0 {
               orig_a
             } else {
               (255.0 * side_w).round().to_int()
@@ -1216,24 +1263,30 @@ fn clean_nb3_neck_chin_seam(
               out.data[sp + 1] = codec::clamp_u8((og * (1.0 - cw) + pg * cw).round().to_int())
               out.data[sp + 2] = codec::clamp_u8((ob * (1.0 - cw) + pb * cw).round().to_int())
               out.data[sp + 3] = codec::clamp_u8(na)
+            } else {
+              out.data[sp + 3] = b'\x00'
             }
           }
         } else {
           let orig_a = out.data[sp + 3].to_int()
-          if orig_a > 20 && edge_d >= 4 {
-            let t0 = 1.0 - clamp_d((dy - 5).to_double() / 8.0, 0.0, 1.0)
-            let mut bw = t0 * t0 * (3.0 - 2.0 * t0) * side_w
+          if orig_a > 20 {
             let or_ = out.data[sp].to_int().to_double()
             let og = out.data[sp + 1].to_int().to_double()
             let ob = out.data[sp + 2].to_int().to_double()
             let olum = 0.299 * or_ + 0.587 * og + 0.114 * ob
-            if olum < plug_lum - 16.0 && dy <= 9 {
-              let boost = clamp_d((plug_lum - 16.0 - olum) / 30.0, 0.0, 1.0) * side_w
-              if boost > bw { bw = boost }
+            if edge_d < 5 && dy <= 16 && olum < 96.0 {
+              out.data[sp + 3] = b'\x00'
+            } else if edge_d >= 4 {
+              let t0 = 1.0 - clamp_d((dy - 5).to_double() / 8.0, 0.0, 1.0)
+              let mut bw = t0 * t0 * (3.0 - 2.0 * t0) * side_w
+              if olum < plug_lum - 16.0 && dy <= 9 {
+                let boost = clamp_d((plug_lum - 16.0 - olum) / 30.0, 0.0, 1.0) * side_w
+                if boost > bw { bw = boost }
+              }
+              out.data[sp] = codec::clamp_u8((or_ * (1.0 - bw) + sm_r[i] * bw).round().to_int())
+              out.data[sp + 1] = codec::clamp_u8((og * (1.0 - bw) + sm_g[i] * bw).round().to_int())
+              out.data[sp + 2] = codec::clamp_u8((ob * (1.0 - bw) + sm_b[i] * bw).round().to_int())
             }
-            out.data[sp] = codec::clamp_u8((or_ * (1.0 - bw) + sm_r[i] * bw).round().to_int())
-            out.data[sp + 1] = codec::clamp_u8((og * (1.0 - bw) + sm_g[i] * bw).round().to_int())
-            out.data[sp + 2] = codec::clamp_u8((ob * (1.0 - bw) + sm_b[i] * bw).round().to_int())
           }
         }
         y = y + 1
@@ -1999,8 +2052,9 @@ pub fn build_k2d_nb3_inner(
   let def_bh_r = if bh_sc > 0 { (bh_sr / bh_sc.to_double()) * 0.84 } else { 36.0 }
   let def_bh_g = if bh_sc > 0 { (bh_sg / bh_sc.to_double()) * 0.84 } else { 28.0 }
   let def_bh_b = if bh_sc > 0 { (bh_sb / bh_sc.to_double()) * 0.84 } else { 42.0 }
+  let face_cav_edt = cv::edt_to_nonzero(cv::Mask::from_alpha_gt(face_up, 40))
   let fill_y0 = { let v = (y0_f.to_double() - 0.15 * face_h).to_int(); if v < 0 { 0 } else { v } }
-  let fill_y1 = { let v = (y1_f.to_double() + 0.04 * face_h).to_int(); if v >= h { h - 1 } else { v } }
+  let fill_y1 = { let v = y1_f + 16; if v >= h { h - 1 } else if v < fill_y0 { fill_y0 } else { v } }
   let hx_i = hx.round().to_int()
   let mut fy = fill_y0
   while fy <= fill_y1 {
@@ -2027,20 +2081,32 @@ pub fn build_k2d_nb3_inner(
       let span = (xr - xl).to_double()
       let mut fx = xl + 1
       while fx < xr {
-        let sp = (row + fx) * 4
+        let idx = row + fx
+        let sp = idx * 4
         let a_old = back_merged.data[sp + 3].to_int()
         if a_old < 252 {
-          let t = (fx - xl).to_double() / span
-          let edge_d = if t < 1.0 - t { t } else { 1.0 - t }
-          let shade = 0.96 - 0.16 * clamp_d(edge_d * 2.5, 0.0, 1.0)
-          let fr = def_bh_r * shade
-          let fg = def_bh_g * shade
-          let fb = def_bh_b * shade
-          let af = a_old.to_double() / 255.0
-          back_merged.data[sp] = codec::clamp_u8((back_merged.data[sp].to_int().to_double() * af + fr * (1.0 - af)).round().to_int())
-          back_merged.data[sp + 1] = codec::clamp_u8((back_merged.data[sp + 1].to_int().to_double() * af + fg * (1.0 - af)).round().to_int())
-          back_merged.data[sp + 2] = codec::clamp_u8((back_merged.data[sp + 2].to_int().to_double() * af + fb * (1.0 - af)).round().to_int())
-          back_merged.data[sp + 3] = b'\xFF'
+          let df = face_cav_edt.dist[idx].to_double()
+          if df < 14.0 {
+            let f_raw = clamp_d((14.0 - df) / 12.0, 0.0, 1.0)
+            let fill_a = f_raw * f_raw * (3.0 - 2.0 * f_raw)
+            if fill_a > 0.004 {
+              let t = (fx - xl).to_double() / span
+              let edge_d = if t < 1.0 - t { t } else { 1.0 - t }
+              let shade = 0.96 - 0.16 * clamp_d(edge_d * 2.5, 0.0, 1.0)
+              let fr = def_bh_r * shade
+              let fg = def_bh_g * shade
+              let fb = def_bh_b * shade
+              let af = a_old.to_double() / 255.0
+              let add_a = (1.0 - af) * fill_a
+              let out_a = af + add_a
+              if out_a > 1.0e-4 {
+                back_merged.data[sp] = codec::clamp_u8(((back_merged.data[sp].to_int().to_double() * af + fr * add_a) / out_a).round().to_int())
+                back_merged.data[sp + 1] = codec::clamp_u8(((back_merged.data[sp + 1].to_int().to_double() * af + fg * add_a) / out_a).round().to_int())
+                back_merged.data[sp + 2] = codec::clamp_u8(((back_merged.data[sp + 2].to_int().to_double() * af + fb * add_a) / out_a).round().to_int())
+                back_merged.data[sp + 3] = codec::clamp_u8((out_a * 255.0).round().to_int())
+              }
+            }
+          }
         }
         fx = fx + 1
       }
@@ -2326,141 +2392,205 @@ pub fn build_k2d_nb3_inner(
       }
     }
     _ => if !is_male_char {
-      let bust_m = cv::Mask::new(w, h)
-      let mut bi_tw = 0
-      while bi_tw < order.length() {
-        let tnm = order[bi_tw]
-        let tnl = ascii_lower(tnm)
-        let tcat = nb3_category(group_of.get(tnm).unwrap_or(""), tnm)
-        if tcat == "topwear" && !tnl.contains("placket") && !tnl.contains("cardigan") && !tnl.contains("lapel") && !tnl.contains("outer") {
-          match raw_layers.get(tnm) {
-            Some(tim) => {
-              let tm = cv::Mask::from_alpha_gt(tim, 40)
-              let mut q = 0
-              while q < n_px {
-                if tm.data[q] != b'\x00' { bust_m.data[q] = b'\xFF' }
-                q = q + 1
-              }
-            }
-            None => ()
-          }
-        }
-        bi_tw = bi_tw + 1
+      let mut nb3_bust_res : Option[json::Json] = None
+      let bm_path = if psd_path.ends_with(".psd") {
+        psd_path.slice(0, psd_path.length() - 4) + "_bust_landmarks.png"
+      } else {
+        psd_path + "_bust_landmarks.png"
       }
-      let src_m = if bust_m.count() > 500 { bust_m } else { tw_union_m }
-      match src_m.bbox() {
-        Some((tx0, ty0, tx1, ty1)) => {
-          let tw_w = (tx1 - tx0).to_double()
-          let tw_h = (ty1 - ty0).to_double()
-          if tw_w >= 1.15 * r0 && tw_h >= 0.90 * face_h {
-            // Locate solid bodice rows (skipping thin spaghetti straps) and derive bust center from the
-            // widest upper-torso chest band so 3/4 poses and waist curves never shift cups off-center.
-            let n_rows = ty1 - ty0
-            let r_xl = FixedArray::make(n_rows, w)
-            let r_xr = FixedArray::make(n_rows, -1)
-            let r_cnt = FixedArray::make(n_rows, 0)
-            let mut max_rcnt = 0
-            let mut ry = ty0
-            while ry < ty1 {
-              let row_off = ry * w
-              let mut xl = w
-              let mut xr = -1
-              let mut cnt = 0
-              let mut rx = tx0
-              while rx < tx1 {
-                if src_m.data[row_off + rx] != b'\x00' {
-                  if rx < xl { xl = rx }
-                  if rx > xr { xr = rx }
-                  cnt = cnt + 1
+      if fs_exists(world, bm_path) {
+        match codec::read_image(world, bm_path) {
+          Ok(bm_raw) => {
+            let bm = if bm_raw.width == w && bm_raw.height == h { bm_raw } else { cv::resize_area(bm_raw, w, h) }
+            let mut r_sx = 0.0; let mut r_sy = 0.0; let mut r_n = 0; let mut r_x0 = w; let mut r_x1 = 0; let mut r_y0 = h; let mut r_y1 = 0
+            let mut l_sx = 0.0; let mut l_sy = 0.0; let mut l_n = 0; let mut l_x0 = w; let mut l_x1 = 0; let mut l_y0 = h; let mut l_y1 = 0
+            let mut c_sy = 0.0; let mut c_n = 0
+            let mut by = 0
+            while by < h {
+              let row = by * w
+              let mut bx = 0
+              while bx < w {
+                let sp = (row + bx) * 4
+                let rr = bm.data[sp].to_int()
+                let gg = bm.data[sp + 1].to_int()
+                let bb = bm.data[sp + 2].to_int()
+                if rr > 180 && gg < 90 && bb < 90 {
+                  r_sx = r_sx + bx.to_double(); r_sy = r_sy + by.to_double(); r_n = r_n + 1
+                  if bx < r_x0 { r_x0 = bx }; if bx > r_x1 { r_x1 = bx }
+                  if by < r_y0 { r_y0 = by }; if by > r_y1 { r_y1 = by }
+                } else if rr < 90 && gg > 180 && bb > 180 {
+                  l_sx = l_sx + bx.to_double(); l_sy = l_sy + by.to_double(); l_n = l_n + 1
+                  if bx < l_x0 { l_x0 = bx }; if bx > l_x1 { l_x1 = bx }
+                  if by < l_y0 { l_y0 = by }; if by > l_y1 { l_y1 = by }
+                } else if rr < 90 && gg > 180 && bb < 90 {
+                  c_sy = c_sy + by.to_double(); c_n = c_n + 1
                 }
-                rx = rx + 1
+                bx = bx + 1
               }
-              let ri = ry - ty0
-              r_xl[ri] = xl
-              r_xr[ri] = xr
-              r_cnt[ri] = cnt
-              if cnt > max_rcnt { max_rcnt = cnt }
-              ry = ry + 1
+              by = by + 1
             }
-            let min_solid_top = (max_rcnt.to_double() * 0.52).to_int()
-            let min_solid_bot = (max_rcnt.to_double() * 0.40).to_int()
-            let mut bod_y0 = ty0
-            let mut bod_y1 = ty1 - 1
-            let mut ri = 0
-            while ri < n_rows {
-              if r_cnt[ri] >= min_solid_top { bod_y0 = ty0 + ri; break }
-              ri = ri + 1
+            if r_n >= 400 && l_n >= 400 {
+              let rcx = r_sx / r_n.to_double()
+              let rcy = r_sy / r_n.to_double()
+              let lcx = l_sx / l_n.to_double()
+              let lcy = l_sy / l_n.to_double()
+              let r_rx = clamp_d((r_x1 - r_x0).to_double() * 0.48, 42.0, 0.95 * r0)
+              let r_ry = clamp_d((r_y1 - r_y0).to_double() * 0.48, 42.0, 0.92 * r0)
+              let l_rx = clamp_d((l_x1 - l_x0).to_double() * 0.48, 42.0, 0.95 * r0)
+              let l_ry = clamp_d((l_y1 - l_y0).to_double() * 0.48, 42.0, 0.92 * r0)
+              let ch_y = 0.5 * (rcy + lcy)
+              let sh_y = if c_n >= 100 { c_sy / c_n.to_double() } else { ch_y - 0.65 * face_h }
+              io_println(world, "  [bust_landmarks] NB3 mask r=(" + round1(rcx).to_string() + "," + round1(rcy).to_string() + ") l=(" + round1(lcx).to_string() + "," + round1(lcy).to_string() + ") clavY=" + round1(sh_y).to_string())
+              nb3_bust_res = Some(json::Json::obj([
+                ("canvas", json::Json::int(w.to_int64())),
+                ("shoulderY", json::Json::float(round1(sh_y))),
+                ("chestCy", json::Json::float(round1(ch_y))),
+                ("r", json::Json::arr([json::Json::float(round1(rcx)), json::Json::float(round1(rcy)), json::Json::float(round1(r_rx)), json::Json::float(round1(r_ry))])),
+                ("l", json::Json::arr([json::Json::float(round1(lcx)), json::Json::float(round1(lcy)), json::Json::float(round1(l_rx)), json::Json::float(round1(l_ry))])),
+              ]))
             }
-            ri = n_rows - 1
-            while ri >= 0 {
-              if r_cnt[ri] >= min_solid_bot { bod_y1 = ty0 + ri; break }
-              ri = ri - 1
-            }
-            let bod_h = {
-              let v = (bod_y1 - bod_y0).to_double()
-              if v >= 0.65 * face_h { v } else { tw_h }
-            }
-            let band_y0 = (bod_y0.to_double() + 0.08 * bod_h).to_int()
-            let band_y1 = {
-              let v = (bod_y0.to_double() + 0.54 * bod_h).to_int()
-              if v < ty1 { v } else { ty1 - 1 }
-            }
-            let mut peak_w = 0
-            let mut peak_y = (bod_y0.to_double() + 0.30 * bod_h).to_int()
-            ry = band_y0
-            while ry <= band_y1 {
-              let idx_r = ry - ty0
-              if idx_r >= 0 && idx_r < n_rows && r_cnt[idx_r] >= min_solid_top {
-                let rw = r_xr[idx_r] - r_xl[idx_r]
-                if rw > peak_w {
-                  peak_w = rw
-                  peak_y = ry
+          }
+          Err(_) => ()
+        }
+      }
+      match nb3_bust_res {
+        Some(bj) => (bj, true)
+        None => {
+          let bust_m = cv::Mask::new(w, h)
+          let mut bi_tw = 0
+          while bi_tw < order.length() {
+            let tnm = order[bi_tw]
+            let tnl = ascii_lower(tnm)
+            let tcat = nb3_category(group_of.get(tnm).unwrap_or(""), tnm)
+            if tcat == "topwear" && !tnl.contains("placket") && !tnl.contains("cardigan") && !tnl.contains("lapel") && !tnl.contains("outer") {
+              match raw_layers.get(tnm) {
+                Some(tim) => {
+                  let tm = cv::Mask::from_alpha_gt(tim, 40)
+                  let mut q = 0
+                  while q < n_px {
+                    if tm.data[q] != b'\x00' { bust_m.data[q] = b'\xFF' }
+                    q = q + 1
+                  }
                 }
+                None => ()
               }
-              ry = ry + 1
             }
-            let mut sum_cx = 0.0
-            let mut sum_w = 0.0
-            let mut sum_y = 0.0
-            let mut sum_wt = 0.0
-            let thresh_w = (peak_w.to_double() * 0.92).to_int()
-            ry = band_y0
-            while ry <= band_y1 {
-              let idx_r = ry - ty0
-              if idx_r >= 0 && idx_r < n_rows && r_cnt[idx_r] >= min_solid_top {
-                let rw = r_xr[idx_r] - r_xl[idx_r]
-                if rw >= thresh_w {
-                  let wt = rw.to_double()
-                  sum_cx = sum_cx + 0.5 * (r_xl[idx_r] + r_xr[idx_r]).to_double() * wt
-                  sum_w = sum_w + wt * wt
-                  sum_y = sum_y + ry.to_double() * wt
-                  sum_wt = sum_wt + wt
+            bi_tw = bi_tw + 1
+          }
+          let src_m = if bust_m.count() > 500 { bust_m } else { tw_union_m }
+          match src_m.bbox() {
+            Some((tx0, ty0, tx1, ty1)) => {
+              let tw_w = (tx1 - tx0).to_double()
+              let tw_h = (ty1 - ty0).to_double()
+              if tw_w >= 1.15 * r0 && tw_h >= 0.90 * face_h {
+                let n_rows = ty1 - ty0
+                let r_xl = FixedArray::make(n_rows, w)
+                let r_xr = FixedArray::make(n_rows, -1)
+                let r_cnt = FixedArray::make(n_rows, 0)
+                let mut max_rcnt = 0
+                let mut ry = ty0
+                while ry < ty1 {
+                  let row_off = ry * w
+                  let mut xl = w
+                  let mut xr = -1
+                  let mut cnt = 0
+                  let mut rx = tx0
+                  while rx < tx1 {
+                    if src_m.data[row_off + rx] != b'\x00' {
+                      if rx < xl { xl = rx }
+                      if rx > xr { xr = rx }
+                      cnt = cnt + 1
+                    }
+                    rx = rx + 1
+                  }
+                  let ri = ry - ty0
+                  r_xl[ri] = xl
+                  r_xr[ri] = xr
+                  r_cnt[ri] = cnt
+                  if cnt > max_rcnt { max_rcnt = cnt }
+                  ry = ry + 1
                 }
+                let min_solid_top = (max_rcnt.to_double() * 0.52).to_int()
+                let min_solid_bot = (max_rcnt.to_double() * 0.40).to_int()
+                let mut bod_y0 = ty0
+                let mut bod_y1 = ty1 - 1
+                let mut ri = 0
+                while ri < n_rows {
+                  if r_cnt[ri] >= min_solid_top { bod_y0 = ty0 + ri; break }
+                  ri = ri + 1
+                }
+                ri = n_rows - 1
+                while ri >= 0 {
+                  if r_cnt[ri] >= min_solid_bot { bod_y1 = ty0 + ri; break }
+                  ri = ri - 1
+                }
+                let bod_h = {
+                  let v = (bod_y1 - bod_y0).to_double()
+                  if v >= 0.65 * face_h { v } else { tw_h }
+                }
+                let band_y0 = (bod_y0.to_double() + 0.08 * bod_h).to_int()
+                let band_y1 = {
+                  let v = (bod_y0.to_double() + 0.54 * bod_h).to_int()
+                  if v < ty1 { v } else { ty1 - 1 }
+                }
+                let mut peak_w = 0
+                let mut peak_y = (bod_y0.to_double() + 0.30 * bod_h).to_int()
+                ry = band_y0
+                while ry <= band_y1 {
+                  let idx_r = ry - ty0
+                  if idx_r >= 0 && idx_r < n_rows && r_cnt[idx_r] >= min_solid_top {
+                    let rw = r_xr[idx_r] - r_xl[idx_r]
+                    if rw > peak_w {
+                      peak_w = rw
+                      peak_y = ry
+                    }
+                  }
+                  ry = ry + 1
+                }
+                let mut sum_cx = 0.0
+                let mut sum_w = 0.0
+                let mut sum_y = 0.0
+                let mut sum_wt = 0.0
+                let thresh_w = (peak_w.to_double() * 0.92).to_int()
+                ry = band_y0
+                while ry <= band_y1 {
+                  let idx_r = ry - ty0
+                  if idx_r >= 0 && idx_r < n_rows && r_cnt[idx_r] >= min_solid_top {
+                    let rw = r_xr[idx_r] - r_xl[idx_r]
+                    if rw >= thresh_w {
+                      let wt = rw.to_double()
+                      sum_cx = sum_cx + 0.5 * (r_xl[idx_r] + r_xr[idx_r]).to_double() * wt
+                      sum_w = sum_w + wt * wt
+                      sum_y = sum_y + ry.to_double() * wt
+                      sum_wt = sum_wt + wt
+                    }
+                  }
+                  ry = ry + 1
+                }
+                let chest_cx = if sum_wt > 1.0 { sum_cx / sum_wt } else { 0.5 * (tx0 + tx1).to_double() }
+                let chest_w = if sum_wt > 1.0 { sum_w / sum_wt } else { tw_w }
+                let raw_cy = if sum_wt > 1.0 { 0.55 * peak_y.to_double() + 0.45 * (sum_y / sum_wt) } else { bod_y0.to_double() + 0.32 * bod_h }
+                let bust_cy = clamp_d(raw_cy, bod_y0.to_double() + 0.24 * bod_h, bod_y0.to_double() + 0.44 * bod_h)
+                let cx_span = clamp_d(0.23 * chest_w, 0.52 * r0, 0.92 * r0)
+                let rcx = chest_cx - cx_span
+                let lcx = chest_cx + cx_span
+                let cup_rx = clamp_d(0.215 * chest_w, 40.0, 0.72 * r0)
+                let cup_ry = clamp_d(0.24 * bod_h, 40.0, 0.68 * r0)
+                let sh_y = clamp_d(bod_y0.to_double() - 0.34 * face_h, y1_f.to_double() + 0.16 * face_h, bod_y0.to_double() - 16.0)
+                (json::Json::obj([
+                  ("canvas", json::Json::int(w.to_int64())),
+                  ("shoulderY", json::Json::float(round1(sh_y))),
+                  ("chestCy", json::Json::float(round1(bust_cy))),
+                  ("r", json::Json::arr([json::Json::float(round1(rcx)), json::Json::float(round1(bust_cy)), json::Json::float(round1(cup_rx)), json::Json::float(round1(cup_ry))])),
+                  ("l", json::Json::arr([json::Json::float(round1(lcx)), json::Json::float(round1(bust_cy)), json::Json::float(round1(cup_rx)), json::Json::float(round1(cup_ry))])),
+                ]), true)
+              } else {
+                (json::Json::null(), false)
               }
-              ry = ry + 1
             }
-            let chest_cx = if sum_wt > 1.0 { sum_cx / sum_wt } else { 0.5 * (tx0 + tx1).to_double() }
-            let chest_w = if sum_wt > 1.0 { sum_w / sum_wt } else { tw_w }
-            let raw_cy = if sum_wt > 1.0 { 0.55 * peak_y.to_double() + 0.45 * (sum_y / sum_wt) } else { bod_y0.to_double() + 0.32 * bod_h }
-            let bust_cy = clamp_d(raw_cy, bod_y0.to_double() + 0.24 * bod_h, bod_y0.to_double() + 0.44 * bod_h)
-            let cx_span = clamp_d(0.23 * chest_w, 0.52 * r0, 0.92 * r0)
-            let rcx = chest_cx - cx_span
-            let lcx = chest_cx + cx_span
-            let cup_rx = clamp_d(0.215 * chest_w, 40.0, 0.72 * r0)
-            let cup_ry = clamp_d(0.24 * bod_h, 40.0, 0.68 * r0)
-            let sh_y = clamp_d(bod_y0.to_double() - 0.34 * face_h, y1_f.to_double() + 0.16 * face_h, bod_y0.to_double() - 16.0)
-            (json::Json::obj([
-              ("canvas", json::Json::int(w.to_int64())),
-              ("shoulderY", json::Json::float(round1(sh_y))),
-              ("chestCy", json::Json::float(round1(bust_cy))),
-              ("r", json::Json::arr([json::Json::float(round1(rcx)), json::Json::float(round1(bust_cy)), json::Json::float(round1(cup_rx)), json::Json::float(round1(cup_ry))])),
-              ("l", json::Json::arr([json::Json::float(round1(lcx)), json::Json::float(round1(bust_cy)), json::Json::float(round1(cup_rx)), json::Json::float(round1(cup_ry))])),
-            ]), true)
-          } else {
-            (json::Json::null(), false)
+            None => (json::Json::null(), false)
           }
         }
-        None => (json::Json::null(), false)
       }
     } else {
       (json::Json::null(), false)
@@ -2647,7 +2777,69 @@ pub fn build_k2d_nb3_inner(
   }
 
   // 4. Face, Nose, 7-Layer Artisan Eyes, Mouth, Brows.
-  let _ = emit_layer(world, st, "輪郭ベース", "頭/顔/輪郭", face_up, 1.0, false, 0, false)
+  // Defringe near-white cutout rim along lower cheek/jaw contour on face_up (from NB3 white-canvas matting).
+  let face_clean = face_up.clone()
+  let fm_rim = cv::Mask::from_alpha_gt(face_clean, 0)
+  let fm_opaque = cv::Mask::from_alpha_gt(face_clean, 242)
+  let fm_edge_src = cv::erode_ellipse(fm_opaque, 3, 3)
+  let fm_core = cv::erode_ellipse(fm_opaque, 21, 21)
+  let (nn_ex, nn_ey) = cv::edt_nn_to_nonzero(if fm_edge_src.count() > 200 { fm_edge_src } else { fm_opaque })
+  let (nn_cx, nn_cy) = cv::edt_nn_to_nonzero(if fm_core.count() > 200 { fm_core } else { fm_opaque })
+  let rim_y0 = { let v = (y0_f.to_double() + 0.44 * face_h).to_int(); if v < 0 { 0 } else { v } }
+  let mut ry_f = rim_y0
+  while ry_f <= y1_f && ry_f < h {
+    let row = ry_f * w
+    let mut rx_f = 0
+    while rx_f < w {
+      let idx = row + rx_f
+      if fm_rim.data[idx] != b'\x00' && fm_core.data[idx] == b'\x00' {
+        let sp = idx * 4
+        let rr = face_clean.data[sp].to_int()
+        let gg = face_clean.data[sp + 1].to_int()
+        let bb = face_clean.data[sp + 2].to_int()
+        let aa = face_clean.data[sp + 3].to_int()
+        let lum = 0.299 * rr.to_double() + 0.587 * gg.to_double() + 0.114 * bb.to_double()
+        let max_c = if rr >= gg && rr >= bb { rr } else if gg >= bb { gg } else { bb }
+        let min_c = if rr <= gg && rr <= bb { rr } else if gg <= bb { gg } else { bb }
+        let is_white_fringe = lum > 228.0 && max_c - min_c < 46
+        if is_white_fringe {
+          let nx = nn_cx[idx]
+          let ny = nn_cy[idx]
+          if nx >= 0 && nx < w && ny >= 0 && ny < h {
+            let nsp = (ny * w + nx) * 4
+            let cr = face_clean.data[nsp].to_int().to_double()
+            let cg = face_clean.data[nsp + 1].to_int().to_double()
+            let cb = face_clean.data[nsp + 2].to_int().to_double()
+            let clum = 0.299 * cr + 0.587 * cg + 0.114 * cb
+            if lum > clum + 10.0 {
+              face_clean.data[sp] = face_clean.data[nsp]
+              face_clean.data[sp + 1] = face_clean.data[nsp + 1]
+              face_clean.data[sp + 2] = face_clean.data[nsp + 2]
+            }
+          }
+        } else if aa <= 242 {
+          let nx = nn_ex[idx]
+          let ny = nn_ey[idx]
+          if nx >= 0 && nx < w && ny >= 0 && ny < h {
+            let nsp = (ny * w + nx) * 4
+            let nlum = 0.299 * face_clean.data[nsp].to_int().to_double() +
+              0.587 * face_clean.data[nsp + 1].to_int().to_double() +
+              0.114 * face_clean.data[nsp + 2].to_int().to_double()
+            let (sx, sy) = if nlum > 234.0 { (nn_cx[idx], nn_cy[idx]) } else { (nx, ny) }
+            if sx >= 0 && sx < w && sy >= 0 && sy < h {
+              let ssp = (sy * w + sx) * 4
+              face_clean.data[sp] = face_clean.data[ssp]
+              face_clean.data[sp + 1] = face_clean.data[ssp + 1]
+              face_clean.data[sp + 2] = face_clean.data[ssp + 2]
+            }
+          }
+        }
+      }
+      rx_f = rx_f + 1
+    }
+    ry_f = ry_f + 1
+  }
+  let _ = emit_layer(world, st, "輪郭ベース", "頭/顔/輪郭", face_clean, 1.0, false, 0, false)
   let _ = emit_layer(world, st, "鼻", "頭/顔/鼻", nose_up, 1.0, false, 0, false)
 
   let _ = emit_layer(world, st, "白目R", "頭/顔/瞳R", eye_r.sclera, 1.0, false, 0, false)
