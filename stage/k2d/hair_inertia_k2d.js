@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.0.40';
+import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.0.43';
 
 export const FIXED_DT = 1 / 240;
 
@@ -544,7 +544,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
 
   function clumpPart(L, k, getFrameT) {
     const back = k.g === 'back';
-    const Sh = back ? SHELL.clumpBack : SHELL.clumpFront;
+    const Sh = (k.shell && SHELL[k.shell]) || (back ? SHELL.clumpBack : SHELL.clumpFront);
     const wcx = L.x + L.w / 2 - HX;
     const wz = -0.5 * R0 * Math.sqrt(Math.max(0, 1 - (wcx / (1.75 * R0)) ** 2));
     const wrap = back && !k.shared && !isTrue3D ? HAIR_WRAP : 0;
@@ -564,6 +564,42 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const sigmaY = 180 * S;
       const flow = k.flow && k.flow.w > 1 && Array.isArray(k.flow.tx) ? k.flow : null;
       const topRootY = Math.min(...strands.map((st) => st.ry));
+      const maxTipY = Math.max(...strands.map((st) => st.ty));
+      const isLongSideDrape = !back && (k.g === 'side' || k.shell === 'sideL' || k.shell === 'sideR') && maxTipY > CHIN_Y + 0.20 * FACE_H;
+      const anchorX = strands.reduce((acc, st) => acc + st.rx, 0) / strands.length;
+      const anchorY = Math.max(topRootY + 0.16 * FACE_H, CHIN_Y - 0.26 * FACE_H);
+      const restCr = Math.cos(pose.restRoll), restSr = Math.sin(pose.restRoll);
+      const pivX = head.PIV[0], pivY = head.PIV[1];
+      const restRootX = pivX + (anchorX - pivX) * restCr - (anchorY - pivY) * restSr;
+      const restRootY = pivY + (anchorX - pivX) * restSr + (anchorY - pivY) * restCr;
+      const rootWorld = [restRootX, restRootY];
+      const bodyRef = [0, 0];
+      let rootDx = 0, rootDy = 0;
+      const updateRootTraction = () => {
+        if (!isLongSideDrape) return;
+        surfMap(Sh, anchorX, anchorY, rootWorld);
+        headPose(rootWorld);
+        rootDx = rootWorld[0] - restRootX;
+        rootDy = rootWorld[1] - restRootY;
+      };
+      const applySideTraction = (x, y, sx, sy, outPt) => {
+        if (!isLongSideDrape) return;
+        const drapeT = sstep(CHIN_Y - 0.06 * FACE_H, CHIN_Y + 0.54 * FACE_H, y);
+        if (drapeT <= 0.001) return;
+        const tipT = clamp((y - CHIN_Y) / Math.max(40 * S, maxTipY - CHIN_Y), 0, 1);
+        const pullX = lerp(0.94, 0.62, tipT) * rootDx;
+        const effDy = rootDy < 0 ? rootDy * 0.20 : rootDy * 0.68;
+        const pullY = lerp(0.84, 0.42, tipT) * effDy;
+        const slideX = 0.16 * R0 * pose.sinY * (1 - 0.30 * tipT);
+        const rxS = sx - pivX, ryS = sy - pivY;
+        const wx0 = pivX + rxS * restCr - ryS * restSr;
+        const wy0 = pivY + rxS * restSr + ryS * restCr;
+        bodyT(wx0, wy0, bodyRef);
+        const tractX = bodyRef[0] + pullX + slideX;
+        const tractY = bodyRef[1] + pullY;
+        outPt[0] = lerp(outPt[0], tractX, drapeT);
+        outPt[1] = lerp(outPt[1], tractY, drapeT);
+      };
       const avgLen = strands.reduce((acc, st) => acc + st.len, 0) / strands.length;
       const tmpF = [0, 1, 0];
       const tmpOut = [0, 0];
@@ -641,6 +677,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             stamp = stF.time;
             for (let i = 0; i < strands.length; i++) strands[i].update(stF.time, stF.idle);
           }
+          updateRootTraction();
           const cache = ensureCache(mesh);
           const { n: nv, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow } = cache;
           const rest = mesh.rest, dst = mesh.pos;
@@ -708,6 +745,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
               tmpOut[1] = lerp(tmpOut[1], pitchY(sy, zWrap * wrapCosY), wrap);
             }
             clumpPose(sx, sy, tmpOut);
+            applySideTraction(x, y, sx, sy, tmpOut);
             dst[vi * 2] = tmpOut[0];
             dst[vi * 2 + 1] = tmpOut[1];
           }
@@ -718,6 +756,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             stamp = stF.time;
             for (let i = 0; i < strands.length; i++) strands[i].update(stF.time, stF.idle);
           }
+          updateRootTraction();
           let sumW = 0, accX = 0, accY = 0, accPhi = 0, accQ1 = 0, accQ2 = 0, accPhi2 = 0, accW = 0;
           for (let i = 0; i < strands.length; i++) {
             const st = strands[i];
@@ -779,6 +818,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             out[1] = lerp(out[1], pitchY(sy, z * pose.cosY), wrap);
           }
           clumpPose(sx, sy, out);
+          applySideTraction(x, y, sx, sy, out);
         },
       };
       CLUMP_DEF[L.name] = part.deform;

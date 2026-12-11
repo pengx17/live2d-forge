@@ -261,7 +261,7 @@ async function cmdReleaseGate(root, chars, opts) {
       const vArgs = ["verify", psdPath, "--vlm", "off"];
       if (opts.orig && fs.existsSync(opts.orig)) vArgs.push("--orig", opts.orig);
       const rcV = await runChildAsync(cliBin, vArgs);
-      if (rcV !== 0) failedStages.push(`verify-28:${cid}`);
+      if (rcV !== 0) failedStages.push(`verify-static:${cid}`);
     }
   }
 

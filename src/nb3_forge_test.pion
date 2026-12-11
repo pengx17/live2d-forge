@@ -164,3 +164,71 @@ test "nb3 streaming interaction extractor skips thought images and handles large
     Err(e) => panic("extractor failed: " + e)
   }
 }
+
+test "nb3 amodal topology detects depth occluders and computes full-skull back_hair mask" {
+  let w = 256
+  let h = 256
+  let fg = cv::Mask::new(w, h)
+  let bh = cv::Mask::new(w, h)
+  let fh = cv::Mask::new(w, h)
+  let face = cv::Mask::new(w, h)
+  let neck = cv::Mask::new(w, h)
+  let acc = cv::Mask::new(w, h)
+  let depth = FixedArray::make(w * h, b'\x40')
+
+  fill_rect_mask(fg, 40, 20, 216, 230)
+  // Left & right visible back_hair strips flanking face and neck
+  fill_rect_mask(bh, 48, 36, 92, 180)
+  fill_rect_mask(bh, 164, 36, 208, 180)
+  fill_rect_depth(depth, w, 48, 36, 208, 180, b'\x40')
+  // Face and neck centered between back_hair strips, closer to camera
+  fill_rect_mask(face, 92, 52, 164, 136)
+  fill_rect_depth(depth, w, 92, 52, 164, 136, b'\x90')
+  fill_rect_mask(neck, 108, 136, 148, 184)
+  fill_rect_depth(depth, w, 108, 136, 148, 184, b'\x78')
+  // Front hair side lock adjacent to an earring in front of it
+  fill_rect_mask(fh, 56, 28, 92, 144)
+  fill_rect_depth(depth, w, 56, 28, 92, 144, b'\xB0')
+  fill_rect_mask(acc, 86, 100, 98, 124)
+  fill_rect_depth(depth, w, 86, 100, 98, 124, b'\xE0')
+  // Remove earring overlap from fh/face so part_seg is mutually exclusive
+  let mut y = 100
+  while y < 124 {
+    let mut x = 86
+    while x < 98 {
+      fh.data[y * w + x] = b'\x00'
+      face.data[y * w + x] = b'\x00'
+      bh.data[y * w + x] = b'\x00'
+      x = x + 1
+    }
+    y = y + 1
+  }
+
+  let masks : Map[String, cv::Mask] = Map::new()
+  masks.set("back_hair", bh)
+  masks.set("front_hair", fh)
+  masks.set("face", face)
+  masks.set("neck_chest", neck)
+  masks.set("accessories", acc)
+
+  let topo = nb3_compute_amodal_topology(masks, depth, fg)
+  let fh_occs = topo.occ_graph.get("front_hair").unwrap_or([])
+  let mut saw_acc = false
+  let mut i = 0
+  while i < fh_occs.length() {
+    if fh_occs[i] == "accessories" { saw_acc = true }
+    i = i + 1
+  }
+  if !saw_acc {
+    panic("expected accessories in Occ(front_hair)")
+  }
+  let fh_am = topo.amodal_masks.get("front_hair").unwrap_or(cv::Mask::new(w, h))
+  if fh_am.data[112 * w + 92] == b'\x00' {
+    panic("expected M_amodal(front_hair) to cover erased earring interior")
+  }
+  let bh_am = topo.amodal_masks.get("back_hair").unwrap_or(cv::Mask::new(w, h))
+  // Center of face (128, 96) and center of neck (128, 155) must be 100% covered in M_amodal(back_hair)
+  if bh_am.data[96 * w + 128] == b'\x00' || bh_am.data[155 * w + 128] == b'\x00' {
+    panic("expected M_amodal(back_hair) to cover 100% of face and neck projection")
+  }
+}
