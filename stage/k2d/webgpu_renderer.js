@@ -233,16 +233,16 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   if (matType > 2.5) {
     let fcx = select(0.50, u.faceCenter.x, u.faceCenter.x > 0.05);
     let fcy = select(0.65, u.faceCenter.y, u.faceCenter.y > 0.05);
-    let fx = clamp((in.uv.x - fcx) * 1.15, -0.58, 0.58);
-    let fy = clamp((fcy - in.uv.y) * 0.55 + 0.08, -0.10, 0.40);
-    let fz = sqrt(max(0.45, 1.0 - fx * fx * 0.52 - fy * fy * 0.36));
+    let fx = clamp((in.uv.x - fcx) * 1.12, -0.56, 0.56);
+    let fy = clamp((fcy - in.uv.y) * 0.48 + 0.06, -0.10, 0.36);
+    let fz = sqrt(max(0.48, 1.0 - fx * fx * 0.50 - fy * fy * 0.34));
     let nSphere = normalize(vec3f(fx, fy, fz));
-    n = normalize(mix(n, nSphere, 0.62));
-    ds = mix(max(dm.r, 0.35), 0.64 + 0.08 * fz, 0.40);
+    n = normalize(mix(n, nSphere, 0.38));
+    ds = mix(max(dm.r, 0.35), 0.64 + 0.08 * fz, 0.28);
   } else if (matType > 1.5) {
-    let nNeckSoft = normalize(vec3f(n.x * 0.66, max(n.y, 0.06), max(n.z, 0.80)));
-    n = normalize(mix(n, nNeckSoft, 0.60));
-    ds = mix(max(dm.r, 0.35), 0.66, 0.42);
+    let nNeckSoft = normalize(vec3f(n.x * 0.78, clamp(n.y, -0.06, 0.38), max(n.z, 0.76)));
+    n = normalize(mix(n, nNeckSoft, 0.38));
+    ds = mix(max(dm.r, 0.35), 0.65, 0.28);
   }
   let yaw = u.rotAlpha.x;
   let pitch = u.rotAlpha.y;
@@ -337,7 +337,8 @@ struct RelightUniforms {
   matFx1: vec4f,     // x=masterOn, y=jewelGain, z=hairShadowGain, w=hairAnisoGain
   matFx2: vec4f,     // x=eyeGain, y=impastoGain, z=bloomGain, w=particlesGain
   headState: vec4f,  // x=sinY, y=sinP, z=sinR, w=eyeOpenAvg
-  lanVel: vec4f,     // x=lanVx, y=lanVy, z=dtSec, w=moodId
+  lanVel: vec4f,     // x=lanVx, y=lanVy, z=dtSec, w=zoomScale
+  styleCfg: vec4f,   // x=styleOil, y=oilBrush, z=canvasGrain, w=varnishGain
 };
 
 @group(0) @binding(0) var<uniform> r: RelightUniforms;
@@ -428,14 +429,28 @@ fn toSrgb(c: vec3f) -> vec3f {
 fn filmicShoulderLin(c: vec3f) -> vec3f {
   let x = max(c, vec3f(0.0));
   let peak = max(x.r, max(x.g, x.b));
-  if (peak <= 0.66) {
+  if (peak <= 0.56) {
     return x;
   }
-  let excess = peak - 0.66;
-  let peakOut = 0.66 + excess / (1.0 + excess * 2.75);
-  let scaled = x * (peakOut / max(peak, 0.0001));
-  let lum = dot(scaled, vec3f(0.2126, 0.7152, 0.0722));
-  return clamp(mix(scaled, vec3f(lum), smoothstep(0.84, 1.05, peakOut) * 0.18), vec3f(0.0), vec3f(1.0));
+  let hlW = smoothstep(0.56, 1.45, peak);
+  let agxInset = vec3f(
+    dot(x, vec3f(0.842479, 0.078433, 0.079223)),
+    dot(x, vec3f(0.042328, 0.878468, 0.079166)),
+    dot(x, vec3f(0.042375, 0.078433, 0.879142)),
+  );
+  let y = mix(x, agxInset, hlW * 0.55);
+  let pY = max(y.r, max(y.g, y.b));
+  let excess = max(pY - 0.56, 0.0);
+  let pOut = 0.56 + (excess * 0.44) / (0.44 + excess * 1.15);
+  let comp = y * (pOut / max(pY, 0.0001));
+  let agxOut = vec3f(
+    dot(comp, vec3f(1.196879, -0.098020, -0.099029)),
+    dot(comp, vec3f(-0.052896, 1.151903, -0.098961)),
+    dot(comp, vec3f(-0.052971, -0.098043, 1.151073)),
+  );
+  let res = mix(comp, agxOut, hlW * 0.42);
+  let lum = dot(res, vec3f(0.2126, 0.7152, 0.0722));
+  return clamp(mix(res, vec3f(lum), smoothstep(0.86, 1.06, pOut) * 0.22), vec3f(0.0), vec3f(1.0));
 }
 
 fn decodeNorm(gn: vec4f) -> vec3f {
@@ -493,6 +508,61 @@ fn schlickFresnel(f0: vec3f, cosTheta: f32) -> vec3f {
   return f0 + (vec3f(1.0) - f0) * (x2 * x2 * x);
 }
 
+fn evalCharlieSheen(roughness: f32, ndoth: f32) -> f32 {
+  let r = clamp(roughness, 0.12, 1.0);
+  let invR = 1.0 / (r * r);
+  let cos2h = ndoth * ndoth;
+  let sin2h = max(1.0 - cos2h, 0.0078125);
+  return min((2.0 + invR) * pow(sin2h, invR * 0.5) / 6.2831853, 4.5);
+}
+
+fn evalIridescence(cosTheta: f32, thicknessNm: f32) -> vec3f {
+  let opd = 2.0 * 1.33 * thicknessNm * sqrt(max(0.05, 1.0 - (1.0 - cosTheta * cosTheta) / 1.7689));
+  let phase = opd * vec3f(0.0101, 0.0116, 0.0136);
+  return clamp(vec3f(0.5) + vec3f(0.5) * cos(phase + vec3f(0.15, 0.45, 0.85)), vec3f(0.0), vec3f(1.0));
+}
+
+fn sampleEnvIBL(R: vec3f, rough: f32, bgMode: f32, L_key: vec3f, keyCol: vec3f, rimCol: vec3f) -> vec3f {
+  let rDir = normalize(R);
+  let sharp = clamp(1.0 - rough, 0.0, 1.0);
+  let pKey = mix(3.5, 44.0, sharp * sharp);
+  let pSoft = mix(2.0, 14.0, sharp);
+  let up = clamp(rDir.y * 0.5 + 0.5, 0.0, 1.0);
+  var dome = vec3f(0.0);
+  if (bgMode > 0.5 && bgMode < 1.5) {
+    let skyCol = vec3f(0.58, 0.68, 0.82);
+    let gndCol = vec3f(0.28, 0.19, 0.12);
+    let wallCol = vec3f(0.14, 0.19, 0.18);
+    dome = mix(gndCol, mix(wallCol, skyCol, smoothstep(0.35, 0.92, up)), smoothstep(0.12, 0.62, up));
+    let winDir = normalize(vec3f(-0.74, 0.46, 0.48));
+    let winDot = max(dot(rDir, winDir), 0.0);
+    let winPane = pow(winDot, pSoft) * 1.35 + pow(winDot, pKey) * 1.85;
+    let sunHot = pow(max(dot(rDir, normalize(L_key)), 0.0), pKey * 1.4) * 2.4;
+    let fillDir = normalize(vec3f(0.62, 0.18, 0.76));
+    let fillGlow = pow(max(dot(rDir, fillDir), 0.0), 4.0) * vec3f(0.22, 0.28, 0.30);
+    dome += keyCol * (winPane * 0.65 + sunHot * 0.45) + rimCol * pow(winDot, pSoft * 0.7) * 0.35 + fillGlow;
+  } else if (bgMode >= 1.5 && bgMode < 2.5) {
+    let ceilCol = vec3f(0.11, 0.08, 0.12);
+    let floorCol = vec3f(0.18, 0.09, 0.045);
+    dome = mix(floorCol, ceilCol, smoothstep(0.18, 0.82, up));
+    let kDot = max(dot(rDir, normalize(L_key)), 0.0);
+    let hearth = pow(kDot, pSoft) * 1.25 + pow(kDot, pKey * 1.2) * 2.6;
+    let secDir = normalize(vec3f(-L_key.x * 0.65, 0.25, 0.70));
+    let secGlow = pow(max(dot(rDir, secDir), 0.0), mix(3.0, 18.0, sharp)) * vec3f(0.55, 0.30, 0.14);
+    let coolBack = pow(max(dot(rDir, normalize(vec3f(0.55, 0.58, -0.58))), 0.0), 6.0) * vec3f(0.22, 0.26, 0.40);
+    dome += keyCol * hearth * 0.72 + secGlow * 0.45 + coolBack * 0.35;
+  } else {
+    let zenCol = vec3f(0.16, 0.22, 0.38);
+    let horCol = vec3f(0.08, 0.10, 0.18);
+    dome = mix(horCol, zenCol, smoothstep(0.15, 0.88, up));
+    let mDot = max(dot(rDir, normalize(L_key)), 0.0);
+    let moonDisk = pow(mDot, pKey * 1.5) * 2.8 + pow(mDot, pSoft) * 1.05;
+    let silverRim = pow(max(dot(rDir, normalize(vec3f(-0.45, 0.68, 0.56))), 0.0), mix(4.0, 22.0, sharp)) * vec3f(0.32, 0.40, 0.58);
+    dome += mix(vec3f(0.86, 0.91, 1.04), rimCol, 0.50) * moonDisk * 0.75 + silverRim * 0.42;
+  }
+  return max(dome, vec3f(0.0));
+}
+
 fn marchSelfShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32) -> f32 {
   let dirUV = vec2f(L3.x / max(0.5, aspect), -L3.y);
   let zSlope = max(L3.z, 0.18) * 1.45;
@@ -517,44 +587,115 @@ fn marchSelfShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32) -> f32 {
 }
 
 fn marchHairCastShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32, zoomScale: f32) -> vec2f {
-  let rawDir = vec2f(L3.x, -L3.y) + vec2f(0.0, -0.26);
+  let rawDir = vec2f(L3.x, -L3.y) + vec2f(0.0, -0.32);
   let rLen = max(0.20, length(rawDir));
-  let reach = clamp(length(L3.xy) * 0.78 + 0.42, 0.48, 1.05) * clamp(zoomScale, 0.55, 4.5);
+  let reach = clamp(length(L3.xy) * 0.82 + 0.46, 0.52, 1.12) * clamp(zoomScale, 0.55, 4.5);
   let dirUV = vec2f((rawDir.x / rLen) / max(0.5, aspect), rawDir.y / rLen) * reach;
   let perpUV = vec2f(-dirUV.y / max(0.5, aspect), dirUV.x * max(0.5, aspect));
-  let dists = array<f32, 7>(0.0012, 0.0024, 0.0038, 0.0056, 0.0076, 0.0100, 0.0128);
-  let wts   = array<f32, 7>(0.25,   0.22,   0.18,   0.14,   0.10,   0.065,  0.045);
+  let dists = array<f32, 8>(0.0010, 0.0022, 0.0038, 0.0058, 0.0082, 0.0110, 0.0142, 0.0178);
+  let wts   = array<f32, 8>(0.24,   0.21,   0.17,   0.13,   0.095,  0.068,  0.048,  0.039);
   var contactSum = 0.0;
   var softSum = 0.0;
-  for (var s: i32 = 0; s < 7; s = s + 1) {
+  for (var s: i32 = 0; s < 8; s = s + 1) {
     let p = uv + dirUV * dists[s];
     if (p.x >= 0.002 && p.x <= 0.998 && p.y >= 0.002 && p.y <= 0.998) {
       let fxC = textureSampleLevel(uGbufFx, rSampler, p, 0.0);
       let gdC = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
       var hit = 0.0;
-      if (fxC.a > 0.28 && gdC.a > 0.28) {
+      if (fxC.a > 0.24 && gdC.a > 0.24) {
         let cW = clamp(fxC.g / fxC.a, 0.0, 1.0);
         let dTap = gdC.r / gdC.a;
-        let depthOk = smoothstep(-0.14, -0.01, dTap - D);
-        hit = cW * depthOk * smoothstep(0.28, 0.80, fxC.a);
+        let depthOk = smoothstep(-0.20, -0.01, dTap - D);
+        hit = cW * depthOk * smoothstep(0.24, 0.76, fxC.a);
       }
       if (s >= 3) {
-        let spread = (0.0011 + f32(s - 3) * 0.00045) * clamp(zoomScale, 0.55, 3.0);
+        let spread = (0.0013 + f32(s - 3) * 0.00068) * clamp(zoomScale, 0.55, 3.2);
         let pL = clamp(p - perpUV * spread, vec2f(0.002), vec2f(0.998));
         let pR = clamp(p + perpUV * spread, vec2f(0.002), vec2f(0.998));
         let fxL = textureSampleLevel(uGbufFx, rSampler, pL, 0.0);
         let fxR = textureSampleLevel(uGbufFx, rSampler, pR, 0.0);
-        let hL = select(0.0, clamp(fxL.g / max(fxL.a, 0.01), 0.0, 1.0) * smoothstep(0.28, 0.80, fxL.a), fxL.a > 0.28);
-        let hR = select(0.0, clamp(fxR.g / max(fxR.a, 0.01), 0.0, 1.0) * smoothstep(0.28, 0.80, fxR.a), fxR.a > 0.28);
-        hit = hit * 0.50 + (hL + hR) * 0.25;
+        let hL = select(0.0, clamp(fxL.g / max(fxL.a, 0.01), 0.0, 1.0) * smoothstep(0.24, 0.76, fxL.a), fxL.a > 0.24);
+        let hR = select(0.0, clamp(fxR.g / max(fxR.a, 0.01), 0.0, 1.0) * smoothstep(0.24, 0.76, fxR.a), fxR.a > 0.24);
+        hit = hit * 0.44 + (hL + hR) * 0.28;
       }
       if (s < 3) {
-        contactSum += hit * wts[s] * 1.48;
+        contactSum += hit * wts[s] * 1.85;
       }
       softSum += hit * wts[s];
     }
   }
-  return vec2f(clamp(contactSum, 0.0, 1.0), clamp(softSum * 1.38, 0.0, 1.0));
+  return vec2f(clamp(contactSum, 0.0, 1.0), clamp(softSum * 1.65, 0.0, 1.0));
+}
+
+struct OilBrushOut {
+  rgb: vec3f,
+  tBrush: vec2f,
+  ridgeN: vec2f,
+};
+
+fn evalOilKuwahara(uv: vec2f, baseRgb: vec3f, radiusPx: f32, dims: vec2f) -> OilBrushOut {
+  var out: OilBrushOut;
+  let px = vec2f(1.0) / max(dims, vec2f(64.0));
+  let s1 = px * 1.4;
+  let cTL = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(-s1.x, -s1.y), vec2f(0.001), vec2f(0.999)), 0.0);
+  let cTC = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, -s1.y), vec2f(0.001), vec2f(0.999)), 0.0);
+  let cTR = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(s1.x, -s1.y), vec2f(0.001), vec2f(0.999)), 0.0);
+  let cML = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(-s1.x, 0.0), vec2f(0.001), vec2f(0.999)), 0.0);
+  let cMR = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(s1.x, 0.0), vec2f(0.001), vec2f(0.999)), 0.0);
+  let cBL = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(-s1.x, s1.y), vec2f(0.001), vec2f(0.999)), 0.0);
+  let cBC = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, s1.y), vec2f(0.001), vec2f(0.999)), 0.0);
+  let cBR = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(s1.x, s1.y), vec2f(0.001), vec2f(0.999)), 0.0);
+  let wL = vec3f(0.299, 0.587, 0.114);
+  let lTL = dot(cTL.rgb / max(cTL.a, 0.04), wL);
+  let lTC = dot(cTC.rgb / max(cTC.a, 0.04), wL);
+  let lTR = dot(cTR.rgb / max(cTR.a, 0.04), wL);
+  let lML = dot(cML.rgb / max(cML.a, 0.04), wL);
+  let lMR = dot(cMR.rgb / max(cMR.a, 0.04), wL);
+  let lBL = dot(cBL.rgb / max(cBL.a, 0.04), wL);
+  let lBC = dot(cBC.rgb / max(cBC.a, 0.04), wL);
+  let lBR = dot(cBR.rgb / max(cBR.a, 0.04), wL);
+  let gx = (lTR + 2.0 * lMR + lBR) - (lTL + 2.0 * lML + lBL);
+  let gy = (lBL + 2.0 * lBC + lBR) - (lTL + 2.0 * lTC + lTR);
+  let gLen = length(vec2f(gx, gy));
+  let nDir = select(vec2f(0.0, 1.0), vec2f(gx, gy) / gLen, gLen > 0.015);
+  let tDir = vec2f(-nDir.y, nDir.x);
+  let aniso = clamp(gLen * 2.2, 0.0, 0.85);
+  let radT = radiusPx * (1.15 + aniso * 0.72);
+  let radN = radiusPx * (0.95 - aniso * 0.42);
+  let quadSigns = array<vec2f, 4>(vec2f(1.0, 1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(-1.0, -1.0));
+  let taps = array<vec2f, 4>(vec2f(0.26, 0.24), vec2f(0.76, 0.24), vec2f(0.32, 0.74), vec2f(0.84, 0.72));
+  var bestRgb = vec3f(0.0);
+  var wTot = 0.0;
+  for (var q: i32 = 0; q < 4; q = q + 1) {
+    let sg = quadSigns[q];
+    var m1 = baseRgb;
+    var m2 = baseRgb * baseRgb;
+    var cnt = 1.0;
+    for (var k: i32 = 0; k < 4; k = k + 1) {
+      let offPx = tDir * (sg.x * taps[k].x * radT) + nDir * (sg.y * taps[k].y * radN);
+      let p = clamp(uv + offPx * px, vec2f(0.001), vec2f(0.999));
+      let s = textureSampleLevel(uSceneColor, rSampler, p, 0.0);
+      if (s.a > 0.35) {
+        let rgb = clamp(s.rgb / max(s.a, 0.012), vec3f(0.0), vec3f(1.0));
+        m1 += rgb;
+        m2 += rgb * rgb;
+        cnt += 1.0;
+      }
+    }
+    let mean = m1 / cnt;
+    let vari = max(vec3f(0.0), m2 / cnt - mean * mean);
+    let sigma2 = vari.r + vari.g + vari.b;
+    let wq = exp(-sigma2 * 42.0);
+    bestRgb += mean * wq;
+    wTot += wq;
+  }
+  out.rgb = clamp(bestRgb / max(wTot, 0.0001), vec3f(0.0), vec3f(1.0));
+  out.tBrush = tDir;
+  let pCoord = uv * dims;
+  let bristle = sin(dot(pCoord, nDir) * 1.45 + vNoise(pCoord * 0.16) * 2.8) * 0.18;
+  let ridge = clamp(vec2f(-gx, gy) * 0.42, vec2f(-0.32), vec2f(0.32));
+  out.ridgeN = ridge + nDir * bristle;
+  return out;
 }
 
 struct JewelOut {
@@ -565,36 +706,37 @@ struct JewelOut {
 fn evalGemLight(baseLin: vec3f, N_sharp: vec3f, N_facet: vec3f, V: vec3f, L: vec3f, Lcol: vec3f, att: f32, shad: f32) -> JewelOut {
   var res: JewelOut;
   let ndotv = clamp(dot(N_sharp, V), 0.05, 1.0);
-  let lInR = refract(-L, N_facet, 1.0 / 1.72);
-  let lInG = refract(-L, N_facet, 1.0 / 1.77);
-  let lInB = refract(-L, N_facet, 1.0 / 1.84);
-  let nPav = normalize(vec3f(-N_facet.x * 1.15, -N_facet.y * 1.15, 0.68));
+  let lInR = refract(-L, N_facet, 1.0 / 1.74);
+  let lInG = refract(-L, N_facet, 1.0 / 1.78);
+  let lInB = refract(-L, N_facet, 1.0 / 1.85);
+  let nPav = normalize(vec3f(-N_facet.x * 1.22, -N_facet.y * 1.22, 0.64));
   let exitR = reflect(lInR, -nPav);
   let exitG = reflect(lInG, -nPav);
   let exitB = reflect(lInB, -nPav);
-  let fireR = pow(clamp(dot(exitR, V), 0.0, 1.0), 3.2);
-  let fireG = pow(clamp(dot(exitG, V), 0.0, 1.0), 3.6);
-  let fireB = pow(clamp(dot(exitB, V), 0.0, 1.0), 2.8);
-  let oppBevel = smoothstep(-0.25, 0.72, dot(N_sharp.xy, -L.xy) + 0.25);
-  let dispFire = vec3f(fireR * 0.85, fireG * 1.02, fireB * 1.28) * (0.48 + 0.72 * oppBevel);
+  let fireR = pow(clamp(dot(exitR, V), 0.0, 1.0), 3.6);
+  let fireG = pow(clamp(dot(exitG, V), 0.0, 1.0), 4.2);
+  let fireB = pow(clamp(dot(exitB, V), 0.0, 1.0), 3.0);
+  let oppBevel = smoothstep(-0.22, 0.72, dot(N_sharp.xy, -L.xy) + 0.28);
+  let dispFire = vec3f(fireR * 0.92, fireG * 1.05, fireB * 1.38) * (0.50 + 0.78 * oppBevel);
   let basePeak = max(baseLin.r, max(baseLin.g, baseLin.b));
-  let gemHue = clamp(baseLin / max(basePeak, 0.04), vec3f(0.08), vec3f(1.0));
-  let gemLcol = mix(vec3f(0.88, 0.94, 1.08), Lcol, 0.45);
-  let internalGlow = mix(gemHue * 1.45, gemHue * vec3f(0.65, 0.92, 1.38) + vec3f(0.10, 0.22, 0.48), 0.48);
+  let gemHue = clamp(baseLin / max(basePeak, 0.04), vec3f(0.06), vec3f(1.0));
+  let beerAbsorb = exp(-(vec3f(1.0) - gemHue) * (1.15 - ndotv * 0.45));
+  let gemLcol = mix(vec3f(0.84, 0.93, 1.12), Lcol, 0.42);
+  let internalGlow = mix(gemHue * 1.55, beerAbsorb * vec3f(0.60, 0.94, 1.48) + vec3f(0.06, 0.18, 0.52), 0.54);
   let vis = mix(0.42, 1.0, shad) * att;
-  let internalFire = internalGlow * dispFire * gemLcol * vis * 1.95;
+  let internalFire = internalGlow * dispFire * gemLcol * vis * 2.15;
 
   let prismSpec = vec3f(
-    ggxIso(normalize(N_facet + vec3f(0.06, -0.025, 0.0)), V, L, 0.08),
-    ggxIso(N_facet, V, L, 0.075),
-    ggxIso(normalize(N_facet + vec3f(-0.06, 0.03, 0.0)), V, L, 0.08),
-  ) * 0.30;
-  let crownSpec = ggxIso(N_facet, V, L, 0.065) * 0.58 + ggxIso(N_sharp, V, L, 0.14) * 0.26;
-  let fres = schlickFresnel(vec3f(0.10), ndotv);
-  let rimCrystal = pow(1.0 - ndotv, 2.4) * gemHue * 0.42;
-  let crownLin = (fres * crownSpec + prismSpec + rimCrystal) * mix(vec3f(1.0), Lcol, 0.55) * vis;
-  res.addLin = internalFire + crownLin;
-  res.bloomLin = max(crownLin * 1.15 + internalFire * 0.55 - vec3f(0.32), vec3f(0.0)) * 1.20;
+    ggxIso(normalize(N_facet + vec3f(0.075, -0.03, 0.0)), V, L, 0.065),
+    ggxIso(N_facet, V, L, 0.06),
+    ggxIso(normalize(N_facet + vec3f(-0.075, 0.035, 0.0)), V, L, 0.065),
+  ) * 0.42;
+  let crownSpec = ggxIso(N_facet, V, L, 0.05) * 0.68 + ggxIso(N_sharp, V, L, 0.12) * 0.24;
+  let fres = schlickFresnel(vec3f(0.09), ndotv);
+  let rimCrystal = pow(1.0 - ndotv, 2.5) * beerAbsorb * 0.52;
+  let crownLin = (fres * crownSpec + prismSpec + rimCrystal) * mix(vec3f(1.0), Lcol, 0.42) * vis;
+  res.addLin = internalFire * 0.88 + crownLin * 0.76;
+  res.bloomLin = max(crownLin * 0.42 + internalFire * 0.18 - vec3f(0.68), vec3f(0.0)) * 0.42;
   return res;
 }
 
@@ -602,18 +744,18 @@ fn evalGoldLight(baseLin: vec3f, N_sharp: vec3f, T: vec3f, B: vec3f, V: vec3f, L
   var res: JewelOut;
   let H = normalize(L + V);
   let hdotv = clamp(dot(H, V), 0.0, 1.0);
-  let f0 = mix(vec3f(0.98, 0.78, 0.36), max(baseLin * 1.25, vec3f(0.28)), 0.38);
+  let f0 = mix(vec3f(1.0, 0.74, 0.22), max(baseLin * 1.32, vec3f(0.38, 0.24, 0.05)), 0.24);
   let F = schlickFresnel(f0, hdotv);
-  let specAniso = ggxAniso(N_sharp, V, L, T, B, 0.13, 0.38);
-  let specBroad = ggxIso(N_sharp, V, L, 0.36) * 0.36;
+  let specAniso = ggxAniso(N_sharp, V, L, T, B, 0.10, 0.30);
+  let specBroad = ggxIso(N_sharp, V, L, 0.28) * 0.28;
   let ndoth = max(dot(N_sharp, H), 0.0);
   let ndotv = clamp(dot(N_sharp, V), 0.0, 1.0);
-  let grazeGlint = pow(ndoth, 56.0) * (0.55 + 1.10 * pow(1.0 - ndotv, 1.35)) * 1.85;
-  let vis = mix(0.28, 1.0, shad) * att * metalGain;
-  let specLin = F * (specAniso * 0.68 + specBroad) * Lcol * vis;
-  let sparkLin = mix(f0, vec3f(1.0, 0.96, 0.84), 0.60) * grazeGlint * Lcol * vis;
+  let grazeGlint = pow(ndoth, 82.0) * (0.65 + 1.25 * pow(1.0 - ndotv, 1.35)) * 2.25;
+  let vis = mix(0.24, 1.0, shad) * att * metalGain;
+  let specLin = F * (specAniso * 0.84 + specBroad) * Lcol * vis;
+  let sparkLin = mix(f0, vec3f(1.0, 0.94, 0.74), 0.40) * grazeGlint * Lcol * vis;
   res.addLin = specLin + sparkLin;
-  res.bloomLin = max(sparkLin * 1.10 + specLin * 0.40 - vec3f(0.42), vec3f(0.0)) * 1.25;
+  res.bloomLin = max(sparkLin * 0.58 + specLin * 0.20 - vec3f(0.62), vec3f(0.0)) * 0.54;
   return res;
 }
 
@@ -623,21 +765,16 @@ fn evalPearlLight(baseLin: vec3f, N_sharp: vec3f, V: vec3f, L: vec3f, Lcol: vec3
   let ndotv = clamp(dot(N_sharp, V), 0.05, 1.0);
   let H = normalize(L + V);
   let ndoth = max(dot(N_sharp, H), 0.0);
-  let phase = (1.0 - ndotv) * 4.8 + dot(N_sharp.xy, L.xy) * 1.65 + ndoth * 1.25;
-  let iridRaw = vec3f(
-    0.5 + 0.5 * cos(phase + 0.15),
-    0.5 + 0.5 * cos(phase + 2.25),
-    0.5 + 0.5 * cos(phase + 4.35),
-  );
-  let iridNacre = mix(vec3f(0.98, 0.94, 0.96), iridRaw * vec3f(1.08, 0.96, 1.14), 0.58);
-  let orientRing = (0.30 + 0.78 * pow(1.0 - ndotv, 1.25)) * smoothstep(-0.38, 0.52, ndotl) * 0.74;
-  let sssPearl = exp(-pow((ndotl - 0.08) / 0.52, 2.0)) * vec3f(0.32, 0.22, 0.22) * 0.50;
-  let satinSpec = ggxIso(N_sharp, V, L, 0.21) * 0.46 + ggxIso(N_sharp, V, L, 0.08) * 0.42;
-  let pearlLcol = mix(vec3f(0.96, 0.95, 1.02), Lcol, 0.44);
+  let iridAiry = evalIridescence(ndotv, 420.0 + dot(N_sharp.xy, L.xy) * 110.0 + ndoth * 75.0);
+  let iridNacre = mix(vec3f(0.98, 0.95, 0.94), iridAiry * vec3f(1.08, 0.98, 1.12), 0.56);
+  let orientRing = (0.30 + 0.84 * pow(1.0 - ndotv, 1.35)) * smoothstep(-0.36, 0.52, ndotl) * 0.78;
+  let sssPearl = exp(-pow((ndotl - 0.08) / 0.52, 2.0)) * vec3f(0.34, 0.24, 0.22) * 0.48;
+  let satinSpec = ggxIso(N_sharp, V, L, 0.18) * 0.50 + ggxIso(N_sharp, V, L, 0.07) * 0.45;
+  let pearlLcol = mix(vec3f(0.97, 0.96, 1.02), Lcol, 0.44);
   let vis = mix(0.48, 1.0, shad) * att;
   let addCol = (iridNacre * (orientRing + satinSpec) + sssPearl) * pearlLcol * vis;
   res.addLin = addCol;
-  res.bloomLin = max(iridNacre * satinSpec * pearlLcol * vis - vec3f(0.62), vec3f(0.0)) * 0.45;
+  res.bloomLin = max(iridNacre * satinSpec * pearlLcol * vis - vec3f(0.68), vec3f(0.0)) * 0.38;
   return res;
 }
 
@@ -653,6 +790,8 @@ fn computePost(uv: vec2f) -> PostResult {
   let fxEye = select(0.0, r.matFx2.x, fxOn);
   let fxImpasto = select(0.0, r.matFx2.y, fxOn);
   let fxBloom = select(0.0, r.matFx2.z, fxOn);
+  let styleOil = clamp(r.styleCfg.x, 0.0, 1.5);
+  let dimsPost = vec2f(textureDimensions(uSceneColor, 0));
 
   let sc = textureSampleLevel(uSceneColor, rSampler, uv, 0.0);
   let a = clamp(sc.a, 0.0, 1.0);
@@ -816,6 +955,12 @@ fn computePost(uv: vec2f) -> PostResult {
     let ld = length((r.lanternPos.xy - uv) * vec2f(aspect, 1.0));
     bgRgb = screenBlend(bgRgb, r.lanternCol.rgb * exp(-ld * 4.6) * r.lanternPos.w * 0.16);
   }
+  if (hasBgOpaque && styleOil > 0.01) {
+    let pBg = uv * dimsPost;
+    let weaveBg = (sin(pBg.x * 1.35) * 0.5 + 0.5) * 0.5 + (sin(pBg.y * 1.35) * 0.5 + 0.5) * 0.5;
+    let grainBg = (vNoise(pBg * 0.28) - 0.5) * 0.055 + (weaveBg - 0.5) * 0.045;
+    bgRgb = clamp(bgRgb * (1.0 + grainBg * styleOil), vec3f(0.0), vec3f(1.0));
+  }
 
   let zoomScale = max(0.5, r.lanVel.w);
 
@@ -867,6 +1012,19 @@ fn computePost(uv: vec2f) -> PostResult {
       lidOcc = clamp(aboveMissing * 1.22 * blinkDeepen, 0.0, 0.78) * eyeLayer * fxEye;
     }
 
+    var oilRidgeN = vec2f(0.0);
+    var oilProtect = 0.0;
+    if (styleOil > 0.01 && solidAlpha > 0.12) {
+      let lumaPre = dot(baseRgb, vec3f(0.299, 0.587, 0.114));
+      let isCoarseKnit = smoothstep(0.84, 0.96, roughVal) * (1.0 - skinLayer) * (1.0 - hairMask);
+      oilProtect = (1.0 - eyeLayer * 0.96) * (1.0 - accMask * 0.90) * smoothstep(0.07, 0.22, lumaPre);
+      let brushRad = mix(mix(2.75, 1.85, isCoarseKnit), 1.45, faceLayer) * clamp(zoomScale, 0.72, 2.25) * r.styleCfg.y;
+      let oilRes = evalOilKuwahara(uv, baseRgb, brushRad, dimsPost);
+      let brushBlend = clamp(styleOil * oilProtect * mix(mix(0.80, 0.56, isCoarseKnit), 0.38, faceLayer), 0.0, 0.88);
+      baseRgb = mix(baseRgb, oilRes.rgb, brushBlend);
+      oilRidgeN = oilRes.ridgeN * oilProtect;
+    }
+
     let baseLin = toLinear(baseRgb);
     let luma = dot(baseRgb, vec3f(0.299, 0.587, 0.114));
     let lineProtect = smoothstep(0.07, 0.24, luma);
@@ -880,10 +1038,11 @@ fn computePost(uv: vec2f) -> PostResult {
 
     var N_use = N_sharp;
     if (hasMaps) {
-      let filtPx = mix(0.0030, 0.0060, skinMask * (1.0 - faceLayer * 0.6));
+      let bodySkin = skinMask * (1.0 - faceLayer);
+      let filtPx = mix(0.0030, 0.0072, bodySkin) + faceLayer * 0.0012;
       let nr = vec2f(filtPx / max(0.5, aspect), filtPx);
       let nOffs = array<vec2f, 4>(vec2f(nr.x, 0.0), vec2f(-nr.x, 0.0), vec2f(0.0, nr.y), vec2f(0.0, -nr.y));
-      let centerW = mix(0.46, 0.30, skinMask);
+      let centerW = mix(0.46, 0.24, bodySkin);
       var nSum = N_sharp * centerW;
       var wSum = centerW;
       for (var k: i32 = 0; k < 4; k = k + 1) {
@@ -899,16 +1058,29 @@ fn computePost(uv: vec2f) -> PostResult {
         }
       }
       let nSmooth = normalize(nSum / max(0.001, wSum));
-      var blendAmt = mix(0.58, 0.80, skinMask);
+      var blendAmt = mix(0.46, 0.66, bodySkin);
+      if (faceLayer > 0.5) { blendAmt = 0.40; }
       if (fxJewel > 0.01) { blendAmt *= (1.0 - accMask * 0.94); }
-      if (fxHairAniso > 0.01) { blendAmt = mix(blendAmt, 0.30, hairMask); }
+      if (fxHairAniso > 0.01) { blendAmt = mix(blendAmt, 0.24, hairMask); }
       N_use = normalize(mix(N_sharp, nSmooth, blendAmt));
     }
 
-    let matteW = smoothstep(0.68, 0.92, roughVal);
+    if (styleOil > 0.01 && oilProtect > 0.02) {
+      let pCanvas = uv * dimsPost;
+      let yarnWobbleA = vNoise(pCanvas * 0.048) * 1.95 + vNoise(pCanvas * 0.17) * 0.55;
+      let yarnWobbleB = vNoise(pCanvas * 0.048 + vec2f(13.7, 7.1)) * 1.95 + vNoise(pCanvas * 0.17 + vec2f(3.3, 9.7)) * 0.55;
+      let warp = cos(pCanvas.x * 1.28 + yarnWobbleA);
+      let weft = cos(pCanvas.y * 1.28 + yarnWobbleB);
+      let skinQuiet = mix(1.0, 0.22, skinMask);
+      let canvasN = vec2f(warp * 0.13, weft * 0.13) * r.styleCfg.z * skinQuiet;
+      let oilN = (oilRidgeN * mix(0.86, 0.30, skinMask) + canvasN) * styleOil;
+      N_use = normalize(N_use + vec3f(oilN.x, oilN.y, 0.0));
+    }
+
+    let matteW = smoothstep(0.68, 0.90, roughVal);
     let clothBase = (1.0 - skinMask) * (1.0 - eyeLayer) * (1.0 - hairMask) * (1.0 - accMask) * (1.0 - smoothstep(0.55, 0.82, metalRaw)) * solidAlpha;
     let knitCloth = clothBase * matteW;
-    let silkCloth = clothBase * (1.0 - matteW) * smoothstep(0.24, 0.56, sheenVal);
+    let silkCloth = clothBase * (1.0 - matteW) * smoothstep(0.18, 0.44, sheenVal);
 
     if (fxImpasto > 0.01 && solidAlpha > 0.15) {
       let dims = vec2f(textureDimensions(uSceneColor, 0));
@@ -988,7 +1160,8 @@ fn computePost(uv: vec2f) -> PostResult {
     var selfShad = 1.0;
     if (hasMaps && r.keyDir.w > 0.01) {
       let rawShad = marchSelfShadow(uv, D, L_key, aspect);
-      let shadGain = r.keyDir.w * mix(mix(0.84, 0.62, matteW), 0.40, skinMask) * solidAlpha;
+      let faceSoftShad = mix(1.0, 0.58, faceLayer);
+      let shadGain = r.keyDir.w * mix(mix(0.84, 0.62, matteW), 0.42 * faceSoftShad, skinMask) * solidAlpha;
       selfShad = mix(1.0, rawShad, shadGain);
     }
 
@@ -997,31 +1170,45 @@ fn computePost(uv: vec2f) -> PostResult {
     if (hasMaps && fxHairShad > 0.01 && canReceiveHairCast > 0.05) {
       hairCastKey = marchHairCastShadow(uv, D, L_key, aspect, zoomScale) * canReceiveHairCast * fxHairShad;
     }
-    let castTint = select(vec3f(0.72, 0.53, 0.52), vec3f(0.58, 0.62, 0.78), bgMode >= 2.5);
-    let keyCastCol = mix(vec3f(1.0), castTint, clamp(hairCastKey.y * 0.56 + hairCastKey.x * 0.26, 0.0, 0.60));
-    let ambContact = mix(vec3f(1.0), castTint, clamp(hairCastKey.x * 0.16, 0.0, 0.16));
+    let castTintWarm = mix(vec3f(0.62, 0.38, 0.40), vec3f(0.50, 0.30, 0.34), hairCastKey.x);
+    let castTintCool = mix(vec3f(0.46, 0.52, 0.72), vec3f(0.36, 0.42, 0.64), hairCastKey.x);
+    let castTint = select(castTintWarm, castTintCool, bgMode >= 2.5);
+    let keyCastCol = mix(vec3f(1.0), castTint, clamp(hairCastKey.y * 0.68 + hairCastKey.x * 0.40, 0.0, 0.76));
+    let ambContact = mix(vec3f(1.0), castTint, clamp(hairCastKey.x * 0.34, 0.0, 0.34));
 
     let hemi = N_use.y * 0.5 + 0.5;
-    let oppBounce = max(dot(N_use, -L_key), 0.0) * 0.24;
+    let oppBounce = max(dot(N_use, -L_key), 0.0) * 0.22;
+    let isMoon = bgMode >= 2.5;
     var ambLin = (mix(r.gndAmb.rgb, r.skyAmb.rgb, hemi) + r.gndAmb.rgb * oppBounce) * ao * ambContact;
+    if (isMoon && faceLayer > 0.1) {
+      let moonFaceWarm = mix(vec3f(1.0), vec3f(1.09, 1.01, 0.90), faceLayer * 0.72);
+      ambLin *= moonFaceWarm;
+    }
     ambLin = mix(ambLin, max(ambLin, vec3f(0.36, 0.38, 0.46)), eyeLayer * 0.78);
 
     let ndotl = dot(N_use, L_key);
     let nEye = normalize(vec3f(N_use.x * 0.35, N_use.y * 0.55, max(N_use.z, 0.72)));
     let kw = r.keyCol.w;
     let clothDiff = smoothstep(-kw - 0.06 - matteW * 0.14, 0.56 + matteW * 0.14, ndotl) * mix(mix(0.28, 0.42, matteW), 1.0, selfShad);
-    let skinDiff = smoothstep(-kw - 0.02, 0.54, ndotl) * mix(0.46, 1.0, selfShad);
+    let skinFloor = mix(0.46, 0.56, faceLayer);
+    let skinDiff = smoothstep(-kw - 0.10, 0.58, ndotl) * mix(skinFloor, 1.0, selfShad);
     let eyeBaseDiff = smoothstep(-kw - 0.02, 0.54, dot(nEye, L_key)) * mix(0.68, 1.0, selfShad);
     let eyeDiff = mix(0.72, 1.0, eyeBaseDiff);
     var diff = mix(clothDiff, skinDiff, skinMask);
     diff = mix(diff, eyeDiff, eyeLayer);
 
-    let termVal = ndotl * mix(0.65, 1.0, selfShad);
-    let sssBand = exp(-pow((termVal - 0.14) / 0.34, 2.0)) * skinMask * (1.0 - eyeLayer) * lineProtect * solidAlpha * 0.80;
-    let sssHue = select(vec3f(0.30, 0.065, 0.015), vec3f(0.18, 0.095, 0.085), bgMode >= 2.5);
+    let termVal = ndotl * mix(0.66, 1.0, selfShad);
+    let sssTerm = exp(-pow((termVal - 0.04) / 0.30, 2.0));
+    let sssFill = smoothstep(-0.55, 0.28, termVal) * (1.0 - smoothstep(0.22, 0.76, termVal)) * 0.52;
+    let sssBand = (sssTerm * 0.78 + sssFill) * skinMask * (1.0 - eyeLayer) * lineProtect * solidAlpha;
+    let sssHue = select(vec3f(0.36, 0.105, 0.068), vec3f(0.28, 0.135, 0.125), isMoon);
     let sssLin = sssHue * sssBand * r.gndAmb.w * keyAtt * keyCastCol;
 
-    var totalIrrad = ambLin + r.keyCol.rgb * (diff * keyAtt) * keyCastCol + sssLin;
+    var keySkinCol = r.keyCol.rgb;
+    if (isMoon && faceLayer > 0.1) {
+      keySkinCol *= mix(vec3f(1.0), vec3f(1.07, 1.00, 0.90), faceLayer * 0.70);
+    }
+    var totalIrrad = ambLin + keySkinCol * (diff * keyAtt) * keyCastCol + sssLin;
 
     // Live view vector (gently shifted by head yaw/pitch & pointer parallax for gem/pearl/eye optical shift)
     let V_live = normalize(vec3f(r.headState.x * 0.36 - r.volCfg.z * 3.2, -r.headState.y * 0.30 + r.volCfg.w * 2.8, 1.0));
@@ -1116,11 +1303,11 @@ fn computePost(uv: vec2f) -> PostResult {
     var litLin = baseLin * totalIrrad;
 
     if (wGem > 0.01) {
-      let deepGemLin = pow(max(baseLin, vec3f(0.004)), vec3f(1.42)) * (ambLin * 0.72 + r.keyCol.rgb * (diff * keyAtt) * 1.10);
-      litLin = mix(litLin, deepGemLin, wGem * 0.68);
+      let deepGemLin = pow(max(baseLin, vec3f(0.003)), vec3f(1.56)) * (ambLin * 0.65 + r.keyCol.rgb * (diff * keyAtt) * 1.05);
+      litLin = mix(litLin, deepGemLin, wGem * 0.78);
     }
     if (wGold > 0.01) {
-      litLin = mix(litLin, litLin * 0.72, wGold * 0.55);
+      litLin = mix(litLin, litLin * 0.60, wGold * 0.62);
     }
 
     // Dynamic upper-eyelid occlusion shadow & translucent iris caustic / catchlight
@@ -1133,27 +1320,27 @@ fn computePost(uv: vec2f) -> PostResult {
       let irisRing = irisMask * smoothstep(0.12, 0.44, luma) * smoothstep(0.88, 0.58, luma);
       let openGate = smoothstep(0.20, 0.55, r.headState.w) * (1.0 - lidOcc * 0.75);
 
-      let cDirK = normalize(vec2f(-L_key.x, L_key.y) + vec2f(0.0, 0.42));
-      let caustK = pow(clamp(dot(outDir, cDirK), 0.0, 1.0), 2.2) * irisRing * openGate * keyAtt;
-      let irisGlowCol = max(baseLin, vec3f(0.06, 0.10, 0.16)) * mix(vec3f(1.0), r.keyCol.rgb, 0.45);
-      litLin += irisGlowCol * caustK * 0.62 * fxEye;
+      let cDirK = normalize(vec2f(-L_key.x, L_key.y) + vec2f(0.0, 0.48));
+      let caustK = pow(clamp(dot(outDir, cDirK), 0.0, 1.0), 2.0) * irisRing * openGate * keyAtt;
+      let irisGlowCol = pow(max(baseLin, vec3f(0.05, 0.08, 0.16)), vec3f(0.82)) * mix(vec3f(0.92, 0.96, 1.15), r.keyCol.rgb, 0.38);
+      litLin += irisGlowCol * caustK * 0.92 * fxEye;
 
-      let nCornea = normalize(vec3f(-eyeGrad.x * 2.4, eyeGrad.y * 2.4, 1.0));
+      let nCornea = normalize(vec3f(-eyeGrad.x * 2.5, eyeGrad.y * 2.5, 1.0));
       let hEyeK = normalize(L_key + V_live);
-      let catchK = pow(max(dot(nCornea, hEyeK), 0.0), 140.0) * irisMask * openGate * keyAtt * 0.65 * fxEye;
-      let catchColK = mix(vec3f(1.0), r.keyCol.rgb, 0.45) * catchK;
+      let catchK = pow(max(dot(nCornea, hEyeK), 0.0), 180.0) * irisMask * openGate * keyAtt * 0.85 * fxEye;
+      let catchColK = mix(vec3f(1.0), r.keyCol.rgb, 0.35) * catchK;
       litLin += catchColK;
       if (fxBloom > 0.01) {
         bloomEmit += max(catchColK - vec3f(0.45), vec3f(0.0)) * 0.45;
       }
 
       if (lanActive) {
-        let cDirL = normalize(vec2f(-Ll_save.x, Ll_save.y) + vec2f(0.0, 0.42));
-        let caustL = pow(clamp(dot(outDir, cDirL), 0.0, 1.0), 2.2) * irisRing * openGate * lAtt_save;
-        litLin += max(baseLin, vec3f(0.06, 0.10, 0.16)) * r.lanternCol.rgb * caustL * 0.58 * fxEye;
+        let cDirL = normalize(vec2f(-Ll_save.x, Ll_save.y) + vec2f(0.0, 0.48));
+        let caustL = pow(clamp(dot(outDir, cDirL), 0.0, 1.0), 2.0) * irisRing * openGate * lAtt_save;
+        litLin += pow(max(baseLin, vec3f(0.05, 0.08, 0.16)), vec3f(0.82)) * mix(vec3f(1.0), r.lanternCol.rgb, 0.65) * caustL * 0.85 * fxEye;
         let hEyeL = normalize(Ll_save + V_live);
-        let catchL = pow(max(dot(nCornea, hEyeL), 0.0), 150.0) * irisMask * openGate * lAtt_save * 0.80 * fxEye;
-        let catchColL = r.lanternCol.rgb * catchL;
+        let catchL = pow(max(dot(nCornea, hEyeL), 0.0), 190.0) * irisMask * openGate * lAtt_save * 1.05 * fxEye;
+        let catchColL = mix(vec3f(1.0), r.lanternCol.rgb, 0.45) * catchL;
         litLin += catchColL;
         if (fxBloom > 0.01) {
           bloomEmit += max(catchColL - vec3f(0.45), vec3f(0.0)) * 0.55;
@@ -1167,25 +1354,60 @@ fn computePost(uv: vec2f) -> PostResult {
 
     var specLin = lanSpecLin;
 
+    if (fxJewel > 0.01 && hasMaps) {
+      let R_sharp = reflect(-V_live, N_sharp);
+      let ndvS = clamp(dot(N_sharp, V_live), 0.04, 1.0);
+      if (wGold > 0.01) {
+        let envGold = sampleEnvIBL(R_sharp, 0.20, bgMode, L_key, r.keyCol.rgb, rimColor);
+        let fGold = schlickFresnel(vec3f(1.0, 0.78, 0.34), ndvS);
+        specLin += envGold * fGold * wGold * 0.58 * r.matCfg.x;
+      }
+      if (wGem > 0.01) {
+        let R_facet = reflect(-V_live, N_facet);
+        let envGem = sampleEnvIBL(R_facet, 0.06, bgMode, L_key, r.keyCol.rgb, rimColor);
+        let fGem = schlickFresnel(vec3f(0.08), clamp(dot(N_facet, V_live), 0.04, 1.0));
+        specLin += envGem * fGem * wGem * 0.52;
+      }
+      if (wPearl > 0.01) {
+        let envPearl = sampleEnvIBL(R_sharp, 0.24, bgMode, L_key, r.keyCol.rgb, rimColor);
+        let fPearl = schlickFresnel(vec3f(0.05), ndvS);
+        specLin += envPearl * fPearl * wPearl * 0.42;
+      }
+    }
+    if (fxEye > 0.01 && eyeLayer > 0.05) {
+      let nCorneaIbl = normalize(vec3f(-eyeGrad.x * 2.1, eyeGrad.y * 2.1, 1.0));
+      let R_eye = reflect(-V_live, nCorneaIbl);
+      let envEye = sampleEnvIBL(R_eye, 0.05, bgMode, L_key, r.keyCol.rgb, rimColor);
+      let fEye = schlickFresnel(vec3f(0.04), clamp(dot(nCorneaIbl, V_live), 0.05, 1.0));
+      let openGateIbl = smoothstep(0.20, 0.55, r.headState.w) * (1.0 - lidOcc * 0.75);
+      specLin += envEye * fEye * irisMask * openGateIbl * 0.52 * fxEye;
+    }
+
     // Shader 1: Jewelry (Sapphire/Gem Refraction & Dispersion + Antique Brushed Gold Aniso GGX + Pearlescent Nacre)
     if (fxJewel > 0.01) {
+      var gemPhysPeak = 0.0;
+      var goldPhysPeak = 0.0;
       if (wGem > 0.01) {
         let gK = evalGemLight(baseLin, N_sharp, N_facet, V_live, L_key, r.keyCol.rgb, keyAtt, selfShad);
         specLin += gK.addLin * wGem;
+        gemPhysPeak = max(gemPhysPeak, max(gK.addLin.r, max(gK.addLin.g, gK.addLin.b)));
         if (fxBloom > 0.01) { bloomEmit += gK.bloomLin * wGem; }
         if (lanActive) {
           let gL = evalGemLight(baseLin, N_sharp, N_facet, V_live, Ll_save, r.lanternCol.rgb, lAtt_save, lShad_save);
           specLin += gL.addLin * wGem;
+          gemPhysPeak = max(gemPhysPeak, max(gL.addLin.r, max(gL.addLin.g, gL.addLin.b)));
           if (fxBloom > 0.01) { bloomEmit += gL.bloomLin * wGem; }
         }
       }
       if (wGold > 0.01) {
         let mK = evalGoldLight(baseLin, N_sharp, T_surf, B_surf, V_live, L_key, r.keyCol.rgb, keyAtt, selfShad, r.matCfg.x);
         specLin += mK.addLin * wGold;
+        goldPhysPeak = max(goldPhysPeak, max(mK.addLin.r, max(mK.addLin.g, mK.addLin.b)));
         if (fxBloom > 0.01) { bloomEmit += mK.bloomLin * wGold; }
         if (lanActive) {
           let mL = evalGoldLight(baseLin, N_sharp, T_surf, B_surf, V_live, Ll_save, r.lanternCol.rgb, lAtt_save, lShad_save, r.matCfg.x);
           specLin += mL.addLin * wGold;
+          goldPhysPeak = max(goldPhysPeak, max(mL.addLin.r, max(mL.addLin.g, mL.addLin.b)));
           if (fxBloom > 0.01) { bloomEmit += mL.bloomLin * wGold; }
         }
       }
@@ -1201,41 +1423,42 @@ fn computePost(uv: vec2f) -> PostResult {
       }
       let anyJewel = max(wGem, max(wGold, wPearl));
       if (anyJewel > 0.05) {
-        let pieceCell = floor(uv * vec2f(aspect, 1.0) * 14.0);
+        let pieceCell = floor(uv * vec2f(aspect, 1.0) * 16.0);
         let pHash = vHash(pieceCell);
-        let pFreq = 1.30 + 0.55 * vHash(pieceCell + vec2f(7.1, 3.3));
+        let pFreq = 1.35 + 0.55 * vHash(pieceCell + vec2f(7.1, 3.3));
         let angDrive = r.headState.x * 8.5 + r.headState.y * 5.5 + r.headState.z * 10.0 + r.lanternPos.x * 7.2 + r.lanternPos.y * 4.8;
-        let idleWave = pow(max(0.0, sin(tSec * pFreq + pHash * 6.283 + angDrive * 0.55)), 14.0);
-        let moveGate = smoothstep(0.025, 0.22, abs(r.headState.x) + abs(r.headState.y) + abs(r.headState.z) + r.lanternPos.w * 0.6);
-        let moveWave = pow(max(0.0, cos(angDrive * 1.45 + pHash * 6.283)), 18.0) * moveGate;
-        let pulse = clamp(idleWave * 0.95 + moveWave * 1.25, 0.0, 1.50);
-        let litAtt = clamp(keyAtt + lAtt_save * 0.9, 0.35, 1.65);
+        let breatheG = 0.42 + 0.58 * pow(0.5 + 0.5 * sin(tSec * pFreq + pHash * 6.283 + angDrive * 0.72), 4.0);
+        let moveGate = smoothstep(0.02, 0.20, abs(r.headState.x) + abs(r.headState.y) + abs(r.headState.z) + r.lanternPos.w * 0.6);
+        let moveBurst = pow(0.5 + 0.5 * cos(angDrive * 1.55 + pHash * 6.283), 8.0) * moveGate * 0.95;
+        let litAtt = clamp(keyAtt + lAtt_save * 0.9, 0.42, 1.75);
         if (wGem > 0.05) {
-          let gemSpot = smoothstep(0.46, 0.84, cMax) * smoothstep(0.24, 0.56, sat);
-          let gSpark = pulse * gemSpot * wGem * litAtt;
-          let gCol = mix(vec3f(0.72, 0.90, 1.30), vec3f(1.0, 0.99, 0.96), 0.45);
-          specLin += gCol * gSpark * 1.95;
-          bloomEmit += gCol * gSpark * 0.95;
-          starEmit += gSpark * 3.8;
+          let gemPin = smoothstep(0.76, 0.96, cMax) * smoothstep(0.08, 0.44, sat);
+          let physPin = smoothstep(0.62, 1.65, gemPhysPeak) * smoothstep(0.68, 0.92, cMax);
+          let gSpark = max(gemPin * (breatheG + moveBurst), physPin * (0.68 + 0.55 * breatheG)) * wGem * litAtt;
+          let gCol = mix(vec3f(0.65, 0.88, 1.48), vec3f(1.0, 0.99, 0.97), 0.45);
+          specLin += gCol * gSpark * smoothstep(0.84, 0.97, cMax) * 0.42;
+          bloomEmit += gCol * gSpark * 0.30;
+          starEmit += gSpark * 4.2;
         }
         if (wGold > 0.12) {
           let gHash2 = vHash(pieceCell + vec2f(13.7, 5.9));
-          let pulseG = clamp(pow(max(0.0, sin(tSec * (1.15 + 0.45 * gHash2) + gHash2 * 6.283 + angDrive * 0.50)), 22.0) * 0.82 + moveWave * 1.05, 0.0, 1.25);
-          let goldSpot = smoothstep(0.66, 0.92, luma) * smoothstep(0.18, 0.44, sat);
-          let mSpark = pulseG * goldSpot * wGold * litAtt;
-          let mCol = vec3f(1.20, 1.00, 0.66);
-          specLin += mCol * mSpark * 1.35;
-          bloomEmit += mCol * mSpark * 0.65;
-          starEmit += mSpark * 2.15;
+          let breatheM = 0.28 + 0.72 * pow(0.5 + 0.5 * sin(tSec * (1.20 + 0.45 * gHash2) + gHash2 * 6.283 + angDrive * 0.58), 5.0);
+          let goldApex = smoothstep(0.80, 0.97, luma) * smoothstep(0.14, 0.42, sat);
+          let goldBoost = smoothstep(0.75, 1.95, goldPhysPeak) * smoothstep(0.74, 0.94, luma);
+          let mSpark = max(goldApex * (breatheM + moveBurst * 0.85), goldBoost * 0.78) * wGold * litAtt;
+          let mCol = vec3f(1.30, 1.04, 0.58);
+          specLin += mCol * mSpark * 0.65;
+          bloomEmit += mCol * mSpark * 0.32;
+          starEmit += mSpark * 3.2;
         }
         if (wPearl > 0.15) {
           let pHash2 = vHash(pieceCell + vec2f(3.7, 19.1));
-          let pulseP = clamp(pow(max(0.0, sin(tSec * (1.05 + 0.40 * pHash2) + pHash2 * 6.283 + angDrive * 0.42)), 24.0) * 0.65 + moveWave * 0.72, 0.0, 0.95);
-          let pearlSpot = smoothstep(0.84, 0.97, luma);
-          let pSpark = pulseP * pearlSpot * wPearl * litAtt;
-          let pCol = vec3f(1.04, 1.02, 1.06);
-          specLin += pCol * pSpark * 0.68;
-          starEmit += pSpark * 0.95;
+          let breatheP = 0.22 + 0.78 * pow(0.5 + 0.5 * sin(tSec * (1.05 + 0.40 * pHash2) + pHash2 * 6.283 + angDrive * 0.45), 6.0);
+          let pearlApex = smoothstep(0.90, 0.985, luma);
+          let pSpark = pearlApex * breatheP * wPearl * litAtt;
+          let pCol = vec3f(1.04, 1.02, 1.08);
+          specLin += pCol * pSpark * 0.45;
+          starEmit += pSpark * 1.45;
         }
       }
     } else if (metalMask > 0.01) {
@@ -1244,31 +1467,33 @@ fn computePost(uv: vec2f) -> PostResult {
     }
 
     if (fxHairAniso > 0.01 && hairMask > 0.02 && hasMaps) {
-      let strandFreq = 165.0 / clamp(zoomScale, 0.7, 3.2);
+      let strandFreq = 46.0 / clamp(zoomScale, 0.7, 3.2);
       let strandCoord = dot(uv * vec2f(aspect, 1.0), B_surf.xy) * strandFreq;
-      let strandN = vNoise(vec2f(strandCoord, dot(uv * vec2f(aspect, 1.0), T_surf.xy) * (strandFreq * 0.14))) - 0.5;
-      let shiftBase = (luma - 0.22) * 0.26 + strandN * 0.20 + (flowCurv - 0.5) * 0.14;
-      let T1 = normalize(T_surf + N_use * (-0.10 + shiftBase * 0.78));
-      let T2 = normalize(T_surf + N_use * (0.17 + shiftBase * 0.96));
+      let strandN = vNoise(vec2f(strandCoord, dot(uv * vec2f(aspect, 1.0), T_surf.xy) * (strandFreq * 0.18))) - 0.5;
+      let shiftBase = (luma - 0.20) * 0.22 + strandN * 0.12 + (flowCurv - 0.5) * 0.16;
+      let T1 = normalize(T_surf + N_use * (-0.08 + shiftBase * 0.72));
+      let T2 = normalize(T_surf + N_use * (0.16 + shiftBase * 0.92));
       let Hk = normalize(L_key + V_live);
-      let kk1K = kajiyaKay(T1, Hk, 58.0);
-      let kk2K = kajiyaKay(T2, Hk, 13.0);
-      let hairHiProtect = 1.0 - smoothstep(0.62, 0.90, luma) * 0.55;
-      let hairVisK = smoothstep(-0.16, 0.42, ndotl) * mix(0.32, 1.0, selfShad) * keyAtt * hairMask * solidAlpha * r.matCfg.y * fxHairAniso * hairHiProtect;
-      let hairPrimaryCol = mix(r.keyCol.rgb, vec3f(1.0, 0.96, 0.95), 0.36);
-      let hairSecCol = pow(max(baseLin, vec3f(0.045, 0.032, 0.062)), vec3f(0.68)) * vec3f(1.24, 0.92, 1.42) * mix(vec3f(1.0), r.keyCol.rgb, 0.65);
-      let hairLobeK = (hairPrimaryCol * kk1K * 0.58 + hairSecCol * kk2K * 0.46) * hairVisK;
+      let kk1K = kajiyaKay(T1, Hk, 108.0);
+      let kk2K = kajiyaKay(T2, Hk, 22.0);
+      let scalpGuard = 1.0 - smoothstep(0.36, 0.62, luma);
+      let hairVisK = smoothstep(-0.14, 0.44, ndotl) * mix(0.28, 1.0, selfShad) * keyAtt * hairMask * solidAlpha * r.matCfg.y * fxHairAniso * scalpGuard;
+      let hairPrimaryCol = mix(r.keyCol.rgb, vec3f(1.0, 0.95, 0.90), 0.22);
+      let hairSecCol = pow(max(baseLin, vec3f(0.04, 0.025, 0.065)), vec3f(0.62)) * vec3f(1.38, 0.94, 1.62) * mix(vec3f(0.95), r.keyCol.rgb, 0.58);
+      let R_hair = reflect(-V_live, N_use);
+      let hairIbl = sampleEnvIBL(R_hair, 0.34, bgMode, L_key, r.keyCol.rgb, rimColor) * pow(1.0 - clamp(dot(N_use, V_live), 0.0, 1.0), 2.4) * 0.22 * hairSecCol;
+      let hairLobeK = (hairPrimaryCol * kk1K * 0.48 + hairSecCol * kk2K * 0.58) * hairVisK + hairIbl * hairMask * solidAlpha * scalpGuard * fxHairAniso;
       specLin += hairLobeK;
       if (fxBloom > 0.01) {
-        bloomEmit += max(hairPrimaryCol * kk1K * 0.58 * hairVisK - vec3f(0.62), vec3f(0.0)) * 0.30;
+        bloomEmit += max(hairPrimaryCol * kk1K * 0.48 * hairVisK - vec3f(0.66), vec3f(0.0)) * 0.24;
       }
       if (lanActive) {
         let Hl = normalize(Ll_save + V_live);
-        let kk1L = kajiyaKay(T1, Hl, 62.0);
-        let kk2L = kajiyaKay(T2, Hl, 14.0);
-        let hairVisL = smoothstep(-0.18, 0.42, dot(N_use, Ll_save)) * mix(0.32, 1.0, lShad_save) * lAtt_save * hairMask * solidAlpha * r.matCfg.y * fxHairAniso * hairHiProtect;
-        let hairLobeL = (mix(r.lanternCol.rgb, vec3f(1.0, 0.94, 0.86), 0.30) * kk1L * 0.62 +
-                         pow(max(baseLin, vec3f(0.045, 0.032, 0.062)), vec3f(0.68)) * vec3f(1.28, 0.92, 1.24) * r.lanternCol.rgb * kk2L * 0.46) * hairVisL;
+        let kk1L = kajiyaKay(T1, Hl, 112.0);
+        let kk2L = kajiyaKay(T2, Hl, 24.0);
+        let hairVisL = smoothstep(-0.16, 0.44, dot(N_use, Ll_save)) * mix(0.28, 1.0, lShad_save) * lAtt_save * hairMask * solidAlpha * r.matCfg.y * fxHairAniso * scalpGuard;
+        let hairLobeL = (mix(r.lanternCol.rgb, vec3f(1.0, 0.94, 0.86), 0.22) * kk1L * 0.54 +
+                         pow(max(baseLin, vec3f(0.04, 0.025, 0.065)), vec3f(0.62)) * vec3f(1.42, 0.94, 1.48) * r.lanternCol.rgb * kk2L * 0.56) * hairVisL;
         specLin += hairLobeL;
       }
     }
@@ -1284,25 +1509,46 @@ fn computePost(uv: vec2f) -> PostResult {
     }
 
     if (fxImpasto > 0.01) {
+      let ndvCloth = clamp(dot(N_use, V_live), 0.04, 1.0);
       if (knitCloth > 0.05) {
-        let fuzz = pow(1.0 - clamp(N_use.z, 0.0, 1.0), 1.90) * smoothstep(-0.28, 0.62, ndotl) * mix(0.38, 1.0, selfShad) * keyAtt;
-        let woolCol = mix(baseLin * 1.24, r.keyCol.rgb * baseLin * 1.45, 0.45);
-        litLin += woolCol * fuzz * knitCloth * 0.24 * fxImpasto * lineProtect;
+        let H_k = normalize(L_key + V_live);
+        let charlieK = evalCharlieSheen(0.76, max(dot(N_use, H_k), 0.0));
+        let grazeWool = pow(1.0 - ndvCloth, 2.2) * (0.45 + 0.55 * charlieK);
+        let lightGateK = smoothstep(-0.26, 0.58, ndotl) * mix(0.36, 1.0, selfShad) * keyAtt;
+        let isDarkTwill = 1.0 - smoothstep(0.18, 0.40, luma);
+        let woolTint = mix(mix(baseLin * 1.32, r.keyCol.rgb * baseLin * 1.48, 0.45), baseLin * vec3f(1.25, 1.32, 1.55) + vec3f(0.02, 0.025, 0.045), isDarkTwill);
+        litLin += woolTint * grazeWool * lightGateK * knitCloth * mix(0.42, 0.24, isDarkTwill) * fxImpasto * lineProtect;
         if (lanActive) {
-          let fuzzL = pow(1.0 - clamp(N_use.z, 0.0, 1.0), 1.90) * smoothstep(-0.28, 0.62, dot(N_use, Ll_save)) * mix(0.38, 1.0, lShad_save) * lAtt_save;
-          litLin += baseLin * r.lanternCol.rgb * fuzzL * knitCloth * 0.22 * fxImpasto * lineProtect;
+          let H_l = normalize(Ll_save + V_live);
+          let charlieL = evalCharlieSheen(0.76, max(dot(N_use, H_l), 0.0));
+          let grazeL = pow(1.0 - ndvCloth, 2.2) * (0.45 + 0.55 * charlieL) * smoothstep(-0.26, 0.58, dot(N_use, Ll_save)) * mix(0.36, 1.0, lShad_save) * lAtt_save;
+          litLin += woolTint * r.lanternCol.rgb * grazeL * knitCloth * 0.34 * fxImpasto * lineProtect;
         }
       }
       if (silkCloth > 0.05) {
         let silkT = normalize(vec3f(-N_use.y, N_use.x + 0.001, 0.0));
         let silkB = normalize(cross(N_use, silkT));
-        let silkSpec = ggxAniso(N_use, V_live, L_key, silkT, silkB, 0.22, 0.48) * smoothstep(-0.08, 0.50, ndotl) * mix(0.38, 1.0, selfShad) * keyAtt;
-        let silkRim = pow(1.0 - clamp(N_use.z, 0.0, 1.0), 2.2) * smoothstep(-0.15, 0.55, ndotl) * keyAtt * 0.28;
-        specLin += mix(baseLin, r.keyCol.rgb, 0.38) * (silkSpec * 0.32 + silkRim) * silkCloth * fxImpasto;
+        let silkSpec = ggxAniso(N_use, V_live, L_key, silkT, silkB, 0.16, 0.42) * smoothstep(-0.08, 0.52, ndotl) * mix(0.36, 1.0, selfShad) * keyAtt;
+        let silkIrid = mix(vec3f(1.0, 0.97, 0.94), evalIridescence(ndvCloth, 520.0), 0.22);
+        let silkFres = schlickFresnel(vec3f(0.045), ndvCloth);
+        let R_silk = reflect(-V_live, N_use);
+        let envSilk = sampleEnvIBL(R_silk, 0.28, bgMode, L_key, r.keyCol.rgb, rimColor);
+        let silkRim = pow(1.0 - ndvCloth, 2.0) * smoothstep(-0.12, 0.55, ndotl) * keyAtt * 0.42;
+        specLin += (mix(baseLin, r.keyCol.rgb, 0.42) * (silkSpec * 0.56 + silkRim) + envSilk * silkFres * 0.36) * silkIrid * silkCloth * fxImpasto;
         if (lanActive) {
-          let silkSpecL = ggxAniso(N_use, V_live, Ll_save, silkT, silkB, 0.22, 0.48) * smoothstep(-0.08, 0.50, dot(N_use, Ll_save)) * mix(0.38, 1.0, lShad_save) * lAtt_save;
-          specLin += mix(baseLin, r.lanternCol.rgb, 0.38) * silkSpecL * 0.32 * silkCloth * fxImpasto;
+          let silkSpecL = ggxAniso(N_use, V_live, Ll_save, silkT, silkB, 0.16, 0.42) * smoothstep(-0.08, 0.52, dot(N_use, Ll_save)) * mix(0.36, 1.0, lShad_save) * lAtt_save;
+          specLin += mix(baseLin, r.lanternCol.rgb, 0.42) * silkSpecL * 0.52 * silkIrid * silkCloth * fxImpasto;
         }
+      }
+    }
+
+    if (styleOil > 0.01 && oilProtect > 0.02) {
+      let varnishK = ggxIso(N_use, V_live, L_key, 0.26) * smoothstep(-0.08, 0.55, ndotl) * mix(0.4, 1.0, selfShad) * keyAtt;
+      let varnishG = r.styleCfg.w * styleOil * oilProtect * mix(0.24, 0.09, faceLayer);
+      specLin += mix(vec3f(1.0, 0.96, 0.90), r.keyCol.rgb, 0.55) * varnishK * varnishG;
+      if (lanActive) {
+        let varnishL = ggxIso(N_use, V_live, Ll_save, 0.26) * smoothstep(-0.08, 0.55, dot(N_use, Ll_save)) * lAtt_save;
+        specLin += r.lanternCol.rgb * varnishL * varnishG * 1.15;
       }
     }
 
@@ -1366,6 +1612,7 @@ fn fs_post_hdr(in: POut) -> PostResult {
 const BLOOM_WGSL = `
 struct BloomUniforms {
   texel: vec4f, // xy=invSrcSize, z=offset, w=gain
+  extra: vec4f, // x=zoomScale, y=timeSec, z=0, w=0
 };
 
 @group(0) @binding(0) var<uniform> b: BloomUniforms;
@@ -1420,33 +1667,45 @@ fn fs_kawase_up(in: VOut) -> @location(0) vec4f {
 @fragment
 fn fs_composite(in: VOut) -> @location(0) vec4f {
   let base = textureSampleLevel(uSrc, bSampler, in.uv, 0.0);
-  var bloom = textureSampleLevel(uAdd, bSampler, in.uv, 0.0).rgb * b.texel.w;
+  var bloom = textureSampleLevel(uAdd, bSampler, in.uv, 0.0).rgb * (b.texel.w * 0.82);
   if (b.texel.w > 0.01) {
-    let dA = vec2f(0.951, 0.309) * b.texel.xy;
-    let dB = vec2f(-0.309, 0.951) * b.texel.xy;
-    let radii = array<f32, 8>(1.0, 2.4, 4.4, 7.2, 10.8, 15.2, 20.5, 27.0);
-    let swts  = array<f32, 8>(0.50, 0.38, 0.28, 0.20, 0.14, 0.095, 0.055, 0.030);
+    let zStar = sqrt(clamp(b.extra.x, 0.65, 3.6));
+    let ang = 0.33 + 0.045 * sin(b.extra.y * 0.85);
+    let ca = cos(ang); let sa = sin(ang);
+    let dA = vec2f(ca, sa) * b.texel.xy * zStar;
+    let dB = vec2f(-sa, ca) * b.texel.xy * zStar;
+    let radii = array<f32, 16>(1.4, 3.0, 4.8, 6.6, 8.6, 10.6, 12.8, 15.0, 17.4, 19.8, 22.4, 25.0, 27.8, 30.8, 34.0, 37.4);
     var star = vec3f(0.0);
     let s0 = textureSampleLevel(uSpark, bSampler, in.uv, 0.0);
-    if (s0.a > 0.05) {
-      let sc0 = max(s0.rgb, vec3f(0.88, 0.94, 1.0));
-      star += (sc0 / max(max(sc0.r, max(sc0.g, sc0.b)), 0.4)) * s0.a * 0.62;
+    let p0 = smoothstep(0.35, 1.30, s0.a);
+    if (p0 > 0.01) {
+      let sc0 = max(s0.rgb, vec3f(0.92, 0.96, 1.0));
+      star += (sc0 / max(max(sc0.r, max(sc0.g, sc0.b)), 0.4)) * p0 * 0.65;
     }
-    for (var i: i32 = 0; i < 8; i = i + 1) {
+    for (var i: i32 = 0; i < 16; i = i + 1) {
       let rr = radii[i];
-      let w = swts[i];
-      let tint = mix(vec3f(1.0, 0.99, 0.97), vec3f(0.82, 0.94, 1.16), f32(i) / 7.0);
+      let fi = f32(i) / 15.0;
+      let w = 0.34 * pow(1.0 - fi * 0.92, 2.35);
+      let specDisp = vec3f(
+        1.0 + 0.36 * cos(fi * 4.8),
+        1.0 + 0.14 * cos(fi * 4.8 - 2.0),
+        1.0 + 0.40 * cos(fi * 4.8 - 3.7),
+      );
       let a1 = textureSampleLevel(uSpark, bSampler, clamp(in.uv + dA * rr, vec2f(0.0), vec2f(1.0)), 0.0);
       let a2 = textureSampleLevel(uSpark, bSampler, clamp(in.uv - dA * rr, vec2f(0.0), vec2f(1.0)), 0.0);
       let b1 = textureSampleLevel(uSpark, bSampler, clamp(in.uv + dB * rr, vec2f(0.0), vec2f(1.0)), 0.0);
       let b2 = textureSampleLevel(uSpark, bSampler, clamp(in.uv - dB * rr, vec2f(0.0), vec2f(1.0)), 0.0);
-      let cA1 = mix(vec3f(1.0, 0.99, 0.96), a1.rgb / max(max(a1.r, max(a1.g, a1.b)), 0.35), 0.50) * a1.a;
-      let cA2 = mix(vec3f(1.0, 0.99, 0.96), a2.rgb / max(max(a2.r, max(a2.g, a2.b)), 0.35), 0.50) * a2.a;
-      let cB1 = mix(vec3f(1.0, 0.99, 0.96), b1.rgb / max(max(b1.r, max(b1.g, b1.b)), 0.35), 0.50) * b1.a;
-      let cB2 = mix(vec3f(1.0, 0.99, 0.96), b2.rgb / max(max(b2.r, max(b2.g, b2.b)), 0.35), 0.50) * b2.a;
-      star += (cA1 + cA2 + cB1 + cB2) * tint * w;
+      let pa1 = smoothstep(0.55, 1.55, a1.a);
+      let pa2 = smoothstep(0.55, 1.55, a2.a);
+      let pb1 = smoothstep(0.55, 1.55, b1.a);
+      let pb2 = smoothstep(0.55, 1.55, b2.a);
+      let cA1 = mix(vec3f(1.0, 0.99, 0.96), a1.rgb / max(max(a1.r, max(a1.g, a1.b)), 0.35), 0.56) * pa1;
+      let cA2 = mix(vec3f(1.0, 0.99, 0.96), a2.rgb / max(max(a2.r, max(a2.g, a2.b)), 0.35), 0.56) * pa2;
+      let cB1 = mix(vec3f(1.0, 0.99, 0.96), b1.rgb / max(max(b1.r, max(b1.g, b1.b)), 0.35), 0.56) * pb1;
+      let cB2 = mix(vec3f(1.0, 0.99, 0.96), b2.rgb / max(max(b2.r, max(b2.g, b2.b)), 0.35), 0.56) * pb2;
+      star += (cA1 + cA2 + cB1 + cB2) * specDisp * w;
     }
-    bloom += star * 0.38 * min(1.0, b.texel.w / 0.45);
+    bloom += star * 0.54 * min(1.0, b.texel.w / 0.42);
   }
   let bMax = max(bloom.r, max(bloom.g, bloom.b));
   if (bMax <= 0.0005) {
@@ -1730,7 +1989,7 @@ export async function createWebGPURenderer(canvas) {
 
   const relightLayout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 240 } },
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 256 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -1762,14 +2021,14 @@ export async function createWebGPURenderer(canvas) {
     primitive: { topology: 'triangle-list' },
   });
   const relightUniformBuf = device.createBuffer({
-    size: 240,
+    size: 256,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const relightUniformData = new Float32Array(60);
+  const relightUniformData = new Float32Array(64);
 
   const bloomLayout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 16 } },
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 32 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -2011,7 +2270,7 @@ export async function createWebGPURenderer(canvas) {
     return device.createBindGroup({
       layout: bloomLayout,
       entries: [
-        { binding: 0, resource: { buffer: bloomUniformBuf, offset: 0, size: 16 } },
+        { binding: 0, resource: { buffer: bloomUniformBuf, offset: 0, size: 32 } },
         { binding: 1, resource: mipSampler },
         { binding: 2, resource: srcView },
         { binding: 3, resource: addView },
@@ -2658,12 +2917,16 @@ export async function createWebGPURenderer(canvas) {
     activePipe = null;
   }
 
-  function writeBloomSlot(slot, invW, invH, offsetOrBg, gain) {
+  function writeBloomSlot(slot, invW, invH, offsetOrBg, gain, extraX = 1, extraY = 0) {
     const o = slot * (UNIFORM_STRIDE / 4);
     bloomUniformStage[o] = invW;
     bloomUniformStage[o + 1] = invH;
     bloomUniformStage[o + 2] = offsetOrBg;
     bloomUniformStage[o + 3] = gain;
+    bloomUniformStage[o + 4] = extraX;
+    bloomUniformStage[o + 5] = extraY;
+    bloomUniformStage[o + 6] = 0;
+    bloomUniformStage[o + 7] = 0;
   }
 
   function endFrame(relightCfg = null) {
@@ -2726,7 +2989,9 @@ export async function createWebGPURenderer(canvas) {
       const moodId = bgM === 2 ? 2 : (bgM === 3 ? 3 : 1);
       const zoomScale = relightCfg.zoomScale || 1;
       u[56] = lanVx; u[57] = lanVy; u[58] = dtSec; u[59] = zoomScale;
-      device.queue.writeBuffer(relightUniformBuf, 0, u, 0, 60);
+      const styleOil = mfx ? (mfx.styleOil ?? 0) : 0;
+      u[60] = styleOil; u[61] = 1.0; u[62] = 1.0; u[63] = 1.0;
+      device.queue.writeBuffer(relightUniformBuf, 0, u, 0, 64);
 
       const useParticles = particlesGain > 0.01 && bgM > 0.5;
       if (useParticles) {
@@ -2763,7 +3028,7 @@ export async function createWebGPURenderer(canvas) {
         writeBloomSlot(2, 1 / bd.w2, 1 / bd.h2, 1.25, 1.0);
         writeBloomSlot(3, 1 / bd.w3, 1 / bd.h3, 1.0, 0.72);
         writeBloomSlot(4, 1 / bd.w2, 1 / bd.h2, 1.0, 0.62);
-        writeBloomSlot(5, 1 / bd.w0, 1 / bd.h0, bgM > 0.5 ? 1.0 : 0.0, 0.56 * bloomGain);
+        writeBloomSlot(5, 1 / bd.w0, 1 / bd.h0, bgM > 0.5 ? 1.0 : 0.0, 0.52 * bloomGain, zoomScale, relightCfg.timeSec || 0);
         device.queue.writeBuffer(bloomUniformBuf, 0, bloomUniformStage);
 
         const runBloomPass = (view, pipe, bg, slot) => {

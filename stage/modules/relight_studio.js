@@ -42,38 +42,38 @@ const MOODS = {
   },
   candle: {
     bgMode: 'darkWarm',
-    skyAmb: [0.055, 0.052, 0.088],
-    gndAmb: [0.095, 0.050, 0.038],
+    skyAmb: [0.068, 0.062, 0.098],
+    gndAmb: [0.105, 0.060, 0.046],
     aoStrength: 0.70,
-    sssStrength: 0.90,
+    sssStrength: 0.84,
     keyDir: [0.28, 0.36, 1.02],
-    keyCol: [1.38, 0.78, 0.34],
-    keyWrap: 0.16,
-    selfShadowStrength: 0.72,
+    keyCol: [1.34, 0.88, 0.48],
+    keyWrap: 0.14,
+    selfShadowStrength: 0.74,
     rimDir: [0.72, 0.55, -0.45],
-    rimStrength: 0.14,
-    rimCol: [0.58, 0.66, 0.82],
-    rimPower: 3.0,
+    rimStrength: 0.22,
+    rimCol: [0.64, 0.72, 0.90],
+    rimPower: 2.8,
     rayStrength: 0.0,
     rayShadow: 0.0,
     metalGain: 1.55,
     hairGain: 0.55,
     bgExposure: 0.72,
-    lanternColor: [1.46, 0.74, 0.26],
+    lanternColor: [1.44, 0.86, 0.40],
     flicker: 1.0,
   },
   moon: {
     bgMode: 'darkCool',
-    skyAmb: [0.11, 0.132, 0.215],
-    gndAmb: [0.085, 0.088, 0.140],
-    aoStrength: 0.60,
-    sssStrength: 0.78,
+    skyAmb: [0.125, 0.142, 0.220],
+    gndAmb: [0.100, 0.098, 0.145],
+    aoStrength: 0.62,
+    sssStrength: 0.82,
     keyDir: [0.76, 0.44, 0.48],
-    keyCol: [0.84, 0.87, 0.94],
-    keyWrap: 0.30,
-    selfShadowStrength: 0.62,
+    keyCol: [0.88, 0.89, 0.94],
+    keyWrap: 0.24,
+    selfShadowStrength: 0.64,
     rimDir: [0.68, 0.72, -0.52],
-    rimStrength: 0.74,
+    rimStrength: 0.76,
     rimCol: [0.80, 0.89, 1.0],
     rimPower: 2.5,
     rayStrength: 0.92,
@@ -81,7 +81,7 @@ const MOODS = {
     metalGain: 1.40,
     hairGain: 0.55,
     bgExposure: 0.72,
-    lanternColor: [1.18, 0.72, 0.32],
+    lanternColor: [1.24, 0.80, 0.40],
     flicker: 0.0,
   },
 };
@@ -175,6 +175,13 @@ export function mountRelightStudio(opts) {
     return Number.isFinite(v) ? Math.max(0, Math.min(2, v)) : defVal;
   };
   const matfxDefault = initQs.get('matfx') === '0' ? false : true;
+  const parseStyleOil = () => {
+    if (initQs.has('styleOil')) {
+      const v = Number(initQs.get('styleOil'));
+      return Number.isFinite(v) ? Math.max(0, Math.min(1.5, v)) : 0;
+    }
+    return initQs.get('style') === 'oil' ? 1.0 : 0.0;
+  };
   const matfxState = {
     enabled: matfxDefault,
     jewel: parseFxNum('matfxJewel', 1),
@@ -184,6 +191,7 @@ export function mountRelightStudio(opts) {
     impasto: parseFxNum('matfxImpasto', 1),
     bloom: parseFxNum('matfxBloom', 1),
     particles: initQs.has('particles') ? parseFxNum('particles', 1) : (matfxDefault ? 1 : 0),
+    styleOil: parseStyleOil(),
   };
   let lanternOn = false;
   let ptrX = 0.5, ptrY = 0.45;
@@ -501,13 +509,21 @@ export function mountRelightStudio(opts) {
         matfxState.particles = matfxState.enabled ? 1 : 0;
       } else if (val && typeof val === 'object') {
         if (typeof val.enabled === 'boolean') matfxState.enabled = val.enabled;
-        for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles']) {
+        for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles', 'styleOil']) {
           if (typeof val[k] === 'number' || typeof val[k] === 'boolean') {
             matfxState[k] = Number(val[k]);
           }
         }
       }
     },
+    setStyle: (mode) => {
+      if (typeof mode === 'number') {
+        matfxState.styleOil = Math.max(0, Math.min(1.5, mode));
+      } else {
+        matfxState.styleOil = mode === 'oil' ? 1.0 : 0.0;
+      }
+    },
+    getStyle: () => (matfxState.styleOil > 0.01 ? 'oil' : 'off'),
     getMatFx: () => Object.assign({}, matfxState),
     resetParticles: () => {
       const p = getPlayer();
