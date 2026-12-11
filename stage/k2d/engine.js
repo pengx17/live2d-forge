@@ -176,6 +176,12 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   const tune = Object.assign({}, TUNE_DEF, model.tune || {});
+  if (!model.headMorph && !q.has('fullHead')) {
+    tune.yawMax = Math.min(tune.yawMax, 14);
+    tune.upMax = Math.min(tune.upMax, 9);
+    tune.downMax = Math.min(tune.downMax, 13);
+    tune.rollMax = Math.min(tune.rollMax, 10);
+  }
   if (q.has('inertia')) tune.inertia = +q.get('inertia');
   if (q.has('swayGain')) tune.sway = +q.get('swayGain');
   const eyeTune = Object.assign({}, EYE_TUNE_DEF, model.eyeTune || {});
@@ -321,8 +327,14 @@ export async function createK2DEngine(canvas, opts = {}) {
     const y0 = (c.U[0] + c.L[0]) / 2, y1 = (c.U[n - 1] + c.L[n - 1]) / 2;
     const bc = byName[key === 'R' ? '閉じ目R' : '閉じ目L'];
     const bs = byName[key === 'R' ? '笑い目R' : '笑い目L'];
+    const paintedLid = !!(bc && c.paintedLid && Array.isArray(c.C) && c.C.length === n);
     const closedY = (u, smile) => {
       const base = lerp(y0, y1, (u + 1) / 2), arch = 1 - u * u;
+      if (paintedLid) {
+        const idx = clamp(Math.round((u + 1) * 0.5 * (n - 1)), 0, n - 1);
+        const yc = c.C[idx];
+        return lerp(yc, yc - H * 0.16 * arch, smile);
+      }
       if (bc) {
         const yc = bc.y + bc.h * (0.36 + 0.3 * arch);
         const ys = bs ? bs.y + bs.h * (0.95 - 0.8 * arch) : base + H * (0.28 - 0.26 * arch);
@@ -353,6 +365,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     };
     e.H = H;
     e.hasClosed = !!bc;
+    e.paintedLid = paintedLid;
     e.hasSmile = !!bs;
     e.hasFrames = e.hasClosed && [2, 3, 4].every((k) => !!byName['目コマ' + k + key]);
     e.hasNarrow = e.hasFrames && !!byName['目コマ6' + key];
@@ -408,6 +421,8 @@ export async function createK2DEngine(canvas, opts = {}) {
         e.nw = e.hasNarrow ? clamp(ex.eyeNarrow || 0, 0, 1) * sstep(0.4, 0.6, o) : 0;
         if (e.nw > 0) { const r = 1 - sstep(0.5, 1, e.nw); for (let i = 0; i < W.length; i++) W[i] *= r; }
         e.ob = W[0]; e.cb = W[K.length - 1];
+      } else if (e.paintedLid) {
+        e.ob = sstep(0.02, 0.16, open);
       } else {
         e.ob = 1 - e.cb;
       }
@@ -427,8 +442,26 @@ export async function createK2DEngine(canvas, opts = {}) {
     e.lidDy = (x, y) => {
       const i = clamp(Math.round(x - e.xa), 0, n - 1);
       const Uy = e.U[i], Ly = e.L[i];
+      if (e.paintedLid) {
+        const t = sstep(0, 1, (y - Uy) / Math.max(Ly - Uy, 24 * S));
+        return (e.Lt[i] - Ly) * t;
+      }
       const t = e.ke ? clamp((y - Uy) / Math.max(Ly - Uy, 1), 0, 1) : sstep(0, 1, (y - Uy) / Math.max(Ly - Uy, 24 * S));
       return lerp(e.Ut[i] - Uy, e.Lt[i] - Ly, t);
+    };
+    const curTmp = [0, 0, 0];
+    e.curY = (x) => {
+      const xf = clamp(x - e.xa, 0, n - 1);
+      const j0 = Math.floor(xf), j1 = Math.min(n - 1, j0 + 1), jf = xf - j0;
+      const yO = lerp(e.U[j0], e.U[j1], jf);
+      const yC = lerp(e.Cc[j0], e.Cc[j1], jf);
+      const uCorner = Math.min(1.15, Math.abs(x - xm) / (xh * 1.08));
+      const archBell = Math.pow(Math.max(0, 1 - uCorner * uCorner * 0.72), 0.85);
+      const closeLocal = Math.min(1, Math.pow(Math.max(0, e.close), 1.0 + 0.42 * (1 - archBell)));
+      curTmp[0] = yO;
+      curTmp[1] = yC;
+      curTmp[2] = yO + (yC - yO) * closeLocal;
+      return curTmp;
     };
     return e;
   }
@@ -821,7 +854,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const foreshort = inward ? clamp(partner.group.sx / Math.max(e.group.sx, 0.5), 0.55, 1.0) : 1.0;
         const gxPx = (e.gx < 0 ? e.gx * e.gxNeg : e.gx * e.gxPos) * foreshort * hl;
         const gyPx = (e.gy < 0 ? e.gy * e.gyUp : e.gy * e.gyDown) * hl;
-        e.group.apply(px + gxPx, py + gyPx + (1 - Math.min(e.open, 1)) * 10 * S, out);
+        e.group.apply(px + gxPx, py + gyPx + (e.paintedLid ? 0 : (1 - Math.min(e.open, 1)) * 10 * S), out);
       };
       if (n.startsWith('瞳孔')) {
         p.alpha = () => 1 - Math.max(diffW['ハート'] || 0, diffW['しいたけ'] || 0, diffW['ぐるぐる'] || 0);
@@ -837,8 +870,32 @@ export async function createK2DEngine(canvas, opts = {}) {
     } else if (/^(閉じ目|笑い目)/.test(n)) {
       p.lashFree = true;
       const sm = n.startsWith('笑い目');
-      p.deform = (x, y, out) => e.group.apply(e.lashX(x), y - Math.min(e.open, 0.3) * e.H * 0.5, out);
-      p.alpha = () => e.cb * (e.hasSmile ? (sm ? e.smile : 1 - e.smile) : 1);
+      if (e.paintedLid && !sm) {
+        p.cell = Math.max(3, Math.round(4 * S));
+        const rigidBand = Math.max(5, e.H * 0.28);
+        const browSpan = Math.max(20, e.H * 0.72);
+        p.deform = (x, y, out) => {
+          const cv = e.curY(x);
+          const yO = cv[0], yC = cv[1], yCur = cv[2];
+          const yAnchor = yO - browSpan;
+          const closTop = yC - rigidBand;
+          const curTop = yCur - rigidBand;
+          let yOut;
+          if (y >= closTop) {
+            yOut = y + (yCur - yC);
+          } else if (y > yAnchor) {
+            const t = (y - yAnchor) / Math.max(1, closTop - yAnchor);
+            yOut = yAnchor + t * (curTop - yAnchor);
+          } else {
+            yOut = y;
+          }
+          e.group.apply(e.lashX(x), yOut, out);
+        };
+        p.alpha = () => sstep(0.0, 0.20, e.close);
+      } else {
+        p.deform = (x, y, out) => e.group.apply(e.lashX(x), y - Math.min(e.open, 0.3) * e.H * 0.5, out);
+        p.alpha = () => e.cb * (e.hasSmile ? (sm ? e.smile : 1 - e.smile) : 1);
+      }
     } else if (n.startsWith('上まぶた肌')) {
       p.cell = Math.max(4, Math.round(7 * S));
       const lidTop = L.y + L.h * 0.12;
@@ -849,18 +906,26 @@ export async function createK2DEngine(canvas, opts = {}) {
         const w = sstep(lidTop, uY, y);
         e.group.apply(x, y + dyMax * w, out);
       };
-      p.alpha = () => sstep(0.12, 0.34, e.close);
+      p.alpha = e.paintedLid ? () => 0 : () => sstep(0.12, 0.34, e.close);
     } else if (n.startsWith('上まつ毛')) {
       p.lashFree = true;
       p.cell = Math.max(3, Math.round(5 * S));
-      p.deform = (x, y, out) => {
-        const xf = clamp(x - e.xa, 0, e.n - 1);
-        const j0 = Math.floor(xf), j1 = Math.min(e.n - 1, j0 + 1), jf = xf - j0;
-        const yRef = lerp(e.U[j0], e.U[j1], jf);
-        const comp = y > yRef ? (1 - 0.84 * e.close) : (1 - 0.62 * e.close);
-        const yFlat = yRef + (y - yRef) * comp;
-        e.group.apply(e.lashX(x), yFlat + e.lineDy(x), out);
-      };
+      if (e.paintedLid) {
+        p.deform = (x, y, out) => {
+          const cv = e.curY(x);
+          e.group.apply(e.lashX(x), y + (cv[2] - cv[0]), out);
+        };
+        p.alpha = () => 1 - sstep(0.06, 0.24, e.close);
+      } else {
+        p.deform = (x, y, out) => {
+          const xf = clamp(x - e.xa, 0, e.n - 1);
+          const j0 = Math.floor(xf), j1 = Math.min(e.n - 1, j0 + 1), jf = xf - j0;
+          const yRef = lerp(e.U[j0], e.U[j1], jf);
+          const comp = y > yRef ? (1 - 0.84 * e.close) : (1 - 0.62 * e.close);
+          const yFlat = yRef + (y - yRef) * comp;
+          e.group.apply(e.lashX(x), yFlat + e.lineDy(x), out);
+        };
+      }
     } else if (n.startsWith('下まつ毛')) {
       p.cell = Math.max(4, Math.round(7 * S));
       p.deform = (x, y, out) => {
