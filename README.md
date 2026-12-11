@@ -4,8 +4,8 @@ General-purpose, single-binary **single-image-to-Live2D** compiler CLI (`live2d-
 
 All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD assembly, `.k2d` rigging & direct mouth morph synthesis, 28-gate pixel integrity verifier, and VLM visual critic) compiles to a single native binary in **[Pion](https://github.com/AFK-surf/pion)** with zero local Python, zero Java/PSD2Live, and zero native C dependencies.
 
-- **Interactive Workflow Explainer**: https://live2d-workflow.pages.dev
-- **Live WebGPU Stage (13 Characters)**: https://live2d-workflow.pages.dev/stage/
+- **Interactive Workflow Explainer (Celeste Flagship)**: https://live2d-workflow.pages.dev
+- **Live WebGPU Stage (4 Original Characters)**: https://live2d-workflow.pages.dev/stage/
 
 ## Pipeline Workflow
 
@@ -225,8 +225,10 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 |---|---|---|
 | **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, PSD assembly, `.k2d` builder, and 28-gate verifier |
 | **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (`--backend seethrough`, LayerDiff 3D + pseudo-depth) |
-| **NanoBanana 3 / Gemini Image** | API | GPU-free 5-map perception and single-hop multi-scale `<=6`-layer semantic decomposition (`--backend nb3`) |
-| **[Keshin2D](https://github.com/rotejin/Keshin2D)** (by `@rotejin`) | MIT | Core inspiration and architectural reference for Stage B (`stage/k2d/`): 3D head projection, multi-strand continuous hair inertia, and keyshape eyelids — rewritten in pure WebGPU WGSL and extended with automatic extreme-pose safe envelopes, brushstroke hair-flow fields, dynamic jawline ink, and anti-convergence binocular gaze |
+| **[@NatsuPP3 — Low side bun](https://x.com/natsupp3/status/2131013562487251008)** | Creative Reference | Direct animation & kinematics reference for our 4-node cascading S-wave hair physics rhythm (root-to-tip phase lag & 2× tip overshoot) and spherical 3D head-turn volume shift — implemented from scratch in Pion + WebGPU |
+| **[@jenny178888 — Nijicon 7 Showcase](https://x.com/jenny178888/status/2130894303325303219)** | Creative Reference | Benchmark reference for high-emotion micro-expressions and accessory optical micro-interactions (explored in an isolated branch, held back pending higher fidelity) |
+| **[Keshin2D](https://github.com/rotejin/Keshin2D)** (by `@rotejin`) | MIT | Core inspiration and architectural reference for Stage B (`stage/k2d/`): 3D head projection, multi-strand continuous hair inertia, and keyshape eyelids — rewritten in pure WebGPU WGSL and extended with 3-MRT PBR relighting, automatic female dual-cup bust physics, automatic extreme-pose safe envelopes, brushstroke hair-flow fields, dynamic jawline ink, and anti-convergence binocular gaze |
+| **NanoBanana 3 & Gemini 2.5 Native TTS** | API | GPU-free 5-map perception, single-hop multi-scale `<=6`-layer semantic decomposition (`--backend nb3`), PBR normal/material maps, and bilingual Celeste voice acting / Live WebSocket chat |
 | **[BiRefNet-HR](https://github.com/ZhengPeng7/BiRefNet)** (`ZhengPeng7/BiRefNet_HR-matting`) | MIT | Optional high-resolution alpha matting for non-transparent portraits (`colab/`) |
 | **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)** (`RealESRGAN_x4plus_anime_6B`) | BSD-3-Clause | 2× face-pass super-resolution prior to facial decomposition |
 | **[Marigold](https://github.com/prs-eth/Marigold)** | Apache-2.0 | Monocular depth diffusion backbone used by See-through's depth ordering pass |
@@ -236,15 +238,9 @@ Live2D Forge is an independent open-source project and is not affiliated with or
 
 ### Showcase Character & Artwork Notice
 
-Several portraits hosted on the live showcase (`live2d-workflow.pages.dev`) and shown in demo videos are based on or directly inspired by existing characters, used strictly for **non-commercial open-source technical demonstration and rigging benchmarks**:
+The public showcase (`live2d-workflow.pages.dev` and default `/stage/` tabs) displays **4 purely original characters**: **Celeste** (`oc_celeste`, flagship), **Shen Qinglan** (`guofeng_qinglan_nb3`), **Obsidian Lyra** (`obsidian_lyra`), and **Lu Chenzhou** (`otome_chenzhou`).
 
-- **Beryl** (`r1999_beryl`) and design/style-inspired demo portraits (**Malachite** `r1999_malachite` / `r1999_malachite_nb3`, `r1999_quicksilver`, `r1999_bohemian`): referencing *Reverse: 1999* (© Bluepoch)
-- **Yixuan** (`zzz_yixuan`): *Zenless Zone Zero* (© HoYoverse / miHoYo)
-- **Hatsune Miku** (`vocaloid_miku`): © Crypton Future Media
-- **DeepSeek Whale** (`deepseek_dafeiyu`) & **Claude Code** (`claude_code`): community mascot-themed test portraits
-- Remaining characters (`guofeng_qinglan`, `otome_chenzhou`, `obsidian_lyra`): original test portraits
-
-All third-party characters, names, and copyrights belong to their respective owners, with no affiliation or endorsement implied. If any rightsholder prefers a demo portrait removed, please open a [GitHub Issue](https://github.com/pengx17/live2d-forge/issues) and it will be taken down promptly.
+Historical non-commercial technical test assets inspired by third-party works (`r1999_*`, `zzz_yixuan`, `vocaloid_miku`, `deepseek_dafeiyu`, `claude_code`) remain hidden (`"hidden": true` in `stage/manifest.json`) strictly for offline regression benchmarking and are not featured on the public showcase. All third-party names and copyrights belong to their respective owners, with no affiliation or endorsement implied. If any rightsholder prefers a test asset removed, please open a [GitHub Issue](https://github.com/pengx17/live2d-forge/issues) and it will be taken down promptly.
 
 ## License
 

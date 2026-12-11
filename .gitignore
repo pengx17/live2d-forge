@@ -34,6 +34,7 @@ pages_dist/stage/
 *.zip
 *.jpg
 !assets/guides/*.jpg
+!pages_dist/assets/*.jpg
 *.png
 !assets/guides/*.png
 workflow_site/

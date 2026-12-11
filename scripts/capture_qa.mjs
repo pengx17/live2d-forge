@@ -478,10 +478,10 @@ async function runEnAudit(baseUrl, outDir) {
     return false;
   };
   try {
-    // 1. Audit intro page (?lang=en) DOM text, title, alt, aria-label, and all Section 5 tabs
+    // 1. Audit intro page (?lang=en) DOM text, title, alt, aria-label, and interactive section tabs
     await cdp.send("Page.navigate", { url: `${baseUrl}/?lang=en` });
-    await waitFor(`document.readyState === "complete" && document.documentElement.lang === "en" && document.querySelectorAll("#tabs .tabbtn").length >= 6`);
-    await new Promise((r) => setTimeout(r, 1200));
+    await waitFor(`document.readyState === "complete" && document.documentElement.lang === "en" && document.body.innerText.trim().length > 200`);
+    await new Promise((r) => setTimeout(r, 900));
     const introAudit = await evalFn(`(() => {
       const cjk = /[\\u4e00-\\u9fff]/;
       const leaks = [];
@@ -511,12 +511,10 @@ async function runEnAudit(baseUrl, outDir) {
         }
       };
       walk(document.body);
-      for (const btn of document.querySelectorAll("#tabs .tabbtn")) {
+      for (const btn of document.querySelectorAll("#tabs .tabbtn, .mood-btn")) {
         btn.click();
-        walk(document.querySelector("#tabs"));
       }
-      const firstTab = document.querySelector("#tabs .tabbtn");
-      if (firstTab) firstTab.click();
+      walk(document.body);
       return { lang: document.documentElement.lang, leaks: [...new Set(leaks)] };
     })()`);
     console.log(`[en-audit] intro page: ${introAudit.leaks.length === 0 ? "PASS (0 leaks)" : "FAIL (" + introAudit.leaks.length + " leaks)"}`);
@@ -533,8 +531,8 @@ async function runEnAudit(baseUrl, outDir) {
         };
       })();`,
     });
-    await cdp.send("Page.navigate", { url: `${baseUrl}/stage/index.html?char=r1999_malachite&embed=1&mode=hair&lang=en` });
-    await waitFor(`window.__loadedCharId === "r1999_malachite" && Boolean(window.__k2d)`, 20000);
+    await cdp.send("Page.navigate", { url: `${baseUrl}/stage/index.html?char=oc_celeste&embed=1&mode=hair&lang=en` });
+    await waitFor(`window.__loadedCharId === "oc_celeste" && Boolean(window.__k2d)`, 20000);
     const canvasLeaks = [];
     const seenOverlay = new Set();
     for (const m of ["hair", "body", "bust", "persp", "chin", "acc"]) {
@@ -560,8 +558,8 @@ async function runEnAudit(baseUrl, outDir) {
     for (const l of canvasLeaks) errors.push(l);
 
     // 3. Audit standalone stage UI (?lang=en) including More drawer, Live drawer, options, and debug overlay
-    await cdp.send("Page.navigate", { url: `${baseUrl}/stage/index.html?char=r1999_malachite&lang=en&debug=1` });
-    await waitFor(`window.__loadedCharId === "r1999_malachite" && Boolean(window.__k2d)`, 20000);
+    await cdp.send("Page.navigate", { url: `${baseUrl}/stage/index.html?char=oc_celeste&lang=en&debug=1` });
+    await waitFor(`window.__loadedCharId === "oc_celeste" && Boolean(window.__k2d)`, 20000);
     await new Promise((r) => setTimeout(r, 300));
     const stageAudit = await evalFn(`(() => {
       const cjk = /[\\u4e00-\\u9fff]/;
@@ -701,6 +699,38 @@ async function runK2dLive(baseUrl, chars, outJson) {
           charErrs.push(`Law11 topbar wrapped at ${w}x${h} (topbarH=${box.topbarH}, tabsH=${box.tabsH})`);
         }
       }
+      // Law 14: iPhone 390x844 mobile layout (cinema bar cleanly above dock bar) + touch tap steers BOTH gaze & light!
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await new Promise((r) => setTimeout(r, 180));
+      const mobLayout = await cdp.evalJs(`(() => {
+        const cb = document.getElementById("cinema-bar")?.getBoundingClientRect();
+        const db = document.querySelector(".dock-bar")?.getBoundingClientRect();
+        const ct = document.getElementById("char-tabs")?.getBoundingClientRect();
+        return {
+          cinemaBot: cb ? Math.round(cb.bottom) : 0,
+          dockTop: db ? Math.round(db.top) : 0,
+          gapPx: (cb && db) ? Math.round(db.top - cb.bottom) : 0,
+          tabsW: ct ? Math.round(ct.width) : 0,
+          visibleTabs: document.querySelectorAll("#char-tabs button.char-btn").length,
+        };
+      })()`);
+      if (mobLayout.gapPx < 4) charErrs.push(`Law14 mobile cinema-bar overlaps dock-bar (gap=${mobLayout.gapPx})`);
+      // Dispatch real touch tap on right side (x=310, y=300) and verify gazeX > 0.25 AND lantern x > 0.60!
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 325, y: 260, id: 1 }] });
+      await new Promise((r) => setTimeout(r, 60));
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await new Promise((r) => setTimeout(r, 950));
+      const mobTouch = await cdp.evalJs(`window.__getTouchState ? window.__getTouchState() : null`);
+      if (!mobTouch || mobTouch.gazeX < 0.25 || !(mobTouch.relight && mobTouch.relight.x > 0.62)) {
+        charErrs.push(`Law14 mobile touch tap did not steer gaze & light (${JSON.stringify(mobTouch)})`);
+      }
+      // Female bust physics active check on oc_celeste
+      const bustInfo = { active: !!restTel.bustActive, disp: restTel.bustDisp || null };
+      if (cid === "oc_celeste" && !restTel.bustActive) {
+        charErrs.push(`Law14 oc_celeste bustActive=false (expected female bust physics)`);
+      }
+      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
       await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await new Promise((r) => setTimeout(r, 120));
 
@@ -713,9 +743,10 @@ async function runK2dLive(baseUrl, chars, outJson) {
         law11_topbar_layout: uiLayout,
         law12_arm_coupling: restTel.armCouplingViolations || [],
         law13_upper_lash_leak: restTel.upperLashViolations || [],
+        law14_mobile_and_bust: { mobLayout, mobTouch, bustInfo },
         errors: charErrs,
       };
-      console.log(`[k2d-live] ${cid}: ${charErrs.length === 0 ? "PASS (Laws 8-13)" : "FAIL (" + charErrs.join("; ") + ")"}`);
+      console.log(`[k2d-live] ${cid}: ${charErrs.length === 0 ? "PASS (Laws 8-14)" : "FAIL (" + charErrs.join("; ") + ")"}`);
       if (charErrs.length) errors.push(`${cid}: ${charErrs.join("; ")}`);
     }
   } finally {

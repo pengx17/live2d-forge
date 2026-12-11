@@ -43,8 +43,8 @@ const MOODS = {
     gndAmb: [0.095, 0.050, 0.038],
     aoStrength: 0.70,
     sssStrength: 0.90,
-    keyDir: [0.25, 0.62, 0.88],
-    keyCol: [1.46, 0.74, 0.26],
+    keyDir: [0.28, 0.36, 1.02],
+    keyCol: [1.38, 0.78, 0.34],
     keyWrap: 0.16,
     selfShadowStrength: 0.72,
     rimDir: [0.72, 0.55, -0.45],
@@ -91,6 +91,11 @@ function loadImg(url) {
     im.onerror = () => reject(new Error('load failed: ' + url));
     im.src = url;
   });
+}
+
+function norm3(x, y, z) {
+  const n = Math.hypot(x, y, z) || 1;
+  return [x / n, y / n, z / n];
 }
 
 function injectStyles() {
@@ -157,13 +162,14 @@ export function mountRelightStudio(opts) {
   let bgSeq = 0;
 
   let barOpen = false;
-  let mood = 'off'; // 'off' | 'golden' | 'candle' | 'moon'
+  let mood = 'off';
   let lanternOn = false;
   let ptrX = 0.5, ptrY = 0.45;
   let smX = 0.38, smY = 0.38;
   let lanVx = 0, lanVy = 0;
   let viewX = 0.5, viewY = 0.45;
   let ptrInside = false;
+  let touchLightLocked = false;
   let lanternFade = 0;
 
   const t = (zh, en) => (getLang() === 'en' ? en : zh);
@@ -202,60 +208,83 @@ export function mountRelightStudio(opts) {
     parallaxX: 0,
     parallaxY: 0,
     timeSec: 0,
-    lantern: { x: 0.38, y: 0.42, z: 1.18, strength: 0, color: [1.45, 1.06, 0.62], falloffK: 3.0 },
+    lantern: { x: 0.38, y: 0.42, z: 1.18, strength: 0, color: [1.45, 1.06, 0.62], falloffK: 2.2 },
     tick(timeSec, dt) {
       liveCfg.timeSec = timeSec || 0;
       const m = MOODS[mood];
       if (!m) return;
       const step = Math.min(0.1, Math.max(0.001, dt || 1 / 60));
-      const vxTarget = ptrInside ? ptrX : 0.5;
-      const vyTarget = ptrInside ? ptrY : 0.45;
-      viewX += (vxTarget - viewX) * (1 - Math.exp(-step * 4.5));
-      viewY += (vyTarget - viewY) * (1 - Math.exp(-step * 4.5));
+      const hasPtr = ptrInside || touchLightLocked;
+      const vxTarget = hasPtr ? ptrX : 0.5;
+      const vyTarget = hasPtr ? ptrY : 0.45;
+      viewX += (vxTarget - viewX) * (1 - Math.exp(-step * 6.5));
+      viewY += (vyTarget - viewY) * (1 - Math.exp(-step * 6.5));
       liveCfg.parallaxX = -(viewX - 0.5) * 0.026;
       liveCfg.parallaxY = -(viewY - 0.45) * 0.018;
 
       if (m.flicker > 0) {
         const pulse = 1.0 + 0.055 * Math.sin(timeSec * 3.8) + 0.028 * Math.sin(timeSec * 7.1 + 1.2);
         liveCfg.keyCol = [m.keyCol[0] * pulse, m.keyCol[1] * pulse, m.keyCol[2] * (0.97 + 0.03 * pulse)];
+        const baseU = hasPtr ? Math.max(0.08, Math.min(0.92, viewX)) : m.keyDir[0];
+        const baseV = hasPtr ? Math.max(0.14, Math.min(0.76, viewY)) : m.keyDir[1];
         liveCfg.keyDir = [
-          m.keyDir[0] + 0.014 * Math.sin(timeSec * 2.1),
-          m.keyDir[1] + 0.012 * Math.cos(timeSec * 2.7),
-          m.keyDir[2],
+          baseU + 0.012 * Math.sin(timeSec * 2.1),
+          baseV + 0.010 * Math.cos(timeSec * 2.7),
+          hasPtr ? 1.04 : m.keyDir[2],
         ];
         liveCfg.rimDir = m.rimDir;
       } else {
-        // Keep physical sun/moon rock-steady so character normals rotate smoothly through fixed light without temporal ripples
         liveCfg.keyCol = m.keyCol;
         liveCfg.rimDir = m.rimDir;
-        liveCfg.keyDir = m.keyDir;
+        if (touchLightLocked && !lanternOn) {
+          liveCfg.keyDir = norm3(
+            m.keyDir[0] * 0.45 + (viewX - 0.5) * 1.35,
+            m.keyDir[1] * 0.55 + (0.48 - viewY) * 0.95,
+            Math.max(0.32, m.keyDir[2])
+          );
+        } else {
+          liveCfg.keyDir = m.keyDir;
+        }
       }
-      const targetFade = lanternOn ? (ptrInside ? 1.0 : 0.85) : 0.0;
+      const targetFade = lanternOn ? (hasPtr ? 1.0 : 0.85) : 0.0;
       lanternFade += (targetFade - lanternFade) * (1 - Math.exp(-step * 8.0));
-      const tx = ptrInside ? ptrX : (0.47 + 0.24 * Math.cos(timeSec * 0.72));
-      const ty = ptrInside ? ptrY : (0.28 + 0.14 * Math.sin(timeSec * 0.72));
+      const tx = hasPtr ? ptrX : (0.47 + 0.24 * Math.cos(timeSec * 0.72));
+      const ty = hasPtr ? ptrY : (0.28 + 0.14 * Math.sin(timeSec * 0.72));
       const prevX = smX, prevY = smY;
-      smX += (tx - smX) * (1 - Math.exp(-step * 11.0));
-      smY += (ty - smY) * (1 - Math.exp(-step * 11.0));
+      smX += (tx - smX) * (1 - Math.exp(-step * 18.0));
+      smY += (ty - smY) * (1 - Math.exp(-step * 18.0));
       const vAlpha = 1 - Math.exp(-step * 9.0);
       lanVx += (((smX - prevX) / step) - lanVx) * vAlpha;
       lanVy += (((smY - prevY) / step) - lanVy) * vAlpha;
       liveCfg.lantern.x = smX;
       liveCfg.lantern.y = smY;
       liveCfg.lantern.z = 1.18;
-      liveCfg.lantern.strength = lanternFade * 1.16;
+      liveCfg.lantern.strength = lanternFade * 0.94;
       liveCfg.lantern.color = m.lanternColor;
     },
   };
 
-  window.addEventListener('pointermove', (e) => {
+  function isUiTarget(target) {
+    return Boolean(target && target.closest && target.closest('header.topbar, footer.dock, #cinema-bar, #live-drawer, #more-drawer'));
+  }
+
+  function updateFromPointer(e, isDown) {
+    if (isDown && isUiTarget(e.target)) return;
+    if (!isDown && e.pointerType === 'touch' && isUiTarget(e.target)) return;
     const r = stageWrap.getBoundingClientRect();
     if (!r.width || !r.height) return;
     ptrX = Math.max(0.03, Math.min(0.97, (e.clientX - r.left) / r.width));
     ptrY = Math.max(0.03, Math.min(0.97, (e.clientY - r.top) / r.height));
     ptrInside = true;
+    if (e.pointerType === 'touch') touchLightLocked = true;
+  }
+
+  window.addEventListener('pointerdown', (e) => updateFromPointer(e, true), { passive: true });
+  window.addEventListener('pointermove', (e) => updateFromPointer(e, false), { passive: true });
+  document.addEventListener('pointerleave', (e) => {
+    if (e && e.pointerType === 'touch') return;
+    ptrInside = false;
   }, { passive: true });
-  document.addEventListener('pointerleave', () => { ptrInside = false; }, { passive: true });
 
   function applyMoodPreset() {
     const m = MOODS[mood];
@@ -303,9 +332,9 @@ export function mountRelightStudio(opts) {
     try {
       const hasMat = alias === 'oc_celeste';
       const [n, d, m] = await Promise.all([
-        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.35`),
-        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.35`),
-        hasMat ? loadImg(`./relight_maps/${alias}_material.webp?v=10.0.35`).catch(() => null) : Promise.resolve(null),
+        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.38`),
+        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.38`),
+        hasMat ? loadImg(`./relight_maps/${alias}_material.webp?v=10.0.38`).catch(() => null) : Promise.resolve(null),
       ]);
       mapCache.set(alias, { n, d, m });
       if (seq !== mapSeq) return;
@@ -361,7 +390,6 @@ export function mountRelightStudio(opts) {
   }
 
   function setMood(nextMood) {
-    if (isEmbed) return;
     mood = MOODS[nextMood] !== undefined ? nextMood : 'off';
     if (mood === 'off') lanternOn = false;
     applyMoodPreset();
@@ -377,7 +405,7 @@ export function mountRelightStudio(opts) {
     barOpen = Boolean(open);
     bar.classList.toggle('open', barOpen);
     if (barOpen && mood === 'off') {
-      setMood('golden');
+      setMood('candle');
     } else {
       if (toggleBtn) toggleBtn.classList.toggle('active', barOpen || mood !== 'off');
       renderBar();
@@ -398,20 +426,25 @@ export function mountRelightStudio(opts) {
   }
 
   function setLang() {
-    if (toggleBtn) toggleBtn.textContent = t('✨ 氛围', '✨ Mood');
+    if (toggleBtn) toggleBtn.textContent = t('✨ 打光', '✨ Relight');
     renderBar();
   }
 
   const qs = new URLSearchParams(location.search);
   const qMood = qs.get('mood') || (qs.get('relight') === '1' ? 'golden' : '');
-  if (qMood && MOODS[qMood] !== undefined && !isEmbed) {
+  if (qMood && MOODS[qMood] !== undefined) {
     mood = qMood;
-    barOpen = true;
-    bar.classList.add('open');
+    if (!isEmbed) {
+      barOpen = true;
+      bar.classList.add('open');
+    }
   }
-  if (qs.get('lantern') === '1' && !isEmbed) {
+  if (qs.get('lantern') === '1') {
     lanternOn = true;
-    if (mood === 'off') { mood = 'candle'; barOpen = true; bar.classList.add('open'); }
+    if (mood === 'off') {
+      mood = 'candle';
+      if (!isEmbed) { barOpen = true; bar.classList.add('open'); }
+    }
   }
 
   const api = {
@@ -423,11 +456,17 @@ export function mountRelightStudio(opts) {
       lanternOn = Boolean(on);
       if (!lanternOn) lanternFade = 0;
       if (typeof x === 'number' && typeof y === 'number') {
-        ptrX = smX = x; ptrY = smY = y; ptrInside = true;
+        ptrX = smX = x; ptrY = smY = y; ptrInside = true; touchLightLocked = true;
         lanternFade = lanternOn ? 1.0 : 0.0;
       }
       if (lanternOn && mood === 'off') setMood('candle');
       else renderBar();
+    },
+    setPointerUV: (u, v, lock = true) => {
+      ptrX = Math.max(0.03, Math.min(0.97, u));
+      ptrY = Math.max(0.03, Math.min(0.97, v));
+      ptrInside = true;
+      if (lock) touchLightLocked = true;
     },
     getMood: () => mood,
     getLanternState: () => ({
@@ -437,7 +476,8 @@ export function mountRelightStudio(opts) {
       vx: lanVx,
       vy: lanVy,
       strength: liveCfg.lantern.strength,
-      ptrInside,
+      ptrInside: ptrInside || touchLightLocked,
+      keyDir: liveCfg.keyDir.slice(),
     }),
     onCharacterLoaded,
     setLang,

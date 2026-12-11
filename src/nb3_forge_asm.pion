@@ -519,7 +519,25 @@ fn nb3_apply_safe_semantic_gate(
   let mut ui = 0
   while ui < sorted_units.length() {
     let u = sorted_units[ui]
-    let own = seg_masks.get(u.sem).unwrap_or(empty_m)
+    let own = if u.sem == "front_hair" {
+      let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
+      match seg_masks.get("back_hair") {
+        Some(bh_m) => {
+          let merged = cv::Mask::new(NB3_W, NB3_H)
+          let mut mq = 0
+          while mq < npix {
+            if base_own.data[mq] != b'\x00' || bh_m.data[mq] != b'\x00' {
+              merged.data[mq] = b'\xFF'
+            }
+            mq = mq + 1
+          }
+          merged
+        }
+        None => base_own
+      }
+    } else {
+      seg_masks.get(u.sem).unwrap_or(empty_m)
+    }
     let mut bh_x0 = 0
     let mut bh_x1 = NB3_W - 1
     let mut bh_y1 = NB3_H - 1

@@ -1,6 +1,6 @@
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.36';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.36';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.36';
+import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.38';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.38';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.38';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
@@ -284,9 +284,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     bust.prevSway = body.sway;
     bust.prevBreath = body.breath;
     const isJ = limbDrive.active && limbDrive.isJelly;
-    const maxPx = (isJ ? 6.5 : 4.2) * S;
-    const tgtY = kOn * clamp(-body.breath * 1.6 * S + dBounce * 0.018 + (isJ ? limbDrive.jellySqVel * 12 * S : 0), -maxPx, maxPx);
-    const tgtX = kOn * clamp(-dSway * 0.008 - body.roll * 14 * S + (isJ ? -limbDrive.jellyBend * 10 * S : 0), -maxPx * 0.75, maxPx * 0.75);
+    const maxPx = (isJ ? 8.0 : 5.6) * S;
+    const tgtY = kOn * clamp(-body.breath * 2.5 * S + dBounce * 0.028 + (isJ ? limbDrive.jellySqVel * 14 * S : 0), -maxPx, maxPx);
+    const tgtX = kOn * clamp(-dSway * 0.012 - body.roll * 18 * S + dragAccX * 0.00028 * S + (isJ ? -limbDrive.jellyBend * 12 * S : 0), -maxPx * 0.78, maxPx * 0.78);
     const nSub = Math.max(1, Math.ceil(totalDt / (1 / 120)));
     const h = totalDt / nSub;
     const wR = TAU * 1.12, zR = 0.68;
@@ -434,7 +434,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     limbs.legs.s = Math.sin(limbs.legs.theta);
   }
 
-  function armDeform(a, x, y, out) {
+  function armDeform(a, x, y, out, isOuterSleeve = false) {
     const th1 = a.theta1, th2 = a.theta2, ly = a.liftY;
     if (Math.abs(th1) < 1e-5 && Math.abs(th2) < 1e-5 && Math.abs(ly) < 1e-4) {
       bodyT(x, y, out);
@@ -500,7 +500,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       return;
     }
     const projAll = (ox * a.uax + oy * a.uay) / a.Ltot;
-    const pinW = sstep(0.06, 0.24, projAll);
+    const pinW = isOuterSleeve ? sstep(0.14, 0.44, projAll) : sstep(0.06, 0.24, projAll);
     if (pinW <= 1e-4) {
       bodyT(x, y, out);
       return;
@@ -1217,7 +1217,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
     if ((path === '上半身/腕' || typeof L.limbSide === 'number') && limbs.bySide[L.limbSide]) {
       const arm = limbs.bySide[L.limbSide];
-      return { cell: Math.max(14, Math.round(32 * S)), maxDiv: 28, deform: (x, y, out) => armDeform(arm, x, y, out) };
+      const isOuterSleeve = path === '上半身' && /sleeve/i.test(n);
+      return { cell: Math.max(14, Math.round(32 * S)), maxDiv: 28, deform: (x, y, out) => armDeform(arm, x, y, out, isOuterSleeve) };
     }
     if (path.startsWith('カーディガン') || path.startsWith('上半身') || path === '体') {
       if (/^リボン[12]/.test(n) || n === 'リボン1 影R' || n === 'リボン1 影L') {
@@ -2532,6 +2533,11 @@ export async function createK2DEngine(canvas, opts = {}) {
         glossDraws: lastGlossDraws,
         layers: parts.length,
         armCount: limbs.arms.length,
+        bustActive: !!bust,
+        bustDisp: bust ? {
+          rx: +bust.rx.toFixed(3), ry: +bust.ry.toFixed(3),
+          lx: +bust.lx.toFixed(3), ly: +bust.ly.toFixed(3),
+        } : null,
         clamp: head.getLastClamp(),
         safeEnv: head.getSafeEnvelope(),
       });

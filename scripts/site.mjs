@@ -74,26 +74,21 @@ function cmdSync(root, checkOnly) {
     let changed = 0;
     for (const e of entries) {
       const cid = e.id || "";
-      for (const [fpath, fhash, defRel] of [
-        ["p2lrt", "hash", `./${cid}.p2lrt`],
-        ["k2d", "k2dHash", `./${cid}.k2d`],
-      ]) {
-        if (!e[fpath]) continue;
-        const rel = stripRel(e[fpath] || defRel);
-        const asset = path.join(stageDir, rel);
-        if (!fs.existsSync(asset)) {
-          drifts.push(`missing asset referenced by manifest.json (${cid}:${fpath}): ${rel}`);
-          continue;
-        }
-        const actual = sha256File(asset).slice(0, 10);
-        if (e[fhash] !== actual) {
-          if (!checkOnly) {
-            e[fhash] = actual;
-            changed++;
-            console.log(`[site-sync] Updated manifest.json ${fhash} for ${cid}: ${actual}`);
-          } else {
-            drifts.push(`manifest.json:${cid}:${fhash} (${e[fhash] || "none"} != ${actual})`);
-          }
+      if (!e.k2d) continue;
+      const rel = stripRel(e.k2d || `./${cid}.k2d`);
+      const asset = path.join(stageDir, rel);
+      if (!fs.existsSync(asset)) {
+        drifts.push(`missing asset referenced by manifest.json (${cid}:k2d): ${rel}`);
+        continue;
+      }
+      const actual = sha256File(asset).slice(0, 10);
+      if (e.k2dHash !== actual) {
+        if (!checkOnly) {
+          e.k2dHash = actual;
+          changed++;
+          console.log(`[site-sync] Updated manifest.json k2dHash for ${cid}: ${actual}`);
+        } else {
+          drifts.push(`manifest.json:${cid}:k2dHash (${e.k2dHash || "none"} != ${actual})`);
         }
       }
     }
@@ -103,9 +98,10 @@ function cmdSync(root, checkOnly) {
   }
 
   const srcFiles = walkFiles(stageDir).sort();
+  const srcSet = new Set(srcFiles);
   if (!checkOnly) {
     fs.mkdirSync(distDir, { recursive: true });
-    let copied = 0;
+    let copied = 0, removed = 0;
     for (const rel of srcFiles) {
       const src = path.join(stageDir, rel);
       const dst = path.join(distDir, rel);
@@ -116,7 +112,13 @@ function cmdSync(root, checkOnly) {
         copied++;
       }
     }
-    console.log(`[site-sync] Synced ${copied} file(s) stage/ -> pages_dist/stage/`);
+    for (const rel of walkFiles(distDir)) {
+      if (!srcSet.has(rel)) {
+        fs.unlinkSync(path.join(distDir, rel));
+        removed++;
+      }
+    }
+    console.log(`[site-sync] Synced ${copied} file(s), pruned ${removed} stale file(s) stage/ -> pages_dist/stage/`);
   }
 
   if (!fs.existsSync(distDir)) {
@@ -186,19 +188,10 @@ async function cmdQa(root, chars) {
   const distRoot = path.join(root, "pages_dist");
   const srv = await startStaticServer(distRoot, 0);
   const port = srv.address().port;
-  const targetChars = chars.length ? chars : ["r1999_malachite", "guofeng_qinglan", "r1999_bohemian"];
   const k2dLiveChars = chars.length
     ? chars.filter((c) => fs.existsSync(path.join(root, "stage", `${c}.k2d`)))
-    : ["r1999_malachite_nb3"];
-  const p2lChars = targetChars.filter((c) => fs.existsSync(path.join(root, "stage", `${c}.rig_manifest.json`)));
+    : ["oc_celeste", "guofeng_qinglan_nb3", "obsidian_lyra", "otome_chenzhou"];
   try {
-    if (p2lChars.length) {
-      const rc1 = await runChildAsync(
-        process.execPath,
-        [path.join(root, "scripts", "capture_qa.mjs"), "physics", "--url", `http://127.0.0.1:${port}/stage`, "--chars", ...p2lChars],
-      );
-      if (rc1 !== 0) return rc1;
-    }
     if (k2dLiveChars.length) {
       const rc2 = await runChildAsync(
         process.execPath,
@@ -276,22 +269,13 @@ async function cmdReleaseGate(root, chars, opts) {
   const srv = await startStaticServer(distRoot, 0);
   const port = srv.address().port;
   try {
-    const p2lChars = targets.filter((c) => fs.existsSync(path.join(root, "stage", `${c}.rig_manifest.json`)));
-    if (p2lChars.length) {
-      const rc1 = await runChildAsync(
-        process.execPath,
-        [path.join(root, "scripts", "capture_qa.mjs"), "physics", "--url", `http://127.0.0.1:${port}/stage`, "--chars", ...p2lChars],
-      );
-      if (rc1 !== 0) failedStages.push("physics-laws");
-    }
-
     const k2dChars = targets.filter((c) => fs.existsSync(path.join(root, "stage", `${c}.k2d`)));
     if (k2dChars.length) {
       const rc2 = await runChildAsync(
         process.execPath,
         [path.join(root, "scripts", "capture_qa.mjs"), "k2d-live", "--url", `http://127.0.0.1:${port}/stage`, "--chars", ...k2dChars, "--out-json", path.join(outDir, "k2d_live.json")],
       );
-      if (rc2 !== 0) failedStages.push("k2d-live(Laws8-13)");
+      if (rc2 !== 0) failedStages.push("k2d-live(Laws8-14)");
 
       const sArgs = [path.join(root, "scripts", "capture_qa.mjs"), "release-sheet", "--url", `http://127.0.0.1:${port}/stage`, "--out-dir", outDir, "--chars", ...k2dChars];
       if (opts.orig && fs.existsSync(opts.orig)) sArgs.push("--orig", opts.orig);

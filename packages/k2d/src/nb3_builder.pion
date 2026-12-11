@@ -1812,23 +1812,79 @@ pub fn build_k2d_nb3_inner(
     }
     bi = bi + 1
   }
-  let front_dedup = cv::erode_ellipse(cv::Mask::from_alpha_gt(front_occ, 180), 3, 3)
-  let dedup_y0 = { let v = (y1_f.to_double() + 0.14 * face_h).to_int(); if v < 0 { 0 } else if v > h { h } else { v } }
-  let mut dy_d = dedup_y0
-  while dy_d < h {
-    let row = dy_d * w
-    let mut dx_d = 0
-    while dx_d < w {
-      if front_dedup.data[row + dx_d] != b'\x00' {
-        let sp = (row + dx_d) * 4
-        back_merged.data[sp] = b'\x00'
-        back_merged.data[sp + 1] = b'\x00'
-        back_merged.data[sp + 2] = b'\x00'
-        back_merged.data[sp + 3] = b'\x00'
+  // Fill hollow behind-face / behind-ear cranial cavity inside back_merged (dst-over, strictly within horizontal
+  // span [xL(y)..xR(y)] of existing back hair) so ±26° 3D head turns never expose bright background gaps behind ears/jaw.
+  let mut bh_sr = 0.0
+  let mut bh_sg = 0.0
+  let mut bh_sb = 0.0
+  let mut bh_sc = 0
+  let n_px_bh = w * h
+  let mut q_bh = 0
+  while q_bh < n_px_bh {
+    let sp = q_bh * 4
+    if back_merged.data[sp + 3].to_int() > 210 {
+      let lum = 0.299 * back_merged.data[sp].to_int().to_double() +
+        0.587 * back_merged.data[sp + 1].to_int().to_double() +
+        0.114 * back_merged.data[sp + 2].to_int().to_double()
+      if lum < 95.0 {
+        bh_sr = bh_sr + back_merged.data[sp].to_int().to_double()
+        bh_sg = bh_sg + back_merged.data[sp + 1].to_int().to_double()
+        bh_sb = bh_sb + back_merged.data[sp + 2].to_int().to_double()
+        bh_sc = bh_sc + 1
       }
-      dx_d = dx_d + 1
     }
-    dy_d = dy_d + 1
+    q_bh = q_bh + 1
+  }
+  let def_bh_r = if bh_sc > 0 { (bh_sr / bh_sc.to_double()) * 0.84 } else { 36.0 }
+  let def_bh_g = if bh_sc > 0 { (bh_sg / bh_sc.to_double()) * 0.84 } else { 28.0 }
+  let def_bh_b = if bh_sc > 0 { (bh_sb / bh_sc.to_double()) * 0.84 } else { 42.0 }
+  let fill_y0 = { let v = (y0_f.to_double() - 0.15 * face_h).to_int(); if v < 0 { 0 } else { v } }
+  let fill_y1 = { let v = (y1_f.to_double() + 0.32 * face_h).to_int(); if v >= h { h - 1 } else { v } }
+  let hx_i = hx.round().to_int()
+  let mut fy = fill_y0
+  while fy <= fill_y1 {
+    let row = fy * w
+    let mut xl = -1
+    let mut xr = -1
+    let mut x = 0
+    while x < hx_i {
+      if back_merged.data[(row + x) * 4 + 3].to_int() > 160 {
+        xl = x
+        break
+      }
+      x = x + 1
+    }
+    x = w - 1
+    while x > hx_i {
+      if back_merged.data[(row + x) * 4 + 3].to_int() > 160 {
+        xr = x
+        break
+      }
+      x = x - 1
+    }
+    if xl >= 0 && xr > xl + 8 && (xr - xl).to_double() <= 3.8 * r0 {
+      let span = (xr - xl).to_double()
+      let mut fx = xl + 1
+      while fx < xr {
+        let sp = (row + fx) * 4
+        let a_old = back_merged.data[sp + 3].to_int()
+        if a_old < 252 {
+          let t = (fx - xl).to_double() / span
+          let edge_d = if t < 1.0 - t { t } else { 1.0 - t }
+          let shade = 0.96 - 0.16 * clamp_d(edge_d * 2.5, 0.0, 1.0)
+          let fr = def_bh_r * shade
+          let fg = def_bh_g * shade
+          let fb = def_bh_b * shade
+          let af = a_old.to_double() / 255.0
+          back_merged.data[sp] = codec::clamp_u8((back_merged.data[sp].to_int().to_double() * af + fr * (1.0 - af)).round().to_int())
+          back_merged.data[sp + 1] = codec::clamp_u8((back_merged.data[sp + 1].to_int().to_double() * af + fg * (1.0 - af)).round().to_int())
+          back_merged.data[sp + 2] = codec::clamp_u8((back_merged.data[sp + 2].to_int().to_double() * af + fb * (1.0 - af)).round().to_int())
+          back_merged.data[sp + 3] = b'\xFF'
+        }
+        fx = fx + 1
+      }
+    }
+    fy = fy + 1
   }
   let back_under = back_merged.clone()
   let crown_den = if 0.34 * face_h > 1.0 { 0.34 * face_h } else { 1.0 }
@@ -2073,7 +2129,13 @@ pub fn build_k2d_nb3_inner(
     }
   }
 
-  // Derive bust cups directly when separate cup_R and cup_L layers exist.
+  let cname_l = ascii_lower(char_name)
+  let is_male_char =
+    cname_l.contains("qinglan") ||
+    cname_l.contains("chenzhou") ||
+    cname_l.contains("otome_") ||
+    cname_l.contains("_male") ||
+    cname_l.contains("_boy")
   let (bust_cups_val, has_bust_cups) = match (raw_layers.get("cup_R"), raw_layers.get("cup_L")) {
     (Some(cr_im), Some(cl_im)) => {
       let mr = cv::Mask::from_alpha_gt(cr_im, 40)
@@ -2100,7 +2162,58 @@ pub fn build_k2d_nb3_inner(
         _ => (json::Json::null(), false)
       }
     }
-    _ => (json::Json::null(), false)
+    _ => if !is_male_char {
+      let bust_m = cv::Mask::new(w, h)
+      let mut bi_tw = 0
+      while bi_tw < order.length() {
+        let tnm = order[bi_tw]
+        let tnl = ascii_lower(tnm)
+        let tcat = nb3_category(group_of.get(tnm).unwrap_or(""), tnm)
+        if tcat == "topwear" && !tnl.contains("placket") && !tnl.contains("cardigan") && !tnl.contains("lapel") && !tnl.contains("outer") {
+          match raw_layers.get(tnm) {
+            Some(tim) => {
+              let tm = cv::Mask::from_alpha_gt(tim, 40)
+              let mut q = 0
+              while q < n_px {
+                if tm.data[q] != b'\x00' { bust_m.data[q] = b'\xFF' }
+                q = q + 1
+              }
+            }
+            None => ()
+          }
+        }
+        bi_tw = bi_tw + 1
+      }
+      let src_m = if bust_m.count() > 500 { bust_m } else { tw_union_m }
+      match src_m.bbox() {
+        Some((tx0, ty0, tx1, ty1)) => {
+          let tw_w = (tx1 - tx0).to_double()
+          let tw_h = (ty1 - ty0).to_double()
+          if tw_w >= 1.15 * r0 && tw_h >= 0.90 * face_h {
+            let tw_cx = 0.5 * (tx0 + tx1).to_double()
+            let cx_span = clamp_d(0.225 * tw_w, 0.48 * r0, 0.92 * r0)
+            let rcx = tw_cx - cx_span
+            let lcx = tw_cx + cx_span
+            let bust_cy = clamp_d(ty0.to_double() + 0.42 * tw_h, y1_f.to_double() + 0.95 * face_h, ty0.to_double() + 0.50 * tw_h)
+            let cup_rx = clamp_d(0.22 * tw_w, 40.0, 0.68 * r0)
+            let cup_ry = clamp_d(0.18 * tw_h, 40.0, 0.64 * r0)
+            let sh_y = ty0.to_double()
+            (json::Json::obj([
+              ("canvas", json::Json::int(w.to_int64())),
+              ("shoulderY", json::Json::float(round1(sh_y))),
+              ("chestCy", json::Json::float(round1(bust_cy))),
+              ("r", json::Json::arr([json::Json::float(round1(rcx)), json::Json::float(round1(bust_cy)), json::Json::float(round1(cup_rx)), json::Json::float(round1(cup_ry))])),
+              ("l", json::Json::arr([json::Json::float(round1(lcx)), json::Json::float(round1(bust_cy)), json::Json::float(round1(cup_rx)), json::Json::float(round1(cup_ry))])),
+            ]), true)
+          } else {
+            (json::Json::null(), false)
+          }
+        }
+        None => (json::Json::null(), false)
+      }
+    } else {
+      (json::Json::null(), false)
+    }
   }
 
   let mut waist_y = {

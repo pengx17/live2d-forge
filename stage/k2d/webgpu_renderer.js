@@ -192,12 +192,12 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let fy = clamp((fcy - in.uv.y) * 0.76 + 0.02, -0.30, 0.46);
     let fz = sqrt(max(0.18, 1.0 - fx * fx * 0.68 - fy * fy * 0.42));
     let nSphere = normalize(vec3f(fx, fy, fz));
-    n = normalize(mix(n, nSphere, 0.62));
-    ds = mix(max(dm.r, 0.35), 0.66 + 0.10 * fz, 0.45);
+    n = normalize(mix(n, nSphere, 0.56));
+    ds = mix(max(dm.r, 0.35), 0.64 + 0.08 * fz, 0.40);
   } else if (matType > 1.5) {
-    let nNeckSoft = normalize(vec3f(n.x * 0.72, max(n.y, 0.04), max(n.z, 0.76)));
-    n = normalize(mix(n, nNeckSoft, 0.56));
-    ds = mix(ds, 0.68, 0.30);
+    let nNeckSoft = normalize(vec3f(n.x * 0.66, max(n.y, 0.06), max(n.z, 0.80)));
+    n = normalize(mix(n, nNeckSoft, 0.60));
+    ds = mix(max(dm.r, 0.35), 0.66, 0.42);
   }
   let yaw = u.rotAlpha.x;
   let pitch = u.rotAlpha.y;
@@ -317,14 +317,15 @@ fn toSrgb(c: vec3f) -> vec3f {
 
 fn filmicShoulderLin(c: vec3f) -> vec3f {
   let x = max(c, vec3f(0.0));
-  let lum = dot(x, vec3f(0.2126, 0.7152, 0.0722));
-  if (lum <= 0.60) {
-    return clamp(x, vec3f(0.0), vec3f(1.0));
+  let peak = max(x.r, max(x.g, x.b));
+  if (peak <= 0.66) {
+    return x;
   }
-  let excess = lum - 0.60;
-  let lumOut = 0.60 + excess / (1.0 + excess * 2.5);
-  let scaled = x * (lumOut / max(lum, 0.0001));
-  return clamp(scaled / (vec3f(1.0) + max(scaled - vec3f(0.92), vec3f(0.0)) * 1.4), vec3f(0.0), vec3f(1.0));
+  let excess = peak - 0.66;
+  let peakOut = 0.66 + excess / (1.0 + excess * 2.75);
+  let scaled = x * (peakOut / max(peak, 0.0001));
+  let lum = dot(scaled, vec3f(0.2126, 0.7152, 0.0722));
+  return clamp(mix(scaled, vec3f(lum), smoothstep(0.84, 1.05, peakOut) * 0.18), vec3f(0.0), vec3f(1.0));
 }
 
 fn decodeNorm(gn: vec4f) -> vec3f {
@@ -587,7 +588,7 @@ fn fs_post(in: POut) -> @location(0) vec4f {
           aoOcc += smoothstep(0.048, 0.145, dz) * smoothstep(0.30, 0.16, dz);
         }
       }
-      let aoScale = (1.0 - eyeLayer * 0.90) * (1.0 - faceLayer * 0.25) * solidAlpha;
+      let aoScale = (1.0 - eyeLayer * 0.90) * (1.0 - skinMask * 0.28) * solidAlpha;
       ao = 1.0 - clamp((aoOcc * 0.125) * r.skyAmb.w * aoScale, 0.0, 0.30);
     }
     ao *= mix(1.0, bakedAO, 0.75 * solidAlpha * (1.0 - eyeLayer));
@@ -688,7 +689,7 @@ fn fs_post(in: POut) -> @location(0) vec4f {
       let ndothSmooth = max(dot(N_use, H), 0.0);
       let smoothF = clamp(1.0 - roughVal, 0.0, 1.0);
       let specExp = mix(8.0, 26.0, smoothF);
-      let hairSheen = pow(ndothSmooth, specExp) * smoothstep(-0.04, 0.48, ndotl) * selfShad * keyAtt * r.matCfg.y * 0.15 * sheenVal * smoothstep(0.10, 0.48, luma);
+      let hairSheen = pow(ndothSmooth, specExp) * smoothstep(-0.04, 0.48, ndotl) * selfShad * keyAtt * r.matCfg.y * 0.15 * sheenVal * (1.0 - matteW * 0.92) * smoothstep(0.10, 0.48, luma);
       let velvetSheen = pow(1.0 - clamp(N_use.z, 0.0, 1.0), 2.8) * smoothstep(-0.18, 0.52, ndotl) * selfShad * keyAtt * 0.10 * sheenVal * (1.0 - matteW) * smoothstep(0.40, 0.08, luma);
       specLin += mix(baseLin, r.keyCol.rgb, 0.45) * (hairSheen + velvetSheen) * nonSkin;
     }
