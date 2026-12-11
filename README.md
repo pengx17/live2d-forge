@@ -172,6 +172,8 @@ Useful stage URL parameters on `/stage/`:
 - `?dynOutline=0` — disable screen-space dynamic jawline ink
 - `?debug=1` — show real-time hair chains, torso spine, limbs, and pendulum overlay
 
+> **WebGL2 / Cross-Engine Playback**: Both `.k2d` bundles (including `p2lMouth` dual-flap mouth meshes) and layered 2K `.psd` exports can also be played in WebGL2 browsers via [LivLiv Player](https://github.com/livliv-dev/player) (`@livliv-dev/player/import`, Apache-2.0) — [try the browser importer](https://livliv-dev.github.io/player/example/import.html) for lip sync, MediaPipe face tracking, and `.livliv` export.
+
 ## Showcase Site & Auxiliary Tools (Outside Core CLI)
 
 Operations specific to this repository's demo website live cleanly outside `live2d-forge` in `scripts/` and `tools/` (zero-dependency Node 22):
