@@ -172,9 +172,11 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   let hasMat = u.faceCenter.z > 0.5;
   var ds = max(dm.r, 0.28);
   let isSkinOut = select(0.0, 1.0, matType > 1.5);
-  let ms = select(dm.g, matS.g, hasMat) * (1.0 - isSkinOut);
-  let roughOut = select(0.65, matS.r, hasMat);
-  let sheenOut = select(0.55, matS.b, hasMat);
+  let isHairLayer = matType > 0.5 && matType < 1.5;
+  let rawMetal = select(dm.g, matS.g, hasMat);
+  let ms = select(rawMetal * (1.0 - isSkinOut), 0.0, isHairLayer);
+  let roughOut = select(select(0.65, matS.r, hasMat), max(select(0.50, matS.r, hasMat), 0.44), isHairLayer);
+  let sheenOut = select(select(0.55, matS.b, hasMat), min(select(0.58, matS.b, hasMat), 0.72), isHairLayer);
   let aoOut = select(1.0, matS.a, hasMat);
   var n = ns * 2.0 - vec3f(1.0);
   let nlen = length(n);
@@ -182,6 +184,10 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     n = vec3f(0.0, 0.0, 1.0);
   } else {
     n = n / nlen;
+  }
+  if (isHairLayer && rawMetal > 0.28) {
+    // Strip baked earring/hairpin normal bump from hair layers behind swinging pendulum accessories.
+    n = normalize(mix(n, vec3f(0.0, 0.08, 0.996), clamp((rawMetal - 0.28) * 2.2, 0.0, 0.92)));
   }
   // Face uses live analytical 3D ellipsoid normal + depth so static hair curls/earrings in the
   // flattened NB3 map NEVER stamp ghost imprints onto moving cheeks or jawline.

@@ -2000,7 +2000,7 @@ pub fn build_k2d_nb3_inner(
   let def_bh_g = if bh_sc > 0 { (bh_sg / bh_sc.to_double()) * 0.84 } else { 28.0 }
   let def_bh_b = if bh_sc > 0 { (bh_sb / bh_sc.to_double()) * 0.84 } else { 42.0 }
   let fill_y0 = { let v = (y0_f.to_double() - 0.15 * face_h).to_int(); if v < 0 { 0 } else { v } }
-  let fill_y1 = { let v = (y1_f.to_double() + 0.32 * face_h).to_int(); if v >= h { h - 1 } else { v } }
+  let fill_y1 = { let v = (y1_f.to_double() + 0.04 * face_h).to_int(); if v >= h { h - 1 } else { v } }
   let hx_i = hx.round().to_int()
   let mut fy = fill_y0
   while fy <= fill_y1 {
@@ -2122,13 +2122,13 @@ pub fn build_k2d_nb3_inner(
   let n_px = w * h
   let tw_union_m = cv::Mask::new(w, h)
   let bw_union_m = cv::Mask::new(w, h)
-  let mut first_tw_idx = order.length()
+  let mut last_tw_idx = -1
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
     let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
     if cat == "topwear" || cat == "waist_belt" {
-      if oi < first_tw_idx { first_tw_idx = oi }
+      if oi > last_tw_idx { last_tw_idx = oi }
       match raw_layers.get(nm) {
         Some(im) => {
           let m = cv::Mask::from_alpha_gt(im, 40)
@@ -2187,7 +2187,7 @@ pub fn build_k2d_nb3_inner(
       match raw_layers.get(nm) {
         Some(im) => {
           let m = cv::Mask::from_alpha_gt(im, 20)
-          let behind = oi < first_tw_idx
+          let behind = last_tw_idx >= 0 && oi < last_tw_idx
           let mut q = 0
           while q < n_px {
             if m.data[q] != b'\x00' {
@@ -2227,8 +2227,10 @@ pub fn build_k2d_nb3_inner(
           let sm = cv::Mask::from_alpha_gt(im, 24)
           match sm.bbox() {
             Some((sx0, _, sx1, _)) => {
-              let straddles = sx0.to_double() < hx_raw - 0.25 * r0_raw && sx1.to_double() > hx_raw + 0.25 * r0_raw
-              if !straddles {
+              // A sleeve layer that overlaps the sternum/chest centerline is a compound lapel+sleeve robe panel
+              // (not an isolated arm sleeve) and must stay torso-masked rather than rotating rigidly from the shoulder.
+              let crosses_chest = sx0.to_double() < hx_raw + 0.35 * r0_raw && sx1.to_double() > hx_raw - 0.35 * r0_raw
+              if !crosses_chest {
                 let (scx, _) = mask_centroid(sm)
                 let side_sgn = if scx < hx_raw { -1 } else { 1 }
                 let target_dil = if side_sgn < 0 { arm_r_dil } else { arm_l_dil }
@@ -2240,7 +2242,7 @@ pub fn build_k2d_nb3_inner(
                 }
                 if ov >= 60 {
                   coupled_sleeve_side.set(nm, side_sgn)
-                  let behind = oi < first_tw_idx
+                  let behind = last_tw_idx >= 0 && oi < last_tw_idx
                   q = 0
                   while q < n_px {
                     if sm.data[q] != b'\x00' {
@@ -2351,14 +2353,102 @@ pub fn build_k2d_nb3_inner(
           let tw_w = (tx1 - tx0).to_double()
           let tw_h = (ty1 - ty0).to_double()
           if tw_w >= 1.15 * r0 && tw_h >= 0.90 * face_h {
-            let tw_cx = 0.5 * (tx0 + tx1).to_double()
-            let cx_span = clamp_d(0.225 * tw_w, 0.48 * r0, 0.92 * r0)
-            let rcx = tw_cx - cx_span
-            let lcx = tw_cx + cx_span
-            let bust_cy = clamp_d(ty0.to_double() + 0.42 * tw_h, y1_f.to_double() + 0.95 * face_h, ty0.to_double() + 0.50 * tw_h)
-            let cup_rx = clamp_d(0.22 * tw_w, 40.0, 0.68 * r0)
-            let cup_ry = clamp_d(0.18 * tw_h, 40.0, 0.64 * r0)
-            let sh_y = ty0.to_double()
+            // Locate solid bodice rows (skipping thin spaghetti straps) and derive bust center from the
+            // widest upper-torso chest band so 3/4 poses and waist curves never shift cups off-center.
+            let n_rows = ty1 - ty0
+            let r_xl = FixedArray::make(n_rows, w)
+            let r_xr = FixedArray::make(n_rows, -1)
+            let r_cnt = FixedArray::make(n_rows, 0)
+            let mut max_rcnt = 0
+            let mut ry = ty0
+            while ry < ty1 {
+              let row_off = ry * w
+              let mut xl = w
+              let mut xr = -1
+              let mut cnt = 0
+              let mut rx = tx0
+              while rx < tx1 {
+                if src_m.data[row_off + rx] != b'\x00' {
+                  if rx < xl { xl = rx }
+                  if rx > xr { xr = rx }
+                  cnt = cnt + 1
+                }
+                rx = rx + 1
+              }
+              let ri = ry - ty0
+              r_xl[ri] = xl
+              r_xr[ri] = xr
+              r_cnt[ri] = cnt
+              if cnt > max_rcnt { max_rcnt = cnt }
+              ry = ry + 1
+            }
+            let min_solid_top = (max_rcnt.to_double() * 0.52).to_int()
+            let min_solid_bot = (max_rcnt.to_double() * 0.40).to_int()
+            let mut bod_y0 = ty0
+            let mut bod_y1 = ty1 - 1
+            let mut ri = 0
+            while ri < n_rows {
+              if r_cnt[ri] >= min_solid_top { bod_y0 = ty0 + ri; break }
+              ri = ri + 1
+            }
+            ri = n_rows - 1
+            while ri >= 0 {
+              if r_cnt[ri] >= min_solid_bot { bod_y1 = ty0 + ri; break }
+              ri = ri - 1
+            }
+            let bod_h = {
+              let v = (bod_y1 - bod_y0).to_double()
+              if v >= 0.65 * face_h { v } else { tw_h }
+            }
+            let band_y0 = (bod_y0.to_double() + 0.08 * bod_h).to_int()
+            let band_y1 = {
+              let v = (bod_y0.to_double() + 0.54 * bod_h).to_int()
+              if v < ty1 { v } else { ty1 - 1 }
+            }
+            let mut peak_w = 0
+            let mut peak_y = (bod_y0.to_double() + 0.30 * bod_h).to_int()
+            ry = band_y0
+            while ry <= band_y1 {
+              let idx_r = ry - ty0
+              if idx_r >= 0 && idx_r < n_rows && r_cnt[idx_r] >= min_solid_top {
+                let rw = r_xr[idx_r] - r_xl[idx_r]
+                if rw > peak_w {
+                  peak_w = rw
+                  peak_y = ry
+                }
+              }
+              ry = ry + 1
+            }
+            let mut sum_cx = 0.0
+            let mut sum_w = 0.0
+            let mut sum_y = 0.0
+            let mut sum_wt = 0.0
+            let thresh_w = (peak_w.to_double() * 0.92).to_int()
+            ry = band_y0
+            while ry <= band_y1 {
+              let idx_r = ry - ty0
+              if idx_r >= 0 && idx_r < n_rows && r_cnt[idx_r] >= min_solid_top {
+                let rw = r_xr[idx_r] - r_xl[idx_r]
+                if rw >= thresh_w {
+                  let wt = rw.to_double()
+                  sum_cx = sum_cx + 0.5 * (r_xl[idx_r] + r_xr[idx_r]).to_double() * wt
+                  sum_w = sum_w + wt * wt
+                  sum_y = sum_y + ry.to_double() * wt
+                  sum_wt = sum_wt + wt
+                }
+              }
+              ry = ry + 1
+            }
+            let chest_cx = if sum_wt > 1.0 { sum_cx / sum_wt } else { 0.5 * (tx0 + tx1).to_double() }
+            let chest_w = if sum_wt > 1.0 { sum_w / sum_wt } else { tw_w }
+            let raw_cy = if sum_wt > 1.0 { 0.55 * peak_y.to_double() + 0.45 * (sum_y / sum_wt) } else { bod_y0.to_double() + 0.32 * bod_h }
+            let bust_cy = clamp_d(raw_cy, bod_y0.to_double() + 0.24 * bod_h, bod_y0.to_double() + 0.44 * bod_h)
+            let cx_span = clamp_d(0.23 * chest_w, 0.52 * r0, 0.92 * r0)
+            let rcx = chest_cx - cx_span
+            let lcx = chest_cx + cx_span
+            let cup_rx = clamp_d(0.215 * chest_w, 40.0, 0.72 * r0)
+            let cup_ry = clamp_d(0.24 * bod_h, 40.0, 0.68 * r0)
+            let sh_y = clamp_d(bod_y0.to_double() - 0.34 * face_h, y1_f.to_double() + 0.16 * face_h, bod_y0.to_double() - 16.0)
             (json::Json::obj([
               ("canvas", json::Json::int(w.to_int64())),
               ("shoulderY", json::Json::float(round1(sh_y))),
@@ -2719,6 +2809,60 @@ pub fn build_k2d_nb3_inner(
         }
       }
       ci = ci + 1
+    }
+  }
+  // Delegate behind-jaw hair strips (strictly outside face_up, already opaque in back_merged, and not connected
+  // to foreground locks crossing over the cheek) from front_hair to back_hair so head turns never drag sharp
+  // jaw-clipped dark hair flaps across the cheek or earlobe.
+  let jaw_y0 = { let v = (y0_f.to_double() + 0.56 * face_h).to_int(); if v < 0 { 0 } else { v } }
+  let jaw_y1 = { let v = y1_f - 2; if v >= h { h - 1 } else { v } }
+  if jaw_y1 > jaw_y0 + 16 {
+    let face_m_jaw = cv::Mask::from_alpha_gt(face_up, 128)
+    let face_int = cv::erode_ellipse(face_m_jaw, 15, 15)
+    let fg_over_face = cv::Mask::new(w, h)
+    let mut py = if jaw_y0 > 20 { jaw_y0 - 20 } else { 0 }
+    while py <= jaw_y1 {
+      let row = py * w
+      let mut px = 0
+      while px < w {
+        let idx = row + px
+        if face_int.data[idx] != b'\x00' && front_merged.data[idx * 4 + 3].to_int() > 110 {
+          fg_over_face.data[idx] = b'\xFF'
+        }
+        px = px + 1
+      }
+      py = py + 1
+    }
+    let protect_fg = cv::dilate_ellipse(fg_over_face, 23, 23)
+    let face_edt = cv::edt_to_nonzero(face_int)
+    let d_in = 0.095 * face_h
+    let d_out = 0.175 * face_h
+    let d_span = if d_out > d_in + 1.0 { d_out - d_in } else { 1.0 }
+    py = jaw_y0
+    while py <= jaw_y1 {
+      let row = py * w
+      let ty_top = clamp_d((py - jaw_y0).to_double() / 24.0, 0.0, 1.0)
+      let ty_bot = clamp_d((jaw_y1 - py).to_double() / 16.0, 0.0, 1.0)
+      let ty_w = ty_top * ty_top * (3.0 - 2.0 * ty_top) * ty_bot * ty_bot * (3.0 - 2.0 * ty_bot)
+      if ty_w > 0.001 {
+        let mut px = 0
+        while px < w {
+          let idx = row + px
+          let sp = idx * 4
+          let fa = front_merged.data[sp + 3].to_int()
+          if fa > 0 && face_int.data[idx] == b'\x00' && protect_fg.data[idx] == b'\x00' && back_merged.data[sp + 3].to_int() > 160 {
+            let d = face_edt.dist[idx].to_double()
+            if d < d_out {
+              let td = clamp_d((d - d_in) / d_span, 0.0, 1.0)
+              let sm = td * td * (3.0 - 2.0 * td)
+              let keep = 1.0 - ty_w * (1.0 - sm)
+              front_merged.data[sp + 3] = codec::clamp_u8((fa.to_double() * keep).round().to_int())
+            }
+          }
+          px = px + 1
+        }
+      }
+      py = py + 1
     }
   }
   let mut total_front_strands = 0

@@ -11,7 +11,7 @@
     "voiceZh": true,
     "voiceEn": true,
     "k2d": "./oc_celeste.k2d",
-    "k2dHash": "71428c6c3d",
+    "k2dHash": "9d02758b52",
     "creditZh": "Live2D Forge 原创角色 · 塞莱斯特（NB3 42 层自动拆层 + WebGPU PBR 3D 实时打光）",
     "creditEn": "Live2D Forge Original · Celeste (NB3 42L auto-decomposed + WebGPU PBR 3D relighting)"
   },
@@ -28,7 +28,7 @@
     "gender": "male",
     "mouthMood": "stoic",
     "k2d": "./guofeng_qinglan_nb3.k2d",
-    "k2dHash": "d1204d18e7",
+    "k2dHash": "5c0b00eacc",
     "creditZh": "Live2D Forge 原创角色 · 沈清岚（NB3 39 层）",
     "creditEn": "Live2D Forge Original · Shen Qinglan (NB3 39L)"
   },

@@ -1,0 +1,786 @@
+import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.0.40';
+
+// 240Hz fixed-substep 3-tier articulated limb, torso-masked wide-sleeve, and lower-garment physics.
+// References:
+// - Kavan et al. (I3D 2007 / TOG 2008): 2D specialization of volume-preserving rotational skinning (angle interpolation).
+// - Perlin (SIGGRAPH 2002): C2 quintic smootherstep weights for seam-free curvature continuity.
+// - Thomas & Johnston (1981) / Live2D Cubism multi-stage pendulum hierarchy: coupled proximal->distal overlapping action.
+
+export const LIMB_FIXED_DT = 1 / 240;
+
+export function createLimbPhysics(model, layers, byName, head, user) {
+  const { HX, R0, S, CHIN_Y, FACE_H, BODY_BOTTOM, body, bodyT, dressHemT } = head;
+  const BODY_SPAN = Math.max(200 * S, BODY_BOTTOM - CHIN_Y);
+  const waistY = (model.limbs && model.limbs.legs && model.limbs.legs.waistY) || model.waistY || (CHIN_Y + 0.45 * BODY_SPAN);
+
+  const limbDrive = {
+    active: false, breathRaw: 0.5, dragNormX: 0, velYaw: 0,
+    bodyX: 0, bodyZ: 0, headTilt: 0, mouthOpen: 0,
+    handLX: 0, handLY: 0, handRX: 0, handRY: 0,
+    isJelly: false, jellySqVel: 0, jellyBend: 0,
+    tapW: 0, patW: 0, tapSide: 1, outYaw: 0,
+  };
+
+  const layerIndexByName = {};
+  for (let i = 0; i < layers.length; i++) layerIndexByName[layers[i].name] = i;
+
+  const twL = byName['上衣'] || layers.find((L) => L.bustTarget || (L.path === '上半身' && L.name !== '首'));
+  const rawArms = (model.limbs && Array.isArray(model.limbs.arms)) ? model.limbs.arms : [];
+
+  const arms = rawArms.map((sp) => {
+    const shX = sp.sh[0], shY = sp.sh[1];
+    const elX = sp.el[0], elY = sp.el[1];
+    const tipX = sp.tip[0], tipY = sp.tip[1];
+    const d1x = elX - shX, d1y = elY - shY;
+    const L1 = Math.max(20 * S, Math.hypot(d1x, d1y));
+    const u1x = d1x / L1, u1y = d1y / L1;
+    const d2x = tipX - elX, d2y = tipY - elY;
+    const L2 = Math.max(20 * S, Math.hypot(d2x, d2y));
+    const u2x = d2x / L2, u2y = d2y / L2;
+    const dax = tipX - shX, day = tipY - shY;
+    const Ltot = Math.max(36 * S, Math.hypot(dax, day));
+    const uax = dax / Ltot, uay = day / Ltot;
+    const side = sp.side < 0 ? -1 : 1;
+
+    let handAnchored = !!sp.handAnchored;
+    if (sp.handAnchored === undefined && twL) {
+      const out1 = side * d1x / L1;
+      const in2 = side * d2x / L2;
+      const tipInTorso = tipX >= twL.x - 40 && tipX <= twL.x + twL.w + 40 && tipY >= twL.y && tipY <= twL.y + twL.h + 120;
+      handAnchored = tipInTorso && ((out1 > 0.18 && in2 < -0.22) || in2 < -0.35);
+    }
+
+    const sleeveExitS = sp.sleeveExit && typeof sp.sleeveExit.s === 'number' ? clamp(sp.sleeveExit.s, 0, 0.85) : 0;
+    const pivX = sp.sleeveExit && Array.isArray(sp.sleeveExit.pt) ? sp.sleeveExit.pt[0] : shX;
+    const pivY = sp.sleeveExit && Array.isArray(sp.sleeveExit.pt) ? sp.sleeveExit.pt[1] : shY;
+    const remLen = Math.max(40 * S, Ltot - sleeveExitS * L1);
+
+    const wrX = Array.isArray(sp.wr) && sp.wr.length >= 2 ? sp.wr[0] : lerp(elX, tipX, 0.72);
+    const wrY = Array.isArray(sp.wr) && sp.wr.length >= 2 ? sp.wr[1] : lerp(elY, tipY, 0.72);
+    const wrProj1 = ((wrX - shX) * u1x + (wrY - shY) * u1y) / L1;
+    const wrProjAll = ((wrX - shX) * uax + (wrY - shY) * uay) / Ltot;
+
+    let elOutX, elOutY;
+    if (Array.isArray(sp.elOut) && sp.elOut.length >= 2) {
+      elOutX = sp.elOut[0];
+      elOutY = sp.elOut[1];
+    } else {
+      const projChord = ((elX - shX) * uax + (elY - shY) * uay);
+      const bx = (elX - shX) - projChord * uax;
+      const by = (elY - shY) - projChord * uay;
+      const bLen = Math.hypot(bx, by);
+      if (bLen > 12 * S) {
+        elOutX = bx / bLen;
+        elOutY = by / bLen;
+        if (side * elOutX < 0) { elOutX = -elOutX; elOutY = -elOutY; }
+      } else {
+        elOutX = side * 0.92;
+        elOutY = 0.39;
+      }
+    }
+
+    const refL1 = 480 * S;
+    const lenScale1 = clamp(Math.sqrt(refL1 / Math.max(120 * S, L1)), 0.80, 1.24);
+    const lenScale2 = clamp(Math.sqrt(refL1 / Math.max(120 * S, L2)), 0.80, 1.24);
+
+    const evalBaseW1 = (px, py) => {
+      if (sleeveExitS > 0) {
+        const sPiv = ((px - pivX) * u1x + (py - pivY) * u1y) / remLen;
+        return smoother(clamp(sPiv / 0.28, 0, 1));
+      }
+      const pAll = ((px - shX) * uax + (py - shY) * uay) / Ltot;
+      return smoother(clamp((pAll - 0.05) / 0.25, 0, 1));
+    };
+    const elW1 = evalBaseW1(elX, elY);
+    const wrW1 = evalBaseW1(wrX, wrY);
+    const wrW2 = smoother(clamp((wrProj1 - 0.72) / 0.50, 0, 1));
+
+    let minArmLayerIdx = 1e9;
+    let armMinX = 1e9, armMaxX = -1e9, armMinY = 1e9, armMaxY = -1e9;
+    for (let i = 0; i < layers.length; i++) {
+      const L = layers[i];
+      if (L.limbSide === side) {
+        if (i < minArmLayerIdx) minArmLayerIdx = i;
+        if (L.x < armMinX) armMinX = L.x;
+        if (L.x + L.w > armMaxX) armMaxX = L.x + L.w;
+        if (L.y < armMinY) armMinY = L.y;
+        if (L.y + L.h > armMaxY) armMaxY = L.y + L.h;
+      }
+    }
+
+    return {
+      side,
+      layer: sp.layer || (side < 0 ? '腕R' : '腕L'),
+      shX, shY, elX, elY, wrX, wrY, tipX, tipY,
+      L1, u1x, u1y, L2, u2x, u2y, Ltot, uax, uay,
+      elOutX, elOutY,
+      poseGain: typeof sp.poseGain === 'number' ? sp.poseGain : (handAnchored ? 0.56 : 1.0),
+      handAnchored,
+      sleeveExitS, pivX, pivY, remLen,
+      lenScale1, lenScale2,
+      elW1, wrW1, wrW2, wrProj1, wrProjAll,
+      minArmLayerIdx,
+      armBox: armMinX < armMaxX ? [armMinX, armMinY, armMaxX, armMaxY] : null,
+      theta1: 0, omega1: 0, prevOmega1: 0,
+      theta2: 0, omega2: 0, prevOmega2: 0,
+      theta3: 0, omega3: 0,
+      liftY: 0, liftVy: 0,
+      cuffDropY: 0,
+      c1: 1, s1: 0, c2: 1, s2: 0, c3: 1, s3: 0,
+      rotElX: elX, rotElY: elY,
+      rotWrX: wrX, rotWrY: wrY,
+      lastWristDx: 0, lastWristDy: 0,
+    };
+  });
+
+  const bySide = {};
+  for (const a of arms) bySide[a.side] = a;
+
+  // Automatically detect hanging wide-sleeve layers on sides without a rigged arm (e.g. wide Hanfu sleeves).
+  // Chest lapels stay 100% locked inside |x - HX| <= lapelGuard; only outer hanging sleeve fabric articulates.
+  const wideSleeves = [];
+  const wideSleeveByLayer = {};
+  for (let i = 0; i < layers.length; i++) {
+    const L = layers[i];
+    if (L.hidden || L.path !== '上半身' || typeof L.limbSide === 'number' || L.bustTarget || L.name === '首') continue;
+    if (L.h < 3.6 * R0) continue;
+    const leftExt = HX - L.x;
+    const rightExt = (L.x + L.w) - HX;
+    if (leftExt > 2.2 * R0 && rightExt > 2.2 * R0) continue; // symmetric centered topwear, not a side sleeve
+    const side = rightExt > leftExt ? 1 : -1;
+    if (bySide[side]) continue; // side already has a full articulated arm rig
+    const farExt = side < 0 ? leftExt : rightExt;
+    if (farExt < 2.6 * R0) continue;
+    const ws = {
+      name: L.name,
+      side,
+      x0: L.x, y0: L.y, w: L.w, h: L.h,
+      pivX: HX + side * 2.05 * R0,
+      pivY: L.y + 0.16 * L.h,
+      lapelInner: 1.92 * R0,
+      lapelOuter: 2.95 * R0,
+      phi1: 0, w1: 0, prevW1: 0,
+      phi2: 0, w2: 0,
+      liftY: 0, liftVy: 0,
+    };
+    wideSleeves.push(ws);
+    wideSleeveByLayer[L.name] = ws;
+  }
+
+  // Automatically detect hanging open-front garment layers (cardigan plackets / long coat tails)
+  // that extend well below the waist and/or overlap an arm's medial edge in front of it.
+  const tailSpanRef = Math.max(80 * S, BODY_BOTTOM - waistY);
+  const topwearSeamMeta = {};
+  for (let i = 0; i < layers.length; i++) {
+    const L = layers[i];
+    if (L.hidden || L.path !== '上半身' || typeof L.limbSide === 'number' || L.name === '首') continue;
+    const belowWaist = (L.y + L.h) - waistY;
+    const hasLongTail = belowWaist > 0.36 * tailSpanRef;
+    const placketSides = [];
+    for (const a of arms) {
+      if (a.handAnchored || a.sleeveExitS > 0 || !a.armBox) continue;
+      if (i <= a.minArmLayerIdx) continue;
+      const ab = a.armBox;
+      const ox0 = Math.max(L.x, ab[0]), oy0 = Math.max(L.y, ab[1]);
+      const ox1 = Math.min(L.x + L.w, ab[2]), oy1 = Math.min(L.y + L.h, ab[3]);
+      if (ox1 > ox0 + 16 * S && oy1 > oy0 + 140 * S && (L.y + L.h) > a.elY + 0.25 * a.L2) {
+        placketSides.push(a.side);
+      }
+    }
+    if (hasLongTail || placketSides.length > 0) {
+      topwearSeamMeta[L.name] = {
+        hasLongTail,
+        placketSides,
+        placketTopY: Math.max(CHIN_Y + 0.80 * FACE_H, waistY - 0.14 * BODY_SPAN),
+        tailBottomY: L.y + L.h,
+      };
+    }
+  }
+
+  const legs = {
+    theta: 0, omega: 0, prevOmega: 0,
+    hemTheta: 0, hemOmega: 0,
+    c: 1, s: 0,
+    spread: 0, weightY: 0, weightVy: 0,
+    waistY,
+  };
+
+  let prevYawForLimbs = 0;
+  let prevBodySv = 0;
+  let prevBodyRv = 0;
+  let prevBodyBounceV = 0;
+  let filtAccX = 0, filtAccR = 0, filtAccY = 0;
+  let prevDrv = null;
+  let accum = 0;
+
+  function applyUnilateralWall(theta, omega, side, wNat, wallStart, hardCap) {
+    const inward = -side * theta;
+    const inVel = -side * omega;
+    let extraAcc = 0;
+    if (inward > wallStart) {
+      extraAcc += -side * (-4.8 * wNat * wNat * (inward - wallStart));
+      if (inVel > 0) extraAcc += -side * (-2.8 * wNat * inVel);
+    }
+    return { extraAcc, hardCap };
+  }
+
+  function stepSub(h, t, drv) {
+    const {
+      kOn, cs, breathRaw, dragNormX, velYaw, bodyX, bodyZ, headTilt, mouthOpen,
+      handLX, handLY, handRX, handRY, isJelly, jAmp, jSqNorm, jellyBend,
+      tapW, patW, tapSide, outYaw, bodyAccX, bodyAccR, bodyAccY,
+    } = drv;
+
+    for (let i = 0; i < arms.length; i++) {
+      const a = arms[i];
+      const side = a.side;
+      const phase = side < 0 ? 0.0 : 2.15;
+
+      const breathPhase = breathRaw - 0.5;
+      const breathFloat = side * (
+        0.038 * breathPhase +
+        0.024 * Math.sin(t * 0.52 + phase) +
+        0.015 * Math.sin(t * 0.89 + phase * 1.7 + 0.55) +
+        0.009 * Math.cos(t * 0.31 + (side < 0 ? 0.2 : 2.8))
+      );
+      const hX = side < 0 ? handRX : handLX;
+      const hY = side < 0 ? handRY : handLY;
+      const speakDrive = hX * 0.088 + side * mouthOpen * (0.044 * Math.sin(t * 1.62 + phase) + 0.022 * Math.cos(t * 2.45 + phase));
+
+      const gravPendulum = -body.roll * (a.handAnchored ? 0.22 : 0.44);
+      const shoulderInert = -clamp(bodyAccX * 0.00018, -0.055, 0.055) - clamp(bodyAccR * 0.012, -0.032, 0.032);
+      const turnCounter = -bodyZ * 0.0102 - bodyX * 0.0052 - outYaw * 0.0023 - headTilt * 0.0030 - velYaw * 0.0017;
+      const dragTrail = -dragNormX * 0.118;
+      const isTappedSide = (side * tapSide) > 0 ? 1.0 : 0.45;
+      const gestureArm1 = tapW * (side * 0.064 * isTappedSide) + patW * (-side * 0.044);
+      const jellyFlare = isJelly ? (side * jSqNorm * 0.072 - jellyBend * 0.50) : (side * jSqNorm * 0.038);
+
+      const rawT1 = kOn * a.poseGain * (
+        (breathFloat + speakDrive + turnCounter + dragTrail + gestureArm1 + gravPendulum + shoulderInert) * jAmp + jellyFlare
+      );
+      const max1 = isJelly ? 0.128 : 0.092;
+      const max1Eff = (!a.handAnchored && (-side * rawT1 > 0)) ? Math.min(max1, 0.012) : max1;
+      const tgt1 = max1Eff * Math.tanh(rawT1 / max1Eff);
+
+      a.prevOmega1 = a.omega1;
+      const w1 = (isJelly ? 9.6 : 9.0) * a.lenScale1;
+      const z1 = isJelly ? 0.50 : 0.64;
+      let acc1 = w1 * w1 * (tgt1 - a.theta1) - 2 * z1 * w1 * a.omega1;
+      if (!a.handAnchored) {
+        acc1 += applyUnilateralWall(a.theta1, a.omega1, side, w1, 0.005, 0.018).extraAcc;
+      }
+      a.omega1 += acc1 * h;
+      a.theta1 += a.omega1 * h;
+      if (!a.handAnchored && (-side * a.theta1 > 0.018)) {
+        a.theta1 = -side * 0.018;
+        if (-side * a.omega1 > 0) a.omega1 = 0;
+      }
+
+      // Cascaded proximal->distal drive (no unlagged drag shortcut) guarantees positive phase lag across shoulder->elbow->wrist.
+      const lag2 = -Math.tanh(a.omega1 * 0.06) * (isJelly ? 0.022 : 0.014);
+      const breathElbow = side * (
+        0.024 * Math.sin(t * 0.52 - 0.65 + phase) +
+        0.026 * breathPhase +
+        0.015 * Math.cos(t * 1.12 + phase * 1.35)
+      );
+      const gestureArm2 = tapW * (side * 0.078 * isTappedSide) + patW * (-side * 0.052);
+      const anchBoost = a.handAnchored ? 1.50 : 1.0;
+      const rawT2 = kOn * a.poseGain * anchBoost * (
+        a.theta1 * 0.80 + lag2 + gestureArm2 + breathElbow +
+        side * (hY * 0.092 + mouthOpen * 0.044 * Math.cos(t * 1.72 + phase) + (isJelly ? jSqNorm * 0.055 : 0))
+      );
+      const max2 = isJelly ? 0.175 : 0.130;
+      const max2Eff = (!a.handAnchored && (-side * rawT2 > 0)) ? Math.min(max2, 0.014) : max2;
+      const tgt2 = max2Eff * Math.tanh(rawT2 / max2Eff);
+
+      a.prevOmega2 = a.omega2;
+      const w2 = (isJelly ? 8.8 : 8.2) * a.lenScale2;
+      const z2 = isJelly ? 0.44 : 0.54;
+      let acc2 = w2 * w2 * (tgt2 - a.theta2) - 2 * z2 * w2 * a.omega2;
+      if (!a.handAnchored) {
+        acc2 += applyUnilateralWall(a.theta2, a.omega2, side, w2, 0.006, 0.022).extraAcc;
+      }
+      a.omega2 += acc2 * h;
+      a.theta2 += a.omega2 * h;
+      if (!a.handAnchored && (-side * a.theta2 > 0.022)) {
+        a.theta2 = -side * 0.022;
+        if (-side * a.omega2 > 0) a.omega2 = 0;
+      }
+
+      const lag3 = -Math.tanh(a.omega2 * 0.06) * (isJelly ? 0.018 : 0.012);
+      const breathWrist = side * (
+        0.020 * Math.sin(t * 0.52 - 1.25 + phase) +
+        0.012 * Math.cos(t * 1.28 + phase) +
+        mouthOpen * 0.026 * Math.sin(t * 2.10 + phase)
+      );
+      const rawT3 = kOn * a.poseGain * (a.theta2 * 0.76 + lag3 + breathWrist);
+      const max3 = isJelly ? 0.105 : 0.076;
+      const max3Eff = (!a.handAnchored && (-side * rawT3 > 0)) ? Math.min(max3, 0.012) : max3;
+      const tgt3 = max3Eff * Math.tanh(rawT3 / max3Eff);
+      const w3 = isJelly ? 8.0 : 7.4;
+      const z3 = isJelly ? 0.42 : 0.50;
+      let acc3 = w3 * w3 * (tgt3 - a.theta3) - 2 * z3 * w3 * a.omega3;
+      if (!a.handAnchored) {
+        acc3 += applyUnilateralWall(a.theta3, a.omega3, side, w3, 0.005, 0.016).extraAcc;
+      }
+      a.omega3 += acc3 * h;
+      a.theta3 += a.omega3 * h;
+      if (!a.handAnchored && (-side * a.theta3 > 0.016)) {
+        a.theta3 = -side * 0.016;
+        if (-side * a.omega3 > 0) a.omega3 = 0;
+      }
+
+      const tgtLiftY = kOn * a.poseGain * (
+        -6.4 * cs * breathPhase -
+        hY * 7.2 * cs +
+        3.2 * cs * Math.sin(t * 0.52 - 0.35 + phase) -
+        tapW * 5.6 * cs * isTappedSide -
+        patW * 3.2 * cs -
+        clamp(bodyAccY * 0.008, -6 * cs, 6 * cs) -
+        (isJelly ? jSqNorm * 8.2 * cs : jSqNorm * 4.0 * cs)
+      );
+      const wLift = 5.4, zLift = 0.66;
+      a.liftVy += (wLift * wLift * (tgtLiftY - a.liftY) - 2 * zLift * wLift * a.liftVy) * h;
+      a.liftY = clamp(a.liftY + a.liftVy * h, -14 * cs, 14 * cs);
+      a.cuffDropY = kOn * a.poseGain * (2.6 * cs * Math.sin(t * 0.52 - 1.1 + phase) - a.liftVy * 0.055);
+    }
+
+    for (let i = 0; i < wideSleeves.length; i++) {
+      const ws = wideSleeves[i];
+      const side = ws.side;
+      const phase = side < 0 ? 0.35 : 2.50;
+      const breathPhase = breathRaw - 0.5;
+      const rawP1 = kOn * (
+        side * (0.034 * breathPhase + 0.026 * Math.sin(t * 0.50 + phase) + 0.015 * Math.sin(t * 0.88 + phase)) -
+        dragNormX * 0.115 -
+        bodyZ * 0.0102 -
+        outYaw * 0.0024 -
+        clamp(bodyAccX * 0.00022, -0.054, 0.054) -
+        body.roll * 0.42
+      ) * jAmp;
+      const maxP1 = isJelly ? 0.098 : 0.078;
+      const maxP1Eff = (-side * rawP1 > 0) ? Math.min(maxP1, 0.016) : maxP1;
+      const tgtP1 = maxP1Eff * Math.tanh(rawP1 / maxP1Eff);
+      ws.prevW1 = ws.w1;
+      const wS1 = isJelly ? 8.0 : 7.4, zS1 = isJelly ? 0.46 : 0.54;
+      ws.w1 += (wS1 * wS1 * (tgtP1 - ws.phi1) - 2 * zS1 * wS1 * ws.w1) * h;
+      ws.phi1 = clamp(ws.phi1 + ws.w1 * h, -maxP1, maxP1);
+      if (-side * ws.phi1 > 0.022) { ws.phi1 = -side * 0.022; if (-side * ws.w1 > 0) ws.w1 = 0; }
+
+      const lagS2 = -Math.tanh(ws.w1 * 0.07) * 0.018;
+      const rawP2 = kOn * (
+        ws.phi1 * 0.86 + lagS2 +
+        side * (0.026 * Math.sin(t * 0.50 - 0.95 + phase) + 0.016 * Math.cos(t * 1.15 + phase))
+      );
+      const maxP2 = isJelly ? 0.118 : 0.092;
+      const tgtP2 = maxP2 * Math.tanh(rawP2 / maxP2);
+      const wS2 = isJelly ? 7.0 : 6.4, zS2 = isJelly ? 0.42 : 0.50;
+      ws.w2 += (wS2 * wS2 * (tgtP2 - ws.phi2) - 2 * zS2 * wS2 * ws.w2) * h;
+      ws.phi2 = clamp(ws.phi2 + ws.w2 * h, -maxP2, maxP2);
+
+      const tgtL = kOn * (-6.8 * cs * breathPhase + 3.4 * cs * Math.sin(t * 0.50 - 0.4 + phase) - jSqNorm * 6.0 * cs);
+      ws.liftVy += (24 * (tgtL - ws.liftY) - 6.4 * ws.liftVy) * h;
+      ws.liftY = clamp(ws.liftY + ws.liftVy * h, -13 * cs, 13 * cs);
+    }
+
+    const lg = legs;
+    const breathPhase = breathRaw - 0.5;
+    const rawHip = kOn * (
+      0.020 * Math.sin(t * 0.43 + 0.40) +
+      bodyX * 0.0062 +
+      bodyZ * 0.0056 +
+      outYaw * 0.00105 -
+      dragNormX * 0.072 -
+      clamp(bodyAccX * 0.00014, -0.036, 0.036) +
+      (isJelly ? jellyBend * 0.28 : 0)
+    );
+    const maxHip = isJelly ? 0.072 : 0.056;
+    const tgtHip = maxHip * Math.tanh(rawHip / maxHip);
+    lg.prevOmega = lg.omega;
+    const wHip = isJelly ? 8.6 : 8.0, zHip = isJelly ? 0.50 : 0.66;
+    lg.omega += (wHip * wHip * (tgtHip - lg.theta) - 2 * zHip * wHip * lg.omega) * h;
+    lg.theta += lg.omega * h;
+
+    const lagHem = -Math.tanh(lg.omega * 0.07) * (isJelly ? 0.020 : 0.014);
+    const rawHem = kOn * (
+      lg.theta * 0.94 +
+      lagHem +
+      0.018 * Math.sin(t * 0.43 - 0.78)
+    );
+    const maxHem = isJelly ? 0.105 : 0.082;
+    const tgtHem = maxHem * Math.tanh(rawHem / maxHem);
+    const wHem = isJelly ? 7.4 : 6.8, zHem = isJelly ? 0.44 : 0.52;
+    lg.hemOmega += (wHem * wHem * (tgtHem - lg.hemTheta) - 2 * zHem * wHem * lg.hemOmega) * h;
+    lg.hemTheta += lg.hemOmega * h;
+
+    lg.spread = kOn * (
+      0.010 * breathPhase +
+      0.007 * Math.sin(t * 0.52 + 1.0) +
+      Math.abs(lg.hemTheta) * 0.22 +
+      (isJelly ? Math.abs(jSqNorm) * 0.020 : Math.abs(jSqNorm) * 0.009)
+    );
+    const tgtWeightY = kOn * (
+      3.0 * cs * Math.sin(t * 0.43 + 0.40) +
+      bodyZ * 0.42 * cs +
+      bodyX * 0.22 * cs
+    );
+    lg.weightVy += (22 * (tgtWeightY - lg.weightY) - 6.6 * lg.weightVy) * h;
+    lg.weightY = clamp(lg.weightY + lg.weightVy * h, -10 * cs, 10 * cs);
+  }
+
+  function step(dt, timeMs, state) {
+    const totalDt = Math.min(Math.max(dt, 0), 0.12);
+    const { F, idle, dragAccX } = state;
+    const active = user.body > 0.01 && (idle || limbDrive.active);
+    const kOn = active ? user.body : 0;
+    const cs = S;
+    const extOn = limbDrive.active;
+    const breathRaw = extOn ? limbDrive.breathRaw : (0.5 + 0.5 * body.breath);
+    const dragNormX = extOn ? limbDrive.dragNormX : clamp(dragAccX / 12000, -1, 1);
+    const velYaw = extOn ? limbDrive.velYaw : (totalDt > 1e-4 ? clamp((F.yaw - prevYawForLimbs) / totalDt, -180, 180) : 0);
+    prevYawForLimbs = F.yaw;
+
+    const rawAccX = totalDt > 1e-4 ? clamp((body.sv - prevBodySv) / totalDt, -900, 900) : 0;
+    const rawAccR = totalDt > 1e-4 ? clamp((body.rv - prevBodyRv) / totalDt, -24, 24) : 0;
+    const rawAccY = totalDt > 1e-4 ? clamp((body.bounceV - prevBodyBounceV) / totalDt, -1200, 1200) : 0;
+    const aAcc = totalDt > 1e-5 ? (1 - Math.exp(-totalDt * 22)) : 1;
+    filtAccX += (rawAccX - filtAccX) * aAcc;
+    filtAccR += (rawAccR - filtAccR) * aAcc;
+    filtAccY += (rawAccY - filtAccY) * aAcc;
+    prevBodySv = body.sv;
+    prevBodyRv = body.rv;
+    prevBodyBounceV = body.bounceV;
+
+    const drv = {
+      kOn, cs, breathRaw, dragNormX, velYaw,
+      bodyX: extOn ? limbDrive.bodyX : F.bodyX * 10,
+      bodyZ: extOn ? limbDrive.bodyZ : F.roll * 0.35,
+      headTilt: extOn ? limbDrive.headTilt : F.roll * 0.5,
+      mouthOpen: extOn ? limbDrive.mouthOpen : clamp(F.mouthOpen, 0, 1),
+      handLX: extOn ? limbDrive.handLX : 0,
+      handLY: extOn ? limbDrive.handLY : 0,
+      handRX: extOn ? limbDrive.handRX : 0,
+      handRY: extOn ? limbDrive.handRY : 0,
+      isJelly: extOn ? limbDrive.isJelly : false,
+      jAmp: (extOn && limbDrive.isJelly) ? 1.30 : 1.0,
+      jSqNorm: (extOn && limbDrive.isJelly)
+        ? clamp(limbDrive.jellySqVel * 4.2, -1, 1)
+        : clamp(body.bounceY / Math.max(12 * S, 1), -1, 1) * 0.65,
+      jellyBend: extOn ? limbDrive.jellyBend : 0,
+      tapW: extOn ? limbDrive.tapW : 0,
+      patW: extOn ? limbDrive.patW : 0,
+      tapSide: extOn ? limbDrive.tapSide : 1,
+      outYaw: extOn ? limbDrive.outYaw : F.yaw,
+      bodyAccX: filtAccX, bodyAccR: filtAccR, bodyAccY: filtAccY,
+    };
+
+    if (totalDt > 1e-6) {
+      const pD = prevDrv || drv;
+      accum += totalDt;
+      const nSub = Math.floor((accum + 1e-9) / LIMB_FIXED_DT);
+      const tEnd = timeMs * 0.001;
+      const subDrv = Object.assign({}, drv);
+      for (let sub = 0; sub < nSub; sub++) {
+        const f = nSub > 1 ? (sub + 1) / nSub : 1;
+        subDrv.breathRaw = lerp(pD.breathRaw, drv.breathRaw, f);
+        subDrv.dragNormX = lerp(pD.dragNormX, drv.dragNormX, f);
+        subDrv.velYaw = lerp(pD.velYaw, drv.velYaw, f);
+        subDrv.bodyX = lerp(pD.bodyX, drv.bodyX, f);
+        subDrv.bodyZ = lerp(pD.bodyZ, drv.bodyZ, f);
+        subDrv.headTilt = lerp(pD.headTilt, drv.headTilt, f);
+        subDrv.outYaw = lerp(pD.outYaw, drv.outYaw, f);
+        subDrv.bodyAccX = lerp(pD.bodyAccX, drv.bodyAccX, f);
+        subDrv.bodyAccR = lerp(pD.bodyAccR, drv.bodyAccR, f);
+        subDrv.bodyAccY = lerp(pD.bodyAccY, drv.bodyAccY, f);
+        const t = tEnd - (nSub - 1 - sub) * LIMB_FIXED_DT;
+        stepSub(LIMB_FIXED_DT, t, subDrv);
+        accum -= LIMB_FIXED_DT;
+      }
+      prevDrv = drv;
+    }
+
+    for (let i = 0; i < arms.length; i++) {
+      const a = arms[i];
+      a.c1 = Math.cos(a.theta1);
+      a.s1 = Math.sin(a.theta1);
+      const th12 = a.theta1 + a.theta2;
+      a.c2 = Math.cos(th12);
+      a.s2 = Math.sin(th12);
+      const th123 = th12 + a.theta3;
+      a.c3 = Math.cos(th123);
+      a.s3 = Math.sin(th123);
+
+      const ec1 = Math.cos(a.theta1 * a.elW1), es1 = Math.sin(a.theta1 * a.elW1);
+      const elDx = a.elX - a.pivX, elDy = a.elY - a.pivY;
+      a.rotElX = a.pivX + (elDx * ec1 + elDy * es1);
+      a.rotElY = a.pivY + (-elDx * es1 + elDy * ec1);
+
+      const wc1 = Math.cos(a.theta1 * a.wrW1), ws1 = Math.sin(a.theta1 * a.wrW1);
+      const wrDx1 = a.wrX - a.pivX, wrDy1 = a.wrY - a.pivY;
+      const wx1 = a.pivX + (wrDx1 * wc1 + wrDy1 * ws1);
+      const wy1 = a.pivY + (-wrDx1 * ws1 + wrDy1 * wc1);
+      const wc2 = Math.cos(a.theta2 * a.wrW2), ws2 = Math.sin(a.theta2 * a.wrW2);
+      const wrDx2 = wx1 - a.rotElX, wrDy2 = wy1 - a.rotElY;
+      a.rotWrX = a.rotElX + (wrDx2 * wc2 + wrDy2 * ws2);
+      a.rotWrY = a.rotElY + (-wrDx2 * ws2 + wrDy2 * wc2);
+    }
+    legs.c = Math.cos(legs.theta);
+    legs.s = Math.sin(legs.theta);
+  }
+
+  function armLocalPoint(a, x, y, out) {
+    const th1 = a.theta1, th2 = a.theta2, th3 = a.theta3, ly = a.liftY;
+    if (Math.abs(th1) < 1e-5 && Math.abs(th2) < 1e-5 && Math.abs(th3) < 1e-5 && Math.abs(ly) < 1e-4) {
+      out[0] = x; out[1] = y;
+      return;
+    }
+    const ox = x - a.shX, oy = y - a.shY;
+
+    if (a.handAnchored) {
+      const rawP1 = (ox * a.u1x + oy * a.u1y) / a.L1;
+      const p1 = clamp(rawP1, 0, 1);
+      const d1 = Math.hypot(x - (a.shX + p1 * a.L1 * a.u1x), y - (a.shY + p1 * a.L1 * a.u1y));
+      const ex = x - a.elX, ey = y - a.elY;
+      const p2 = clamp((ex * a.u2x + ey * a.u2y) / a.L2, 0, 1);
+      const d2 = Math.hypot(x - (a.elX + p2 * a.L2 * a.u2x), y - (a.elY + p2 * a.L2 * a.u2y));
+      const fB = smoother(clamp((d1 - d2 + 22 * S) / (44 * S), 0, 1));
+      const sArc = (fB < 0.5 && rawP1 < 0) ? 0 : lerp(p1 * 0.5, 0.5 + p2 * 0.5, fB);
+
+      // rootStart >= 0.5 * sleeveExitS keeps bellW(piv) === 0 (Law 7 sleeve-exit gap invariant).
+      const rootStart = Math.max(0.05, a.sleeveExitS * 0.50);
+      const rootSpan = Math.max(0.10, Math.min(0.22, 0.50 - rootStart));
+      const rootW = smoother(clamp((sArc - rootStart) / rootSpan, 0, 1));
+      const endW = 1 - 0.95 * smoother(clamp((sArc - 0.56) / 0.38, 0, 1));
+      const bellW = rootW * endW;
+      if (bellW <= 1e-4) {
+        out[0] = x; out[1] = y;
+        return;
+      }
+
+      const ang1 = th1 * bellW;
+      const c1 = Math.cos(ang1), s1 = Math.sin(ang1);
+      const px = x - a.pivX, py = y - a.pivY;
+      let tx = a.pivX + (px * c1 + py * s1);
+      let ty = a.pivY + (-px * s1 + py * c1);
+
+      const elbowBell = rootW * (1 - smoother(clamp((sArc - 0.50) / 0.40, 0, 1)));
+      if (elbowBell > 1e-4) {
+        const bowPx = (th2 * 0.85 + th1 * 0.28) * a.L1 * 0.38;
+        tx += a.elOutX * bowPx * elbowBell;
+        ty += a.elOutY * bowPx * elbowBell + ly * 0.85 * elbowBell;
+      }
+      out[0] = tx;
+      out[1] = ty;
+      return;
+    }
+
+    const proj1 = (ox * a.u1x + oy * a.u1y) / a.L1;
+    let w1;
+    if (a.sleeveExitS > 0) {
+      if (proj1 <= a.sleeveExitS) {
+        out[0] = x; out[1] = y;
+        return;
+      }
+      const sFromPiv = ((x - a.pivX) * a.u1x + (y - a.pivY) * a.u1y) / a.remLen;
+      w1 = smoother(clamp(sFromPiv / 0.28, 0, 1));
+    } else {
+      const projAll = (ox * a.uax + oy * a.uay) / a.Ltot;
+      const wAxial = smoother(clamp((projAll - 0.05) / 0.25, 0, 1));
+      // Medial armpit attenuation strictly vanishes by proj1 >= 0.56 so forearm/cuff/bracelet/hand share one rigid field (Law 12).
+      const armpitZone = 1 - smoother(clamp((proj1 - 0.10) / 0.46, 0, 1));
+      let medialFade = 1.0;
+      if (armpitZone > 1e-4) {
+        const outDist = a.side * (ox * a.u1y - oy * a.u1x);
+        if (outDist < 0) {
+          const mPin = smoother(clamp(-outDist / (0.28 * a.L1), 0, 1)) * armpitZone * 0.62;
+          medialFade = 1 - mPin;
+        }
+      }
+      w1 = wAxial * medialFade;
+    }
+
+    if (w1 <= 1e-4) {
+      out[0] = x; out[1] = y;
+      return;
+    }
+
+    const ang1 = th1 * w1;
+    const c1 = Math.cos(ang1), s1 = Math.sin(ang1);
+    const px = x - a.pivX, py = y - a.pivY;
+    let tx = a.pivX + (px * c1 + py * s1);
+    let ty = a.pivY + (-px * s1 + py * c1);
+
+    const w2 = smoother(clamp((proj1 - 0.72) / 0.50, 0, 1)) * w1;
+    if (w2 > 1e-4 && Math.abs(th2) > 1e-5) {
+      const ang2 = th2 * w2;
+      const c2 = Math.cos(ang2), s2 = Math.sin(ang2);
+      const ex = tx - a.rotElX, ey = ty - a.rotElY;
+      tx = a.rotElX + (ex * c2 + ey * s2);
+      ty = a.rotElY + (-ex * s2 + ey * c2);
+    }
+
+    const proj2 = ((x - a.elX) * a.u2x + (y - a.elY) * a.u2y) / a.L2;
+    const w3 = smoother(clamp((proj2 - 0.40) / 0.44, 0, 1)) * w1;
+    if (w3 > 1e-4 && Math.abs(th3) > 1e-5) {
+      const ang3 = th3 * w3;
+      const c3 = Math.cos(ang3), s3 = Math.sin(ang3);
+      const wx = tx - a.rotWrX, wy = ty - a.rotWrY;
+      tx = a.rotWrX + (wx * c3 + wy * s3);
+      ty = a.rotWrY + (-wx * s3 + wy * c3);
+    }
+
+    const liftProfile = 0.42 + 0.58 * smoother(clamp(proj1 / 1.15, 0, 1));
+    ty += ly * w1 * liftProfile + a.cuffDropY * w3;
+
+    out[0] = tx;
+    out[1] = ty;
+  }
+
+  const tmpArm = [0, 0];
+  function armDeform(a, x, y, out) {
+    armLocalPoint(a, x, y, tmpArm);
+    bodyT(tmpArm[0], tmpArm[1], out);
+  }
+
+  // Wide-sleeve drape deformer: chest lapel stays 100% rigid on bodyT; only outer hanging sleeve cloth drapes.
+  function wideSleeveDeform(ws, x, y, out) {
+    const latDist = ws.side * (x - HX);
+    if (latDist <= ws.lapelInner) {
+      bodyT(x, y, out);
+      return;
+    }
+    const wLat = smoother(clamp((latDist - ws.lapelInner) / Math.max(20 * S, ws.lapelOuter - ws.lapelInner), 0, 1));
+    const wVert = smoother(clamp((y - (ws.y0 + 0.12 * ws.h)) / Math.max(40 * S, 0.28 * ws.h), 0, 1));
+    const wDrape = wLat * wVert;
+    if (wDrape <= 1e-4) {
+      bodyT(x, y, out);
+      return;
+    }
+    const wLower = smoother(clamp((y - (ws.y0 + 0.40 * ws.h)) / Math.max(40 * S, 0.46 * ws.h), 0, 1));
+    const ang = (ws.phi1 + ws.phi2 * wLower) * wDrape;
+    const c = Math.cos(ang), s = Math.sin(ang);
+    const px = x - ws.pivX, py = y - ws.pivY;
+    const ripple = (ws.phi2 - ws.phi1) * 34 * S * Math.sin(((y - ws.pivY) / Math.max(80 * S, ws.h * 0.45)) * Math.PI) * wLower * wDrape;
+    const tx = ws.pivX + (px * c + py * s) + ripple;
+    const ty = ws.pivY + (-px * s + py * c) + ws.liftY * wDrape;
+    bodyT(tx, ty, out);
+  }
+
+  // Smooth C2 lower-garment / skirt / leg deformer (fixes the x=HX centerline discontinuity & adds 2-stage hem wave).
+  function evalLowerOffset(x, y, outDelta) {
+    const lg = legs;
+    const span = Math.max(1, BODY_BOTTOM - waistY);
+    const sY = clamp((y - waistY) / span, 0, 1);
+    const wHip = smoother(clamp((sY - 0.04) / 0.34, 0, 1));
+    if (wHip <= 1e-4) {
+      outDelta[0] = 0; outDelta[1] = 0;
+      return;
+    }
+    const wHem = smoother(clamp((sY - 0.22) / 0.62, 0, 1));
+    const ang = lg.theta * wHip + lg.hemTheta * wHem;
+    const c = Math.cos(ang), s = Math.sin(ang);
+    const dx = x - HX;
+    const dy = y - waistY;
+    const flare = 1 + lg.spread * (0.45 * wHip + 0.55 * wHem);
+    const rx = HX + (dx * c + dy * s) * flare;
+    const sideSmooth = Math.tanh(dx / Math.max(40 * S, 0.72 * R0));
+    const hemLift = Math.abs(lg.hemTheta) * span * 0.024 * wHem * sideSmooth * sideSmooth;
+    const ry = waistY + (-dx * s + dy * c) + lg.weightY * sideSmooth * wHip * 0.36 - hemLift;
+    outDelta[0] = rx - x;
+    outDelta[1] = ry - y;
+  }
+
+  const tmpLow = [0, 0];
+  function lowerLimbDeform(x, y, out) {
+    dressHemT(x, y, out);
+    evalLowerOffset(x, y, tmpLow);
+    out[0] += tmpLow[0];
+    out[1] += tmpLow[1];
+  }
+
+  // Soft lower-tail & open-cardigan placket seam compliance (0.00px drift above chest/waist so Law 7 & bust stay untouched!).
+  const tmpPlack = [0, 0];
+  function applyTopwearSeamFollow(layerName, x, y, out) {
+    const meta = topwearSeamMeta[layerName];
+    if (!meta) return;
+
+    if (meta.hasLongTail && y > waistY) {
+      evalLowerOffset(x, y, tmpLow);
+      const sTail = smoother(clamp((y - waistY) / Math.max(80 * S, 0.45 * tailSpanRef), 0, 1));
+      out[0] += tmpLow[0] * 0.55 * sTail;
+      out[1] += tmpLow[1] * 0.40 * sTail;
+    }
+
+    if (meta.placketSides.length > 0 && y > meta.placketTopY) {
+      const vW = smoother(clamp((y - meta.placketTopY) / Math.max(60 * S, 0.38 * tailSpanRef), 0, 1));
+      if (vW > 1e-4) {
+        for (let si = 0; si < meta.placketSides.length; si++) {
+          const side = meta.placketSides[si];
+          const a = bySide[side];
+          if (!a) continue;
+          const lat = side * (x - HX);
+          if (lat <= 0.70 * R0) continue;
+          const lW = smoother(clamp((lat - 0.70 * R0) / (1.35 * R0), 0, 1));
+          armLocalPoint(a, x, y, tmpPlack);
+          const armDx = tmpPlack[0] - x;
+          const armDy = tmpPlack[1] - y;
+          if (side * armDx > 0) {
+            const kFollow = 0.68 * vW * lW;
+            out[0] += armDx * kFollow;
+            out[1] += armDy * kFollow * 0.45;
+          }
+        }
+      }
+    }
+  }
+
+  function reset() {
+    prevYawForLimbs = 0;
+    prevBodySv = 0;
+    prevBodyRv = 0;
+    prevBodyBounceV = 0;
+    filtAccX = filtAccR = filtAccY = 0;
+    prevDrv = null;
+    accum = 0;
+    Object.assign(limbDrive, {
+      active: false, breathRaw: 0.5, dragNormX: 0, velYaw: 0,
+      bodyX: 0, bodyZ: 0, headTilt: 0, mouthOpen: 0,
+      handLX: 0, handLY: 0, handRX: 0, handRY: 0,
+      isJelly: false, jellySqVel: 0, jellyBend: 0,
+      tapW: 0, patW: 0, tapSide: 1, outYaw: 0,
+    });
+    for (const a of arms) {
+      a.theta1 = a.omega1 = a.prevOmega1 = 0;
+      a.theta2 = a.omega2 = a.prevOmega2 = 0;
+      a.theta3 = a.omega3 = 0;
+      a.liftY = a.liftVy = a.cuffDropY = 0;
+      a.c1 = 1; a.s1 = 0; a.c2 = 1; a.s2 = 0; a.c3 = 1; a.s3 = 0;
+      a.rotElX = a.elX; a.rotElY = a.elY;
+      a.rotWrX = a.wrX; a.rotWrY = a.wrY;
+      a.lastWristDx = a.lastWristDy = 0;
+    }
+    for (const ws of wideSleeves) {
+      ws.phi1 = ws.w1 = ws.prevW1 = ws.phi2 = ws.w2 = ws.liftY = ws.liftVy = 0;
+    }
+    legs.theta = legs.omega = legs.prevOmega = legs.hemTheta = legs.hemOmega = 0;
+    legs.spread = legs.weightY = legs.weightVy = 0;
+    legs.c = 1; legs.s = 0;
+  }
+
+  return {
+    arms,
+    bySide,
+    wideSleeves,
+    wideSleeveByLayer,
+    topwearSeamMeta,
+    legs,
+    waistY,
+    limbDrive,
+    step,
+    armDeform,
+    wideSleeveDeform,
+    lowerLimbDeform,
+    applyTopwearSeamFollow,
+    reset,
+  };
+}

@@ -339,11 +339,30 @@ pub fn build_arm_joint_spec(
     k = k + 1
   }
 
+  let wr_x = el_x + 0.72 * (tip_x - el_x)
+  let wr_y = el_y + 0.72 * (tip_y - el_y)
+  let ch_dx = tip_x - sh_x
+  let ch_dy = tip_y - sh_y
+  let ch_l = { let v = (ch_dx * ch_dx + ch_dy * ch_dy).sqrt(); if v > 1.0 { v } else { 1.0 } }
+  let ch_ux = ch_dx / ch_l
+  let ch_uy = ch_dy / ch_l
+  let proj_el_c = (el_x - sh_x) * ch_ux + (el_y - sh_y) * ch_uy
+  let raw_bx = (el_x - sh_x) - proj_el_c * ch_ux
+  let raw_by = (el_y - sh_y) - proj_el_c * ch_uy
+  let b_len = (raw_bx * raw_bx + raw_by * raw_by).sqrt()
+  let mut el_out_x = if b_len > 12.0 { raw_bx / b_len } else { s_f * 0.92 }
+  let mut el_out_y = if b_len > 12.0 { raw_by / b_len } else { 0.39 }
+  if s_f * el_out_x < 0.0 {
+    el_out_x = -el_out_x
+    el_out_y = -el_out_y
+  }
   let fields : Array[(String, json::Json)] = [
     ("side", json::Json::int(side_sign.to_int64())),
     ("sh", json::Json::arr([json::Json::float(round1(sh_x)), json::Json::float(round1(sh_y))])),
     ("el", json::Json::arr([json::Json::float(round1(el_x)), json::Json::float(round1(el_y))])),
+    ("wr", json::Json::arr([json::Json::float(round1(wr_x)), json::Json::float(round1(wr_y))])),
     ("tip", json::Json::arr([json::Json::float(round1(tip_x)), json::Json::float(round1(tip_y))])),
+    ("elOut", json::Json::arr([json::Json::float((el_out_x * 1000.0).round() / 1000.0), json::Json::float((el_out_y * 1000.0).round() / 1000.0)])),
     ("poseGain", json::Json::float(pose_gain)),
     ("layer", json::Json::str(layer_nm)),
   ]

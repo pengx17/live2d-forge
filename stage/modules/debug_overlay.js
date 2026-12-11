@@ -103,14 +103,34 @@ export function mountDebugOverlay(api) {
         octx.stroke();
         pts.forEach((pt, i) => {
           octx.beginPath();
-          octx.arc(pt[0], pt[1], i === 0 ? 5.0 : 4.0, 0, Math.PI * 2);
-          octx.fillStyle = i === 0 ? "#f2efe7" : "#78c8ff"; octx.fill();
+          octx.arc(pt[0], pt[1], i === 0 ? 5.0 : (i === 2 ? 3.4 : 4.0), 0, Math.PI * 2);
+          octx.fillStyle = i === 0 ? "#f2efe7" : (i === 2 ? "#bae6fd" : "#78c8ff"); octx.fill();
           octx.strokeStyle = "#2a6f99"; octx.lineWidth = 1.2; octx.stroke();
         });
         octx.restore();
         if (!armLabel || pts[1][0] > armLabel[0]) armLabel = pts[1];
       }
-      if (armLabel) drawOvLabel(armLabel[0] + 10, armLabel[1] + 4, ovT("手臂双骨（肩·肘·腕）", "2-Bone FK Arms"), "#78c8ff");
+      if (armLabel) drawOvLabel(armLabel[0] + 10, armLabel[1] + 4, ovT("手臂三段链（肩·肘·腕）", "3-Stage Arm Chain"), "#78c8ff");
+      const wsList = sk.wideSleeves || [];
+      let wsLabel = null;
+      for (const ws of wsList) {
+        const pts = ws.joints.map(([x, y]) => toK2D(x, y));
+        octx.save();
+        octx.strokeStyle = "rgba(94,234,212,.92)"; octx.lineWidth = 2.6; octx.setLineDash([6, 3]);
+        octx.beginPath();
+        pts.forEach((pt, i) => (i ? octx.lineTo(pt[0], pt[1]) : octx.moveTo(pt[0], pt[1])));
+        octx.stroke();
+        octx.setLineDash([]);
+        pts.forEach((pt, i) => {
+          octx.beginPath();
+          octx.arc(pt[0], pt[1], i === 0 ? 4.6 : 3.6, 0, Math.PI * 2);
+          octx.fillStyle = i === 0 ? "#f2efe7" : "#5eead4"; octx.fill();
+          octx.strokeStyle = "#0f766e"; octx.lineWidth = 1.2; octx.stroke();
+        });
+        octx.restore();
+        if (!wsLabel || pts[1][0] > wsLabel[0]) wsLabel = pts[1];
+      }
+      if (wsLabel) drawOvLabel(wsLabel[0] + 10, wsLabel[1] + 4, ovT("广袖垂坠链（胸襟锚定）", "Wide-sleeve drape chain"), "#5eead4");
     }
 
     if (showsMode("body")) {

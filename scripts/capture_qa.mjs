@@ -738,10 +738,23 @@ async function runK2dLive(baseUrl, chars, outJson) {
       if (!mobDrag || mobDrag.gazeX > -0.25 || mobDrag.gazeY < 0.10 || Math.abs(mobDrag.viewX) > 2 || !(mobDrag.relight && mobDrag.relight.x < 0.35)) {
         charErrs.push(`Law14 mobile 1-finger drag failed (${JSON.stringify(mobDrag)})`);
       }
-      // Female bust physics active check on oc_celeste
-      const bustInfo = { active: !!restTel.bustActive, disp: restTel.bustDisp || null };
-      if (cid === "oc_celeste" && !restTel.bustActive) {
-        charErrs.push(`Law14 oc_celeste bustActive=false (expected female bust physics)`);
+      // Female bust physics active + visible amplitude check on oc_celeste
+      const bustDyn = await cdp.evalJs(`(() => {
+        if (!window.__k2d || !window.__step1999) return null;
+        const t0 = window.__k2d.getTelemetry();
+        if (!t0 || !t0.bustActive) return { active: false, maxPx: 0 };
+        let maxPx = 0;
+        for (let i = 0; i < 60; i++) {
+          const s = i / 60;
+          window.__step1999(1 / 60, { mouse: [Math.sin(s * 6.0), 0.5 * Math.sin(s * 4.0)], eyeOpen: 1, limbs: true, head3d: true }, true);
+          const b = window.__k2d.getTelemetry()?.bustDisp;
+          if (b) maxPx = Math.max(maxPx, Math.hypot(b.rx, b.ry), Math.hypot(b.lx, b.ly));
+        }
+        return { active: true, maxPx: +maxPx.toFixed(2) };
+      })()`);
+      const bustInfo = { active: !!restTel.bustActive, disp: restTel.bustDisp || null, maxPx: bustDyn?.maxPx ?? 0 };
+      if (cid === "oc_celeste" && (!restTel.bustActive || (bustDyn && bustDyn.maxPx < 4.0))) {
+        charErrs.push(`Law14 oc_celeste bust physics too weak or inactive (${JSON.stringify(bustInfo)})`);
       }
       await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
       await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
