@@ -177,10 +177,11 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     pendingKickX = 0;
     pendingKickY = 0;
 
-    // Grounded vertical body bounce + gown hem wave (underdamped elastic feel, zero belly warp).
     body.bounceV += (-165 * body.bounceY - 11.5 * body.bounceV) * h;
     body.bounceY = clamp(body.bounceY + body.bounceV * h, -52 * S, 64 * S);
-    body.hemW += (-58 * body.hemPhi - 3.6 * body.hemW - dv * 0.0011 * inertia) * h;
+    const hemBreezeOn = idle ? clamp(Math.hypot(windX, windY) / 2.2, 0, 1) : 0;
+    const hemWindRest = hemBreezeOn * windX * 0.011 * user.sway;
+    body.hemW += (-58 * (body.hemPhi - hemWindRest) - 3.6 * body.hemW - dv * 0.0011 * inertia) * h;
     body.hemPhi = clamp(body.hemPhi + body.hemW * h, -0.55, 0.55);
 
     const roll = kin.roll;
@@ -1100,5 +1101,6 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     SWAY, SWAY_INST, swayByLayer, CLUMP_DEF, PHYS, PHYS_BY_LAYER,
     swayInst, clumpPart, hairPart, physPart, step, injectImpulse, getTelemetry, resetPeaks, reset,
     setWind: (vx, vy) => { windX = vx || 0; windY = vy || 0; },
+    getWind: () => [windX, windY],
   };
 }

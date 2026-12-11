@@ -252,13 +252,15 @@ export async function createK2DEngine(canvas, opts = {}) {
     bowPhys.prevSway = body.sway;
     bowPhys.prevBreath = body.breath;
     bowPhys.prevYaw = F.yaw;
+    const wVec = phys.getWind ? phys.getWind() : [0, 0];
+    const wx = wVec[0] || 0;
     const breeze = (idle ? 1.0 : 0.35) * kOn;
-    const windL = breeze * (0.28 * Math.sin(t * 1.55 + 0.4) + 0.16 * Math.sin(t * 2.85 + 1.1));
-    const windR = breeze * (0.28 * Math.sin(t * 1.48 + 0.95) + 0.17 * Math.sin(t * 2.72 + 2.0));
+    const windL = breeze * (0.20 * Math.sin(t * 1.55 + 0.4) + 0.12 * Math.sin(t * 2.85 + 1.1)) + wx * 0.095 * kOn;
+    const windR = breeze * (0.20 * Math.sin(t * 1.48 + 0.95) + 0.13 * Math.sin(t * 2.72 + 2.0)) + wx * 0.088 * kOn;
     const driveBase = (-body.roll * 2.4 - dRoll * 0.38 - dSway * 0.0085 - dYaw * 0.0042 + (pose.sinY || 0) * 0.34) * kOn;
-    const tgtL = clamp(driveBase + windL, -1.65, 1.65);
-    const tgtR = clamp(driveBase * 0.94 + windR, -1.65, 1.65);
-    const tgtLift = clamp((body.breath * 0.65 + dBreath * 0.24 + Math.abs(dSway) * 0.003 + Math.abs(windL) * 0.45) * kOn, -1.0, 1.4);
+    const tgtL = clamp(driveBase + windL, -1.75, 1.75);
+    const tgtR = clamp(driveBase * 0.94 + windR, -1.75, 1.75);
+    const tgtLift = clamp((body.breath * 0.65 + dBreath * 0.24 + Math.abs(dSway) * 0.003 + Math.abs(wx) * 0.055 + Math.abs(windL) * 0.35) * kOn, -1.0, 1.5);
     const nS = Math.max(1, Math.ceil(totalDt / 0.008)), hS = totalDt / nS;
     for (let i = 0; i < nS; i++) {
       bowPhys.vL += (108 * (tgtL - bowPhys.phiL) - 7.8 * bowPhys.vL) * hS;
@@ -2070,6 +2072,8 @@ export async function createK2DEngine(canvas, opts = {}) {
       relightConfig.parallaxX = clamp(-(pose.sinY || 0) * 0.024, -0.022, 0.022);
       relightConfig.parallaxY = clamp((pose.sinP || 0) * 0.018, -0.018, 0.018);
       relightConfig.headState = [pose.sinY || 0, pose.sinP || 0, pose.sinR || 0, 0.5 * (eyes.R.open + eyes.L.open)];
+      const curWind = phys.getWind ? phys.getWind() : [0, 0];
+      relightConfig.wind = [curWind[0] || 0, curWind[1] || 0];
       const eyeUvBox = (part) => {
         if (!part || !part.mesh || !part.mesh.n) return [0, 0, 0.01, 0.01];
         const pos = part.mesh.pos;

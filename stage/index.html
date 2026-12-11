@@ -461,7 +461,8 @@ function syncMotesSize() {
 syncMotesSize();
 window.addEventListener("resize", syncMotesSize, { passive: true });
 function drawMotes(dt, t, forceDraw = false) {
-  const hide = !breezeOn || document.body.classList.contains("bg-paper");
+  const gpuParticlesOn = Boolean(relightStudio && relightStudio.getMood && relightStudio.getMood() !== "off");
+  const hide = !breezeOn || gpuParticlesOn || document.body.classList.contains("bg-paper");
   if (hide) {
     if (motesCanvas.style.display !== "none") motesCanvas.style.display = "none";
     motesAccum = 0; return;
@@ -1417,8 +1418,10 @@ function stepDirector(dt, override = null, doDraw = true) {
     dragPhys.lagY = Math.max(-1.1, Math.min(1.1, dragPhys.lagY + dragPhys.lagVy * dDt));
   }
   const dragNormX = dragPhys.lagX, dragNormY = dragPhys.lagY, dragMag = Math.min(1, Math.hypot(dragNormX, dragNormY));
-  const breeze = ((effBreezeOn ? (9.0 * Math.sin(t * 0.65) + 5.0 * Math.sin(t * 1.18 + 1.1)) : 0) * (1 - 0.65 * dragMag) - dragNormX * 26.0 + lanWindX) * 0.45;
-  const windY = ((effBreezeOn ? (-3.0 * Math.sin(t * 0.85 + 0.4)) : 0) * (1 - 0.65 * dragMag) + dragNormY * 18.0) * 0.45;
+  const gustEnv = Math.pow(0.5 + 0.5 * Math.sin(t * 0.48) * Math.cos(t * 0.29 + 0.65), 1.9);
+  const breezeWave = 2.6 + 11.8 * gustEnv * (0.68 + 0.32 * Math.sin(t * 0.96 + 0.4)) + 3.2 * Math.sin(t * 1.42 + 1.2);
+  const breeze = ((effBreezeOn ? breezeWave : 0) * (1 - 0.65 * dragMag) - dragNormX * 26.0 + lanWindX) * 0.45;
+  const windY = ((effBreezeOn ? (-2.4 * Math.sin(t * 0.78 + 0.4) - 2.0 * gustEnv) : 0) * (1 - 0.65 * dragMag) + dragNormY * 18.0) * 0.45;
   player.wind(breeze, windY);
 
   const smoothOverride = Boolean(override && override.smooth);
