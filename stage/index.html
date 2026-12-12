@@ -1384,9 +1384,9 @@ function stepDirector(dt, override = null, doDraw = true) {
   const vorX = -Math.max(-1, Math.min(1, sm.yaw / 20.0)) * 0.78 * eyeContactWeight;
   const vorY = -Math.max(-1, Math.min(1, sm.pitch / 16.0)) * 0.56 * eyeContactWeight;
   const eyeGainX = (override || lanTrack || touchGazeClock > 0) ? 0.92 : (pointerActive ? 0.90 : 0.72);
-  const eyeGainY = (override || lanTrack || touchGazeClock > 0) ? 0.78 : (pointerActive ? 0.80 : 0.56);
-  const maxEyeUp = override ? 0.92 : (pointerActive || lanTrack ? 0.90 : 0.44);
-  const maxEyeDn = override ? 0.92 : (pointerActive || lanTrack ? 0.90 : 0.64);
+  const eyeGainY = (override || lanTrack || touchGazeClock > 0) ? 0.86 : (pointerActive ? 0.86 : 0.56);
+  const maxEyeUp = override ? 0.94 : (pointerActive || lanTrack ? 0.94 : 0.44);
+  const maxEyeDn = override ? 0.94 : (pointerActive || lanTrack ? 0.94 : 0.64);
   let eyeX = Math.max(-1, Math.min(1, curNx * eyeGainX + vorX + (idleAlive ? 0.022 * Math.sin(t * 1.7 + 0.4) * eyeContactWeight : 0)));
   let eyeY = Math.max(-maxEyeDn, Math.min(maxEyeUp, curNy * eyeGainY + vorY + (idleAlive ? 0.014 * Math.cos(t * 1.3) * eyeContactWeight : 0)));
 
