@@ -101,62 +101,7 @@ function norm3(x, y, z) {
   return [x / n, y / n, z / n];
 }
 
-function injectStyles() {
-  if (document.getElementById('cinema-mood-css')) return;
-  const s = document.createElement('style');
-  s.id = 'cinema-mood-css';
-  s.textContent = `
-    #cinema-bar {
-      position: relative;
-      z-index: 21; display: none; align-items: center; gap: 5px;
-      max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none;
-      padding: 5px 8px; border-radius: 999px;
-      background: rgba(15, 13, 20, 0.86);
-      border: 1px solid rgba(255, 224, 194, 0.24);
-      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.46);
-      pointer-events: auto; white-space: nowrap;
-    }
-    #cinema-bar::-webkit-scrollbar { display: none; }
-    #cinema-bar.floating {
-      position: absolute; bottom: 72px; left: 50%; transform: translateX(-50%);
-    }
-    #cinema-bar.open { display: flex; }
-    body.embed-mode #cinema-bar { display: none !important; }
-    #cinema-bar button {
-      background: transparent; border: 1px solid transparent;
-      color: #d6cbc3; font-size: 12px; font-weight: 500;
-      padding: 5px 11px; border-radius: 999px; cursor: pointer;
-      transition: background .16s, color .16s, border-color .16s;
-    }
-    #cinema-bar button:hover { background: rgba(255,255,255,0.10); color: #fff; }
-    #cinema-bar button.active {
-      background: rgba(223, 165, 110, 0.26);
-      border-color: rgba(235, 186, 136, 0.72);
-      color: #fff6ec; font-weight: 600;
-    }
-    #cinema-bar .cm-sep {
-      width: 1px; height: 14px; background: rgba(255,255,255,0.16); margin: 0 2px;
-    }
-    button.btn.btn-relight {
-      border-color: rgba(223, 165, 110, 0.42);
-      background: rgba(223, 165, 110, 0.14);
-      color: #f7dfc6; font-weight: 600;
-    }
-    button.btn.btn-relight.active {
-      background: rgba(223, 165, 110, 0.34);
-      border-color: rgba(242, 198, 152, 0.85);
-      color: #fff;
-    }
-    @media (max-width: 720px) {
-      #cinema-bar button { padding: 5px 9px; font-size: 11.5px; }
-    }
-  `;
-  document.head.appendChild(s);
-}
-
 export function mountRelightStudio(opts) {
-  injectStyles();
   const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed } = opts;
   const mapCache = new Map();
   const bgCache = new Map();
@@ -350,6 +295,7 @@ export function mountRelightStudio(opts) {
       p.setRelightConfig(liveCfg.enabled ? liveCfg : null);
     }
     if (toggleBtn) toggleBtn.classList.toggle('active', barOpen || mood !== 'off');
+    document.body.classList.toggle('relit', liveCfg.enabled);
   }
 
   function resolveMapSource(baseAlias) {
@@ -405,6 +351,12 @@ export function mountRelightStudio(opts) {
 
   function renderBar() {
     bar.innerHTML = '';
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', t('打光氛围', 'Lighting moods'));
+    const cap = document.createElement('span');
+    cap.className = 'cm-cap';
+    cap.textContent = 'LIGHT';
+    bar.appendChild(cap);
     const items = [
       ['off',    t('原画', 'Pure 2D')],
       ['golden', t('暮光', 'Golden')],
@@ -413,8 +365,11 @@ export function mountRelightStudio(opts) {
     ];
     for (const [id, lbl] of items) {
       const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.mood = id;
       b.textContent = lbl;
       b.className = mood === id ? 'active' : '';
+      b.setAttribute('aria-pressed', mood === id ? 'true' : 'false');
       b.onclick = () => setMood(id);
       bar.appendChild(b);
     }
@@ -422,8 +377,11 @@ export function mountRelightStudio(opts) {
     sep.className = 'cm-sep';
     bar.appendChild(sep);
     const lb = document.createElement('button');
-    lb.textContent = t('🏮 提灯', '🏮 Lantern');
-    lb.className = lanternOn ? 'active' : '';
+    lb.type = 'button';
+    lb.textContent = t('提灯', 'Lantern');
+    lb.title = t('光源跟随指针，像提着一盏灯', 'The light follows your pointer like a hand-held lantern');
+    lb.className = lanternOn ? 'cm-lantern active' : 'cm-lantern';
+    lb.setAttribute('aria-pressed', lanternOn ? 'true' : 'false');
     lb.onclick = () => {
       lanternOn = !lanternOn;
       if (lanternOn && mood === 'off') setMood('candle');
@@ -469,7 +427,7 @@ export function mountRelightStudio(opts) {
   }
 
   function setLang() {
-    if (toggleBtn) toggleBtn.textContent = t('✨ 打光', '✨ Relight');
+    if (toggleBtn) toggleBtn.textContent = t('打光', 'Relight');
     renderBar();
   }
 

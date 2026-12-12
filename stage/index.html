@@ -21,16 +21,18 @@
 <meta name="twitter:image" content="https://live2d-forge.pages.dev/assets/og.jpg">
 <meta name="theme-color" content="#0d0e13">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="./stage.css?v=10.0.39">
+<link rel="stylesheet" href="./stage.css?v=10.1.0">
 </head>
 <body>
 <div id="app">
   <div class="atmosphere"></div>
   <header class="topbar">
-    <div class="pill-group" id="char-tabs"></div>
-    <div class="pill-group">
-      <a class="btn-back-wf" id="btn-back-wf" href="../">← 工作流</a>
-      <button class="btn btn-relight" id="btn-relight" title="切换 3D 实时打光氛围（原画 / 暮光 / 烛火 / 月夜 / 提灯）">✨ 打光</button>
+    <div class="tb-left">
+      <a class="btn-back-wf" id="btn-back-wf" href="../" title="返回工作流介绍页"><span class="bk-arrow" aria-hidden="true">←</span><span class="bk-mark">LIVE2D FORGE</span><span class="bk-lbl" id="lbl-back-wf">工作流</span></a>
+      <nav id="char-tabs"></nav>
+    </div>
+    <div class="tb-right">
+      <button class="btn btn-relight" id="btn-relight" title="切换 3D 实时打光氛围（原画 / 暮光 / 烛火 / 月夜 / 提灯）">打光</button>
       <button class="btn" id="btn-lang" title="Switch language">EN</button>
     </div>
   </header>
@@ -40,31 +42,39 @@
     <canvas id="motes"></canvas>
     <div id="stage-loader" role="status" aria-live="polite">
       <div class="loader-card">
-        <div class="loader-orb"><div class="loader-ring"></div><div class="loader-ring-in"></div><div class="loader-core"></div></div>
+        <div class="loader-cap">LIVE2D FORGE · WEBGPU STAGE</div>
         <div class="loader-title" id="loader-title">正在唤醒 Live2D 角色…</div>
+        <div class="loader-meter">
+          <div class="loader-bar indet" id="loader-bar"><div class="loader-fill" id="loader-fill"></div></div>
+          <span class="loader-pct" id="loader-pct">··</span>
+        </div>
         <div class="loader-sub" id="loader-sub">准备 WebGPU 与物理引擎</div>
-        <div class="loader-bar indet" id="loader-bar"><div class="loader-fill" id="loader-fill"></div></div>
       </div>
     </div>
+    <div id="error" role="alert"></div>
+  </div>
+
+  <footer class="dock">
+    <div id="subtitle"><div class="sub-speaker"></div><div class="sub-line"></div></div>
     <div id="live-drawer">
       <div class="live-head">
-        <div class="live-title"><span class="live-dot" id="live-dot"></span><span id="live-title-txt">Live 实时语音对话 · 共振峰口型桥</span></div>
-        <button class="btn" id="btn-live-close" style="padding:2px 7px;">收起</button>
+        <div class="live-title"><span class="live-dot" id="live-dot"></span><span class="live-cap">LIVE</span><span id="live-title-txt">实时语音对话 · 共振峰口型桥</span></div>
+        <button class="btn btn-quiet" id="btn-live-close">收起</button>
       </div>
       <div class="live-row">
-        <label id="lbl-live-provider">通道</label>
+        <label id="lbl-live-provider" for="live-provider">通道</label>
         <select class="sel live-inp" id="live-provider">
-          <option value="gemini">✨ Google Gemini Live (WebSocket)</option>
-          <option value="openai">⚡ OpenAI GPT Realtime (WebRTC)</option>
-          <option value="mic">🎤 本地麦克风直驱 (免 Key)</option>
+          <option value="gemini">Google Gemini Live · WebSocket</option>
+          <option value="openai">OpenAI GPT Realtime · WebRTC</option>
+          <option value="mic">本地麦克风直驱 · 免 Key</option>
         </select>
       </div>
       <div class="live-row" id="live-model-row">
-        <label id="lbl-live-model">模型</label>
+        <label id="lbl-live-model" for="live-model">模型</label>
         <input class="live-inp" id="live-model" value="models/gemini-4-live" spellcheck="false">
       </div>
       <div class="live-row" id="live-voice-row">
-        <label id="lbl-live-voice">声线</label>
+        <label id="lbl-live-voice" for="live-voice">声线</label>
         <select class="sel live-inp" id="live-voice">
           <option value="shimmer">shimmer (柔和女声)</option>
           <option value="coral">coral (温暖灵动)</option>
@@ -73,15 +83,15 @@
         </select>
       </div>
       <div class="live-row" id="live-key-row">
-        <label>API Key</label>
+        <label for="live-key">API Key</label>
         <input class="live-inp" id="live-key" type="password" placeholder="AIza... 或 sk-... (仅存本机浏览器会话)" autocomplete="off">
       </div>
       <div class="live-row">
-        <label class="ctrl" style="min-width:0;"><input id="chk-live-mic" type="checkbox" checked> <span id="lbl-live-mic">开启麦克风对讲</span></label>
+        <label class="ctrl"><input id="chk-live-mic" type="checkbox" checked> <span id="lbl-live-mic">开启麦克风对讲</span></label>
       </div>
-      <div class="live-row">
-        <button class="btn btn-live" id="btn-live-connect" style="flex:1;">连接实时对话</button>
-        <button class="btn" id="btn-live-demo" title="无需麦克风与 API Key，直接合成 A-I-U-E-O 共振峰音频驱动实时口型">▶ 试听共振峰</button>
+      <div class="live-row live-actions">
+        <button class="btn btn-live btn-solid" id="btn-live-connect">连接实时对话</button>
+        <button class="btn" id="btn-live-demo" title="无需麦克风与 API Key，直接合成 A-I-U-E-O 共振峰音频驱动实时口型">试听共振峰</button>
       </div>
       <div class="live-row" id="live-text-row">
         <input class="live-inp" id="live-text-inp" placeholder="连接后也可打字发送，角色实时语音回答…">
@@ -94,50 +104,63 @@
         <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-E"></div></div><span>E</span></div>
         <div class="v-bar-col"><div class="v-bar-track"><div class="v-bar-fill" id="vb-O"></div></div><span>O</span></div>
       </div>
-      <div class="live-note" id="live-state-note">就绪：可点「▶ 试听共振峰」或选「本地麦克风」免 Key 体验；填 Key 即可与当前角色全双工语音对话。</div>
+      <div class="live-note" id="live-state-note">就绪：可点「试听共振峰」或选「本地麦克风」免 Key 体验；填 Key 即可与当前角色全双工语音对话。</div>
     </div>
-    <div id="subtitle"><div class="sub-speaker"></div><div class="sub-line"></div></div>
-    <div id="error"></div>
-  </div>
-
-  <footer class="dock">
     <div id="more-drawer">
       <div class="more-row">
         <span class="more-lbl" id="lbl-act">交互</span>
-        <button class="btn" id="btn-reset">重置视角</button>
-        <button class="btn" id="btn-nod">点头</button>
-        <button class="btn" id="btn-tilt">歪头</button>
-        <button class="btn" id="btn-blink">眨眼</button>
-        <button class="btn active" id="btn-breeze">微风</button>
+        <div class="more-ctl">
+          <button class="btn" id="btn-reset">重置视角</button>
+          <button class="btn" id="btn-nod">点头</button>
+          <button class="btn" id="btn-tilt">歪头</button>
+          <button class="btn" id="btn-blink">眨眼</button>
+          <button class="btn active" id="btn-breeze">微风</button>
+        </div>
       </div>
       <div class="more-row">
         <span class="more-lbl" id="lbl-light">背景</span>
-        <button class="btn active" data-bg="studio">暖酒馆</button>
-        <button class="btn" data-bg="slate">深灰棚</button>
-        <button class="btn" data-bg="paper">宣纸光</button>
+        <div class="more-ctl">
+          <button class="btn btn-swatch active" data-bg="studio">暖酒馆</button>
+          <button class="btn btn-swatch" data-bg="slate">深灰棚</button>
+          <button class="btn btn-swatch" data-bg="paper">宣纸光</button>
+        </div>
       </div>
       <div class="more-row">
         <span class="more-lbl" id="lbl-debug">调试</span>
-        <button class="btn" id="btn-debug-rig" title="显示 4 节发丝行波链、3D 球颅枢轴、双杯体块与饰品支点">骨骼示意</button>
-        <label class="ctrl" style="margin-left:auto"><span id="lbl-mouth">口型</span> <input id="mouth" type="range" min="0" max="1" step="0.01" value="0"></label>
+        <div class="more-ctl">
+          <button class="btn" id="btn-debug-rig" title="显示 4 节发丝行波链、3D 球颅枢轴、双杯体块与饰品支点">骨骼示意</button>
+          <label class="ctrl"><input id="chk-adv" type="checkbox" checked> <span id="lbl-adv">物理</span></label>
+          <label class="ctrl ctrl-range"><span id="lbl-mouth">口型</span> <input id="mouth" type="range" min="0" max="1" step="0.01" value="0"></label>
+        </div>
       </div>
       <div class="more-row">
         <span class="more-lbl" id="lbl-export">导出</span>
-        <a class="btn" id="vts-dl" href="#" download>下载 VTube Studio 模型</a>
-        <label class="ctrl" style="margin-left:auto"><input id="chk-adv" type="checkbox" checked> <span id="lbl-adv">物理</span></label>
+        <div class="more-ctl">
+          <a class="btn btn-link" id="vts-dl" href="#" download>下载 VTube Studio 模型</a>
+        </div>
       </div>
-      <div class="more-row" style="border-top:1px solid rgba(255,255,255,0.08);padding-top:6px;">
+      <div class="more-row more-status">
         <span id="status">载入中…</span>
       </div>
     </div>
     <div class="dock-bar">
-      <button class="btn" id="btn-voice">中文配音</button>
-      <button class="btn" id="btn-voice-en">EN</button>
-      <button class="btn btn-live" id="btn-live-toggle">🎙️ 对话</button>
-      <button class="btn" id="btn-face" title="用摄像头跟随你的头部、眨眼和张嘴（视频仅在本机处理）">📷 面捕</button>
-      <button class="btn" id="btn-more-toggle">更多 ▾</button>
+      <div class="dock-grp" id="grp-voice">
+        <span class="dock-lbl" id="lbl-voice">配音</span>
+        <button class="btn" id="btn-voice" title="播放中文配音台词">中文</button>
+        <button class="btn" id="btn-voice-en" title="播放英文配音台词">EN</button>
+      </div>
+      <div class="dock-grp">
+        <button class="btn btn-live btn-dot" id="btn-live-toggle" title="打开 Live 实时语音对话面板">对话</button>
+        <button class="btn btn-dot" id="btn-face" title="用摄像头跟随你的头部、眨眼和张嘴（视频仅在本机处理）">面捕</button>
+      </div>
+      <div class="dock-grp">
+        <button class="btn btn-chev" id="btn-more-toggle" aria-expanded="false">更多</button>
+      </div>
     </div>
-    <div id="char-credit"></div>
+    <div class="dock-foot">
+      <div class="plate-cap"><div id="char-name"></div><div id="char-credit"></div></div>
+      <div id="stage-hint"></div>
+    </div>
   </footer>
 </div>
 
@@ -146,7 +169,7 @@
 import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.50";
 import { CHAR_PERSONAS } from "./modules/char_personas.js?v=10.0.50";
 import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.40";
-import { mountRelightStudio } from "./modules/relight_studio.js?v=10.0.50";
+import { mountRelightStudio } from "./modules/relight_studio.js?v=10.1.0";
 
 const damp = (cur, tgt, rate, dt) => cur + (tgt - cur) * (1 - Math.exp(-rate * Math.max(0, dt)));
 const smoothstep01 = (x) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
@@ -160,6 +183,7 @@ const VOWEL_PROTOS = [
 const EMOTION_LABELS = {
   calm: "从容", warm: "温柔", smile: "浅笑", playful: "轻俏",
   shy: "害羞", curious: "好奇", emphasis: "笃定", poetic: "诗意",
+  amused: "莞尔", teasing: "打趣", serious: "认真",
 };
 function arrayBufferToBase64(buf) {
   const bytes = new Uint8Array(buf);
@@ -172,7 +196,7 @@ function sampleVoiceEmotion(vData, tSec) {
   if (!Array.isArray(arr) || !arr.length) return null;
   for (let i = 0; i < arr.length; i++) {
     const e = arr[i];
-    if (tSec >= (e.start ?? 0) && tSec <= (e.end ?? 999)) return { idx: i, mood: e.mood || "calm", intensity: e.intensity ?? 1 };
+    if (tSec >= (e.t0 ?? e.start ?? 0) && tSec < (arr[i + 1]?.t0 ?? arr[i + 1]?.start ?? Infinity)) return { idx: i, mood: e.mood || "calm", intensity: e.intensity ?? 1, clause: typeof e.clause === "string" ? e.clause.trim() : "" };
   }
   return null;
 }
@@ -213,6 +237,8 @@ const charLabel = (entry) => {
 };
 function updateCharCredit(entry) {
   const el = document.getElementById("char-credit");
+  const nameEl = document.getElementById("char-name");
+  if (nameEl) nameEl.textContent = entry ? charLabel(entry) : "";
   if (!el) return;
   const txt = entry ? (stageLang === "en" ? (entry.creditEn || "") : (entry.creditZh || "")) : "";
   el.textContent = txt;
@@ -238,6 +264,7 @@ const loaderTitleEl = document.getElementById("loader-title");
 const loaderSubEl = document.getElementById("loader-sub");
 const loaderBarEl = document.getElementById("loader-bar");
 const loaderFillEl = document.getElementById("loader-fill");
+const loaderPctEl = document.getElementById("loader-pct");
 const subEl = document.getElementById("subtitle");
 const subSpeakerEl = subEl.querySelector(".sub-speaker");
 const subLineEl = subEl.querySelector(".sub-line");
@@ -259,6 +286,7 @@ let manualMouth = 0;
 let baseUserZoom = 1.12;
 let perfStatusPrefix = "";
 let perfRendererTag = " [WebGPU]";
+let perfClumps = -1, perfSoftGl = false;
 let perfFrames = 0, perfCpuSum = 0, perfLastReport = performance.now();
 
 let voiceData = null, voiceAudio = null;
@@ -306,16 +334,17 @@ function applyStageLang(lang, persist = false) {
   const setTitle = (id, zh, enT) => { const n = document.getElementById(id); if (n) n.title = en ? enT : zh; };
   const setPh = (id, zh, enT) => { const n = document.getElementById(id); if (n) n.placeholder = en ? enT : zh; };
 
-  setTxt("btn-back-wf", "← 工作流", "← Workflow");
+  setTxt("lbl-back-wf", "工作流", "Workflow");
+  setTitle("btn-back-wf", "返回工作流介绍页", "Back to the workflow overview");
   const bwf = document.getElementById("btn-back-wf");
   if (bwf) bwf.href = en ? "../?lang=en" : "../";
-  setTxt("btn-relight", "✨ 打光", "✨ Relight");
+  setTxt("btn-relight", "打光", "Relight");
   setTitle("btn-relight", "切换 3D 实时打光氛围（原画 / 暮光 / 烛火 / 月夜 / 提灯）", "Switch 3D PBR lighting moods (Pure 2D / Golden / Candle / Moon / Lantern)");
   setTxt("btn-lang", "EN", "中文");
   setTxt("loader-title", "正在唤醒 Live2D 角色…", "Waking Live2D character…");
   setTxt("loader-sub", "准备 WebGPU 与物理引擎", "Preparing WebGPU & physics engine");
   if (!faceTrack) setTxt("face-pip-st", "面捕启动中…", "Starting face tracking…");
-  setTxt("live-title-txt", "Live 实时语音对话 · 共振峰口型桥", "Live Voice Chat · Formant Lip-Sync Bridge");
+  setTxt("live-title-txt", "实时语音对话 · 共振峰口型桥", "Voice Chat · Formant Lip-Sync Bridge");
   setTxt("btn-live-close", "收起", "Close");
   setTxt("lbl-live-provider", "通道", "Mode");
   setTxt("lbl-live-model", "模型", "Model");
@@ -326,13 +355,11 @@ function applyStageLang(lang, persist = false) {
   setTxt("btn-live-send", "发送", "Send");
   setTitle("btn-live-demo", "无需麦克风与 API Key，直接合成 A-I-U-E-O 共振峰音频驱动实时口型", "No mic or API key required: synthesize A-I-U-E-O formants to drive live lip-sync");
   if (!liveState.connected && !liveState.demoActive) {
-    setTxt("live-state-note", "就绪：可点「▶ 试听共振峰」或选「本地麦克风」免 Key 体验；填 Key 即可与当前角色全双工语音对话。", "Ready: try ▶ Formant Demo or Local Mic without a key, or enter an API key for full-duplex chat.");
+    setTxt("live-state-note", "就绪：可点「试听共振峰」或选「本地麦克风」免 Key 体验；填 Key 即可与当前角色全双工语音对话。", "Ready: try Formant Demo or Local Mic without a key, or enter an API key for full-duplex chat.");
   }
   const provSel = document.getElementById("live-provider");
   if (provSel && provSel.options.length >= 3) {
-    provSel.options[0].textContent = en ? "✨ Google Gemini Live (WebSocket)" : "✨ Google Gemini Live (WebSocket)";
-    provSel.options[1].textContent = en ? "⚡ OpenAI GPT Realtime (WebRTC)" : "⚡ OpenAI GPT Realtime (WebRTC)";
-    provSel.options[2].textContent = en ? "🎤 Local Microphone (No Key)" : "🎤 本地麦克风直驱 (免 Key)";
+    provSel.options[2].textContent = en ? "Local Microphone · No Key" : "本地麦克风直驱 · 免 Key";
   }
   const vSel = document.getElementById("live-voice");
   if (vSel && vSel.options.length >= 4) {
@@ -360,13 +387,19 @@ function applyStageLang(lang, persist = false) {
   setTxt("lbl-export", "导出", "Export");
   setTxt("vts-dl", "下载 VTube Studio 模型", "Download VTube Studio ZIP");
   setTxt("lbl-adv", "物理", "Physics");
-  setTxt("btn-voice", "中文配音", "ZH Voice");
-  setTxt("btn-voice-en", "EN", "EN Voice");
-  setTxt("btn-live-toggle", "🎙️ 对话", "🎙️ Live");
-  setTxt("btn-face", "📷 面捕", "📷 Face");
+  setTxt("lbl-voice", "配音", "Voice");
+  setTxt("btn-voice", "中文", "ZH");
+  setTitle("btn-voice", "播放中文配音台词", "Play the Chinese voice line");
+  setTxt("btn-voice-en", "EN", "EN");
+  setTitle("btn-voice-en", "播放英文配音台词", "Play the English voice line");
+  setTxt("btn-live-toggle", "对话", "Live");
+  setTitle("btn-live-toggle", "打开 Live 实时语音对话面板", "Open the live voice chat panel");
+  setTxt("btn-face", "面捕", "Face");
   setTitle("btn-face", "用摄像头跟随你的头部、眨眼和张嘴（视频仅在本机处理）", "Follow your head, blinks & mouth with webcam (processed locally)");
   const mOpen = document.getElementById("more-drawer")?.classList.contains("open");
-  setTxt("btn-more-toggle", mOpen ? "收起 ▴" : "更多 ▾", mOpen ? "Less ▴" : "More ▾");
+  setTxt("btn-more-toggle", mOpen ? "收起" : "更多", mOpen ? "Less" : "More");
+  if (IS_MOBILE) setTxt("stage-hint", "单指引导视线与光 · 双指缩放 · 双击复位", "One finger steers gaze & light · Pinch to zoom · Double-tap to reset");
+  else setTxt("stage-hint", "拖动平移 · 滚轮缩放 · 双击复位", "Drag to pan · Scroll to zoom · Double-click to reset");
 
   for (const b of tabsEl.querySelectorAll("button.char-btn")) {
     const entry = manifest.find(m => m.id === b.dataset.id);
@@ -374,12 +407,16 @@ function applyStageLang(lang, persist = false) {
   }
   const curEntry = manifest.find(m => m.id === currentId);
   if (curEntry) updateCharCredit(curEntry);
+  refreshPerfStatus();
   syncLiveUI();
   if (relightStudio) relightStudio.setLang(stageLang);
   if (stageOverlayLangCb) stageOverlayLangCb(stageLang);
 }
 
 let loaderDelayTimer = null;
+function setLoaderPct(pct) {
+  if (loaderPctEl) loaderPctEl.textContent = pct == null ? "··" : String(Math.round(Math.max(0, Math.min(100, pct)))).padStart(2, "0");
+}
 function showStageLoader(title, sub, pct = null, delayMs = 0) {
   if (loaderDelayTimer) { clearTimeout(loaderDelayTimer); loaderDelayTimer = null; }
   const apply = () => {
@@ -389,6 +426,7 @@ function showStageLoader(title, sub, pct = null, delayMs = 0) {
       if (pct == null) { loaderBarEl.classList.add("indet"); loaderFillEl.style.width = "38%"; }
       else { loaderBarEl.classList.remove("indet"); loaderFillEl.style.width = `${Math.max(4, Math.min(100, pct))}%`; }
     }
+    setLoaderPct(pct);
     if (loaderEl) loaderEl.classList.remove("hidden");
   };
   if (delayMs > 0) loaderDelayTimer = setTimeout(apply, delayMs);
@@ -399,6 +437,7 @@ function updateStageLoader(sub, pct = null) {
   if (loaderBarEl && loaderFillEl && pct != null) {
     loaderBarEl.classList.remove("indet");
     loaderFillEl.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+    setLoaderPct(pct);
   }
 }
 function hideStageLoader() {
@@ -407,6 +446,10 @@ function hideStageLoader() {
 }
 function showSubtitle(speaker, line) {
   subSpeakerEl.textContent = speaker || "";
+  const prevLine = subLineEl.textContent;
+  if (line && (!prevLine || !line.startsWith(prevLine))) {
+    subLineEl.classList.remove("swap"); void subLineEl.offsetWidth; subLineEl.classList.add("swap");
+  }
   subLineEl.textContent = line || "";
   subEl.classList.toggle("show", Boolean(line));
 }
@@ -415,6 +458,13 @@ function showError(msg) {
   errEl.textContent = msg || "";
 }
 function setStatus(msg) { if (statusEl) statusEl.textContent = msg; }
+function refreshPerfStatus() {
+  const entry = manifest.find(m => m.id === currentId);
+  if (!entry || perfClumps < 0) return;
+  perfRendererTag = perfSoftGl ? stT(" [WebGPU 软渲染]", " [WebGPU SW]") : " [WebGPU]";
+  perfStatusPrefix = `${charLabel(entry)} · ${stageLang === "en" ? `${perfClumps} hair chains` : `${perfClumps} 束发丝`}`;
+  if (!voicePlaying) setStatus(`${perfStatusPrefix}${perfRendererTag}`);
+}
 function triggerBlink() { if (blinkPhase < 0) blinkPhase = 0; }
 function syncDragAnchor() {
   dragPhys.init = false;
@@ -563,7 +613,7 @@ function syncLiveUI() {
     liveConnectBtn.classList.toggle("connected", liveState.connected);
   }
   if (liveDemoBtn) {
-    liveDemoBtn.textContent = liveState.demoActive ? stT("■ 停止试听", "■ Stop Demo") : stT("▶ 试听共振峰", "▶ Formant Demo");
+    liveDemoBtn.textContent = liveState.demoActive ? stT("停止试听", "Stop Demo") : stT("试听共振峰", "Formant Demo");
     liveDemoBtn.classList.toggle("active", liveState.demoActive);
   }
 }
@@ -785,7 +835,7 @@ async function connectLocalMicOnly() {
   liveState.remoteStreamNode.connect(liveState.inputBus);
   liveState.connected = true; syncLiveUI();
   showSubtitle(stT("本地麦克风直驱", "Local Microphone Active"), stT("对着麦克风说话，实时共振峰正在驱动口型…", "Speak into your microphone for live formant lip-sync…"));
-  setLiveNote(stT("🎤 本地麦克风已连接。", "🎤 Local microphone connected."));
+  setLiveNote(stT("本地麦克风已连接。", "Local microphone connected."));
 }
 async function connectOpenAIRealtime(apiKey, model, voice, wantMic) {
   const ctx = ensureLiveAudioGraph(), persona = getPersonaConfig();
@@ -848,7 +898,7 @@ async function connectOpenAIRealtime(apiKey, model, voice, wantMic) {
   if (!sdpResp.ok) throw new Error(`OpenAI Realtime (${sdpResp.status})`);
   await pc.setRemoteDescription({ type: "answer", sdp: await sdpResp.text() });
   liveState.connected = true; syncLiveUI();
-  setLiveNote(stT(`⚡ 已连接 OpenAI ${model}`, `⚡ Connected to OpenAI ${model}`));
+  setLiveNote(stT(`已连接 OpenAI ${model}`, `Connected to OpenAI ${model}`));
 }
 function queueGeminiPcm24k(base64Pcm) {
   const ctx = ensureLiveAudioGraph(), bin = atob(base64Pcm), n = Math.floor(bin.length / 2);
@@ -920,7 +970,7 @@ async function connectGeminiLive(apiKey, rawModel, wantMic) {
     } catch (_) {}
   }
   liveState.connected = true; syncLiveUI();
-  setLiveNote(stT(`✨ 已连接 Gemini Live`, `✨ Connected to Gemini Live`));
+  setLiveNote(stT("已连接 Gemini Live", "Connected to Gemini Live"));
 }
 function sendLiveTextPrompt() {
   const txt = (liveTextInp?.value || "").trim();
@@ -933,8 +983,15 @@ function sendLiveTextPrompt() {
     liveState.ws.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: txt }] }], turnComplete: true } }));
   }
 }
-if (liveToggleBtn) liveToggleBtn.onclick = () => { liveDrawerEl.classList.toggle("open"); syncLiveUI(); };
-if (liveCloseBtn) liveCloseBtn.onclick = () => liveDrawerEl.classList.remove("open");
+const sheetExclusive = window.matchMedia("(max-width: 1339px)");
+function setLiveDrawerOpen(open) {
+  liveDrawerEl.classList.toggle("open", open);
+  if (liveToggleBtn) liveToggleBtn.classList.toggle("active", open);
+  if (open && sheetExclusive.matches) setMoreDrawerOpen(false);
+  syncLiveUI();
+}
+if (liveToggleBtn) liveToggleBtn.onclick = () => setLiveDrawerOpen(!liveDrawerEl.classList.contains("open"));
+if (liveCloseBtn) liveCloseBtn.onclick = () => setLiveDrawerOpen(false);
 if (liveProviderEl) liveProviderEl.onchange = () => syncLiveUI();
 if (liveDemoBtn) liveDemoBtn.onclick = () => startFormantDemo();
 if (liveSendBtn) liveSendBtn.onclick = () => sendLiveTextPrompt();
@@ -955,7 +1012,7 @@ if (liveConnectBtn) {
         if (prov === "openai") await connectOpenAIRealtime(key, model || "gpt-realtime", liveVoiceEl.value || "shimmer", wantMic);
         else await connectGeminiLive(key, model || "models/gemini-4-live", wantMic);
       }
-    } catch (err) { disconnectLiveSession(false); setLiveNote("❌ " + (err?.message || String(err))); }
+    } catch (err) { disconnectLiveSession(false); setLiveNote(stT("连接失败：", "Connection failed: ") + (err?.message || String(err))); }
   };
 }
 
@@ -1001,6 +1058,7 @@ async function loadCharacter(entry) {
   stopVoiceActing();
   resetPhysicsState();
   voiceData = null;
+  perfClumps = -1;
   setStatus(stT(`载入 ${charLabel(entry)}…`, `Loading ${charLabel(entry)}…`));
   showStageLoader(
     stT(`正在载入 ${charLabel(entry)}`, `Loading ${charLabel(entry)}`),
@@ -1053,13 +1111,9 @@ async function loadCharacter(entry) {
     requestAnimationFrame(() => { if (mySeq === loadSeq) hideStageLoader(); });
 
     voiceDataZh = voiceAudioZh = voiceDataEn = voiceAudioEn = null;
-    if (voiceBtn) voiceBtn.style.display = entry.voiceZh ? "" : "none";
-    if (voiceEnBtn) voiceEnBtn.style.display = entry.voiceEn ? "" : "none";
-    const liveToggleBtn = document.getElementById("btn-live-toggle");
+    setVoiceBtns(entry.voiceZh, entry.voiceEn);
     if (liveToggleBtn) liveToggleBtn.style.display = entry.noSpeech ? "none" : "";
-    if (entry.noSpeech) {
-      document.getElementById("live-drawer")?.classList.remove("open");
-    }
+    if (entry.noSpeech) setLiveDrawerOpen(false);
     const voiceId = entry.voiceId || entry.id;
     const loadVoices = !EMBED_PAGE || EMBED_VOICE;
     const voiceTasks = [];
@@ -1082,14 +1136,12 @@ async function loadCharacter(entry) {
     }
     await Promise.all(voiceTasks);
     if (mySeq !== loadSeq) return;
-    if (voiceBtn) voiceBtn.style.display = voiceDataZh ? "" : "none";
-    if (voiceEnBtn) voiceEnBtn.style.display = voiceDataEn ? "" : "none";
+    setVoiceBtns(voiceDataZh, voiceDataEn);
 
     const loadMs = Math.round(performance.now() - tLoad0);
-    const clumps = player.k2d.phys.getTelemetry().clumpCount;
-    perfRendererTag = isSoftGl ? stT(" [WebGPU 软渲染]", " [WebGPU SW]") : " [WebGPU]";
-    perfStatusPrefix = `${charLabel(entry)} · ${stageLang === "en" ? `${clumps} hair chains` : `${clumps} 束发丝`}`;
-    setStatus(`${perfStatusPrefix}${perfRendererTag}`);
+    perfClumps = player.k2d.phys.getTelemetry().clumpCount;
+    perfSoftGl = isSoftGl;
+    refreshPerfStatus();
     window.__loadedCharId = entry.id;
     window.__lastLoadStats = { id: entry.id, engine: "k2d", loadMs, cached: rigRes.cached, bytes: rigRes.bytes.length, maxDpr: player.maxDpr };
   } catch (e) {
@@ -1101,6 +1153,12 @@ async function loadCharacter(entry) {
   }
 }
 
+function setVoiceBtns(zhOn, enOn) {
+  if (voiceBtn) voiceBtn.style.display = zhOn ? "" : "none";
+  if (voiceEnBtn) voiceEnBtn.style.display = enOn ? "" : "none";
+  const grp = document.getElementById("grp-voice");
+  if (grp) grp.style.display = zhOn || enOn ? "" : "none";
+}
 function startVoiceLang(lang) {
   if (lang === "stop") { stopVoiceActing(); return; }
   const targetData = lang === "en" ? voiceDataEn : voiceDataZh;
@@ -1117,7 +1175,7 @@ function startVoiceLang(lang) {
     if (p && typeof p.catch === "function") p.catch(() => { voiceAudioStarted = false; });
   }
   (lang === "en" ? voiceEnBtn : voiceBtn)?.classList.add("active");
-  showSubtitle(targetData.voice, targetData.text);
+  showSubtitle(targetData.voice, targetData.emotions?.[0]?.clause?.trim() || targetData.text);
   setStatus(`${targetData.voice}：${targetData.text.slice(0, 22)}…`);
 }
 mouthEl.oninput = (e) => { talking = false; stopVoiceActing(); manualMouth = Number(e.target.value); };
@@ -1388,7 +1446,7 @@ function stepDirector(dt, override = null, doDraw = true) {
     const em = sampleVoiceEmotion(voiceData, useVoiceTime);
     if (em && em.idx !== lastVoiceEmoIdx) {
       lastVoiceEmoIdx = em.idx;
-      if (!override && voicePlaying) showSubtitle(`${voiceData.voice} · ${stageLang === "en" ? em.mood : (EMOTION_LABELS[em.mood] || em.mood)}`, voiceData.text);
+      if (!override && voicePlaying) showSubtitle(`${voiceData.voice} · ${stageLang === "en" ? em.mood : (EMOTION_LABELS[em.mood] || em.mood)}`, em.clause || voiceData.text);
     }
   } else if (manualMouth > 0.01) {
     mouthOpen = manualMouth; mJaw = manualMouth * 0.45;
@@ -1839,18 +1897,17 @@ if (faceBtn) faceBtn.onclick = toggleFaceTrack;
 facePip.onclick = () => { if (faceTrack) { faceTrack.calib = 0; faceTrack.neutral = { yaw: 0, pitch: 0, roll: 0, brow: 0 }; } };
 
 const moreDrawer = document.getElementById("more-drawer"), moreBtn = document.getElementById("btn-more-toggle");
+function setMoreDrawerOpen(open) {
+  if (!moreBtn || !moreDrawer) return;
+  moreDrawer.classList.toggle("open", open);
+  moreBtn.classList.toggle("active", open);
+  moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  moreBtn.textContent = open ? stT("收起", "Less") : stT("更多", "More");
+  if (open && sheetExclusive.matches) setLiveDrawerOpen(false);
+}
 if (moreBtn && moreDrawer) {
-  moreBtn.onclick = () => {
-    const open = moreDrawer.classList.toggle("open");
-    moreBtn.classList.toggle("active", open);
-    moreBtn.textContent = open ? stT("收起 ▴", "Less ▴") : stT("更多 ▾", "More ▾");
-  };
-  canvas.addEventListener("pointerdown", () => {
-    if (moreDrawer.classList.contains("open")) {
-      moreDrawer.classList.remove("open"); moreBtn.classList.remove("active");
-      moreBtn.textContent = stT("更多 ▾", "More ▾");
-    }
-  });
+  moreBtn.onclick = () => setMoreDrawerOpen(!moreDrawer.classList.contains("open"));
+  canvas.addEventListener("pointerdown", () => { if (moreDrawer.classList.contains("open")) setMoreDrawerOpen(false); });
 }
 
 applyStageLang(stageLang, false);
