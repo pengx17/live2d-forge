@@ -836,19 +836,20 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
       if (origPath && fs.existsSync(origPath)) {
         runFfmpeg([
           "-f", "lavfi", "-i", "color=c=#141218:s=450x550:d=1",
-          "-i", origPath, "-i", pHeader, "-i", moodShots.golden, "-i", moodShots.candle, "-i", moodShots.moon, "-i", lanShots.right,
+          "-i", origPath, "-i", pRest, "-i", moodShots.golden, "-i", moodShots.candle, "-i", moodShots.moon, "-i", lanShots.right, "-i", pHeader,
           "-filter_complex",
           "[1:v]scale=450:550:force_original_aspect_ratio=decrease[o0];[0:v][o0]overlay=(W-w)/2:(H-h)/2:shortest=1[p0];" +
           "[2:v]scale=450:550[p1];[3:v]scale=450:550[p2];[4:v]scale=450:550[p3];[5:v]scale=450:550[p4];[6:v]scale=450:550[p5];" +
-          "[p0][p1][p2]hstack=inputs=3[r1];[p3][p4][p5]hstack=inputs=3[r2];[r1][r2]vstack=inputs=2",
+          "[7:v]crop=iw:ih/4:0:0,scale=1350:-2[header];" +
+          "[p0][p1][p2]hstack=inputs=3[r1];[p3][p4][p5]hstack=inputs=3[r2];[r1][r2][header]vstack=inputs=3",
           sheet1,
         ]);
       } else {
         runFfmpeg([
-          "-i", pHeader, "-i", moodShots.golden, "-i", moodShots.candle, "-i", moodShots.moon, "-i", lanShots.right,
+          "-i", pRest, "-i", moodShots.golden, "-i", moodShots.candle, "-i", moodShots.moon, "-i", lanShots.right, "-i", pHeader,
           "-filter_complex",
           "[0:v]scale=360:440[p0];[1:v]scale=360:440[p1];[2:v]scale=360:440[p2];[3:v]scale=360:440[p3];[4:v]scale=360:440[p4];" +
-          "[p0][p1][p2][p3][p4]hstack=inputs=5",
+          "[5:v]crop=iw:ih/4:0:0,scale=1800:-2[header];[p0][p1][p2][p3][p4]hstack=inputs=5[row];[row][header]vstack=inputs=2",
           sheet1,
         ]);
       }
