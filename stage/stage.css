@@ -536,9 +536,13 @@
     #cinema-bar .cm-items { height: 40px; }
     #cinema-bar .cm-lbl { flex-basis: 40px; padding-left: 12px; font-size: 9.5px; letter-spacing: 0.1em; }
     #cinema-bar button { font-size: 12.5px; gap: 7px; padding: 0 10px; }
-    #more-drawer, #live-drawer { width: 100%; max-height: calc(100dvh - 190px - var(--safe-t)); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+    /* Leave her face clear: the sheet scrolls rather than climbing over her. */
+    #more-drawer, #live-drawer { width: 100%; max-height: calc(100dvh - 380px - var(--safe-t)); overflow-y: auto; -webkit-overflow-scrolling: touch; }
     .more-row { grid-template-columns: 52px minmax(0, 1fr); padding: 10px 12px; gap: 0 10px; }
     .more-ctl button.btn { min-height: 34px; padding: 7px 9px; }
+    .more-row:not(:has(.ctrl)):not(:has(.btn-link)) .more-ctl {
+      grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    }
     :root:lang(en) .more-row { grid-template-columns: minmax(0, 1fr); gap: 7px 0; }
     :root:lang(en) .more-row.more-status { gap: 0; }
     .live-actions button.btn { height: 36px; }
