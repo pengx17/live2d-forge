@@ -301,7 +301,7 @@ export function mountRelightStudio(opts) {
     if (p && p.isK2D && p.setRelightConfig) {
       p.setRelightConfig(liveCfg.enabled ? liveCfg : null);
     }
-    if (toggleBtn) toggleBtn.classList.toggle('active', barOpen || mood !== 'off');
+    if (toggleBtn) toggleBtn.classList.toggle('active', mood !== 'off');
     document.body.classList.toggle('relit', liveCfg.enabled);
   }
 
@@ -473,7 +473,7 @@ export function mountRelightStudio(opts) {
     if (barOpen && mood === 'off') {
       setMood('candle');
     } else {
-      if (toggleBtn) toggleBtn.classList.toggle('active', barOpen || mood !== 'off');
+      if (toggleBtn) toggleBtn.classList.toggle('active', mood !== 'off');
       renderBar();
     }
   }
