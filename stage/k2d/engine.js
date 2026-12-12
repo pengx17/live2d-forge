@@ -219,14 +219,18 @@ export async function createK2DEngine(canvas, opts = {}) {
     })),
   ]);
 
-  function bakeClip(L, base) {
+  function bakeClip(L, base, op = 'destination-in') {
     if (!L || !base) return;
     const c = document.createElement('canvas');
     c.width = L.w; c.height = L.h;
     const x = c.getContext('2d');
     x.drawImage(L.img, 0, 0);
-    x.globalCompositeOperation = 'destination-in';
+    x.globalCompositeOperation = op;
     x.drawImage(base.img, base.x - L.x, base.y - L.y);
+    if (op === 'destination-out') {
+      const bleed = Math.max(1, Math.ceil(base.h / 150));
+      x.drawImage(base.img, base.x - L.x, base.y - L.y + bleed);
+    }
     L.img = c;
   }
   bakeClip(byName['カーディガン影R'], byName['シャツ']);
@@ -244,7 +248,8 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const tune = Object.assign({}, TUNE_DEF, model.tune || {});
   if (!model.headMorph && !q.has('fullHead')) {
-    tune.yawMax = Math.min(tune.yawMax, 14);
+    const wideTurn = model.head3dMode === 'true3d' && q.get('turn') !== 'classic';
+    tune.yawMax = wideTurn && tune.yawMax >= 14 ? 24 : Math.min(tune.yawMax, 14);
     tune.upMax = Math.min(tune.upMax, 9);
     tune.downMax = Math.min(tune.downMax, 13);
     tune.rollMax = Math.min(tune.rollMax, 10);
@@ -266,6 +271,12 @@ export async function createK2DEngine(canvas, opts = {}) {
   let nowT = 0;
 
   const head = createHead3D(model, LAYERS, tune, q);
+  if (head.contour) {
+    for (const layer of LAYERS) {
+      if (layer.path === '頭/中髪') bakeClip(layer, byName['輪郭ベース'], 'destination-out');
+    }
+  }
+  const jawShadow = head.contour && q.get('jawShadow') !== '0';
   const { HX, R0, S, PIV, BODY_BOTTOM, FACE_TOP, FACE_H, CHIN_Y, EYE_XZ, FIT_Z, MOUTH_ROUND, MOUTH_LEAD_FIT, SKIN, SHADE, SHELL, pose, body, surfMap, headPose, bodyT, dressHemT, makeGroup, earDeform, hairPose, clumpPose, updateHeadPose } = head;
 
   const phys = createHairInertiaPhysics(model, byName, head, tune, eyeTune, user, q);
@@ -1098,6 +1109,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     const g = brows[key], side = key === 'R' ? 1 : -1;
     return {
       cell: Math.max(8, Math.round(14 * S)),
+      sel1: head.contour ? FACE : NONE,
       deform: (x, y, out) => {
         const a = F.browAngle * side * 0.3, lx = x - g.ax, ly = y - g.ay;
         const ca = Math.cos(a), sa = Math.sin(a);
@@ -1147,6 +1159,12 @@ export async function createK2DEngine(canvas, opts = {}) {
             out[0] = lerp(out[0], tmpNeck[0], w); out[1] = lerp(out[1], tmpNeck[1], w);
           }
           const hide = NECK_COMPLETE ? 0 : 1 - sstep(y985, y1045, y);
+          if (head.contour && NECK_COMPLETE) {
+            const follow = 1 - sstep(CHIN_Y - 0.12 * FACE_H, CHIN_Y + 0.17 * FACE_H, y);
+            const tuck = 1 - sstep(CHIN_Y - 0.33 * FACE_H, CHIN_Y - 0.035 * FACE_H, y);
+            out[0] += pose.sinY * R0 * 0.18 * follow - (x - HX) * Math.abs(pose.sinY) * 0.86 * tuck;
+            out[1] -= R0 * (0.40 * pose.sinY ** 2 + 0.55 * Math.max(0, pose.sinP)) * follow;
+          }
           if (hide > 0) {
             surfMap(SKIN, x, y, tmpNeck2); headPose(tmpNeck2);
             out[0] = lerp(out[0], tmpNeck2[0], hide); out[1] = lerp(out[1], tmpNeck2[1], hide);
@@ -2073,7 +2091,11 @@ export async function createK2DEngine(canvas, opts = {}) {
       }
       const p = d.p, L = p.L;
       if (!showHair && d.hair) { d.frameAlpha = 0; continue; }
-      const a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
+      let a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
+      if (head.contour && L.path === '頭/耳飾') {
+        const side = L.x + L.w / 2 < HX ? -1 : 1;
+        a *= 1 - sstep(0.13, 0.32, side * pose.sinY);
+      }
       d.frameAlpha = a;
       if (a <= 0.003) continue;
       gpu.drawMesh(p.mesh, p.tex, a, {
@@ -2081,6 +2103,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         sel1: p.lashFree && tune.lash > 0 ? NONE : p.sel1,
         sel2: p.sel2,
         excludeFace: L.path === '頭/耳飾',
+        jawShadow: jawShadow && L.name === '首' ? R0 * (0.21 - 0.44 * pose.sinP) : 0,
         tint: d.tint || null,
       });
       if (L.name === '輪郭ベース') {

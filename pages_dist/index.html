@@ -995,6 +995,14 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
   <div class="credits-grid">
     <div class="credit-item">
       <div class="credit-head">
+        <a href="https://github.com/hyperlogue/catchlight" target="_blank" rel="noopener">Rick Ye · Catchlight ↗</a>
+        <span class="credit-lic" data-i18n="crRefLic">参考作品</span>
+      </div>
+      <div class="credit-role" data-i18n="crTurnRole">转头时的轮廓与遮挡</div>
+      <p data-i18n-html="crTurnP">参考了<a href="https://x.com/rickye55/status/2131609515237744753" target="_blank" rel="noopener">转头演示</a>中后脑的显露、耳下轮廓的衔接、远眼遮挡及下颌投在颈上的阴影。</p>
+    </div>
+    <div class="credit-item">
+      <div class="credit-head">
         <a href="https://x.com/natsupp3/status/2131013562487251008" target="_blank" rel="noopener">@NatsuPP3 · Low side bun ↗</a>
         <span class="credit-lic" data-i18n="crRefLic">参考作品</span>
       </div>
@@ -1301,6 +1309,8 @@ const EN = {
   crNatsuRole: "Hair physics rhythm & 3D head volume · direct reference",
   crNatsuP: "The 4-node cascading S-wave hair rhythm and the way hair spreads over a 3D spherical volume during head turns are taken directly from this piece; we reimplemented them from scratch in pure Pion + WebGPU without using its code or assets.",
   crK2dRole: "WebGPU stage engine architecture reference · 3D head / continuous hair / blink",
+  crTurnRole: "Head silhouette and occlusion",
+  crTurnP: 'The <a href="https://x.com/rickye55/status/2131609515237744753" target="_blank" rel="noopener">turn demo</a> informed the skull reveal, ear-to-jaw transition, far-eye occlusion and moving chin shadow.',
   crK2dP: "The live stage (<code>stage/k2d/</code>) follows Keshin2D's architecture for 3-axis head simulation, continuous hair-clump inertia and eye deformation, rebuilt in pure WebGPU WGSL with safe-angle envelopes, sclera/eyeliner preservation and anti-cross-eye clamping.",
   crStRole: "Single-image semantic layering & pseudo-depth ordering · base route",
   crStP: 'Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu (SIGGRAPH · <a href="https://arxiv.org/abs/2602.03749" target="_blank" rel="noopener">arXiv:2602.03749</a>). Core of the classic route\'s (no API cost, Colab GPU) anime decomposition and depth inference.',

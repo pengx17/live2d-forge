@@ -191,6 +191,48 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   const fLens = 8.8 * R0;
   const zMaxFace = 0.62 * R0;
   const tmp3D = [0, 0, 0];
+  const contour = isTrue3D && !model.headMorph && q.get('turn') !== 'classic';
+  const earLayers = layers.filter(l => l.path === '頭/耳');
+  const earBands = [-1, 1].map(side => {
+    const e = earLayers.find(l => (l.x + l.w / 2 - HX) * side > 0);
+    const mid = e ? e.y + 0.48 * e.h : eyeMidY + 0.08 * FACE_H;
+    return [mid, e ? e.y + e.h : eyeMidY + 0.22 * FACE_H];
+  });
+  const browY = FACE_TOP + 0.37 * FACE_H;
+  const browL = HX - (SKIN.RL || SKIN.R)(browY) - EDGE_BAND;
+  const browR = HX + (SKIN.RR || SKIN.R)(browY) + EDGE_BAND;
+  let skullShift = 0;
+
+  // A rotating head reveals a different silhouette. Measure the lost span once per pose.
+  function updateContour() {
+    if (!contour) return;
+    project3DPoint(browL, browY, faceDepth3D(browL, browY), tmp3D);
+    const left = tmp3D[0];
+    project3DPoint(browR, browY, faceDepth3D(browR, browY), tmp3D);
+    const goal = (browR - browL) * (1 + 0.16 * pose.sinY ** 2);
+    skullShift = -Math.sign(pose.sinY) * clamp(goal - (tmp3D[0] - left), 0, 0.32 * R0) * sstep(0, 0.12, Math.abs(pose.sinY));
+  }
+
+  function featureShift(y) {
+    const jaw = sstep(eyeMidY, CHIN_Y, y);
+    return pose.sinY * R0 * (0.16 + 0.034 * jaw);
+  }
+
+  function contourShift(x, y) {
+    const u = (x - HX) / R0;
+    const side = u < 0 ? 0 : 1;
+    const band = earBands[side];
+    const lateral = sstep(0.18, 0.85, Math.abs(u));
+    const center = featureShift(y) * sstep(FACE_TOP, eyeMidY, y);
+    const jaw = sstep(eyeMidY, CHIN_Y, y);
+    if (u * pose.sinY < 0) {
+      const rear = 1 - sstep(band[0], band[1], y);
+      const cheek = 1 - sstep(eyeMidY - 0.11 * FACE_H, CHIN_Y, y);
+      return lerp(center, skullShift * (0.24 * rear + 0.76 * cheek) + center * jaw, lateral);
+    }
+    const temple = 1 - sstep(0, 0.105 * FACE_H, Math.abs(y - eyeMidY));
+    return lerp(center, center * jaw - 0.072 * R0 * pose.sinY * temple, lateral);
+  }
 
   function faceDepth3D(x, y) {
     const dx = x - HX;
@@ -317,6 +359,12 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
         }
       }
       project3DPoint(px, py, z0, out);
+      if (contour) {
+        if (Sh === SKIN || Sh === SHADE) out[0] += contourShift(x, y);
+        else if (Sh === SHELL.bangs || Sh === SHELL.clumpFront || Sh === SHELL.crown) {
+          out[0] += featureShift(y) * (1 - sstep(0.54, 1.25, Math.abs(x - HX) / R0));
+        }
+      }
       return;
     }
     const dx = x - HX;
@@ -409,7 +457,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
         project3DPoint(ax, ay, zc, p0);
         project3DPoint(ax + eps, ay, sampleZ(ax + eps, ay), px1);
         project3DPoint(ax, ay + eps, sampleZ(ax, ay + eps), py1);
-        g.p[0] = p0[0]; g.p[1] = p0[1];
+        g.p[0] = p0[0] + (contour ? featureShift(ay) : 0); g.p[1] = p0[1];
         // Blend exact tangent Jacobian slightly toward uniform scale so rigid features (eyes/mouth/nose) stay clean & un-sheared.
         const j00 = (px1[0] - p0[0]) / eps;
         const j10 = (px1[1] - p0[1]) / eps;
@@ -507,6 +555,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       const pitchBack = 0.10 * R0 * tune.depth * Math.abs(pose.sinP) * (0.35 + 0.65 * pinnaT);
       const zEar = faceDepth3D(xe, y) - (0.16 * tuck + 0.22 * tuck * pinnaT + 0.08 * expose * pinnaT) * R0 * tune.depth - pitchBack;
       project3DPoint(px, y, zEar, out);
+      if (contour) out[0] += skullShift * 0.64 * expose - sgn * R0 * 0.14 * tuck;
       headPose(out);
       return;
     }
@@ -592,6 +641,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       project3DPoint(PIV[0], PIV[1], zN, tmpPose);
       pose.anchorDx = (tmpPose[0] - PIV[0]) * 0.42;
       pose.anchorDy = (tmpPose[1] - PIV[1]) * 0.42;
+      updateContour();
     }
 
     const pA = [0, 0], pB = [0, 0], pMid = [0, 0];
@@ -600,6 +650,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       if (isTrue3D) {
         const z = faceDepth3D(x, y) + (isNose ? 0.18 * R0 * tune.depth : 0.02 * R0 * tune.depth);
         project3DPoint(x, y, z, o);
+        if (contour) o[0] += featureShift(y);
       } else {
         rotMap(x, y, zMul * R0 * tune.depth, o);
       }
@@ -629,6 +680,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
         const j00 = clamp((px1[0] - p0[0]) / h, 0.55, 1.25);
         const j10 = ((px1[1] - p0[1]) / h) * 0.45;
         out[0] = p0[0] + j00 * (xCorner - ax);
+        if (contour) out[0] += featureShift(ay);
         out[1] = p0[1] + j10 * (xCorner - ax);
       } else {
         const p0 = [0, 0];
@@ -653,7 +705,12 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const eyeLW = (eyeLOut[0] - eyeLIn[0]) / restEyeLW;
     const eyeWMinRatio = Math.min(eyeRW, eyeLW);
     const eyeWMaxRatio = Math.max(eyeRW, eyeLW);
-    const eyeMarginOk = isTrue3D
+    const eyeMarginOk = contour
+      ? (curMarginL >= (yaw < 0 ? -0.16 * restEyeRW : 0.035 * R0)
+        && curMarginR >= (yaw > 0 ? -0.16 * restEyeLW : 0.035 * R0)
+        && irisR[0] - pA[0] >= 0.105 * R0 && pB[0] - irisL[0] >= 0.105 * R0
+        && eyeWMinRatio >= 0.65 && eyeWMaxRatio <= 1.22)
+      : isTrue3D
       ? (curMarginL >= Math.max(restMarginL * 0.56, 0.040 * R0)
         && curMarginR >= Math.max(restMarginR * 0.56, 0.040 * R0)
         && eyeWMinRatio >= 0.76
@@ -720,7 +777,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const restSym = rlEye / Math.max(rrEye, 1);
     const curSym = Math.max(1, pMid[0] - pA[0]) / Math.max(1, pB[0] - pMid[0]);
     const symRatio = curSym / Math.max(0.25, restSym);
-    const symOk = isTrue3D
+    const symOk = isTrue3D && !contour
       ? (curSym >= 0.48 && curSym <= 2.08 && symRatio >= 0.66 && symRatio <= 1.72)
       : (curSym >= 0.34 && curSym <= 2.95 && symRatio >= 0.40 && symRatio <= 2.50);
 
@@ -754,11 +811,12 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     }
     // Rotation-invariant singular-value bounds (maxSigma catches cheek inflation/texture stretch on 3/4 narrow side;
     // minSigma & minJac catch compression/folding; kappa guards interior shear).
-    const minJacLim = isTrue3D ? 0.62 : 0.34;
-    const maxKappaLim = isTrue3D ? 1.38 : 1.95;
-    const jacOk = isTrue3D
-      ? (minJac >= minJacLim && maxKappa <= maxKappaLim && maxSigma <= 1.19 && minSigma >= 0.72)
-      : (minJac >= minJacLim && maxKappa <= maxKappaLim);
+    // The revealed side can stretch more than a fixed silhouette. Keep the central
+    // face shear check and reject compression before the mesh can fold.
+    const minJacLim = contour ? 0.48 : isTrue3D ? 0.62 : 0.34;
+    const maxKappaLim = contour ? 1.90 : isTrue3D ? 1.38 : 1.95;
+    const jacOk = minJac >= minJacLim && maxKappa <= maxKappaLim
+      && (!isTrue3D || (maxSigma <= (contour ? 1.90 : 1.19) && minSigma >= (contour ? 0.48 : 0.72)));
 
     const baseYawEst = Math.atan2(rlEye - rrEye, rlEye + rrEye) / DEG * 1.45;
     const dYaw = yaw / DEG;
@@ -766,11 +824,12 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const effPitch = pitch / DEG;
     const pitchBudget = effPitch < 0 ? 19.5 : 13.5;
     const budgetOk = !isTrue3D || (
-      Math.hypot(effYaw / 26.5, effPitch / pitchBudget) <= 1.0
-      && Math.hypot(dYaw / 17.5, effPitch / pitchBudget) <= 1.0
+      Math.hypot(effYaw / (contour ? 36 : 26.5), effPitch / pitchBudget) <= 1.0
+      && Math.hypot(dYaw / (contour ? 24 : 17.5), effPitch / pitchBudget) <= 1.0
     );
 
     Object.assign(pose, saved);
+    updateContour();
     return {
       ok: eyeMarginOk && noseOk && spacingOk && chinOk && symOk && jacOk && budgetOk,
       eyeMarginOk, noseOk, spacingOk, chinOk, chinAlignOk, symOk, jacOk, budgetOk,
@@ -939,6 +998,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       project3DPoint(PIV[0], PIV[1], zNeck, tmpPose);
       pose.anchorDx = (tmpPose[0] - PIV[0]) * 0.42;
       pose.anchorDy = (tmpPose[1] - PIV[1]) * 0.42;
+      updateContour();
     }
 
     bodyT(PIV[0], PIV[1], tmpPose);
@@ -947,6 +1007,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   }
 
   function reset() {
+    skullShift = 0;
     pose.sinY = 0; pose.cosY = 1;
     pose.sinP = 0; pose.cosP = 1;
     pose.sr = Math.sin(pose.restRoll); pose.cr = Math.cos(pose.restRoll);
@@ -972,6 +1033,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       const px = HX + dx * lerp(0.92, 0.68, v);
       const py = Math.min(y, CHIN_Y) + v * underSpan * (0.16 + 0.68 * upReveal);
       project3DPoint(px, py, zUnder, out);
+      if (contour) out[0] += contourShift(px, Math.min(py, CHIN_Y));
       headPose(out);
       return;
     }
@@ -981,7 +1043,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
 
   return {
     HX, PY, FACE_TOP, FACE_H, CHIN_Y, R0, S, PIV, BODY_BOTTOM, EDGE_BAND, TILT_Y0, isTrue3D,
-    FIT_Z, MOUTH_ROUND, EYE_XZ, MOUTH_LEAD_FIT, fy,
+    FIT_Z, MOUTH_ROUND, EYE_XZ, MOUTH_LEAD_FIT, fy, contour,
     SKIN, SHADE, SHELL, pose, body,
     surfMap, pitchY, rotMap, headPose, bodyT, dressHemT, makeGroup, earDeform, jawUndersideDeform, hairPose, clumpPose, updateHeadPose,
     reset,

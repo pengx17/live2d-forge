@@ -61,12 +61,57 @@ test('collar jewelry follows the neck only inside the chest region', () => {
   assert.ok(!follows('shirt', 75, 95));
 });
 
-function rig() {
+function rig(turn) {
   const model = { size: [320, 640], curves: { face: { cx: 160, y0: 60, R: Array(180).fill(80) } } };
   model.curves.eyeR = { xa: 105, xb: 140, iris: [123, 150] };
   model.curves.eyeL = { xa: 180, xb: 215, iris: [197, 150] };
-  return createHead3D(model, [], { depth: 1, bodyMove: 1, yawMax: 14, upMax: 9, downMax: 13, rollMax: 10, headTilt: 0.8 });
+  if (turn) {
+    model.head3dMode = 'true3d';
+    model.curves.face.R = model.curves.face.R.map((r, i) => r * (1 - Math.max(0, (i - 90) / 90) ** 2));
+  }
+  return createHead3D(model, [], { depth: 1, bodyMove: 1, yawMax: turn ? 24 : 14, upMax: 9, downMax: 13, rollMax: 10, headTilt: 0.8 }, new URLSearchParams({ turn }));
 }
+
+test('turn reveals the near skull symmetrically and preserves the neutral pose', () => {
+  const h = rig('wide'), classic = rig('classic');
+  function span(head, yaw) {
+    const y = head.FACE_TOP + 0.37 * head.FACE_H;
+    head.updateHeadPose(yaw, 0, 0, false, 0, 0, { bodyX: 0, roll: 0 }, 0);
+    return [-1, 1].map(sign => {
+      const p = [];
+      head.surfMap(head.SKIN, head.HX + sign * head.R0, y, p);
+      return p[0];
+    });
+  }
+  assert.deepEqual(span(h, 0), span(classic, 0));
+  const left = span(h, -18), right = span(h, 18);
+  assert.ok(Math.abs(left[1] + right[0] - 2 * h.HX) < 1e-6);
+  const edge = span(h, 30);
+  const ratio = (edge[1] - edge[0]) / (2 * h.R0);
+  assert.ok(ratio >= 1 && ratio < 1.04, String(ratio));
+  assert.ok(h.getLastClamp().effYawDeg > 18);
+  h.reset();
+  assert.deepEqual(span(h, 0), span(classic, 0));
+});
+
+test('safe turning checks both pitch directions without modifying the live silhouette', () => {
+  const h = rig('wide');
+  h.updateHeadPose(22, -5, 0, false, 0, 0, { bodyX: 0, roll: 0 }, 0);
+  const point = () => {
+    const p = [];
+    h.surfMap(h.SKIN, h.HX - h.R0, h.PY, p);
+    return p;
+  };
+  const before = point();
+  for (let yaw = -30; yaw <= 30; yaw += 3) {
+    for (let pitch = -25; pitch <= 25; pitch += 5) {
+      const probe = h.evaluatePoseInvariants(...h.clampPoseToSafeEnvelope(yaw, pitch));
+      assert.ok(probe.ok && probe.minJac > 0, JSON.stringify({ yaw, pitch, probe }));
+    }
+  }
+  assert.deepEqual(point(), before);
+  assert.ok(!h.evaluatePoseInvariants(60, 0).ok);
+});
 
 test('torso stays grounded at its pivot during sway roll and breathing', () => {
   const h = rig(), out = [];

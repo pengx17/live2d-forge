@@ -250,6 +250,7 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 
 | Project | License | Role in Live2D Forge |
 |---|---|---|
+| **[Rick Ye · Catchlight](https://github.com/hyperlogue/catchlight)** ([turn study](https://x.com/rickye55/status/2131609515237744753)) | Animation reference | Near-side skull reveal, the ear-to-jaw transition, far-eye occlusion and the moving chin shadow. |
 | **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, PSD assembly, `.k2d` builder, and 28-gate verifier |
 | **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (`--backend seethrough`, LayerDiff 3D + pseudo-depth) |
 | **[@NatsuPP3 — Low side bun](https://x.com/natsupp3/status/2131013562487251008)** | Creative Reference | Direct animation & kinematics reference for our 4-node cascading S-wave hair physics rhythm (root-to-tip phase lag & 2× tip overshoot) and spherical 3D head-turn volume shift — implemented from scratch in Pion + WebGPU |
