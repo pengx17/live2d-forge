@@ -236,6 +236,17 @@ test('Celeste hair shell leaves the face, braid and other rigs on their original
     }
     const dx = point(b, b.SHELL.clumpFront, 195)[0] - point(a, a.SHELL.clumpFront, 195)[0];
     assert.ok(yaw ? dx * Math.sign(yaw) > 10 : dx === 0);
+    for (const pitch of [-24, 0, 24]) {
+      b.updateHeadPose(yaw, pitch, 0, false, 0, 0, { bodyX: 0, roll: 0 }, 0);
+      for (const x of [973, 1014, 1048]) {
+        for (const y of [230, 245, 268]) {
+          const root = [], skin = [];
+          b.surfMap(b.SHELL.clumpFront, x, y, root);
+          b.surfMap(b.SKIN, x, y, skin);
+          assert.ok(Math.hypot(root[0] - skin[0], root[1] - skin[1]) < 0.1);
+        }
+      }
+    }
   }
 });
 

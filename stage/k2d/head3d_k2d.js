@@ -351,6 +351,15 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
         const weight = 1 - sstep(front ? 226 : 145, front ? 426 : 300, y);
         const depth = crownDepth(x, y);
         z0 = lerp(z0, depth, weight);
+        if (front) {
+          // The roots touch the forehead. Keep the dome's depth only as
+          // the locks lift off towards the crown, temples and free ends.
+          const h = (y - FACE_TOP) / (eyeMidY - FACE_TOP);
+          const side = Math.abs(x - HX) / R0;
+          const contact = sstep(-0.23, 0.15, h) * (1 - sstep(0.42, 1, h))
+            * (1 - sstep(0.56, 1.19, side));
+          z0 = lerp(z0, faceDepth3D(x, y), contact);
+        }
         px = lerp(px, x, weight);
         py = lerp(py, y, weight);
       }
