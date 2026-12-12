@@ -1190,7 +1190,12 @@ if (voiceEnBtn) voiceEnBtn.onclick = () => startVoiceLang("en");
 nodBtn.onclick = () => { triggerGesture("nod", 1.7); setStatus(stT("点头微笑", "Nod & smile")); };
 tiltBtn.onclick = () => { triggerGesture("tilt", 2.1); setStatus(stT("歪头倾听", "Head tilt")); };
 blinkBtn.onclick = () => triggerBlink();
-breezeBtn.onclick = () => { breezeOn = !breezeOn; breezeBtn.classList.toggle("active", breezeOn); };
+function setBreeze(next) {
+  breezeOn = Boolean(next);
+  if (breezeBtn) breezeBtn.classList.toggle("active", breezeOn);
+  if (relightStudio && relightStudio.syncBreeze) relightStudio.syncBreeze();
+}
+breezeBtn.onclick = () => setBreeze(!breezeOn);
 
 let simTime = 0, directorRunning = true;
 function stepDirector(dt, override = null, doDraw = true) {
@@ -1942,6 +1947,8 @@ try {
     getLang: () => stageLang,
     isEmbed: EMBED_PAGE,
     onBarOpen: () => closeOtherSheets("light"),
+    getBreeze: () => breezeOn,
+    toggleBreeze: () => setBreeze(!breezeOn),
   });
   relightStudio.setLang(stageLang);
 

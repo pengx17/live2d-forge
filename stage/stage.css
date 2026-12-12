@@ -345,11 +345,10 @@
   }
   #cinema-bar.floating { position: absolute; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 21; }
   #cinema-bar.open { display: flex; animation: sheetIn .24s var(--ease); }
-  #cinema-bar .cm-row { display: flex; align-items: stretch; height: 42px; min-width: 0; }
+  #cinema-bar .cm-row { display: flex; align-items: stretch; height: 42px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  #cinema-bar .cm-row::-webkit-scrollbar { display: none; }
   #cinema-bar .cm-row + .cm-row { border-top: 1px solid var(--hair); }
-  #cinema-bar .cm-scenes { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
-  #cinema-bar .cm-scenes::-webkit-scrollbar { display: none; }
-  #cinema-bar .cm-scenes button { flex: 1 0 auto; min-width: 92px; }
+  #cinema-bar .cm-scenes button { flex: 1 0 auto; min-width: 82px; padding: 0 8px; }
   body.embed-mode #cinema-bar { display: none !important; }
   #cinema-bar button {
     flex: 1 1 0; min-width: 0; position: relative;
@@ -377,6 +376,11 @@
   #cinema-bar button.cm-lantern.active::before {
     background: #ffd9a0; border-color: #ffd9a0;
     box-shadow: 0 0 0 3px rgba(255, 217, 160, 0.16), 0 0 10px rgba(255, 200, 130, 0.85);
+  }
+  #cinema-bar button.cm-breeze::before { border-color: var(--ink-3); }
+  #cinema-bar button.cm-breeze.active::before {
+    background: #8fd4c6; border-color: #8fd4c6;
+    box-shadow: 0 0 0 3px rgba(143, 212, 198, 0.16);
   }
   #cinema-bar .cm-sep { flex: 0 0 1px; background: var(--hair); margin: 9px 0; }
 
@@ -497,8 +501,9 @@
     .dock-bar button.btn { height: 38px; padding: 0 12px; font-size: 13.5px; }
     .dock-bar button.btn.active:not(.btn-relight)::after,
     .dock-bar button.btn.btn-relight[aria-expanded="true"]::after { left: 12px; right: 12px; bottom: -5px; }
-    #cinema-bar .cm-row { height: 46px; }
-    #cinema-bar button { font-size: 13px; gap: 6px; }
+    #cinema-bar .cm-row { height: 44px; }
+    #cinema-bar button { flex: 1 0 auto; font-size: 12.5px; gap: 5px; padding: 0 11px; }
+    #cinema-bar .cm-scenes button { min-width: 0; padding: 0 11px; }
     #more-drawer, #live-drawer { width: 100%; max-height: calc(100dvh - 190px - var(--safe-t)); overflow-y: auto; -webkit-overflow-scrolling: touch; }
     .more-row { grid-template-columns: 52px minmax(0, 1fr); padding: 10px 12px; gap: 0 10px; }
     .more-ctl button.btn { min-height: 34px; padding: 7px 9px; }

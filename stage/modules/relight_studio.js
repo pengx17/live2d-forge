@@ -12,8 +12,11 @@ const HAS_MAT_MAP = new Set(['oc_celeste', 'r1999_beryl_official']);
 const HAS_TRIPO_MAP = new Set(['oc_celeste']);
 
 const SCENES = [
-  { id: 'atelier', zh: '画室', en: 'Atelier', sw: '#b98a4e', url: './relight_maps/bg_atelier.webp' },
-  { id: 'balcony', zh: '露台', en: 'Balcony', sw: '#e5c893', url: './relight_maps/bg_balcony.webp' },
+  { id: 'atelier',      zh: '画室',     en: 'Atelier',      sw: '#b98a4e', url: './relight_maps/bg_atelier.webp' },
+  { id: 'rain_study',   zh: '雨夜书房', en: 'Rainy Study',  sw: '#5a8794', url: './relight_maps/bg_rain_study.webp' },
+  { id: 'observatory',  zh: '观星台',   en: 'Observatory',  sw: '#6d88bf', url: './relight_maps/bg_observatory.webp' },
+  { id: 'conservatory', zh: '花房',     en: 'Conservatory', sw: '#7ea66a', url: './relight_maps/bg_conservatory.webp' },
+  { id: 'balcony',      zh: '露台',     en: 'Balcony',      sw: '#e5c893', url: './relight_maps/bg_balcony.webp' },
 ];
 const SCENE_BY_ID = new Map(SCENES.map((s) => [s.id, s]));
 const autoSceneId = (charId) => (/^oc_|^r1999_|^obsidian_|^guofeng_/.test(charId || '') ? 'atelier' : 'balcony');
@@ -104,7 +107,7 @@ function norm3(x, y, z) {
 }
 
 export function mountRelightStudio(opts) {
-  const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed, onBarOpen } = opts;
+  const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed, onBarOpen, getBreeze, toggleBreeze } = opts;
   const mapCache = new Map();
   const bgCache = new Map();
   let currentCharId = null;
@@ -395,6 +398,21 @@ export function mountRelightStudio(opts) {
       else renderBar();
     };
     lightRow.appendChild(lb);
+    if (typeof getBreeze === 'function' && typeof toggleBreeze === 'function') {
+      const bzOn = Boolean(getBreeze());
+      const bb = document.createElement('button');
+      bb.type = 'button';
+      bb.dataset.fx = 'breeze';
+      bb.textContent = t('微风', 'Breeze');
+      bb.title = t('开启或关闭环境微风与浮尘流动', 'Toggle ambient breeze and drifting dust motes');
+      bb.className = bzOn ? 'cm-breeze active' : 'cm-breeze';
+      bb.setAttribute('aria-pressed', bzOn ? 'true' : 'false');
+      bb.onclick = () => {
+        toggleBreeze();
+        renderBar();
+      };
+      lightRow.appendChild(bb);
+    }
     bar.appendChild(lightRow);
 
     if (SCENES.length > 1) {
@@ -467,6 +485,7 @@ export function mountRelightStudio(opts) {
       ensureCharMaps(charId);
       ensureCharBg(charId);
     }
+    renderBar();
   }
 
   function setLang() {
@@ -478,10 +497,14 @@ export function mountRelightStudio(opts) {
   const qMood = qs.get('mood') || (qs.get('relight') === '1' ? 'golden' : '');
   if (qMood && MOODS[qMood] !== undefined) {
     mood = qMood;
-    if (!isEmbed) {
+    if (!isEmbed && mood !== 'off') {
       barOpen = true;
       bar.classList.add('open');
     }
+  } else if (!isEmbed) {
+    mood = 'golden';
+    barOpen = true;
+    bar.classList.add('open');
   }
   const qScene = qs.get('scene');
   if (qScene && SCENE_BY_ID.has(qScene)) {
@@ -582,6 +605,7 @@ export function mountRelightStudio(opts) {
     }),
     onCharacterLoaded,
     setLang,
+    syncBreeze: () => renderBar(),
   };
   window.__relight = api;
   window.__cinema = api;
