@@ -8,6 +8,47 @@ import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { createHairInertiaPhysics, jawAttachment } from '../stage/k2d/hair_inertia_k2d.js';
 import { createLimbPhysics, legTransform } from '../stage/k2d/limb_physics_k2d.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
+import { ornamentVolume } from '../stage/k2d/ornament_volume.js';
+
+test('local volume moves free ends without moving the studs, knot, chain ends or plait root', (t) => {
+  const data = new Uint8Array(100 * 100 * 4);
+  for (let y = 0; y < 100; y++) {
+    const radius = 2 + Math.min(18, Math.abs(72 - y));
+    for (let x = 60 - radius; x <= 60 + radius; x++) data[4 * (100 * y + x) + 3] = 255;
+  }
+  const ctx = { drawImage() {}, getImageData: () => ({ data }) };
+  const old = globalThis.document;
+  t.after(() => { if (old === undefined) delete globalThis.document; else globalThis.document = old; });
+  globalThis.document = { createElement: () => ({ getContext: () => ctx }) };
+  const L = { x: 0, y: 0, w: 100, h: 100 };
+  const pose = { cr: 1, sr: 0, sinY: 0, sinP: 0 };
+  const head = { pose, body: { cr: 1, sr: 0 }, R0: 100 };
+  for (const [kind, pins, free] of [
+    ['ear', [50, 8], [50, 74]],
+    ['bow', [50, 16], [82, 16]],
+    ['chain', [0, 0, 100, 12, 60, 72], [60, 90]],
+    ['braid', [60, 24], [60, 60]],
+  ]) {
+    const rest = Float32Array.from([...pins, ...free]);
+    const pos = rest.map(x => x + 10);
+    const original = pos.slice();
+    const project = ornamentVolume(kind, L, { rest, pos, n: pos.length / 2 }, head);
+    pose.sinY = pose.sinP = 0;
+    project(0, 0);
+    assert.deepEqual(pos, original, kind);
+    for (const sign of [-1, 1]) {
+      pos.set(original);
+      pose.sinY = sign * 0.22;
+      pose.sinP = sign * 0.12;
+      project(sign * 0.42, sign * 0.15);
+      assert.ok(pos.every(Number.isFinite), kind);
+      assert.deepEqual(pos.slice(0, pins.length), original.slice(0, pins.length), kind);
+      assert.ok(sign * (pos.at(-2) - original.at(-2)) > 1, kind);
+    }
+  }
+  data.fill(255);
+  assert.equal(ornamentVolume('chain', L, { n: 0 }, head), null);
+});
 
 test('rigid items keep their grip and span during a turn', () => {
   for (const a of [-0.31, 0, 0.31]) {

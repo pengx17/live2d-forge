@@ -1,3 +1,4 @@
+import { ornamentVolume } from './ornament_volume.js';
 import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.50';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.50';
@@ -1496,11 +1497,19 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const draws = [];
   const parts = [];
+  const ornaments = head.hairShell && q.get('ornaments') !== '0';
   function addPart(L) {
     const p = classify(L);
     if (!p) return null;
     p.L = L;
     p.mesh = gpu.gridMesh(L, p.cell, p.maxDiv || 0);
+    if (ornaments) {
+      const kind = L.path === '頭/耳飾' && p.phys ? 'ear'
+        : L.path === '上半身/リボン' ? 'bow'
+        : isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) ? 'chain'
+        : L.path === '頭/中髪' && L.h > 1.8 * FACE_H ? 'braid' : null;
+      if (kind) p.volume = ornamentVolume(kind, L, p.mesh, head);
+    }
     p.tex = gpu.makeTexture(L.img);
     p.alpha = p.alpha || ONE;
     p.sel1 = p.sel1 || NONE;
@@ -2088,6 +2097,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           d[k * 2 + 1] = o[1];
         }
       }
+      if (p.volume) p.volume(0.32 * F.bodyX + 0.55 * pose.sinY, 0.10 * F.bodyY + 0.28 * pose.sinP);
       gpu.uploadPos(m);
     }
 
