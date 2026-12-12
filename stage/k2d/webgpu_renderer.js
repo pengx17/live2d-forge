@@ -422,7 +422,7 @@ struct RelightUniforms {
   matFx2: vec4f,     // x=eyeGain, y=impastoGain, z=bloomGain, w=particlesGain
   headState: vec4f,  // x=sinY, y=sinP, z=sinR, w=eyeOpenAvg
   lanVel: vec4f,     // x=lanVx, y=lanVy, z=dtSec, w=zoomScale
-  styleCfg: vec4f,   // x=styleOil, y=oilBrush, z=canvasGrain, w=varnishGain
+  styleCfg: vec4f,   // x=styleOil, y=styleCel, z=styleWash, w=reserved
   eyeCenters: vec4f, // xy=rightEyeUV, zw=leftEyeUV
   eyeRadii: vec4f,   // xy=rightEyeRadUV, zw=leftEyeRadUV
 };
@@ -877,7 +877,10 @@ fn computePost(uv: vec2f) -> PostResult {
   let fxImpasto = select(0.0, r.matFx2.y, fxOn);
   let fxBloom = select(0.0, r.matFx2.z, fxOn);
   let styleOil = clamp(r.styleCfg.x, 0.0, 1.5);
+  let styleCel = clamp(r.styleCfg.y, 0.0, 1.0);
+  let styleWash = clamp(r.styleCfg.z, 0.0, 1.0);
   let dimsPost = vec2f(textureDimensions(uSceneColor, 0));
+  let dpiK = clamp(dimsPost.y / 900.0, 0.85, 2.4);
 
   let sc = textureSampleLevel(uSceneColor, rSampler, uv, 0.0);
   let a = clamp(sc.a, 0.0, 1.0);
@@ -1042,10 +1045,33 @@ fn computePost(uv: vec2f) -> PostResult {
     bgRgb = screenBlend(bgRgb, r.lanternCol.rgb * exp(-ld * 4.6) * r.lanternPos.w * 0.16);
   }
   if (hasBgOpaque && styleOil > 0.01) {
-    let pBg = uv * dimsPost;
-    let weaveBg = (sin(pBg.x * 1.35) * 0.5 + 0.5) * 0.5 + (sin(pBg.y * 1.35) * 0.5 + 0.5) * 0.5;
-    let grainBg = (vNoise(pBg * 0.28) - 0.5) * 0.055 + (weaveBg - 0.5) * 0.045;
-    bgRgb = clamp(bgRgb * (1.0 + grainBg * styleOil), vec3f(0.0), vec3f(1.0));
+    let pBg = uv * vec2f(aspect, 1.0) * 1100.0;
+    let wA = vNoise(pBg * 0.045) * 2.6 + vNoise(pBg * 0.16) * 0.8;
+    let wB = vNoise(pBg * 0.045 + vec2f(11.3, 5.7)) * 2.6 + vNoise(pBg * 0.16 + vec2f(4.1, 8.9)) * 0.8;
+    let weaveBg = (cos(pBg.x * 0.95 + wA) * 0.5 + 0.5) * 0.5 + (cos(pBg.y * 0.95 + wB) * 0.5 + 0.5) * 0.5;
+    let strokeBg = (vNoise(pBg * 0.055) - 0.5) * 0.15 + (vNoise(pBg * 0.22) - 0.5) * 0.07 + (weaveBg - 0.5) * 0.065;
+    let oilBg = clamp(bgRgb * (1.0 + strokeBg * styleOil), vec3f(0.0), vec3f(1.0));
+    let bgLum = dot(oilBg, vec3f(0.299, 0.587, 0.114));
+    bgRgb = mix(oilBg, clamp(mix(vec3f(bgLum), oilBg, 1.18) * vec3f(1.04, 1.01, 0.94), vec3f(0.0), vec3f(1.0)), clamp(styleOil * 0.68, 0.0, 1.0));
+  }
+  if (hasBgOpaque && styleCel > 0.01) {
+    let bgLum = dot(bgRgb, vec3f(0.299, 0.587, 0.114));
+    let celBg = clamp(mix(vec3f(bgLum), bgRgb, 1.22) * vec3f(0.96, 1.00, 1.08), vec3f(0.0), vec3f(1.0));
+    let qBg = floor(celBg * 7.0 + 0.5) / 7.0;
+    bgRgb = mix(bgRgb, mix(celBg, qBg, 0.28), styleCel);
+  }
+  var washPaperBg = 0.5;
+  if (styleWash > 0.01) {
+    let pW = uv * vec2f(aspect, 1.0) * 680.0;
+    washPaperBg = vNoise(pW * 0.09) * 0.52 + vNoise(pW * 0.28) * 0.30 + vNoise(pW * 0.72) * 0.18;
+    if (hasBgOpaque) {
+      let paperCol = vec3f(0.972, 0.954, 0.916) * (0.93 + washPaperBg * 0.14);
+      let bgLum = dot(bgRgb, vec3f(0.299, 0.587, 0.114));
+      let pigmentBg = clamp(mix(vec3f(bgLum), bgRgb, 1.12) * mix(vec3f(0.76, 0.86, 1.06), vec3f(1.04, 1.01, 0.96), smoothstep(0.15, 0.70, bgLum)), vec3f(0.0), vec3f(1.0));
+      let paperLift = smoothstep(0.08, 0.82, bgLum) * 0.34 + 0.08;
+      let washBg = mix(pigmentBg, paperCol, paperLift);
+      bgRgb = mix(bgRgb, clamp(washBg * (0.90 + washPaperBg * 0.20), vec3f(0.0), vec3f(1.0)), styleWash);
+    }
   }
 
   let zoomScale = max(0.5, r.lanVel.w);
@@ -1112,12 +1138,30 @@ fn computePost(uv: vec2f) -> PostResult {
     if (styleOil > 0.01 && solidAlpha > 0.12) {
       let lumaPre = dot(baseRgb, vec3f(0.299, 0.587, 0.114));
       let isCoarseKnit = smoothstep(0.84, 0.96, roughVal) * (1.0 - skinLayer) * (1.0 - hairMask);
-      oilProtect = (1.0 - eyeLayer * 0.96) * (1.0 - accMask * 0.90) * smoothstep(0.07, 0.22, lumaPre);
-      let brushRad = mix(mix(2.65, 1.85, isCoarseKnit), 1.45, max(faceLayer, hairMask * 0.65)) * clamp(zoomScale, 0.72, 2.25) * r.styleCfg.y;
+      oilProtect = (1.0 - eyeLayer * 0.96) * (1.0 - accMask * 0.88) * smoothstep(0.06, 0.20, lumaPre);
+      let brushRad = mix(mix(3.75, 2.95, isCoarseKnit), 1.95, max(faceLayer, hairMask * 0.55)) * clamp(zoomScale, 0.78, 2.05) * dpiK;
       let oilRes = evalOilKuwahara(uv, baseRgb, brushRad, dimsPost);
-      let brushBlend = clamp(styleOil * oilProtect * mix(mix(0.80, 0.56, isCoarseKnit), 0.42, max(faceLayer, hairMask * 0.55)), 0.0, 0.88);
+      let brushBlend = clamp(styleOil * oilProtect * mix(mix(0.92, 0.78, isCoarseKnit), 0.58, max(faceLayer, hairMask * 0.45)), 0.0, 0.94);
       baseRgb = mix(baseRgb, oilRes.rgb, brushBlend);
       oilRidgeN = oilRes.ridgeN * oilProtect;
+    }
+    var washEdge = 0.0;
+    if (styleWash > 0.01 && solidAlpha > 0.12) {
+      let wp = (vec2f(2.4) * dpiK) / max(dimsPost, vec2f(64.0));
+      let sR = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(wp.x, 0.0), vec2f(0.001), vec2f(0.999)), 0.0);
+      let sL = textureSampleLevel(uSceneColor, rSampler, clamp(uv - vec2f(wp.x, 0.0), vec2f(0.001), vec2f(0.999)), 0.0);
+      let sU = textureSampleLevel(uSceneColor, rSampler, clamp(uv - vec2f(0.0, wp.y), vec2f(0.001), vec2f(0.999)), 0.0);
+      let sD = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, wp.y), vec2f(0.001), vec2f(0.999)), 0.0);
+      let avgRgb = (sR.rgb / max(sR.a, 0.05) + sL.rgb / max(sL.a, 0.05) + sU.rgb / max(sU.a, 0.05) + sD.rgb / max(sD.a, 0.05)) * 0.25;
+      let lC = dot(baseRgb, vec3f(0.299, 0.587, 0.114));
+      let lA = dot(avgRgb, vec3f(0.299, 0.587, 0.114));
+      let aMin = min(min(sR.a, sL.a), min(sU.a, sD.a));
+      let silEdge = smoothstep(0.92, 0.45, aMin) * solidAlpha;
+      let wetProtect = (1.0 - eyeLayer * 0.85) * (1.0 - accMask * 0.72);
+      washEdge = clamp(max(smoothstep(0.028, 0.145, abs(lC - lA)), silEdge * 0.75), 0.0, 1.0) * wetProtect;
+      let bleedRgb = mix(baseRgb, clamp(avgRgb, vec3f(0.0), vec3f(1.0)), 0.26 * wetProtect * styleWash);
+      let poolCol = clamp(bleedRgb * mix(vec3f(1.0), bleedRgb * 0.86 + vec3f(0.06, 0.05, 0.11), 0.58), vec3f(0.0), vec3f(1.0));
+      baseRgb = mix(bleedRgb, poolCol, washEdge * 0.48 * styleWash);
     }
 
     let baseLin = toLinear(baseRgb);
@@ -1161,14 +1205,14 @@ fn computePost(uv: vec2f) -> PostResult {
     }
 
     if (styleOil > 0.01 && oilProtect > 0.02) {
-      let pCanvas = uv * vec2f(aspect, 1.0) * 1450.0;
-      let yarnWobbleA = vNoise(pCanvas * 0.042) * 2.4 + vNoise(pCanvas * 0.14) * 0.75;
-      let yarnWobbleB = vNoise(pCanvas * 0.042 + vec2f(13.7, 7.1)) * 2.4 + vNoise(pCanvas * 0.14 + vec2f(3.3, 9.7)) * 0.75;
-      let warp = cos(pCanvas.x * 1.15 + yarnWobbleA);
-      let weft = cos(pCanvas.y * 1.15 + yarnWobbleB);
-      let canvasQuiet = mix(1.0, 0.20, skinMask) * (1.0 - hairMask * 0.88);
-      let canvasN = vec2f(warp * 0.052, weft * 0.052) * r.styleCfg.z * canvasQuiet;
-      let ridgeQuiet = mix(0.82, 0.28, skinMask) * (1.0 - hairMask * 0.65);
+      let pCanvas = uv * vec2f(aspect, 1.0) * 1180.0;
+      let yarnWobbleA = vNoise(pCanvas * 0.042) * 2.8 + vNoise(pCanvas * 0.14) * 0.95;
+      let yarnWobbleB = vNoise(pCanvas * 0.042 + vec2f(13.7, 7.1)) * 2.8 + vNoise(pCanvas * 0.14 + vec2f(3.3, 9.7)) * 0.95;
+      let warp = cos(pCanvas.x * 0.95 + yarnWobbleA);
+      let weft = cos(pCanvas.y * 0.95 + yarnWobbleB);
+      let canvasQuiet = mix(1.0, 0.14, skinMask) * (1.0 - hairMask * 0.78);
+      let canvasN = vec2f(warp * 0.095, weft * 0.095) * canvasQuiet;
+      let ridgeQuiet = mix(1.38, 0.44, skinMask) * (1.0 - hairMask * 0.52);
       let oilN = (oilRidgeN * ridgeQuiet + canvasN) * styleOil;
       N_use = normalize(N_use + vec3f(oilN.x, oilN.y, 0.0));
     }
@@ -1293,10 +1337,21 @@ fn computePost(uv: vec2f) -> PostResult {
     var diff = mix(clothDiff, skinDiff, skinMask);
     diff = mix(diff, eyeDiff, eyeLayer);
 
+    if (styleCel > 0.01) {
+      let celTerm = ndotl * mix(0.55, 1.0, selfShad);
+      let step1 = smoothstep(0.05, 0.13, celTerm);
+      let step2 = smoothstep(0.46, 0.56, celTerm);
+      let celShadFloor = mix(0.20, 0.36, skinMask);
+      let celDiff = mix(celShadFloor, 0.80, step1) + 0.24 * step2;
+      diff = mix(diff, celDiff, styleCel * (1.0 - eyeLayer * 0.75));
+      ambLin = mix(ambLin, ambLin * vec3f(0.84, 0.88, 1.14), styleCel * 0.58 * (1.0 - eyeLayer * 0.65));
+    }
+
     let termVal = ndotl * mix(0.62, 1.0, selfShad);
     let sssTerm = exp(-pow((termVal - 0.06) / 0.26, 2.0));
     let sssFill = smoothstep(-0.42, 0.28, termVal) * (1.0 - smoothstep(0.24, 0.72, termVal)) * 0.38;
-    let sssBand = (sssTerm * 0.72 + sssFill) * skinMask * (1.0 - eyeLayer) * lineProtect * solidAlpha;
+    let celCoral = exp(-pow((termVal - 0.10) / 0.085, 2.0)) * styleCel * 0.95;
+    let sssBand = (sssTerm * 0.72 + sssFill + celCoral) * skinMask * (1.0 - eyeLayer) * lineProtect * solidAlpha;
     let sssHue = select(vec3f(0.24, 0.115, 0.115), vec3f(0.22, 0.125, 0.155), isMoon);
     let sssLin = sssHue * sssBand * r.gndAmb.w * keyAtt * keyCastCol;
 
@@ -1663,12 +1718,12 @@ fn computePost(uv: vec2f) -> PostResult {
     }
 
     if (styleOil > 0.01 && oilProtect > 0.02) {
-      let varnishK = ggxIso(N_use, V_live, L_key, 0.30) * smoothstep(-0.08, 0.55, ndotl) * mix(0.4, 1.0, selfShad) * keyAtt;
-      let varnishG = r.styleCfg.w * styleOil * oilProtect * mix(0.18, 0.07, skinMask) * (1.0 - hairMask * 0.82);
-      specLin += mix(vec3f(1.0, 0.96, 0.90), r.keyCol.rgb, 0.55) * varnishK * varnishG;
+      let varnishK = ggxIso(N_use, V_live, L_key, 0.28) * smoothstep(-0.08, 0.55, ndotl) * mix(0.35, 1.0, selfShad) * keyAtt;
+      let varnishG = styleOil * oilProtect * mix(0.38, 0.15, skinMask) * (1.0 - hairMask * 0.72);
+      specLin += mix(vec3f(1.0, 0.95, 0.88), r.keyCol.rgb, 0.55) * varnishK * varnishG;
       if (lanActive) {
-        let varnishL = ggxIso(N_use, V_live, Ll_save, 0.30) * smoothstep(-0.08, 0.55, dot(N_use, Ll_save)) * lAtt_save;
-        specLin += r.lanternCol.rgb * varnishL * varnishG * 1.15;
+        let varnishL = ggxIso(N_use, V_live, Ll_save, 0.28) * smoothstep(-0.08, 0.55, dot(N_use, Ll_save)) * lAtt_save;
+        specLin += r.lanternCol.rgb * varnishL * varnishG * 1.25;
       }
     }
 
@@ -1684,7 +1739,11 @@ fn computePost(uv: vec2f) -> PostResult {
         rimAlign = smoothstep(0.12, 0.84, dot(N_use.xy / nxyL, L_rim.xy / lxyL));
       }
       let matRimScale = mix(1.0, 0.34, matteW);
-      let rimBand = fres * mix(0.85 * matRimScale, 0.38, skinMask) * (1.0 - eyeLayer * 0.90) * solidAlpha;
+      var rimBand = fres * mix(0.85 * matRimScale, 0.38, skinMask) * (1.0 - eyeLayer * 0.90) * solidAlpha;
+      if (styleCel > 0.01) {
+        let graphicRim = smoothstep(0.18, 0.28, fres * rimAlign) * mix(0.82, 0.42, skinMask) * (1.0 - eyeLayer * 0.90) * solidAlpha;
+        rimBand = mix(rimBand, max(rimBand, graphicRim), styleCel);
+      }
       let rimTintLin = mix(vec3f(1.0), toLinear(rimColor), 0.60);
       let rimLin = rimTintLin * rimBand * rimAlign * rimStr * lineProtect * mix(0.45, 1.0, volWrap);
       litLin += rimLin * (0.28 + 0.72 * baseLin);
@@ -1698,6 +1757,44 @@ fn computePost(uv: vec2f) -> PostResult {
     }
 
     charRgb = toSrgb(filmicShoulderLin(litLin));
+
+    if (styleOil > 0.01) {
+      let oilLum = dot(charRgb, vec3f(0.299, 0.587, 0.114));
+      let richOil = clamp(mix(vec3f(oilLum), charRgb, 1.15) * vec3f(1.03, 1.00, 0.95), vec3f(0.0), vec3f(1.0));
+      let pC = uv * vec2f(aspect, 1.0) * 1180.0;
+      let wA = vNoise(pC * 0.042) * 2.8 + vNoise(pC * 0.14) * 0.95;
+      let wB = vNoise(pC * 0.042 + vec2f(13.7, 7.1)) * 2.8 + vNoise(pC * 0.14 + vec2f(3.3, 9.7)) * 0.95;
+      let weaveC = (cos(pC.x * 0.95 + wA) * 0.5 + 0.5) * 0.5 + (cos(pC.y * 0.95 + wB) * 0.5 + 0.5) * 0.5;
+      let canvasTint = 1.0 + (weaveC - 0.5) * 0.055 * mix(1.0, 0.12, skinMask) * (1.0 - eyeLayer * 0.95);
+      charRgb = mix(charRgb, clamp(richOil * canvasTint, vec3f(0.0), vec3f(1.0)), clamp(styleOil * 0.76, 0.0, 1.0));
+    }
+
+    if (styleCel > 0.01 && hasMaps) {
+      let eStep = (vec2f(1.45) * dpiK) / max(dimsPost, vec2f(64.0));
+      let gDR = textureSampleLevel(uGbufDepth, rSampler, clamp(uv + vec2f(eStep.x, 0.0), vec2f(0.001), vec2f(0.999)), 0.0);
+      let gDL = textureSampleLevel(uGbufDepth, rSampler, clamp(uv - vec2f(eStep.x, 0.0), vec2f(0.001), vec2f(0.999)), 0.0);
+      let gDU = textureSampleLevel(uGbufDepth, rSampler, clamp(uv - vec2f(0.0, eStep.y), vec2f(0.001), vec2f(0.999)), 0.0);
+      let gDD = textureSampleLevel(uGbufDepth, rSampler, clamp(uv + vec2f(0.0, eStep.y), vec2f(0.001), vec2f(0.999)), 0.0);
+      let dEdge = abs(gDR.r / max(gDR.a, 0.05) - gDL.r / max(gDL.a, 0.05)) + abs(gDU.r / max(gDU.a, 0.05) - gDD.r / max(gDD.a, 0.05));
+      let gNR = textureSampleLevel(uGbufNorm, rSampler, clamp(uv + vec2f(eStep.x, 0.0), vec2f(0.001), vec2f(0.999)), 0.0);
+      let gNL = textureSampleLevel(uGbufNorm, rSampler, clamp(uv - vec2f(eStep.x, 0.0), vec2f(0.001), vec2f(0.999)), 0.0);
+      let nEdge = length(decodeNorm(gNR) - decodeNorm(gNL));
+      let inkLine = clamp(max(smoothstep(0.045, 0.12, dEdge), smoothstep(0.45, 0.92, nEdge) * 0.65), 0.0, 1.0) * (1.0 - eyeLayer * 0.95) * mix(1.0, 0.35, faceLayer) * solidAlpha;
+      let celLum = dot(charRgb, vec3f(0.299, 0.587, 0.114));
+      let crispCel = clamp(mix(vec3f(celLum), charRgb, 1.14), vec3f(0.0), vec3f(1.0));
+      charRgb = mix(charRgb, mix(crispCel, vec3f(0.14, 0.10, 0.18), inkLine * 0.62), styleCel);
+    }
+
+    if (styleWash > 0.01) {
+      let paperCol = vec3f(0.975, 0.958, 0.922);
+      let wLum = dot(charRgb, vec3f(0.299, 0.587, 0.114));
+      let gran = mix(0.90, 1.08, washPaperBg);
+      let shadowWash = mix(charRgb, clamp(charRgb * vec3f(0.86, 0.88, 1.12) + vec3f(0.05, 0.05, 0.09), vec3f(0.0), vec3f(1.0)), smoothstep(0.55, 0.12, wLum) * 0.52);
+      let hiLift = mix(shadowWash, mix(shadowWash, paperCol, 0.34), smoothstep(0.62, 0.96, wLum) * (1.0 - eyeLayer * 0.85));
+      let paperMod = mix(1.0, gran, (1.0 - eyeLayer * 0.88) * mix(1.0, 0.65, faceLayer));
+      let washOut = clamp(hiLift * paperMod * (1.0 - washEdge * 0.14), vec3f(0.0), vec3f(1.0));
+      charRgb = mix(charRgb, washOut, styleWash);
+    }
   }
 
   var out: PostResult;
@@ -3172,7 +3269,9 @@ export async function createWebGPURenderer(canvas) {
       const zoomScale = relightCfg.zoomScale || 1;
       u[56] = lanVx; u[57] = lanVy; u[58] = dtSec; u[59] = zoomScale;
       const styleOil = mfx ? (mfx.styleOil ?? 0) : 0;
-      u[60] = styleOil; u[61] = 1.0; u[62] = 1.0; u[63] = 1.0;
+      const styleCel = mfx ? (mfx.styleCel ?? 0) : 0;
+      const styleWash = mfx ? (mfx.styleWash ?? 0) : 0;
+      u[60] = styleOil; u[61] = styleCel; u[62] = styleWash; u[63] = 0.0;
       const ec = relightCfg.eyeCenters || [0, 0, 0, 0];
       const er = relightCfg.eyeRadii || [0.001, 0.001, 0.001, 0.001];
       u[64] = ec[0] || 0; u[65] = ec[1] || 0; u[66] = ec[2] || 0; u[67] = ec[3] || 0;

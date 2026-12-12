@@ -126,12 +126,26 @@ export function mountRelightStudio(opts) {
     return Number.isFinite(v) ? Math.max(0, Math.min(2, v)) : defVal;
   };
   const matfxDefault = initQs.get('matfx') === '0' ? false : true;
+  const STYLES = [
+    { id: 'off',  zh: '清透',   en: 'Clean', sw: '#d9d4cc' },
+    { id: 'oil',  zh: '油画',   en: 'Oil',   sw: '#d49a5a' },
+    { id: 'cel',  zh: '赛璐璐', en: 'Cel',   sw: '#7caef0' },
+    { id: 'wash', zh: '水彩',   en: 'Wash',  sw: '#a79bd8' },
+  ];
+  const STYLE_IDS = new Set(STYLES.map((s) => s.id));
+  const parseInitStyle = () => {
+    const req = (initQs.get('style') || '').toLowerCase();
+    if (STYLE_IDS.has(req)) return req;
+    if (initQs.has('styleOil') && Number(initQs.get('styleOil')) > 0.01) return 'oil';
+    return 'off';
+  };
+  let activeStyle = parseInitStyle();
   const parseStyleOil = () => {
     if (initQs.has('styleOil')) {
       const v = Number(initQs.get('styleOil'));
       return Number.isFinite(v) ? Math.max(0, Math.min(1.5, v)) : 0;
     }
-    return initQs.get('style') === 'oil' ? 1.0 : 0.0;
+    return activeStyle === 'oil' ? 1.0 : 0.0;
   };
   const matfxState = {
     enabled: matfxDefault,
@@ -143,6 +157,8 @@ export function mountRelightStudio(opts) {
     bloom: parseFxNum('matfxBloom', 1),
     particles: initQs.has('particles') ? parseFxNum('particles', 1) : (matfxDefault ? 1 : 0),
     styleOil: parseStyleOil(),
+    styleCel: activeStyle === 'cel' ? 1.0 : 0.0,
+    styleWash: activeStyle === 'wash' ? 1.0 : 0.0,
   };
   let lanternOn = false;
   let ptrX = 0.5, ptrY = 0.45;
@@ -435,6 +451,45 @@ export function mountRelightStudio(opts) {
       }
       bar.appendChild(sceneRow);
     }
+
+    const styleRow = document.createElement('div');
+    styleRow.className = 'cm-row cm-styles';
+    styleRow.setAttribute('aria-label', t('着色风格', 'Shader style'));
+    const litNow = mood !== 'off';
+    for (const st of STYLES) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.style = st.id;
+      b.style.setProperty('--sw', st.sw);
+      b.textContent = getLang() === 'en' ? st.en : st.zh;
+      b.title = t('切换实时 WebGPU 着色风格', 'Switch real-time WebGPU shader style');
+      const isAct = st.id === activeStyle && litNow;
+      b.className = isAct ? 'active' : '';
+      b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+      b.onclick = () => selectStyle(st.id);
+      styleRow.appendChild(b);
+    }
+    bar.appendChild(styleRow);
+  }
+
+  function selectStyle(mode) {
+    if (typeof mode === 'number') {
+      activeStyle = mode > 0.01 ? 'oil' : 'off';
+      matfxState.styleOil = Math.max(0, Math.min(1.5, mode));
+      matfxState.styleCel = 0.0;
+      matfxState.styleWash = 0.0;
+    } else {
+      const next = STYLE_IDS.has(mode) ? mode : 'off';
+      activeStyle = next;
+      matfxState.styleOil = next === 'oil' ? 1.0 : 0.0;
+      matfxState.styleCel = next === 'cel' ? 1.0 : 0.0;
+      matfxState.styleWash = next === 'wash' ? 1.0 : 0.0;
+    }
+    if (activeStyle !== 'off' && mood === 'off') {
+      setMood('golden');
+      return;
+    }
+    renderBar();
   }
 
   function setScene(id) {
@@ -545,21 +600,17 @@ export function mountRelightStudio(opts) {
         matfxState.particles = matfxState.enabled ? 1 : 0;
       } else if (val && typeof val === 'object') {
         if (typeof val.enabled === 'boolean') matfxState.enabled = val.enabled;
-        for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles', 'styleOil']) {
+        for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles', 'styleOil', 'styleCel', 'styleWash']) {
           if (typeof val[k] === 'number' || typeof val[k] === 'boolean') {
             matfxState[k] = Number(val[k]);
           }
         }
+        activeStyle = matfxState.styleOil > 0.01 ? 'oil' : (matfxState.styleCel > 0.01 ? 'cel' : (matfxState.styleWash > 0.01 ? 'wash' : 'off'));
+        renderBar();
       }
     },
-    setStyle: (mode) => {
-      if (typeof mode === 'number') {
-        matfxState.styleOil = Math.max(0, Math.min(1.5, mode));
-      } else {
-        matfxState.styleOil = mode === 'oil' ? 1.0 : 0.0;
-      }
-    },
-    getStyle: () => (matfxState.styleOil > 0.01 ? 'oil' : 'off'),
+    setStyle: (mode) => selectStyle(mode),
+    getStyle: () => activeStyle,
     getMatFx: () => Object.assign({}, matfxState),
     resetParticles: () => {
       const p = getPlayer();
