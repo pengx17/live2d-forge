@@ -7,8 +7,7 @@ fn skin_mask(arr : codec::Image, sk_a : Double, sk_b : Double) -> cv::Mask {
   let h = arr.height
   let n = w * h
   let out = cv::Mask::new(w, h)
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     if arr.data[sp + 3].to_int() > 20 {
       let r = arr.data[sp].to_int()
@@ -24,7 +23,6 @@ fn skin_mask(arr : codec::Image, sk_a : Double, sk_b : Double) -> cv::Mask {
         }
       }
     }
-    p = p + 1
   }
   out
 }
@@ -99,8 +97,7 @@ pub fn resolve_sleeveless_shoulders(
       let mut y = c.y0
       while y < c.y1 {
         let row = y * w
-        let mut x = c.x0
-        while x < c.x1 {
+        for x in c.x0..c.x1 {
           let idx = row + x
           if cc.labels[idx] == c.label {
             if ov_sk.data[idx] != b'\x00' { ov_px = ov_px + 1 }
@@ -108,7 +105,6 @@ pub fn resolve_sleeveless_shoulders(
             let dx = (x.to_double() - ncx).abs()
             if dx < min_dx { min_dx = dx }
           }
-          x = x + 1
         }
         y = y + 1
       }
@@ -139,10 +135,8 @@ pub fn resolve_sleeveless_shoulders(
             y = c.y0
             while y < c.y1 {
               let row = y * w
-              let mut x = c.x0
-              while x < c.x1 {
+              for x in c.x0..c.x1 {
                 if cc.labels[row + x] == c.label { comp_m.data[row + x] = b'\x01' }
-                x = x + 1
               }
               y = y + 1
             }
@@ -150,10 +144,8 @@ pub fn resolve_sleeveless_shoulders(
               y = c.y0
               while y < c.y1 {
                 let row = y * w
-                let mut x = c.x0
-                while x < c.x1 {
+                for x in c.x0..c.x1 {
                   if comp_m.data[row + x] != b'\x00' { raw_lobes.data[row + x] = b'\x01' }
-                  x = x + 1
                 }
                 y = y + 1
               }
@@ -256,10 +248,8 @@ pub fn resolve_sleeveless_shoulders(
     if hit {
       y = c.y0
       while y < c.y1 {
-        let mut x = c.x0
-        while x < c.x1 {
+        for x in c.x0..c.x1 {
           if lb_cc.labels[y * w + x] == c.label { lobe.data[y * w + x] = b'\x01' }
-          x = x + 1
         }
         y = y + 1
       }
@@ -478,10 +468,8 @@ fn torso_span_at_y(mask : cv::Mask, y : Int, ref_x : Double, max_dist : Double, 
   let col = FixedArray::make(w, false)
   let mut x = 0
   while x < w {
-    let mut yy = y0
-    while yy < y1 {
+    for yy in y0..y1 {
       if mask.data[yy * w + x] != b'\x00' { col[x] = true; break }
-      yy = yy + 1
     }
     x = x + 1
   }
@@ -557,11 +545,9 @@ pub fn estimate_auto_bust_cups(
   let sh_sk = cv::Mask::new(w, h)
   let mut tw_no_arm = cv::Mask::new(w, h)
   let y_arm_lim = shoulder_y + 1.05 * fh
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let idx = row + x
       let is_tw = tw_m.data[idx] != b'\x00'
       let is_arm = match handwear { Some(hw) => hw.data[idx * 4 + 3].to_int() > 120; None => false }
@@ -572,9 +558,7 @@ pub fn estimate_auto_bust_cups(
       if arm_exposed && y.to_double() <= y_arm_lim { exp_arm.data[idx] = b'\x01' }
       if is_sh { sh_sk.data[idx] = b'\x01' }
       if is_tw && exp_arm.data[idx] == b'\x00' && !is_sh { tw_no_arm.data[idx] = b'\x01' }
-      x = x + 1
     }
-    y = y + 1
   }
   if tw_no_arm.count() < 800 { tw_no_arm = tw_m.clone() }
 
@@ -583,8 +567,7 @@ pub fn estimate_auto_bust_cups(
     let ca = (-rot).cos(); let sa = (-rot).sin()
     let min_ex = { let v = 0.60 * ex_i; if v > 22.0 { v } else { 22.0 } }
     let min_ey = { let v = 0.80 * ey_i; if v > 28.0 { v } else { 28.0 } }
-    let mut iter = 0
-    while iter < 14 {
+    for iter in 0..14 {
       let mut area = 0; let mut arm_sp = 0; let mut out_sp = 0
       let mut lat_sp = 0; let mut vert_sp = 0
       let r_lim = (if ex > ey { ex } else { ey }) + 2.0
@@ -594,12 +577,10 @@ pub fn estimate_auto_bust_cups(
       let x1 = { let v = (cx + r_lim).to_int() + 1; if v > w { w } else { v } }
       let ex_s = if ex > 1.0 { ex } else { 1.0 }
       let ey_s = if ey > 1.0 { ey } else { 1.0 }
-      let mut yy = y0
-      while yy < y1 {
+      for yy in y0..y1 {
         let dy = yy.to_double() - cy_i
         let row = yy * w
-        let mut xx = x0
-        while xx < x1 {
+        for xx in x0..x1 {
           let dx = xx.to_double() - cx
           let rxr = dx * ca - dy * sa
           let ryr = dx * sa + dy * ca
@@ -616,9 +597,7 @@ pub fn estimate_auto_bust_cups(
               if nx.abs() >= ny.abs() { lat_sp = lat_sp + 1 } else { vert_sp = vert_sp + 1 }
             }
           }
-          xx = xx + 1
         }
-        yy = yy + 1
       }
       let denom = if area > 0 { area.to_double() } else { 1.0 }
       if arm_sp.to_double() / denom <= max_arm && out_sp.to_double() / denom <= max_out { break }
@@ -633,7 +612,6 @@ pub fn estimate_auto_bust_cups(
         let next_ey = ey * 0.96
         ey = if next_ey > min_ey { next_ey } else { min_ey }
       }
-      iter = iter + 1
     }
     (cx, ex, ey)
   }

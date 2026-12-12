@@ -35,11 +35,12 @@ pub fn flush_pending_pngs_parallel(world : World, st : LayerEmitState) -> Unit {
       let ih = item.img.height
       let rgba_imm = item.img.to_imm_bytes()
       spawn(s, fn() -> Unit {
-        match codec::Image::from_imm_bytes(iw, ih, rgba_imm) {
-          Ok(im) => match codec::encode_png_fast(im) {
-            Ok(pb) => { let _ = ch.send(EncodedPngRes::{ path: p, png: pb.take_imm() }) }
-            Err(_) => ()
-          }
+        let im = match codec::Image::from_imm_bytes(iw, ih, rgba_imm) {
+          Ok(v) => v
+          Err(_) => return
+        }
+        match codec::encode_png(im) {
+          Ok(pb) => { let _ = ch.send(EncodedPngRes::{ path: p, png: pb.take_imm() }) }
           Err(_) => ()
         }
       })
@@ -167,8 +168,7 @@ pub fn emit_raw_layer(
 fn mask_rgba(img : codec::Image, m : cv::Mask) -> codec::Image {
   let out = codec::Image::new(img.width, img.height)
   let n = img.width * img.height
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     if m.data[p] != b'\x00' {
       let sp = p * 4
       out.data[sp] = img.data[sp]
@@ -176,7 +176,6 @@ fn mask_rgba(img : codec::Image, m : cv::Mask) -> codec::Image {
       out.data[sp + 2] = img.data[sp + 2]
       out.data[sp + 3] = img.data[sp + 3]
     }
-    p = p + 1
   }
   out
 }
@@ -197,20 +196,16 @@ pub fn build_arm_joint_spec(
   let ys_a : Array[Double] = []
   let mut y_min = h
   let mut y_max = -1
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if m.data[row + x] != b'\x00' {
         xs_a.push(x.to_double())
         ys_a.push(y.to_double())
         if y < y_min { y_min = y }
         if y > y_max { y_max = y }
       }
-      x = x + 1
     }
-    y = y + 1
   }
   let n = xs_a.length()
   if n < 80 { return None }
@@ -426,10 +421,8 @@ fn fuse_arm_seam(base_under : codec::Image, top_arm : codec::Image) -> codec::Im
 }
 
 fn find_order_index(order : Array[String], nm : String) -> Int {
-  let mut i = 0
-  while i < order.length() {
+  for i in 0..order.length() {
     if order[i] == nm { return i }
-    i = i + 1
   }
   -1
 }
@@ -437,11 +430,9 @@ fn find_order_index(order : Array[String], nm : String) -> Int {
 fn ascii_lower(s : String) -> String {
   let raw = s.to_bytes()
   let out = Bytes::new(raw.length())
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..raw.length() {
     let ch = raw[i].to_int()
     out[i] = (if ch >= 65 && ch <= 90 { ch + 32 } else { ch }).to_byte()
-    i = i + 1
   }
   out.to_string()
 }
@@ -449,11 +440,9 @@ fn ascii_lower(s : String) -> String {
 fn ascii_upper(s : String) -> String {
   let raw = s.to_bytes()
   let out = Bytes::new(raw.length())
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..raw.length() {
     let ch = raw[i].to_int()
     out[i] = (if ch >= 97 && ch <= 122 { ch - 32 } else { ch }).to_byte()
-    i = i + 1
   }
   out.to_string()
 }
@@ -538,31 +527,23 @@ pub fn emit_body_and_arms(
           let mut split_x = (lo_x + hi_x) / 2
           if hi_x > lo_x {
             let mut best_cnt = h + 1
-            let mut x = lo_x
-            while x < hi_x {
+            for x in lo_x..hi_x {
               let mut cnt = 0
-              let mut y = 0
-              while y < h {
+              for y in 0..h {
                 if cc.labels[y * w + x] == c0.label { cnt = cnt + 1 }
-                y = y + 1
               }
               if cnt < best_cnt { best_cnt = cnt; split_x = x }
-              x = x + 1
             }
           }
           let ml = cv::Mask::new(w, h)
           let mr = cv::Mask::new(w, h)
-          let mut y = 0
-          while y < h {
+          for y in 0..h {
             let row = y * w
-            let mut x = 0
-            while x < w {
+            for x in 0..w {
               if cc.labels[row + x] == c0.label {
                 if x < split_x { ml.data[row + x] = b'\x01' } else { mr.data[row + x] = b'\x01' }
               }
-              x = x + 1
             }
-            y = y + 1
           }
           split_masks.push((-1, ml))
           split_masks.push((1, mr))
@@ -588,8 +569,7 @@ pub fn emit_body_and_arms(
           let mc = minor[ci]
           let mut best_d = 1.0e18
           let mut best_s = -1
-          let mut j = 0
-          while j < major.length() {
+          for j in 0..major.length() {
             let dx = major[j].cx - mc.cx
             let dy = major[j].cy - mc.cy
             let d = (dx * dx + dy * dy).sqrt()
@@ -597,7 +577,6 @@ pub fn emit_body_and_arms(
               best_d = d
               best_s = if major[j].cx < hx { -1 } else { 1 }
             }
-            j = j + 1
           }
           lbl_side[mc.label] = best_s
           if best_s < 0 { has_l = true } else { has_r = true }
@@ -753,11 +732,9 @@ pub fn emit_body_and_arms(
           if nm == "腕2" {
             if arm_split_ok {
               if !emitted_under {
-                let mut ui = 0
-                while ui < under_skirt_arms.length() {
+                for ui in 0..under_skirt_arms.length() {
                   let (u_nm, u_im, u_side) = under_skirt_arms[ui]
                   let _ = emit_layer(world, st, u_nm, "上半身/腕", u_im, 1.0, false, u_side, false)
-                  ui = ui + 1
                 }
                 emitted_under = true
               }
@@ -768,16 +745,14 @@ pub fn emit_body_and_arms(
             }
           } else if nm == "下装" || nm == "外套後擺" {
             if nm == "下装" && arm_split_ok && !emitted_under {
-              let mut ui = 0
-              while ui < under_skirt_arms.length() {
+              for ui in 0..under_skirt_arms.length() {
                 let (u_nm, u_im, u_side) = under_skirt_arms[ui]
                 let _ = emit_layer(world, st, u_nm, "上半身/腕", u_im, 1.0, false, u_side, false)
-                ui = ui + 1
               }
               emitted_under = true
             }
             if nm == "下装" {
-              match cv::Mask::from_alpha_gt(layer_img, 24).bbox() {
+              match layer_img.bbox_alpha(24) {
                 Some((_, by0, _, _)) => { waist_y = by0; has_lower_limb = true }
                 None => ()
               }
@@ -785,20 +760,16 @@ pub fn emit_body_and_arms(
             let _ = emit_layer(world, st, nm, "下装", layer_img, 1.0, false, 0, true)
           } else if nm == "上衣" {
             if arm_split_ok && !emitted_under {
-              let mut ui = 0
-              while ui < under_skirt_arms.length() {
+              for ui in 0..under_skirt_arms.length() {
                 let (u_nm, u_im, u_side) = under_skirt_arms[ui]
                 let _ = emit_layer(world, st, u_nm, "上半身/腕", u_im, 1.0, false, u_side, false)
-                ui = ui + 1
               }
               emitted_under = true
             }
             if arm_split_ok && !emitted_mid {
-              let mut mi = 0
-              while mi < mid_arms.length() {
+              for mi in 0..mid_arms.length() {
                 let (m_nm, m_im, m_side) = mid_arms[mi]
                 let _ = emit_layer(world, st, m_nm, "上半身/腕", m_im, 1.0, false, m_side, false)
-                mi = mi + 1
               }
               emitted_mid = true
             }
@@ -806,19 +777,15 @@ pub fn emit_body_and_arms(
           } else if nm == "腕" {
             if arm_split_ok {
               if !emitted_mid {
-                let mut mi = 0
-                while mi < mid_arms.length() {
+                for mi in 0..mid_arms.length() {
                   let (m_nm, m_im, m_side) = mid_arms[mi]
                   let _ = emit_layer(world, st, m_nm, "上半身/腕", m_im, 1.0, false, m_side, false)
-                  mi = mi + 1
                 }
                 emitted_mid = true
               }
-              let mut k = 0
-              while k < over_top_arms.length() {
+              for k in 0..over_top_arms.length() {
                 let (o_nm, o_im, o_side) = over_top_arms[k]
                 let _ = emit_layer(world, st, o_nm, "上半身/腕", o_im, 1.0, false, o_side, false)
-                k = k + 1
               }
             } else {
               let _ = emit_layer(world, st, nm, "上半身", layer_img, 1.0, false, 0, false)
@@ -942,8 +909,7 @@ pub fn emit_rigid_hairpins(
             fi = fi + 1
           }
           let n_cl = final_comps.length()
-          let mut k_cl = 0
-          while k_cl < n_cl {
+          for k_cl in 0..n_cl {
             let cl = final_comps[k_cl]
             let sub_nm = if n_cl == 1 { acc_nm } else { acc_nm + "_" + k_cl.to_string() }
             let sub_rgba = if n_cl == 1 {
@@ -954,11 +920,9 @@ pub fn emit_rigid_hairpins(
               while z < cl.ids.length() { in_cl[cl.ids[z]] = true; z = z + 1 }
               let cm = cv::Mask::new(st.w, st.h)
               let n = st.w * st.h
-              let mut p = 0
-              while p < n {
+              for p in 0..n {
                 let l = cc.labels[p]
                 if l > 0 && in_cl[l] { cm.data[p] = b'\x01' }
-                p = p + 1
               }
               mask_rgba(acc_up, cv::dilate_rect(cm, 5, 5))
             }
@@ -974,7 +938,6 @@ pub fn emit_rigid_hairpins(
               }
               None => ()
             }
-            k_cl = k_cl + 1
           }
         }
         None => ()

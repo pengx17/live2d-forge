@@ -18,13 +18,11 @@ fn fit_1024_rgba(im : codec::Image) -> codec::Image {
 
   let c_pts : Array[(Int, Int)] = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
   let mins : Array[Double] = []
-  let mut ci = 0
-  while ci < 4 {
+  for ci in 0..4 {
     let (cx, cy) = c_pts[ci]
     let r = im.get_r(cx, cy); let g = im.get_g(cx, cy); let b = im.get_b(cx, cy)
     let mn = if r < g { if r < b { r } else { b } } else { if g < b { g } else { b } }
     mins.push(mn.to_double())
-    ci = ci + 1
   }
   let mut min_a = 255
   let mut p = 0
@@ -41,22 +39,18 @@ fn fit_1024_rgba(im : codec::Image) -> codec::Image {
   }
   let ox = (1024 - nw) / 2
   let oy = 1024 - nh
-  let mut y = 0
-  while y < nh {
+  for y in 0..nh {
     let dy = oy + y
     if dy >= 0 && dy < 1024 {
-      let mut x = 0
-      while x < nw {
+      for x in 0..nw {
         let dx = ox + x
         if dx >= 0 && dx < 1024 {
           let sp = (y * nw + x) * 4; let dp = (dy * 1024 + dx) * 4
           canvas.data[dp] = rs.data[sp]; canvas.data[dp + 1] = rs.data[sp + 1]
           canvas.data[dp + 2] = rs.data[sp + 2]; canvas.data[dp + 3] = rs.data[sp + 3]
         }
-        x = x + 1
       }
     }
-    y = y + 1
   }
   canvas
 }
@@ -105,18 +99,15 @@ fn cutout_and_punch_white(rgba : codec::Image) -> (codec::Image, Int, Int, Int) 
   let mut punched_px = 0
   if ec_cnt > 0 {
     let cc = cv::connected_components(enc_cand)
-    let mut ci = 0
-    while ci < cc.comps.length() {
+    for ci in 0..cc.comps.length() {
       let c = cc.comps[ci]
       if c.area >= 18 && c.area <= 45000 {
         let mut max_mc = 0
         let mut sat_sum = 0.0
         let mut pure_cnt = 0
         let cm = cv::Mask::new(w, h)
-        let mut cy = c.y0
-        while cy < c.y1 {
-          let mut cx = c.x0
-          while cx < c.x1 {
+        for cy in c.y0..c.y1 {
+          for cx in c.x0..c.x1 {
             let idx = cy * w + cx
             if cc.labels[idx] == c.label {
               cm.data[idx] = b'\x01'
@@ -124,9 +115,7 @@ fn cutout_and_punch_white(rgba : codec::Image) -> (codec::Image, Int, Int, Int) 
               sat_sum = sat_sum + sat_arr[idx].to_double()
               if minc_arr[idx] >= 252 && sat_arr[idx] <= 5 { pure_cnt = pure_cnt + 1 }
             }
-            cx = cx + 1
           }
-          cy = cy + 1
         }
         if max_mc >= 252 && (sat_sum / c.area.to_double()) <= 8.2 {
           let d_in = cv::dilate_ellipse(cm, 5, 5)
@@ -139,10 +128,8 @@ fn cutout_and_punch_white(rgba : codec::Image) -> (codec::Image, Int, Int, Int) 
             let ry1 = if c.y1 + 10 < h { c.y1 + 10 } else { h }
             let rx0 = if c.x0 - 10 > 0 { c.x0 - 10 } else { 0 }
             let rx1 = if c.x1 + 10 < w { c.x1 + 10 } else { w }
-            let mut y = ry0
-            while y < ry1 {
-              let mut x = rx0
-              while x < rx1 {
+            for y in ry0..ry1 {
+              for x in rx0..rx1 {
                 let idx = y * w + x
                 if ring.data[idx] != b'\x00' {
                   let sp = idx * 4
@@ -154,9 +141,7 @@ fn cutout_and_punch_white(rgba : codec::Image) -> (codec::Image, Int, Int, Int) 
                   if lum < 185.0 { r_dark = r_dark + 1 }
                   if lum >= 205.0 && st <= 20.0 { r_cloth = r_cloth + 1 }
                 }
-                x = x + 1
               }
-              y = y + 1
             }
             if r_cnt > 0 {
               let r_lum = r_lum_sum / r_cnt.to_double()
@@ -165,15 +150,11 @@ fn cutout_and_punch_white(rgba : codec::Image) -> (codec::Image, Int, Int, Int) 
               let r_cf = r_cloth.to_double() / r_cnt.to_double()
               let pure_f = pure_cnt.to_double() / c.area.to_double()
               if r_cf < 0.25 && ((r_lum < 178.0 && r_df >= 0.48 && pure_f >= 0.35) || (pure_f >= 0.45 && (r_sat >= 22.0 || r_lum < 188.0))) {
-                let mut cy2 = c.y0
-                while cy2 < c.y1 {
-                  let mut cx2 = c.x0
-                  while cx2 < c.x1 {
+                for cy2 in c.y0..c.y1 {
+                  for cx2 in c.x0..c.x1 {
                     let idx = cy2 * w + cx2
                     if cc.labels[idx] == c.label { bg.data[idx] = b'\x01' }
-                    cx2 = cx2 + 1
                   }
-                  cy2 = cy2 + 1
                 }
                 punched_holes = punched_holes + 1
                 punched_px = punched_px + c.area
@@ -182,7 +163,6 @@ fn cutout_and_punch_white(rgba : codec::Image) -> (codec::Image, Int, Int, Int) 
           }
         }
       }
-      ci = ci + 1
     }
   }
 
@@ -360,10 +340,8 @@ pub fn cmd_prep(world : World, args : Array[String]) -> Int {
     let w = src.width; let h = src.height
     let flat = codec::Image::new(w, h)
     let br : Array[Double] = []; let bg_g : Array[Double] = []; let bb : Array[Double] = []
-    let mut y = 0
-    while y < h {
-      let mut x = 0
-      while x < w {
+    for y in 0..h {
+      for x in 0..w {
         let p = y * w + x; let sp = p * 4
         let sa = src.data[sp + 3].to_int().to_double() / 255.0
         let rr = (src.data[sp].to_int().to_double() * sa + 255.0 * (1.0 - sa)).to_int()
@@ -375,9 +353,7 @@ pub fn cmd_prep(world : World, args : Array[String]) -> Int {
         if (y < 8 || y >= h - 8 || x < 8 || x >= w - 8) && ml < 10 {
           br.push(rr.to_double()); bg_g.push(gg.to_double()); bb.push(bl.to_double())
         }
-        x = x + 1
       }
-      y = y + 1
     }
     let bgr = if br.length() > 0 { psd_pipeline::median_doubles(br) } else { 255.0 }
     let bgg = if bg_g.length() > 0 { psd_pipeline::median_doubles(bg_g) } else { 255.0 }

@@ -9,13 +9,11 @@ fn blur_rgb_planes_f32(img : codec::Image, sigma : Double) -> (FixedArray[Float]
   let r = FixedArray::make(n, 0.0.to_float())
   let g = FixedArray::make(n, 0.0.to_float())
   let b = FixedArray::make(n, 0.0.to_float())
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     r[p] = img.data[sp].to_int().to_double().to_float()
     g[p] = img.data[sp + 1].to_int().to_double().to_float()
     b[p] = img.data[sp + 2].to_int().to_double().to_float()
-    p = p + 1
   }
   (cv::gaussian_blur_f32(r, w, h, sigma), cv::gaussian_blur_f32(g, w, h, sigma), cv::gaussian_blur_f32(b, w, h, sigma))
 }
@@ -28,13 +26,11 @@ fn fill_tuck_from_orig(orig : codec::Image, src_m : cv::Mask, sigma : Double) ->
   let r = FixedArray::make(n, 0.0.to_float())
   let g = FixedArray::make(n, 0.0.to_float())
   let b = FixedArray::make(n, 0.0.to_float())
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = (nn.nn_y[p] * w + nn.nn_x[p]) * 4
     r[p] = orig.data[sp].to_int().to_double().to_float()
     g[p] = orig.data[sp + 1].to_int().to_double().to_float()
     b[p] = orig.data[sp + 2].to_int().to_double().to_float()
-    p = p + 1
   }
   (cv::gaussian_blur_f32(r, w, h, sigma), cv::gaussian_blur_f32(g, w, h, sigma), cv::gaussian_blur_f32(b, w, h, sigma))
 }
@@ -303,15 +299,13 @@ pub fn stage3_pigment_and_recovery(world : World, st : BuildState) -> Unit {
       let out_a = if out_a0 > 1.0 { 1.0 } else { out_a0 }
       if out_a > 1.0e-5 {
         let wf = w_ob[p].to_double()
-        let mut c = 0
-        while c < 3 {
+        for c in 0..3 {
           let hc = hw_p.data[sp + c].to_int().to_double()
           let oc = obj.data[sp + c].to_int().to_double()
           let r_hw_top = (hc * ha + oc * oa * (1.0 - ha)) / out_a
           let r_ob_top = (oc * oa + hc * ha * (1.0 - oa)) / out_a
           let v = r_hw_top * (1.0 - wf) + r_ob_top * wf
           hw_merged.data[sp + c] = codec::clamp_u8(v.to_int())
-          c = c + 1
         }
         hw_merged.data[sp + 3] = codec::clamp_u8((out_a * 255.0).to_int())
       }
@@ -342,8 +336,7 @@ pub fn stage3_pigment_and_recovery(world : World, st : BuildState) -> Unit {
       if bh_med < 165.0 {
         let bright_g = cv::Mask::new(w, h)
         let gks = ["topwear", "real_bottom", "coat_back", "coat_front", "handwear"]
-        let mut gi = 0
-        while gi < 5 {
+        for gi in 0..5 {
           let ga = get_layer(st, gks[gi])
           if opaque_count(ga, 15) > 100 {
             p = 0
@@ -355,7 +348,6 @@ pub fn stage3_pigment_and_recovery(world : World, st : BuildState) -> Unit {
               p = p + 1
             }
           }
-          gi = gi + 1
         }
         let near_bg = if bright_g.count() > 0 { cv::dilate_ellipse(bright_g, 45, 45) } else { cv::Mask::new(w, h) }
         let foreign = cv::Mask::new(w, h)
@@ -400,8 +392,7 @@ pub fn stage3_pigment_and_recovery(world : World, st : BuildState) -> Unit {
   set_layer(st, "headwear_back", codec::Image::new(w, h))
   let fh_u_hw = get_layer(st, "bangs").clone()
   let sl_pair = [get_layer(st, "side_L"), get_layer(st, "side_R")]
-  let mut si = 0
-  while si < 2 {
+  for si in 0..2 {
     let sl = sl_pair[si]
     p = 0
     while p < n {
@@ -411,11 +402,9 @@ pub fn stage3_pigment_and_recovery(world : World, st : BuildState) -> Unit {
       }
       p = p + 1
     }
-    si = si + 1
   }
   let hw_ks = ["headwear", "headwear_L", "headwear_R"]
-  let mut hi = 0
-  while hi < 3 {
+  for hi in 0..3 {
     let hk = hw_ks[hi]
     let cur_h = get_layer(st, hk).clone()
     if opaque_count(cur_h, 20) > 40 {
@@ -535,7 +524,6 @@ pub fn stage3_pigment_and_recovery(world : World, st : BuildState) -> Unit {
     } else {
       set_layer(st, hk, restore_orig_pigment(cur_h, orig, cv::Mask::new(w, h), 0.92, true, 0, 100, false, false))
     }
-    hi = hi + 1
   }
 
   let iris_occ = union_alpha([get_layer(st, "eyelash"), get_layer(st, "front_hair")], 25)
@@ -585,14 +573,14 @@ fn recover_unclaimed_layers(world : World, st : BuildState) -> Unit {
   ], 25)
 
   let tw = get_layer(st, "topwear")
-  let (tw_x0, tw_y0, tw_x1, tw_y1) = match cv::Mask::from_alpha_gt(tw, 60).bbox() {
+  let (tw_x0, tw_y0, tw_x1, tw_y1) = match tw.bbox_alpha(60) {
     Some((a, b, c, d)) => (a, b, c - 1, d - 1)
     None => (0, (h.to_double() * 0.6).to_int(), w, h)
   }
   let tw_w = if tw_x1 - tw_x0 > 1 { tw_x1 - tw_x0 } else { 1 }
   let tw_h = if tw_y1 - tw_y0 > 1 { tw_y1 - tw_y0 } else { 1 }
   let tw_cx = 0.5 * (tw_x0 + tw_x1).to_double()
-  let (fx0_hr, fx1_hr) = match cv::Mask::from_alpha_gt(get_layer(st, "face"), 60).bbox() {
+  let (fx0_hr, fx1_hr) = match get_layer(st, "face").bbox_alpha(60) {
     Some((a, _, c, _)) => (a, c - 1)
     None => ((w.to_double() * 0.35).to_int(), (w.to_double() * 0.65).to_int())
   }
@@ -605,15 +593,11 @@ fn recover_unclaimed_layers(world : World, st : BuildState) -> Unit {
   while ci < uh_cc.comps.length() {
     let c = uh_cc.comps[ci]
     if c.area >= 350 && c.y0 < tw_y0 + 16 && c.y1 < h - 40 && c.cy < tw_y0.to_double() + 0.35 * tw_h.to_double() && (c.cx < (fx0_hr + 40).to_double() || c.cx > (fx1_hr - 40).to_double()) {
-      let mut cy = c.y0
-      while cy < c.y1 {
-        let mut cx = c.x0
-        while cx < c.x1 {
+      for cy in c.y0..c.y1 {
+        for cx in c.x0..c.x1 {
           let idx = cy * w + cx
           if uh_cc.labels[idx] == c.label { head_rib.data[idx] = b'\x01'; hr_cnt = hr_cnt + 1 }
-          cx = cx + 1
         }
-        cy = cy + 1
       }
     }
     ci = ci + 1
@@ -672,24 +656,18 @@ fn recover_unclaimed_layers(world : World, st : BuildState) -> Unit {
       let mut touches = false
       let mut cy = c.y0
       while cy < c.y1 && !touches {
-        let mut cx = c.x0
-        while cx < c.x1 {
+        for cx in c.x0..c.x1 {
           let idx = cy * w + cx
           if uf_cc.labels[idx] == c.label && tw_near.data[idx] != b'\x00' { touches = true; break }
-          cx = cx + 1
         }
         cy = cy + 1
       }
       if touches {
-        let mut cy2 = c.y0
-        while cy2 < c.y1 {
-          let mut cx2 = c.x0
-          while cx2 < c.x1 {
+        for cy2 in c.y0..c.y1 {
+          for cx2 in c.x0..c.x1 {
             let idx = cy2 * w + cx2
             if uf_cc.labels[idx] == c.label { flank_m.data[idx] = b'\x01'; fl_cnt = fl_cnt + 1 }
-            cx2 = cx2 + 1
           }
-          cy2 = cy2 + 1
         }
       }
     }
@@ -702,19 +680,15 @@ fn recover_unclaimed_layers(world : World, st : BuildState) -> Unit {
     let fl_d115 = cv::dilate_ellipse(flank_m, 115, 75)
     let fl_near_bh = cv::Mask::new(w, h)
     let y_s = if tw_y0 > 0 { tw_y0 } else { 0 }
-    let mut y = y_s
-    while y < h {
-      let mut x = 0
-      while x < w {
+    for y in y_s..h {
+      for x in 0..w {
         let idx = y * w + x
         if fl_d115.data[idx] != b'\x00' && bh.data[idx * 4 + 3].to_int() > 20 && tw.data[idx * 4 + 3].to_int() < 60 && orig.data[idx * 4 + 3].to_int() > 60 {
           let d_bh = rgb_dist_at(orig, bh, idx)
           let d_fl = rgb_dist_ref(orig, idx, fmr, fmg, fmb)
           if d_bh > 34.0 && d_fl + 16.0 < d_bh { fl_near_bh.data[idx] = b'\x01' }
         }
-        x = x + 1
       }
-      y = y + 1
     }
     if fl_near_bh.count() > 0 {
       let op = cv::morph_open_ellipse(fl_near_bh, 3, 3)
@@ -833,15 +807,11 @@ fn recover_unclaimed_layers(world : World, st : BuildState) -> Unit {
       if c.y1 >= h - 24 && c.y0 >= (h.to_double() * 0.55).to_int() && c.x0.to_double() <= tw_cx + 0.15 * tw_w.to_double() && c.x1.to_double() >= tw_cx - 0.15 * tw_w.to_double() {
         has_central_bot = true
       }
-      let mut cy = c.y0
-      while cy < c.y1 {
-        let mut cx = c.x0
-        while cx < c.x1 {
+      for cy in c.y0..c.y1 {
+        for cx in c.x0..c.x1 {
           let idx = cy * w + cx
           if uc_cc.labels[idx] == c.label { rec_m.data[idx] = b'\x01'; rec_cnt = rec_cnt + 1 }
-          cx = cx + 1
         }
-        cy = cy + 1
       }
     }
     ci = ci + 1
@@ -852,18 +822,14 @@ fn recover_unclaimed_layers(world : World, st : BuildState) -> Unit {
   let mut rx_sum = 0.0
   let mut rc_ymin = h
   let mut rc_ymax = 0
-  let mut y = 0
-  while y < h {
-    let mut x = 0
-    while x < w {
+  for y in 0..h {
+    for x in 0..w {
       if rec_m.data[y * w + x] != b'\x00' {
         rx_sum = rx_sum + x.to_double()
         if y < rc_ymin { rc_ymin = y }
         if y > rc_ymax { rc_ymax = y }
       }
-      x = x + 1
     }
-    y = y + 1
   }
   let rc_cx = rx_sum / rec_cnt.to_double()
   let is_missing_bot = opaque_count(get_layer(st, "real_bottom"), 15) < 300 &&

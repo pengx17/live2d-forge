@@ -96,10 +96,8 @@ fn encode_packbits_row(
         lit_len = lit_len + 1
       }
       out.write_byte((lit_len - 1).to_byte())
-      let mut j = 0
-      while j < lit_len {
+      for j in 0..lit_len {
         out.write_byte(src[src_off + lit_start + j])
-        j = j + 1
       }
     }
   }
@@ -148,11 +146,9 @@ fn decode_packbits_row_imm(
       if p >= end || cnt > width - d { return false }
       let bval = b[p]
       p = p + 1
-      let mut i = 0
-      while i < cnt {
+      for i in 0..cnt {
         dst[dst_off + d] = bval
         d = d + 1
-        i = i + 1
       }
     }
   }
@@ -176,10 +172,8 @@ fn decode_channel_plane_imm(
     let total = w * h
     if avail < total { return Err("short raw PSD plane") }
     let n = total
-    let mut i = 0
-    while i < n {
+    for i in 0..n {
       plane[i] = b[off + 2 + i]
-      i = i + 1
     }
     Ok(plane)
   } else if comp == 1 {
@@ -204,21 +198,15 @@ fn decode_channel_plane_imm(
     let total = w * h
     if raw.length() != total { return Err("bad ZIP plane length") }
     let n = total
-    let mut i = 0
-    while i < n {
+    for i in 0..n {
       plane[i] = raw[i]
-      i = i + 1
     }
     if comp == 3 {
-      let mut y = 0
-      while y < h {
+      for y in 0..h {
         let row = y * w
-        let mut x = 1
-        while x < w {
+        for x in 1..w {
           plane[row + x] = ((plane[row + x - 1].to_int() + plane[row + x].to_int()) & 0xFF).to_byte()
-          x = x + 1
         }
-        y = y + 1
       }
     }
     Ok(plane)
@@ -385,8 +373,7 @@ fn decode_layers(executor : Option[World], b : ImmBytes) -> Result[PsdDoc, Strin
   let layer_cnt = psd_i16_be_imm(b, pos).abs(); pos = pos + 2
 
   let metas : Array[RawLayerMeta] = []
-  let mut li = 0
-  while li < layer_cnt {
+  for li in 0..layer_cnt {
     if limit - pos < 34 { return Err("truncated PSD layer record") }
     let top = psd_u32_be_imm(b, pos); let left = psd_u32_be_imm(b, pos + 4)
     let bottom = psd_u32_be_imm(b, pos + 8); let right = psd_u32_be_imm(b, pos + 12)
@@ -450,7 +437,6 @@ fn decode_layers(executor : Option[World], b : ImmBytes) -> Result[PsdDoc, Strin
       is_group_open: is_group_open, is_group_close: is_group_close,
       chan_ids: chan_ids, chan_lens: chan_lens,
     })
-    li = li + 1
   }
 
   let n_meta = metas.length()
@@ -464,8 +450,7 @@ fn decode_layers(executor : Option[World], b : ImmBytes) -> Result[PsdDoc, Strin
     let mut og = 0; let mut lg = 0
     let mut ob = 0; let mut lb = 0
     let mut oa = 0; let mut la = 0
-    let mut ci = 0
-    while ci < m.chan_ids.length() {
+    for ci in 0..m.chan_ids.length() {
       let cid = m.chan_ids[ci]
       let clen = m.chan_lens[ci]
       if clen < 0 || clen > limit - pos { return Err("truncated PSD channel") }
@@ -477,7 +462,6 @@ fn decode_layers(executor : Option[World], b : ImmBytes) -> Result[PsdDoc, Strin
         else if cid == -1 { oa = pos; la = clen }
       }
       pos = pos + clen
-      ci = ci + 1
     }
     if !m.is_group_open && !m.is_group_close && lw > 0 && lh > 0 {
       jobs.push((idx, lw, lh, or_, lr, og, lg, ob, lb, oa, la))
@@ -658,20 +642,16 @@ fn encode_plane_rle_imm(plane : FixedArray[Byte], w : Int, h : Int) -> ImmBytes 
   }
   let row_lens = FixedArray::make(h, 0)
   let body = StringBuilder::with_capacity(w * h)
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let before = body.length()
     encode_packbits_row(plane, y * w, w, body)
     row_lens[y] = body.length() - before
-    y = y + 1
   }
   let body_bytes = body.take_imm_bytes()
   let out = StringBuilder::with_capacity(2 + h * 2 + body_bytes.length())
   write_u16_be(out, 1)
-  let mut r = 0
-  while r < h {
+  for r in 0..h {
     write_u16_be(out, row_lens[r])
-    r = r + 1
   }
   out.write_bytes(body_bytes)
   out.take_imm_bytes()
@@ -865,12 +845,10 @@ fn encode_layers(
     write_u16_be(rec_sb, 4)
     let cids = [-1, 0, 1, 2]
     let c_blobs = [blob_a[i], blob_r[i], blob_g[i], blob_b[i]]
-    let mut ci = 0
-    while ci < 4 {
+    for ci in 0..4 {
       write_u16_be(rec_sb, cids[ci] & 0xFFFF)
       write_u32_be_psd(rec_sb, c_blobs[ci].length())
       chan_blobs.push(c_blobs[ci])
-      ci = ci + 1
     }
     rec_sb.write_string("8BIMnorm")
     rec_sb.write_byte(clamp_u8(it.opacity))
@@ -887,10 +865,8 @@ fn encode_layers(
     extra.write_byte(plen.to_byte())
     extra.write_string(pname)
     let pad = (4 - ((plen + 1) & 3)) & 3
-    let mut p = 0
-    while p < pad {
+    for p in 0..pad {
       extra.write_byte(b'\x00')
-      p = p + 1
     }
     let u16s = utf8_to_utf16be(it.name)
     let luni_len = 4 + u16s.length() * 2
@@ -898,10 +874,8 @@ fn encode_layers(
     extra.write_string("8BIMluni")
     write_u32_be_psd(extra, luni_len)
     write_u32_be_psd(extra, u16s.length())
-    let mut ui = 0
-    while ui < u16s.length() {
+    for ui in 0..u16s.length() {
       write_u16_be(extra, u16s[ui])
-      ui = ui + 1
     }
     if luni_pad == 1 {
       extra.write_byte(b'\x00')
@@ -917,10 +891,8 @@ fn encode_layers(
     rec_sb.write_bytes(extra_bytes)
     i = i + 1
   }
-  let mut bi = 0
-  while bi < chan_blobs.length() {
+  for bi in 0..chan_blobs.length() {
     rec_sb.write_bytes(chan_blobs[bi])
-    bi = bi + 1
   }
   if (rec_sb.length() & 1) == 1 {
     rec_sb.write_byte(b'\x00')
@@ -982,12 +954,10 @@ fn merged_plane(width : Int, height : Int, c_idx : Int, m_shared : ImmBytes) -> 
   }
   let rlens_sb = StringBuilder::with_capacity(height * 2)
   let body_sb = StringBuilder::with_capacity(npix)
-  let mut y = 0
-  while y < height {
+  for y in 0..height {
     let before = body_sb.length()
     encode_packbits_row(pl, y * width, width, body_sb)
     write_u16_be(rlens_sb, body_sb.length() - before)
-    y = y + 1
   }
   PsdMergedPlaneRes::{ pc: c_idx, row_lens_bytes: rlens_sb.take_imm_bytes(), body: body_sb.take_imm_bytes() }
 }

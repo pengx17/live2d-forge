@@ -149,8 +149,7 @@ pub fn integrate_clean_backhair(
   if enc_cand.count() > 0 {
     let vis_hair_solid = cv::Mask::from_alpha_gt(back_hair_vis, 140).sub_mask(fg_occ)
     let cc = cv::connected_components(enc_cand)
-    let mut ci = 0
-    while ci < cc.comps.length() {
+    for ci in 0..cc.comps.length() {
       let c = cc.comps[ci]
       if c.area >= 1 {
         let mut mx_mn = 0
@@ -160,8 +159,7 @@ pub fn integrate_clean_backhair(
         let mut y = c.y0
         while y < c.y1 {
           let row = y * w
-          let mut x = c.x0
-          while x < c.x1 {
+          for x in c.x0..c.x1 {
             let idx = row + x
             if cc.labels[idx] == c.label {
               if minc[idx] > mx_mn { mx_mn = minc[idx] }
@@ -169,7 +167,6 @@ pub fn integrate_clean_backhair(
               sum_sat = sum_sat + sat_arr[idx].to_double()
               if vis_hair_solid.data[idx] != b'\x00' { vis_ov = vis_ov + 1 }
             }
-            x = x + 1
           }
           y = y + 1
         }
@@ -186,8 +183,7 @@ pub fn integrate_clean_backhair(
           y = ry0
           while y < ry1 {
             let row = y * w
-            let mut x = rx0
-            while x < rx1 {
+            for x in rx0..rx1 {
               let idx = row + x
               if cc.labels[idx] != c.label {
                 let mut adj = false
@@ -212,7 +208,6 @@ pub fn integrate_clean_backhair(
                   r_cnt = r_cnt + 1
                 }
               }
-              x = x + 1
             }
             y = y + 1
           }
@@ -224,10 +219,8 @@ pub fn integrate_clean_backhair(
               y = c.y0
               while y < c.y1 {
                 let row = y * w
-                let mut x = c.x0
-                while x < c.x1 {
+                for x in c.x0..c.x1 {
                   if cc.labels[row + x] == c.label { bg_mask.data[row + x] = b'\x01' }
-                  x = x + 1
                 }
                 y = y + 1
               }
@@ -235,7 +228,6 @@ pub fn integrate_clean_backhair(
           }
         }
       }
-      ci = ci + 1
     }
   }
 
@@ -296,8 +288,7 @@ pub fn integrate_clean_backhair(
   let mut y = 0
   while y < h {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let idx = row + x
       let ca = clean_rgba.data[idx * 4 + 3].to_int() > 30
       let ba = back_hair_vis.data[idx * 4 + 3].to_int()
@@ -314,7 +305,6 @@ pub fn integrate_clean_backhair(
           v_ys.push(y.to_double()); vis_tot = vis_tot + 1; if ca { vis_hit = vis_hit + 1 }
         }
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -443,8 +433,7 @@ pub fn integrate_clean_backhair(
       lf_rep : Double,
       raw_c : ImmArray[Float],
     ) -> Unit {
-      let mut i = 0
-      while i < n {
+      for i in 0..n {
         let tc = (bc[i].to_double() + mo * 1.0e-3) / (raw_coarse[i].to_double() + 1.0e-3)
         let tl = (bl[i].to_double() + mo * 1.0e-3) / (raw_local[i].to_double() + 1.0e-3)
         let wl = clamp_d(raw_local[i].to_double() * 4.0, 0.0, 1.0) * 0.82
@@ -453,7 +442,6 @@ pub fn integrate_clean_backhair(
         let clow = (bcl[i].to_double() + mc * 1.0e-3) / (raw_c[i].to_double() + 1.0e-3)
         let hst = lc[i].to_double() - clow
         lc[i] = clamp_f(clow * (1.0 - lf_rep) + tf * lf_rep + hst, 0.0, 255.0)
-        i = i + 1
       }
     }
     apply_harm(lc0, outs[4], outs[5], outs[6], mo0, cv::median_f64(ca_v0), 0.92, raw_cln_l)
@@ -505,15 +493,13 @@ pub fn integrate_clean_backhair(
     y = 0
     while y < h {
       let row = y * w
-      let mut x = 0
-      while x < w {
+      for x in 0..w {
         let idx = row + x
         if vis_bh_m.data[idx] != b'\x00' {
           vys.push(y.to_double())
           if x < vx_min { vx_min = x }; if x > vx_max { vx_max = x }
         }
         if cln_a[idx].to_double() > 0.15 && y > cy_max { cy_max = y }
-        x = x + 1
       }
       y = y + 1
     }
@@ -524,14 +510,12 @@ pub fn integrate_clean_backhair(
       y = 0
       while y < h {
         let row = y * w
-        let mut x = 0
-        while x < w {
+        for x in 0..w {
           let dx = (x.to_double() - vx_mid) / 145.0
           let y_cap = vy_bot - 40.0 + 100.0 * (-0.5 * dx * dx).exp()
           let hf0 = 1.0 - clamp_d((y.to_double() - y_cap) / 36.0, 0.0, 1.0)
           let hf = hf0 * hf0 * (3.0 - 2.0 * hf0)
           cln_a[row + x] = (cln_a[row + x].to_double() * hf).to_float()
-          x = x + 1
         }
         y = y + 1
       }
@@ -595,10 +579,8 @@ pub fn integrate_clean_backhair(
         y = c.y0
         while y < c.y1 {
           let row = y * w
-          let mut x = c.x0
-          while x < c.x1 {
+          for x in c.x0..c.x1 {
             if cc_out.labels[row + x] == c.label && vis_bh_m.data[row + x] != b'\x00' { vo = vo + 1 }
-            x = x + 1
           }
           y = y + 1
         }
@@ -695,8 +677,7 @@ pub fn integrate_clean_backcape(
   }
   let cc = cv::connected_components(cv::Mask::from_alpha_gt(out, 16))
   let keep_l = FixedArray::make(cc.comps.length() + 1, false)
-  let mut ci = 0
-  while ci < cc.comps.length() {
+  for ci in 0..cc.comps.length() {
     let c = cc.comps[ci]
     let mut hit = false
     let mut y = c.y0
@@ -709,7 +690,6 @@ pub fn integrate_clean_backcape(
       y = y + 1
     }
     keep_l[c.label] = hit
-    ci = ci + 1
   }
   p = 0
   while p < n {
@@ -797,32 +777,24 @@ pub fn drop_thin_under_front_hair(
   let drop = solid.sub_mask(opened).and_mask(under)
   let keep_under = solid.sub_mask(drop).and_mask(under)
   let cc = cv::connected_components(keep_under)
-  let mut ci = 0
-  while ci < cc.comps.length() {
+  for ci in 0..cc.comps.length() {
     let c = cc.comps[ci]
     if c.area < 400 {
-      let mut y = c.y0
-      while y < c.y1 {
+      for y in c.y0..c.y1 {
         let row = y * w
-        let mut x = c.x0
-        while x < c.x1 {
+        for x in c.x0..c.x1 {
           if cc.labels[row + x] == c.label { drop.data[row + x] = b'\x01' }
-          x = x + 1
         }
-        y = y + 1
       }
     }
-    ci = ci + 1
   }
   if drop.count() < 50 { return back_hair }
   let out = back_hair.clone()
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     if drop.data[p] != b'\x00' {
       let sp = p * 4
       out.data[sp] = b'\x00'; out.data[sp + 1] = b'\x00'; out.data[sp + 2] = b'\x00'; out.data[sp + 3] = b'\x00'
     }
-    p = p + 1
   }
   out
 }

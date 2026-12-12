@@ -120,13 +120,11 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
   let mut hi = 0
   while hi < 2 {
     let hs = hw_sides[hi]
-    let mut p = 0
-    while p < n {
+    for p in 0..n {
       let sp = p * 4
       if hs.data[sp + 3].to_int() > hw_union.data[sp + 3].to_int() {
         hw_union.data[sp] = hs.data[sp]; hw_union.data[sp + 1] = hs.data[sp + 1]; hw_union.data[sp + 2] = hs.data[sp + 2]; hw_union.data[sp + 3] = hs.data[sp + 3]
       }
-      p = p + 1
     }
     hi = hi + 1
   }
@@ -145,11 +143,9 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
           let fls : Array[Double] = []; let fas : Array[Double] = []; let fbs : Array[Double] = []
           let nls : Array[Double] = []; let nas : Array[Double] = []; let nbs : Array[Double] = []
           let vis_errs : Array[Double] = []
-          let mut y = 0
-          while y < h {
+          for y in 0..h {
             let in_c = y >= y_c0 && y <= y_c1
-            let mut x = 0
-            while x < w {
+            for x in 0..w {
               let p = y * w + x
               let sp = p * 4
               if in_c && face.data[sp + 3].to_int() > 200 {
@@ -163,9 +159,7 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
                   vis_errs.push(rgb_dist_at(nk_in, orig, p))
                 }
               }
-              x = x + 1
             }
-            y = y + 1
           }
           if fls.length() >= 80 && nls.length() >= 80 {
             sort_doubles(fls); sort_doubles(fas); sort_doubles(fbs)
@@ -177,15 +171,13 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
               let sl = (if fm_l - nm_l - 8.0 > 0.0 { fm_l - nm_l - 8.0 } else { 0.0 }) * 0.85
               let sa = (fm_a - nm_a) * 0.85
               let sb = (fm_b - nm_b) * 0.85
-              let mut p = 0
-              while p < n {
+              for p in 0..n {
                 let sp = p * 4
                 if nk_in.data[sp + 3].to_int() > 160 {
                   let (ll, la, lb) = cv::rgb_to_lab_cv(nk_in.data[sp].to_int(), nk_in.data[sp + 1].to_int(), nk_in.data[sp + 2].to_int())
                   let (nr, ng, nb) = cv::lab_cv_to_rgb(ll + sl, la + sa, lb + sb)
                   nk_in.data[sp] = codec::clamp_u8(nr); nk_in.data[sp + 1] = codec::clamp_u8(ng); nk_in.data[sp + 2] = codec::clamp_u8(nb)
                 }
-                p = p + 1
               }
             }
           }
@@ -307,13 +299,11 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
       if lobe.count() > 0 {
         let strict = cv::erode_ellipse(lobe, 3, 3)
         let tw_l = get_layer(st, "topwear").clone()
-        let mut p = 0
-        while p < n {
+        for p in 0..n {
           if strict.data[p] != b'\x00' {
             let sp = p * 4
             tw_l.data[sp] = b'\x00'; tw_l.data[sp + 1] = b'\x00'; tw_l.data[sp + 2] = b'\x00'; tw_l.data[sp + 3] = b'\x00'
           }
-          p = p + 1
         }
         set_layer(st, "topwear", tw_l)
       }
@@ -338,15 +328,13 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
         let mut y = y_s0
         while y < y_e0 {
           let mut cnt = 0; let mut xmin = w; let mut xmax = -1
-          let mut x = 0
-          while x < w {
+          for x in 0..w {
             let idx = y * w + x
             if nk_mt.data[idx] != b'\x00' && fc_mt.data[idx] == b'\x00' {
               cnt = cnt + 1
               if x < xmin { xmin = x }
               if x > xmax { xmax = x }
             }
-            x = x + 1
           }
           if cnt >= 16 { vis_x0s.push(xmin.to_double()); vis_x1s.push(xmax.to_double()) }
           y = y + 1
@@ -356,15 +344,13 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
           y = y_s1
           while y < y_e0 {
             let mut cnt = 0; let mut xmin = w; let mut xmax = -1
-            let mut x = 0
-            while x < w {
+            for x in 0..w {
               let idx = y * w + x
               if nk_mt.data[idx] != b'\x00' && fc_mt.data[idx] == b'\x00' {
                 cnt = cnt + 1
                 if x < xmin { xmin = x }
                 if x > xmax { xmax = x }
               }
-              x = x + 1
             }
             if cnt >= 16 { vis_x0s.push(xmin.to_double()); vis_x1s.push(xmax.to_double()) }
             y = y + 1
@@ -381,11 +367,9 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
           let above_ys : Array[Double] = []
           y = 0
           while y < chin_y {
-            let mut x = 0
-            while x < w {
+            for x in 0..w {
               let idx = y * w + x
               if nk_mt.data[idx] != b'\x00' && fc_mt.data[idx] == b'\x00' { above_ys.push(y.to_double()) }
-              x = x + 1
             }
             y = y + 1
           }
@@ -405,8 +389,7 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
             let dy_up = if dome_base_y - y.to_double() > 0.0 { dome_base_y - y.to_double() } else { 0.0 }
             let y_clip0 = (chin_y.to_double() - y.to_double()) / 10.0
             let y_clip = if y_clip0 < 0.0 { 0.0 } else if y_clip0 > 1.0 { 1.0 } else { y_clip0 }
-            let mut x = 0
-            while x < w {
+            for x in 0..w {
               let p = y * w + x
               if head_cov.data[p] != b'\x00' && y_clip > 0.0 {
                 let hw_v = head_b[p].to_double() * y_clip
@@ -425,7 +408,6 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
                   }
                 }
               }
-              x = x + 1
             }
             y = y + 1
           }
@@ -441,13 +423,11 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
   si = 0
   while si < 2 {
     let sl = fh_sl[si]
-    let mut p = 0
-    while p < n {
+    for p in 0..n {
       let sp = p * 4
       if sl.data[sp + 3].to_int() > fh_fin.data[sp + 3].to_int() {
         fh_fin.data[sp] = sl.data[sp]; fh_fin.data[sp + 1] = sl.data[sp + 1]; fh_fin.data[sp + 2] = sl.data[sp + 2]; fh_fin.data[sp + 3] = sl.data[sp + 3]
       }
-      p = p + 1
     }
     si = si + 1
   }
@@ -459,20 +439,17 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
   let fw_bl = if st.has_face_bbox && st.face_x1 - st.face_x0 > 80 { (st.face_x1 - st.face_x0).to_double() } else if st.has_face_bbox { 80.0 } else { 140.0 }
   let blush_a = FixedArray::make(n, 0.0.to_float())
   let eye_pair = [get_layer(st, "lash_L"), get_layer(st, "lash_R")]
-  let mut ei = 0
-  while ei < 2 {
+  for ei in 0..2 {
     let em = eye_pair[ei]
     let eys : Array[Double] = []
     let mut ex_sum = 0.0
     let mut ecnt = 0
     let mut y = 0
     while y < h {
-      let mut x = 0
-      while x < w {
+      for x in 0..w {
         if em.data[(y * w + x) * 4 + 3].to_int() > 25 {
           ex_sum = ex_sum + x.to_double(); eys.push(y.to_double()); ecnt = ecnt + 1
         }
-        x = x + 1
       }
       y = y + 1
     }
@@ -487,8 +464,7 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
       while y < h {
         let dy = (y.to_double() - cy) / ry
         if dy * dy < 12.0 {
-          let mut x = 0
-          while x < w {
+          for x in 0..w {
             let dx = (x.to_double() - ecx) / rx
             let q = dx * dx + dy * dy
             if q < 12.0 {
@@ -496,23 +472,19 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
               let idx = y * w + x
               if g > blush_a[idx].to_double() { blush_a[idx] = g.to_float() }
             }
-            x = x + 1
           }
         }
         y = y + 1
       }
     }
-    ei = ei + 1
   }
-  let mraw_b = cv::Mask::from_alpha_gt(get_layer(st, "mouth_raw"), 20).bbox()
-  let mut y = 0
-  while y < h {
+  let mraw_b = get_layer(st, "mouth_raw").bbox_alpha(20)
+  for y in 0..h {
     let am = match mraw_b {
       Some((_, my0, _, _)) => smoothstep_d(0.0, 14.0, my0.to_double() - 6.0 - y.to_double())
       None => 1.0
     }
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let p = y * w + x
       let ba = blush_a[p].to_double() * am * 0.40 * fc_soft[p].to_double()
       let a8 = (ba * 255.0).to_int()
@@ -523,9 +495,7 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
         blush.data[sp + 2] = codec::clamp_u8(128)
         blush.data[sp + 3] = codec::clamp_u8(a8)
       }
-      x = x + 1
     }
-    y = y + 1
   }
   set_layer(st, "blush", blush)
 
@@ -609,24 +579,18 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
           let mut touches = false
           let mut cy = c.y0
           while cy < c.y1 && !touches {
-            let mut cx = c.x0
-            while cx < c.x1 {
+            for cx in c.x0..c.x1 {
               let idx = cy * w + cx
               if ph_cc.labels[idx] == c.label && pad_ph.data[idx] != b'\x00' { touches = true; break }
-              cx = cx + 1
             }
             cy = cy + 1
           }
           if touches {
-            let mut cy2 = c.y0
-            while cy2 < c.y1 {
-              let mut cx2 = c.x0
-              while cx2 < c.x1 {
+            for cy2 in c.y0..c.y1 {
+              for cx2 in c.x0..c.x1 {
                 let idx = cy2 * w + cx2
                 if ph_cc.labels[idx] == c.label { seal.data[idx] = b'\x01'; sc = sc + 1 }
-                cx2 = cx2 + 1
               }
-              cy2 = cy2 + 1
             }
           }
         }
@@ -634,13 +598,11 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
       }
       if sc > 0 {
         let nn = cv::edt_to_nonzero(bh_sol)
-        let mut p = 0
-        while p < n {
+        for p in 0..n {
           if seal.data[p] != b'\x00' {
             let dp = p * 4; let sp = (nn.nn_y[p] * w + nn.nn_x[p]) * 4
             bh_new.data[dp] = bh_new.data[sp]; bh_new.data[dp + 1] = bh_new.data[sp + 1]; bh_new.data[dp + 2] = bh_new.data[sp + 2]; bh_new.data[dp + 3] = b'\xff'
           }
-          p = p + 1
         }
       }
     }
@@ -716,13 +678,11 @@ pub fn stage5_seams_and_backhair(world : World, st : BuildState) -> Unit {
 
   let tw_br = cv::Mask::new(w, h)
   let tw_now = get_layer(st, "topwear")
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     if tw_now.data[sp + 3].to_int() > 60 && (tw_now.data[sp].to_int() + tw_now.data[sp + 1].to_int() + tw_now.data[sp + 2].to_int()).to_double() / 3.0 > 175.0 {
       tw_br.data[p] = b'\x01'
     }
-    p = p + 1
   }
   let near_wt = if tw_br.count() > 0 { Some(cv::dilate_ellipse(tw_br, 29, 29)) } else { None }
   set_layer(st, "back_hair", scrub_dark_hair_white_halo(get_layer(st, "back_hair"), orig, st.orig_has_alpha, near_wt))
@@ -794,36 +754,26 @@ fn build_topwear_over_cap(st : BuildState) -> Unit {
       p = p + 1
     }
     let ue_cc = cv::connected_components(hw_main.or_mask(cl))
-    let mut ci = 0
-    while ci < ue_cc.comps.length() {
+    for ci in 0..ue_cc.comps.length() {
       let c = ue_cc.comps[ci]
       let mut hm = false; let mut hc = false
-      let mut cy = c.y0
-      while cy < c.y1 {
-        let mut cx = c.x0
-        while cx < c.x1 {
+      for cy in c.y0..c.y1 {
+        for cx in c.x0..c.x1 {
           let idx = cy * w + cx
           if ue_cc.labels[idx] == c.label {
             if hw_main.data[idx] != b'\x00' { hm = true }
             if cl.data[idx] != b'\x00' { hc = true }
           }
-          cx = cx + 1
         }
-        cy = cy + 1
       }
       if hm && hc {
-        let mut cy2 = c.y0
-        while cy2 < c.y1 {
-          let mut cx2 = c.x0
-          while cx2 < c.x1 {
+        for cy2 in c.y0..c.y1 {
+          for cx2 in c.x0..c.x1 {
             let idx = cy2 * w + cx2
             if ue_cc.labels[idx] == c.label && cl.data[idx] != b'\x00' { hw_clear.data[idx] = b'\x01' }
-            cx2 = cx2 + 1
           }
-          cy2 = cy2 + 1
         }
       }
-      ci = ci + 1
     }
     hw_clear = cv::morph_open_ellipse(hw_clear, 5, 5)
   }
@@ -879,10 +829,8 @@ fn build_topwear_over_cap(st : BuildState) -> Unit {
   if s2_fill.count() > 0 {
     let sh_cc = cv::connected_components(s2_fill)
     let seal_h = FixedArray::make(sh_cc.comps.length() + 1, false)
-    let mut hi = 0
-    while hi < sh_cc.comps.length() {
+    for hi in 0..sh_cc.comps.length() {
       if sh_cc.comps[hi].area <= 200 { seal_h[sh_cc.comps[hi].label] = true }
-      hi = hi + 1
     }
     p = 0
     while p < n {
@@ -905,24 +853,18 @@ fn build_topwear_over_cap(st : BuildState) -> Unit {
       let mut touches = false
       let mut cy = c.y0
       while cy < c.y1 && !touches {
-        let mut cx = c.x0
-        while cx < c.x1 {
+        for cx in c.x0..c.x1 {
           let idx = cy * w + cx
           if cs_cc.labels[idx] == c.label && need_cl.data[idx] != b'\x00' { touches = true; break }
-          cx = cx + 1
         }
         cy = cy + 1
       }
       if touches {
-        let mut cy2 = c.y0
-        while cy2 < c.y1 {
-          let mut cx2 = c.x0
-          while cx2 < c.x1 {
+        for cy2 in c.y0..c.y1 {
+          for cx2 in c.x0..c.x1 {
             let idx = cy2 * w + cx2
             if cs_cc.labels[idx] == c.label { cap_clean.data[idx] = b'\x01'; cc_cnt = cc_cnt + 1 }
-            cx2 = cx2 + 1
           }
-          cy2 = cy2 + 1
         }
       }
     }

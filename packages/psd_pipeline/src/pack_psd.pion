@@ -55,15 +55,13 @@ fn flatten_psd_nodes_bottom_up(nodes : Array[PsdNode], out : Array[codec::PsdWri
 fn sha256_face_opaque(rgb_bytes : FixedArray[Byte], stride : Int, face : codec::Image) -> String {
   let n = face.width * face.height
   let sb = StringBuilder::with_capacity(n)
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     if face.data[p * 4 + 3].to_int() > 200 {
       let sp = p * stride
       sb.write_byte(rgb_bytes[sp])
       sb.write_byte(rgb_bytes[sp + 1])
       sb.write_byte(rgb_bytes[sp + 2])
     }
-    p = p + 1
   }
   crypto::sha256_hex(sb.take_bytes())
 }
@@ -312,8 +310,7 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
     ("左目", "左上まつ毛", "lash_u_L", "左下まつ毛", "lash_d_L", "左瞳", "iris_L", "左白目", "white_L"),
     ("右目", "右上まつ毛", "lash_u_R", "右下まつ毛", "lash_d_R", "右瞳", "iris_R", "右白目", "white_R"),
   ]
-  let mut eyi = 0
-  while eyi < 2 {
+  for eyi in 0..2 {
     let (gnm, n0, k0, n1, k1, n2, k2, n3, k3) = eye_defs[eyi]
     let el : Array[PsdNode] = []
     if ctx.out_scale == 2 {
@@ -338,16 +335,13 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
       if opaque_count(wh, 8) >= 6 { el.push(PsdNode::Layer(n3, wh)) }
     } else {
       let pairs : Array[(String, String)] = [(n0, k0), (n1, k1), (n2, k2), (n3, k3)]
-      let mut pi = 0
-      while pi < 4 {
+      for pi in 0..4 {
         let (nm, k) = pairs[pi]
         let a = get_layer(st, k)
         if opaque_count(a, 15) > 30 { el.push(PsdNode::Layer(nm, get_packed(nm, a))) }
-        pi = pi + 1
       }
     }
     if el.length() > 0 { eye_groups.push(PsdNode::Group(gnm, el)) }
-    eyi = eyi + 1
   }
   if eye_groups.length() > 0 { hierarchy.push(PsdNode::Group("目", eye_groups)) }
 
@@ -427,17 +421,13 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
       if vis_bh.count() > 0 {
         let vbr = cv::erode_rect(cv::dilate_rect(vis_bh, 11, 175), 11, 175).and_mask(cv::Mask::from_alpha_gt(bh, 20))
         let d_vis = cv::edt_to_nonzero(vbr)
-        let mut y = 0
-        while y < h {
+        for y in 0..h {
           let uk = 1.0 - smoothstep_d(face_y1.to_double() + 0.45 * face_h.to_double(), face_y1.to_double() + 0.78 * face_h.to_double(), y.to_double())
-          let mut x = 0
-          while x < w {
+          for x in 0..w {
             let p = y * w + x
             let ct = 1.0 - smoothstep_d(12.0, 22.0, d_vis.dist[p].to_double())
             lock_body[p] = (if ct > uk { ct } else { uk }).to_float()
-            x = x + 1
           }
-          y = y + 1
         }
       }
     }
@@ -459,13 +449,11 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
     let mut y = 0
     while y < h {
       if y.to_double() > nape_y_lim {
-        let mut x = 0
-        while x < w {
+        for x in 0..w {
           let p = y * w + x
           if bh.data[p * 4 + 3].to_int() > 35 && occ_body.data[p] == b'\x00' && (x.to_double() - st.face_cx).abs() < 1.15 * face_half_w {
             nape_cnt = nape_cnt + 1
           }
-          x = x + 1
         }
       }
       y = y + 1
@@ -474,8 +462,7 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
       bh = bh.clone()
       y = 0
       while y < h {
-        let mut x = 0
-        while x < w {
+        for x in 0..w {
           let xn = (x.to_double() - st.face_cx).abs() / (if face_half_w > 1.0 { face_half_w } else { 1.0 })
           let in_col = 1.0 - smoothstep_d(0.88, 1.15, xn)
           if in_col > 0.001 {
@@ -490,7 +477,6 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
               } else { bh.data[sp + 3] = codec::clamp_u8(na) }
             }
           }
-          x = x + 1
         }
         y = y + 1
       }
@@ -501,42 +487,36 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
     let w_r = FixedArray::make(n, 0.0.to_float())
     y = 0
     while y < h {
-      let mut x = 0
-      while x < w {
+      for x in 0..w {
         let p = y * w + x
         let lb = lock_body[p].to_double()
         w_l[p] = (smoothstep_d(st.face_cx - 24.0, st.face_cx - 4.0, x.to_double()) * lb).to_float()
         w_r[p] = (smoothstep_d(st.face_cx + 24.0, st.face_cx + 4.0, x.to_double()) * lb).to_float()
-        x = x + 1
       }
       y = y + 1
     }
     let bh_l = make_bh_lock(bh, w_l)
     let bh_r = make_bh_lock(bh, w_r)
     let lock_pair = [bh_l, bh_r]
-    let mut lki = 0
-    while lki < 2 {
+    for lki in 0..2 {
       let lk = lock_pair[lki]
       let mut vcnt = 0
       let mut max_vy = -1
       y = 0
       while y < h {
-        let mut x = 0
-        while x < w {
+        for x in 0..w {
           let p = y * w + x
           if lk.data[p * 4 + 3].to_int() > 40 && occ_body.data[p] == b'\x00' {
             vcnt = vcnt + 1
             if y > max_vy { max_vy = y }
           }
-          x = x + 1
         }
         y = y + 1
       }
       if vcnt >= 30 && max_vy < face_y1 + (0.95 * face_h.to_double()).to_int() {
         y = 0
         while y < h {
-          let mut x = 0
-          while x < w {
+          for x in 0..w {
             let dcx = (x.to_double() - st.face_cx).abs()
             let inw = 1.0 - smoothstep_d(face_half_w * 0.45, face_half_w * 1.45, dcx)
             let yt0 = (max_vy + 24).to_double() + 38.0 * inw
@@ -546,12 +526,10 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
             if na < 4 {
               lk.data[sp] = b'\x00'; lk.data[sp + 1] = b'\x00'; lk.data[sp + 2] = b'\x00'; lk.data[sp + 3] = b'\x00'
             } else { lk.data[sp + 3] = codec::clamp_u8(na) }
-            x = x + 1
           }
           y = y + 1
         }
       }
-      lki = lki + 1
     }
 
     let bh_nodes : Array[PsdNode] = []
@@ -560,8 +538,7 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
       y = 0
       while y < h {
         let vl = 1.0 - smoothstep_d(face_y1.to_double() + 0.06 * face_h.to_double(), face_y1.to_double() + 0.30 * face_h.to_double(), y.to_double())
-        let mut x = 0
-        while x < w {
+        for x in 0..w {
           let p = y * w + x
           let sp = p * 4
           let cs = 1.0 - smoothstep_d(28.0, 48.0, (x.to_double() - st.face_cx).abs())
@@ -574,7 +551,6 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
           if na < 4 {
             bh_base.data[sp] = b'\x00'; bh_base.data[sp + 1] = b'\x00'; bh_base.data[sp + 2] = b'\x00'; bh_base.data[sp + 3] = b'\x00'
           } else { bh_base.data[sp + 3] = codec::clamp_u8(na) }
-          x = x + 1
         }
         y = y + 1
       }
@@ -588,12 +564,10 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
       let r2k = finalize_backhair_2k(world, st, ctx, match bh_up_map.get("後髪右束_up") { Some(v) => v; None => codec::Image::new(out_w, out_h) })
       let b2k = match bh_up_map.get("後髪底座") { Some(v) => v; None => codec::Image::new(out_w, out_h) }
       let front_2k = cv::Mask::new(out_w, out_h)
-      let mut f2i = 0
-      while f2i < fh_2k_occ.length() {
+      for f2i in 0..fh_2k_occ.length() {
         let im = fh_2k_occ[f2i]
         let mut p = 0
         while p < out_n { if im.data[p * 4 + 3].to_int() > 40 { front_2k.data[p] = b'\x01' }; p = p + 1 }
-        f2i = f2i + 1
       }
       let union_im = codec::Image::new(out_w, out_h)
       let mut p = 0
@@ -707,11 +681,9 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
               match (bb_opt, base_img) {
                 (Some((x0, y0, x1, y1)), Some(bim)) => {
                   let inv255 = 1.0f / 255.0f
-                  let mut y = y0
-                  while y < y1 {
+                  for y in y0..y1 {
                     let row = y * out_w
-                    let mut x = x0
-                    while x < x1 {
+                    for x in x0..x1 {
                       let sp = (row + x) * 4
                       let sa_i = (im.data[sp + 3].to_int() * bim.data[sp + 3].to_int()) / 255
                       if sa_i > 0 {
@@ -732,9 +704,7 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
                           rest_img.data[sp + 3] = codec::clamp_u8((oa * 255.0f).to_int())
                         }
                       }
-                      x = x + 1
                     }
-                    y = y + 1
                   }
                 }
                 (Some((x0, y0, x1, y1)), None) => codec::alpha_over_roi(rest_img, im, x0, y0, x1, y1)
@@ -784,22 +754,18 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
   let mut union_s = 0
   let rem_uncl = cv::Mask::new(w, h)
   let y_cut_h = (st.eye_y + 0.16 * h.to_double()).to_int()
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let os = st.orig.data[p * 4 + 3].to_int() > 60
     let rs = rest_1x.data[p * 4 + 3].to_int() > 60
     if os && rs { inter_s = inter_s + 1 }
     if os || rs { union_s = union_s + 1 }
     if os && rest_1x.data[p * 4 + 3].to_int() <= 25 && (p / w) >= y_cut_h { rem_uncl.data[p] = b'\x01' }
-    p = p + 1
   }
   let sil_iou = inter_s.to_double() / (if union_s > 0 { union_s } else { 1 }).to_double()
   let ru_cc = cv::connected_components(rem_uncl)
   let mut rem_big_px = 0
-  let mut ci = 0
-  while ci < ru_cc.comps.length() {
+  for ci in 0..ru_cc.comps.length() {
     if ru_cc.comps[ci].area >= 400 { rem_big_px = rem_big_px + ru_cc.comps[ci].area }
-    ci = ci + 1
   }
 
   let mut chin_mae = 0.0
@@ -814,10 +780,8 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
         let fh_now = get_layer(st, "front_hair")
         let mut c_sum = 0.0
         let mut c_cnt = 0
-        let mut y = cy0
-        while y < cy1 {
-          let mut x = cx0
-          while x < cx1 {
+        for y in cy0..cy1 {
+          for x in cx0..cx1 {
             let idx = y * w + x
             let sp = idx * 4
             if face.data[sp + 3].to_int() > 200 && st.orig.data[sp + 3].to_int() > 200 && fh_now.data[sp + 3].to_int() < 20 {
@@ -827,9 +791,7 @@ pub fn stage6_pack_psd_and_manifest(world : World, st : BuildState) -> Result[St
               (rest_1x.data[sp + 2].to_int() - st.orig.data[sp + 2].to_int()).abs().to_double()
               c_cnt = c_cnt + 1
             }
-            x = x + 1
           }
-          y = y + 1
         }
         if c_cnt >= 30 { chin_mae = c_sum / (c_cnt * 3).to_double() }
       }

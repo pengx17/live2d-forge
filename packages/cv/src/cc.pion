@@ -37,11 +37,15 @@ pub fn Mask::clone(self : Mask) -> Mask {
 }
 
 pub fn Mask::from_alpha_gt(img : codec::Image, thresh : Int) -> Mask {
+  let out = Mask::new(img.width, img.height)
+  out.include_alpha_gt(img, thresh)
+  out
+}
+
+pub fn Mask::include_alpha_gt(self : Mask, img : codec::Image, thresh : Int) -> Unit {
+  if thresh >= 255 || img.width != self.width || img.height != self.height { return }
   let n = img.width * img.height
-  let data = FixedArray::make(n, b'\x00')
-  if thresh >= 255 {
-    return Mask::{ width: img.width, height: img.height, data: data }
-  }
+  let data = self.data
   let sd = img.data
   let n4 = n - 3
   let mut i = 0
@@ -67,7 +71,6 @@ pub fn Mask::from_alpha_gt(img : codec::Image, thresh : Int) -> Mask {
     sp = sp + 4
     i = i + 1
   }
-  Mask::{ width: img.width, height: img.height, data: data }
 }
 
 pub fn Mask::from_alpha_ge(img : codec::Image, thresh : Int) -> Mask {
@@ -191,12 +194,10 @@ pub fn Mask::sub_mask(self : Mask, other : Mask) -> Mask {
 pub fn Mask::invert(self : Mask) -> Mask {
   let n = self.data.length()
   let out = FixedArray::make(n, b'\x00')
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     if self.data[i] == b'\x00' {
       out[i] = b'\x01'
     }
-    i = i + 1
   }
   Mask::{ width: self.width, height: self.height, data: out }
 }
@@ -353,13 +354,11 @@ pub fn connected_components(mask : Mask) -> CcResult {
   let parent : Array[Int] = [0]
   let mut next_lbl = 1
 
-  let mut y = by0
-  while y < by1 {
+  for y in by0..by1 {
     let row = y * w
     let prow = (y - 1) * w
     let has_prev = y > by0
-    let mut x = bx0
-    while x < bx1 {
+    for x in bx0..bx1 {
       if mask.data[row + x] != b'\x00' {
         let mut lbl = 0
         if x > bx0 && labels[row + x - 1] > 0 {
@@ -386,22 +385,18 @@ pub fn connected_components(mask : Mask) -> CcResult {
         }
         labels[row + x] = lbl
       }
-      x = x + 1
     }
-    y = y + 1
   }
 
   let remap = FixedArray::make(next_lbl, 0)
   let mut comp_cnt = 0
-  let mut i = 1
-  while i < next_lbl {
+  for i in 1..next_lbl {
     let r = uf_find(parent, i)
     if remap[r] == 0 {
       comp_cnt = comp_cnt + 1
       remap[r] = comp_cnt
     }
     remap[i] = remap[r]
-    i = i + 1
   }
 
   let areas = FixedArray::make(comp_cnt + 1, 0)
@@ -412,12 +407,10 @@ pub fn connected_components(mask : Mask) -> CcResult {
   let sum_x = FixedArray::make(comp_cnt + 1, 0.0)
   let sum_y = FixedArray::make(comp_cnt + 1, 0.0)
 
-  let mut py = by0
-  while py < by1 {
+  for py in by0..by1 {
     let row = py * w
     let py_d = py.to_double()
-    let mut px = bx0
-    while px < bx1 {
+    for px in bx0..bx1 {
       let raw = labels[row + px]
       if raw > 0 {
         let c = remap[raw]
@@ -430,9 +423,7 @@ pub fn connected_components(mask : Mask) -> CcResult {
         sum_x[c] = sum_x[c] + px.to_double()
         sum_y[c] = sum_y[c] + py_d
       }
-      px = px + 1
     }
-    py = py + 1
   }
 
   let comps : Array[Component] = []
@@ -463,8 +454,7 @@ pub fn largest_component_mask(mask : Mask) -> Mask {
   let mut best_y0 = 0
   let mut best_x1 = 0
   let mut best_y1 = 0
-  let mut i = 0
-  while i < cc.comps.length() {
+  for i in 0..cc.comps.length() {
     let c = cc.comps[i]
     if c.area > best_area {
       best_area = c.area
@@ -474,24 +464,19 @@ pub fn largest_component_mask(mask : Mask) -> Mask {
       best_x1 = c.x1
       best_y1 = c.y1
     }
-    i = i + 1
   }
   let out = Mask::new(mask.width, mask.height)
   if best_lbl == 0 {
     return out
   }
   let w = mask.width
-  let mut y = best_y0
-  while y < best_y1 {
+  for y in best_y0..best_y1 {
     let row = y * w
-    let mut x = best_x0
-    while x < best_x1 {
+    for x in best_x0..best_x1 {
       if cc.labels[row + x] == best_lbl {
         out.data[row + x] = b'\x01'
       }
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -504,8 +489,7 @@ pub fn keep_components_min_area(mask : Mask, min_area : Int) -> Mask {
   let mut bx1 = 0
   let mut by1 = 0
   let mut any = false
-  let mut i = 0
-  while i < cc.comps.length() {
+  for i in 0..cc.comps.length() {
     let c = cc.comps[i]
     if c.area >= min_area {
       keep[c.label] = b'\x01'
@@ -515,23 +499,18 @@ pub fn keep_components_min_area(mask : Mask, min_area : Int) -> Mask {
       if c.x1 > bx1 { bx1 = c.x1 }
       if c.y1 > by1 { by1 = c.y1 }
     }
-    i = i + 1
   }
   let out = Mask::new(mask.width, mask.height)
   if !any { return out }
   let w = mask.width
-  let mut y = by0
-  while y < by1 {
+  for y in by0..by1 {
     let row = y * w
-    let mut x = bx0
-    while x < bx1 {
+    for x in bx0..bx1 {
       let lbl = cc.labels[row + x]
       if lbl > 0 && keep[lbl] != b'\x00' {
         out.data[row + x] = b'\x01'
       }
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }

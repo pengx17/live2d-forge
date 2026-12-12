@@ -11,16 +11,13 @@ pub fn split_bilateral(
   let left_arr = codec::Image::new(w, h)
   let right_arr = codec::Image::new(w, h)
   let cc = cv::connected_components(cv::Mask::from_alpha_gt(arr, 12))
-  let mut ci = 0
-  while ci < cc.comps.length() {
+  for ci in 0..cc.comps.length() {
     let c = cc.comps[ci]
     if c.area >= 8 {
       let spans = c.x0.to_double() < face_cx - 20.0 && c.x1.to_double() > face_cx + 20.0
-      let mut y = c.y0
-      while y < c.y1 {
+      for y in c.y0..c.y1 {
         let row = y * w
-        let mut x = c.x0
-        while x < c.x1 {
+        for x in c.x0..c.x1 {
           let idx = row + x
           if cc.labels[idx] == c.label {
             let sp = idx * 4
@@ -36,12 +33,9 @@ pub fn split_bilateral(
             dst.data[sp + 2] = arr.data[sp + 2]
             dst.data[sp + 3] = arr.data[sp + 3]
           }
-          x = x + 1
         }
-        y = y + 1
       }
     }
-    ci = ci + 1
   }
   let fl = if opaque_count(left_arr, 15) < min_px { codec::Image::new(w, h) } else { left_arr }
   let fr = if opaque_count(right_arr, 15) < min_px { codec::Image::new(w, h) } else { right_arr }
@@ -86,14 +80,12 @@ pub fn split_eyelash_upper_lower(
   let mut y = 0
   while y < h {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if scl_m.data[row + x] != b'\x00' {
         scl_ys.push(y.to_double())
         if x < sx_min { sx_min = x }; if x > sx_max { sx_max = x }
         if y < sy_min { sy_min = y }; if y > sy_max { sy_max = y }
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -204,11 +196,9 @@ pub fn split_eyelash_upper_lower(
             if (rel_x < 0.14 || rel_x > 0.86) && col_ys[col_ys.length() - 1].to_double() <= mid_x + 3.5 {
               y_cut = col_ys[col_ys.length() - 1].to_double() + 0.5
             }
-            let mut ki = 0
-            while ki < col_ys.length() {
+            for ki in 0..col_ys.length() {
               let yy = col_ys[ki]
               if yy.to_double() <= y_cut { upper_mask.data[yy * w + x] = b'\x01' } else { lower_mask.data[yy * w + x] = b'\x01' }
-              ki = ki + 1
             }
           }
           x = x + 1
@@ -310,8 +300,7 @@ pub fn split_eyelash_upper_lower(
     let max_bl = if 0.28 * scl_h > 3.5 { 0.28 * scl_h } else { 3.5 }
     match upper_mask.bbox() {
       Some((ux0, uy0, ux1, uy1)) => {
-        let mut x = ux0
-        while x < ux1 {
+        for x in ux0..ux1 {
           let cys : Array[Int] = []
           y = uy0
           while y < uy1 { if upper_mask.data[y * w + x] != b'\x00' { cys.push(y) }; y = y + 1 }
@@ -358,15 +347,13 @@ pub fn split_eyelash_upper_lower(
               }
             }
           }
-          x = x + 1
         }
       }
       None => ()
     }
     match lower_mask.bbox() {
       Some((lx0, ly0, lx1, ly1)) => {
-        let mut x = lx0
-        while x < lx1 {
+        for x in lx0..lx1 {
           let sb_x = scl_bot_col[x]
           y = ly0
           while y < ly1 {
@@ -379,7 +366,6 @@ pub fn split_eyelash_upper_lower(
             }
             y = y + 1
           }
-          x = x + 1
         }
       }
       None => ()
@@ -399,13 +385,11 @@ pub fn split_eyelash_upper_lower(
       if c.label != main_u && c.area < 25 {
         y = c.y0
         while y < c.y1 {
-          let mut x = c.x0
-          while x < c.x1 {
+          for x in c.x0..c.x1 {
             if ucc.labels[y * w + x] == c.label {
               if c.cy < scl_top_med + 2.0 { crease_mask.data[y * w + x] = b'\x01' }
               upper_mask.data[y * w + x] = b'\x00'
             }
-            x = x + 1
           }
           y = y + 1
         }
@@ -470,10 +454,8 @@ pub fn synthesize_sclera_for_eye(
   let mut isy = 0.0; let mut isx = 0.0; let mut icnt = 0
   let mut y = iy0
   while y < iy1_ex {
-    let mut x = ix0
-    while x < ix1_ex {
+    for x in ix0..ix1_ex {
       if iris_m.data[y * w + x] != b'\x00' { isx = isx + x.to_double(); isy = isy + y.to_double(); icnt = icnt + 1 }
-      x = x + 1
     }
     y = y + 1
   }
@@ -484,8 +466,7 @@ pub fn synthesize_sclera_for_eye(
   let val_x : Array[Double] = []
   let val_u : Array[Double] = []
   let val_l : Array[Double] = []
-  let mut x = lx0
-  while x < lx1_ex {
+  for x in lx0..lx1_ex {
     let ab : Array[Int] = []
     let bl : Array[Int] = []
     y = ly0
@@ -501,7 +482,6 @@ pub fn synthesize_sclera_for_eye(
       let ly = bl[0].to_double() + 2.0
       if ly > uy + 2.0 { val_x.push(x.to_double()); val_u.push(uy); val_l.push(ly) }
     }
-    x = x + 1
   }
   let mut cavity = cv::Mask::new(w, h)
   if val_x.length() < 8 {
@@ -510,11 +490,9 @@ pub fn synthesize_sclera_for_eye(
     y = 0
     while y < h {
       let dy = (y.to_double() - icy) / ry
-      let mut xx = 0
-      while xx < w {
+      for xx in 0..w {
         let dx = (xx.to_double() - icx) / rx
         if dx * dx + dy * dy <= 1.0 { cavity.data[y * w + xx] = b'\x01' }
-        xx = xx + 1
       }
       y = y + 1
     }
@@ -542,13 +520,11 @@ pub fn synthesize_sclera_for_eye(
   let iris_d2 = cv::dilate_ellipse(iris_m, 5, 5)
   let lash_d1 = cv::dilate_cross3(lash_m)
   let rs : Array[Double] = []; let gs : Array[Double] = []; let bs : Array[Double] = []
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     if cavity.data[p] != b'\x00' && iris_d2.data[p] == b'\x00' && lash_d1.data[p] == b'\x00' {
       let sp = p * 4
       rs.push(orig.data[sp].to_int().to_double()); gs.push(orig.data[sp + 1].to_int().to_double()); bs.push(orig.data[sp + 2].to_int().to_double())
     }
-    p = p + 1
   }
   let mut br = if rs.length() >= 25 { cv::percentile_f64(rs, 75.0) } else { 238.0 }
   let mut bg = if gs.length() >= 25 { cv::percentile_f64(gs, 75.0) } else { 232.0 }
@@ -577,14 +553,12 @@ pub fn synthesize_sclera_for_eye(
     let rg = codec::clamp_u8((bg * (1.0 - sw) + sg * sw).to_int())
     let rb = codec::clamp_u8((bb * (1.0 - sw) + sb * sw).to_int())
     let row = y * w
-    let mut xx = 0
-    while xx < w {
+    for xx in 0..w {
       let a_u8 = (clamp_d(af[row + xx].to_double(), 0.0, 1.0) * 255.0).to_int()
       if a_u8 >= 4 {
         let sp = (row + xx) * 4
         out.data[sp] = rr; out.data[sp + 1] = rg; out.data[sp + 2] = rb; out.data[sp + 3] = codec::clamp_u8(a_u8)
       }
-      xx = xx + 1
     }
     y = y + 1
   }
@@ -602,7 +576,7 @@ pub fn split_front_hair_clusters(
   if m.count() == 0 {
     return (front_hair.clone(), codec::Image::new(w, h), codec::Image::new(w, h))
   }
-  let (fx0, fx1) = match cv::Mask::from_alpha_gt(face, 20).bbox() {
+  let (fx0, fx1) = match face.bbox_alpha(20) {
     Some((a, _, b, _)) => (a, b - 1)
     None => ((w.to_double() * 0.35).to_int(), (w.to_double() * 0.65).to_int())
   }
@@ -626,19 +600,15 @@ pub fn split_front_hair_clusters(
       } else {
         bangs
       }
-      let mut y = c.y0
-      while y < c.y1 {
+      for y in c.y0..c.y1 {
         let row = y * w
-        let mut x = c.x0
-        while x < c.x1 {
+        for x in c.x0..c.x1 {
           if cc.labels[row + x] == c.label {
             let sp = (row + x) * 4
             dst.data[sp] = front_hair.data[sp]; dst.data[sp + 1] = front_hair.data[sp + 1]
             dst.data[sp + 2] = front_hair.data[sp + 2]; dst.data[sp + 3] = front_hair.data[sp + 3]
           }
-          x = x + 1
         }
-        y = y + 1
       }
     }
     ci = ci + 1
@@ -667,17 +637,13 @@ pub fn soften_face_eye_ghosts(
     let sx0 = if x0 < 0 { 0 } else { x0 }
     let sx1 = if x1 > w { w } else { x1 }
     let cr : Array[Double] = []; let cg : Array[Double] = []; let cb : Array[Double] = []
-    let mut y = sy0
-    while y < sy1 {
-      let mut x = sx0
-      while x < sx1 {
+    for y in sy0..sy1 {
+      for x in sx0..sx1 {
         if face_solid.data[y * w + x] != b'\x00' {
           let sp = (y * w + x) * 4
           cr.push(out.data[sp].to_int().to_double()); cg.push(out.data[sp + 1].to_int().to_double()); cb.push(out.data[sp + 2].to_int().to_double())
         }
-        x = x + 1
       }
-      y = y + 1
     }
     let cs_r = if cr.length() > 0 { cv::percentile_f64(cr, 65.0) } else { 235.0 }
     let cs_g = if cg.length() > 0 { cv::percentile_f64(cg, 65.0) } else { 224.0 }
@@ -701,12 +667,10 @@ pub fn soften_face_eye_ghosts(
       let ul_r = cv::Mask::new(rw, rh)
       let mut ry = 0
       while ry < rh {
-        let mut rx = 0
-        while rx < rw {
+        for rx in 0..rw {
           let gi = (ry0 + ry) * w + (rx0 + rx)
           match sclera_mask { Some(sm) => if sm.data[gi] != b'\x00' { sc_r.data[ry * rw + rx] = b'\x01' }; None => () }
           match upper_lash_mask { Some(um) => if um.data[gi] != b'\x00' { ul_r.data[ry * rw + rx] = b'\x01' }; None => () }
-          rx = rx + 1
         }
         ry = ry + 1
       }
@@ -722,12 +686,10 @@ pub fn soften_face_eye_ghosts(
         let hy = if rh.to_double() * 0.40 > 1.0 { rh.to_double() * 0.40 } else { 1.0 }
         ry = 0
         while ry < rh {
-          let mut rx = 0
-          while rx < rw {
+          for rx in 0..rw {
             let dx = (rx.to_double() - rw.to_double() * 0.5) / hx
             let dy = (ry.to_double() - rh.to_double() * 0.52) / hy
             e[ry * rw + rx] = clamp_d(1.0 - (dx * dx + dy * dy), 0.0, 1.0).pow(1.25).to_float()
-            rx = rx + 1
           }
           ry = ry + 1
         }
@@ -739,8 +701,7 @@ pub fn soften_face_eye_ghosts(
       let sr_p = FixedArray::make(rn, 0.0.to_float())
       let sg_p = FixedArray::make(rn, 0.0.to_float())
       let sb_p = FixedArray::make(rn, 0.0.to_float())
-      let mut i = 0
-      while i < rn {
+      for i in 0..rn {
         let sp = i * 4
         let rl = (roi.data[sp].to_int() + roi.data[sp + 1].to_int() + roi.data[sp + 2].to_int()).to_double() / 3.0
         if roi.data[sp + 3].to_int() > 160 && sc_d.data[i] == b'\x00' && ul_d.data[i] == b'\x00' && rl >= clean_lum - 72.0 {
@@ -749,7 +710,6 @@ pub fn soften_face_eye_ghosts(
           sg_p[i] = roi.data[sp + 1].to_int().to_double().to_float()
           sb_p[i] = roi.data[sp + 2].to_int().to_double().to_float()
         }
-        i = i + 1
       }
       let den_loc = cv::gaussian_blur_f32(src_w, rw, rh, 14.0)
       let lr_b = cv::gaussian_blur_f32(sr_p, rw, rh, 14.0)
@@ -759,8 +719,7 @@ pub fn soften_face_eye_ghosts(
       ry = 0
       while ry < rh {
         let bf_y = { let a = clamp_d(ry.to_double() / 8.0, 0.0, 1.0); let b = clamp_d((rh - 1 - ry).to_double() / 8.0, 0.0, 1.0); if a < b { a } else { b } }
-        let mut rx = 0
-        while rx < rw {
+        for rx in 0..rw {
           let idx = ry * rw + rx
           let sp = idx * 4
           let bf_x = { let a = clamp_d(rx.to_double() / 8.0, 0.0, 1.0); let b = clamp_d((rw - 1 - rx).to_double() / 8.0, 0.0, 1.0); if a < b { a } else { b } }
@@ -797,7 +756,6 @@ pub fn soften_face_eye_ghosts(
             out.data[gsp + 1] = codec::clamp_u8((r_g * (1.0 - ev) + bg_v * ev).to_int())
             out.data[gsp + 2] = codec::clamp_u8((r_b * (1.0 - ev) + bb_v * ev).to_int())
           }
-          rx = rx + 1
         }
         ry = ry + 1
       }
@@ -813,15 +771,13 @@ pub fn soften_face_eye_ghosts(
         let df_m = cv::Mask::new(erw, erh)
         let mut yy = 0
         while yy < erh {
-          let mut xx = 0
-          while xx < erw {
+          for xx in 0..erw {
             let gi = (ey0 + yy) * w + (ex0 + xx)
             if face_inner.data[gi] != b'\x00' {
               let sp = gi * 4
               let l = (out.data[sp].to_int() + out.data[sp + 1].to_int() + out.data[sp + 2].to_int()).to_double() / 3.0
               if l < clean_lum - 46.0 { df_m.data[yy * erw + xx] = b'\x01' }
             }
-            xx = xx + 1
           }
           yy = yy + 1
         }
@@ -829,8 +785,7 @@ pub fn soften_face_eye_ghosts(
         let max_fa = { let v = (bw.to_double() * bh.to_double() * 0.05).to_int(); if v > 28 { v } else { 28 } }
         let max_dim = { let v = (bw.to_double() * 0.24).to_int(); if v > 12 { v } else { 12 } }
         let heal_m = cv::Mask::new(erw, erh)
-        let mut ci = 0
-        while ci < df_cc.comps.length() {
+        for ci in 0..df_cc.comps.length() {
           let c = df_cc.comps[ci]
           let cw_k = c.x1 - c.x0
           let ch_k = c.y1 - c.y0
@@ -843,7 +798,6 @@ pub fn soften_face_eye_ghosts(
               yy = yy + 1
             }
           }
-          ci = ci + 1
         }
         if heal_m.count() > 0 {
           let heal_d = cv::dilate_ellipse(heal_m, 5, 5)
@@ -852,8 +806,7 @@ pub fn soften_face_eye_ghosts(
           let wh = cv::gaussian_blur_f32(mask_to_f32(heal_d), erw, erh, 1.0)
           yy = 0
           while yy < erh {
-            let mut xx = 0
-            while xx < erw {
+            for xx in 0..erw {
               let wf = wh[yy * erw + xx].to_double()
               if wf > 0.001 {
                 let gsp = ((ey0 + yy) * w + (ex0 + xx)) * 4
@@ -862,7 +815,6 @@ pub fn soften_face_eye_ghosts(
                 out.data[gsp + 1] = codec::clamp_u8((out.data[gsp + 1].to_int().to_double() * (1.0 - wf) + inp.data[lsp + 1].to_int().to_double() * wf).to_int())
                 out.data[gsp + 2] = codec::clamp_u8((out.data[gsp + 2].to_int().to_double() * (1.0 - wf) + inp.data[lsp + 2].to_int().to_double() * wf).to_int())
               }
-              xx = xx + 1
             }
             yy = yy + 1
           }

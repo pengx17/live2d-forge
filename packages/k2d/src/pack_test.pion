@@ -57,3 +57,69 @@ test "k2d binary container pack and unpack roundtrip" {
     panic("pixel mismatch after k2d unpack")
   }
 }
+
+test "K2D requires version one and contained little endian lengths" {
+  let b = "K2D10000{}".to_bytes()
+  for i in 4..8 { b[i] = b'\xff' }
+  b[7] = b'\x7f'
+  match parse_k2d_header(b) { Err(e) => debug_assert(e.contains("length"), "overflow"); Ok(_) => panic("bad length") }
+  b[3] = b'0'
+  match parse_k2d_header(b) { Err(e) => debug_assert(e.contains("magic"), "version"); Ok(_) => panic("bad magic") }
+}
+
+test "oversized pupil stays inside iris core at either canvas edge" {
+  let p = codec::Image::new(51, 39)
+  for y in 0..39 { for x in 0..51 { p.set_rgba(x, y, 20, 30, 40, 255) } }
+  for cx in [2, 25, 48] {
+    let clean = sanitize_pupil_layer(p, p, cx.to_double(), 19.0, 12.0)
+    debug_assert(clean.get_a(cx, 19) > 0, "core")
+    for y in 0..39 {
+      for x in 0..51 {
+        if (x - cx).abs() >= 6 || (y - 19).abs() >= 6 { debug_assert(clean.get_a(x, y) == 0, "pupil escaped") }
+      }
+    }
+  }
+}
+
+test "iris completion extends a cropped band without touching corners" {
+  let iris = codec::Image::new(65, 65)
+  for y in 26..39 {
+    for x in 16..49 { iris.set_rgba(x, y, 66, 75, 122, 255) }
+  }
+  let full = complete_iris_circle(iris, None, 26, 39, 32.0, 32.0, 16.0)
+  debug_assert(full.get_a(32, 21) > 0 && full.get_a(32, 43) > 0, "missing poles")
+  debug_assert(full.get_a(0, 0) == 0 && full.get_r(32, 32) == 66, "paint lost")
+}
+
+test "connected warm inner lashes survive detached crease removal" {
+  let scl = codec::Image::new(128, 96)
+  let lash = scl.clone()
+  let empty = scl.clone()
+  for x in 24..104 {
+    for y in 40..65 { scl.set_rgba(x, y, 248, 248, 248, 255) }
+    for y in 37..41 { lash.set_rgba(x, y, 42, 32, 28, 255) }
+    for y in 27..29 { lash.set_rgba(x, y, 120, 92, 70, 255) }
+  }
+  for x in 25..39 {
+    for y in 33..38 { lash.set_rgba(x, y, 152, 98, 84, 255) }
+  }
+  let e = build_nb3_eye(empty, empty, None, scl, None, None, None, None, Some(lash))
+  debug_assert(e.upper_lash.get_a(33, 34) > 0, "warm taper lost")
+  debug_assert(e.upper_lash.get_a(33, 27) == 0, "crease kept")
+}
+
+test "mouth opening is continuous at 0.20 and 0.35 with tapered corners" {
+  let mut prev = 0.0
+  for i in 0..1001 {
+    let u = i.to_double() / 1000.0
+    let (_, h, _) = opening_progress(u)
+    let peel = 1.0 - smoothstep_d(0.0, 0.16, u)
+    let bell = 4.0 * u * (1.0 - u)
+    let center = column_opening(h, 1.0, peel, bell)
+    let corner = column_opening(h, 0.0, peel, bell)
+    debug_assert(center >= prev && center - prev < 0.003 && center <= 1.0, "opening jump")
+    debug_assert(corner >= 0.0 && corner <= center, "corner overhang")
+    if i == 200 || i == 350 { debug_assert(center > corner * 1.03, "flat shoulders") }
+    prev = center
+  }
+}

@@ -36,8 +36,7 @@ fn nb3_ln1p(x : Double) -> Double {
 fn nb3_clean_layer(im : codec::Image, alpha_thr : Int) -> codec::Image {
   let out = im.clone()
   let n = out.width * out.height
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     if out.data[sp + 3].to_int() < alpha_thr {
       out.data[sp] = b'\x00'
@@ -45,7 +44,6 @@ fn nb3_clean_layer(im : codec::Image, alpha_thr : Int) -> codec::Image {
       out.data[sp + 2] = b'\x00'
       out.data[sp + 3] = b'\x00'
     }
-    p = p + 1
   }
   out
 }
@@ -62,14 +60,12 @@ fn nb3_blend_open_mouth_crop_to_2k(
   if side <= 0 { return out }
   let resized = cv::resize_lanczos(crop_im, side, side)
   let border = side.to_double() * 0.12
-  let mut ly = 0
-  while ly < side {
+  for ly in 0..side {
     let gy = y0 + ly
     if gy >= 0 && gy < out.height {
       let dy = if ly.to_double() < (side - 1 - ly).to_double() { ly.to_double() } else { (side - 1 - ly).to_double() }
       let wy = if border <= 1.0 || dy >= border { 1.0 } else { nb3_clamp_d(dy / border, 0.0, 1.0) }
-      let mut lx = 0
-      while lx < side {
+      for lx in 0..side {
         let gx = x0 + lx
         if gx >= 0 && gx < out.width {
           let dx = if lx.to_double() < (side - 1 - lx).to_double() { lx.to_double() } else { (side - 1 - lx).to_double() }
@@ -81,20 +77,16 @@ fn nb3_blend_open_mouth_crop_to_2k(
             let sp = (ly * side + lx) * 4
             let a_c = resized.data[sp + 3].to_int()
             if a_c > 8 {
-              let mut ch = 0
-              while ch < 3 {
+              for ch in 0..3 {
                 let ov = out.data[dp + ch].to_int().to_double()
                 let cv_v = resized.data[sp + ch].to_int().to_double()
                 out.data[dp + ch] = codec::clamp_u8((ov * (1.0 - s) + cv_v * s).round().to_int())
-                ch = ch + 1
               }
             }
           }
         }
-        lx = lx + 1
       }
     }
-    ly = ly + 1
   }
   out
 }
@@ -120,17 +112,13 @@ fn nb3_find_lr_split_x(im : codec::Image) -> Option[Int] {
   let mut lo = w
   let mut hi = -1
   let mut max_c = 0
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let row = y * w * 4
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if im.data[row + x * 4 + 3].to_int() > 20 {
         col_sum[x] = col_sum[x] + 1
       }
-      x = x + 1
     }
-    y = y + 1
   }
   let mut x = 0
   let mut nz = 0
@@ -167,19 +155,15 @@ fn nb3_zero_cols(im : codec::Image, x_start : Int, x_end : Int) -> codec::Image 
   let h = out.height
   let lo = if x_start < 0 { 0 } else { x_start }
   let hi = if x_end > w { w } else { x_end }
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let row = y * w * 4
-    let mut x = lo
-    while x < hi {
+    for x in lo..hi {
       let sp = row + x * 4
       out.data[sp] = b'\x00'
       out.data[sp + 1] = b'\x00'
       out.data[sp + 2] = b'\x00'
       out.data[sp + 3] = b'\x00'
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -197,11 +181,9 @@ fn nb3_split_accessories(im : codec::Image) -> Array[(String, codec::Image)] {
     let mut cnt = 0
     let mut sx = 0.0
     let mut sy = 0.0
-    let mut py = c.y0
-    while py < c.y1 {
+    for py in c.y0..c.y1 {
       let row = py * NB3_W
-      let mut px = c.x0
-      while px < c.x1 {
+      for px in c.x0..c.x1 {
         let idx = row + px
         if cc.labels[idx] == c.label && m.data[idx] != b'\x00' {
           let sp = idx * 4
@@ -213,9 +195,7 @@ fn nb3_split_accessories(im : codec::Image) -> Array[(String, codec::Image)] {
           sy = sy + py.to_double()
           cnt = cnt + 1
         }
-        px = px + 1
       }
-      py = py + 1
     }
     if cnt >= 80 {
       comps.push((sx / cnt.to_double(), sy / cnt.to_double(), sub))
@@ -256,23 +236,19 @@ fn nb3_depth_median_in_mask(depth_u8 : FixedArray[Byte], mask : cv::Mask) -> Dou
   let hist = FixedArray::make(256, 0)
   let n = NB3_W * NB3_H
   let mut cnt = 0
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     if mask.data[p] != b'\x00' {
       let v = depth_u8[p].to_int()
       hist[v] = hist[v] + 1
       cnt = cnt + 1
     }
-    p = p + 1
   }
   if cnt == 0 { return 0.0 }
   let target = cnt / 2
   let mut acc = 0
-  let mut b = 0
-  while b < 256 {
+  for b in 0..256 {
     acc = acc + hist[b]
     if acc > target { return b.to_double() }
-    b = b + 1
   }
   255.0
 }
@@ -289,17 +265,13 @@ fn nb3_solve_stratum_dag(
   while i < n {
     let m = cv::Mask::new(NB3_W, NB3_H)
     let u = units[i]
-    let mut li = 0
-    while li < u.layers.length() {
+    for li in 0..u.layers.length() {
       if u.layers[li].visible {
         let im = u.layers[li].img
-        let mut p = 0
-        while p < npix {
+        for p in 0..npix {
           if im.data[p * 4 + 3].to_int() > 80 { m.data[p] = b'\xFF' }
-          p = p + 1
         }
       }
-      li = li + 1
     }
     unit_masks.push(m)
     i = i + 1
@@ -438,10 +410,8 @@ fn nb3_solve_stratum_dag(
   let indeg = FixedArray::make(n, 0)
   i = 0
   while i < n {
-    let mut v = 0
-    while v < n {
+    for v in 0..n {
       if edge_w[i * n + v] >= 0.0 { indeg[v] = indeg[v] + 1 }
-      v = v + 1
     }
     i = i + 1
   }
@@ -478,10 +448,8 @@ fn nb3_solve_stratum_dag(
     }
     used[pick] = true
     order.push(pick)
-    let mut v = 0
-    while v < n {
+    for v in 0..n {
       if edge_w[pick * n + v] >= 0.0 { indeg[v] = indeg[v] - 1 }
-      v = v + 1
     }
   }
 
@@ -494,14 +462,12 @@ fn nb3_solve_stratum_dag(
     sems.set(units[i].sem, true)
     while stack.length() > 0 {
       let cur = stack.pop().unwrap_or(0)
-      let mut nxt = 0
-      while nxt < n {
+      for nxt in 0..n {
         if edge_w[cur * n + nxt] >= 0.0 && !seen[nxt] {
           seen[nxt] = true
           sems.set(units[nxt].sem, true)
           stack.push(nxt)
         }
-        nxt = nxt + 1
       }
     }
     reachable.set(units[i].id, sems)
@@ -539,31 +505,25 @@ fn nb3_apply_safe_semantic_gate(
     let cc_f = cv::connected_components(face_seg0)
     let mut best_a = 0
     let mut best_y1 = NB3_H / 3
-    let mut ci = 0
-    while ci < cc_f.comps.length() {
+    for ci in 0..cc_f.comps.length() {
       if cc_f.comps[ci].area > best_a {
         best_a = cc_f.comps[ci].area
         best_y1 = cc_f.comps[ci].y1
       }
-      ci = ci + 1
     }
     best_y1
   }
   if fh_seg0.count() > 200 && bh_seg0.count() > 200 {
     let corridor_y = braid_corridor(fh_seg0, face_bot_y + 20, 116)
-    let mut u_idx = 0
-    while u_idx < sorted_units.length() {
+    for u_idx in 0..sorted_units.length() {
       let fu = sorted_units[u_idx]
       if fu.sem == "front_hair" {
-        let mut fli = 0
-        while fli < fu.layers.length() {
+        for fli in 0..fu.layers.length() {
           let fit = fu.layers[fli]
           if fit.visible {
-            let mut yp = 0
-            while yp < NB3_H {
+            for yp in 0..NB3_H {
               let row = yp * NB3_W
-              let mut xp = 0
-              while xp < NB3_W {
+              for xp in 0..NB3_W {
                 let cy = corridor_y[xp]
                 if cy > face_bot_y + 20 && yp < cy {
                   let idx = row + xp
@@ -571,15 +531,11 @@ fn nb3_apply_safe_semantic_gate(
                     fh_bridge_m.data[idx] = b'\xFF'
                   }
                 }
-                xp = xp + 1
               }
-              yp = yp + 1
             }
           }
-          fli = fli + 1
         }
       }
-      u_idx = u_idx + 1
     }
   }
   let flat_layers : Array[Nb3LayerItem] = []
@@ -593,12 +549,10 @@ fn nb3_apply_safe_semantic_gate(
       let nck_m = seg_masks.get("neck_chest").unwrap_or(empty_m)
       let low_m = seg_masks.get("lower_garment").unwrap_or(empty_m)
       let merged = cv::Mask::new(NB3_W, NB3_H)
-      let mut mq = 0
-      while mq < npix {
+      for mq in 0..npix {
         if slv_m.data[mq] != b'\x00' || top_m.data[mq] != b'\x00' || nck_m.data[mq] != b'\x00' || low_m.data[mq] != b'\x00' {
           merged.data[mq] = b'\xFF'
         }
-        mq = mq + 1
       }
       merged
     } else if u.sem == "sleeves_outer" {
@@ -606,35 +560,29 @@ fn nb3_apply_safe_semantic_gate(
       let arm_m = seg_masks.get("arms_hands").unwrap_or(empty_m)
       let acc_m = seg_masks.get("accessories").unwrap_or(empty_m)
       let merged = cv::Mask::new(NB3_W, NB3_H)
-      let mut mq = 0
-      while mq < npix {
+      for mq in 0..npix {
         if base_own.data[mq] != b'\x00' || arm_m.data[mq] != b'\x00' || acc_m.data[mq] != b'\x00' {
           merged.data[mq] = b'\xFF'
         }
-        mq = mq + 1
       }
       merged
     } else if u.sem == "arms_hands" {
       let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
       let acc_m = seg_masks.get("accessories").unwrap_or(empty_m)
       let merged = cv::Mask::new(NB3_W, NB3_H)
-      let mut mq = 0
-      while mq < npix {
+      for mq in 0..npix {
         if base_own.data[mq] != b'\x00' || acc_m.data[mq] != b'\x00' {
           merged.data[mq] = b'\xFF'
         }
-        mq = mq + 1
       }
       merged
     } else if u.sem == "front_hair" {
       let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
       let merged = cv::Mask::new(NB3_W, NB3_H)
-      let mut mq = 0
-      while mq < npix {
+      for mq in 0..npix {
         if base_own.data[mq] != b'\x00' || fh_bridge_m.data[mq] != b'\x00' {
           merged.data[mq] = b'\xFF'
         }
-        mq = mq + 1
       }
       merged
     } else {
@@ -645,22 +593,18 @@ fn nb3_apply_safe_semantic_gate(
     match reachable.get(u.id) {
       Some(rset) => {
         let pal = nb3_palette()
-        let mut pk = 0
-        while pk < pal.length() {
+        for pk in 0..pal.length() {
           let sn = pal[pk].name
           if sn != u.sem && rset.contains(sn) {
             match seg_masks.get(sn) {
               Some(sm) => {
-                let mut p = 0
-                while p < npix {
+                for p in 0..npix {
                   if sm.data[p] != b'\x00' { occ_m.data[p] = b'\xFF' }
-                  p = p + 1
                 }
               }
               None => ()
             }
           }
-          pk = pk + 1
         }
       }
       None => ()
@@ -689,8 +633,7 @@ fn nb3_apply_safe_semantic_gate(
     }
     let build_gate_soft = fn(is_bh_clump : Bool) -> (cv::Mask, FixedArray[Float]) {
       let allowed = cv::Mask::new(NB3_W, NB3_H)
-      let mut p = 0
-      while p < npix {
+      for p in 0..npix {
         let in_sil = if u.sem == "back_hair" && !is_bh_clump {
           bh_sil_fill.data[p] != b'\x00'
         } else {
@@ -728,7 +671,6 @@ fn nb3_apply_safe_semantic_gate(
             allowed.data[p] = b'\xFF'
           }
         }
-        p = p + 1
       }
       let sigma = if u.sem == "front_hair" { 0.9 } else { 1.5 }
       (allowed, cv::gaussian_blur_mask(allowed, sigma))
@@ -758,8 +700,7 @@ fn nb3_apply_safe_semantic_gate(
         let clipped = item.img.clone()
         let mut b_px = 0
         let mut a_px = 0
-        let mut p = 0
-        while p < npix {
+        for p in 0..npix {
           let sp = p * 4
           let a0 = clipped.data[sp + 3].to_int()
           if a0 > 20 { b_px = b_px + 1 }
@@ -781,20 +722,17 @@ fn nb3_apply_safe_semantic_gate(
               if a1 > 20 { a_px = a_px + 1 }
             }
           }
-          p = p + 1
         }
         if (u.sem == "front_hair" || is_bh_clump) && a_px > 400 {
           if is_bh_clump {
             let er_core = cv::erode_ellipse(cv::Mask::from_alpha_gt(clipped, 24), 9, 9)
             if er_core.count() >= 400 {
               let keep_core = cv::dilate_ellipse(er_core, 21, 21)
-              let mut q = 0
-              while q < npix {
+              for q in 0..npix {
                 if keep_core.data[q] == b'\x00' {
                   let sp = q * 4
                   clipped.data[sp] = b'\x00'; clipped.data[sp + 1] = b'\x00'; clipped.data[sp + 2] = b'\x00'; clipped.data[sp + 3] = b'\x00'
                 }
-                q = q + 1
               }
             }
           }
@@ -813,14 +751,12 @@ fn nb3_apply_safe_semantic_gate(
               if c.area >= 450 || c.area == max_a { keep_c.set(c.label, true) }
               ci = ci + 1
             }
-            let mut q = 0
-            while q < npix {
+            for q in 0..npix {
               let lbl = cc_h.labels[q]
               if lbl > 0 && !keep_c.contains(lbl) {
                 let sp = q * 4
                 clipped.data[sp] = b'\x00'; clipped.data[sp + 1] = b'\x00'; clipped.data[sp + 2] = b'\x00'; clipped.data[sp + 3] = b'\x00'
               }
-              q = q + 1
             }
           }
         }
@@ -889,12 +825,10 @@ fn nb3_optical_anchor_stack(
       while j > k {
         if flat_layers[j].visible && !flat_layers[j].name.contains("pupil_ring") {
           let jim = flat_layers[j].img
-          let mut pj = 0
-          while pj < npix {
+          for pj in 0..npix {
             let a = jim.data[pj * 4 + 3].to_int().to_double() / 255.0
             let r = ab_ir[pj].to_double()
             ab_ir[pj] = (r + a * (1.0 - r)).to_float()
-            pj = pj + 1
           }
         }
         j = j - 1
@@ -963,11 +897,9 @@ fn nb3_optical_anchor_stack(
       let dr_ds = FixedArray::make(ds_n, 0.0f)
       let dg_ds = FixedArray::make(ds_n, 0.0f)
       let db_ds = FixedArray::make(ds_n, 0.0f)
-      let mut dy = 0
-      while dy < ds_h {
+      for dy in 0..ds_h {
         let sy = dy * 4
-        let mut dx = 0
-        while dx < ds_w {
+        for dx in 0..ds_w {
           let sx = dx * 4
           let idx = sy * NB3_W + sx
           if vis_hard.data[idx] != b'\x00' {
@@ -983,9 +915,7 @@ fn nb3_optical_anchor_stack(
               db_ds[dp] = db.to_float()
             }
           }
-          dx = dx + 1
         }
-        dy = dy + 1
       }
       let w_near = cv::gaussian_blur_f32(w_ds, ds_w, ds_h, 14.0)
       let w_far = cv::gaussian_blur_f32(w_ds, ds_w, ds_h, 48.0)
@@ -995,15 +925,13 @@ fn nb3_optical_anchor_stack(
       let ng_far = cv::gaussian_blur_f32(dg_ds, ds_w, ds_h, 48.0)
       let nb_near = cv::gaussian_blur_f32(db_ds, ds_w, ds_h, 14.0)
       let nb_far = cv::gaussian_blur_f32(db_ds, ds_w, ds_h, 48.0)
-      let mut dp = 0
-      while dp < ds_n {
+      for dp in 0..ds_n {
         let wn = { let v = w_near[dp].to_double(); if v > 1.0e-4 { v } else { 1.0e-4 } }
         let wf = { let v = w_far[dp].to_double(); if v > 1.0e-4 { v } else { 1.0e-4 } }
         let mix = nb3_clamp_d(w_near[dp].to_double() / 0.08, 0.0, 1.0)
         br_ds[dp] = nb3_clamp_d(mix * (nr_near[dp].to_double() / wn) + (1.0 - mix) * (nr_far[dp].to_double() / wf), -bias_clamp, bias_clamp).to_float()
         bg_ds[dp] = nb3_clamp_d(mix * (ng_near[dp].to_double() / wn) + (1.0 - mix) * (ng_far[dp].to_double() / wf), -bias_clamp, bias_clamp).to_float()
         bb_ds[dp] = nb3_clamp_d(mix * (nb_near[dp].to_double() / wn) + (1.0 - mix) * (nb_far[dp].to_double() / wf), -bias_clamp, bias_clamp).to_float()
-        dp = dp + 1
       }
     }
 
@@ -1029,8 +957,7 @@ fn nb3_optical_anchor_stack(
     let mut y = 0
     while y < NB3_H {
       let dy = y / 4
-      let mut x = 0
-      while x < NB3_W {
+      for x in 0..NB3_W {
         let p_idx = y * NB3_W + x
         let sp = p_idx * 4
         let ak = arr.data[sp + 3].to_int()
@@ -1053,7 +980,6 @@ fn nb3_optical_anchor_stack(
           }
           lock_f[p_idx] = v_lock.to_float()
         }
-        x = x + 1
       }
       y = y + 1
     }
@@ -1062,8 +988,7 @@ fn nb3_optical_anchor_stack(
     y = 0
     while y < NB3_H {
       let dy = y / 4
-      let mut x = 0
-      while x < NB3_W {
+      for x in 0..NB3_W {
         let p_idx = y * NB3_W + x
         let sp = p_idx * 4
         let a_u8 = res.data[sp + 3].to_int()
@@ -1082,7 +1007,6 @@ fn nb3_optical_anchor_stack(
           res.data[sp + 1] = codec::clamp_u8((gh * (1.0 - wv) + orig.data[sp + 1].to_int().to_double() * wv).round().to_int())
           res.data[sp + 2] = codec::clamp_u8((bh * (1.0 - wv) + orig.data[sp + 2].to_int().to_double() * wv).round().to_int())
         }
-        x = x + 1
       }
       y = y + 1
     }
@@ -1178,13 +1102,11 @@ fn nb3_ensure_neck_chin_plug(
     let mut y = 0
     while y < NB3_H {
       let row = y * NB3_W
-      let mut x = 0
-      while x < NB3_W {
+      for x in 0..NB3_W {
         if neck_m.data[row + x] != b'\x00' && under_chin.data[row + x] != b'\x00' {
           y_hist[y] = y_hist[y] + 1
           nk_cnt = nk_cnt + 1
         }
-        x = x + 1
       }
       y = y + 1
     }
@@ -1204,13 +1126,11 @@ fn nb3_ensure_neck_chin_plug(
       y = 0
       while y < y_lim {
         let row = y * NB3_W
-        let mut x = 0
-        while x < NB3_W {
+        for x in 0..NB3_W {
           if neck_m.data[row + x] != b'\x00' && face_dil4.data[row + x] == b'\x00' {
             x_hist[x] = x_hist[x] + 1
             x_cnt = x_cnt + 1
           }
-          x = x + 1
         }
         y = y + 1
       }
@@ -1294,8 +1214,7 @@ fn nb3_ensure_neck_chin_plug(
         }
         let m_ok = xs_ok.length()
         if m_ok >= 5 {
-          let mut xi = 0
-          while xi < m_ok {
+          for xi in 0..m_ok {
             let mut wr = 0.0; let mut wg = 0.0; let mut wb = 0.0; let mut ws = 0.0
             let mut jj = if xi - 12 > 0 { xi - 12 } else { 0 }
             let j_end = if xi + 12 < m_ok - 1 { xi + 12 } else { m_ok - 1 }
@@ -1308,8 +1227,7 @@ fn nb3_ensure_neck_chin_plug(
             let cr = wr / ws; let cg = wg / ws; let cb = wb / ws
             let col_x = xs_ok[xi]
             let top_y = tops_ok[xi]
-            let mut dy = 0
-            while dy < 52 {
+            for dy in 0..52 {
               let yy = top_y - dy
               if yy >= 0 {
                 let fade = nb3_clamp_d(1.0 - (if dy > 36 { (dy - 36).to_double() / 16.0 } else { 0.0 }), 0.0, 1.0)
@@ -1322,9 +1240,7 @@ fn nb3_ensure_neck_chin_plug(
                   cur.data[sp + 3] = codec::clamp_u8((fade * 255.0).round().to_int())
                 }
               }
-              dy = dy + 1
             }
-            xi = xi + 1
           }
         }
       }
@@ -1337,12 +1253,10 @@ fn nb3_ensure_neck_chin_plug(
 
 fn nb3_over_all(layers : Array[Nb3LayerItem]) -> codec::Image {
   let canvas = codec::Image::new(NB3_W, NB3_H)
-  let mut i = 0
-  while i < layers.length() {
+  for i in 0..layers.length() {
     if layers[i].visible {
       codec::alpha_over_in_place(canvas, nb3_clean_layer(layers[i].img, 8))
     }
-    i = i + 1
   }
   canvas
 }
@@ -1350,15 +1264,13 @@ fn nb3_over_all(layers : Array[Nb3LayerItem]) -> codec::Image {
 fn nb3_flat_on_bg(im : codec::Image, bg_r : Double, bg_g : Double, bg_b : Double) -> codec::Image {
   let out = codec::Image::new(im.width, im.height)
   let n = im.width * im.height
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     let a = im.data[sp + 3].to_int().to_double() / 255.0
     out.data[sp] = codec::clamp_u8((im.data[sp].to_int().to_double() * a + bg_r * (1.0 - a)).round().to_int())
     out.data[sp + 1] = codec::clamp_u8((im.data[sp + 1].to_int().to_double() * a + bg_g * (1.0 - a)).round().to_int())
     out.data[sp + 2] = codec::clamp_u8((im.data[sp + 2].to_int().to_double() * a + bg_b * (1.0 - a)).round().to_int())
     out.data[sp + 3] = b'\xFF'
-    p = p + 1
   }
   out
 }
@@ -1370,19 +1282,15 @@ fn nb3_apply_layer_overrides(
 ) -> Int {
   let mut has_ow_back = false
   let mut applied = 0
-  let mut ui = 0
-  while ui < units.length() {
+  for ui in 0..units.length() {
     let u = units[ui]
-    let mut li = 0
-    while li < u.layers.length() {
+    for li in 0..u.layers.length() {
       let it = u.layers[li]
       if it.name == "outerwear_back" { has_ow_back = true }
       let mut picked = ""
-      let mut di = 0
-      while di < override_dirs.length() {
+      for di in 0..override_dirs.length() {
         let cand = override_dirs[di] + "/" + it.name + ".png"
         if fs_exists(world, cand) { picked = cand }
-        di = di + 1
       }
       if picked.length() > 0 {
         match nb3_load_rgba_2k(world, picked) {
@@ -1394,17 +1302,13 @@ fn nb3_apply_layer_overrides(
           Err(e) => io_eprintln(world, "  [override] failed to load " + picked + ": " + e)
         }
       }
-      li = li + 1
     }
-    ui = ui + 1
   }
   if !has_ow_back {
     let mut picked = ""
-    let mut di = 0
-    while di < override_dirs.length() {
+    for di in 0..override_dirs.length() {
       let cand = override_dirs[di] + "/outerwear_back.png"
       if fs_exists(world, cand) { picked = cand }
-      di = di + 1
     }
     if picked.length() > 0 {
       match nb3_load_rgba_2k(world, picked) {
@@ -1438,8 +1342,7 @@ fn nb3_load_or_compute_amodal_masks(
   let am_dir = out_root + "/stage0/amodal_masks"
   if fs_exists(world, am_dir) {
     let ks = topo.amodal_masks.keys()
-    let mut i = 0
-    while i < ks.length() {
+    for i in 0..ks.length() {
       let k = ks[i]
       let mp = am_dir + "/amodal_" + k + ".png"
       if fs_exists(world, mp) {
@@ -1448,17 +1351,14 @@ fn nb3_load_or_compute_amodal_masks(
             let im2 = nb3_resize_nearest_rgba(im, NB3_W, NB3_H)
             let m = cv::Mask::new(NB3_W, NB3_H)
             let npix = NB3_W * NB3_H
-            let mut p = 0
-            while p < npix {
+            for p in 0..npix {
               if im2.data[p * 4].to_int() > 127 { m.data[p] = b'\xFF' }
-              p = p + 1
             }
             topo.amodal_masks.set(k, m)
           }
           Err(_) => ()
         }
       }
-      i = i + 1
     }
   }
   topo.amodal_masks
@@ -1603,8 +1503,7 @@ fn nb3_assemble_pipeline(
                   let mut si = 0
                   while si < sides.length() {
                     let (stag, is_r) = sides[si]
-                    let mut ei = 0
-                    while ei < 6 {
+                    for ei in 0..6 {
                       match ey[ei] {
                         Some(em) => {
                           let sub = if is_r { nb3_zero_cols(em, ex, NB3_W) } else { nb3_zero_cols(em, 0, ex) }
@@ -1612,19 +1511,16 @@ fn nb3_assemble_pipeline(
                         }
                         None => ()
                       }
-                      ei = ei + 1
                     }
                     si = si + 1
                   }
                 }
                 None => {
-                  let mut ei = 0
-                  while ei < 6 {
+                  for ei in 0..6 {
                     match ey[ei] {
                       Some(em) => eye_layers.push(Nb3LayerItem::{ name: names_ey[ei], img: em, visible: true, allow_anchor: anc_ey[ei] })
                       None => ()
                     }
-                    ei = ei + 1
                   }
                 }
               }
@@ -1844,10 +1740,8 @@ fn nb3_assemble_pipeline(
           while bx + 8 <= x1 {
             let mut sx = 0.0; let mut sy = 0.0; let mut sxx = 0.0; let mut syy = 0.0; let mut sxy = 0.0
             let mut bn = 0
-            let mut dy = 0
-            while dy < 8 {
-              let mut dx = 0
-              while dx < 8 {
+            for dy in 0..8 {
+              for dx in 0..8 {
                 let sp = ((by + dy) * NB3_W + (bx + dx)) * 4
                 if orig.data[sp + 3].to_int() > 180 {
                   let r0 = orig.data[sp].to_int().to_double()
@@ -1863,9 +1757,7 @@ fn nb3_assemble_pipeline(
                   sx = sx + l0; sy = sy + l1; sxx = sxx + l0 * l0; syy = syy + l1 * l1; sxy = sxy + l0 * l1
                   bn = bn + 1
                 }
-                dx = dx + 1
               }
-              dy = dy + 1
             }
             if bn >= 32 {
               let n_d = bn.to_double()
@@ -2143,14 +2035,12 @@ pub fn run_nb3_decompose(
           match codec::read_image(world, s0 + "/depth.png") {
             Ok(dep_raw) => {
               let dep_2k = nb3_resize_nearest_rgba(dep_raw, NB3_W, NB3_H)
-              let mut dp = 0
-              while dp < npix {
+              for dp in 0..npix {
                 let sp = dp * 4
                 let lum = (0.299 * dep_2k.data[sp].to_int().to_double() +
                   0.587 * dep_2k.data[sp + 1].to_int().to_double() +
                   0.114 * dep_2k.data[sp + 2].to_int().to_double()).round().to_int()
                 depth_u8[dp] = codec::clamp_u8(lum)
-                dp = dp + 1
               }
             }
             Err(_) => ()
@@ -2159,13 +2049,11 @@ pub fn run_nb3_decompose(
         let topo = nb3_compute_amodal_topology(masks, depth_u8, orig_fg)
         nb3_prepare_wave_assets(world, out_dir, orig_2k, masks, topo)
         let ks = topo.occ_graph.keys()
-        let mut ki = 0
-        while ki < ks.length() {
+        for ki in 0..ks.length() {
           let k = ks[ki]
           let occs = topo.occ_graph.get(k).unwrap_or([])
           let apx = topo.amodal_px.get(k).unwrap_or(0)
           io_println(world, "  [amodal-topo] " + k + " occ=[" + occs.join(",") + "] amodal_px=" + apx.to_string())
-          ki = ki + 1
         }
         Ok(())
       }

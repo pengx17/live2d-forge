@@ -133,12 +133,10 @@ pub fn Image::crop(
   let dd = out.data
   let row_bytes = nw * 4
   if row_bytes > 0 {
-    let mut y = 0
-    while y < nh {
+    for y in 0..nh {
       let srow = ((cy0 + y) * self.width + cx0) * 4
       let drow = y * row_bytes
       sd.blit_to(dd, row_bytes, srow, drow)
-      y = y + 1
     }
   }
   out
@@ -169,13 +167,11 @@ pub fn Image::blit_at(
   let sx_off = x0 - dst_x
   let sd = src.data
   let dd = self.data
-  let mut y = y0
-  while y < y1 {
+  for y in y0..y1 {
     let sy = y - dst_y
     let srow = (sy * src.width + sx_off) * 4
     let drow = (y * self.width + x0) * 4
     sd.blit_to(dd, row_bytes, srow, drow)
-    y = y + 1
   }
 }
 

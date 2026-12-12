@@ -188,8 +188,7 @@ pub fn percentile_rgb_mask(img : codec::Image, m : cv::Mask, q : Double) -> (Dou
   let hb = FixedArray::make(256, 0)
   let n = img.width * img.height
   let mut cnt = 0
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     if m.data[p] != b'\x00' {
       let sp = p * 4
       let rv = img.data[sp].to_int()
@@ -200,7 +199,6 @@ pub fn percentile_rgb_mask(img : codec::Image, m : cv::Mask, q : Double) -> (Dou
       hb[bv] = hb[bv] + 1
       cnt = cnt + 1
     }
-    p = p + 1
   }
   if cnt == 0 { return (128.0, 128.0, 128.0) }
   (
@@ -268,13 +266,11 @@ fn decode_head_part_raw(
     }
     p = p + 1
   }
-  let mut ci = 0
-  while ci < cc.comps.length() {
+  for ci in 0..cc.comps.length() {
     let c = cc.comps[ci]
     if c.area <= 24 && max_a[c.label] < 40 {
       drop_lbl[c.label] = true
     }
-    ci = ci + 1
   }
   p = 0
   while p < sn {
@@ -301,14 +297,12 @@ fn load_depth_f32(world : World, path : String, w : Int, h : Int) -> Option[Fixe
   let sized = if im.width != w || im.height != h { cv::resize_bilinear_rgba(im, w, h) } else { im }
   let n = w * h
   let out = FixedArray::make(n, 0.0.to_float())
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     let g = 0.299 * sized.data[sp].to_int().to_double() +
     0.587 * sized.data[sp + 1].to_int().to_double() +
     0.114 * sized.data[sp + 2].to_int().to_double()
     out[p] = g.to_float()
-    p = p + 1
   }
   Some(out)
 }
@@ -369,13 +363,11 @@ fn load_head_part(
     }
     p = p + 1
   }
-  let mut ci = 0
-  while ci < cc.comps.length() {
+  for ci in 0..cc.comps.length() {
     let c = cc.comps[ci]
     if c.area <= 24 && max_a[c.label] < 40 {
       drop_lbl[c.label] = true
     }
-    ci = ci + 1
   }
   p = 0
   while p < sn {
@@ -387,12 +379,10 @@ fn load_head_part(
     p = p + 1
   }
   let canvas = codec::Image::new(w, h)
-  let mut y = 0
-  while y < hh_box {
+  for y in 0..hh_box {
     let dy = hy0 + y
     if dy >= 0 && dy < h {
-      let mut x = 0
-      while x < hw_box {
+      for x in 0..hw_box {
         let dx = hx0 + x
         if dx >= 0 && dx < w {
           let sp = (y * hw_box + x) * 4
@@ -402,10 +392,8 @@ fn load_head_part(
           canvas.data[dp + 2] = sub.data[sp + 2]
           canvas.data[dp + 3] = sub.data[sp + 3]
         }
-        x = x + 1
       }
     }
-    y = y + 1
   }
   if opaque_count(canvas, 15) < min_px { return None }
   if bleed { Some(clean_fringe_bleed(canvas, 6, 220)) } else { Some(canvas) }
@@ -440,20 +428,16 @@ fn load_head_depth(
     }
     None => ()
   }
-  let mut y = 0
-  while y < hh_box {
+  for y in 0..hh_box {
     let dy = hy0 + y
     if dy >= 0 && dy < h {
-      let mut x = 0
-      while x < hw_box {
+      for x in 0..hw_box {
         let dx = hx0 + x
         if dx >= 0 && dx < w {
           out[dy * w + dx] = sub_d[y * hw_box + x]
         }
-        x = x + 1
       }
     }
-    y = y + 1
   }
   Some(out)
 }
@@ -490,23 +474,19 @@ fn alpha_over_rgba_weighted(
   let h = top.height
   let n = w * h
   let out = codec::Image::new(w, h)
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     let a1 = (top.data[sp + 3].to_int().to_double() / 255.0) * w_top[p].to_double()
     let a0 = (bot.data[sp + 3].to_int().to_double() / 255.0) * w_bot[p].to_double()
     let at0 = a1 + a0 * (1.0 - a1)
     let at = if at0 < 0.0 { 0.0 } else if at0 > 1.0 { 1.0 } else { at0 }
     if at > 1.0e-4 {
-      let mut c = 0
-      while c < 3 {
+      for c in 0..3 {
         let v = (top.data[sp + c].to_int().to_double() * a1 + bot.data[sp + c].to_int().to_double() * a0 * (1.0 - a1)) / at
         out.data[sp + c] = codec::clamp_u8(v.to_int())
-        c = c + 1
       }
       out.data[sp + 3] = codec::clamp_u8((at * 255.0).to_int())
     }
-    p = p + 1
   }
   out
 }
@@ -709,13 +689,11 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
     ch.close()
     let img_to_depth_f32 = fn(im : codec::Image) -> FixedArray[Float] {
       let out = FixedArray::make(n, 0.0f)
-      let mut p = 0
-      while p < n {
+      for p in 0..n {
         let sp = p * 4
         out[p] = (0.299 * im.data[sp].to_int().to_double() +
           0.587 * im.data[sp + 1].to_int().to_double() +
           0.114 * im.data[sp + 2].to_int().to_double()).to_float()
-        p = p + 1
       }
       out
     }
@@ -745,13 +723,11 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
   set_layer(st, "objects_raw", get_layer(st, "objects").clone())
   let nw = get_layer(st, "neckwear")
   if opaque_count(nw, 4) > 20 {
-    let mut p = 0
-    while p < n {
+    for p in 0..n {
       let sp = p * 4
       if nw.data[sp + 3].to_int() < 4 {
         nw.data[sp] = b'\x00'; nw.data[sp + 1] = b'\x00'; nw.data[sp + 2] = b'\x00'; nw.data[sp + 3] = b'\x00'
       }
-      p = p + 1
     }
   }
 
@@ -828,12 +804,10 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
             let mut accept = true
             if (lname == "earwear" || lname == "eyewear") && opaque_count(get_layer(st, skey), 15) < mpx {
               let ds : Array[Double] = []
-              let mut p = 0
-              while p < n {
+              for p in 0..n {
                 if ha.data[p * 4 + 3].to_int() > 60 && st.orig.data[p * 4 + 3].to_int() > 120 {
                   ds.push(rgb_dist_at(st.orig, ha, p))
                 }
-                p = p + 1
               }
               if ds.length() < mpx || median_doubles(ds) > 42.0 {
                 accept = false
@@ -876,18 +850,14 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
                 while ci < tw_cc.comps.length() {
                   let c = tw_cc.comps[ci]
                   if c.area >= 400 && c.y1 < fy1_hw && c.cy < fcy_hw {
-                    let mut y = c.y0
-                    while y < c.y1 {
-                      let mut x = c.x0
-                      while x < c.x1 {
+                    for y in c.y0..c.y1 {
+                      for x in c.x0..c.x1 {
                         let idx = y * w + x
                         if tw_cc.labels[idx] == c.label {
                           resc.data[idx] = b'\x01'
                           rcnt = rcnt + 1
                         }
-                        x = x + 1
                       }
-                      y = y + 1
                     }
                   }
                   ci = ci + 1
@@ -897,8 +867,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
                   let hw_dst = get_layer(st, "headwear").clone()
                   let tw_dst = tw_now.clone()
                   let mut moved = 0
-                  let mut p = 0
-                  while p < n {
+                  for p in 0..n {
                     if resc_dil.data[p] != b'\x00' && tw_dst.data[p * 4 + 3].to_int() > 0 {
                       let sp = p * 4
                       if tw_dst.data[sp + 3].to_int() > hw_dst.data[sp + 3].to_int() {
@@ -910,7 +879,6 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
                       tw_dst.data[sp] = b'\x00'; tw_dst.data[sp + 1] = b'\x00'; tw_dst.data[sp + 2] = b'\x00'; tw_dst.data[sp + 3] = b'\x00'
                       moved = moved + 1
                     }
-                    p = p + 1
                   }
                   set_layer(st, "headwear", hw_dst)
                   set_layer(st, "topwear", tw_dst)
@@ -933,11 +901,9 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
             let mut m1_in = 0
             let d1s : Array[Double] = []
             let d2s : Array[Double] = []
-            let mut y = 0
-            while y < h {
+            for y in 0..h {
               let in_y = y >= hy0 && y < hy1
-              let mut x = 0
-              while x < w {
+              for x in 0..w {
                 let p = y * w + x
                 let b1 = cur_hw.data[p * 4 + 3].to_int() > 30
                 let b2 = h_hw.data[p * 4 + 3].to_int() > 30
@@ -951,9 +917,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
                   if b1 { d1s.push(rgb_dist_at(cur_hw, st.orig, p)) }
                   if b2 { d2s.push(rgb_dist_at(h_hw, st.orig, p)) }
                 }
-                x = x + 1
               }
-              y = y + 1
             }
             let hw_iou = inter.to_double() / (if uni > 0 { uni } else { 1 }).to_double()
             let in_frac = m1_in.to_double() / (if m1_tot > 0 { m1_tot } else { 1 }).to_double()
@@ -981,8 +945,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
           let mut has_hfh = false
           let mut y = 0
           while y < h {
-            let mut x = 0
-            while x < w {
+            for x in 0..w {
               let p = y * w + x
               if h_fh.data[p * 4 + 3].to_int() > 35 {
                 has_hfh = true
@@ -992,7 +955,6 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
                   bot_cnt = bot_cnt + 1
                 }
               }
-              x = x + 1
             }
             y = y + 1
           }
@@ -1002,13 +964,11 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
           let y_ex_min = if h_fh_y1 - 80 > 0 { h_fh_y1 - 80 } else { 0 }
           y = y_ex_min
           while y < h {
-            let mut x = 0
-            while x < w {
+            for x in 0..w {
               let p = y * w + x
               if cur_fh.data[p * 4 + 3].to_int() > 25 && h_fh.data[p * 4 + 3].to_int() < 25 {
                 extra_1x.data[p] = b'\x01'
               }
-              x = x + 1
             }
             y = y + 1
           }
@@ -1022,29 +982,23 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
               let mut touches = false
               let mut cy = c.y0
               while cy < c.y1 && !touches {
-                let mut cx = c.x0
-                while cx < c.x1 {
+                for cx in c.x0..c.x1 {
                   let idx = cy * w + cx
                   if ex_cc.labels[idx] == c.label && h_fh_dil.data[idx] != b'\x00' {
                     touches = true; break
                   }
-                  cx = cx + 1
                 }
                 cy = cy + 1
               }
               if touches {
-                let mut cy2 = c.y0
-                while cy2 < c.y1 {
-                  let mut cx2 = c.x0
-                  while cx2 < c.x1 {
+                for cy2 in c.y0..c.y1 {
+                  for cx2 in c.x0..c.x1 {
                     let idx = cy2 * w + cx2
                     if ex_cc.labels[idx] == c.label {
                       attached_1x.data[idx] = b'\x01'
                       att_cnt = att_cnt + 1
                     }
-                    cx2 = cx2 + 1
                   }
-                  cy2 = cy2 + 1
                 }
               }
             }
@@ -1065,11 +1019,9 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
             let y_lo_start = if hy1 - 36 > 0 { hy1 - 36 } else { 0 }
             y = y_lo_start
             while y < h {
-              let mut x = 0
-              while x < w {
+              for x in 0..w {
                 let p = y * w + x
                 if cur_fh.data[p * 4 + 3].to_int() > 20 { lower_1x.data[p] = b'\x01' }
-                x = x + 1
               }
               y = y + 1
             }
@@ -1081,26 +1033,20 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
               let mut touches = false
               let mut cy = c.y0
               while cy < c.y1 && !touches {
-                let mut cx = c.x0
-                while cx < c.x1 {
+                for cx in c.x0..c.x1 {
                   let idx = cy * w + cx
                   if lc_cc.labels[idx] == c.label && seed_dil.data[idx] != b'\x00' {
                     touches = true; break
                   }
-                  cx = cx + 1
                 }
                 cy = cy + 1
               }
               if touches {
-                let mut cy2 = c.y0
-                while cy2 < c.y1 {
-                  let mut cx2 = c.x0
-                  while cx2 < c.x1 {
+                for cy2 in c.y0..c.y1 {
+                  for cx2 in c.x0..c.x1 {
                     let idx = cy2 * w + cx2
                     if lc_cc.labels[idx] == c.label { keep_lower.data[idx] = b'\x01' }
-                    cx2 = cx2 + 1
                   }
-                  cy2 = cy2 + 1
                 }
               }
               ci = ci + 1
@@ -1112,8 +1058,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
                 let t = ((hy1 - 12).to_double() - y.to_double()) / 24.0
                 if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
               }
-              let mut x = 0
-              while x < w {
+              for x in 0..w {
                 let p = y * w + x
                 let sp = p * 4
                 let keep_it = keep_lower.data[p] != b'\x00' || y < y_lo_start
@@ -1123,15 +1068,12 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
                 let at0 = a1 + a0
                 let at = if at0 > 1.0 { 1.0 } else { at0 }
                 if at > 1.0e-4 {
-                  let mut c = 0
-                  while c < 3 {
+                  for c in 0..3 {
                     let v = (h_fh.data[sp + c].to_int().to_double() * a1 + cur_fh.data[sp + c].to_int().to_double() * a0) / at
                     out_fh.data[sp + c] = codec::clamp_u8(v.to_int())
-                    c = c + 1
                   }
                   out_fh.data[sp + 3] = codec::clamp_u8((at * 255.0).to_int())
                 }
-                x = x + 1
               }
               y = y + 1
             }
@@ -1142,10 +1084,8 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
           if hy0 > 0 {
             y = 0
             while y < hy0 && !has_top {
-              let mut x = 0
-              while x < w {
+              for x in 0..w {
                 if top_1x.data[(y * w + x) * 4 + 3].to_int() > 20 { has_top = true; break }
-                x = x + 1
               }
               y = y + 1
             }
@@ -1185,8 +1125,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
             let l2s : Array[Double] = []
             let a2s : Array[Double] = []
             let b2s : Array[Double] = []
-            let mut y = 0
-            while y < h {
+            for y in 0..h {
               let wy_t = if hy0 > 0 {
                 let t = (y - hy0).to_double() / 14.0
                 if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
@@ -1195,8 +1134,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
                 let t = (hy1 - 1 - y).to_double() / 48.0
                 if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
               }
-              let mut x = 0
-              while x < w {
+              for x in 0..w {
                 let wx1 = {
                   let t = (x - hx0).to_double() / 36.0
                   if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
@@ -1217,9 +1155,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
                   l1s.push(ll1); a1s.push(la1); b1s.push(lb1)
                   l2s.push(ll2); a2s.push(la2); b2s.push(lb2)
                 }
-                x = x + 1
               }
-              y = y + 1
             }
             let mut dl = 0.0
             let mut da = 0.0
@@ -1241,8 +1177,7 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
               get_layer(st, "earwear"),
               get_layer(st, "topwear"),
             ], 30)
-            let mut p = 0
-            while p < n {
+            for p in 0..n {
               let sp = p * 4
               let wi = w_in[p].to_double()
               let not_hw = cur_hw.data[sp + 3].to_int() < 35
@@ -1268,7 +1203,6 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
               if wi > 0.60 && ha > 180 && st.orig.data[sp + 3].to_int() > 180 && fg_head_m.data[p] == b'\x00' {
                 st.dual_scale_bh_vis.data[p] = b'\x01'
               }
-              p = p + 1
             }
             set_layer(st, "back_hair", cur_bh)
             st.dual_scale_upgraded.push("back_hair_head")
@@ -1281,10 +1215,8 @@ pub fn stage1_load_dualscale(world : World, st : BuildState) -> Result[Unit, Str
   }
 
   let sp_keys = ["chest_bow_ribbon", "waist_bow_ribbon", "hair_tassel_pendant", "arm_L", "arm_R", "coat_back", "coat_front"]
-  let mut si = 0
-  while si < sp_keys.length() {
+  for si in 0..sp_keys.length() {
     set_layer(st, sp_keys[si], codec::Image::new(w, h))
-    si = si + 1
   }
   match st.cfg.studio_parts_dir {
     Some(spdir) => {
@@ -1383,15 +1315,13 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
   let f_ys_list : Array[Double] = []
   let mut y = 0
   while y < h {
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let p = y * w + x
       if fm20.data[p] != b'\x00' {
         fx_sum = fx_sum + x.to_double()
         fx_cnt = fx_cnt + 1
         f_ys_list.push(y.to_double())
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -1407,13 +1337,11 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
   let mut iy_cnt = 0
   y = 0
   while y < h {
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if irides.data[(y * w + x) * 4 + 3].to_int() > 20 {
         iy_sum = iy_sum + y.to_double()
         iy_cnt = iy_cnt + 1
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -1470,43 +1398,33 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
       let ewc_cc = cv::connected_components(ew_ch)
       let erase_fh = cv::Mask::new(w, h)
       let mut any_er = false
-      let mut ci = 0
-      while ci < ewc_cc.comps.length() {
+      for ci in 0..ewc_cc.comps.length() {
         let c = ewc_cc.comps[ci]
         if c.area >= 40 {
           let mut ov_cnt = 0
           let mut hole_cnt = 0
-          let mut cy = c.y0
-          while cy < c.y1 {
-            let mut cx = c.x0
-            while cx < c.x1 {
+          for cy in c.y0..c.y1 {
+            for cx in c.x0..c.x1 {
               let idx = cy * w + cx
               if ewc_cc.labels[idx] == c.label {
                 let fa = fh_cur.data[idx * 4 + 3].to_int()
                 if fa > 15 { ov_cnt = ov_cnt + 1 }
                 if fa < 140 { hole_cnt = hole_cnt + 1 }
               }
-              cx = cx + 1
             }
-            cy = cy + 1
           }
           if ov_cnt > (c.area.to_double() * 0.15).to_int() && hole_cnt > (c.area.to_double() * 0.12).to_int() {
-            let mut cy2 = c.y0
-            while cy2 < c.y1 {
-              let mut cx2 = c.x0
-              while cx2 < c.x1 {
+            for cy2 in c.y0..c.y1 {
+              for cx2 in c.x0..c.x1 {
                 let idx = cy2 * w + cx2
                 if ewc_cc.labels[idx] == c.label && st.ew_solid_mask.data[idx] != b'\x00' {
                   erase_fh.data[idx] = b'\x01'
                   any_er = true
                 }
-                cx2 = cx2 + 1
               }
-              cy2 = cy2 + 1
             }
           }
         }
-        ci = ci + 1
       }
       if any_er {
         st.ew_erased_from_fh = erase_fh.clone()
@@ -1541,10 +1459,8 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
           Some(ed) => {
             if ear_sol.count() >= 80 {
               let vals : Array[Double] = []
-              let mut p = 0
-              while p < n {
+              for p in 0..n {
                 if ear_sol.data[p] != b'\x00' { vals.push(ed[p].to_double()) }
-                p = p + 1
               }
               plane_d = median_doubles(vals)
               has_plane = true
@@ -1557,10 +1473,8 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
             Some(fd) => {
               if face_sol.count() >= 200 {
                 let vals : Array[Double] = []
-                let mut p = 0
-                while p < n {
+                for p in 0..n {
                   if face_sol.data[p] != b'\x00' { vals.push(fd[p].to_double()) }
-                  p = p + 1
                 }
                 plane_d = median_doubles(vals)
                 has_plane = true
@@ -1598,10 +1512,8 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
               let mut hw_ov = 0
               let mut tw_ov = 0
               let mut fh_beats = 0
-              let mut cy = c.y0
-              while cy < c.y1 {
-                let mut cx = c.x0
-                while cx < c.x1 {
+              for cy in c.y0..c.y1 {
+                for cx in c.x0..c.x1 {
                   let idx = cy * w + cx
                   if dc_cc.labels[idx] == c.label {
                     if face.data[idx * 4 + 3].to_int() > 40 { fc_ov = fc_ov + 1 }
@@ -1613,26 +1525,20 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
                       }
                     }
                   }
-                  cx = cx + 1
                 }
-                cy = cy + 1
               }
               let ok_fc = fc_ov.to_double() / c.area.to_double() < 0.25
               let ok_hw = hw_ov.to_double() / c.area.to_double() < 0.25
               let ok_tw = tw_ov < 40 || (fh_beats.to_double() / tw_ov.to_double() < 0.45)
               if ok_fc && ok_hw && ok_tw {
-                let mut cy2 = c.y0
-                while cy2 < c.y1 {
-                  let mut cx2 = c.x0
-                  while cx2 < c.x1 {
+                for cy2 in c.y0..c.y1 {
+                  for cx2 in c.x0..c.x1 {
                     let idx = cy2 * w + cx2
                     if dc_cc.labels[idx] == c.label {
                       deep_keep.data[idx] = b'\x01'
                       dk_cnt = dk_cnt + 1
                     }
-                    cx2 = cx2 + 1
                   }
-                  cy2 = cy2 + 1
                 }
               }
             }
@@ -1666,11 +1572,9 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
                 let da = bh_dst.data[sp + 3].to_int().to_double() / 255.0
                 let oa = ta + da * (1.0 - ta)
                 if oa > 1.0e-4 {
-                  let mut c = 0
-                  while c < 3 {
+                  for c in 0..3 {
                     let v = (fh_cur.data[sp + c].to_int().to_double() * ta + bh_dst.data[sp + c].to_int().to_double() * da * (1.0 - ta)) / oa
                     bh_dst.data[sp + c] = codec::clamp_u8(v.to_int())
-                    c = c + 1
                   }
                   bh_dst.data[sp + 3] = codec::clamp_u8((oa * 255.0).to_int())
                 }
@@ -1728,13 +1632,11 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
   let hw_cur = get_layer(st, "headwear")
   if !hw_single && opaque_count(hw_cur, 20) >= 50 {
     let hw_cc = cv::connected_components(cv::Mask::from_alpha_gt(hw_cur, 12))
-    let mut ci = 0
-    while ci < hw_cc.comps.length() {
+    for ci in 0..hw_cc.comps.length() {
       let c = hw_cc.comps[ci]
       if c.area >= 120 && c.x0.to_double() < st.face_cx - 12.0 && c.x1.to_double() > st.face_cx + 12.0 {
         hw_single = true; break
       }
-      ci = ci + 1
     }
   }
   if hw_single {
@@ -1774,8 +1676,7 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
   set_layer(st, "brow_R", refine_brow_clean(get_layer(st, "brow_R"), face))
 
   let lash_pair = [get_layer(st, "lash_L"), get_layer(st, "lash_R")]
-  let mut li = 0
-  while li < 2 {
+  for li in 0..2 {
     let lm = cv::Mask::from_alpha_gt(lash_pair[li], 20)
     if lm.count() > 20 {
       match lm.bbox() {
@@ -1783,35 +1684,28 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
         None => ()
       }
     }
-    li = li + 1
   }
   let scl_m = union_alpha([get_layer(st, "white_L"), get_layer(st, "white_R")], 20)
   let ulash_m = union_alpha([lu_l, lu_r], 60)
   let face_soft = soften_face_eye_ghosts(face, st.eye_boxes, Some(scl_m), Some(ulash_m))
   let es_list = [es_ul, es_ur, es_dl, es_dr]
-  let mut ei = 0
-  while ei < 4 {
+  for ei in 0..4 {
     let es = es_list[ei]
     if opaque_count(es, 6) > 8 {
-      let mut p = 0
-      while p < n {
+      for p in 0..n {
         let sp = p * 4
         let ea = es.data[sp + 3].to_int().to_double() / 255.0
         if ea > 0.001 {
           let fa = face_soft.data[sp + 3].to_int().to_double() / 255.0
-          let mut c = 0
-          while c < 3 {
+          for c in 0..3 {
             let v = es.data[sp + c].to_int().to_double() * ea + face_soft.data[sp + c].to_int().to_double() * (1.0 - ea)
             face_soft.data[sp + c] = codec::clamp_u8(v.to_int())
-            c = c + 1
           }
           let ma = if fa > ea { fa } else { ea }
           face_soft.data[sp + 3] = codec::clamp_u8((ma * 255.0).to_int())
         }
-        p = p + 1
       }
     }
-    ei = ei + 1
   }
   set_layer(st, "face", face_soft)
 
@@ -1844,8 +1738,7 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
   }
 
   let under_keys = ["legwear", "footwear"]
-  let mut ui = 0
-  while ui < 2 {
+  for ui in 0..2 {
     let under = get_layer(st, under_keys[ui])
     if opaque_count(under, 15) > 200 {
       let mut rb = get_layer(st, "real_bottom")
@@ -1854,26 +1747,21 @@ pub fn stage2_split_anatomy(st : BuildState) -> Unit {
         rb = resolve_overlap_by_orig(rb, under, orig, 14.0, -2, None, Some(hand_occ_leg), true)
       }
       let merged = codec::Image::new(w, h)
-      let mut p = 0
-      while p < n {
+      for p in 0..n {
         let sp = p * 4
         let sa = rb.data[sp + 3].to_int().to_double() / 255.0
         let da = under.data[sp + 3].to_int().to_double() / 255.0
         let oa = sa + da * (1.0 - sa)
         if oa > 1.0e-4 {
-          let mut c = 0
-          while c < 3 {
+          for c in 0..3 {
             let v = (rb.data[sp + c].to_int().to_double() * sa + under.data[sp + c].to_int().to_double() * da * (1.0 - sa)) / oa
             merged.data[sp + c] = codec::clamp_u8(v.to_int())
-            c = c + 1
           }
           merged.data[sp + 3] = codec::clamp_u8((oa * 255.0).to_int())
         }
-        p = p + 1
       }
       set_layer(st, "real_bottom", clean_fringe_bleed(merged, 6, 220))
     }
-    ui = ui + 1
   }
 }
 
@@ -1914,12 +1802,10 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
   let body_b = FixedArray::make(n, 0.0.to_float())
   let body_a = FixedArray::make(n, 0.0.to_float())
   let bkeys = ["bottomwear", "topwear", "handwear"]
-  let mut bi = 0
-  while bi < 3 {
+  for bi in 0..3 {
     let ba = get_layer(st, bkeys[bi])
     if opaque_count(ba, 15) >= 100 {
-      let mut p = 0
-      while p < n {
+      for p in 0..n {
         let sp = p * 4
         let sa = ba.data[sp + 3].to_int().to_double() / 255.0
         if sa > 1.0e-4 {
@@ -1932,10 +1818,8 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
             body_a[p] = oa.to_float()
           }
         }
-        p = p + 1
       }
     }
-    bi = bi + 1
   }
 
   let ov_tw = cv::Mask::new(w, h)
@@ -1944,8 +1828,7 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
   let mut cnt_fc = 0
   let mut y = zy0
   while y < zy1 {
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let p = y * w + x
       let sp = p * 4
       let bha = bh.data[sp + 3].to_int()
@@ -1956,7 +1839,6 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
         if bha > 100 && bda > 100 && fca < 40 { ov_tw.data[p] = b'\x01'; cnt_tw = cnt_tw + 1 }
         if bha > 45 && fca > 100 { ov_fc.data[p] = b'\x01'; cnt_fc = cnt_fc + 1 }
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -2022,12 +1904,10 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
     let mut min_hd = 0.0
     if hair_refs.length() > 0 {
       min_hd = 1.0e9
-      let mut ri = 0
-      while ri < hair_refs.length() {
+      for ri in 0..hair_refs.length() {
         let (rr, rg, rb) = hair_refs[ri]
         let d = rgb_dist_ref(orig, p, rr, rg, rb)
         if d < min_hd { min_hd = d }
-        ri = ri + 1
       }
     }
     let hok = min_hd <= 95.0
@@ -2061,10 +1941,8 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
     let mut is_fc = false
     let db_vals : Array[Double] = []
     let dt_vals : Array[Double] = []
-    let mut cy = c.y0
-    while cy < c.y1 {
-      let mut cx = c.x0
-      while cx < c.x1 {
+    for cy in c.y0..c.y1 {
+      for cx in c.x0..c.x1 {
         let idx = cy * w + cx
         if bp_cc.labels[idx] == c.label {
           comp_m.data[idx] = b'\x01'
@@ -2072,9 +1950,7 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
           db_vals.push(dbh[idx].to_double())
           dt_vals.push(dtw[idx].to_double())
         }
-        cx = cx + 1
       }
-      cy = cy + 1
     }
     let min_area = if is_fc { 70 } else { 450 }
     if c.area >= min_area {
@@ -2082,13 +1958,11 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
       let mut ref_ok = true
       if hair_refs.length() > 0 {
         let mut min_rd = 1.0e9
-        let mut ri = 0
-        while ri < hair_refs.length() {
+        for ri in 0..hair_refs.length() {
           let (rr, rg, rb) = hair_refs[ri]
           let dr = cmr - rr; let dg = cmg - rg; let db = cmb - rb
           let d = (dr * dr + dg * dg + db * db).sqrt()
           if d < min_rd { min_rd = d }
-          ri = ri + 1
         }
         let med_dbh = median_doubles(db_vals)
         let med_dtw = median_doubles(dt_vals)
@@ -2151,14 +2025,12 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
           let mut sy = by0
           let sy_end = if by0 + 6 < h { by0 + 6 } else { h }
           while sy < sy_end {
-            let mut sx = 0
-            while sx < w {
+            for sx in 0..w {
               if lock_core.data[sy * w + sx] != b'\x00' {
                 active[sx] = true
                 if sx < x_lo { x_lo = sx }
                 if sx > x_hi { x_hi = sx }
               }
-              sx = sx + 1
             }
             sy = sy + 1
           }
@@ -2169,8 +2041,7 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
           while y_cur >= y_up0 {
             let next_act = FixedArray::make(w, false)
             let mut any_row = false
-            let mut x = lx0
-            while x < lx1 {
+            for x in lx0..lx1 {
               let mut near_act = false
               let mut dx = -3
               while dx <= 3 {
@@ -2192,7 +2063,6 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
                   }
                 }
               }
-              x = x + 1
             }
             if any_row {
               active = next_act
@@ -2241,16 +2111,12 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
               let t = top_reached + fh_fade.to_int() + 1
               if t < by0 { t } else { by0 }
             }
-            let mut yf = top_reached
-            while yf < y_end_f {
+            for yf in top_reached..y_end_f {
               let r0 = smoothstep_d(0.0, fh_fade, (yf - top_reached).to_double())
-              let mut xf = 0
-              while xf < w {
+              for xf in 0..w {
                 let idx = yf * w + xf
                 wk[idx] = (wk[idx].to_double() * r0).to_float()
-                xf = xf + 1
               }
-              yf = yf + 1
             }
           }
           p = 0
@@ -2275,14 +2141,12 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
     let mut adj_cnt = 0
     y = 0
     while y < h && y <= y_adj_max {
-      let mut x = 0
-      while x < w {
+      for x in 0..w {
         let idx = y * w + x
         if bh_win_tw.data[idx] != b'\x00' && promo_near.data[idx] != b'\x00' && promo_w[idx].to_double() < 0.20 {
           adj_raw.data[idx] = b'\x01'
           adj_cnt = adj_cnt + 1
         }
-        x = x + 1
       }
       y = y + 1
     }
@@ -2293,15 +2157,11 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
         let c = aw_cc.comps[ci]
         if c.area >= 20 {
           let comp_a = cv::Mask::new(w, h)
-          let mut cy = c.y0
-          while cy < c.y1 {
-            let mut cx = c.x0
-            while cx < c.x1 {
+          for cy in c.y0..c.y1 {
+            for cx in c.x0..c.x1 {
               let idx = cy * w + cx
               if aw_cc.labels[idx] == c.label { comp_a.data[idx] = b'\x01' }
-              cx = cx + 1
             }
-            cy = cy + 1
           }
           let c_dil = cv::dilate_ellipse(comp_a, 5, 5)
           let c_loc = cv::Mask::new(w, h)
@@ -2328,10 +2188,8 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
           let mut sy = ay0
           let sy_e = if ay0 + 6 < h { ay0 + 6 } else { h }
           while sy < sy_e {
-            let mut sx = 0
-            while sx < w {
+            for sx in 0..w {
               if c_loc.data[sy * w + sx] != b'\x00' { act[sx] = true }
-              sx = sx + 1
             }
             sy = sy + 1
           }
@@ -2340,8 +2198,7 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
           while yc >= y_a_top {
             let next_a = FixedArray::make(w, false)
             let mut any_r = false
-            let mut x = ax0
-            while x < ax1 {
+            for x in ax0..ax1 {
               let mut near_a = false
               let mut dx = -3
               while dx <= 3 {
@@ -2358,7 +2215,6 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
                   any_r = true
                 }
               }
-              x = x + 1
             }
             if any_r { act = next_a; gr = 0 } else { gr = gr + 1; if gr >= 5 { break } }
             yc = yc - 1
@@ -2391,14 +2247,12 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
     let y_p_min = chin_y - (face_h.to_double() * 0.05).to_int()
     let erase_bh = cv::Mask::new(w, h)
     let mut any_ebh = false
-    let mut side = 0
-    while side < 2 {
+    for side in 0..2 {
       let mut ps_cnt = 0
       let mut vis_long = 0
       y = 0
       while y < h {
-        let mut x = 0
-        while x < w {
+        for x in 0..w {
           let in_side = if side == 0 { x < face_cx_p } else { x >= face_cx_p }
           if in_side {
             let idx = y * w + x
@@ -2407,15 +2261,13 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
               vis_long = vis_long + 1
             }
           }
-          x = x + 1
         }
         y = y + 1
       }
       if ps_cnt >= 80 && vis_long < 600 {
         y = if y_p_min > 0 { y_p_min } else { 0 }
         while y < h {
-          let mut x = 0
-          while x < w {
+          for x in 0..w {
             let in_side = if side == 0 { x < face_cx_p } else { x >= face_cx_p }
             if in_side {
               let idx = y * w + x
@@ -2424,12 +2276,10 @@ fn promote_fg_hair_from_back(st : BuildState) -> Unit {
                 any_ebh = true
               }
             }
-            x = x + 1
           }
           y = y + 1
         }
       }
-      side = side + 1
     }
     if any_ebh {
       let er_w = cv::gaussian_blur_f32(mask_to_f32(cv::dilate_ellipse(erase_bh, 15, 15)), w, h, 2.0)
@@ -2535,10 +2385,8 @@ fn clean_back_collar_and_chest_seam(st : BuildState) -> Unit {
       let mut x = 0
       while x < w {
         let mut yb = -1
-        let mut y = 0
-        while y < h {
+        for y in 0..h {
           if bc_m.data[y * w + x] != b'\x00' { yb = y }
-          y = y + 1
         }
         if yb >= 0 {
           if x < bx0 { bx0 = x }
@@ -2566,13 +2414,11 @@ fn clean_back_collar_and_chest_seam(st : BuildState) -> Unit {
         while x < w {
           if y_bot_by_x[x] < 0 {
             let mut has_ew_col = false
-            let mut y = 0
-            while y < h {
+            for y in 0..h {
               let idx = y * w + x
               if ew.data[idx * 4 + 3].to_int() > 25 && neck.data[idx * 4 + 3].to_int() > 120 && top_owns.data[idx] == b'\x00' && tw.data[idx * 4 + 3].to_int() > 100 && is_cloth_tw.data[idx] != b'\x00' {
                 has_ew_col = true; break
               }
-              y = y + 1
             }
             if has_ew_col {
               let mut best_dx = 999
@@ -2644,11 +2490,9 @@ fn clean_back_collar_and_chest_seam(st : BuildState) -> Unit {
         let mut ccnt = 0
         let mut y = if y_c0 > 0 { y_c0 } else { 0 }
         while y <= y_c1 && y < h {
-          let mut x = 0
-          while x < w {
+          for x in 0..w {
             let idx = y * w + x
             if face.data[idx * 4 + 3].to_int() > 200 { chin_m.data[idx] = b'\x01'; ccnt = ccnt + 1 }
-            x = x + 1
           }
           y = y + 1
         }

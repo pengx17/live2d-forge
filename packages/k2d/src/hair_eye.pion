@@ -26,8 +26,7 @@ fn gauss_1d(vals : Array[Double], ksize : Int) -> Array[Double] {
     j = j + 1
   }
   let out : Array[Double] = Array::make(n, 0.0)
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     let mut acc = 0.0
     let mut d = -rad
     while d <= rad {
@@ -38,7 +37,6 @@ fn gauss_1d(vals : Array[Double], ksize : Int) -> Array[Double] {
       d = d + 1
     }
     out[i] = acc / wsum
-    i = i + 1
   }
   out
 }
@@ -57,8 +55,7 @@ fn gauss_1d_sigma(vals : Array[Double], sigma : Double) -> Array[Double] {
     j = j + 1
   }
   let out : Array[Double] = Array::make(n, 0.0)
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     let mut acc = 0.0
     let mut d = -rad
     while d <= rad {
@@ -69,7 +66,6 @@ fn gauss_1d_sigma(vals : Array[Double], sigma : Double) -> Array[Double] {
       d = d + 1
     }
     out[i] = acc / wsum
-    i = i + 1
   }
   out
 }
@@ -80,8 +76,7 @@ fn interp_linear(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> 
   let out : Array[Double] = Array::make(n, 0.0)
   if m == 0 { return out }
   let mut j = 0
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     let x = xs[i]
     if x <= xp[0] {
       out[i] = yp[0]
@@ -93,7 +88,6 @@ fn interp_linear(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> 
       let t = if span > 1.0e-9 { (x - xp[j]) / span } else { 0.0 }
       out[i] = yp[j] * (1.0 - t) + yp[j + 1] * t
     }
-    i = i + 1
   }
   out
 }
@@ -121,13 +115,11 @@ fn upright_transform(layers : Map[String, codec::Image], nb3 : Bool) -> (Double,
   let mut y = if fy1 - 3 < 0 { 0 } else { fy1 - 3 }
   while y <= fy1 {
     let row = y * face.width
-    let mut x = 0
-    while x < face.width {
+    for x in 0..face.width {
       if fa.data[row + x] != b'\x00' {
         chin_sx = chin_sx + x.to_double()
         chin_cnt = chin_cnt + 1
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -149,8 +141,7 @@ fn upright_transform(layers : Map[String, codec::Image], nb3 : Bool) -> (Double,
   }
   let up_deg = -rest_roll
   if up_deg.abs() >= 1.0e-4 {
-    let mut iter = 0
-    while iter < 3 {
+    for iter in 0..3 {
       let f_up = cv::rotate_premul(face, px, py, up_deg)
       let fua = cv::Mask::from_alpha_gt(f_up, 24)
       match fua.bbox() {
@@ -162,10 +153,8 @@ fn upright_transform(layers : Map[String, codec::Image], nb3 : Bool) -> (Double,
           let mut ry = if uy1 - 3 < 0 { 0 } else { uy1 - 3 }
           while ry <= uy1 {
             let row = ry * f_up.width
-            let mut x = 0
-            while x < f_up.width {
+            for x in 0..f_up.width {
               if fua.data[row + x] != b'\x00' { sx = sx + x.to_double(); cnt = cnt + 1 }
-              x = x + 1
             }
             ry = ry + 1
           }
@@ -180,7 +169,6 @@ fn upright_transform(layers : Map[String, codec::Image], nb3 : Bool) -> (Double,
         }
         None => break
       }
-      iter = iter + 1
     }
   }
   (px, py, rest_roll, up_deg)
@@ -190,19 +178,15 @@ pub fn mask_centroid(m : cv::Mask) -> (Double, Double) {
   let mut sx = 0.0
   let mut sy = 0.0
   let mut cnt = 0
-  let mut y = 0
-  while y < m.height {
+  for y in 0..m.height {
     let row = y * m.width
-    let mut x = 0
-    while x < m.width {
+    for x in 0..m.width {
       if m.data[row + x] != b'\x00' {
         sx = sx + x.to_double()
         sy = sy + y.to_double()
         cnt = cnt + 1
       }
-      x = x + 1
     }
-    y = y + 1
   }
   if cnt == 0 {
     (m.width.to_double() * 0.5, m.height.to_double() * 0.5)
@@ -264,13 +248,11 @@ fn dijkstra_vertical_seam(
   }
 
   let b_scale = { let v = b.to_double() * 0.65; if v > 1.0 { v } else { 1.0 } }
-  let mut r = 1
-  while r < hs {
+  for r in 1..hs {
     let gx = g_ds[r]
     let x_lo = { let v = (gx - b.to_double()).to_int(); if v < 1 { 1 } else { v } }
     let x_hi = { let v = (gx + b.to_double()).to_int() + 1; if v > ws - 1 { ws - 1 } else { v } }
-    let mut cx = x_lo
-    while cx < x_hi {
+    for cx in x_lo..x_hi {
       let mut best_v = 1.0e9
       let mut best_px = cx
       let mut dx = -2
@@ -285,9 +267,7 @@ fn dijkstra_vertical_seam(
       let diff = cx.to_double() - gx
       dp[r * ws + cx] = best_v + cost[r * ws + cx] + 0.010 * diff * diff / b_scale
       prev[r * ws + cx] = best_px
-      cx = cx + 1
     }
-    r = r + 1
   }
 
   let g_end = g_ds[hs - 1].round().to_int()
@@ -296,11 +276,9 @@ fn dijkstra_vertical_seam(
   let mut x_cur = if g_end < 0 { 0 } else if g_end >= ws { ws - 1 } else { g_end }
   if s1 > s0 {
     let mut best_v = 1.0e10
-    let mut sx = s0
-    while sx < s1 {
+    for sx in s0..s1 {
       let v = dp[(hs - 1) * ws + sx]
       if v < best_v { best_v = v; x_cur = sx }
-      sx = sx + 1
     }
   }
   let xs : Array[Double] = Array::make(hs, 0.0)
@@ -341,14 +319,12 @@ fn row_span_guides(
     let mut x0 = a.width
     let mut x1 = -1
     let mut cnt = 0
-    let mut x = 0
-    while x < a.width {
+    for x in 0..a.width {
       if a.data[row + x] != b'\x00' {
         cnt = cnt + 1
         if x < x0 { x0 = x }
         if x > x1 { x1 = x }
       }
-      x = x + 1
     }
     if cnt >= 2 {
       valid_idx.push(i.to_double())
@@ -364,17 +340,13 @@ fn row_span_guides(
   let left = gauss_1d(interp_linear(all_idx, valid_idx, valid_l), k_sm)
   let right = gauss_1d(interp_linear(all_idx, valid_idx, valid_r), k_sm)
   let guides : Array[Array[Double]] = []
-  let mut k = 1
-  while k < n_clumps {
+  for k in 1..n_clumps {
     let t = k.to_double() / n_clumps.to_double()
     let g : Array[Double] = Array::make(span, 0.0)
-    let mut r = 0
-    while r < span {
+    for r in 0..span {
       g[r] = left[r] + t * (right[r] - left[r])
-      r = r + 1
     }
     guides.push(g)
-    k = k + 1
   }
   (guides, left, right)
 }
@@ -423,26 +395,20 @@ pub fn split_hair_lobe(
     let (mcx, _) = mask_centroid(a)
     let lobe_side = if mcx < hx { -1.0 } else { 1.0 }
     let outer = cv::Mask::new(w, h)
-    let mut y = 0
-    while y < h {
+    for y in 0..h {
       let row = y * w
-      let mut x = 0
-      while x < w {
+      for x in 0..w {
         if a.data[row + x] != b'\x00' && (y >= chin_y || ((x.to_double() - hx) * lobe_side) > 0.95 * r0) {
           outer.data[row + x] = b'\x01'
         }
-        x = x + 1
       }
-      y = y + 1
     }
-    let mut ci = 0
-    while ci < clip_anchors.length() {
+    for ci in 0..clip_anchors.length() {
       let (cx_a, cy_a) = clip_anchors[ci]
       if (cx_a - hx) * lobe_side > 0.8 * r0 {
         tie_opt = Some((round1(cx_a), round1(cy_a)))
         break
       }
-      ci = ci + 1
     }
     if tie_opt.is_none() && outer.count() > 200 {
       match outer.bbox() {
@@ -454,14 +420,12 @@ pub fn split_hair_lobe(
           let mut yy = oy0
           while yy <= y_lim && yy < h {
             let row = yy * w
-            let mut xx = 0
-            while xx < w {
+            for xx in 0..w {
               if outer.data[row + xx] != b'\x00' {
                 sx = sx + xx.to_double()
                 sy = sy + yy.to_double()
                 cnt = cnt + 1
               }
-              xx = xx + 1
             }
             yy = yy + 1
           }
@@ -512,14 +476,12 @@ pub fn split_hair_lobe(
       left_arr = gauss_1d(eff_l, k_sm)
       right_arr = gauss_1d(eff_r, k_sm)
       guides = []
-      let mut k = 1
-      while k < n_clumps {
+      for k in 1..n_clumps {
         let t = k.to_double() / n_clumps.to_double()
         let g : Array[Double] = Array::make(span, 0.0)
         r = 0
         while r < span { g[r] = left_arr[r] + t * (right_arr[r] - left_arr[r]); r = r + 1 }
         guides.push(g)
-        k = k + 1
       }
     }
   }
@@ -566,8 +528,7 @@ pub fn split_hair_lobe(
     let y = y0 + r
     let row = y * w
     let lrow = r * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if a_work.data[row + x] != b'\x00' {
         let mut cid = 0
         let xf = x.to_double()
@@ -578,14 +539,12 @@ pub fn split_hair_lobe(
         if y > c_ymax[cid] { c_ymax[cid] = y }
         c_sx[cid] = c_sx[cid] + xf
       }
-      x = x + 1
     }
     r = r + 1
   }
 
   let out : Array[HairStrandSpec] = []
-  let mut cid = 0
-  while cid < n_clumps {
+  for cid in 0..n_clumps {
     if c_cnt[cid] >= 120 {
       let ymin = c_ymin[cid].to_double()
       let ymax = c_ymax[cid].to_double()
@@ -605,13 +564,11 @@ pub fn split_hair_lobe(
         let is_top = ryf <= top_lim
         let is_bot = ryf >= bot_lim
         if is_top || is_bot {
-          let mut x = 0
-          while x < w {
+          for x in 0..w {
             if labels[lrow + x] == cid {
               if is_top { tsx = tsx + x.to_double(); tsy = tsy + ryf; tcnt = tcnt + 1 }
               if is_bot { bsx = bsx + x.to_double(); bsy = bsy + ryf; bcnt = bcnt + 1 }
             }
-            x = x + 1
           }
         }
         ry = ry + 1
@@ -636,7 +593,6 @@ pub fn split_hair_lobe(
         is_twintail: is_twintail,
       })
     }
-    cid = cid + 1
   }
   (out, is_twintail)
 }
@@ -687,14 +643,12 @@ pub fn extract_original_eye(
     let mut mn = h
     let mut mx = -1
     let mut cnt = 0
-    let mut y = y0
-    while y < y1 {
+    for y in y0..y1 {
       if ea.data[y * w + x] != b'\x00' {
         cnt = cnt + 1
         if y < mn { mn = y }
         if y > mx { mx = y }
       }
-      y = y + 1
     }
     if cnt >= 2 {
       u_arr.push(mn.to_double())
@@ -710,14 +664,10 @@ pub fn extract_original_eye(
 
   let crop_o = orig_up.crop(x0, y0, x1, y1)
   let crop_a = cv::Mask::new(cw, ch)
-  let mut cy = 0
-  while cy < ch {
-    let mut cx = 0
-    while cx < cw {
+  for cy in 0..ch {
+    for cx in 0..cw {
       if ea.data[(y0 + cy) * w + (x0 + cx)] != b'\x00' { crop_a.data[cy * cw + cx] = b'\x01' }
-      cx = cx + 1
     }
-    cy = cy + 1
   }
   let ca_in = cv::erode_rect(crop_a, 3, 3)
 
@@ -729,16 +679,12 @@ pub fn extract_original_eye(
   match iris_psd {
     Some(ip) => {
       let im = cv::Mask::new(cw, ch)
-      let mut y = 0
-      while y < ch {
-        let mut cx = 0
-        while cx < cw {
+      for y in 0..ch {
+        for cx in 0..cw {
           if crop_a.data[y * cw + cx] != b'\x00' && ip.data[((y0 + y) * w + (x0 + cx)) * 4 + 3].to_int() > 40 {
             im.data[y * cw + cx] = b'\x01'
           }
-          cx = cx + 1
         }
-        y = y + 1
       }
       if im.count() > 80 {
         match im.bbox() {
@@ -759,10 +705,8 @@ pub fn extract_original_eye(
   }
   if !used_psd_iris {
     let cand = cv::Mask::new(cw, ch)
-    let mut y = 0
-    while y < ch {
-      let mut cx = 0
-      while cx < cw {
+    for y in 0..ch {
+      for cx in 0..cw {
         let idx = y * cw + cx
         if ca_in.data[idx] != b'\x00' && cx.to_double() > cw.to_double() * 0.14 && cx.to_double() < cw.to_double() * 0.86 {
           let sp = idx * 4
@@ -774,9 +718,7 @@ pub fn extract_original_eye(
           let mn = if r <= g && r <= b { r } else if g <= b { g } else { b }
           if lum < 176.0 || (lum < 210.0 && mx - mn > 18) { cand.data[idx] = b'\x01' }
         }
-        cx = cx + 1
       }
-      y = y + 1
     }
     let best = cv::largest_component_mask(cand)
     match best.bbox() {
@@ -798,8 +740,7 @@ pub fn extract_original_eye(
   let top_bs : Array[Double] = []
   let mut y = 0
   while y < ch {
-    let mut cx = 0
-    while cx < cw {
+    for cx in 0..cw {
       let dp = (((cx.to_double() - px_l) / rx_i) * ((cx.to_double() - px_l) / rx_i) +
         ((y.to_double() - py_l) / ry_i) * ((y.to_double() - py_l) / ry_i)).sqrt()
       if crop_a.data[y * cw + cx] != b'\x00' && dp < 0.92 && y.to_double() < py_l + 2.0 {
@@ -808,7 +749,6 @@ pub fn extract_original_eye(
         top_gs.push(crop_o.data[sp + 1].to_int().to_double())
         top_bs.push(crop_o.data[sp + 2].to_int().to_double())
       }
-      cx = cx + 1
     }
     y = y + 1
   }
@@ -822,8 +762,7 @@ pub fn extract_original_eye(
     let yl = re - pad_top
     let dy_full = y0 + yl
     if dy_full >= 0 && dy_full < h {
-      let mut ce = 0
-      while ce < cw {
+      for ce in 0..cw {
         let dx_full = x0 + ce
         let dp = (((ce.to_double() - px_l) / rx_i) * ((ce.to_double() - px_l) / rx_i) +
           ((yl.to_double() - py_l) / ry_i) * ((yl.to_double() - py_l) / ry_i)).sqrt()
@@ -848,7 +787,6 @@ pub fn extract_original_eye(
           if av > a_v { a_v = av }
         }
         if a_v > 0 { iris_full.set_rgba(dx_full, dy_full, r_v, g_v, b_v, a_v) }
-        ce = ce + 1
       }
     }
     re = re + 1
@@ -861,8 +799,7 @@ pub fn extract_original_eye(
   let scl_lums : Array[Double] = []
   y = 0
   while y < ch {
-    let mut cx = 0
-    while cx < cw {
+    for cx in 0..cw {
       let dp = (((cx.to_double() - px_l) / rx_i) * ((cx.to_double() - px_l) / rx_i) +
         ((y.to_double() - py_l) / ry_i) * ((y.to_double() - py_l) / ry_i)).sqrt()
       let hair_c = front_occ.data[((y0 + y) * w + (x0 + cx)) * 4 + 3].to_int() > 110
@@ -876,7 +813,6 @@ pub fn extract_original_eye(
           scl_rs.push(r); scl_gs.push(g); scl_bs.push(b); scl_lums.push(lum)
         }
       }
-      cx = cx + 1
     }
     y = y + 1
   }
@@ -891,8 +827,7 @@ pub fn extract_original_eye(
   let mut vis_xb = xa
   y = 0
   while y < ch {
-    let mut cx = 0
-    while cx < cw {
+    for cx in 0..cw {
       let sp = (y * cw + cx) * 4
       let sa_i = sclera_psd.data[((y0 + y) * w + (x0 + cx)) * 4 + 3].to_int()
       if sa_i > 0 {
@@ -930,7 +865,6 @@ pub fn extract_original_eye(
           sa_i,
         )
       }
-      cx = cx + 1
     }
     y = y + 1
   }
@@ -961,13 +895,11 @@ pub fn extract_original_eye(
   let face_r = cv::Mask::new(rw, rh)
   let mut ry = 0
   while ry < rh {
-    let mut rx = 0
-    while rx < rw {
+    for rx in 0..rw {
       let gi = (ry0 + ry) * w + (rx0 + rx)
       if ea.data[gi] != b'\x00' { ea_r.data[ry * rw + rx] = b'\x01' }
       if front_occ.data[gi * 4 + 3].to_int() > 110 { hair_r.data[ry * rw + rx] = b'\x01' }
       if face_up.data[gi * 4 + 3].to_int() > 32 { face_r.data[ry * rw + rx] = b'\x01' }
-      rx = rx + 1
     }
     ry = ry + 1
   }
@@ -985,8 +917,7 @@ pub fn extract_original_eye(
   ry = 0
   while ry < rh {
     let fy = (ry0 + ry).to_double()
-    let mut rx = 0
-    while rx < rw {
+    for rx in 0..rw {
       let fx = (rx0 + rx).to_double()
       let idx = ry * rw + rx
       let gsp = ((ry0 + ry) * w + (rx0 + rx)) * 4
@@ -1030,7 +961,6 @@ pub fn extract_original_eye(
       }
       if in_ea_dark && fy > mid_y + 1.5 && ea_dark_a > la { la = ea_dark_a }
       lo_alpha[idx] = la
-      rx = rx + 1
     }
     ry = ry + 1
   }
@@ -1064,8 +994,7 @@ pub fn extract_original_eye(
   ry = 0
   while ry < rh {
     let fy = (ry0 + ry).to_double()
-    let mut rx = 0
-    while rx < rw {
+    for rx in 0..rw {
       let fx = (rx0 + rx).to_double()
       let idx = ry * rw + rx
       let gsp = ((ry0 + ry) * w + (rx0 + rx)) * 4
@@ -1102,7 +1031,6 @@ pub fn extract_original_eye(
         let lb = if la < 0.7 { ob * 0.65 + ld_b * 0.35 } else { ob }
         lower_lash_full.set_rgba(rx0 + rx, ry0 + ry, lr.to_int(), lg.to_int(), lb.to_int(), (la * 255.0).to_int())
       }
-      rx = rx + 1
     }
     ry = ry + 1
   }
@@ -1117,8 +1045,7 @@ pub fn extract_original_eye(
   ry = 0
   while ry < rh {
     let fy = (ry0 + ry).to_double()
-    let mut rx = 0
-    while rx < rw {
+    for rx in 0..rw {
       let fx = (rx0 + rx).to_double()
       let idx = ry * rw + rx
       if face_r.data[idx] != b'\x00' && hair_r.data[idx] == b'\x00' &&
@@ -1129,7 +1056,6 @@ pub fn extract_original_eye(
         cheek_gs.push(face_up.data[gsp + 1].to_int().to_double())
         cheek_bs.push(face_up.data[gsp + 2].to_int().to_double())
       }
-      rx = rx + 1
     }
     ry = ry + 1
   }
@@ -1140,8 +1066,7 @@ pub fn extract_original_eye(
   ry = 0
   while ry < rh {
     let fy = (ry0 + ry).to_double()
-    let mut rx = 0
-    while rx < rw {
+    for rx in 0..rw {
       let fx = (rx0 + rx).to_double()
       let idx = ry * rw + rx
       if face_r.data[idx] != b'\x00' &&
@@ -1164,7 +1089,6 @@ pub fn extract_original_eye(
           lid_skin_full.set_rgba(rx0 + rx, ry0 + ry, rr.to_int(), rg.to_int(), rb.to_int(), (ls_a * 255.0).to_int())
         }
       }
-      rx = rx + 1
     }
     ry = ry + 1
   }

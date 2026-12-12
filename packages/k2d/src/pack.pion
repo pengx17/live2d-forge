@@ -28,22 +28,18 @@ pub fn build_k2d_bytes(
   }
   let json_bytes = json_str.to_bytes()
   let mut total_chunks = 0
-  let mut i = 0
-  while i < layer_chunks.length() {
+  for i in 0..layer_chunks.length() {
     if layer_chunks[i].length() > 2147483647 - 8 - json_bytes.length() - total_chunks {
       return Err("K2D payload too large")
     }
     total_chunks = total_chunks + layer_chunks[i].length()
-    i = i + 1
   }
   let out = StringBuilder::with_capacity(8 + json_bytes.length() + total_chunks)
   out.write_string("K2D1")
   write_u32_le(out, json_bytes.length())
   out.write_bytes(json_bytes)
-  let mut j = 0
-  while j < layer_chunks.length() {
+  for j in 0..layer_chunks.length() {
     out.write_bytes(layer_chunks[j])
-    j = j + 1
   }
   Ok(out.take_bytes())
 }
@@ -98,10 +94,8 @@ pub fn pack_to_k2d_file(
   force_lossless : Bool,
 ) -> Result[(String, Int, Int), String] {
   let img_map : Map[String, codec::Image] = Map::new()
-  let mut pi = 0
-  while pi < pending.length() {
+  for pi in 0..pending.length() {
     img_map.set(pending[pi].src_name, pending[pi].img)
-    pi = pi + 1
   }
   pack_layers(world, model, img_map, "", out_path, quality, force_lossless)
 }
@@ -112,16 +106,13 @@ fn encode_part(
   world : World, pixels : ImmBytes, w : Int, h : Int,
   path : String, lossy : Bool, quality : Int,
 ) -> Result[Bytes, String] {
-  let data = if path.length() == 0 { pixels.to_bytes() } else {
+  let data = if path.length() == 0 { Bytes::new(0) } else {
     match fs_read_bytes(world, path) { Ok(b) => b; Err(e) => return Err(e) }
   }
   if lossy {
     // WIC on Windows accepts PNG but rejects PAM.
     let input = if path.length() > 0 { data } else {
-      match codec::Image::from_imm_bytes(w, h, pixels) {
-        Ok(im) => codec::encode_png_fast(im).unwrap_or(Bytes::new(0))
-        Err(e) => return Err(e)
-      }
+      codec::encode_png_rows(w, h, pixels).unwrap_or(Bytes::new(0))
     }
     if input.length() > 0 {
       let argv = ["cwebp", "-quiet", "-exact", "-m", "0", "-q", quality.to_string(), "-o", "-", "--", "-"]
@@ -137,7 +128,7 @@ fn encode_part(
       Err(e) => Err(e)
     }
   }
-  match webp::encode_lossless_rgba_with_options(data, w, h, webp::EncodeOptions::exact()) {
+  match webp::encode_lossless_rgba_with_options(pixels.to_bytes(), w, h, webp::EncodeOptions::exact()) {
     Ok(b) => Ok(b)
     Err(e) => Err("pure-Pion WebP encode failed: " + e.to_string())
   }

@@ -31,14 +31,12 @@ fn split_nb3_front_ornament(im : codec::Image) -> Option[(codec::Image, Option[c
   if cc.comps.length() == 0 { return None }
   let keep_lbl : Array[Bool] = Array::make(cc.comps.length() + 1, false)
   let mut kept_any = false
-  let mut ci = 0
-  while ci < cc.comps.length() {
+  for ci in 0..cc.comps.length() {
     let c = cc.comps[ci]
     if c.area >= 1200 {
       keep_lbl[c.label] = true
       kept_any = true
     }
-    ci = ci + 1
   }
   if !kept_any { return None }
   let bow_core = cv::Mask::new(w, h)
@@ -160,18 +158,14 @@ fn crop_img_to_rect(img : codec::Image, rx0 : Int, ry0 : Int, rx1 : Int, ry1 : I
   let y0 = if ry0 < 0 { 0 } else { ry0 }
   let x1 = if rx1 > w { w } else { rx1 }
   let y1 = if ry1 > h { h } else { ry1 }
-  let mut y = y0
-  while y < y1 {
-    let mut x = x0
-    while x < x1 {
+  for y in y0..y1 {
+    for x in x0..x1 {
       let sp = (y * w + x) * 4
       out.data[sp] = img.data[sp]
       out.data[sp + 1] = img.data[sp + 1]
       out.data[sp + 2] = img.data[sp + 2]
       out.data[sp + 3] = img.data[sp + 3]
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -237,10 +231,8 @@ fn complete_iris_circle(
       let mut sx = 0.0
       let mut sy = 0.0
       let mut sw = 0.0
-      let mut y = iy0
-      while y < iy1 {
-        let mut x = ix0
-        while x < ix1 {
+      for y in iy0..iy1 {
+        for x in ix0..ix1 {
           let a = pm.data[(y * w + x) * 4 + 3].to_int()
           if a > 80 {
             let aw = a.to_double()
@@ -248,9 +240,7 @@ fn complete_iris_circle(
             sy = sy + y.to_double() * aw
             sw = sw + aw
           }
-          x = x + 1
         }
-        y = y + 1
       }
       if sw > 200.0 {
         cx_use = sx / sw
@@ -274,8 +264,7 @@ fn complete_iris_circle(
 
   let mut y = y0_b
   while y < y1_b {
-    let mut x = x0_b
-    while x < x1_b {
+    for x in x0_b..x1_b {
       let sp = (y * w + x) * 4
       let a = iris_in.data[sp + 3].to_int()
       if a >= 200 {
@@ -294,13 +283,11 @@ fn complete_iris_circle(
           hi_r[b] = hi_r[b] + rr * ww; hi_g[b] = hi_g[b] + gg * ww; hi_b[b] = hi_b[b] + bb * ww; hi_w[b] = hi_w[b] + ww
         }
       }
-      x = x + 1
     }
     y = y + 1
   }
   let get_prof = fn(pr : FixedArray[Double], pg : FixedArray[Double], pb : FixedArray[Double], pw : FixedArray[Double], b : Int) -> (Double, Double, Double) {
-    let mut d = 0
-    while d < bins {
+    for d in 0..bins {
       let s1 = b - d
       if s1 >= 0 && s1 < bins && pw[s1] > 0.4 {
         return (pr[s1] / pw[s1], pg[s1] / pw[s1], pb[s1] / pw[s1])
@@ -309,7 +296,6 @@ fn complete_iris_circle(
       if s2 >= 0 && s2 < bins && pw[s2] > 0.4 {
         return (pr[s2] / pw[s2], pg[s2] / pw[s2], pb[s2] / pw[s2])
       }
-      d = d + 1
     }
     (92.0, 108.0, 185.0)
   }
@@ -317,8 +303,7 @@ fn complete_iris_circle(
   let pi = 3.141592653589793
   y = y0_b
   while y < y1_b {
-    let mut x = x0_b
-    while x < x1_b {
+    for x in x0_b..x1_b {
       let dx = (x.to_double() - cx_use) / rx_use
       let dy = (y.to_double() - cy_use) / ry_use
       let rn = (dx * dx + dy * dy).sqrt()
@@ -376,7 +361,6 @@ fn complete_iris_circle(
           out.set_rgba(x, y, mr.round().to_int(), mg.round().to_int(), mb.round().to_int(), (out_a * 255.0).round().to_int())
         }
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -405,8 +389,7 @@ fn sanitize_pupil_layer(
   let mut mid_n = 0
   let mut y = y0
   while y < y1 {
-    let mut x = x0
-    while x < x1 {
+    for x in x0..x1 {
       let sp = (y * w + x) * 4
       if iris_in.data[sp + 3].to_int() > 160 {
         let dx = (x.to_double() - px_abs) / r_use
@@ -423,7 +406,6 @@ fn sanitize_pupil_layer(
           mid_n = mid_n + 1
         }
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -432,8 +414,7 @@ fn sanitize_pupil_layer(
 
   y = y0
   while y < y1 {
-    let mut x = x0
-    while x < x1 {
+    for x in x0..x1 {
       let sp = (y * w + x) * 4
       let pa = pupil_in.data[sp + 3].to_int()
       if pa > 4 {
@@ -454,7 +435,6 @@ fn sanitize_pupil_layer(
           }
         }
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -517,14 +497,12 @@ fn build_nb3_eye(
     let mut mn = h
     let mut mx = -1
     let mut cnt = 0
-    let mut y = y0
-    while y < y1 {
+    for y in y0..y1 {
       if ea.data[y * w + x] != b'\x00' {
         cnt = cnt + 1
         if y < mn { mn = y }
         if y > mx { mx = y }
       }
-      y = y + 1
     }
     if cnt >= 2 {
       u_arr.push(mn.to_double())
@@ -585,18 +563,14 @@ fn build_nb3_eye(
 
   let mut vis_xa = xb
   let mut vis_xb = xa
-  let mut vy = y0
-  while vy < y1 {
-    let mut vx = x0
-    while vx < x1 {
+  for vy in y0..y1 {
+    for vx in x0..x1 {
       let gi = vy * w + vx
       if ea.data[gi] != b'\x00' && front_occ.data[gi * 4 + 3].to_int() <= 110 {
         if vx < vis_xa { vis_xa = vx }
         if vx > vis_xb { vis_xb = vx }
       }
-      vx = vx + 1
     }
-    vy = vy + 1
   }
   if vis_xb < vis_xa { vis_xa = xa; vis_xb = xb }
 
@@ -625,12 +599,10 @@ fn build_nb3_eye(
     if l_sm[k] > l_max_eye { l_max_eye = l_sm[k] }
     k = k + 1
   }
-  let mut sly = 0
-  while sly < rh {
+  for sly in 0..rh {
     let gy = ry0 + sly
     let fy = gy.to_double()
-    let mut slx = 0
-    while slx < rw {
+    for slx in 0..rw {
       let gx = rx0 + slx
       let gsp = (gy * w + gx) * 4
       let ua = upper_lash_clean.data[gsp + 3].to_int()
@@ -672,13 +644,10 @@ fn build_nb3_eye(
           }
         }
       }
-      slx = slx + 1
     }
-    sly = sly + 1
   }
 
-  let mut csx = 0
-  while csx < rw {
+  for csx in 0..rw {
     let gx = rx0 + csx
     let y_start = {
       let v = u_ext[csx].round().to_int() + 8
@@ -726,14 +695,11 @@ fn build_nb3_eye(
       }
       gy = gy - 1
     }
-    csx = csx + 1
   }
   let ul_core = cv::largest_component_mask(cv::Mask::from_alpha_gt(upper_lash_clean, 36))
   let ul_keep = cv::dilate_ellipse(ul_core, 3, 3)
-  let mut uly = ry0
-  while uly < ry1 {
-    let mut ulx = rx0
-    while ulx < rx1 {
+  for uly in ry0..ry1 {
+    for ulx in rx0..rx1 {
       let p = uly * w + ulx
       if ul_keep.data[p] == b'\x00' {
         let gsp = p * 4
@@ -742,9 +708,7 @@ fn build_nb3_eye(
         upper_lash_clean.data[gsp + 2] = b'\x00'
         upper_lash_clean.data[gsp + 3] = b'\x00'
       }
-      ulx = ulx + 1
     }
-    uly = uly + 1
   }
 
   let lid_top = { let v = ch.to_double() * 0.34; if v > 14.0 { v } else { 14.0 } }
@@ -756,8 +720,7 @@ fn build_nb3_eye(
   let mut ry = 0
   while ry < rh {
     let fy = (ry0 + ry).to_double()
-    let mut rx = 0
-    while rx < rw {
+    for rx in 0..rw {
       let fx = (rx0 + rx).to_double()
       let gsp = ((ry0 + ry) * w + (rx0 + rx)) * 4
       if face_up.data[gsp + 3].to_int() > 32 &&
@@ -770,7 +733,6 @@ fn build_nb3_eye(
         cheek_gs.push(face_up.data[gsp + 1].to_int().to_double())
         cheek_bs.push(face_up.data[gsp + 2].to_int().to_double())
       }
-      rx = rx + 1
     }
     ry = ry + 1
   }
@@ -814,14 +776,12 @@ fn build_nb3_eye(
       if c_xs.length() >= 8 {
         let mut s0 = 0.0; let mut s1 = 0.0; let mut s2 = 0.0; let mut s3 = 0.0; let mut s4 = 0.0
         let mut t0 = 0.0; let mut t1 = 0.0; let mut t2 = 0.0
-        let mut ci = 0
-        while ci < c_xs.length() {
+        for ci in 0..c_xs.length() {
           let u = c_xs[ci]
           let u2 = u * u
           let yv = c_ys[ci]
           s0 = s0 + 1.0; s1 = s1 + u; s2 = s2 + u2; s3 = s3 + u2 * u; s4 = s4 + u2 * u2
           t0 = t0 + yv; t1 = t1 + u * yv; t2 = t2 + u2 * yv
-          ci = ci + 1
         }
         let det = s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s2 * s3) + s2 * (s1 * s3 - s2 * s2)
         if det.abs() > 1.0e-6 {
@@ -868,8 +828,7 @@ fn build_nb3_eye(
       while ry < rh {
         let gy = ry0 + ry
         let fy = gy.to_double()
-        let mut rx = 0
-        while rx < rw {
+        for rx in 0..rw {
           let gx = rx0 + rx
           let fx = gx.to_double()
           let gsp = (gy * w + gx) * 4
@@ -923,7 +882,6 @@ fn build_nb3_eye(
               }
             }
           }
-          rx = rx + 1
         }
         ry = ry + 1
       }
@@ -933,8 +891,7 @@ fn build_nb3_eye(
       ry = 0
       while ry < rh {
         let fy = (ry0 + ry).to_double()
-        let mut rx = 0
-        while rx < rw {
+        for rx in 0..rw {
           let fx = (rx0 + rx).to_double()
           let gsp = ((ry0 + ry) * w + (rx0 + rx)) * 4
           if face_up.data[gsp + 3].to_int() > 32 &&
@@ -958,7 +915,6 @@ fn build_nb3_eye(
               lid_skin_full.set_rgba(rx0 + rx, ry0 + ry, rr.to_int(), rg.to_int(), rb.to_int(), (ls_a * 255.0).to_int())
             }
           }
-          rx = rx + 1
         }
         ry = ry + 1
       }
@@ -1038,8 +994,7 @@ fn synth_open_mouth_from_closed(
   let s_y1 = { let v = m_mean_y.to_int() + 30; if v > h { h } else { v } }
   let mut sy = s_y0
   while sy < s_y1 {
-    let mut sx = s_x0
-    while sx < s_x1 {
+    for sx in s_x0..s_x1 {
       let sp = (sy * w + sx) * 4
       let ca = closed_up.data[sp + 3].to_int()
       let fa = face_up.data[sp + 3].to_int()
@@ -1056,7 +1011,6 @@ fn synth_open_mouth_from_closed(
         skin_gs.push(face_up.data[sp + 1].to_int().to_double())
         skin_bs.push(face_up.data[sp + 2].to_int().to_double())
       }
-      sx = sx + 1
     }
     sy = sy + 1
   }
@@ -1127,10 +1081,8 @@ fn synth_open_mouth_from_closed(
   let rim_l_g = 0.22 * ink_g + 0.38 * lp_g + 0.40 * sk_g
   let rim_l_b = 0.22 * ink_b + 0.38 * lp_b + 0.40 * sk_b
 
-  let mut y = y_lo
-  while y < y_hi {
-    let mut x = x_lo
-    while x < x_hi {
+  for y in y_lo..y_hi {
+    for x in x_lo..x_hi {
       let u = (x.to_double() - cx) / rx
       let au = u.abs()
       let arch = if au < 1.0 { (1.0 - u * u).pow(0.68) } else { 0.0 }
@@ -1198,9 +1150,7 @@ fn synth_open_mouth_from_closed(
           }
         }
       }
-      x = x + 1
     }
-    y = y + 1
   }
   (cav, llip, ulip)
 }
@@ -1224,8 +1174,7 @@ fn find_closed_eyes_guide_nb3(
     cands.push(root + "/work/" + char_name + "/closed_eyes.png")
     cands.push(root + "/work/" + base_name + "/closed_eyes.png")
   }
-  let mut i = 0
-  while i < cands.length() {
+  for i in 0..cands.length() {
     let p = cands[i]
     if fs_exists(world, p) {
       match codec::read_image(world, p) {
@@ -1236,7 +1185,6 @@ fn find_closed_eyes_guide_nb3(
         Err(_) => ()
       }
     }
-    i = i + 1
   }
   None
 }
@@ -1269,8 +1217,7 @@ fn find_open_mouth_guide_nb3(
     cands.push(root + "/work/" + base_name + "/open_mouth.png")
     cands.push(root + "/work/" + base_name + "/open_mouth.jpg")
   }
-  let mut i = 0
-  while i < cands.length() {
+  for i in 0..cands.length() {
     let p = cands[i]
     if fs_exists(world, p) {
       match codec::read_image(world, p) {
@@ -1285,7 +1232,6 @@ fn find_open_mouth_guide_nb3(
         Err(_) => ()
       }
     }
-    i = i + 1
   }
   None
 }
@@ -1374,11 +1320,9 @@ fn clean_nb3_neck_chin_seam(
         }
       } else {
         let y_top_clear = if fb - 52 > 0 { fb - 52 } else { 0 }
-        let mut y = 0
-        while y < y_top_clear {
+        for y in 0..y_top_clear {
           let sp = (y * w + x) * 4
           if face_im.data[sp + 3].to_int() > 10 { out.data[sp + 3] = b'\x00' }
-          y = y + 1
         }
       }
     }
@@ -1550,8 +1494,7 @@ fn prune_tiny_hair_islands(im : codec::Image, min_area : Int) -> codec::Image {
   if !has_drop { return im }
   let out = im.clone()
   let n = im.width * im.height
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let lbl = cc.labels[p]
     if lbl > 0 && !keep.contains(lbl) {
       let sp = p * 4
@@ -1560,7 +1503,6 @@ fn prune_tiny_hair_islands(im : codec::Image, min_area : Int) -> codec::Image {
       out.data[sp + 2] = b'\x00'
       out.data[sp + 3] = b'\x00'
     }
-    p = p + 1
   }
   out
 }
@@ -1805,7 +1747,7 @@ pub fn build_k2d_nb3_inner(
 
   let up_cache : Map[String, Option[codec::Image]] = Map::new()
   if up_deg.abs() >= 1.0e-4 {
-    rotate_layers(world, doc, head_rot_keys, raw_layers, up_cache, piv_x, piv_y, up_deg, None)
+    let _ = rotate_layers(world, doc, head_rot_keys, raw_layers, up_cache, piv_x, piv_y, up_deg, None)
   }
   let get_up = fn(nm : String) -> Option[codec::Image] {
     match up_cache.get(nm) {
@@ -1875,17 +1817,13 @@ pub fn build_k2d_nb3_inner(
     match get_up(ear_nm) {
       Some(eim) => {
         let em = cv::dilate_rect(cv::Mask::from_alpha_gt(eim, 24), 5, 5)
-        let mut ey = 0
-        while ey < h {
+        for ey in 0..h {
           let row = ey * w
-          let mut ex = 0
-          while ex < w {
+          for ex in 0..w {
             if em.data[row + ex] != b'\x00' && (ex < eye_guard_l || ex > eye_guard_r) {
               ear_sub.data[row + ex] = b'\x01'
             }
-            ex = ex + 1
           }
-          ey = ey + 1
         }
       }
       None => ()
@@ -1901,10 +1839,8 @@ pub fn build_k2d_nb3_inner(
   let mut cy = if y1_f - 3 < 0 { 0 } else { y1_f - 3 }
   while cy <= y1_f {
     let row = cy * w
-    let mut cx = 0
-    while cx < w {
+    for cx in 0..w {
       if fa_curve.data[row + cx] != b'\x00' { chin_sx = chin_sx + cx.to_double(); chin_cnt = chin_cnt + 1 }
-      cx = cx + 1
     }
     cy = cy + 1
   }
@@ -1924,14 +1860,12 @@ pub fn build_k2d_nb3_inner(
     let mut x_lo = w
     let mut x_hi = -1
     let mut cnt = 0
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if fa_curve.data[row + x] != b'\x00' {
         cnt = cnt + 1
         if x < x_lo { x_lo = x }
         if x > x_hi { x_hi = x }
       }
-      x = x + 1
     }
     let rl = if cnt >= 2 {
       let v = hx - x_lo.to_double(); if v > 8.0 { v } else { 8.0 }
@@ -2094,15 +2028,13 @@ pub fn build_k2d_nb3_inner(
       let mut best_id = ma_cc.comps[0].label
       let mut best_sc = -1.0
       let denom = if 0.35 * r0 > 1.0 { 0.35 * r0 } else { 1.0 }
-      let mut ci = 0
-      while ci < ma_cc.comps.length() {
+      for ci in 0..ma_cc.comps.length() {
         let c = ma_cc.comps[ci]
         if c.area >= 18 {
           let dx_c = (c.cx - hx).abs() / denom
           let sc = c.area.to_double() / (1.0 + dx_c * dx_c)
           if sc > best_sc { best_sc = sc; best_id = c.label }
         }
-        ci = ci + 1
       }
       let keep_m = cv::Mask::new(w, h)
       let mut p = 0
@@ -2129,19 +2061,15 @@ pub fn build_k2d_nb3_inner(
       match raw_layers.get("mouth_closed") {
         Some(mr_raw) => {
           let mr_m = if mw != w { cv::resize_lanczos(mr_raw, mw, mh) } else { mr_raw }
-          match cv::Mask::from_alpha_gt(mr_m, 20).bbox() {
+          match mr_m.bbox_alpha(20) {
             Some((_, my0_m, _, _)) => {
               let cut_y = if my0_m - 6 > 0 { my0_m - 6 } else { 0 }
-              let mut yy_n = cut_y
-              while yy_n < mh {
+              for yy_n in cut_y..mh {
                 let row = yy_n * mw
-                let mut xx_n = 0
-                while xx_n < mw {
+                for xx_n in 0..mw {
                   let sp = (row + xx_n) * 4
                   n_m.data[sp] = b'\x00'; n_m.data[sp + 1] = b'\x00'; n_m.data[sp + 2] = b'\x00'; n_m.data[sp + 3] = b'\x00'
-                  xx_n = xx_n + 1
                 }
-                yy_n = yy_n + 1
               }
             }
             None => ()
@@ -2243,8 +2171,7 @@ pub fn build_k2d_nb3_inner(
             // Composite secondary back-hair clumps BEHIND solid back_hair_core so protruding
             // tips/twintails are preserved without overwriting clean core hair with clump smears.
             let n_bp = w * h
-            let mut bp = 0
-            while bp < n_bp {
+            for bp in 0..n_bp {
               let sp = bp * 4
               let a_dst = back_full.data[sp + 3].to_int()
               let a_src = clean_b.data[sp + 3].to_int()
@@ -2260,7 +2187,6 @@ pub fn build_k2d_nb3_inner(
                   back_full.data[sp + 3] = codec::clamp_u8((oa * 255.0).round().to_int())
                 }
               }
-              bp = bp + 1
             }
           } else {
             codec::alpha_over_in_place(back_full, clean_b)
@@ -2379,8 +2305,7 @@ pub fn build_k2d_nb3_inner(
     oi = oi + 1
   }
   let front_full = codec::Image::new(w, h)
-  let mut fi_pre = 0
-  while fi_pre < front_names.length() {
+  for fi_pre in 0..front_names.length() {
     match get_up(front_names[fi_pre]) {
       Some(fim_raw) => {
         let fim = prune_tiny_hair_islands(fim_raw, 280)
@@ -2388,15 +2313,14 @@ pub fn build_k2d_nb3_inner(
       }
       None => ()
     }
-    fi_pre = fi_pre + 1
   }
   let eye_bot_y = {
     let mut eb = eye_mid_y + 0.06 * face_h
-    match cv::Mask::from_alpha_gt(eye_r.sclera, 40).bbox() {
+    match eye_r.sclera.bbox_alpha(40) {
       Some((_, _, _, y1e)) => if y1e.to_double() > eb { eb = y1e.to_double() }
       None => ()
     }
-    match cv::Mask::from_alpha_gt(eye_l.sclera, 40).bbox() {
+    match eye_l.sclera.bbox_alpha(40) {
       Some((_, _, _, y1e)) => if y1e.to_double() > eb { eb = y1e.to_double() }
       None => ()
     }
@@ -2428,17 +2352,13 @@ pub fn build_k2d_nb3_inner(
       let v = (y1_f.to_double() - 0.06 * face_h).round().to_int()
       if v < 0 { 0 } else if v > h { h } else { v }
     }
-    let mut yb = y_chk
-    while yb < h {
+    for yb in y_chk..h {
       let row = yb * w
-      let mut xb = 0
-      while xb < w {
+      for xb in 0..w {
         if front_full.data[(row + xb) * 4 + 3].to_int() > 40 {
           if xb < hx_i { below_jaw_l = below_jaw_l + 1 } else { below_jaw_r = below_jaw_r + 1 }
         }
-        xb = xb + 1
       }
-      yb = yb + 1
     }
   }
   let has_mid_l = front_names.length() > 0 && below_jaw_l >= 600
@@ -2461,11 +2381,9 @@ pub fn build_k2d_nb3_inner(
     let mid_src_m = cv::Mask::new(w, h)
     let ov_span = (y_cheek_cut - y_mid_ov_top).to_double() + 1.0
     let cut_span = (y_jaw_cut - y_cheek_cut).to_double() + 1.0
-    let mut yh = 0
-    while yh < h {
+    for yh in 0..h {
       let row = yh * w
-      let mut xh = 0
-      while xh < w {
+      for xh in 0..w {
         let idx = row + xh
         let sp = idx * 4
         let a_i = front_full.data[sp + 3].to_int()
@@ -2513,9 +2431,7 @@ pub fn build_k2d_nb3_inner(
             }
           }
         }
-        xh = xh + 1
       }
-      yh = yh + 1
     }
     if mid_src_m.count() >= 200 {
       let edt_mid = cv::edt_to_nonzero(mid_src_m)
@@ -2524,8 +2440,7 @@ pub fn build_k2d_nb3_inner(
       let mut yt = y_cheek_cut
       while yt <= tuck_y1 {
         let row = yt * w
-        let mut xt = 0
-        while xt < w {
+        for xt in 0..w {
           let side_active = (xt < hx_i && has_mid_l) || (xt >= hx_i && has_mid_r)
           let idx = row + xt
           if side_active && face_up_m.data[idx] != b'\x00' {
@@ -2548,7 +2463,6 @@ pub fn build_k2d_nb3_inner(
               }
             }
           }
-          xt = xt + 1
         }
         yt = yt + 1
       }
@@ -2566,8 +2480,7 @@ pub fn build_k2d_nb3_inner(
         let vt = clamp_d((yb - y_bh_fade0).to_double() / y_bh_span, 0.0, 1.0)
         let vw = vt * vt * (3.0 - 2.0 * vt)
         let row = yb * w
-        let mut xb = 0
-        while xb < w {
+        for xb in 0..w {
           let side_active = (xb < hx_i && has_mid_l) || (xb >= hx_i && has_mid_r)
           if side_active {
             let idx = row + xb
@@ -2583,7 +2496,6 @@ pub fn build_k2d_nb3_inner(
               }
             }
           }
-          xb = xb + 1
         }
         yb = yb + 1
       }
@@ -2595,18 +2507,14 @@ pub fn build_k2d_nb3_inner(
   let back_under = back_core_src.clone()
   let crown_den = if 0.34 * face_h > 1.0 { 0.34 * face_h } else { 1.0 }
   let rad_den = if 0.32 * r0 > 1.0 { 0.32 * r0 } else { 1.0 }
-  let mut yy_u = 0
-  while yy_u < h {
+  for yy_u in 0..h {
     let cw_v = clamp_d((y1_f.to_double() + 0.18 * face_h - yy_u.to_double()) / crown_den, 0.0, 1.0)
-    let mut xx_u = 0
-    while xx_u < w {
+    for xx_u in 0..w {
       let rw_v = clamp_d((1.28 * r0 - (xx_u.to_double() - hx).abs()) / rad_den, 0.0, 1.0)
       let sp = (yy_u * w + xx_u) * 4 + 3
       let a_old = back_under.data[sp].to_int().to_double()
       back_under.data[sp] = codec::clamp_u8((a_old * cw_v * rw_v).to_int())
-      xx_u = xx_u + 1
     }
-    yy_u = yy_u + 1
   }
   let _ = emit_layer(world, st, "後頭部", "後ろ髪", back_under, 1.0, false, 0, false)
   if cv::Mask::from_alpha_gt(back_core_src, 16).count() >= 200 {
@@ -2692,8 +2600,7 @@ pub fn build_k2d_nb3_inner(
         Some(im) => {
           let m = cv::Mask::from_alpha_gt(im, 20)
           let behind = last_tw_idx >= 0 && oi < last_tw_idx
-          let mut q = 0
-          while q < n_px {
+          for q in 0..n_px {
             if m.data[q] != b'\x00' {
               if side_sgn < 0 {
                 arm_union_r.data[q] = b'\x01'
@@ -2703,7 +2610,6 @@ pub fn build_k2d_nb3_inner(
                 if behind { arm_behind_l.data[q] = b'\x01' }
               }
             }
-            q = q + 1
           }
           if side_sgn < 0 {
             arm_r_cnt = arm_r_cnt + 1
@@ -2843,11 +2749,9 @@ pub fn build_k2d_nb3_inner(
             let mut r_sx = 0.0; let mut r_sy = 0.0; let mut r_n = 0; let mut r_x0 = w; let mut r_x1 = 0; let mut r_y0 = h; let mut r_y1 = 0
             let mut l_sx = 0.0; let mut l_sy = 0.0; let mut l_n = 0; let mut l_x0 = w; let mut l_x1 = 0; let mut l_y0 = h; let mut l_y1 = 0
             let mut c_sy = 0.0; let mut c_n = 0
-            let mut by = 0
-            while by < h {
+            for by in 0..h {
               let row = by * w
-              let mut bx = 0
-              while bx < w {
+              for bx in 0..w {
                 let sp = (row + bx) * 4
                 let rr = bm.data[sp].to_int()
                 let gg = bm.data[sp + 1].to_int()
@@ -2863,9 +2767,7 @@ pub fn build_k2d_nb3_inner(
                 } else if rr < 90 && gg > 180 && bb < 90 {
                   c_sy = c_sy + by.to_double(); c_n = c_n + 1
                 }
-                bx = bx + 1
               }
-              by = by + 1
             }
             if r_n >= 400 && l_n >= 400 {
               let rcx = r_sx / r_n.to_double()
@@ -2895,8 +2797,7 @@ pub fn build_k2d_nb3_inner(
         Some(bj) => (bj, true)
         None => {
           let bust_m = cv::Mask::new(w, h)
-          let mut bi_tw = 0
-          while bi_tw < order.length() {
+          for bi_tw in 0..order.length() {
             let tnm = order[bi_tw]
             let tnl = ascii_lower(tnm)
             let tcat = nb3_category(group_of.get(tnm).unwrap_or(""), tnm)
@@ -2904,16 +2805,13 @@ pub fn build_k2d_nb3_inner(
               match raw_layers.get(tnm) {
                 Some(tim) => {
                   let tm = cv::Mask::from_alpha_gt(tim, 40)
-                  let mut q = 0
-                  while q < n_px {
+                  for q in 0..n_px {
                     if tm.data[q] != b'\x00' { bust_m.data[q] = b'\xFF' }
-                    q = q + 1
                   }
                 }
                 None => ()
               }
             }
-            bi_tw = bi_tw + 1
           }
           let src_m = if bust_m.count() > 500 { bust_m } else { tw_union_m }
           match src_m.bbox() {
@@ -2932,14 +2830,12 @@ pub fn build_k2d_nb3_inner(
                   let mut xl = w
                   let mut xr = -1
                   let mut cnt = 0
-                  let mut rx = tx0
-                  while rx < tx1 {
+                  for rx in tx0..tx1 {
                     if src_m.data[row_off + rx] != b'\x00' {
                       if rx < xl { xl = rx }
                       if rx > xr { xr = rx }
                       cnt = cnt + 1
                     }
-                    rx = rx + 1
                   }
                   let ri = ry - ty0
                   r_xl[ri] = xl
@@ -3056,13 +2952,11 @@ pub fn build_k2d_nb3_inner(
           if acnt > 0 {
             let mut ov_r = 0
             let mut ov_l = 0
-            let mut q = 0
-            while q < n_px {
+            for q in 0..n_px {
               if am.data[q] != b'\x00' {
                 if arm_r_rigged && arm_r_full_dil.data[q] != b'\x00' { ov_r = ov_r + 1 }
                 if arm_l_rigged && arm_l_full_dil.data[q] != b'\x00' { ov_l = ov_l + 1 }
               }
-              q = q + 1
             }
             if ov_r * 100 >= acnt * 35 && ov_r >= ov_l { bound_side = -1 }
             else if ov_l * 100 >= acnt * 35 && ov_l > ov_r { bound_side = 1 }
@@ -3111,20 +3005,18 @@ pub fn build_k2d_nb3_inner(
           }
           let _ = emit_layer(world, st, "首", "上半身", neck_clean, 1.0, false, 0, false)
           if !emitted_chest_acc {
-            let mut ci = 0
-            while ci < chest_acc_names.length() {
+            for ci in 0..chest_acc_names.length() {
               let anm = chest_acc_names[ci]
               match raw_layers.get(anm) {
                 Some(aim) => { let _ = emit_layer(world, st, anm, "上半身", aim, 1.0, false, 0, false) }
                 None => ()
               }
-              ci = ci + 1
             }
             emitted_chest_acc = true
           }
         } else if cat == "lower_garment" {
           if !has_lower_limb {
-            match cv::Mask::from_alpha_gt(im, 24).bbox() {
+            match im.bbox_alpha(24) {
               Some((_, by0, _, _)) => { waist_y = by0; has_lower_limb = true }
               None => ()
             }
@@ -3173,14 +3065,12 @@ pub fn build_k2d_nb3_inner(
     oi = oi + 1
   }
   if !emitted_chest_acc {
-    let mut ci = 0
-    while ci < chest_acc_names.length() {
+    for ci in 0..chest_acc_names.length() {
       let anm = chest_acc_names[ci]
       match raw_layers.get(anm) {
         Some(aim) => { let _ = emit_layer(world, st, anm, "上半身", aim, 1.0, false, 0, false) }
         None => ()
       }
-      ci = ci + 1
     }
   }
 
@@ -3279,8 +3169,7 @@ pub fn build_k2d_nb3_inner(
   while ry_f <= y1_f && ry_f < h {
     let row = ry_f * w
     let ink_t = clamp_d((ry_f - ink_y0).to_double() / (0.08 * face_h + 1.0), 0.0, 1.0)
-    let mut rx_f = 0
-    while rx_f < w {
+    for rx_f in 0..w {
       let idx = row + rx_f
       if fm_rim.data[idx] != b'\x00' && fm_core.data[idx] == b'\x00' {
         let sp = idx * 4
@@ -3333,7 +3222,6 @@ pub fn build_k2d_nb3_inner(
           }
         }
       }
-      rx_f = rx_f + 1
     }
     ry_f = ry_f + 1
   }
@@ -3382,11 +3270,9 @@ pub fn build_k2d_nb3_inner(
 
   let (mouth_texs, p2l_mouth_j) = build_direct_p2l_mouth(face_up, cav_up, llip_up, ulip_up, closed_up, mouth_curves)
   let p2l_mouth_val = if mouth_texs.length() > 0 {
-    let mut ti = 0
-    while ti < mouth_texs.length() {
+    for ti in 0..mouth_texs.length() {
       let (tnm, tim) = mouth_texs[ti]
       let _ = emit_raw_layer(world, st, tnm, "頭/顔/口P2L", tim)
-      ti = ti + 1
     }
     p2l_mouth_j
   } else {
@@ -3414,11 +3300,9 @@ pub fn build_k2d_nb3_inner(
     }
   }
 
-  let mut fgei = 0
-  while fgei < fg_earrings.length() {
+  for fgei in 0..fg_earrings.length() {
     emit_earring_nb3(fg_earrings[fgei], ear_idx)
     ear_idx = ear_idx + 1
-    fgei = fgei + 1
   }
 
   // 6. Multi-Layer Cohesive Headwear.
@@ -3517,7 +3401,7 @@ pub fn build_k2d_nb3_inner(
     }
   }
 
-  let (view_cx, view_cy, view_half) = match cv::Mask::from_alpha_gt(orig_raw, 16).bbox() {
+  let (view_cx, view_cy, view_half) = match orig_raw.bbox_alpha(16) {
     Some((ox0, oy0, ox1_ex, oy1_ex)) => {
       let ox1 = ox1_ex - 1
       let oy1 = oy1_ex - 1

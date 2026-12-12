@@ -41,38 +41,7 @@ pub fn union_alpha(layers : Array[codec::Image], thresh : Int) -> cv::Mask {
   let w = layers[0].width
   let h = layers[0].height
   let out = cv::Mask::new(w, h)
-  let od = out.data
-  let n = w * h
-  let n4 = n - 3
-  let mut li = 0
-  while li < layers.length() {
-    let im = layers[li]
-    if im.width == w && im.height == h {
-      let d = im.data
-      let mut p = 0
-      let mut sp = 3
-      while p < n4 {
-        let a0 = d[sp].to_int()
-        let a1 = d[sp + 4].to_int()
-        let a2 = d[sp + 8].to_int()
-        let a3 = d[sp + 12].to_int()
-        if (a0 | a1 | a2 | a3) > thresh {
-          if a0 > thresh { od[p] = b'\x01' }
-          if a1 > thresh { od[p + 1] = b'\x01' }
-          if a2 > thresh { od[p + 2] = b'\x01' }
-          if a3 > thresh { od[p + 3] = b'\x01' }
-        }
-        p = p + 4
-        sp = sp + 16
-      }
-      while p < n {
-        if d[sp].to_int() > thresh { od[p] = b'\x01' }
-        p = p + 1
-        sp = sp + 4
-      }
-    }
-    li = li + 1
-  }
+  for li in 0..layers.length() { out.include_alpha_gt(layers[li], thresh) }
   out
 }
 
@@ -312,12 +281,10 @@ pub fn precompute_guided_guide(guide : codec::Image, radius : Int) -> GuidedGuid
   let igb = Array::make(gn, 0.0f)
   let ibb = Array::make(gn, 0.0f)
   let inv255 = 1.0f / 255.0f
-  let mut dy = 0
-  while dy < gh {
+  for dy in 0..gh {
     let srow = (gy0 + dy) * w + gx0
     let drow = dy * gw
-    let mut dx = 0
-    while dx < gw {
+    for dx in 0..gw {
       let sp = (srow + dx) * 4
       let r = guide.data[sp].to_int().to_float() * inv255
       let g = guide.data[sp + 1].to_int().to_float() * inv255
@@ -326,9 +293,7 @@ pub fn precompute_guided_guide(guide : codec::Image, radius : Int) -> GuidedGuid
       ir[p] = r; ig[p] = g; ib[p] = b
       irr[p] = r * r; irg[p] = r * g; irb[p] = r * b
       igg[p] = g * g; igb[p] = g * b; ibb[p] = b * b
-      dx = dx + 1
     }
-    dy = dy + 1
   }
   let tmp = Array::make(gn, 0.0f)
   let acc = FixedArray::make(gw, 0.0)
@@ -350,8 +315,7 @@ pub fn precompute_guided_guide(guide : codec::Image, radius : Int) -> GuidedGuid
   cv::box_blur_arr_f32_full_into(igg, tmp, c_gg, gw, gh, radius, acc)
   cv::box_blur_arr_f32_full_into(igb, tmp, c_gb, gw, gh, radius, acc)
   cv::box_blur_arr_f32_full_into(ibb, tmp, c_bb, gw, gh, radius, acc)
-  let mut p = 0
-  while p < gn {
+  for p in 0..gn {
     let mr = m_ir[p]; let mg = m_ig[p]; let mb = m_ib[p]
     c_rr[p] = c_rr[p] - mr * mr
     c_rg[p] = c_rg[p] - mr * mg
@@ -359,7 +323,6 @@ pub fn precompute_guided_guide(guide : codec::Image, radius : Int) -> GuidedGuid
     c_gg[p] = c_gg[p] - mg * mg
     c_gb[p] = c_gb[p] - mg * mb
     c_bb[p] = c_bb[p] - mb * mb
-    p = p + 1
   }
   GuidedGuide::{
     w: w, h: h, gx0: gx0, gy0: gy0, gw: gw, gh: gh, radius: radius,
@@ -447,8 +410,7 @@ pub fn guided_filter_alpha_cached(
     let srow = dy * rw
     let in_gy = gy >= gy0 && gy < gy1
     let gg_row = (gy - gy0) * gw
-    let mut dx = 0
-    while dx < rw {
+    for dx in 0..rw {
       let pf = alpha_f[grow + dx]
       if pf != 0.0f {
         let sp = srow + dx
@@ -461,7 +423,6 @@ pub fn guided_filter_alpha_cached(
           ibp[sp] = gg.ib[gp] * pf
         }
       }
-      dx = dx + 1
     }
     dy = dy + 1
   }
@@ -486,8 +447,7 @@ pub fn guided_filter_alpha_cached(
     let srow = dy * rw
     let in_gy = gy >= gy0 && gy < gy1
     let gg_row = (gy - gy0) * gw
-    let mut dx = 0
-    while dx < rw {
+    for dx in 0..rw {
       let sp = srow + dx
       let mp = m_p[sp].to_double()
       if mp != 0.0 || m_irp[sp] != 0.0f || m_igp[sp] != 0.0f || m_ibp[sp] != 0.0f {
@@ -526,7 +486,6 @@ pub fn guided_filter_alpha_cached(
           bv[sp] = mp.to_float()
         }
       }
-      dx = dx + 1
     }
     dy = dy + 1
   }
@@ -547,8 +506,7 @@ pub fn guided_filter_alpha_cached(
     let srow = dy * rw
     let in_gy = gy >= gy0 && gy < gy1
     let gg_row = (gy - gy0) * gw
-    let mut dx = 0
-    while dx < rw {
+    for dx in 0..rw {
       let sp = srow + dx
       let gx = rx0 + dx
       let qv = if in_gy && gx >= gx0 && gx < gx1 {
@@ -558,7 +516,6 @@ pub fn guided_filter_alpha_cached(
         mb[sp]
       }
       q[grow + dx] = if qv < 0.0f { 0.0f } else if qv > 1.0f { 1.0f } else { qv }
-      dx = dx + 1
     }
     dy = dy + 1
   }
@@ -647,8 +604,7 @@ pub fn guided_filter_alpha(
   while dy < rh {
     let grow = (ry0 + dy) * w + rx0
     let srow = dy * rw
-    let mut dx = 0
-    while dx < rw {
+    for dx in 0..rw {
       let sp = (grow + dx) * 4
       let r = guide.data[sp].to_int().to_float() * inv255
       let g = guide.data[sp + 1].to_int().to_float() * inv255
@@ -659,7 +615,6 @@ pub fn guided_filter_alpha(
       irp[p] = r * pf; igp[p] = g * pf; ibp[p] = b * pf
       irr[p] = r * r; irg[p] = r * g; irb[p] = r * b
       igg[p] = g * g; igb[p] = g * b; ibb[p] = b * b
-      dx = dx + 1
     }
     dy = dy + 1
   }
@@ -681,8 +636,7 @@ pub fn guided_filter_alpha(
   let ag = FixedArray::make(rn, 0.0f)
   let ab = FixedArray::make(rn, 0.0f)
   let bv = FixedArray::make(rn, 0.0f)
-  let mut p = 0
-  while p < rn {
+  for p in 0..rn {
     let mp = m_p[p].to_double()
     if mp != 0.0 || m_irp[p] != 0.0f || m_igp[p] != 0.0f || m_ibp[p] != 0.0f {
       let mir = m_ir[p].to_double()
@@ -714,7 +668,6 @@ pub fn guided_filter_alpha(
       ab[p] = a_b.to_float()
       bv[p] = (mp - a_r * mir - a_g * mig - a_b * mib).to_float()
     }
-    p = p + 1
   }
   let mar = cv::box_blur_f32_roi(ar, rw, rh, radius, 0, 0, rw, rh)
   let mag = cv::box_blur_f32_roi(ag, rw, rh, radius, 0, 0, rw, rh)
@@ -725,12 +678,10 @@ pub fn guided_filter_alpha(
   while dy < rh {
     let grow = (ry0 + dy) * w + rx0
     let srow = dy * rw
-    let mut dx = 0
-    while dx < rw {
+    for dx in 0..rw {
       let sp = srow + dx
       let qv = mar[sp] * ir[sp] + mag[sp] * ig[sp] + mab[sp] * ib[sp] + mb[sp]
       q[grow + dx] = if qv < 0.0f { 0.0f } else if qv > 1.0f { 1.0f } else { qv }
-      dx = dx + 1
     }
     dy = dy + 1
   }
@@ -911,30 +862,22 @@ pub fn resolve_overlap_by_orig(
   match extra_occluder {
     Some(exo) => {
       let bys : Array[Double] = []
-      let mut y = 0
-      while y < h {
+      for y in 0..h {
         let row = y * w
-        let mut x = 0
-        while x < w {
+        for x in 0..w {
           if bw_m.data[row + x] != b'\x00' { bys.push(y.to_double()) }
-          x = x + 1
         }
-        y = y + 1
       }
       if bys.length() > 0 {
         let y_top = cv::percentile_f64(bys, 8.0).to_int()
-        let mut yy = y_top
-        while yy < h {
+        for yy in y_top..h {
           let row = yy * w
-          let mut x = 0
-          while x < w {
+          for x in 0..w {
             let idx = row + x
             if exo.data[idx] != b'\x00' && back.data[idx * 4 + 3].to_int() > 100 {
               bw_m.data[idx] = b'\x01'
             }
-            x = x + 1
           }
-          yy = yy + 1
         }
         bw_m = cv::morph_close_ellipse(bw_m, 15, 15)
       }
@@ -979,11 +922,9 @@ pub fn resolve_overlap_by_orig(
           if c.area < 8000 {
             let mut in_b = 0
             let unocc_ds : Array[Double] = []
-            let mut y = c.y0
-            while y < c.y1 {
+            for y in c.y0..c.y1 {
               let row = y * w
-              let mut x = c.x0
-              while x < c.x1 {
+              for x in c.x0..c.x1 {
                 let idx = row + x
                 if cc.labels[idx] == c.label && back.data[idx * 4 + 3].to_int() > 100 {
                   in_b = in_b + 1
@@ -992,23 +933,17 @@ pub fn resolve_overlap_by_orig(
                     unocc_ds.push(d_back_arr[idx].to_double())
                   }
                 }
-                x = x + 1
               }
-              y = y + 1
             }
             let frac = in_b.to_double() / (if c.area > 0 { c.area.to_double() } else { 1.0 })
             let should_drop = (c.area < 300 && frac > 0.75) ||
             (frac > 0.80 && unocc_ds.length() > 30 && cv::median_f64(unocc_ds) < 24.0)
             if should_drop {
-              let mut y2 = c.y0
-              while y2 < c.y1 {
+              for y2 in c.y0..c.y1 {
                 let row = y2 * w
-                let mut x2 = c.x0
-                while x2 < c.x1 {
+                for x2 in c.x0..c.x1 {
                   if cc.labels[row + x2] == c.label { drop_m.data[row + x2] = b'\x01' }
-                  x2 = x2 + 1
                 }
-                y2 = y2 + 1
               }
             }
           }
@@ -1310,16 +1245,12 @@ pub fn ensure_contact_underlap(
   }
   let grow_zone = if downward_only {
     let down_reach = cv::Mask::new(w, h)
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let mut last_y = -100000
-      let mut y = 0
-      while y < h {
+      for y in 0..h {
         if pre_lm.data[y * w + x] != b'\x00' { last_y = y }
         if y - last_y <= tuck_px + 1 && y > last_y { down_reach.data[y * w + x] = b'\x01' }
-        y = y + 1
       }
-      x = x + 1
     }
     let gr = grow_raw.and_mask(down_reach)
     cv::erode_rect(cv::dilate_rect(gr, 1, 5), 1, 5).sub_mask(pre_lm).and_mask(um).and_mask(down_reach)
@@ -1347,21 +1278,17 @@ pub fn ensure_contact_underlap(
   let er_sub = FixedArray::make(rn, 0.0f)
   let eg_sub = FixedArray::make(rn, 0.0f)
   let eb_sub = FixedArray::make(rn, 0.0f)
-  let mut ry = 0
-  while ry < rh {
+  for ry in 0..rh {
     let gy = ry0 + ry
     let grow = gy * w + rx0
     let rrow = ry * rw
-    let mut rx = 0
-    while rx < rw {
+    for rx in 0..rw {
       let gp = grow + rx
       let np = (src_nn_y[gp] * w + src_nn_x[gp]) * 4
       er_sub[rrow + rx] = lower.data[np].to_int().to_float()
       eg_sub[rrow + rx] = lower.data[np + 1].to_int().to_float()
       eb_sub[rrow + rx] = lower.data[np + 2].to_int().to_float()
-      rx = rx + 1
     }
-    ry = ry + 1
   }
   let ta_src = FixedArray::make(n, 0.0f)
   let ramp_start = if tf - 3.0 > 2.0 { tf - 3.0 } else { 2.0 }
@@ -1383,12 +1310,10 @@ pub fn ensure_contact_underlap(
   let seam_seal = pre_lm.and_mask(cv::dilate_ellipse(grow_zone, 5, 5))
   let out_l = lower.clone()
   let bu_den = if tf - 2.0 > 3.0 { tf - 2.0 } else { 3.0 }
-  let mut gy = ry0
-  while gy < ry1 {
+  for gy in ry0..ry1 {
     let grow = gy * w
     let rrow = (gy - ry0) * rw
-    let mut gx = rx0
-    while gx < rx1 {
+    for gx in rx0..rx1 {
       let gp = grow + gx
       let is_g = grow_zone.data[gp] != b'\x00'
       let is_h = hidden_rim.data[gp] != b'\x00'
@@ -1408,9 +1333,7 @@ pub fn ensure_contact_underlap(
         out_l.data[sp + 1] = codec::clamp_u8(gg.to_int())
         out_l.data[sp + 2] = codec::clamp_u8(bb.to_int())
       }
-      gx = gx + 1
     }
-    gy = gy + 1
   }
   p = 0
   while p < n {

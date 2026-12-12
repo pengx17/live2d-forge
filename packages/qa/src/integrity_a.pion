@@ -44,8 +44,7 @@ pub fn load_verify_ctx(
         Ok(doc) => {
           match doc.get_array("characters") {
             Some(arr) => {
-              let mut i = 0
-              while i < arr.length() {
+              for i in 0..arr.length() {
                 let c = arr[i]
                 let id = c.get_str("id").unwrap_or("")
                 if id.length() > 0 {
@@ -61,7 +60,6 @@ pub fn load_verify_ctx(
                     },
                   )
                 }
-                i = i + 1
               }
             }
             None => ()
@@ -409,10 +407,8 @@ pub fn save_crop(
   let cx1 = if x1 + pad > mask.width { mask.width } else { x1 + pad }
   let cy1 = if y1 + pad > mask.height { mask.height } else { y1 + pad }
   let vis = codec::Image::new(cx1 - cx0, cy1 - cy0)
-  let mut y = cy0
-  while y < cy1 {
-    let mut x = cx0
-    while x < cx1 {
+  for y in cy0..cy1 {
+    for x in cx0..cx1 {
       let dp = ((y - cy0) * vis.width + (x - cx0)) * 4
       if mask.get(x, y) {
         vis.data[dp] = b'\xff'
@@ -426,9 +422,7 @@ pub fn save_crop(
         vis.data[dp + 2] = (base.data[sp + 2].to_int() * 55 / 100).to_byte()
         vis.data[dp + 3] = b'\xff'
       }
-      x = x + 1
     }
-    y = y + 1
   }
   let _ = codec::write_png(world, out_path, vis)
 }
@@ -449,8 +443,7 @@ pub fn composite_below_roi(
   let w = ref_img.width
   let h = ref_img.height
   let acc = codec::Image::new(w, h)
-  let mut i = 0
-  while i < order.length() {
+  for i in 0..order.length() {
     let nm = order[i]
     if nm == target {
       break
@@ -459,7 +452,6 @@ pub fn composite_below_roi(
       Some(lyr) => codec::alpha_over_roi(acc, lyr, rx0, ry0, rx1, ry1)
       None => ()
     }
-    i = i + 1
   }
   acc
 }
@@ -471,10 +463,8 @@ fn round_odd(v : Double) -> Int {
 
 fn round_n(v : Double, dec : Int) -> Double {
   let mut p = 1.0
-  let mut i = 0
-  while i < dec {
+  for i in 0..dec {
     p = p * 10.0
-    i = i + 1
   }
   (v * p).round() / p
 }
@@ -512,21 +502,17 @@ pub fn check_flush_cut(
   let raw_a = FixedArray::make(n, b'\x00')
   match r_hw {
     Some(im) => {
-      let mut i = 0
-      while i < n {
+      for i in 0..n {
         raw_a[i] = im.data[i * 4 + 3]
-        i = i + 1
       }
     }
     None => ()
   }
   match r_ob {
     Some(im) => {
-      let mut i = 0
-      while i < n {
+      for i in 0..n {
         let a = im.data[i * 4 + 3]
         if a.to_int() > raw_a[i].to_int() { raw_a[i] = a }
-        i = i + 1
       }
     }
     None => ()
@@ -535,8 +521,7 @@ pub fn check_flush_cut(
   let hidden = cv::Mask::new(w, h)
   let raw_solid = cv::Mask::new(w, h)
   let arm_solid = cv::Mask::new(w, h)
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     let ra = raw_a[i].to_int()
     if ra > 128 { raw_solid.data[i] = b'\x01' }
     let aa = arm.data[i * 4 + 3].to_int()
@@ -562,7 +547,6 @@ pub fn check_flush_cut(
         if !cov_u { hidden.data[i] = b'\x01' }
       }
     }
-    i = i + 1
   }
   let sc = w.to_double() / 1024.0
   let k_open = round_odd(3.0 * sc)
@@ -590,12 +574,10 @@ pub fn check_flush_cut(
   let h_cc = cv::connected_components(h_open)
   let min_area = (40.0 * sc * sc).to_int()
   let keep = FixedArray::make(h_cc.comps.length() + 1, b'\x00')
-  let mut ci = 0
-  while ci < h_cc.comps.length() {
+  for ci in 0..h_cc.comps.length() {
     if h_cc.comps[ci].area >= min_area {
       keep[h_cc.comps[ci].label] = b'\x02'
     }
-    ci = ci + 1
   }
   p = 0
   while p < n {
@@ -662,10 +644,8 @@ pub fn check_accessory_leak(
     let mut yy = by0
     while yy < by1 {
       let row = yy * w
-      let mut xx = bx0
-      while xx < bx1 {
+      for xx in bx0..bx1 {
         if acc.data[(row + xx) * 4 + 3].to_int() > 40 { cnt = cnt + 1 }
-        xx = xx + 1
       }
       yy = yy + 1
     }
@@ -678,8 +658,7 @@ pub fn check_accessory_leak(
     yy = by0
     while yy < by1 {
       let row = yy * w
-      let mut xx = bx0
-      while xx < bx1 {
+      for xx in bx0..bx1 {
         let idx = row + xx
         let sp = idx * 4
         if acc.data[sp + 3].to_int() > 40 && below.data[sp + 3].to_int() > 200 {
@@ -689,7 +668,6 @@ pub fn check_accessory_leak(
           )
           if d < 25.0 { mat.data[idx] = b'\x01' }
         }
-        xx = xx + 1
       }
       yy = yy + 1
     }
@@ -742,30 +720,22 @@ pub fn check_backhair_slivers(
   let h = back[0].height
   let n = w * h
   let front_m = cv::Mask::new(w, h)
-  let mut fi = 0
-  while fi < front.length() {
+  for fi in 0..front.length() {
     let f = front[fi]
-    let mut p = 0
-    while p < n {
+    for p in 0..n {
       if f.data[p * 4 + 3].to_int() > 40 { front_m.data[p] = b'\x01' }
-      p = p + 1
     }
-    fi = fi + 1
   }
   let under = cv::erode_ellipse(front_m, 3, 3)
   let clear = FixedArray::make(n, 1.0f)
-  let mut bi = 0
-  while bi < back.length() {
+  for bi in 0..back.length() {
     let b = back[bi]
-    let mut p = 0
-    while p < n {
+    for p in 0..n {
       let a = b.data[p * 4 + 3].to_int()
       if a > 0 {
         clear[p] = (clear[p].to_double() * (1.0 - a.to_double() / 255.0)).to_float()
       }
-      p = p + 1
     }
-    bi = bi + 1
   }
   let solid = cv::Mask::new(w, h)
   let mut p = 0
@@ -821,11 +791,9 @@ pub fn check_sleeve_cap_box_cut(
   let mut any_hit = false
 
   // Horizontal cliff runs (row-wise)
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let mut run = 0
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let mut cliff = false
       let ca = cap.data[(y * w + x) * 4 + 3].to_int()
       if tw_solid.data[y * w + x] != b'\x00' {
@@ -849,22 +817,18 @@ pub fn check_sleeve_cap_box_cut(
         }
         run = 0
       }
-      x = x + 1
     }
     if run >= thresh_run {
       any_hit = true
       let mut rx = w - run
       while rx < w { hit.set(rx, y, true); rx = rx + 1 }
     }
-    y = y + 1
   }
 
   // Vertical cliff runs (col-wise)
-  let mut x = 0
-  while x < w {
+  for x in 0..w {
     let mut run = 0
-    let mut y2 = 0
-    while y2 < h {
+    for y2 in 0..h {
       let mut cliff = false
       let ca = cap.data[(y2 * w + x) * 4 + 3].to_int()
       if tw_solid.data[y2 * w + x] != b'\x00' {
@@ -888,14 +852,12 @@ pub fn check_sleeve_cap_box_cut(
         }
         run = 0
       }
-      y2 = y2 + 1
     }
     if run >= thresh_run {
       any_hit = true
       let mut ry = h - run
       while ry < h { hit.set(x, ry, true); ry = ry + 1 }
     }
-    x = x + 1
   }
 
   let best = if best_h > best_v { best_h } else { best_v }
@@ -953,14 +915,11 @@ pub fn check_collar_vertical_cut(
   }
   let nk_zone = cv::dilate_rect(nk_m, 9, 5)
   let mut max_run = 0
-  let mut side = 0
-  while side < 2 {
-    let mut x = 0
-    while x < 1023 {
+  for side in 0..2 {
+    for x in 0..1023 {
       let mut last_y = -10
       let mut run = 0
-      let mut y = 0
-      while y < 1024 {
+      for y in 0..1024 {
         let idx = y * 1024 + x
         let is_edge = if side == 0 {
           tw_m.data[idx + 1] != b'\x00' && tw_m.data[idx] == b'\x00' &&
@@ -979,11 +938,8 @@ pub fn check_collar_vertical_cut(
           last_y = y
           if run > max_run { max_run = run }
         }
-        y = y + 1
       }
-      x = x + 1
     }
-    side = side + 1
   }
   let _ = (world, ctx, cid)
   json::Json::obj([
@@ -1009,19 +965,15 @@ pub fn check_hand_under_holes(
   let n = w * h
   let under = cv::Mask::new(w, h)
   let names = ["上衣", "下衣", "下装", "尻尾", "外披", "後外套"]
-  let mut ni = 0
-  while ni < names.length() {
+  for ni in 0..names.length() {
     match layers.get(names[ni]) {
       Some(im) => {
-        let mut p = 0
-        while p < n {
+        for p in 0..n {
           if im.data[p * 4 + 3].to_int() > 120 { under.data[p] = b'\x01' }
-          p = p + 1
         }
       }
       None => ()
     }
-    ni = ni + 1
   }
   let (_, uy0, _, uy1) = match under.bbox() {
     Some(b) => b
@@ -1033,19 +985,15 @@ pub fn check_hand_under_holes(
   let y_mid = uy0 + ((uy1 - 1 - uy0).to_double() * 0.45).to_int()
   let holes = cv::Mask::new(w, h)
   let mut raw_px = 0
-  let mut y = y_mid
-  while y < h {
+  for y in y_mid..h {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let idx = row + x
       if closed.data[idx] != b'\x00' && under.data[idx] == b'\x00' && hw.data[idx * 4 + 3].to_int() > 60 {
         holes.data[idx] = b'\x01'
         raw_px = raw_px + 1
       }
-      x = x + 1
     }
-    y = y + 1
   }
   let px_1k = (raw_px.to_double() / (sc * sc)).round().to_int()
   if raw_px > 0 && ctx.audit_dir.length() > 0 {
@@ -1074,16 +1022,14 @@ pub fn check_eyelash_crease_bloat(layers : Map[String, codec::Image]) -> json::J
           Some((sx0, _, sx1, _)) => {
             let col_sh : Array[Double] = []
             let col_lh : Array[Double] = []
-            let mut x = sx0
-            while x < sx1 {
+            for x in sx0..sx1 {
               let mut sy_min = h
               let mut sy_max = -1
               let mut scnt = 0
               let mut ly_min = h
               let mut ly_max = -1
               let mut lcnt = 0
-              let mut y = 0
-              while y < h {
+              for y in 0..h {
                 if sm.data[y * w + x] != b'\x00' {
                   scnt = scnt + 1
                   if y < sy_min { sy_min = y }
@@ -1094,7 +1040,6 @@ pub fn check_eyelash_crease_bloat(layers : Map[String, codec::Image]) -> json::J
                   if y < ly_min { ly_min = y }
                   if y > ly_max { ly_max = y }
                 }
-                y = y + 1
               }
               if scnt >= 4 {
                 col_sh.push((sy_max - sy_min + 1).to_double())
@@ -1102,7 +1047,6 @@ pub fn check_eyelash_crease_bloat(layers : Map[String, codec::Image]) -> json::J
                   col_lh.push((ly_max - ly_min + 1).to_double())
                 }
               }
-              x = x + 1
             }
             if col_sh.length() > 0 && col_lh.length() > 0 {
               let p90s = cv::percentile_f64(col_sh, 90.0)
@@ -1141,8 +1085,7 @@ pub fn check_eyelash_cleanliness(layers : Map[String, codec::Image]) -> json::Js
         let alphas : Array[Double] = []
         let mut pink_cnt = 0
         let mut soft_cnt = 0
-        let mut i = 0
-        while i < n {
+        for i in 0..n {
           let sp = i * 4
           let a = im.data[sp + 3].to_int()
           if a > 15 {
@@ -1154,7 +1097,6 @@ pub fn check_eyelash_cleanliness(layers : Map[String, codec::Image]) -> json::Js
             if (r - b) > 28.0 && lum > 72.0 { pink_cnt = pink_cnt + 1 }
             if a < 200 { soft_cnt = soft_cnt + 1 }
           }
-          i = i + 1
         }
         if alphas.length() >= 20 {
           let nf = alphas.length().to_double()
@@ -1221,14 +1163,12 @@ pub fn check_neck_horizontal_flare(
     let mut x0 = w
     let mut x1 = -1
     let mut cnt = 0
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if nk.data[row + x] != b'\x00' {
         cnt = cnt + 1
         if x < x0 { x0 = x }
         if x > x1 { x1 = x }
       }
-      x = x + 1
     }
     if cnt >= min_row {
       xl[y] = x0
@@ -1319,14 +1259,12 @@ pub fn check_neck_top_flare(layers : Map[String, codec::Image]) -> json::Json {
     let mut x0 = w
     let mut x1 = -1
     let mut cnt = 0
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if nk.data[row + x] != b'\x00' && fc.data[row + x] == b'\x00' {
         cnt = cnt + 1
         if x < x0 { x0 = x }
         if x > x1 { x1 = x }
       }
-      x = x + 1
     }
     if cnt >= min_row {
       vis_x0.push(x0.to_double())
@@ -1342,14 +1280,12 @@ pub fn check_neck_top_flare(layers : Map[String, codec::Image]) -> json::Json {
       let mut x0 = w
       let mut x1 = -1
       let mut cnt = 0
-      let mut x = 0
-      while x < w {
+      for x in 0..w {
         if nk.data[row + x] != b'\x00' && fc.data[row + x] == b'\x00' {
           cnt = cnt + 1
           if x < x0 { x0 = x }
           if x > x1 { x1 = x }
         }
-        x = x + 1
       }
       if cnt >= min_row {
         vis_x0.push(x0.to_double())
@@ -1366,18 +1302,14 @@ pub fn check_neck_top_flare(layers : Map[String, codec::Image]) -> json::Json {
   let hi_end = if chin_y - (10.0 * s).to_int() > 0 { chin_y - (10.0 * s).to_int() } else { 0 }
   let mut hx0 = w
   let mut hx1 = -1
-  let mut hy = 0
-  while hy < hi_end {
+  for hy in 0..hi_end {
     let row = hy * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if nk.data[row + x] != b'\x00' {
         if x < hx0 { hx0 = x }
         if x > hx1 { hx1 = x }
       }
-      x = x + 1
     }
-    hy = hy + 1
   }
   let fl_l = if hx1 >= hx0 { let v = (ref_x0 - hx0.to_double()) / s; if v > 0.0 { v } else { 0.0 } } else { 0.0 }
   let fl_r = if hx1 >= hx0 { let v = (hx1.to_double() - ref_x1) / s; if v > 0.0 { v } else { 0.0 } } else { 0.0 }
@@ -1472,22 +1404,18 @@ pub fn check_backhair_center_hole(
   let n = w * h
   let bh_u = cv::Mask::new(w, h)
   let mut any_bh = false
-  let mut oi = 0
-  while oi < order.length() {
+  for oi in 0..order.length() {
     let nm = order[oi]
     if nm.starts_with("後髪") {
       match layers.get(nm) {
         Some(im) => {
-          let mut p = 0
-          while p < n {
+          for p in 0..n {
             if im.data[p * 4 + 3].to_int() > 80 { bh_u.data[p] = b'\x01'; any_bh = true }
-            p = p + 1
           }
         }
         None => ()
       }
     }
-    oi = oi + 1
   }
   if !any_bh {
     return json::Json::obj([("hole_frac", json::Json::float(0.0)), ("ok", json::Json::bool(true))])
@@ -1508,8 +1436,7 @@ pub fn check_backhair_center_hole(
   let pad15 = (15.0 * s).to_int()
   let mut hole_px = 0
   let mut occ_span = 0
-  let mut y = y_bh_lo
-  while y < y_nape_hi {
+  for y in y_bh_lo..y_nape_hi {
     let row = y * w
     let mut bx0 = w
     let mut bx1 = -1
@@ -1517,8 +1444,7 @@ pub fn check_backhair_center_hole(
     let mut hx0 = w
     let mut hx1 = -1
     let mut hcnt = 0
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if bh_u.data[row + x] != b'\x00' {
         bcnt = bcnt + 1
         if x < bx0 { bx0 = x }
@@ -1529,7 +1455,6 @@ pub fn check_backhair_center_hole(
         if x < hx0 { hx0 = x }
         if x > hx1 { hx1 = x }
       }
-      x = x + 1
     }
     if bcnt >= 4 && hcnt >= 10 && bx0 < hx0 + pad15 && bx1 > hx1 - pad15 {
       let mut rx = bx0
@@ -1542,7 +1467,6 @@ pub fn check_backhair_center_hole(
         rx = rx + 1
       }
     }
-    y = y + 1
   }
   let denom = if occ_span > 0 { occ_span } else { 1 }
   let frac = round_n(hole_px.to_double() / denom.to_double(), 4)
@@ -1578,11 +1502,9 @@ pub fn check_chin_contour_notches(
   let orig = load_orig_image(world, ctx, cid, w, h)
   let y_lo = fy0 + (0.78 * fh.to_double()).to_int()
   let mut notch_px = 0
-  let mut y = y_lo
-  while y < h {
+  for y in y_lo..h {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let idx = row + x
       if closed.data[idx] != b'\x00' && fa_m.data[idx] == b'\x00' {
         let mut keep = true
@@ -1592,9 +1514,7 @@ pub fn check_chin_contour_notches(
         }
         if keep { notch_px = notch_px + 1 }
       }
-      x = x + 1
     }
-    y = y + 1
   }
   json::Json::obj([
     ("notch_px", json::Json::int(notch_px.to_int64())),

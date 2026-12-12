@@ -18,13 +18,11 @@ pub fn resize_area_2x_roi(
   if dx1 <= dx0 || dy1 <= dy0 { return out }
   let sd = img.data
   let dd = out.data
-  let mut y = dy0
-  while y < dy1 {
+  for y in dy0..dy1 {
     let s0 = (y * 2) * sw * 4
     let s1 = s0 + sw * 4
     let drow = y * dst_w * 4
-    let mut x = dx0
-    while x < dx1 {
+    for x in dx0..dx1 {
       let sx = x * 8
       let p0 = s0 + sx
       let p1 = s1 + sx
@@ -42,14 +40,15 @@ pub fn resize_area_2x_roi(
         dd[dp + 2] = ((b + 2) >> 2).to_byte()
         dd[dp + 3] = ((a0 + a1 + a2 + a3 + 2) >> 2).to_byte()
       }
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
 
 pub fn resize_area(img : codec::Image, dst_w : Int, dst_h : Int) -> codec::Image {
+  if dst_w <= 0 || dst_h <= 0 || img.width <= 0 || img.height <= 0 {
+    return codec::Image::new(dst_w.max(0), dst_h.max(0))
+  }
   if img.width == dst_w && img.height == dst_h {
     return img.clone()
   }
@@ -64,14 +63,12 @@ pub fn resize_area(img : codec::Image, dst_w : Int, dst_h : Int) -> codec::Image
   let out = codec::Image::new(dst_w, dst_h)
   let scale_x = sw.to_double() / dst_w.to_double()
   let scale_y = sh.to_double() / dst_h.to_double()
-  let mut y = 0
-  while y < dst_h {
+  for y in 0..dst_h {
     let sy0 = (y.to_double() * scale_y).floor().to_int()
     let mut sy1 = ((y + 1).to_double() * scale_y).ceil().to_int()
     if sy1 <= sy0 { sy1 = sy0 + 1 }
     if sy1 > sh { sy1 = sh }
-    let mut x = 0
-    while x < dst_w {
+    for x in 0..dst_w {
       let sx0 = (x.to_double() * scale_x).floor().to_int()
       let mut sx1 = ((x + 1).to_double() * scale_x).ceil().to_int()
       if sx1 <= sx0 { sx1 = sx0 + 1 }
@@ -81,20 +78,16 @@ pub fn resize_area(img : codec::Image, dst_w : Int, dst_h : Int) -> codec::Image
       let mut b = 0
       let mut a = 0
       let mut cnt = 0
-      let mut sy = sy0
-      while sy < sy1 {
+      for sy in sy0..sy1 {
         let srow = sy * sw * 4
-        let mut sx = sx0
-        while sx < sx1 {
+        for sx in sx0..sx1 {
           let sp = srow + sx * 4
           r = r + img.data[sp].to_int()
           g = g + img.data[sp + 1].to_int()
           b = b + img.data[sp + 2].to_int()
           a = a + img.data[sp + 3].to_int()
           cnt = cnt + 1
-          sx = sx + 1
         }
-        sy = sy + 1
       }
       if cnt > 0 {
         let dp = (y * dst_w + x) * 4
@@ -103,9 +96,7 @@ pub fn resize_area(img : codec::Image, dst_w : Int, dst_h : Int) -> codec::Image
         out.data[dp + 2] = (b / cnt).to_byte()
         out.data[dp + 3] = (a / cnt).to_byte()
       }
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -117,22 +108,20 @@ pub fn resize_nearest_u8_plane(
   dw : Int,
   dh : Int,
 ) -> FixedArray[Byte] {
+  if dw <= 0 || dh <= 0 { return FixedArray::make(0, b'\x00') }
+  if sw <= 0 || sh <= 0 { return FixedArray::make(dw * dh, b'\x00') }
   if sw == dw && sh == dh {
     return src.copy()
   }
   let out = FixedArray::make(dw * dh, b'\x00')
-  let mut y = 0
-  while y < dh {
+  for y in 0..dh {
     let sy = y * sh / dh
     let srow = sy * sw
     let drow = y * dw
-    let mut x = 0
-    while x < dw {
+    for x in 0..dw {
       let sx = x * sw / dw
       out[drow + x] = src[srow + sx]
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }

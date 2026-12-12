@@ -1,10 +1,8 @@
 let SRGB_LIN_LUT : ImmArray[Double] = {
   let t = FixedArray::make(256, 0.0)
-  let mut i = 0
-  while i < 256 {
+  for i in 0..256 {
     let c = i.to_double() / 255.0
     t[i] = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) }
-    i = i + 1
   }
   t.to_imm()
 }
@@ -201,8 +199,7 @@ pub fn percentile_hist256(hist : FixedArray[Int], total : Int, q : Double) -> Do
   let mut v_lo = 0
   let mut v_hi = 0
   let mut got_lo = false
-  let mut b = 0
-  while b < 256 {
+  for b in 0..256 {
     acc = acc + hist[b]
     if !got_lo && acc > lo_idx {
       v_lo = b
@@ -212,7 +209,6 @@ pub fn percentile_hist256(hist : FixedArray[Int], total : Int, q : Double) -> Do
       v_hi = b
       break
     }
-    b = b + 1
   }
   v_lo.to_double() * (1.0 - frac) + v_hi.to_double() * frac
 }

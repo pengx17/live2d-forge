@@ -1,6 +1,9 @@
 import "webp"
 
 pub fn decode_webp(data : Bytes) -> Result[Image, String] {
+  if data.length() < 12 { return Err("short WebP header") }
+  let size = data[4].to_int() | (data[5].to_int() << 8) | (data[6].to_int() << 16) | (data[7].to_int() << 24)
+  if size < 4 || size > data.length() - 8 { return Err("invalid WebP RIFF length") }
   match webp::decode(data) {
     Ok(w) => Image::from_bytes(w.width, w.height, w.rgba)
     Err(e) => Err("WebP decode failed: " + e.to_string())

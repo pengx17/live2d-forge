@@ -12,8 +12,7 @@ pub fn flood_fill_border(mask : Mask) -> Mask {
   let q = FixedArray::make(w * h, 0)
   let mut head = 0
   let mut tail = 0
-  let mut i = 0
-  while i < seeds.length() {
+  for i in 0..seeds.length() {
     let (sx, sy) = seeds[i]
     let idx = sy * w + sx
     if mask.data[idx] != b'\x00' && out.data[idx] == b'\x00' {
@@ -21,7 +20,6 @@ pub fn flood_fill_border(mask : Mask) -> Mask {
       q[tail] = idx
       tail = tail + 1
     }
-    i = i + 1
   }
   while head < tail {
     let cur = q[head]
@@ -76,11 +74,9 @@ pub fn warp_affine_premul(
   let i11 = a00 / det
   let sw = img.width
   let sh = img.height
-  let mut y = 0
-  while y < dst_h {
+  for y in 0..dst_h {
     let dy = y.to_double() - ty
-    let mut x = 0
-    while x < dst_w {
+    for x in 0..dst_w {
       let dx = x.to_double() - tx
       let sx = i00 * dx + i01 * dy
       let sy = i10 * dx + i11 * dy
@@ -93,13 +89,11 @@ pub fn warp_affine_premul(
         let mut pg = 0.0
         let mut pb = 0.0
         let mut pa = 0.0
-        let mut ky = 0
-        while ky < 2 {
+        for ky in 0..2 {
           let yy = y0 + ky
           let wy = if ky == 0 { 1.0 - fy } else { fy }
           if yy >= 0 && yy < sh {
-            let mut kx = 0
-            while kx < 2 {
+            for kx in 0..2 {
               let xx = x0 + kx
               if xx >= 0 && xx < sw {
                 let wt = wy * (if kx == 0 { 1.0 - fx } else { fx })
@@ -110,10 +104,8 @@ pub fn warp_affine_premul(
                 pb = pb + img.data[sp + 2].to_int().to_double() * a * wt
                 pa = pa + a * wt
               }
-              kx = kx + 1
             }
           }
-          ky = ky + 1
         }
         let a_u8 = (pa * 255.0).round().to_int()
         if a_u8 > 2 {
@@ -121,9 +113,7 @@ pub fn warp_affine_premul(
           out.set_rgba(x, y, (pr * inv).round().to_int(), (pg * inv).round().to_int(), (pb * inv).round().to_int(), a_u8)
         }
       }
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -150,10 +140,8 @@ pub fn bilateral_filter_rgb(
     }
     dy = dy + 1
   }
-  let mut y = 0
-  while y < h {
-    let mut x = 0
-    while x < w {
+  for y in 0..h {
+    for x in 0..w {
       let cp = (y * w + x) * 4
       let cr = img.data[cp].to_int().to_double()
       let cg = img.data[cp + 1].to_int().to_double()
@@ -187,21 +175,17 @@ pub fn bilateral_filter_rgb(
         out.data[cp + 1] = codec::clamp_u8((sg / ws).round().to_int())
         out.data[cp + 2] = codec::clamp_u8((sb / ws).round().to_int())
       }
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
 
 pub fn sobel_mag_f32(gray : FixedArray[Float], w : Int, h : Int) -> FixedArray[Float] {
   let out = FixedArray::make(w * h, 0.0.to_float())
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let ym = if y > 0 { y - 1 } else { 0 }
     let yp = if y + 1 < h { y + 1 } else { h - 1 }
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let xm = if x > 0 { x - 1 } else { 0 }
       let xp = if x + 1 < w { x + 1 } else { w - 1 }
       let p00 = gray[ym * w + xm].to_double()
@@ -215,9 +199,7 @@ pub fn sobel_mag_f32(gray : FixedArray[Float], w : Int, h : Int) -> FixedArray[F
       let gx = -p00 + p02 - 2.0 * p10 + 2.0 * p12 - p20 + p22
       let gy = -p00 - 2.0 * p01 - p02 + p20 + 2.0 * p21 + p22
       out[y * w + x] = (gx * gx + gy * gy).sqrt().to_float()
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -232,8 +214,7 @@ pub fn polyfit_deg2(
   if n == 0 { return (0.0, 0.0, 0.0) }
   let mut s0 = 0.0; let mut s1 = 0.0; let mut s2 = 0.0; let mut s3 = 0.0; let mut s4 = 0.0
   let mut b0 = 0.0; let mut b1 = 0.0; let mut b2 = 0.0
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     let x = xs[i]
     let y = ys[i]
     let w = ws[i]
@@ -246,15 +227,13 @@ pub fn polyfit_deg2(
     b0 = b0 + w * y
     b1 = b1 + w * x * y
     b2 = b2 + w * x2 * y
-    i = i + 1
   }
   let a = [
     s0, s1, s2, b0,
     s1, s2, s3, b1,
     s2, s3, s4, b2,
   ]
-  let mut k = 0
-  while k < 3 {
+  for k in 0..3 {
     let mut piv = k
     let mut best = a[k * 4 + k].abs()
     let mut r = k + 1
@@ -267,12 +246,10 @@ pub fn polyfit_deg2(
       return (0.0, 0.0, mean_y)
     }
     if piv != k {
-      let mut c = 0
-      while c < 4 {
+      for c in 0..4 {
         let tmp = a[k * 4 + c]
         a[k * 4 + c] = a[piv * 4 + c]
         a[piv * 4 + c] = tmp
-        c = c + 1
       }
     }
     let diag = a[k * 4 + k]
@@ -287,7 +264,6 @@ pub fn polyfit_deg2(
       }
       r = r + 1
     }
-    k = k + 1
   }
   (a[2 * 4 + 3], a[1 * 4 + 3], a[3])
 }
@@ -300,8 +276,7 @@ pub fn connected_components_4(mask : Mask) -> CcResult {
   let comps : Array[Component] = []
   let q = FixedArray::make(n, 0)
   let mut next_lbl = 0
-  let mut idx = 0
-  while idx < n {
+  for idx in 0..n {
     if mask.data[idx] != b'\x00' && labels[idx] == 0 {
       next_lbl = next_lbl + 1
       let lbl = next_lbl
@@ -352,7 +327,6 @@ pub fn connected_components_4(mask : Mask) -> CcResult {
         cy: sy / area.to_double(),
       })
     }
-    idx = idx + 1
   }
   CcResult::{ width: w, height: h, labels: labels, comps: comps }
 }
@@ -365,13 +339,11 @@ pub fn dilate_cross3(mask : Mask) -> Mask {
     Some(b) => b
   }
   let out = Mask::new(w, h)
-  let mut y = by0
-  while y < by1 {
+  for y in by0..by1 {
     let row = y * w
     let has_up = y > 0
     let has_dn = y + 1 < h
-    let mut x = bx0
-    while x < bx1 {
+    for x in bx0..bx1 {
       let idx = row + x
       if mask.data[idx] != b'\x00' {
         out.data[idx] = b'\x01'
@@ -380,9 +352,7 @@ pub fn dilate_cross3(mask : Mask) -> Mask {
         if has_up { out.data[idx - w] = b'\x01' }
         if has_dn { out.data[idx + w] = b'\x01' }
       }
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -425,8 +395,7 @@ pub fn resize_bilinear_u8_plane(
     x = x + 1
   }
   if dx_max <= dx_min { return out }
-  let mut y = 0
-  while y < dh {
+  for y in 0..dh {
     let fy_full = (y.to_double() + 0.5) * sy_scale - 0.5
     let y0 = { let v = fy_full.floor().to_int(); if v < 0 { 0 } else if v >= sh { sh - 1 } else { v } }
     let y1 = if y0 + 1 < sh { y0 + 1 } else { sh - 1 }
@@ -455,7 +424,6 @@ pub fn resize_bilinear_u8_plane(
         x = x + 1
       }
     }
-    y = y + 1
   }
   out
 }
@@ -483,8 +451,7 @@ pub fn resize_bilinear_rgba(img : codec::Image, dw : Int, dh : Int) -> codec::Im
     wxs[x] = (wx * 256.0 + 0.5).to_int()
     x = x + 1
   }
-  let mut y = 0
-  while y < dh {
+  for y in 0..dh {
     let fy_full = (y.to_double() + 0.5) * sy_scale - 0.5
     let y0 = { let v = fy_full.floor().to_int(); if v < 0 { 0 } else if v >= sh { sh - 1 } else { v } }
     let y1 = if y0 + 1 < sh { y0 + 1 } else { sh - 1 }
@@ -525,7 +492,6 @@ pub fn resize_bilinear_rgba(img : codec::Image, dw : Int, dh : Int) -> codec::Im
       }
       x = x + 1
     }
-    y = y + 1
   }
   out
 }

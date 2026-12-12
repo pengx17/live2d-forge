@@ -28,12 +28,10 @@ pub fn rig_art_rules() -> Array[(String, String)] {
 pub fn audit_checklist() -> String {
   let rules = rig_art_rules()
   let sb = StringBuilder::with_capacity(1024)
-  let mut i = 0
-  while i < rules.length() {
+  for i in 0..rules.length() {
     let (r, w) = rules[i]
     if i > 0 { sb.write_string("\n") }
     sb.write_string("   - " + r + " (Why: " + w + ")")
-    i = i + 1
   }
   sb.to_string()
 }
@@ -274,10 +272,8 @@ fn invoke_vlm(
     let eff = if raw_eff == "xhigh" { "max" } else { raw_eff }
     let sb = StringBuilder::with_capacity(prompt.length() + 512)
     sb.write_string("Read each image file below directly using your vision capability before answering:\n")
-    let mut i = 0
-    while i < imgs.length() {
+    for i in 0..imgs.length() {
       sb.write_string("- Image " + (i + 1).to_string() + ": " + imgs[i] + "\n")
-      i = i + 1
     }
     sb.write_string("\n" + prompt)
     let argv = [
@@ -295,10 +291,8 @@ fn invoke_vlm(
     let eff = if effort.length() > 0 { effort } else { "high" }
     let sb = StringBuilder::with_capacity(prompt.length() + 512)
     sb.write_string("Read each image file below directly using your read_file vision tool before answering:\n")
-    let mut i = 0
-    while i < imgs.length() {
+    for i in 0..imgs.length() {
       sb.write_string("- Image " + (i + 1).to_string() + ": " + imgs[i] + "\n")
-      i = i + 1
     }
     sb.write_string("\n" + prompt)
     let argv = [
@@ -472,11 +466,9 @@ pub fn audit_input_artwork(
   let mut has_bad = false
   match res.get_array("issues") {
     Some(arr) => {
-      let mut i = 0
-      while i < arr.length() {
+      for i in 0..arr.length() {
         let sev = arr[i].get_str("severity").unwrap_or("")
         if sev == "blocker" || sev == "major" { has_bad = true }
-        i = i + 1
       }
     }
     None => ()
@@ -536,12 +528,10 @@ pub fn audit_live_rig(
     Some(obj) => {
       let es = obj.entries()
       if es.length() == 0 { min_sub = 0.0 }
-      let mut i = 0
-      while i < es.length() {
+      for i in 0..es.length() {
         let (_, v) = es[i]
         let f = v.as_f64().unwrap_or(0.0)
         if f < min_sub { min_sub = f }
-        i = i + 1
       }
     }
     None => min_sub = 0.0
@@ -549,11 +539,9 @@ pub fn audit_live_rig(
   let mut has_bad = false
   match res.get_array("defects") {
     Some(arr) => {
-      let mut i = 0
-      while i < arr.length() {
+      for i in 0..arr.length() {
         let sev = arr[i].get_str("severity").unwrap_or("")
         if sev == "blocker" || sev == "major" { has_bad = true }
-        i = i + 1
       }
     }
     None => ()
@@ -599,11 +587,9 @@ pub fn audit_localized_overlay(
       let label = crop.get_str("label").unwrap_or(cid_c)
       lines.write_string("Image " + idx.to_string() + " (`" + cid_c + "` — " + label + "):\n")
       let rules = crop.get_array("rules").unwrap_or([])
-      let mut ri = 0
-      while ri < rules.length() {
+      for ri in 0..rules.length() {
         let r = rules[ri]
         lines.write_string("  - [" + r.get_str("id").unwrap_or("") + "] " + r.get_str("claim").unwrap_or("") + "\n")
-        ri = ri + 1
       }
       idx = idx + 1
     }
@@ -623,10 +609,8 @@ pub fn audit_localized_overlay(
   let mut has_fail = false
   match res.get_array("claims") {
     Some(arr) => {
-      let mut i = 0
-      while i < arr.length() {
+      for i in 0..arr.length() {
         if arr[i].get_str("verdict").unwrap_or("") == "fail" { has_fail = true }
-        i = i + 1
       }
     }
     None => ()
@@ -634,8 +618,7 @@ pub fn audit_localized_overlay(
   let mut has_bad = false
   match res.get_array("new_verifier_misses") {
     Some(arr) => {
-      let mut i = 0
-      while i < arr.length() {
+      for i in 0..arr.length() {
         let m = arr[i]
         let sev = m.get_str("severity").unwrap_or("")
         if sev == "blocker" || sev == "major" {
@@ -653,7 +636,6 @@ pub fn audit_localized_overlay(
             Err(_) => ()
           }
         }
-        i = i + 1
       }
     }
     None => ()
@@ -670,15 +652,13 @@ fn flat_on_dark(im : codec::Image) -> codec::Image {
   let h = im.height
   let out = codec::Image::new(w, h)
   let n = w * h
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     let a = im.data[sp + 3].to_int().to_double() / 255.0
     out.data[sp] = codec::clamp_u8((im.data[sp].to_int().to_double() * a + 26.0 * (1.0 - a)).round().to_int())
     out.data[sp + 1] = codec::clamp_u8((im.data[sp + 1].to_int().to_double() * a + 31.0 * (1.0 - a)).round().to_int())
     out.data[sp + 2] = codec::clamp_u8((im.data[sp + 2].to_int().to_double() * a + 39.0 * (1.0 - a)).round().to_int())
     out.data[sp + 3] = b'\xFF'
-    p = p + 1
   }
   out
 }
@@ -697,8 +677,7 @@ pub fn audit_psd_composition(
   }
   let (layers, order, _, visible_of) = doc.extract_canvas_layers_with_meta()
   let comp = codec::Image::new(doc.width, doc.height)
-  let mut i = 0
-  while i < order.length() {
+  for i in 0..order.length() {
     let nm = order[i]
     if visible_of.get(nm).unwrap_or(true) &&
     nm != "口腔" &&
@@ -710,7 +689,6 @@ pub fn audit_psd_composition(
         None => ()
       }
     }
-    i = i + 1
   }
   let _ = fs_mkdir_p(world, audit_dir)
   let sheet_p = audit_dir + "/vlm_psd_review.png"
@@ -727,8 +705,7 @@ pub fn audit_psd_composition(
         let o_flat = flat_on_dark(orig_sz)
         let hm = codec::Image::new(doc.width, doc.height)
         let n = doc.width * doc.height
-        let mut p = 0
-        while p < n {
+        for p in 0..n {
           let sp = p * 4
           if orig_sz.data[sp + 3].to_int() > 20 {
             let em = ((orig_sz.data[sp].to_int() - comp.data[sp].to_int()).abs() +
@@ -741,7 +718,6 @@ pub fn audit_psd_composition(
             hm.data[sp + 2] = b'\x23'
           }
           hm.data[sp + 3] = b'\xFF'
-          p = p + 1
         }
         let ov = codec::Image::new(680 * 3, 680)
         ov.blit_at(cv::resize_lanczos(o_flat, 680, 680), 0, 0)
@@ -773,11 +749,9 @@ pub fn audit_psd_composition(
   let mut has_bad = false
   match res.get_array("issues") {
     Some(arr) => {
-      let mut j = 0
-      while j < arr.length() {
+      for j in 0..arr.length() {
         let sev = arr[j].get_str("severity").unwrap_or("")
         if sev == "blocker" || sev == "major" { has_bad = true }
-        j = j + 1
       }
     }
     None => ()

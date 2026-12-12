@@ -232,3 +232,20 @@ test "nb3 amodal topology detects depth occluders and computes full-skull back_h
     panic("expected M_amodal(back_hair) to cover 100% of face and neck projection")
   }
 }
+
+test "front braid corridor matches a clipped neighborhood maximum" {
+  let m = cv::Mask::new(29, 37)
+  for i in 0..29 { m.set(i, (i * 13 + 2) % 37, true) }
+  for reach in [0, 2, 8, 116] {
+    let c = braid_corridor(m, 15, reach)
+    for x in 0..29 {
+      let mut expected = -1
+      for xx in 0..29 {
+        if (xx - x).abs() <= reach {
+          for y in 15..37 { if m.get(xx, y) { expected = expected.max(y) } }
+        }
+      }
+      debug_assert(c[x] == expected, "braid discontinuity")
+    }
+  }
+}

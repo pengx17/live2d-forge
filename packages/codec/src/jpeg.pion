@@ -37,12 +37,10 @@ fn build_huff_table(
   vals : FixedArray[Int],
 ) -> Unit {
   ht.valid = true
-  let mut i = 0
-  while i < 256 {
+  for i in 0..256 {
     ht.fast_len[i] = 0
     ht.fast_sym[i] = 0
     ht.vals[i] = vals[i]
-    i = i + 1
   }
   let mut code = 0
   let mut k = 0
@@ -52,23 +50,19 @@ fn build_huff_table(
     if cnt > 0 {
       ht.val_ptr[bits] = k
       ht.min_code[bits] = code
-      let mut j = 0
-      while j < cnt {
+      for j in 0..cnt {
         let sym = vals[k]
         if bits <= 8 {
           let shift = 8 - bits
           let start = code << shift
           let end = (code + 1) << shift
-          let mut f = start
-          while f < end {
+          for f in start..end {
             ht.fast_sym[f] = sym
             ht.fast_len[f] = bits
-            f = f + 1
           }
         }
         code = code + 1
         k = k + 1
-        j = j + 1
       }
       ht.max_code[bits] = code - 1
     } else {
@@ -231,46 +225,34 @@ fn idct_block(
   out_h : Int,
 ) -> Unit {
   // Separable 1D-rows then 1D-cols IDCT over dequantized 8x8 block.
-  let mut r = 0
-  while r < 8 {
+  for r in 0..8 {
     let r8 = r * 8
-    let mut x = 0
-    while x < 8 {
+    for x in 0..8 {
       let mut sum = 0.0
-      let mut u = 0
-      while u < 8 {
+      for u in 0..8 {
         let c = coeffs[base + r8 + u]
         if c != 0 {
           sum = sum + (c * qt[r8 + u]).to_double() * cos_tab[u * 8 + x]
         }
-        u = u + 1
       }
       tmp[r8 + x] = sum
-      x = x + 1
     }
-    r = r + 1
   }
-  let mut y = 0
-  while y < 8 {
+  for y in 0..8 {
     let py = oy + y
     if py < out_h {
-      let mut x = 0
-      while x < 8 {
+      for x in 0..8 {
         let px = ox + x
         if px < out_w {
           let mut sum = 0.0
-          let mut v = 0
-          while v < 8 {
+          for v in 0..8 {
             sum = sum + tmp[v * 8 + x] * cos_tab[v * 8 + y]
-            v = v + 1
           }
           let iv = (sum * 0.25 + 128.5).to_int()
           out[py * out_stride + px] = clamp_u8(iv)
         }
-        x = x + 1
       }
     }
-    y = y + 1
   }
 }
 
@@ -278,15 +260,11 @@ fn make_cos_tab() -> FixedArray[Double] {
   let tab = FixedArray::make(64, 0.0)
   let pi = 3.141592653589793
   let inv_sqrt2 = 0.7071067811865475
-  let mut u = 0
-  while u < 8 {
+  for u in 0..8 {
     let cu = if u == 0 { inv_sqrt2 } else { 1.0 }
-    let mut x = 0
-    while x < 8 {
+    for x in 0..8 {
       tab[u * 8 + x] = cu * ((2 * x + 1).to_double() * u.to_double() * pi / 16.0).cos()
-      x = x + 1
     }
-    u = u + 1
   }
   tab
 }
@@ -523,8 +501,7 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
         }
         if prec > 1 || seg_end - p < 64 * (prec + 1) { return Err("invalid JPEG DQT length") }
         let qt = qtables[tid]
-        let mut i = 0
-        while i < 64 {
+        for i in 0..64 {
           let v = if prec == 0 {
             let b = data[p].to_int()
             p = p + 1
@@ -535,7 +512,6 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
             b
           }
           qt[ZIGZAG[i]] = v
-          i = i + 1
         }
       }
     } else if marker == 0xC4 {
@@ -562,11 +538,9 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
         }
         if total > 256 || total > seg_end - p { return Err("invalid JPEG DHT values") }
         let vals = FixedArray::make(256, 0)
-        let mut j = 0
-        while j < total {
+        for j in 0..total {
           vals[j] = data[p].to_int()
           p = p + 1
-          j = j + 1
         }
         if cls == 0 {
           build_huff_table(dc_tables[tid], counts, vals)
@@ -596,8 +570,7 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
       comps.clear()
       max_h = 1
       max_v = 1
-      let mut i = 0
-      while i < ncomp {
+      for i in 0..ncomp {
         let base = seg_start + 6 + i * 3
         let cid = data[base].to_int()
         let hv = data[base + 1].to_int()
@@ -624,19 +597,16 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
           coeffs: FixedArray::make(0, 0),
           pixels: FixedArray::make(0, b'\x00'),
         })
-        i = i + 1
       }
       let mcu_w = max_h * 8
       let mcu_h = max_v * 8
       let mcus_x = (width + mcu_w - 1) / mcu_w
       let mcus_y = (height + mcu_h - 1) / mcu_h
-      let mut ci = 0
-      while ci < comps.length() {
+      for ci in 0..comps.length() {
         let c = comps[ci]
         c.blocks_x = mcus_x * c.h_samp
         c.blocks_y = mcus_y * c.v_samp
         c.coeffs = FixedArray::make(c.blocks_x * c.blocks_y * 64, 0)
-        ci = ci + 1
       }
     } else if marker == 0xDA {
       // SOS
@@ -647,18 +617,15 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
       let ns = data[seg_start].to_int()
       if ns < 1 || ns > comps.length() || seg_len < 6 + ns * 2 { return Err("invalid JPEG scan size") }
       let scan_comps : Array[Int] = []
-      let mut i = 0
-      while i < ns {
+      for i in 0..ns {
         let cid = data[seg_start + 1 + i * 2].to_int()
         let tdta = data[seg_start + 2 + i * 2].to_int()
         let mut found = -1
-        let mut ci = 0
-        while ci < comps.length() {
+        for ci in 0..comps.length() {
           if comps[ci].id == cid {
             found = ci
             break
           }
-          ci = ci + 1
         }
         if found < 0 {
           return Err("unknown JPEG component in SOS")
@@ -668,7 +635,6 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
         comps[found].ac_ht = tdta & 0xF
         comps[found].dc_pred = 0
         scan_comps.push(found)
-        i = i + 1
       }
       let ss = data[seg_start + 1 + ns * 2].to_int()
       let se = data[seg_start + 2 + ns * 2].to_int()
@@ -686,19 +652,14 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
       let mut eob_run = 0
 
       if !progressive {
-        let mut my = 0
-        while my < mcus_y {
-          let mut mx = 0
-          while mx < mcus_x {
-            let mut si = 0
-            while si < scan_comps.length() {
+        for my in 0..mcus_y {
+          for mx in 0..mcus_x {
+            for si in 0..scan_comps.length() {
               let c = comps[scan_comps[si]]
               let dc_ht = dc_tables[c.dc_ht]
               let ac_ht = ac_tables[c.ac_ht]
-              let mut vy = 0
-              while vy < c.v_samp {
-                let mut hx = 0
-                while hx < c.h_samp {
+              for vy in 0..c.v_samp {
+                for hx in 0..c.h_samp {
                   let bx = mx * c.h_samp + hx
                   let by = my * c.v_samp + vy
                   let blk_off = (by * c.blocks_x + bx) * 64
@@ -706,27 +667,20 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
                     Ok(_) => ()
                     Err(e) => return Err(e)
                   }
-                  hx = hx + 1
                 }
-                vy = vy + 1
               }
-              si = si + 1
             }
             if restart_interval > 0 {
               rst_todo = rst_todo - 1
               if rst_todo == 0 && (mx + 1 < mcus_x || my + 1 < mcus_y) {
                 br.align_and_skip_rst()
-                let mut ci = 0
-                while ci < comps.length() {
+                for ci in 0..comps.length() {
                   comps[ci].dc_pred = 0
-                  ci = ci + 1
                 }
                 rst_todo = restart_interval
               }
             }
-            mx = mx + 1
           }
-          my = my + 1
         }
       } else if ns == 1 && ss > 0 {
         // Non-interleaved progressive AC scan.
@@ -734,10 +688,8 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
         let ac_ht = ac_tables[c.ac_ht]
         let valid_bx = (width * c.h_samp + max_h * 8 - 1) / (max_h * 8)
         let valid_by = (height * c.v_samp + max_v * 8 - 1) / (max_v * 8)
-        let mut by = 0
-        while by < valid_by {
-          let mut bx = 0
-          while bx < valid_bx {
+        for by in 0..valid_by {
+          for bx in 0..valid_bx {
             let blk_off = (by * c.blocks_x + bx) * 64
             let next_eob = if ah == 0 {
               decode_prog_ac_first(br, ac_ht, c.coeffs, blk_off, ss, se, al, mut eob_run)
@@ -756,9 +708,7 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
                 rst_todo = restart_interval
               }
             }
-            bx = bx + 1
           }
-          by = by + 1
         }
       } else {
         // Progressive DC scan (interleaved or single-component).
@@ -775,20 +725,15 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
         } else {
           mcus_y
         }
-        let mut my = 0
-        while my < loop_y {
-          let mut mx = 0
-          while mx < loop_x {
-            let mut si = 0
-            while si < scan_comps.length() {
+        for my in 0..loop_y {
+          for mx in 0..loop_x {
+            for si in 0..scan_comps.length() {
               let c = comps[scan_comps[si]]
               let dc_ht = dc_tables[c.dc_ht]
               let v_end = if is_single { 1 } else { c.v_samp }
               let h_end = if is_single { 1 } else { c.h_samp }
-              let mut vy = 0
-              while vy < v_end {
-                let mut hx = 0
-                while hx < h_end {
+              for vy in 0..v_end {
+                for hx in 0..h_end {
                   let bx = if is_single { mx } else { mx * c.h_samp + hx }
                   let by = if is_single { my } else { my * c.v_samp + vy }
                   let blk_off = (by * c.blocks_x + bx) * 64
@@ -803,27 +748,20 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
                   } else {
                     c.coeffs[blk_off] = c.coeffs[blk_off] | (br.get_bit() << al)
                   }
-                  hx = hx + 1
                 }
-                vy = vy + 1
               }
-              si = si + 1
             }
             if restart_interval > 0 {
               rst_todo = rst_todo - 1
               if rst_todo == 0 && (mx + 1 < loop_x || my + 1 < loop_y) {
                 br.align_and_skip_rst()
-                let mut ci = 0
-                while ci < comps.length() {
+                for ci in 0..comps.length() {
                   comps[ci].dc_pred = 0
-                  ci = ci + 1
                 }
                 rst_todo = restart_interval
               }
             }
-            mx = mx + 1
           }
-          my = my + 1
         }
       }
       pos = br.pos
@@ -836,43 +774,33 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
 
   let cos_tab = make_cos_tab()
   let tmp = FixedArray::make(64, 0.0)
-  let mut ci = 0
-  while ci < comps.length() {
+  for ci in 0..comps.length() {
     let c = comps[ci]
     let pw = c.blocks_x * 8
     let ph = c.blocks_y * 8
     c.pixels = FixedArray::make(pw * ph, b'\x00')
     let qt = qtables[c.qt_id]
-    let mut by = 0
-    while by < c.blocks_y {
-      let mut bx = 0
-      while bx < c.blocks_x {
+    for by in 0..c.blocks_y {
+      for bx in 0..c.blocks_x {
         let blk_off = (by * c.blocks_x + bx) * 64
         idct_block(c.coeffs, blk_off, qt, cos_tab, tmp, c.pixels, pw, bx * 8, by * 8, pw, ph)
-        bx = bx + 1
       }
-      by = by + 1
     }
-    ci = ci + 1
   }
 
   let img = Image::new(width, height)
   if comps.length() == 1 {
     let c0 = comps[0]
     let pw = c0.blocks_x * 8
-    let mut y = 0
-    while y < height {
-      let mut x = 0
-      while x < width {
+    for y in 0..height {
+      for x in 0..width {
         let v = c0.pixels[y * pw + x]
         let dp = (y * width + x) * 4
         img.data[dp] = v
         img.data[dp + 1] = v
         img.data[dp + 2] = v
         img.data[dp + 3] = b'\xff'
-        x = x + 1
       }
-      y = y + 1
     }
   } else {
     let cy = comps[0]
@@ -881,13 +809,11 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
     let yw = cy.blocks_x * 8
     let cbw = ccb.blocks_x * 8
     let crw = ccr.blocks_x * 8
-    let mut y = 0
-    while y < height {
+    for y in 0..height {
       let yy = y * cy.v_samp / max_v
       let cby = y * ccb.v_samp / max_v
       let cry = y * ccr.v_samp / max_v
-      let mut x = 0
-      while x < width {
+      for x in 0..width {
         let yx = x * cy.h_samp / max_h
         let cbx = x * ccb.h_samp / max_h
         let crx = x * ccr.h_samp / max_h
@@ -902,9 +828,7 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
         img.data[dp + 1] = clamp_u8(g)
         img.data[dp + 2] = clamp_u8(b)
         img.data[dp + 3] = b'\xff'
-        x = x + 1
       }
-      y = y + 1
     }
   }
   Ok(img)

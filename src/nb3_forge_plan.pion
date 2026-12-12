@@ -129,13 +129,11 @@ fn nb3_resize_nearest_rgba(im : codec::Image, dst_w : Int, dst_h : Int) -> codec
   let out = codec::Image::new(dst_w, dst_h)
   let sw = im.width
   let sh = im.height
-  let mut y = 0
-  while y < dst_h {
+  for y in 0..dst_h {
     let sy = (y * sh) / dst_h
     let srow = sy * sw * 4
     let drow = y * dst_w * 4
-    let mut x = 0
-    while x < dst_w {
+    for x in 0..dst_w {
       let sx = (x * sw) / dst_w
       let sp = srow + sx * 4
       let dp = drow + x * 4
@@ -143,9 +141,7 @@ fn nb3_resize_nearest_rgba(im : codec::Image, dst_w : Int, dst_h : Int) -> codec
       out.data[dp + 1] = im.data[sp + 1]
       out.data[dp + 2] = im.data[sp + 2]
       out.data[dp + 3] = im.data[sp + 3]
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -160,8 +156,7 @@ fn nb3_parse_semantic_masks(seg : codec::Image) -> Map[String, cv::Mask] {
     k = k + 1
   }
   let npix = NB3_W * NB3_H
-  let mut p = 0
-  while p < npix {
+  for p in 0..npix {
     let sp = p * 4
     let r = seg.data[sp].to_int()
     let g = seg.data[sp + 1].to_int()
@@ -182,7 +177,6 @@ fn nb3_parse_semantic_masks(seg : codec::Image) -> Map[String, cv::Mask] {
       k = k + 1
     }
     masks[best_k].data[p] = b'\xFF'
-    p = p + 1
   }
   let out : Map[String, cv::Mask] = Map::new()
   k = 0
@@ -218,13 +212,11 @@ fn nb3_clean_semantic_mask(mask : cv::Mask, min_comp_px : Int) -> cv::Mask {
   if kept == 0 { return mask }
   let out = cv::Mask::new(mask.width, mask.height)
   let n = mask.width * mask.height
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let lbl = cc.labels[p]
     if lbl > 0 && keep_lbl.contains(lbl) {
       out.data[p] = b'\xFF'
     }
-    p = p + 1
   }
   out
 }
@@ -723,8 +715,7 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
         sleep_ms(world, 3000)
       }
       poll_iter = poll_iter + 1
-      let mut pi = 0
-      while pi < pending_jobs.length() {
+      for pi in 0..pending_jobs.length() {
         if !pending_done[pi] {
           let j = pending_jobs[pi]
           let iid = pending_ids[pi]
@@ -789,7 +780,6 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
             return Err("[" + j.tag + "] poll HTTP " + http_code + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 }))
           }
         }
-        pi = pi + 1
       }
     }
     start = end
@@ -862,23 +852,19 @@ fn nb3_median_depth_on_mask(mask : cv::Mask, depth_u8 : FixedArray[Byte]) -> Int
   let hist = FixedArray::make(256, 0)
   let n = mask.width * mask.height
   let mut tot = 0
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     if mask.data[i] != b'\x00' {
       let d = depth_u8[i].to_int()
       hist[d] = hist[d] + 1
       tot = tot + 1
     }
-    i = i + 1
   }
   if tot == 0 { return 128 }
   let half = tot / 2
   let mut acc = 0
-  let mut v = 0
-  while v < 256 {
+  for v in 0..256 {
     acc = acc + hist[v]
     if acc >= half { return v }
-    v = v + 1
   }
   128
 }
@@ -917,10 +903,8 @@ fn nb3_analyze_topwear_occlusion(
     if min_comp_rel < 8 { 8 } else { min_comp_rel }
   }
   let mut n_major = 0
-  let mut ci = 0
-  while ci < cc.comps.length() {
+  for ci in 0..cc.comps.length() {
     if cc.comps[ci].area >= comp_thr { n_major = n_major + 1 }
-    ci = ci + 1
   }
   let (tx0, ty0, tx1, ty1) = match tw_clean.bbox() {
     Some(b) => b
@@ -952,11 +936,9 @@ fn nb3_analyze_topwear_occlusion(
 
   let mut tw_in_box = 0
   let mut occl_total = 0
-  let mut y = by0
-  while y < by1 {
+  for y in by0..by1 {
     let row = y * w
-    let mut x = bx0
-    while x < bx1 {
+    for x in bx0..bx1 {
       let idx = row + x
       if orig_fg.data[idx] != b'\x00' {
         if tw_clean.data[idx] != b'\x00' {
@@ -973,9 +955,7 @@ fn nb3_analyze_topwear_occlusion(
           }
         }
       }
-      x = x + 1
     }
-    y = y + 1
   }
 
   let denom = tw_in_box + occl_total
@@ -1052,11 +1032,9 @@ fn nb3_hist_median(hist : FixedArray[Int], total : Int) -> Int {
   if total <= 0 { return 128 }
   let half = total / 2
   let mut acc = 0
-  let mut v = 0
-  while v < 256 {
+  for v in 0..256 {
     acc = acc + hist[v]
     if acc >= half { return v }
-    v = v + 1
   }
   128
 }
@@ -1064,15 +1042,13 @@ fn nb3_hist_median(hist : FixedArray[Int], total : Int) -> Int {
 fn nb3_mask_to_gray_img(m : cv::Mask) -> codec::Image {
   let im = codec::Image::new(m.width, m.height)
   let n = m.width * m.height
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     let v = if m.data[p] != b'\x00' { b'\xFF' } else { b'\x00' }
     im.data[sp] = v
     im.data[sp + 1] = v
     im.data[sp + 2] = v
     im.data[sp + 3] = b'\xFF'
-    p = p + 1
   }
   im
 }
@@ -1162,13 +1138,11 @@ fn nb3_build_skull_projection_mask(
     let v = fy1 + (0.42 * face_h).round().to_int()
     if v < bh_y1_lim { v } else { bh_y1_lim }
   }
-  let mut y = crown_top
-  while y < bh_y1_lim {
+  for y in crown_top..bh_y1_lim {
     let row = y * w
     let mut xl = w
     let mut xr = -1
-    let mut x = bh_min_x
-    while x < bh_max_x {
+    for x in bh_min_x..bh_max_x {
       let idx = row + x
       let hit = if y < skull_fill_bot {
         head_union.data[idx] != b'\x00'
@@ -1179,7 +1153,6 @@ fn nb3_build_skull_projection_mask(
         if x < xl { xl = x }
         if x > xr { xr = x }
       }
-      x = x + 1
     }
     if xr > xl {
       let mut fx = xl
@@ -1188,7 +1161,6 @@ fn nb3_build_skull_projection_mask(
         fx = fx + 1
       }
     }
-    y = y + 1
   }
 
   let pad_r = { let v = (14.0 * scale).round().to_int(); if v < 1 { 1 } else { v } }
@@ -1291,8 +1263,7 @@ fn nb3_compute_amodal_topology(
       let hist_b_low = FixedArray::make(256, 0)
       let hist_a_low = FixedArray::make(256, 0)
       let mut cnt_a_low = 0
-      let mut p = 0
-      while p < npix {
+      for p in 0..npix {
         if mb.data[p] != b'\x00' && ed_a.dist[p].to_double() > 0.0 && ed_a.dist[p].to_double() <= ring_r {
           contact_b.data[p] = b'\xFF'
           let dv = depth_u8[p].to_int()
@@ -1312,7 +1283,6 @@ fn nb3_compute_amodal_topology(
             cnt_a_low = cnt_a_low + 1
           }
         }
-        p = p + 1
       }
       if cnt_b >= min_contact && cnt_a >= min_contact {
         let db = nb3_hist_median(hist_b, cnt_b)
@@ -1351,14 +1321,12 @@ fn nb3_compute_amodal_topology(
             match cc_opt {
               Some(cc) => {
                 let head_comp_ok : Map[Int, Bool] = Map::new()
-                let mut ci = 0
-                while ci < cc.comps.length() {
+                for ci in 0..cc.comps.length() {
                   let c = cc.comps[ci]
                   let cy_c = (c.y0 + c.y1) / 2
                   if cy_c <= head_acc_y_lim {
                     head_comp_ok.set(c.label, true)
                   }
-                  ci = ci + 1
                 }
                 let touched : Map[Int, Bool] = Map::new()
                 let near_r = if a == "front_hair" && b == "accessories" { ring_r * 2.5 } else { ring_r }
@@ -1382,12 +1350,10 @@ fn nb3_compute_amodal_topology(
               None => ()
             }
           } else {
-            let mut q = 0
-            while q < npix {
+            for q in 0..npix {
               if mb.data[q] != b'\x00' && ed_c.dist[q].to_double() <= r_marg {
                 amod.data[q] = b'\xFF'
               }
-              q = q + 1
             }
           }
         }
@@ -1400,38 +1366,30 @@ fn nb3_compute_amodal_topology(
       let mut has_earring = false
       match acc_cc {
         Some(cc) => {
-          let mut ci = 0
-          while ci < cc.comps.length() {
+          for ci in 0..cc.comps.length() {
             let c = cc.comps[ci]
             if (c.y0 + c.y1) / 2 <= head_acc_y_lim {
               let mut py = c.y0
               let mut near = false
               while py < c.y1 && !near {
-                let mut px = c.x0
-                while px < c.x1 {
+                for px in c.x0..c.x1 {
                   if cc.labels[py * w + px] == c.label && ed_a.dist[py * w + px].to_double() <= ring_r * 3.5 {
                     near = true
                     break
                   }
-                  px = px + 1
                 }
                 py = py + 1
               }
               if near {
                 has_earring = true
-                let mut py2 = c.y0
-                while py2 < c.y1 {
-                  let mut px2 = c.x0
-                  while px2 < c.x1 {
+                for py2 in c.y0..c.y1 {
+                  for px2 in c.x0..c.x1 {
                     let idx = py2 * w + px2
                     if cc.labels[idx] == c.label { amod.data[idx] = b'\xFF' }
-                    px2 = px2 + 1
                   }
-                  py2 = py2 + 1
                 }
               }
             }
-            ci = ci + 1
           }
         }
         None => ()
@@ -1468,10 +1426,8 @@ fn nb3_compute_amodal_topology(
 
     if a == "back_hair" {
       let skull = nb3_build_skull_projection_mask(clean_m, orig_fg, scale)
-      let mut q = 0
-      while q < npix {
+      for q in 0..npix {
         if skull.data[q] != b'\x00' { amod.data[q] = b'\xFF' }
-        q = q + 1
       }
     }
 
@@ -1489,8 +1445,7 @@ fn nb3_make_peeled_input(orig : codec::Image, erase_mask : cv::Mask, dil_px : In
   let k = dil_px * 2 + 1
   let er = if dil_px > 0 { cv::dilate_ellipse(erase_mask, k, k) } else { erase_mask }
   let n = orig.width * orig.height
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     if er.data[p] != b'\x00' {
       let sp = p * 4
       out.data[sp] = b'\x00'
@@ -1498,7 +1453,6 @@ fn nb3_make_peeled_input(orig : codec::Image, erase_mask : cv::Mask, dil_px : In
       out.data[sp + 2] = b'\x00'
       out.data[sp + 3] = b'\x00'
     }
-    p = p + 1
   }
   out
 }
@@ -1512,8 +1466,7 @@ fn nb3_make_amodal_guide_img(
   let out = codec::Image::new(orig.width, orig.height)
   let (or_, og, ob) = own_rgb
   let n = orig.width * orig.height
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     let is_own = own_mask.data[p] != b'\x00'
     let is_am = amodal_mask.data[p] != b'\x00'
@@ -1537,7 +1490,6 @@ fn nb3_make_amodal_guide_img(
       out.data[sp + 2] = codec::clamp_u8(b)
       out.data[sp + 3] = b'\xFF'
     }
-    p = p + 1
   }
   out
 }
@@ -1555,8 +1507,7 @@ fn nb3_prepare_wave_assets(
   let _ = fs_mkdir_p(world, inp_dir)
   let empty_m = cv::Mask::new(orig.width, orig.height)
   let ks = topo.amodal_masks.keys()
-  let mut ki = 0
-  while ki < ks.length() {
+  for ki in 0..ks.length() {
     let sem = ks[ki]
     match topo.amodal_masks.get(sem) {
       Some(m) => {
@@ -1564,7 +1515,6 @@ fn nb3_prepare_wave_assets(
       }
       None => ()
     }
-    ki = ki + 1
   }
 
   let hw_m = masks.get("headwear").unwrap_or(empty_m)
@@ -1585,19 +1535,15 @@ fn nb3_prepare_wave_assets(
   let filter_head_parts = fn(m : cv::Mask) -> cv::Mask {
     let cc = cv::connected_components(m)
     let keep : Map[Int, Bool] = Map::new()
-    let mut ci = 0
-    while ci < cc.comps.length() {
+    for ci in 0..cc.comps.length() {
       let c = cc.comps[ci]
       if (c.y0 + c.y1) / 2 <= head_y_lim { keep.set(c.label, true) }
-      ci = ci + 1
     }
     let out = cv::Mask::new(m.width, m.height)
     let n = m.width * m.height
-    let mut p = 0
-    while p < n {
+    for p in 0..n {
       let lbl = cc.labels[p]
       if lbl > 0 && keep.contains(lbl) { out.data[p] = b'\xFF' }
-      p = p + 1
     }
     out
   }
@@ -1652,14 +1598,12 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     match codec::read_image(world, s0 + "/depth.png") {
       Ok(dep_raw) => {
         let dep_2k = nb3_resize_nearest_rgba(dep_raw, NB3_W, NB3_H)
-        let mut dp = 0
-        while dp < npix_plan {
+        for dp in 0..npix_plan {
           let sp = dp * 4
           let lum = (0.299 * dep_2k.data[sp].to_int().to_double() +
             0.587 * dep_2k.data[sp + 1].to_int().to_double() +
             0.114 * dep_2k.data[sp + 2].to_int().to_double()).round().to_int()
           depth_u8_plan[dp] = codec::clamp_u8(lum)
-          dp = dp + 1
         }
       }
       Err(_) => ()
@@ -1691,14 +1635,12 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       let fh = (fy1 - fy0).to_double()
       let cut_top = fy0 + (fh * 0.12).to_int()
       let cut_bot = fy0 + (fh * 0.65).to_int()
-      let mut y = 0
-      while y < NB3_H {
+      for y in 0..NB3_H {
         if y < cut_top || y >= cut_bot {
           let row = y * NB3_W
           let mut x = 0
           while x < NB3_W { eye_band.data[row + x] = b'\x00'; x = x + 1 }
         }
-        y = y + 1
       }
     }
     None => ()
@@ -1757,11 +1699,9 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   }
   if tf_parts.length() > 0 {
     let sb = StringBuilder::new()
-    let mut k = 0
-    while k < tf_parts.length() {
+    for k in 0..tf_parts.length() {
       if k > 0 { sb.write_string(";\n") }
       sb.write_string("(" + (k + 1).to_string() + ") " + tf_parts[k])
-      k = k + 1
     }
     task_ids.push("torso_foundation")
     tasks.push(json::Json::obj([
@@ -1825,11 +1765,9 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       tw_sems.push(json::Json::str("sleeves_outer"))
     }
     let sb = StringBuilder::new()
-    let mut k = 0
-    while k < tw_parts.length() {
+    for k in 0..tw_parts.length() {
       if k > 0 { sb.write_string(";\n") }
       sb.write_string("(" + (k + 1).to_string() + ") " + tw_parts[k])
-      k = k + 1
     }
     let hop2_note = if has_top && occl.triggered_2hop {
       " Use Image 4 (Hop-1 Peeled Unoccluded Upper-Torso Base) as the structural guide for areas hidden behind heavy front occluders while locking all directly visible pixels to Image 1."
@@ -2292,10 +2230,8 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
         let tid = t.get_str("id").unwrap_or("")
         let mut run_it = only_ids.length() == 0
         if !run_it {
-          let mut j = 0
-          while j < only_ids.length() {
+          for j in 0..only_ids.length() {
             if only_ids[j] == tid { run_it = true; break }
-            j = j + 1
           }
         }
         if run_it {

@@ -8,22 +8,18 @@ fn clone_layers_cow(
 ) -> Map[String, codec::Image] {
   let out : Map[String, codec::Image] = Map::new()
   let ks = m.keys()
-  let mut i = 0
-  while i < ks.length() {
+  for i in 0..ks.length() {
     let k = ks[i]
     match m.get(k) {
       Some(im) => {
         let mut need_clone = false
-        let mut mi = 0
-        while mi < mut_keys.length() {
+        for mi in 0..mut_keys.length() {
           if mut_keys[mi] == k { need_clone = true; break }
-          mi = mi + 1
         }
         out.set(k, if need_clone { im.clone() } else { im })
       }
       None => ()
     }
-    i = i + 1
   }
   out
 }
@@ -64,14 +60,10 @@ fn fill_rect_rgba(
   let cy0 = if y0 < 0 { 0 } else { y0 }
   let cx1 = if x1 > im.width { im.width } else { x1 }
   let cy1 = if y1 > im.height { im.height } else { y1 }
-  let mut y = cy0
-  while y < cy1 {
-    let mut x = cx0
-    while x < cx1 {
+  for y in cy0..cy1 {
+    for x in cx0..cx1 {
       im.set_rgba(x, y, r, g, b, a)
-      x = x + 1
     }
-    y = y + 1
   }
 }
 
@@ -100,11 +92,9 @@ fn median_face_rgb(face : codec::Image) -> (Int, Int, Int) {
   match face.bbox_alpha(200) {
     Some((bx0, by0, bx1, by1)) => {
       let w = face.width
-      let mut y = by0
-      while y < by1 {
+      for y in by0..by1 {
         let row = y * w
-        let mut x = bx0
-        while x < bx1 {
+        for x in bx0..bx1 {
           let sp = (row + x) * 4
           if face.data[sp + 3].to_int() > 200 {
             let rv = face.data[sp].to_int()
@@ -113,9 +103,7 @@ fn median_face_rgb(face : codec::Image) -> (Int, Int, Int) {
             hr[rv] = hr[rv] + 1; hg[gv] = hg[gv] + 1; hb[bv] = hb[bv] + 1
             cnt = cnt + 1
           }
-          x = x + 1
         }
-        y = y + 1
       }
     }
     None => ()
@@ -155,8 +143,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   }
   let find_bust_cups = fn(target_cid : String) -> Option[json::Json] {
     let cands = [root + "/psd/" + target_cid + ".build_manifest.json", root + "/stage/" + target_cid + ".rig_manifest.json"]
-    let mut ci = 0
-    while ci < cands.length() {
+    for ci in 0..cands.length() {
       if fs_exists(world, cands[ci]) {
         match fs_read(world, cands[ci]) {
           Ok(txt) => match json::parse(txt) {
@@ -169,7 +156,6 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
           Err(_) => ()
         }
       }
-      ci = ci + 1
     }
     None
   }
@@ -256,17 +242,15 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     ("orig_rest_fidelity", check_orig_rest_fidelity(world, ctx, cid, layers, order)),
     ("amodal_margin", check_amodal_margin(ctx, layers)),
     ("back_hair_skull_solid", check_back_hair_skull_solid(ctx, layers)),
-    ("hair_dedup_iou", check_hair_dedup_iou(ctx, layers)),
+    ("hair_dedup_iou", check_hair_dedup_iou(ctx, layers, order)),
     ("face_rest_fidelity", check_face_rest_fidelity(world, ctx, cid, layers, order)),
   ]
-  let mut bi = 0
-  while bi < base_checks.length() {
+  for bi in 0..base_checks.length() {
     let (nm, res) = base_checks[bi]
     if !res.get_bool("ok").unwrap_or(false) {
       io_eprintln(world, "FAIL: false positive on clean baseline " + nm + " -> " + json::stringify(res).unwrap_or(""))
       return 1
     }
-    bi = bi + 1
   }
   io_println(world, "[baseline " + cid + "] " + base_checks.length().to_string() + "/" + base_checks.length().to_string() + " clean gates PASS (0 false positives)")
 
@@ -331,10 +315,8 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     Some(b) => b
     None => (0, 0, arm4.width, arm4.height)
   }
-  let mut y = ay0
-  while y < ay1 {
-    let mut x = ax0
-    while x < ax1 {
+  for y in ay0..ay1 {
+    for x in ax0..ax1 {
       let sp = (y * arm4.width + x) * 4 + 3
       let t2a = match top2_4 {
         Some(im) => im.data[sp].to_int()
@@ -344,9 +326,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
         ays.push(y.to_double())
         axs.push(x.to_double())
       }
-      x = x + 1
     }
-    y = y + 1
   }
   let iy = cv::percentile_f64(ays, 25.0).to_int()
   let cand_x : Array[Double] = []
@@ -467,11 +447,9 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
         Some(b) => b
         None => (0, 0, tw9.width, tw9.height)
       }
-      let mut y9 = ty0
-      while y9 < ty1 {
+      for y9 in ty0..ty1 {
         let row9 = y9 * tw9.width
-        let mut x9 = tx0
-        while x9 < tx1 {
+        for x9 in tx0..tx1 {
           let p = row9 + x9
           let sp = p * 4 + 3
           let t2a = match t2_9 {
@@ -481,9 +459,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
           if tw9.data[sp].to_int() > 220 && fc9.data[sp].to_int() < 20 && t2a < 20 {
             tw_vis.data[p] = b'\x01'
           }
-          x9 = x9 + 1
         }
-        y9 = y9 + 1
       }
       let (tx9, ty9, _) = edt_argmax(tw_vis)
       let mut py = if ty9 - 90 < 0 { 0 } else { ty9 - 90 }
@@ -491,13 +467,11 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
       let px0 = if tx9 - 90 < 0 { 0 } else { tx9 - 90 }
       let px1 = if tx9 + 90 > tw9.width { tw9.width } else { tx9 + 90 }
       while py < py_end {
-        let mut px = px0
-        while px < px1 {
+        for px in px0..px1 {
           let sp = (py * tw9.width + px) * 4
           tw9.data[sp] = 140.to_byte()
           tw9.data[sp + 1] = 140.to_byte()
           tw9.data[sp + 2] = 155.to_byte()
-          px = px + 1
         }
         py = py + 1
       }
@@ -564,23 +538,19 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   match qa_find_face_layer(layers) {
     Some((_, f_im12)) => {
       let fm12 = cv::Mask::from_alpha_gt(f_im12, 120)
-      let mut bki = 0
-      while bki < bh_keys_all.length() {
+      for bki in 0..bh_keys_all.length() {
         match m12.get(bh_keys_all[bki]) {
           Some(bim) => {
             let np = bim.width * bim.height
-            let mut p = 0
-            while p < np {
+            for p in 0..np {
               if fm12.data[p] != b'\x00' {
                 let sp = p * 4
                 bim.data[sp] = b'\x00'; bim.data[sp + 1] = b'\x00'; bim.data[sp + 2] = b'\x00'; bim.data[sp + 3] = b'\x00'
               }
-              p = p + 1
             }
           }
           None => ()
         }
-        bki = bki + 1
       }
     }
     None => ()
@@ -603,7 +573,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     (Some(fim14), Some(bim14)) => codec::alpha_over_in_place(fim14, bim14)
     _ => ()
   }
-  results.push(("mut14_hair_front_back_dup", !check_hair_dedup_iou(clone_ctx_cow(ctx, [fh_target]), m14).get_bool("ok").unwrap_or(true)))
+  results.push(("mut14_hair_front_back_dup", !check_hair_dedup_iou(clone_ctx_cow(ctx, [fh_target]), m14, order).get_bool("ok").unwrap_or(true)))
 
   // Mutation 15: wash out / flatten face & eyes with flat peach fill
   let face_k15 = match qa_find_face_layer(layers) { Some((fk, _)) => fk; None => "顔" }
@@ -618,15 +588,13 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   }
   let m15 = clone_layers_cow(layers, wash_keys)
   match m15.get(face_k15) {
-    Some(f15) => match cv::Mask::from_alpha_gt(f15, 160).bbox() {
+    Some(f15) => match f15.bbox_alpha(160) {
       Some((fx0, fy0, fx1, fy1)) => {
-        let mut wi = 0
-        while wi < wash_keys.length() {
+        for wi in 0..wash_keys.length() {
           let wk = wash_keys[wi]
           if wk != face_k15 {
             match m15.get(wk) { Some(im) => fill_rect_rgba(im, fx0, fy0, fx1, fy1, 0, 0, 0, 0); None => () }
           }
-          wi = wi + 1
         }
         fill_rect_rgba(f15, fx0 + (fx1 - fx0) / 5, fy0 + (fy1 - fy0) / 5, fx1 - (fx1 - fx0) / 5, fy1 - (fy1 - fy0) / 5, 232, 210, 198, 255)
       }
@@ -637,12 +605,10 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   results.push(("mut15_face_eye_washout", !check_face_rest_fidelity(world, clone_ctx_cow(ctx, wash_keys), cid, m15, order).get_bool("ok").unwrap_or(true)))
 
   let mut caught_n = 0
-  let mut ri = 0
-  while ri < results.length() {
+  for ri in 0..results.length() {
     let (nm, ok) = results[ri]
     if ok { caught_n = caught_n + 1 }
     io_println(world, "  [" + (if ok { "CAUGHT" } else { "MISSED" }) + "] " + nm)
-    ri = ri + 1
   }
   let all_ok = caught_n == results.length()
   io_println(

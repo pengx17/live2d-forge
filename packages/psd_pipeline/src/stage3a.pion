@@ -8,19 +8,15 @@ fn clear_small_cc(img : codec::Image, alpha_th : Int, min_area : Int) -> Unit {
   let n = w * h
   let cc = cv::connected_components(cv::Mask::from_alpha_gt(img, alpha_th))
   let drop = FixedArray::make(cc.comps.length() + 1, false)
-  let mut ci = 0
-  while ci < cc.comps.length() {
+  for ci in 0..cc.comps.length() {
     if cc.comps[ci].area < min_area { drop[cc.comps[ci].label] = true }
-    ci = ci + 1
   }
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let lb = cc.labels[p]
     if lb > 0 && drop[lb] {
       let sp = p * 4
       img.data[sp] = b'\x00'; img.data[sp + 1] = b'\x00'; img.data[sp + 2] = b'\x00'; img.data[sp + 3] = b'\x00'
     }
-    p = p + 1
   }
 }
 
@@ -30,17 +26,13 @@ fn mask_keep_min_area(m : cv::Mask, min_area : Int) -> cv::Mask {
   let n = w * h
   let cc = cv::connected_components(m)
   let keep = FixedArray::make(cc.comps.length() + 1, false)
-  let mut ci = 0
-  while ci < cc.comps.length() {
+  for ci in 0..cc.comps.length() {
     if cc.comps[ci].area >= min_area { keep[cc.comps[ci].label] = true }
-    ci = ci + 1
   }
   let out = cv::Mask::new(w, h)
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let lb = cc.labels[p]
     if lb > 0 && keep[lb] { out.data[p] = b'\x01' }
-    p = p + 1
   }
   out
 }
@@ -62,14 +54,12 @@ pub fn face_skin_lab_ab(face : codec::Image) -> (Double, Double) {
   let n = face.width * face.height
   let las : Array[Double] = []
   let lbs : Array[Double] = []
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     if face.data[sp + 3].to_int() > 180 {
       let (_, la, lb) = cv::rgb_to_lab_cv(face.data[sp].to_int(), face.data[sp + 1].to_int(), face.data[sp + 2].to_int())
       las.push(la); lbs.push(lb)
     }
-    p = p + 1
   }
   if las.length() == 0 { return (138.0, 140.0) }
   (median_doubles(las), median_doubles(lbs))
@@ -158,8 +148,7 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
   if opaque_count(get_layer(st, "handwear"), 15) > 200 && opaque_count(get_layer(st, "topwear"), 15) > 200 {
     let pre = get_layer(st, "handwear").clone()
     let tw = get_layer(st, "topwear")
-    let mut p = 0
-    while p < n {
+    for p in 0..n {
       let sp = p * 4
       let hwa = pre.data[sp + 3].to_int()
       let twa = tw.data[sp + 3].to_int()
@@ -169,7 +158,6 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
         if twa >= 55 && d_tw + 12.0 < d_hw { tw_front_seed.data[p] = b'\x01' }
         if hwa > 40 && ((d_hw + 6.0 < d_tw) || (twa < 160 && d_hw < 52.0)) { hw_front_seed.data[p] = b'\x01' }
       }
-      p = p + 1
     }
     hw_pre_tw = Some(pre)
     let fh_occ = cv::Mask::from_alpha_gt(get_layer(st, "front_hair"), 20)
@@ -238,10 +226,8 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
             let mut ov_td = 0
             let mut fh_ov = 0
             let mut has_low_tw = false
-            let mut cy = c.y0
-            while cy < c.y1 {
-              let mut cx = c.x0
-              while cx < c.x1 {
+            for cy in c.y0..c.y1 {
+              for cx in c.x0..c.x1 {
                 let idx = cy * w + cx
                 if hc_cc.labels[idx] == c.label {
                   comp.data[idx] = b'\x01'
@@ -249,9 +235,7 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
                   if fh.data[idx * 4 + 3].to_int() > 25 { fh_ov = fh_ov + 1 }
                   if tw.data[idx * 4 + 3].to_int() < 220 { has_low_tw = true }
                 }
-                cx = cx + 1
               }
-              cy = cy + 1
             }
             if ov_td.to_double() / c.area.to_double() >= 0.45 {
               let (mr, mg, mb) = med_rgb_on_mask(hw, comp)
@@ -351,18 +335,14 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
                   p = p + 1
                 }
               }
-              let mut cy2 = c.y0
-              while cy2 < c.y1 {
-                let mut cx2 = c.x0
-                while cx2 < c.x1 {
+              for cy2 in c.y0..c.y1 {
+                for cx2 in c.x0..c.x1 {
                   let idx = cy2 * w + cx2
                   if hc_cc.labels[idx] == c.label {
                     let sp = idx * 4
                     hw.data[sp] = b'\x00'; hw.data[sp + 1] = b'\x00'; hw.data[sp + 2] = b'\x00'; hw.data[sp + 3] = b'\x00'
                   }
-                  cx2 = cx2 + 1
                 }
-                cy2 = cy2 + 1
               }
             }
           }
@@ -384,8 +364,7 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
       if opaque_count(hw_now, 15) > 200 && opaque_count(tw_now, 15) > 200 {
         let tw_core = cv::erode_ellipse(cv::Mask::from_alpha_gt(tw_now, 140), 9, 9)
         let ar_cc = cv::connected_components(cv::Mask::from_alpha_gt(hw_now, 35))
-        let mut ci = 0
-        while ci < ar_cc.comps.length() {
+        for ci in 0..ar_cc.comps.length() {
           let c = ar_cc.comps[ci]
           if c.area >= 1200 {
             let ay0 = c.y0
@@ -396,14 +375,12 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
             let mut tx_max = -1
             let mut y = ay0
             while y < tb_end {
-              let mut x = c.x0
-              while x < c.x1 {
+              for x in c.x0..c.x1 {
                 if ar_cc.labels[y * w + x] == c.label {
                   t_cnt = t_cnt + 1
                   if x < tx_min { tx_min = x }
                   if x > tx_max { tx_max = x }
                 }
-                x = x + 1
               }
               y = y + 1
             }
@@ -413,17 +390,13 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
               let b14 = (0.14 * h.to_double()).to_int()
               let base_drop = if 110 < b14 { 110 } else { b14 }
               let ct_m = cv::Mask::new(w, h)
-              let mut cy = c.y0
-              while cy < c.y1 {
-                let mut cx = c.x0
-                while cx < c.x1 {
+              for cy in c.y0..c.y1 {
+                for cx in c.x0..c.x1 {
                   let idx = cy * w + cx
                   if ar_cc.labels[idx] == c.label && hw_front_seed.data[idx] != b'\x00' && tw_core.data[idx] != b'\x00' {
                     ct_m.data[idx] = b'\x01'
                   }
-                  cx = cx + 1
                 }
-                cy = cy + 1
               }
               let ct_open = cv::morph_open_ellipse(ct_m, 5, 5)
               let y_cross_start = {
@@ -434,13 +407,11 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
               let mut cr_min_y = h
               y = y_cross_start
               while y < h {
-                let mut x = 0
-                while x < w {
+                for x in 0..w {
                   if ct_open.data[y * w + x] != b'\x00' {
                     cr_cnt = cr_cnt + 1
                     if y < cr_min_y { cr_min_y = y }
                   }
-                  x = x + 1
                 }
                 y = y + 1
               }
@@ -462,8 +433,7 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
               let arm_band = cv::Mask::new(w, h)
               y = ay0
               while y < max_upper_y {
-                let mut x = c.x0
-                while x < c.x1 {
+                for x in c.x0..c.x1 {
                   let idx = y * w + x
                   if ar_cc.labels[idx] == c.label {
                     arm_band.data[idx] = b'\x01'
@@ -471,7 +441,6 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
                     if x < ab_min { ab_min = x }
                     if x > ab_max { ab_max = x }
                   }
-                  x = x + 1
                 }
                 y = y + 1
               }
@@ -485,13 +454,11 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
               let mut ov_max_y = -1
               y = ay0
               while y < max_upper_y {
-                let mut x = ax0
-                while x < ax1 {
+                for x in ax0..ax1 {
                   let idx = y * w + x
                   if tw_front_seed.data[idx] != b'\x00' || (arm_near.data[idx] != b'\x00' && tw_now.data[idx * 4 + 3].to_int() > 100) {
                     if y - ay0 > ov_max_y { ov_max_y = y - ay0 }
                   }
-                  x = x + 1
                 }
                 y = y + 1
               }
@@ -511,7 +478,6 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
               }
             }
           }
-          ci = ci + 1
         }
         match st.sleeveless_tuck_mask {
           Some(tm) => {
@@ -533,24 +499,20 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
   let hw_front_clean = cv::Mask::new(w, h)
   if hw_front_seed.count() > 0 {
     let hf_keep = mask_keep_min_area(cv::morph_open_ellipse(hw_front_seed, 3, 3), 40)
-    let mut p = 0
-    while p < n {
+    for p in 0..n {
       if hf_keep.data[p] != b'\x00' || (hw_front_seed.data[p] != b'\x00' && usz.data[p] != b'\x00') {
         hw_front_clean.data[p] = b'\x01'
       }
-      p = p + 1
     }
   }
   match hw_pre_tw {
     Some(_) => {
       let hw_now = get_layer(st, "handwear")
       let tw_now = get_layer(st, "topwear")
-      let mut p = 0
-      while p < n {
+      for p in 0..n {
         if hw_now.data[p * 4 + 3].to_int() > 40 && tw_front_seed.data[p] == b'\x00' && (tw_now.data[p * 4 + 3].to_int() < 80 || usz.data[p] == b'\x00') {
           hw_front_clean.data[p] = b'\x01'
         }
-        p = p + 1
       }
     }
     None => ()
@@ -582,33 +544,23 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
         if bare_cnt >= 80 {
           let ts_cc = cv::connected_components(tw_sk.and_mask(usz))
           let full_b = bare_sh.clone()
-          let mut ci = 0
-          while ci < ts_cc.comps.length() {
+          for ci in 0..ts_cc.comps.length() {
             let c = ts_cc.comps[ci]
             let mut ov = 0
-            let mut cy = c.y0
-            while cy < c.y1 {
-              let mut cx = c.x0
-              while cx < c.x1 {
+            for cy in c.y0..c.y1 {
+              for cx in c.x0..c.x1 {
                 let idx = cy * w + cx
                 if ts_cc.labels[idx] == c.label && bare_sh.data[idx] != b'\x00' { ov = ov + 1 }
-                cx = cx + 1
               }
-              cy = cy + 1
             }
             if ov >= 40 {
-              let mut cy2 = c.y0
-              while cy2 < c.y1 {
-                let mut cx2 = c.x0
-                while cx2 < c.x1 {
+              for cy2 in c.y0..c.y1 {
+                for cx2 in c.x0..c.x1 {
                   let idx = cy2 * w + cx2
                   if ts_cc.labels[idx] == c.label { full_b.data[idx] = b'\x01' }
-                  cx2 = cx2 + 1
                 }
-                cy2 = cy2 + 1
               }
             }
-            ci = ci + 1
           }
           let bare2 = cv::dilate_ellipse(cv::morph_close_ellipse(full_b, 9, 9), 5, 5)
           let bare_fin = cv::Mask::new(w, h)
@@ -660,36 +612,26 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
         }
         let us_cc = cv::connected_components(arm_vis.or_mask(sock_cand))
         let sock_valid = cv::Mask::new(w, h)
-        let mut ci = 0
-        while ci < us_cc.comps.length() {
+        for ci in 0..us_cc.comps.length() {
           let c = us_cc.comps[ci]
           let mut ha = false; let mut hs = false
-          let mut cy = c.y0
-          while cy < c.y1 {
-            let mut cx = c.x0
-            while cx < c.x1 {
+          for cy in c.y0..c.y1 {
+            for cx in c.x0..c.x1 {
               let idx = cy * w + cx
               if us_cc.labels[idx] == c.label {
                 if arm_vis.data[idx] != b'\x00' { ha = true }
                 if sock_cand.data[idx] != b'\x00' { hs = true }
               }
-              cx = cx + 1
             }
-            cy = cy + 1
           }
           if ha && hs {
-            let mut cy2 = c.y0
-            while cy2 < c.y1 {
-              let mut cx2 = c.x0
-              while cx2 < c.x1 {
+            for cy2 in c.y0..c.y1 {
+              for cx2 in c.x0..c.x1 {
                 let idx = cy2 * w + cx2
                 if us_cc.labels[idx] == c.label && sock_cand.data[idx] != b'\x00' { sock_valid.data[idx] = b'\x01' }
-                cx2 = cx2 + 1
               }
-              cy2 = cy2 + 1
             }
           }
-          ci = ci + 1
         }
         let arm_plus = cv::morph_close_ellipse(arm_vis.or_mask(sock_valid), 9, 9)
         let sock_filled = cv::Mask::new(w, h)
@@ -735,11 +677,9 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
                 let pa = pre_a0 * wp
                 if cur_a > pa { cur_a } else { pa }
               } else { cur_a }
-              let mut c = 0
-              while c < 3 {
+              for c in 0..3 {
                 let v = hw_now.data[sp + c].to_int().to_double() * (1.0 - wp) + pre.data[sp + c].to_int().to_double() * wp
                 hw_now.data[sp + c] = codec::clamp_u8(v.to_int())
-                c = c + 1
               }
               hw_now.data[sp + 3] = codec::clamp_u8((out_a * 255.0).to_int())
             }
@@ -768,18 +708,14 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
     set_layer(st, "side_R", carve_exposed_ear_layer(get_layer(st, "side_R"), ears, orig, ear_solid, ew_on, st.exposed_ear_mask))
     let fh_u = get_layer(st, "bangs").clone()
     let sides = [get_layer(st, "side_L"), get_layer(st, "side_R")]
-    let mut si = 0
-    while si < 2 {
+    for si in 0..2 {
       let sl = sides[si]
-      let mut p = 0
-      while p < n {
+      for p in 0..n {
         let sp = p * 4
         if sl.data[sp + 3].to_int() > fh_u.data[sp + 3].to_int() {
           fh_u.data[sp] = sl.data[sp]; fh_u.data[sp + 1] = sl.data[sp + 1]; fh_u.data[sp + 2] = sl.data[sp + 2]; fh_u.data[sp + 3] = sl.data[sp + 3]
         }
-        p = p + 1
       }
-      si = si + 1
     }
     set_layer(st, "front_hair", fh_u)
   }
@@ -939,13 +875,11 @@ pub fn stage3_overlaps_and_edges(st : BuildState) -> Unit {
     p = 0
     while p < n { orig_strict[p] = (orig.data[p * 4 + 3].to_int().to_double() / 255.0).to_float(); p = p + 1 }
     let sp_ks = ["coat_back", "coat_front", "chest_bow_ribbon", "waist_bow_ribbon"]
-    let mut si = 0
-    while si < 4 {
+    for si in 0..4 {
       let lk = sp_ks[si]
       if opaque_count(get_layer(st, lk), 15) >= 50 {
         set_layer(st, lk, clip_outer_to_orig(get_layer(st, lk), orig_strict, None))
       }
-      si = si + 1
     }
   }
 }

@@ -47,17 +47,14 @@ fn unfilter_scanlines_into(
   if off + needed > raw.length() {
     return Err("truncated PNG scanlines")
   }
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let ftype = raw[off + y * (stride + 1)].to_int()
     let sbase = off + y * (stride + 1) + 1
     let dbase = y * stride
     let pbase = (y - 1) * stride
     if ftype == 0 {
-      let mut i = 0
-      while i < stride {
+      for i in 0..stride {
         out[dbase + i] = raw[sbase + i]
-        i = i + 1
       }
     } else if ftype == 1 {
       let mut i = 0
@@ -72,16 +69,12 @@ fn unfilter_scanlines_into(
       }
     } else if ftype == 2 {
       if y == 0 {
-        let mut i = 0
-        while i < stride {
+        for i in 0..stride {
           out[dbase + i] = raw[sbase + i]
-          i = i + 1
         }
       } else {
-        let mut i = 0
-        while i < stride {
+        for i in 0..stride {
           out[dbase + i] = ((raw[sbase + i].to_int() + out[pbase + i].to_int()) & 0xFF).to_byte()
-          i = i + 1
         }
       }
     } else if ftype == 3 {
@@ -145,7 +138,6 @@ fn unfilter_scanlines_into(
     } else {
       return Err("unsupported PNG filter type " + ftype.to_string())
     }
-    y = y + 1
   }
   Ok(())
 }
@@ -219,12 +211,10 @@ fn expand_pass_to_rgba(
   let trns_g = if has_trns_rgb { (trns[2].to_int() << 8) | trns[3].to_int() } else { -1 }
   let trns_b = if has_trns_rgb { (trns[4].to_int() << 8) | trns[5].to_int() } else { -1 }
 
-  let mut py = 0
-  while py < ph {
+  for py in 0..ph {
     let dst_y = y0 + py * dy
     let row_off = py * stride
-    let mut px = 0
-    while px < pw {
+    for px in 0..pw {
       let dst_x = x0 + px * dx
       let dp = (dst_y * dst.width + dst_x) * 4
       if color_type == 6 && bit_depth == 8 {
@@ -325,9 +315,7 @@ fn expand_pass_to_rgba(
       } else {
         return Err("unsupported PNG bit depth / color type combination")
       }
-      px = px + 1
     }
-    py = py + 1
   }
   Ok(())
 }
@@ -460,8 +448,7 @@ pub fn decode_png(data : Bytes) -> Result[Image, String] {
     let dxs = [8, 8, 4, 4, 2, 2, 1]
     let dys = [8, 8, 8, 4, 4, 2, 2]
     let mut off = 0
-    let mut pass = 0
-    while pass < 7 {
+    for pass in 0..7 {
       let x0 = xs[pass]
       let y0 = ys[pass]
       let dx = dxs[pass]
@@ -483,7 +470,6 @@ pub fn decode_png(data : Bytes) -> Result[Image, String] {
         }
         off = off + ph * (stride + 1)
       }
-      pass = pass + 1
     }
     Ok(img)
   }
@@ -514,34 +500,28 @@ pub fn encode_png(img : Image) -> Result[Bytes, String] {
   let raw = Bytes::new(h * (stride + 1))
 
   // Paeth filter per scanline (filter type 4) for compact, fast RGBA PNG encoding.
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let dbase = y * (stride + 1)
     let sbase = y * stride
     let pbase = (y - 1) * stride
     if y == 0 {
       raw[dbase] = b'\x01'
-      let mut i = 0
-      while i < stride {
+      for i in 0..stride {
         let cur = img.data[sbase + i].to_int()
         let a = if i >= 4 { img.data[sbase + i - 4].to_int() } else { 0 }
         raw[dbase + 1 + i] = ((cur - a) & 0xFF).to_byte()
-        i = i + 1
       }
     } else {
       raw[dbase] = b'\x04'
-      let mut i = 0
-      while i < stride {
+      for i in 0..stride {
         let cur = img.data[sbase + i].to_int()
         let a = if i >= 4 { img.data[sbase + i - 4].to_int() } else { 0 }
         let b = img.data[pbase + i].to_int()
         let c = if i >= 4 { img.data[pbase + i - 4].to_int() } else { 0 }
         let pr = paeth_predictor(a, b, c)
         raw[dbase + 1 + i] = ((cur - pr) & 0xFF).to_byte()
-        i = i + 1
       }
     }
-    y = y + 1
   }
 
   finish_png(raw, w, h, 6)
@@ -578,30 +558,19 @@ fn finish_png(raw : Bytes, w : Int, h : Int, level : Int) -> Result[Bytes, Strin
   Ok(out.take_bytes())
 }
 
-// Fast PNG encoder (Sub filter + deflate level 1) for intermediate part caches.
 pub fn encode_png_fast(img : Image) -> Result[Bytes, String] {
-  if img.width <= 0 || img.height <= 0 {
-    return Err("cannot encode empty PNG")
+  encode_png_rows(img.width, img.height, img.to_imm_bytes())
+}
+
+pub fn encode_png_rows(w : Int, h : Int, pixels : ImmBytes) -> Result[Bytes, String] {
+  if !valid_rgba_size(w, h) || w * 4 >= 2147483647 / h || pixels.length() != w * h * 4 {
+    return Err("invalid PNG rows")
   }
-  let w = img.width
-  let h = img.height
   let stride = w * 4
   let raw = Bytes::new(h * (stride + 1))
-  let mut y = 0
-  while y < h {
-    let dbase = y * (stride + 1)
-    let sbase = y * stride
-    raw[dbase] = b'\x01'
-    let mut i = 0
-    while i < 4 && i < stride {
-      raw[dbase + 1 + i] = img.data[sbase + i]
-      i = i + 1
-    }
-    while i < stride {
-      raw[dbase + 1 + i] = ((img.data[sbase + i].to_int() - img.data[sbase + i - 4].to_int()) & 0xFF).to_byte()
-      i = i + 1
-    }
-    y = y + 1
+  for y in 0..h {
+    pixels.blit_to(raw, y * stride, y * (stride + 1) + 1, stride)
   }
-  finish_png(raw, w, h, 1)
+  // Stored blocks avoid a 64 KiB flush overrun in flate's level-1 token writer.
+  finish_png(raw, w, h, 0)
 }

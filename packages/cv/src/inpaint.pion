@@ -7,11 +7,9 @@ pub fn bleed_rgba(img : codec::Image, alpha_thresh : Int) -> codec::Image {
   let out = img.clone()
   let w = img.width
   let h = img.height
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let idx = row + x
       let dp = idx * 4
       if img.data[dp + 3].to_int() <= alpha_thresh {
@@ -22,9 +20,7 @@ pub fn bleed_rgba(img : codec::Image, alpha_thresh : Int) -> codec::Image {
         out.data[dp + 1] = img.data[sp + 1]
         out.data[dp + 2] = img.data[sp + 2]
       }
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -130,21 +126,17 @@ pub fn inpaint_telea(
   let dist = FixedArray::make(n, 0.0)
   let heap = FmmHeap::new()
 
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     if mask.data[i] != b'\x00' {
       flag[i] = b'\x02'
       dist[i] = inf
     }
-    i = i + 1
   }
 
   // Initialize narrow band on boundary of mask.
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let idx = row + x
       if flag[idx] == b'\x02' {
         let adj = (x > 0 && flag[idx - 1] == b'\x00') ||
@@ -157,9 +149,7 @@ pub fn inpaint_telea(
           heap.push(0.0, idx)
         }
       }
-      x = x + 1
     }
-    y = y + 1
   }
 
   let r2 = (rad * rad).to_double()
@@ -238,8 +228,7 @@ pub fn inpaint_telea(
     // Update 4-neighbors.
     let nxs = [cx - 1, cx + 1, cx, cx]
     let nys = [cy, cy, cy - 1, cy + 1]
-    let mut k = 0
-    while k < 4 {
+    for k in 0..4 {
       let ux = nxs[k]
       let uy = nys[k]
       if ux >= 0 && ux < w && uy >= 0 && uy < h {
@@ -259,7 +248,6 @@ pub fn inpaint_telea(
           }
         }
       }
-      k = k + 1
     }
   }
   out

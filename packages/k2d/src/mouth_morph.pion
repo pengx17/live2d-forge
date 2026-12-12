@@ -45,8 +45,7 @@ fn interp_1d_sorted(xs : Array[Double], xp : Array[Double], yp : Array[Double]) 
   let out : Array[Double] = Array::make(n, 0.0)
   if m == 0 { return out }
   let mut j = 0
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     let x = xs[i]
     if x <= xp[0] {
       out[i] = yp[0]
@@ -58,7 +57,6 @@ fn interp_1d_sorted(xs : Array[Double], xp : Array[Double], yp : Array[Double]) 
       let t = if span > 1.0e-9 { (x - xp[j]) / span } else { 0.0 }
       out[i] = yp[j] * (1.0 - t) + yp[j + 1] * t
     }
-    i = i + 1
   }
   out
 }
@@ -77,8 +75,7 @@ fn gauss_1d_m(vals : Array[Double], sigma : Double) -> Array[Double] {
     j = j + 1
   }
   let out : Array[Double] = Array::make(n, 0.0)
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     let mut acc = 0.0
     let mut d = -rad
     while d <= rad {
@@ -87,48 +84,41 @@ fn gauss_1d_m(vals : Array[Double], sigma : Double) -> Array[Double] {
       d = d + 1
     }
     out[i] = acc / wsum
-    i = i + 1
   }
   out
 }
 
 fn b64_f32_le(vals : Array[Double]) -> String {
   let out = Bytes::new(vals.length() * 4)
-  let mut i = 0
-  while i < vals.length() {
+  for i in 0..vals.length() {
     let bits = vals[i].to_float().to_bits()
     let off = i * 4
     out[off] = (bits & 0xFF).to_byte()
     out[off + 1] = ((bits >> 8) & 0xFF).to_byte()
     out[off + 2] = ((bits >> 16) & 0xFF).to_byte()
     out[off + 3] = ((bits >> 24) & 0xFF).to_byte()
-    i = i + 1
   }
   base64::encode(out)
 }
 
 fn b64_u16_le(vals : Array[Int]) -> String {
   let out = Bytes::new(vals.length() * 2)
-  let mut i = 0
-  while i < vals.length() {
+  for i in 0..vals.length() {
     let v = vals[i] & 0xFFFF
     out[i * 2] = (v & 0xFF).to_byte()
     out[i * 2 + 1] = ((v >> 8) & 0xFF).to_byte()
-    i = i + 1
   }
   base64::encode(out)
 }
 
 fn b64_i16_q20(deltas : Array[Double]) -> String {
   let out = Bytes::new(deltas.length() * 2)
-  let mut i = 0
-  while i < deltas.length() {
+  for i in 0..deltas.length() {
     let q_raw = (deltas[i] * 20.0).round().to_int()
     let q = clamp_i(q_raw, -32767, 32767)
     let u = q & 0xFFFF
     out[i * 2] = (u & 0xFF).to_byte()
     out[i * 2 + 1] = ((u >> 8) & 0xFF).to_byte()
-    i = i + 1
   }
   base64::encode(out)
 }
@@ -136,12 +126,10 @@ fn b64_i16_q20(deltas : Array[Double]) -> String {
 fn alpha_over_crop(dst : codec::Image, src : codec::Image, x0 : Int, y0 : Int, span : Int) -> Unit {
   let sw = src.width
   let sh = src.height
-  let mut ry = 0
-  while ry < span {
+  for ry in 0..span {
     let sy = y0 + ry
     if sy >= 0 && sy < sh {
-      let mut rx = 0
-      while rx < span {
+      for rx in 0..span {
         let sx = x0 + rx
         if sx >= 0 && sx < sw {
           let sp = (sy * sw + sx) * 4
@@ -158,23 +146,19 @@ fn alpha_over_crop(dst : codec::Image, src : codec::Image, x0 : Int, y0 : Int, s
               let da = dst.data[dp + 3].to_int().to_double() / 255.0
               let oa = fa + da * (1.0 - fa)
               if oa > 1.0e-5 {
-                let mut ch = 0
-                while ch < 3 {
+                for ch in 0..3 {
                   let sv = src.data[sp + ch].to_int().to_double()
                   let dv = dst.data[dp + ch].to_int().to_double()
                   let out_v = (sv * fa + dv * da * (1.0 - fa)) / oa
                   dst.data[dp + ch] = codec::clamp_u8(out_v.round().to_int())
-                  ch = ch + 1
                 }
                 dst.data[dp + 3] = codec::clamp_u8((oa * 255.0).round().to_int())
               }
             }
           }
         }
-        rx = rx + 1
       }
     }
-    ry = ry + 1
   }
 }
 
@@ -249,8 +233,7 @@ fn build_flap_grid(
     }
     c = c + 1
   }
-  let mut r = 0
-  while r < n_rows {
+  for r in 0..n_rows {
     let f = ring_frac[r]
     c = 0
     while c < n_cols {
@@ -279,7 +262,6 @@ fn build_flap_grid(
         c = c + 1
       }
     }
-    r = r + 1
   }
   pts
 }
@@ -336,8 +318,7 @@ fn make_lip_tile_pair(
   let lo_b = FixedArray::make(n_px, 0.0)
   let lo_a = FixedArray::make(n_px, 0.0)
 
-  let mut row = 0
-  while row < t_sz {
+  for row in 0..t_sz {
     let row_off = row * t_sz
     col = 0
     while col < t_sz {
@@ -431,7 +412,6 @@ fn make_lip_tile_pair(
 
       col = col + 1
     }
-    row = row + 1
   }
 
   // Edge-replicate guard bands strictly inside the mouth opening so bilinear sampling never pulls
@@ -499,8 +479,7 @@ fn make_lip_tile_pair(
 
   let tu = codec::Image::new(t_sz, t_sz)
   let tl = codec::Image::new(t_sz, t_sz)
-  let mut p = 0
-  while p < n_px {
+  for p in 0..n_px {
     let sp = p * 4
     tu.data[sp] = codec::clamp_u8((up_r[p] + 0.5).to_int())
     tu.data[sp + 1] = codec::clamp_u8((up_g[p] + 0.5).to_int())
@@ -511,7 +490,6 @@ fn make_lip_tile_pair(
     tl.data[sp + 1] = codec::clamp_u8((lo_g[p] + 0.5).to_int())
     tl.data[sp + 2] = codec::clamp_u8((lo_b[p] + 0.5).to_int())
     tl.data[sp + 3] = codec::clamp_u8((lo_a[p] * 255.0 + 0.5).to_int())
-    p = p + 1
   }
   (tu, tl)
 }
@@ -566,8 +544,7 @@ fn make_oral_tile(
     }
     col = col + 1
   }
-  let mut row = 0
-  while row < t_sz {
+  for row in 0..t_sz {
     let src_l = (row * t_sz + xl_hi) * 4
     let mut cc = 0
     while cc < xl_hi {
@@ -586,7 +563,6 @@ fn make_oral_tile(
       out.data[dp + 2] = out.data[src_r + 2]
       cc = cc + 1
     }
-    row = row + 1
   }
   out
 }
@@ -595,10 +571,8 @@ fn pack_side_by_side(left_im : codec::Image, right_im : codec::Image) -> codec::
   let tw = left_im.width
   let th = left_im.height
   let out = codec::Image::new(tw * 2, th)
-  let mut y = 0
-  while y < th {
-    let mut x = 0
-    while x < tw {
+  for y in 0..th {
+    for x in 0..tw {
       let sp = (y * tw + x) * 4
       let dp_l = (y * (tw * 2) + x) * 4
       let dp_r = (y * (tw * 2) + (tw + x)) * 4
@@ -610,9 +584,7 @@ fn pack_side_by_side(left_im : codec::Image, right_im : codec::Image) -> codec::
       out.data[dp_r + 1] = right_im.data[sp + 1]
       out.data[dp_r + 2] = right_im.data[sp + 2]
       out.data[dp_r + 3] = right_im.data[sp + 3]
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -682,20 +654,16 @@ pub fn build_direct_p2l_mouth(
 
   // Build exact cropped patches in upright canvas coordinates.
   let b_crop = codec::Image::new(span, span)
-  let mut ry = 0
-  while ry < span {
+  for ry in 0..span {
     let sy = y0 + ry
-    let mut rx = 0
-    while rx < span {
+    for rx in 0..span {
       let sp = (sy * w + (x0 + rx)) * 4
       let dp = (ry * span + rx) * 4
       b_crop.data[dp] = face_up.data[sp]
       b_crop.data[dp + 1] = face_up.data[sp + 1]
       b_crop.data[dp + 2] = face_up.data[sp + 2]
       b_crop.data[dp + 3] = face_up.data[sp + 3]
-      rx = rx + 1
     }
-    ry = ry + 1
   }
   let c_crop = b_crop.clone()
   alpha_over_crop(c_crop, closed_up, x0, y0, span)
@@ -790,8 +758,7 @@ pub fn build_direct_p2l_mouth(
     let hc_y_hi = (0.5 * (cy0_cl + cy1_cl - 1).to_double() - y0.to_double()) * scale
     let mut best_k = m_cc.comps[0].label
     let mut best_sc = -1.0
-    let mut ci = 0
-    while ci < m_cc.comps.length() {
+    for ci in 0..m_cc.comps.length() {
       let cp = m_cc.comps[ci]
       let dx = cp.cx - hc_x_hi
       let dy = cp.cy - hc_y_hi
@@ -799,7 +766,6 @@ pub fn build_direct_p2l_mouth(
       let dn = dist / (35.0 * scale)
       let sc = cp.area.to_double() / (1.0 + dn * dn)
       if sc > best_sc { best_sc = sc; best_k = cp.label }
-      ci = ci + 1
     }
     p = 0
     while p < n_px {
@@ -1095,29 +1061,23 @@ pub fn build_direct_p2l_mouth(
   i = 0
   while i < n_orows { v_frac[i] = i.to_double() / (n_orows - 1).to_double(); i = i + 1 }
   let oral_ref : Array[Double] = Array::make(n_orows * n_mouth * 2, 0.0)
-  let mut or_r = 0
-  while or_r < n_orows {
+  for or_r in 0..n_orows {
     let vf = v_frac[or_r]
-    let mut oc = 0
-    while oc < n_mouth {
+    for oc in 0..n_mouth {
       let idx = (or_r * n_mouth + oc) * 2
       oral_ref[idx] = x_o[oc]
       oral_ref[idx + 1] = y_up_o[oc] * (1.0 - vf) + y_lo_o[oc] * vf
-      oc = oc + 1
     }
-    or_r = or_r + 1
   }
 
   let make_uv = fn(pts : Array[Double], u_off : Double, u_scale : Double) -> Array[Double] {
     let nv = pts.length() / 2
     let uvs : Array[Double] = Array::make(nv * 2, 0.0)
-    let mut k = 0
-    while k < nv {
+    for k in 0..nv {
       let ul = clamp_d((pts[k * 2] - x0.to_double()) / span.to_double(), 0.002, 0.998)
       let vl = clamp_d((pts[k * 2 + 1] - y0.to_double()) / span.to_double(), 0.002, 0.998)
       uvs[k * 2] = u_off + ul * u_scale
       uvs[k * 2 + 1] = vl
-      k = k + 1
     }
     uvs
   }
@@ -1282,8 +1242,7 @@ pub fn build_direct_p2l_mouth(
     let tuck = 1.65
     let u_cap = if u_prog < 1.0 { u_prog } else { 1.0 }
     let oral_pts : Array[Double] = Array::make(n_orows * n_mouth * 2, 0.0)
-    let mut oc = 0
-    while oc < n_mouth {
+    for oc in 0..n_mouth {
       let col_m = n_skirt + oc
       let ux = up_pts[col_m * 2]
       let uy = up_pts[col_m * 2 + 1]
@@ -1296,15 +1255,12 @@ pub fn build_direct_p2l_mouth(
       let o_bot_c = { let a = uy + curtain_h; if a < max_safe_bot { a } else { max_safe_bot } }
       let o_bot_raw = { let a = ly + tuck * m_arch[oc]; if a > o_bot_c { a } else { o_bot_c } }
       let o_bot = if o_bot_raw > o_top + 2.4 { o_bot_raw } else { o_top + 2.4 }
-      let mut rr = 0
-      while rr < n_orows {
+      for rr in 0..n_orows {
         let vf = v_frac[rr]
         let idx = (rr * n_mouth + oc) * 2
         oral_pts[idx] = ox
         oral_pts[idx + 1] = o_top * (1.0 - vf) + o_bot * vf
-        rr = rr + 1
       }
-      oc = oc + 1
     }
     (up_pts, lo_pts, closed_comb, oral_pts)
   }

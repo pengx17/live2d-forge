@@ -1,0 +1,21 @@
+import "codec"
+
+test "hair overlap follows PSD paint order even with the same map" {
+  let ctx = VerifyCtx::{
+    root: "", audit_dir: "", chars: Map::new(), orig_cache: Map::new(),
+    raw_cache: Map::new(), layers_1k: Map::new(), layer_bboxes: Map::new(), orig_solid_cache: Map::new(),
+  }
+  let layers : Map[String, codec::Image] = Map::new()
+  let red = codec::Image::new(1024, 1024)
+  let blue = codec::Image::new(1024, 1024)
+  red.set_rgba(3, 3, 255, 0, 0, 255)
+  blue.set_rgba(3, 3, 0, 0, 255, 255)
+  layers.set("front_hair", red)
+  layers.set("back_hair_core", red)
+  layers.set("back_hair_clump", blue)
+  let a = check_hair_dedup_iou(ctx, layers, ["back_hair_core", "back_hair_clump", "front_hair"])
+  let b = check_hair_dedup_iou(ctx, layers, ["back_hair_clump", "back_hair_core", "front_hair"])
+  if a.get_f64("dup_rgb_iou").unwrap_or(-1.0) != 0.0 || b.get_f64("dup_rgb_iou").unwrap_or(-1.0) != 1.0 {
+    panic("noncommuting source-over composites ignored order")
+  }
+}

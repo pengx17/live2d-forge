@@ -54,7 +54,7 @@ fn probe_layers(world : World, doc : codec::PsdDoc) -> Unit {
         let data = l.image.to_imm_bytes()
         spawn(s, fn() -> Unit {
           let buf = Bytes::new(w * h * 4)
-          let row = (w.min(x + lw) - x.max(0)) * 4
+          let row = if x >= w || x + lw <= 0 { 0 } else { (w.min(x + lw) - x.max(0)) * 4 }
           let mut nz = 0
           if row > 0 {
             for dy in y.max(0)..h.min(y + lh) {

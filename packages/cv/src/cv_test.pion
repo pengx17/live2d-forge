@@ -402,3 +402,83 @@ test "edt_nn_to_nonzero, De Morgan ellipse morph, and percentile_hist256 exactne
     qi = qi + 1
   }
 }
+
+test "EDT distances and nearest sites match exhaustive binary masks" {
+  for bits in 0..64 {
+    let m = Mask::new(3, 2)
+    for i in 0..6 { m.set(i % 3, i / 3, (bits & (1 << i)) != 0) }
+    for feature in 0..2 {
+      let e = edt_to_val(m, feature.to_byte())
+      for i in 0..6 {
+        let mut best = 100
+        for j in 0..6 {
+          if m.get(j % 3, j / 3) == (feature == 1) {
+            let dx = i % 3 - j % 3
+            let dy = i / 3 - j / 3
+            best = best.min(dx * dx + dy * dy)
+          }
+        }
+        if best == 100 { cv_check(e.dist[i] > 1.0e8f, "absent site"); continue }
+        let dx = e.nn_x[i] - i % 3
+        let dy = e.nn_y[i] - i / 3
+        cv_check(dx * dx + dy * dy == best && m.get(e.nn_x[i], e.nn_y[i]) == (feature == 1), "nearest")
+        cv_check((e.dist[i].to_double() - best.to_double().sqrt()).abs() < 0.00001, "distance")
+      }
+    }
+  }
+}
+
+test "EDT identity outside sparse bounds and empty ROI" {
+  let m = Mask::new(11, 7)
+  m.set(5, 3, true)
+  let e = edt(m)
+  cv_check(e.nn_x[76] == 10 && e.nn_y[76] == 6, "outside foreground")
+  cv_check(edt_sq_roi(m, b'\x00', 3, 0, 2, 1).length() == 0, "reversed ROI")
+}
+
+test "box blur ROI final row matches cropped full pass" {
+  let a = FixedArray::make(35, 0.0f)
+  a[12] = 1.0f
+  let full = box_blur_f32_roi(a, 5, 7, 1, 0, 0, 5, 7)
+  let roi = box_blur_f32_roi(a, 5, 7, 1, 1, 1, 4, 4)
+  for i in 0..35 { cv_check(roi[i] == full[i], "ROI differs") }
+}
+
+test "zero and extreme radii preserve constants in bounded work" {
+  for r in [0, 1, 9, 2147483647] {
+    let a = FixedArray::make(3, 0.25f)
+    let b = box_blur_f32_roi(a, 1, 3, r, 0, 0, 1, 3)
+    for i in 0..3 { cv_check(b[i] == 0.25f, "DC gain") }
+  }
+}
+
+test "EDT compact crops include sites beyond all four edges" {
+  for bits in 0..64 {
+    let m = Mask::new(3, 2)
+    for i in 0..6 { m.set(i % 3, i / 3, (bits & (1 << i)) != 0) }
+    for f in 0..2 {
+      let full = edt_sq_roi(m, f.to_byte(), 0, 0, 3, 2)
+      for i in 0..6 {
+        let crop = edt_sq_roi(m, f.to_byte(), i % 3, i / 3, i % 3 + 1, i / 3 + 1)
+        cv_check(crop[0] == full[i], "site lost")
+      }
+    }
+  }
+}
+
+test "huge ellipse spans clip to the image before allocation" {
+  let m = Mask::new(3, 3)
+  m.set(1, 1, true)
+  let full = dilate_ellipse(m, 131073, 131073)
+  cv_check(full.count() == 9 && erode_ellipse(full, 131073, 131073).count() == 9, "disk overflow")
+  cv_check(dilate_ellipse(m, 1, 2147483647).count() == 3, "vertical")
+  cv_check(erode_ellipse(m, 2147483647, 1).count() == 0, "horizontal")
+}
+
+test "empty resize produces transparent pixels without source reads" {
+  let a = codec::Image::new(0, 0)
+  let n = resize_nearest_u8_plane(a.data, 0, 0, 3, 1)
+  cv_check(n.length() == 3 && n[2] == b'\x00', "empty nearest")
+  cv_check(resize_area(a, 1, 3).get_a(0, 2) == 0, "empty area")
+  cv_check(resize_lanczos(a, 3, 1).get_a(2, 0) == 0, "empty Lanczos")
+}

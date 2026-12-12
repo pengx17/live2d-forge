@@ -15,8 +15,7 @@ fn gauss_1d_sig(vals : Array[Double], sigma : Double) -> Array[Double] {
     j = j + 1
   }
   let out : Array[Double] = Array::make(n, 0.0)
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     let mut acc = 0.0
     let mut d = -rad
     while d <= rad {
@@ -27,7 +26,6 @@ fn gauss_1d_sig(vals : Array[Double], sigma : Double) -> Array[Double] {
       d = d + 1
     }
     out[i] = acc / wsum
-    i = i + 1
   }
   out
 }
@@ -38,8 +36,7 @@ fn interp_1d(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> Arra
   let out : Array[Double] = Array::make(n, 0.0)
   if m == 0 { return out }
   let mut j = 0
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     let x = xs[i]
     if x <= xp[0] {
       out[i] = yp[0]
@@ -51,7 +48,6 @@ fn interp_1d(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> Arra
       let t = if span > 1.0e-9 { (x - xp[j]) / span } else { 0.0 }
       out[i] = yp[j] * (1.0 - t) + yp[j + 1] * t
     }
-    i = i + 1
   }
   out
 }
@@ -158,8 +154,7 @@ pub fn build_painted_mouth_layers(
   let mut y = ey0
   while y < ey1 {
     let row = y * w
-    let mut x = ex0
-    while x < ex1 {
+    for x in ex0..ex1 {
       let idx = row + x
       if face_in.data[idx] != b'\x00' {
         env_c.data[idx] = b'\x01'
@@ -170,7 +165,6 @@ pub fn build_painted_mouth_layers(
           rc_db.push(face.data[sp + 2].to_int().to_double() - orig.data[sp + 2].to_int().to_double())
         }
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -239,8 +233,7 @@ pub fn build_painted_mouth_layers(
   y = ry0
   while y < ry1 {
     let row = y * w
-    let mut x = rx0
-    while x < rx1 {
+    for x in rx0..rx1 {
       let idx = row + x
       if face_in.data[idx] != b'\x00' {
         roi_m.data[idx] = b'\x01'
@@ -255,7 +248,6 @@ pub fn build_painted_mouth_layers(
           sr_cnt = sr_cnt + 1
         }
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -326,12 +318,10 @@ pub fn build_painted_mouth_layers(
   y = 0
   while y < h {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if cav_cc.labels[row + x] == best_lbl {
         cav_seed.data[row + x] = b'\x01'
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -377,15 +367,13 @@ pub fn build_painted_mouth_layers(
   y = 0
   while y < h {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if cav_core.data[row + x] != b'\x00' {
         if x < raw_x0 { raw_x0 = x }
         if x > raw_x1 { raw_x1 = x }
         if y < raw_y0 { raw_y0 = y }
         if y > raw_y1 { raw_y1 = y }
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -504,8 +492,7 @@ pub fn build_painted_mouth_layers(
   y = 0
   while y < h {
     let row = y * w
-    let mut xx = 0
-    while xx < w {
+    for xx in 0..w {
       let idx = row + xx
       let sp = idx * 4
       let oar = clamp_d(open_img.data[sp].to_int().to_double() + loc_dr[idx].to_double(), 0.0, 255.0)
@@ -527,7 +514,6 @@ pub fn build_painted_mouth_layers(
       let ek0 = clamp_d(1.0 - dx_e / 5.5, 0.0, 1.0)
       let ek = ek0 * ek0 * (3.0 - 2.0 * ek0)
       lip_p0[idx] = (lp * ek).to_float()
-      xx = xx + 1
     }
     y = y + 1
   }
@@ -573,14 +559,12 @@ pub fn build_painted_mouth_layers(
     let curve_f = if is_upper { y_top_full } else { y_bot_full }
     let mid_ox = 0.5 * (ox_left + ox_right).to_double()
     let half_ow = if 0.5 * ow.to_double() > 1.0 { 0.5 * ow.to_double() } else { 1.0 }
-    let mut sy = 0
-    while sy < su_h {
+    for sy in 0..su_h {
       let ys = (sy.to_double() + 0.5) * 0.5 + by0.to_double() - 0.5
       let y0_i = clamp_d(ys.floor(), 0.0, (h - 1).to_double()).to_int()
       let y1_i = if y0_i + 1 < h { y0_i + 1 } else { h - 1 }
       let fy = clamp_d(ys - y0_i.to_double(), 0.0, 1.0)
-      let mut sx = 0
-      while sx < su_w {
+      for sx in 0..su_w {
         let xs = (sx.to_double() + 0.5) * 0.5 + bx0.to_double() - 0.5
         let x0_i = clamp_d(xs.floor(), 0.0, (w - 1).to_double()).to_int()
         let x1_i = if x0_i + 1 < w { x0_i + 1 } else { w - 1 }
@@ -622,18 +606,14 @@ pub fn build_painted_mouth_layers(
           }
           rgba_s.data[dp + 3] = codec::clamp_u8((a_s * 255.0).to_int())
         }
-        sx = sx + 1
       }
-      sy = sy + 1
     }
     let dn = cv::resize_area(rgba_s, rw, rh)
     let fm_sub = FixedArray::make(rw * rh, 0.0.to_float())
     let mut ry = 0
     while ry < rh {
-      let mut rx = 0
-      while rx < rw {
+      for rx in 0..rw {
         if face_in.data[(by0 + ry) * w + (bx0 + rx)] != b'\x00' { fm_sub[ry * rw + rx] = 1.0.to_float() }
-        rx = rx + 1
       }
       ry = ry + 1
     }
@@ -641,14 +621,12 @@ pub fn build_painted_mouth_layers(
     let out = codec::Image::new(w, h)
     ry = 0
     while ry < rh {
-      let mut rx = 0
-      while rx < rw {
+      for rx in 0..rw {
         let sp = (ry * rw + rx) * 4
         let na = (dn.data[sp + 3].to_int().to_double() * fm_bl[ry * rw + rx].to_double()).to_int()
         if na >= 3 {
           out.set_rgba(bx0 + rx, by0 + ry, dn.data[sp].to_int(), dn.data[sp + 1].to_int(), dn.data[sp + 2].to_int(), na)
         }
-        rx = rx + 1
       }
       ry = ry + 1
     }
@@ -687,8 +665,7 @@ pub fn build_painted_mouth_layers(
     let eval_shift = fn(dx : Int, dy : Int) -> Double {
       let mut sum = 0.0
       let mut cnt = 0
-      let mut k = 0
-      while k < sample_xs.length() {
+      for k in 0..sample_xs.length() {
         let sx = sample_xs[k]
         let sy = sample_ys[k]
         let ox = sx - dx
@@ -702,7 +679,6 @@ pub fn build_painted_mouth_layers(
           sum = sum + (dr + dg + db).to_double() / 3.0
           cnt = cnt + 1
         }
-        k = k + 1
       }
       if cnt > 0 { sum / cnt.to_double() } else { 1.0e9 }
     }

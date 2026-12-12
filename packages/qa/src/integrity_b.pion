@@ -7,8 +7,7 @@ fn median_skin_ab(face1 : codec::Image) -> Option[(Double, Double)] {
   let n = face1.width * face1.height
   let a_vals : Array[Double] = []
   let b_vals : Array[Double] = []
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     let sp = i * 4
     if face1.data[sp + 3].to_int() > 180 {
       let (_, la, lb) = cv::rgb_to_lab_cv(
@@ -19,7 +18,6 @@ fn median_skin_ab(face1 : codec::Image) -> Option[(Double, Double)] {
       a_vals.push(la)
       b_vals.push(lb)
     }
-    i = i + 1
   }
   if a_vals.length() < 50 {
     None
@@ -39,8 +37,7 @@ pub fn check_empty_bg_slivers(
   let mut loaded = false
   let mut worst_px = 0
   let mut worst_layer = ""
-  let mut ni = 0
-  while ni < names.length() {
+  for ni in 0..names.length() {
     let nm = names[ni]
     match layers.get(nm) {
       Some(im) => {
@@ -60,18 +57,14 @@ pub fn check_empty_bg_slivers(
             match im.bbox_alpha(25) {
               Some((bx0, by0, bx1, by1)) => {
                 let w = im.width
-                let mut y = by0
-                while y < by1 {
+                for y in by0..by1 {
                   let row = y * w
-                  let mut x = bx0
-                  while x < bx1 {
+                  for x in bx0..bx1 {
                     let p = row + x
                     if im.data[p * 4 + 3].to_int() > 25 && not_sky.data[p] == b'\x00' {
                       px = px + 1
                     }
-                    x = x + 1
                   }
-                  y = y + 1
                 }
               }
               None => ()
@@ -86,7 +79,6 @@ pub fn check_empty_bg_slivers(
       }
       None => ()
     }
-    ni = ni + 1
   }
   json::Json::obj([
     ("px", json::Json::int(worst_px.to_int64())),
@@ -129,28 +121,22 @@ pub fn check_neck_jaw_bite(
   let occ = cv::Mask::new(w, h)
   let occ_names = ["上衣", "上衣2", "前髪", "左前髪", "右前髪", "左横髪", "右横髪", "領飾", "右耳飾", "左耳飾", "右耳", "左耳"]
   let n = w * h
-  let mut oi = 0
-  while oi < occ_names.length() {
+  for oi in 0..occ_names.length() {
     match layers.get(occ_names[oi]) {
       Some(im) => {
-        let mut p = 0
-        while p < n {
+        for p in 0..n {
           if im.data[p * 4 + 3].to_int() > 60 { occ.data[p] = b'\x01' }
-          p = p + 1
         }
       }
       None => ()
     }
-    oi = oi + 1
   }
   let y_lo = fy0 + (0.62 * fh.to_double()).to_int()
   let y_hi = if fy1 + 14 < h { fy1 + 14 } else { h }
   let mut px = 0
-  let mut y = y_lo
-  while y < y_hi {
+  for y in y_lo..y_hi {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let idx = row + x
       if dil.data[idx] != b'\x00' &&
       face.data[idx * 4 + 3].to_int() < 40 &&
@@ -159,9 +145,7 @@ pub fn check_neck_jaw_bite(
       neck.data[idx * 4 + 3].to_int() < 40 {
         px = px + 1
       }
-      x = x + 1
     }
-    y = y + 1
   }
   json::Json::obj([
     ("px", json::Json::int(px.to_int64())),
@@ -226,20 +210,16 @@ pub fn check_jawline_skirt(
     }
   }
   let hr_full_a = FixedArray::make(w * h, b'\x00')
-  let mut ry = 0
-  while ry < hr_im.height {
+  for ry in 0..hr_im.height {
     let dy = hy0 + ry
     if dy >= 0 && dy < h {
-      let mut rx = 0
-      while rx < hr_im.width {
+      for rx in 0..hr_im.width {
         let dx = hx0 + rx
         if dx >= 0 && dx < w {
           hr_full_a[dy * w + dx] = hr_im.data[(ry * hr_im.width + rx) * 4 + 3]
         }
-        rx = rx + 1
       }
     }
-    ry = ry + 1
   }
   let fa_hi = cv::Mask::from_alpha_gt(face, 180)
   let (_, fy0, _, fy1_ex) = match fa_hi.bbox() {
@@ -251,35 +231,27 @@ pub fn check_jawline_skirt(
   let occ = cv::Mask::new(w, h)
   let occ_names = ["上衣", "上衣2", "前髪", "左前髪", "右前髪", "左横髪", "右横髪", "領飾", "右耳飾", "左耳飾", "右耳", "左耳"]
   let n = w * h
-  let mut oi = 0
-  while oi < occ_names.length() {
+  for oi in 0..occ_names.length() {
     match layers.get(occ_names[oi]) {
       Some(im) => {
-        let mut p = 0
-        while p < n {
+        for p in 0..n {
           if im.data[p * 4 + 3].to_int() > 60 { occ.data[p] = b'\x01' }
-          p = p + 1
         }
       }
       None => ()
     }
-    oi = oi + 1
   }
   let y_lo = fy0 + (0.60 * fh.to_double()).to_int()
   let y_hi = if fy1 + 14 < h { fy1 + 14 } else { h }
   let mut px = 0
-  let mut y = y_lo
-  while y < y_hi {
+  for y in y_lo..y_hi {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let idx = row + x
       if occ.data[idx] == b'\x00' && face.data[idx * 4 + 3].to_int() > 25 && hr_full_a[idx].to_int() < 12 {
         px = px + 1
       }
-      x = x + 1
     }
-    y = y + 1
   }
   json::Json::obj([
     ("px", json::Json::int(px.to_int64())),
@@ -337,8 +309,7 @@ pub fn check_headwear_hair_ghost(
   while i < hw_names.length() {
     match layers.get(hw_names[i]) {
       Some(im) => {
-        let mut p = 0
-        while p < n {
+        for p in 0..n {
           let sp = p * 4
           if im.data[sp + 3].to_int() > hw_im.data[sp + 3].to_int() {
             hw_im.data[sp] = im.data[sp]
@@ -346,7 +317,6 @@ pub fn check_headwear_hair_ghost(
             hw_im.data[sp + 2] = im.data[sp + 2]
             hw_im.data[sp + 3] = im.data[sp + 3]
           }
-          p = p + 1
         }
       }
       None => ()
@@ -358,11 +328,9 @@ pub fn check_headwear_hair_ghost(
   while i < fh_names.length() {
     match layers.get(fh_names[i]) {
       Some(im) => {
-        let mut p = 0
-        while p < n {
+        for p in 0..n {
           let a = im.data[p * 4 + 3]
           if a.to_int() > fh_a[p].to_int() { fh_a[p] = a }
-          p = p + 1
         }
       }
       None => ()
@@ -370,8 +338,7 @@ pub fn check_headwear_hair_ghost(
     i = i + 1
   }
   let mut px = 0
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     if hw_im.data[sp + 3].to_int() > 35 &&
     fh_a[p].to_int() > 60 &&
@@ -387,7 +354,6 @@ pub fn check_headwear_hair_ghost(
       let d_fh = rgb_dist(or_, og, ob, st_fh.data[sp].to_int(), st_fh.data[sp + 1].to_int(), st_fh.data[sp + 2].to_int())
       if d_fh + 14.0 < d_hd { px = px + 1 }
     }
-    p = p + 1
   }
   json::Json::obj([
     ("px", json::Json::int(px.to_int64())),
@@ -552,12 +518,10 @@ pub fn check_arm_upper_bite(
   }
   let n = 1024 * 1024
   let arm_m = cv::Mask::new(1024, 1024)
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     if arm1.data[i * 4 + 3].to_int() > 30 || under1.data[i * 4 + 3].to_int() > 128 {
       arm_m.data[i] = b'\x01'
     }
-    i = i + 1
   }
   if arm_m.count() < 100 {
     return json::Json::obj([("bite_px", json::Json::int(0L)), ("scar_px", json::Json::int(0L)), ("ok", json::Json::bool(true))])
@@ -573,8 +537,7 @@ pub fn check_arm_upper_bite(
   let mut y = 0
   while y < y_upper_end && y < 1024 {
     let row = y * 1024
-    let mut x = 0
-    while x < 1024 {
+    for x in 0..1024 {
       let idx = row + x
       let sp = idx * 4
       if cap1.data[sp + 3].to_int() < 160 {
@@ -602,7 +565,6 @@ pub fn check_arm_upper_bite(
           }
         }
       }
-      x = x + 1
     }
     y = y + 1
   }
@@ -645,8 +607,7 @@ pub fn check_bust_cups_geometry(
       cands.push(ctx.root + "/psd/" + cid + ".build_manifest.json")
       cands.push(ctx.root + "/stage/" + cid + ".rig_manifest.json")
     }
-    let mut ci = 0
-    while ci < cands.length() {
+    for ci in 0..cands.length() {
       if fs_exists(world, cands[ci]) {
         match fs_read(world, cands[ci]) {
           Ok(txt) => {
@@ -666,7 +627,6 @@ pub fn check_bust_cups_geometry(
           Err(_) => ()
         }
       }
-      ci = ci + 1
     }
   }
   let bc = match bc_opt {
@@ -718,11 +678,9 @@ pub fn check_bust_cups_geometry(
 
   let mut tw_z = -1
   let mut hw_z = -1
-  let mut oi = 0
-  while oi < order.length() {
+  for oi in 0..order.length() {
     if order[oi] == "上衣" { tw_z = oi }
     if order[oi] == "腕" { hw_z = oi }
-    oi = oi + 1
   }
   let tw_above_hw = tw_z > hw_z && hw_z >= 0
 
@@ -750,11 +708,9 @@ pub fn check_bust_cups_geometry(
       // Only scan the shoulder/deltoid band above upper bust so warm/cream bodices are not misclassified as bare arm skin.
       let y_max = (shoulder_y + 0.35 * (chest_cy - shoulder_y)).floor().to_int()
       let y_lim = if y_max + 1 < 1024 { y_max + 1 } else { 1024 }
-      let mut y = 0
-      while y < y_lim {
+      for y in 0..y_lim {
         let row = y * 1024
-        let mut x = 0
-        while x < 1024 {
+        for x in 0..1024 {
           if (x.to_double() - chest_cx).abs() >= 0.52 * fw {
             let idx = row + x
             let sp = idx * 4
@@ -770,9 +726,7 @@ pub fn check_bust_cups_geometry(
               }
             }
           }
-          x = x + 1
         }
-        y = y + 1
       }
       let arm_dil = cv::dilate_ellipse(exposed_arm, 17, 17)
       let sk_cc = cv::connected_components(tw_sk)
@@ -805,14 +759,10 @@ pub fn check_bust_cups_geometry(
   let by0 = if cy_i - 14 < 0 { 0 } else { cy_i - 14 }
   let by1 = if cy_i + 15 > 1024 { 1024 } else { cy_i + 15 }
   let col = FixedArray::make(1024, b'\x00')
-  let mut x = 0
-  while x < 1024 {
-    let mut y = by0
-    while y < by1 {
+  for x in 0..1024 {
+    for y in by0..by1 {
       if torso_m.data[y * 1024 + x] != b'\x00' { col[x] = b'\x01'; break }
-      y = y + 1
     }
-    x = x + 1
   }
   let mut tx0 = 0.0
   let mut tx1 = 1024.0
@@ -850,8 +800,7 @@ pub fn check_bust_cups_geometry(
   let mut max_arm_ov = 0.0
   let mut max_out_ov = 0.0
   let cups = [(rx0, ry0, rrx, rry), (lx0, ly0, lrx, lry)]
-  let mut ci = 0
-  while ci < 2 {
+  for ci in 0..2 {
     let (ec, ey, erx, ery) = cups[ci]
     let rx_s = if erx > 1.0 { erx } else { 1.0 }
     let ry_s = if ery > 1.0 { ery } else { 1.0 }
@@ -862,13 +811,11 @@ pub fn check_bust_cups_geometry(
     let mut area = 0
     let mut aov = 0
     let mut oov = 0
-    let mut y = y0
-    while y < y1 {
+    for y in y0..y1 {
       let dy = (y.to_double() - ey) / ry_s
       let dy2 = dy * dy
       let row = y * 1024
-      let mut xx = x0
-      while xx < x1 {
+      for xx in x0..x1 {
         let dx = (xx.to_double() - ec) / rx_s
         if dx * dx + dy2 <= 1.0 {
           area = area + 1
@@ -876,16 +823,13 @@ pub fn check_bust_cups_geometry(
           if arm_or_sh.data[idx] != b'\x00' { aov = aov + 1 }
           if torso_m.data[idx] == b'\x00' { oov = oov + 1 }
         }
-        xx = xx + 1
       }
-      y = y + 1
     }
     let denom = if area > 0 { area.to_double() } else { 1.0 }
     let af = aov.to_double() / denom
     let of = oov.to_double() / denom
     if af > max_arm_ov { max_arm_ov = af }
     if of > max_out_ov { max_out_ov = of }
-    ci = ci + 1
   }
   let cy_from_sh = round_n((chest_cy - shoulder_y) / (if fh > 1.0 { fh } else { 1.0 }), 3)
   let min_rx = round_n(if rrx < lrx { rrx } else { lrx }, 1)
@@ -1008,8 +952,7 @@ pub fn check_sleeveless_double_skin(
   }
   let bad_m = cv::Mask::new(1024, 1024)
   let mut bad_px = 0
-  let mut ci = 0
-  while ci < nc {
+  for ci in 0..nc {
     let c = cc.comps[ci]
     let l = c.label
     if c.area >= 150 &&
@@ -1040,18 +983,15 @@ pub fn check_sleeveless_double_skin(
           y = y + 1
         }
         if tot_rows > 0 && good_rows.to_double() / tot_rows.to_double() >= 0.70 {
-          let mut p = 0
-          while p < n {
+          for p in 0..n {
             if cc.labels[p] == l && ov_sk.data[p] != b'\x00' {
               bad_m.data[p] = b'\x01'
               bad_px = bad_px + 1
             }
-            p = p + 1
           }
         }
       }
     }
-    ci = ci + 1
   }
   if bad_px > 120 && ctx.audit_dir.length() > 0 {
     save_crop(world, bad_m, tw1, ctx.audit_dir + "/" + cid + "_sleeveless_double_skin.png")
@@ -1091,10 +1031,8 @@ pub fn check_backhair_detached_arm_slivers(
     match layers.get(occ_names[i]) {
       Some(im) => {
         let im1 = to_1k_cached(ctx, occ_names[i], im)
-        let mut p = 0
-        while p < n {
+        for p in 0..n {
           if im1.data[p * 4 + 3].to_int() > 25 { occ.data[p] = b'\x01' }
-          p = p + 1
         }
       }
       None => ()
@@ -1103,8 +1041,7 @@ pub fn check_backhair_detached_arm_slivers(
   }
   let hw_near = cv::dilate_ellipse(cv::Mask::from_alpha_gt(hw1, 35), 15, 15)
   let mut bad_px = 0
-  let mut bi = 0
-  while bi < bh_names.length() {
+  for bi in 0..bh_names.length() {
     match layers.get(bh_names[bi]) {
       Some(im) => {
         let bh1 = to_1k_cached(ctx, bh_names[bi], im)
@@ -1122,14 +1059,12 @@ pub fn check_backhair_detached_arm_slivers(
           }
           let vis_cnt = FixedArray::make(cc.comps.length() + 1, 0)
           let near_cnt = FixedArray::make(cc.comps.length() + 1, 0)
-          let mut p = 0
-          while p < n {
+          for p in 0..n {
             let l = cc.labels[p]
             if l > 0 && l != main_lbl {
               if occ.data[p] == b'\x00' { vis_cnt[l] = vis_cnt[l] + 1 }
               if hw_near.data[p] != b'\x00' { near_cnt[l] = near_cnt[l] + 1 }
             }
-            p = p + 1
           }
           ci = 0
           while ci < cc.comps.length() {
@@ -1145,7 +1080,6 @@ pub fn check_backhair_detached_arm_slivers(
       }
       None => ()
     }
-    bi = bi + 1
   }
   let _ = (world, ctx, cid)
   json::Json::obj([
@@ -1176,8 +1110,7 @@ pub fn check_orig_rest_fidelity(
   let comp = codec::Image::new(1024, 1024)
   let top_tw_bh = FixedArray::make(n, b'\x00')
   let face_m = cv::Mask::new(1024, 1024)
-  let mut oi = 0
-  while oi < order.length() {
+  for oi in 0..order.length() {
     let nm = order[oi]
     if !is_skip_non_rest(nm) {
       match layers.get(nm) {
@@ -1199,20 +1132,16 @@ pub fn check_orig_rest_fidelity(
           match bounds {
             Some((bx0, by0, bx1, by1)) => {
               codec::alpha_over_roi(comp, sub, bx0, by0, bx1, by1)
-              let mut y = by0
-              while y < by1 {
+              for y in by0..by1 {
                 let row = y * 1024
-                let mut x = bx0
-                while x < bx1 {
+                for x in bx0..bx1 {
                   let p = row + x
                   let a = sub.data[p * 4 + 3].to_int()
                   if is_fc && a > 20 { face_m.data[p] = b'\x01' }
                   if a > 180 {
                     top_tw_bh[p] = if is_tbh { b'\x01' } else { b'\x00' }
                   }
-                  x = x + 1
                 }
-                y = y + 1
               }
             }
             None => ()
@@ -1221,7 +1150,6 @@ pub fn check_orig_rest_fidelity(
         None => ()
       }
     }
-    oi = oi + 1
   }
   let orig_solid = match ctx.orig_solid_cache.get(cid) {
     Some(v) => v
@@ -1326,8 +1254,7 @@ pub fn check_arm_underlay_seam(
   let mut t2_px = 0
   let mut tf_px = 0
   let mut ds_px = 0
-  let mut p = 0
-  while p < n {
+  for p in 0..n {
     let sp = p * 4
     if raw_hw.data[sp + 3].to_int() > 180 {
       if cl2_in.data[p] != b'\x00' && arm2.data[sp + 3].to_int() < 80 { t2_px = t2_px + 1 }
@@ -1338,7 +1265,6 @@ pub fn check_arm_underlay_seam(
         if (lr - lf) > 35.0 && lr > 90.0 { ds_px = ds_px + 1 }
       }
     }
-    p = p + 1
   }
   let max_t2 = (8.0 * sc * sc).round().to_int()
   let max_tf = (16.0 * sc * sc).round().to_int()
@@ -1368,11 +1294,9 @@ pub fn check_topwear_neck_ghost(
   }
   let mut idx_nk = -1
   let mut idx_tw = -1
-  let mut i = 0
-  while i < order.length() {
+  for i in 0..order.length() {
     if order[i] == "首" { idx_nk = i }
     if order[i] == "上衣" { idx_tw = i }
-    i = i + 1
   }
   if idx_nk < 0 || idx_tw <= idx_nk {
     return json::Json::obj([("smudge_px", json::Json::int(0L)), ("kept_bc_px", json::Json::int(0L)), ("ok", json::Json::bool(true))])
@@ -1395,16 +1319,12 @@ pub fn check_topwear_neck_ghost(
   while oi < order.length() {
     match layers.get(order[oi]) {
       Some(im) => {
-        let mut y = ny0
-        while y < ny1 {
+        for y in ny0..ny1 {
           let grow = y * w + nx0
           let rrow = (y - ny0) * rw
-          let mut dx = 0
-          while dx < rw {
+          for dx in 0..rw {
             if im.data[(grow + dx) * 4 + 3].to_int() > 60 { above_tw[rrow + dx] = b'\x01' }
-            dx = dx + 1
           }
-          y = y + 1
         }
       }
       None => ()
@@ -1413,12 +1333,10 @@ pub fn check_topwear_neck_ghost(
   }
   let sm_raw = cv::Mask::new(w, h)
   let bc_raw = cv::Mask::new(w, h)
-  let mut y = ny0
-  while y < ny1 {
+  for y in ny0..ny1 {
     let grow = y * w + nx0
     let rrow = (y - ny0) * rw
-    let mut dx = 0
-    while dx < rw {
+    for dx in 0..rw {
       let p = grow + dx
       let sp = p * 4
       if nk.data[sp + 3].to_int() > 200 && above_tw[rrow + dx] == b'\x00' && orig.data[sp + 3].to_int() > 200 {
@@ -1451,9 +1369,7 @@ pub fn check_topwear_neck_ghost(
           }
         }
       }
-      dx = dx + 1
     }
-    y = y + 1
   }
   let sc = w.to_double() / 1024.0
   let k_open = round_odd(3.0 * sc)
@@ -1516,11 +1432,9 @@ pub fn check_garment_hair_sandwich(order : Array[String]) -> json::Json {
 fn qa_ascii_lower(s : String) -> String {
   let raw = s.to_bytes()
   let out = Bytes::new(raw.length())
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..raw.length() {
     let ch = raw[i].to_int()
     out[i] = (if ch >= 65 && ch <= 90 { ch + 32 } else { ch }).to_byte()
-    i = i + 1
   }
   out.to_string()
 }
@@ -1616,24 +1530,18 @@ pub fn check_amodal_margin(
       Some(im) => {
         if qa_is_back_hair_name(k) {
           let im1 = to_1k_cached(ctx, k, im)
-          let mut p = 0
-          while p < npix {
+          for p in 0..npix {
             if im1.data[p * 4 + 3].to_int() > 80 { bh_m.data[p] = b'\xFF' }
-            p = p + 1
           }
         } else if qa_is_front_hair_name(k) {
           let im1 = to_1k_cached(ctx, k, im)
-          let mut p = 0
-          while p < npix {
+          for p in 0..npix {
             if im1.data[p * 4 + 3].to_int() > 80 { fh_m.data[p] = b'\xFF' }
-            p = p + 1
           }
         } else if qa_is_torso_surface_name(k) {
           let im1 = to_1k_cached(ctx, k, im)
-          let mut p = 0
-          while p < npix {
+          for p in 0..npix {
             if im1.data[p * 4 + 3].to_int() > 80 { torso_m.data[p] = b'\xFF' }
-            p = p + 1
           }
         } else if qa_is_earring_cand_name(k) {
           ear_list.push((k, to_1k_cached(ctx, k, im)))
@@ -1659,14 +1567,12 @@ pub fn check_amodal_margin(
     let mut y = jaw_y0
     while y < jaw_y1 {
       let row = y * w
-      let mut x = 0
-      while x < w {
+      for x in 0..w {
         let p = row + x
         if face_m.data[p] != b'\x00' && ed_bh.dist[p].to_double() > 0.0 && ed_bh.dist[p].to_double() <= 6.0 * sc {
           contact_j.data[p] = b'\xFF'
           c_cnt = c_cnt + 1
         }
-        x = x + 1
       }
       y = y + 1
     }
@@ -1679,8 +1585,7 @@ pub fn check_amodal_margin(
       y = jaw_y0
       while y < jaw_y1 {
         let row = y * w
-        let mut x = 0
-        while x < w {
+        for x in 0..w {
           let p = row + x
           if face_m.data[p] != b'\x00' {
             let d = ed_c.dist[p].to_double()
@@ -1689,7 +1594,6 @@ pub fn check_amodal_margin(
               if bh_m.data[p] != b'\x00' { band_cov = band_cov + 1 }
             }
           }
-          x = x + 1
         }
         y = y + 1
       }
@@ -1712,8 +1616,7 @@ pub fn check_amodal_margin(
       None => return
     }
     let ed_h = cv::edt_to_nonzero(hair_ref)
-    let mut li = 0
-    while li < list.length() {
+    for li in 0..list.length() {
       let (onm, oim) = list[li]
       let om = cv::Mask::from_alpha_gt(oim, 100)
       match om.bbox() {
@@ -1733,8 +1636,7 @@ pub fn check_amodal_margin(
             let px1 = if ox1 + 12 < w { ox1 + 12 } else { w }
             while py < py1 {
               let row = py * w
-              let mut px = px0
-              while px < px1 {
+              for px in px0..px1 {
                 let p = row + px
                 let do_v = ed_o.dist[p].to_double()
                 if do_v > 0.0 && do_v <= ring_r {
@@ -1748,7 +1650,6 @@ pub fn check_amodal_margin(
                     if hair_ref.data[p] != b'\x00' { band_cov = band_cov + 1 }
                   }
                 }
-                px = px + 1
               }
               py = py + 1
             }
@@ -1763,7 +1664,6 @@ pub fn check_amodal_margin(
         }
         None => ()
       }
-      li = li + 1
     }
   }
   check_occ_list(ear_list, hair_all, "earring_notch")
@@ -1775,18 +1675,15 @@ pub fn check_amodal_margin(
     let inset_x = (12.0 * sc).round().to_int()
     let mut emb_tot = 0
     let mut emb_cov = 0
-    let mut y = chest_y0
-    while y < h {
+    for y in chest_y0..h {
       let row = y * w
       let mut tx0 = w
       let mut tx1 = -1
-      let mut x = 0
-      while x < w {
+      for x in 0..w {
         if torso_m.data[row + x] != b'\x00' {
           if x < tx0 { tx0 = x }
           if x > tx1 { tx1 = x }
         }
-        x = x + 1
       }
       if tx1 - tx0 > inset_x * 4 {
         let mut x2 = tx0 + inset_x
@@ -1799,7 +1696,6 @@ pub fn check_amodal_margin(
           x2 = x2 + 1
         }
       }
-      y = y + 1
     }
     if emb_tot >= 150 {
       torso_hair_cov = emb_cov.to_double() / emb_tot.to_double()
@@ -1839,31 +1735,25 @@ pub fn check_back_hair_skull_solid(
   match layers.get("back_hair_core") {
     Some(core_im) => {
       let c1 = to_1k_cached(ctx, "back_hair_core", core_im)
-      let mut p = 0
-      while p < npix {
+      for p in 0..npix {
         if c1.data[p * 4 + 3].to_int() > 120 { bh_m.data[p] = b'\xFF' }
-        p = p + 1
       }
     }
     None => {
       let ks = layers.keys()
-      let mut ki = 0
-      while ki < ks.length() {
+      for ki in 0..ks.length() {
         let k = ks[ki]
         if qa_is_back_hair_name(k) {
           match layers.get(k) {
             Some(im) => {
               let im1 = to_1k_cached(ctx, k, im)
-              let mut p = 0
-              while p < npix {
+              for p in 0..npix {
                 if im1.data[p * 4 + 3].to_int() > 120 { bh_m.data[p] = b'\xFF' }
-                p = p + 1
               }
             }
             None => ()
           }
         }
-        ki = ki + 1
       }
     }
   }
@@ -1886,19 +1776,15 @@ pub fn check_back_hair_skull_solid(
   }
   let mut tot = 0
   let mut cov = 0
-  let mut y = y_lo
-  while y < y_hi {
+  for y in y_lo..y_hi {
     let row = y * w
-    let mut x = fx0
-    while x < fx1 {
+    for x in fx0..fx1 {
       let p = row + x
       if face_er.data[p] != b'\x00' {
         tot = tot + 1
         if bh_m.data[p] != b'\x00' { cov = cov + 1 }
       }
-      x = x + 1
     }
-    y = y + 1
   }
   let ratio = if tot > 0 { cov.to_double() / tot.to_double() } else { 1.0 }
   json::Json::obj([
@@ -1911,6 +1797,7 @@ pub fn check_back_hair_skull_solid(
 pub fn check_hair_dedup_iou(
   ctx : VerifyCtx,
   layers : Map[String, codec::Image],
+  order : Array[String],
 ) -> json::Json {
   let w = 1024
   let h = 1024
@@ -1949,10 +1836,8 @@ pub fn check_hair_dedup_iou(
     }
     None => ()
   }
-  let ks = layers.keys()
-  let mut ki = 0
-  while ki < ks.length() {
-    let k = ks[ki]
+  for ki in 0..order.length() {
+    let k = order[ki]
     match layers.get(k) {
       Some(im) => {
         if qa_is_front_hair_name(k) {
@@ -1975,7 +1860,6 @@ pub fn check_hair_dedup_iou(
       }
       None => ()
     }
-    ki = ki + 1
   }
   if !has_fh || !has_bh {
     return json::Json::obj([("vis_iou", json::Json::float(0.0)), ("dup_rgb_iou", json::Json::float(0.0)), ("sway_dup_iou", json::Json::float(0.0)), ("ok", json::Json::bool(true))])
@@ -1989,12 +1873,10 @@ pub fn check_hair_dedup_iou(
   let mut sw_uni = 0
   let mut sw_dup = 0
   let bh_ref = if has_bh_clump { bh_clump } else { bh_comp }
-  let mut y = crown_cut_y
-  while y < h {
+  for y in crown_cut_y..h {
     let row = y * w
     let is_low = y >= lower_cut_y
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let p = row + x
       if excl.data[p] == b'\x00' {
         let sp = p * 4
@@ -2022,9 +1904,7 @@ pub fn check_hair_dedup_iou(
           if d < 34.0 { sw_dup = sw_dup + 1 }
         }
       }
-      x = x + 1
     }
-    y = y + 1
   }
   let vis_iou = if low_uni > 0 { low_inter.to_double() / low_uni.to_double() } else { 0.0 }
   let dup_iou = if low_uni > 0 { low_dup.to_double() / low_uni.to_double() } else { 0.0 }
@@ -2073,8 +1953,7 @@ pub fn check_face_rest_fidelity(
     return json::Json::obj([("face_mae", json::Json::float(0.0)), ("face_ssim", json::Json::float(1.0)), ("ok", json::Json::bool(true))])
   }
   let comp = codec::Image::new(w, h)
-  let mut oi = 0
-  while oi < order.length() {
+  for oi in 0..order.length() {
     let nm = order[oi]
     let nl = qa_ascii_lower(nm)
     if !is_skip_non_rest(nm) && !nl.starts_with("mouth_open") && !nm.starts_with("表情差分") {
@@ -2083,7 +1962,6 @@ pub fn check_face_rest_fidelity(
         None => ()
       }
     }
-    oi = oi + 1
   }
   let eye_y0 = fy0 + ((fy1 - fy0).to_double() * 0.22).round().to_int()
   let eye_y1 = fy0 + ((fy1 - fy0).to_double() * 0.64).round().to_int()
@@ -2106,10 +1984,8 @@ pub fn check_face_rest_fidelity(
       let gx_mid = x0 + bx + 4
       let gy_mid = y0 + by + 4
       let in_eye = gx_mid >= eye_x0 && gx_mid <= eye_x1 && gy_mid >= eye_y0 && gy_mid <= eye_y1
-      let mut dy = 0
-      while dy < 8 {
-        let mut dx = 0
-        while dx < 8 {
+      for dy in 0..8 {
+        for dx in 0..8 {
           let osp = ((y0 + by + dy) * w + (x0 + bx + dx)) * 4
           if orig.data[osp + 3].to_int() > 180 {
             let r0 = orig.data[osp].to_int().to_double()
@@ -2127,9 +2003,7 @@ pub fn check_face_rest_fidelity(
             sx = sx + l0; sy = sy + l1; sxx = sxx + l0 * l0; syy = syy + l1 * l1; sxy = sxy + l0 * l1
             bn = bn + 1
           }
-          dx = dx + 1
         }
-        dy = dy + 1
       }
       if bn >= 32 {
         let n_d = bn.to_double()
@@ -2210,17 +2084,15 @@ pub fn run_layer_integrity(
     ("garment_z_order", check_garment_hair_sandwich(order)),
     ("amodal_margin", check_amodal_margin(run_ctx, layers)),
     ("back_hair_skull_solid", check_back_hair_skull_solid(run_ctx, layers)),
-    ("hair_dedup_iou", check_hair_dedup_iou(run_ctx, layers)),
+    ("hair_dedup_iou", check_hair_dedup_iou(run_ctx, layers, order)),
     ("face_rest_fidelity", check_face_rest_fidelity(world, run_ctx, cid, layers, order)),
   ]
   let mut all_ok = true
-  let mut i = 0
-  while i < checks.length() {
+  for i in 0..checks.length() {
     let (_, v) = checks[i]
     if !v.get_bool("ok").unwrap_or(true) {
       all_ok = false
     }
-    i = i + 1
   }
   checks.push(("ok", json::Json::bool(all_ok)))
   Ok(json::Json::obj(checks))

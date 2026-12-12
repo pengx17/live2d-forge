@@ -1,0 +1,18 @@
+import "codec"
+
+test "alpha union is strict, idempotent and order independent on odd rows" {
+  let a = codec::Image::new(7, 3)
+  let b = a.clone()
+  for i in 0..21 {
+    a.set_rgba(i % 7, i / 7, 0, 0, 0, i * 10)
+    b.set_rgba(i % 7, i / 7, 0, 0, 0, 200 - i * 10)
+  }
+  for t in [0, 100, 140, 200, 255] {
+    let f = union_alpha([a, b, a], t)
+    let r = union_alpha([b, a], t)
+    for i in 0..21 {
+      let on = i * 10 > t || 200 - i * 10 > t
+      if f.get(i % 7, i / 7) != on || f.data[i] != r.data[i] { panic("alpha union") }
+    }
+  }
+}

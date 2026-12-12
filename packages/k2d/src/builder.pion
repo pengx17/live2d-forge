@@ -33,8 +33,7 @@ fn find_orig_portrait(
     cands.push(root + "/seethrough_v4/rgba/" + base_name + "_rgba.png")
     cands.push(root + "/seethrough_out/rgba/" + base_name + "_rgba.png")
   }
-  let mut i = 0
-  while i < cands.length() {
+  for i in 0..cands.length() {
     let p = cands[i]
     if fs_exists(world, p) {
       match codec::read_image(world, p) {
@@ -49,7 +48,6 @@ fn find_orig_portrait(
         Err(_) => ()
       }
     }
-    i = i + 1
   }
   let comp = codec::Image::new(w, h)
   let bounds = doc.layer_bounds()
@@ -75,7 +73,8 @@ fn rotate_layers(
   world : World, doc : codec::PsdDoc, rot_keys : Array[String],
   raw_layers : Map[String, codec::Image], up_cache : Map[String, Option[codec::Image]],
   piv_x : Double, piv_y : Double, up_deg : Double, orig : Option[codec::Image],
-) -> Unit {
+) -> Option[codec::Image] {
+  let mut result : Option[codec::Image] = None
   let w = doc.width
   let h = doc.height
   let bounds = doc.layer_bounds()
@@ -84,6 +83,7 @@ fn rotate_layers(
     Some(im) => rot_jobs.push(("", 0, 0, w, h, im.to_imm_bytes()))
     None => ()
   }
+  let orig_count = rot_jobs.length()
   for ri in 0..rot_keys.length() {
     let rk = rot_keys[ri]
     match (raw_layers.get(rk), bounds.get(rk)) {
@@ -100,13 +100,14 @@ fn rotate_layers(
   scope(world, fn(s : Scope) -> Unit {
     let mut ji = 0
     while ji < rot_jobs.length() {
+      let is_orig = ji < orig_count
       let (nm, cx0, cy0, cw, ch, rgba_imm) = rot_jobs[ji]
       spawn(s, fn() -> Unit {
         match codec::Image::from_imm_bytes(cw, ch, rgba_imm) {
           Ok(cr) => {
             let (dx0, dy0, rot) = cv::rotate_premul_crop(cr, cx0, cy0, w, h, piv_x, piv_y, up_deg)
             let _ = rch.send(RotLayerDone::{
-              name: nm, dx0: dx0, dy0: dy0, dw: rot.width, dh: rot.height,
+              orig: is_orig, name: nm, dx0: dx0, dy0: dy0, dw: rot.width, dh: rot.height,
               rgba: if rot.width > 0 && rot.height > 0 { rot.to_imm_bytes() } else { ImmBytes::new() },
             })
           }
@@ -128,11 +129,12 @@ fn rotate_layers(
             Err(_) => ()
           }
         }
-        up_cache.set(res.name, Some(full))
+        if res.orig { result = Some(full) } else { up_cache.set(res.name, Some(full)) }
       }
       None => rdone = true
     }
   }
+  result
 }
 
 fn fit_mouth(
@@ -153,10 +155,8 @@ fn fit_mouth(
   while mx <= m_xb {
     let mut sy = 0.0
     let mut cnt = 0
-    let mut my = m_y0
-    while my < m_y1_ex {
+    for my in m_y0..m_y1_ex {
       if ma.data[my * w + mx] != b'\x00' { sy = sy + my.to_double(); cnt = cnt + 1 }
-      my = my + 1
     }
     if cnt > 0 {
       m_y_arr.push(sy / cnt.to_double())
@@ -178,7 +178,7 @@ fn fit_mouth(
   let mut llip_up = lower
   let mut ulip_up = upper
   let closed_cx = 0.5 * (m_xa + m_xb).to_double()
-  match cv::Mask::from_alpha_gt(cav_up, 48).bbox() {
+  match cav_up.bbox_alpha(48) {
     Some((cx0, _, cx1_ex, _)) => {
       let open_cx = 0.5 * (cx0 + cx1_ex - 1).to_double()
       if (open_cx - closed_cx).abs() > 10.0 {
@@ -218,13 +218,11 @@ fn fit_mouth(
     let mut mn = h
     let mut mx_y = -1
     if gx >= 0 && gx < w {
-      let mut gy = o_y0
-      while gy < o_y1_ex {
+      for gy in o_y0..o_y1_ex {
         if vis_cav.data[gy * w + gx] != b'\x00' {
           if gy < mn { mn = gy }
           if gy > mx_y { mx_y = gy }
         }
-        gy = gy + 1
       }
     }
     if mx_y >= mn {
@@ -256,8 +254,7 @@ fn fit_mouth(
   let mut yw_sum = 0.0
   let mut w_sum = 0.0
   let mut yw_cnt = 0
-  let mut cy_m = m_y0
-  while cy_m < m_y1_ex {
+  for cy_m in m_y0..m_y1_ex {
     let mut cx_m = m_xa
     while cx_m <= m_xb {
       let sp = (cy_m * w + cx_m) * 4
@@ -271,7 +268,6 @@ fn fit_mouth(
       }
       cx_m = cx_m + 1
     }
-    cy_m = cy_m + 1
   }
   let y_close_mid = if yw_cnt >= 4 && w_sum > 0.0 { yw_sum / w_sum } else { 0.5 * (y_corner_l + y_corner_r) }
   // Measure closure curve C0(x) directly from closed_up dark lip crease per column (zero hardcoded vertical split ratio).
@@ -296,8 +292,7 @@ fn fit_mouth(
     while dx_c <= 3 {
       let xx = gx_c + dx_c
       if xx >= m_xa && xx <= m_xb && xx >= 0 && xx < w {
-        let mut yy = m_y0
-        while yy < m_y1_ex {
+        for yy in m_y0..m_y1_ex {
           let sp = (yy * w + xx) * 4
           if closed_up.data[sp + 3].to_int() > 80 {
             let mrgb = (closed_up.data[sp].to_int() + closed_up.data[sp + 1].to_int() + closed_up.data[sp + 2].to_int()).to_double() / 3.0
@@ -306,7 +301,6 @@ fn fit_mouth(
             c_ysum = c_ysum + yy.to_double() * wt
             c_wsum = c_wsum + wt
           }
-          yy = yy + 1
         }
       }
       dx_c = dx_c + 1
@@ -339,11 +333,9 @@ fn shift_image_x(img : codec::Image, dx : Int) -> codec::Image {
   let w = img.width
   let h = img.height
   let out = codec::Image::new(w, h)
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let row = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let sx = x - dx
       if sx >= 0 && sx < w {
         let dp = (row + x) * 4
@@ -353,9 +345,7 @@ fn shift_image_x(img : codec::Image, dx : Int) -> codec::Image {
         out.data[dp + 2] = img.data[sp + 2]
         out.data[dp + 3] = img.data[sp + 3]
       }
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -372,8 +362,7 @@ fn json_float_arr(arr : Array[Double]) -> json::Json {
 
 fn sort_strings(arr : Array[String]) -> Unit {
   let n = arr.length()
-  let mut i = 1
-  while i < n {
+  for i in 1..n {
     let key = arr[i]
     let mut j = i - 1
     while j >= 0 && arr[j] > key {
@@ -381,11 +370,11 @@ fn sort_strings(arr : Array[String]) -> Unit {
       j = j - 1
     }
     arr[j + 1] = key
-    i = i + 1
   }
 }
 
 val struct RotLayerDone {
+  orig : Bool
   name : String
   dx0 : Int
   dy0 : Int
@@ -481,8 +470,7 @@ fn build_k2d_character_inner(
       "左上まつ毛", "左下まつ毛", "右上まつ毛", "右下まつ毛", "左まつ毛", "右まつ毛",
       "左眉", "右眉", "口腔", "下唇", "上唇", "閉口",
     ]
-    rotate_layers(world, doc, rot_keys, raw_layers, up_cache, piv_x, piv_y, up_deg, Some(orig_raw))
-    orig_up = up_cache.get("").unwrap_or(None).unwrap_or(orig_raw)
+    orig_up = rotate_layers(world, doc, rot_keys, raw_layers, up_cache, piv_x, piv_y, up_deg, Some(orig_raw)).unwrap_or(orig_raw)
   }
   let get_up = fn(nm : String) -> Option[codec::Image] {
     match up_cache.get(nm) {
@@ -545,10 +533,8 @@ fn build_k2d_character_inner(
   let mut cy = if y1_f - 3 < 0 { 0 } else { y1_f - 3 }
   while cy <= y1_f {
     let row = cy * w
-    let mut cx = 0
-    while cx < w {
+    for cx in 0..w {
       if fa.data[row + cx] != b'\x00' { chin_sx = chin_sx + cx.to_double(); chin_cnt = chin_cnt + 1 }
-      cx = cx + 1
     }
     cy = cy + 1
   }
@@ -566,14 +552,12 @@ fn build_k2d_character_inner(
     let mut x_lo = w
     let mut x_hi = -1
     let mut cnt = 0
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       if fa.data[row + x] != b'\x00' {
         cnt = cnt + 1
         if x < x_lo { x_lo = x }
         if x > x_hi { x_hi = x }
       }
-      x = x + 1
     }
     let rl = if cnt >= 2 {
       let v = hx - x_lo.to_double(); if v > 8.0 { v } else { 8.0 }
@@ -598,10 +582,8 @@ fn build_k2d_character_inner(
   let rr_sm = gauss_1d(rr_raw, 13)
   let r_sm = gauss_1d(r_raw, 13)
   let mut r0 = 10.0
-  let mut ri = 0
-  while ri < r_sm.length() {
+  for ri in 0..r_sm.length() {
     if r_sm[ri] > r0 { r0 = r_sm[ri] }
-    ri = ri + 1
   }
   let face_curve = json::Json::obj([
     ("cx", json::Json::float(hx)),
@@ -618,15 +600,13 @@ fn build_k2d_character_inner(
     let mut best_id = ma_cc.comps[0].label
     let mut best_sc = -1.0
     let denom = if 0.35 * r0 > 1.0 { 0.35 * r0 } else { 1.0 }
-    let mut ci = 0
-    while ci < ma_cc.comps.length() {
+    for ci in 0..ma_cc.comps.length() {
       let c = ma_cc.comps[ci]
       if c.area >= 18 {
         let dx_c = (c.cx - hx).abs() / denom
         let sc = c.area.to_double() / (1.0 + dx_c * dx_c)
         if sc > best_sc { best_sc = sc; best_id = c.label }
       }
-      ci = ci + 1
     }
     let keep_m = cv::Mask::new(w, h)
     let mut p = 0
@@ -697,29 +677,23 @@ fn build_k2d_character_inner(
   let crown_den = if 0.34 * face_h > 1.0 { 0.34 * face_h } else { 1.0 }
   let rad_den = if 0.32 * r0 > 1.0 { 0.32 * r0 } else { 1.0 }
   let under_srcs : Array[Option[codec::Image]] = [Some(back_base_up), back_r_opt, back_l_opt]
-  let mut ui = 0
-  while ui < under_srcs.length() {
+  for ui in 0..under_srcs.length() {
     match under_srcs[ui] {
       Some(src_b) => {
         let l_cr = src_b.clone()
-        let mut yy = 0
-        while yy < h {
+        for yy in 0..h {
           let cw_v = clamp_d((y1_f.to_double() + 0.18 * face_h - yy.to_double()) / crown_den, 0.0, 1.0)
-          let mut xx = 0
-          while xx < w {
+          for xx in 0..w {
             let rw_v = clamp_d((1.28 * r0 - (xx.to_double() - hx).abs()) / rad_den, 0.0, 1.0)
             let sp = (yy * w + xx) * 4 + 3
             let a_old = l_cr.data[sp].to_int().to_double()
             l_cr.data[sp] = codec::clamp_u8((a_old * cw_v * rw_v).to_int())
-            xx = xx + 1
           }
-          yy = yy + 1
         }
         codec::alpha_over_in_place(back_under, l_cr)
       }
       None => ()
     }
-    ui = ui + 1
   }
 
   let (front_clumps, _) = split_hair_lobe(front_up, 7, hx, r0, false, 1, 0.35, [], 0)
@@ -751,13 +725,11 @@ fn build_k2d_character_inner(
           let mut tsx = 0.0; let mut tsy = 0.0; let mut tcnt = 0
           let mut bsx = 0.0; let mut bsy = 0.0; let mut bcnt = 0
           let part_im = codec::Image::new(w, h)
-          let mut py = c.y0
-          while py < c.y1 {
+          for py in c.y0..c.y1 {
             let pyf = py.to_double()
             let is_top = pyf <= y0_r + 0.22 * rh_r
             let is_bot = pyf >= y1_r - 0.14 * rh_r
-            let mut px = c.x0
-            while px < c.x1 {
+            for px in c.x0..c.x1 {
               let idx = py * w + px
               if cc_r.labels[idx] == c.label {
                 let sp = idx * 4
@@ -768,9 +740,7 @@ fn build_k2d_character_inner(
                 if is_top { tsx = tsx + px.to_double(); tsy = tsy + pyf; tcnt = tcnt + 1 }
                 if is_bot { bsx = bsx + px.to_double(); bsy = bsy + pyf; bcnt = bcnt + 1 }
               }
-              px = px + 1
             }
-            py = py + 1
           }
           let rx_r = if tcnt > 0 { tsx / tcnt.to_double() } else { c.cx }
           let ry_r = if tcnt > 0 { tsy / tcnt.to_double() } else { y0_r }
@@ -781,8 +751,7 @@ fn build_k2d_character_inner(
         ci = ci + 1
       }
       // Sort left-to-right by centroid x.
-      let mut i = 1
-      while i < rib_parts.length() {
+      for i in 1..rib_parts.length() {
         let key = rib_parts[i]
         let (kcx, _, _, _, _, _) = key
         let mut j = i - 1
@@ -791,7 +760,6 @@ fn build_k2d_character_inner(
           if jcx > kcx { rib_parts[j + 1] = rib_parts[j]; j = j - 1 } else { break }
         }
         rib_parts[j + 1] = key
-        i = i + 1
       }
       if rib_parts.length() > 0 {
         let mut ridx = 0
@@ -915,10 +883,8 @@ fn build_k2d_character_inner(
     let (enm, pid, lbl) = ear_specs[ei]
     if raw_layers.contains(enm) {
       let mut e_idx = -1
-      let mut k = 0
-      while k < order.length() {
+      for k in 0..order.length() {
         if order[k] == enm { e_idx = k }
-        k = k + 1
       }
       if front_psd_idx >= 0 && e_idx > front_psd_idx {
         fg_ear_specs.push((enm, pid, lbl))
@@ -950,11 +916,9 @@ fn build_k2d_character_inner(
 
   let (mouth_texs, p2l_mouth_j) = build_direct_p2l_mouth(face_up, cav_up, llip_up, ulip_up, closed_up, mouth_curves)
   let p2l_mouth_val = if mouth_texs.length() > 0 {
-    let mut ti = 0
-    while ti < mouth_texs.length() {
+    for ti in 0..mouth_texs.length() {
       let (tnm, tim) = mouth_texs[ti]
       let _ = emit_raw_layer(world, st, tnm, "頭/顔/口P2L", tim)
-      ti = ti + 1
     }
     p2l_mouth_j
   } else {
@@ -978,20 +942,16 @@ fn build_k2d_character_inner(
           let sh = { let v = (sy1 - 1 - sy0).to_double(); if v > 1.0 { v } else { 1.0 } }
           let mut tsx = 0.0; let mut tsy = 0.0; let mut tcnt = 0
           let mut bsx = 0.0; let mut bsy = 0.0; let mut bcnt = 0
-          let mut py = sy0
-          while py < sy1 {
+          for py in sy0..sy1 {
             let pyf = py.to_double()
             let is_top = pyf <= sy0.to_double() + 0.14 * sh
             let is_bot = pyf >= (sy1 - 1).to_double() - 0.14 * sh
-            let mut px = sx0
-            while px < sx1 {
+            for px in sx0..sx1 {
               if sa.data[py * w + px] != b'\x00' {
                 if is_top { tsx = tsx + px.to_double(); tsy = tsy + pyf; tcnt = tcnt + 1 }
                 if is_bot { bsx = bsx + px.to_double(); bsy = bsy + pyf; bcnt = bcnt + 1 }
               }
-              px = px + 1
             }
-            py = py + 1
           }
           let (scx, _scy) = mask_centroid(sa)
           let r_x = if tcnt > 0 { tsx / tcnt.to_double() } else { scx }
@@ -1082,7 +1042,7 @@ fn build_k2d_character_inner(
     }
   }
 
-  let (view_cx, view_cy, view_half) = match cv::Mask::from_alpha_gt(orig_raw, 16).bbox() {
+  let (view_cx, view_cy, view_half) = match orig_raw.bbox_alpha(16) {
     Some((ox0, oy0, ox1_ex, oy1_ex)) => {
       let ox1 = ox1_ex - 1
       let oy1 = oy1_ex - 1
@@ -1102,8 +1062,7 @@ fn build_k2d_character_inner(
     bm_cands.push(host::strip_ext(psd_path) + ".build_manifest.json")
     if root.length() > 0 { bm_cands.push(root + "/psd/" + char_name + ".build_manifest.json") }
     let mut bv = json::Json::null()
-    let mut bi = 0
-    while bi < bm_cands.length() {
+    for bi in 0..bm_cands.length() {
       let bm_p = bm_cands[bi]
       if fs_exists(world, bm_p) {
         match fs_read(world, bm_p) {
@@ -1122,7 +1081,6 @@ fn build_k2d_character_inner(
           Err(_) => ()
         }
       }
-      bi = bi + 1
     }
     bv
   }
@@ -1409,8 +1367,7 @@ pub fn build_k2d_command(
   }
   if do_pack {
     if fallback_pack.length() > 0 {
-      let mut fi = 0
-      while fi < fallback_pack.length() {
+      for fi in 0..fallback_pack.length() {
         let cid = fallback_pack[fi]
         match pack_char(world, root, cid, quality, force_lossless) {
           Ok((h10, sz, nlayers)) => {
@@ -1425,7 +1382,6 @@ pub fn build_k2d_command(
           }
           Err(e) => return Err(e)
         }
-        fi = fi + 1
       }
     }
     return update_stage_manifest_hashes(world, root, packed_hashes, packed_total_bytes)

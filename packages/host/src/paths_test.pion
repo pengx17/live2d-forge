@@ -20,3 +20,14 @@ test "temporary roots prefer the platform convention and ignore empty values" {
   debug_assert(choose_temp("A", "B", "C", false) == "C", "TMPDIR")
   debug_assert(choose_temp("", "", "", true) == ".", "Windows fallback")
 }
+
+test "Windows drive roots require a letter and an absolute separator" {
+  for c in 32..127 {
+    let p = StringBuilder::with_capacity(4)
+    p.write_byte(c.to_byte())
+    p.write_string(":/a")
+    let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    debug_assert(drive_root(p.to_string()) == letter, "drive prefix")
+  }
+  debug_assert(drive_root("z:\\图") && !drive_root("C:dir") && !drive_root(":"), "absolute only")
+}

@@ -37,10 +37,8 @@ fn load_manifest_chars(
           out.push(c)
         } else {
           let mut hit = false
-          let mut j = 0
-          while j < filter.length() {
+          for j in 0..filter.length() {
             if filter[j] == cid { hit = true; break }
-            j = j + 1
           }
           if hit { out.push(c) }
         }

@@ -100,24 +100,18 @@ pub fn build_arm_underlay(st : BuildState) -> Unit {
       let mut touches = false
       let mut cy = c.y0
       while cy < c.y1 && !touches {
-        let mut cx = c.x0
-        while cx < c.x1 {
+        for cx in c.x0..c.x1 {
           let idx = cy * w + cx
           if h_cc.labels[idx] == c.label && seed.data[idx] != b'\x00' { touches = true; break }
-          cx = cx + 1
         }
         cy = cy + 1
       }
       if touches {
-        let mut cy2 = c.y0
-        while cy2 < c.y1 {
-          let mut cx2 = c.x0
-          while cx2 < c.x1 {
+        for cy2 in c.y0..c.y1 {
+          for cx2 in c.x0..c.x1 {
             let idx = cy2 * w + cx2
             if h_cc.labels[idx] == c.label { keep.data[idx] = b'\x01'; kcnt = kcnt + 1 }
-            cx2 = cx2 + 1
           }
-          cy2 = cy2 + 1
         }
       }
     }
@@ -156,17 +150,13 @@ pub fn build_arm_underlay(st : BuildState) -> Unit {
     let c = um_cc.comps[ci]
     let ov_m = cv::Mask::new(w, h)
     let mut ov_cnt = 0
-    let mut cy = c.y0
-    while cy < c.y1 {
-      let mut cx = c.x0
-      while cx < c.x1 {
+    for cy in c.y0..c.y1 {
+      for cx in c.x0..c.x1 {
         let idx = cy * w + cx
         if um_cc.labels[idx] == c.label && hw_cur.data[idx * 4 + 3].to_int() > 180 && full_a[idx].to_double() > 0.7 {
           ov_m.data[idx] = b'\x01'; ov_cnt = ov_cnt + 1
         }
-        cx = cx + 1
       }
-      cy = cy + 1
     }
     if ov_cnt >= 25 {
       let (hr, hg, hb) = med_rgb_on_mask(hw_cur, ov_m)
@@ -174,10 +164,8 @@ pub fn build_arm_underlay(st : BuildState) -> Unit {
       let dr = { let d = hr - ur; if d < -16.0 { -16.0 } else if d > 16.0 { 16.0 } else { d } }
       let dg = { let d = hg - ug; if d < -16.0 { -16.0 } else if d > 16.0 { 16.0 } else { d } }
       let db = { let d = hb - ub; if d < -16.0 { -16.0 } else if d > 16.0 { 16.0 } else { d } }
-      let mut cy2 = c.y0
-      while cy2 < c.y1 {
-        let mut cx2 = c.x0
-        while cx2 < c.x1 {
+      for cy2 in c.y0..c.y1 {
+        for cx2 in c.x0..c.x1 {
           let idx = cy2 * w + cx2
           if um_cc.labels[idx] == c.label {
             let sp = idx * 4
@@ -185,9 +173,7 @@ pub fn build_arm_underlay(st : BuildState) -> Unit {
             under.data[sp + 1] = codec::clamp_u8((under.data[sp + 1].to_int().to_double() + dg).to_int())
             under.data[sp + 2] = codec::clamp_u8((under.data[sp + 2].to_int().to_double() + db).to_int())
           }
-          cx2 = cx2 + 1
         }
-        cy2 = cy2 + 1
       }
     }
     ci = ci + 1
@@ -242,8 +228,7 @@ pub fn take_visible_from_orig(
     let gy = ry0 + dy
     let grow = gy * w + rx0
     let rrow = dy * rw
-    let mut dx = 0
-    while dx < rw {
+    for dx in 0..rw {
       let sp = (grow + dx) * 4 + 3
       let ai = layer.data[sp].to_int()
       if ai > 120 {
@@ -257,13 +242,11 @@ pub fn take_visible_from_orig(
           any_wt = true
         }
       }
-      dx = dx + 1
     }
     dy = dy + 1
   }
   if !any_wt { return layer }
-  let mut ai = 0
-  while ai < above.length() {
+  for ai in 0..above.length() {
     let up = above[ai]
     let up_m = cv::Mask::new(rw, rh)
     let mut has_up = false
@@ -271,13 +254,11 @@ pub fn take_visible_from_orig(
     while dy < rh {
       let grow = (ry0 + dy) * w + rx0
       let rrow = dy * rw
-      let mut dx = 0
-      while dx < rw {
+      for dx in 0..rw {
         if up.data[(grow + dx) * 4 + 3].to_int() > 20 {
           up_m.data[rrow + dx] = b'\x01'
           has_up = true
         }
-        dx = dx + 1
       }
       dy = dy + 1
     }
@@ -287,20 +268,17 @@ pub fn take_visible_from_orig(
       while dy < rh {
         let grow = (ry0 + dy) * w + rx0
         let rrow = dy * rw
-        let mut dx = 0
-        while dx < rw {
+        for dx in 0..rw {
           let rp = rrow + dx
           if cov.data[rp] != b'\x00' && wt[rp] > 0.0f {
             let ua = up.data[(grow + dx) * 4 + 3].to_int()
             let c0 = if ua > 120 { 1.0f } else if ua > 0 { ua.to_float() / 120.0f } else { 0.5f }
             wt[rp] = wt[rp] * (1.0f - c0)
           }
-          dx = dx + 1
         }
         dy = dy + 1
       }
     }
-    ai = ai + 1
   }
   let w_sm = cv::gaussian_blur_f32(wt, rw, rh, 0.8)
   let out = layer.clone()
@@ -308,8 +286,7 @@ pub fn take_visible_from_orig(
   while dy < rh {
     let grow = (ry0 + dy) * w + rx0
     let rrow = dy * rw
-    let mut dx = 0
-    while dx < rw {
+    for dx in 0..rw {
       let wv = w_sm[rrow + dx]
       if wv > 0.001f {
         let inv = 1.0f - wv
@@ -318,7 +295,6 @@ pub fn take_visible_from_orig(
         out.data[sp + 1] = codec::clamp_u8((layer.data[sp + 1].to_int().to_float() * inv + orig.data[sp + 1].to_int().to_float() * wv).to_int())
         out.data[sp + 2] = codec::clamp_u8((layer.data[sp + 2].to_int().to_float() * inv + orig.data[sp + 2].to_int().to_float() * wv).to_int())
       }
-      dx = dx + 1
     }
     dy = dy + 1
   }
@@ -346,14 +322,12 @@ fn geom_mask_121(arr : codec::Image) -> (cv::Mask, Int) {
     let gy = ry0 + dy
     let grow = gy * w
     let rrow = dy * rw
-    let mut dx = 0
-    while dx < rw {
+    for dx in 0..rw {
       let gx = rx0 + dx
       let a0 = arr.data[(grow + gx) * 4 + 3].to_int()
       let al = if gx > 0 { arr.data[(grow + gx - 1) * 4 + 3].to_int() } else { a0 }
       let ar = if gx + 1 < w { arr.data[(grow + gx + 1) * 4 + 3].to_int() } else { a0 }
       h_arr[rrow + dx] = (al + a0 * 2 + ar + 2) >> 2
-      dx = dx + 1
     }
     dy = dy + 1
   }
@@ -364,12 +338,10 @@ fn geom_mask_121(arr : codec::Image) -> (cv::Mask, Int) {
     let rrow = dy * rw
     let row_u = if dy > 0 { (dy - 1) * rw } else { rrow }
     let row_d = if dy + 1 < rh { (dy + 1) * rw } else { rrow }
-    let mut dx = 0
-    while dx < rw {
+    for dx in 0..rw {
       let v = (h_arr[row_u + dx] + h_arr[rrow + dx] * 2 + h_arr[row_d + dx] + 2) >> 2
       b_arr[rrow + dx] = v
       if v > 0 && v < 256 { hist[v] = hist[v] + 1; nz_cnt = nz_cnt + 1 }
-      dx = dx + 1
     }
     dy = dy + 1
   }
@@ -377,11 +349,9 @@ fn geom_mask_121(arr : codec::Image) -> (cv::Mask, Int) {
   if nz_cnt > 0 {
     let target = (nz_cnt.to_double() * 0.95).to_int()
     let mut acc = 0
-    let mut v = 1
-    while v < 256 {
+    for v in 1..256 {
       acc = acc + hist[v]
       if acc >= target { p95 = v; break }
-      v = v + 1
     }
   }
   let hard0 = (p95.to_double() * 0.45 + 0.5).to_int()
@@ -392,11 +362,9 @@ fn geom_mask_121(arr : codec::Image) -> (cv::Mask, Int) {
     let gy = ry0 + dy
     let grow = gy * w + rx0
     let rrow = dy * rw
-    let mut dx = 0
-    while dx < rw {
+    for dx in 0..rw {
       let af = arr.data[(grow + dx) * 4 + 3].to_int()
       if af >= 8 && (af >= hard || b_arr[rrow + dx] >= hard) { gm.data[grow + dx] = b'\x01' }
-      dx = dx + 1
     }
     dy = dy + 1
   }
@@ -407,8 +375,7 @@ pub fn prune_hair_geom_islands(arr : codec::Image, max_island_area : Int) -> Uni
   let w = arr.width
   let h = arr.height
   let n = w * h
-  let mut it = 0
-  while it < 2 {
+  for it in 0..2 {
     let (gm, _) = geom_mask_121(arr)
     let cc = cv::connected_components(gm)
     if cc.comps.length() <= 1 { break }
@@ -445,29 +412,23 @@ pub fn prune_hair_geom_islands(arr : codec::Image, max_island_area : Int) -> Uni
       }
       p = p + 1
     }
-    it = it + 1
   }
 
-  let mut bi = 0
-  while bi < 6 {
+  for bi in 0..6 {
     let (gm, hard) = geom_mask_121(arr)
     let cc4 = cv::connected_components_4(gm)
     if cc4.comps.length() <= 1 { break }
     let mut main_l = cc4.comps[0].label
     let mut main_a = cc4.comps[0].area
-    let mut ci = 1
-    while ci < cc4.comps.length() {
+    for ci in 1..cc4.comps.length() {
       if cc4.comps[ci].area > main_a { main_a = cc4.comps[ci].area; main_l = cc4.comps[ci].label }
-      ci = ci + 1
     }
     let main4 = cv::Mask::new(w, h)
     let sec4 = cv::Mask::new(w, h)
-    let mut p = 0
-    while p < n {
+    for p in 0..n {
       let lb = cc4.labels[p]
       if lb == main_l { main4.data[p] = b'\x01' }
       else if lb > 0 { sec4.data[p] = b'\x01' }
-      p = p + 1
     }
     let bridge = cv::dilate_cross3(main4).and_mask(cv::dilate_cross3(sec4)).sub_mask(gm)
     if bridge.count() == 0 { break }
@@ -476,11 +437,9 @@ pub fn prune_hair_geom_islands(arr : codec::Image, max_island_area : Int) -> Uni
       Some(b) => b
       None => break
     }
-    let mut y = by0
-    while y < by1 {
+    for y in by0..by1 {
       let row = y * w
-      let mut x = bx0
-      while x < bx1 {
+      for x in bx0..bx1 {
         let idx = row + x
         if bridge.data[idx] != b'\x00' {
           let dp = idx * 4
@@ -495,16 +454,12 @@ pub fn prune_hair_geom_islands(arr : codec::Image, max_island_area : Int) -> Uni
           }
           if boost_a > arr.data[dp + 3].to_int() { arr.data[dp + 3] = codec::clamp_u8(boost_a) }
         }
-        x = x + 1
       }
-      y = y + 1
     }
-    bi = bi + 1
   }
 
   let passes : Array[(Int, Int)] = [(24, 5), (3, 0)]
-  let mut pi = 0
-  while pi < 2 {
+  for pi in 0..2 {
     let (th_hd, pad_hd) = passes[pi]
     let cc = cv::connected_components(cv::Mask::from_alpha_gt(arr, th_hd))
     if cc.comps.length() > 1 {
@@ -546,7 +501,6 @@ pub fn prune_hair_geom_islands(arr : codec::Image, max_island_area : Int) -> Uni
         }
       }
     }
-    pi = pi + 1
   }
 }
 
@@ -759,22 +713,18 @@ pub fn preload_pack_ctx_parallel(world : World, st : BuildState, ctx : PackCtx) 
         Some((sx0, sy0, sr_rs)) => {
           let ol = o2k.clone()
           let sw = sr_rs.width; let sh = sr_rs.height
-          let mut y = 0
-          while y < sh {
+          for y in 0..sh {
             let dy = sy0 + y
             if dy >= 0 && dy < out_h {
-              let mut x = 0
-              while x < sw {
+              for x in 0..sw {
                 let dx = sx0 + x
                 if dx >= 0 && dx < out_w {
                   let sp = (y * sw + x) * 4
                   let dp = (dy * out_w + dx) * 4
                   ol.data[dp] = sr_rs.data[sp]; ol.data[dp + 1] = sr_rs.data[sp + 1]; ol.data[dp + 2] = sr_rs.data[sp + 2]
                 }
-                x = x + 1
               }
             }
-            y = y + 1
           }
           ctx.orig_2k_lines = Some(ol)
         }
@@ -888,11 +838,9 @@ pub fn pack_simple_batch_parallel(
   let out_w = ctx.out_w
   let out_h = ctx.out_h
   if out_scale == 1 {
-    let mut i = 0
-    while i < n {
+    for i in 0..n {
       let (nm, arr) = specs[i]
       out_map.set(nm, arr.clone())
-      i = i + 1
     }
     return out_map
   }
@@ -902,8 +850,7 @@ pub fn pack_simple_batch_parallel(
     None => (false, 0, 0, 0, 0)
   }
   let hr_imms : Map[String, ImmBytes] = Map::new()
-  let mut i = 0
-  while i < n {
+  for i in 0..n {
     let (nm, _) = specs[i]
     match head_hr_source(nm) {
       Some(sn) => {
@@ -916,7 +863,6 @@ pub fn pack_simple_batch_parallel(
       }
       None => ()
     }
-    i = i + 1
   }
 
   let ch : Channel[PackBatchOut] = Channel::new(n)
@@ -949,8 +895,7 @@ pub fn pack_simple_batch_parallel(
                   let rgb_up = cv::resize_bilinear_rgba(bled, dw, dh)
                   let a_up = upscale_alpha_linear(sub, dw, dh)
                   let dn = dw * dh
-                  let mut p = 0
-                  while p < dn {
+                  for p in 0..dn {
                     let a = a_up[p].to_int()
                     if a < 4 {
                       let sp = p * 4
@@ -958,7 +903,6 @@ pub fn pack_simple_batch_parallel(
                     } else {
                       rgb_up.data[p * 4 + 3] = a_up[p]
                     }
-                    p = p + 1
                   }
                   out.blit_at(rgb_up, sx0 * out_scale, sy0 * out_scale)
                 }
@@ -1040,22 +984,18 @@ pub fn get_orig_2k(world : World, st : BuildState, ctx : PackCtx, lines : Bool) 
               let sx0 = bx0 * ctx.out_scale; let sy0 = by0 * ctx.out_scale
               let sw = (bx1 - bx0) * ctx.out_scale; let sh = (by1 - by0) * ctx.out_scale
               let sr_rs = cv::resize_lanczos(sr_im, sw, sh)
-              let mut y = 0
-              while y < sh {
+              for y in 0..sh {
                 let dy = sy0 + y
                 if dy >= 0 && dy < ctx.out_h {
-                  let mut x = 0
-                  while x < sw {
+                  for x in 0..sw {
                     let dx = sx0 + x
                     if dx >= 0 && dx < ctx.out_w {
                       let sp = (y * sw + x) * 4
                       let dp = (dy * ctx.out_w + dx) * 4
                       o2k.data[dp] = sr_rs.data[sp]; o2k.data[dp + 1] = sr_rs.data[sp + 1]; o2k.data[dp + 2] = sr_rs.data[sp + 2]
                     }
-                    x = x + 1
                   }
                 }
-                y = y + 1
               }
             }
             _ => ()
@@ -1104,21 +1044,17 @@ fn get_hr_sub(world : World, st : BuildState, ctx : PackCtx, src_name : String) 
         let canvas = codec::Image::new(ctx.out_w, ctx.out_h)
         let sr_rs = cv::resize_lanczos(srim, (sx1 - sx0) * ctx.out_scale, (sy1 - sy0) * ctx.out_scale)
         let ox = sx0 * ctx.out_scale; let oy = sy0 * ctx.out_scale
-        let mut y = 0
-        while y < sr_rs.height {
+        for y in 0..sr_rs.height {
           let dy = oy + y
           if dy >= 0 && dy < ctx.out_h {
-            let mut x = 0
-            while x < sr_rs.width {
+            for x in 0..sr_rs.width {
               let dx = ox + x
               if dx >= 0 && dx < ctx.out_w {
                 let sp = (y * sr_rs.width + x) * 4; let dp = (dy * ctx.out_w + dx) * 4
                 canvas.data[dp] = sr_rs.data[sp]; canvas.data[dp + 1] = sr_rs.data[sp + 1]; canvas.data[dp + 2] = sr_rs.data[sp + 2]; canvas.data[dp + 3] = sr_rs.data[sp + 3]
               }
-              x = x + 1
             }
           }
-          y = y + 1
         }
         sub_opt = Some(canvas.crop(hx0 * ctx.out_scale, hy0 * ctx.out_scale, hx1 * ctx.out_scale, hy1 * ctx.out_scale))
       }
@@ -1180,18 +1116,14 @@ fn supersample_alpha_2x(a : FixedArray[Float], w : Int, h : Int, sigma : Double)
   }
   let bl = cv::gaussian_blur_f32(f2, w2, h2, sigma)
   let out = FixedArray::make(w * h, 0.0f)
-  let mut y = 0
-  while y < h {
+  for y in 0..h {
     let r0 = (y * 2) * w2
     let r1 = r0 + w2
     let drow = y * w
-    let mut x = 0
-    while x < w {
+    for x in 0..w {
       let x0 = x * 2
       out[drow + x] = 0.25f * (bl[r0 + x0] + bl[r0 + x0 + 1] + bl[r1 + x0] + bl[r1 + x0 + 1])
-      x = x + 1
     }
-    y = y + 1
   }
   out
 }
@@ -1219,8 +1151,7 @@ pub fn pack_rgba_2048(world : World, st : BuildState, ctx : PackCtx, name : Stri
     let rgb_up = cv::resize_bilinear_rgba(bled, dw, dh)
     let a_up = upscale_alpha_linear(sub, dw, dh)
     let dn = dw * dh
-    let mut p = 0
-    while p < dn {
+    for p in 0..dn {
       let a = a_up[p].to_int()
       if a < 4 {
         let sp = p * 4
@@ -1228,7 +1159,6 @@ pub fn pack_rgba_2048(world : World, st : BuildState, ctx : PackCtx, name : Stri
       } else {
         rgb_up.data[p * 4 + 3] = a_up[p]
       }
-      p = p + 1
     }
     out.blit_at(rgb_up, sx0 * ctx.out_scale, sy0 * ctx.out_scale)
     return out
@@ -1335,19 +1265,15 @@ pub fn pack_rgba_2048(world : World, st : BuildState, ctx : PackCtx, name : Stri
             let vis_m = cv::Mask::new(rw, rh)
             let dark_m = cv::Mask::new(rw, rh)
             let dark_lum_lim = if 90.0 < skin_lum * 0.42 { 90.0 } else { skin_lum * 0.42 }
-            let mut y = 0
-            while y < rh {
-              let mut x = 0
-              while x < rw {
+            for y in 0..rh {
+              for x in 0..rw {
                 let idx = y * rw + x
                 let sp = idx * 4
                 let fha = fh_2k_all[(ry0 + y) * out_w + (rx0 + x)].to_int()
                 if fha < 25 && o2k_roi.data[sp + 3].to_int() > 200 { vis_m.data[idx] = b'\x01' }
                 let hl = (hr_sub.data[sp].to_int() + hr_sub.data[sp + 1].to_int() + hr_sub.data[sp + 2].to_int()).to_double() / 3.0
                 if hr_sub.data[sp + 3].to_int() > 90 && hl < dark_lum_lim { dark_m.data[idx] = b'\x01' }
-                x = x + 1
               }
-              y = y + 1
             }
             let vis_w = cv::gaussian_blur_f32(mask_to_f32(vis_m), rw, rh, 0.7)
             let (ir0, ig0, ib0) = if dark_m.count() >= 20 { percentile_rgb_mask(hr_sub, dark_m, 22.0) } else { (26.0, 20.0, 22.0) }
@@ -1466,13 +1392,11 @@ pub fn pack_rgba_2048(world : World, st : BuildState, ctx : PackCtx, name : Stri
               let top_y = FixedArray::make(rw, rh)
               let mut x = 0
               while x < rw {
-                let mut yy = 0
-                while yy < rh {
+                for yy in 0..rh {
                   if a_crisp[yy * rw + x].to_double() > 80.0 {
                     arch_cnt = arch_cnt + 1
                     if yy < top_y[x] { top_y[x] = yy }
                   }
-                  yy = yy + 1
                 }
                 x = x + 1
               }
@@ -1493,21 +1417,16 @@ pub fn pack_rgba_2048(world : World, st : BuildState, ctx : PackCtx, name : Stri
                 }
                 if valid_xs.length() >= 24 {
                   let mut c2 = 0.0; let mut c1 = 0.0; let mut c0 = 0.0
-                  let mut ir = 0
-                  while ir < 4 {
+                  for ir in 0..4 {
                     let (a2, a1, a0) = cv::polyfit_deg2(xs_f, ys_f, ws_f)
                     c2 = a2; c1 = a1; c0 = a0
-                    let mut i = 0
-                    while i < valid_xs.length() {
+                    for i in 0..valid_xs.length() {
                       let xv = xs_f[i]
                       let pred = c2 * xv * xv + c1 * xv + c0
                       ws_f[i] = if ys_f[i] - pred < -2.0 { 0.04 } else { 1.0 }
-                      i = i + 1
                     }
-                    ir = ir + 1
                   }
-                  let mut i = 0
-                  while i < valid_xs.length() {
+                  for i in 0..valid_xs.length() {
                     let xx = valid_xs[i]
                     let xv = xx.to_double()
                     let arch_y = c2 * xv * xv + c1 * xv + c0
@@ -1523,7 +1442,6 @@ pub fn pack_rgba_2048(world : World, st : BuildState, ctx : PackCtx, name : Stri
                         a_crisp[cut_y * rw + xx] = (a_crisp[cut_y * rw + xx].to_double() * 0.70).to_float()
                       }
                     }
-                    i = i + 1
                   }
                 }
               }
@@ -1643,11 +1561,9 @@ pub fn pack_rgba_2048(world : World, st : BuildState, ctx : PackCtx, name : Stri
         let sp = p * 4
         let wi = wb[p].to_double() * (up.data[sp + 3].to_int().to_double() / 255.0) * 0.90
         if wi > 0.001 {
-          let mut c = 0
-          while c < 3 {
+          for c in 0..3 {
             let v = up.data[sp + c].to_int().to_double() * (1.0 - wi) + o2k.data[sp + c].to_int().to_double() * wi
             up.data[sp + c] = codec::clamp_u8(v.to_int())
-            c = c + 1
           }
         }
         p = p + 1
@@ -1687,22 +1603,18 @@ pub fn pack_rgba_2048(world : World, st : BuildState, ctx : PackCtx, name : Stri
       }
     }
     let near_l = cv::dilate_ellipse(cv::Mask::from_alpha_gt(up, 11), 7, 7)
-    let mut p = 0
-    while p < out_n {
+    for p in 0..out_n {
       let sp = p * 4
       let oa = o2k.data[sp + 3].to_int()
       let fa = up.data[sp + 3].to_int()
       if near_l.data[p] != b'\x00' && orig_eroded.data[p] == b'\x00' && fg2k.data[p] == b'\x00' && oa > fa && oa >= 40 {
         let wb = (oa - fa).to_double() / oa.to_double()
-        let mut c = 0
-        while c < 3 {
+        for c in 0..3 {
           let v = up.data[sp + c].to_int().to_double() * (1.0 - wb) + o2k.data[sp + c].to_int().to_double() * wb
           up.data[sp + c] = codec::clamp_u8(v.to_int())
-          c = c + 1
         }
         up.data[sp + 3] = o2k.data[sp + 3]
       }
-      p = p + 1
     }
   }
 
@@ -1748,22 +1660,18 @@ pub fn finalize_backhair_2k(
     }
   }
   let near_l = cv::dilate_ellipse(cv::Mask::from_alpha_gt(up, 11), 7, 7)
-  let mut p = 0
-  while p < out_n {
+  for p in 0..out_n {
     let sp = p * 4
     let oa = o2k.data[sp + 3].to_int()
     let fa = up.data[sp + 3].to_int()
     if near_l.data[p] != b'\x00' && orig_eroded.data[p] == b'\x00' && fg2k.data[p] == b'\x00' && oa > fa && oa >= 40 {
       let wb = (oa - fa).to_double() / oa.to_double()
-      let mut c = 0
-      while c < 3 {
+      for c in 0..3 {
         let v = up.data[sp + c].to_int().to_double() * (1.0 - wb) + o2k.data[sp + c].to_int().to_double() * wb
         up.data[sp + c] = codec::clamp_u8(v.to_int())
-        c = c + 1
       }
       up.data[sp + 3] = o2k.data[sp + 3]
     }
-    p = p + 1
   }
   prune_hair_geom_islands(up, 600)
   up
@@ -1774,22 +1682,18 @@ fn paste_roi(dst : codec::Image, src : codec::Image, rx0 : Int, ry0 : Int) -> Un
   let dh = dst.height
   let sw = src.width
   let sh = src.height
-  let mut y = 0
-  while y < sh {
+  for y in 0..sh {
     let dy = ry0 + y
     if dy >= 0 && dy < dh {
-      let mut x = 0
-      while x < sw {
+      for x in 0..sw {
         let dx = rx0 + x
         if dx >= 0 && dx < dw {
           let sp = (y * sw + x) * 4
           let dp = (dy * dw + dx) * 4
           dst.data[dp] = src.data[sp]; dst.data[dp + 1] = src.data[sp + 1]; dst.data[dp + 2] = src.data[sp + 2]; dst.data[dp + 3] = src.data[sp + 3]
         }
-        x = x + 1
       }
     }
-    y = y + 1
   }
 }
 
@@ -1805,10 +1709,8 @@ fn apply_face_2k_refinements(world : World, st : BuildState, ctx : PackCtx, up :
     let scl_d13 = cv::dilate_ellipse(scl_2k, 13, 11)
     let scl_down = cv::Mask::new(out_w, out_h)
     let scl_up = cv::Mask::new(out_w, out_h)
-    let mut y = 0
-    while y < out_h {
-      let mut x = 0
-      while x < out_w {
+    for y in 0..out_h {
+      for x in 0..out_w {
         if scl_2k.data[y * out_w + x] != b'\x00' {
           let mut dy = 0
           while dy <= 14 && y + dy < out_h {
@@ -1831,9 +1733,7 @@ fn apply_face_2k_refinements(world : World, st : BuildState, ctx : PackCtx, up :
             uy = uy + 1
           }
         }
-        x = x + 1
       }
-      y = y + 1
     }
     let lum_hist = FixedArray::make(766, 0)
     let mut lum_cnt = 0
@@ -1884,11 +1784,9 @@ fn apply_face_2k_refinements(world : World, st : BuildState, ctx : PackCtx, up :
           let wv = we[p].to_double() * 0.88
           if wv > 0.001 {
             let sp = p * 4
-            let mut c = 0
-            while c < 3 {
+            for c in 0..3 {
               let v = up.data[sp + c].to_int().to_double() * (1.0 - wv) + o2k.data[sp + c].to_int().to_double() * wv
               up.data[sp + c] = codec::clamp_u8(v.to_int())
-              c = c + 1
             }
           }
         }
@@ -1927,10 +1825,8 @@ fn apply_face_2k_refinements(world : World, st : BuildState, ctx : PackCtx, up :
           let hr_a = FixedArray::make(out_n, 0.0.to_float())
           if h_cc.comps.length() > 0 {
             let mut best_l = h_cc.comps[0].label; let mut best_a = h_cc.comps[0].area
-            let mut ci = 1
-            while ci < h_cc.comps.length() {
+            for ci in 1..h_cc.comps.length() {
               if h_cc.comps[ci].area > best_a { best_a = h_cc.comps[ci].area; best_l = h_cc.comps[ci].label }
-              ci = ci + 1
             }
             let main_m = cv::Mask::new(out_w, out_h)
             let mut p = 0
@@ -1971,13 +1867,11 @@ fn apply_face_2k_refinements(world : World, st : BuildState, ctx : PackCtx, up :
                 let rim_b = cv::gaussian_blur_f32(mask_to_f32(rim_m), out_w, out_h, 2.0)
                 let j_den = if 0.08 * fh_h.to_double() > 16.0 { 0.08 * fh_h.to_double() } else { 16.0 }
                 let j_y0 = fy0_h.to_double() + 0.50 * fh_h.to_double()
-                let mut y = 0
-                while y < out_h {
+                for y in 0..out_h {
                   let jy0 = (y.to_double() - j_y0) / j_den
                   let jy = if jy0 < 0.0 { 0.0 } else if jy0 > 1.0 { 1.0 } else { jy0 }
                   if jy > 0.0 {
-                    let mut x = 0
-                    while x < out_w {
+                    for x in 0..out_w {
                       let idx = y * out_w + x
                       let os = 1.0 - occ_soft[idx].to_double() * 1.4
                       let rw_v = rim_b[idx].to_double() * jy * (if os < 0.0 { 0.0 } else if os > 1.0 { 1.0 } else { os })
@@ -1986,22 +1880,18 @@ fn apply_face_2k_refinements(world : World, st : BuildState, ctx : PackCtx, up :
                         let ha_v = hr_a[idx].to_double()
                         let ws0 = (ha_v - 190.0) / 50.0
                         let ws = if ws0 < 0.0 { 0.0 } else if ws0 > 1.0 { 1.0 } else { ws0 }
-                        let mut c = 0
-                        while c < 3 {
+                        for c in 0..3 {
                           let rr = o2k.data[sp + c].to_int().to_double() * ws + hr_full.data[sp + c].to_int().to_double() * (1.0 - ws)
                           let v = up.data[sp + c].to_int().to_double() * (1.0 - rw_v) + rr * rw_v
                           up.data[sp + c] = codec::clamp_u8(v.to_int())
-                          c = c + 1
                         }
                         let na = (up.data[sp + 3].to_int().to_double() * (1.0 - rw_v) + ha_v * rw_v).to_int()
                         if na < 4 {
                           up.data[sp] = b'\x00'; up.data[sp + 1] = b'\x00'; up.data[sp + 2] = b'\x00'; up.data[sp + 3] = b'\x00'
                         } else { up.data[sp + 3] = codec::clamp_u8(na) }
                       }
-                      x = x + 1
                     }
                   }
-                  y = y + 1
                 }
               }
               None => ()

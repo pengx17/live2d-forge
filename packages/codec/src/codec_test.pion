@@ -149,3 +149,113 @@ test "encode_png_fast lossless roundtrip and alpha_over_roi exactness" {
     i = i + 1
   }
 }
+
+fn sample_psd() -> Bytes {
+  let img = Image::new(3, 2)
+  img.set_rgba(0, 0, 1, 2, 3, 255)
+  img.set_rgba(2, 1, 4, 5, 6, 255)
+  let item = PsdWriteItem::{ name: "🌿", kind: 0, visible: true, opacity: 255, clipping: false, image: Some(img) }
+  match encode_psd(3, 2, [item]) { Ok(b) => b; Err(e) => panic(e) }
+}
+
+test "PSD rejects every truncation inside declared layer data" {
+  let b = sample_psd()
+  let end = 38 + psd_u32_be_imm(b.to_imm(), 34)
+  for i in 0..end {
+    match decode_psd(b.slice(0, i)) { Err(_) => (); Ok(_) => panic("accepted prefix " + i.to_string()) }
+  }
+}
+
+test "PSD nested lengths cannot escape their parent" {
+  for off in [26, 30, 34, 38, 64, 98, 102, 106] {
+    let b = sample_psd()
+    for i in 0..4 { b[off + i] = b'\xff' }
+    match decode_psd(b) { Err(_) => (); Ok(_) => panic("accepted length " + off.to_string()) }
+  }
+}
+
+test "PSD signed origin clips both axes without losing Unicode" {
+  let b = sample_psd()
+  for i in 44..52 { b[i] = b'\xff' }
+  b[55] = b'\x01'
+  b[59] = b'\x02'
+  let doc = match decode_psd(b) { Ok(v) => v; Err(e) => panic(e) }
+  let (layers, _) = doc.extract_canvas_layers()
+  let im = match layers.get("🌿") { Some(v) => v; None => panic("non-BMP name lost") }
+  check(im.get_r(1, 0) == 4 && im.get_a(0, 0) == 0, "wrong crop")
+}
+
+test "PSD duplicate names retain last pixels and matching visibility" {
+  let img = Image::new(1, 1)
+  img.set_rgba(0, 0, 1, 2, 3, 255)
+  let a = PsdWriteItem::{ name: "x", kind: 0, visible: false, opacity: 255, clipping: false, image: None }
+  let b = PsdWriteItem::{ name: "x", kind: 0, visible: true, opacity: 255, clipping: false, image: Some(img) }
+  let raw = match encode_psd(1, 1, [a, b]) { Ok(v) => v; Err(e) => panic(e) }
+  let doc = match decode_psd(raw) { Ok(v) => v; Err(e) => panic(e) }
+  let (layers, names, _, visible) = doc.extract_canvas_layers_with_meta()
+  check(names.length() == 2 && visible.get("x").unwrap_or(false), "mixed metadata")
+  check(layers.get("x").unwrap_or(img).get_a(0, 0) == 255 && doc.layers[0].image.width == 0, "empty layer")
+}
+
+test "PackBits rejects partial literal and overlong repeat" {
+  let dst = FixedArray::make(2, b'\x00')
+  let b = Bytes::new(2)
+  b[0] = b'\x01'
+  check(!decode_packbits_row_imm(b.to_imm(), 0, 2, dst, 0, 2), "short literal")
+  b[0] = b'\xfe'
+  check(!decode_packbits_row_imm(b.to_imm(), 0, 2, dst, 0, 2), "long repeat")
+}
+
+test "JPEG short table frame restart and scan segments fail cleanly" {
+  for marker in [219, 196, 221, 192, 193, 194, 218] {
+    for size in 2..6 {
+      let b = Bytes::new(size + 4)
+      b[0] = b'\xff'; b[1] = b'\xd8'; b[2] = b'\xff'; b[3] = marker.to_byte(); b[5] = size.to_byte()
+      match decode_image(b) { Err(_) => (); Ok(_) => panic("short marker") }
+    }
+  }
+}
+
+test "PNG rejects invalid depth and overflowing chunk size" {
+  let b = encode_png_fast(Image::new(1, 1)).unwrap_or(Bytes::new(0))
+  b[24] = b'\x00'
+  match decode_png(b) { Err(_) => (); Ok(_) => panic("zero bit depth") }
+  b[24] = b'\x08'; b[8] = b'\x7f'
+  for i in 9..12 { b[i] = b'\xff' }
+  match decode_png(b) { Err(_) => (); Ok(_) => panic("oversized chunk") }
+}
+
+test "WebP truncated RIFF prefixes are rejected" {
+  let b = encode_webp_lossless(Image::new(3, 1), true).unwrap_or(Bytes::new(0))
+  check(b.length() > 12, "missing RIFF")
+  for i in 0..b.length() {
+    match decode_image(b.slice(0, i)) { Err(_) => (); Ok(_) => panic("partial WebP") }
+  }
+}
+
+test "RGBA dimensions cannot wrap to an empty buffer" {
+  for n in [0, 65536, 1073741824] {
+    match Image::from_bytes(n, n, Bytes::new(0)) { Err(_) => (); Ok(_) => panic("invalid dimensions") }
+  }
+}
+
+test "alpha ROI intersects canvas for odd and singleton dimensions" {
+  for w in 1..12 {
+    let src = Image::new(w, 3)
+    src.set_rgba(w - 1, 2, 7, 8, 9, 123)
+    let dst = Image::new(w, 3)
+    alpha_over_roi(dst, src, -2, -8, w + 2, 20)
+    check(dst.get_a(w - 1, 2) == 123, "edge clipped")
+  }
+}
+
+test "intermediate PNG spans multiple 64 KiB blocks without pixel loss" {
+  let img = Image::new(257, 193)
+  for i in 0..img.data.length() {
+    img.data[i] = ((i * 31 + i / 13) & 255).to_byte()
+  }
+  let enc = encode_png_fast(img).unwrap_or(Bytes::new(0))
+  let dec = decode_png(enc).unwrap_or(Image::new(0, 0))
+  check(dec.data.length() == img.data.length(), "missing PNG rows")
+  for i in 0..img.data.length() { check(dec.data[i] == img.data[i], "PNG block mismatch") }
+}
