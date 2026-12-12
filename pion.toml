@@ -12,11 +12,11 @@ members = [
 ]
 
 [workspace.dependencies]
-json = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3", subdir = "packages/json" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3", subdir = "packages/flate" }
-webp = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3", subdir = "packages/webp" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3", subdir = "packages/crypto" }
-base64 = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3", subdir = "packages/base64" }
+json = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/json" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/flate" }
+webp = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/webp" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/crypto" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/base64" }
 
 [dependencies]
 codec = { path = "packages/codec" }

@@ -4,34 +4,34 @@ version = 1
 [[package]]
 name = "base64"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:96404c3015ccff471547fcc6fbf4c7292963f3d3"
-rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3"
+ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"
+rev = "c805894ae6841892e23969a03f6fa413df89697c"
 subdir = "packages/base64"
 
 [[package]]
 name = "crypto"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:96404c3015ccff471547fcc6fbf4c7292963f3d3"
-rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3"
+ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"
+rev = "c805894ae6841892e23969a03f6fa413df89697c"
 subdir = "packages/crypto"
 
 [[package]]
 name = "flate"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:96404c3015ccff471547fcc6fbf4c7292963f3d3"
-rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3"
+ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"
+rev = "c805894ae6841892e23969a03f6fa413df89697c"
 subdir = "packages/flate"
 
 [[package]]
 name = "json"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:96404c3015ccff471547fcc6fbf4c7292963f3d3"
-rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3"
+ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"
+rev = "c805894ae6841892e23969a03f6fa413df89697c"
 subdir = "packages/json"
 
 [[package]]
 name = "webp"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "rev:96404c3015ccff471547fcc6fbf4c7292963f3d3"
-rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3"
+ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"
+rev = "c805894ae6841892e23969a03f6fa413df89697c"
 subdir = "packages/webp"
