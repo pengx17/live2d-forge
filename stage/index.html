@@ -1986,9 +1986,7 @@ function applyGyroGaze(nx, ny, degVx = 0, degVy = 0) {
   pointerActive = true;
   targetNx = nx;
   targetNy = ny;
-  if (relightStudio && relightStudio.setPointerUV) {
-    relightStudio.setPointerUV(0.5 + nx * 0.34, 0.42 - ny * 0.24, false);
-  }
+  // The light belongs to the room, not to the handset: tilting moves the window, so the lamp stays put.
   if (!player) return;
   const now = performance.now();
   const dt = gyroLastT ? Math.max(0.004, Math.min(0.08, (now - gyroLastT) / 1000)) : 1 / 60;
@@ -2024,6 +2022,8 @@ async function toggleGyro() {
     return;
   }
   const ok = await gyroGaze.start();
+  // Pin the light where it stands, so it does not swim across her face as the phone turns.
+  if (ok && relightStudio && relightStudio.setPointerUV) relightStudio.setPointerUV(0.40, 0.38, true);
   syncGyroBtn();
   if (!ok) setStatus(stT("陀螺仪未获授权", "Motion access was declined"));
   else setStatus(stT("举着手机转一转，她会跟着看你", "Tilt the phone and she follows you"));
