@@ -1,6 +1,6 @@
 [toolchain]
 pion_rev = "31737990452420c152819938832c065dbb756611"
-pion_packages_rev = "96404c3015ccff471547fcc6fbf4c7292963f3d3"
+pion_packages_rev = "c805894ae6841892e23969a03f6fa413df89697c"
 node = "22"
 chromium = "headless (WebGPU enabled, zero-dep CDP via scripts/capture_qa.mjs)"
 wrangler = "4.x"
