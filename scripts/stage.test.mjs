@@ -9,6 +9,18 @@ import { createHairInertiaPhysics, jawAttachment } from '../stage/k2d/hair_inert
 import { createLimbPhysics, legTransform } from '../stage/k2d/limb_physics_k2d.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
+import { resolveHairShader } from '../stage/modules/relight_studio.js';
+
+test('only Celeste defaults to matte hair and explicit shader choices take precedence', () => {
+  assert.equal(resolveHairShader('oc_celeste'), 'matte');
+  assert.equal(resolveHairShader('oc_celeste', 'unknown'), 'matte');
+  assert.equal(resolveHairShader('guofeng_qinglan_nb3'), 'classic');
+  assert.equal(resolveHairShader('unknown', 'unknown'), 'classic');
+  for (const mode of ['classic', 'matte', 'silk', 'band']) {
+    assert.equal(resolveHairShader('oc_celeste', mode), mode);
+    assert.equal(resolveHairShader('guofeng_qinglan_nb3', mode), mode);
+  }
+});
 
 function mockLayerAlpha(t, data) {
   const ctx = { drawImage() {}, getImageData: () => ({ data }) };
