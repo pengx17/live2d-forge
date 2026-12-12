@@ -422,7 +422,7 @@ struct RelightUniforms {
   matFx2: vec4f,     // x=eyeGain, y=impastoGain, z=bloomGain, w=particlesGain
   headState: vec4f,  // x=sinY, y=sinP, z=sinR, w=eyeOpenAvg
   lanVel: vec4f,     // x=lanVx, y=lanVy, z=dtSec, w=zoomScale
-  styleCfg: vec4f,   // x=styleOil, y=styleCel, z=styleWash, w=reserved
+  styleCfg: vec4f,   // x=styleOil, y=styleCel, z=styleWash, w=hair response
   eyeCenters: vec4f, // xy=rightEyeUV, zw=leftEyeUV
   eyeRadii: vec4f,   // xy=rightEyeRadUV, zw=leftEyeRadUV
 };
@@ -864,6 +864,28 @@ fn evalPearlLight(baseLin: vec3f, N_sharp: vec3f, V: vec3f, L: vec3f, Lcol: vec3
   return res;
 }
 
+// Evaluate both the key and the lantern in the deformed strand frame.
+fn fiberResponse(T: vec3f, N: vec3f, V: vec3f, L: vec3f, mode: f32, shift: f32, strand: f32) -> f32 {
+  let H = normalize(L + V);
+  let h = dot(T, H);
+  let n = clamp(dot(N, H), 0.0, 1.0);
+  let across = sqrt(max(0.0, 1.0 - dot(T, L) * dot(T, L)));
+  let primaryAngle = h - shift * n;
+  if (mode < 1.5) {
+    return 0.12 * across * across * (0.35 + 0.65 * n);
+  }
+  if (mode < 2.5) {
+    let primary = exp(-primaryAngle * primaryAngle * 72.0);
+    let secondaryAngle = h + 0.22 * n;
+    let secondary = exp(-secondaryAngle * secondaryAngle * 15.0);
+    return (1.25 * primary * smoothstep(0.28, 0.88, n) + 0.25 * secondary * across) * strand;
+  }
+  let width = 0.055 + 0.063 * strand;
+  let ribbon = 1.0 - smoothstep(width, width + 0.037, abs(primaryAngle));
+  let echo = 1.0 - smoothstep(0.025, 0.048, abs(primaryAngle + 0.23));
+  return (ribbon + echo * 0.38) * smoothstep(0.34, 0.72, n) * smoothstep(0.23, 0.64, strand);
+}
+
 fn computePost(uv: vec2f) -> PostResult {
   let tSec = r.flags.x;
   let hasMaps = r.flags.y > 0.5;
@@ -879,6 +901,7 @@ fn computePost(uv: vec2f) -> PostResult {
   let styleOil = clamp(r.styleCfg.x, 0.0, 1.5);
   let styleCel = clamp(r.styleCfg.y, 0.0, 1.0);
   let styleWash = clamp(r.styleCfg.z, 0.0, 1.0);
+  let fiber = r.styleCfg.w;
   let dimsPost = vec2f(textureDimensions(uSceneColor, 0));
   let dpiK = clamp(dimsPost.y / 900.0, 0.85, 2.4);
 
@@ -1407,6 +1430,7 @@ fn computePost(uv: vec2f) -> PostResult {
     var Ll_save = vec3f(0.0, 0.0, 1.0);
     var lAtt_save = 0.0;
     var lShad_save = 1.0;
+    var lCast_save = vec3f(1.0);
 
     if (lanOn && !isCandlePoint) {
       lanActive = true;
@@ -1428,6 +1452,7 @@ fn computePost(uv: vec2f) -> PostResult {
       Ll_save = Ll;
       lAtt_save = lAtt;
       lShad_save = lShad;
+      lCast_save = lCastCol;
 
       let lNdotL = dot(N_use, Ll);
       let lCloth = smoothstep(-0.10 - matteW * 0.08, 0.74 + matteW * 0.08, lNdotL) * mix(mix(0.16, 0.28, matteW), 1.0, lShad);
@@ -1641,34 +1666,71 @@ fn computePost(uv: vec2f) -> PostResult {
     }
 
     if (fxHairAniso > 0.01 && hairMask > 0.02 && hasMaps) {
-      let strandFreq = 46.0 / clamp(zoomScale, 0.7, 3.2);
-      let strandCoord = dot(uv * vec2f(aspect, 1.0), B_surf.xy) * strandFreq;
-      let strandN = vNoise(vec2f(strandCoord, dot(uv * vec2f(aspect, 1.0), T_surf.xy) * (strandFreq * 0.18))) - 0.5;
-      let shiftBase = (luma - 0.20) * 0.22 + strandN * 0.12 + (flowCurv - 0.5) * 0.16;
-      let T1 = normalize(T_surf + N_use * (-0.08 + shiftBase * 0.72));
-      let T2 = normalize(T_surf + N_use * (0.16 + shiftBase * 0.92));
-      let Hk = normalize(L_key + V_live);
-      let kk1K = kajiyaKay(T1, Hk, 108.0);
-      let kk2K = kajiyaKay(T2, Hk, 22.0);
-      let scalpGuard = 1.0 - smoothstep(0.36, 0.62, luma);
-      let hairVisK = smoothstep(-0.04, 0.50, ndotl) * mix(0.20, 1.0, selfShad) * keyAtt * hairMask * solidAlpha * r.matCfg.y * fxHairAniso * scalpGuard;
-      let hairPrimaryCol = mix(r.keyCol.rgb, vec3f(1.0, 0.97, 0.94), 0.28);
-      let hairSecCol = pow(max(baseLin, vec3f(0.04, 0.025, 0.065)), vec3f(0.62)) * vec3f(1.38, 0.94, 1.62) * mix(vec3f(0.95), r.keyCol.rgb, 0.58);
-      let R_hair = reflect(-V_live, N_use);
-      let hairIbl = sampleEnvIBL(R_hair, 0.34, bgMode, L_key, r.keyCol.rgb, rimColor) * pow(1.0 - clamp(dot(N_use, V_live), 0.0, 1.0), 2.4) * 0.22 * hairSecCol;
-      let hairLobeK = (hairPrimaryCol * kk1K * 0.56 + hairSecCol * kk2K * 0.72) * hairVisK + hairIbl * hairMask * solidAlpha * scalpGuard * fxHairAniso;
-      specLin += hairLobeK;
-      if (fxBloom > 0.01) {
-        bloomEmit += max(hairPrimaryCol * kk1K * 0.56 * hairVisK - vec3f(0.64), vec3f(0.0)) * 0.22;
-      }
-      if (lanActive) {
-        let Hl = normalize(Ll_save + V_live);
-        let kk1L = kajiyaKay(T1, Hl, 112.0);
-        let kk2L = kajiyaKay(T2, Hl, 24.0);
-        let hairVisL = smoothstep(-0.16, 0.44, dot(N_use, Ll_save)) * mix(0.28, 1.0, lShad_save) * lAtt_save * hairMask * solidAlpha * r.matCfg.y * fxHairAniso * scalpGuard;
-        let hairLobeL = (mix(r.lanternCol.rgb, vec3f(1.0, 0.94, 0.86), 0.22) * kk1L * 0.54 +
-                         pow(max(baseLin, vec3f(0.04, 0.025, 0.065)), vec3f(0.62)) * vec3f(1.42, 0.94, 1.48) * r.lanternCol.rgb * kk2L * 0.56) * hairVisL;
-        specLin += hairLobeL;
+      if (fiber > 0.5) {
+        let coverage = hairMask * solidAlpha * (1.0 - accMask);
+        let strength = r.matCfg.y * fxHairAniso;
+        var detail = 0.0;
+        if (fiber > 1.5) {
+          // Sample across the strand, in screen coordinates, to preserve the dark ink between locks.
+          let offset = vec2f(-tang2.y, -tang2.x) * (2.6 * dpiK) / dimsPost;
+          let s0 = textureSampleLevel(uSceneColor, rSampler, uv - offset, 0.0);
+          let s1 = textureSampleLevel(uSceneColor, rSampler, uv + offset, 0.0);
+          let areaLum = dot((s0.rgb + s1.rgb) / max(0.02, s0.a + s1.a), vec3f(0.299, 0.587, 0.114));
+          detail = clamp((luma - areaLum) * 6.0, -0.5, 0.5);
+        }
+        let strand = smoothstep(0.105, 0.38, luma + detail * 0.28);
+        let shift = 0.078 + 0.12 * (flowCurv - 0.5) + detail * 0.10;
+        let keyVis = smoothstep(-0.04, 0.55, ndotl) * selfShad * keyAtt;
+        var gloss = r.keyCol.rgb * keyVis * keyCastCol * fiberResponse(T_surf, N_use, V_live, L_key, fiber, shift, strand);
+        if (lanActive) {
+          let lampVis = smoothstep(-0.04, 0.55, dot(N_use, Ll_save)) * lShad_save * lAtt_save;
+          gloss += r.lanternCol.rgb * lampVis * lCast_save * fiberResponse(T_surf, N_use, V_live, Ll_save, fiber, shift, strand);
+        }
+        let tint = mix(baseLin, vec3f(dot(baseLin, vec3f(0.299, 0.587, 0.114))), 0.25);
+        // Leave headroom where the illustration already has a bright painted highlight.
+        let headroom = 1.0 - 0.85 * smoothstep(0.34, 0.73, luma);
+        let energy = (1.0 - exp(-gloss * strength * 1.75)) * headroom;
+        if (fiber < 1.5) {
+          litLin *= 1.0 - 0.28 * coverage * smoothstep(0.18, 0.70, luma);
+          specLin += tint * energy * coverage;
+        } else if (fiber < 2.5) {
+          let comb = clamp(0.61 + 1.05 * detail, 0.12, 1.0);
+          specLin += (tint * 1.55 + vec3f(0.068, 0.063, 0.075)) * energy * comb * coverage;
+        } else {
+          let band = smoothstep(0.22, 0.32, ndotl * selfShad);
+          litLin *= mix(vec3f(1.0), mix(vec3f(0.68, 0.70, 0.91), vec3f(0.89, 0.86, 0.93), band), coverage);
+          specLin += (tint + vec3f(0.111, 0.097, 0.141)) * energy * coverage;
+        }
+      } else {
+        let strandFreq = 46.0 / clamp(zoomScale, 0.7, 3.2);
+        let strandCoord = dot(uv * vec2f(aspect, 1.0), B_surf.xy) * strandFreq;
+        let strandN = vNoise(vec2f(strandCoord, dot(uv * vec2f(aspect, 1.0), T_surf.xy) * (strandFreq * 0.18))) - 0.5;
+        let shiftBase = (luma - 0.20) * 0.22 + strandN * 0.12 + (flowCurv - 0.5) * 0.16;
+        let T1 = normalize(T_surf + N_use * (-0.08 + shiftBase * 0.72));
+        let T2 = normalize(T_surf + N_use * (0.16 + shiftBase * 0.92));
+        let Hk = normalize(L_key + V_live);
+        let kk1K = kajiyaKay(T1, Hk, 108.0);
+        let kk2K = kajiyaKay(T2, Hk, 22.0);
+        let scalpGuard = 1.0 - smoothstep(0.36, 0.62, luma);
+        let hairVisK = smoothstep(-0.04, 0.50, ndotl) * mix(0.20, 1.0, selfShad) * keyAtt * hairMask * solidAlpha * r.matCfg.y * fxHairAniso * scalpGuard;
+        let hairPrimaryCol = mix(r.keyCol.rgb, vec3f(1.0, 0.97, 0.94), 0.28);
+        let hairSecCol = pow(max(baseLin, vec3f(0.04, 0.025, 0.065)), vec3f(0.62)) * vec3f(1.38, 0.94, 1.62) * mix(vec3f(0.95), r.keyCol.rgb, 0.58);
+        let R_hair = reflect(-V_live, N_use);
+        let hairIbl = sampleEnvIBL(R_hair, 0.34, bgMode, L_key, r.keyCol.rgb, rimColor) * pow(1.0 - clamp(dot(N_use, V_live), 0.0, 1.0), 2.4) * 0.22 * hairSecCol;
+        let hairLobeK = (hairPrimaryCol * kk1K * 0.56 + hairSecCol * kk2K * 0.72) * hairVisK + hairIbl * hairMask * solidAlpha * scalpGuard * fxHairAniso;
+        specLin += hairLobeK;
+        if (fxBloom > 0.01) {
+          bloomEmit += max(hairPrimaryCol * kk1K * 0.56 * hairVisK - vec3f(0.64), vec3f(0.0)) * 0.22;
+        }
+        if (lanActive) {
+          let Hl = normalize(Ll_save + V_live);
+          let kk1L = kajiyaKay(T1, Hl, 112.0);
+          let kk2L = kajiyaKay(T2, Hl, 24.0);
+          let hairVisL = smoothstep(-0.16, 0.44, dot(N_use, Ll_save)) * mix(0.28, 1.0, lShad_save) * lAtt_save * hairMask * solidAlpha * r.matCfg.y * fxHairAniso * scalpGuard;
+          let hairLobeL = (mix(r.lanternCol.rgb, vec3f(1.0, 0.94, 0.86), 0.22) * kk1L * 0.54 +
+                           pow(max(baseLin, vec3f(0.04, 0.025, 0.065)), vec3f(0.62)) * vec3f(1.42, 0.94, 1.48) * r.lanternCol.rgb * kk2L * 0.56) * hairVisL;
+          specLin += hairLobeL;
+        }
       }
     }
 
@@ -1745,6 +1807,7 @@ fn computePost(uv: vec2f) -> PostResult {
         rimBand = mix(rimBand, max(rimBand, graphicRim), styleCel);
       }
       let rimTintLin = mix(vec3f(1.0), toLinear(rimColor), 0.60);
+      if (fxHairAniso > 0.01 && fiber > 0.5) { rimBand *= 1.0 - 0.65 * hairMask * (1.0 - accMask); }
       let rimLin = rimTintLin * rimBand * rimAlign * rimStr * lineProtect * mix(0.45, 1.0, volWrap);
       litLin += rimLin * (0.28 + 0.72 * baseLin);
     }
@@ -3372,7 +3435,8 @@ export async function createWebGPURenderer(canvas) {
       const styleOil = mfx ? (mfx.styleOil ?? 0) : 0;
       const styleCel = mfx ? (mfx.styleCel ?? 0) : 0;
       const styleWash = mfx ? (mfx.styleWash ?? 0) : 0;
-      u[60] = styleOil; u[61] = styleCel; u[62] = styleWash; u[63] = 0.0;
+      u[60] = styleOil; u[61] = styleCel; u[62] = styleWash;
+      u[63] = mfx?.hairShader === 'matte' ? 1 : mfx?.hairShader === 'silk' ? 2 : mfx?.hairShader === 'band' ? 3 : 0;
       const ec = relightCfg.eyeCenters || [0, 0, 0, 0];
       const er = relightCfg.eyeRadii || [0.001, 0.001, 0.001, 0.001];
       u[64] = ec[0] || 0; u[65] = ec[1] || 0; u[66] = ec[2] || 0; u[67] = ec[3] || 0;

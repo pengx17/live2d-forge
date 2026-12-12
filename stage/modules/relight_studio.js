@@ -156,7 +156,10 @@ export function mountRelightStudio(opts) {
     }
     return activeStyle === 'oil' ? 1.0 : 0.0;
   };
+  const hairShaders = new Set(['classic', 'matte', 'silk', 'band']);
+  const hairShader = initQs.get('hairShader');
   const matfxState = {
+    hairShader: hairShaders.has(hairShader) ? hairShader : 'classic',
     enabled: matfxDefault,
     jewel: parseFxNum('matfxJewel', 1),
     hairShadow: parseFxNum('matfxHairShadow', 1),
@@ -642,6 +645,7 @@ export function mountRelightStudio(opts) {
         matfxState.particles = matfxState.enabled ? 1 : 0;
       } else if (val && typeof val === 'object') {
         if (typeof val.enabled === 'boolean') matfxState.enabled = val.enabled;
+        if (hairShaders.has(val.hairShader)) matfxState.hairShader = val.hairShader;
         for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles', 'styleOil', 'styleCel', 'styleWash']) {
           if (typeof val[k] === 'number' || typeof val[k] === 'boolean') {
             matfxState[k] = Number(val[k]);
