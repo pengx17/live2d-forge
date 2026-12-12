@@ -1251,6 +1251,135 @@ fn nb3_ensure_neck_chin_plug(
   out
 }
 
+fn nb3_held_masks(parts : Map[String, cv::Mask]) -> Option[(cv::Mask, cv::Mask)] {
+  let hand = match parts.get("arms_hands") { Some(m) => m; None => return None }
+  let face = match parts.get("face") { Some(m) => m; None => return None }
+  let (_, fy, _, chin) = match cv::largest_component_mask(face).bbox() { Some(b) => b; None => return None }
+  let fh = chin - fy
+  if fh < 8 || hand.count() == 0 { return None }
+  for sem in ["headwear", "accessories"] {
+    let prop = match parts.get(sem) { Some(m) => m; None => continue }
+    if prop.count() < 4 * face.count() { continue }
+    let clean = cv::morph_open_ellipse(prop, 3, 3)
+    let cc = cv::connected_components(cv::erode_ellipse(cv::dilate_ellipse(clean, 21, 21), 21, 21))
+    let mut panel = 0
+    let mut shaft = 0
+    for c in cc.comps {
+      if c.y0 < fy && c.x1 - c.x0 > 2 * fh && c.area > 3 * face.count() { panel = c.label }
+      if c.y0 > fy && c.y1 - c.y0 > 2 * fh && c.area * 3 < (c.x1 - c.x0) * (c.y1 - c.y0) {
+        shaft = c.label
+      }
+    }
+    if panel == 0 || shaft == 0 { continue }
+    let back = cv::Mask::new(prop.width, prop.height)
+    let grip = cv::Mask::new(prop.width, prop.height)
+    for p in 0..cc.labels.length() {
+      if cc.labels[p] == panel { back.data[p] = b'\xff' }
+      if cc.labels[p] == shaft { grip.data[p] = b'\xff' }
+    }
+    let near = cv::dilate_ellipse(grip, 25, 25)
+    let fingers = hand.and_mask(near)
+    if fingers.count() < 20 { continue }
+    return Some((back, grip.or_mask(hand.and_mask(cv::dilate_ellipse(fingers, 65, 65)))))
+  }
+  None
+}
+
+fn nb3_separate_prop(
+  orig : codec::Image,
+  layers : Array[Nb3LayerItem],
+  back : cv::Mask,
+  grip : cv::Mask,
+) -> (Nb3LayerItem, Nb3LayerItem) {
+  let w = orig.width
+  let h = orig.height
+  let panel = codec::Image::new(w, h)
+  let handle = codec::Image::new(w, h)
+  let rear = cv::dilate_ellipse(back, 13, 13)
+  let front = cv::dilate_ellipse(grip, 17, 17)
+  let inner = cv::erode_ellipse(back, 21, 21)
+  let nearest = cv::edt_to_nonzero(inner)
+  for p in 0..(w * h) {
+    let k = p * 4
+    if rear.data[p] != b'\x00' || front.data[p] != b'\x00' {
+      let dst = if rear.data[p] != b'\x00' { panel } else { handle }
+      for c in 0..4 { dst.data[k + c] = orig.data[k + c] }
+      for l in layers {
+        if l.visible { l.img.data[k + 3] = b'\x00' }
+      }
+    } else if orig.data[k + 3].to_int() > 200 && nearest.dist[p] < 50.0f {
+      // Extend the hidden surface behind the head, without copying the head onto the prop.
+      let q = (nearest.nn_y[p] * w + nearest.nn_x[p]) * 4
+      for c in 0..4 { panel.data[k + c] = orig.data[q + c] }
+    }
+  }
+  (
+    Nb3LayerItem::{ name: "held_back", img: panel, visible: true, allow_anchor: false },
+    Nb3LayerItem::{ name: "held_grip", img: handle, visible: true, allow_anchor: false },
+  )
+}
+
+fn nb3_restore_visible_pixels(
+  orig : codec::Image,
+  comp : codec::Image,
+  layers : Array[Nb3LayerItem],
+  sems : Array[String],
+) -> Option[Nb3LayerItem] {
+  let w = orig.width
+  let h = orig.height
+  let n = w * h
+  let owner = FixedArray::make(n, -1)
+  let covered = cv::Mask::new(w, h)
+  // Only adjust the exposed paint. Hidden surfaces must stay clean when parts separate.
+  let mut i = layers.length() - 1
+  while i >= 0 {
+    if layers[i].visible {
+      let im = layers[i].img
+      for p in 0..n {
+        let k = p * 4
+        if owner[p] < 0 && im.data[k + 3].to_int() >= 128 {
+          owner[p] = i
+          covered.data[p] = b'\xff'
+        }
+      }
+    }
+    i = i - 1
+  }
+  if covered.count() == 0 { return None }
+  let nearest = cv::edt_to_nonzero(covered)
+  let support = codec::Image::new(w, h)
+  let mut count = 0
+  for p in 0..n {
+    let k = p * 4
+    let a = orig.data[k + 3].to_int()
+    let b = comp.data[k + 3].to_int()
+    if a <= 20 { continue }
+    if b < 128 && b < a {
+      let q = nearest.nn_y[p] * w + nearest.nn_x[p]
+      // Extend the nearest painted edge only within its antialiasing band.
+      let sem = sems[owner[q]]
+      let radius = if sem == "back_hair" || sem == "lower_garment" || sem == "outerwear_back" { 4.0f } else { 1.5f }
+      if nearest.dist[p] <= radius {
+        let im = layers[owner[q]].img
+        for c in 0..4 { im.data[k + c] = orig.data[k + c] }
+      } else if nearest.dist[p] > 4.0f {
+        for c in 0..3 { support.data[k + c] = orig.data[k + c] }
+        support.data[k + 3] = codec::clamp_u8((a - b) * 255 / (255 - b))
+        count = count + 1
+      }
+    } else if a >= 224 && b >= 224 && owner[p] >= 0 {
+      let im = layers[owner[p]].img
+      for c in 0..3 {
+        let d = orig.data[k + c].to_int() - comp.data[k + c].to_int()
+        let delta = if d > 64 { 64 } else if d < -64 { -64 } else { d }
+        im.data[k + c] = codec::clamp_u8(im.data[k + c].to_int() + delta)
+      }
+    }
+  }
+  if count < 120 { return None }
+  Some(Nb3LayerItem::{ name: "source_underlay", img: support, visible: true, allow_anchor: false })
+}
+
 fn nb3_over_all(layers : Array[Nb3LayerItem]) -> codec::Image {
   let canvas = codec::Image::new(NB3_W, NB3_H)
   for i in 0..layers.length() {
@@ -1678,19 +1807,67 @@ fn nb3_assemble_pipeline(
   }
   let amodal_masks = nb3_load_or_compute_amodal_masks(world, out_root, seg_masks, depth_u8, orig)
 
-  let (sorted_units, dag_logs, reachable) = nb3_solve_stratum_dag(units, seg_masks, depth_u8)
+  let (ordered, dag_logs, reachable) = nb3_solve_stratum_dag(units, seg_masks, depth_u8)
+  let sorted_units : Array[Nb3Unit] = []
   io_println(world, "=== AUTO-SOLVED Z-ORDER (back -> front) ===")
   let mut ui = 0
-  while ui < sorted_units.length() {
-    let u = sorted_units[ui]
+  while ui < ordered.length() {
+    let u = ordered[ui]
     io_println(world, "  [" + nb3_pad2(ui) + "] S" + u.stratum.to_string() + " " + u.id + " (" + u.sem + ", " + u.layers.length().to_string() + "L)")
     ui = ui + 1
   }
 
-  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, sorted_units, seg_masks, amodal_masks, reachable, orig)
+  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, seg_masks, amodal_masks, reachable, orig)
   let raw_comp = nb3_over_all(gated)
   let anchored0 = nb3_optical_anchor_stack(gated, flat_sems, seg_masks, orig)
-  let anchored = nb3_ensure_neck_chin_plug(anchored0, flat_sems, orig)
+  let base = nb3_ensure_neck_chin_plug(anchored0, flat_sems, orig)
+  let painted : Array[Nb3LayerItem] = []
+  let sems : Array[String] = []
+  let prop = match nb3_held_masks(seg_masks) {
+    Some((back, grip)) => Some(nb3_separate_prop(orig, base, back, grip))
+    None => None
+  }
+  let add_prop = fn(it : Nb3LayerItem, z : Int) -> Unit {
+    painted.push(it)
+    sems.push(it.name)
+    sorted_units.push(Nb3Unit::{ id: it.name, sem: it.name, stratum: z, title: it.name, layers: [it] })
+  }
+  match prop { Some((back, _)) => add_prop(back, 0); None => () }
+  for i in 0..ordered.length() { sorted_units.push(ordered[i]) }
+  for i in 0..base.length() { painted.push(base[i]); sems.push(flat_sems[i]) }
+  match prop {
+    Some((_, grip)) => {
+      add_prop(grip, 2)
+      io_println(world, "[rig] held_back and held_grip share one rigid transform")
+    }
+    None => ()
+  }
+  let anchored : Array[Nb3LayerItem] = []
+  let mut recovered = 0
+  let mut review = false
+  match nb3_restore_visible_pixels(orig, nb3_over_all(painted), painted, sems) {
+    Some(layer) => {
+      let mask = cv::Mask::from_alpha_gt(layer.img, 0)
+      recovered = mask.count()
+      let foreground = cv::Mask::from_alpha_gt(orig, 20).count()
+      let pct = nb3_round2(100.0 * recovered.to_double() / foreground.to_double())
+      review = recovered * 100 >= foreground
+      let mut largest = 0
+      let mut bounds = ""
+      for region in cv::connected_components(mask).comps {
+        if region.area > largest {
+          largest = region.area
+          bounds = region.x0.to_string() + "," + region.y0.to_string() + ".." + region.x1.to_string() + "," + region.y1.to_string()
+        }
+      }
+      let msg = "source_underlay (upper body): " + recovered.to_string() + " px (" + pct.to_string() + "% of foreground), largest=" + largest.to_string() + " px bbox=" + bounds
+      io_println(world, if review { "[WARN] " + msg + ". Inspect attachment in motion before release." } else { "[restore] " + msg })
+      anchored.push(layer)
+      sorted_units.insert(0, Nb3Unit::{ id: layer.name, sem: layer.name, stratum: 0, title: layer.name, layers: [layer] })
+    }
+    None => ()
+  }
+  for i in 0..painted.length() { anchored.push(painted[i]) }
   let final_comp = nb3_over_all(anchored)
 
   let mut m_cnt = 0
@@ -1942,6 +2119,8 @@ fn nb3_assemble_pipeline(
       ("psd_mb", json::Json::float(psd_mb)),
       ("sil_iou", json::Json::float(nb3_round4(iou))),
       ("raw_mae", json::Json::float(nb3_round2(raw_mae))),
+      ("source_underlay_px", json::Json::int(recovered.to_int64())),
+      ("review_attachment", json::Json::bool(review)),
       ("final_mae", json::Json::float(nb3_round2(fin_mae))),
       ("pass_qa", json::Json::bool(pass_qa)),
       ("auto_z_order", json::Json::arr(z_arr)),
@@ -1996,6 +2175,33 @@ fn nb3_split_csv(s : String) -> Array[String] {
   out
 }
 
+fn nb3_same_canvas(a : codec::Image, b : codec::Image) -> Bool {
+  if a.width != b.width || a.height != b.height { return false }
+  for i in 0..a.data.length() {
+    if a.data[i] != b.data[i] { return false }
+  }
+  true
+}
+
+fn nb3_check_resume(world : World, input : String, dir : String) -> Result[Unit, String] {
+  let cached = dir + "/stage0/orig_2k.png"
+  if !fs_exists(world, cached) {
+    if fs_exists(world, dir + "/stage0/orig_1k.webp") {
+      return Err("missing " + cached + " for cached input. Restore it or choose a new --work-dir")
+    }
+    return Ok(())
+  }
+  let orig = match nb3_load_rgba_2k(world, input) { Ok(v) => v; Err(e) => return Err(e) }
+  let prior = match codec::read_image(world, cached) {
+    Ok(v) => v
+    Err(e) => return Err("cannot read " + cached + ": " + e)
+  }
+  if !nb3_same_canvas(orig, prior) {
+    return Err("input differs from " + cached + ". Use a new --work-dir to avoid reusing layers from a different image")
+  }
+  Ok(())
+}
+
 pub fn run_nb3_decompose(
   world : World,
   input_p : String,
@@ -2016,6 +2222,10 @@ pub fn run_nb3_decompose(
   if input_p.length() == 0 || out_dir.length() == 0 {
     io_eprintln(world, "decompose --backend nb3 requires <input_rgba.png> and -o <out.psd> (or --work-dir <dir>)")
     return 1
+  }
+  match nb3_check_resume(world, input_p, out_dir) {
+    Err(e) => { io_eprintln(world, "decompose (nb3) error: " + e); return 1 }
+    Ok(_) => ()
   }
   let only = nb3_split_csv(tasks_csv)
   let res : Result[Unit, String] = if stage == "stage0" {

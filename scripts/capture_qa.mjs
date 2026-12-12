@@ -581,10 +581,12 @@ async function runK2dLive(baseUrl, chars, outJson) {
       }
 
       let maxInward1 = 0, maxInward2 = 0;
+      const motion = [];
       for (const x of [260, 520, 860, 1180, 920, 420]) {
         await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y: 500, button: "none" });
         await new Promise((r) => setTimeout(r, 240));
         const t = await cdp.evalJs(`window.__k2d.getTelemetry()`);
+        if (t.motion && Object.keys(t.motion).length) motion.push(t.motion);
         for (const a of (t.armAngles || [])) {
           if (a.handAnchored) continue;
           const in1 = -a.side * a.theta1;
@@ -594,6 +596,11 @@ async function runK2dLive(baseUrl, chars, outJson) {
         }
       }
       if (maxInward1 > 0.025) charErrs.push(`Law8 arm inward theta1 ${maxInward1.toFixed(4)} > 0.025`);
+      if (motion.some(m => m.spanError > 0.1)) charErrs.push("Held prop changes length");
+      if (motion.some(m => m.leg_support && Math.hypot(...m.leg_support) > 0.5)) charErrs.push("Support foot slides");
+      if (motion.length && motion[0].leg_lifted && motion.every(m => Math.hypot(...m.leg_lifted) < 0.1)) {
+        charErrs.push("Lifted leg is stationary");
+      }
       if (maxInward2 > 0.032) charErrs.push(`Law8 arm inward theta2 ${maxInward2.toFixed(4)} > 0.032`);
 
       const dirs = [
@@ -706,6 +713,7 @@ async function runK2dLive(baseUrl, chars, outJson) {
         law13_upper_lash_leak: restTel.upperLashViolations || [],
         law14_mobile_and_bust: { mobLayout, mobTouch, bustInfo },
         law15_hair_stratum: restTel.hairStratumViolations || [],
+        motion,
         errors: charErrs,
       };
       console.log(`[k2d-live] ${cid} (WebGPU ${gpu || "unknown"}, runtime errors=${runtimeErrs.length}): ${charErrs.length === 0 ? "PASS (Laws 8-15)" : "FAIL (" + charErrs.join("; ") + ")"}`);
@@ -742,8 +750,17 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
       await cdp.waitFor(`window.__loadedCharId === ${JSON.stringify(cid)} && Boolean(window.__k2d)`, 25000);
       await new Promise((r) => setTimeout(r, 900));
 
-      const shot = async (name) => {
+      const shot = async (name, showHeader = false) => {
         const p = path.join(tmp, `${name}.png`);
+        await cdp.evalJs(`(() => {
+          for (const el of document.querySelectorAll('header.topbar, footer.dock, #cinema-bar, #face-pip, #char-credit, #stage-loader')) {
+            if (${showHeader} && el.matches('header.topbar')) continue;
+            // Preserve the topbar inset used by K2DStagePlayer for camera framing.
+            el.style.setProperty('transition', 'none', 'important');
+            el.style.setProperty('opacity', '0', 'important');
+            if (getComputedStyle(el).opacity !== '0') throw new Error('Controls obscure the audit frame');
+          }
+        })()`);
         await cdp.screenshot(p);
         return p;
       };
@@ -753,7 +770,10 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
         return shot(name);
       };
 
-      const pRest = await stepPose("01_rest", `(() => { window.__reset1999(); for(let i=0;i<24;i++) window.__step1999(1/60,{mouse:[0,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+      await cdp.evalJs(`(() => { window.__reset1999(); for(let i=0;i<24;i++) window.__step1999(1/60,{mouse:[0,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
+      await new Promise((r) => setTimeout(r, 70));
+      const pHeader = await shot("00_topbar", true);
+      const pRest = await shot("01_rest");
       const rects = await cdp.evalJs(`window.__k2d.getJointScreenRects ? window.__k2d.getJointScreenRects() : null`);
       const pYawL = await stepPose("02_yaw_l", `(() => { window.__reset1999(); for(let i=0;i<36;i++) window.__step1999(1/60,{mouse:[-1.0,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
       const pYawR = await stepPose("03_yaw_r", `(() => { window.__reset1999(); for(let i=0;i<36;i++) window.__step1999(1/60,{mouse:[1.0,0],eyeOpen:1,breeze:false,noBreath:true,limbs:true,head3d:true},true); })()`);
@@ -816,7 +836,7 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
       if (origPath && fs.existsSync(origPath)) {
         runFfmpeg([
           "-f", "lavfi", "-i", "color=c=#141218:s=450x550:d=1",
-          "-i", origPath, "-i", pRest, "-i", moodShots.golden, "-i", moodShots.candle, "-i", moodShots.moon, "-i", lanShots.right,
+          "-i", origPath, "-i", pHeader, "-i", moodShots.golden, "-i", moodShots.candle, "-i", moodShots.moon, "-i", lanShots.right,
           "-filter_complex",
           "[1:v]scale=450:550:force_original_aspect_ratio=decrease[o0];[0:v][o0]overlay=(W-w)/2:(H-h)/2:shortest=1[p0];" +
           "[2:v]scale=450:550[p1];[3:v]scale=450:550[p2];[4:v]scale=450:550[p3];[5:v]scale=450:550[p4];[6:v]scale=450:550[p5];" +
@@ -825,7 +845,7 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
         ]);
       } else {
         runFfmpeg([
-          "-i", pRest, "-i", moodShots.golden, "-i", moodShots.candle, "-i", moodShots.moon, "-i", lanShots.right,
+          "-i", pHeader, "-i", moodShots.golden, "-i", moodShots.candle, "-i", moodShots.moon, "-i", lanShots.right,
           "-filter_complex",
           "[0:v]scale=360:440[p0];[1:v]scale=360:440[p1];[2:v]scale=360:440[p2];[3:v]scale=360:440[p3];[4:v]scale=360:440[p4];" +
           "[p0][p1][p2][p3][p4]hstack=inputs=5",

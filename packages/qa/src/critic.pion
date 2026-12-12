@@ -342,8 +342,8 @@ fn invoke_vlm(
     let mut last_err = ""
     let mut attempt = 0
     while attempt < 3 && !parsed_ok {
-      match host::capture(world, [
-        "curl", "-sS", "--http1.1", "--max-time", "180", "-X", "POST", url,
+      match host::curl(world, [
+        "-sS", "--http1.1", "--max-time", "180", "-X", "POST", url,
         "-H", "Expect:",
         "-H", "Content-Type: application/json",
         "-H", "x-goog-api-key: " + api_key,
@@ -418,8 +418,8 @@ fn invoke_vlm(
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    let resp = match host::capture(world, [
-      "curl", "-sS", "--max-time", "180", "-X", "POST",
+    let resp = match host::curl(world, [
+      "-sS", "--max-time", "180", "-X", "POST",
       "https://api.openai.com/v1/chat/completions",
       "-H", "Content-Type: application/json",
       "-H", "Authorization: Bearer " + api_key,

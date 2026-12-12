@@ -8,6 +8,27 @@ import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.0.50';
 
 export const LIMB_FIXED_DT = 1 / 240;
 
+export function legTransform(layer, planted, torso, legs) {
+  const root = [0, 0];
+  const y0 = layer.y + layer.h * 0.04;
+  const x0 = layer.x + layer.w * 0.5;
+  return (x, y, out) => {
+    torso(x, y, out);
+    const t = (y - y0) / layer.h;
+    if (planted) {
+      const lock = sstep(0, 0.66, t);
+      out[0] = lerp(out[0], x, lock);
+      out[1] = lerp(out[1], y, lock);
+    } else if (t > 0) {
+      torso(x0, y0, root);
+      const angle = clamp(legs.theta * 3 - legs.omega * 0.25, -0.14, 0.14);
+      const c = Math.cos(angle), s = Math.sin(angle), mix = sstep(0, 0.32, t);
+      out[0] = lerp(out[0], root[0] + (x - x0) * c - (y - y0) * s, mix);
+      out[1] = lerp(out[1], root[1] + (x - x0) * s + (y - y0) * c, mix);
+    }
+  };
+}
+
 export function createLimbPhysics(model, layers, byName, head, user) {
   const { HX, R0, S, CHIN_Y, FACE_H, BODY_BOTTOM, body, bodyT, dressHemT } = head;
   const BODY_SPAN = Math.max(200 * S, BODY_BOTTOM - CHIN_Y);
@@ -682,6 +703,13 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     evalLowerOffset(x, y, tmpLow);
     out[0] += tmpLow[0];
     out[1] += tmpLow[1];
+    if (byName.leg_support && byName.leg_lifted) {
+      const jointY = byName.leg_support.y;
+      const weight = sstep(waistY, jointY, y);
+      bodyT(x, y, tmpLow);
+      out[0] = lerp(out[0], tmpLow[0], weight);
+      out[1] = lerp(out[1], tmpLow[1], weight);
+    }
   }
 
   // Soft lower-tail & open-cardigan placket seam compliance (0.00px drift above chest/waist so Law 7 & bust stay untouched!).
