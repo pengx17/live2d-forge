@@ -102,7 +102,7 @@ function norm3(x, y, z) {
 }
 
 export function mountRelightStudio(opts) {
-  const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed } = opts;
+  const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed, onBarOpen } = opts;
   const mapCache = new Map();
   const bgCache = new Map();
   let currentCharId = null;
@@ -353,10 +353,6 @@ export function mountRelightStudio(opts) {
     bar.innerHTML = '';
     bar.setAttribute('role', 'group');
     bar.setAttribute('aria-label', t('打光氛围', 'Lighting moods'));
-    const cap = document.createElement('span');
-    cap.className = 'cm-cap';
-    cap.textContent = 'LIGHT';
-    bar.appendChild(cap);
     const items = [
       ['off',    t('原画', 'Pure 2D')],
       ['golden', t('暮光', 'Golden')],
@@ -401,10 +397,16 @@ export function mountRelightStudio(opts) {
     renderBar();
   }
 
+  function syncToggleExpanded() {
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', barOpen ? 'true' : 'false');
+  }
+
   function setBarOpen(open) {
     if (isEmbed) return;
     barOpen = Boolean(open);
     bar.classList.toggle('open', barOpen);
+    syncToggleExpanded();
+    if (barOpen && onBarOpen) onBarOpen();
     if (barOpen && mood === 'off') {
       setMood('candle');
     } else {
@@ -450,7 +452,8 @@ export function mountRelightStudio(opts) {
 
   const api = {
     open: () => setBarOpen(true),
-    close: () => { barOpen = false; bar.classList.remove('open'); setMood('off'); },
+    close: () => { barOpen = false; bar.classList.remove('open'); syncToggleExpanded(); setMood('off'); },
+    setBarOpen,
     isOpen: () => barOpen,
     setMood,
     setMapSource: async (src) => {
@@ -530,6 +533,7 @@ export function mountRelightStudio(opts) {
   };
   window.__relight = api;
   window.__cinema = api;
+  syncToggleExpanded();
   renderBar();
   return api;
 }
