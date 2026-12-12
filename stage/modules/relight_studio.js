@@ -115,7 +115,7 @@ function norm3(x, y, z) {
 }
 
 export function mountRelightStudio(opts) {
-  const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed, onBarOpen, getBreeze, toggleBreeze } = opts;
+  const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed, onBarOpen, getBreeze, toggleBreeze, onLayerSolo } = opts;
   const mapCache = new Map();
   const bgCache = new Map();
   let currentCharId = null;
@@ -391,7 +391,7 @@ export function mountRelightStudio(opts) {
   function renderBar() {
     bar.innerHTML = '';
     bar.setAttribute('role', 'group');
-    bar.setAttribute('aria-label', t('舞台控制台', 'Stage console'));
+    bar.setAttribute('aria-label', t('环境、画风与氛围', 'Place, style and mood'));
     const lit = mood !== 'off';
 
     const addRow = (labelZh, labelEn, cls) => {
@@ -429,7 +429,7 @@ export function mountRelightStudio(opts) {
       return b;
     };
 
-    const sceneRow = addRow('场景', 'Scene', 'cm-cards');
+    const sceneRow = addRow('环境', 'Place', 'cm-cards');
     const activeScene = effSceneId();
     const addCard = ({ label, thumb, tone, on, title, onClick, data }) => {
       const b = document.createElement('button');
@@ -471,16 +471,6 @@ export function mountRelightStudio(opts) {
       onClick: () => { setScene(SCENE_NONE); setMood('off'); },
     });
 
-    const layerRow = addRow('分层', 'Layers');
-    for (const g of LAYER_GROUPS) {
-      addBtn(layerRow, {
-        kind: 'pick', label: getLang() === 'en' ? g.en : g.zh, data: { layer: g.id },
-        on: layerSolo === g.id,
-        title: t('只显示这一层，看清自动拆层的结果', 'Show this layer alone, to see what the auto-decomposition produced'),
-        onClick: () => setLayerSolo(g.id),
-      });
-    }
-
     const styleRow = addRow('画风', 'Style');
     for (const st of STYLES) {
       addBtn(styleRow, {
@@ -491,14 +481,7 @@ export function mountRelightStudio(opts) {
       });
     }
 
-    const fxRow = addRow('显示', 'Show');
-    const rig = window.__debugRig;
-    addBtn(fxRow, {
-      kind: 'switch', label: t('骨骼线', 'Rig'), data: { fx: 'rig' }, id: 'btn-debug-rig',
-      on: Boolean(rig && rig.get()),
-      title: t('显示 4 节发丝行波链、3D 球颅枢轴、双杯体块与饰品支点', 'Show the 4-node hair chains, 3D head pivot, bust spring and accessory pendulums'),
-      onClick: () => { if (window.__debugRig) window.__debugRig.set(!window.__debugRig.get()); renderBar(); },
-    });
+    const fxRow = addRow('氛围', 'Mood');
     addBtn(fxRow, {
       kind: 'switch', label: t('提灯', 'Lantern'), data: { fx: 'lantern' }, on: lanternOn, off: !lit,
       title: t('光源跟随指针，像提着一盏灯', 'The light follows your pointer like a hand-held lantern'),
@@ -517,7 +500,7 @@ export function mountRelightStudio(opts) {
     layerSolo = LAYER_GROUPS.some((g) => g.id === id) ? id : 'all';
     const p = getPlayer();
     if (p && p.setLayerSolo) p.setLayerSolo(layerSolo === 'all' ? null : layerSolo);
-    renderBar();
+    if (typeof onLayerSolo === 'function') onLayerSolo(layerSolo);
   }
 
   function selectStyle(mode) {
@@ -595,7 +578,7 @@ export function mountRelightStudio(opts) {
   }
 
   function setLang() {
-    if (toggleBtn) toggleBtn.textContent = t('舞台', 'Stage');
+    if (toggleBtn) toggleBtn.textContent = t('场景', 'Scene');
     renderBar();
   }
 
@@ -641,6 +624,7 @@ export function mountRelightStudio(opts) {
     refresh: () => renderBar(),
     getBgMode: () => (liveCfg.enabled ? liveCfg.bgMode : 'off'),
     listScenes: () => SCENES.map((sc) => sc.id),
+    listLayerGroups: () => LAYER_GROUPS.map((g) => ({ id: g.id, zh: g.zh, en: g.en })),
     setMapSource: async (src) => {
       mapSource = src === 'nb3' ? 'nb3' : (src === 'tripo' ? 'tripo' : 'auto');
       if (currentCharId) await ensureCharMaps(currentCharId);
