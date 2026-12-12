@@ -495,6 +495,7 @@ fn nb3_apply_safe_semantic_gate(
   // Reclaim front braids / shoulder locks misclassified as back_hair in coarse Stage-0 part_seg:
   // any painted front_hair pixel inside back_hair that lies directly above a below-chin front_hair column
   // belongs continuously to the front braid (and non-core back clumps yield there).
+  let drape_coverage = cv::Mask::new(NB3_W, NB3_H)
   let fh_bridge_m = cv::Mask::new(NB3_W, NB3_H)
   let fh_seg0 = seg_masks.get("front_hair").unwrap_or(empty_m)
   let bh_seg0 = seg_masks.get("back_hair").unwrap_or(empty_m)
@@ -521,6 +522,7 @@ fn nb3_apply_safe_semantic_gate(
         for fli in 0..fu.layers.length() {
           let fit = fu.layers[fli]
           if fit.visible {
+            if fit.name.starts_with("side_hair") { drape_coverage.include_alpha_gt(fit.img, 220) }
             for yp in 0..NB3_H {
               let row = yp * NB3_W
               for xp in 0..NB3_W {
@@ -538,6 +540,12 @@ fn nb3_apply_safe_semantic_gate(
       }
     }
   }
+  let join_width = match cv::largest_component_mask(face_seg0).bbox() {
+    Some((x0, _, x1, _)) => (x1 - x0).to_double() * 0.14
+    None => 0.0
+  }
+  let to_nape = cv::edt_to_nonzero(neck_core_keep.or_mask(face_seg0))
+  let hidden_overlap = cv::erode_ellipse(drape_coverage, 9, 9)
   let flat_layers : Array[Nb3LayerItem] = []
   let flat_sems : Array[String] = []
   let mut ui = 0
@@ -667,7 +675,9 @@ fn nb3_apply_safe_semantic_gate(
           let blocked_clump_fh = is_bh_clump && ((!is_own && fh_m_all.data[p] != b'\x00') || fh_bridge_m.data[p] != b'\x00')
           // Below chin outside face/neck, yield back_hair_core where a continuous front braid owns the exterior silhouette.
           let blocked_core_braid = u.sem == "back_hair" && !is_bh_clump && (p / NB3_W) >= face_bot_y && face_m_all.data[p] == b'\x00' && neck_core_keep.data[p] == b'\x00' && (fh_bridge_m.data[p] != b'\x00' || fh_m_all.data[p] != b'\x00')
-          if !blocked_by_bh && !blocked_clump_fh && !blocked_core_braid && (is_own || is_am || (own_wide.data[p] != b'\x00' && !behind_other) || own_tight.data[p] != b'\x00' || allow_occ) {
+          if blocked_core_braid && to_nape.dist[p].to_double() <= join_width && hidden_overlap.data[p] != b'\x00' {
+            allowed.data[p] = b'\xFF'
+          } else if !blocked_by_bh && !blocked_clump_fh && !blocked_core_braid && (is_own || is_am || (own_wide.data[p] != b'\x00' && !behind_other) || own_tight.data[p] != b'\x00' || allow_occ) {
             allowed.data[p] = b'\xFF'
           }
         }
@@ -1324,10 +1334,18 @@ fn nb3_restore_visible_pixels(
   comp : codec::Image,
   layers : Array[Nb3LayerItem],
   sems : Array[String],
+  regions : Map[String, cv::Mask],
 ) -> Option[Nb3LayerItem] {
   let w = orig.width
   let h = orig.height
   let n = w * h
+  let evidence = fn(sem : String, p : Int) -> Bool {
+    if sem != "front_hair" && sem != "back_hair" { return true }
+    match regions.get(sem) {
+      Some(mask) => mask.data[p] != b'\x00'
+      None => true
+    }
+  }
   let owner = FixedArray::make(n, -1)
   let covered = cv::Mask::new(w, h)
   // Only adjust the exposed paint. Hidden surfaces must stay clean when parts separate.
@@ -1360,6 +1378,7 @@ fn nb3_restore_visible_pixels(
       let sem = sems[owner[q]]
       let radius = if sem == "back_hair" || sem == "lower_garment" || sem == "outerwear_back" { 4.0f } else { 1.5f }
       if nearest.dist[p] <= radius {
+        if !evidence(sem, p) { continue }
         let im = layers[owner[q]].img
         for c in 0..4 { im.data[k + c] = orig.data[k + c] }
       } else if nearest.dist[p] > 4.0f {
@@ -1369,6 +1388,8 @@ fn nb3_restore_visible_pixels(
       }
     } else if a >= 224 && b >= 224 && owner[p] >= 0 {
       let im = layers[owner[p]].img
+      let sem = sems[owner[p]]
+      if !evidence(sem, p) { continue }
       for c in 0..3 {
         let d = orig.data[k + c].to_int() - comp.data[k + c].to_int()
         let delta = if d > 64 { 64 } else if d < -64 { -64 } else { d }
@@ -1805,6 +1826,23 @@ fn nb3_assemble_pipeline(
   if n_ov > 0 {
     io_println(world, "[overrides] Applied " + n_ov.to_string() + " reproducible layer override(s)")
   }
+  for i in 0..units.length() {
+    if units[i].sem != "back_hair" { continue }
+    let layers = units[i].layers
+    for j in 0..layers.length() {
+      if layers[j].name == "back_hair_core" {
+        let empty = cv::Mask::new(NB3_W, NB3_H)
+        match nb3_hair_check(seg_masks.get("face").unwrap_or(empty), seg_masks.get("back_hair").unwrap_or(empty), cv::Mask::from_alpha_gt(layers[j].img, 128)) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        match hair_finish(world, out_root, layers[j].img, orig, seg_masks) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+    }
+  }
   let amodal_masks = nb3_load_or_compute_amodal_masks(world, out_root, seg_masks, depth_u8, orig)
 
   let (ordered, dag_logs, reachable) = nb3_solve_stratum_dag(units, seg_masks, depth_u8)
@@ -1845,7 +1883,7 @@ fn nb3_assemble_pipeline(
   let anchored : Array[Nb3LayerItem] = []
   let mut recovered = 0
   let mut review = false
-  match nb3_restore_visible_pixels(orig, nb3_over_all(painted), painted, sems) {
+  match nb3_restore_visible_pixels(orig, nb3_over_all(painted), painted, sems, seg_masks) {
     Some(layer) => {
       let mask = cv::Mask::from_alpha_gt(layer.img, 0)
       recovered = mask.count()

@@ -1,3 +1,5 @@
+import { hairSurface } from './hair_surface.js';
+
 const SHADER_WGSL = `
 struct Uniforms {
   view: vec4f,
@@ -124,6 +126,8 @@ struct GbufUniforms {
 @group(0) @binding(3) var uNormMap: texture_2d<f32>;
 @group(0) @binding(4) var uDepthMap: texture_2d<f32>;
 @group(0) @binding(5) var uMatMap: texture_2d<f32>;
+@group(0) @binding(6) var uHairSurface: texture_2d<f32>;
+@group(0) @binding(7) var uHairResponse: texture_2d<f32>;
 @group(1) @binding(0) var uTex: texture_2d<f32>;
 @group(2) @binding(0) var uFlowTex: texture_2d<f32>;
 
@@ -212,7 +216,24 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     n = n / nlen;
   }
   if (isHairLayer) {
-    if (hasMat) {
+    if (u.faceCenter.z > 1.5) {
+      let surface = textureSampleLevel(uHairSurface, uSampler, cuv, 0.0);
+      let response = textureSampleLevel(uHairResponse, uSampler, cuv, 0.0);
+      let blend = max(surface.a, max(1.0 - smoothstep(0.36, 0.62, matS.b), smoothstep(0.14, 0.32, rawMetal)));
+      let step = 1.5 / vec2f(textureDimensions(uTex, 0));
+      let luma = vec3f(0.299, 0.587, 0.114);
+      let dx = vec2f(step.x, 0.0);
+      let dy = vec2f(0.0, step.y);
+      let gx = dot(luma, textureSampleLevel(uTex, uSampler, in.uv - dx, 0.0).rgb - textureSampleLevel(uTex, uSampler, in.uv + dx, 0.0).rgb);
+      let gy = dot(luma, textureSampleLevel(uTex, uSampler, in.uv + dy, 0.0).rgb - textureSampleLevel(uTex, uSampler, in.uv - dy, 0.0).rgb);
+      let relief = clamp(vec2f(gx, gy) * 0.8, vec2f(-0.10), vec2f(0.10));
+      let filled = normalize(mix(surface.xyz * 2.0 - vec3f(1.0), vec3f(0.0, 0.0, 1.0), 0.48) + vec3f(relief, 0.0));
+      n = normalize(mix(n, filled, blend) + vec3f(0.0, 0.0, 0.001));
+      ds = mix(ds, max(response.r, 0.28), blend);
+      roughOut = mix(roughOut, max(response.g, 0.44), blend);
+      sheenOut = mix(sheenOut, min(response.b, 0.72), blend);
+      aoOut = mix(aoOut, response.a, blend);
+    } else if (hasMat) {
       let mStep = vec2f(0.0040, 0.0040);
       let mR = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
       let mL = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
@@ -2441,6 +2462,8 @@ export async function createWebGPURenderer(canvas) {
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   });
   const gbufFlowLayout = device.createBindGroupLayout({
@@ -2742,6 +2765,7 @@ export async function createWebGPURenderer(canvas) {
   let hasRelightMaps = false;
   let hasRelightMatMap = false;
   let hasRelightBg = false;
+  let hairMaps = null;
   let gbufBG0 = null;
   let relightBG = null;
   let relightActive = false;
@@ -2770,6 +2794,8 @@ export async function createWebGPURenderer(canvas) {
         { binding: 3, resource: (relightNormTex || dummyNormTex).createView() },
         { binding: 4, resource: (relightDepthTex || dummyDepthTex).createView() },
         { binding: 5, resource: (relightMatTex || dummyMatTex).createView() },
+        { binding: 6, resource: (hairMaps?.[0] || dummyNormTex).createView() },
+        { binding: 7, resource: (hairMaps?.[1] || dummyMatTex).createView() },
       ],
     });
     if (sceneColorView && gbufNormView && gbufDepthView && gbufMatView && gbufAuxView && gbufFxView) {
@@ -2918,7 +2944,34 @@ export async function createWebGPURenderer(canvas) {
     return { tex, w, h };
   }
 
+  function buildHairMaps(normal, depth, material) {
+    const width = material.naturalWidth || material.width;
+    const height = material.naturalHeight || material.height;
+    const scale = Math.min(1, 512 / Math.max(width, height));
+    const w = Math.round(width * scale), h = Math.round(height * scale);
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    function read(source) {
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(source, 0, 0, w, h);
+      return ctx.getImageData(0, 0, w, h).data;
+    }
+    const maps = hairSurface(w, h, read(normal), read(depth), read(material));
+    if (!maps) return null;
+    return [maps.surface, maps.response].map(data => {
+      const tex = device.createTexture({ size: [w, h], format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+      device.queue.writeTexture({ texture: tex }, data, { bytesPerRow: w * 4 }, [w, h]);
+      return tex;
+    });
+  }
+
   function setRelightMaps(normSource, depthSource, matSource = null) {
+    hairMaps?.forEach(tex => tex.destroy());
+    hairMaps = null;
     if (relightNormTex) { try { relightNormTex.destroy(); } catch (_) {} relightNormTex = null; }
     if (relightDepthTex) { try { relightDepthTex.destroy(); } catch (_) {} relightDepthTex = null; }
     if (relightMatTex) { try { relightMatTex.destroy(); } catch (_) {} relightMatTex = null; }
@@ -2928,6 +2981,8 @@ export async function createWebGPURenderer(canvas) {
       if (matSource) {
         relightMatTex = uploadRawTex(matSource).tex;
         hasRelightMatMap = true;
+        try { hairMaps = buildHairMaps(normSource, depthSource, matSource); }
+        catch (e) { console.warn('Hair map completion unavailable', e); }
       } else {
         hasRelightMatMap = false;
       }
@@ -3418,7 +3473,7 @@ export async function createWebGPURenderer(canvas) {
     const cr = opts.cuvRoll;
     const fm = opts.flowMap;
     s[off + 16] = rot3[0]; s[off + 17] = rot3[1]; s[off + 18] = rot3[2]; s[off + 19] = invFace + matType * 2;
-    s[off + 20] = fc ? fc[0] : 0; s[off + 21] = fc ? fc[1] : 0; s[off + 22] = hasRelightMatMap ? 1 : 0; s[off + 23] = opts.canvasAspect || 1;
+    s[off + 20] = fc ? fc[0] : 0; s[off + 21] = fc ? fc[1] : 0; s[off + 22] = hairMaps ? 2 : hasRelightMatMap ? 1 : 0; s[off + 23] = opts.canvasAspect || 1;
     s[off + 24] = cr ? cr[0] : 0; s[off + 25] = cr ? cr[1] : 0; s[off + 26] = cr ? cr[2] : 1; s[off + 27] = cr ? cr[3] : 0;
     s[off + 28] = fm ? fm[0] : 1; s[off + 29] = fm ? fm[1] : 1; s[off + 30] = fm ? fm[2] : 0; s[off + 31] = fm ? fm[3] : 0;
     s[off + 32] = opts.isAccessory ? 1 : 0;
@@ -3655,6 +3710,7 @@ export async function createWebGPURenderer(canvas) {
     destroyRelightTargets();
     try { if (relightNormTex) relightNormTex.destroy(); } catch (_) {}
     try { if (relightDepthTex) relightDepthTex.destroy(); } catch (_) {}
+    hairMaps?.forEach(tex => tex.destroy());
     try { if (relightMatTex) relightMatTex.destroy(); } catch (_) {}
     try { if (relightBgTex) relightBgTex.destroy(); } catch (_) {}
     try { dummyMaskTex.destroy(); } catch (_) {}

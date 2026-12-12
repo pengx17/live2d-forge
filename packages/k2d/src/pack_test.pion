@@ -144,3 +144,25 @@ test "mouth opening is continuous at 0.20 and 0.35 with tapered corners" {
     prev = center
   }
 }
+
+test "coincident hair rims belong to one surface and the braid keeps a hidden overlap" {
+  let crown = codec::Image::new(160, 240)
+  let side = codec::Image::new(160, 240)
+  for y in 15..215 {
+    for x in 24..128 {
+      if y < 110 { crown.set_rgba(x, y, 30, 22, 48, 255) }
+      side.set_rgba(x, y, 30, 22, 48, 255)
+    }
+  }
+  let mid = exposed_hair(side, crown, 40.0)
+  debug_assert(mid.get_a(24, 60) == 0, "duplicate rim")
+  debug_assert(mid.get_a(76, 99) == 255 && mid.get_a(76, 190) == 255, "visible or hidden braid missing")
+  match hair_contact(mid, crown, 40.0) {
+    None => panic("missing joint")
+    Some(_) => ()
+  }
+  match hair_contact(mid, codec::Image::new(160, 240), 40.0) {
+    Some(_) => panic("unrelated layers attached")
+    None => ()
+  }
+}

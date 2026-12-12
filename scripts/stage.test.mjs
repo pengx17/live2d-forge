@@ -3,13 +3,56 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { hairSurface } from '../stage/k2d/hair_surface.js';
 import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, inwardTravel, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
-import { createHairInertiaPhysics, jawAttachment } from '../stage/k2d/hair_inertia_k2d.js';
+import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
+import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
 import { createLimbPhysics, legTransform } from '../stage/k2d/limb_physics_k2d.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
 import { resolveHairShader, studioMaterials } from '../stage/modules/relight_studio.js';
+
+test('rear hair follows the upper face silhouette at any model scale', () => {
+  const alpha = new Uint8Array(80 * 80 * 4);
+  const fit = (s, offset) => fitScalp({
+    HX: 40 * s, FACE_H: 80 * s, FACE_TOP: 0, CHIN_Y: 80 * s, R0: 28 * s, PY: 48 * s,
+  }, { x: offset * s, y: 0, w: 80 * s, h: 80 * s }, alpha, 80);
+  assert.equal(fit(1, 0), null);
+  for (let i = 0; i < 80 * 80; i++) {
+    if (Math.hypot((i % 80 - 39.5) / 34, (Math.floor(i / 80) - 39.5) / 39) < 1) alpha[4 * i + 3] = 255;
+  }
+  const a = fit(1, 0), b = fit(2, 4);
+  assert.equal(b.cx, 2 * (a.cx + 4));
+  assert.equal(a.weight(a.cx, a.cy), 1);
+  assert.equal(a.weight(a.cx, a.cy + 1.6 * a.ry), 0);
+  const rim = a.weight(a.cx + a.rx, a.cy);
+  assert.ok(rim > 0 && rim < 1);
+  assert.equal(rim, b.weight(b.cx + b.rx, b.cy));
+});
+
+test('rear mesh unfolds without drifting roots, joins or point queries', () => {
+  const rest = Float32Array.of(0, 0, 10, 0, 20, 0, 0, 10, 10, 10, 20, 10, 0, 20, 10, 20, 20, 20);
+  const pos = rest.map((v, i) => v + (i % 2 ? 7 : -4));
+  const idx = [0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4, 3, 4, 6, 4, 7, 6, 4, 5, 7, 5, 8, 7];
+  const pins = [1, 1, 1, 1, 0, 1, 0, 0, 0], joins = [0, 0, 0, 0, 0, 0, 1, 1, 1];
+  const mesh = constrainRearMesh({ rest, pos, idx }, pins, joins);
+  const ref = pos.slice();
+  mesh.project();
+  assert.deepEqual(pos, ref);
+  pos[8] += 80;
+  const center = [pos[8], pos[9]];
+  mesh.project();
+  mesh.correctPoint(10, 10, center);
+  assert.ok(Math.hypot(center[0] - pos[8], center[1] - pos[9]) < 1e-5);
+  for (let i = 0; i < pos.length; i++) {
+    if (i !== 8 && i !== 9) assert.equal(pos[i], ref[i]);
+  }
+  for (let t = 0; t < idx.length; t += 3) {
+    const [a, b, c] = idx.slice(t, t + 3).map(v => 2 * v);
+    assert.ok((pos[b] - pos[a]) * (pos[c + 1] - pos[a + 1]) > (pos[c] - pos[a]) * (pos[b + 1] - pos[a + 1]));
+  }
+});
 
 test('Celeste defaults to studio materials and can opt back into classic lighting', () => {
   const off = { jewelShader: 'classic', skinShader: false, clothShader: false };
@@ -437,4 +480,43 @@ test('pin relief is neutral at rest and maintains triangle orientation on combin
       assert.ok((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]) > 0);
     }
   }
+});
+
+test('hair contact interpolates in rest space and leaves free ends alone', () => {
+  const map = { x: 10, y: 20, step: 5, w: 2, h: 2, weights: [255, 0, 0, 0] };
+  assert.equal(contactWeight(map, 10, 20), 1);
+  assert.equal(contactWeight(map, 12.5, 22.5), 0.25);
+  assert.equal(contactWeight(map, 9, 21), 0);
+  assert.equal(contactWeight(map, 10, 80), 0);
+});
+
+test('hidden hair inherits adjacent brush relief independently of the occluder', () => {
+  const w = 73, h = 61;
+  function build(material, hidden, exposed) {
+    const n = new Uint8Array(w * h * 4), d = n.slice(), m = n.slice();
+    for (let p = 0; p < w * h; p++) {
+      const hole = Math.abs((p % w) - 36) < 7 && Math.abs(Math.floor(p / w) - 30) < 9;
+      n.set(hole ? [hidden, 50, 40, 255] : [exposed, 128, 240, 255], p * 4);
+      d.set([hole ? hidden : 167, 0, 0, 255], p * 4);
+      m.set(hole ? material : [82, 0, 224, 235], p * 4);
+    }
+    return hairSurface(w, h, n, d, m);
+  }
+  const gold = build([40, 202, 221, 150], 250, 165);
+  const skin = build([155, 1, 0, 224], 3, 165);
+  assert.deepEqual(gold, skin);
+  const other = build([155, 1, 0, 224], 3, 103);
+  for (let x = 12; x < w - 12; x++) {
+    const i = 4 * (30 * w + x);
+    assert.equal(gold.surface[i], 165);
+    assert.equal(other.surface[i], 103);
+    assert.deepEqual([...gold.response.slice(i, i + 4)], [167, 82, 224, 235]);
+  }
+  assert.equal(gold.surface[4 * (30 * w + 36) + 3], 255);
+  assert.equal(gold.surface[4 * (30 * w + 12) + 3], 0);
+});
+
+test('insufficient hair evidence preserves the standard renderer fallback', () => {
+  const data = new Uint8Array(20 * 17 * 4);
+  assert.equal(hairSurface(20, 17, data, data, data), null);
 });

@@ -1,4 +1,13 @@
+import { scalpForRig, constrainRearMesh } from './scalp_k2d.js';
 import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.0.50';
+
+export function contactWeight(map, x, y) {
+  const u = (x - map.x) / map.step, v = (y - map.y) / map.step;
+  if (!(u >= 0 && v >= 0 && u < map.w - 1 && v < map.h - 1)) return 0;
+  const i = Math.floor(u), j = Math.floor(v), a = j * map.w + i, b = a + map.w;
+  const w = map.weights;
+  return clamp(lerp(lerp(w[a], w[a + 1], u - i), lerp(w[b], w[b + 1], u - i), v - j) / 255, 0, 1);
+}
 
 export function jawAttachment(x, y, pivot, chin, radius, height) {
   const u = Math.abs(x - pivot) / radius;
@@ -26,6 +35,18 @@ export function puruXY(dt, out) {
 
 export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, user, q = new URLSearchParams()) {
   const { HX, R0, S, CHIN_Y, FACE_H, TILT_Y0, isTrue3D, SKIN, SHELL, pose, body, surfMap, pitchY, headPose, bodyT, clumpPose, hairPose } = head;
+
+  const scalp = scalpForRig(model, byName, head);
+  const scalpOn = scalp && q.get('scalp') !== '0';
+  const anchor = [0, 0];
+  const pin = (x, y, weight, out) => {
+    if (weight <= 0) return;
+    // Project the unperturbed root in the head frame, before any free strand displacement.
+    surfMap(SHELL.clumpBack, x, y, anchor);
+    headPose(anchor);
+    out[0] = lerp(out[0], anchor[0], weight);
+    out[1] = lerp(out[1], anchor[1], weight);
+  };
 
   const SWAY = {
     bangs: { k: 215, c: 13.0, gain: 0.54, grav: 0.10, z: 1.0, turn: 0.92, drag: 0.34 },
@@ -583,6 +604,21 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const maxTipY = Math.max(...strands.map((st) => st.ty));
       const isLongSideDrape = !back && (k.g === 'side' || k.shell === 'sideL' || k.shell === 'sideR' || k.shell === 'midHair') && maxTipY > CHIN_Y + 0.20 * FACE_H;
       const isMid = Sh === SHELL.midHair;
+      const target = back ? '中髪' : isMid ? '前髪' : null;
+      const contact = target && k.contact?.step > 0 && Array.isArray(k.contact.weights)
+        && k.contact.weights.length === k.contact.w * k.contact.h ? k.contact : null;
+      const scalpWeight = back && scalp ? (x, y) => {
+        const held = contact ? contactWeight(contact, x, y) : 0;
+        return scalp.weight(x, y) * (1 - held);
+      } : null;
+      const attached = [0, 0];
+      const attach = (x, y, out) => {
+        const weight = contactWeight(contact, x, y);
+        if (weight <= 0 || !CLUMP_DEF[target]) return;
+        CLUMP_DEF[target](x, y, attached);
+        out[0] = lerp(out[0], attached[0], weight);
+        out[1] = lerp(out[1], attached[1], weight);
+      };
       const lead = strands.reduce((a, b) => a.ty > b.ty ? a : b);
       const leftSts = strands.filter((st) => st.rx < HX);
       const rightSts = strands.filter((st) => st.rx >= HX);
@@ -698,10 +734,12 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const tmpOut = [0, 0];
       let stamp = -1;
       let meshCache = null;
-      clumpResetters.push(() => { stamp = -1; });
+      clumpResetters.push(() => { stamp = -1; if (meshCache) meshCache.frame = undefined; });
       const ensureCache = (mesh) => {
         if (meshCache && meshCache.rest === mesh.rest && meshCache.n === mesh.n) return meshCache;
         const nv = mesh.n, M = strands.length, rest = mesh.rest;
+        const pins = scalpOn && scalpWeight ? new Float32Array(nv) : null;
+        const joins = pins && contact ? new Float32Array(nv) : null;
         const damp = hasNapeGather ? new Float64Array(nv) : null;
         const vW = new Float32Array(nv * M);
         const vJ = new Int32Array(nv * M);
@@ -714,6 +752,8 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
         const arcDen = Math.max(90 * S, avgLen * 0.45);
         for (let vi = 0; vi < nv; vi++) {
           const x = rest[vi * 2], y = rest[vi * 2 + 1];
+          if (pins) pins[vi] = scalpWeight(x, y);
+          if (joins) joins[vi] = contactWeight(contact, x, y);
           if (damp) {
             const oppW = sstep(-0.12 * R0, 0.52 * R0, (x - HX) * oppSign);
             const napeT = sstep(CHIN_Y - 0.34 * FACE_H, CHIN_Y + 0.30 * FACE_H, y);
@@ -762,12 +802,14 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             }
           }
         }
-        meshCache = { n: nv, rest, damp, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow };
+        const area = pins && mesh.idx ? constrainRearMesh(mesh, pins, joins) : null;
+        meshCache = { n: nv, rest, pins, area, damp, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow };
         return meshCache;
       };
       const part = {
         cell: Math.max(12, Math.round(22 * S)),
         maxDiv: 40,
+        scalpWeight,
         clump: strands[0].s,
         getTipDeg: () => Math.max(...strands.map((st) => st.getTipDeg())),
         deformMesh: (mesh) => {
@@ -819,10 +861,12 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
               const fnx = fty, fny = -ftx;
               const mag = Math.hypot(dx0, dy0);
               if (mag > 0.05) {
-                const sgnN = (dx0 * fnx + dy0 * fny) >= 0 ? 1 : -1;
+                const dotN = dx0 * fnx + dy0 * fny;
+                // A sign-only projection flips by twice the amplitude when a curved lock turns tangent.
+                const normal = cache.pins ? dotN : dotN >= 0 ? mag : -mag;
                 const blendN = flowBlendBase * rootFade;
-                dx0 += (sgnN * mag * fnx - dx0) * blendN;
-                dy0 += (sgnN * mag * fny - dy0) * blendN;
+                dx0 += (normal * fnx - dx0) * blendN;
+                dy0 += (normal * fny - dy0) * blendN;
               }
               const curlDrive = clamp((avgPhi2 * 0.90 + avgW * 0.036) * fkap, -0.55, 0.55) * rootFade * HAIR_FLOW;
               if (Math.abs(curlDrive) > 1e-4) {
@@ -848,9 +892,12 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             clumpPose(sx, sy, tmpOut);
             applySideTraction(x, y, sx, sy, tmpOut);
             applyNapeGather(x, y, sx, sy, tmpOut);
+            if (cache.pins) pin(x, y, cache.pins[vi], tmpOut);
+            if (contact) attach(x, y, tmpOut);
             dst[vi * 2] = tmpOut[0];
             dst[vi * 2 + 1] = tmpOut[1];
           }
+          if (cache.area) { cache.area.project(); cache.frame = stamp; }
         },
         deform: (x, y, out) => {
           const stF = getFrameT();
@@ -893,10 +940,10 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
               const mag = Math.hypot(dx0, dy0);
               if (mag > 0.05) {
                 const dotN = dx0 * fnx + dy0 * fny;
-                const sgnN = dotN >= 0 ? 1 : -1;
+                const normal = scalpOn && scalpWeight ? dotN : dotN >= 0 ? mag : -mag;
                 const blendN = 0.36 * rootFade * Math.min(HAIR_FLOW, 1.4);
-                dx0 = lerp(dx0, sgnN * mag * fnx, blendN);
-                dy0 = lerp(dy0, sgnN * mag * fny, blendN);
+                dx0 = lerp(dx0, normal * fnx, blendN);
+                dy0 = lerp(dy0, normal * fny, blendN);
               }
               const curlDrive = clamp((avgPhi2 * 0.90 + avgW * 0.036) * fkap, -0.55, 0.55) * rootFade * HAIR_FLOW;
               if (Math.abs(curlDrive) > 1e-4) {
@@ -929,6 +976,9 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           clumpPose(sx, sy, out);
           applySideTraction(x, y, sx, sy, out);
           applyNapeGather(x, y, sx, sy, out);
+          if (scalpOn && scalpWeight) pin(x, y, scalpWeight(x, y), out);
+          if (contact) attach(x, y, out);
+          if (meshCache?.frame === stamp) meshCache.area?.correctPoint(x, y, out);
         },
       };
       CLUMP_DEF[L.name] = part.deform;
@@ -969,6 +1019,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       s = { at(x) { const t = sstep(HX - 300 * S, HX + 300 * S, x); for (const k in m) m[k] = lerp(a[k], b[k], t); return m; } };
     }
     if (s) swayByLayer[L.name] = s;
+    const under = scalpOn && Sh === SHELL.clumpBack && model.hairRigid?.includes(L.name);
     const cxL = (L.x + L.w / 2 - HX) / R0;
     const lagL = 0.035 * Math.sin(cxL * 2.3 + L.y * 0.004 / S) + 0.02 * cxL;
     const ampL = 1 + 0.18 * Math.sin(cxL * 3.1 + 1.3);
@@ -987,6 +1038,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
         }
         surfMap(Sh, sx, y, out);
         hairPose(sx, y, out);
+        if (under) pin(x, y, scalp.weight(x, y), out);
         if (sc) out[1] += amp * Math.abs(len) * sc.by * Math.pow(t, 1.3);
       },
     };
@@ -1145,7 +1197,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
   }
 
   return {
-    SWAY, SWAY_INST, swayByLayer, CLUMP_DEF, PHYS, PHYS_BY_LAYER,
+    scalp, SWAY, SWAY_INST, swayByLayer, CLUMP_DEF, PHYS, PHYS_BY_LAYER,
     swayInst, clumpPart, hairPart, physPart, step, injectImpulse, getTelemetry, resetPeaks, reset,
     setWind: (vx, vy) => { windX = vx || 0; windY = vy || 0; },
     getWind: () => [windX, windY],

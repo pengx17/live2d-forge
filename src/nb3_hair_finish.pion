@@ -1,0 +1,170 @@
+import "codec"
+import "cv"
+
+let HAIR_FINISH_PROMPT : String = "Edit image 1 only, the isolated painted rear hair asset. " +
+"Image 2 is the full portrait, for understanding the actual hair flow, lighting and any gathering point. " +
+"Keep exactly the framing, scale, unchanged flat grey background, silhouette, palette, top and side curls of image 1. " +
+"Give one flat asset aligned to image 1 with the face still completely absent. " +
+"Paint ONLY hair. " +
+"Resolve any abrupt transition between the visible locks and the hidden interior of the same hair. " +
+"Repaint the entire interior hair mass as continuous, sculpted interleaving locks in the exact style of image 2. " +
+"Keep a solid continuous hair underlayer with NO FACE OPENING, NO FACE, skin, ornaments, clothing or ears. " +
+"Infer the natural gathering direction from the portrait. " +
+"Follow the real texture, direction, lock widths, curvature, length, hair color and highlight palette in the portrait. Keep straight hair straight and curls curled. " +
+"Only for gathered hair, sweep diagonally along the nape into the SAME gathering point as the portrait, with the same highlights and shadows as the visible strands. " +
+"Continue each visible side lock naturally behind the occluder. Preserve free ends as free ends. " +
+"Keep the existing lower silhouette and separate fine flyaway strands. " +
+"Avoid invented bangs, new braids, changes in hairstyle, fuzzy gradients or flat shadow filler. " +
+"Match the painterly brush size of the original. " +
+"Maintain the precise layout and margins of image 1. " +
+"No notes, no text."
+
+fn hair_reference(img : codec::Image) -> codec::Image {
+  let out = img.clone()
+  let bg = [158, 171, 173]
+  for p in 0..(img.width * img.height) {
+    let i = 4 * p
+    let a = img.data[i + 3].to_int()
+    for c in 0..3 {
+      out.data[i + c] = codec::clamp_u8((img.data[i + c].to_int() * a + (255 - a) * bg[c] + 127) / 255)
+    }
+    out.data[i + 3] = b'\xff'
+  }
+  out
+}
+
+fn hair_square(input : codec::Image) -> codec::Image {
+  let size = input.width.max(input.height)
+  let padded = hair_reference(codec::Image::new(size, size))
+  padded.blit_at(input, (size - input.width) / 2, (size - input.height) / 2)
+  padded
+}
+
+fn hair_finish(
+  world : World,
+  root : String,
+  rear : codec::Image,
+  orig : codec::Image,
+  masks : Map[String, cv::Mask],
+) -> Result[Unit, String] {
+  let mode = env_get(world, "NB3_HAIR_FINISH").unwrap_or("off")
+  if mode == "off" { return Ok(()) }
+  if mode != "generate" && mode != "prepare" && mode != "cache" { return Err("NB3_HAIR_FINISH expects off, generate, prepare or cache") }
+  let (l, t, r, b) = match rear.bbox_alpha(15) { Some(box) => box; None => return Ok(()) }
+  let span = (r - l).max(b - t)
+  let pad = (span.to_double() * 0.06).round().to_int()
+  let x0 = (l - pad).max(0)
+  let y0 = (t - pad).max(0)
+  let input = hair_reference(rear.crop(x0, y0, r + pad, b + pad))
+  let cx = (l + r) / 2
+  let half = span * 4 / 5
+  let top = (t - span / 4).max(0)
+  let portrait = hair_reference(orig.crop(cx - half, top, cx + half, top + span * 2))
+  let key = canvas_digest(input.to_bytes()).slice(0, 16) + "-" + canvas_digest(portrait.to_bytes()).slice(0, 16)
+  let dir = root + "/hair_finish/v1-" + key
+  let _ = fs_mkdir_p(world, dir)
+  let a = dir + "/plate.png"
+  let b = dir + "/portrait.png"
+  let dest = dir + "/paint.png"
+  let api = dir + "/square.png"
+  match codec::write_png_fast(world, a, input) { Err(e) => return Err(e); Ok(_) => () }
+  match codec::write_png_fast(world, b, portrait) { Err(e) => return Err(e); Ok(_) => () }
+  match fs_write(world, dir + "/prompt.txt", HAIR_FINISH_PROMPT) { Err(e) => return Err(e); Ok(_) => () }
+  io_println(world, "[hair_finish] " + dest)
+  if mode == "prepare" { return Ok(()) }
+  if !fs_exists(world, dest) && !fs_exists(world, api) {
+    if mode != "generate" { return Err("missing hair finish " + dest) }
+    // The NB3 interactions endpoint is configured for square output.
+    let square = dir + "/square_input.png"
+    match codec::write_png_fast(world, square, hair_square(input)) { Err(e) => return Err(e); Ok(_) => () }
+    let job = Nb3ApiJob::{ img_paths: [("Image 1", square), ("Image 2", b)], prompt: HAIR_FINISH_PROMPT,
+      image_size: "2K", out_dir: dir, tag: "square", thinking: "medium", single_output: true }
+    match nb3_run_api_jobs(world, [job]) { Err(e) => return Err(e); Ok(_) => () }
+  }
+  let native = fs_exists(world, dest)
+  let source = if native { dest } else { api }
+  let frame = match codec::read_image(world, source) { Ok(v) => v; Err(e) => return Err(e) }
+  let paint = if native {
+    frame
+  } else {
+    let size = input.width.max(input.height)
+    let canvas = cv::resize_lanczos(frame, size, size)
+    let dx = (size - input.width) / 2
+    let dy = (size - input.height) / 2
+    canvas.crop(dx, dy, dx + input.width, dy + input.height)
+  }
+  let empty = cv::Mask::new(rear.width, rear.height)
+  let buried = masks.get("face").unwrap_or(empty).or_mask(masks.get("neck_chest").unwrap_or(empty))
+  let face = masks.get("face").unwrap_or(empty)
+  let height = match cv::largest_component_mask(face).bbox() { Some((_, f0, _, f1)) => f1 - f0; None => return Ok(()) }
+  let target = if native { cv::resize_lanczos(paint, input.width, input.height) } else { paint }
+  blend_hair_finish(rear, target, buried, masks.get("front_hair").unwrap_or(empty), x0, y0, height.to_double())
+}
+
+fn blend_hair_finish(
+  rear : codec::Image,
+  paint : codec::Image,
+  hidden : cv::Mask,
+  foreground : cv::Mask,
+  x0 : Int,
+  y0 : Int,
+  face_h : Double,
+) -> Result[Unit, String] {
+  if face_h < 1.0 || x0 < 0 || y0 < 0 || x0 + paint.width > rear.width || y0 + paint.height > rear.height {
+    return Err("invalid hair finish geometry")
+  }
+  let front = cv::edt_to_nonzero(foreground)
+  let in_mask = cv::edt(hidden)
+  let out_mask = cv::edt_to_nonzero(hidden)
+  let valid = cv::Mask::new(paint.width, paint.height)
+  for p in 0..valid.data.length() {
+    let k = p * 4
+    let diff = (paint.data[k].to_int() - 158).abs() + (paint.data[k + 1].to_int() - 171).abs() + (paint.data[k + 2].to_int() - 173).abs()
+    if paint.data[k + 3].to_int() > 220 && diff > 70 { valid.data[p] = b'\xff' }
+  }
+  let mut intersection = 0
+  let mut union = 0
+  let mut covered = 0
+  let mut expected = 0
+  for y in 0..paint.height {
+    for x in 0..paint.width {
+      let src = rear.get_a(x0 + x, y0 + y) > 175
+      let dst = valid.get(x, y)
+      if src && dst { intersection = intersection + 1 }
+      if src || dst { union = union + 1 }
+      if src && hidden.get(x0 + x, y0 + y) {
+        expected = expected + 1
+        if dst { covered = covered + 1 }
+      }
+    }
+  }
+  if union == 0 || intersection * 10 < union * 7 || expected == 0 || covered * 20 < expected * 19 {
+    return Err("misaligned hair finish or missing occluded paint")
+  }
+  let support = cv::edt(valid)
+  let border = cv::edt(cv::Mask::from_alpha_gt(rear, 214))
+  let mut changed = 0
+  for y in 0..paint.height {
+    for x in 0..paint.width {
+      let p = (y0 + y) * rear.width + x0 + x
+      let i = p * 4
+      if rear.data[i + 3].to_int() < 235 { continue }
+      let q = y * paint.width + x
+      let d = in_mask.dist[p].to_double() - out_mask.dist[p].to_double()
+      let t = nb3_clamp_d((d / face_h + 0.24) / 0.255, 0.0, 1.0)
+      let margin = nb3_clamp_d((support.dist[q].to_double().min(border.dist[p].to_double()) - 2.0) / (face_h * 0.065), 0.0, 1.0)
+      let join = nb3_clamp_d(front.dist[p].to_double() / (0.16 * face_h), 0.0, 1.0)
+      let w = t * t * (3.0 - 2.0 * t) * margin * join * join * (3.0 - 2.0 * join)
+      if w <= 0.0 { continue }
+      changed = changed + 1
+      let avg = (paint.data[q * 4].to_int() + paint.data[q * 4 + 1].to_int() + paint.data[q * 4 + 2].to_int()).to_double() / 3.0
+      for c in 0..3 {
+        let old = rear.data[i + c].to_int().to_double()
+        let new = paint.data[q * 4 + c].to_int().to_double() * 0.77 + avg * 0.21
+        rear.data[i + c] = codec::clamp_u8((old + w * (new - old)).round().to_int())
+      }
+    }
+  }
+  if changed == 0 { return Err("missing painted hair support") }
+  Ok(())
+}

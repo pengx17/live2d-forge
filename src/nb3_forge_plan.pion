@@ -1073,6 +1073,34 @@ fn nb3_mask_to_gray_img(m : cv::Mask) -> codec::Image {
   im
 }
 
+fn nb3_hair_extent(face : cv::Mask, back : cv::Mask) -> Int {
+  let clean = if back.width >= 512 { nb3_clean_semantic_mask(back, 250) } else { back }
+  let chin = match cv::largest_component_mask(face).bbox() { Some((_, _, _, y)) => y; None => 0 }
+  let tip = match clean.bbox() { Some((_, _, _, y)) => y; None => 0 }
+  if chin > tip { chin } else { tip }
+}
+
+fn nb3_hair_check(face : cv::Mask, back : cv::Mask, core : cv::Mask) -> Result[Unit, String] {
+  let main = cv::largest_component_mask(face)
+  let height = match main.bbox() { Some((_, y0, _, y1)) => y1 - y0; None => return Ok(()) }
+  if back.count() == 0 || height < 8 { return Ok(()) }
+  let limit = nb3_hair_extent(main, back) + height / 3
+  let mut covered = 0
+  let mut over = 0
+  for p in 0..main.data.length() {
+    if core.data[p] != b'\x00' {
+      if main.data[p] != b'\x00' { covered = covered + 1 }
+      if p / main.width > limit { over = over + 1 }
+    }
+  }
+  let area = main.count()
+  if covered * 4 < area * 3 || over * 5 > area {
+    return Err("back_hair_core: face coverage " + covered.to_string() + "/" + area.to_string() +
+      ", unsupported trailing pixels " + over.to_string() + ". Fill behind the face and follow the visible back hair length.")
+  }
+  Ok(())
+}
+
 fn nb3_build_skull_projection_mask(
   masks : Map[String, cv::Mask],
   orig_fg : cv::Mask,
@@ -1108,23 +1136,17 @@ fn nb3_build_skull_projection_mask(
     }
     if ty < 0 { 0 } else { ty }
   }
-  let neck_bot = match neck_m.bbox() {
-    Some((_, _, _, ny1)) => ny1
-    None => fy1 + (0.45 * face_h).round().to_int()
-  }
-  let mut bh_y1_lim = neck_bot + (48.0 * scale).round().to_int()
+  let bh_y1_lim = nb3_hair_extent(face_m, bh_m)
   let mut bh_min_x = fx0 - (0.35 * face_w).round().to_int()
   let mut bh_max_x = fx1 + (0.35 * face_w).round().to_int()
   let bh_clean = if w >= 512 { nb3_clean_semantic_mask(bh_m, 250) } else { bh_m }
   match bh_clean.bbox() {
-    Some((bx0, _, bx1, by1)) => {
-      if by1 + (56.0 * scale).round().to_int() > bh_y1_lim { bh_y1_lim = by1 + (56.0 * scale).round().to_int() }
+    Some((bx0, _, bx1, _)) => {
       if bx0 - (48.0 * scale).round().to_int() < bh_min_x { bh_min_x = bx0 - (48.0 * scale).round().to_int() }
       if bx1 + (48.0 * scale).round().to_int() > bh_max_x { bh_max_x = bx1 + (48.0 * scale).round().to_int() }
     }
     None => ()
   }
-  if bh_y1_lim > h { bh_y1_lim = h }
   if bh_min_x < 0 { bh_min_x = 0 }
   if bh_max_x > w { bh_max_x = w }
 
@@ -1138,7 +1160,7 @@ fn nb3_build_skull_projection_mask(
     } else if py >= crown_top && py < fy1 + (0.18 * face_h).round().to_int() &&
     (fh_m.data[p] != b'\x00' || acc_m.data[p] != b'\x00') {
       head_union.data[p] = b'\xFF'
-    } else if py >= fy0 && py < neck_bot && px >= fx0 - (0.25 * face_w).round().to_int() && px < fx1 + (0.25 * face_w).round().to_int() && neck_m.data[p] != b'\x00' {
+    } else if py >= fy0 && py < fy1 && px >= fx0 - (0.25 * face_w).round().to_int() && px < fx1 + (0.25 * face_w).round().to_int() && neck_m.data[p] != b'\x00' {
       head_union.data[p] = b'\xFF'
     }
     p = p + 1
@@ -1154,20 +1176,16 @@ fn nb3_build_skull_projection_mask(
   }
 
   // Row-wise horizontal span fill across the cranium, face, ears, and upper neck guarantees 100% solid skull coverage.
-  let skull_fill_bot = {
-    let v = fy1 + (0.42 * face_h).round().to_int()
-    if v < bh_y1_lim { v } else { bh_y1_lim }
-  }
   for y in crown_top..bh_y1_lim {
     let row = y * w
     let mut xl = w
     let mut xr = -1
     for x in bh_min_x..bh_max_x {
       let idx = row + x
-      let hit = if y < skull_fill_bot {
+      let hit = if y < fy1 {
         head_union.data[idx] != b'\x00'
       } else {
-        bh_m.data[idx] != b'\x00' || (neck_m.data[idx] != b'\x00' && x >= fx0 && x < fx1)
+        bh_clean.data[idx] != b'\x00'
       }
       if hit {
         if x < xl { xl = x }
@@ -1446,7 +1464,9 @@ fn nb3_compute_amodal_topology(
 
     if a == "back_hair" {
       let skull = nb3_build_skull_projection_mask(clean_m, orig_fg, scale)
+      let extent = nb3_hair_extent(face_m, ma)
       for q in 0..npix {
+        if q / w >= extent && ma.data[q] == b'\x00' { amod.data[q] = b'\x00' }
         if skull.data[q] != b'\x00' { amod.data[q] = b'\xFF' }
       }
     }
@@ -1689,7 +1709,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       ("prompt", json::Json::str(hdr +
         "WAVE-3 SOLID FULL-SKULL BACK HAIR COMPLETION: Image 2 has face/neck/headwear/accessories peeled away, and Image 3 marks the 100% SOLID Dark Blue (#0033CC) full-skull + behind-face + behind-neck target silhouette (NO face cutout hole!). " +
         "CRITICAL SOLID-SKULL RULE: back_hair_core MUST be a 100% SOLID, unbroken hand-painted back-hair sheet filling the ENTIRE cranium, behind-face, behind-ears, and behind-neck silhouette — NEVER leave a transparent face hole or V-notch! " +
-        "STRICTLY EXCLUDE front forehead bangs and any front-draping cheek locks or front side braids (those belong to Wave-2 front_hair; NEVER duplicate them into back hair!). " +
+        "Read the whole hairstyle in Image 1 before completing it. Trace each bundle to its real endpoint. If the hair is gathered into a braid or bun, paint the nape sweeping into its root with a short concealed overlap. Leave open space below it. Only paint hanging back locks if separately visible in Image 1. STRICTLY EXCLUDE front forehead bangs and any front-draping cheek locks or front side braids (those belong to Wave-2 front_hair; NEVER duplicate them into back hair!). " +
         "Match Image 1's exact hair color, painterly brushwork, and real natural hair length (do NOT invent waist-length hair if the character's hair ends at the nape/shoulders!). " +
         "Output 4 separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
         "(1) back_hair_core: 100% solid continuous full-skull back hair dome and behind-neck hair mass with ZERO face/head hole;\n" +
@@ -2173,7 +2193,7 @@ fn nb3_build_split_job(
       } else if input_mode == "wave3_back_hair" {
         let p_w3 = inp_dir + "/wave3_orig_peeled_1k.webp"
         let w3_src = inp_dir + "/wave3_orig_peeled.png"
-        if !fs_exists(world, p_w3) && fs_exists(world, w3_src) {
+        if fs_exists(world, w3_src) {
           match codec::read_image(world, w3_src) {
             Ok(im) => { let _ = nb3_write_api_input_img(world, p_w3, cv::resize_lanczos(im, 1024, 1024)) }
             Err(_) => ()
@@ -2184,7 +2204,7 @@ fn nb3_build_split_job(
         }
         let p_bh = inp_dir + "/wave3_amodal_back_hair_1k.webp"
         let bh_src = inp_dir + "/wave3_amodal_back_hair.png"
-        if !fs_exists(world, p_bh) && fs_exists(world, bh_src) {
+        if fs_exists(world, bh_src) {
           match codec::read_image(world, bh_src) {
             Ok(im) => { let _ = nb3_write_api_input_img(world, p_bh, cv::resize_lanczos(im, 1024, 1024)) }
             Err(_) => ()
@@ -2242,6 +2262,7 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   let wave1 : Array[json::Json] = []
   let wave2 : Array[json::Json] = []
   let wave3 : Array[json::Json] = []
+  let hair_checks : Array[json::Json] = []
   match plan.get("tasks") {
     Some(json::Json::Array(tasks)) => {
       let mut ti = 0
@@ -2257,6 +2278,10 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
         if run_it {
           let single = t.get_bool("single_output").unwrap_or(false)
           let out_probe = if single { sp_dir + "/" + tid + ".png" } else { sp_dir + "/" + tid + "_layer_00.png" }
+          if tid == "back_hair" && !fs_exists(world, out_root + "/overrides/back_hair_core.png") &&
+          !fs_exists(world, host::parent(out_root) + "/overrides/back_hair_core.png") {
+            hair_checks.push(t)
+          }
           if only_ids.length() == 0 && fs_exists(world, out_probe) {
             io_println(world, "[split] " + tid + " already exists, skipping.")
           } else {
@@ -2290,5 +2315,31 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  run_wave(wave3)
+  match run_wave(wave3) { Err(e) => return Err(e); Ok(_) => () }
+  for i in 0..hair_checks.length() {
+    let task = hair_checks[i]
+    let masks = nb3_parse_semantic_masks(seg)
+    let face = masks.get("face").unwrap_or(cv::Mask::new(NB3_W, NB3_H))
+    let back = masks.get("back_hair").unwrap_or(cv::Mask::new(NB3_W, NB3_H))
+    let check = fn() -> Result[Unit, String] {
+      let im = match nb3_load_rgba_2k(world, sp_dir + "/back_hair_layer_00.png") {
+        Ok(im) => im
+        Err(e) => return Err(e)
+      }
+      nb3_hair_check(face, back, cv::Mask::from_alpha_gt(im, 128))
+    }
+    match check() {
+      Ok(_) => ()
+      Err(e) => {
+        io_println(world, "[hair] " + e + " Retrying only back_hair once.")
+        let job = nb3_build_split_job(world, task, sp_dir, inp_dir, orig, clay, seg)
+        let retry = Nb3ApiJob::{ img_paths: job.img_paths, tag: job.tag, image_size: job.image_size,
+          out_dir: job.out_dir, single_output: job.single_output, thinking: job.thinking,
+          prompt: job.prompt + " The previous candidate failed: " + e }
+        match nb3_run_api_jobs(world, [retry]) { Err(err) => return Err(err); Ok(_) => () }
+        return check()
+      }
+    }
+  }
+  Ok(())
 }

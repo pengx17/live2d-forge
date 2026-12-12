@@ -1503,6 +1503,85 @@ fn clean_nb3_neck_chin_seam(
   out
 }
 
+fn hair_contact(lo : codec::Image, hi : codec::Image, reach : Double) -> Option[json::Json] {
+  let low = cv::Mask::from_alpha_gt(lo, 140)
+  let high = cv::Mask::from_alpha_gt(hi, 140)
+  let contact = low.and_mask(high)
+  let n = contact.count()
+  if n.to_double() < reach * reach * 0.10 { return None }
+  let mut same = 0
+  for p in 0..contact.data.length() {
+    if contact.data[p] == b'\x00' { continue }
+    let mut diff = 0
+    for c in 0..3 {
+      let i = p * 4 + c
+      diff = diff + (lo.data[i].to_int() - hi.data[i].to_int()).abs()
+    }
+    if diff < 36 { same = same + 1 }
+  }
+  if same * 2 < n { return None }
+  let (x0, y0, x1, y1) = match contact.bbox() { Some(b) => b; None => return None }
+  let step = if reach > 8.0 { (reach / 5.0).round().to_int() } else { 2 }
+  let margin = step * 6
+  let cols = (x1 - x0 + 2 * margin) / step + 2
+  let rows = (y1 - y0 + 2 * margin) / step + 2
+  let dist = cv::edt_to_nonzero(contact)
+  let values : Array[json::Json] = []
+  for r in 0..rows {
+    for c in 0..cols {
+      let x = x0 - margin + c * step
+      let y = y0 - margin + r * step
+      let weight = if x < 0 || y < 0 || x >= lo.width || y >= lo.height { 0.0 } else {
+        let t = clamp_d(dist.dist[y * lo.width + x].to_double() / reach, 0.0, 1.0)
+        1.0 - t * t * (3.0 - 2.0 * t)
+      }
+      values.push(json::Json::int((weight * 255.0).round().to_int64()))
+    }
+  }
+  Some(json::Json::obj([
+    ("x", json::Json::int((x0 - margin).to_int64())),
+    ("y", json::Json::int((y0 - margin).to_int64())),
+    ("step", json::Json::int(step.to_int64())),
+    ("w", json::Json::int(cols.to_int64())),
+    ("h", json::Json::int(rows.to_int64())),
+    ("weights", json::Json::arr(values)),
+  ]))
+}
+
+fn exposed_hair(lower : codec::Image, upper : codec::Image, reach : Double) -> codec::Image {
+  let n = lower.width * lower.height
+  let visible = cv::Mask::new(lower.width, lower.height)
+  for p in 0..n {
+    let a = p * 4 + 3
+    if lower.data[a].to_int() - upper.data[a].to_int() > 80 { visible.data[p] = b'\x01' }
+  }
+  let cc = cv::connected_components(visible)
+  let keep = FixedArray::make(cc.comps.length() + 1, false)
+  for i in 0..cc.comps.length() {
+    let c = cc.comps[i]
+    if c.area.to_double() > 0.06 * reach * reach { keep[c.label] = true }
+  }
+  for p in 0..n {
+    if !keep[cc.labels[p]] { visible.data[p] = b'\x00' }
+  }
+  let distance = cv::edt_to_nonzero(visible)
+  let interior = cv::edt(cv::Mask::from_alpha_gt(lower, 145).or_mask(cv::Mask::from_alpha_gt(upper, 145)))
+  let out = lower.clone()
+  for p in 0..n {
+    let a = p * 4 + 3
+    if lower.data[a].to_int() > 0 {
+      let d = distance.dist[p].to_double()
+      let r = clamp_d(interior.dist[p].to_double() * 0.88, 1.0, reach)
+      let fade = clamp_d((r - d + 0.5) / (0.45 * r + 0.5), 0.0, 1.0)
+      let coverage = clamp_d((lower.data[a].to_int() - upper.data[a].to_int()).to_double() / (256 - upper.data[a].to_int()).to_double(), 0.0, 1.0)
+      let under = fade * lower.data[a].to_int().to_double()
+      let edge = if d <= 2.0 { coverage * 255.0 } else { 0.0 }
+      out.data[a] = codec::clamp_u8((if edge > under { edge } else { under }).round().to_int())
+    }
+  }
+  out
+}
+
 fn prune_tiny_hair_islands(im : codec::Image, min_area : Int) -> codec::Image {
   let m = cv::Mask::from_alpha_gt(im, 16)
   let cc = cv::connected_components(m)
@@ -1651,6 +1730,7 @@ fn make_nb3_clump_spec(
   y1_f : Int,
   face_h : Double,
   gather_side : String,
+  contact : Option[json::Json],
 ) -> (Option[json::Json], Int, Bool) {
   let m = cv::Mask::from_alpha_gt(im, 20)
   let (bx0, by0, bx1_ex, by1_ex) = match m.bbox() {
@@ -1696,6 +1776,7 @@ fn make_nb3_clump_spec(
     ("field", json::Json::bool(true)),
     ("strands", json::Json::arr(strands_j)),
   ]
+  match contact { Some(weights) => fields.push(("contact", weights)); None => () }
   if is_back && gather_side != "" {
     let gx = round1(hx + (if gather_side == "left" { -0.46 * r0 } else { 0.46 * r0 }))
     let gy = round1(y1_f.to_double() + 0.42 * face_h)
@@ -2410,7 +2491,35 @@ pub fn build_k2d_nb3_inner(
   }
   let front_emit_img = if has_mid_hair { codec::Image::new(w, h) } else { front_full }
   let mid_hair = codec::Image::new(w, h)
-  if has_mid_hair {
+  let crown = get_up_or("hair_crown")
+  let drape = codec::Image::new(w, h)
+  let short = codec::Image::new(w, h)
+  for i in 0..front_names.length() {
+    let nm = front_names[i]
+    let im = get_up_or(nm)
+    let bounds = cv::Mask::from_alpha_gt(im, 64).bbox()
+    let long = match bounds {
+      Some((_, _, _, bottom)) => bottom.to_double() > y1_f.to_double() + 0.12 * face_h
+      None => false
+    }
+    if long && ascii_lower(nm).starts_with("side_hair") {
+      codec::alpha_over_in_place(drape, im)
+    } else {
+      codec::alpha_over_in_place(short, im)
+    }
+  }
+  let mut short_n = 0
+  let mut covered = 0
+  for p in 0..n_px_bh {
+    if short.data[p * 4 + 3].to_int() > 80 {
+      short_n = short_n + 1
+      if crown.data[p * 4 + 3].to_int() > 80 { covered = covered + 1 }
+    }
+  }
+  let nested = has_mid_hair && core_skull_cov > 0.90 && short_n > 0 &&
+  cv::Mask::from_alpha_gt(drape, 80).count() > 0 && covered * 100 > 97 * short_n
+  io_println(world, "hair overlap " + covered.to_string() + "/" + short_n.to_string() + " nested=" + nested.to_string())
+  if has_mid_hair && !nested {
     let face_up_m = cv::Mask::from_alpha_gt(face_up, 100)
     let in_face_core = cv::erode_ellipse(face_up_m, 19, 19)
     let front_opaque = cv::Mask::from_alpha_gt(front_full, 180)
@@ -2541,6 +2650,44 @@ pub fn build_k2d_nb3_inner(
     }
   }
 
+  let (back_core_src, mid_hair, front_emit_img) = if nested {
+    let mid = exposed_hair(drape, crown, 0.16 * face_h)
+    let cap = crown.clone()
+    codec::alpha_over_in_place(cap, mid)
+    let rear = exposed_hair(back_core_src, cap, 0.18 * face_h)
+    if gather_side != "" {
+      let d_mid = cv::edt(cv::Mask::from_alpha_gt(mid, 170))
+      let d_rear = cv::edt(cv::Mask::from_alpha_gt(back_core_src, 170))
+      let overlap = mid.width * mid.height
+      let mut matches = 0
+      let mut total = 0
+      for p in 0..overlap {
+        if d_mid.dist[p] > 0.0f && d_rear.dist[p] > 0.0f {
+          total = total + 1
+          let mut error = 0
+          for c in 0..3 {
+            let i = p * 4 + c
+            error = error + (mid.data[i].to_int() - back_core_src.data[i].to_int()).abs()
+          }
+          if error < 36 { matches = matches + 1 }
+        }
+      }
+      if matches * 4 > total * 3 {
+        for p in 0..overlap {
+          let edge = 1.0 - clamp_d(d_mid.dist[p].to_double() / (0.11 * face_h), 0.0, 1.0)
+          let inner = clamp_d(d_rear.dist[p].to_double() / (0.06 * face_h), 0.0, 1.0)
+          let t = edge * inner
+          if t > 0.0 && mid.data[p * 4 + 3].to_int() > 0 {
+            for c in 0..3 {
+              let i = p * 4 + c
+              mid.data[i] = codec::clamp_u8(((1.0 - t) * mid.data[i].to_int().to_double() + t * back_core_src.data[i].to_int().to_double()).round().to_int())
+            }
+          }
+        }
+      }
+    }
+    (rear, mid, crown)
+  } else { (back_core_src, mid_hair, front_emit_img) }
   let mut total_back_strands = 0
   let mut any_twintail = false
   let back_under = back_core_src.clone()
@@ -2562,7 +2709,7 @@ pub fn build_k2d_nb3_inner(
   let _ = emit_layer(world, st, "後頭部", "後ろ髪", back_under, 1.0, false, 0, false)
   if cv::Mask::from_alpha_gt(back_core_src, 16).count() >= 200 {
     let _ = emit_layer(world, st, "後ろ髪", "後ろ髪", back_core_src, 1.0, false, 0, false)
-    let (spec_opt, n_st, is_tt) = make_nb3_clump_spec(world, "後ろ髪", back_core_src, "back", "clumpBack", 6, hx, r0, true, clip_anchors, y1_f, face_h, gather_side)
+    let (spec_opt, n_st, is_tt) = make_nb3_clump_spec(world, "後ろ髪", back_core_src, "back", "clumpBack", 6, hx, r0, true, clip_anchors, y1_f, face_h, gather_side, if nested { hair_contact(back_core_src, mid_hair, 0.28 * face_h) } else { None })
     if is_tt { any_twintail = true }
     match spec_opt {
       Some(sj) => {
@@ -3132,7 +3279,7 @@ pub fn build_k2d_nb3_inner(
   let mut total_mid_strands = 0
   if has_mid_hair && cv::Mask::from_alpha_gt(mid_hair, 16).count() >= 150 {
     let _ = emit_layer(world, st, "中髪", "頭/中髪", mid_hair, 1.0, false, 0, false)
-    let (mspec_opt, m_st, _) = make_nb3_clump_spec(world, "中髪", mid_hair, "side", "midHair", 6, hx, r0, false, [], y1_f, face_h, "")
+    let (mspec_opt, m_st, _) = make_nb3_clump_spec(world, "中髪", mid_hair, "side", "midHair", 6, hx, r0, false, [], y1_f, face_h, "", if nested { hair_contact(mid_hair, front_emit_img, 0.24 * face_h) } else { None })
     match mspec_opt {
       Some(sj) => {
         hair_clumps_entries.push(("中髪", sj))
@@ -3361,7 +3508,7 @@ pub fn build_k2d_nb3_inner(
     if cv::Mask::from_alpha_gt(front_emit_img, 16).count() >= 150 {
       let _ = emit_layer(world, st, "前髪", "頭/前髪", front_emit_img, 1.0, false, 0, false)
       let max_front_st = if has_mid_hair { 6 } else if front_names.length() >= 3 { 8 } else { 7 }
-      let (spec_opt, n_st, _) = make_nb3_clump_spec(world, "前髪", front_emit_img, "bangs", "clumpFront", max_front_st, hx, r0, false, [], y1_f, face_h, "")
+      let (spec_opt, n_st, _) = make_nb3_clump_spec(world, "前髪", front_emit_img, "bangs", "clumpFront", max_front_st, hx, r0, false, [], y1_f, face_h, "", None)
       match spec_opt {
         Some(sj) => {
           hair_clumps_entries.push(("前髪", sj))

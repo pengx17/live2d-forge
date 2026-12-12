@@ -18,7 +18,7 @@ test "missing paint follows its edge without contaminating occluded surfaces" {
     Nb3LayerItem::{ name: "front", img: front, visible: true, allow_anchor: true },
     Nb3LayerItem::{ name: "alternate", img: hidden, visible: false, allow_anchor: false },
   ]
-  let extra = match nb3_restore_visible_pixels(orig, comp, layers, ["back_hair", "front_hair", "face"]) {
+  let extra = match nb3_restore_visible_pixels(orig, comp, layers, ["back_hair", "front_hair", "face"], Map::new()) {
     Some(layer) => layer.img
     None => panic("missing isolated foreground")
   }
@@ -314,4 +314,64 @@ test "front braid corridor matches a clipped neighborhood maximum" {
       debug_assert(c[x] == expected, "braid discontinuity")
     }
   }
+}
+
+test "the nape follows hair, not the exposed chest, on both short and long styles" {
+  let face = cv::Mask::new(256, 256)
+  let rear = cv::Mask::new(256, 256)
+  let neck = cv::Mask::new(256, 256)
+  let fg = cv::Mask::new(256, 256)
+  fill_rect_mask(fg, 20, 10, 232, 255)
+  fill_rect_mask(face, 86, 40, 160, 120)
+  fill_rect_mask(neck, 96, 120, 146, 220)
+  fill_rect_mask(rear, 54, 30, 86, 142)
+  fill_rect_mask(rear, 160, 30, 194, 142)
+  let masks : Map[String, cv::Mask] = Map::new()
+  masks.set("face", face)
+  masks.set("back_hair", rear)
+  masks.set("neck_chest", neck)
+  let depth = FixedArray::make(256 * 256, b'\x80')
+  let topo = nb3_compute_amodal_topology(masks, depth, fg)
+  let guide = topo.amodal_masks.get("back_hair").unwrap_or(fg)
+  debug_assert(guide.get(120, 130) && !guide.get(120, 195), "chest included")
+  match nb3_hair_check(face, rear, rear) { Ok(_) => panic("empty skull accepted"); Err(_) => () }
+  let solid = guide.clone()
+  fill_rect_mask(solid, 54, 30, 194, 235)
+  match nb3_hair_check(face, rear, solid) { Ok(_) => panic("false length accepted"); Err(_) => () }
+  fill_rect_mask(rear, 160, 30, 194, 235)
+  match nb3_hair_check(face, rear, solid) { Ok(_) => (); Err(_) => panic("real length rejected") }
+  let long_guide = nb3_build_skull_projection_mask(masks, fg, 0.125)
+  debug_assert(long_guide.get(172, 225), "visible tail lost")
+}
+
+test "repainting hidden hair keeps wisps, silhouette and foreground joins, and rejects a missing center" {
+  let rear = codec::Image::new(80, 60)
+  let hidden = cv::Mask::new(80, 60)
+  let front = cv::Mask::new(80, 60)
+  fill_rect_mask(hidden, 22, 14, 59, 46)
+  fill_rect_mask(front, 12, 20, 23, 42)
+  let paint = codec::Image::new(80, 60)
+  for y in 4..56 {
+    for x in 6..74 {
+      rear.set_rgba(x, y, 12, 8, 24, 255)
+      paint.set_rgba(x, y, 72, 40, 87, 255)
+    }
+  }
+  rear.set_rgba(5, 26, 30, 21, 36, 112)
+  let bad = paint.clone()
+  for y in 20..40 { for x in 30..50 { bad.set_rgba(x, y, 158, 171, 173, 255) } }
+  match blend_hair_finish(rear, bad, hidden, front, 0, 0, 40.0) {
+    Ok(_) => panic("missing center accepted")
+    Err(_) => ()
+  }
+  debug_assert(rear.get_r(40, 30) == 12, "invalid input changed the core")
+  match blend_hair_finish(rear, paint, hidden, front, 0, 0, 40.0) {
+    Err(e) => panic(e)
+    Ok(_) => ()
+  }
+  debug_assert(rear.get_a(5, 26) == 112 && rear.get_r(5, 26) == 30, "lost fine wisp")
+  debug_assert(rear.get_r(21, 30) == 12 && rear.get_r(40, 30) > 50, "join or center")
+  debug_assert(rear.get_a(40, 30) == 255 && rear.get_a(0, 0) == 0, "changed silhouette")
+  let square = hair_square(paint)
+  debug_assert(square.height == 80 && square.get_r(20, 14) == 72 && square.get_r(20, 9) == 158, "letterbox")
 }
