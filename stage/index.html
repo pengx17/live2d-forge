@@ -309,7 +309,7 @@ let blinkPhase = -1, blinkClock = 2.6, blinkPendingDouble = false;
 let lastTapSide = 1;
 let drag = null, pinch = null;
 let faceTrack = null;
-let gyroBaseX = null, gyroBaseY = null, gyroLastT = 0;
+let gyroLastT = 0;
 
 const gHold = { pat: 0, tap: 0, nod: 0, tilt: 0 };
 const gW = { pat: 0, tap: 0, nod: 0, tilt: 0 };
@@ -1101,7 +1101,6 @@ async function loadCharacter(entry) {
     if (mySeq !== loadSeq) { nextPlayer.dispose(); return; }
 
     baseUserZoom = entry.zoom ?? 1.10;
-    gyroBaseX = null; gyroBaseY = null;
     nextPlayer.view.zoom = baseUserZoom;
     nextPlayer.view.x = 0;
     nextPlayer.view.y = entry.offsetY ?? 18;
@@ -1737,7 +1736,6 @@ function clampStageView(vx, vy) {
 }
 function resetStageView(msg = null) {
   if (!player) return;
-  gyroBaseX = null; gyroBaseY = null;
   const cur = manifest.find(m => m.id === currentId);
   baseUserZoom = cur?.zoom ?? 1.10;
   player.view.zoom = baseUserZoom; player.view.x = 0; player.view.y = cur?.offsetY ?? 18;
@@ -1982,7 +1980,7 @@ let gyroNx = 0, gyroNy = 0;
 function applyGyroGaze(nx, ny, degVx = 0, degVy = 0) {
   gyroNx = nx; gyroNy = ny;
   if (gyroBtn && gyroBtn.textContent !== stT("跟随手机", "Following")) syncGyroBtn();
-  if (touchGazeClock > 0 || drag || pinch) { gyroBaseX = null; return; }
+  if (touchGazeClock > 0 || drag || pinch) return;
   pointerActive = true;
   targetNx = nx;
   targetNy = ny;
@@ -1995,14 +1993,10 @@ function applyGyroGaze(nx, ny, degVx = 0, degVy = 0) {
   const now = performance.now();
   const dt = gyroLastT ? Math.max(0.004, Math.min(0.08, (now - gyroLastT) / 1000)) : 1 / 60;
   gyroLastT = now;
-  if (gyroBaseX === null) { gyroBaseX = player.view.x; gyroBaseY = player.view.y; }
-  // Swing the stage with the handset so a shake carries into the hair and the body's lean, not just the eyes.
-  const prevX = player.view.x, prevY = player.view.y;
-  const c = clampStageView(gyroBaseX + nx * 62, gyroBaseY - ny * 26);
-  player.view.x = c.x; player.view.y = c.y;
-  const dx = player.view.x - prevX, dy = player.view.y - prevY;
-  if (player.applyDrag && (Math.abs(dx) > 0.02 || Math.abs(dy) > 0.02 || Math.abs(degVx) > 12)) {
-    player.applyDrag(dx + degVx * 0.12, dy + degVy * 0.05, dt);
+  // She stays the centre of the frame: the room moves around her through the backdrop's parallax,
+  // and the handset's angular rate goes straight into the physics so a shake travels through the hair.
+  if (player.applyDrag && (Math.abs(degVx) > 6 || Math.abs(degVy) > 6)) {
+    player.applyDrag(degVx * 0.14, degVy * 0.06, dt);
   }
 }
 function syncGyroBtn() {
@@ -2049,7 +2043,6 @@ async function toggleGyro() {
   ensureGyro();
   if (gyroGaze.isRunning()) {
     gyroGaze.stop();
-    gyroBaseX = null; gyroBaseY = null;
     pointerActive = false; targetNx = 0; targetNy = 0;
     setGyroWanted(false);
     syncGyroBtn();
