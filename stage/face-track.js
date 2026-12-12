@@ -5,6 +5,9 @@ const BASE = new URL("./mediapipe/", import.meta.url).href;
 
 function readFrame(res) {
   if (!res || !res.faceLandmarks || !res.faceLandmarks.length || !res.facialTransformationMatrixes?.length) return null;
+  // Nose tip, in raw camera coordinates; the preview is mirrored, so the caller flips x to get where
+  // the viewer actually is relative to the screen.
+  const nose = res.faceLandmarks[0][1] || { x: 0.5, y: 0.5 };
   // Column-major 4x4; rows of the rotation part.
   const m = res.facialTransformationMatrixes[0].data;
   const r00 = m[0], r10 = m[1], r20 = m[2], r21 = m[6], r22 = m[10];
@@ -17,6 +20,7 @@ function readFrame(res) {
   const g = (k) => bs[k] || 0;
   return {
     yaw, pitch, roll,
+    cx: nose.x, cy: nose.y,
     // MediaPipe's "Left" is the user's own left eye.
     blinkUserL: g("eyeBlinkLeft"), blinkUserR: g("eyeBlinkRight"),
     jaw: g("jawOpen"),

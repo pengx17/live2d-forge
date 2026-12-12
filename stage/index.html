@@ -111,6 +111,7 @@
         <div class="more-ctl">
           <button class="btn btn-live btn-dot" id="btn-live-toggle" aria-expanded="false" title="打开 Live 实时语音对话面板">语音对话</button>
           <button class="btn btn-dot" id="btn-face" title="用摄像头跟随你的头部、眨眼和张嘴（视频仅在本机处理）">面部捕捉</button>
+          <button class="btn btn-dot" id="btn-gyro" hidden title="手机倾斜时角色跟着看向你，像隔着一扇窗">陀螺仪</button>
         </div>
       </div>
       <div class="more-row">
@@ -175,6 +176,7 @@ import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.50";
 import { CHAR_PERSONAS } from "./modules/char_personas.js?v=10.0.50";
 import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.40";
 import { mountRelightStudio } from "./modules/relight_studio.js?v=10.1.0";
+import { createGyroGaze, gyroSupported } from "./modules/gyro_gaze.js?v=10.1.0";
 
 const damp = (cur, tgt, rate, dt) => cur + (tgt - cur) * (1 - Math.exp(-rate * Math.max(0, dt)));
 const smoothstep01 = (x) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
@@ -399,6 +401,8 @@ function applyStageLang(lang, persist = false) {
   setTxt("btn-live-toggle", "语音对话", "Voice Chat");
   setTitle("btn-live-toggle", "打开 Live 实时语音对话面板", "Open the live voice chat panel");
   setTxt("btn-face", "面部捕捉", "Face Capture");
+  setTxt("btn-gyro", gyroGaze && gyroGaze.isRunning() ? "跟随手机" : "陀螺仪", gyroGaze && gyroGaze.isRunning() ? "Following" : "Gyro");
+  setTitle("btn-gyro", "手机倾斜时角色跟着看向你，像隔着一扇窗", "Tilt the phone and she keeps looking at you, as if through a window");
   setTitle("btn-face", "用摄像头跟随你的头部、眨眼和张嘴（视频仅在本机处理）", "Follow your head, blinks & mouth with webcam (processed locally)");
   const mOpen = document.getElementById("more-drawer")?.classList.contains("open");
   setTxt("btn-more-toggle", mOpen ? "收起" : "更多", mOpen ? "Less" : "More");
@@ -1932,16 +1936,69 @@ function onFaceFrame(f) {
     const rate = k.startsWith("eye") ? 0.75 : (k === "mouth" ? 0.6 : 0.45);
     st[k] = st.seen ? st[k] + (v - st[k]) * rate : v;
   }
+  // Follow where the viewer actually is, so her eyes stay on them while her head mirrors their turns.
+  if (typeof f.cx === "number" && !drag && !pinch && touchGazeClock <= 0) {
+    const vx = Math.max(-1, Math.min(1, (0.5 - f.cx) * 3.0));
+    const vy = Math.max(-1, Math.min(1, (0.46 - f.cy) * 2.6));
+    st.lookNx = st.seen ? st.lookNx + (vx - st.lookNx) * 0.35 : vx;
+    st.lookNy = st.seen ? st.lookNy + (vy - st.lookNy) * 0.35 : vy;
+    pointerActive = true;
+    targetNx = st.lookNx;
+    targetNy = st.lookNy;
+  }
   st.seen = true; facePipSt.textContent = stT("面捕中 · 点画面重校准", "Tracking · Tap to recalibrate");
 }
 async function toggleFaceTrack() {
   if (faceStop) { faceStop(); faceStop = null; faceTrack = null; facePip.classList.remove("on"); faceBtn.classList.remove("active"); return; }
-  faceTrack = { seen: false, missing: 0, calib: 0, neutral: { yaw: 0, pitch: 0, roll: 0, brow: 0 } };
+  faceTrack = { seen: false, missing: 0, calib: 0, lookNx: 0, lookNy: 0, neutral: { yaw: 0, pitch: 0, roll: 0, brow: 0 } };
   facePip.classList.add("on"); faceBtn.classList.add("active"); facePipSt.textContent = stT("面捕启动中…", "Starting face tracking…");
   try { faceStop = await (await import("./face-track.js?v=1")).startFaceTrack(facePip.querySelector("video"), onFaceFrame); }
   catch (_) { facePipSt.textContent = stT("无法打开摄像头", "Camera unavailable"); faceTrack = null; faceBtn.classList.remove("active"); setTimeout(() => facePip.classList.remove("on"), 2500); }
 }
 if (faceBtn) faceBtn.onclick = toggleFaceTrack;
+
+// Phone tilt steers the gaze and the light, so she keeps facing whoever is holding the handset.
+const gyroBtn = document.getElementById("btn-gyro");
+let gyroGaze = null;
+let gyroNx = 0, gyroNy = 0;
+function applyGyroGaze(nx, ny) {
+  gyroNx = nx; gyroNy = ny;
+  if (touchGazeClock > 0 || drag || pinch) return;
+  pointerActive = true;
+  targetNx = nx;
+  targetNy = ny;
+  if (relightStudio && relightStudio.setPointerUV) {
+    relightStudio.setPointerUV(0.5 + nx * 0.34, 0.42 - ny * 0.24, false);
+  }
+}
+function syncGyroBtn() {
+  if (!gyroBtn) return;
+  const on = Boolean(gyroGaze && gyroGaze.isRunning());
+  gyroBtn.classList.toggle("active", on);
+  gyroBtn.textContent = stT(on ? "跟随手机" : "陀螺仪", on ? "Following" : "Gyro");
+}
+async function toggleGyro() {
+  if (!gyroGaze) {
+    gyroGaze = createGyroGaze({
+      onGaze: applyGyroGaze,
+      onLost: () => { setStatus(stT("没读到陀螺仪数据", "No gyroscope readings")); },
+    });
+  }
+  if (gyroGaze.isRunning()) {
+    gyroGaze.stop();
+    pointerActive = false; targetNx = 0; targetNy = 0;
+    syncGyroBtn();
+    return;
+  }
+  const ok = await gyroGaze.start();
+  syncGyroBtn();
+  if (!ok) setStatus(stT("陀螺仪未获授权", "Motion access was declined"));
+  else setStatus(stT("举着手机转一转，她会跟着看你", "Tilt the phone and she follows you"));
+}
+if (gyroBtn && gyroSupported() && IS_MOBILE) {
+  gyroBtn.hidden = false;
+  gyroBtn.onclick = toggleGyro;
+}
 facePip.onclick = () => { if (faceTrack) { faceTrack.calib = 0; faceTrack.neutral = { yaw: 0, pitch: 0, roll: 0, brow: 0 }; } };
 
 const moreDrawer = document.getElementById("more-drawer"), moreBtn = document.getElementById("btn-more-toggle");
