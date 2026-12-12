@@ -615,7 +615,7 @@ fn sampleEnvIBL(R: vec3f, rough: f32, bgMode: f32, L_key: vec3f, keyCol: vec3f, 
   let pSoft = mix(2.0, 14.0, sharp);
   let up = clamp(rDir.y * 0.5 + 0.5, 0.0, 1.0);
   var dome = vec3f(0.0);
-  if (bgMode > 0.5 && bgMode < 1.5) {
+  if (bgMode < 1.5) {
     let skyCol = vec3f(0.58, 0.68, 0.82);
     let gndCol = vec3f(0.28, 0.19, 0.12);
     let wallCol = vec3f(0.14, 0.19, 0.18);
@@ -946,7 +946,7 @@ fn computePost(uv: vec2f) -> PostResult {
   let toLightUV = rayOrigin - uv;
   let lightDirUV = toLightUV / max(0.001, length(toLightUV));
 
-  if (bgMode > 0.5 && bgMode < 1.5) {
+  if (bgMode < 1.5) {
     let rawBg = textureSampleLevel(uBgTex, rSampler, bgUV, 0.0).rgb;
     bgRgb = pow(clamp(rawBg, vec3f(0.0), vec3f(1.0)), vec3f(1.12)) * r.matCfg.w * vig;
   } else if (bgMode >= 1.5 && bgMode < 2.5) {
@@ -972,7 +972,7 @@ fn computePost(uv: vec2f) -> PostResult {
   var volWrap = 0.0;
   if (rayStr > 0.005 || rayShad > 0.005) {
     let perp = vec2f(-lightDirUV.y / max(0.5, aspect), lightDirUV.x);
-    if (bgMode > 0.5 && bgMode < 1.5) {
+    if (bgMode < 1.5) {
       let stepLen = 0.0115;
       var scatter = 0.0;
       var od = 0.0;
@@ -1881,9 +1881,56 @@ fn fs_kawase_up(in: VOut) -> @location(0) vec4f {
   return vec4f(sum / 12.0 + addTap * b.texel.w, 1.0);
 }
 
+fn fxaaLuma(c: vec4f) -> f32 {
+  return dot(c.rgb, vec3f(0.299, 0.587, 0.114)) + c.a * 0.25;
+}
+
+fn sampleFxaaBase(uv: vec2f, inv: vec2f) -> vec4f {
+  let cM = textureSampleLevel(uSrc, bSampler, uv, 0.0);
+  let cN = textureSampleLevel(uSrc, bSampler, clamp(uv + vec2f(0.0, -inv.y), vec2f(0.0), vec2f(1.0)), 0.0);
+  let cS = textureSampleLevel(uSrc, bSampler, clamp(uv + vec2f(0.0, inv.y), vec2f(0.0), vec2f(1.0)), 0.0);
+  let cW = textureSampleLevel(uSrc, bSampler, clamp(uv + vec2f(-inv.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+  let cE = textureSampleLevel(uSrc, bSampler, clamp(uv + vec2f(inv.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+  let lM = fxaaLuma(cM);
+  let lN = fxaaLuma(cN);
+  let lS = fxaaLuma(cS);
+  let lW = fxaaLuma(cW);
+  let lE = fxaaLuma(cE);
+  let lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+  let lMax = max(lM, max(max(lN, lS), max(lW, lE)));
+  let lRange = lMax - lMin;
+  if (lRange < max(0.045, lMax * 0.125)) {
+    return cM;
+  }
+  let cNW = textureSampleLevel(uSrc, bSampler, clamp(uv + vec2f(-inv.x, -inv.y), vec2f(0.0), vec2f(1.0)), 0.0);
+  let cNE = textureSampleLevel(uSrc, bSampler, clamp(uv + vec2f(inv.x, -inv.y), vec2f(0.0), vec2f(1.0)), 0.0);
+  let cSW = textureSampleLevel(uSrc, bSampler, clamp(uv + vec2f(-inv.x, inv.y), vec2f(0.0), vec2f(1.0)), 0.0);
+  let cSE = textureSampleLevel(uSrc, bSampler, clamp(uv + vec2f(inv.x, inv.y), vec2f(0.0), vec2f(1.0)), 0.0);
+  let lNW = fxaaLuma(cNW);
+  let lNE = fxaaLuma(cNE);
+  let lSW = fxaaLuma(cSW);
+  let lSE = fxaaLuma(cSE);
+  let lNS = lN + lS;
+  let lWE = lW + lE;
+  let edgeH = abs(-2.0 * lW + lNW + lSW) + abs(-2.0 * lM + lNS) * 2.0 + abs(-2.0 * lE + lNE + lSE);
+  let edgeV = abs(-2.0 * lN + lNW + lNE) + abs(-2.0 * lM + lWE) * 2.0 + abs(-2.0 * lS + lSW + lSE);
+  let isHorz = edgeH >= edgeV;
+  let l1 = select(lW, lN, isHorz);
+  let l2 = select(lE, lS, isHorz);
+  let g1 = abs(l1 - lM);
+  let g2 = abs(l2 - lM);
+  let stepSign = select(1.0, -1.0, g1 >= g2);
+  let stepDir = select(vec2f(inv.x, 0.0), vec2f(0.0, inv.y), isHorz) * stepSign;
+  let subAvg = (lNS + lWE) * 0.25;
+  let subFactor = smoothstep(0.0, 1.0, clamp(abs(subAvg - lM) / max(lRange, 0.001), 0.0, 1.0));
+  let blend = subFactor * subFactor * 0.55;
+  let cShift = textureSampleLevel(uSrc, bSampler, clamp(uv + stepDir * blend, vec2f(0.0), vec2f(1.0)), 0.0);
+  return mix(cM, cShift, 0.85);
+}
+
 @fragment
 fn fs_composite(in: VOut) -> @location(0) vec4f {
-  let base = textureSampleLevel(uSrc, bSampler, in.uv, 0.0);
+  let base = sampleFxaaBase(in.uv, b.texel.xy);
   var bloom = textureSampleLevel(uAdd, bSampler, in.uv, 0.0).rgb * (b.texel.w * 0.82);
   if (b.texel.w > 0.01) {
     let zStar = sqrt(clamp(b.extra.x, 0.65, 3.6));
@@ -2201,6 +2248,8 @@ export async function createWebGPURenderer(canvas) {
     { arrayStride: 8, attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x2' }] },
   ];
 
+  const MSAA_SAMPLES = 4;
+
   const makePipeline = (format, blend, writeMask = GPUColorWrite.ALL) =>
     device.createRenderPipeline({
       layout: pipelineLayout,
@@ -2211,6 +2260,7 @@ export async function createWebGPURenderer(canvas) {
         targets: [{ format, blend, writeMask }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
+      multisample: { count: MSAA_SAMPLES },
     });
 
   const premulBlend = {
@@ -2272,6 +2322,7 @@ export async function createWebGPURenderer(canvas) {
       ],
     },
     primitive: { topology: 'triangle-list', cullMode: 'none' },
+    multisample: { count: MSAA_SAMPLES },
   });
 
   const relightLayout = device.createBindGroupLayout({
@@ -2527,14 +2578,15 @@ export async function createWebGPURenderer(canvas) {
   });
 
   let rtW = 2, rtH = 2;
-  let maskTex = null, maskView = null, maskBG0 = null;
-  let layerTex = null, layerView = null, layerTexBind = null;
-  let sceneColorTex = null, sceneColorView = null;
-  let gbufNormTex = null, gbufNormView = null;
-  let gbufDepthTex = null, gbufDepthView = null;
-  let gbufMatTex = null, gbufMatView = null;
-  let gbufAuxTex = null, gbufAuxView = null;
-  let gbufFxTex = null, gbufFxView = null;
+  let swapMsaaTex = null, swapMsaaView = null;
+  let maskTex = null, maskView = null, maskMsaaTex = null, maskMsaaView = null, maskBG0 = null;
+  let layerTex = null, layerView = null, layerMsaaTex = null, layerMsaaView = null, layerTexBind = null;
+  let sceneColorTex = null, sceneColorView = null, sceneColorMsaaTex = null, sceneColorMsaaView = null;
+  let gbufNormTex = null, gbufNormView = null, gbufNormMsaaTex = null, gbufNormMsaaView = null;
+  let gbufDepthTex = null, gbufDepthView = null, gbufDepthMsaaTex = null, gbufDepthMsaaView = null;
+  let gbufMatTex = null, gbufMatView = null, gbufMatMsaaTex = null, gbufMatMsaaView = null;
+  let gbufAuxTex = null, gbufAuxView = null, gbufAuxMsaaTex = null, gbufAuxMsaaView = null;
+  let gbufFxTex = null, gbufFxView = null, gbufFxMsaaTex = null, gbufFxMsaaView = null;
   let hdrBaseTex = null, hdrBaseView = null;
   let bloomSeedTex = null, bloomSeedView = null;
   let bloomDown1Tex = null, bloomDown1View = null;
@@ -2610,13 +2662,22 @@ export async function createWebGPURenderer(canvas) {
 
   function destroyRelightTargets() {
     const arr = [
-      sceneColorTex, gbufNormTex, gbufDepthTex, gbufMatTex, gbufAuxTex, gbufFxTex,
+      sceneColorTex, sceneColorMsaaTex,
+      gbufNormTex, gbufNormMsaaTex,
+      gbufDepthTex, gbufDepthMsaaTex,
+      gbufMatTex, gbufMatMsaaTex,
+      gbufAuxTex, gbufAuxMsaaTex,
+      gbufFxTex, gbufFxMsaaTex,
       hdrBaseTex, bloomSeedTex, bloomDown1Tex, bloomDown2Tex, bloomDown3Tex, bloomUp2Tex, bloomUp1Tex,
     ];
     for (const t of arr) { if (t) { try { t.destroy(); } catch (_) {} } }
-    sceneColorTex = gbufNormTex = gbufDepthTex = gbufMatTex = gbufAuxTex = gbufFxTex = null;
+    sceneColorTex = sceneColorMsaaTex = null;
+    gbufNormTex = gbufNormMsaaTex = gbufDepthTex = gbufDepthMsaaTex = null;
+    gbufMatTex = gbufMatMsaaTex = gbufAuxTex = gbufAuxMsaaTex = gbufFxTex = gbufFxMsaaTex = null;
     hdrBaseTex = bloomSeedTex = bloomDown1Tex = bloomDown2Tex = bloomDown3Tex = bloomUp2Tex = bloomUp1Tex = null;
-    sceneColorView = gbufNormView = gbufDepthView = gbufMatView = gbufAuxView = gbufFxView = null;
+    sceneColorView = sceneColorMsaaView = null;
+    gbufNormView = gbufNormMsaaView = gbufDepthView = gbufDepthMsaaView = null;
+    gbufMatView = gbufMatMsaaView = gbufAuxView = gbufAuxMsaaView = gbufFxView = gbufFxMsaaView = null;
     hdrBaseView = bloomSeedView = bloomDown1View = bloomDown2View = bloomDown3View = bloomUp2View = bloomUp1View = null;
     bloomBGs = null;
   }
@@ -2625,18 +2686,31 @@ export async function createWebGPURenderer(canvas) {
     if (sceneColorTex && sceneColorTex.width === rtW && sceneColorTex.height === rtH) return;
     destroyRelightTargets();
     const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+    const msaaUsage = GPUTextureUsage.RENDER_ATTACHMENT;
     sceneColorTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
     sceneColorView = sceneColorTex.createView();
+    sceneColorMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
+    sceneColorMsaaView = sceneColorMsaaTex.createView();
     gbufNormTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
     gbufNormView = gbufNormTex.createView();
+    gbufNormMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
+    gbufNormMsaaView = gbufNormMsaaTex.createView();
     gbufDepthTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
     gbufDepthView = gbufDepthTex.createView();
+    gbufDepthMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
+    gbufDepthMsaaView = gbufDepthMsaaTex.createView();
     gbufMatTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
     gbufMatView = gbufMatTex.createView();
+    gbufMatMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
+    gbufMatMsaaView = gbufMatMsaaTex.createView();
     gbufAuxTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
     gbufAuxView = gbufAuxTex.createView();
+    gbufAuxMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
+    gbufAuxMsaaView = gbufAuxMsaaTex.createView();
     gbufFxTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
     gbufFxView = gbufFxTex.createView();
+    gbufFxMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
+    gbufFxMsaaView = gbufFxMsaaTex.createView();
     const w1 = Math.max(2, rtW >> 1), h1 = Math.max(2, rtH >> 1);
     const w2 = Math.max(2, w1 >> 1), h2 = Math.max(2, h1 >> 1);
     const w3 = Math.max(2, w2 >> 1), h3 = Math.max(2, h2 >> 1);
@@ -2754,14 +2828,31 @@ export async function createWebGPURenderer(canvas) {
     if (maskTex && rtW === w && rtH === h) return;
     rtW = w;
     rtH = h;
+    if (swapMsaaTex) swapMsaaTex.destroy();
     if (maskTex) maskTex.destroy();
+    if (maskMsaaTex) maskMsaaTex.destroy();
     if (layerTex) layerTex.destroy();
+    if (layerMsaaTex) layerMsaaTex.destroy();
+    swapMsaaTex = device.createTexture({
+      size: [w, h],
+      sampleCount: MSAA_SAMPLES,
+      format: swapFormat,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    swapMsaaView = swapMsaaTex.createView();
     maskTex = device.createTexture({
       size: [w, h],
       format: 'rgba8unorm',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     maskView = maskTex.createView();
+    maskMsaaTex = device.createTexture({
+      size: [w, h],
+      sampleCount: MSAA_SAMPLES,
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    maskMsaaView = maskMsaaTex.createView();
     maskBG0 = device.createBindGroup({
       layout: group0Layout,
       entries: [
@@ -2776,6 +2867,13 @@ export async function createWebGPURenderer(canvas) {
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     layerView = layerTex.createView();
+    layerMsaaTex = device.createTexture({
+      size: [w, h],
+      sampleCount: MSAA_SAMPLES,
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    layerMsaaView = layerMsaaTex.createView();
     layerTexBind = makeTexBind(layerTex);
     if (sceneColorTex) {
       destroyRelightTargets();
@@ -3011,9 +3109,10 @@ export async function createWebGPURenderer(canvas) {
     if (mainPass) { mainPass.end(); mainPass = null; }
     activePass = encoder.beginRenderPass({
       colorAttachments: [{
-        view: maskView,
+        view: maskMsaaView,
+        resolveTarget: maskView,
         loadOp: 'clear',
-        storeOp: 'store',
+        storeOp: 'discard',
         clearValue: { r: 0, g: 0, b: 0, a: 0 },
       }],
     });
@@ -3057,7 +3156,8 @@ export async function createWebGPURenderer(canvas) {
     if (mainPass) return;
     mainPass = encoder.beginRenderPass({
       colorAttachments: [{
-        view: relightActive ? sceneColorView : swapView,
+        view: relightActive ? sceneColorMsaaView : swapMsaaView,
+        resolveTarget: relightActive ? sceneColorView : swapView,
         loadOp: mainCleared ? 'load' : 'clear',
         storeOp: 'store',
         clearValue: { r: 0, g: 0, b: 0, a: 0 },
@@ -3126,9 +3226,10 @@ export async function createWebGPURenderer(canvas) {
     if (mainPass) { mainPass.end(); mainPass = null; }
     activePass = encoder.beginRenderPass({
       colorAttachments: [{
-        view: layerView,
+        view: layerMsaaView,
+        resolveTarget: layerView,
         loadOp: 'clear',
-        storeOp: 'store',
+        storeOp: 'discard',
         clearValue: { r: 0, g: 0, b: 0, a: 0 },
       }],
     });
@@ -3148,11 +3249,11 @@ export async function createWebGPURenderer(canvas) {
     if (mainPass) { mainPass.end(); mainPass = null; }
     activePass = encoder.beginRenderPass({
       colorAttachments: [
-        { view: gbufNormView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
-        { view: gbufDepthView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
-        { view: gbufMatView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
-        { view: gbufAuxView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
-        { view: gbufFxView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+        { view: gbufNormMsaaView, resolveTarget: gbufNormView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+        { view: gbufDepthMsaaView, resolveTarget: gbufDepthView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+        { view: gbufMatMsaaView, resolveTarget: gbufMatView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+        { view: gbufAuxMsaaView, resolveTarget: gbufAuxView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+        { view: gbufFxMsaaView, resolveTarget: gbufFxView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
       ],
     });
     activePass.setPipeline(gbufPipeline);
@@ -3401,8 +3502,11 @@ export async function createWebGPURenderer(canvas) {
     trackedTextures.length = 0;
     for (const b of trackedBuffers) { try { b.destroy(); } catch (_) {} }
     trackedBuffers.length = 0;
+    try { if (swapMsaaTex) swapMsaaTex.destroy(); } catch (_) {}
     try { if (maskTex) maskTex.destroy(); } catch (_) {}
+    try { if (maskMsaaTex) maskMsaaTex.destroy(); } catch (_) {}
     try { if (layerTex) layerTex.destroy(); } catch (_) {}
+    try { if (layerMsaaTex) layerMsaaTex.destroy(); } catch (_) {}
     destroyRelightTargets();
     try { if (relightNormTex) relightNormTex.destroy(); } catch (_) {}
     try { if (relightDepthTex) relightDepthTex.destroy(); } catch (_) {}

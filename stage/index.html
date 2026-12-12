@@ -120,7 +120,6 @@
           <button class="btn" id="btn-nod">点头</button>
           <button class="btn" id="btn-tilt">歪头</button>
           <button class="btn" id="btn-blink">眨眼</button>
-          <button class="btn active" id="btn-breeze">微风</button>
         </div>
       </div>
       <div class="more-row">
@@ -371,7 +370,6 @@ function applyStageLang(lang, persist = false) {
   setTxt("btn-nod", "点头", "Nod");
   setTxt("btn-tilt", "歪头", "Tilt");
   setTxt("btn-blink", "眨眼", "Blink");
-  setTxt("btn-breeze", "微风", "Breeze");
   setTxt("lbl-light", "背景", "Backdrop");
   const bgMap = { studio: ["暖酒馆", "Warm Studio"], slate: ["深灰棚", "Cool Slate"], paper: ["宣纸光", "Warm Paper"] };
   for (const b of document.querySelectorAll("[data-bg]")) {
@@ -1190,7 +1188,7 @@ function setBreeze(next) {
   if (breezeBtn) breezeBtn.classList.toggle("active", breezeOn);
   if (relightStudio && relightStudio.syncBreeze) relightStudio.syncBreeze();
 }
-breezeBtn.onclick = () => setBreeze(!breezeOn);
+if (breezeBtn) breezeBtn.onclick = () => setBreeze(!breezeOn);
 
 let simTime = 0, directorRunning = true;
 function stepDirector(dt, override = null, doDraw = true) {
@@ -1873,6 +1871,7 @@ for (const btn of document.querySelectorAll("[data-bg]")) {
     if (btn.dataset.bg === "slate") document.body.classList.add("bg-slate");
     if (btn.dataset.bg === "paper") document.body.classList.add("bg-paper");
     for (const b of document.querySelectorAll("[data-bg]")) b.classList.toggle("active", b === btn);
+    if (relightStudio && relightStudio.setScene) relightStudio.setScene("none");
   };
 }
 

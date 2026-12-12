@@ -301,7 +301,7 @@ export function mountRelightStudio(opts) {
     const m = MOODS[mood];
     liveCfg.enabled = Boolean(m);
     if (m) {
-      liveCfg.bgMode = sceneActive() ? 'img' : m.bgMode;
+      liveCfg.bgMode = sceneActive() ? 'img' : (effSceneId() === SCENE_NONE ? 'trans' : m.bgMode);
       liveCfg.skyAmb = m.skyAmb.slice();
       liveCfg.gndAmb = m.gndAmb.slice();
       liveCfg.aoStrength = m.aoStrength;
@@ -314,7 +314,7 @@ export function mountRelightStudio(opts) {
       liveCfg.rimStrength = m.rimStrength;
       liveCfg.rimCol = m.rimCol.slice();
       liveCfg.rimPower = m.rimPower;
-      liveCfg.rayStrength = m.rayStrength;
+      liveCfg.rayStrength = liveCfg.bgMode === 'trans' ? 0 : m.rayStrength;
       liveCfg.rayShadow = m.rayShadow;
       liveCfg.metalGain = m.metalGain;
       liveCfg.hairGain = m.hairGain;
@@ -326,7 +326,7 @@ export function mountRelightStudio(opts) {
       p.setRelightConfig(liveCfg.enabled ? liveCfg : null);
     }
     if (toggleBtn) toggleBtn.classList.toggle('active', mood !== 'off');
-    document.body.classList.toggle('relit', liveCfg.enabled);
+    document.body.classList.toggle('relit', liveCfg.enabled && liveCfg.bgMode !== 'trans');
   }
 
   function resolveMapSource(baseAlias) {
@@ -466,9 +466,12 @@ export function mountRelightStudio(opts) {
       label: t('纯色', 'Plain'),
       tone: 'linear-gradient(160deg, #2a1d22, #0b0a0e)',
       data: { scene: SCENE_NONE },
-      on: !lit,
-      title: t('收起环境与打光，只看原画', 'Drop the environment and the lighting, just the artwork'),
-      onClick: () => { setScene(SCENE_NONE); setMood('off'); },
+      on: !lit || activeScene === SCENE_NONE,
+      title: t('不放场景图，保留打光与底层纯色背景', 'Drop the scene image while keeping lighting and solid stage colors'),
+      onClick: () => {
+        if (mood === 'off') mood = 'golden';
+        setScene(SCENE_NONE);
+      },
     });
 
     const layerRow = addRow('分层', 'Layers');
