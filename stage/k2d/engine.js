@@ -101,16 +101,82 @@ function loadImage(url) {
   });
 }
 
-function parseK2DBundle(rawBytes) {
+export function parseK2DBundle(rawBytes) {
   const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
   if (bytes.length < 8 || bytes[0] !== 75 || bytes[1] !== 50 || bytes[2] !== 68 || bytes[3] !== 49) {
     throw new Error('Invalid K2D1 bundle header');
   }
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const jsonLen = dv.getUint32(4, true);
+  if (!jsonLen || jsonLen > bytes.length - 8) throw new Error('Invalid K2D1 metadata length');
   const model = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + jsonLen)));
   const payloadBase = 8 + jsonLen;
+  const payloadSize = bytes.length - payloadBase;
+  if (!Array.isArray(model?.layers)) throw new Error('Missing K2D1 layers');
+  for (const { off, len } of model.layers) {
+    if (!Number.isSafeInteger(off) || !Number.isSafeInteger(len) || off < 0 || len <= 0 || len > payloadSize - off) {
+      throw new Error('Invalid K2D1 texture range');
+    }
+  }
   return { model, bytes, payloadBase };
+}
+
+export function checkHairOrder(LAYERS, CHIN_Y, FACE_H) {
+  const hairStratumViolations = [];
+  const faceIdx = LAYERS.findIndex((L) => L.name === '輪郭ベース');
+  let upperBodyMaxIdx = -1;
+  for (let li = 0; li < LAYERS.length; li++) {
+    const pth = LAYERS[li].path || '';
+    if (pth.startsWith('上半身') || pth.startsWith('下装')) upperBodyMaxIdx = li;
+  }
+  const midHairIdx = LAYERS.findIndex((L) => L.path === '頭/中髪' || L.name === '中髪');
+  const frontHairIdx = LAYERS.findIndex((L) => L.path === '頭/前髪');
+  for (const L of LAYERS) {
+    if (L.path === '頭/前髪' && L.y + L.h > CHIN_Y + 0.18 * FACE_H) {
+      hairStratumViolations.push({
+        name: L.name,
+        reason: 'front_hair_below_chin_missing_mid_stratum',
+        y1: L.y + L.h,
+        chinLimit: +(CHIN_Y + 0.18 * FACE_H).toFixed(1),
+      });
+    }
+  }
+  if (midHairIdx >= 0) {
+    if (!(upperBodyMaxIdx < midHairIdx && (faceIdx < 0 || midHairIdx < faceIdx) && (frontHairIdx < 0 || faceIdx < frontHairIdx))) {
+      hairStratumViolations.push({
+        name: LAYERS[midHairIdx].name,
+        reason: 'mid_hair_zorder_broken',
+        upperBodyMaxIdx,
+        midHairIdx,
+        faceIdx,
+        frontHairIdx,
+      });
+    }
+  }
+  return hairStratumViolations;
+}
+
+export function isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) {
+  const { path, name: n } = L;
+  return path === '上半身'
+    && (/accessory|jewel|gem|pendant|necklace|choker|locket|brooch|collar/i.test(n) || /アクセ|首飾|宝石/.test(n))
+    && (L.y + L.h * 0.5 >= CHIN_Y - 0.15 * FACE_H)
+    && (L.y < (bust ? bust.chestCy + 0.30 * FACE_H : CHIN_Y + 2.5 * FACE_H))
+    && (Math.abs((L.x + L.w * 0.5) - HX) < R0 * 1.6);
+}
+
+export function applyPose(input, target, current, immediate) {
+  for (const { key, min, max } of PARAMS) {
+    if (!Number.isFinite(input[key])) continue;
+    target[key] = clamp(input[key], min, max);
+    if (immediate) current[key] = target[key];
+  }
+}
+
+function assignDrive(target, values) {
+  for (const k of Object.keys(values)) {
+    if (typeof values[k] === 'boolean' || Number.isFinite(values[k])) target[k] = values[k];
+  }
 }
 
 export async function createK2DEngine(canvas, opts = {}) {
@@ -134,26 +200,24 @@ export async function createK2DEngine(canvas, opts = {}) {
     bundle = { modelDir };
   }
 
-  const gpu = await createWebGPURenderer(canvas);
-
   const LAYERS = model.layers;
-  const byName = {};
+  const byName = Object.create(null);
   for (const L of LAYERS) byName[L.name] = L;
 
   const bitmaps = [];
-  if (bundle.bytes) {
-    await Promise.all(LAYERS.map(async (L) => {
-      const slice = bundle.bytes.subarray(bundle.payloadBase + L.off, bundle.payloadBase + L.off + L.len);
-      const blob = new Blob([slice], { type: L.mime || 'image/webp' });
-      const bmp = await createImageBitmap(blob);
-      bitmaps.push(bmp);
-      L.img = bmp;
-    }));
-  } else {
-    await Promise.all(LAYERS.map(async (L) => {
-      L.img = await loadImage(bundle.modelDir + '/parts/' + L.src);
-    }));
-  }
+  const [gpu] = await Promise.all([
+    createWebGPURenderer(canvas),
+    Promise.all(LAYERS.map(async (L) => {
+      if (bundle.bytes) {
+        const start = bundle.payloadBase + L.off;
+        const slice = bundle.bytes.subarray(start, start + L.len);
+        L.img = await createImageBitmap(new Blob([slice], { type: L.mime || 'image/webp' }));
+        bitmaps.push(L.img);
+      } else {
+        L.img = await loadImage(bundle.modelDir + '/parts/' + L.src);
+      }
+    })),
+  ]);
 
   function bakeClip(L, base) {
     if (!L || !base) return;
@@ -1157,12 +1221,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           deform: (x, y, out) => { bodyT(x, y, out); applyTopwearSeamFollow(n, x, y, out); },
         };
       }
-      const isCollarAcc = path === '上半身'
-        && (/accessory|jewel|gem|pendant|necklace|choker|locket|brooch|collar/i.test(n) || /アクセ|首飾|宝石/.test(n))
-        && (L.y + L.h * 0.5 >= CHIN_Y - 0.15 * FACE_H)
-        && (L.y < (bust ? bust.chestCy + 0.30 * FACE_H : CHIN_Y + 2.5 * FACE_H))
-        && (Math.abs((L.x + L.w * 0.5) - HX) < R0 * 1.6);
-      if (isCollarAcc) {
+      if (isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust)) {
         const y1060 = head.fy(1060), y1300 = head.fy(1300);
         const topY = L.y, spanH = Math.max(24 * S, L.h);
         const sPend = SWAY.ribbon || SWAY.sideL || SWAY.front;
@@ -1796,6 +1855,54 @@ export async function createK2DEngine(canvas, opts = {}) {
   let relightConfig = null;
   const ZERO_ROT = [0, 0, 0];
 
+  const faceCenterUV = (() => {
+    if (Array.isArray(model.faceCenterUV) && model.faceCenterUV.length >= 2) return model.faceCenterUV;
+    const fL = byName['輪郭ベース'];
+    if (!fL || fL.w <= 1 || fL.h <= 1) return [0.5, 0.65];
+    const eyeCx = 0.5 * (eyes.R.cx + eyes.L.cx);
+    const eyeCy = 0.5 * (eyes.R.cy + eyes.L.cy);
+    const noseL = byName['鼻'];
+    const noseCy = noseL ? (noseL.y + noseL.h * 0.5) : (eyeCy + R0 * 0.35);
+    return [
+      clamp((eyeCx - fL.x) / fL.w, 0.25, 0.75),
+      clamp((0.5 * (eyeCy + noseCy) - fL.y) / fL.h, 0.35, 0.80),
+    ];
+  })();
+  const restRollRad = (model.headRestRoll || 0) * Math.PI / 180;
+  const headCuvRoll = Math.abs(restRollRad) > 1e-4
+    ? [head.PIV[0] * invCanvasW, head.PIV[1] * invCanvasH, Math.cos(restRollRad), Math.sin(restRollRad)]
+    : null;
+  const canvasAspect = invCanvasH / Math.max(1e-6, invCanvasW);
+  const gbufDraws = [];
+  for (const d of draws) {
+    if (!d.p) continue;
+    const p = d.p, L = p.L;
+    d.hair = /^(結び髪|後ろ髪|頭\/中髪|頭\/前髪|頭\/帽子|頭\/ピン留め|頭\/顔\/輪郭\/前髪影)/.test(L.path);
+    if (L.blend === 'multiply') continue;
+    if (/^頭\/顔\//.test(L.path || '') && L.name !== '輪郭ベース' && L.name !== '顎裏') continue;
+    const isHeadLayer = /^頭\//.test(L.path || '') || /^(前髪|中髪|後ろ髪|結び髪)/.test(L.path || '');
+    const isFaceBase = L.name === '輪郭ベース';
+    const isNeckSkin = L.name === '首' || L.name === '顎裏' || L.path === '頭/耳';
+    const isHairMat = /^(後ろ髪|結び髪|頭\/中髪|頭\/前髪)/.test(L.path || '') || /^(前髪|中髪|後ろ髪|後頭部|頭頂発冠|左横髪|右横髪|横前髪|中央前髪|後髪)/.test(L.name || '');
+    const isAccessory = L.path === '頭/耳飾' || L.path === '頭/ピン留め'
+      || /accessory|jewel|gem|pendant|earring|hairpin|necklace|bracelet|brooch|crown|tiara|ring|choker|buckle/i.test(L.name || '')
+      || /耳飾|ピン留め|アクセ|首飾|腕輪|宝石/.test((L.path || '') + (L.name || ''));
+    const isFrontHair = L.path === '頭/前髪' || L.path === '頭/中髪' || /^(前髪|中髪|横髪|横前髪|中央前髪)/.test(L.name || '');
+    const isFrontDetail = L.path === '上半身/リボン'
+      || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
+    const isFrontCaster = isFrontHair || isAccessory || isFrontDetail;
+    const flowRec = flowTexByLayer[L.name] || null;
+    const matType = isFaceBase ? 3 : (isNeckSkin ? 2 : (isHairMat ? 1 : 0));
+    const rect = [L.x * invCanvasW, L.y * invCanvasH, L.w * invCanvasW, L.h * invCanvasH];
+    const options = {
+      sel2: p.sel2, excludeFace: L.path === '頭/耳飾', matType,
+      faceCenter: isFaceBase ? faceCenterUV : null,
+      cuvRoll: isHeadLayer ? headCuvRoll : null, canvasAspect, isAccessory, isFrontCaster,
+      flowTex: flowRec?.tex, flowMap: flowRec?.map, layerAspect: L.w / Math.max(1, L.h),
+    };
+    gbufDraws.push({ d, rect, options, isHeadLayer });
+  }
+
   function renderFrame(timeMs, dt, skipDraw = false) {
     frameT = timeMs;
     for (const p of PARAMS) F[p.key] = cur[p.key];
@@ -1952,8 +2059,9 @@ export async function createK2DEngine(canvas, opts = {}) {
         continue;
       }
       const p = d.p, L = p.L;
-      if (!showHair && /^(結び髪|後ろ髪|頭\/中髪|頭\/前髪|頭\/帽子|頭\/ピン留め|頭\/顔\/輪郭\/前髪影)/.test(L.path)) continue;
+      if (!showHair && d.hair) { d.frameAlpha = 0; continue; }
       const a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
+      d.frameAlpha = a;
       if (a <= 0.003) continue;
       gpu.drawMesh(p.mesh, p.tex, a, {
         multiply: L.blend === 'multiply',
@@ -2004,65 +2112,11 @@ export async function createK2DEngine(canvas, opts = {}) {
       const hRoll = clamp(pose.sinR || 0, -0.4, 0.4) * 0.65;
       const headRot = [hYaw, hPitch, hRoll];
       const bodyRot = [hYaw * 0.18, hPitch * 0.12, hRoll * 0.15];
-      const faceCenterUV = (() => {
-        if (Array.isArray(model.faceCenterUV) && model.faceCenterUV.length >= 2) return model.faceCenterUV;
-        const fL = byName['輪郭ベース'];
-        if (!fL || fL.w <= 1 || fL.h <= 1) return [0.5, 0.65];
-        const eyeCx = 0.5 * (eyes.R.cx + eyes.L.cx);
-        const eyeCy = 0.5 * (eyes.R.cy + eyes.L.cy);
-        const noseL = byName['鼻'];
-        const noseCy = noseL ? (noseL.y + noseL.h * 0.5) : (eyeCy + R0 * 0.35);
-        return [
-          clamp((eyeCx - fL.x) / fL.w, 0.25, 0.75),
-          clamp((0.5 * (eyeCy + noseCy) - fL.y) / fL.h, 0.35, 0.80),
-        ];
-      })();
-      const restRollRad = (model.headRestRoll || 0) * Math.PI / 180;
-      const headCuvRoll = Math.abs(restRollRad) > 1e-4
-        ? [head.PIV[0] * invCanvasW, head.PIV[1] * invCanvasH, Math.cos(restRollRad), Math.sin(restRollRad)]
-        : null;
-      const canvasAspect = invCanvasH / Math.max(1e-6, invCanvasW);
-      for (const d of draws) {
-        if (!d.p) continue;
-        const p = d.p, L = p.L;
-        if (L.blend === 'multiply') continue;
-        if (/^頭\/顔\//.test(L.path || '') && L.name !== '輪郭ベース' && L.name !== '顎裏') continue;
-        if (!showHair && /^(結び髪|後ろ髪|頭\/中髪|頭\/前髪|頭\/帽子|頭\/ピン留め|頭\/顔\/輪郭\/前髪影)/.test(L.path)) continue;
-        const a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
-        if (a <= 0.004) continue;
-        const isHeadLayer = /^頭\//.test(L.path || '') || /^(前髪|中髪|後ろ髪|結び髪)/.test(L.path || '');
-        const isFaceBase = L.name === '輪郭ベース';
-        const isNeckSkin = L.name === '首' || L.name === '顎裏' || L.path === '頭/耳';
-        const isHairMat = /^(後ろ髪|結び髪|頭\/中髪|頭\/前髪)/.test(L.path || '') || /^(前髪|中髪|後ろ髪|後頭部|頭頂発冠|左横髪|右横髪|横前髪|中央前髪|後髪)/.test(L.name || '');
-        const isAccessory = L.path === '頭/耳飾' || L.path === '頭/ピン留め'
-          || /accessory|jewel|gem|pendant|earring|hairpin|necklace|bracelet|brooch|crown|tiara|ring|choker|buckle/i.test(L.name || '')
-          || /耳飾|ピン留め|アクセ|首飾|腕輪|宝石/.test((L.path || '') + (L.name || ''));
-        const isFrontHair = L.path === '頭/前髪' || L.path === '頭/中髪' || /^(前髪|中髪|横髪|横前髪|中央前髪)/.test(L.name || '');
-        const isFrontDetail = L.path === '上半身/リボン'
-          || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
-        const isFrontCaster = isFrontHair || isAccessory || isFrontDetail;
-        const flowRec = flowTexByLayer[L.name] || null;
-        const matType = isFaceBase ? 3 : (isNeckSkin ? 2 : (isHairMat ? 1 : 0));
-        gpu.drawGbufMesh(
-          p.mesh,
-          p.tex,
-          [L.x * invCanvasW, L.y * invCanvasH, L.w * invCanvasW, L.h * invCanvasH],
-          isHeadLayer ? headRot : bodyRot,
-          {
-            sel1: p.lashFree && tune.lash > 0 ? NONE : p.sel1,
-            sel2: p.sel2,
-            excludeFace: L.path === '頭/耳飾',
-            matType,
-            faceCenter: isFaceBase ? faceCenterUV : null,
-            cuvRoll: isHeadLayer ? headCuvRoll : null,
-            canvasAspect,
-            isAccessory,
-            isFrontCaster,
-            flowTex: flowRec ? flowRec.tex : null,
-            flowMap: flowRec ? flowRec.map : null,
-            layerAspect: L.w / Math.max(1, L.h),
-          },
-        );
+      for (const { d, rect, options, isHeadLayer } of gbufDraws) {
+        if (d.frameAlpha <= 0.004) continue;
+        const p = d.p;
+        options.sel1 = p.lashFree && tune.lash > 0 ? NONE : p.sel1;
+        gpu.drawGbufMesh(p.mesh, p.tex, rect, isHeadLayer ? headRot : bodyRot, options);
       }
       gpu.endGbufPass();
     }
@@ -2128,6 +2182,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   function setPointer(nx, ny) {
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
     if (Math.hypot(nx - mouse.x, ny - mouse.y) > 0.004) lastPointerMoveMs = nowT;
     mouse.x = clamp(nx, -1, 1);
     mouse.y = clamp(ny, -1, 1);
@@ -2145,6 +2200,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   function applyDragDelta(dxPx, dyPx, dtSec = 1 / 60) {
+    if (!Number.isFinite(dxPx) || !Number.isFinite(dyPx) || !Number.isFinite(dtSec)) return;
     const scale = 12 / Math.max(dtSec, 0.008);
     dragAccX = clamp(dxPx * scale, -16000, 16000);
     dragAccY = clamp(dyPx * scale, -12000, 12000);
@@ -2155,11 +2211,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     mode = 'manual';
     if (typeof p.idle === 'boolean') idle = p.idle;
     if (typeof p.expr === 'string') setExpr(p.expr, true);
-    for (const pr of PARAMS) {
-      if (typeof p[pr.key] === 'number') {
-        target[pr.key] = cur[pr.key] = clamp(p[pr.key], pr.min, pr.max);
-      }
-    }
+    applyPose(p, target, cur, true);
     if (p.mouthKey && keyMouth) {
       kmDirect = typeof p.mouthKey === 'string' ? { [p.mouthKey]: 1 } : p.mouthKey;
     } else if (p.mouthKey === null) {
@@ -2183,19 +2235,14 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   function stepExternal(dt, timeMs, ext = {}, doDraw = true) {
+    if (!Number.isFinite(dt) || dt < 0 || !Number.isFinite(timeMs)) return;
     nowT = timeMs;
     mode = 'manual';
     extActingOn = !!ext.acting;
     if (typeof ext.idle === 'boolean') idle = ext.idle;
-    if (ext.p2lMouthParams) Object.assign(p2lMouthParams, ext.p2lMouthParams);
-    if (ext.limbDrive) Object.assign(limbDrive, ext.limbDrive);
-    for (const pr of PARAMS) {
-      if (typeof ext[pr.key] === 'number') {
-        const v = clamp(ext[pr.key], pr.min, pr.max);
-        target[pr.key] = v;
-        if (ext.immediate) cur[pr.key] = v;
-      }
-    }
+    if (ext.p2lMouthParams) assignDrive(p2lMouthParams, ext.p2lMouthParams);
+    if (ext.limbDrive) assignDrive(limbDrive, ext.limbDrive);
+    applyPose(ext, target, cur, ext.immediate);
     if (!ext.immediate) {
       for (const pr of PARAMS) {
         if (pr.key === 'gazeX' || pr.key === 'gazeY') {
@@ -2583,39 +2630,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           });
         }
       }
-      const hairStratumViolations = [];
-      if (model.pipeline === 'nb3') {
-        const faceIdx = LAYERS.findIndex((L) => L.name === '輪郭ベース');
-        let upperBodyMaxIdx = -1;
-        for (let li = 0; li < LAYERS.length; li++) {
-          const pth = LAYERS[li].path || '';
-          if (pth.startsWith('上半身') || pth.startsWith('下装')) upperBodyMaxIdx = li;
-        }
-        const midHairIdx = LAYERS.findIndex((L) => L.path === '頭/中髪' || L.name === '中髪');
-        const frontHairIdx = LAYERS.findIndex((L) => L.path === '頭/前髪');
-        for (const L of LAYERS) {
-          if (L.path === '頭/前髪' && L.y + L.h > CHIN_Y + 0.18 * FACE_H) {
-            hairStratumViolations.push({
-              name: L.name,
-              reason: 'front_hair_below_chin_missing_mid_stratum',
-              y1: L.y + L.h,
-              chinLimit: +(CHIN_Y + 0.18 * FACE_H).toFixed(1),
-            });
-          }
-        }
-        if (midHairIdx >= 0) {
-          if (!(upperBodyMaxIdx < midHairIdx && (faceIdx < 0 || midHairIdx < faceIdx) && (frontHairIdx < 0 || faceIdx < frontHairIdx))) {
-            hairStratumViolations.push({
-              name: LAYERS[midHairIdx].name,
-              reason: 'mid_hair_zorder_broken',
-              upperBodyMaxIdx,
-              midHairIdx,
-              faceIdx,
-              frontHairIdx,
-            });
-          }
-        }
-      }
+      const hairStratumViolations = model.pipeline === 'nb3' ? checkHairOrder(LAYERS, CHIN_Y, FACE_H) : [];
       const faceL = byName['輪郭ベース'];
       const eRot = [0, 0], mRot = [0, 0], cRot = [0, 0];
       surfMap(SKIN, 0.5 * (eyes.R.cx + eyes.L.cx), 0.5 * (eyes.R.cy + eyes.L.cy), eRot);

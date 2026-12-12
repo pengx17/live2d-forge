@@ -668,8 +668,9 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       let meshCache = null;
       clumpResetters.push(() => { stamp = -1; });
       const ensureCache = (mesh) => {
-        if (meshCache && meshCache.n === mesh.n) return meshCache;
+        if (meshCache && meshCache.rest === mesh.rest && meshCache.n === mesh.n) return meshCache;
         const nv = mesh.n, M = strands.length, rest = mesh.rest;
+        const damp = hasNapeGather ? new Float64Array(nv) : null;
         const vW = new Float32Array(nv * M);
         const vJ = new Int32Array(nv * M);
         const vFr = new Float32Array(nv * M);
@@ -681,6 +682,11 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
         const arcDen = Math.max(90 * S, avgLen * 0.45);
         for (let vi = 0; vi < nv; vi++) {
           const x = rest[vi * 2], y = rest[vi * 2 + 1];
+          if (damp) {
+            const oppW = sstep(-0.12 * R0, 0.52 * R0, (x - HX) * oppSign);
+            const napeT = sstep(CHIN_Y - 0.34 * FACE_H, CHIN_Y + 0.30 * FACE_H, y);
+            damp[vi] = 1 - 0.72 * oppW * napeT;
+          }
           let sumW = 0;
           const base = vi * M;
           for (let i = 0; i < M; i++) {
@@ -724,7 +730,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             }
           }
         }
-        meshCache = { n: nv, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow };
+        meshCache = { n: nv, rest, damp, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow };
         return meshCache;
       };
       const part = {
@@ -740,7 +746,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           }
           updateRootTraction();
           const cache = ensureCache(mesh);
-          const { n: nv, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow } = cache;
+          const { n: nv, damp, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow } = cache;
           const rest = mesh.rest, dst = mesh.pos;
           const useFlow = vFlow !== null && HAIR_FLOW > 0.001;
           const flowBlendBase = 0.36 * Math.min(HAIR_FLOW, 1.4);
@@ -749,6 +755,8 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           for (let vi = 0; vi < nv; vi++) {
             const x = rest[vi * 2], y = rest[vi * 2 + 1];
             const base = vi * M;
+            const fb = vi * 6;
+            const rootFade = useFlow ? vFlow[fb + 3] : 0;
             let dx0 = 0, dy0 = 0, avgPhi = 0, avgQ1 = 0, avgQ2 = 0, avgPhi2 = 0, avgW = 0;
             for (let i = 0; i < M; i++) {
               const w = vW[base + i];
@@ -766,7 +774,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
                 dx0 += w * ((st.rx + st.ux * X + st.wx * Y) - x);
                 dy0 += w * ((st.ry + st.uy * X + st.wy * Y) - y);
               }
-              if (useFlow) {
+              if (rootFade > 0.001) {
                 avgPhi += w * st.s.phi;
                 avgQ1 += w * st.s.q1;
                 avgQ2 += w * st.s.q2;
@@ -774,37 +782,30 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
                 avgW += w * st.s.w;
               }
             }
-            if (useFlow) {
-              const fb = vi * 6;
-              const rootFade = vFlow[fb + 3];
-              if (rootFade > 0.001) {
-                const ftx = vFlow[fb], fty = vFlow[fb + 1], fkap = vFlow[fb + 2];
-                const fnx = -fty, fny = ftx;
-                const mag = Math.hypot(dx0, dy0);
-                if (mag > 0.05) {
-                  const sgnN = (dx0 * fnx + dy0 * fny) >= 0 ? 1 : -1;
-                  const blendN = flowBlendBase * rootFade;
-                  dx0 += (sgnN * mag * fnx - dx0) * blendN;
-                  dy0 += (sgnN * mag * fny - dy0) * blendN;
-                }
-                const curlDrive = clamp((avgPhi2 * 0.90 + avgW * 0.036) * fkap, -0.55, 0.55) * rootFade * HAIR_FLOW;
-                if (Math.abs(curlDrive) > 1e-4) {
-                  const absC = Math.abs(curlDrive);
-                  dx0 += ftx * curlDrive * 42 * S + fnx * absC * 15 * S * vFlow[fb + 5];
-                  dy0 += fty * curlDrive * 42 * S + fny * absC * 11 * S;
-                }
-                const waveFlex = clamp((avgQ2 - avgPhi) * 0.75 + (avgPhi2 - avgQ1) * 0.55, -0.65, 0.65);
-                const rip = Math.sin(vFlow[fb + 4] - avgPhi * 4.2) * fkap * waveFlex * 28 * S * rootFade * HAIR_FLOW;
-                dx0 += fnx * rip;
-                dy0 += fny * rip * 0.55;
+            if (rootFade > 0.001) {
+              const ftx = vFlow[fb], fty = vFlow[fb + 1], fkap = vFlow[fb + 2];
+              const fnx = -fty, fny = ftx;
+              const mag = Math.hypot(dx0, dy0);
+              if (mag > 0.05) {
+                const sgnN = (dx0 * fnx + dy0 * fny) >= 0 ? 1 : -1;
+                const blendN = flowBlendBase * rootFade;
+                dx0 += (sgnN * mag * fnx - dx0) * blendN;
+                dy0 += (sgnN * mag * fny - dy0) * blendN;
               }
+              const curlDrive = clamp((avgPhi2 * 0.90 + avgW * 0.036) * fkap, -0.55, 0.55) * rootFade * HAIR_FLOW;
+              if (Math.abs(curlDrive) > 1e-4) {
+                const absC = Math.abs(curlDrive);
+                dx0 += ftx * curlDrive * 42 * S + fnx * absC * 15 * S * vFlow[fb + 5];
+                dy0 += fty * curlDrive * 42 * S + fny * absC * 11 * S;
+              }
+              const waveFlex = clamp((avgQ2 - avgPhi) * 0.75 + (avgPhi2 - avgQ1) * 0.55, -0.65, 0.65);
+              const rip = Math.sin(vFlow[fb + 4] - avgPhi * 4.2) * fkap * waveFlex * 28 * S * rootFade * HAIR_FLOW;
+              dx0 += fnx * rip;
+              dy0 += fny * rip * 0.55;
             }
-            if (hasNapeGather) {
-              const oppW = sstep(-0.12 * R0, 0.52 * R0, (x - HX) * oppSign);
-              const napeT = sstep(CHIN_Y - 0.34 * FACE_H, CHIN_Y + 0.30 * FACE_H, y);
-              const dampG = 1 - 0.72 * oppW * napeT;
-              dx0 *= dampG;
-              dy0 *= dampG;
+            if (damp) {
+              dx0 *= damp[vi];
+              dy0 *= damp[vi];
             }
             const sx = x + dx0, sy = y + dy0;
             surfMap(Sh, sx, sy, tmpOut);

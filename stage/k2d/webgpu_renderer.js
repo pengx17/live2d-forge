@@ -2797,9 +2797,8 @@ export async function createWebGPURenderer(canvas) {
   let mainCleared = false;
   let activePass = null;
   let activePipe = null;
-  let activeBG0 = null;
   let inLayerPass = false;
-  let pendingStaticUploads = [];
+  const pendingStaticUploads = [];
 
   function allocUniform(view4, sel1, sel2, tint, alpha, mode, invFace = 0) {
     if (drawCount >= MAX_DRAWS_PER_FRAME) return -1;
@@ -2851,7 +2850,7 @@ export async function createWebGPURenderer(canvas) {
     frameSeq++;
     drawCount = 0;
     dynFloatOffset = 0;
-    pendingStaticUploads = [];
+    pendingStaticUploads.length = 0;
     currentView = view4;
     encoder = device.createCommandEncoder();
     swapView = ctx.getCurrentTexture().createView();
@@ -2859,7 +2858,6 @@ export async function createWebGPURenderer(canvas) {
     mainCleared = false;
     activePass = null;
     activePipe = null;
-    activeBG0 = null;
     inLayerPass = false;
   }
 
@@ -2874,17 +2872,15 @@ export async function createWebGPURenderer(canvas) {
       }],
     });
     activePipe = null;
-    activeBG0 = dummyMaskBG0;
   }
 
-  function drawMask(channel, mesh, tex, alpha) {
-    if (!mesh || mesh.count <= 0 || alpha <= 0.003) return;
-    const pipe = channel === 0 ? pipelines.maskR : channel === 1 ? pipelines.maskG : channel === 2 ? pipelines.maskB : pipelines.maskA;
-    const uOff = allocUniform(currentView, NONE_MASK, NONE_MASK, ONE_TINT, alpha, 2);
-    if (uOff < 0) return;
-    if (activePipe !== pipe) { activePass.setPipeline(pipe); activePipe = pipe; }
-    activePass.setBindGroup(0, dummyMaskBG0, [uOff]);
-    activePass.setBindGroup(1, tex.bg);
+  const dynamicOffset = new Uint32Array(1);
+  function setUniform(group, offset) {
+    dynamicOffset[0] = offset;
+    activePass.setBindGroup(0, group, dynamicOffset, 0, 1);
+  }
+
+  function drawIndexed(mesh) {
     if (mesh.dynFrame === frameSeq && mesh.dynOffset >= 0) {
       activePass.setVertexBuffer(0, dynVB, mesh.dynOffset, mesh.nv * 8);
     } else {
@@ -2893,6 +2889,17 @@ export async function createWebGPURenderer(canvas) {
     activePass.setVertexBuffer(1, mesh.uvBuf);
     activePass.setIndexBuffer(mesh.idxBuf, 'uint16');
     activePass.drawIndexed(mesh.count);
+  }
+
+  function drawMask(channel, mesh, tex, alpha) {
+    if (!mesh || mesh.count <= 0 || alpha <= 0.003) return;
+    const pipe = channel === 0 ? pipelines.maskR : channel === 1 ? pipelines.maskG : channel === 2 ? pipelines.maskB : pipelines.maskA;
+    const uOff = allocUniform(currentView, NONE_MASK, NONE_MASK, ONE_TINT, alpha, 2);
+    if (uOff < 0) return;
+    if (activePipe !== pipe) { activePass.setPipeline(pipe); activePipe = pipe; }
+    setUniform(dummyMaskBG0, uOff);
+    activePass.setBindGroup(1, tex.bg);
+    drawIndexed(mesh);
   }
 
   function endMaskPass() {
@@ -2913,7 +2920,6 @@ export async function createWebGPURenderer(canvas) {
     mainCleared = true;
     activePass = mainPass;
     activePipe = null;
-    activeBG0 = maskBG0;
   }
 
   function drawMesh(mesh, tex, alpha, opts = {}) {
@@ -2933,16 +2939,9 @@ export async function createWebGPURenderer(canvas) {
     if (uOff < 0) return;
     const bg0 = inLayerPass ? dummyMaskBG0 : maskBG0;
     if (activePipe !== pipe) { activePass.setPipeline(pipe); activePipe = pipe; }
-    activePass.setBindGroup(0, bg0, [uOff]);
+    setUniform(bg0, uOff);
     activePass.setBindGroup(1, tex.bg);
-    if (mesh.dynFrame === frameSeq && mesh.dynOffset >= 0) {
-      activePass.setVertexBuffer(0, dynVB, mesh.dynOffset, mesh.nv * 8);
-    } else {
-      activePass.setVertexBuffer(0, mesh.posBuf);
-    }
-    activePass.setVertexBuffer(1, mesh.uvBuf);
-    activePass.setIndexBuffer(mesh.idxBuf, 'uint16');
-    activePass.drawIndexed(mesh.count);
+    drawIndexed(mesh);
   }
 
   function drawFaceOutline(inkRgb, alpha, strokePx, jawStartScrY, jawEndScrY, ndcBox = null) {
@@ -2954,7 +2953,7 @@ export async function createWebGPURenderer(canvas) {
     if (uOff < 0) return;
     const normPipe = relightActive ? pipelines.normalOff : pipelines.normal;
     if (activePipe !== normPipe) { activePass.setPipeline(normPipe); activePipe = normPipe; }
-    activePass.setBindGroup(0, maskBG0, [uOff]);
+    setUniform(maskBG0, uOff);
     activePass.setBindGroup(1, WHITE.bg);
     if (ndcBox) {
       const p = outlineQuad.pos;
@@ -3040,17 +3039,10 @@ export async function createWebGPURenderer(canvas) {
     s[off + 35] = opts.layerAspect || 1;
     const uOff = drawCount * UNIFORM_STRIDE;
     drawCount++;
-    activePass.setBindGroup(0, gbufBG0, [uOff]);
+    setUniform(gbufBG0, uOff);
     activePass.setBindGroup(1, tex.bg);
     activePass.setBindGroup(2, opts.flowTex ? opts.flowTex.bg : dummyFlowBG);
-    if (mesh.dynFrame === frameSeq && mesh.dynOffset >= 0) {
-      activePass.setVertexBuffer(0, dynVB, mesh.dynOffset, mesh.nv * 8);
-    } else {
-      activePass.setVertexBuffer(0, mesh.posBuf);
-    }
-    activePass.setVertexBuffer(1, mesh.uvBuf);
-    activePass.setIndexBuffer(mesh.idxBuf, 'uint16');
-    activePass.drawIndexed(mesh.count);
+    drawIndexed(mesh);
   }
 
   function endGbufPass() {

@@ -177,6 +177,7 @@ jobs:
             pionc build --release -o live2d-forge.exe
             ./live2d-forge.exe --help
           fi
+          node --test scripts/stage.test.mjs
           OUT="$(pionc test --json)"
           printf '%s\n' "$OUT"
           printf '%s' "$OUT" | grep -q '"ok":true'
