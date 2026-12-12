@@ -304,13 +304,18 @@ export function mountDebugOverlay(api) {
     drawEmbedOverlay();
   });
 
+  const dbgBtn = document.getElementById("btn-debug-rig");
+  const syncDbgBtn = () => { if (dbgBtn) dbgBtn.classList.toggle("active", embedOverlayOn); };
   window.__debugRig = {
     get: () => embedOverlayOn,
     set: (v) => {
       embedOverlayOn = Boolean(v);
+      syncDbgBtn();
       if (!embedOverlayOn) drawEmbedOverlay();
     },
   };
+  syncDbgBtn();
+  if (dbgBtn) dbgBtn.onclick = () => window.__debugRig.set(!embedOverlayOn);
   if (api.onRigReady) api.onRigReady();
 
   if (IS_EMBED) {

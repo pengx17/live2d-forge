@@ -131,8 +131,13 @@
         </div>
       </div>
       <div class="more-row">
+        <span class="more-lbl" id="lbl-layer">分层</span>
+        <div class="more-ctl" id="layer-ctl"></div>
+      </div>
+      <div class="more-row">
         <span class="more-lbl" id="lbl-debug">调试</span>
         <div class="more-ctl">
+          <button class="btn" id="btn-debug-rig" title="显示 4 节发丝行波链、3D 球颅枢轴、双杯体块与饰品支点">骨骼线</button>
           <label class="ctrl"><input id="chk-adv" type="checkbox" checked> <span id="lbl-adv">物理</span></label>
           <label class="ctrl ctrl-range"><span id="lbl-mouth">口型</span> <input id="mouth" type="range" min="0" max="1" step="0.01" value="0"></label>
         </div>
@@ -147,7 +152,7 @@
     </div>
     <div class="dock-bar">
       <div class="dock-grp">
-        <button class="btn btn-relight" id="btn-relight" aria-expanded="false" title="打开舞台控制台：场景、分层、画风与骨骼线">舞台</button>
+        <button class="btn btn-relight" id="btn-relight" aria-expanded="false" title="挑选环境、画风与氛围">场景</button>
       </div>
       <div class="dock-grp" id="grp-voice">
         <span class="dock-lbl" id="lbl-voice">配音</span>
@@ -335,8 +340,8 @@ function applyStageLang(lang, persist = false) {
   setTitle("btn-back-wf", "返回工作流介绍页", "Back to the workflow overview");
   const bwf = document.getElementById("btn-back-wf");
   if (bwf) bwf.href = en ? "../?lang=en" : "../";
-  setTxt("btn-relight", "舞台", "Stage");
-  setTitle("btn-relight", "打开舞台控制台：场景、分层、画风与骨骼线", "Open the stage console: scenes, layers, style and rig overlay");
+  setTxt("btn-relight", "场景", "Scene");
+  setTitle("btn-relight", "挑选环境、画风与氛围", "Pick the environment, the style and the mood");
   setTxt("btn-lang", "EN", "中文");
   setTxt("loader-title", "正在唤醒 Live2D 角色…", "Waking Live2D character…");
   setTxt("loader-sub", "准备 WebGPU 与物理引擎", "Preparing WebGPU & physics engine");
@@ -376,7 +381,11 @@ function applyStageLang(lang, persist = false) {
     const pair = bgMap[b.dataset.bg];
     if (pair) b.textContent = en ? pair[1] : pair[0];
   }
+  setTxt("lbl-layer", "分层", "Layers");
   setTxt("lbl-debug", "调试", "Debug");
+  setTxt("btn-debug-rig", "骨骼线", "Rig");
+  setTitle("btn-debug-rig", "显示 4 节发丝行波链、3D 球颅枢轴、双杯体块与饰品支点", "Show the 4-node hair chains, 3D head pivot, bust spring and accessory pendulums");
+  renderLayerButtons();
   setTxt("lbl-mouth", "口型", "Mouth");
   setTxt("lbl-export", "导出", "Export");
   setTxt("model-dl", "下载 .k2d 模型", "Download .k2d model");
@@ -1151,6 +1160,28 @@ async function loadCharacter(entry) {
   }
 }
 
+const layerCtl = document.getElementById("layer-ctl");
+function syncLayerButtons(active) {
+  if (!layerCtl) return;
+  for (const b of layerCtl.querySelectorAll("button")) b.classList.toggle("active", b.dataset.layer === active);
+}
+function renderLayerButtons() {
+  if (!layerCtl || !relightStudio) return;
+  const groups = relightStudio.listLayerGroups();
+  const active = relightStudio.getLayerSolo();
+  layerCtl.innerHTML = "";
+  for (const g of groups) {
+    const b = document.createElement("button");
+    b.className = "btn";
+    b.type = "button";
+    b.dataset.layer = g.id;
+    b.textContent = stageLang === "en" ? g.en : g.zh;
+    b.title = stT("只显示这一层，看清自动拆层的结果", "Show this layer alone, to see what the auto-decomposition produced");
+    b.onclick = () => relightStudio.setLayerSolo(g.id);
+    layerCtl.appendChild(b);
+  }
+  syncLayerButtons(active);
+}
 function setVoiceBtns(zhOn, enOn) {
   if (voiceBtn) voiceBtn.style.display = zhOn ? "" : "none";
   if (voiceEnBtn) voiceEnBtn.style.display = enOn ? "" : "none";
@@ -1954,10 +1985,12 @@ try {
     getLang: () => stageLang,
     isEmbed: EMBED_PAGE,
     onBarOpen: () => closeOtherSheets("light"),
+    onLayerSolo: (id) => syncLayerButtons(id),
     getBreeze: () => breezeOn,
     toggleBreeze: () => setBreeze(!breezeOn),
   });
   relightStudio.setLang(stageLang);
+  renderLayerButtons();
 
   const reqChar = INIT_QS.get("char");
   const init = (reqChar && manifest.find(m => m.id === reqChar)) || visibleEntries[0] || manifest[0];
@@ -1982,7 +2015,7 @@ try {
     setAfterDrawHook: (fn) => { afterDrawHook = fn; },
     triggerGesture,
     controlVoice: (lang) => startVoiceLang(lang),
-    onRigReady: () => { if (relightStudio) relightStudio.refresh(); },
+    onRigReady: () => {},
     setEmbedPaused: (paused) => {
       embedPaused = paused;
       if (embedPaused) { if (rafId) { cancelAnimationFrame(rafId); rafId = 0; } }
