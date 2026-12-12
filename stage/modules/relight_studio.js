@@ -27,14 +27,14 @@ const SCENES = [
   { id: 'atelier',      zh: '画室',     en: 'Atelier',      mood: 'golden', sw: '#b98a4e', url: './relight_maps/bg_atelier.webp',      thumb: './relight_maps/thumb_atelier.webp' },
   { id: 'rain_study',   zh: '雨夜书房', en: 'Rainy Study',  mood: 'candle', sw: '#5a8794', url: './relight_maps/bg_rain_study.webp',   thumb: './relight_maps/thumb_rain_study.webp' },
   { id: 'observatory',  zh: '观星台',   en: 'Observatory',  mood: 'moon',   sw: '#6d88bf', url: './relight_maps/bg_observatory.webp',  thumb: './relight_maps/thumb_observatory.webp' },
-  { id: 'conservatory', zh: '花房',     en: 'Conservatory', mood: 'golden', sw: '#7ea66a', url: './relight_maps/bg_conservatory.webp', thumb: './relight_maps/thumb_conservatory.webp' },
+  { id: 'conservatory', zh: '花房',     en: 'Greenhouse', mood: 'golden', sw: '#7ea66a', url: './relight_maps/bg_conservatory.webp', thumb: './relight_maps/thumb_conservatory.webp' },
   { id: 'balcony',      zh: '露台',     en: 'Balcony',      mood: 'golden', sw: '#e5c893', url: './relight_maps/bg_balcony.webp',      thumb: './relight_maps/thumb_balcony.webp' },
 ];
 // The three plain stages live in the same row as the painted ones: "what is behind her" is one choice.
 const PLAINS = [
-  { id: 'studio', zh: '暖酒馆', en: 'Warm Studio', tone: 'linear-gradient(160deg, #3a2730, #0b0a0e)' },
-  { id: 'slate',  zh: '深灰棚', en: 'Cool Slate',  tone: 'linear-gradient(160deg, #2b3340, #0b0e14)' },
-  { id: 'paper',  zh: '宣纸光', en: 'Warm Paper',  tone: 'linear-gradient(160deg, #fbf7ee, #d8cdb9)' },
+  { id: 'studio', zh: '暖酒馆', en: 'Tavern', tone: 'linear-gradient(160deg, #3a2730, #0b0a0e)' },
+  { id: 'slate',  zh: '深灰棚', en: 'Slate',  tone: 'linear-gradient(160deg, #2b3340, #0b0e14)' },
+  { id: 'paper',  zh: '宣纸光', en: 'Paper',  tone: 'linear-gradient(160deg, #fbf7ee, #d8cdb9)' },
 ];
 const LAYER_GROUPS = [
   { id: 'all',  zh: '整体', en: 'Whole' },
@@ -416,19 +416,27 @@ export function mountRelightStudio(opts) {
     bar.setAttribute('aria-label', t('环境、画风与氛围', 'Place, style and mood'));
     const lit = mood !== 'off';
 
-    const addRow = (labelZh, labelEn, cls) => {
+    const addRow = (cls) => {
       const row = document.createElement('div');
-      row.className = cls ? `cm-row ${cls}` : 'cm-row';
-      row.setAttribute('role', 'group');
-      row.setAttribute('aria-label', t(labelZh, labelEn));
-      const lbl = document.createElement('span');
-      lbl.className = 'cm-lbl';
-      lbl.textContent = t(labelZh, labelEn);
-      row.appendChild(lbl);
+      row.className = `cm-row ${cls}`;
+      bar.appendChild(row);
+      return row;
+    };
+    const addGroup = (parent, labelZh, labelEn, cls, showLabel = true) => {
+      const grp = document.createElement('div');
+      grp.className = `cm-grp ${cls}`;
+      grp.setAttribute('role', 'group');
+      grp.setAttribute('aria-label', t(labelZh, labelEn));
+      if (showLabel) {
+        const lbl = document.createElement('span');
+        lbl.className = 'cm-lbl';
+        lbl.textContent = t(labelZh, labelEn);
+        grp.appendChild(lbl);
+      }
       const items = document.createElement('div');
       items.className = 'cm-items';
-      row.appendChild(items);
-      bar.appendChild(row);
+      grp.appendChild(items);
+      parent.appendChild(grp);
       return items;
     };
     const addBtn = (parent, { kind, label, title, on, off, swatch, data, id, onClick }) => {
@@ -451,12 +459,12 @@ export function mountRelightStudio(opts) {
       return b;
     };
 
-    const sceneRow = addRow('环境', 'Place', 'cm-cards');
+    const sceneRow = addGroup(addRow('cm-cards'), '环境', 'Place', 'cm-strip', false);
     const activeScene = effSceneId();
-    const addCard = ({ label, thumb, tone, on, title, onClick, data }) => {
+    const addCard = ({ label, thumb, tone, light, plain, on, title, onClick, data }) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = `cm-card${on ? ' active' : ''}`;
+      b.className = `cm-card${plain ? ' cm-plain' : ''}${light ? ' cm-light' : ''}${on ? ' active' : ''}`;
       b.setAttribute('role', 'radio');
       b.setAttribute('aria-checked', on ? 'true' : 'false');
       if (title) b.title = title;
@@ -485,10 +493,16 @@ export function mountRelightStudio(opts) {
       });
     }
     const plainNow = typeof getBackdrop === 'function' ? getBackdrop() : 'studio';
+    const sep = document.createElement('span');
+    sep.className = 'cm-sep';
+    sep.setAttribute('aria-hidden', 'true');
+    sceneRow.appendChild(sep);
     for (const pl of PLAINS) {
       addCard({
         label: getLang() === 'en' ? pl.en : pl.zh,
         tone: pl.tone,
+        plain: true,
+        light: pl.id === 'paper',
         data: { scene: SCENE_NONE, bg: pl.id },
         on: activeScene === SCENE_NONE && plainNow === pl.id,
         title: t('不放场景图，只留这块纯色舞台', 'No painted environment, just this plain stage'),
@@ -500,7 +514,8 @@ export function mountRelightStudio(opts) {
       });
     }
 
-    const styleRow = addRow('画风', 'Style');
+    const ctlRow = addRow('cm-ctl');
+    const styleRow = addGroup(ctlRow, '画风', 'Style', 'cm-seg');
     for (const st of STYLES) {
       addBtn(styleRow, {
         kind: 'pick', label: getLang() === 'en' ? st.en : st.zh, swatch: st.sw, data: { style: st.id },
@@ -510,7 +525,7 @@ export function mountRelightStudio(opts) {
       });
     }
 
-    const fxRow = addRow('氛围', 'Mood');
+    const fxRow = addGroup(ctlRow, '氛围', 'Mood', 'cm-fx');
     addBtn(fxRow, {
       kind: 'switch', label: t('提灯', 'Lantern'), data: { fx: 'lantern' }, on: lanternOn, off: !lit,
       title: t('光源跟随指针，像提着一盏灯', 'The light follows your pointer like a hand-held lantern'),
