@@ -211,3 +211,50 @@ test('externalDirector suppresses duplicate look-away saccades and hair G-buffer
   const wgsl = readFileSync(new URL('../stage/k2d/webgpu_renderer.js', import.meta.url), 'utf8');
   assert.match(wgsl, /let hairOcc = clamp\(max\(smoothstep\(/);
 });
+
+test('Celeste hair shell leaves the face, braid and other rigs on their original surfaces', () => {
+  function build(name, query = '') {
+    const model = { name, size: [2048, 2048], head3dMode: 'true3d', curves: {
+      face: { cx: 1039, y0: 200, R: Array(344).fill(140) },
+      eyeR: { xa: 927, xb: 1002, iris: [965, 367] },
+      eyeL: { xa: 1060, xb: 1131, iris: [1095, 357] },
+    } };
+    return createHead3D(model, [], { depth: 0.92, bodyMove: 1, yawMax: 14, upMax: 9, downMax: 13, rollMax: 10, headTilt: 0.82 }, new URLSearchParams(query));
+  }
+  const a = build('oc_celeste', 'hairShell=0'), b = build('oc_celeste');
+  assert.ok(!a.hairShell && b.hairShell && !build('unrelated').hairShell);
+  const point = (h, layer, y) => {
+    const p = [];
+    h.surfMap(layer, 1014, y, p);
+    return p;
+  };
+  for (const yaw of [-30, 0, 30]) {
+    for (const h of [a, b]) h.updateHeadPose(yaw, 0, 0, false, 0, 0, { bodyX: 0, roll: 0 }, 0);
+    for (const y of [117, 280, 420, 610, 845]) {
+      assert.deepEqual(point(a, a.SKIN, y), point(b, b.SKIN, y));
+      assert.deepEqual(point(a, a.SHELL.midHair, y), point(b, b.SHELL.midHair, y));
+    }
+    const dx = point(b, b.SHELL.clumpFront, 195)[0] - point(a, a.SHELL.clumpFront, 195)[0];
+    assert.ok(yaw ? dx * Math.sign(yaw) > 10 : dx === 0);
+  }
+});
+
+test('pin relief is neutral at rest and maintains triangle orientation on combined turns', () => {
+  const h = rig();
+  const frame = { ax: 1245, ay: 253, p: [1245, 253], apply(x, y, o) { o[0] = x; o[1] = y; } };
+  const project = (dx, dy, petals) => {
+    const out = [];
+    h.projectPin(frame, petals, frame.ax + dx, frame.ay + dy, out);
+    return out;
+  };
+  for (const yaw of [-13, 0, 13]) for (const pitch of [-12, 0, 9]) {
+    const rad = Math.PI / 180;
+    Object.assign(h.pose, { cr: 1, sr: 0, sinY: Math.sin(yaw * rad), cosY: Math.cos(yaw * rad), sinP: Math.sin(pitch * rad), cosP: Math.cos(pitch * rad) });
+    if (yaw === 0 && pitch === 0) assert.deepEqual(project(42, 24, true), [1287, 277]);
+    if (yaw !== 0) assert.ok(Math.abs(project(0, 0, true)[0] - project(0, 0, false)[0]) > 3);
+    for (const petals of [false, true]) for (let x = -112; x < 92; x += 10) for (let y = -79; y < 113; y += 10) {
+      const a = project(x, y, petals), b = project(x + 1, y, petals), c = project(x, y + 1, petals);
+      assert.ok((b[0]-a[0]) * (c[1]-a[1]) - (c[0]-a[0]) * (b[1]-a[1]) > 0);
+    }
+  }
+});

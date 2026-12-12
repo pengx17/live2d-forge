@@ -216,6 +216,36 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     out[1] = PY + y2 * persp - pose.anchorDy;
   }
 
+  const hairShell = isTrue3D && model.name === 'oc_celeste' && model.size?.[0] === 2048 && q.get('hairShell') !== '0';
+
+  // Dome approximating the Celeste Tripo depth profile in the 2048px artwork.
+  // The outer rim belongs to both copies of the painted crown.
+  function crownDepth(x, y) {
+    const u = (x - 1030) / 236;
+    const v = sstep(65, 245, y);
+    return (44 + 121 * v) * (1 - 0.78 * Math.min(1.32, u * u)) + 9 * u;
+  }
+
+  function projectPin(frame, petals, x, y, out) {
+    frame.apply(x, y, out);
+    const turn = sstep(0, 0.075, Math.hypot(pose.sinY, pose.sinP));
+    if (!turn) return;
+    const dx = x - frame.ax, dy = y - frame.ay;
+    // Keep the hanging pearl round while the stem curves around the far temple.
+    const drop = sstep(47, 83, dy);
+    const arc = dx - drop * 18 * Math.tanh((dx - 17) / 18);
+    const curl = Math.max(0, arc - 13);
+    const relief = petals ? 25 * Math.exp(-0.5 * ((dx / 38) ** 2 + (dy / 30) ** 2)) : 0;
+    const near = 1 - sstep(-0.21, 0, pose.sinY);
+    const z = (28 - 1.31 * arc - 0.009 * curl * curl + relief) * (1 - 0.39 * near);
+    const tx = dx * pose.cosY + z * pose.sinY;
+    const tz = z * pose.cosY - dx * pose.sinY;
+    const ty = dy * pose.cosP - tz * pose.sinP;
+    const k = fLens / (fLens + z - tz * pose.cosP - dy * pose.sinP);
+    out[0] = lerp(out[0], frame.p[0] + k * (tx * pose.cr - ty * pose.sr), turn);
+    out[1] = lerp(out[1], frame.p[1] + k * (tx * pose.sr + ty * pose.cr), turn);
+  }
+
   function surfMap(Sh, x, y, out) {
     if (isTrue3D) {
       let z0;
@@ -315,6 +345,14 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
           py -= 0.065 * R0 * dLift;
           z0 -= 0.24 * R0 * dLift;
         }
+      }
+      if (hairShell && (Sh === SHELL.clumpFront || Sh === SHELL.clumpBack)) {
+        const front = Sh === SHELL.clumpFront;
+        const weight = 1 - sstep(front ? 226 : 145, front ? 426 : 300, y);
+        const depth = crownDepth(x, y);
+        z0 = lerp(z0, depth, weight);
+        px = lerp(px, x, weight);
+        py = lerp(py, y, weight);
       }
       project3DPoint(px, py, z0, out);
       return;
@@ -982,7 +1020,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   return {
     HX, PY, FACE_TOP, FACE_H, CHIN_Y, R0, S, PIV, BODY_BOTTOM, EDGE_BAND, TILT_Y0, isTrue3D,
     FIT_Z, MOUTH_ROUND, EYE_XZ, MOUTH_LEAD_FIT, fy,
-    SKIN, SHADE, SHELL, pose, body,
+    SKIN, SHADE, SHELL, pose, body, hairShell, projectPin,
     surfMap, pitchY, rotMap, headPose, bodyT, dressHemT, makeGroup, earDeform, jawUndersideDeform, hairPose, clumpPose, updateHeadPose,
     reset,
     solveSafeEnvelope, clampPoseToSafeEnvelope, evaluatePoseInvariants,
