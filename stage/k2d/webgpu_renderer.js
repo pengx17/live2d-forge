@@ -222,41 +222,13 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       let maxMetal = max(rawMetal, max(max(mR.g, mL.g), max(mU.g, mD.g)));
       let hairOcc = clamp(max(smoothstep(0.58, 0.24, minSheen), smoothstep(0.24, 0.44, maxMetal)), 0.0, 1.0);
       if (hairOcc > 0.005) {
-        var nHairClean = normalize(vec3f(clamp((in.uv.x - 0.5) * 0.45, -0.32, 0.32), 0.06, 0.94));
-        var dHairClean = 0.54;
-        var aoHairClean = 0.92;
-        let offs = array<f32, 4>(0.007, 0.015, 0.028, 0.046);
-        var found = false;
-        for (var k: i32 = 0; k < 4; k = k + 1) {
-          let dx = offs[k];
-          let pR = clamp(cuv + vec2f(dx, 0.0), vec2f(0.002), vec2f(0.998));
-          let mpR = textureSampleLevel(uMatMap, uSampler, pR, 0.0);
-          if (mpR.b > 0.62 && mpR.g < 0.22) {
-            let np = textureSampleLevel(uNormMap, uSampler, pR, 0.0).rgb * 2.0 - vec3f(1.0);
-            let nl = length(np);
-            if (nl > 0.1) { nHairClean = normalize(mix(np / nl, nHairClean, 0.25)); }
-            dHairClean = max(textureSampleLevel(uDepthMap, uSampler, pR, 0.0).r, 0.28);
-            aoHairClean = max(mpR.a, 0.88);
-            found = true;
-            break;
-          }
-          let pL = clamp(cuv - vec2f(dx, 0.0), vec2f(0.002), vec2f(0.998));
-          let mpL = textureSampleLevel(uMatMap, uSampler, pL, 0.0);
-          if (mpL.b > 0.62 && mpL.g < 0.22) {
-            let np = textureSampleLevel(uNormMap, uSampler, pL, 0.0).rgb * 2.0 - vec3f(1.0);
-            let nl = length(np);
-            if (nl > 0.1) { nHairClean = normalize(mix(np / nl, nHairClean, 0.25)); }
-            dHairClean = max(textureSampleLevel(uDepthMap, uSampler, pL, 0.0).r, 0.28);
-            aoHairClean = max(mpL.a, 0.88);
-            found = true;
-            break;
-          }
-        }
-        let blendW = select(hairOcc * 0.92, hairOcc, found);
-        n = normalize(mix(n, nHairClean, blendW));
-        ds = mix(ds, dHairClean, blendW);
-        roughOut = mix(roughOut, 0.44, hairOcc);
-        sheenOut = mix(sheenOut, 0.72, hairOcc);
+        let nHairClean = normalize(vec3f(clamp((in.uv.x - 0.5) * 0.45, -0.32, 0.32), 0.06, 0.94));
+        let dHairClean = 0.56;
+        let aoHairClean = 0.92;
+        n = normalize(mix(n, nHairClean, hairOcc * 0.94));
+        ds = mix(ds, dHairClean, hairOcc * 0.94);
+        roughOut = mix(roughOut, 0.48, hairOcc);
+        sheenOut = mix(sheenOut, 0.66, hairOcc);
         aoOut = mix(aoOut, aoHairClean, hairOcc);
       }
     } else if (rawMetal > 0.28) {
@@ -310,7 +282,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let nSphere = normalize(vec3f(fx, fy, fz));
     var matOcc = 0.0;
     if (hasMat) {
-      let mStep = vec2f(0.0045, 0.0045);
+      let mStep = vec2f(0.0068, 0.0068);
       let mR = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
       let mL = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
       let mU = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(0.0, mStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
@@ -318,14 +290,14 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       let maxSheen = max(matS.b, max(max(mR.b, mL.b), max(mU.b, mD.b)));
       let minRough = min(matS.r, min(min(mR.r, mL.r), min(mU.r, mD.r)));
       let maxMetal = max(rawMetal, max(max(mR.g, mL.g), max(mU.g, mD.g)));
-      matOcc = clamp(max(smoothstep(0.16, 0.38, maxSheen), max(smoothstep(0.52, 0.40, minRough), smoothstep(0.14, 0.36, maxMetal))), 0.0, 1.0);
+      matOcc = clamp(max(smoothstep(0.14, 0.34, maxSheen), max(smoothstep(0.54, 0.40, minRough), smoothstep(0.14, 0.36, maxMetal))), 0.0, 1.0);
     }
     let centerSculpt = exp(-pow((in.uv.x - fcx) / 0.22, 2.0) - pow((in.uv.y - fcy) / 0.26, 2.0));
     let nDev = smoothstep(0.24, 0.54, length(n - nSphere)) * (1.0 - centerSculpt * 0.72);
     let occMask = clamp(max(matOcc, nDev), 0.0, 1.0);
-    n = normalize(mix(n, nSphere, mix(0.26, 0.94, occMask)));
-    ds = mix(max(dm.r, 0.35), 0.64 + 0.08 * fz, mix(0.28, 0.94, occMask));
-    aoOut = mix(aoOut, 1.0, occMask * 0.90);
+    n = normalize(mix(n, nSphere, mix(0.26, 0.96, occMask)));
+    ds = mix(max(dm.r, 0.35), 0.64 + 0.08 * fz, mix(0.28, 0.96, occMask));
+    aoOut = mix(aoOut, 1.0, occMask);
   } else if (matType == 2.0) {
     let nNeckSoft = normalize(vec3f(n.x * 0.78, clamp(n.y, -0.06, 0.38), max(n.z, 0.76)));
     var neckOcc = 0.0;

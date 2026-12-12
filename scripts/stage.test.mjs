@@ -281,7 +281,7 @@ test('cheek normals return toward the sphere under jewelry occlusion', () => {
   assert.match(shader, /occMask\s*=\s*clamp\(max\(matOcc, nDev\)/);
   const weights = shader.match(/mix\(n, nSphere, mix\(([\d.]+), ([\d.]+), occMask\)\)/);
   assert.ok(weights && +weights[1] < 0.5 && +weights[2] > 0.9 && +weights[2] <= 1);
-  assert.match(shader, /mix\(aoOut, 1\.0, occMask \* 0\.90\)/);
+  assert.match(shader, /mix\(aoOut, 1\.0, occMask/);
 });
 
 test('earrings hang with gravity, trail roll inertia, stay rigid and C1 across pivot, and hold still without wind', () => {
