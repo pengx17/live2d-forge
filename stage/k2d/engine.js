@@ -898,6 +898,20 @@ export async function createK2DEngine(canvas, opts = {}) {
   let frameT = 0, poseRevision = 0;
   let idle = q.get('idle') !== '0';
   let showHair = q.get('hair') !== '0';
+  let soloGroup = null;
+  const SOLO_ACC = /耳飾|ピン留め|リボン|飾|アクセ/;
+  const SOLO_HAIR = /髪|アホ毛/;
+  const SOLO_FACE = /^頭\/(顔|耳)/;
+  function drawGroupOf(d) {
+    if (d.keyEye || d.mouth || d.p2lMouth || d.cornealGloss) return 'face';
+    const L = d.p && d.p.L;
+    if (!L) return 'body';
+    const nm = L.name || '', pt = L.path || '';
+    if (SOLO_ACC.test(pt) || SOLO_ACC.test(nm) || /^accessory_/.test(nm)) return 'acc';
+    if (SOLO_HAIR.test(pt) || SOLO_HAIR.test(nm)) return 'hair';
+    if (SOLO_FACE.test(pt)) return 'face';
+    return 'body';
+  }
   const getFrameState = () => ({ time: frameT, idle });
 
   const FRAME_H = 12 * S;
@@ -2087,6 +2101,10 @@ export async function createK2DEngine(canvas, opts = {}) {
 
     lastGlossDraws = 0;
     for (const d of draws) {
+      if (soloGroup) {
+        if (d._grp === undefined) d._grp = drawGroupOf(d);
+        if (d._grp !== soloGroup) { d.frameAlpha = 0; continue; }
+      }
       if (d.cornealGloss) {
         drawCornealGloss(d.cornealGloss);
         continue;
@@ -2564,6 +2582,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     getMode: () => mode,
     setIdle: (v) => { idle = !!v; },
     setShowHair: (v) => { showHair = !!v; },
+    setLayerSolo: (g) => { soloGroup = ['hair', 'face', 'body', 'acc'].includes(g) ? g : null; },
+    getLayerSolo: () => soloGroup,
     setExpr,
     getExpr: () => exprName,
     setPointer,

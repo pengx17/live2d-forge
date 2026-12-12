@@ -12,11 +12,18 @@ const HAS_MAT_MAP = new Set(['oc_celeste', 'r1999_beryl_official']);
 const HAS_TRIPO_MAP = new Set(['oc_celeste']);
 
 const SCENES = [
-  { id: 'atelier',      zh: '画室',     en: 'Atelier',      sw: '#b98a4e', url: './relight_maps/bg_atelier.webp' },
-  { id: 'rain_study',   zh: '雨夜书房', en: 'Rainy Study',  sw: '#5a8794', url: './relight_maps/bg_rain_study.webp' },
-  { id: 'observatory',  zh: '观星台',   en: 'Observatory',  sw: '#6d88bf', url: './relight_maps/bg_observatory.webp' },
-  { id: 'conservatory', zh: '花房',     en: 'Conservatory', sw: '#7ea66a', url: './relight_maps/bg_conservatory.webp' },
-  { id: 'balcony',      zh: '露台',     en: 'Balcony',      sw: '#e5c893', url: './relight_maps/bg_balcony.webp' },
+  { id: 'atelier',      zh: '画室',     en: 'Atelier',      mood: 'golden', sw: '#b98a4e', url: './relight_maps/bg_atelier.webp',      thumb: './relight_maps/thumb_atelier.webp' },
+  { id: 'rain_study',   zh: '雨夜书房', en: 'Rainy Study',  mood: 'candle', sw: '#5a8794', url: './relight_maps/bg_rain_study.webp',   thumb: './relight_maps/thumb_rain_study.webp' },
+  { id: 'observatory',  zh: '观星台',   en: 'Observatory',  mood: 'moon',   sw: '#6d88bf', url: './relight_maps/bg_observatory.webp',  thumb: './relight_maps/thumb_observatory.webp' },
+  { id: 'conservatory', zh: '花房',     en: 'Conservatory', mood: 'golden', sw: '#7ea66a', url: './relight_maps/bg_conservatory.webp', thumb: './relight_maps/thumb_conservatory.webp' },
+  { id: 'balcony',      zh: '露台',     en: 'Balcony',      mood: 'golden', sw: '#e5c893', url: './relight_maps/bg_balcony.webp',      thumb: './relight_maps/thumb_balcony.webp' },
+];
+const LAYER_GROUPS = [
+  { id: 'all',  zh: '整体', en: 'Whole' },
+  { id: 'hair', zh: '头发', en: 'Hair' },
+  { id: 'face', zh: '脸',   en: 'Face' },
+  { id: 'body', zh: '身体', en: 'Body' },
+  { id: 'acc',  zh: '饰品', en: 'Trinkets' },
 ];
 const SCENE_BY_ID = new Map(SCENES.map((s) => [s.id, s]));
 const SCENE_NONE = 'none';
@@ -118,6 +125,7 @@ export function mountRelightStudio(opts) {
   let barOpen = false;
   let mood = 'off';
   let sceneSel = 'auto';
+  let layerSolo = 'all';
   const initQs = new URLSearchParams(location.search);
   const reqSrc = initQs.get('relightSrc');
   let mapSource = reqSrc === 'nb3' ? 'nb3' : (reqSrc === 'tripo' ? 'tripo' : 'auto');
@@ -383,12 +391,12 @@ export function mountRelightStudio(opts) {
   function renderBar() {
     bar.innerHTML = '';
     bar.setAttribute('role', 'group');
-    bar.setAttribute('aria-label', t('打光与场景', 'Lighting and scenes'));
+    bar.setAttribute('aria-label', t('舞台控制台', 'Stage console'));
     const lit = mood !== 'off';
 
-    const addRow = (labelZh, labelEn) => {
+    const addRow = (labelZh, labelEn, cls) => {
       const row = document.createElement('div');
-      row.className = 'cm-row';
+      row.className = cls ? `cm-row ${cls}` : 'cm-row';
       row.setAttribute('role', 'group');
       row.setAttribute('aria-label', t(labelZh, labelEn));
       const lbl = document.createElement('span');
@@ -401,9 +409,10 @@ export function mountRelightStudio(opts) {
       bar.appendChild(row);
       return items;
     };
-    const addBtn = (parent, { kind, label, title, on, off, swatch, data, onClick }) => {
+    const addBtn = (parent, { kind, label, title, on, off, swatch, data, id, onClick }) => {
       const b = document.createElement('button');
       b.type = 'button';
+      if (id) b.id = id;
       if (data) for (const [k, v] of Object.entries(data)) b.dataset[k] = v;
       b.className = `cm-${kind}${on ? ' active' : ''}`;
       const txt = document.createElement('span');
@@ -412,41 +421,67 @@ export function mountRelightStudio(opts) {
       b.appendChild(txt);
       if (title) b.title = title;
       if (swatch) b.style.setProperty('--sw', swatch);
-      b.setAttribute(kind === 'pick' ? 'aria-checked' : 'aria-pressed', on ? 'true' : 'false');
-      if (kind === 'pick') b.setAttribute('role', 'radio');
+      b.setAttribute(kind === 'switch' ? 'aria-pressed' : 'aria-checked', on ? 'true' : 'false');
+      if (kind !== 'switch') b.setAttribute('role', 'radio');
       if (off) { b.disabled = true; b.setAttribute('aria-disabled', 'true'); }
       else b.onclick = onClick;
       parent.appendChild(b);
       return b;
     };
 
-    const lightRow = addRow('光线', 'Light');
-    for (const [id, lbl, sw] of [
-      ['off',    t('原画', 'Pure 2D'), ''],
-      ['golden', t('暮光', 'Golden'),  '#e6b06a'],
-      ['candle', t('烛火', 'Candle'),  '#f0834a'],
-      ['moon',   t('月夜', 'Moon'),    '#9fb6ea'],
-    ]) {
-      addBtn(lightRow, { kind: 'pick', label: lbl, swatch: sw, data: { mood: id }, on: mood === id, onClick: () => setMood(id) });
-    }
-
-    const sceneRow = addRow('场景', 'Scene');
+    const sceneRow = addRow('场景', 'Scene', 'cm-cards');
     const activeScene = effSceneId();
-    addBtn(sceneRow, {
-      kind: 'pick', label: t('无', 'None'), data: { scene: SCENE_NONE }, on: lit && activeScene === SCENE_NONE, off: !lit,
-      title: t('不放环境，只留纯色舞台', 'No environment, just the plain stage'),
-      onClick: () => setScene(SCENE_NONE),
-    });
+    const addCard = ({ label, thumb, tone, on, title, onClick, data }) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `cm-card${on ? ' active' : ''}`;
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+      if (title) b.title = title;
+      if (data) for (const [k, v] of Object.entries(data)) b.dataset[k] = v;
+      const im = document.createElement('span');
+      im.className = 'cm-thumb';
+      if (thumb) im.style.backgroundImage = `url("${thumb}")`;
+      if (tone) im.style.background = tone;
+      b.appendChild(im);
+      const txt = document.createElement('span');
+      txt.className = 'cm-t';
+      txt.textContent = label;
+      b.appendChild(txt);
+      b.onclick = onClick;
+      sceneRow.appendChild(b);
+      return b;
+    };
     for (const sc of SCENES) {
-      addBtn(sceneRow, {
-        kind: 'pick', label: getLang() === 'en' ? sc.en : sc.zh, swatch: sc.sw, data: { scene: sc.id },
-        on: lit && activeScene === sc.id, off: !lit,
-        title: t('把角色放进这个环境，当前光线不变', 'Place the character in this environment, keeping the current light'),
+      addCard({
+        label: getLang() === 'en' ? sc.en : sc.zh,
+        thumb: sc.thumb,
+        data: { scene: sc.id },
+        on: lit && activeScene === sc.id,
+        title: t('把角色放进这个环境，并用它该有的光', 'Place the character in this environment under its own light'),
         onClick: () => setScene(sc.id),
       });
     }
+    addCard({
+      label: t('纯色', 'Plain'),
+      tone: 'linear-gradient(160deg, #2a1d22, #0b0a0e)',
+      data: { scene: SCENE_NONE },
+      on: !lit,
+      title: t('收起环境与打光，只看原画', 'Drop the environment and the lighting, just the artwork'),
+      onClick: () => { setScene(SCENE_NONE); setMood('off'); },
+    });
 
-    const styleRow = addRow('着色', 'Style');
+    const layerRow = addRow('分层', 'Layers');
+    for (const g of LAYER_GROUPS) {
+      addBtn(layerRow, {
+        kind: 'pick', label: getLang() === 'en' ? g.en : g.zh, data: { layer: g.id },
+        on: layerSolo === g.id,
+        title: t('只显示这一层，看清自动拆层的结果', 'Show this layer alone, to see what the auto-decomposition produced'),
+        onClick: () => setLayerSolo(g.id),
+      });
+    }
+
+    const styleRow = addRow('画风', 'Style');
     for (const st of STYLES) {
       addBtn(styleRow, {
         kind: 'pick', label: getLang() === 'en' ? st.en : st.zh, swatch: st.sw, data: { style: st.id },
@@ -456,7 +491,14 @@ export function mountRelightStudio(opts) {
       });
     }
 
-    const fxRow = addRow('效果', 'Extras');
+    const fxRow = addRow('显示', 'Show');
+    const rig = window.__debugRig;
+    addBtn(fxRow, {
+      kind: 'switch', label: t('骨骼线', 'Rig'), data: { fx: 'rig' }, id: 'btn-debug-rig',
+      on: Boolean(rig && rig.get()),
+      title: t('显示 4 节发丝行波链、3D 球颅枢轴、双杯体块与饰品支点', 'Show the 4-node hair chains, 3D head pivot, bust spring and accessory pendulums'),
+      onClick: () => { if (window.__debugRig) window.__debugRig.set(!window.__debugRig.get()); renderBar(); },
+    });
     addBtn(fxRow, {
       kind: 'switch', label: t('提灯', 'Lantern'), data: { fx: 'lantern' }, on: lanternOn, off: !lit,
       title: t('光源跟随指针，像提着一盏灯', 'The light follows your pointer like a hand-held lantern'),
@@ -469,6 +511,13 @@ export function mountRelightStudio(opts) {
         onClick: () => { toggleBreeze(); renderBar(); },
       });
     }
+  }
+
+  function setLayerSolo(id) {
+    layerSolo = LAYER_GROUPS.some((g) => g.id === id) ? id : 'all';
+    const p = getPlayer();
+    if (p && p.setLayerSolo) p.setLayerSolo(layerSolo === 'all' ? null : layerSolo);
+    renderBar();
   }
 
   function selectStyle(mode) {
@@ -493,6 +542,8 @@ export function mountRelightStudio(opts) {
 
   function setScene(id) {
     sceneSel = (id === SCENE_NONE || SCENE_BY_ID.has(id)) ? id : 'auto';
+    const sc = SCENE_BY_ID.get(sceneSel);
+    if (sc && mood !== sc.mood) { setMood(sc.mood); return; }
     applyMoodPreset();
     if (currentCharId) ensureCharBg(currentCharId);
     renderBar();
@@ -533,6 +584,8 @@ export function mountRelightStudio(opts) {
 
   function onCharacterLoaded(charId) {
     currentCharId = charId;
+    const pNew = getPlayer();
+    if (pNew && pNew.setLayerSolo) pNew.setLayerSolo(layerSolo === 'all' ? null : layerSolo);
     applyMoodPreset();
     if (mood !== 'off') {
       ensureCharMaps(charId);
@@ -542,7 +595,7 @@ export function mountRelightStudio(opts) {
   }
 
   function setLang() {
-    if (toggleBtn) toggleBtn.textContent = t('打光', 'Relight');
+    if (toggleBtn) toggleBtn.textContent = t('舞台', 'Stage');
     renderBar();
   }
 
@@ -583,6 +636,9 @@ export function mountRelightStudio(opts) {
     setMood,
     setScene,
     getScene: () => effSceneId(),
+    setLayerSolo,
+    getLayerSolo: () => layerSolo,
+    refresh: () => renderBar(),
     getBgMode: () => (liveCfg.enabled ? liveCfg.bgMode : 'off'),
     listScenes: () => SCENES.map((sc) => sc.id),
     setMapSource: async (src) => {

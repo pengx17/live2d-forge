@@ -134,7 +134,6 @@
       <div class="more-row">
         <span class="more-lbl" id="lbl-debug">调试</span>
         <div class="more-ctl">
-          <button class="btn" id="btn-debug-rig" title="显示 4 节发丝行波链、3D 球颅枢轴、双杯体块与饰品支点">骨骼示意</button>
           <label class="ctrl"><input id="chk-adv" type="checkbox" checked> <span id="lbl-adv">物理</span></label>
           <label class="ctrl ctrl-range"><span id="lbl-mouth">口型</span> <input id="mouth" type="range" min="0" max="1" step="0.01" value="0"></label>
         </div>
@@ -149,7 +148,7 @@
     </div>
     <div class="dock-bar">
       <div class="dock-grp">
-        <button class="btn btn-relight" id="btn-relight" aria-expanded="false" title="切换 3D 实时打光氛围（原画 / 暮光 / 烛火 / 月夜 / 提灯）">打光</button>
+        <button class="btn btn-relight" id="btn-relight" aria-expanded="false" title="打开舞台控制台：场景、分层、画风与骨骼线">舞台</button>
       </div>
       <div class="dock-grp" id="grp-voice">
         <span class="dock-lbl" id="lbl-voice">配音</span>
@@ -337,8 +336,8 @@ function applyStageLang(lang, persist = false) {
   setTitle("btn-back-wf", "返回工作流介绍页", "Back to the workflow overview");
   const bwf = document.getElementById("btn-back-wf");
   if (bwf) bwf.href = en ? "../?lang=en" : "../";
-  setTxt("btn-relight", "打光", "Relight");
-  setTitle("btn-relight", "切换 3D 实时打光氛围（原画 / 暮光 / 烛火 / 月夜 / 提灯）", "Switch 3D PBR lighting moods (Pure 2D / Golden / Candle / Moon / Lantern)");
+  setTxt("btn-relight", "舞台", "Stage");
+  setTitle("btn-relight", "打开舞台控制台：场景、分层、画风与骨骼线", "Open the stage console: scenes, layers, style and rig overlay");
   setTxt("btn-lang", "EN", "中文");
   setTxt("loader-title", "正在唤醒 Live2D 角色…", "Waking Live2D character…");
   setTxt("loader-sub", "准备 WebGPU 与物理引擎", "Preparing WebGPU & physics engine");
@@ -380,8 +379,6 @@ function applyStageLang(lang, persist = false) {
     if (pair) b.textContent = en ? pair[1] : pair[0];
   }
   setTxt("lbl-debug", "调试", "Debug");
-  setTxt("btn-debug-rig", "骨骼示意", "Rig Overlay");
-  setTitle("btn-debug-rig", "显示 4 节发丝行波链、3D 球颅枢轴、双杯体块与饰品支点", "Visualize 4-node hair chains, 3D head pivot, bust spring & pendulums");
   setTxt("lbl-mouth", "口型", "Mouth");
   setTxt("lbl-export", "导出", "Export");
   setTxt("model-dl", "下载 .k2d 模型", "Download .k2d model");
@@ -1986,6 +1983,7 @@ try {
     setAfterDrawHook: (fn) => { afterDrawHook = fn; },
     triggerGesture,
     controlVoice: (lang) => startVoiceLang(lang),
+    onRigReady: () => { if (relightStudio) relightStudio.refresh(); },
     setEmbedPaused: (paused) => {
       embedPaused = paused;
       if (embedPaused) { if (rafId) { cancelAnimationFrame(rafId); rafId = 0; } }

@@ -155,6 +155,10 @@ export class K2DStagePlayer {
     if (!this._disposed && this.k2d.setRelightMaps) this.k2d.setRelightMaps(normSource, depthSource, matSource);
   }
 
+  setLayerSolo(group) {
+    if (!this._disposed && this.k2d.setLayerSolo) this.k2d.setLayerSolo(group);
+  }
+
   setRelightBg(bgSource) {
     if (!this._disposed && this.k2d.setRelightBg) this.k2d.setRelightBg(bgSource);
   }

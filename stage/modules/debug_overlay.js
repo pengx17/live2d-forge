@@ -304,14 +304,14 @@ export function mountDebugOverlay(api) {
     drawEmbedOverlay();
   });
 
-  const dbgBtn = document.getElementById("btn-debug-rig");
-  if (dbgBtn) {
-    dbgBtn.classList.toggle("active", embedOverlayOn);
-    dbgBtn.onclick = () => {
-      embedOverlayOn = !embedOverlayOn;
-      dbgBtn.classList.toggle("active", embedOverlayOn);
-    };
-  }
+  window.__debugRig = {
+    get: () => embedOverlayOn,
+    set: (v) => {
+      embedOverlayOn = Boolean(v);
+      if (!embedOverlayOn) drawEmbedOverlay();
+    },
+  };
+  if (api.onRigReady) api.onRigReady();
 
   if (IS_EMBED) {
     window.addEventListener("message", (ev) => {
