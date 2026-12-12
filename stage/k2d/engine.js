@@ -1,3 +1,4 @@
+import { ornamentVolume, mountOrnament } from './ornament_volume.js';
 import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.50';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.50';
@@ -1496,11 +1497,29 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const draws = [];
   const parts = [];
+  const ornaments = head.hairShell && q.get('ornaments') !== '0';
+  const mounts = [];
   function addPart(L) {
     const p = classify(L);
     if (!p) return null;
     p.L = L;
     p.mesh = gpu.gridMesh(L, p.cell, p.maxDiv || 0);
+    if (ornaments) {
+      const kind = L.path === '頭/耳飾' && p.phys ? 'ear'
+        : L.path === '上半身/リボン' ? 'bow'
+        : isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) ? 'chain'
+        : L.path === '頭/中髪' && L.h > 1.8 * FACE_H ? 'braid' : null;
+      if (kind === 'bow' || kind === 'chain') {
+        const support = parts.find(part => !part.L.hidden && part.L.name === (kind === 'bow' ? 'topwear_base' : '首'));
+        if (support) {
+          p.mount = mountOrnament(kind, L, p.mesh, support);
+          if (p.mount) {
+            support.carries = true;
+            mounts.push(p);
+          }
+        }
+      } else if (kind) p.volume = ornamentVolume(kind, L, p.mesh, head);
+    }
     p.tex = gpu.makeTexture(L.img);
     p.alpha = p.alpha || ONE;
     p.sel1 = p.sel1 || NONE;
@@ -1970,6 +1989,20 @@ export async function createK2DEngine(canvas, opts = {}) {
     gbufDraws.push({ d, rect, options, isHeadLayer });
   }
 
+  function deformPart(p, o) {
+    const m = p.mesh;
+    if (p.deformMesh) {
+      p.deformMesh(m);
+    } else {
+      const r = m.rest, d = m.pos;
+      for (let k = 0; k < m.n; k++) {
+        p.deform(r[k * 2], r[k * 2 + 1], o);
+        d[k * 2] = o[0];
+        d[k * 2 + 1] = o[1];
+      }
+    }
+  }
+
   function renderFrame(timeMs, dt, skipDraw = false) {
     frameT = timeMs;
     poseRevision++;
@@ -2057,7 +2090,16 @@ export async function createK2DEngine(canvas, opts = {}) {
     dragAccX *= Math.exp(-dt * 18);
     dragAccY *= Math.exp(-dt * 18);
 
-    if (skipDraw) return;
+    if (skipDraw) {
+      if (mounts.length) {
+        const pt = [0, 0];
+        for (const p of parts) {
+          if (p.carries) deformPart(p, pt);
+          if (p.mount) p.mount(dt, user.body);
+        }
+      }
+      return;
+    }
 
     eyes.R.lift = eyes.L.lift = tune.link * (0.03 * clamp(F.mouthForm, 0, 1) + 0.022 * clamp(F.mouthOpen, 0, 1));
     eyes.R.update(F.eyeR, F.eyeSmile * smileSide.R, F.gazeX, F.gazeY);
@@ -2077,18 +2119,10 @@ export async function createK2DEngine(canvas, opts = {}) {
       if (p !== pFace && p !== pWhiteR && p !== pWhiteL) {
         if ((p.L.hidden && !p.diff) || (p.diff && p.alpha() <= 0.003)) continue;
       }
-      const m = p.mesh;
-      if (p.deformMesh) {
-        p.deformMesh(m);
-      } else {
-        const r = m.rest, d = m.pos;
-        for (let k = 0; k < m.n; k++) {
-          p.deform(r[k * 2], r[k * 2 + 1], o);
-          d[k * 2] = o[0];
-          d[k * 2 + 1] = o[1];
-        }
-      }
-      gpu.uploadPos(m);
+      if (p.mount) p.mount(dt, user.body);
+      else deformPart(p, o);
+      if (p.volume) p.volume();
+      gpu.uploadPos(p.mesh);
     }
 
     gpu.beginMaskPass();
@@ -2363,6 +2397,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     kmDirect = null;
     for (const k in exMouth) delete exMouth[k];
     for (const k in p2lMouthParams) p2lMouthParams[k] = 0;
+    for (const p of mounts) p.mount.reset();
     head.reset();
     phys.reset(eyes);
     acting.reset();

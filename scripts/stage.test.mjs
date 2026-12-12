@@ -8,6 +8,83 @@ import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { createHairInertiaPhysics, jawAttachment } from '../stage/k2d/hair_inertia_k2d.js';
 import { createLimbPhysics, legTransform } from '../stage/k2d/limb_physics_k2d.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
+import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
+
+function mockLayerAlpha(t, data) {
+  const ctx = { drawImage() {}, getImageData: () => ({ data }) };
+  const old = globalThis.document;
+  t.after(() => { if (old === undefined) delete globalThis.document; else globalThis.document = old; });
+  globalThis.document = { createElement: () => ({ getContext: () => ctx }) };
+}
+
+test('ornaments stay on the supporting triangles and loose ends lag, overshoot and settle', (t) => {
+  const data = new Uint8Array(100 * 100 * 4);
+  for (let y = 0; y < 100; y++) {
+    const radius = 2 + Math.min(18, Math.abs(72 - y));
+    for (let x = 60 - radius; x <= 60 + radius; x++) data[4 * (100 * y + x) + 3] = 255;
+  }
+  mockLayerAlpha(t, data);
+  const L = { x: 0, y: 0, w: 100, h: 100 };
+  const base = { n: 4, idx: [0, 1, 2, 1, 3, 2], pos: new Float32Array(8) };
+  const support = { L, mesh: base };
+  for (const kind of ['bow', 'chain']) {
+    const bow = kind === 'bow';
+    const rest = bow ? [50, 16, 25, 95, 75, 95] : [60, 72, 60, 94, 10, 10];
+    const pos = new Float32Array(rest.length);
+    const project = mountOrnament(kind, L, { rest, pos }, support);
+    const frame = (x, dt = 1 / 60) => {
+      base.pos.set([x, 0, x + 100, 0, x, 100, x + 100, 100]);
+      project(dt, 1);
+      assert.ok(Math.abs(pos[0] - rest[0] - x) < 0.001);
+      assert.equal(pos[1], rest[1]);
+      if (!bow) assert.equal(pos[4], x + 10);
+      return pos[2] - rest[2] - x;
+    };
+    assert.equal(frame(0), 0);
+    assert.ok(frame(8) < -1);
+    if (bow) assert.notEqual(pos[2] - 25, pos[4] - 75);
+    const motion = Array.from({ length: 180 }, () => frame(8));
+    assert.ok(Math.max(...motion) > 0.1);
+    assert.ok(Math.abs(motion.at(-1)) < 0.01);
+    frame(-8);
+    project.reset();
+    assert.equal(frame(12), 0);
+    base.pos[6] += 10;
+    project(0, 1);
+    assert.ok(Math.abs(pos[0] - (bow ? 62 : 75.2)) < 0.001);
+  }
+  data.fill(255);
+  assert.equal(mountOrnament('chain', L, {}, support), null);
+});
+
+test('head volume preserves the stud and braid root', (t) => {
+  const data = new Uint8Array(100 * 100 * 4).fill(255);
+  mockLayerAlpha(t, data);
+  const L = { x: 0, y: 0, w: 100, h: 100 };
+  const pose = { cr: 1, sr: 0, sinY: 0, sinP: 0 };
+  const head = { pose, body: { cr: 1, sr: 0 }, R0: 100 };
+  for (const [kind, pins, free] of [
+    ['ear', [50, 8], [50, 74]],
+    ['braid', [60, 24], [60, 60]],
+  ]) {
+    const rest = Float32Array.from([...pins, ...free]);
+    const pos = rest.map(x => x + 10);
+    const original = pos.slice();
+    const project = ornamentVolume(kind, L, { rest, pos, n: pos.length / 2 }, head);
+    pose.sinY = pose.sinP = 0;
+    project();
+    assert.deepEqual(pos, original, kind);
+    for (const sign of [-1, 1]) {
+      pos.set(original);
+      pose.sinY = sign * 0.22;
+      pose.sinP = sign * 0.12;
+      project();
+      assert.ok(pos.every(Number.isFinite), kind);
+      assert.deepEqual(pos.slice(0, pins.length), original.slice(0, pins.length), kind);
+      assert.ok(sign * (pos.at(-2) - original.at(-2)) > 1, kind);
+    }
+  }
+});
 
 test('rigid items keep their grip and span during a turn', () => {
   for (const a of [-0.31, 0, 0.31]) {
