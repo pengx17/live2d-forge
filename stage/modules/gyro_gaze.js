@@ -9,11 +9,11 @@ const RECENTER_RATE = 0.012;
 export const gyroSupported = () =>
   typeof window !== "undefined" && typeof window.DeviceOrientationEvent !== "undefined";
 
-const needsPermission = () =>
+export const gyroNeedsPermission = () =>
   gyroSupported() && typeof window.DeviceOrientationEvent.requestPermission === "function";
 
 export async function requestGyroPermission() {
-  if (!needsPermission()) return gyroSupported() ? "granted" : "unsupported";
+  if (!gyroNeedsPermission()) return gyroSupported() ? "granted" : "unsupported";
   try {
     return await window.DeviceOrientationEvent.requestPermission();
   } catch (_) {
@@ -107,7 +107,7 @@ export function createGyroGaze({ onGaze, onLost }) {
     async start() {
       if (running || !gyroSupported()) return false;
       const state = await requestGyroPermission();
-      if (state !== "granted" && needsPermission()) return false;
+      if (state !== "granted" && gyroNeedsPermission()) return false;
       running = true;
       neutral = null;
       samples = 0;
