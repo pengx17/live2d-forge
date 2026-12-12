@@ -19,6 +19,7 @@ const SCENES = [
   { id: 'balcony',      zh: '露台',     en: 'Balcony',      sw: '#e5c893', url: './relight_maps/bg_balcony.webp' },
 ];
 const SCENE_BY_ID = new Map(SCENES.map((s) => [s.id, s]));
+const SCENE_NONE = 'none';
 const autoSceneId = (charId) => (/^oc_|^r1999_|^obsidian_|^guofeng_/.test(charId || '') ? 'atelier' : 'balcony');
 
 const MOODS = {
@@ -292,7 +293,7 @@ export function mountRelightStudio(opts) {
     const m = MOODS[mood];
     liveCfg.enabled = Boolean(m);
     if (m) {
-      liveCfg.bgMode = m.bgMode;
+      liveCfg.bgMode = sceneActive() ? 'img' : m.bgMode;
       liveCfg.skyAmb = m.skyAmb.slice();
       liveCfg.gndAmb = m.gndAmb.slice();
       liveCfg.aoStrength = m.aoStrength;
@@ -316,7 +317,7 @@ export function mountRelightStudio(opts) {
     if (p && p.isK2D && p.setRelightConfig) {
       p.setRelightConfig(liveCfg.enabled ? liveCfg : null);
     }
-    if (toggleBtn) toggleBtn.classList.toggle('active', barOpen || mood !== 'off');
+    if (toggleBtn) toggleBtn.classList.toggle('active', mood !== 'off');
     document.body.classList.toggle('relit', liveCfg.enabled);
   }
 
@@ -357,14 +358,17 @@ export function mountRelightStudio(opts) {
   }
 
   function effSceneId() {
+    if (sceneSel === SCENE_NONE) return SCENE_NONE;
     const id = sceneSel === 'auto' ? autoSceneId(currentCharId) : sceneSel;
     return SCENE_BY_ID.has(id) ? id : autoSceneId(currentCharId);
   }
+  const sceneActive = () => mood !== 'off' && effSceneId() !== SCENE_NONE;
 
   async function ensureCharBg(charId) {
     const p = getPlayer();
     if (!p || !p.isK2D || !p.setRelightBg) return;
     const key = effSceneId();
+    if (key === SCENE_NONE) return;
     const seq = ++bgSeq;
     if (bgCache.has(key)) { p.setRelightBg(bgCache.get(key)); return; }
     try {
@@ -380,96 +384,88 @@ export function mountRelightStudio(opts) {
     bar.innerHTML = '';
     bar.setAttribute('role', 'group');
     bar.setAttribute('aria-label', t('打光与场景', 'Lighting and scenes'));
+    const lit = mood !== 'off';
 
-    const lightRow = document.createElement('div');
-    lightRow.className = 'cm-row';
-    const items = [
-      ['off',    t('原画', 'Pure 2D')],
-      ['golden', t('暮光', 'Golden')],
-      ['candle', t('烛火', 'Candle')],
-      ['moon',   t('月夜', 'Moon')],
-    ];
-    for (const [id, lbl] of items) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.dataset.mood = id;
-      b.textContent = lbl;
-      b.className = mood === id ? 'active' : '';
-      b.setAttribute('aria-pressed', mood === id ? 'true' : 'false');
-      b.onclick = () => setMood(id);
-      lightRow.appendChild(b);
-    }
-    const sep = document.createElement('span');
-    sep.className = 'cm-sep';
-    lightRow.appendChild(sep);
-    const lb = document.createElement('button');
-    lb.type = 'button';
-    lb.textContent = t('提灯', 'Lantern');
-    lb.title = t('光源跟随指针，像提着一盏灯', 'The light follows your pointer like a hand-held lantern');
-    lb.className = lanternOn ? 'cm-lantern active' : 'cm-lantern';
-    lb.setAttribute('aria-pressed', lanternOn ? 'true' : 'false');
-    lb.onclick = () => {
-      lanternOn = !lanternOn;
-      if (lanternOn && mood === 'off') setMood('candle');
-      else renderBar();
+    const addRow = (labelZh, labelEn) => {
+      const row = document.createElement('div');
+      row.className = 'cm-row';
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-label', t(labelZh, labelEn));
+      const lbl = document.createElement('span');
+      lbl.className = 'cm-lbl';
+      lbl.textContent = t(labelZh, labelEn);
+      row.appendChild(lbl);
+      const items = document.createElement('div');
+      items.className = 'cm-items';
+      row.appendChild(items);
+      bar.appendChild(row);
+      return items;
     };
-    lightRow.appendChild(lb);
-    if (typeof getBreeze === 'function' && typeof toggleBreeze === 'function') {
-      const bzOn = Boolean(getBreeze());
-      const bb = document.createElement('button');
-      bb.type = 'button';
-      bb.dataset.fx = 'breeze';
-      bb.textContent = t('微风', 'Breeze');
-      bb.title = t('开启或关闭环境微风与浮尘流动', 'Toggle ambient breeze and drifting dust motes');
-      bb.className = bzOn ? 'cm-breeze active' : 'cm-breeze';
-      bb.setAttribute('aria-pressed', bzOn ? 'true' : 'false');
-      bb.onclick = () => {
-        toggleBreeze();
-        renderBar();
-      };
-      lightRow.appendChild(bb);
-    }
-    bar.appendChild(lightRow);
-
-    if (SCENES.length > 1) {
-      const sceneRow = document.createElement('div');
-      sceneRow.className = 'cm-row cm-scenes';
-      sceneRow.setAttribute('aria-label', t('环境场景', 'Environment scenes'));
-      const active = effSceneId();
-      const showsScene = MOODS[mood] && MOODS[mood].bgMode === 'img';
-      for (const sc of SCENES) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.dataset.scene = sc.id;
-        b.style.setProperty('--sw', sc.sw);
-        b.textContent = getLang() === 'en' ? sc.en : sc.zh;
-        b.title = t('把角色放进这个环境（自动切到暮光）', 'Place the character in this environment (switches to Golden)');
-        b.className = (sc.id === active && showsScene) ? 'active' : '';
-        b.setAttribute('aria-pressed', (sc.id === active && showsScene) ? 'true' : 'false');
-        b.onclick = () => setScene(sc.id);
-        sceneRow.appendChild(b);
-      }
-      bar.appendChild(sceneRow);
-    }
-
-    const styleRow = document.createElement('div');
-    styleRow.className = 'cm-row cm-styles';
-    styleRow.setAttribute('aria-label', t('着色风格', 'Shader style'));
-    const litNow = mood !== 'off';
-    for (const st of STYLES) {
+    const addBtn = (parent, { kind, label, title, on, off, swatch, data, onClick }) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.dataset.style = st.id;
-      b.style.setProperty('--sw', st.sw);
-      b.textContent = getLang() === 'en' ? st.en : st.zh;
-      b.title = t('切换实时 WebGPU 着色风格', 'Switch real-time WebGPU shader style');
-      const isAct = st.id === activeStyle && litNow;
-      b.className = isAct ? 'active' : '';
-      b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
-      b.onclick = () => selectStyle(st.id);
-      styleRow.appendChild(b);
+      if (data) for (const [k, v] of Object.entries(data)) b.dataset[k] = v;
+      b.className = `cm-${kind}${on ? ' active' : ''}`;
+      b.textContent = label;
+      if (title) b.title = title;
+      if (swatch) b.style.setProperty('--sw', swatch);
+      b.setAttribute(kind === 'pick' ? 'aria-checked' : 'aria-pressed', on ? 'true' : 'false');
+      if (kind === 'pick') b.setAttribute('role', 'radio');
+      if (off) { b.disabled = true; b.setAttribute('aria-disabled', 'true'); }
+      else b.onclick = onClick;
+      parent.appendChild(b);
+      return b;
+    };
+
+    const lightRow = addRow('光线', 'Light');
+    for (const [id, lbl, sw] of [
+      ['off',    t('原画', 'Pure 2D'), ''],
+      ['golden', t('暮光', 'Golden'),  '#e6b06a'],
+      ['candle', t('烛火', 'Candle'),  '#f0834a'],
+      ['moon',   t('月夜', 'Moon'),    '#9fb6ea'],
+    ]) {
+      addBtn(lightRow, { kind: 'pick', label: lbl, swatch: sw, data: { mood: id }, on: mood === id, onClick: () => setMood(id) });
     }
-    bar.appendChild(styleRow);
+
+    const sceneRow = addRow('场景', 'Scene');
+    const activeScene = effSceneId();
+    addBtn(sceneRow, {
+      kind: 'pick', label: t('无', 'None'), data: { scene: SCENE_NONE }, on: lit && activeScene === SCENE_NONE, off: !lit,
+      title: t('不放环境，只留纯色舞台', 'No environment, just the plain stage'),
+      onClick: () => setScene(SCENE_NONE),
+    });
+    for (const sc of SCENES) {
+      addBtn(sceneRow, {
+        kind: 'pick', label: getLang() === 'en' ? sc.en : sc.zh, swatch: sc.sw, data: { scene: sc.id },
+        on: lit && activeScene === sc.id, off: !lit,
+        title: t('把角色放进这个环境，当前光线不变', 'Place the character in this environment, keeping the current light'),
+        onClick: () => setScene(sc.id),
+      });
+    }
+
+    const styleRow = addRow('着色', 'Style');
+    for (const st of STYLES) {
+      addBtn(styleRow, {
+        kind: 'pick', label: getLang() === 'en' ? st.en : st.zh, swatch: st.sw, data: { style: st.id },
+        on: lit && st.id === activeStyle, off: !lit,
+        title: t('切换实时 WebGPU 着色风格，光线与场景不变', 'Switch real-time WebGPU shader style, keeping light and scene'),
+        onClick: () => selectStyle(st.id),
+      });
+    }
+
+    const fxRow = addRow('效果', 'Extras');
+    addBtn(fxRow, {
+      kind: 'switch', label: t('提灯', 'Lantern'), data: { fx: 'lantern' }, on: lanternOn, off: !lit,
+      title: t('光源跟随指针，像提着一盏灯', 'The light follows your pointer like a hand-held lantern'),
+      onClick: () => { lanternOn = !lanternOn; renderBar(); },
+    });
+    if (typeof getBreeze === 'function' && typeof toggleBreeze === 'function') {
+      addBtn(fxRow, {
+        kind: 'switch', label: t('微风', 'Breeze'), data: { fx: 'breeze' }, on: Boolean(getBreeze()),
+        title: t('开启或关闭环境微风与浮尘流动', 'Toggle ambient breeze and drifting dust motes'),
+        onClick: () => { toggleBreeze(); renderBar(); },
+      });
+    }
   }
 
   function selectStyle(mode) {
@@ -493,9 +489,8 @@ export function mountRelightStudio(opts) {
   }
 
   function setScene(id) {
-    sceneSel = SCENE_BY_ID.has(id) ? id : 'auto';
-    const isImgMood = MOODS[mood] && MOODS[mood].bgMode === 'img';
-    if (!isImgMood) { setMood('golden'); return; }
+    sceneSel = (id === SCENE_NONE || SCENE_BY_ID.has(id)) ? id : 'auto';
+    applyMoodPreset();
     if (currentCharId) ensureCharBg(currentCharId);
     renderBar();
   }
@@ -524,7 +519,7 @@ export function mountRelightStudio(opts) {
     if (barOpen && mood === 'off') {
       setMood('candle');
     } else {
-      if (toggleBtn) toggleBtn.classList.toggle('active', barOpen || mood !== 'off');
+      if (toggleBtn) toggleBtn.classList.toggle('active', mood !== 'off');
       renderBar();
     }
   }
@@ -562,9 +557,9 @@ export function mountRelightStudio(opts) {
     bar.classList.add('open');
   }
   const qScene = qs.get('scene');
-  if (qScene && SCENE_BY_ID.has(qScene)) {
+  if (qScene && (qScene === SCENE_NONE || SCENE_BY_ID.has(qScene))) {
     sceneSel = qScene;
-    if (!MOODS[mood] || MOODS[mood].bgMode !== 'img') {
+    if (mood === 'off' && qScene !== SCENE_NONE) {
       mood = 'golden';
       if (!isEmbed) { barOpen = true; bar.classList.add('open'); }
     }
@@ -585,6 +580,7 @@ export function mountRelightStudio(opts) {
     setMood,
     setScene,
     getScene: () => effSceneId(),
+    getBgMode: () => (liveCfg.enabled ? liveCfg.bgMode : 'off'),
     listScenes: () => SCENES.map((sc) => sc.id),
     setMapSource: async (src) => {
       mapSource = src === 'nb3' ? 'nb3' : (src === 'tripo' ? 'tripo' : 'auto');
