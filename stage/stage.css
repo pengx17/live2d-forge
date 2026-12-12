@@ -24,7 +24,15 @@
     --ease: cubic-bezier(.22, .61, .36, 1);
     --safe-t: env(safe-area-inset-top, 0px);
     --safe-b: env(safe-area-inset-bottom, 0px);
-    --dock-w: 440px;
+    --dock-w: 560px;
+    --glass: rgba(16, 17, 23, 0.42);
+    --glass-sheet: rgba(16, 17, 23, 0.58);
+    --glass-edge: rgba(255, 255, 255, 0.16);
+    --glass-top: rgba(255, 255, 255, 0.22);
+    --glass-inner: rgba(255, 255, 255, 0.10);
+    --glass-shade: rgba(0, 0, 0, 0.30);
+    --glass-drop: 0 22px 48px -18px rgba(0, 0, 0, 0.66), 0 2px 10px -4px rgba(0, 0, 0, 0.45);
+    --radius: 18px;
   }
   :root:lang(en) {
     --serif: Georgia, "Iowan Old Style", "Palatino Linotype", "Songti SC", "Noto Serif SC", serif;
@@ -41,6 +49,13 @@
     --scrim-rest: 0.2;
     --face: rgba(244, 240, 232, 0.66);
     --sheet: rgba(246, 243, 236, 0.93);
+    --glass: rgba(248, 246, 240, 0.52);
+    --glass-sheet: rgba(248, 246, 240, 0.66);
+    --glass-edge: rgba(255, 255, 255, 0.70);
+    --glass-top: rgba(255, 255, 255, 0.92);
+    --glass-inner: rgba(255, 255, 255, 0.55);
+    --glass-shade: rgba(22, 21, 26, 0.10);
+    --glass-drop: 0 22px 48px -20px rgba(60, 50, 35, 0.40), 0 2px 10px -4px rgba(60, 50, 35, 0.22);
     --gold: #94712c;
     --gold-rgb: 148, 113, 44;
     --verm: #b23f2a;
@@ -147,6 +162,29 @@
     box-shadow: 0 0 0 3px rgba(var(--gold-rgb), 0.16), 0 0 10px rgba(var(--gold-rgb), 0.7);
   }
 
+  .dock-bar, #cinema-bar, #more-drawer, #live-drawer {
+    position: relative; isolation: isolate;
+    background: var(--glass);
+    border: 1px solid var(--glass-edge);
+    box-shadow:
+      inset 0 1px 0 var(--glass-top),
+      inset 0 -1px 0 var(--glass-shade),
+      inset 0 0 22px -10px var(--glass-inner),
+      var(--glass-drop);
+    backdrop-filter: blur(26px) saturate(1.7); -webkit-backdrop-filter: blur(26px) saturate(1.7);
+  }
+  #more-drawer, #live-drawer { background: var(--glass-sheet); }
+  .dock-bar::before, #cinema-bar::before, #more-drawer::before, #live-drawer::before {
+    content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+    border-radius: inherit;
+    background: linear-gradient(170deg, var(--glass-inner) 0%, transparent 42%, transparent 70%, var(--glass-shade) 100%);
+    opacity: 0.9;
+  }
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .dock-bar, #cinema-bar { background: var(--face); }
+    #more-drawer, #live-drawer { background: var(--sheet); }
+  }
+
   footer.dock {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
     padding: 0 16px calc(14px + var(--safe-b));
@@ -162,13 +200,14 @@
 
   .dock-bar {
     pointer-events: auto; display: flex; align-items: stretch; height: 44px; width: min(var(--dock-w), 100%);
-    border: 1px solid var(--hair-2); border-radius: 3px;
-    background: var(--face);
-    backdrop-filter: blur(14px) saturate(1.15); -webkit-backdrop-filter: blur(14px) saturate(1.15);
+    border-radius: var(--radius);
   }
   .dock-grp { display: flex; align-items: center; justify-content: center; gap: 2px; padding: 0 7px; flex: 1 1 auto; }
   #grp-voice { flex: 2 1 auto; }
-  .dock-grp + .dock-grp { border-left: 1px solid var(--hair); }
+  .dock-grp { position: relative; }
+  .dock-grp + .dock-grp::before {
+    content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 1px; background: var(--hair);
+  }
   .dock-lbl {
     font: 600 9.5px/1 var(--mono); letter-spacing: 0.18em; text-transform: uppercase;
     color: var(--ink-3); padding: 0 5px 0 7px; white-space: nowrap;
@@ -179,11 +218,14 @@
     border-color: transparent; font-size: 12.5px;
   }
   .dock-bar button.btn:hover { border-color: transparent; background: rgba(var(--tint), 0.07); }
-  .dock-bar button.btn.active { border-color: transparent; color: var(--ink); }
-  .dock-bar button.btn.active:not(.btn-relight)::after,
-  .dock-bar button.btn.btn-relight[aria-expanded="true"]::after {
-    content: ""; position: absolute; left: 11px; right: 11px; bottom: -7px; height: 1px; background: var(--gold);
+  .dock-bar button.btn.active,
+  .dock-bar button.btn.btn-relight[aria-expanded="true"] {
+    border-color: transparent; color: var(--ink);
+    background: rgba(var(--tint), 0.10); border-radius: 12px;
+    box-shadow: inset 0 1px 0 var(--glass-top), inset 0 -1px 0 var(--glass-shade);
   }
+  .dock-bar button.btn.active:hover,
+  .dock-bar button.btn.btn-relight[aria-expanded="true"]:hover { background: rgba(var(--tint), 0.14); }
   button.btn.btn-dot { display: inline-flex; align-items: center; gap: 7px; }
   button.btn.btn-dot::before {
     content: ""; width: 5px; height: 5px; border-radius: 50%; flex: 0 0 auto;
@@ -226,9 +268,7 @@
 
   #more-drawer, #live-drawer {
     pointer-events: auto; display: none; flex-direction: column;
-    border: 1px solid var(--hair-2); border-radius: 3px;
-    background: var(--sheet); color: var(--ink);
-    backdrop-filter: blur(18px) saturate(1.1); -webkit-backdrop-filter: blur(18px) saturate(1.1);
+    border-radius: var(--radius); color: var(--ink);
   }
   #more-drawer, #live-drawer { width: min(var(--dock-w), 100%); }
   #more-drawer.open, #live-drawer.open { display: flex; animation: sheetIn .24s var(--ease); }
@@ -237,7 +277,10 @@
     display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; gap: 0 12px;
     padding: 10px 14px;
   }
-  .more-row + .more-row { border-top: 1px solid var(--hair); }
+  .more-row { position: relative; }
+  .more-row + .more-row::before {
+    content: ""; position: absolute; left: 14px; right: 14px; top: 0; height: 1px; background: var(--hair);
+  }
   .more-lbl, .live-row > label:not(.ctrl) {
     font: 600 10px/1.2 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--ink-3);
   }
@@ -301,7 +344,10 @@
   button.btn.btn-quiet { border-color: transparent; color: var(--ink-3); font-size: 11.5px; padding: 6px 8px; }
   button.btn.btn-quiet:hover { border-color: transparent; color: var(--ink); }
   .live-row { display: flex; align-items: center; gap: 10px; min-height: 37px; padding: 0 14px; }
-  .live-row + .live-row { border-top: 1px solid var(--hair); }
+  .live-row { position: relative; }
+  .live-row + .live-row::before {
+    content: ""; position: absolute; left: 14px; right: 14px; top: 0; height: 1px; background: var(--hair);
+  }
   .live-row:focus-within { box-shadow: inset 2px 0 0 var(--gold); }
   .live-row > label:not(.ctrl) { flex: 0 0 64px; white-space: nowrap; }
   .live-inp {
@@ -338,16 +384,17 @@
 
   #cinema-bar {
     pointer-events: auto; display: none; flex-direction: column;
-    width: min(560px, 100%);
-    border: 1px solid var(--hair-2); border-radius: 3px;
-    background: var(--face);
-    backdrop-filter: blur(14px) saturate(1.15); -webkit-backdrop-filter: blur(14px) saturate(1.15);
+    width: min(var(--dock-w), 100%);
+    border-radius: var(--radius);
   }
   #cinema-bar.floating { position: absolute; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 21; }
   #cinema-bar.open { display: flex; animation: sheetIn .24s var(--ease); }
   body.embed-mode #cinema-bar { display: none !important; }
   #cinema-bar .cm-row { display: flex; align-items: stretch; min-width: 0; }
-  #cinema-bar .cm-row + .cm-row { border-top: 1px solid var(--hair); }
+  #cinema-bar .cm-row + .cm-row::before {
+    content: ""; position: absolute; left: 14px; right: 14px; top: 0; height: 1px; background: var(--hair);
+  }
+  #cinema-bar .cm-row { position: relative; }
   #cinema-bar .cm-lbl {
     flex: 0 0 46px; display: flex; align-items: center; padding: 0 0 0 14px;
     font: 600 10px/1 var(--mono); letter-spacing: 0.14em; color: var(--ink-3); white-space: nowrap;
@@ -503,8 +550,6 @@
     footer.dock { padding: 0 12px calc(10px + var(--safe-b)); gap: 8px; }
     .dock-bar { width: 100%; height: 48px; }
     .dock-bar button.btn { height: 38px; padding: 0 12px; font-size: 13.5px; }
-    .dock-bar button.btn.active:not(.btn-relight)::after,
-    .dock-bar button.btn.btn-relight[aria-expanded="true"]::after { left: 12px; right: 12px; bottom: -5px; }
     #cinema-bar .cm-items { height: 40px; }
     #cinema-bar .cm-lbl { flex-basis: 40px; padding-left: 12px; font-size: 9.5px; letter-spacing: 0.1em; }
     #cinema-bar button { font-size: 12.5px; gap: 7px; padding: 0 10px; }
