@@ -9,6 +9,28 @@ import { createHairInertiaPhysics, jawAttachment } from '../stage/k2d/hair_inert
 import { createLimbPhysics, legTransform } from '../stage/k2d/limb_physics_k2d.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
+import { resolveHairShader, studioMaterials } from '../stage/modules/relight_studio.js';
+
+test('Celeste defaults to studio materials and can opt back into classic lighting', () => {
+  const off = { jewelShader: 'classic', skinShader: false, clothShader: false };
+  const on = { jewelShader: 'studio', skinShader: true, clothShader: true };
+  assert.deepEqual(studioMaterials('oc_celeste'), on);
+  assert.deepEqual(studioMaterials('oc_celeste', true), on);
+  assert.deepEqual(studioMaterials('oc_celeste', false), off);
+  assert.deepEqual(studioMaterials('guofeng_qinglan_nb3'), off);
+  assert.deepEqual(studioMaterials('guofeng_qinglan_nb3', true), off);
+});
+
+test('only Celeste defaults to matte hair and explicit shader choices take precedence', () => {
+  assert.equal(resolveHairShader('oc_celeste'), 'matte');
+  assert.equal(resolveHairShader('oc_celeste', 'unknown'), 'matte');
+  assert.equal(resolveHairShader('guofeng_qinglan_nb3'), 'classic');
+  assert.equal(resolveHairShader('unknown', 'unknown'), 'classic');
+  for (const mode of ['classic', 'matte', 'silk', 'band']) {
+    assert.equal(resolveHairShader('oc_celeste', mode), mode);
+    assert.equal(resolveHairShader('guofeng_qinglan_nb3', mode), mode);
+  }
+});
 
 function mockLayerAlpha(t, data) {
   const ctx = { drawImage() {}, getImageData: () => ({ data }) };
