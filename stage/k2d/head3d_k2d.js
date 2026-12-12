@@ -216,14 +216,18 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     out[1] = PY + y2 * persp - pose.anchorDy;
   }
 
-  const hairShell = isTrue3D && model.name === 'oc_celeste' && model.size?.[0] === 2048 && q.get('hairShell') !== '0';
-
-  // Dome approximating the Celeste Tripo depth profile in the 2048px artwork.
-  // The outer rim belongs to both copies of the painted crown.
+  const stem = model.rigidPins?.headwear_base, flower = model.rigidPins?.headwear_detail_front;
+  const hairShell = Boolean(isTrue3D && q.get('hairShell') !== '0' && R0 > 0 && eyeMidY > FACE_TOP
+    && stem?.surf === 'clumpFront' && flower?.surf === 'clumpFront' && stem.follow === flower.follow
+    && model.hairClumps?.[stem.follow] && stem.anchor?.[0] > HX + R0 && stem.anchor[1] < eyeMidY
+    && stem.anchor[0] === flower.anchor?.[0] && stem.anchor[1] === flower.anchor?.[1]);
+  // Fit in local units of the reference dome (face radius 138). Both
+  // painted crown layers must share the same outer rim.
+  const unit = R0 / 138;
   function crownDepth(x, y) {
-    const u = (x - 1030) / 236;
-    const v = sstep(65, 245, y);
-    return (44 + 121 * v) * (1 - 0.78 * Math.min(1.32, u * u)) + 9 * u;
+    const u = ((x - HX) / unit + 8.55) / 236;
+    const v = sstep(-135, 45, (y - FACE_TOP) / unit);
+    return unit * ((44 + 121 * v) * (1 - 0.78 * Math.min(1.32, u * u)) + 9 * u);
   }
 
   function projectPin(frame, petals, x, y, out) {
@@ -232,12 +236,13 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     if (!turn) return;
     const dx = x - frame.ax, dy = y - frame.ay;
     // Keep the hanging pearl round while the stem curves around the far temple.
-    const drop = sstep(47, 83, dy);
-    const arc = dx - drop * 18 * Math.tanh((dx - 17) / 18);
+    const u = dx / unit, v = dy / unit;
+    const drop = sstep(47, 83, v);
+    const arc = u - drop * 18 * Math.tanh((u - 17) / 18);
     const curl = Math.max(0, arc - 13);
-    const relief = petals ? 25 * Math.exp(-0.5 * ((dx / 38) ** 2 + (dy / 30) ** 2)) : 0;
+    const relief = petals ? 25 * Math.exp(-0.5 * ((u / 38) ** 2 + (v / 30) ** 2)) : 0;
     const near = 1 - sstep(-0.21, 0, pose.sinY);
-    const z = (28 - 1.31 * arc - 0.009 * curl * curl + relief) * (1 - 0.39 * near);
+    const z = unit * (28 - 1.31 * arc - 0.009 * curl * curl + relief) * (1 - 0.39 * near);
     const tx = dx * pose.cosY + z * pose.sinY;
     const tz = z * pose.cosY - dx * pose.sinY;
     const ty = dy * pose.cosP - tz * pose.sinP;
@@ -348,7 +353,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       }
       if (hairShell && (Sh === SHELL.clumpFront || Sh === SHELL.clumpBack)) {
         const front = Sh === SHELL.clumpFront;
-        const weight = 1 - sstep(front ? 226 : 145, front ? 426 : 300, y);
+        const weight = 1 - sstep(front ? 26 : -55, front ? 226 : 100, (y - FACE_TOP) / unit);
         const depth = crownDepth(x, y);
         z0 = lerp(z0, depth, weight);
         if (front) {

@@ -279,17 +279,20 @@ test('externalDirector suppresses duplicate look-away saccades and hair G-buffer
   assert.match(wgsl, /let hairOcc = clamp\(max\(smoothstep\(/);
 });
 
-test('Celeste hair shell leaves the face, braid and other rigs on their original surfaces', () => {
-  function build(name, query = '') {
-    const model = { name, size: [2048, 2048], head3dMode: 'true3d', curves: {
-      face: { cx: 1039, y0: 200, R: Array(344).fill(140) },
-      eyeR: { xa: 927, xb: 1002, iris: [965, 367] },
-      eyeL: { xa: 1060, xb: 1131, iris: [1095, 357] },
-    } };
-    return createHead3D(model, [], { depth: 0.92, bodyMove: 1, yawMax: 14, upMax: 9, downMax: 13, rollMax: 10, headTilt: 0.82 }, new URLSearchParams(query));
-  }
-  const a = build('oc_celeste', 'hairShell=0'), b = build('oc_celeste');
-  assert.ok(!a.hairShell && b.hairShell && !build('unrelated').hairShell);
+function pinnedRig(query = '', paired = true) {
+  const pin = { anchor: [1245, 253], follow: 'bangs', surf: 'clumpFront' };
+  const model = { size: [2048, 2048], head3dMode: 'true3d', hairClumps: { bangs: {} },
+    rigidPins: { headwear_base: pin, headwear_detail_front: paired ? pin : null }, curves: {
+    face: { cx: 1039, y0: 200, R: Array(344).fill(138) },
+    eyeR: { xa: 927, xb: 1002, iris: [965, 367] },
+    eyeL: { xa: 1060, xb: 1131, iris: [1095, 357] },
+  } };
+  return createHead3D(model, [], { depth: 0.92, bodyMove: 1, yawMax: 14, upMax: 9, downMax: 13, rollMax: 10, headTilt: 0.82 }, new URLSearchParams(query));
+}
+
+test('paired pin shell leaves the face, braid and other rigs on their original surfaces', () => {
+  const a = pinnedRig('hairShell=0'), b = pinnedRig();
+  assert.ok(!a.hairShell && b.hairShell && !pinnedRig('', false).hairShell);
   const point = (h, layer, y) => {
     const p = [];
     h.surfMap(layer, 1014, y, p);
@@ -318,7 +321,7 @@ test('Celeste hair shell leaves the face, braid and other rigs on their original
 });
 
 test('pin relief is neutral at rest and maintains triangle orientation on combined turns', () => {
-  const h = rig();
+  const h = pinnedRig();
   const frame = { ax: 1245, ay: 253, p: [1245, 253], apply(x, y, o) { o[0] = x; o[1] = y; } };
   const project = (dx, dy, petals) => {
     const out = [];
@@ -332,7 +335,7 @@ test('pin relief is neutral at rest and maintains triangle orientation on combin
     if (yaw !== 0) assert.ok(Math.abs(project(0, 0, true)[0] - project(0, 0, false)[0]) > 3);
     for (const petals of [false, true]) for (let x = -112; x < 92; x += 10) for (let y = -79; y < 113; y += 10) {
       const a = project(x, y, petals), b = project(x + 1, y, petals), c = project(x, y + 1, petals);
-      assert.ok((b[0]-a[0]) * (c[1]-a[1]) - (c[0]-a[0]) * (b[1]-a[1]) > 0);
+      assert.ok((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]) > 0);
     }
   }
 });
