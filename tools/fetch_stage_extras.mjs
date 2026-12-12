@@ -27,7 +27,7 @@ if (process.argv.includes("--models")) {
     const file = path.join(stage, name);
     if (fs.existsSync(file)) continue;
     if (!k2dHash) throw new Error(`Missing k2dHash for ${name}`);
-    await download(`https://live2d-workflow.pages.dev/stage/${encodeURIComponent(name)}`, file, k2dHash);
+    await download(`https://live2d-forge.pages.dev/stage/${encodeURIComponent(name)}`, file, k2dHash);
   }
 } else {
   const dist = path.join(root, "pages_dist", "stage");

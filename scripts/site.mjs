@@ -363,7 +363,7 @@ async function main() {
   let checkOnly = false;
   let dir = "pages_dist";
   let port = Number(process.env.PORT || 8798);
-  let project = "live2d-workflow";
+  let project = "live2d-forge";
   let branch = "main";
   let dryRun = false;
   let orig = "";

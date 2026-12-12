@@ -4,8 +4,8 @@ General-purpose, single-binary **single-image-to-Live2D** compiler CLI (`live2d-
 
 All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD assembly, `.k2d` rigging & direct mouth morph synthesis, 28-gate pixel integrity verifier, and VLM visual critic) compiles to a single native binary in **[Pion](https://github.com/AFK-surf/pion)** with zero local Python, zero Java/PSD2Live, and zero native C dependencies.
 
-- **Interactive Workflow Explainer (Celeste Flagship)**: https://live2d-workflow.pages.dev
-- **Live WebGPU Stage (Celeste + Official Reverse: 1999 Beryl)**: https://live2d-workflow.pages.dev/stage/
+- **Interactive Workflow Explainer (Celeste Flagship)**: https://live2d-forge.pages.dev
+- **Live WebGPU Stage (Celeste + Official Reverse: 1999 Beryl)**: https://live2d-forge.pages.dev/stage/
 
 ## Pipeline Workflow
 
@@ -209,7 +209,7 @@ node scripts/site.mjs serve 8798
 node scripts/site.mjs qa --chars r1999_malachite guofeng_qinglan r1999_bohemian
 node scripts/site.mjs sync
 node tools/fetch_stage_extras.mjs
-node scripts/site.mjs deploy --project live2d-workflow --branch main
+node scripts/site.mjs deploy --project live2d-forge --branch main
 
 # Optional auxiliary helpers (outside core compiler)
 node tools/gen_guides.mjs --mode open-mouth --input clean.png -o open_mouth.png
@@ -266,7 +266,7 @@ Live2D Forge is an independent open-source project and is not affiliated with or
 
 ### Showcase Character & Artwork Notice
 
-The public showcase (`live2d-workflow.pages.dev` and default `/stage/` tabs) displays **2 characters**:
+The public showcase (`live2d-forge.pages.dev` and default `/stage/` tabs) displays **2 characters**:
 
 1. **Celeste** (`oc_celeste`, flagship) — original character created for Live2D Forge with full bilingual Gemini 3.8 Flash TTS acting and Gemini 4 Live voice chat.
 2. **Beryl** (`r1999_beryl_official`) — official character from *Reverse: 1999* v3.2 (`© Bluepoch / 深蓝互动`), included strictly as a **non-commercial open-source technical demonstration** of single-image decomposition, 4-channel PBR relighting, and real-time WebGPU animation (speech / AI voice synthesis is intentionally disabled for official third-party characters).
