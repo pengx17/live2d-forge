@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { compareDetails } from './detail_audit.mjs';
 import { hairSurface } from '../stage/k2d/hair_surface.js';
 import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, inwardTravel, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
@@ -519,4 +520,49 @@ test('hidden hair inherits adjacent brush relief independently of the occluder',
 test('insufficient hair evidence preserves the standard renderer fallback', () => {
   const data = new Uint8Array(20 * 17 * 4);
   assert.equal(hairSurface(20, 17, data, data, data), null);
+});
+
+test('rest detail audit catches missing and invented shapes on intact backing and tolerates registration noise', () => {
+  const w = 120, h = 90;
+  function paint(offset) {
+    const pixels = new Uint8ClampedArray(w * h * 4).fill(255);
+    if (offset != null) {
+      for (let y = 37; y < 55; y++) {
+        for (let x = 12; x < 33; x++) pixels.set([23, 42, 71, 255], 4 * (y * w + x + offset));
+      }
+    }
+    return pixels;
+  }
+  const original = paint(0), backing = paint(null);
+  for (const [a, b] of [[original, backing], [backing, original]]) {
+    const result = compareDetails(w, h, a, b);
+    assert.equal(result.rejected, 1);
+    assert.equal(result.regions[0].left, 12);
+  }
+  assert.equal(compareDetails(w, h, original, paint(1)).rejected, 0);
+  const dynamic = new Uint8ClampedArray(original.length);
+  for (let i = 0; i < original.length; i += 4) if (original[i] < 255) dynamic[i + 3] = 255;
+  const reported = compareDetails(w, h, original, backing, dynamic);
+  assert.equal(reported.rejected, 0);
+  assert.ok(reported.regions[0].deferred > 0);
+});
+
+test('rest detail audit separates transparent holes, new silhouettes and normal subpixel edges', () => {
+  const w = 128, h = 96;
+  const src = new Uint8ClampedArray(4 * w * h);
+  const dst = src.slice();
+  function fill(pixels, x0, y0, size) {
+    for (let y = y0; y < y0 + size; y++) {
+      for (let x = x0; x < x0 + size; x++) pixels.set([40, 125, 65, 255], 4 * (w * y + x));
+    }
+  }
+  fill(src, 10, 10, 28);
+  fill(dst, 74, 22, 20);
+  const { rejected, regions } = compareDetails(w, h, src, dst);
+  assert.equal(rejected, 2);
+  assert.equal(regions[0].missing, 28 * 28);
+  assert.equal(regions[0].extra, 0);
+  assert.equal(regions[1].extra, 20 * 20);
+  assert.equal(regions[1].missing, 0);
+  assert.throws(() => compareDetails(w + 1, h, src, dst), /dimensions/);
 });

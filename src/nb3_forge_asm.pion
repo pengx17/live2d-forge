@@ -482,7 +482,7 @@ fn nb3_solve_stratum_dag(
 fn nb3_apply_safe_semantic_gate(
   world : World,
   sorted_units : Array[Nb3Unit],
-  attachments : Array[HairAttachment],
+  attachments : Array[Nb3Attachment],
   seg_masks : Map[String, cv::Mask],
   amodal_masks : Map[String, cv::Mask],
   reachable : Map[String, Map[String, Bool]],
@@ -715,8 +715,6 @@ fn nb3_apply_safe_semantic_gate(
           if part.owner == item.name {
             if !attached { keep = cv::Mask::new(NB3_W, NB3_H); attached = true }
             for p in part.pixels { keep.set(p % NB3_W, p / NB3_W, true) }
-          } else if u.sem == "headwear" {
-            for p in part.pixels { clipped.data[p * 4 + 3] = b'\x00' }
           }
         }
         let protected = if attached { cv::dilate_ellipse(keep, 7, 7) } else { keep }
@@ -1871,9 +1869,9 @@ fn nb3_assemble_pipeline(
     ui = ui + 1
   }
 
-  let attachments = hair_attachments(ordered, seg_masks, orig)
+  let attachments = attached_details(ordered, seg_masks, orig)
   for a in attachments {
-    io_println(world, "[hair] " + a.owner + " carries " + a.pixels.length().to_string() + " ornament pixels")
+    io_println(world, "[attachment] " + a.owner + " carries " + a.pixels.length().to_string() + " pixels from " + a.region)
   }
   let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, attachments, seg_masks, amodal_masks, reachable, orig)
   let raw_comp = nb3_over_all(gated)
@@ -1926,7 +1924,7 @@ fn nb3_assemble_pipeline(
     None => ()
   }
   for i in 0..painted.length() { anchored.push(painted[i]) }
-  match check_hair_attachments(attachments, anchored) { Ok(_) => (); Err(e) => return Err(e) }
+  match check_attached_details(attachments, anchored, orig) { Ok(_) => (); Err(e) => return Err(e) }
   let final_comp = nb3_over_all(anchored)
 
   let mut m_cnt = 0
@@ -2169,8 +2167,17 @@ fn nb3_assemble_pipeline(
   while di < dag_logs.length() { dag_j.push(json::Json::str(dag_logs[di])); di = di + 1 }
   let psd_mb = nb3_round2(psd_bytes.length().to_double() / 1048576.0)
   let pass_qa = iou >= 0.985 && fin_mae <= 4.5
+  let transfers : Array[json::Json] = []
+  for a in attachments {
+    transfers.push(json::Json::obj([
+      ("region", json::Json::str(a.region)),
+      ("owner", json::Json::str(a.owner)),
+      ("pixels", json::Json::int(a.pixels.length().to_int64())),
+    ]))
+  }
   let pack_doc = json::Json::obj([
     ("qa", json::Json::obj([
+      ("attachments", json::Json::arr(transfers)),
       ("character", json::Json::str(char_name)),
       ("layer_count", json::Json::int(anchored.length().to_int64())),
       ("psd_file", json::Json::str(psd_path)),

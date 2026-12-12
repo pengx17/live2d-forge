@@ -1,0 +1,121 @@
+import "codec"
+import "cv"
+
+struct Nb3Attachment {
+  region : String
+  owner : String
+  pixels : Array[Int]
+}
+
+fn agrees_with_source(im : codec::Image, orig : codec::Image, p : Int) -> Bool {
+  let i = 4 * p
+  if im.data[i + 3].to_int() < 96 || orig.data[i + 3].to_int() < 96 { return false }
+  let mut delta = 0
+  for k in i..(i + 3) { delta = delta + (im.data[k].to_int() - orig.data[k].to_int()).abs() }
+  delta <= 100
+}
+
+// A semantic region can be painted on a larger moving part. Transfer ownership
+// only if its own layers lack that detail and one continuous source wins.
+fn attached_details(
+  units : Array[Nb3Unit],
+  masks : Map[String, cv::Mask],
+  orig : codec::Image,
+) -> Array[Nb3Attachment] {
+  let out : Array[Nb3Attachment] = []
+  let w = orig.width
+  let neighbors = [(0, -1), (0, 1), (-1, 0), (1, 0)]
+  for region in masks.keys() {
+    if region == "bg" { continue }
+    let mask = match masks.get(region) { Some(m) => m; None => continue }
+    if mask.count() < 12 { continue }
+    let native_layers : Array[codec::Image] = []
+    for u in units {
+      if u.sem != region { continue }
+      for layer in u.layers { if layer.visible { native_layers.push(layer.img) } }
+    }
+    let cc = cv::connected_components(mask)
+    for c in cc.comps {
+      if c.area < 12 { continue }
+      let pixels : Array[Int] = []
+      let mut native = 0
+      for y in c.y0..c.y1 {
+        for x in c.x0..c.x1 {
+          let p = y * w + x
+          if cc.labels[p] != c.label || orig.data[4 * p + 3].to_int() < 96 { continue }
+          pixels.push(p)
+          for im in native_layers {
+            if agrees_with_source(im, orig, p) { native = native + 1; break }
+          }
+        }
+        if native * 8 > c.area { break }
+      }
+      if pixels.length() * 3 < c.area * 2 || native * 8 > pixels.length() { continue }
+      let mut best = 0
+      let mut second = 0
+      let mut owner = ""
+      let mut painted : Array[Int] = []
+      for u in units {
+        if u.sem == region { continue }
+        let host_mask = match masks.get(u.sem) { Some(m) => m; None => continue }
+        for layer in u.layers {
+          if !layer.visible { continue }
+          let im = layer.img
+          let mut matches = 0
+          let mut joins = 0
+          let candidate : Array[Int] = []
+          for p in pixels {
+            if im.data[p * 4 + 3].to_int() < 96 { continue }
+            candidate.push(p)
+            if !agrees_with_source(im, orig, p) { continue }
+            matches = matches + 1
+            for step in neighbors {
+              let (dx, dy) = step
+              let nx = p % w + dx
+              let ny = p / w + dy
+              if host_mask.get(nx, ny) && agrees_with_source(im, orig, ny * w + nx) {
+                joins = joins + 1
+                break
+              }
+            }
+          }
+          if joins < 3 { continue }
+          if matches > best {
+            second = best
+            best = matches
+            owner = layer.name
+            painted = candidate
+          } else {
+            second = second.max(matches)
+          }
+        }
+      }
+      if best * 3 >= c.area * 2 && (best - second) * 8 >= c.area {
+        out.push(Nb3Attachment::{ region: region, owner: owner, pixels: painted })
+      }
+    }
+  }
+  out
+}
+
+fn check_attached_details(parts : Array[Nb3Attachment], layers : Array[Nb3LayerItem], orig : codec::Image) -> Result[Unit, String] {
+  for a in parts {
+    let mut kept = 0
+    for l in layers {
+      if !l.visible { continue }
+      if l.name != a.owner {
+        let mut copies = 0
+        for p in a.pixels { if agrees_with_source(l.img, orig, p) { copies = copies + 1 } }
+        if copies * 10 >= a.pixels.length() * 9 {
+          return Err("Possible duplicate " + a.region + " detail on " + a.owner + " and " + l.name)
+        }
+        continue
+      }
+      for p in a.pixels { if l.img.data[p * 4 + 3].to_int() >= 96 { kept = kept + 1 } }
+    }
+    if kept * 100 < a.pixels.length() * 98 {
+      return Err("Lost " + a.region + " detail on " + a.owner + ": kept " + kept.to_string() + "/" + a.pixels.length().to_string())
+    }
+  }
+  Ok(())
+}

@@ -399,13 +399,17 @@ test "an attached ribbon stays with its lock without taking the crown or a match
   let it = fn(img : codec::Image) -> Nb3LayerItem {
     Nb3LayerItem::{ name: "lock", img: img, visible: true, allow_anchor: true }
   }
-  let find = fn(img : codec::Image) -> Array[HairAttachment] {
+  let pin = codec::Image::new(100, 100)
+  for y in 2..8 { for x in 18..39 { pin.set_rgba(x, y, 48, 28, 52, 255) } }
+  let ornament = Nb3LayerItem::{ name: "pin", img: pin, visible: true, allow_anchor: true }
+  let crown = Nb3Unit::{ id: "pin", sem: "headwear", title: "", stratum: 2, layers: [ornament] }
+  let find = fn(img : codec::Image) -> Array[Nb3Attachment] {
     let front = Nb3Unit::{ id: "hair", sem: "front_hair", title: "", stratum: 2, layers: [it(img)] }
-    hair_attachments([front], masks, orig)
+    attached_details([front, crown], masks, orig)
   }
   let ties = find(orig)
   debug_assert(ties.length() == 1 && ties[0].pixels.length() == 156, "wrong component")
-  match check_hair_attachments(ties, [it(orig)]) { Ok(_) => (); Err(e) => panic(e) }
+  match check_attached_details(ties, [it(orig), ornament], orig) { Ok(_) => (); Err(e) => panic(e) }
   let cropped = orig.clone()
   let other = orig.clone()
   for y in 70..76 {
@@ -414,9 +418,47 @@ test "an attached ribbon stays with its lock without taking the crown or a match
       other.set_rgba(x, y, 235, 220, 210, 255)
     }
   }
-  match check_hair_attachments(ties, [it(cropped)]) { Ok(_) => panic("lost ribbon loops"); Err(_) => () }
+  match check_attached_details(ties, [it(cropped)], orig) { Ok(_) => panic("lost ribbon loops"); Err(_) => () }
   debug_assert(find(other).length() == 0, "unrelated paint on a neighboring layer")
   masks.set("back_hair", hair)
   masks.set("front_hair", cv::Mask::new(100, 100))
   debug_assert(find(orig).length() == 0, "borrowed a contact from another layer")
+}
+
+test "attachment ownership depends on source continuity, not semantic names, body height or layer order" {
+  let image = codec::Image::new(96, 64)
+  let support = cv::Mask::new(96, 64)
+  let trim = cv::Mask::new(96, 64)
+  fill_rect_mask(support, 6, 5, 18, 21)
+  fill_rect_mask(trim, 18, 7, 26, 19)
+  for y in 5..21 {
+    for x in 6..26 {
+      if support.get(x, y) || trim.get(x, y) { image.set_rgba(x, y, 150, 90, 20, 255) }
+    }
+  }
+  let part = fn(id : String, im : codec::Image) -> Nb3LayerItem {
+    Nb3LayerItem::{ name: id, img: im, visible: true, allow_anchor: true }
+  }
+  let sleeve = part("moving", image)
+  let copy = part("wrong", image)
+  let plain = image.clone()
+  for y in 7..19 { for x in 18..26 { plain.set_rgba(x, y, 20, 50, 30, 255) } }
+  let under = part("under", plain)
+  for pair in [("cloth", "lace"), ("strap", "buckle"), ("A", "B")] {
+    let (a, b) = pair
+    let masks : Map[String, cv::Mask] = Map::new()
+    masks.set(a, support)
+    masks.set(b, trim)
+    let unit = fn(label : String, item : Nb3LayerItem) -> Nb3Unit {
+      Nb3Unit::{ id: item.name, sem: label, stratum: 1, title: "", layers: [item] }
+    }
+    let host_part = unit(a, sleeve)
+    let pieces = attached_details([unit(b, under), host_part], masks, image)
+    debug_assert(pieces.length() == 1 && pieces[0].owner == sleeve.name, "missing cross-label attachment")
+    match check_attached_details(pieces, [under, sleeve], image) { Ok(_) => (); Err(e) => panic(e) }
+    match check_attached_details(pieces, [sleeve, copy], image) { Ok(_) => panic("duplicate"); Err(_) => () }
+    match check_attached_details(pieces, [copy], image) { Ok(_) => panic("moved to wrong layer"); Err(_) => () }
+    debug_assert(attached_details([unit(b, copy), host_part], masks, image).length() == 0, "stole dedicated paint")
+    debug_assert(attached_details([host_part, unit(a, copy)], masks, image).length() == 0, "ambiguous match")
+  }
 }

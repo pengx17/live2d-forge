@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { auditBundle, compareDetails } from "./detail_audit.mjs";
 import { launchChromium } from "./chromium.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -739,6 +740,7 @@ function runFfmpeg(args) {
 
 async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
   fs.mkdirSync(outDir, { recursive: true });
+  let detailFailures = 0;
   const dpr = 2;
   const { cdp, close } = await launchCdp(900, 1100, dpr);
   try {
@@ -749,6 +751,24 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
       await cdp.send("Page.navigate", { url: `${baseUrl}/?char=${cid}` });
       await cdp.waitFor(`window.__loadedCharId === ${JSON.stringify(cid)} && Boolean(window.__k2d)`, 25000);
       await new Promise((r) => setTimeout(r, 900));
+
+      const target = path.join(outDir, cid + "_details");
+      for (const ext of [".png", ".json"]) fs.rmSync(target + ext, { force: true });
+      const local = ["127.0.0.1", "localhost", "[::1]"].includes(new URL(baseUrl).hostname);
+      if (local && origPath && fs.existsSync(origPath)) {
+        const image = fs.readFileSync(origPath).toString("base64");
+        const report = await cdp.evalJs(`location.origin === ${JSON.stringify(new URL(baseUrl).origin)} && (${auditBundle})(window.__k2d, "data:application/octet-stream;base64,${image}", ${compareDetails})`);
+        if (report === false) throw Error("Stage origin changed during the detail audit");
+        if (report) {
+          const { preview, ...details } = report;
+          if (preview) fs.writeFileSync(target + ".png", Buffer.from(preview, "base64"));
+          fs.writeFileSync(target + ".json", JSON.stringify(details, null, 2) + "\n");
+          console.log(`[details] ${cid} ${report.ok ? "PASS" : "FAIL"}: ${report.rejected} large differences, ${report.duplicates.length} duplicates`);
+          if (!report.ok) detailFailures++;
+        }
+      } else {
+        console.warn(`[details] ${cid} skipped, requires a local stage and an aligned source image`);
+      }
 
       const shot = async (name, showHeader = false) => {
         const p = path.join(tmp, `${name}.png`);
@@ -936,7 +956,7 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
   } finally {
     await close();
   }
-  return 0;
+  return detailFailures ? 1 : 0;
 }
 
 async function main() {
