@@ -521,6 +521,7 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
         if tid > 3 {
           return Err("invalid DQT table id")
         }
+        if prec > 1 || seg_end - p < 64 * (prec + 1) { return Err("invalid JPEG DQT length") }
         let qt = qtables[tid]
         let mut i = 0
         while i < 64 {
@@ -548,6 +549,7 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
         if tid > 3 || (cls != 0 && cls != 1) {
           return Err("invalid DHT header")
         }
+        if seg_end - p < 16 { return Err("invalid JPEG DHT counts") }
         let counts = FixedArray::make(17, 0)
         let mut total = 0
         let mut i = 1
@@ -558,6 +560,7 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
           p = p + 1
           i = i + 1
         }
+        if total > 256 || total > seg_end - p { return Err("invalid JPEG DHT values") }
         let vals = FixedArray::make(256, 0)
         let mut j = 0
         while j < total {
@@ -573,9 +576,11 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
       }
     } else if marker == 0xDD {
       // DRI
+      if seg_len != 4 { return Err("invalid JPEG restart interval") }
       restart_interval = (data[seg_start].to_int() << 8) | data[seg_start + 1].to_int()
     } else if marker == 0xC0 || marker == 0xC1 || marker == 0xC2 {
       // SOF0 / SOF1 / SOF2
+      if seg_len < 8 { return Err("invalid JPEG SOF length") }
       progressive = marker == 0xC2
       let prec = data[seg_start].to_int()
       if prec != 8 {
@@ -587,6 +592,7 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
       if width <= 0 || height <= 0 || (ncomp != 1 && ncomp != 3) {
         return Err("unsupported JPEG dimensions or component count")
       }
+      if !valid_rgba_size(width, height) || seg_len < 8 + 3 * ncomp { return Err("invalid JPEG frame") }
       comps.clear()
       max_h = 1
       max_v = 1
@@ -598,6 +604,7 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
         let hs = hv >> 4
         let vs = hv & 0xF
         let qid = data[base + 2].to_int()
+        if hs < 1 || hs > 4 || vs < 1 || vs > 4 || qid > 3 { return Err("invalid JPEG sampling factors or quantization table") }
         if hs > max_h {
           max_h = hs
         }
@@ -636,7 +643,9 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
       if comps.length() == 0 {
         return Err("JPEG SOS before SOF")
       }
+      if seg_len < 6 { return Err("invalid JPEG SOS length") }
       let ns = data[seg_start].to_int()
+      if ns < 1 || ns > comps.length() || seg_len < 6 + ns * 2 { return Err("invalid JPEG scan size") }
       let scan_comps : Array[Int] = []
       let mut i = 0
       while i < ns {
@@ -654,6 +663,7 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
         if found < 0 {
           return Err("unknown JPEG component in SOS")
         }
+        if tdta >> 4 > 3 || (tdta & 15) > 3 { return Err("invalid JPEG Huffman selector") }
         comps[found].dc_ht = tdta >> 4
         comps[found].ac_ht = tdta & 0xF
         comps[found].dc_pred = 0
@@ -666,6 +676,7 @@ pub fn decode_jpeg(data : Bytes) -> Result[Image, String] {
       let ah = ahal >> 4
       let al = ahal & 0xF
 
+      if ss > se || se > 63 || ah > 13 || al > 13 { return Err("invalid JPEG spectral selection") }
       let br = JpegBitReader::new(data, pos)
       let mcu_w = max_h * 8
       let mcu_h = max_v * 8

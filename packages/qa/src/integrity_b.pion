@@ -1186,7 +1186,17 @@ pub fn check_orig_rest_fidelity(
           let is_fc = nm == "顔" || nm == "左目白" || nm == "右目白" || nm == "左瞳" ||
           nm == "右瞳" || nm == "左まつ毛" || nm == "右まつ毛" || nm == "閉口"
           let is_tbh = nm == "上衣" || nm == "上衣2" || nm == "後髪" || nm == "後髪左束" || nm == "後髪右束"
-          match sub.bbox_alpha(0) {
+          let bounds = match ctx.layer_bboxes.get(nm) {
+            Some((x0, y0, x1, y1)) => {
+              if im.width == 2048 && im.height == 2048 {
+                Some((x0 / 2, y0 / 2, (x1 + 1) / 2, (y1 + 1) / 2))
+              } else if im.width == 1024 && im.height == 1024 {
+                Some((x0, y0, x1, y1))
+              } else { sub.bbox_alpha(0) }
+            }
+            None => sub.bbox_alpha(0)
+          }
+          match bounds {
             Some((bx0, by0, bx1, by1)) => {
               codec::alpha_over_roi(comp, sub, bx0, by0, bx1, by1)
               let mut y = by0

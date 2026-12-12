@@ -152,88 +152,6 @@ fn nb3_category(grp : String, nm : String) -> String {
   "topwear"
 }
 
-fn compute_upright_transform_nb3(
-  layers : Map[String, codec::Image],
-) -> (Double, Double, Double, Double) {
-  let face = match layers.get("face_complete") {
-    Some(v) => v
-    None => return (1024.0, 600.0, 0.0, 0.0)
-  }
-  let fa = cv::Mask::from_alpha_gt(face, 24)
-  let (_, fy0, _, fy1_ex) = match fa.bbox() {
-    Some(b) => b
-    None => return (1024.0, 600.0, 0.0, 0.0)
-  }
-  let fy1 = fy1_ex - 1
-  let face_h = { let v = (fy1 - fy0 + 1).to_double(); if v > 1.0 { v } else { 1.0 } }
-  let mut chin_sx = 0.0
-  let mut chin_cnt = 0
-  let mut y = if fy1 - 3 < 0 { 0 } else { fy1 - 3 }
-  while y <= fy1 {
-    let row = y * face.width
-    let mut x = 0
-    while x < face.width {
-      if fa.data[row + x] != b'\x00' {
-        chin_sx = chin_sx + x.to_double()
-        chin_cnt = chin_cnt + 1
-      }
-      x = x + 1
-    }
-    y = y + 1
-  }
-  let mut px = if chin_cnt > 0 { chin_sx / chin_cnt.to_double() } else { face.width.to_double() * 0.5 }
-  let mut py = fy1.to_double() - 0.025 * face_h
-
-  let mut rest_roll = 0.0
-  match (layers.get("sclera_R"), layers.get("sclera_L")) {
-    (Some(er), Some(el)) => {
-      let (rx, ry) = mask_centroid(cv::largest_component_mask(cv::Mask::from_alpha_gt(er, 24)))
-      let (lx, ly) = mask_centroid(cv::largest_component_mask(cv::Mask::from_alpha_gt(el, 24)))
-      let dx = if lx - rx > 1.0 { lx - rx } else { 1.0 }
-      rest_roll = (ly - ry).atan2(dx) * 180.0 / 3.141592653589793
-      if rest_roll.abs() < 1.2 { rest_roll = 0.0 }
-    }
-    _ => ()
-  }
-  let up_deg = -rest_roll
-  if up_deg.abs() >= 1.0e-4 {
-    let mut iter = 0
-    while iter < 3 {
-      let f_up = cv::rotate_premul(face, px, py, up_deg)
-      let fua = cv::Mask::from_alpha_gt(f_up, 24)
-      match fua.bbox() {
-        Some((_, uy0, _, uy1_ex)) => {
-          let uy1 = uy1_ex - 1
-          let fh = { let v = (uy1 - uy0 + 1).to_double(); if v > 1.0 { v } else { 1.0 } }
-          let mut sx = 0.0
-          let mut cnt = 0
-          let mut ry = if uy1 - 3 < 0 { 0 } else { uy1 - 3 }
-          while ry <= uy1 {
-            let row = ry * f_up.width
-            let mut x = 0
-            while x < f_up.width {
-              if fua.data[row + x] != b'\x00' { sx = sx + x.to_double(); cnt = cnt + 1 }
-              x = x + 1
-            }
-            ry = ry + 1
-          }
-          let p_ux = if cnt > 0 { sx / cnt.to_double() } else { px }
-          let p_uy = uy1.to_double() - 0.025 * fh
-          let dx = p_ux - px
-          let dy = p_uy - py
-          if (dx * dx + dy * dy).sqrt() < 0.4 { break }
-          let ang = -up_deg * 3.141592653589793 / 180.0
-          px = px + dx * ang.cos() - dy * ang.sin()
-          py = py + dx * ang.sin() + dy * ang.cos()
-        }
-        None => break
-      }
-      iter = iter + 1
-    }
-  }
-  (px, py, rest_roll, up_deg)
-}
-
 fn crop_img_to_rect(img : codec::Image, rx0 : Int, ry0 : Int, rx1 : Int, ry1 : Int) -> codec::Image {
   let w = img.width
   let h = img.height
@@ -1287,65 +1205,6 @@ fn synth_open_mouth_from_closed(
   (cav, llip, ulip)
 }
 
-fn find_orig_portrait_nb3(
-  world : World,
-  root : String,
-  psd_dir : String,
-  char_name : String,
-  orig_override : String,
-  w : Int,
-  h : Int,
-  layers : Map[String, codec::Image],
-  order : Array[String],
-  visible : Map[String, Bool],
-) -> (codec::Image, String) {
-  let base_name = strip_nb3_suffix(char_name)
-  let cands : Array[String] = []
-  if orig_override.length() > 0 { cands.push(orig_override) }
-  if psd_dir.length() > 0 {
-    cands.push(psd_dir + "/" + char_name + "_rgba.png")
-    cands.push(psd_dir + "/clean_rgba.png")
-    cands.push(psd_dir + "/orig.png")
-  }
-  if root.length() > 0 {
-    cands.push(root + "/work/" + char_name + "/" + char_name + "_rgba.png")
-    cands.push(root + "/work/" + base_name + "/" + base_name + "_rgba.png")
-    cands.push(root + "/seethrough_v4/rgba/" + base_name + "_rgba.png")
-    cands.push(root + "/seethrough_out/rgba/" + base_name + "_rgba.png")
-  }
-  let mut i = 0
-  while i < cands.length() {
-    let p = cands[i]
-    if fs_exists(world, p) {
-      match codec::read_image(world, p) {
-        Ok(im) => {
-          let sized = if im.width != w || im.height != h {
-            cv::resize_lanczos(im, w, h)
-          } else {
-            im
-          }
-          return (sized, p)
-        }
-        Err(_) => ()
-      }
-    }
-    i = i + 1
-  }
-  let comp = codec::Image::new(w, h)
-  i = 0
-  while i < order.length() {
-    let nm = order[i]
-    if visible.get(nm).unwrap_or(true) && !nm.starts_with("mouth_open_") {
-      match layers.get(nm) {
-        Some(im) => codec::alpha_over_in_place(comp, im)
-        None => ()
-      }
-    }
-    i = i + 1
-  }
-  (comp, "psd_composite")
-}
-
 fn find_closed_eyes_guide_nb3(
   world : World,
   root : String,
@@ -1892,8 +1751,8 @@ pub fn build_k2d_nb3_inner(
   let h = doc.height
   let psd_dir = host::parent_or(psd_path, "")
   let (raw_layers, order, group_of, visible_of) = doc.extract_canvas_layers_with_meta()
-  let (orig_raw, orig_src) = find_orig_portrait_nb3(world, root, psd_dir, char_name, orig_override, w, h, raw_layers, order, visible_of)
-  let (piv_x, piv_y, rest_roll, up_deg) = compute_upright_transform_nb3(raw_layers)
+  let (orig_raw, orig_src) = find_orig_portrait(world, root, psd_dir, char_name, orig_override, w, h, raw_layers, doc, Some(visible_of))
+  let (piv_x, piv_y, rest_roll, up_deg) = upright_transform(raw_layers, true)
 
   // Raw face metrics for classifying head-side earrings vs chest necklaces before upright rotation.
   let (hx_raw, r0_raw, chin_y_raw, face_h_raw) = match raw_layers.get("face_complete") {
@@ -1946,61 +1805,8 @@ pub fn build_k2d_nb3_inner(
 
   let up_cache : Map[String, Option[codec::Image]] = Map::new()
   if up_deg.abs() >= 1.0e-4 {
-    let rot_jobs : Array[(String, Int, Int, Int, Int, ImmBytes)] = []
-    let mut ri = 0
-    while ri < head_rot_keys.length() {
-      let rk = head_rot_keys[ri]
-      match raw_layers.get(rk) {
-        Some(im) => match im.bbox_alpha(0) {
-          Some((x0, y0, x1, y1)) => {
-            let cr = im.crop(x0, y0, x1, y1)
-            rot_jobs.push((rk, x0, y0, x1 - x0, y1 - y0, cr.to_imm_bytes()))
-          }
-          None => up_cache.set(rk, Some(codec::Image::new(w, h)))
-        }
-        None => ()
-      }
-      ri = ri + 1
-    }
-    let rch : Channel[RotLayerDone] = Channel::new(if rot_jobs.length() > 0 { rot_jobs.length() } else { 1 })
-    scope(world, fn(s : Scope) -> Unit {
-      let mut ji = 0
-      while ji < rot_jobs.length() {
-        let (nm, cx0, cy0, cw, ch, rgba_imm) = rot_jobs[ji]
-        spawn(s, fn() -> Unit {
-          match codec::Image::from_imm_bytes(cw, ch, rgba_imm) {
-            Ok(cr) => {
-              let (dx0, dy0, rot) = cv::rotate_premul_crop(cr, cx0, cy0, w, h, piv_x, piv_y, up_deg)
-              let _ = rch.send(RotLayerDone::{
-                name: nm, dx0: dx0, dy0: dy0, dw: rot.width, dh: rot.height,
-                rgba: if rot.width > 0 && rot.height > 0 { rot.to_imm_bytes() } else { ImmBytes::new() },
-              })
-            }
-            Err(_) => ()
-          }
-        })
-        ji = ji + 1
-      }
-    })
-    rch.close()
-    let mut rdone = false
-    while !rdone {
-      match rch.recv() {
-        Some(res) => {
-          let full = codec::Image::new(w, h)
-          if res.dw > 0 && res.dh > 0 {
-            match codec::Image::from_imm_bytes(res.dw, res.dh, res.rgba) {
-              Ok(cr) => full.blit_at(cr, res.dx0, res.dy0)
-              Err(_) => ()
-            }
-          }
-          up_cache.set(res.name, Some(full))
-        }
-        None => rdone = true
-      }
-    }
+    rotate_layers(world, doc, head_rot_keys, raw_layers, up_cache, piv_x, piv_y, up_deg, None)
   }
-
   let get_up = fn(nm : String) -> Option[codec::Image] {
     match up_cache.get(nm) {
       Some(cached) => return cached
@@ -2304,199 +2110,12 @@ pub fn build_k2d_nb3_inner(
       closed_up = mask_rgba(closed_up, cv::dilate_rect(keep_m, 7, 7))
     }
   }
-  let ma = cv::Mask::from_alpha_gt(closed_up, 24)
-  let (m_xa, m_y0, m_xb_ex, m_y1_ex) = match ma.bbox() {
-    Some(b) => b
-    None => ((hx - 20.0).to_int(), y1_f - 40, (hx + 20.0).to_int(), y1_f - 30)
-  }
-  let m_xb = m_xb_ex - 1
-  let (_, m_mean_y) = mask_centroid(ma)
-  let m_y_arr : Array[Double] = []
-  let mut mx = m_xa
-  while mx <= m_xb {
-    let mut sy = 0.0
-    let mut cnt = 0
-    let mut my = m_y0
-    while my < m_y1_ex {
-      if ma.data[my * w + mx] != b'\x00' { sy = sy + my.to_double(); cnt = cnt + 1 }
-      my = my + 1
-    }
-    if cnt > 0 {
-      m_y_arr.push(sy / cnt.to_double())
-    } else if m_y_arr.length() > 0 {
-      m_y_arr.push(m_y_arr[m_y_arr.length() - 1])
-    } else {
-      m_y_arr.push(m_mean_y)
-    }
-    mx = mx + 1
-  }
-  let mouth_curve = json::Json::obj([
-    ("xa", json::Json::int(m_xa.to_int64())),
-    ("xb", json::Json::int(m_xb.to_int64())),
-    ("Y", json_float_arr(m_y_arr)),
-  ])
-
-  let (cav_init, llip_init, ulip_init) = if used_painted_mouth {
-    (painted_cav, painted_llip, painted_ulip)
-  } else {
-    synth_open_mouth_from_closed(face_up, closed_up, m_xa, m_xb, m_mean_y)
-  }
-  let mut cav_up = cav_init
-  let mut llip_up = llip_init
-  let mut ulip_up = ulip_init
-  let closed_cx = 0.5 * (m_xa + m_xb).to_double()
-  match cv::Mask::from_alpha_gt(cav_up, 48).bbox() {
-    Some((cx0, _, cx1_ex, _)) => {
-      let open_cx = 0.5 * (cx0 + cx1_ex - 1).to_double()
-      if (open_cx - closed_cx).abs() > 10.0 {
-        let dx_open = (closed_cx - open_cx).round().to_int()
-        cav_up = shift_image_x(cav_up, dx_open)
-        ulip_up = shift_image_x(ulip_up, dx_open)
-        llip_up = shift_image_x(llip_up, dx_open)
-      }
-    }
-    None => ()
-  }
-
-  let mut vis_cav = cv::Mask::new(w, h)
-  let mut p = 0
-  while p < w * h {
-    let sp = p * 4
-    if cav_up.data[sp + 3].to_int() > 105 && ulip_up.data[sp + 3].to_int() < 180 && llip_up.data[sp + 3].to_int() < 180 {
-      vis_cav.data[p] = b'\x01'
-    }
-    p = p + 1
-  }
-  if vis_cav.count() < 24 {
-    vis_cav = cv::Mask::from_alpha_gt(cav_up, 120)
-  }
-  vis_cav = cv::largest_component_mask(vis_cav)
-  let (o_xa, o_y0, o_xb_ex, o_y1_ex) = match vis_cav.bbox() {
-    Some(b) => b
-    None => (m_xa, m_y0, m_xb + 1, m_y1_ex)
-  }
-  let o_xb = o_xb_ex - 1
-  let o_span = if o_xb - o_xa > 4 { o_xb - o_xa } else { 4 }
-  let u_raw : Array[Double] = Array::make(o_span + 1, m_mean_y - 4.0)
-  let l_raw : Array[Double] = Array::make(o_span + 1, m_mean_y + 4.0)
-  let mut xi = 0
-  while xi <= o_span {
-    let gx = o_xa + xi
-    let mut mn = h
-    let mut mx_y = -1
-    if gx >= 0 && gx < w {
-      let mut gy = o_y0
-      while gy < o_y1_ex {
-        if vis_cav.data[gy * w + gx] != b'\x00' {
-          if gy < mn { mn = gy }
-          if gy > mx_y { mx_y = gy }
-        }
-        gy = gy + 1
-      }
-    }
-    if mx_y >= mn {
-      u_raw[xi] = mn.to_double()
-      l_raw[xi] = mx_y.to_double()
-    } else if xi > 0 {
-      u_raw[xi] = u_raw[xi - 1]
-      l_raw[xi] = l_raw[xi - 1]
-    }
-    xi = xi + 1
-  }
-  let u_blur = gauss_1d_sigma(u_raw, 1.4)
-  let l_blur = gauss_1d_sigma(l_raw, 1.4)
-  let nm_pts = 33
-  let us_m : Array[Double] = Array::make(nm_pts, 0.0)
-  let xp_m : Array[Double] = Array::make(o_span + 1, 0.0)
-  xi = 0
-  while xi <= o_span { xp_m[xi] = xi.to_double(); xi = xi + 1 }
-  let mut mi = 0
-  while mi < nm_pts {
-    us_m[mi] = mi.to_double() * o_span.to_double() / (nm_pts - 1).to_double()
-    mi = mi + 1
-  }
-  let u0_arr = interp_linear(us_m, xp_m, u_blur)
-  let l0_arr = interp_linear(us_m, xp_m, l_blur)
-  let y_corner_l = 0.5 * (u0_arr[0] + l0_arr[0])
-  let y_corner_r = 0.5 * (u0_arr[nm_pts - 1] + l0_arr[nm_pts - 1])
-  let o_mid_x = 0.5 * (o_xa + o_xb).to_double()
-  let mut yw_sum = 0.0
-  let mut w_sum = 0.0
-  let mut yw_cnt = 0
-  let mut cy_m = m_y0
-  while cy_m < m_y1_ex {
-    let mut cx_m = m_xa
-    while cx_m <= m_xb {
-      let sp = (cy_m * w + cx_m) * 4
-      if closed_up.data[sp + 3].to_int() > 80 && (cx_m.to_double() - o_mid_x).abs() <= 0.25 * o_span.to_double() {
-        let mean_rgb = (closed_up.data[sp].to_int() + closed_up.data[sp + 1].to_int() + closed_up.data[sp + 2].to_int()).to_double() / 3.0
-        let lum_inv = { let v = 255.0 - mean_rgb; if v > 1.0 { v } else { 1.0 } }
-        let wt = lum_inv * lum_inv
-        yw_sum = yw_sum + cy_m.to_double() * wt
-        w_sum = w_sum + wt
-        yw_cnt = yw_cnt + 1
-      }
-      cx_m = cx_m + 1
-    }
-    cy_m = cy_m + 1
-  }
-  let y_close_mid = if yw_cnt >= 4 && w_sum > 0.0 { yw_sum / w_sum } else { 0.5 * (y_corner_l + y_corner_r) }
-  // Measure closure curve C0(x) directly from closed_up dark lip crease per column (zero hardcoded vertical split ratio).
-  let c0_raw : Array[Double] = Array::make(nm_pts, y_close_mid)
-  mi = 0
-  while mi < nm_pts {
-    let t = mi.to_double() / (nm_pts - 1).to_double()
-    let edge_d = if t < 1.0 - t { t } else { 1.0 - t }
-    let p_raw = clamp_d(edge_d / 0.08, 0.0, 1.0)
-    let pinch = p_raw * p_raw * (3.0 - 2.0 * p_raw)
-    let yc = if t < 0.5 { y_corner_l } else { y_corner_r }
-    u0_arr[mi] = yc + (u0_arr[mi] - yc) * pinch
-    l0_arr[mi] = yc + (l0_arr[mi] - yc) * pinch
-    if l0_arr[mi] < u0_arr[mi] {
-      let mid_ul = 0.5 * (u0_arr[mi] + l0_arr[mi])
-      u0_arr[mi] = mid_ul; l0_arr[mi] = mid_ul
-    }
-    let gx_c = (o_xa.to_double() + us_m[mi]).round().to_int()
-    let mut c_ysum = 0.0
-    let mut c_wsum = 0.0
-    let mut dx_c = -3
-    while dx_c <= 3 {
-      let xx = gx_c + dx_c
-      if xx >= m_xa && xx <= m_xb && xx >= 0 && xx < w {
-        let mut yy = m_y0
-        while yy < m_y1_ex {
-          let sp = (yy * w + xx) * 4
-          if closed_up.data[sp + 3].to_int() > 80 {
-            let mrgb = (closed_up.data[sp].to_int() + closed_up.data[sp + 1].to_int() + closed_up.data[sp + 2].to_int()).to_double() / 3.0
-            let linv = { let v = 255.0 - mrgb; if v > 1.0 { v } else { 1.0 } }
-            let wt = linv * linv
-            c_ysum = c_ysum + yy.to_double() * wt
-            c_wsum = c_wsum + wt
-          }
-          yy = yy + 1
-        }
-      }
-      dx_c = dx_c + 1
-    }
-    c0_raw[mi] = if c_wsum > 0.0 { c_ysum / c_wsum } else { y_corner_l * (1.0 - t) + y_corner_r * t }
-    mi = mi + 1
-  }
-  let c0_sm = gauss_1d_sigma(c0_raw, 1.5)
-  let c0_arr : Array[Double] = Array::make(nm_pts, 0.0)
-  mi = 0
-  while mi < nm_pts {
-    c0_arr[mi] = c0_sm[mi]
-    mi = mi + 1
-  }
-  let mouth_open_curve = json::Json::obj([
-    ("xa", json::Json::int(o_xa.to_int64())),
-    ("xb", json::Json::int(o_xb.to_int64())),
-    ("U0", json_float_arr(u0_arr)),
-    ("L0", json_float_arr(l0_arr)),
-    ("C0", json_float_arr(c0_arr)),
-  ])
-  let close_w_ratio = clamp_d((m_xb - m_xa).to_double() / o_span.to_double(), 0.92, 1.18)
-  let mouth_curves = MouthCurves::{ xa: o_xa, xb: o_xb, u0: u0_arr, l0: l0_arr, c0: c0_arr, close_w_ratio }
+  let (mouth_curve, mouth_open_curve, mouth_curves, cav_up, llip_up, ulip_up) = fit_mouth(
+    closed_up, hx, y1_f, fn(m_xa : Int, m_xb : Int, m_mean_y : Double) -> (codec::Image, codec::Image, codec::Image) {
+      if used_painted_mouth { (painted_cav, painted_llip, painted_ulip) }
+      else { synth_open_mouth_from_closed(face_up, closed_up, m_xa, m_xb, m_mean_y) }
+    },
+  )
 
   let brow_r_up = get_up_or("brow_R")
   let brow_l_up = get_up_or("brow_L")

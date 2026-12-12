@@ -117,10 +117,6 @@ fn make_bh_lock(back_hair : codec::Image, weight : FixedArray[Float]) -> codec::
   clean_fringe_bleed(out, 6, 220)
 }
 
-fn alpha_over_onto(dst : codec::Image, src : codec::Image) -> Unit {
-  codec::alpha_over_in_place(dst, src)
-}
-
 fn is_open_mouth_or_blush(name : String) -> Bool {
   name == "上唇线" || name == "下唇线" || name == "上歯" || name == "舌" || name == "口腔" || name == "頬紅"
 }

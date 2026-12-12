@@ -1,0 +1,5 @@
+import "crypto"
+
+fn canvas_digest(data : Bytes) -> String {
+  crypto::sha256_hex(data)
+}

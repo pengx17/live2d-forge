@@ -12,6 +12,31 @@ pub struct EdtResult {
 let EDT_INF_I : Int = 1000000000
 let EDT_INF_D : Double = 1.0e20
 
+fn envelope(
+  g : FixedArray[Int], row : Int, width : Int, origin : Int,
+  v : FixedArray[Int], z : FixedArray[Double],
+) -> Bool {
+  let mut k = -1
+  for q in 0..width {
+    let fq = g[row + q]
+    if fq >= EDT_INF_I { continue }
+    let x = origin + q
+    let mut split = -EDT_INF_D
+    while k >= 0 {
+      let p = v[k]
+      let px = origin + p
+      split = (fq - g[row + p]).to_double() / (2 * (q - p)).to_double() + (x + px).to_double() * 0.5
+      if split > z[k] { break }
+      k = k - 1
+    }
+    k = k + 1
+    v[k] = q
+    z[k] = split
+  }
+  z[k + 1] = EDT_INF_D
+  k >= 0
+}
+
 // Fast ROI-only squared distance to nearest pixel with `mask.data[p] == feature_val`
 // (for `feature_val == 0`: zero pixels are features; else nonzero pixels are features).
 // Output array has compact size `(rx1 - rx0) * (ry1 - ry0)` containing exact squared Int distances.
@@ -25,13 +50,13 @@ pub fn edt_sq_roi(
 ) -> FixedArray[Int] {
   let w = mask.width
   let h = mask.height
+  if rx0 < 0 || ry0 < 0 || rx1 > w || ry1 > h || rx1 <= rx0 || ry1 <= ry0 {
+    return FixedArray::make(0, 0)
+  }
   let rw = rx1 - rx0
   let rh = ry1 - ry0
   let rn = rw * rh
   let g = FixedArray::make(rn, EDT_INF_I)
-  if rw <= 0 || rh <= 0 {
-    return g
-  }
   let want_zero = feature_val == b'\x00'
 
   // Pass 1a: Row-major top-to-bottom 1D vertical squared distance.
@@ -175,47 +200,7 @@ pub fn edt_sq_roi(
   let mut y = 0
   while y < rh {
     let row = y * rw
-    let mut k = 0
-    let mut has_any = false
-    let mut q = 0
-    while q < rw {
-      let fq = g[row + q]
-      if fq < EDT_INF_I {
-        if !has_any {
-          v[0] = q
-          z[0] = -EDT_INF_D
-          z[1] = EDT_INF_D
-          k = 0
-          has_any = true
-        } else {
-          let q2 = fq + q * q
-          let mut s = 0.0
-          while true {
-            let vk = v[k]
-            let fvk = g[row + vk]
-            s = (q2 - (fvk + vk * vk)).to_double() / (2 * (q - vk)).to_double()
-            if s <= z[k] && k > 0 {
-              k = k - 1
-            } else {
-              break
-            }
-          }
-          if s <= z[k] {
-            v[0] = q
-            z[0] = -EDT_INF_D
-            z[1] = EDT_INF_D
-            k = 0
-          } else {
-            k = k + 1
-            v[k] = q
-            z[k] = s
-            z[k + 1] = EDT_INF_D
-          }
-        }
-      }
-      q = q + 1
-    }
-    if has_any {
+    if envelope(g, row, rw, 0, v, z) {
       let mut ptr = 0
       let mut cx = 0
       while cx < rw {
@@ -276,7 +261,20 @@ pub fn edt_to_val(mask : Mask, feature_val : Byte) -> EdtResult {
     let g = FixedArray::make(rn, EDT_INF_I)
     let col_nn_y = FixedArray::make(rn, 0)
 
-    // Pass 1a (row-major top-to-bottom on ROI).
+    // Outside the padded foreground, the nearest zero is always the pixel itself.
+    for cy in 0..h {
+      let left = if cy < ry0 || cy >= ry1 { w } else { rx0 }
+      for cx in 0..left {
+        nn_x[cy * w + cx] = cx
+        nn_y[cy * w + cx] = cy
+      }
+      if left < w {
+        for cx in rx1..w {
+          nn_x[cy * w + cx] = cx
+          nn_y[cy * w + cx] = cy
+        }
+      }
+    }
     let last_y = FixedArray::make(rw, -1)
     let mut dy = 0
     while dy < rh {
@@ -336,47 +334,7 @@ pub fn edt_to_val(mask : Mask, feature_val : Byte) -> EdtResult {
       let gy = ry0 + y
       let grow = y * rw
       let drow = gy * w
-      let mut k = 0
-      let mut has_any = false
-      let mut q = 0
-      while q < rw {
-        let fq = g[grow + q]
-        if fq < EDT_INF_I {
-          if !has_any {
-            v[0] = q
-            z[0] = -EDT_INF_D
-            z[1] = EDT_INF_D
-            k = 0
-            has_any = true
-          } else {
-            let q2 = fq + q * q
-            let mut s = 0.0
-            while true {
-              let vk = v[k]
-              let fvk = g[grow + vk]
-              s = (q2 - (fvk + vk * vk)).to_double() / (2 * (q - vk)).to_double()
-              if s <= z[k] && k > 0 {
-                k = k - 1
-              } else {
-                break
-              }
-            }
-            if s <= z[k] {
-              v[0] = q
-              z[0] = -EDT_INF_D
-              z[1] = EDT_INF_D
-              k = 0
-            } else {
-              k = k + 1
-              v[k] = q
-              z[k] = s
-              z[k + 1] = EDT_INF_D
-            }
-          }
-        }
-        q = q + 1
-      }
-      if has_any {
+      if envelope(g, grow, rw, 0, v, z) {
         let mut ptr = 0
         let mut cx = 0
         while cx < rw {
@@ -398,14 +356,27 @@ pub fn edt_to_val(mask : Mask, feature_val : Byte) -> EdtResult {
           }
           cx = cx + 1
         }
+      } else {
+        for x in 0..w {
+          dist[drow + x] = 1.0e10f
+          nn_x[drow + x] = x
+          nn_y[drow + x] = gy
+        }
       }
       y = y + 1
     }
     return EdtResult::{ width: w, height: h, dist: dist, nn_x: nn_x, nn_y: nn_y }
   }
 
+  nonzero_transform(mask, true)
+}
+
+fn nonzero_transform(mask : Mask, distances : Bool) -> EdtResult {
+  let w = mask.width
+  let h = mask.height
+  let n = w * h
   // `edt_to_nonzero(mask)` (distance to nearest nonzero pixel).
-  let dist = FixedArray::make(n, 0.0f)
+  let dist = FixedArray::make(if distances { n } else { 0 }, 0.0f)
   let nn_x = FixedArray::make(n, 0)
   let nn_y = FixedArray::make(n, 0)
   let (bx0, by0, bx1, by1) = match mask.bbox() {
@@ -416,7 +387,7 @@ pub fn edt_to_val(mask : Mask, feature_val : Byte) -> EdtResult {
         let row = y * w
         let mut x = 0
         while x < w {
-          dist[row + x] = inf_f
+          if distances { dist[row + x] = inf_f }
           nn_x[row + x] = x
           nn_y[row + x] = y
           x = x + 1
@@ -518,49 +489,7 @@ pub fn edt_to_val(mask : Mask, feature_val : Byte) -> EdtResult {
   while y2 < h {
     let grow = y2 * bw
     let drow = y2 * w
-    let mut k = 0
-    let mut has_any = false
-    let mut q = 0
-    while q < bw {
-      let fq = g[grow + q]
-      if fq < EDT_INF_I {
-        let gq = bx0 + q
-        if !has_any {
-          v[0] = q
-          z[0] = -EDT_INF_D
-          z[1] = EDT_INF_D
-          k = 0
-          has_any = true
-        } else {
-          let q2 = fq + gq * gq
-          let mut s = 0.0
-          while true {
-            let vk = v[k]
-            let gvk = bx0 + vk
-            let fvk = g[grow + vk]
-            s = (q2 - (fvk + gvk * gvk)).to_double() / (2 * (gq - gvk)).to_double()
-            if s <= z[k] && k > 0 {
-              k = k - 1
-            } else {
-              break
-            }
-          }
-          if s <= z[k] {
-            v[0] = q
-            z[0] = -EDT_INF_D
-            z[1] = EDT_INF_D
-            k = 0
-          } else {
-            k = k + 1
-            v[k] = q
-            z[k] = s
-            z[k + 1] = EDT_INF_D
-          }
-        }
-      }
-      q = q + 1
-    }
-    if has_any {
+    if envelope(g, grow, bw, bx0, v, z) {
       let mut ptr = 0
       let mut cx = 0
       while cx < w {
@@ -572,7 +501,7 @@ pub fn edt_to_val(mask : Mask, feature_val : Byte) -> EdtResult {
         let best_x = bx0 + best_q
         let dx = cx - best_x
         let d2 = dx * dx + g[grow + best_q]
-        dist[drow + cx] = if d2 == 0 { 0.0f } else { d2.to_double().sqrt().to_float() }
+        if distances && d2 > 0 { dist[drow + cx] = d2.to_double().sqrt().to_float() }
         nn_x[drow + cx] = best_x
         nn_y[drow + cx] = col_nn_y[grow + best_q]
         cx = cx + 1
@@ -581,7 +510,7 @@ pub fn edt_to_val(mask : Mask, feature_val : Byte) -> EdtResult {
       let inf_f = 1.0e10f
       let mut cx = 0
       while cx < w {
-        dist[drow + cx] = inf_f
+        if distances { dist[drow + cx] = inf_f }
         nn_x[drow + cx] = cx
         nn_y[drow + cx] = y2
         cx = cx + 1
@@ -602,181 +531,6 @@ pub fn edt_to_nonzero(mask : Mask) -> EdtResult {
 
 // Exact nearest-nonzero-pixel coordinates without allocating `dist` or computing `sqrt`.
 pub fn edt_nn_to_nonzero(mask : Mask) -> (FixedArray[Int], FixedArray[Int]) {
-  let w = mask.width
-  let h = mask.height
-  let n = w * h
-  let nn_x = FixedArray::make(n, 0)
-  let nn_y = FixedArray::make(n, 0)
-  let (bx0, by0, bx1, by1) = match mask.bbox() {
-    None => {
-      let mut y = 0
-      while y < h {
-        let row = y * w
-        let mut x = 0
-        while x < w {
-          nn_x[row + x] = x
-          nn_y[row + x] = y
-          x = x + 1
-        }
-        y = y + 1
-      }
-      return (nn_x, nn_y)
-    }
-    Some(b) => b
-  }
-
-  let bw = bx1 - bx0
-  let g = FixedArray::make(h * bw, EDT_INF_I)
-  let col_nn_y = FixedArray::make(h * bw, 0)
-  let last_y = FixedArray::make(bw, -1)
-
-  let mut y = 0
-  while y < h {
-    let mrow = y * w + bx0
-    let grow = y * bw
-    if y >= by0 && y < by1 {
-      let mut dx = 0
-      while dx < bw {
-        if mask.data[mrow + dx] != b'\x00' {
-          g[grow + dx] = 0
-          col_nn_y[grow + dx] = y
-          last_y[dx] = y
-        } else {
-          let ly = last_y[dx]
-          if ly >= 0 {
-            let d = y - ly
-            g[grow + dx] = d * d
-            col_nn_y[grow + dx] = ly
-          }
-        }
-        dx = dx + 1
-      }
-    } else if y >= by1 {
-      let mut dx = 0
-      while dx < bw {
-        let ly = last_y[dx]
-        if ly >= 0 {
-          let d = y - ly
-          g[grow + dx] = d * d
-          col_nn_y[grow + dx] = ly
-        }
-        dx = dx + 1
-      }
-    }
-    y = y + 1
-  }
-
-  let next_y = FixedArray::make(bw, -1)
-  let mut yr = h - 1
-  while yr >= 0 {
-    let mrow = yr * w + bx0
-    let grow = yr * bw
-    if yr >= by0 && yr < by1 {
-      let mut dx = 0
-      while dx < bw {
-        if mask.data[mrow + dx] != b'\x00' {
-          next_y[dx] = yr
-        } else {
-          let ny = next_y[dx]
-          if ny >= 0 {
-            let d = ny - yr
-            let d2 = d * d
-            if d2 < g[grow + dx] {
-              g[grow + dx] = d2
-              col_nn_y[grow + dx] = ny
-            }
-          }
-        }
-        dx = dx + 1
-      }
-    } else if yr < by0 {
-      let mut dx = 0
-      while dx < bw {
-        let ny = next_y[dx]
-        if ny >= 0 {
-          let d = ny - yr
-          let d2 = d * d
-          if d2 < g[grow + dx] {
-            g[grow + dx] = d2
-            col_nn_y[grow + dx] = ny
-          }
-        }
-        dx = dx + 1
-      }
-    }
-    yr = yr - 1
-  }
-
-  let v = FixedArray::make(bw, 0)
-  let z = FixedArray::make(bw + 1, 0.0)
-  let mut y2 = 0
-  while y2 < h {
-    let grow = y2 * bw
-    let drow = y2 * w
-    let mut k = 0
-    let mut has_any = false
-    let mut q = 0
-    while q < bw {
-      let fq = g[grow + q]
-      if fq < EDT_INF_I {
-        let gq = bx0 + q
-        if !has_any {
-          v[0] = q
-          z[0] = -EDT_INF_D
-          z[1] = EDT_INF_D
-          k = 0
-          has_any = true
-        } else {
-          let q2 = fq + gq * gq
-          let mut s = 0.0
-          while true {
-            let vk = v[k]
-            let gvk = bx0 + vk
-            let fvk = g[grow + vk]
-            s = (q2 - (fvk + gvk * gvk)).to_double() / (2 * (gq - gvk)).to_double()
-            if s <= z[k] && k > 0 {
-              k = k - 1
-            } else {
-              break
-            }
-          }
-          if s <= z[k] {
-            v[0] = q
-            z[0] = -EDT_INF_D
-            z[1] = EDT_INF_D
-            k = 0
-          } else {
-            k = k + 1
-            v[k] = q
-            z[k] = s
-            z[k + 1] = EDT_INF_D
-          }
-        }
-      }
-      q = q + 1
-    }
-    if has_any {
-      let mut ptr = 0
-      let mut cx = 0
-      while cx < w {
-        let cxd = cx.to_double()
-        while z[ptr + 1] < cxd {
-          ptr = ptr + 1
-        }
-        let best_q = v[ptr]
-        nn_x[drow + cx] = bx0 + best_q
-        nn_y[drow + cx] = col_nn_y[grow + best_q]
-        cx = cx + 1
-      }
-    } else {
-      let mut cx = 0
-      while cx < w {
-        nn_x[drow + cx] = cx
-        nn_y[drow + cx] = y2
-        cx = cx + 1
-      }
-    }
-    y2 = y2 + 1
-  }
-  (nn_x, nn_y)
+  let e = nonzero_transform(mask, false)
+  (e.nn_x, e.nn_y)
 }

@@ -358,9 +358,9 @@ pub fn decode_png(data : Bytes) -> Result[Image, String] {
   let mut trns = Bytes::new(0)
   let idat_sb = StringBuilder::with_capacity(65536)
 
-  while pos + 12 <= data.length() {
+  while data.length() - pos >= 12 {
     let clen = read_u32_be(data, pos)
-    if clen < 0 || pos + 12 + clen > data.length() {
+    if clen < 0 || clen > data.length() - pos - 12 {
       return Err("truncated PNG chunk")
     }
     let t0 = data[pos + 4].to_int()
@@ -421,7 +421,11 @@ pub fn decode_png(data : Bytes) -> Result[Image, String] {
   } else {
     return Err("unsupported PNG color type")
   }
+  let low = bit_depth == 1 || bit_depth == 2 || bit_depth == 4
+  if bit_depth != 8 && !(bit_depth == 16 && color_type != 3) &&
+  !(low && (color_type == 0 || color_type == 3)) { return Err("invalid PNG sample depth") }
   let bpp = (channels * bit_depth + 7) / 8
+  if width * height > (2147483647 - height * 8 - 65536) / bpp { return Err("PNG scanlines too large") }
   let zbytes = idat_sb.take_bytes()
   let max_out = width * height * bpp + height * 8 + 65536
   let raw = match flate::zlib_decompress_with_limit(zbytes, max_out) {
@@ -540,7 +544,11 @@ pub fn encode_png(img : Image) -> Result[Bytes, String] {
     y = y + 1
   }
 
-  let compressed = match flate::zlib_compress(raw, 6) {
+  finish_png(raw, w, h, 6)
+}
+
+fn finish_png(raw : Bytes, w : Int, h : Int, level : Int) -> Result[Bytes, String] {
+  let compressed = match flate::zlib_compress(raw, level) {
     Ok(v) => v
     Err(e) => return Err("PNG deflate failed: " + e.to_string())
   }
@@ -595,30 +603,5 @@ pub fn encode_png_fast(img : Image) -> Result[Bytes, String] {
     }
     y = y + 1
   }
-  let compressed = match flate::zlib_compress(raw, 1) {
-    Ok(v) => v
-    Err(e) => return Err("PNG deflate failed: " + e.to_string())
-  }
-  let ihdr_sb = StringBuilder::with_capacity(13)
-  write_u32_be(ihdr_sb, w)
-  write_u32_be(ihdr_sb, h)
-  ihdr_sb.write_byte(b'\x08')
-  ihdr_sb.write_byte(b'\x06')
-  ihdr_sb.write_byte(b'\x00')
-  ihdr_sb.write_byte(b'\x00')
-  ihdr_sb.write_byte(b'\x00')
-  let ihdr = ihdr_sb.take_bytes()
-  let out = StringBuilder::with_capacity(compressed.length() + 64)
-  out.write_byte(b'\x89')
-  out.write_byte(b'P')
-  out.write_byte(b'N')
-  out.write_byte(b'G')
-  out.write_byte(b'\r')
-  out.write_byte(b'\n')
-  out.write_byte(b'\x1a')
-  out.write_byte(b'\n')
-  write_png_chunk(out, "IHDR", ihdr)
-  write_png_chunk(out, "IDAT", compressed)
-  write_png_chunk(out, "IEND", Bytes::new(0))
-  Ok(out.take_bytes())
+  finish_png(raw, w, h, 1)
 }

@@ -85,58 +85,33 @@ pub fn load_verify_ctx(
 }
 
 pub fn record_psd_layer_bboxes(ctx : VerifyCtx, doc : codec::PsdDoc) -> Unit {
-  let mut i = 0
-  while i < doc.layers.length() {
-    let l = doc.layers[i]
-    if !l.is_group_open && !l.is_group_close && l.right > l.left && l.bottom > l.top {
-      let x0 = if l.left < 0 { 0 } else { l.left }
-      let y0 = if l.top < 0 { 0 } else { l.top }
-      let x1 = if l.right > doc.width { doc.width } else { l.right }
-      let y1 = if l.bottom > doc.height { doc.height } else { l.bottom }
-      ctx.layer_bboxes.set(l.name, (x0, y0, x1, y1))
+  let bounds = doc.layer_bounds()
+  let names = bounds.keys()
+  for i in 0..names.length() {
+    let key = names[i]
+    match bounds.get(key) {
+      Some(b) => ctx.layer_bboxes.set(key, b)
+      None => ()
     }
-    i = i + 1
   }
 }
 
 pub fn clone_ctx_cow(ctx : VerifyCtx, drop_keys : Array[String]) -> VerifyCtx {
   let l1k : Map[String, codec::Image] = Map::new()
   let lb : Map[String, (Int, Int, Int, Int)] = Map::new()
-  let ks = ctx.layers_1k.keys()
-  let mut i = 0
-  while i < ks.length() {
-    let k = ks[i]
-    let mut skip = false
-    let mut di = 0
-    while di < drop_keys.length() {
-      if drop_keys[di] == k { skip = true; break }
-      di = di + 1
+  let keys = ctx.layers_1k.keys()
+  for i in 0..keys.length() {
+    let k = keys[i]
+    if !drop_keys.contains(k) {
+      match ctx.layers_1k.get(k) { Some(v) => l1k.set(k, v); None => () }
     }
-    if !skip {
-      match ctx.layers_1k.get(k) {
-        Some(v) => l1k.set(k, v)
-        None => ()
-      }
-    }
-    i = i + 1
   }
-  let bks = ctx.layer_bboxes.keys()
-  i = 0
-  while i < bks.length() {
-    let k = bks[i]
-    let mut skip = false
-    let mut di = 0
-    while di < drop_keys.length() {
-      if drop_keys[di] == k { skip = true; break }
-      di = di + 1
+  let bounds = ctx.layer_bboxes.keys()
+  for i in 0..bounds.length() {
+    let k = bounds[i]
+    if !drop_keys.contains(k) {
+      match ctx.layer_bboxes.get(k) { Some(v) => lb.set(k, v); None => () }
     }
-    if !skip {
-      match ctx.layer_bboxes.get(k) {
-        Some(v) => lb.set(k, v)
-        None => ()
-      }
-    }
-    i = i + 1
   }
   VerifyCtx::{
     root: ctx.root,

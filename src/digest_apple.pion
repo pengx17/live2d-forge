@@ -1,0 +1,9 @@
+import "crypto"
+
+extern "C" fn cc_sha256(data : Ptr, len : Int, out : Ptr) -> Ptr = "CC_SHA256"
+
+fn canvas_digest(data : Bytes) -> String {
+  let out = Bytes::new(32)
+  let _ = cc_sha256(bytes_data_ptr(data), data.length(), bytes_data_ptr(out))
+  crypto::bytes_to_hex(out)
+}

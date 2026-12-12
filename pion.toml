@@ -29,3 +29,7 @@ psd_pipeline = { path = "packages/psd_pipeline" }
 json = { workspace = true }
 crypto = { workspace = true }
 base64 = { workspace = true }
+
+[targets]
+"src/digest_apple.pion" = ["macos"]
+"src/digest.pion" = ["windows", "linux"]

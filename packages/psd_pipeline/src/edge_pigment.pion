@@ -154,17 +154,6 @@ pub fn strip_corner_artifacts(
   out
 }
 
-pub fn load_rgba(world : World, path : String, w : Int, h : Int) -> codec::Image {
-  if !fs_exists(world, path) { return codec::Image::new(w, h) }
-  match codec::read_image(world, path) {
-    Ok(im) => {
-      let sized = if im.width != w || im.height != h { cv::resize_lanczos(im, w, h) } else { im }
-      strip_corner_artifacts(sized, 36, 250)
-    }
-    Err(_) => codec::Image::new(w, h)
-  }
-}
-
 pub fn clean_fringe_bleed(
   arr : codec::Image,
   alpha_cut : Int,
@@ -746,17 +735,6 @@ pub fn guided_filter_alpha(
     dy = dy + 1
   }
   q
-}
-
-pub fn refine_layer_edges_with_orig(
-  layer : codec::Image,
-  orig_arr : codec::Image,
-  front_occ : Option[cv::Mask],
-  radius : Int,
-  eps : Double,
-  band_px : Int,
-) -> codec::Image {
-  refine_layer_edges_impl(layer, orig_arr, None, front_occ, radius, eps, band_px)
 }
 
 pub fn refine_layer_edges_with_guide(

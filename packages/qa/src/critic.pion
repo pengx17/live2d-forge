@@ -38,20 +38,6 @@ pub fn audit_checklist() -> String {
   sb.to_string()
 }
 
-pub fn codex_prompt_suffix() -> String {
-  let rules = rig_art_rules()
-  let sb = StringBuilder::with_capacity(1024)
-  sb.write_string("\n\nThis portrait will be split into layers and rigged as a Live2D-style model. Follow these constraints:\n")
-  let mut i = 0
-  while i < rules.length() {
-    let (r, _) = rules[i]
-    if i > 0 { sb.write_string("\n") }
-    sb.write_string("- " + r)
-    i = i + 1
-  }
-  sb.to_string()
-}
-
 fn art_audit_schema_str() -> String {
   #|{"type":"object","additionalProperties":false,"required":["pass","art_quality_score","pose_naturalness_score","riggability_score","recommended_mouth_mood","issues","summary"],"properties":{"pass":{"type":"boolean"},"art_quality_score":{"type":"number","minimum":1,"maximum":10},"pose_naturalness_score":{"type":"number","minimum":1,"maximum":10},"riggability_score":{"type":"number","minimum":1,"maximum":10},"recommended_mouth_mood":{"type":"string","enum":["stoic","warm","cheerful"]},"issues":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","category","description"],"properties":{"severity":{"type":"string","enum":["blocker","major","minor"]},"category":{"type":"string","enum":["art_quality","stiff_pose","occlusion","cutout_halo","framing","anatomy"]},"description":{"type":"string"}}}},"summary":{"type":"string"}}}
 }

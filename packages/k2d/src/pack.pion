@@ -4,10 +4,6 @@ import "host"
 import "json"
 import "webp"
 
-pub fn magic() -> String {
-  "K2D1"
-}
-
 fn write_u32_le(sb : StringBuilder, v : Int) -> Unit {
   sb.write_byte((v & 0xFF).to_byte())
   sb.write_byte(((v >> 8) & 0xFF).to_byte())
@@ -34,6 +30,9 @@ pub fn build_k2d_bytes(
   let mut total_chunks = 0
   let mut i = 0
   while i < layer_chunks.length() {
+    if layer_chunks[i].length() > 2147483647 - 8 - json_bytes.length() - total_chunks {
+      return Err("K2D payload too large")
+    }
     total_chunks = total_chunks + layer_chunks[i].length()
     i = i + 1
   }
@@ -58,7 +57,7 @@ pub fn parse_k2d_header(data : Bytes) -> Result[(json::Json, Int), String] {
     return Err("invalid K2D1 magic")
   }
   let jlen = read_u32_le(data, 4)
-  if jlen <= 0 || 8 + jlen > data.length() {
+  if jlen <= 0 || jlen > data.length() - 8 {
     return Err("invalid K2D1 header length")
   }
   let jbytes = data.slice(8, 8 + jlen)
@@ -109,56 +108,85 @@ pub fn pack_to_k2d_file(
 
 let WEBP_BATCH_SIZE : Int = 12
 
-fn encode_batch(
-  world : World,
-  layers : Array[json::Json],
-  imgs : Map[String, codec::Image],
-  parts_dir : String,
-  quality : Int,
-  start : Int,
-) -> Map[Int, ImmBytes] {
-  let results : Channel[(Int, ImmBytes)] = Channel::new(WEBP_BATCH_SIZE)
-  scope(world, fn(s : Scope) -> Unit {
-    let mut k = start
-    while k < layers.length() && k < start + WEBP_BATCH_SIZE {
-      let idx = k
-      let layer = layers[idx]
-      let name = layer.get_str("src").unwrap_or("")
-      if name.length() > 0 && layer.get_str("path").unwrap_or("") != "頭/顔/口P2L" {
-        let input = if parts_dir.length() > 0 {
-          fs_read_bytes(world, parts_dir + "/" + name).unwrap_or(Bytes::new(0))
-        } else {
-          match imgs.get(name) {
-            // Windows cwebp uses WIC, which accepts PNG but rejects PAM.
-            Some(im) => codec::encode_png_fast(im).unwrap_or(Bytes::new(0))
-            None => Bytes::new(0)
-          }
-        }
-        if input.length() > 0 {
-          let data = input.to_imm()
-          spawn(s, fn() -> Unit {
-            let argv = ["cwebp", "-quiet", "-exact", "-m", "0", "-q", quality.to_string(), "-o", "-", "--", "-"]
-            match host::pipe(world, argv, data.to_bytes()) {
-              Ok(b) => if b.length() >= 12 && b.slice(0, 4).to_string() == "RIFF" && b.slice(8, 12).to_string() == "WEBP" {
-                let _ = results.send((idx, b.to_imm()))
-              }
-              Err(_) => ()
-            }
-          })
-        }
+fn encode_part(
+  world : World, pixels : ImmBytes, w : Int, h : Int,
+  path : String, lossy : Bool, quality : Int,
+) -> Result[Bytes, String] {
+  let data = if path.length() == 0 { pixels.to_bytes() } else {
+    match fs_read_bytes(world, path) { Ok(b) => b; Err(e) => return Err(e) }
+  }
+  if lossy {
+    // WIC on Windows accepts PNG but rejects PAM.
+    let input = if path.length() > 0 { data } else {
+      match codec::Image::from_imm_bytes(w, h, pixels) {
+        Ok(im) => codec::encode_png_fast(im).unwrap_or(Bytes::new(0))
+        Err(e) => return Err(e)
       }
-      k = k + 1
     }
-  })
-  results.close()
-  let encoded : Map[Int, ImmBytes] = Map::new()
-  while true {
-    match results.recv() {
-      Some((idx, b)) => encoded.set(idx, b)
-      None => break
+    if input.length() > 0 {
+      let argv = ["cwebp", "-quiet", "-exact", "-m", "0", "-q", quality.to_string(), "-o", "-", "--", "-"]
+      match host::pipe(world, argv, input) {
+        Ok(b) => if b.length() >= 12 && b.slice(0, 4).to_string() == "RIFF" && b.slice(8, 12).to_string() == "WEBP" { return Ok(b) }
+        Err(_) => ()
+      }
     }
   }
-  encoded
+  if path.length() > 0 {
+    return match codec::decode_image(data) {
+      Ok(im) => codec::encode_webp_lossless(im, true)
+      Err(e) => Err(e)
+    }
+  }
+  match webp::encode_lossless_rgba_with_options(data, w, h, webp::EncodeOptions::exact()) {
+    Ok(b) => Ok(b)
+    Err(e) => Err("pure-Pion WebP encode failed: " + e.to_string())
+  }
+}
+
+fn encode_parts(
+  world : World, layers : Array[json::Json], imgs : Map[String, codec::Image],
+  parts_dir : String, quality : Int, use_cwebp : Bool,
+) -> Result[Array[Bytes], String] {
+  let n = layers.length()
+  let chunks = Array::make(n, Bytes::new(0))
+  let mut start = 0
+  while start < n {
+    let end = (start + WEBP_BATCH_SIZE).min(n)
+    let results : Channel[(Int, ImmBytes, String)] = Channel::new(end - start)
+    scope(world, fn(s : Scope) -> Unit {
+      for idx in start..end {
+        let layer = layers[idx]
+        let name = layer.get_str("src").unwrap_or("")
+        let path = if parts_dir.length() > 0 { parts_dir + "/" + name } else { "" }
+        let lossy = use_cwebp && layer.get_str("path").unwrap_or("") != "頭/顔/口P2L"
+        let (w, h, pixels) = match imgs.get(name) {
+          Some(im) => (im.width, im.height, im.to_imm_bytes())
+          None => (0, 0, ImmBytes::new())
+        }
+        spawn(s, fn() -> Unit {
+          let res = if name.length() == 0 || (path.length() == 0 && w == 0) {
+            Err("missing layer image")
+          } else { encode_part(world, pixels, w, h, path, lossy, quality) }
+          match res {
+            Ok(b) => { let _ = results.send((idx, b.take_imm(), "")) }
+            Err(e) => { let _ = results.send((idx, ImmBytes::new(), "layer " + name + ": " + e)) }
+          }
+        })
+      }
+    })
+    results.close()
+    while true {
+      match results.recv() {
+        Some((idx, b, err)) => {
+          if err.length() > 0 { return Err(err) }
+          chunks[idx] = b.to_bytes()
+        }
+        None => break
+      }
+    }
+    start = end
+  }
+  Ok(chunks)
 }
 
 fn pack_layers(
@@ -175,40 +203,15 @@ fn pack_layers(
     None => return Err("missing layers array in model")
   }
   let use_cwebp = !force_lossless && quality < 100 && host::has_tool(world, "cwebp", "-version")
-  let mut encoded : Map[Int, ImmBytes] = Map::new()
-  let chunks : Array[Bytes] = []
+  let chunks = match encode_parts(world, layers, imgs, parts_dir, quality, use_cwebp) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
   let layers_out : Array[json::Json] = []
   let mut offset = 0
-  let mut i = 0
-  while i < layers.length() {
-    if use_cwebp && i % WEBP_BATCH_SIZE == 0 {
-      encoded = encode_batch(world, layers, imgs, parts_dir, quality, i)
-    }
+  for i in 0..layers.length() {
     let lyr = layers[i]
-    let src_rel = match lyr.get_str("src") {
-      Some(s) => s
-      None => return Err("layer " + i.to_string() + " missing src")
-    }
-    let raw = match encoded.get(i) {
-      Some(b) => b.to_bytes()
-      None => {
-        let im = if parts_dir.length() > 0 {
-          match codec::read_image(world, parts_dir + "/" + src_rel) {
-            Ok(img) => img
-            Err(e) => return Err("layer " + src_rel + ": " + e)
-          }
-        } else {
-          match imgs.get(src_rel) {
-            Some(img) => img
-            None => return Err("missing layer image " + src_rel)
-          }
-        }
-        match webp::encode_lossless_rgba_with_options(im.to_bytes(), im.width, im.height, webp::EncodeOptions::exact()) {
-          Ok(b) => b
-          Err(e) => return Err("pure-Pion WebP encode failed: " + e.to_string())
-        }
-      }
-    }
+    let raw = chunks[i]
     let stripped = match lyr.without_keys(["src"]) {
       Ok(v) => v
       Err(e) => return Err(e.message)
@@ -226,9 +229,7 @@ fn pack_layers(
       Err(e) => return Err(e.message)
     }
     layers_out.push(e3)
-    chunks.push(raw)
     offset = offset + raw.length()
-    i = i + 1
   }
   let model_out = match model.set_field("layers", json::Json::arr(layers_out)) {
     Ok(v) => v
@@ -281,108 +282,6 @@ pub fn update_stage_manifest_hashes(
     Some(v) => v
     None => return Err("stage/manifest.json is not an array")
   }
-  let updated : Array[json::Json] = []
-  let mut ei = 0
-  while ei < entries.length() {
-    let mut e = entries[ei]
-    match e.get_str("id") {
-      Some(id) => {
-        match hashes.get(id) {
-          Some(h10) => {
-            e = match e.set_field("k2d", json::Json::str("./" + id + ".k2d")) {
-              Ok(v) => v
-              Err(err) => return Err(err.message)
-            }
-            e = match e.set_field("k2dHash", json::Json::str(h10)) {
-              Ok(v) => v
-              Err(err) => return Err(err.message)
-            }
-          }
-          None => ()
-        }
-      }
-      None => ()
-    }
-    updated.push(e)
-    ei = ei + 1
-  }
-  let out_json = match json::stringify_pretty(json::Json::arr(updated), 2) {
-    Ok(v) => v + "\n"
-    Err(e) => return Err(e.message)
-  }
-  match fs_write(world, man_path, out_json) {
-    Ok(_) => ()
-    Err(e) => return Err("write " + man_path + " failed: " + e)
-  }
-  let total_mb = (total_bytes.to_double() / 1048576.0 * 100.0).round() / 100.0
-  io_println(
-    world,
-    "Total packed: " + hashes.length().to_string() + " chars, " +
-    total_mb.to_string() + " MB; updated stage/manifest.json",
-  )
-  Ok(())
-}
-
-pub fn pack_command(
-  world : World,
-  root : String,
-  chars : Array[String],
-  all : Bool,
-  quality : Int,
-  force_lossless : Bool,
-) -> Result[Unit, String] {
-  let man_path = root + "/stage/manifest.json"
-  let man_txt = match fs_read(world, man_path) {
-    Ok(v) => v
-    Err(e) => return Err("read " + man_path + " failed: " + e)
-  }
-  let man_doc = match json::parse(man_txt) {
-    Ok(v) => v
-    Err(e) => return Err("parse " + man_path + " failed: " + e.message)
-  }
-  let entries = match man_doc.as_array() {
-    Some(v) => v
-    None => return Err("stage/manifest.json is not an array")
-  }
-  let targets : Array[String] = if all {
-    let ts : Array[String] = []
-    let mut i = 0
-    while i < entries.length() {
-      match entries[i].get_str("id") {
-        Some(id) => ts.push(id)
-        None => ()
-      }
-      i = i + 1
-    }
-    ts
-  } else {
-    chars
-  }
-  if targets.length() == 0 {
-    return Err("provide character name(s) or --all")
-  }
-
-  let hashes : Map[String, String] = Map::new()
-  let mut total_bytes = 0
-  let mut ti = 0
-  while ti < targets.length() {
-    let cid = targets[ti]
-    match pack_char(world, root, cid, quality, force_lossless) {
-      Ok((h10, sz, nlayers)) => {
-        hashes.set(cid, h10)
-        total_bytes = total_bytes + sz
-        let mb = (sz.to_double() / 1048576.0 * 100.0).round() / 100.0
-        io_println(
-          world,
-          "Packed " + cid + " -> stage/" + cid + ".k2d (" +
-          mb.to_string() + " MB, " + nlayers.to_string() + " layers, sha=" + h10 + ")",
-        )
-      }
-      Err(e) => return Err(e)
-    }
-    ti = ti + 1
-  }
-
   let updated : Array[json::Json] = []
   let mut ei = 0
   while ei < entries.length() {

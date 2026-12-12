@@ -16,8 +16,10 @@ fn find_orig_portrait(
   w : Int,
   h : Int,
   layers : Map[String, codec::Image],
-  order : Array[String],
+  doc : codec::PsdDoc,
+  visibility : Option[Map[String, Bool]],
 ) -> (codec::Image, String) {
+  let base_name = match visibility { Some(_) => strip_nb3_suffix(char_name); None => char_name }
   let cands : Array[String] = []
   if orig_override.length() > 0 { cands.push(orig_override) }
   if psd_dir.length() > 0 {
@@ -27,8 +29,9 @@ fn find_orig_portrait(
   }
   if root.length() > 0 {
     cands.push(root + "/work/" + char_name + "/" + char_name + "_rgba.png")
-    cands.push(root + "/seethrough_v4/rgba/" + char_name + "_rgba.png")
-    cands.push(root + "/seethrough_out/rgba/" + char_name + "_rgba.png")
+    if base_name != char_name { cands.push(root + "/work/" + base_name + "/" + base_name + "_rgba.png") }
+    cands.push(root + "/seethrough_v4/rgba/" + base_name + "_rgba.png")
+    cands.push(root + "/seethrough_out/rgba/" + base_name + "_rgba.png")
   }
   let mut i = 0
   while i < cands.length() {
@@ -49,377 +52,99 @@ fn find_orig_portrait(
     i = i + 1
   }
   let comp = codec::Image::new(w, h)
-  i = 0
-  while i < order.length() {
-    let nm = order[i]
-    if nm != "口腔" && nm != "上唇" && nm != "下唇" {
-      match layers.get(nm) {
-        Some(im) => codec::alpha_over_in_place(comp, im)
-        None => ()
+  let bounds = doc.layer_bounds()
+  for index in 0..doc.layers.length() {
+    let l = doc.layers[index]
+    if l.is_group_open || l.is_group_close { continue }
+    let nm = l.name
+    let include = match visibility {
+      Some(visible) => visible.get(nm).unwrap_or(true) && !nm.starts_with("mouth_open_")
+      None => nm != "口腔" && nm != "上唇" && nm != "下唇"
+    }
+    if include {
+      match (layers.get(nm), bounds.get(nm)) {
+        (Some(im), Some((x0, y0, x1, y1))) => codec::alpha_over_roi(comp, im, x0, y0, x1, y1)
+        _ => ()
       }
     }
-    i = i + 1
   }
   (comp, "psd_composite")
 }
 
-fn shift_image_x(img : codec::Image, dx : Int) -> codec::Image {
-  if dx == 0 { return img.clone() }
-  let w = img.width
-  let h = img.height
-  let out = codec::Image::new(w, h)
-  let mut y = 0
-  while y < h {
-    let row = y * w
-    let mut x = 0
-    while x < w {
-      let sx = x - dx
-      if sx >= 0 && sx < w {
-        let dp = (row + x) * 4
-        let sp = (row + sx) * 4
-        out.data[dp] = img.data[sp]
-        out.data[dp + 1] = img.data[sp + 1]
-        out.data[dp + 2] = img.data[sp + 2]
-        out.data[dp + 3] = img.data[sp + 3]
-      }
-      x = x + 1
-    }
-    y = y + 1
-  }
-  out
-}
-
-fn json_float_arr(arr : Array[Double]) -> json::Json {
-  let out : Array[json::Json] = []
-  let mut i = 0
-  while i < arr.length() {
-    out.push(json::Json::float(round2(arr[i])))
-    i = i + 1
-  }
-  json::Json::arr(out)
-}
-
-fn sort_strings(arr : Array[String]) -> Unit {
-  let n = arr.length()
-  let mut i = 1
-  while i < n {
-    let key = arr[i]
-    let mut j = i - 1
-    while j >= 0 && arr[j] > key {
-      arr[j + 1] = arr[j]
-      j = j - 1
-    }
-    arr[j + 1] = key
-    i = i + 1
-  }
-}
-
-val struct RotLayerDone {
-  name : String
-  dx0 : Int
-  dy0 : Int
-  dw : Int
-  dh : Int
-  rgba : ImmBytes
-}
-
-pub fn build_k2d_character(
-  world : World,
-  root : String,
-  char_name : String,
-) -> Result[Unit, String] {
-  match build_k2d_character_inner(world, root, char_name, root + "/psd/" + char_name + ".psd", "", "", "", root + "/models_k2d/" + char_name, true) {
-    Ok(_) => Ok(())
-    Err(e) => Err(e)
-  }
-}
-
-pub fn build_k2d_from_psd(
-  world : World,
-  psd_path : String,
-  out_path : String,
-  orig_path : String,
-  open_mouth_path : String,
-  build_manifest_path : String,
-  unpacked : Bool,
-  quality : Int,
-  force_lossless : Bool,
-) -> Result[(String, Int, Int), String] {
-  let char_name = host::stem(psd_path)
-  if unpacked {
-    match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, out_path, true) {
-      Ok((model_json, _)) => {
-        let nlayers = match model_json.get_array("layers") { Some(a) => a.length(); None => 0 }
-        Ok(("unpacked", 0, nlayers))
-      }
-      Err(e) => Err(e)
-    }
-  } else {
-    match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, "", false) {
-      Ok((model_json, pending)) => pack_to_k2d_file(world, char_name, model_json, pending, out_path, quality, force_lossless)
-      Err(e) => Err(e)
-    }
-  }
-}
-
-fn build_k2d_character_inner(
-  world : World,
-  root : String,
-  char_name : String,
-  psd_path : String,
-  orig_override : String,
-  open_mouth_override : String,
-  build_manifest_override : String,
-  out_dir : String,
-  write_pngs : Bool,
-) -> Result[(json::Json, Array[PendingPng]), String] {
-  if !fs_exists(world, psd_path) {
-    return Err("PSD not found: " + psd_path)
-  }
-  let doc = match codec::read_psd_parallel(world, psd_path) {
-    Ok(v) => v
-    Err(e) => return Err("decode " + psd_path + ": " + e)
-  }
+fn rotate_layers(
+  world : World, doc : codec::PsdDoc, rot_keys : Array[String],
+  raw_layers : Map[String, codec::Image], up_cache : Map[String, Option[codec::Image]],
+  piv_x : Double, piv_y : Double, up_deg : Double, orig : Option[codec::Image],
+) -> Unit {
   let w = doc.width
   let h = doc.height
-  let (raw_layers, order) = doc.extract_canvas_layers()
-  if !raw_layers.contains("顔") && raw_layers.contains("face_complete") {
-    return build_k2d_nb3_inner(world, root, char_name, psd_path, orig_override, open_mouth_override, out_dir, doc, write_pngs)
+  let bounds = doc.layer_bounds()
+  let rot_jobs : Array[(String, Int, Int, Int, Int, ImmBytes)] = []
+  match orig {
+    Some(im) => rot_jobs.push(("", 0, 0, w, h, im.to_imm_bytes()))
+    None => ()
   }
-  let psd_dir = host::parent_or(psd_path, "")
-  let (orig_raw, orig_src) = find_orig_portrait(world, root, psd_dir, char_name, orig_override, w, h, raw_layers, order)
-  let (piv_x, piv_y, rest_roll, up_deg) = compute_upright_transform(raw_layers)
-
-  let up_cache : Map[String, Option[codec::Image]] = Map::new()
-  let mut orig_up = orig_raw
-  if up_deg.abs() >= 1.0e-4 {
-    // Pre-rotate head/hair layers and orig portrait concurrently across OS threads.
-    let rot_keys = [
-      "顔", "前髪", "右前髪", "左前髪", "横髪", "左横髪", "右横髪", "後髪", "後髪左束", "後髪右束",
-      "後髪底座", "頭飾リボン", "頭飾_後", "頭飾", "右頭飾", "左頭飾", "頭飾流蘇 pendant", "眼鏡",
-      "右耳", "左耳", "右耳飾", "左耳飾", "頬紅", "鼻",
-      "左白目", "右白目", "左目白", "右目白", "左瞳", "右瞳",
-      "左上まつ毛", "左下まつ毛", "右上まつ毛", "右下まつ毛", "左まつ毛", "右まつ毛",
-      "左眉", "右眉", "口腔", "下唇", "上唇", "閉口",
-    ]
-    let rot_jobs : Array[(String, Int, Int, Int, Int, ImmBytes)] = []
-    match orig_raw.bbox_alpha(0) {
-      Some((x0, y0, x1, y1)) => {
-        let cr = orig_raw.crop(x0, y0, x1, y1)
-        rot_jobs.push(("__orig__", x0, y0, x1 - x0, y1 - y0, cr.to_imm_bytes()))
+  for ri in 0..rot_keys.length() {
+    let rk = rot_keys[ri]
+    match (raw_layers.get(rk), bounds.get(rk)) {
+      (Some(im), Some((x0, y0, x1, y1))) => {
+        let cr = im.crop(x0, y0, x1, y1)
+        if cr.width > 0 && cr.height > 0 {
+          rot_jobs.push((rk, x0, y0, cr.width, cr.height, cr.to_imm_bytes()))
+        } else { up_cache.set(rk, Some(codec::Image::new(w, h))) }
       }
-      None => orig_up = codec::Image::new(w, h)
+      _ => ()
     }
-    let mut ri = 0
-    while ri < rot_keys.length() {
-      let rk = rot_keys[ri]
-      match raw_layers.get(rk) {
-        Some(im) => match im.bbox_alpha(0) {
-          Some((x0, y0, x1, y1)) => {
-            let cr = im.crop(x0, y0, x1, y1)
-            rot_jobs.push((rk, x0, y0, x1 - x0, y1 - y0, cr.to_imm_bytes()))
+  }
+  let rch : Channel[RotLayerDone] = Channel::new(if rot_jobs.length() > 0 { rot_jobs.length() } else { 1 })
+  scope(world, fn(s : Scope) -> Unit {
+    let mut ji = 0
+    while ji < rot_jobs.length() {
+      let (nm, cx0, cy0, cw, ch, rgba_imm) = rot_jobs[ji]
+      spawn(s, fn() -> Unit {
+        match codec::Image::from_imm_bytes(cw, ch, rgba_imm) {
+          Ok(cr) => {
+            let (dx0, dy0, rot) = cv::rotate_premul_crop(cr, cx0, cy0, w, h, piv_x, piv_y, up_deg)
+            let _ = rch.send(RotLayerDone::{
+              name: nm, dx0: dx0, dy0: dy0, dw: rot.width, dh: rot.height,
+              rgba: if rot.width > 0 && rot.height > 0 { rot.to_imm_bytes() } else { ImmBytes::new() },
+            })
           }
-          None => up_cache.set(rk, Some(codec::Image::new(w, h)))
+          Err(_) => ()
         }
-        None => ()
-      }
-      ri = ri + 1
+      })
+      ji = ji + 1
     }
-    let rch : Channel[RotLayerDone] = Channel::new(if rot_jobs.length() > 0 { rot_jobs.length() } else { 1 })
-    scope(world, fn(s : Scope) -> Unit {
-      let mut ji = 0
-      while ji < rot_jobs.length() {
-        let (nm, cx0, cy0, cw, ch, rgba_imm) = rot_jobs[ji]
-        spawn(s, fn() -> Unit {
-          match codec::Image::from_imm_bytes(cw, ch, rgba_imm) {
-            Ok(cr) => {
-              let (dx0, dy0, rot) = cv::rotate_premul_crop(cr, cx0, cy0, w, h, piv_x, piv_y, up_deg)
-              let _ = rch.send(RotLayerDone::{
-                name: nm, dx0: dx0, dy0: dy0, dw: rot.width, dh: rot.height,
-                rgba: if rot.width > 0 && rot.height > 0 { rot.to_imm_bytes() } else { ImmBytes::new() },
-              })
-            }
+  })
+  rch.close()
+  let mut rdone = false
+  while !rdone {
+    match rch.recv() {
+      Some(res) => {
+        let full = codec::Image::new(w, h)
+        if res.dw > 0 && res.dh > 0 {
+          match codec::Image::from_imm_bytes(res.dw, res.dh, res.rgba) {
+            Ok(cr) => full.blit_at(cr, res.dx0, res.dy0)
             Err(_) => ()
           }
-        })
-        ji = ji + 1
-      }
-    })
-    rch.close()
-    let mut rdone = false
-    while !rdone {
-      match rch.recv() {
-        Some(res) => {
-          let full = codec::Image::new(w, h)
-          if res.dw > 0 && res.dh > 0 {
-            match codec::Image::from_imm_bytes(res.dw, res.dh, res.rgba) {
-              Ok(cr) => full.blit_at(cr, res.dx0, res.dy0)
-              Err(_) => ()
-            }
-          }
-          if res.name == "__orig__" {
-            orig_up = full
-          } else {
-            up_cache.set(res.name, Some(full))
-          }
         }
-        None => rdone = true
+        up_cache.set(res.name, Some(full))
       }
+      None => rdone = true
     }
   }
-  let get_up = fn(nm : String) -> Option[codec::Image] {
-    match up_cache.get(nm) {
-      Some(cached) => return cached
-      None => ()
-    }
-    let res = match raw_layers.get(nm) {
-      Some(im) => Some(cv::rotate_premul(im, piv_x, piv_y, up_deg))
-      None => None
-    }
-    up_cache.set(nm, res)
-    res
-  }
-  let empty_im = codec::Image::new(w, h)
-  let get_up_or = fn(nm : String) -> codec::Image {
-    match get_up(nm) {
-      Some(im) => im
-      None => empty_im.clone()
-    }
-  }
-  let face_up = get_up_or("顔")
-  let mut front_up = get_up_or("前髪")
-  match get_up("右前髪") {
-    Some(im) => front_up = codec::alpha_over(front_up, im)
-    None => ()
-  }
-  match get_up("左前髪") {
-    Some(im) => front_up = codec::alpha_over(front_up, im)
-    None => ()
-  }
-  let side_hair_layers : Array[(String, codec::Image)] = []
-  match get_up("右横髪") {
-    Some(im) => side_hair_layers.push(("右横髪", im))
-    None => ()
-  }
-  match get_up("左横髪") {
-    Some(im) => side_hair_layers.push(("左横髪", im))
-    None => ()
-  }
-  let mut front_occ = front_up.clone()
-  let mut si = 0
-  while si < side_hair_layers.length() {
-    let (_, sim) = side_hair_layers[si]
-    front_occ = codec::alpha_over(front_occ, sim)
-    si = si + 1
-  }
+}
 
-  let eye_r = extract_original_eye(orig_up, face_up, front_occ, get_up_or("右白目"), get_up("右瞳"), get_up("右上まつ毛"))
-  let eye_l = extract_original_eye(orig_up, face_up, front_occ, get_up_or("左白目"), get_up("左瞳"), get_up("左上まつ毛"))
-
-  let fa = cv::Mask::from_alpha_gt(face_up, 24)
-  let (_, y0_f, _, y1_f_ex) = match fa.bbox() {
-    Some(b) => b
-    None => return Err("empty face layer 顔 in " + psd_path)
-  }
-  let y1_f = y1_f_ex - 1
-  let face_h = (y1_f - y0_f + 1).to_double()
-  let mut chin_sx = 0.0
-  let mut chin_cnt = 0
-  let mut cy = if y1_f - 3 < 0 { 0 } else { y1_f - 3 }
-  while cy <= y1_f {
-    let row = cy * w
-    let mut cx = 0
-    while cx < w {
-      if fa.data[row + cx] != b'\x00' { chin_sx = chin_sx + cx.to_double(); chin_cnt = chin_cnt + 1 }
-      cx = cx + 1
-    }
-    cy = cy + 1
-  }
-  let chin_x = if chin_cnt > 0 { chin_sx / chin_cnt.to_double() } else { w.to_double() * 0.5 }
-  let eye_mid_x = 0.5 * (eye_r.iris_x + eye_l.iris_x)
-  let eye_mid_y = 0.5 * (eye_r.iris_y + eye_l.iris_y)
-  let hx = round2(0.5 * (eye_mid_x + chin_x))
-
-  let rl_raw : Array[Double] = []
-  let rr_raw : Array[Double] = []
-  let r_raw : Array[Double] = []
-  let mut y = y0_f
-  while y <= y1_f {
-    let row = y * w
-    let mut x_lo = w
-    let mut x_hi = -1
-    let mut cnt = 0
-    let mut x = 0
-    while x < w {
-      if fa.data[row + x] != b'\x00' {
-        cnt = cnt + 1
-        if x < x_lo { x_lo = x }
-        if x > x_hi { x_hi = x }
-      }
-      x = x + 1
-    }
-    let rl = if cnt >= 2 {
-      let v = hx - x_lo.to_double(); if v > 8.0 { v } else { 8.0 }
-    } else if rl_raw.length() > 0 {
-      rl_raw[rl_raw.length() - 1]
-    } else {
-      10.0
-    }
-    let rr = if cnt >= 2 {
-      let v = x_hi.to_double() - hx; if v > 8.0 { v } else { 8.0 }
-    } else if rr_raw.length() > 0 {
-      rr_raw[rr_raw.length() - 1]
-    } else {
-      10.0
-    }
-    rl_raw.push(rl)
-    rr_raw.push(rr)
-    r_raw.push(0.5 * (rl + rr))
-    y = y + 1
-  }
-  let rl_sm = gauss_1d(rl_raw, 13)
-  let rr_sm = gauss_1d(rr_raw, 13)
-  let r_sm = gauss_1d(r_raw, 13)
-  let mut r0 = 10.0
-  let mut ri = 0
-  while ri < r_sm.length() {
-    if r_sm[ri] > r0 { r0 = r_sm[ri] }
-    ri = ri + 1
-  }
-  let face_curve = json::Json::obj([
-    ("cx", json::Json::float(hx)),
-    ("chinX", json::Json::float(round2(chin_x))),
-    ("y0", json::Json::int(y0_f.to_int64())),
-    ("R", json_float_arr(r_sm)),
-    ("RL", json_float_arr(rl_sm)),
-    ("RR", json_float_arr(rr_sm)),
-  ])
-
-  let mut closed_up = get_up_or("閉口")
-  let ma_cc = cv::connected_components(cv::Mask::from_alpha_gt(closed_up, 24))
-  if ma_cc.comps.length() > 1 {
-    let mut best_id = ma_cc.comps[0].label
-    let mut best_sc = -1.0
-    let denom = if 0.35 * r0 > 1.0 { 0.35 * r0 } else { 1.0 }
-    let mut ci = 0
-    while ci < ma_cc.comps.length() {
-      let c = ma_cc.comps[ci]
-      if c.area >= 18 {
-        let dx_c = (c.cx - hx).abs() / denom
-        let sc = c.area.to_double() / (1.0 + dx_c * dx_c)
-        if sc > best_sc { best_sc = sc; best_id = c.label }
-      }
-      ci = ci + 1
-    }
-    let keep_m = cv::Mask::new(w, h)
-    let mut p = 0
-    while p < w * h { if ma_cc.labels[p] == best_id { keep_m.data[p] = b'\x01' }; p = p + 1 }
-    closed_up = mask_rgba(closed_up, cv::dilate_rect(keep_m, 7, 7))
-  }
+fn fit_mouth(
+  closed_up : codec::Image, hx : Double, y1_f : Int,
+  open : (Int, Int, Double) -> (codec::Image, codec::Image, codec::Image),
+) -> (json::Json, json::Json, MouthCurves, codec::Image, codec::Image, codec::Image) {
+  let w = closed_up.width
+  let h = closed_up.height
   let ma = cv::Mask::from_alpha_gt(closed_up, 24)
   let (m_xa, m_y0, m_xb_ex, m_y1_ex) = match ma.bbox() {
     Some(b) => b
-    None => ((hx - 20.0).to_int(), y1_f - 40, (hx + 20.0).to_int(), y1_f - 30)
+    None => ((hx - 20.0).to_int().max(0).min(w - 1), (y1_f - 40).max(0), (hx + 20.0).to_int().max(1).min(w), (y1_f - 30).max(1).min(h))
   }
   let m_xb = m_xb_ex - 1
   let (_, m_mean_y) = mask_centroid(ma)
@@ -448,9 +173,10 @@ fn build_k2d_character_inner(
     ("Y", json_float_arr(m_y_arr)),
   ])
 
-  let mut cav_up = get_up_or("口腔")
-  let mut ulip_up = get_up_or("上唇")
-  let mut llip_up = get_up_or("下唇")
+  let (cavity, lower, upper) = open(m_xa, m_xb, m_mean_y)
+  let mut cav_up = cavity
+  let mut llip_up = lower
+  let mut ulip_up = upper
   let closed_cx = 0.5 * (m_xa + m_xb).to_double()
   match cv::Mask::from_alpha_gt(cav_up, 48).bbox() {
     Some((cx0, _, cx1_ex, _)) => {
@@ -604,6 +330,314 @@ fn build_k2d_character_inner(
   ])
   let close_w_ratio = clamp_d((m_xb - m_xa).to_double() / o_span.to_double(), 0.92, 1.18)
   let mouth_curves = MouthCurves::{ xa: o_xa, xb: o_xb, u0: u0_arr, l0: l0_arr, c0: c0_arr, close_w_ratio }
+
+  (mouth_curve, mouth_open_curve, mouth_curves, cav_up, llip_up, ulip_up)
+}
+
+fn shift_image_x(img : codec::Image, dx : Int) -> codec::Image {
+  if dx == 0 { return img.clone() }
+  let w = img.width
+  let h = img.height
+  let out = codec::Image::new(w, h)
+  let mut y = 0
+  while y < h {
+    let row = y * w
+    let mut x = 0
+    while x < w {
+      let sx = x - dx
+      if sx >= 0 && sx < w {
+        let dp = (row + x) * 4
+        let sp = (row + sx) * 4
+        out.data[dp] = img.data[sp]
+        out.data[dp + 1] = img.data[sp + 1]
+        out.data[dp + 2] = img.data[sp + 2]
+        out.data[dp + 3] = img.data[sp + 3]
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  out
+}
+
+fn json_float_arr(arr : Array[Double]) -> json::Json {
+  let out : Array[json::Json] = []
+  let mut i = 0
+  while i < arr.length() {
+    out.push(json::Json::float(round2(arr[i])))
+    i = i + 1
+  }
+  json::Json::arr(out)
+}
+
+fn sort_strings(arr : Array[String]) -> Unit {
+  let n = arr.length()
+  let mut i = 1
+  while i < n {
+    let key = arr[i]
+    let mut j = i - 1
+    while j >= 0 && arr[j] > key {
+      arr[j + 1] = arr[j]
+      j = j - 1
+    }
+    arr[j + 1] = key
+    i = i + 1
+  }
+}
+
+val struct RotLayerDone {
+  name : String
+  dx0 : Int
+  dy0 : Int
+  dw : Int
+  dh : Int
+  rgba : ImmBytes
+}
+
+pub fn build_k2d_character(
+  world : World,
+  root : String,
+  char_name : String,
+) -> Result[Unit, String] {
+  match build_k2d_character_inner(world, root, char_name, root + "/psd/" + char_name + ".psd", "", "", "", root + "/models_k2d/" + char_name, true) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+pub fn build_k2d_from_psd(
+  world : World,
+  psd_path : String,
+  out_path : String,
+  orig_path : String,
+  open_mouth_path : String,
+  build_manifest_path : String,
+  unpacked : Bool,
+  quality : Int,
+  force_lossless : Bool,
+) -> Result[(String, Int, Int), String] {
+  let char_name = host::stem(psd_path)
+  if unpacked {
+    match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, out_path, true) {
+      Ok((model_json, _)) => {
+        let nlayers = match model_json.get_array("layers") { Some(a) => a.length(); None => 0 }
+        Ok(("unpacked", 0, nlayers))
+      }
+      Err(e) => Err(e)
+    }
+  } else {
+    match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, "", false) {
+      Ok((model_json, pending)) => pack_to_k2d_file(world, char_name, model_json, pending, out_path, quality, force_lossless)
+      Err(e) => Err(e)
+    }
+  }
+}
+
+fn build_k2d_character_inner(
+  world : World,
+  root : String,
+  char_name : String,
+  psd_path : String,
+  orig_override : String,
+  open_mouth_override : String,
+  build_manifest_override : String,
+  out_dir : String,
+  write_pngs : Bool,
+) -> Result[(json::Json, Array[PendingPng]), String] {
+  if !fs_exists(world, psd_path) {
+    return Err("PSD not found: " + psd_path)
+  }
+  let doc = match codec::read_psd_parallel(world, psd_path) {
+    Ok(v) => v
+    Err(e) => return Err("decode " + psd_path + ": " + e)
+  }
+  let w = doc.width
+  let h = doc.height
+  let mut nb3 = false
+  for i in 0..doc.layers.length() {
+    let l = doc.layers[i]
+    if !l.is_group_open && !l.is_group_close {
+      if l.name == "顔" { nb3 = false; break }
+      if l.name == "face_complete" { nb3 = true }
+    }
+  }
+  if nb3 {
+    return build_k2d_nb3_inner(world, root, char_name, psd_path, orig_override, open_mouth_override, out_dir, doc, write_pngs)
+  }
+  let (raw_layers, order) = doc.extract_canvas_layers()
+  let psd_dir = host::parent_or(psd_path, "")
+  let (orig_raw, orig_src) = find_orig_portrait(world, root, psd_dir, char_name, orig_override, w, h, raw_layers, doc, None)
+  let (piv_x, piv_y, rest_roll, up_deg) = compute_upright_transform(raw_layers)
+
+  let up_cache : Map[String, Option[codec::Image]] = Map::new()
+  let mut orig_up = orig_raw
+  if up_deg.abs() >= 1.0e-4 {
+    // Pre-rotate head/hair layers and orig portrait concurrently across OS threads.
+    let rot_keys = [
+      "顔", "前髪", "右前髪", "左前髪", "横髪", "左横髪", "右横髪", "後髪", "後髪左束", "後髪右束",
+      "後髪底座", "頭飾リボン", "頭飾_後", "頭飾", "右頭飾", "左頭飾", "頭飾流蘇 pendant", "眼鏡",
+      "右耳", "左耳", "右耳飾", "左耳飾", "頬紅", "鼻",
+      "左白目", "右白目", "左目白", "右目白", "左瞳", "右瞳",
+      "左上まつ毛", "左下まつ毛", "右上まつ毛", "右下まつ毛", "左まつ毛", "右まつ毛",
+      "左眉", "右眉", "口腔", "下唇", "上唇", "閉口",
+    ]
+    rotate_layers(world, doc, rot_keys, raw_layers, up_cache, piv_x, piv_y, up_deg, Some(orig_raw))
+    orig_up = up_cache.get("").unwrap_or(None).unwrap_or(orig_raw)
+  }
+  let get_up = fn(nm : String) -> Option[codec::Image] {
+    match up_cache.get(nm) {
+      Some(cached) => return cached
+      None => ()
+    }
+    let res = match raw_layers.get(nm) {
+      Some(im) => Some(cv::rotate_premul(im, piv_x, piv_y, up_deg))
+      None => None
+    }
+    up_cache.set(nm, res)
+    res
+  }
+  let empty_im = codec::Image::new(w, h)
+  let get_up_or = fn(nm : String) -> codec::Image {
+    match get_up(nm) {
+      Some(im) => im
+      None => empty_im.clone()
+    }
+  }
+  let face_up = get_up_or("顔")
+  let mut front_up = get_up_or("前髪")
+  match get_up("右前髪") {
+    Some(im) => front_up = codec::alpha_over(front_up, im)
+    None => ()
+  }
+  match get_up("左前髪") {
+    Some(im) => front_up = codec::alpha_over(front_up, im)
+    None => ()
+  }
+  let side_hair_layers : Array[(String, codec::Image)] = []
+  match get_up("右横髪") {
+    Some(im) => side_hair_layers.push(("右横髪", im))
+    None => ()
+  }
+  match get_up("左横髪") {
+    Some(im) => side_hair_layers.push(("左横髪", im))
+    None => ()
+  }
+  let mut front_occ = front_up.clone()
+  let mut si = 0
+  while si < side_hair_layers.length() {
+    let (_, sim) = side_hair_layers[si]
+    front_occ = codec::alpha_over(front_occ, sim)
+    si = si + 1
+  }
+
+  let eye_r = extract_original_eye(orig_up, face_up, front_occ, get_up_or("右白目"), get_up("右瞳"), get_up("右上まつ毛"))
+  let eye_l = extract_original_eye(orig_up, face_up, front_occ, get_up_or("左白目"), get_up("左瞳"), get_up("左上まつ毛"))
+
+  let fa = cv::Mask::from_alpha_gt(face_up, 24)
+  let (_, y0_f, _, y1_f_ex) = match fa.bbox() {
+    Some(b) => b
+    None => return Err("empty face layer 顔 in " + psd_path)
+  }
+  let y1_f = y1_f_ex - 1
+  let face_h = (y1_f - y0_f + 1).to_double()
+  let mut chin_sx = 0.0
+  let mut chin_cnt = 0
+  let mut cy = if y1_f - 3 < 0 { 0 } else { y1_f - 3 }
+  while cy <= y1_f {
+    let row = cy * w
+    let mut cx = 0
+    while cx < w {
+      if fa.data[row + cx] != b'\x00' { chin_sx = chin_sx + cx.to_double(); chin_cnt = chin_cnt + 1 }
+      cx = cx + 1
+    }
+    cy = cy + 1
+  }
+  let chin_x = if chin_cnt > 0 { chin_sx / chin_cnt.to_double() } else { w.to_double() * 0.5 }
+  let eye_mid_x = 0.5 * (eye_r.iris_x + eye_l.iris_x)
+  let eye_mid_y = 0.5 * (eye_r.iris_y + eye_l.iris_y)
+  let hx = round2(0.5 * (eye_mid_x + chin_x))
+
+  let rl_raw : Array[Double] = []
+  let rr_raw : Array[Double] = []
+  let r_raw : Array[Double] = []
+  let mut y = y0_f
+  while y <= y1_f {
+    let row = y * w
+    let mut x_lo = w
+    let mut x_hi = -1
+    let mut cnt = 0
+    let mut x = 0
+    while x < w {
+      if fa.data[row + x] != b'\x00' {
+        cnt = cnt + 1
+        if x < x_lo { x_lo = x }
+        if x > x_hi { x_hi = x }
+      }
+      x = x + 1
+    }
+    let rl = if cnt >= 2 {
+      let v = hx - x_lo.to_double(); if v > 8.0 { v } else { 8.0 }
+    } else if rl_raw.length() > 0 {
+      rl_raw[rl_raw.length() - 1]
+    } else {
+      10.0
+    }
+    let rr = if cnt >= 2 {
+      let v = x_hi.to_double() - hx; if v > 8.0 { v } else { 8.0 }
+    } else if rr_raw.length() > 0 {
+      rr_raw[rr_raw.length() - 1]
+    } else {
+      10.0
+    }
+    rl_raw.push(rl)
+    rr_raw.push(rr)
+    r_raw.push(0.5 * (rl + rr))
+    y = y + 1
+  }
+  let rl_sm = gauss_1d(rl_raw, 13)
+  let rr_sm = gauss_1d(rr_raw, 13)
+  let r_sm = gauss_1d(r_raw, 13)
+  let mut r0 = 10.0
+  let mut ri = 0
+  while ri < r_sm.length() {
+    if r_sm[ri] > r0 { r0 = r_sm[ri] }
+    ri = ri + 1
+  }
+  let face_curve = json::Json::obj([
+    ("cx", json::Json::float(hx)),
+    ("chinX", json::Json::float(round2(chin_x))),
+    ("y0", json::Json::int(y0_f.to_int64())),
+    ("R", json_float_arr(r_sm)),
+    ("RL", json_float_arr(rl_sm)),
+    ("RR", json_float_arr(rr_sm)),
+  ])
+
+  let mut closed_up = get_up_or("閉口")
+  let ma_cc = cv::connected_components(cv::Mask::from_alpha_gt(closed_up, 24))
+  if ma_cc.comps.length() > 1 {
+    let mut best_id = ma_cc.comps[0].label
+    let mut best_sc = -1.0
+    let denom = if 0.35 * r0 > 1.0 { 0.35 * r0 } else { 1.0 }
+    let mut ci = 0
+    while ci < ma_cc.comps.length() {
+      let c = ma_cc.comps[ci]
+      if c.area >= 18 {
+        let dx_c = (c.cx - hx).abs() / denom
+        let sc = c.area.to_double() / (1.0 + dx_c * dx_c)
+        if sc > best_sc { best_sc = sc; best_id = c.label }
+      }
+      ci = ci + 1
+    }
+    let keep_m = cv::Mask::new(w, h)
+    let mut p = 0
+    while p < w * h { if ma_cc.labels[p] == best_id { keep_m.data[p] = b'\x01' }; p = p + 1 }
+    closed_up = mask_rgba(closed_up, cv::dilate_rect(keep_m, 7, 7))
+  }
+  let (mouth_curve, mouth_open_curve, mouth_curves, cav_up, llip_up, ulip_up) = fit_mouth(
+    closed_up, hx, y1_f, fn(m_xa : Int, m_xb : Int, m_mean_y : Double) -> (codec::Image, codec::Image, codec::Image) {
+      (get_up_or("口腔"), get_up_or("下唇"), get_up_or("上唇"))
+    },
+  )
 
   let brow_r_up = get_up_or("右眉")
   let brow_l_up = get_up_or("左眉")

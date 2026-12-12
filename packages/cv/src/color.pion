@@ -84,22 +84,6 @@ pub fn lab_cv_to_rgb(l_cv : Double, a_cv : Double, b_cv : Double) -> (Int, Int, 
   (cr, cg, cb)
 }
 
-pub fn lab_delta_e(
-  r1 : Int,
-  g1 : Int,
-  b1 : Int,
-  r2 : Int,
-  g2 : Int,
-  b2 : Int,
-) -> Double {
-  let (l1, a1, bv1) = rgb_to_lab(r1, g1, b1)
-  let (l2, a2, bv2) = rgb_to_lab(r2, g2, b2)
-  let dl = l1 - l2
-  let da = a1 - a2
-  let db = bv1 - bv2
-  (dl * dl + da * da + db * db).sqrt()
-}
-
 // OpenCV HSV scale: H in [0..180), S in [0..255], V in [0..255].
 pub fn rgb_to_hsv_cv(r : Int, g : Int, b : Int) -> (Double, Double, Double) {
   let rf = r.to_double()

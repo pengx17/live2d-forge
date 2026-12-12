@@ -28,11 +28,60 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "  live2d-forge verify --vlm-overlay <crop_dir> --char-id <id> [--rubric <json>] [--misses <jsonl>]")
 }
 
-fn read_u32_le(b : Bytes, off : Int) -> Int {
-  b[off].to_int() |
-  (b[off + 1].to_int() << 8) |
-  (b[off + 2].to_int() << 16) |
-  (b[off + 3].to_int() << 24)
+fn probe_layers(world : World, doc : codec::PsdDoc) -> Unit {
+  let w = doc.width
+  let h = doc.height
+  let layers : Array[codec::PsdLayer] = []
+  for i in 0..doc.layers.length() {
+    let l = doc.layers[i]
+    if !l.is_group_open && !l.is_group_close { layers.push(l) }
+  }
+  let n = layers.length()
+  io_println(world, "PSD " + w.to_string() + "x" + h.to_string() +
+    " records=" + doc.layers.length().to_string() + " pixel_layers=" + n.to_string())
+  let limit = (268435456 / (w * h * 4)).max(1).min(12)
+  let mut start = 0
+  while start < n {
+    let end = (start + limit).min(n)
+    let results : Channel[(Int, Int, String)] = Channel::new(end - start)
+    scope(world, fn(s : Scope) -> Unit {
+      for i in start..end {
+        let l = layers[i]
+        let x = l.left
+        let y = l.top
+        let lw = l.image.width
+        let lh = l.image.height
+        let data = l.image.to_imm_bytes()
+        spawn(s, fn() -> Unit {
+          let buf = Bytes::new(w * h * 4)
+          let row = (w.min(x + lw) - x.max(0)) * 4
+          let mut nz = 0
+          if row > 0 {
+            for dy in y.max(0)..h.min(y + lh) {
+              let src = ((dy - y) * lw + x.max(0) - x) * 4
+              data.blit_to(buf, src, (dy * w + x.max(0)) * 4, row)
+              let mut a = src + 3
+              while a < src + row {
+                if data[a].to_int() > 0 { nz = nz + 1 }
+                a = a + 4
+              }
+            }
+          }
+          let _ = results.send((i, nz, canvas_digest(buf).slice(0, 12)))
+        })
+      }
+    })
+    results.close()
+    let lines = FixedArray::make(end - start, "")
+    while true {
+      match results.recv() {
+        Some((i, nz, sha)) => lines[i - start] = "  [" + i.to_string() + "] " + layers[i].name + " nz=" + nz.to_string() + " sha=" + sha
+        None => break
+      }
+    }
+    for j in 0..lines.length() { io_println(world, lines[j]) }
+    start = end
+  }
 }
 
 fn cmd_probe(world : World, path : String) -> Int {
@@ -44,19 +93,9 @@ fn cmd_probe(world : World, path : String) -> Int {
     }
   }
   if path.ends_with(".k2d") {
-    if raw.length() < 8 || raw[0] != b'K' || raw[1] != b'2' || raw[2] != b'D' {
-      io_eprintln(world, "probe: invalid .k2d header in " + path)
-      return 1
-    }
-    let meta_len = read_u32_le(raw, 4)
-    if meta_len <= 0 || 8 + meta_len > raw.length() {
-      io_eprintln(world, "probe: corrupted .k2d meta length in " + path)
-      return 1
-    }
-    let meta_str = raw.slice(8, 8 + meta_len).to_string()
-    let doc = match json::parse(meta_str) {
+    let (doc, _) = match k2d::parse_k2d_header(raw) {
       Ok(v) => v
-      Err(e) => { io_eprintln(world, "probe: invalid .k2d JSON: " + e.message); return 1 }
+      Err(e) => { io_eprintln(world, "probe: " + e + " in " + path); return 1 }
     }
     let nm = doc.get_str("name").unwrap_or("?")
     let pipe = doc.get_str("pipeline").unwrap_or("seethrough")
@@ -78,36 +117,8 @@ fn cmd_probe(world : World, path : String) -> Int {
     return 0
   }
   if path.ends_with(".psd") {
-    match codec::decode_psd(raw) {
-      Ok(doc) => {
-        let (layers, order) = doc.extract_canvas_layers()
-        io_println(
-          world,
-          "PSD " + doc.width.to_string() + "x" + doc.height.to_string() +
-          " records=" + doc.layers.length().to_string() +
-          " pixel_layers=" + order.length().to_string(),
-        )
-        let mut i = 0
-        while i < order.length() {
-          let nm = order[i]
-          match layers.get(nm) {
-            Some(img) => {
-              let h = crypto::sha256_hex(img.to_bytes()).slice(0, 12)
-              let mut nz = 0
-              let n = img.width * img.height
-              let mut p = 0
-              while p < n {
-                if img.data[p * 4 + 3].to_int() > 0 { nz = nz + 1 }
-                p = p + 1
-              }
-              io_println(world, "  [" + i.to_string() + "] " + nm + " nz=" + nz.to_string() + " sha=" + h)
-            }
-            None => ()
-          }
-          i = i + 1
-        }
-        0
-      }
+    match codec::decode_psd_parallel_imm(world, raw.take_imm()) {
+      Ok(doc) => { probe_layers(world, doc); 0 }
       Err(e) => {
         io_eprintln(world, "PSD decode error: " + e)
         1

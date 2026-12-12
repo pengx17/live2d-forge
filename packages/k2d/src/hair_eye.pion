@@ -101,7 +101,11 @@ fn interp_linear(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> 
 pub fn compute_upright_transform(
   layers : Map[String, codec::Image],
 ) -> (Double, Double, Double, Double) {
-  let face = match layers.get("顔") {
+  upright_transform(layers, false)
+}
+
+fn upright_transform(layers : Map[String, codec::Image], nb3 : Bool) -> (Double, Double, Double, Double) {
+  let face = match layers.get(if nb3 { "face_complete" } else { "顔" }) {
     Some(v) => v
     None => return (1024.0, 600.0, 0.0, 0.0)
   }
@@ -131,10 +135,12 @@ pub fn compute_upright_transform(
   let mut py = fy1.to_double() - 0.025 * face_h
 
   let mut rest_roll = 0.0
-  match (layers.get("右白目"), layers.get("左白目")) {
+  match (layers.get(if nb3 { "sclera_R" } else { "右白目" }), layers.get(if nb3 { "sclera_L" } else { "左白目" })) {
     (Some(er), Some(el)) => {
-      let (rx, ry) = mask_centroid(cv::Mask::from_alpha_gt(er, 24))
-      let (lx, ly) = mask_centroid(cv::Mask::from_alpha_gt(el, 24))
+      let r = cv::Mask::from_alpha_gt(er, 24)
+      let (rx, ry) = mask_centroid(if nb3 { cv::largest_component_mask(r) } else { r })
+      let l = cv::Mask::from_alpha_gt(el, 24)
+      let (lx, ly) = mask_centroid(if nb3 { cv::largest_component_mask(l) } else { l })
       let dx = if lx - rx > 1.0 { lx - rx } else { 1.0 }
       rest_roll = (ly - ry).atan2(dx) * 180.0 / 3.141592653589793
       if rest_roll.abs() < 1.2 { rest_roll = 0.0 }

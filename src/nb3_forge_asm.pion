@@ -550,31 +550,7 @@ fn nb3_apply_safe_semantic_gate(
     best_y1
   }
   if fh_seg0.count() > 200 && bh_seg0.count() > 200 {
-    let col_fh_max : Array[Int] = Array::make(NB3_W, -1)
-    let mut yq = face_bot_y + 20
-    while yq < NB3_H {
-      let row = yq * NB3_W
-      let mut xq = 0
-      while xq < NB3_W {
-        if fh_seg0.data[row + xq] != b'\x00' { col_fh_max[xq] = yq }
-        xq = xq + 1
-      }
-      yq = yq + 1
-    }
-    let corridor_y : Array[Int] = Array::make(NB3_W, -1)
-    let mut xq = 0
-    while xq < NB3_W {
-      let x0 = if xq - 116 > 0 { xq - 116 } else { 0 }
-      let x1 = if xq + 116 < NB3_W - 1 { xq + 116 } else { NB3_W - 1 }
-      let mut mx = -1
-      let mut xx = x0
-      while xx <= x1 {
-        if col_fh_max[xx] > mx { mx = col_fh_max[xx] }
-        xx = xx + 1
-      }
-      corridor_y[xq] = mx
-      xq = xq + 1
-    }
+    let corridor_y = braid_corridor(fh_seg0, face_bot_y + 20, 116)
     let mut u_idx = 0
     while u_idx < sorted_units.length() {
       let fu = sorted_units[u_idx]
@@ -2221,4 +2197,32 @@ pub fn run_nb3_decompose(
       1
     }
   }
+}
+
+fn braid_corridor(mask : cv::Mask, chin : Int, reach : Int) -> FixedArray[Int] {
+  let w = mask.width
+  let maxima = FixedArray::make(w, -1)
+  for x in 0..w {
+    let mut y = mask.height - 1
+    while y >= chin {
+      if mask.data[y * w + x] != b'\x00' { maxima[x] = y; break }
+      y = y - 1
+    }
+  }
+  let out = FixedArray::make(w, -1)
+  let queue = FixedArray::make(w, 0)
+  let mut start = 0
+  let mut end = 0
+  let mut next = 0
+  for x in 0..w {
+    while start < end && queue[start] < x - reach { start = start + 1 }
+    while next < w && next <= x + reach {
+      while end > start && maxima[queue[end - 1]] <= maxima[next] { end = end - 1 }
+      queue[end] = next
+      end = end + 1
+      next = next + 1
+    }
+    out[x] = maxima[queue[start]]
+  }
+  out
 }

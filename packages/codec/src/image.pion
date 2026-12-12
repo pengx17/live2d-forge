@@ -12,36 +12,16 @@ pub fn Image::new(width : Int, height : Int) -> Image {
   }
 }
 
+fn valid_rgba_size(w : Int, h : Int) -> Bool {
+  w > 0 && h > 0 && w <= 536870911 / h
+}
+
 pub fn Image::from_bytes(
   width : Int,
   height : Int,
   b : Bytes,
 ) -> Result[Image, String] {
-  let expected = width * height * 4
-  if width <= 0 || height <= 0 {
-    return Err("invalid image dimensions")
-  }
-  if b.length() != expected {
-    return Err(
-      "image byte length mismatch: expected " +
-      expected.to_string() +
-      ", got " +
-      b.length().to_string(),
-    )
-  }
-  let data = FixedArray::make(expected, b'\x00')
-  let exp8 = expected - 7
-  let mut i = 0
-  while i < exp8 {
-    data[i] = b[i]; data[i + 1] = b[i + 1]; data[i + 2] = b[i + 2]; data[i + 3] = b[i + 3]
-    data[i + 4] = b[i + 4]; data[i + 5] = b[i + 5]; data[i + 6] = b[i + 6]; data[i + 7] = b[i + 7]
-    i = i + 8
-  }
-  while i < expected {
-    data[i] = b[i]
-    i = i + 1
-  }
-  Ok(Image::{ width: width, height: height, data: data })
+  Image::from_imm_bytes(width, height, b.to_imm())
 }
 
 pub fn Image::from_imm_bytes(
@@ -49,10 +29,10 @@ pub fn Image::from_imm_bytes(
   height : Int,
   b : ImmBytes,
 ) -> Result[Image, String] {
-  let expected = width * height * 4
-  if width <= 0 || height <= 0 {
+  if !valid_rgba_size(width, height) {
     return Err("invalid image dimensions")
   }
+  let expected = width * height * 4
   if b.length() != expected {
     return Err(
       "image byte length mismatch: expected " +
@@ -86,12 +66,7 @@ pub fn Image::to_bytes(self : Image) -> Bytes {
 }
 
 pub fn Image::to_imm_bytes(self : Image) -> ImmBytes {
-  let n = self.data.length()
-  let out = Bytes::new(n)
-  if n > 0 {
-    out.copy_from_fixed_array(0, self.data, 0, n)
-  }
-  out.take_imm()
+  self.to_bytes().take_imm()
 }
 
 pub fn Image::clone(self : Image) -> Image {
@@ -204,6 +179,23 @@ pub fn Image::blit_at(
   }
 }
 
+fn row_has_alpha(d : FixedArray[Byte], w : Int, y : Int, thresh : Int) -> Bool {
+  let mut i = y * w * 4 + 3
+  let end = i + w * 4
+  while i < end - 12 {
+    if (d[i].to_int() | d[i + 4].to_int() | d[i + 8].to_int() | d[i + 12].to_int()) > thresh {
+      if d[i].to_int() > thresh || d[i + 4].to_int() > thresh ||
+      d[i + 8].to_int() > thresh || d[i + 12].to_int() > thresh { return true }
+    }
+    i = i + 16
+  }
+  while i < end {
+    if d[i].to_int() > thresh { return true }
+    i = i + 4
+  }
+  false
+}
+
 pub fn Image::bbox_alpha(
   self : Image,
   thresh : Int,
@@ -212,58 +204,10 @@ pub fn Image::bbox_alpha(
   let h = self.height
   let d = self.data
   let mut y0 = 0
-  while y0 < h {
-    let mut sp = y0 * w * 4 + 3
-    let end_p = sp + w * 4
-    let end_p4 = end_p - 12
-    let mut found = false
-    while sp < end_p4 {
-      if (d[sp].to_int() | d[sp + 4].to_int() | d[sp + 8].to_int() | d[sp + 12].to_int()) > thresh {
-        if d[sp].to_int() > thresh || d[sp + 4].to_int() > thresh ||
-        d[sp + 8].to_int() > thresh || d[sp + 12].to_int() > thresh {
-          found = true
-          break
-        }
-      }
-      sp = sp + 16
-    }
-    if !found {
-      while sp < end_p {
-        if d[sp].to_int() > thresh { found = true; break }
-        sp = sp + 4
-      }
-    }
-    if found { break }
-    y0 = y0 + 1
-  }
-  if y0 >= h {
-    return None
-  }
+  while y0 < h && !row_has_alpha(d, w, y0, thresh) { y0 = y0 + 1 }
+  if y0 >= h { return None }
   let mut y1 = h - 1
-  while y1 > y0 {
-    let mut sp = y1 * w * 4 + 3
-    let end_p = sp + w * 4
-    let end_p4 = end_p - 12
-    let mut found = false
-    while sp < end_p4 {
-      if (d[sp].to_int() | d[sp + 4].to_int() | d[sp + 8].to_int() | d[sp + 12].to_int()) > thresh {
-        if d[sp].to_int() > thresh || d[sp + 4].to_int() > thresh ||
-        d[sp + 8].to_int() > thresh || d[sp + 12].to_int() > thresh {
-          found = true
-          break
-        }
-      }
-      sp = sp + 16
-    }
-    if !found {
-      while sp < end_p {
-        if d[sp].to_int() > thresh { found = true; break }
-        sp = sp + 4
-      }
-    }
-    if found { break }
-    y1 = y1 - 1
-  }
+  while y1 > y0 && !row_has_alpha(d, w, y1, thresh) { y1 = y1 - 1 }
   let mut x0 = w
   let mut x1 = -1
   let mut y = y0
@@ -316,17 +260,17 @@ pub fn alpha_over_roi(
   if dst.width != src.width || dst.height != src.height {
     return
   }
+  if x0 >= dst.width || x1 <= 0 || y0 >= dst.height || y1 <= 0 || x1 <= x0 || y1 <= y0 { return }
   let w = dst.width
   let sd = src.data
   let dd = dst.data
   let inv255 = 1.0f / 255.0f
-  let mut y = y0
-  while y < y1 {
-    let mut p = (y * w + x0) * 4
-    let end_p = (y * w + x1) * 4
+  let mut y = y0.max(0)
+  while y < y1.min(dst.height) {
+    let mut p = (y * w + x0.max(0)) * 4
+    let end_p = (y * w + x1.min(w)) * 4
     let end_p4 = end_p - 12
     while p < end_p {
-      // Skip 4 transparent pixels at once.
       if p < end_p4 && (sd[p + 3].to_int() | sd[p + 7].to_int() | sd[p + 11].to_int() | sd[p + 15].to_int()) == 0 {
         p = p + 16
         continue

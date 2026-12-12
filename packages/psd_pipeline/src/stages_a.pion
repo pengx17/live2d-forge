@@ -1,5 +1,4 @@
 import "codec"
-import "crypto"
 import "cv"
 import "json"
 
@@ -209,18 +208,6 @@ pub fn percentile_rgb_mask(img : codec::Image, m : cv::Mask, q : Double) -> (Dou
     cv::percentile_hist256(hg, cnt, q),
     cv::percentile_hist256(hb, cnt, q),
   )
-}
-
-pub fn sha256_bytes_hex(data : Bytes) -> String {
-  crypto::sha256_hex(data)
-}
-
-pub fn sha256_file_hex(world : World, path : String) -> Option[String] {
-  if !fs_exists(world, path) { return None }
-  match fs_read_bytes(world, path) {
-    Ok(b) => Some(crypto::sha256_hex(b))
-    Err(_) => None
-  }
 }
 
 val struct HeadPartDone {

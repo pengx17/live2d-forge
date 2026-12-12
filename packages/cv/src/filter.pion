@@ -131,8 +131,19 @@ pub fn box_blur_f32_roi(
   rx1 : Int,
   ry1 : Int,
 ) -> FixedArray[Float] {
-  if radius <= 0 || rx1 <= rx0 || ry1 <= ry0 {
+  if radius <= 0 || rx1 <= rx0 || ry1 <= ry0 || rx0 < 0 || ry0 < 0 || rx1 > w || ry1 > h {
     return src.copy()
+  }
+  if radius > w.max(h) {
+    let a = Array::make(w * h, 0.0f)
+    let b = Array::make(w * h, 0.0f)
+    for i in 0..a.length() { a[i] = src[i] }
+    box_blur_arr_f32_full_into(a, b, a, w, h, radius, FixedArray::make(w, 0.0))
+    let result = FixedArray::make(w * h, 0.0f)
+    for y in ry0..ry1 {
+      for x in rx0..rx1 { result[y * w + x] = a[y * w + x] }
+    }
+    return result
   }
   let rw = rx1 - rx0
   let hy0 = clamp_i(ry0 - radius, 0, h)
@@ -204,33 +215,12 @@ pub fn box_blur_f32_roi(
     while dx < rw {
       let cur = acc_row[dx]
       out[drow + dx] = (cur * inv_win).to_float()
-      acc_row[dx] = cur + tmp[arow + dx].to_double() - tmp[rrow + dx].to_double()
+      if y2 + 1 < ry1 { acc_row[dx] = cur + tmp[arow + dx].to_double() - tmp[rrow + dx].to_double() }
       dx = dx + 1
     }
     y2 = y2 + 1
   }
   out
-}
-
-pub fn box_blur_f32(
-  src : FixedArray[Float],
-  w : Int,
-  h : Int,
-  radius : Int,
-) -> FixedArray[Float] {
-  if radius <= 0 {
-    return src.copy()
-  }
-  match f32_nonzero_bbox(src, w, h) {
-    None => FixedArray::make(w * h, 0.0f)
-    Some((bx0, by0, bx1, by1)) => {
-      let rx0 = clamp_i(bx0 - radius, 0, w)
-      let ry0 = clamp_i(by0 - radius, 0, h)
-      let rx1 = clamp_i(bx1 + radius, 0, w)
-      let ry1 = clamp_i(by1 + radius, 0, h)
-      box_blur_f32_roi(src, w, h, radius, rx0, ry0, rx1, ry1)
-    }
-  }
 }
 
 pub fn box_blur_arr_f32_full_into(
@@ -242,6 +232,33 @@ pub fn box_blur_arr_f32_full_into(
   radius : Int,
   acc_row : FixedArray[Double],
 ) -> Unit {
+  if w <= 0 || h <= 0 { return }
+  if radius > w.max(h) {
+    let r = radius.to_double()
+    let inv = 1.0 / (2.0 * r + 1.0)
+    for y in 0..h {
+      let row = y * w
+      let first = src[row].to_double()
+      let last = src[row + w - 1].to_double()
+      let mut sum = first * r + last * (r - w.to_double() + 1.0)
+      for x in 0..w { sum = sum + src[row + x].to_double() }
+      for x in 0..w {
+        tmp[row + x] = (sum * inv).to_float()
+        sum = sum + last - first
+      }
+    }
+    for x in 0..w {
+      let first = tmp[x].to_double()
+      let last = tmp[(h - 1) * w + x].to_double()
+      let mut sum = first * r + last * (r - h.to_double() + 1.0)
+      for y in 0..h { sum = sum + tmp[y * w + x].to_double() }
+      for y in 0..h {
+        out[y * w + x] = (sum * inv).to_float()
+        sum = sum + last - first
+      }
+    }
+    return
+  }
   if radius <= 0 {
     let n = w * h
     let mut i = 0
@@ -368,183 +385,6 @@ pub fn box_blur_arr_f32_full_into(
     let rrow = rem_y * w
     let mut dx = 0
     while dx < w {
-      let cur = acc_row[dx]
-      out[drow + dx] = (cur * inv_win).to_float()
-      acc_row[dx] = cur + tmp[arow + dx].to_double() - tmp[rrow + dx].to_double()
-      dx = dx + 1
-    }
-    y2 = y2 + 1
-  }
-}
-
-pub fn box_blur_f32_full_into(
-  src : FixedArray[Float],
-  tmp : FixedArray[Float],
-  out : FixedArray[Float],
-  w : Int,
-  h : Int,
-  radius : Int,
-  acc_row : FixedArray[Double],
-) -> Unit {
-  box_blur_f32_inplace_into(src, tmp, out, w, h, radius, 0, 0, w, h, acc_row)
-}
-
-fn box_blur_f32_inplace_into(
-  src : FixedArray[Float],
-  tmp : FixedArray[Float],
-  out : FixedArray[Float],
-  w : Int,
-  h : Int,
-  radius : Int,
-  rx0 : Int,
-  ry0 : Int,
-  rx1 : Int,
-  ry1 : Int,
-  acc_row : FixedArray[Double],
-) -> Unit {
-  if radius <= 0 {
-    let mut y = ry0
-    while y < ry1 {
-      let row = y * w
-      let mut x = rx0
-      while x < rx1 {
-        out[row + x] = src[row + x]
-        x = x + 1
-      }
-      y = y + 1
-    }
-    return
-  }
-  let rw = rx1 - rx0
-  let inv_win_f = 1.0f / (radius * 2 + 1).to_float()
-  let hy0 = clamp_i(ry0 - radius, 0, h)
-  let hy1 = clamp_i(ry1 + radius, 0, h)
-  let int_x0 = if radius > rx0 { radius } else { rx0 }
-  let int_x1 = if w - radius - 1 < rx1 { w - radius - 1 } else { rx1 }
-
-  if radius <= 24 {
-    let mut y = hy0
-    while y < hy1 {
-      let row = y * w
-      let mut acc = 0.0f
-      let mut j = -radius
-      while j <= radius {
-        acc = acc + src[row + clamp_i(rx0 + j, 0, w - 1)]
-        j = j + 1
-      }
-      let mut x = rx0
-      let left_end = if int_x0 < rx1 { int_x0 } else { rx1 }
-      while x < left_end {
-        tmp[row + x] = acc * inv_win_f
-        let add_x = clamp_i(x + radius + 1, 0, w - 1)
-        let rem_x = clamp_i(x - radius, 0, w - 1)
-        acc = acc + src[row + add_x] - src[row + rem_x]
-        x = x + 1
-      }
-      while x < int_x1 {
-        tmp[row + x] = acc * inv_win_f
-        acc = acc + src[row + x + radius + 1] - src[row + x - radius]
-        x = x + 1
-      }
-      while x < rx1 {
-        tmp[row + x] = acc * inv_win_f
-        let add_x = clamp_i(x + radius + 1, 0, w - 1)
-        let rem_x = clamp_i(x - radius, 0, w - 1)
-        acc = acc + src[row + add_x] - src[row + rem_x]
-        x = x + 1
-      }
-      y = y + 1
-    }
-    let acc_f = FixedArray::make(rw, 0.0f)
-    let mut j = -radius
-    while j <= radius {
-      let sy = clamp_i(ry0 + j, 0, h - 1)
-      let srow = sy * w + rx0
-      let mut dx = 0
-      while dx < rw {
-        acc_f[dx] = acc_f[dx] + tmp[srow + dx]
-        dx = dx + 1
-      }
-      j = j + 1
-    }
-    let mut y2 = ry0
-    while y2 < ry1 {
-      let drow = y2 * w + rx0
-      let add_y = clamp_i(y2 + radius + 1, 0, h - 1)
-      let rem_y = clamp_i(y2 - radius, 0, h - 1)
-      let arow = add_y * w + rx0
-      let rrow = rem_y * w + rx0
-      let mut dx = 0
-      while dx < rw {
-        let cur = acc_f[dx]
-        out[drow + dx] = cur * inv_win_f
-        acc_f[dx] = cur + tmp[arow + dx] - tmp[rrow + dx]
-        dx = dx + 1
-      }
-      y2 = y2 + 1
-    }
-    return
-  }
-
-  let inv_win = 1.0 / (radius * 2 + 1).to_double()
-  let mut y = hy0
-  while y < hy1 {
-    let row = y * w
-    let mut acc = 0.0
-    let mut j = -radius
-    while j <= radius {
-      acc = acc + src[row + clamp_i(rx0 + j, 0, w - 1)].to_double()
-      j = j + 1
-    }
-    let mut x = rx0
-    let left_end = if int_x0 < rx1 { int_x0 } else { rx1 }
-    while x < left_end {
-      tmp[row + x] = (acc * inv_win).to_float()
-      let add_x = clamp_i(x + radius + 1, 0, w - 1)
-      let rem_x = clamp_i(x - radius, 0, w - 1)
-      acc = acc + src[row + add_x].to_double() - src[row + rem_x].to_double()
-      x = x + 1
-    }
-    while x < int_x1 {
-      tmp[row + x] = (acc * inv_win).to_float()
-      acc = acc + src[row + x + radius + 1].to_double() - src[row + x - radius].to_double()
-      x = x + 1
-    }
-    while x < rx1 {
-      tmp[row + x] = (acc * inv_win).to_float()
-      let add_x = clamp_i(x + radius + 1, 0, w - 1)
-      let rem_x = clamp_i(x - radius, 0, w - 1)
-      acc = acc + src[row + add_x].to_double() - src[row + rem_x].to_double()
-      x = x + 1
-    }
-    y = y + 1
-  }
-
-  let mut dx0 = 0
-  while dx0 < rw {
-    acc_row[dx0] = 0.0
-    dx0 = dx0 + 1
-  }
-  let mut j = -radius
-  while j <= radius {
-    let sy = clamp_i(ry0 + j, 0, h - 1)
-    let srow = sy * w + rx0
-    let mut dx = 0
-    while dx < rw {
-      acc_row[dx] = acc_row[dx] + tmp[srow + dx].to_double()
-      dx = dx + 1
-    }
-    j = j + 1
-  }
-  let mut y2 = ry0
-  while y2 < ry1 {
-    let drow = y2 * w + rx0
-    let add_y = clamp_i(y2 + radius + 1, 0, h - 1)
-    let rem_y = clamp_i(y2 - radius, 0, h - 1)
-    let arow = add_y * w + rx0
-    let rrow = rem_y * w + rx0
-    let mut dx = 0
-    while dx < rw {
       let cur = acc_row[dx]
       out[drow + dx] = (cur * inv_win).to_float()
       acc_row[dx] = cur + tmp[arow + dx].to_double() - tmp[rrow + dx].to_double()
@@ -739,13 +579,14 @@ fn gaussian_blur_f32_3box(
 ) -> FixedArray[Float] {
   // Kovesi / Wells exact variance-matched 3-box Gaussian radii on compact ROI buffers.
   let n_box = 3.0
+  let sigma = if sigma > 100000000.0 { 100000000.0 } else { sigma }
   let w_ideal = (12.0 * sigma * sigma / n_box + 1.0).sqrt()
   let mut wl = w_ideal.floor().to_int()
   if (wl & 1) == 0 { wl = wl - 1 }
   if wl < 1 { wl = 1 }
   let wu = wl + 2
   let m_ideal = (12.0 * sigma * sigma -
-    n_box * (wl * wl).to_double() -
+    n_box * wl.to_double() * wl.to_double() -
     4.0 * n_box * wl.to_double() -
     3.0 * n_box) /
   (-4.0 * wl.to_double() - 4.0)
@@ -1683,208 +1524,13 @@ pub fn rotate_premul(
     None => return codec::Image::new(img.width, img.height)
     Some(b) => b
   }
-  let w = img.width
-  let h = img.height
-  let rad = deg * 3.141592653589793 / 180.0
-  let cos_a = rad.cos()
-  let sin_a = rad.sin()
-  let out = codec::Image::new(w, h)
-
-  let sx_min = (bx0 - 2).to_double()
-  let sx_max = (bx1 + 1).to_double()
-  let sy_min = (by0 - 2).to_double()
-  let sy_max = (by1 + 1).to_double()
-  let csx = [sx_min, sx_max, sx_min, sx_max]
-  let csy = [sy_min, sy_min, sy_max, sy_max]
-  let mut fdx0 = w.to_double()
-  let mut fdy0 = h.to_double()
-  let mut fdx1 = 0.0
-  let mut fdy1 = 0.0
-  let mut ci = 0
-  while ci < 4 {
-    let dsx = csx[ci] - piv_x
-    let dsy = csy[ci] - piv_y
-    let rx = piv_x + dsx * cos_a - dsy * sin_a
-    let ry = piv_y + dsx * sin_a + dsy * cos_a
-    if rx < fdx0 { fdx0 = rx }
-    if rx > fdx1 { fdx1 = rx }
-    if ry < fdy0 { fdy0 = ry }
-    if ry > fdy1 { fdy1 = ry }
-    ci = ci + 1
-  }
-  let dx0 = clamp_i(fdx0.floor().to_int() - 2, 0, w)
-  let dy0 = clamp_i(fdy0.floor().to_int() - 2, 0, h)
-  let dx1 = clamp_i(fdx1.ceil().to_int() + 3, 0, w)
-  let dy1 = clamp_i(fdy1.ceil().to_int() + 3, 0, h)
-  if dx1 <= dx0 || dy1 <= dy0 {
-    return out
-  }
-
-  let img_data = img.data
-  let inv255 = 1.0f / 255.0f
-
-  // Build coarse 8x8 occupancy tile grid over [bx0..bx1) x [by0..by1).
-  let tw = (w + 7) >> 3
-  let th = (h + 7) >> 3
-  let tiles = FixedArray::make(tw * th, b'\x00')
-  let mut ty_s = by0
-  while ty_s < by1 {
-    let t_row = (ty_s >> 3) * tw
-    let srow = ty_s * w * 4 + 3
-    let mut tx_s = bx0
-    while tx_s < bx1 {
-      if img_data[srow + tx_s * 4] != b'\x00' {
-        tiles[t_row + (tx_s >> 3)] = b'\x01'
-      }
-      tx_s = tx_s + 1
-    }
-    ty_s = ty_s + 1
-  }
-
-  let mut y = dy0
-  while y < dy1 {
-    let dy = y.to_double() - piv_y
-    let dx_start = dx0.to_double() - piv_x
-    let mut sx = piv_x + dx_start * cos_a + dy * sin_a
-    let mut sy = piv_y - dx_start * sin_a + dy * cos_a
-    let drow = y * w * 4
-    let mut x = dx0
-    while x < dx1 {
-      let fx_fl = sx.floor()
-      let fy_fl = sy.floor()
-      let ix0 = fx_fl.to_int() - 1
-      let iy0 = fy_fl.to_int() - 1
-      if ix0 + 3 >= bx0 && ix0 < bx1 && iy0 + 3 >= by0 && iy0 < by1 {
-        let tx0 = clamp_i(ix0 >> 3, 0, tw - 1)
-        let tx1 = clamp_i((ix0 + 3) >> 3, 0, tw - 1)
-        let ty0 = clamp_i(iy0 >> 3, 0, th - 1)
-        let ty1 = clamp_i((iy0 + 3) >> 3, 0, th - 1)
-        let occ = tiles[ty0 * tw + tx0].to_int() | tiles[ty0 * tw + tx1].to_int() |
-        tiles[ty1 * tw + tx0].to_int() | tiles[ty1 * tw + tx1].to_int()
-        if occ != 0 {
-          let fx = (sx - fx_fl).to_float()
-          let fy = (sy - fy_fl).to_float()
-          let fx2 = fx * fx
-          let fx3 = fx2 * fx
-          let wx0 = -0.5f * fx3 + fx2 - 0.5f * fx
-          let wx1 = 1.5f * fx3 - 2.5f * fx2 + 1.0f
-          let wx2 = -1.5f * fx3 + 2.0f * fx2 + 0.5f * fx
-          let wx3 = 0.5f * fx3 - 0.5f * fx2
-          let fy2 = fy * fy
-          let fy3 = fy2 * fy
-          let wy0 = -0.5f * fy3 + fy2 - 0.5f * fy
-          let wy1 = 1.5f * fy3 - 2.5f * fy2 + 1.0f
-          let wy2 = -1.5f * fy3 + 2.0f * fy2 + 0.5f * fy
-          let wy3 = 0.5f * fy3 - 0.5f * fy2
-
-          let mut r = 0.0f
-          let mut g = 0.0f
-          let mut b = 0.0f
-          let mut al = 0.0f
-          if ix0 >= 0 && ix0 + 3 < w && iy0 >= 0 && iy0 + 3 < h {
-            let mut j = 0
-            while j < 4 {
-              let wjy = if j == 0 { wy0 } else if j == 1 { wy1 } else if j == 2 { wy2 } else { wy3 }
-              let sp0 = ((iy0 + j) * w + ix0) * 4
-              let a0 = img_data[sp0 + 3].to_int()
-              let a1 = img_data[sp0 + 7].to_int()
-              let a2 = img_data[sp0 + 11].to_int()
-              let a3 = img_data[sp0 + 15].to_int()
-              if (a0 & a1 & a2 & a3) == 255 {
-                let rr = img_data[sp0].to_int().to_float()*wx0 + img_data[sp0+4].to_int().to_float()*wx1 +
-                img_data[sp0+8].to_int().to_float()*wx2 + img_data[sp0+12].to_int().to_float()*wx3
-                let gg = img_data[sp0+1].to_int().to_float()*wx0 + img_data[sp0+5].to_int().to_float()*wx1 +
-                img_data[sp0+9].to_int().to_float()*wx2 + img_data[sp0+13].to_int().to_float()*wx3
-                let bb = img_data[sp0+2].to_int().to_float()*wx0 + img_data[sp0+6].to_int().to_float()*wx1 +
-                img_data[sp0+10].to_int().to_float()*wx2 + img_data[sp0+14].to_int().to_float()*wx3
-                r = r + rr * wjy
-                g = g + gg * wjy
-                b = b + bb * wjy
-                al = al + 255.0f * wjy
-              } else if (a0 | a1 | a2 | a3) != 0 {
-                if a0 != 0 {
-                  let wg = wjy * wx0; let af = a0.to_float(); let pw = af * inv255 * wg
-                  r = r + img_data[sp0].to_int().to_float()*pw
-                  g = g + img_data[sp0+1].to_int().to_float()*pw
-                  b = b + img_data[sp0+2].to_int().to_float()*pw
-                  al = al + af * wg
-                }
-                if a1 != 0 {
-                  let wg = wjy * wx1; let af = a1.to_float(); let pw = af * inv255 * wg
-                  r = r + img_data[sp0+4].to_int().to_float()*pw
-                  g = g + img_data[sp0+5].to_int().to_float()*pw
-                  b = b + img_data[sp0+6].to_int().to_float()*pw
-                  al = al + af * wg
-                }
-                if a2 != 0 {
-                  let wg = wjy * wx2; let af = a2.to_float(); let pw = af * inv255 * wg
-                  r = r + img_data[sp0+8].to_int().to_float()*pw
-                  g = g + img_data[sp0+9].to_int().to_float()*pw
-                  b = b + img_data[sp0+10].to_int().to_float()*pw
-                  al = al + af * wg
-                }
-                if a3 != 0 {
-                  let wg = wjy * wx3; let af = a3.to_float(); let pw = af * inv255 * wg
-                  r = r + img_data[sp0+12].to_int().to_float()*pw
-                  g = g + img_data[sp0+13].to_int().to_float()*pw
-                  b = b + img_data[sp0+14].to_int().to_float()*pw
-                  al = al + af * wg
-                }
-              }
-              j = j + 1
-            }
-          } else {
-            let mut j = 0
-            while j < 4 {
-              let py = iy0 + j
-              if py >= 0 && py < h {
-                let wjy = if j == 0 { wy0 } else if j == 1 { wy1 } else if j == 2 { wy2 } else { wy3 }
-                let srow = py * w * 4
-                let mut i = 0
-                while i < 4 {
-                  let px = ix0 + i
-                  if px >= 0 && px < w {
-                    let sp = srow + px * 4
-                    let sa_i = img_data[sp + 3].to_int()
-                    if sa_i != 0 {
-                      let wxi = if i == 0 { wx0 } else if i == 1 { wx1 } else if i == 2 { wx2 } else { wx3 }
-                      let wg = wjy * wxi
-                      let af = sa_i.to_float()
-                      let pw = af * inv255 * wg
-                      r = r + img_data[sp].to_int().to_float() * pw
-                      g = g + img_data[sp + 1].to_int().to_float() * pw
-                      b = b + img_data[sp + 2].to_int().to_float() * pw
-                      al = al + af * wg
-                    }
-                  }
-                  i = i + 1
-                }
-              }
-              j = j + 1
-            }
-          }
-          if al > 0.5f {
-            let wa = if al > 255.0f { 255.0f } else { al }
-            let dp = drow + x * 4
-            let inv_a = 255.0f / wa
-            out.data[dp] = codec::clamp_u8((r * inv_a + 0.5f).to_int())
-            out.data[dp + 1] = codec::clamp_u8((g * inv_a + 0.5f).to_int())
-            out.data[dp + 2] = codec::clamp_u8((b * inv_a + 0.5f).to_int())
-            out.data[dp + 3] = codec::clamp_u8((wa + 0.5f).to_int())
-          }
-        }
-      }
-      sx = sx + cos_a
-      sy = sy - sin_a
-      x = x + 1
-    }
-    y = y + 1
-  }
+  let crop = img.crop(bx0, by0, bx1, by1)
+  let (x, y, part) = rotate_premul_crop(crop, bx0, by0, img.width, img.height, piv_x, piv_y, deg)
+  let out = codec::Image::new(img.width, img.height)
+  out.blit_at(part, x, y)
   out
 }
 
-// Rotates a tightly cropped sub-image `(cx0, cy0, crop.width, crop.height)` on a
-// `full_w x full_h` canvas and returns only the tight rotated destination sub-image `(dx0, dy0, out)`.
 pub fn rotate_premul_crop(
   crop : codec::Image,
   cx0 : Int,
