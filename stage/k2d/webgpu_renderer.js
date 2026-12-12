@@ -264,6 +264,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     }
   }
   let isDetailRelief = isFrontCaster > 0.5 && !isHairLayer && isAcc < 0.5;
+  var nacre = 0.0;
   if (isAcc > 0.5 || isDetailRelief) {
     let dim = vec2f(textureDimensions(uTex, 0));
     let stp = vec2f(select(1.35, 2.20, isDetailRelief)) / max(dim, vec2f(4.0));
@@ -272,6 +273,19 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let cU = textureSampleLevel(uTex, uSampler, clamp(in.uv - vec2f(0.0, stp.y), vec2f(0.0), vec2f(1.0)), 0.0);
     let cD = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(0.0, stp.y), vec2f(0.0), vec2f(1.0)), 0.0);
     let aGrad = vec2f(cL.a - cR.a, cD.a - cU.a);
+    if (isAcc > 0.5) {
+      // Use neighboring texels of the original layer, before compositing against hair or skin.
+      let neighbors = c + cL + cR + cU + cD;
+      let color = neighbors.rgb / max(0.05, neighbors.a);
+      let warmth = (color.r - color.b) / max(0.08, color.r);
+      let outer = textureSampleLevel(uTex, uSampler, in.uv + vec2f(4.0 * stp.x, 0.0), 0.0)
+                + textureSampleLevel(uTex, uSampler, in.uv - vec2f(4.0 * stp.x, 0.0), 0.0)
+                + textureSampleLevel(uTex, uSampler, in.uv + vec2f(0.0, 4.0 * stp.y), 0.0)
+                + textureSampleLevel(uTex, uSampler, in.uv - vec2f(0.0, 4.0 * stp.y), 0.0);
+      let broadWarmth = (outer.r - outer.b) / max(0.08, outer.r);
+      let support = smoothstep(1.2, 3.0, outer.a);
+      nacre = (1.0 - smoothstep(0.22, 0.46, mix(warmth, broadWarmth, 0.65 * support))) * smoothstep(0.18, 0.42, color.r);
+    }
     let lR = dot(cR.rgb / max(cR.a, 0.05), vec3f(0.299, 0.587, 0.114));
     let lL = dot(cL.rgb / max(cL.a, 0.05), vec3f(0.299, 0.587, 0.114));
     let lU = dot(cU.rgb / max(cU.a, 0.05), vec3f(0.299, 0.587, 0.114));
@@ -287,7 +301,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       sheenOut = max(sheenOut, 0.52);
     }
   }
-  if (matType > 2.5) {
+  if (matType == 3.0) {
     let fcx = select(0.50, u.faceCenter.x, u.faceCenter.x > 0.05);
     let fcy = select(0.65, u.faceCenter.y, u.faceCenter.y > 0.05);
     let fx = clamp((in.uv.x - fcx) * 1.48, -0.76, 0.76);
@@ -312,7 +326,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     n = normalize(mix(n, nSphere, mix(0.26, 0.94, occMask)));
     ds = mix(max(dm.r, 0.35), 0.64 + 0.08 * fz, mix(0.28, 0.94, occMask));
     aoOut = mix(aoOut, 1.0, occMask * 0.90);
-  } else if (matType > 1.5) {
+  } else if (matType == 2.0) {
     let nNeckSoft = normalize(vec3f(n.x * 0.78, clamp(n.y, -0.06, 0.38), max(n.z, 0.76)));
     var neckOcc = 0.0;
     if (hasMat) {
@@ -384,6 +398,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       t2 = (t3Proj / t3L).xy;
     }
   } else if (isAcc > 0.5) {
+    flowCurv = nacre;
     let nxyL = length(n.xy);
     if (nxyL > 0.06) {
       t2 = vec2f(-n.y / nxyL, n.x / nxyL);
@@ -425,6 +440,7 @@ struct RelightUniforms {
   styleCfg: vec4f,   // x=styleOil, y=styleCel, z=styleWash, w=hair response
   eyeCenters: vec4f, // xy=rightEyeUV, zw=leftEyeUV
   eyeRadii: vec4f,   // xy=rightEyeRadUV, zw=leftEyeRadUV
+  studioCfg: vec4f,  // x=jewels, y=skin from layer IDs, z=fabric
 };
 
 @group(0) @binding(0) var<uniform> r: RelightUniforms;
@@ -782,6 +798,51 @@ fn evalOilKuwahara(uv: vec2f, baseRgb: vec3f, radiusPx: f32, dims: vec2f) -> Oil
   let ridge = clamp(vec2f(-gx, gy) * 0.42, vec2f(-0.32), vec2f(0.32));
   out.ridgeN = ridge + nDir * bristle;
   return out;
+}
+
+// The stage backdrop is a single plate. Use it as a filtered reflection probe,
+// falling back to the procedural dome for scenes without an image.
+fn studioReflection(R: vec3f, rough: f32, L: vec3f, rim: vec3f) -> vec3f {
+  if (r.flags.w != 1.0) {
+    return sampleEnvIBL(R, rough, r.flags.w, L, r.keyCol.rgb, rim) * 0.28;
+  }
+  let p = vec2f(0.5) + R.xy * vec2f(0.47, -0.47);
+  let dx = vec2f(0.07 * rough, 0.0);
+  let dy = vec2f(0.0, 0.07 * rough);
+  let env = (textureSampleLevel(uBgTex, rSampler, p + dx, 0.0).rgb
+           + textureSampleLevel(uBgTex, rSampler, p - dx, 0.0).rgb
+           + textureSampleLevel(uBgTex, rSampler, p + dy, 0.0).rgb
+           + textureSampleLevel(uBgTex, rSampler, p - dy, 0.0).rgb) * 0.25;
+  return toLinear(env) * r.matCfg.w * 1.9;
+}
+
+fn studioLight(N: vec3f, V: vec3f, L: vec3f, weights: vec3f, base: vec3f) -> vec3f {
+  let nl = max(dot(N, L), 0.0);
+  let gold = vec3f(1.0, 0.68, 0.28) * ggxIso(N, V, L, 0.26) * 0.46;
+  let pearl = vec3f(0.98, 0.98, 1.0) * (ggxIso(N, V, L, 0.41) * 0.11 + ggxIso(N, V, L, 0.24) * 0.04);
+  let hue = base / max(max(base.r, max(base.g, base.b)), 0.04);
+  let trans = refract(-L, N, 1.0 / 1.76);
+  let pavilion = normalize(vec3f(-N.xy, 0.72));
+  let fire = pow(max(0.0, dot(reflect(trans, pavilion), V)), 9.0);
+  let stone = vec3f(ggxIso(N, V, L, 0.22) * 0.13) * nl + fire * hue * 0.74;
+  return (weights.x * gold + weights.y * pearl) * nl + weights.z * stone;
+}
+
+fn portraitLight(nl: f32, shadow: f32, sss: f32) -> vec3f {
+  // Red scatters farther across the light terminator. Keep the drawn features sharp.
+  let wrap = vec3f(0.29) + vec3f(0.26, 0.08, 0.03) * sss;
+  return smoothstep(-wrap, vec3f(0.87), vec3f(nl)) * (0.30 + 0.70 * shadow);
+}
+
+fn fabricLight(N: vec3f, L: vec3f, V: vec3f, base: vec3f, knit: f32, satin: f32) -> vec3f {
+  let nl = max(dot(N, L), 0.0);
+  let nh = clamp(dot(N, normalize(L + V)), 0.0, 1.0);
+  let nap = evalCharlieSheen(0.76, nh) * (1.0 - clamp(dot(N, V), 0.0, 1.0));
+  let T = normalize(vec3f(max(0.15, N.z), 0.0, -N.x));
+  let B = normalize(cross(N, T));
+  let lobe = ggxAniso(N, V, L, T, B, 0.19, 0.45);
+  let silk = mix(base, vec3f(1.0), 0.26) * (lobe / (1.0 + lobe)) * 0.52;
+  return (knit * base * nap * 0.55 + satin * silk) * nl;
 }
 
 struct JewelOut {
@@ -1196,7 +1257,9 @@ fn computePost(uv: vec2f) -> PostResult {
                        smoothstep(0.01, 0.06, baseRgb.r - baseRgb.g) *
                        smoothstep(0.08, 0.02, metalRaw) *
                        (1.0 - eyeLayer) * (1.0 - accMask);
-    let skinMask = clamp(max(skinLayer, warmBareSkin * select(0.0, 0.92, hasMaps)), 0.0, 1.0) * (1.0 - accMask);
+    let portrait = r.studioCfg.y > 0.5 && hasMaps && fxOn;
+    let fabric = r.studioCfg.z > 0.5 && hasMaps && fxOn;
+    let skinMask = max(skinLayer, warmBareSkin * select(0.0, 0.92, hasMaps && !portrait)) * (1.0 - accMask);
 
     var N_use = N_sharp;
     if (hasMaps) {
@@ -1399,10 +1462,12 @@ fn computePost(uv: vec2f) -> PostResult {
                    smoothstep(1.45, 1.95, baseRgb.r / max(baseRgb.g, 0.02)) *
                    smoothstep(1.40, 1.85, baseRgb.r / max(baseRgb.b, 0.02));
     let metalMask = smoothstep(0.60, 0.88, metalRaw) * (1.0 - skinMask) * (1.0 - eyeLayer) * solidAlpha;
-    let wGem = accMask * clamp(max(isCoolGem, isRedGem), 0.0, 1.0) * smoothstep(0.05, 0.14, luma) * solidAlpha * fxJewel;
+    let studio = r.studioCfg.x > 0.5 && fxJewel > 0.01 && accMask > 0.01;
+    let legacyAcc = select(accMask, 0.0, studio);
+    let wGem = legacyAcc * clamp(max(isCoolGem, isRedGem), 0.0, 1.0) * smoothstep(0.05, 0.14, luma) * solidAlpha * fxJewel;
     let pearlGate = smoothstep(0.54, 0.72, luma) * smoothstep(0.38, 0.20, sat);
-    let wPearl = accMask * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * pearlGate * solidAlpha * fxJewel;
-    let wGold = max(accMask * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * (1.0 - pearlGate) * smoothstep(0.08, 0.22, luma), metalMask * (1.0 - accMask)) * solidAlpha * fxJewel;
+    let wPearl = legacyAcc * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * pearlGate * solidAlpha * fxJewel;
+    let wGold = max(legacyAcc * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * (1.0 - pearlGate) * smoothstep(0.08, 0.22, luma), select(metalMask * (1.0 - accMask), 0.0, studio)) * solidAlpha * fxJewel;
 
     // Virtual crystalline facet normal for gemstones
     var N_facet = N_sharp;
@@ -1468,7 +1533,7 @@ fn computePost(uv: vec2f) -> PostResult {
         let spL = (pow(max(dot(N_sharp, Hl), 0.0), 48.0) * 1.40 + pow(max(dot(N_sharp, Hl), 0.0), 14.0) * 0.22) * mMaskL * lAtt * lShad * r.matCfg.x;
         lanSpecLin = mix(baseLin, r.lanternCol.rgb, 0.45) * spL;
       }
-      if (sheenVal > 0.08 && matteW < 0.45) {
+      if (!fabric && sheenVal > 0.08 && matteW < 0.45) {
         let hairSuppressL = select(1.0, 1.0 - hairMask, fxHairAniso > 0.01);
         let nonSkinL = (1.0 - skinMask) * (1.0 - eyeLayer) * (1.0 - mMaskL) * (1.0 - accMask) * solidAlpha * hairSuppressL;
         let sExpL = mix(10.0, 26.0, clamp(1.0 - roughVal, 0.0, 1.0));
@@ -1477,6 +1542,20 @@ fn computePost(uv: vec2f) -> PostResult {
       }
     }
 
+    if (portrait && skinMask > 0.01) {
+      var skinLight = ambLin * vec3f(1.16, 1.07, 1.01) + keySkinCol * keyAtt * keyCastCol * portraitLight(ndotl, selfShad, r.gndAmb.w);
+      if (lanActive) {
+        skinLight += r.lanternCol.rgb * lAtt_save * lCast_save * portraitLight(dot(N_use, Ll_save), lShad_save, r.gndAmb.w);
+      }
+      let bounce = vec3f(0.19, 0.15, 0.13) * ao * ambContact;
+      let response = skinLight * 0.80 + bounce;
+      totalIrrad = mix(totalIrrad, response, skinMask * (1.0 - eyeLayer) * (1.0 - styleCel));
+    }
+    if (fabric && clothBase > 0.01) {
+      let scatter = mix(0.23, 0.43, silkCloth);
+      let response = mix(totalIrrad, vec3f(1.06, 1.01, 0.94) * mix(1.0, ao, 0.55) * ambContact, scatter);
+      totalIrrad = mix(totalIrrad, response, clothBase * (1.0 - styleCel));
+    }
     var litLin = baseLin * totalIrrad;
 
     if (wGem > 0.01) {
@@ -1543,6 +1622,27 @@ fn computePost(uv: vec2f) -> PostResult {
     let ndoth = max(dot(N_sharp, H), 0.0);
 
     var specLin = lanSpecLin;
+
+    if (studio) {
+      let gem = max(isCoolGem, isRedGem);
+      let pearl = (1.0 - gem) * flowCurv;
+      let weights = vec3f(1.0 - gem - pearl, pearl, gem);
+      let coverage = accMask * solidAlpha * fxJewel;
+      let N = N_sharp;
+      let ndv = clamp(dot(N, V_live), 0.0, 1.0);
+      let rough = dot(weights, vec3f(0.26, 0.41, 0.22));
+      let f0 = weights.x * vec3f(1.0, 0.68, 0.28) + vec3f(pearl * 0.04 + gem * 0.08);
+      let env = studioReflection(reflect(-V_live, N), rough, L_key, rimColor);
+      let paint = smoothstep(0.10, 0.86, luma);
+      let reflected = env * schlickFresnel(f0, ndv) * (0.16 + 0.80 * paint);
+      var direct = studioLight(N, V_live, L_key, weights, baseLin) * r.keyCol.rgb * keyCastCol * keyAtt * selfShad;
+      if (lanActive) {
+        direct += studioLight(N, V_live, Ll_save, weights, baseLin) * r.lanternCol.rgb * lCast_save * lAtt_save * lShad_save;
+      }
+      let body = litLin * dot(weights, vec3f(0.80, 0.96, 0.84));
+      litLin = mix(litLin, body, min(1.0, coverage));
+      specLin += (reflected + direct / (1.0 + direct * 0.58)) * coverage;
+    }
 
     if (fxJewel > 0.01 && hasMaps) {
       let R_sharp = reflect(-V_live, N_sharp);
@@ -1735,7 +1835,7 @@ fn computePost(uv: vec2f) -> PostResult {
     }
 
     let hairSuppress = select(1.0, 1.0 - hairMask, fxHairAniso > 0.01);
-    if (nonSkin * hairSuppress > 0.05 && sheenVal > 0.02) {
+    if (!fabric && nonSkin * hairSuppress > 0.05 && sheenVal > 0.02) {
       let ndothSmooth = max(dot(N_use, H), 0.0);
       let smoothF = clamp(1.0 - roughVal, 0.0, 1.0);
       let specExp = mix(8.0, 26.0, smoothF);
@@ -1744,7 +1844,13 @@ fn computePost(uv: vec2f) -> PostResult {
       specLin += mix(baseLin, r.keyCol.rgb, 0.45) * (hairSheen + velvetSheen) * nonSkin * hairSuppress;
     }
 
-    if (fxImpasto > 0.01) {
+    if (fxImpasto > 0.01 && fabric && clothBase > 0.01) {
+      var shine = fabricLight(N_use, L_key, V_base, baseLin, knitCloth, silkCloth) * r.keyCol.rgb * keyCastCol * keyAtt * selfShad;
+      if (lanActive) {
+        shine += fabricLight(N_use, Ll_save, V_base, baseLin, knitCloth, silkCloth) * r.lanternCol.rgb * lCast_save * lAtt_save * lShad_save;
+      }
+      specLin += shine * fxImpasto;
+    } else if (fxImpasto > 0.01) {
       let ndvCloth = clamp(dot(N_use, V_live), 0.04, 1.0);
       if (knitCloth > 0.05) {
         let H_k = normalize(L_key + V_live);
@@ -2390,7 +2496,7 @@ export async function createWebGPURenderer(canvas) {
 
   const relightLayout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 288 } },
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 304 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -2422,10 +2528,10 @@ export async function createWebGPURenderer(canvas) {
     primitive: { topology: 'triangle-list' },
   });
   const relightUniformBuf = device.createBuffer({
-    size: 288,
+    size: 304,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const relightUniformData = new Float32Array(72);
+  const relightUniformData = new Float32Array(76);
 
   const bloomLayout = device.createBindGroupLayout({
     entries: [
@@ -3441,7 +3547,10 @@ export async function createWebGPURenderer(canvas) {
       const er = relightCfg.eyeRadii || [0.001, 0.001, 0.001, 0.001];
       u[64] = ec[0] || 0; u[65] = ec[1] || 0; u[66] = ec[2] || 0; u[67] = ec[3] || 0;
       u[68] = er[0] || 0.001; u[69] = er[1] || 0.001; u[70] = er[2] || 0.001; u[71] = er[3] || 0.001;
-      device.queue.writeBuffer(relightUniformBuf, 0, u, 0, 72);
+      u[72] = mfx?.jewelShader === 'studio' ? 1 : 0;
+      u[73] = mfx?.skinShader ? 1 : 0;
+      u[74] = mfx?.clothShader ? 1 : 0;
+      device.queue.writeBuffer(relightUniformBuf, 0, u);
 
       const useParticles = particlesGain > 0.01 && bgM > 0.5;
       if (useParticles) {

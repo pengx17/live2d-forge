@@ -9,7 +9,14 @@ import { createHairInertiaPhysics, jawAttachment } from '../stage/k2d/hair_inert
 import { createLimbPhysics, legTransform } from '../stage/k2d/limb_physics_k2d.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
-import { resolveHairShader } from '../stage/modules/relight_studio.js';
+import { resolveHairShader, studioMaterials } from '../stage/modules/relight_studio.js';
+
+test('experimental material shading is opt-in and limited to Celeste', () => {
+  const off = { jewelShader: 'classic', skinShader: false, clothShader: false };
+  assert.deepEqual(studioMaterials('oc_celeste', false), off);
+  assert.deepEqual(studioMaterials('guofeng_qinglan_nb3', true), off);
+  assert.deepEqual(studioMaterials('oc_celeste', true), { jewelShader: 'studio', skinShader: true, clothShader: true });
+});
 
 test('only Celeste defaults to matte hair and explicit shader choices take precedence', () => {
   assert.equal(resolveHairShader('oc_celeste'), 'matte');

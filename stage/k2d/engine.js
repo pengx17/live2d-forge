@@ -1986,7 +1986,8 @@ export async function createK2DEngine(canvas, opts = {}) {
       cuvRoll: isHeadLayer ? headCuvRoll : null, canvasAspect, isAccessory, isFrontCaster,
       flowTex: flowRec?.tex, flowMap: flowRec?.map, layerAspect: L.w / Math.max(1, L.h),
     };
-    gbufDraws.push({ d, rect, options, isHeadLayer });
+    const isBareArm = /^forearm_hand_/.test(L.name || '');
+    gbufDraws.push({ d, rect, options, isHeadLayer, isBareArm });
   }
 
   function deformPart(p, o) {
@@ -2219,9 +2220,10 @@ export async function createK2DEngine(canvas, opts = {}) {
       const hRoll = clamp(pose.neckSr || 0, -0.4, 0.4) * 0.65;
       const headRot = [hYaw, hPitch, hRoll];
       const bodyRot = [hYaw * 0.18, hPitch * 0.12, hRoll * 0.15];
-      for (const { d, rect, options, isHeadLayer } of gbufDraws) {
+      for (const { d, rect, options, isHeadLayer, isBareArm } of gbufDraws) {
         if (d.frameAlpha <= 0.004) continue;
         const p = d.p;
+        if (isBareArm) options.matType = relightConfig.matfx?.skinShader && relightConfig.matfx.enabled ? 4 : 0;
         options.sel1 = p.lashFree && tune.lash > 0 ? NONE : p.sel1;
         gpu.drawGbufMesh(p.mesh, p.tex, rect, isHeadLayer ? headRot : bodyRot, options);
       }
