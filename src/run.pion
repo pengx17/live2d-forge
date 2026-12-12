@@ -261,10 +261,9 @@ pub fn cmd_run(world : World, args : Array[String]) -> Int {
   if !skip_verify {
     io_println(world, "[run 4/4] verify -> " + psd_path)
     let audit_dir = wdir + "/audit"
-    if backend == "seethrough" {
-      let rc4 = qa::verify_psd_file(world, psd_path, clean_rgba, seethrough_dir, bust_phys, audit_dir, audit_dir + "/integrity.json")
-      if rc4 != 0 { return rc4 }
-    }
+    let refs = if backend == "seethrough" { seethrough_dir } else { "" }
+    let rc4 = qa::verify_psd_file(world, psd_path, clean_rgba, refs, bust_phys, audit_dir, audit_dir + "/integrity.json")
+    if rc4 != 0 { return rc4 }
     if vlm_mode != "off" {
       match qa::audit_psd_composition(world, psd_path, clean_rgba, audit_dir, vlm_mode, effort) {
         Ok(doc) => {

@@ -1,5 +1,11 @@
 import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.0.50';
 
+export function jawAttachment(x, y, pivot, chin, radius, height) {
+  const u = Math.abs(x - pivot) / radius;
+  const v = (y - chin) / height;
+  return (1 - sstep(0.48, 0.9, u)) * (1 - sstep(-0.035, 0.20, v));
+}
+
 export const FIXED_DT = 1 / 240;
 
 export function puruXY(dt, out) {
@@ -576,6 +582,8 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const topRootY = Math.min(...strands.map((st) => st.ry));
       const maxTipY = Math.max(...strands.map((st) => st.ty));
       const isLongSideDrape = !back && (k.g === 'side' || k.shell === 'sideL' || k.shell === 'sideR' || k.shell === 'midHair') && maxTipY > CHIN_Y + 0.20 * FACE_H;
+      const isMid = Sh === SHELL.midHair;
+      const lead = strands.reduce((a, b) => a.ty > b.ty ? a : b);
       const leftSts = strands.filter((st) => st.rx < HX);
       const rightSts = strands.filter((st) => st.rx >= HX);
       const meanRx = (arr, fb) => arr.length ? arr.reduce((acc, st) => acc + st.rx, 0) / arr.length : fb;
@@ -649,9 +657,25 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
         outPt[1] = lerp(outPt[1], targetY, wG * 0.52);
       };
       const applySideTraction = (x, y, sx, sy, outPt) => {
+        if (isMid) {
+          const pin = jawAttachment(x, y, pivX, CHIN_Y, R0, FACE_H);
+          if (pin > 0) {
+            surfMap(SKIN, x, y, bodyRef);
+            headPose(bodyRef);
+            outPt[0] = lerp(outPt[0], bodyRef[0], pin);
+            outPt[1] = lerp(outPt[1], bodyRef[1], pin);
+          }
+        }
         if (!isLongSideDrape) return;
         const drapeT = sstep(CHIN_Y - 0.04 * FACE_H, CHIN_Y + 0.52 * FACE_H, y);
         if (drapeT <= 0.001) return;
+        // A gathered tail should bend as a unit when shorter strands end.
+        if (isMid && !bilateralTraction) {
+          const gather = sstep(0, 0.50 * FACE_H, y - CHIN_Y);
+          lead.disp(x, y, tmpD);
+          sx = lerp(sx, x + tmpD[0], gather);
+          sy = lerp(sy, y + tmpD[1], gather);
+        }
         const sideW = bilateralTraction ? sstep(HX - 0.25 * R0, HX + 0.25 * R0, x) : 0;
         const rootDx = lerp(rootDxL, rootDxR, sideW);
         const rootDy = lerp(rootDyL, rootDyR, sideW);

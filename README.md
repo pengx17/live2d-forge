@@ -2,7 +2,7 @@
 
 General-purpose, single-binary **single-image-to-Live2D** compiler CLI (`live2d-forge`) and pure-WebGPU browser player: turn any static anime/illustration portrait into a layered 2K `.psd`, a compact single-file `.k2d` character bundle (~1.2–2.0 MB), and a 60 fps real-time browser avatar with true-3D skull projection, brushstroke hair-flow physics, dual-flap mouth morphs, dynamic jawline ink, eye gaze, lip-sync, and webcam face tracking.
 
-All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD assembly, `.k2d` rigging & direct mouth morph synthesis, 28-gate pixel integrity verifier, and VLM visual critic) compiles to a single native binary in **[Pion](https://github.com/AFK-surf/pion)** with zero local Python, zero Java/PSD2Live, and zero native C dependencies.
+All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD assembly, `.k2d` rigging & direct mouth morph synthesis, 32-gate pixel integrity verifier, and VLM visual critic) compiles to a single native binary in **[Pion](https://github.com/AFK-surf/pion)** with zero local Python, zero Java/PSD2Live, and zero native C dependencies.
 
 - **Interactive Workflow Explainer (Celeste Flagship)**: https://live2d-forge.pages.dev
 - **Live WebGPU Stage (Celeste + Official Reverse: 1999 Beryl)**: https://live2d-forge.pages.dev/stage/
@@ -25,7 +25,7 @@ flowchart TD
     PSD --> BUILD["3. build — Auto-detect Backend · Hair Flow · Rigging -> .k2d"]
     BUILD --> K2D["Single-file avatar.k2d"]
 
-    PSD --> VER{"4. verify — 28-Gate Integrity + VLM Visual Critic"}
+    PSD --> VER{"4. verify — 32-Gate Integrity + VLM Visual Critic"}
     K2D --> VER
 
     VER -- "Fail (Pinpoint Defect)" --> DEC
@@ -74,6 +74,8 @@ pionc build --release -o live2d-forge.exe
 
 Only the compiler bootstrap uses Git Bash. With LLVM strip, the pinned Pion build can expand COFF `.bss` in the runtime archive. The helper skips the upstream size check for that tool while keeping the compiler self-rebuild check (see [Pion #684](https://github.com/AFK-surf/pion/pull/684)). Forge runs directly from PowerShell or cmd. Online backends use Windows `curl.exe` or a provider CLI such as `codex.exe` on `PATH`.
 
+If a proxy uses a private CA, set `CURL_CA_BUNDLE` to its trusted PEM bundle. Forge passes this path to Windows curl explicitly. If Schannel reports that revocation status is unknown because the proxy provides no revocation information, you can opt in for the current PowerShell session with `$env:FORGE_SSL_REVOKE_BEST_EFFORT = "1"`. This tolerates unavailable revocation information only when a custom bundle is set. It weakens revocation checking. Chain and hostname verification remain enabled. Clear the override with `Remove-Item Env:FORGE_SSL_REVOKE_BEST_EFFORT` after testing.
+
 For a local stage, use Node.js 22+ and Chrome or Edge with WebGPU. Set `$env:CHROME_PATH` to override browser detection. The first command downloads missing demo bundles and checks them against `stage/manifest.json`. Skip it if you already have those assets.
 
 ```powershell
@@ -83,7 +85,7 @@ node scripts/site.mjs qa
 node scripts/site.mjs serve 8798
 ```
 
-QA runs headless. The preview server serves [the stage](http://127.0.0.1:8798/stage/) until Ctrl+C. The demo bundles contain player data only. For `verify --manifest` or `verify --self-test`, supply the original PSDs, build manifests and matching See-through inputs referenced by `characters.json` locally. These assets are excluded from Git.
+QA runs headless. The preview server serves [the stage](http://127.0.0.1:8798/stage/) until Ctrl+C. The demo bundles contain player data only. Verification fixtures are excluded from Git. For `verify --self-test`, use a registered character with `psd/<id>.psd` and a build or rig manifest containing `bust_cups`. The reference-dependent mutations also need the original RGBA and the matching See-through `handwear.png` at the paths in `characters.json`. Without these, the baseline can pass while mutations go undetected.
 
 ## Choosing a Decomposition Backend
 
@@ -108,7 +110,7 @@ QA runs headless. The preview server serves [the stage](http://127.0.0.1:8798/st
 | `prep` | `live2d-forge prep <img> -o <rgba.png> [--matte <png>] [--vlm auto\|off]` | Background cutout (with light-color protection), 1024 RGBA normalization, and entry VLM artwork audit |
 | `decompose` | `live2d-forge decompose <rgba.png> -o <out.psd> --backend nb3\|seethrough [options]` | Run NanoBanana 3 pyramid split (`--stage all\|stage0\|plan\|split\|assemble`) or assemble See-through layers into a 2K PSD |
 | `build` | `live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--no-pack] [--quality 94] [--lossless]` | Auto-detect PSD backend, extract head/face curves, brushstroke hair-flow fields, dual-flap mouth morphs, limb/bust/accessory physics, and pack `.k2d` |
-| `verify` | `live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto\|off] [--self-test]` | Run 28-gate pixel/geometric integrity checks + integrated VLM visual critic (`--vlm`, `--vlm-art`, `--vlm-rig`, `--vlm-overlay`) |
+| `verify` | `live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto\|off] [--self-test]` | Run 32-gate pixel/geometric integrity checks + integrated VLM visual critic (`--vlm`, `--vlm-art`, `--vlm-rig`, `--vlm-overlay`) |
 | `run` | `live2d-forge run <img> -o <out.k2d> [--backend nb3\|seethrough] [--work-dir <dir>] [--skip-prep] [--vlm auto\|off]` | End-to-end `prep -> decompose -> build -> verify` in one command |
 | `probe` | `live2d-forge probe <png\|jpg\|webp\|psd\|k2d>` | Fast inspection of image dimensions/alpha, PSD layer tree, or `.k2d` bundle metadata & SHA |
 
@@ -127,6 +129,10 @@ export GEMINI_API_KEY="your-key"
 ./live2d-forge verify avatar.psd --orig clean.png --vlm auto
 ./live2d-forge probe avatar.k2d
 ```
+
+Reuse the same `--work-dir` to resume an interrupted NB3 run. Forge checks the normalized canvas against `stage0/orig_2k.png` before reusing results. Pick a new directory for a changed image. `--vlm off` disables the visual critic only. Both backends still write `audit/integrity.json` inside the run directory unless you pass `--skip-verify`. A failed integrity check returns a nonzero exit status and leaves the PSD and K2D available for inspection.
+
+NB3 can recover missing foreground in a separate `source_underlay` bound to the upper body. Check `nb3_pack.json` for `source_underlay_px`. At 1% or more of the foreground, Forge sets `review_attachment` and prints the largest recovered region's bounding box. Inspect moving attachments even if static verification passes. Recovered props do not have independent joints.
 
 ### Quick Start: See-through Backend (Free GPU)
 
@@ -159,10 +165,10 @@ Generative layer decomposition can fail semantically (z-order inversions, chest/
 
 1. **Entry Artwork Audit (`prep --vlm auto` or `verify --vlm-art <img>`)**: grades framing, hair/hand occlusion, sheer fabric hazards, cutout halos, and riggability before spending decomposition time.
 2. **Post-Decomposition & Rig Audit (`verify`)**:
-   - **28 deterministic pixel/geometric gates** (`live2d-forge verify avatar.psd --orig clean.png`): catches flush cuts, accessory leaks, back-hair slivers, eyelash bloat, neck flares/bites, jawline skirts, bust-cup drift, and rest fidelity.
+   - **32 deterministic pixel/geometric gates** (`live2d-forge verify avatar.psd --orig clean.png`): catches flush cuts, accessory leaks, back-hair slivers, eyelash bloat, neck flares/bites, jawline skirts, bust-cup drift, and rest fidelity.
    - **PSD composition VLM review** (`--vlm auto`): renders a 3-panel `Original | PSD Rest Composite | 5x Diff Heatmap` sheet and grades z-order, seams, and texture integrity.
    - **Live rig & 1:1 crop VLM audits**: `verify --vlm-rig <orig_vs_rest.png> --dynamic <stress.png> --mouth <prog.png>` and `verify --vlm-overlay <crop_dir> --char-id <id>`.
-   - **Verifier self-test**: `live2d-forge verify --self-test` checks 15 synthetic defect mutations and the clean baseline for false positives.
+   - **Verifier self-test**: `live2d-forge verify --self-test` checks up to 15 synthetic defect mutations and the clean baseline for false positives.
 
 ### Environment Variables
 
@@ -234,7 +240,7 @@ live2d-forge/
 │   ├── cv/               # Pure-Pion connected components, 2D EDT, morphology, filters, Telea inpaint, Delaunay
 │   ├── psd_pipeline/     # 6-stage 2K studio PSD assembly, anatomy, overlaps, back-hair, bust landmarks
 │   ├── k2d/              # Pure-Pion `.k2d` builders (See-through + NB3), hair-flow, dual-flap mouth morphs, packer
-│   └── qa/               # 28-gate layer integrity verifier, 11-mutation self-test, and VLM visual critic
+│   └── qa/               # 32-gate layer integrity verifier, 15-mutation self-test, and VLM visual critic
 ├── stage/                # Interactive pure-WebGPU browser player (`stage/k2d/`, `stage/modules/`, `stage/index.html`)
 ├── scripts/
 │   ├── capture_qa.mjs    # Zero-dependency Node 22 CDP headless WebGPU physics & capture driver
@@ -252,7 +258,7 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 
 | Project | License | Role in Live2D Forge |
 |---|---|---|
-| **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, PSD assembly, `.k2d` builder, and 28-gate verifier |
+| **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, PSD assembly, `.k2d` builder, and 32-gate verifier |
 | **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (`--backend seethrough`, LayerDiff 3D + pseudo-depth) |
 | **[@NatsuPP3 — Low side bun](https://x.com/natsupp3/status/2131013562487251008)** | Creative Reference | Direct animation & kinematics reference for our 4-node cascading S-wave hair physics rhythm (root-to-tip phase lag & 2× tip overshoot) and spherical 3D head-turn volume shift — implemented from scratch in Pion + WebGPU |
 | **Kavan et al. (I3D 2007 / TOG 2008), Perlin (SIGGRAPH 2002) & Thomas & Johnston (1981)** | Academic / Animation Reference | Mathematical basis for `stage/k2d/limb_physics_k2d.js`: 2D SE(2) volume-preserving rotational skinning, $C^2$ quintic smootherstep joint blending, and 3-stage cascaded proximal-to-distal overlapping action for arms, torso-masked wide sleeves, and lower-garment hems |

@@ -1,7 +1,7 @@
 import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.50';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.50';
-import { createLimbPhysics } from './limb_physics_k2d.js?v=10.0.50';
+import { createLimbPhysics, legTransform } from './limb_physics_k2d.js?v=10.0.50';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
@@ -154,6 +154,27 @@ export function checkHairOrder(LAYERS, CHIN_Y, FACE_H) {
     }
   }
   return hairStratumViolations;
+}
+
+export function inwardTravel(width, room, partnerTravel) {
+  const narrow = 1 - sstep(36, 64, width);
+  const minTravel = width * lerp(0.17, 0.20, narrow);
+  return Math.min(width * 0.22, Math.max(minTravel, room * 0.62), partnerTravel * lerp(0.86, 0.95, narrow));
+}
+
+export function paintedScleraY(y, lid, close, u, height) {
+  const inset = sstep(0.60, 1, Math.abs(u)) * height * 0.14;
+  return lerp(y, Math.max(y, lid + inset), sstep(0, 0.20, close));
+}
+
+export function heldTransform(grip, body, bodyT) {
+  const anchor = [0, 0];
+  return (x, y, out) => {
+    bodyT(grip[0], grip[1], anchor);
+    const dx = x - grip[0], dy = y - grip[1];
+    out[0] = anchor[0] + dx * body.cr - dy * body.sr;
+    out[1] = anchor[1] + dx * body.sr + dy * body.cr;
+  };
 }
 
 export function isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) {
@@ -518,9 +539,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     e.visW = visW;
     if (key === 'R') {
       e.gxNeg = Math.min(visW * 0.26, Math.max(visW * 0.20, roomL * 0.72));
-      e.gxPos = Math.min(visW * 0.22, Math.max(visW * 0.17, (roomR - 1.0 * S) * 0.62));
+      e.inwardRoom = roomR - S;
     } else {
-      e.gxNeg = Math.min(visW * 0.22, Math.max(visW * 0.17, (roomL - 1.0 * S) * 0.62));
+      e.inwardRoom = roomL - S;
       e.gxPos = Math.min(visW * 0.26, Math.max(visW * 0.20, roomR * 0.72));
     }
     e.gyUp = Math.min(e.H * 0.22, Math.max(e.H * 0.16, 4.2 * S));
@@ -596,9 +617,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     L: makeEye(model.curves.eyeL, 'L'),
   };
   {
-    eyes.L.gxNeg = Math.min(eyes.L.gxNeg, eyes.R.gxNeg * 0.86);
+    eyes.L.gxNeg = inwardTravel(eyes.L.visW, eyes.L.inwardRoom, eyes.R.gxNeg);
     eyes.R.gxNeg = Math.min(eyes.R.gxNeg, eyes.L.gxNeg + eyes.R.visW * 0.085);
-    eyes.R.gxPos = Math.min(eyes.R.gxPos, eyes.L.gxPos * 0.86);
+    eyes.R.gxPos = inwardTravel(eyes.R.visW, eyes.R.inwardRoom, eyes.L.gxPos);
     eyes.L.gxPos = Math.min(eyes.L.gxPos, eyes.R.gxPos + eyes.L.visW * 0.085);
     eyes.R.gyUp = eyes.L.gyUp = Math.min(eyes.R.gyUp, eyes.L.gyUp);
     eyes.R.gyDown = eyes.L.gyDown = Math.min(eyes.R.gyDown, eyes.L.gyDown);
@@ -1086,6 +1107,14 @@ export async function createK2DEngine(canvas, opts = {}) {
         p.alpha = () => 1 - sstep(0.25, 0.5, pose.sinY * side) * sstep(0.3, 0.8, e.close);
       }
       if (n.startsWith('白目')) {
+        if (e.paintedLid && !e.ke) {
+          p.cell = Math.max(2, Math.round(3 * S));
+          p.deform = (x, y, out) => {
+            const u = 2 * (x - e.xa) / Math.max(1, e.n - 1) - 1;
+            const py = paintedScleraY(y + e.lidDy(x, y), e.curY(x)[2], e.close, u, e.H);
+            e.group.apply(x, py, out);
+          };
+        }
         const a0 = p.alpha || ONE;
         p.alpha = () => a0() * (e.ke ? sstep(0.05, 0.16, e.ke.apert) : sstep(0.01, 0.08, e.open));
       }
@@ -1112,8 +1141,13 @@ export async function createK2DEngine(canvas, opts = {}) {
     return { cell: Math.max(12, Math.round(28 * S)), maxDiv: 32, sel1: sel || NONE, deform: (x, y, out) => { surfMap(Sh, x, y, out); headPose(out); } };
   }
 
+  const held = model.heldGrip ? heldTransform(model.heldGrip, body, bodyT) : null;
   function classify(L) {
     const n = L.name, path = L.path;
+    if (path === 'held' && held) return { cell: 64, maxDiv: 8, deform: held };
+    if (path === '下装' && (n === 'leg_support' || n === 'leg_lifted')) {
+      return { cell: 10, maxDiv: 52, deform: legTransform(L, n === 'leg_support', bodyT, limbs.legs) };
+    }
     if (PHYS_BY_LAYER[n]) return physPart(L, PHYS_BY_LAYER[n], makeFrame, pinFrame, pinGroup);
     if ((model.eyeAttach || []).includes(n)) return eyeFollowPart(FACE);
     if (model.rigidPins && model.rigidPins[n]) {
@@ -2669,7 +2703,31 @@ export async function createK2DEngine(canvas, opts = {}) {
           box: armBboxBySide[a.side] || null,
         })),
       };
+      const motion = {};
+      const probe = (name, x, y) => {
+        const p = parts.find(p => p.L.name === name);
+        const xy = [x, y];
+        p.deform(x, y, xy);
+        return xy;
+      };
+      if (held && byName.held_back && byName.held_grip) {
+        const a = byName.held_back, b = byName.held_grip;
+        const top = probe(a.name, a.x, a.y);
+        const tip = probe(b.name, b.x, b.y + b.h);
+        const dist = Math.hypot(a.x - b.x, a.y - b.y - b.h);
+        motion.spanError = Math.abs(Math.hypot(top[0] - tip[0], top[1] - tip[1]) - dist);
+        motion.grip = probe(b.name, ...model.heldGrip);
+      }
+      for (const name of ['leg_support', 'leg_lifted']) {
+        const L = byName[name];
+        if (L) {
+          const x = L.x + L.w * 0.5, y = L.y + L.h * 0.95;
+          const [tx, ty] = probe(name, x, y);
+          motion[name] = [tx - x, ty - y];
+        }
+      }
       return Object.assign(phys.getTelemetry(), {
+        motion,
         model: modelName,
         expr: exprName,
         apertR: +(eyes.R.ke ? eyes.R.ke.apert : eyes.R.open).toFixed(3),

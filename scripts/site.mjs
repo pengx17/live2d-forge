@@ -184,14 +184,23 @@ function runChildAsync(cmd, argv) {
   });
 }
 
+function validateTargets(root, targets) {
+  const manifest = path.join(root, "stage", "manifest.json");
+  const entries = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, "utf8")) : [];
+  const missing = targets.filter(id => !entries.some(e =>
+    e.id === id && e.k2d && fs.statSync(path.join(root, "stage", stripRel(e.k2d)), { throwIfNoEntry: false })?.isFile()
+  ));
+  if (missing.length) console.error(`Missing stage manifest entry or K2D file: ${missing.join(", ")}`);
+  return !missing.length;
+}
+
 async function cmdQa(root, chars) {
+  const k2dLiveChars = chars.length ? chars : ["oc_celeste", "guofeng_qinglan_nb3", "obsidian_lyra", "otome_chenzhou"];
+  if (!validateTargets(root, k2dLiveChars)) return 1;
   if (cmdSync(root, false) !== 0) return 1;
   const distRoot = path.join(root, "pages_dist");
   const srv = await startStaticServer(distRoot, 0);
   const port = srv.address().port;
-  const k2dLiveChars = chars.length
-    ? chars.filter((c) => fs.existsSync(path.join(root, "stage", `${c}.k2d`)))
-    : ["oc_celeste", "guofeng_qinglan_nb3", "obsidian_lyra", "otome_chenzhou"];
   try {
     if (k2dLiveChars.length) {
       const rc2 = await runChildAsync(
@@ -250,27 +259,32 @@ async function cmdReleaseGate(root, chars, opts) {
   const outDir = opts.outDir || path.join(os.tmpdir(), `release_gate_${targets[0]}`);
   const vlmProv = opts.vlm || "codex";
   const cliBin = path.resolve(root, process.platform === "win32" ? "live2d-forge.exe" : "live2d-forge");
+  if (!validateTargets(root, targets)) return 1;
+  const inputs = [cliBin, ...targets.map(id => path.join(root, "psd", `${id}.psd`))];
+  if (opts.orig) inputs.push(opts.orig);
+  const missing = inputs.filter(p => !fs.statSync(p, { throwIfNoEntry: false })?.isFile());
+  if (missing.length) {
+    console.error(`[release-gate] Missing required files: ${missing.join(", ")}`);
+    return 1;
+  }
   fs.mkdirSync(outDir, { recursive: true });
   const failedStages = [];
 
   if (cmdSync(root, false) !== 0) failedStages.push("site-sync");
 
-  if (fs.existsSync(cliBin)) {
-    for (const cid of targets) {
-      const psdPath = path.join(root, "psd", `${cid}.psd`);
-      if (!fs.existsSync(psdPath)) continue;
-      const vArgs = ["verify", psdPath, "--vlm", "off"];
-      if (opts.orig && fs.existsSync(opts.orig)) vArgs.push("--orig", opts.orig);
-      const rcV = await runChildAsync(cliBin, vArgs);
-      if (rcV !== 0) failedStages.push(`verify-static:${cid}`);
-    }
+  for (const cid of targets) {
+    const psdPath = path.join(root, "psd", `${cid}.psd`);
+    const vArgs = ["verify", psdPath, "--vlm", "off"];
+    if (opts.orig) vArgs.push("--orig", opts.orig);
+    const rcV = await runChildAsync(cliBin, vArgs);
+    if (rcV !== 0) failedStages.push(`verify-static:${cid}`);
   }
 
   const distRoot = path.join(root, "pages_dist");
   const srv = await startStaticServer(distRoot, 0);
   const port = srv.address().port;
   try {
-    const k2dChars = targets.filter((c) => fs.existsSync(path.join(root, "stage", `${c}.k2d`)));
+    const k2dChars = targets;
     if (k2dChars.length) {
       const rc2 = await runChildAsync(
         process.execPath,
@@ -301,14 +315,14 @@ async function cmdReleaseGate(root, chars, opts) {
     srv.close();
   }
 
-  if (vlmProv !== "off" && fs.existsSync(cliBin)) {
+  if (vlmProv !== "off") {
     for (const cid of targets) {
       const s1 = path.join(outDir, `${cid}_orig_vs_rest.png`);
       const s2 = path.join(outDir, `${cid}_dynamic_stress.png`);
       const s3 = path.join(outDir, `${cid}_mouth_blink.png`);
       const s4 = path.join(outDir, `${cid}_micro_face.png`);
       const s5 = path.join(outDir, `${cid}_hair_stress.png`);
-      if (!fs.existsSync(s1) || !fs.existsSync(s2) || !fs.existsSync(s3)) {
+      if (![s1, s2, s3, s4, s5].every(s => fs.existsSync(s))) {
         failedStages.push(`vlm-rig-missing-sheets:${cid}`);
         continue;
       }
@@ -317,8 +331,7 @@ async function cmdReleaseGate(root, chars, opts) {
         "verify", "--vlm-rig", s1, "--dynamic", s2, "--mouth", s3,
         "--char-id", cid, "--vlm", vlmProv, "--out-json", outJ,
       ];
-      if (fs.existsSync(s4)) vlmArgs.push("--micro-face", s4);
-      if (fs.existsSync(s5)) vlmArgs.push("--hair-stress", s5);
+      vlmArgs.push("--micro-face", s4, "--hair-stress", s5);
       const rcVlm = await runChildAsync(cliBin, vlmArgs);
       if (rcVlm !== 0) failedStages.push(`vlm-rig(${vlmProv}):${cid}`);
     }
