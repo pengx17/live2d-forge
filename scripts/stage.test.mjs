@@ -11,11 +11,14 @@ import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
 import { resolveHairShader, studioMaterials } from '../stage/modules/relight_studio.js';
 
-test('experimental material shading is opt-in and limited to Celeste', () => {
+test('Celeste defaults to studio materials and can opt back into classic lighting', () => {
   const off = { jewelShader: 'classic', skinShader: false, clothShader: false };
+  const on = { jewelShader: 'studio', skinShader: true, clothShader: true };
+  assert.deepEqual(studioMaterials('oc_celeste'), on);
+  assert.deepEqual(studioMaterials('oc_celeste', true), on);
   assert.deepEqual(studioMaterials('oc_celeste', false), off);
+  assert.deepEqual(studioMaterials('guofeng_qinglan_nb3'), off);
   assert.deepEqual(studioMaterials('guofeng_qinglan_nb3', true), off);
-  assert.deepEqual(studioMaterials('oc_celeste', true), { jewelShader: 'studio', skinShader: true, clothShader: true });
 });
 
 test('only Celeste defaults to matte hair and explicit shader choices take precedence', () => {

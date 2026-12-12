@@ -18,7 +18,7 @@ export function resolveHairShader(charId, requested) {
   return HAIR_DEFAULTS.get(charId) ?? 'classic';
 }
 
-export function studioMaterials(charId, enabled) {
+export function studioMaterials(charId, enabled = true) {
   const active = charId === 'oc_celeste' && enabled === true;
   return { jewelShader: active ? 'studio' : 'classic', skinShader: active, clothShader: active };
 }
@@ -169,7 +169,7 @@ export function mountRelightStudio(opts) {
     return activeStyle === 'oil' ? 1.0 : 0.0;
   };
   const requestedHairShader = initQs.get('hairShader');
-  const studio = initQs.get('materials') === 'studio';
+  const studio = initQs.get('materials') !== 'classic';
   const matfxState = {
     ...studioMaterials(currentCharId, studio),
     hairShader: resolveHairShader(currentCharId, requestedHairShader),
