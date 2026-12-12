@@ -886,6 +886,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   })();
 
   let frameT = 0;
+  let poseRevision = 0;
   let idle = q.get('idle') !== '0';
   let showHair = q.get('hair') !== '0';
   const getFrameState = () => ({ time: frameT, idle });
@@ -910,8 +911,8 @@ export async function createK2DEngine(canvas, opts = {}) {
       else Ffn = (x, y, o) => { surfMap(SHELL.bangs, x, y, o); hairPose(x, y, o); };
     };
     f.update = () => {
-      if (f.stamp === frameT) return;
-      f.stamp = frameT;
+      if (f.stamp === poseRevision) return;
+      f.stamp = poseRevision;
       if (!Ffn) resolve();
       if (g) g.update();
       if (stand) {
@@ -1935,6 +1936,7 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   function renderFrame(timeMs, dt, skipDraw = false) {
     frameT = timeMs;
+    poseRevision++;
     for (const p of PARAMS) F[p.key] = cur[p.key];
     F._actingBreath = undefined;
     if (actingEnabled && (mode !== 'manual' || extActingOn)) {

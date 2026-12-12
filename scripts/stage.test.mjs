@@ -94,6 +94,25 @@ test('turn reveals the near skull symmetrically and preserves the neutral pose',
   assert.deepEqual(span(h, 0), span(classic, 0));
 });
 
+test('hairline follows the skull while the far-side pin foreshortens', () => {
+  const h = rig('wide');
+  const sample = (shell, u) => {
+    const p = [];
+    h.surfMap(shell, h.HX + u * h.R0, h.FACE_TOP, p);
+    return p[0];
+  };
+  const positions = [-30, 0, 30].map(yaw => {
+    h.updateHeadPose(yaw, 0, 0, false, 0, 0, { bodyX: 0, roll: 0 }, 0);
+    const x = u => sample(h.SHELL.clumpFront, u);
+    assert.equal(x(0.5), sample(h.SKIN, 0.5));
+    for (let i = -18; i < 18; i++) assert.ok(x(i / 10) < x((i + 1) / 10));
+    return [x(0), x(1.55) - x(1.45)];
+  });
+  const [left, front, right] = positions;
+  assert.ok(right[0] - left[0] > 0.44 * h.R0);
+  assert.ok(left[1] > front[1] && front[1] > right[1]);
+});
+
 test('safe turning checks both pitch directions without modifying the live silhouette', () => {
   const h = rig('wide');
   h.updateHeadPose(22, -5, 0, false, 0, 0, { bodyX: 0, roll: 0 }, 0);

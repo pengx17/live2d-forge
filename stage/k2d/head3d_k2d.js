@@ -192,6 +192,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   const zMaxFace = 0.62 * R0;
   const tmp3D = [0, 0, 0];
   const contour = isTrue3D && !model.headMorph && q.get('turn') !== 'classic';
+  const turnHair = contour && q.get('turn') !== 'face';
   const earLayers = layers.filter(l => l.path === '頭/耳');
   const earBands = [-1, 1].map(side => {
     const e = earLayers.find(l => (l.x + l.w / 2 - HX) * side > 0);
@@ -216,6 +217,13 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   function featureShift(y) {
     const jaw = sstep(eyeMidY, CHIN_Y, y);
     return pose.sinY * R0 * (0.16 + 0.034 * jaw);
+  }
+
+  function frontHairX(x, y) {
+    const u = (x - HX) / R0;
+    const dome = sstep(FACE_TOP - 0.43 * FACE_H, FACE_TOP + 0.24 * FACE_H, y);
+    const depth = R0 * tune.depth * (0.54 + 0.62 * dome - 0.31 * Math.min(u * u, 3.6));
+    return HX + (x - HX) * pose.cosY + depth * pose.sinY - pose.anchorDx;
   }
 
   function contourShift(x, y) {
@@ -360,9 +368,21 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       }
       project3DPoint(px, py, z0, out);
       if (contour) {
-        if (Sh === SKIN || Sh === SHADE) out[0] += contourShift(x, y);
-        else if (Sh === SHELL.bangs || Sh === SHELL.clumpFront || Sh === SHELL.crown) {
-          out[0] += featureShift(y) * (1 - sstep(0.54, 1.25, Math.abs(x - HX) / R0));
+        if (Sh === SKIN || Sh === SHADE) {
+          out[0] += contourShift(x, y);
+          if (turnHair && y < browY) {
+            const reveal = sstep(FACE_TOP + 0.01 * FACE_H, browY, y);
+            out[0] = lerp(frontHairX(x, y), out[0], reveal);
+          }
+        } else if (Sh === SHELL.bangs || Sh === SHELL.clumpFront || Sh === SHELL.crown) {
+          if (turnHair) {
+            // Only yaw uses the deeper hair shell. The attached pin inherits its
+            // local tangent through makeFrame, including width foreshortening.
+            const fringe = 1 - sstep(eyeMidY, CHIN_Y + 0.25 * FACE_H, y);
+            out[0] = lerp(out[0], frontHairX(x, y), fringe);
+          } else {
+            out[0] += featureShift(y) * (1 - sstep(0.54, 1.25, Math.abs(x - HX) / R0));
+          }
         }
       }
       return;
