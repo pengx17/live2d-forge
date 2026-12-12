@@ -60,6 +60,8 @@ function stripRel(s) {
   return s;
 }
 
+const EXTERNAL_STAGE_DIRS = ["mediapipe", "vts"];
+
 function cmdSync(root, checkOnly) {
   const stageDir = path.join(root, "stage");
   const distDir = path.join(root, "pages_dist", "stage");
@@ -100,6 +102,7 @@ function cmdSync(root, checkOnly) {
 
   const srcFiles = walkFiles(stageDir).sort();
   const srcSet = new Set(srcFiles);
+  const externalPresent = EXTERNAL_STAGE_DIRS.filter((d) => fs.existsSync(path.join(distDir, d)));
   if (!checkOnly) {
     fs.mkdirSync(distDir, { recursive: true });
     let copied = 0, removed = 0;
@@ -114,12 +117,19 @@ function cmdSync(root, checkOnly) {
       }
     }
     for (const rel of walkFiles(distDir)) {
+      // mediapipe/ and vts/ are fetched by tools/fetch_stage_extras.mjs, not tracked in stage/.
+      if (EXTERNAL_STAGE_DIRS.some((d) => rel.startsWith(`${d}/`))) continue;
       if (!srcSet.has(rel)) {
         fs.unlinkSync(path.join(distDir, rel));
         removed++;
       }
     }
     console.log(`[site-sync] Synced ${copied} file(s), pruned ${removed} stale file(s) stage/ -> pages_dist/stage/`);
+    for (const d of EXTERNAL_STAGE_DIRS) {
+      if (!externalPresent.includes(d)) {
+        console.log(`[site-sync] NOTE: pages_dist/stage/${d}/ is absent; run node tools/fetch_stage_extras.mjs to self-host it.`);
+      }
+    }
   }
 
   if (!fs.existsSync(distDir)) {

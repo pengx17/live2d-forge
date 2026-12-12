@@ -2,6 +2,19 @@
 // Google's CDN. Reports head angles in degrees and eye/mouth openness, mirrored like a mirror (the avatar turns
 // to the screen side the user turns to).
 const BASE = new URL("./mediapipe/", import.meta.url).href;
+// Self-hosted first, as the README promises; a site that was published without running
+// tools/fetch_stage_extras.mjs still gets a working tracker instead of a broken button.
+const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/";
+const CDN_MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+
+async function pickSource() {
+  try {
+    const probe = await fetch(BASE + "vision_bundle.mjs", { method: "GET", cache: "force-cache" });
+    const type = (probe.headers.get("content-type") || "").toLowerCase();
+    if (probe.ok && !type.includes("text/html")) return { base: BASE, model: BASE + "face_landmarker.task" };
+  } catch (_) {}
+  return { base: CDN, model: CDN_MODEL };
+}
 
 function readFrame(res) {
   if (!res || !res.faceLandmarks || !res.faceLandmarks.length || !res.facialTransformationMatrixes?.length) return null;
@@ -34,10 +47,11 @@ function readFrame(res) {
 }
 
 export async function startFaceTrack(video, onFrame) {
-  const vision = await import(BASE + "vision_bundle.mjs");
-  const fileset = await vision.FilesetResolver.forVisionTasks(BASE.replace(/\/$/, ""));
+  const src = await pickSource();
+  const vision = await import(src.base + "vision_bundle.mjs");
+  const fileset = await vision.FilesetResolver.forVisionTasks(src.base.replace(/\/$/, "") + (src.base === CDN ? "/wasm" : ""));
   const make = (delegate) => vision.FaceLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: BASE + "face_landmarker.task", delegate },
+    baseOptions: { modelAssetPath: src.model, delegate },
     runningMode: "VIDEO",
     numFaces: 1,
     outputFaceBlendshapes: true,
@@ -45,7 +59,15 @@ export async function startFaceTrack(video, onFrame) {
   });
   let landmarker;
   try { landmarker = await make("GPU"); } catch (_) { landmarker = await make("CPU"); }
-  const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480, facingMode: "user" }, audio: false });
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480, facingMode: "user" }, audio: false });
+  } catch (err) {
+    landmarker.close();
+    const e = new Error(err && err.message ? err.message : "camera unavailable");
+    e.cause = "camera";
+    throw e;
+  }
   video.srcObject = stream;
   video.muted = true;
   video.playsInline = true;
