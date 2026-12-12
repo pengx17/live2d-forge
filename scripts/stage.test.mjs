@@ -5,6 +5,7 @@ import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory } from '..
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { createHairInertiaPhysics } from '../stage/k2d/hair_inertia_k2d.js';
 import { createLimbPhysics } from '../stage/k2d/limb_physics_k2d.js';
+import { createActingDirector } from '../stage/k2d/acting_director.js';
 
 function bundle(off, len) {
   const meta = Buffer.from(JSON.stringify({ layers: [{ off, len }] }));
@@ -198,4 +199,15 @@ test('limbs hang with gravity under body roll and engine never references undefi
   }
   const engSrc = readFileSync(new URL('../stage/k2d/engine.js', import.meta.url), 'utf8');
   assert.doesNotMatch(engSrc, /\bpose\.sinR\b/);
+});
+
+test('externalDirector suppresses duplicate look-away saccades and hair G-buffer guards skin occlusion', () => {
+  const act = createActingDirector({ seed: 1337 });
+  for (let i = 0; i < 1800; i++) {
+    const out = act.step(1 / 60, i * 1000 / 60, { idle: true, pointerActive: false, speaking: false, externalDirector: true });
+    assert.notEqual(out.activeBeat, 'glance_return');
+    assert.ok(Math.abs(out.gazeY) < 1e-6, `unexpected externalDirector gazeY=${out.gazeY}`);
+  }
+  const wgsl = readFileSync(new URL('../stage/k2d/webgpu_renderer.js', import.meta.url), 'utf8');
+  assert.match(wgsl, /let hairOcc = clamp\(max\(smoothstep\(/);
 });

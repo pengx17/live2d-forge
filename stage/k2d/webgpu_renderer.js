@@ -211,8 +211,57 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   } else {
     n = n / nlen;
   }
-  if (isHairLayer && rawMetal > 0.28) {
-    n = normalize(mix(n, vec3f(0.0, 0.08, 0.996), clamp((rawMetal - 0.28) * 2.2, 0.0, 0.92)));
+  if (isHairLayer) {
+    if (hasMat) {
+      let mStep = vec2f(0.0040, 0.0040);
+      let mR = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+      let mL = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+      let mU = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(0.0, mStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let mD = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(0.0, mStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let minSheen = min(matS.b, min(min(mR.b, mL.b), min(mU.b, mD.b)));
+      let maxMetal = max(rawMetal, max(max(mR.g, mL.g), max(mU.g, mD.g)));
+      let hairOcc = clamp(max(smoothstep(0.58, 0.24, minSheen), smoothstep(0.24, 0.44, maxMetal)), 0.0, 1.0);
+      if (hairOcc > 0.005) {
+        var nHairClean = normalize(vec3f(clamp((in.uv.x - 0.5) * 0.45, -0.32, 0.32), 0.06, 0.94));
+        var dHairClean = 0.54;
+        var aoHairClean = 0.92;
+        let offs = array<f32, 4>(0.007, 0.015, 0.028, 0.046);
+        var found = false;
+        for (var k: i32 = 0; k < 4; k = k + 1) {
+          let dx = offs[k];
+          let pR = clamp(cuv + vec2f(dx, 0.0), vec2f(0.002), vec2f(0.998));
+          let mpR = textureSampleLevel(uMatMap, uSampler, pR, 0.0);
+          if (mpR.b > 0.62 && mpR.g < 0.22) {
+            let np = textureSampleLevel(uNormMap, uSampler, pR, 0.0).rgb * 2.0 - vec3f(1.0);
+            let nl = length(np);
+            if (nl > 0.1) { nHairClean = normalize(mix(np / nl, nHairClean, 0.25)); }
+            dHairClean = max(textureSampleLevel(uDepthMap, uSampler, pR, 0.0).r, 0.28);
+            aoHairClean = max(mpR.a, 0.88);
+            found = true;
+            break;
+          }
+          let pL = clamp(cuv - vec2f(dx, 0.0), vec2f(0.002), vec2f(0.998));
+          let mpL = textureSampleLevel(uMatMap, uSampler, pL, 0.0);
+          if (mpL.b > 0.62 && mpL.g < 0.22) {
+            let np = textureSampleLevel(uNormMap, uSampler, pL, 0.0).rgb * 2.0 - vec3f(1.0);
+            let nl = length(np);
+            if (nl > 0.1) { nHairClean = normalize(mix(np / nl, nHairClean, 0.25)); }
+            dHairClean = max(textureSampleLevel(uDepthMap, uSampler, pL, 0.0).r, 0.28);
+            aoHairClean = max(mpL.a, 0.88);
+            found = true;
+            break;
+          }
+        }
+        let blendW = select(hairOcc * 0.92, hairOcc, found);
+        n = normalize(mix(n, nHairClean, blendW));
+        ds = mix(ds, dHairClean, blendW);
+        roughOut = mix(roughOut, 0.44, hairOcc);
+        sheenOut = mix(sheenOut, 0.72, hairOcc);
+        aoOut = mix(aoOut, aoHairClean, hairOcc);
+      }
+    } else if (rawMetal > 0.28) {
+      n = normalize(mix(n, vec3f(0.0, 0.08, 0.996), clamp((rawMetal - 0.28) * 2.2, 0.0, 0.92)));
+    }
   }
   let isDetailRelief = isFrontCaster > 0.5 && !isHairLayer && isAcc < 0.5;
   if (isAcc > 0.5 || isDetailRelief) {

@@ -1926,6 +1926,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         idle,
         pointerActive: ptrActive,
         speaking: Boolean(activeVoice && activeVoice.playing),
+        externalDirector: mode === 'manual',
       });
       F._actingBreath = act.breath;
       if (!lanOnNow) {

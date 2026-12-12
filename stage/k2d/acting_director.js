@@ -54,12 +54,20 @@ export function createActingDirector(opts = {}) {
     return -1.0;
   }
 
-  function startBeat(timeMs, kind = null) {
-    const pick = kind || (['curious_tilt', 'glance_return', 'serene_sigh'][Math.floor(rand() * 3)]);
-    const dur = pick === 'curious_tilt' ? 3200 : pick === 'glance_return' ? 3400 : 3000;
+  function startBeat(timeMs, kind = null, externalDirector = false) {
+    let pick = kind;
+    if (!pick) {
+      const r = rand();
+      if (externalDirector) {
+        pick = r < 0.62 ? 'curious_tilt' : 'serene_sigh';
+      } else {
+        pick = r < 0.50 ? 'curious_tilt' : (r < 0.85 ? 'serene_sigh' : 'glance_return');
+      }
+    }
+    const dur = pick === 'curious_tilt' ? 3200 : pick === 'glance_return' ? 2800 : 3000;
     const side = rand() < 0.5 ? -1 : 1;
     beat = { kind: pick, t0: timeMs, dur, side, blinked: false };
-    beatNextMs = timeMs + dur + rnd(2400, 5200);
+    beatNextMs = timeMs + dur + rnd(5200, 9200);
   }
 
   function triggerReaction(zone, timeMs, side = 1) {
@@ -91,21 +99,25 @@ export function createActingDirector(opts = {}) {
     const isIdle = ctx.idle !== false;
     const pointerActive = !!ctx.pointerActive;
     const speaking = !!ctx.speaking;
+    const externalDirector = !!ctx.externalDirector;
     const h = Math.min(Math.max(dt || 1 / 60, 0), 0.05);
 
-    // Subtle physiological breath coupling: faint chin lift on inhale, calm settle on exhale.
     if (isIdle && !speaking) {
       out.pitch += br * 0.95;
       out.browY += Math.max(0, br) * 0.04;
     }
 
-    // 1. Micro-saccades + pupil focus pulse (works softly even when looking at user pointer!).
     if (isIdle && timeMs >= saccNextMs) {
-      const mag = pointerActive ? 0.11 : 0.24;
-      saccTargetX = (rand() < 0.35 ? 0 : rnd(-mag, mag));
-      saccTargetY = (rand() < 0.45 ? 0 : rnd(-mag * 0.55, mag * 0.65));
-      pupilVel += rnd(-0.45, 0.55);
-      saccNextMs = timeMs + rnd(1400, 3600);
+      if (externalDirector) {
+        saccTargetX = 0;
+        saccTargetY = 0;
+      } else {
+        const mag = pointerActive ? 0.06 : 0.10;
+        saccTargetX = (rand() < 0.72 ? 0 : rnd(-mag, mag));
+        saccTargetY = (rand() < 0.78 ? 0 : rnd(-mag * 0.45, mag * 0.45));
+      }
+      pupilVel += rnd(-0.35, 0.45);
+      saccNextMs = timeMs + rnd(1800, 4000);
     }
     const kSacc = h > 1e-5 ? 1 - Math.exp(-h * 26) : 1;
     saccX += (saccTargetX - saccX) * kSacc;
@@ -113,14 +125,15 @@ export function createActingDirector(opts = {}) {
     pupilVel += (-38 * pupilPulse - 7.5 * pupilVel) * h;
     pupilPulse = clamp(pupilPulse + pupilVel * h, -0.14, 0.14);
 
-    out.gazeX += saccX;
-    out.gazeY += saccY;
+    if (!externalDirector) {
+      out.gazeX += saccX;
+      out.gazeY += saccY;
+    }
     out.irisSize += pupilPulse;
     out.browY += clamp(-saccY * 0.22, -0.06, 0.08);
 
-    // 2. Periodic narrative idle beats (suspended when speaking or actively dragged, still triggerable explicitly).
     if (isIdle && !speaking && !pointerActive && !beat && !reaction && timeMs >= beatNextMs) {
-      startBeat(timeMs);
+      startBeat(timeMs, null, externalDirector);
     }
     if (beat) {
       const u = (timeMs - beat.t0) / beat.dur;
@@ -131,28 +144,28 @@ export function createActingDirector(opts = {}) {
         const env = Math.sin(Math.PI * clamp(u, 0, 1));
         const softEnv = Math.pow(env, 0.72);
         if (beat.kind === 'curious_tilt') {
-          out.roll += beat.side * 6.2 * softEnv;
-          out.yaw += beat.side * 4.5 * softEnv;
-          out.pitch += 2.2 * softEnv;
-          out.gazeX += -beat.side * 0.22 * softEnv;
-          out.browY += 0.16 * softEnv;
+          out.roll += beat.side * 5.2 * softEnv;
+          out.yaw += beat.side * 3.2 * softEnv;
+          out.pitch += 1.6 * softEnv;
+          out.gazeX += -beat.side * 0.18 * softEnv;
+          out.browY += 0.14 * softEnv;
           out.eyeSmile += 0.16 * softEnv;
-          out.mouthForm += 0.22 * softEnv;
+          out.mouthForm += 0.20 * softEnv;
           out.irisSize += 0.05 * softEnv;
         } else if (beat.kind === 'glance_return') {
-          if (u < 0.56) {
-            const gEnv = smoother(clamp(u / 0.22, 0, 1)) * (1 - smoother(clamp((u - 0.42) / 0.14, 0, 1)));
-            out.yaw += beat.side * 6.8 * gEnv;
-            out.pitch += -3.6 * gEnv;
-            out.gazeX += beat.side * 0.46 * gEnv;
-            out.gazeY += 0.24 * gEnv;
-            out.browY += -0.08 * gEnv;
+          if (u < 0.48) {
+            const gEnv = smoother(clamp(u / 0.20, 0, 1)) * (1 - smoother(clamp((u - 0.34) / 0.14, 0, 1)));
+            out.yaw += beat.side * 4.2 * gEnv;
+            out.pitch += -1.8 * gEnv;
+            out.gazeX += beat.side * 0.22 * gEnv;
+            out.gazeY += 0.08 * gEnv;
+            out.browY += -0.05 * gEnv;
           } else {
             if (!beat.blinked) { beat.blinked = true; out.blinkTrig = true; }
-            const rEnv = Math.sin(Math.PI * clamp((u - 0.56) / 0.44, 0, 1));
-            out.pitch += 1.6 * rEnv;
+            const rEnv = Math.sin(Math.PI * clamp((u - 0.48) / 0.52, 0, 1));
+            out.pitch += 1.2 * rEnv;
             out.irisSize += 0.09 * rEnv;
-            out.browY += 0.18 * rEnv;
+            out.browY += 0.16 * rEnv;
             out.eyeSmile += 0.18 * rEnv;
             out.mouthForm += 0.20 * rEnv;
           }
