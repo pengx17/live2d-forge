@@ -293,6 +293,11 @@ let perfStatusPrefix = "";
 let perfRendererTag = " [WebGPU]";
 let perfClumps = -1, perfSoftGl = false;
 let perfFrames = 0, perfCpuSum = 0, perfLastReport = performance.now();
+// A phone screen is 3x: rendering at 1.5 and letting the browser upscale turns hair into mush as soon
+// as anyone zooms in. Start at the screen's own density (to 2x) and only step down if frames suffer.
+const DPR_FLOOR = 1.5;
+let dprCap = Math.min(window.devicePixelRatio || 1, 2);
+let dprGoodSec = 0;
 
 let voiceData = null, voiceAudio = null;
 let voiceDataZh = null, voiceAudioZh = null;
@@ -1095,7 +1100,7 @@ async function loadCharacter(entry) {
     if (mySeq !== loadSeq) return;
     updateStageLoader(stT("上传 WebGPU 贴图与初始化物理…", "Uploading WebGPU textures & physics…"), 90);
     const nextPlayer = await K2DStagePlayer.fromBytes(canvas, rigRes.bytes, {
-      maxDpr: IS_MOBILE ? 1.5 : 2,
+      maxDpr: dprCap,
       baseOffsetY: entry.offsetY ?? 18,
     });
     if (mySeq !== loadSeq) { nextPlayer.dispose(); return; }
@@ -1107,7 +1112,7 @@ async function loadCharacter(entry) {
     nextPlayer.setAdvanced(advChk.checked ? 1 : 0);
     const gpuDesc = String(nextPlayer.adapterInfo?.description || nextPlayer.adapterInfo?.architecture || "");
     const isSoftGl = Boolean(nextPlayer.gpu?.adapter?.isFallbackAdapter) || /swiftshader|llvmpipe|basic render|software/i.test(gpuDesc);
-    if (isSoftGl || IS_MOBILE) nextPlayer.maxDpr = 1.5;
+    if (isSoftGl) { dprCap = 1.5; nextPlayer.maxDpr = 1.5; }
 
     player = nextPlayer;
     window.__k2d = player.k2d;
@@ -1693,7 +1698,15 @@ function rafLoop(now) {
       if (now - perfLastReport >= 1000) {
         const fps = Math.round((perfFrames * 1000) / Math.max(1, now - perfLastReport));
         const cpuMs = (perfCpuSum / Math.max(1, perfFrames)).toFixed(2);
-        if (perfStatusPrefix && !voicePlaying) setStatus(`${perfStatusPrefix} · ${fps}fps (${cpuMs}ms)${perfRendererTag}`);
+        if (player) {
+          const want = player.maxDpr;
+          if (fps < 42 && want > DPR_FLOOR) { player.maxDpr = DPR_FLOOR; dprGoodSec = 0; }
+          else if (fps >= 56 && want < dprCap) {
+            if (++dprGoodSec >= 3) { player.maxDpr = Math.min(dprCap, want + 0.5); dprGoodSec = 0; }
+          } else dprGoodSec = 0;
+        }
+        const dprTag = player ? ` ${Math.min(window.devicePixelRatio || 1, player.maxDpr).toFixed(2)}x` : "";
+        if (perfStatusPrefix && !voicePlaying) setStatus(`${perfStatusPrefix} · ${fps}fps (${cpuMs}ms)${dprTag}${perfRendererTag}`);
         perfFrames = 0; perfCpuSum = 0; perfLastReport = now;
       }
     }
