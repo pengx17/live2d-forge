@@ -76,15 +76,8 @@ fn cutout_and_punch_white(rgba : codec::Image) -> (codec::Image, Int, Int, Int) 
     if mn >= 238 && (mx - mn) <= 12 { is_white.data[p] = b'\x01' }
     p = p + 1
   }
-  let has_existing_alpha = low_a_cnt > 5000
-  let bg = if !has_existing_alpha {
-    cv::flood_fill_border(is_white)
-  } else {
-    let m = cv::Mask::new(w, h)
-    p = 0
-    while p < n { if out.data[p * 4 + 3].to_int() < 16 { m.data[p] = b'\x01' }; p = p + 1 }
-    m
-  }
+  if low_a_cnt > 5000 { return (out, 1, 0, 0) }
+  let bg = cv::flood_fill_border(is_white)
 
   let enc_cand = cv::Mask::new(w, h)
   let mut ec_cnt = 0
@@ -166,38 +159,30 @@ fn cutout_and_punch_white(rgba : codec::Image) -> (codec::Image, Int, Int, Int) 
     }
   }
 
-  let mut res = out
-  if !has_existing_alpha || punched_holes > 0 {
-    let dist_bg = cv::edt(bg.invert())
-    p = 0
-    while p < n {
-      let sp = p * 4
-      let na = if bg.data[p] != b'\x00' {
-        0.0
-      } else {
-        let d = dist_bg.dist[p].to_double()
-        if d >= 2.2 { 1.0 } else {
-          let dk = (255.0 - minc_arr[p].to_double()) / 255.0 * 5.0
-          let ae = if dk > 1.0 { 1.0 } else { dk }
-          let dd = d / 2.2
-          if dd > ae { dd } else { ae }
-        }
+  let dist_bg = cv::edt(bg.invert())
+  p = 0
+  while p < n {
+    let sp = p * 4
+    let na = if bg.data[p] != b'\x00' {
+      0.0
+    } else {
+      let d = dist_bg.dist[p].to_double()
+      if d >= 2.2 { 1.0 } else {
+        let dk = (255.0 - minc_arr[p].to_double()) / 255.0 * 5.0
+        let ae = if dk > 1.0 { 1.0 } else { dk }
+        let dd = d / 2.2
+        if dd > ae { dd } else { ae }
       }
-      let fa = if has_existing_alpha {
-        let ba = res.data[sp + 3].to_int().to_double() / 255.0
-        if ba < na { ba } else { na }
-      } else { na }
-      let a8 = (fa * 255.0).to_int()
-      if a8 < 8 {
-        res.data[sp] = b'\x00'; res.data[sp + 1] = b'\x00'; res.data[sp + 2] = b'\x00'; res.data[sp + 3] = b'\x00'
-      } else {
-        res.data[sp + 3] = codec::clamp_u8(a8)
-      }
-      p = p + 1
     }
-    res = psd_pipeline::clean_fringe_bleed(res, 8, 230)
+    let a8 = (na * 255.0).to_int()
+    if a8 < 8 {
+      out.data[sp] = b'\x00'; out.data[sp + 1] = b'\x00'; out.data[sp + 2] = b'\x00'; out.data[sp + 3] = b'\x00'
+    } else {
+      out.data[sp + 3] = codec::clamp_u8(a8)
+    }
+    p = p + 1
   }
-  (res, if has_existing_alpha { 1 } else { 0 }, punched_holes, punched_px)
+  (psd_pipeline::clean_fringe_bleed(out, 8, 230), 0, punched_holes, punched_px)
 }
 
 fn cutout_from_matte(

@@ -576,11 +576,21 @@ fn nb3_curl_http_code(res : Result[String, String]) -> String {
       let code = trimmed.slice(nl + 1, trimmed.length()).trim()
       if code.length() > 0 { code } else { "000" }
     }
-    Err(_) => "000"
+    Err(e) => {
+      let hint = if e.starts_with("exit code 60") || e.starts_with("exit code 77") { " Check the trust store or CURL_CA_BUNDLE." } else { "" }
+      "curl " + e + hint
+    }
   }
 }
 
 fn nb3_is_transient_http(code : String) -> Bool {
+  if code.starts_with("curl ") {
+    for n in ["6", "7", "18", "28", "35", "52", "55", "56"] {
+      let p = "curl exit code " + n
+      if code == p || code.starts_with(p + ":") { return true }
+    }
+    return false
+  }
   code == "502" || code == "503" || code == "504" || code == "429" || code == "000"
 }
 
@@ -599,8 +609,8 @@ fn nb3_submit_one_job(
   let mut attempt = 0
   let mut last_err = ""
   while attempt < 5 {
-    let http_code = nb3_curl_http_code(host::capture(world, [
-      "curl", "-sS", "--http1.1", "--max-time", "90",
+    let http_code = nb3_curl_http_code(host::curl(world, [
+      "-sS", "--http1.1", "--max-time", "90",
       "-w", "\n%{http_code}",
       "-X", "POST", NB3_ENDPOINT,
       "-H", "Expect:",
@@ -642,9 +652,10 @@ fn nb3_submit_one_job(
         }
       }
     } else {
-      last_err = "[" + j.tag + "] submit HTTP " + http_code + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 })
+      let detail = if http_code.starts_with("curl ") { http_code } else { "HTTP " + http_code + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 }) }
+      last_err = "[" + j.tag + "] submit " + detail
       if attempt < 4 && nb3_is_transient_http(http_code) {
-        io_println(world, "[" + j.tag + "] transient submit HTTP " + http_code + ", retrying (" + (attempt + 2).to_string() + "/5)...")
+        io_println(world, last_err + ", retrying (" + (attempt + 2).to_string() + "/5)...")
         sleep_ms(world, 2000)
       } else {
         break
@@ -674,6 +685,7 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
     let pending_ids : Array[String] = []
     let pending_done : Array[Bool] = []
     let pending_retries : Array[Int] = []
+    let poll_errors : Array[Int] = []
 
     // Submit batch via background=true so every POST returns immediately and runs concurrently server-side.
     let mut k = start
@@ -706,6 +718,7 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
 
     // Poll active background interactions until all complete.
     let mut rem = pending_jobs.length()
+    for pi in 0..rem { poll_errors.push(0) }
     let mut poll_iter = 0
     while rem > 0 {
       if poll_iter > 160 {
@@ -721,8 +734,8 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
           let iid = pending_ids[pi]
           let pend_p = j.out_dir + "/" + j.tag + "_pending.txt"
           let resp_p = j.out_dir + "/" + j.tag + "_resp.json"
-          let http_code = nb3_curl_http_code(host::capture(world, [
-            "curl", "-sS", "--http1.1", "--compressed", "--max-time", "180",
+          let http_code = nb3_curl_http_code(host::curl(world, [
+            "-sS", "--http1.1", "--compressed", "--max-time", "180",
             "-w", "\n%{http_code}",
             NB3_ENDPOINT + "/" + iid,
             "-H", "x-goog-api-key: " + api_key,
@@ -732,6 +745,7 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
           let raw = fs_read(world, resp_p).unwrap_or("")
           let _ = fs_remove(world, resp_p)
           if http_code == "200" {
+            poll_errors[pi] = 0
             match nb3_extract_interaction_images(raw) {
               Ok((_, st, imgs)) => {
                 if st == "completed" {
@@ -775,6 +789,12 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
                 io_println(world, "[" + j.tag + "] poll parse transient (" + e + "), retrying...")
               }
             }
+          } else if http_code.starts_with("curl ") {
+            if !nb3_is_transient_http(http_code) || poll_errors[pi] >= 2 {
+              return Err("[" + j.tag + "] poll " + http_code + " Pending job retained for resume.")
+            }
+            poll_errors[pi] = poll_errors[pi] + 1
+            io_println(world, "[" + j.tag + "] poll " + http_code + ", retrying...")
           } else if !nb3_is_transient_http(http_code) {
             let _ = fs_remove(world, pend_p)
             return Err("[" + j.tag + "] poll HTTP " + http_code + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 }))

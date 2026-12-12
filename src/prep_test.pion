@@ -1,0 +1,28 @@
+import "codec"
+
+test "prep keeps white details and soft edges inside an existing cutout" {
+  let src = codec::Image::new(1024, 1024)
+  for y in 40..100 {
+    for x in 40..100 {
+      let p = (y * 1024 + x) * 4
+      let c = if x >= 60 && x < 80 && y >= 60 && y < 80 { b'\xff' } else { b'\x20' }
+      for k in 0..3 { src.data[p + k] = c }
+      src.data[p + 3] = if x == 40 { b'\x70' } else { b'\xff' }
+    }
+  }
+  let (out, ex, holes, px) = cutout_and_punch_white(src)
+  debug_assert(ex == 1 && holes == 0 && px == 0, "existing alpha is authoritative")
+  debug_assert(out.get_a(70, 70) == 255 && out.get_a(40, 70) == 112, "preserve alpha")
+}
+
+test "prep still removes opaque white backgrounds" {
+  let src = codec::Image::new(32, 32)
+  for i in 0..4096 { src.data[i] = b'\xff' }
+  for y in 8..24 {
+    for x in 8..24 {
+      for k in 0..3 { src.data[(y * 32 + x) * 4 + k] = b'\x10' }
+    }
+  }
+  let (out, ex, _, _) = cutout_and_punch_white(src)
+  debug_assert(ex == 0 && out.get_a(0, 0) == 0 && out.get_a(16, 16) == 255, "border cutout")
+}

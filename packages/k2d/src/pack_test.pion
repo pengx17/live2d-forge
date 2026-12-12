@@ -2,6 +2,27 @@ import "codec"
 import "json"
 import "webp"
 
+test "split distinct support and raised lower branches but leave a continuous skirt intact" {
+  let im = codec::Image::new(180, 300)
+  for y in 10..285 {
+    for x in 32..144 {
+      if y < 145 || (x < 60 || (x > 110 && y < 218)) { im.set_rgba(x, y, 99, 87, 20, 255) }
+    }
+  }
+  match split_lower_branches(im) {
+    Some((top, planted, raised)) => {
+      debug_assert(planted.get_a(42, 272) == 255 && raised.get_a(42, 272) == 0, "long branch")
+      debug_assert(raised.get_a(131, 198) == 255 && top.get_a(131, 198) == 0, "short branch")
+      codec::alpha_over_in_place(top, planted)
+      codec::alpha_over_in_place(top, raised)
+      for i in 0..im.data.length() { debug_assert(im.data[i] == top.data[i], "rest reconstruction") }
+    }
+    None => panic("distinct legs missing")
+  }
+  for y in 145..285 { for x in 32..144 { im.set_rgba(x, y, 99, 87, 20, 255) } }
+  match split_lower_branches(im) { Some(_) => panic("split continuous garment"); None => () }
+}
+
 test "k2d binary container pack and unpack roundtrip" {
   let img = codec::Image::new(6, 6)
   img.set_rgba(2, 3, 255, 128, 64, 255)

@@ -1,6 +1,72 @@
 import "codec"
 import "cv"
 
+test "missing paint follows its edge without contaminating occluded surfaces" {
+  let orig = codec::Image::new(64, 32)
+  let comp = codec::Image::new(64, 32)
+  for y in 0..32 {
+    for x in 0..64 {
+      if x < 10 { comp.set_rgba(x, y, 10, 0, 0, 255) }
+      if x < 14 || x >= 40 { orig.set_rgba(x, y, 220, 0, 0, 255) }
+    }
+  }
+  let back = comp.clone()
+  let front = comp.clone()
+  let hidden = orig.clone()
+  let layers = [
+    Nb3LayerItem::{ name: "back", img: back, visible: true, allow_anchor: true },
+    Nb3LayerItem::{ name: "front", img: front, visible: true, allow_anchor: true },
+    Nb3LayerItem::{ name: "alternate", img: hidden, visible: false, allow_anchor: false },
+  ]
+  let extra = match nb3_restore_visible_pixels(orig, comp, layers, ["back_hair", "front_hair", "face"]) {
+    Some(layer) => layer.img
+    None => panic("missing isolated foreground")
+  }
+  debug_assert(front.get_r(0, 0) == 74 && back.get_r(0, 0) == 10, "bounded visible correction")
+  debug_assert(front.get_a(10, 0) == 255 && front.get_a(12, 0) == 0, "narrow edge")
+  debug_assert(extra.get_a(10, 0) == 0 && extra.get_a(12, 0) == 0, "no moving double outline")
+  debug_assert(cv::Mask::from_alpha_gt(extra, 0).count() == 24 * 32, "only missing foreground")
+  debug_assert(hidden.get_r(0, 0) == 220 && hidden.get_a(12, 0) == 255, "hidden pose preserved")
+}
+
+test "a large item needs a separate elongated section touching a hand" {
+  let face = cv::Mask::new(400, 400)
+  let hand = cv::Mask::new(400, 400)
+  let item = cv::Mask::new(400, 400)
+  fill_rect_mask(face, 180, 130, 215, 166)
+  face.set(1, 389, true)
+  fill_rect_mask(item, 94, 20, 340, 111)
+  fill_rect_mask(hand, 50, 200, 78, 227)
+  let masks : Map[String, cv::Mask] = Map::new()
+  masks.set("face", face)
+  masks.set("arms_hands", hand)
+  masks.set("headwear", item)
+  match nb3_held_masks(masks) { Some(_) => panic("hat treated as held"); None => () }
+  for i in 0..140 { fill_rect_mask(item, 80 + i, 212 + i, 92 + i, 213 + i) }
+  match nb3_held_masks(masks) {
+    Some((a, b)) => debug_assert(a.get(160, 80) && b.get(88, 214), "missing attachment")
+    None => panic("missed held item")
+  }
+  masks.set("arms_hands", face)
+  match nb3_held_masks(masks) { Some(_) => panic("unattached item"); None => () }
+}
+
+test "nb3 resume rejects changed pixels even with the same dimensions" {
+  let a = codec::Image::new(3, 2)
+  let b = a.clone()
+  debug_assert(nb3_same_canvas(a, b), "identical canvas")
+  debug_assert(!nb3_same_canvas(a, codec::Image::new(2, 3)), "different dimensions")
+  b.data[23] = b'\xff'
+  debug_assert(!nb3_same_canvas(a, b), "alpha changed")
+}
+
+test "nb3 certificate errors are actionable and not retried" {
+  let msg = nb3_curl_http_code(Err("exit code 60"))
+  debug_assert(msg.contains("CURL_CA_BUNDLE") && !nb3_is_transient_http(msg), "TLS failure")
+  debug_assert(nb3_is_transient_http(nb3_curl_http_code(Err("exit code 28"))), "timeout")
+  debug_assert(nb3_curl_http_code(Ok("\n200")) == "200", "success")
+}
+
 fn fill_rect_mask(m : cv::Mask, x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> Unit {
   let mut y = y0
   while y < y1 {

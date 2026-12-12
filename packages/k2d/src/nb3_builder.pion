@@ -82,6 +82,40 @@ fn split_nb3_front_ornament(im : codec::Image) -> Option[(codec::Image, Option[c
   }
 }
 
+fn split_lower_branches(im : codec::Image) -> Option[(codec::Image, codec::Image, codec::Image)] {
+  let (x0, y0, x1, y1) = match im.bbox_alpha(32) { Some(b) => b; None => return None }
+  let span = y1 - y0
+  if span < 120 || span < x1 - x0 { return None }
+  let w = im.width
+  let h = im.height
+  let cut = y0 + span * 51 / 100
+  let mask = cv::Mask::from_alpha_gt(im, 0)
+  for p in 0..(cut * w) { mask.data[p] = b'\x00' }
+  let cc = cv::connected_components(mask)
+  let roots : Array[cv::Component] = []
+  for c in cc.comps {
+    if c.y0 == cut && c.y1 - cut > span / 7 && c.area > span * span / 220 && c.x1 - c.x0 < (x1 - x0) / 2 {
+      roots.push(c)
+    }
+  }
+  if roots.length() != 2 { return None }
+  let long = if roots[0].y1 > roots[1].y1 { roots[0] } else { roots[1] }
+  let short = if roots[0].y1 > roots[1].y1 { roots[1] } else { roots[0] }
+  if long.y1 < y1 - span / 20 || long.y1 - short.y1 < span / 10 { return None }
+  let top = im.clone()
+  let planted = codec::Image::new(w, h)
+  let lifted = codec::Image::new(w, h)
+  for p in (cut * w)..(w * h) {
+    let lab = cc.labels[p]
+    if lab != long.label && lab != short.label { continue }
+    let dst = if lab == long.label { planted } else { lifted }
+    for c in 0..4 { dst.data[p * 4 + c] = im.data[p * 4 + c] }
+    // Retain a joint overlap inside the upper segment for texture filtering.
+    if p / w >= cut + 3 { top.data[p * 4 + 3] = b'\x00' }
+  }
+  Some((top, planted, lifted))
+}
+
 fn nb3_category(grp : String, nm : String) -> String {
   let gl = ascii_lower(grp)
   let nl = ascii_lower(nm)
@@ -2471,7 +2505,9 @@ pub fn build_k2d_nb3_inner(
       }
       // Trim duplicate outer side-braid wisps from 後ろ髪 on active mid_hair sides outside the
       // solid skull/neck core so fast whips never expose a lagging duplicate contour behind 中髪.
-      let mid_pad = cv::dilate_ellipse(cv::Mask::from_alpha_gt(mid_hair, 20), 65, 65)
+      // A nearby strand isn't evidence of a duplicate on a continuous backdrop.
+      // Only trim wisps that would actually be hidden by the mid layer at rest.
+      let mid_cover = cv::erode_ellipse(cv::Mask::from_alpha_gt(mid_hair, 200), 9, 9)
       let y_bh_fade0 = (eye_mid_y - 0.16 * face_h).round().to_int()
       let y_bh_fade1 = (eye_mid_y + 0.06 * face_h).round().to_int()
       let y_bh_span = (y_bh_fade1 - y_bh_fade0).to_double() + 1.0
@@ -2489,7 +2525,7 @@ pub fn build_k2d_nb3_inner(
             let idx = row + xb
             let sp = idx * 4 + 3
             let a_old = back_core_src.data[sp].to_int()
-            if a_old > 0 && mid_pad.data[idx] != b'\x00' {
+            if a_old > 0 && mid_cover.data[idx] != b'\x00' {
               let adx = (xb.to_double() - hx).abs()
               if adx > r_in {
                 let rt = clamp_d((adx - r_in) / r_span, 0.0, 1.0)
@@ -2518,6 +2554,10 @@ pub fn build_k2d_nb3_inner(
       let a_old = back_under.data[sp].to_int().to_double()
       back_under.data[sp] = codec::clamp_u8((a_old * cw_v * rw_v).to_int())
     }
+  }
+  match raw_layers.get("held_back") {
+    Some(im) => { let _ = emit_layer(world, st, "held_back", "held", im, 1.0, false, 0, false) }
+    None => ()
   }
   let _ = emit_layer(world, st, "後頭部", "後ろ髪", back_under, 1.0, false, 0, false)
   if cv::Mask::from_alpha_gt(back_core_src, 16).count() >= 200 {
@@ -2999,7 +3039,9 @@ pub fn build_k2d_nb3_inner(
     let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
     match raw_layers.get(nm) {
       Some(im) => {
-        if cat == "outerwear_back" {
+        if nm == "source_underlay" {
+          let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, 0, false)
+        } else if cat == "outerwear_back" || nm == "held_back" || nm == "held_grip" {
           ()
         } else if cat == "neck_chest" {
           let neck_clean = match raw_layers.get("face_complete") {
@@ -3024,7 +3066,16 @@ pub fn build_k2d_nb3_inner(
               None => ()
             }
           }
-          let _ = emit_layer(world, st, nm, "下装", im, 1.0, false, 0, true)
+          let split = if nm == "lower_garment_base" { split_lower_branches(im) } else { None }
+          match split {
+            Some((top, planted, lifted)) => {
+              let _ = emit_layer(world, st, "leg_support", "下装", planted, 1.0, false, 0, false)
+              let _ = emit_layer(world, st, "leg_lifted", "下装", lifted, 1.0, false, 0, false)
+              let _ = emit_layer(world, st, nm, "下装", top, 1.0, false, 0, true)
+              io_println(world, "  [rig] separated lower garment, support leg and lifted leg")
+            }
+            None => { let _ = emit_layer(world, st, nm, "下装", im, 1.0, false, 0, true) }
+          }
         } else if cat == "arms" {
           let side_sgn = arm_side_of.get(nm).unwrap_or(0)
           let rigged = (side_sgn < 0 && arm_r_rigged) || (side_sgn > 0 && arm_l_rigged)
@@ -3153,6 +3204,24 @@ pub fn build_k2d_nb3_inner(
       }
     }
     oi = oi + 1
+  }
+
+  let mut grip_pos = json::Json::null()
+  match raw_layers.get("held_grip") {
+    Some(im) => {
+      let _ = emit_layer(world, st, "held_grip", "held", im, 1.0, false, 0, false)
+      let m = cv::Mask::from_alpha_gt(im, 80)
+      match m.bbox() {
+        Some((_, gy0, _, gy1)) => {
+          let end_y = gy0 + (gy1 - gy0) / 7 + 1
+          for i in (w * end_y)..(w * h) { m.data[i] = b'\x00' }
+          let (gx, gy) = mask_centroid(m)
+          grip_pos = json::Json::arr([json::Json::float(gx), json::Json::float(gy)])
+        }
+        None => ()
+      }
+    }
+    None => ()
   }
 
   // 4. Anatomical 3D Face Shell (outlineless skin base + jaw underside + dynamic contour) & Artisan Eyes/Mouth/Brows.
@@ -3485,6 +3554,7 @@ pub fn build_k2d_nb3_inner(
     ("hairRigid", json::Json::arr(hair_rigid_list)),
     ("hairClumps", json::Json::obj(hair_clumps_entries)),
     ("rigidPins", json::Json::obj(rigid_pins)),
+    ("heldGrip", grip_pos),
     ("physics", json::Json::arr(physics_specs)),
     ("limbs", json::Json::obj([
       ("arms", json::Json::arr(limbs_arms)),

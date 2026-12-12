@@ -1,11 +1,49 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory } from '../stage/k2d/engine.js';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, inwardTravel, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
-import { createHairInertiaPhysics } from '../stage/k2d/hair_inertia_k2d.js';
-import { createLimbPhysics } from '../stage/k2d/limb_physics_k2d.js';
+import { createHairInertiaPhysics, jawAttachment } from '../stage/k2d/hair_inertia_k2d.js';
+import { createLimbPhysics, legTransform } from '../stage/k2d/limb_physics_k2d.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
+
+test('rigid items keep their grip and span during a turn', () => {
+  for (const a of [-0.31, 0, 0.31]) {
+    const body = { cr: Math.cos(a), sr: Math.sin(a) };
+    const torso = (x, y, p) => { p[0] = x + 5; p[1] = y * 0.94; };
+    const move = heldTransform([15, 50], body, torso);
+    const p = [], q = [];
+    move(15, 50, p);
+    assert.deepEqual(p, [20, 47]);
+    move(315, -350, q);
+    assert.ok(Math.abs(Math.hypot(p[0] - q[0], p[1] - q[1]) - 500) < 1e-8);
+  }
+});
+
+test('the planted shoe stays put while the other swings from its joint', () => {
+  const leg = { x: 20, y: 40, w: 60, h: 250 };
+  const torso = (x, y, p) => { p[0] = x + 12; p[1] = y - 3; };
+  for (const planted of [true, false]) {
+    const move = legTransform(leg, planted, torso, { theta: 0.02, omega: -0.08 });
+    const p = [];
+    move(50, 40, p);
+    assert.deepEqual(p, [62, 37]);
+    move(50, 280, p);
+    if (planted) assert.deepEqual(p, [50, 280]);
+    else assert.ok(Math.abs(p[0] - 50) > 1);
+  }
+});
+
+test('QA and release checks reject missing characters before launching Chrome', () => {
+  const script = fileURLToPath(new URL('./site.mjs', import.meta.url));
+  for (const command of ['qa', 'release-gate']) {
+    const result = spawnSync(process.execPath, [script, command, '--chars', 'missing_bundle', '--vlm', 'off'], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Missing stage manifest entry or K2D file: missing_bundle/);
+  }
+});
 
 function bundle(off, len) {
   const meta = Buffer.from(JSON.stringify({ layers: [{ off, len }] }));
@@ -13,6 +51,35 @@ function bundle(off, len) {
   buf.writeUInt32LE(meta.length, 4);
   return buf;
 }
+
+test('painted lids contain the sclera at both corners during a partial blink', () => {
+  for (const side of [-1, 1]) {
+    assert.equal(paintedScleraY(12, 15, 0, side, 20), 12);
+    assert.ok(paintedScleraY(12, 15, 0.55, side, 20) > 15);
+    assert.equal(paintedScleraY(22, 15, 0.55, side, 20), 22);
+  }
+  assert.equal(paintedScleraY(12, 15, 0.55, 0, 20), 15);
+});
+
+test('narrow eyes keep enough inward travel without crossing the other eye', () => {
+  for (const width of [35, 38]) assert.ok(inwardTravel(width, 0, 7) * 0.78 > 5);
+  for (let width = 8; width <= 160; width++) {
+    const travel = inwardTravel(width, 15, 12);
+    assert.ok(travel <= width * 0.22 && travel < 12);
+    if (width >= 64) assert.equal(travel, Math.min(width * 0.22, Math.max(width * 0.17, 15 * 0.62), 12 * 0.86));
+  }
+});
+
+test('inner hair follows the jaw under roll without pinning the ends', () => {
+  for (const scale of [0.5, 1, 2]) {
+    const weight = (x, y) => jawAttachment(40 + x * scale, 80 + y * scale, 40, 80, 100 * scale, 250 * scale);
+    assert.ok(weight(-40, 0) > 0.9);
+    assert.equal(weight(-40, 0), weight(40, 0));
+    assert.equal(weight(100, 0), 0);
+    assert.equal(weight(0, 50), 0);
+    for (let i = -15; i < 60; i++) assert.ok(weight(0, i + 1) <= weight(0, i));
+  }
+});
 
 test('K2D ranges are integral and constrained to the view', () => {
   for (let off = -2; off <= 8; off++) {
