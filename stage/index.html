@@ -296,7 +296,12 @@ let perfFrames = 0, perfCpuSum = 0, perfLastReport = performance.now();
 // A phone screen is 3x: rendering at 1.5 and letting the browser upscale turns hair into mush as soon
 // as anyone zooms in. Start at the screen's own density (to 2x) and only step down if frames suffer.
 const DPR_FLOOR = 1.5;
-let dprCap = Math.min(window.devicePixelRatio || 1, 2);
+// ?dpr=<n> pins the density for a side-by-side; without it the watchdog below picks one.
+const DPR_PINNED = (() => {
+  const v = Number(INIT_QS.get("dpr"));
+  return Number.isFinite(v) && v >= 0.5 && v <= 4 ? v : 0;
+})();
+let dprCap = DPR_PINNED || Math.min(window.devicePixelRatio || 1, 2);
 let dprGoodSec = 0;
 
 let voiceData = null, voiceAudio = null;
@@ -1698,7 +1703,7 @@ function rafLoop(now) {
       if (now - perfLastReport >= 1000) {
         const fps = Math.round((perfFrames * 1000) / Math.max(1, now - perfLastReport));
         const cpuMs = (perfCpuSum / Math.max(1, perfFrames)).toFixed(2);
-        if (player) {
+        if (player && !DPR_PINNED) {
           const want = player.maxDpr;
           if (fps < 42 && want > DPR_FLOOR) { player.maxDpr = DPR_FLOOR; dprGoodSec = 0; }
           else if (fps >= 56 && want < dprCap) {
