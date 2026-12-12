@@ -216,6 +216,41 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     out[1] = PY + y2 * persp - pose.anchorDy;
   }
 
+  const stem = model.rigidPins?.headwear_base, flower = model.rigidPins?.headwear_detail_front;
+  const hairShell = Boolean(isTrue3D && q.get('hairShell') !== '0' && R0 > 0 && eyeMidY > FACE_TOP
+    && stem?.surf === 'clumpFront' && flower?.surf === 'clumpFront' && stem.follow === flower.follow
+    && model.hairClumps?.[stem.follow] && stem.anchor?.[0] > HX + R0 && stem.anchor[1] < eyeMidY
+    && stem.anchor[0] === flower.anchor?.[0] && stem.anchor[1] === flower.anchor?.[1]);
+  // Fit in local units of the reference dome (face radius 138). Both
+  // painted crown layers must share the same outer rim.
+  const unit = R0 / 138;
+  function crownDepth(x, y) {
+    const u = ((x - HX) / unit + 8.55) / 236;
+    const v = sstep(-135, 45, (y - FACE_TOP) / unit);
+    return unit * ((44 + 121 * v) * (1 - 0.78 * Math.min(1.32, u * u)) + 9 * u);
+  }
+
+  function projectPin(frame, petals, x, y, out) {
+    frame.apply(x, y, out);
+    const turn = sstep(0, 0.075, Math.hypot(pose.sinY, pose.sinP));
+    if (!turn) return;
+    const dx = x - frame.ax, dy = y - frame.ay;
+    // Keep the hanging pearl round while the stem curves around the far temple.
+    const u = dx / unit, v = dy / unit;
+    const drop = sstep(47, 83, v);
+    const arc = u - drop * 18 * Math.tanh((u - 17) / 18);
+    const curl = Math.max(0, arc - 13);
+    const relief = petals ? 25 * Math.exp(-0.5 * ((u / 38) ** 2 + (v / 30) ** 2)) : 0;
+    const near = 1 - sstep(-0.21, 0, pose.sinY);
+    const z = unit * (28 - 1.31 * arc - 0.009 * curl * curl + relief) * (1 - 0.39 * near);
+    const tx = dx * pose.cosY + z * pose.sinY;
+    const tz = z * pose.cosY - dx * pose.sinY;
+    const ty = dy * pose.cosP - tz * pose.sinP;
+    const k = fLens / (fLens + z - tz * pose.cosP - dy * pose.sinP);
+    out[0] = lerp(out[0], frame.p[0] + k * (tx * pose.cr - ty * pose.sr), turn);
+    out[1] = lerp(out[1], frame.p[1] + k * (tx * pose.sr + ty * pose.cr), turn);
+  }
+
   function surfMap(Sh, x, y, out) {
     if (isTrue3D) {
       let z0;
@@ -315,6 +350,23 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
           py -= 0.065 * R0 * dLift;
           z0 -= 0.24 * R0 * dLift;
         }
+      }
+      if (hairShell && (Sh === SHELL.clumpFront || Sh === SHELL.clumpBack)) {
+        const front = Sh === SHELL.clumpFront;
+        const weight = 1 - sstep(front ? 26 : -55, front ? 226 : 100, (y - FACE_TOP) / unit);
+        const depth = crownDepth(x, y);
+        z0 = lerp(z0, depth, weight);
+        if (front) {
+          // The roots touch the forehead. Keep the dome's depth only as
+          // the locks lift off towards the crown, temples and free ends.
+          const h = (y - FACE_TOP) / (eyeMidY - FACE_TOP);
+          const side = Math.abs(x - HX) / R0;
+          const contact = sstep(-0.23, 0.15, h) * (1 - sstep(0.42, 1, h))
+            * (1 - sstep(0.56, 1.19, side));
+          z0 = lerp(z0, faceDepth3D(x, y), contact);
+        }
+        px = lerp(px, x, weight);
+        py = lerp(py, y, weight);
       }
       project3DPoint(px, py, z0, out);
       return;
@@ -982,7 +1034,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   return {
     HX, PY, FACE_TOP, FACE_H, CHIN_Y, R0, S, PIV, BODY_BOTTOM, EDGE_BAND, TILT_Y0, isTrue3D,
     FIT_Z, MOUTH_ROUND, EYE_XZ, MOUTH_LEAD_FIT, fy,
-    SKIN, SHADE, SHELL, pose, body,
+    SKIN, SHADE, SHELL, pose, body, hairShell, projectPin,
     surfMap, pitchY, rotMap, headPose, bodyT, dressHemT, makeGroup, earDeform, jawUndersideDeform, hairPose, clumpPose, updateHeadPose,
     reset,
     solveSafeEnvelope, clampPoseToSafeEnvelope, evaluatePoseInvariants,

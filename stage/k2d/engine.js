@@ -895,7 +895,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     };
   })();
 
-  let frameT = 0;
+  let frameT = 0, poseRevision = 0;
   let idle = q.get('idle') !== '0';
   let showHair = q.get('hair') !== '0';
   const getFrameState = () => ({ time: frameT, idle });
@@ -920,15 +920,17 @@ export async function createK2DEngine(canvas, opts = {}) {
       else Ffn = (x, y, o) => { surfMap(SHELL.bangs, x, y, o); hairPose(x, y, o); };
     };
     f.update = () => {
-      if (f.stamp === frameT) return;
-      f.stamp = frameT;
+      if (f.stamp === poseRevision) return;
+      f.stamp = poseRevision;
       if (!Ffn) resolve();
       if (g) g.update();
       if (stand) {
         Ffn(ax, ay, o0);
         f.p[0] = o0[0]; f.p[1] = o0[1];
         const a = Math.atan2(pose.sr, pose.cr), ca = Math.cos(a), sa = Math.sin(a);
-        f.J[0] = ca; f.J[1] = -sa; f.J[2] = sa; f.J[3] = ca;
+        const side = ax > HX ? 1 : -1;
+        const width = head.hairShell && spec.surf === 'ear' ? pose.cosY - 0.62 * pose.sinY * side : 1;
+        f.J[0] = ca * width; f.J[1] = -sa; f.J[2] = sa * width; f.J[3] = ca;
         return;
       }
       Ffn(ax, ay, o0); Ffn(ax + FRAME_H, ay, o1); Ffn(ax, ay + FRAME_H, o2);
@@ -1152,7 +1154,12 @@ export async function createK2DEngine(canvas, opts = {}) {
     if ((model.eyeAttach || []).includes(n)) return eyeFollowPart(FACE);
     if (model.rigidPins && model.rigidPins[n]) {
       const f = pinFrame(n);
-      return { cell: Math.max(14, Math.round(32 * S)), maxDiv: 24, deform: (x, y, out) => f.apply(x, y, out) };
+      const petals = n === 'headwear_detail_front';
+      const curved = head.hairShell && (petals || n === 'headwear_base');
+      return {
+        cell: Math.max(14, Math.round(32 * S)), maxDiv: 24,
+        deform: curved ? (x, y, out) => head.projectPin(f, petals, x, y, out) : (x, y, out) => f.apply(x, y, out),
+      };
     }
     if (CLUMPS && CLUMPS[n]) return clumpPart(L, CLUMPS[n], getFrameState);
     if (path === '結び髪') {
@@ -1951,6 +1958,7 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   function renderFrame(timeMs, dt, skipDraw = false) {
     frameT = timeMs;
+    poseRevision++;
     for (const p of PARAMS) F[p.key] = cur[p.key];
     F._actingBreath = undefined;
     if (actingEnabled && (mode !== 'manual' || extActingOn)) {
