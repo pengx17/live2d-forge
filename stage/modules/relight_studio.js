@@ -406,7 +406,10 @@ export function mountRelightStudio(opts) {
       b.type = 'button';
       if (data) for (const [k, v] of Object.entries(data)) b.dataset[k] = v;
       b.className = `cm-${kind}${on ? ' active' : ''}`;
-      b.textContent = label;
+      const txt = document.createElement('span');
+      txt.className = 'cm-t';
+      txt.textContent = label;
+      b.appendChild(txt);
       if (title) b.title = title;
       if (swatch) b.style.setProperty('--sw', swatch);
       b.setAttribute(kind === 'pick' ? 'aria-checked' : 'aria-pressed', on ? 'true' : 'false');
