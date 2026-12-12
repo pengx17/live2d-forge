@@ -384,7 +384,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       const w2 = hemT * hemT;
       const sideU = clamp((x - HX) / Math.max(1, 1.6 * R0), -1.5, 1.5);
       out[0] += body.hemPhi * (BODY_BOTTOM - waistY) * 0.14 * w2;
-      out[1] += Math.abs(body.hemPhi) * (BODY_BOTTOM - waistY) * 0.018 * w2 * Math.abs(sideU);
+      out[1] -= Math.abs(body.hemPhi) * (BODY_BOTTOM - waistY) * 0.018 * w2 * Math.abs(sideU);
     }
   }
 
@@ -525,38 +525,49 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   const tmpPose = [0, 0];
   const hairPoseY0 = CHIN_Y - 0.11 * FACE_H, hairPoseY1 = CHIN_Y + 0.41 * FACE_H;
   const clumpPoseY0 = CHIN_Y + 0.09 * FACE_H, clumpPoseY1 = CHIN_Y + 0.55 * FACE_H;
+  function restWorldXY(x, y, out) {
+    if (Math.abs(pose.restRoll) <= 1e-4) { out[0] = x; out[1] = y; return; }
+    const rx = x - PIV[0], ry = y - PIV[1];
+    out[0] = PIV[0] + rx * initCr - ry * initSr;
+    out[1] = PIV[1] + rx * initSr + ry * initCr;
+  }
+  const tmpRestW = [0, 0];
   function hairPose(x, y, out) {
     const h = sstep(hairPoseY0, hairPoseY1, y) * 0.8;
+    const dynRoll = pose.headRollDelta + body.roll;
     let ca, sa;
-    if (y <= hairPoseY0 || Math.abs(pose.headRollDelta) < 1e-4) {
+    if (y <= hairPoseY0 || Math.abs(dynRoll) < 1e-4) {
       ca = pose.cr; sa = pose.sr;
     } else if (y >= hairPoseY1) {
       ca = pose.hairC1; sa = pose.hairS1;
     } else {
-      const a = pose.restRoll + pose.headRollDelta * (1 - h) + body.roll;
+      const a = pose.restRoll + dynRoll * (1 - h);
       ca = Math.cos(a); sa = Math.sin(a);
     }
     const rx = out[0] - PIV[0], ry = out[1] - PIV[1];
-    bodyT(x, y, tmpPose);
-    out[0] = PIV[0] + rx * ca - ry * sa + lerp(pose.ox, tmpPose[0] - x, h);
-    out[1] = PIV[1] + rx * sa + ry * ca + lerp(pose.oy, tmpPose[1] - y, h);
+    restWorldXY(x, y, tmpRestW);
+    bodyT(tmpRestW[0], tmpRestW[1], tmpPose);
+    out[0] = PIV[0] + rx * ca - ry * sa + lerp(pose.ox, tmpPose[0] - tmpRestW[0], h);
+    out[1] = PIV[1] + rx * sa + ry * ca + lerp(pose.oy, tmpPose[1] - tmpRestW[1], h);
   }
 
   function clumpPose(x, y, out) {
     const h = sstep(clumpPoseY0, clumpPoseY1, y) * 0.7;
+    const dynRoll = pose.headRollDelta + body.roll;
     let ca, sa;
-    if (y <= clumpPoseY0 || Math.abs(pose.headRollDelta) < 1e-4) {
+    if (y <= clumpPoseY0 || Math.abs(dynRoll) < 1e-4) {
       ca = pose.cr; sa = pose.sr;
     } else if (y >= clumpPoseY1) {
       ca = pose.clumpC1; sa = pose.clumpS1;
     } else {
-      const a = pose.restRoll + pose.headRollDelta * (1 - h) + body.roll;
+      const a = pose.restRoll + dynRoll * (1 - h);
       ca = Math.cos(a); sa = Math.sin(a);
     }
     const rx = out[0] - PIV[0], ry = out[1] - PIV[1];
-    bodyT(x, y, tmpPose);
-    out[0] = PIV[0] + rx * ca - ry * sa + lerp(pose.ox, tmpPose[0] - x, h);
-    out[1] = PIV[1] + rx * sa + ry * ca + lerp(pose.oy, tmpPose[1] - y, h);
+    restWorldXY(x, y, tmpRestW);
+    bodyT(tmpRestW[0], tmpRestW[1], tmpPose);
+    out[0] = PIV[0] + rx * ca - ry * sa + lerp(pose.ox, tmpPose[0] - tmpRestW[0], h);
+    out[1] = PIV[1] + rx * sa + ry * ca + lerp(pose.oy, tmpPose[1] - tmpRestW[1], h);
   }
 
   const SAFE_N = 36;
@@ -912,11 +923,12 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     pose.sinP = Math.sin(pitch); pose.cosP = Math.cos(pitch);
     pose.tiltT = tune.headTilt * TILT_K * pose.sinP * pose.sinY;
     pose.sr = Math.sin(roll); pose.cr = Math.cos(roll);
-    const clumpRoll1 = pose.restRoll + headRollDelta * 0.3 + body.roll;
+    const dynRoll = headRollDelta + body.roll;
+    const clumpRoll1 = pose.restRoll + dynRoll * 0.3;
     pose.clumpC1 = Math.cos(clumpRoll1); pose.clumpS1 = Math.sin(clumpRoll1);
-    const hairRoll1 = pose.restRoll + headRollDelta * 0.2 + body.roll;
+    const hairRoll1 = pose.restRoll + dynRoll * 0.2;
     pose.hairC1 = Math.cos(hairRoll1); pose.hairS1 = Math.sin(hairRoll1);
-    const neckRoll = headRollDelta + body.roll;
+    const neckRoll = dynRoll;
     pose.neckCr = Math.cos(neckRoll); pose.neckSr = Math.sin(neckRoll);
     pose.down = clamp((-safePitchDeg / 25) * tune.downMax / 31, 0, 1);
 

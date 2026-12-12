@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
+import { createHairInertiaPhysics } from '../stage/k2d/hair_inertia_k2d.js';
 import { createLimbPhysics } from '../stage/k2d/limb_physics_k2d.js';
 
 function bundle(off, len) {
@@ -63,7 +64,7 @@ function rig() {
   const model = { size: [320, 640], curves: { face: { cx: 160, y0: 60, R: Array(180).fill(80) } } };
   model.curves.eyeR = { xa: 105, xb: 140, iris: [123, 150] };
   model.curves.eyeL = { xa: 180, xb: 215, iris: [197, 150] };
-  return createHead3D(model, [], { depth: 1 });
+  return createHead3D(model, [], { depth: 1, bodyMove: 1, yawMax: 14, upMax: 9, downMax: 13, rollMax: 10, headTilt: 0.8 });
 }
 
 test('torso stays grounded at its pivot during sway roll and breathing', () => {
@@ -114,4 +115,87 @@ test('cheek normals return toward the sphere under jewelry occlusion', () => {
   const weights = shader.match(/mix\(n, nSphere, mix\(([\d.]+), ([\d.]+), occMask\)\)/);
   assert.ok(weights && +weights[1] < 0.5 && +weights[2] > 0.9 && +weights[2] <= 1);
   assert.match(shader, /mix\(aoOut, 1\.0, occMask \* 0\.90\)/);
+});
+
+test('earrings hang with gravity, trail roll inertia, stay rigid and C1 across pivot, and hold still without wind', () => {
+  const h = rig();
+  const earLayer = { name: 'earR', x: 96, y: 150, w: 12, h: 30 };
+  const model = {
+    physics: [{
+      id: 'earring_R_0', type: 'pendulum', stiff: false, layers: ['earR'],
+      pivot: [0.5, 0.08], frame: { surf: 'ear', stand: true, anchor: [102, 152.4] },
+      gain: 0.72, k: 72, c: 5.2, grav: 1, max: 0.38,
+    }],
+  };
+  const phys = createHairInertiaPhysics(model, { earR: earLayer }, h, { sway: 1, inertia: 1, turn: 1 }, {}, { sway: 1 });
+  const s = phys.PHYS[0];
+  assert.equal(s.stiff, true);
+
+  // Zero wind + motionless head => strictly zero phantom earring sway.
+  const stIdle = { eyes: {}, eyeRest: 1, idle: true, exprName: 'neutral' };
+  for (let i = 0; i < 60; i++) phys.step(1 / 60, stIdle);
+  assert.equal(Math.abs(s.phi), 0);
+
+  // Sudden CW head roll (head/ear accelerates RIGHT +x) => initial inertial kick trails LEFT (phi < 0).
+  h.pose.headRollDelta = 0.20;
+  phys.step(1 / 60, stIdle);
+  assert.ok(s.w < 0, `expected negative inertial kick on CW roll onset, got w=${s.w}`);
+
+  // Settled CW head roll => gravity restores earring vertically (phi > 0, stiff => phi2 === phi).
+  for (let i = 0; i < 240; i++) phys.step(1 / 60, stIdle);
+  assert.ok(s.phi > 0.15, `expected settled gravity phi > 0.15, got ${s.phi}`);
+  assert.equal(s.phi2, s.phi);
+
+  // C1 continuity across y = s.py (no stud tear between d = -1 and d = +1).
+  const idFrame = { apply: (x, y, out) => { out[0] = x; out[1] = y; } };
+  const part = phys.physPart(earLayer, s, () => idFrame, () => null, idFrame);
+  const pAbove = [0, 0], pBelow = [0, 0];
+  part.deform(s.px + 5, s.py - 0.5, pAbove);
+  part.deform(s.px + 5, s.py + 0.5, pBelow);
+  assert.ok(Math.hypot(pBelow[0] - pAbove[0], pBelow[1] - pAbove[1]) < 1.25);
+});
+
+test('hair gravity, upward ahoge sway, dress hem arc lift, and clumpPose body-roll stay physically consistent', () => {
+  const h = rig();
+  const phys = createHairInertiaPhysics({ physics: [] }, {}, h, { sway: 1, inertia: 1, turn: 1 }, {}, { sway: 1 });
+  const ahoge = { name: 'アホ毛', x: 155, y: 20, w: 10, h: 40 };
+  const aPart = phys.hairPart(ahoge, 'ahoge', h.SHELL.bun, ahoge.y + ahoge.h, -ahoge.h);
+  const st = { eyes: {}, eyeRest: 1, idle: true, exprName: 'neutral' };
+  h.pose.headRollDelta = 0.18;
+  for (let i = 0; i < 240; i++) phys.step(1 / 60, st);
+  assert.ok(phys.SWAY.ahoge.phi > 0.01, `expected gravity-aligned positive hair phi, got ${phys.SWAY.ahoge.phi}`);
+  const pTip = [0, 0], pRest = [0, 0];
+  h.surfMap(h.SHELL.bun, 160, 22, pRest); h.hairPose(160, 22, pRest);
+  aPart.deform(160, 22, pTip);
+  assert.ok(Math.abs(pTip[0] - pRest[0]) > 0.1, 'upward ahoge tip should sway instead of freezing at t=0');
+
+  // dressHemT lifts upward (smaller y) when swaying sideways.
+  const out0 = [0, 0], out1 = [0, 0];
+  h.body.hemPhi = 0; h.dressHemT(h.HX + 60, h.BODY_BOTTOM, out0);
+  h.body.hemPhi = 0.3; h.dressHemT(h.HX + 60, h.BODY_BOTTOM, out1);
+  assert.ok(out1[1] < out0[1], `expected dress hem to lift up on sway, got ${out1[1]} vs ${out0[1]}`);
+
+  // clumpPose under pure body.roll matches bodyT without double-rotating lower hair.
+  h.reset();
+  h.updateHeadPose(0, 0, 0, false, 0, 1 / 60, { roll: 0, bodyX: 0, bodyY: 0, bodyZ: 15, bodyLean: 0 }, 1);
+  const pBody = [0, 0], pClump = [h.HX + 20, h.CHIN_Y + 0.6 * h.FACE_H];
+  h.bodyT(pClump[0], pClump[1], pBody);
+  h.clumpPose(pClump[0], pClump[1], pClump);
+  assert.ok(Math.hypot(pClump[0] - pBody[0], pClump[1] - pBody[1]) < 1.5,
+    `clumpPose diverged from bodyT under pure body roll: ${pClump} vs ${pBody}`);
+});
+
+test('limbs hang with gravity under body roll and engine never references undefined pose.sinR', () => {
+  const h = rig();
+  const arms = [-1, 1].map(side => ({ side, sh: [160 + side * 60, 250],
+    el: [160 + side * 90, 350], tip: [160 + side * 95, 480], handAnchored: false }));
+  const l = createLimbPhysics({ limbs: { arms } }, [], {}, h, { body: 1 });
+  l.limbDrive.active = true;
+  h.body.roll = 0.18;
+  for (let i = 0; i < 240; i++) l.step(1 / 60, i * 1000 / 60, { F: { yaw: 0, roll: 0, bodyX: 0, mouthOpen: 0 }, idle: false, dragAccX: 0 });
+  for (const a of l.arms) {
+    assert.ok(a.theta1 > 0.005, `arm side=${a.side} should hang with positive theta1 under CW roll, got ${a.theta1}`);
+  }
+  const engSrc = readFileSync(new URL('../stage/k2d/engine.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(engSrc, /\bpose\.sinR\b/);
 });

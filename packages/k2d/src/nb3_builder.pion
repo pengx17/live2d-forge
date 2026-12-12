@@ -1697,16 +1697,16 @@ pub fn build_k2d_nb3_inner(
   let (piv_x, piv_y, rest_roll, up_deg) = upright_transform(raw_layers, true)
 
   // Raw face metrics for classifying head-side earrings vs chest necklaces before upright rotation.
-  let (hx_raw, r0_raw, chin_y_raw, face_h_raw) = match raw_layers.get("face_complete") {
+  let (hx_raw, r0_raw, face_y0_raw, chin_y_raw, face_h_raw) = match raw_layers.get("face_complete") {
     Some(fc) => {
       let fm = cv::Mask::from_alpha_gt(fc, 24)
       match fm.bbox() {
         Some((fx0, fy0, fx1, fy1)) => {
           let fw = (fx1 - fx0).to_double()
           let fh = (fy1 - fy0).to_double()
-          (0.5 * (fx0 + fx1).to_double(), 0.5 * fw, (fy1 - 1).to_double(), fh)
+          (0.5 * (fx0 + fx1).to_double(), 0.5 * fw, fy0.to_double(), (fy1 - 1).to_double(), fh)
         }
-        None => (w.to_double() * 0.5, 180.0, 700.0, 450.0)
+        None => (w.to_double() * 0.5, 180.0, 250.0, 700.0, 450.0)
       }
     }
     None => return Err("empty face_complete in " + psd_path)
@@ -1729,8 +1729,11 @@ pub fn build_k2d_nb3_inner(
           let m = cv::Mask::from_alpha_gt(im, 24)
           match m.bbox() {
             Some((_, ay0, _, _)) => {
-              let (acx, _) = mask_centroid(m)
-              ay0.to_double() <= chin_y_raw + 0.08 * face_h_raw && (acx - hx_raw).abs() > 0.25 * r0_raw
+              let (acx, acy) = mask_centroid(m)
+              ay0.to_double() >= face_y0_raw + 0.34 * face_h_raw &&
+              ay0.to_double() <= chin_y_raw + 0.08 * face_h_raw &&
+              acy >= face_y0_raw + 0.45 * face_h_raw &&
+              (acx - hx_raw).abs() > 0.25 * r0_raw
             }
             None => false
           }
@@ -3103,7 +3106,7 @@ pub fn build_k2d_nb3_inner(
               ("id", json::Json::str("earring_" + side_tag + "_" + idx_n.to_string())),
               ("label", json::Json::str("耳饰" + side_tag)),
               ("type", json::Json::str("pendulum")),
-              ("stiff", json::Json::bool(false)),
+              ("stiff", json::Json::bool(eh < 0.85 * r0)),
               ("layers", json::Json::arr([json::Json::str(anm)])),
               ("pivot", json::Json::arr([json::Json::float(0.5), json::Json::float(0.08)])),
               ("frame", json::Json::obj([

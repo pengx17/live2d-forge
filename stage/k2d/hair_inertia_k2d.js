@@ -96,6 +96,11 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     s.px = base.x + pv[0] * base.w;
     s.py = base.y + pv[1] * base.h;
     s.len = Math.max(8 * S, (typeof spec.len === 'number' ? spec.len : 1 - pv[1]) * base.h);
+    if (s.type === 'pendulum' && s.frame && s.frame.surf === 'ear' && s.len < 0.85 * R0) {
+      s.stiff = true;
+      s.k = Math.max(s.k, 84);
+      s.c = Math.max(s.c, 4.6);
+    }
     s.up = Math.max(8 * S, s.py - base.y);
     s.hw = Math.max(8 * S, base.w / 2);
     s.rad = Math.max(s.up, 0.9 * Math.max(s.px - base.x, base.x + base.w - s.px));
@@ -177,11 +182,18 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     pendingKickX = 0;
     pendingKickY = 0;
 
+    const bx = kin.bx, bvx = prevBx === null ? 0 : (bx - prevBx) / h;
+    prevBx = bx;
+    const dvB = bvx - bodyVX; bodyVX = bvx;
+    const byy = kin.byy - body.bounceY * invS, bvy = prevBy === null ? 0 : (byy - prevBy) / h;
+    prevBy = byy;
+    const dvyB = bvy - bodyVY; bodyVY = bvy;
+
     body.bounceV += (-165 * body.bounceY - 11.5 * body.bounceV) * h;
     body.bounceY = clamp(body.bounceY + body.bounceV * h, -52 * S, 64 * S);
     const hemBreezeOn = idle ? clamp(Math.hypot(windX, windY) / 2.2, 0, 1) : 0;
     const hemWindRest = hemBreezeOn * windX * 0.011 * user.sway;
-    body.hemW += (-58 * (body.hemPhi - hemWindRest) - 3.6 * body.hemW - dv * 0.0011 * inertia) * h;
+    body.hemW += (-58 * (body.hemPhi - hemWindRest) - 3.6 * body.hemW - dvB * 0.0045 * inertia) * h;
     body.hemPhi = clamp(body.hemPhi + body.hemW * h, -0.55, 0.55);
 
     const roll = kin.roll;
@@ -220,12 +232,6 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       }
     }
 
-    const bx = kin.bx, bvx = prevBx === null ? 0 : (bx - prevBx) / h;
-    prevBx = bx;
-    const dvB = bvx - bodyVX; bodyVX = bvx;
-    const byy = kin.byy - body.bounceY * invS, bvy = prevBy === null ? 0 : (byy - prevBy) / h;
-    prevBy = byy;
-    const dvyB = bvy - bodyVY; bodyVY = bvy;
     physPulse = idle ? Math.sin(simTimeMs * 0.0023) : 0;
 
     for (const s of PHYS) {
@@ -241,8 +247,10 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const ay = 2800 * Math.tanh(rawAy / 2800);
       const exA = s.expr ? (s.expr[exprName] || 0) * DEG : 0;
       const breezeOn = idle ? clamp(Math.hypot(windX, windY) / 2.2, 0, 1) : 0;
-      const physBreeze = (windX * 0.007 + 0.012 * Math.sin(ts * 2.15 + s.seed)) * breezeOn * user.sway * (s.type === 'rigid' ? 0 : 1);
-      const rest = -(onBody ? body.roll : roll) * s.grav * (s.type === 'pendulum' || s.type === 'sprout' ? -1 : 1) + 0.004 * Math.sin(simTimeMs * 0.0013 + s.seed) * (idle ? 1 : 0) + physBreeze + exA;
+      const windGain = s.type === 'rigid' ? 0 : (s.type === 'pendulum' ? 0.08 : 1);
+      const physBreeze = (windX * 0.007 + 0.012 * Math.sin(ts * 2.15 + s.seed)) * breezeOn * user.sway * windGain;
+      const idleMicro = (s.type === 'rigid' || s.type === 'pendulum') ? 0 : 0.004 * Math.sin(simTimeMs * 0.0013 + s.seed) * breezeOn * user.sway;
+      const rest = (onBody ? body.roll : roll) * s.grav * (s.type === 'rigid' ? -1 : 1) + idleMicro + physBreeze + exA;
       const sg = s.gain * user.sway * s.ug * inertia;
       s.w -= (a * sg) / (s.type === 'pendulum' ? 920 : 520);
       if (s.twitch && idle) {
@@ -296,7 +304,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
         0.048 * Math.sin(ts * 2.15 + seed * 0.55) +
         0.026 * Math.sin(ts * 1.28 + seed * 1.15 + 0.8)
       );
-      const rest = -roll * g.grav - flow + windX * 0.011 * g.drag * user.sway + idleWave + 0.006 * Math.sin(simTimeMs * 0.0011 + seed) * breezeOn;
+      const rest = roll * g.grav - flow + windX * 0.011 * g.drag * user.sway + idleWave + 0.006 * Math.sin(simTimeMs * 0.0011 + seed) * breezeOn;
       const byRest = breezeOn * d2 * user.sway * (
         -windY * 0.0048 + 0.026 * Math.sin(ts * 2.15 + seed * 0.50 - 0.65)
       );
@@ -347,7 +355,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const s = SWAY[key];
       oneSway(s, s, s.k, s.c, s.gain, s.seed);
     }
-    const sv = tune.strand;
+    const sv = typeof tune.strand === 'number' ? tune.strand : 1;
     const dampScale = clamp(1 / Math.sqrt(Math.max(0.5, inertia)), 0.78, 1.3);
     for (const s of SWAY_INST) {
       const g = s.g, v = s.field ? sv * 0.35 : sv * 0.65;
@@ -401,10 +409,10 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const roll = pose.headRollDelta + body.roll;
     const srDyn = Math.sin(roll);
     return {
-      hx: (pose.sinY * 150 * S + pose.ox - srDyn * 420 * S) * invS,
-      hy: (pose.oy + pose.sinP * 260 * S + Math.abs(srDyn) * 60 * S) * invS,
+      hx: (pose.sinY * 150 * S + pose.ox + srDyn * 420 * S) * invS,
+      hy: (pose.oy - pose.sinP * 260 * S + Math.abs(srDyn) * 60 * S) * invS,
       yawS: pose.sinY * (R0 * invS),
-      bx: body.sway,
+      bx: body.sway * 0.22,
       byy: -body.breath * 7,
       roll,
     };
@@ -576,8 +584,8 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const anchorXR = meanRx(rightSts, anchorXAll);
       const bilateralTraction = leftSts.length > 0 && rightSts.length > 0;
       let gatherSide = back ? (k.gatherSide || '') : '';
-      if (back && !gatherSide && CLUMP_DEF && CLUMP_DEF['中髪'] && Array.isArray(CLUMP_DEF['中髪'].strands) && CLUMP_DEF['中髪'].strands.length) {
-        const ms = CLUMP_DEF['中髪'].strands;
+      if (back && !gatherSide && model.hairClumps && model.hairClumps['中髪'] && Array.isArray(model.hairClumps['中髪'].strands) && model.hairClumps['中髪'].strands.length) {
+        const ms = model.hairClumps['中髪'].strands;
         const mL = ms.filter((st) => st.root[0] < HX).length;
         const mR = ms.length - mL;
         if (mL > 0 && mR === 0) gatherSide = 'left';
@@ -784,7 +792,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             }
             if (rootFade > 0.001) {
               const ftx = vFlow[fb], fty = vFlow[fb + 1], fkap = vFlow[fb + 2];
-              const fnx = -fty, fny = ftx;
+              const fnx = fty, fny = -ftx;
               const mag = Math.hypot(dx0, dy0);
               if (mag > 0.05) {
                 const sgnN = (dx0 * fnx + dy0 * fny) >= 0 ? 1 : -1;
@@ -852,7 +860,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             if (rootFade > 0.001) {
               sampleFlow(flow, x, y, tmpF);
               const ftx = tmpF[0], fty = tmpF[1], fkap = tmpF[2];
-              const fnx = -fty, fny = ftx;
+              const fnx = fty, fny = -ftx;
               const avgPhi = accPhi / sumW;
               const avgQ1 = accQ1 / sumW;
               const avgQ2 = accQ2 / sumW;
@@ -879,6 +887,13 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
               dy0 += fny * rip * 0.55;
             }
           }
+          if (hasNapeGather) {
+            const oppW = sstep(-0.12 * R0, 0.52 * R0, (x - HX) * oppSign);
+            const napeT = sstep(CHIN_Y - 0.34 * FACE_H, CHIN_Y + 0.30 * FACE_H, y);
+            const dNape = 1 - 0.72 * oppW * napeT;
+            dx0 *= dNape;
+            dy0 *= dNape;
+          }
           const sx = x + dx0;
           const sy = y + dy0;
           surfMap(Sh, sx, sy, out);
@@ -889,6 +904,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           }
           clumpPose(sx, sy, out);
           applySideTraction(x, y, sx, sy, out);
+          applyNapeGather(x, y, sx, sy, out);
         },
       };
       CLUMP_DEF[L.name] = part.deform;
@@ -936,7 +952,8 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       cell: Math.max(16, Math.round(40 * S)),
       maxDiv: 28,
       deform: (x, y, out) => {
-        const t = clamp((y - root) / Math.max(1, Math.abs(len)), 0, 1);
+        const denom = len >= 0 ? Math.max(1, len) : Math.min(-1, len);
+        const t = clamp((y - root) / denom, 0, 1);
         let sx = x;
         const sc = s && s.at ? s.at(x) : s;
         if (sc) {
@@ -959,7 +976,12 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     }
     if (s.type === 'pendulum') {
       const d = y - s.py, l = x - s.px;
-      if (d <= 0) { out[0] = x; out[1] = y; return; }
+      if (d <= 0 || s.stiff) {
+        const c0 = Math.cos(s.phi), s0 = Math.sin(s.phi);
+        out[0] = s.px + d * s0 + l * c0;
+        out[1] = s.py + d * c0 - l * s0;
+        return;
+      }
       const dd = Math.min(d, s.len), kap = (s.phi2 - s.phi) / s.len, a = s.phi + kap * dd;
       let X, Y;
       if (Math.abs(kap * dd) < 1e-4) { X = dd * Math.sin(s.phi); Y = dd * Math.cos(s.phi); }

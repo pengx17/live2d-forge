@@ -855,7 +855,7 @@ fn build_k2d_character_inner(
               ("id", json::Json::str(pid)),
               ("label", json::Json::str(lbl)),
               ("type", json::Json::str("pendulum")),
-              ("stiff", json::Json::bool(false)),
+              ("stiff", json::Json::bool(eh < 0.85 * r0)),
               ("layers", json::Json::arr([json::Json::str(ear_acc)])),
               ("pivot", json::Json::arr([json::Json::float(0.5), json::Json::float(0.08)])),
               ("frame", json::Json::obj([
