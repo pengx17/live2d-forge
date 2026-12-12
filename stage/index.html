@@ -110,7 +110,7 @@
         <span class="more-lbl" id="lbl-rt">实时</span>
         <div class="more-ctl">
           <button class="btn btn-live btn-dot" id="btn-live-toggle" aria-expanded="false" title="打开 Live 实时语音对话面板">语音对话</button>
-          <button class="btn btn-dot" id="btn-face" title="用摄像头跟随你的头部、眨眼和张嘴（视频仅在本机处理）">面部捕捉</button>
+          <button class="btn btn-dot" id="btn-face" title="摄像头让她看着你：跟随你的位置、转头、眨眼和张嘴。首次约 13MB 模型，点了才下载，视频只在本机处理">面部捕捉</button>
           <button class="btn btn-dot" id="btn-gyro" hidden title="手机倾斜时角色跟着看向你，像隔着一扇窗">陀螺仪</button>
         </div>
       </div>
@@ -309,6 +309,7 @@ let blinkPhase = -1, blinkClock = 2.6, blinkPendingDouble = false;
 let lastTapSide = 1;
 let drag = null, pinch = null;
 let faceTrack = null;
+let gyroBaseX = null, gyroBaseY = null, gyroLastT = 0;
 
 const gHold = { pat: 0, tap: 0, nod: 0, tilt: 0 };
 const gW = { pat: 0, tap: 0, nod: 0, tilt: 0 };
@@ -403,7 +404,7 @@ function applyStageLang(lang, persist = false) {
   setTxt("btn-face", "面部捕捉", "Face Capture");
   setTxt("btn-gyro", gyroGaze && gyroGaze.isRunning() ? "跟随手机" : "陀螺仪", gyroGaze && gyroGaze.isRunning() ? "Following" : "Gyro");
   setTitle("btn-gyro", "手机倾斜时角色跟着看向你，像隔着一扇窗", "Tilt the phone and she keeps looking at you, as if through a window");
-  setTitle("btn-face", "用摄像头跟随你的头部、眨眼和张嘴（视频仅在本机处理）", "Follow your head, blinks & mouth with webcam (processed locally)");
+  setTitle("btn-face", "摄像头让她看着你：跟随你的位置、转头、眨眼和张嘴。首次约 13MB 模型，点了才下载，视频只在本机处理", "The webcam keeps her looking at you: your position, head turns, blinks and mouth. ~13MB model on first use, fetched only when you ask, video stays on your machine");
   const mOpen = document.getElementById("more-drawer")?.classList.contains("open");
   setTxt("btn-more-toggle", mOpen ? "收起" : "更多", mOpen ? "Less" : "More");
 
@@ -1100,6 +1101,7 @@ async function loadCharacter(entry) {
     if (mySeq !== loadSeq) { nextPlayer.dispose(); return; }
 
     baseUserZoom = entry.zoom ?? 1.10;
+    gyroBaseX = null; gyroBaseY = null;
     nextPlayer.view.zoom = baseUserZoom;
     nextPlayer.view.x = 0;
     nextPlayer.view.y = entry.offsetY ?? 18;
@@ -1735,6 +1737,7 @@ function clampStageView(vx, vy) {
 }
 function resetStageView(msg = null) {
   if (!player) return;
+  gyroBaseX = null; gyroBaseY = null;
   const cur = manifest.find(m => m.id === currentId);
   baseUserZoom = cur?.zoom ?? 1.10;
   player.view.zoom = baseUserZoom; player.view.x = 0; player.view.y = cur?.offsetY ?? 18;
@@ -1917,6 +1920,7 @@ const ftEyeOpen = (blink) => 1 - ftClamp((blink - 0.28) / 0.34, 0, 1);
 function onFaceFrame(f) {
   const st = faceTrack; if (!st) return;
   if (!f) { if (++st.missing > 12) { st.seen = false; facePipSt.textContent = stT("没看到脸", "No face detected"); } return; }
+  if (!st.seen) facePipSt.textContent = stT("面捕中 · 点画面重校准", "Tracking · Tap to recalibrate");
   st.missing = 0; st.raw = f;
   if (st.calib < 30) {
     const n = st.neutral, k = 1 / (st.calib + 1);
@@ -1950,8 +1954,16 @@ function onFaceFrame(f) {
 async function toggleFaceTrack() {
   if (faceStop) { faceStop(); faceStop = null; faceTrack = null; facePip.classList.remove("on"); faceBtn.classList.remove("active"); return; }
   faceTrack = { seen: false, missing: 0, calib: 0, lookNx: 0, lookNy: 0, neutral: { yaw: 0, pitch: 0, roll: 0, brow: 0 } };
-  facePip.classList.add("on"); faceBtn.classList.add("active"); facePipSt.textContent = stT("面捕启动中…", "Starting face tracking…");
-  try { faceStop = await (await import("./face-track.js?v=10.1.0")).startFaceTrack(facePip.querySelector("video"), onFaceFrame); }
+  facePip.classList.add("on"); faceBtn.classList.add("active");
+  facePipSt.textContent = stT("准备面捕模型…", "Preparing face model…");
+  const mb = (n) => (n / 1048576).toFixed(1);
+  const onFaceProgress = (loaded, total) => {
+    if (!faceTrack) return;
+    facePipSt.textContent = total > 0
+      ? stT(`下载面捕模型 ${mb(loaded)} / ${mb(total)} MB`, `Face model ${mb(loaded)} / ${mb(total)} MB`)
+      : stT(`下载面捕模型 ${mb(loaded)} MB`, `Face model ${mb(loaded)} MB`);
+  };
+  try { faceStop = await (await import("./face-track.js?v=10.1.0")).startFaceTrack(facePip.querySelector("video"), onFaceFrame, onFaceProgress); }
   catch (err) {
     const camDenied = err && (err.cause === "camera" || /denied|notallowed|notfound|permission/i.test(String(err && (err.name || err.message))));
     facePipSt.textContent = camDenied
@@ -1967,7 +1979,6 @@ if (faceBtn) faceBtn.onclick = toggleFaceTrack;
 const gyroBtn = document.getElementById("btn-gyro");
 let gyroGaze = null;
 let gyroNx = 0, gyroNy = 0;
-let gyroBaseX = null, gyroBaseY = null, gyroLastT = 0;
 function applyGyroGaze(nx, ny, degVx = 0, degVy = 0) {
   gyroNx = nx; gyroNy = ny;
   if (touchGazeClock > 0 || drag || pinch) { gyroBaseX = null; return; }

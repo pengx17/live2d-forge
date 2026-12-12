@@ -7,6 +7,33 @@ const BASE = new URL("./mediapipe/", import.meta.url).href;
 const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/";
 const CDN_MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
 
+// The runtime and the model are ~13 MB together and only ever fetched when someone asks for the
+// tracker, so warm them here with a real byte count instead of leaving the button looking hung.
+async function warm(urls, onProgress) {
+  let loaded = 0;
+  let total = 0;
+  const sizes = await Promise.all(urls.map(async (u) => {
+    try {
+      const h = await fetch(u, { method: "HEAD" });
+      return Number(h.headers.get("content-length") || 0);
+    } catch (_) { return 0; }
+  }));
+  total = sizes.reduce((a, b) => a + b, 0);
+  for (const u of urls) {
+    try {
+      const r = await fetch(u);
+      if (!r.ok || !r.body || !r.body.getReader) { loaded += 0; continue; }
+      const reader = r.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        loaded += value.byteLength;
+        if (onProgress) onProgress(loaded, total);
+      }
+    } catch (_) {}
+  }
+}
+
 async function pickSource() {
   try {
     const probe = await fetch(BASE + "vision_bundle.mjs", { method: "GET", cache: "force-cache" });
@@ -46,8 +73,16 @@ function readFrame(res) {
   };
 }
 
-export async function startFaceTrack(video, onFrame) {
+export async function startFaceTrack(video, onFrame, onProgress) {
   const src = await pickSource();
+  const simd = typeof WebAssembly !== "undefined" && WebAssembly.validate(new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11,
+  ]));
+  const wasmDir = src.base === CDN ? src.base + "wasm/" : src.base;
+  await warm([
+    wasmDir + (simd ? "vision_wasm_internal.wasm" : "vision_wasm_nosimd_internal.wasm"),
+    src.model,
+  ], onProgress);
   const vision = await import(src.base + "vision_bundle.mjs");
   const fileset = await vision.FilesetResolver.forVisionTasks(src.base.replace(/\/$/, "") + (src.base === CDN ? "/wasm" : ""));
   const make = (delegate) => vision.FaceLandmarker.createFromOptions(fileset, {
