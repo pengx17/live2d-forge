@@ -1985,7 +1985,11 @@ function applyGyroGaze(nx, ny, degVx = 0, degVy = 0) {
   pointerActive = true;
   targetNx = nx;
   targetNy = ny;
-  // The light belongs to the room, not to the handset: tilting moves the window, so the lamp stays put.
+  // The light sits where the viewer is, so it stays frontal and only leans as the handset turns:
+  // she keeps facing the lamp and the lamp keeps facing her, instead of it wandering around the room.
+  if (relightStudio && relightStudio.setPointerUV) {
+    relightStudio.setPointerUV(0.5 + nx * 0.14, 0.42 - ny * 0.10, true);
+  }
   if (!player) return;
   const now = performance.now();
   const dt = gyroLastT ? Math.max(0.004, Math.min(0.08, (now - gyroLastT) / 1000)) : 1 / 60;
