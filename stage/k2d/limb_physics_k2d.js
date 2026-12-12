@@ -245,7 +245,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       const hY = side < 0 ? handRY : handLY;
       const speakDrive = hX * 0.008;
 
-      const gravPendulum = -body.roll * (a.handAnchored ? 0.24 : 0.85);
+      const gravPendulum = body.roll * (a.handAnchored ? 0.24 : 0.85);
       const shoulderInert = -clamp(bodyAccX * 0.00005, -0.014, 0.014) - clamp(bodyAccR * 0.004, -0.010, 0.010);
       const turnCounter = -bodyZ * 0.0014 - bodyX * 0.0008 - outYaw * 0.0004 - headTilt * 0.0005 - velYaw * 0.0004;
       const dragTrail = -dragNormX * 0.038;
@@ -278,7 +278,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       const breathElbow = side * (0.0015 * Math.sin(t * 0.52 - 0.65 + phase));
       const anchBoost = a.handAnchored ? 1.50 : 1.0;
       const rawT2 = kOn * a.poseGain * anchBoost * (
-        (a.handAnchored ? a.theta1 * 0.55 : -a.theta1 * 0.32 - body.roll * 0.12) +
+        (a.handAnchored ? a.theta1 * 0.55 : -a.theta1 * 0.32 + body.roll * 0.12) +
         lag2 + breathElbow
       );
       const max2In = isJelly ? 0.020 : 0.010;
@@ -341,7 +341,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
         dragNormX * 0.115 -
         bodyZ * 0.0102 -
         outYaw * 0.0024 -
-        clamp(bodyAccX * 0.00022, -0.054, 0.054) -
+        clamp(bodyAccX * 0.00022, -0.054, 0.054) +
         body.roll * 0.42
       ) * jAmp;
       const maxP1 = isJelly ? 0.098 : 0.078;
@@ -551,7 +551,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
       const elbowBell = rootW * (1 - smoother(clamp((sArc - 0.50) / 0.40, 0, 1)));
       if (elbowBell > 1e-4) {
-        const bowPx = (th2 * 0.85 + th1 * 0.28) * a.L1 * 0.38;
+        const bowPx = a.side * (th2 * 0.85 + th1 * 0.28) * a.L1 * 0.38;
         tx += a.elOutX * bowPx * elbowBell;
         ty += a.elOutY * bowPx * elbowBell + ly * 0.85 * elbowBell;
       }
