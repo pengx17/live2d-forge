@@ -1,0 +1,84 @@
+import "codec"
+import "cv"
+
+struct HairAttachment {
+  owner : String
+  pixels : Array[Int]
+}
+
+// Wave 2 keeps low ribbons on a draped lock even when the part map labels
+// them as headwear. Require both paint agreement and a physical junction.
+fn hair_attachments(
+  units : Array[Nb3Unit],
+  masks : Map[String, cv::Mask],
+  orig : codec::Image,
+) -> Array[HairAttachment] {
+  let out : Array[HairAttachment] = []
+  let hw = match masks.get("headwear") { Some(m) => m; None => return out }
+  let face = match masks.get("face") { Some(m) => m; None => return out }
+  let limit = match cv::largest_component_mask(face).bbox() {
+    Some((_, top, _, bottom)) => bottom + ((bottom - top).to_double() * 0.16).round().to_int()
+    None => return out
+  }
+  let cc = cv::connected_components(hw)
+  let w = orig.width
+  for c in cc.comps {
+    if c.area < 12 || (c.y0 + c.y1) / 2 <= limit { continue }
+    let mut best = 0
+    let mut owner = ""
+    let mut pixels : Array[Int] = []
+    for u in units {
+      if u.sem != "front_hair" && u.sem != "back_hair" { continue }
+      let hair = match masks.get(u.sem) { Some(m) => m; None => continue }
+      for layer in u.layers {
+        if !layer.visible { continue }
+        let im = layer.img
+        let mut matches = 0
+        let mut joins = 0
+        let painted : Array[Int] = []
+        for y in c.y0..c.y1 {
+          for x in c.x0..c.x1 {
+            let p = y * w + x
+            if cc.labels[p] != c.label || im.get_a(x, y) < 96 || orig.get_a(x, y) < 96 { continue }
+            painted.push(p)
+            let delta = (im.get_r(x, y) - orig.get_r(x, y)).abs() +
+            (im.get_g(x, y) - orig.get_g(x, y)).abs() +
+            (im.get_b(x, y) - orig.get_b(x, y)).abs()
+            if delta > 100 { continue }
+            matches = matches + 1
+            for step in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+              let (dx, dy) = step
+              let nx = x + dx
+              let ny = y + dy
+              if nx >= 0 && ny >= 0 && nx < w && ny < orig.height && hair.get(nx, ny) && im.get_a(nx, ny) >= 96 {
+                joins = joins + 1
+                break
+              }
+            }
+          }
+        }
+        if joins >= 3 && matches * 3 >= c.area * 2 && matches > best {
+          best = matches
+          owner = layer.name
+          pixels = painted
+        }
+      }
+    }
+    if best > 0 { out.push(HairAttachment::{ owner: owner, pixels: pixels }) }
+  }
+  out
+}
+
+fn check_hair_attachments(parts : Array[HairAttachment], layers : Array[Nb3LayerItem]) -> Result[Unit, String] {
+  for a in parts {
+    let mut kept = 0
+    for l in layers {
+      if l.name != a.owner || !l.visible { continue }
+      for p in a.pixels { if l.img.data[p * 4 + 3].to_int() >= 96 { kept = kept + 1 } }
+    }
+    if kept * 100 < a.pixels.length() * 98 {
+      return Err("Detached hair ornament on " + a.owner + ": kept " + kept.to_string() + "/" + a.pixels.length().to_string())
+    }
+  }
+  Ok(())
+}

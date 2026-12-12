@@ -482,6 +482,7 @@ fn nb3_solve_stratum_dag(
 fn nb3_apply_safe_semantic_gate(
   world : World,
   sorted_units : Array[Nb3Unit],
+  attachments : Array[HairAttachment],
   seg_masks : Map[String, cv::Mask],
   amodal_masks : Map[String, cv::Mask],
   reachable : Map[String, Map[String, Bool]],
@@ -708,12 +709,27 @@ fn nb3_apply_safe_semantic_gate(
           (allowed_main, gate_soft_main)
         }
         let clipped = item.img.clone()
+        let mut keep = empty_m
+        let mut attached = false
+        for part in attachments {
+          if part.owner == item.name {
+            if !attached { keep = cv::Mask::new(NB3_W, NB3_H); attached = true }
+            for p in part.pixels { keep.set(p % NB3_W, p / NB3_W, true) }
+          } else if u.sem == "headwear" {
+            for p in part.pixels { clipped.data[p * 4 + 3] = b'\x00' }
+          }
+        }
+        let protected = if attached { cv::dilate_ellipse(keep, 7, 7) } else { keep }
         let mut b_px = 0
         let mut a_px = 0
         for p in 0..npix {
           let sp = p * 4
           let a0 = clipped.data[sp + 3].to_int()
           if a0 > 20 { b_px = b_px + 1 }
+          if attached && protected.data[p] != b'\x00' && orig_sil.data[p] != b'\x00' {
+            if a0 > 20 { a_px = a_px + 1 }
+            continue
+          }
           if a0 > 0 {
             let g0 = gate_soft[p].to_double()
             let g = if allowed_use.data[p] != b'\x00' && (own.data[p] != b'\x00' || (!is_bh_clump && am_m.data[p] != b'\x00')) {
@@ -1855,7 +1871,11 @@ fn nb3_assemble_pipeline(
     ui = ui + 1
   }
 
-  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, seg_masks, amodal_masks, reachable, orig)
+  let attachments = hair_attachments(ordered, seg_masks, orig)
+  for a in attachments {
+    io_println(world, "[hair] " + a.owner + " carries " + a.pixels.length().to_string() + " ornament pixels")
+  }
+  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, attachments, seg_masks, amodal_masks, reachable, orig)
   let raw_comp = nb3_over_all(gated)
   let anchored0 = nb3_optical_anchor_stack(gated, flat_sems, seg_masks, orig)
   let base = nb3_ensure_neck_chin_plug(anchored0, flat_sems, orig)
@@ -1906,6 +1926,7 @@ fn nb3_assemble_pipeline(
     None => ()
   }
   for i in 0..painted.length() { anchored.push(painted[i]) }
+  match check_hair_attachments(attachments, anchored) { Ok(_) => (); Err(e) => return Err(e) }
   let final_comp = nb3_over_all(anchored)
 
   let mut m_cnt = 0

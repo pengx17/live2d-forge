@@ -375,3 +375,48 @@ test "repainting hidden hair keeps wisps, silhouette and foreground joins, and r
   let square = hair_square(paint)
   debug_assert(square.height == 80 && square.get_r(20, 14) == 72 && square.get_r(20, 9) == 158, "letterbox")
 }
+
+test "an attached ribbon stays with its lock without taking the crown or a matching dress bow" {
+  let hair = cv::Mask::new(100, 100)
+  let face = cv::Mask::new(100, 100)
+  let ornaments = cv::Mask::new(100, 100)
+  fill_rect_mask(face, 40, 12, 70, 44)
+  fill_rect_mask(hair, 25, 8, 34, 70)
+  fill_rect_mask(hair, 26, 76, 33, 92)
+  fill_rect_mask(ornaments, 17, 70, 43, 76)
+  fill_rect_mask(ornaments, 60, 70, 86, 76)
+  fill_rect_mask(ornaments, 18, 2, 39, 8)
+  let masks : Map[String, cv::Mask] = Map::new()
+  masks.set("headwear", ornaments)
+  masks.set("face", face)
+  masks.set("front_hair", hair)
+  let orig = codec::Image::new(100, 100)
+  for y in 0..100 {
+    for x in 0..100 {
+      if hair.get(x, y) || ornaments.get(x, y) { orig.set_rgba(x, y, 48, 28, 52, 255) }
+    }
+  }
+  let it = fn(img : codec::Image) -> Nb3LayerItem {
+    Nb3LayerItem::{ name: "lock", img: img, visible: true, allow_anchor: true }
+  }
+  let find = fn(img : codec::Image) -> Array[HairAttachment] {
+    let front = Nb3Unit::{ id: "hair", sem: "front_hair", title: "", stratum: 2, layers: [it(img)] }
+    hair_attachments([front], masks, orig)
+  }
+  let ties = find(orig)
+  debug_assert(ties.length() == 1 && ties[0].pixels.length() == 156, "wrong component")
+  match check_hair_attachments(ties, [it(orig)]) { Ok(_) => (); Err(e) => panic(e) }
+  let cropped = orig.clone()
+  let other = orig.clone()
+  for y in 70..76 {
+    for x in 17..43 {
+      if x < 25 || x >= 34 { cropped.set_rgba(x, y, 0, 0, 0, 0) }
+      other.set_rgba(x, y, 235, 220, 210, 255)
+    }
+  }
+  match check_hair_attachments(ties, [it(cropped)]) { Ok(_) => panic("lost ribbon loops"); Err(_) => () }
+  debug_assert(find(other).length() == 0, "unrelated paint on a neighboring layer")
+  masks.set("back_hair", hair)
+  masks.set("front_hair", cv::Mask::new(100, 100))
+  debug_assert(find(orig).length() == 0, "borrowed a contact from another layer")
+}
