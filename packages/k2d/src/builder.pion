@@ -1,49 +1,10 @@
 import "codec"
 import "cv"
+import "host"
 import "json"
 
 fn round4(v : Double) -> Double {
   (v * 10000.0).round() / 10000.0
-}
-
-fn k2d_path_parent(path : String) -> String {
-  let mut last = -1
-  let mut i = 0
-  while i < path.length() {
-    if path.code_unit_at(i) == 47 { last = i }
-    i = i + 1
-  }
-  if last < 0 { "" } else if last == 0 { "/" } else { path.slice(0, last) }
-}
-
-fn k2d_path_stem(path : String) -> String {
-  let mut slash = -1
-  let mut i = 0
-  while i < path.length() {
-    if path.code_unit_at(i) == 47 { slash = i }
-    i = i + 1
-  }
-  let base = path.slice(slash + 1, path.length())
-  let mut dot = -1
-  i = 0
-  while i < base.length() {
-    if base.code_unit_at(i) == 46 { dot = i }
-    i = i + 1
-  }
-  if dot > 0 { base.slice(0, dot) } else { base }
-}
-
-fn k2d_strip_ext(path : String) -> String {
-  let mut slash = -1
-  let mut dot = -1
-  let mut i = 0
-  while i < path.length() {
-    let ch = path.code_unit_at(i)
-    if ch == 47 { slash = i }
-    if ch == 46 { dot = i }
-    i = i + 1
-  }
-  if dot > slash + 1 { path.slice(0, dot) } else { path }
 }
 
 fn find_orig_portrait(
@@ -184,7 +145,7 @@ pub fn build_k2d_from_psd(
   quality : Int,
   force_lossless : Bool,
 ) -> Result[(String, Int, Int), String] {
-  let char_name = k2d_path_stem(psd_path)
+  let char_name = host::stem(psd_path)
   if unpacked {
     match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, out_path, true) {
       Ok((model_json, _)) => {
@@ -225,7 +186,7 @@ fn build_k2d_character_inner(
   if !raw_layers.contains("顔") && raw_layers.contains("face_complete") {
     return build_k2d_nb3_inner(world, root, char_name, psd_path, orig_override, open_mouth_override, out_dir, doc, write_pngs)
   }
-  let psd_dir = k2d_path_parent(psd_path)
+  let psd_dir = host::parent_or(psd_path, "")
   let (orig_raw, orig_src) = find_orig_portrait(world, root, psd_dir, char_name, orig_override, w, h, raw_layers, order)
   let (piv_x, piv_y, rest_roll, up_deg) = compute_upright_transform(raw_layers)
 
@@ -732,7 +693,7 @@ fn build_k2d_character_inner(
   let model_dir = if out_dir.length() > 0 { out_dir } else { root + "/models_k2d/" + char_name }
   let parts_dir = model_dir + "/parts"
   if write_pngs {
-    let _ = proc_exec_capture(world, ["rm", "-rf", parts_dir])
+    if !host::remove_tree(world, parts_dir) { return Err("cannot clean " + parts_dir) }
     if !fs_mkdir_p(world, parts_dir) {
       return Err("mkdir failed: " + parts_dir)
     }
@@ -1104,7 +1065,7 @@ fn build_k2d_character_inner(
   let bust_cups_val = {
     let bm_cands : Array[String] = []
     if build_manifest_override.length() > 0 { bm_cands.push(build_manifest_override) }
-    bm_cands.push(k2d_strip_ext(psd_path) + ".build_manifest.json")
+    bm_cands.push(host::strip_ext(psd_path) + ".build_manifest.json")
     if root.length() > 0 { bm_cands.push(root + "/psd/" + char_name + ".build_manifest.json") }
     let mut bv = json::Json::null()
     let mut bi = 0

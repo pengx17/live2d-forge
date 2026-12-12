@@ -1,5 +1,6 @@
 import "codec"
 import "cv"
+import "host"
 import "json"
 
 struct Nb3LayerItem {
@@ -741,7 +742,7 @@ fn nb3_apply_safe_semantic_gate(
           }
           let blocked_by_bh = match bh_excl {
             Some((bh_m, ed_bh, ed_fh)) =>
-              !is_own && !is_hw && (bh_m.data[p] != b'\x00' || (is_acc && ed_bh.dist[p].to_double() + 2.0 < ed_fh.dist[p].to_double()))
+            !is_own && !is_hw && (bh_m.data[p] != b'\x00' || (is_acc && ed_bh.dist[p].to_double() + 2.0 < ed_fh.dist[p].to_double()))
             None => false
           }
           let blocked_clump_fh = is_bh_clump && ((!is_own && fh_m_all.data[p] != b'\x00') || fh_bridge_m.data[p] != b'\x00')
@@ -1796,7 +1797,7 @@ fn nb3_assemble_pipeline(
   let char_stem = if out_psd_override.length() > 0 { nb3_stem(out_psd_override) } else { nb3_stem(orig_path) }
   let ov_dirs : Array[String] = [
     out_root + "/overrides",
-    nb3_parent_dir(out_root) + "/overrides",
+    host::parent(out_root) + "/overrides",
     "work/" + char_stem + "/overrides",
   ]
   let n_ov = nb3_apply_layer_overrides(world, units, ov_dirs)
@@ -1926,7 +1927,7 @@ fn nb3_assemble_pipeline(
 
   let char_name = nb3_stem(orig_path)
   let psd_path = if out_psd_override.length() > 0 {
-    let pdir = nb3_parent_dir(out_psd_override)
+    let pdir = host::parent(out_psd_override)
     if pdir != "." && pdir.length() > 0 { let _ = fs_mkdir_p(world, pdir) }
     out_psd_override
   } else {
@@ -1975,7 +1976,7 @@ fn nb3_assemble_pipeline(
         let work_om = out_root + "/open_mouth.png"
         let _ = codec::write_png_fast(world, work_om, om_2k)
         open_mouth_saved = work_om
-        let pdir = nb3_parent_dir(psd_path)
+        let pdir = host::parent(psd_path)
         let pstem = nb3_stem(psd_path)
         let beside_om = (if pdir == "." { "." } else { pdir }) + "/" + pstem + "_open_mouth.png"
         if beside_om != work_om {
@@ -1987,7 +1988,7 @@ fn nb3_assemble_pipeline(
       Err(_) => ()
     }
   }
-  let ce_ovr_path = nb3_parent_dir(out_root) + "/overrides/closed_eyes.png"
+  let ce_ovr_path = host::parent(out_root) + "/overrides/closed_eyes.png"
   let ce_sp_path = sp_dir + "/closed_eyes.png"
   let ce_src_path = if fs_exists(world, ce_ovr_path) {
     ce_ovr_path
@@ -2005,7 +2006,7 @@ fn nb3_assemble_pipeline(
         }
         let work_ce = out_root + "/closed_eyes.png"
         let _ = codec::write_png_fast(world, work_ce, ce_2k)
-        let pdir = nb3_parent_dir(psd_path)
+        let pdir = host::parent(psd_path)
         let pstem = nb3_stem(psd_path)
         let beside_ce = (if pdir == "." { "." } else { pdir }) + "/" + pstem + "_closed_eyes.png"
         if beside_ce != work_ce {
@@ -2020,7 +2021,7 @@ fn nb3_assemble_pipeline(
   if fs_exists(world, bm_raw_path) {
     match codec::read_image(world, bm_raw_path) {
       Ok(bm_im) => {
-        let pdir = nb3_parent_dir(psd_path)
+        let pdir = host::parent(psd_path)
         let pstem = nb3_stem(psd_path)
         let beside_bm = (if pdir == "." { "." } else { pdir }) + "/" + pstem + "_bust_landmarks.png"
         let _ = codec::write_png_fast(world, beside_bm, bm_im)
@@ -2127,16 +2128,6 @@ fn nb3_split_csv(s : String) -> Array[String] {
   out
 }
 
-fn nb3_parent_dir(path : String) -> String {
-  let mut last = -1
-  let mut i = 0
-  while i < path.length() {
-    if path.code_unit_at(i) == 47 { last = i }
-    i = i + 1
-  }
-  if last <= 0 { "." } else { path.slice(0, last) }
-}
-
 pub fn run_nb3_decompose(
   world : World,
   input_p : String,
@@ -2148,7 +2139,7 @@ pub fn run_nb3_decompose(
   let out_dir = if work_dir.length() > 0 {
     work_dir
   } else if out_psd.length() > 0 {
-    let pdir = nb3_parent_dir(out_psd)
+    let pdir = host::parent(out_psd)
     let stem = nb3_stem(out_psd)
     (if pdir == "." { "." } else { pdir }) + "/." + stem + "_nb3_work"
   } else {

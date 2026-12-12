@@ -1,5 +1,6 @@
 import "codec"
 import "cv"
+import "host"
 import "json"
 
 fn median_skin_ab(face1 : codec::Image) -> Option[(Double, Double)] {
@@ -2215,36 +2216,6 @@ pub fn run_layer_integrity(
   Ok(json::Json::obj(checks))
 }
 
-fn qa_path_stem(path : String) -> String {
-  let mut slash = -1
-  let mut i = 0
-  while i < path.length() {
-    if path.code_unit_at(i) == 47 { slash = i }
-    i = i + 1
-  }
-  let base = path.slice(slash + 1, path.length())
-  let mut dot = -1
-  i = 0
-  while i < base.length() {
-    if base.code_unit_at(i) == 46 { dot = i }
-    i = i + 1
-  }
-  if dot > 0 { base.slice(0, dot) } else { base }
-}
-
-fn qa_strip_ext(path : String) -> String {
-  let mut slash = -1
-  let mut dot = -1
-  let mut i = 0
-  while i < path.length() {
-    let ch = path.code_unit_at(i)
-    if ch == 47 { slash = i }
-    if ch == 46 { dot = i }
-    i = i + 1
-  }
-  if dot > slash + 1 { path.slice(0, dot) } else { path }
-}
-
 pub fn verify_psd_file(
   world : World,
   psd_path : String,
@@ -2255,7 +2226,7 @@ pub fn verify_psd_file(
   out_json : String,
 ) -> Int {
   let _ = fs_mkdir_p(world, audit_dir)
-  let cid = qa_path_stem(psd_path)
+  let cid = host::stem(psd_path)
   let chars : Map[String, CharCfg] = Map::new()
   chars.set(
     cid,
@@ -2264,7 +2235,7 @@ pub fn verify_psd_file(
       orig: orig_path,
       seethrough_dir: seethrough_dir,
       seethrough_head_dir: "",
-      build_manifest: qa_strip_ext(psd_path) + ".build_manifest.json",
+      build_manifest: host::strip_ext(psd_path) + ".build_manifest.json",
       bust_physics: bust_physics,
     },
   )

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from 'node:child_process';
+import { launchChromium } from "./chromium.mjs";
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -17,30 +18,6 @@ const MIME = {
   '.mp3': 'audio/mpeg',
   '.woff2': 'font/woff2',
 };
-
-function findChromium() {
-  const roots = [
-    path.join(os.homedir(), 'Library/Caches/ms-playwright'),
-    path.join(os.homedir(), '.cache/ms-playwright'),
-  ];
-  const hits = [];
-  for (const r of roots) {
-    if (!fs.existsSync(r)) continue;
-    for (const d of fs.readdirSync(r)) {
-      if (!d.startsWith('chromium_headless_shell-')) continue;
-      const p1 = path.join(r, d);
-      for (const sub of fs.readdirSync(p1)) {
-        const bin = path.join(p1, sub, 'chrome-headless-shell');
-        if (fs.existsSync(bin)) hits.push(bin);
-      }
-    }
-  }
-  if (hits.length) return hits.sort().at(-1);
-  for (const cand of ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium']) {
-    if (fs.existsSync(cand)) return cand;
-  }
-  throw new Error('No Chrome/Chromium binary found');
-}
 
 class Cdp {
   constructor(ws) {
@@ -102,49 +79,17 @@ class Cdp {
 }
 
 async function launchBrowser(w, h, dpr = 2) {
-  const bin = findChromium();
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mat-lab-'));
-  const isShell = path.basename(bin).includes('headless-shell');
-  const args = [
-    ...(isShell ? [] : ['--headless=new']),
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    '--no-sandbox',
-    '--disable-gpu-sandbox',
-    '--enable-unsafe-webgpu',
-    '--use-angle=metal',
-    '--disable-checker-imaging',
-    '--run-all-compositor-stages-before-draw',
-    '--force-gpu-mem-available-mb=6000',
-    `--window-size=${w},${h}`,
-    'about:blank',
-  ];
-  const proc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  let stderr = '';
-  const wsUrl = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Chrome timeout: ${stderr}`)), 15000);
-    proc.stderr.on('data', (c) => {
-      stderr += c.toString();
-      const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (m) { clearTimeout(timer); resolve(m[1]); }
-    });
-    proc.on('exit', (code) => { clearTimeout(timer); reject(new Error(`Chrome exited ${code}: ${stderr}`)); });
-  });
-  const port = new URL(wsUrl).port;
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  const page = targets.find((t) => t.type === 'page') || targets[0];
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((res, rej) => { ws.addEventListener('open', res, { once: true }); ws.addEventListener('error', rej, { once: true }); });
+  const browser = await launchChromium(w, h, ['--disable-checker-imaging', '--run-all-compositor-stages-before-draw', '--force-gpu-mem-available-mb=6000']);
+  const { ws } = browser;
   const cdp = new Cdp(ws);
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: dpr, mobile: false });
   return {
     cdp,
-    close: () => {
+    close: async () => {
       cdp.close();
-      try { proc.kill('SIGTERM'); } catch {}
-      try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+      await browser.close();
     },
   };
 }
@@ -373,7 +318,7 @@ function scanAdjacentPsnr(framesDir, count, cutFrames = []) {
 async function main() {
   const args = process.argv.slice(2);
   let root = process.cwd();
-  let outDir = '/tmp/shader_lab_deliverables';
+  let outDir = path.join(os.tmpdir(), 'shader_lab_deliverables');
   let withVideo = false;
   let videoOnly = false;
   for (let i = 0; i < args.length; i++) {
@@ -386,7 +331,7 @@ async function main() {
   const framesDir = path.join(outDir, 'frames');
   fs.mkdirSync(framesDir, { recursive: true });
 
-  const syncR = spawnSync(process.execPath, [path.join(root, 'scripts', 'site.mjs'), 'sync', '--root', root], { stdio: 'inherit' });
+  const syncR = spawnSync(process.execPath, [path.join(root, 'scripts', 'site.mjs'), 'sync', '--root', root], { stdio: 'inherit', windowsHide: true });
   if (syncR.status !== 0) throw new Error('site sync failed');
 
   const srv = await startServer(path.join(root, 'pages_dist'));
@@ -517,7 +462,7 @@ async function main() {
         '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', '60',
         '-movflags', '+faststart',
         mp4Path,
-      ], { encoding: 'utf8' });
+      ], { encoding: 'utf8', windowsHide: true });
       if (ff.status !== 0) throw new Error('ffmpeg encode failed: ' + (ff.stderr || '').slice(-600));
       report.video = {
         mp4Path,
@@ -533,7 +478,7 @@ async function main() {
     console.log(JSON.stringify(report, null, 2));
     if (cdp.errors.length) process.exitCode = 1;
   } finally {
-    br.close();
+    await br.close();
     srv.close();
   }
 }

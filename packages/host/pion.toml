@@ -1,0 +1,10 @@
+[package]
+name = "host"
+version = "0.1.0"
+
+[dependencies]
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "31737990452420c152819938832c065dbb756611", subdir = "std/proc" }
+
+[targets]
+"src/windows.pion" = ["windows"]
+"src/unix.pion" = ["unix"]

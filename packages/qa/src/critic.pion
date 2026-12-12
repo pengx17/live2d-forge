@@ -1,6 +1,7 @@
 import "base64"
 import "codec"
 import "cv"
+import "host"
 import "json"
 
 pub fn rig_art_rules() -> Array[(String, String)] {
@@ -63,13 +64,6 @@ fn overlay_audit_schema_str() -> String {
   #|{"type":"object","additionalProperties":false,"required":["pass","claims","new_verifier_misses","summary"],"properties":{"pass":{"type":"boolean"},"claims":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["rule_id","crop_id","verdict","evidence"],"properties":{"rule_id":{"type":"string"},"crop_id":{"type":"string"},"verdict":{"type":"string","enum":["pass","fail","na"]},"evidence":{"type":"string"}}}},"new_verifier_misses":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["crop_id","severity","description","suggested_gate"],"properties":{"crop_id":{"type":"string"},"severity":{"type":"string","enum":["blocker","major","minor"]},"description":{"type":"string"},"suggested_gate":{"type":"string"}}}},"summary":{"type":"string"}}}
 }
 
-fn has_tool(world : World, bin : String) -> Bool {
-  match proc_exec_capture(world, ["which", bin]) {
-    Ok(s) => s.trim().length() > 0
-    Err(_) => false
-  }
-}
-
 fn resolve_provider(world : World, provider : String) -> Result[String, String] {
   if provider != "auto" {
     return Ok(provider)
@@ -82,9 +76,9 @@ fn resolve_provider(world : World, provider : String) -> Result[String, String] 
     Some(s) => if s.trim().length() > 0 { return Ok("openai") }
     None => ()
   }
-  if has_tool(world, "codex") { return Ok("codex") }
-  if has_tool(world, "claude") { return Ok("claude") }
-  if has_tool(world, "agy") { return Ok("agy") }
+  if host::has_tool(world, "codex", "--version") { return Ok("codex") }
+  if host::has_tool(world, "claude", "--version") { return Ok("claude") }
+  if host::has_tool(world, "agy", "--version") { return Ok("agy") }
   Err("no multimodal critic provider available (need GEMINI_API_KEY, OPENAI_API_KEY, or logged-in codex/claude/agy)")
 }
 
@@ -232,37 +226,51 @@ fn run_vlm(
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  let ts = clock_now_ms(world)
-  let tmp_dir = "/tmp/live2d_vlm_" + ts.to_string()
-  let _ = fs_mkdir_p(world, tmp_dir)
+  let tmp_dir = match host::new_temp_dir(world, "live2d_vlm_") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let result = invoke_vlm(world, prov, prompt, image_paths, schema_str, effort, tmp_dir)
+  if !host::remove_tree(world, tmp_dir) { io_eprintln(world, "cannot clean " + tmp_dir) }
+  result
+}
+
+fn invoke_vlm(
+  world : World,
+  prov : String,
+  prompt : String,
+  image_paths : Array[String],
+  schema_str : String,
+  effort : String,
+  tmp_dir : String,
+) -> Result[json::Json, String] {
   let imgs = prepare_vlm_images(world, image_paths, tmp_dir)
 
   if prov == "codex" {
     let schema_p = tmp_dir + "/schema.json"
     let out_p = tmp_dir + "/out.json"
-    let prompt_p = tmp_dir + "/prompt.txt"
-    let _ = fs_write(world, schema_p, schema_str)
-    let _ = fs_write(world, prompt_p, prompt)
+    match fs_write(world, schema_p, schema_str) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
     let eff = if effort.length() > 0 { effort } else { env_get(world, "CODEX_REASONING_EFFORT").unwrap_or("medium") }
-    let sh_sb = StringBuilder::with_capacity(512)
-    sh_sb.write_string("codex exec --ephemeral --sandbox read-only --skip-git-repo-check -c project_doc_max_bytes=0 -c model_reasoning_effort=")
-    sh_sb.write_string(eff)
-    sh_sb.write_string(" --output-schema '")
-    sh_sb.write_string(schema_p)
-    sh_sb.write_string("' -o '")
-    sh_sb.write_string(out_p)
-    sh_sb.write_string("'")
+    let argv = [
+      "codex", "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check",
+      "-c", "project_doc_max_bytes=0", "-c", "model_reasoning_effort=" + eff,
+      "--output-schema", schema_p, "-o", out_p,
+    ]
     match env_get(world, "CODEX_CRITIC_MODEL") {
-      Some(m) => if m.length() > 0 { sh_sb.write_string(" -m '" + m + "'") }
+      Some(m) => if m.length() > 0 { argv.push("-m"); argv.push(m) }
       None => ()
     }
     let mut i = 0
     while i < imgs.length() {
-      sh_sb.write_string(" -i '" + imgs[i] + "'")
+      argv.push("-i")
+      argv.push(imgs[i])
       i = i + 1
     }
-    sh_sb.write_string(" - < '" + prompt_p + "'")
-    match proc_exec_capture(world, ["sh", "-c", sh_sb.to_string()]) {
+    argv.push("-")
+    match host::pipe(world, argv, prompt.to_bytes()) {
       Ok(_) => ()
       Err(e) => return Err("codex critic failed: " + e)
     }
@@ -292,7 +300,7 @@ fn run_vlm(
       "--json-schema", schema_str, "--allowedTools", "Read",
       "--add-dir", tmp_dir, "--", sb.to_string(),
     ]
-    match proc_exec_capture(world, argv) {
+    match host::capture(world, argv) {
       Ok(out) => extract_cli_json(out)
       Err(e) => Err("claude critic failed: " + e)
     }
@@ -311,7 +319,7 @@ fn run_vlm(
       "agy", "-p", "--model", model, "--effort", eff,
       "--output-format", "json", "--json-schema", schema_str, sb.to_string(),
     ]
-    match proc_exec_capture(world, argv) {
+    match host::capture(world, argv) {
       Ok(out) => extract_cli_json(out)
       Err(e) => Err("agy critic failed: " + e)
     }
@@ -344,14 +352,17 @@ fn run_vlm(
       ])),
     ])
     let req_p = tmp_dir + "/req.json"
-    let _ = fs_write(world, req_p, json::stringify(req_j).unwrap_or("{}"))
+    match fs_write(world, req_p, json::stringify(req_j).unwrap_or("{}")) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
     let mut resp = ""
     let mut doc = json::Json::null()
     let mut parsed_ok = false
     let mut last_err = ""
     let mut attempt = 0
     while attempt < 3 && !parsed_ok {
-      match proc_exec_capture(world, [
+      match host::capture(world, [
         "curl", "-sS", "--http1.1", "--max-time", "180", "-X", "POST", url,
         "-H", "Expect:",
         "-H", "Content-Type: application/json",
@@ -365,13 +376,13 @@ fn run_vlm(
             Err(e) => {
               let snip = resp.slice(0, if resp.length() < 200 { resp.length() } else { 200 })
               last_err = "gemini response parse failed: " + e.message + " (raw: " + snip + ")"
-              if attempt < 2 { let _ = proc_exec_capture(world, ["sleep", "2"]) }
+              if attempt < 2 { sleep_ms(world, 2000) }
             }
           }
         }
         Err(e) => {
           last_err = "gemini curl failed: " + e
-          if attempt < 2 { let _ = proc_exec_capture(world, ["sleep", "2"]) }
+          if attempt < 2 { sleep_ms(world, 2000) }
         }
       }
       attempt = attempt + 1
@@ -423,8 +434,11 @@ fn run_vlm(
       ])),
     ])
     let req_p = tmp_dir + "/req.json"
-    let _ = fs_write(world, req_p, json::stringify(req_j).unwrap_or("{}"))
-    let resp = match proc_exec_capture(world, [
+    match fs_write(world, req_p, json::stringify(req_j).unwrap_or("{}")) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    let resp = match host::capture(world, [
       "curl", "-sS", "--max-time", "180", "-X", "POST",
       "https://api.openai.com/v1/chat/completions",
       "-H", "Content-Type: application/json",

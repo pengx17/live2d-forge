@@ -30,6 +30,13 @@ rev = "c805894ae6841892e23969a03f6fa413df89697c"
 subdir = "packages/json"
 
 [[package]]
+name = "proc"
+git = "https://github.com/AFK-surf/pion.git"
+ref = "rev:31737990452420c152819938832c065dbb756611"
+rev = "31737990452420c152819938832c065dbb756611"
+subdir = "std/proc"
+
+[[package]]
 name = "webp"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"

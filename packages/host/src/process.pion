@@ -1,0 +1,75 @@
+import "proc"
+
+fn communicate(world : World, child : proc::Child, input : Bytes) -> Result[Bytes, String] {
+  let mut sent = 0
+  while sent < input.length() {
+    let remaining = if sent == 0 { input } else { input.slice(sent, input.length()) }
+    match proc::child_write_stdin(world, child, remaining) {
+      Ok(n) => if n > 0 { sent = sent + n } else { return Err("closed stdin early") }
+      Err(e) => return Err(e)
+    }
+  }
+  proc::child_close_stdin(world, child)
+  let buf = StringBuilder::with_capacity(4096)
+  let mut stdout = true
+  let mut stderr = true
+  while stdout || stderr {
+    if stdout {
+      match proc::child_read_stdout_timeout(world, child, 65536, 10) {
+        Ok(proc::ReadChunk::Data(b)) => buf.write_bytes(b)
+        Ok(proc::ReadChunk::Timeout) => ()
+        Ok(proc::ReadChunk::Eof) => stdout = false
+        Err(e) => return Err(e)
+      }
+    }
+    if stderr {
+      match proc::child_read_stderr_timeout(world, child, 65536, if stdout { 0 } else { 10 }) {
+        Ok(proc::ReadChunk::Eof) => stderr = false
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  match proc::child_wait(world, child) {
+    Ok(proc::ExitStatus::Exited(0)) => Ok(buf.take_bytes())
+    Ok(proc::ExitStatus::Exited(n)) => Err("exit code " + n.to_string())
+    Ok(proc::ExitStatus::Signaled(n)) => Err("signal " + n.to_string())
+    Err(e) => Err(e)
+  }
+}
+
+pub fn pipe(world : World, argv : Array[String], input : Bytes) -> Result[Bytes, String] {
+  let child = match proc::child_spawn(world, argv, proc::spawn_options()) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let result = communicate(world, child, input)
+  match result {
+    Err(_) => {
+      match proc::child_try_wait(world, child) {
+        Ok(None) => {
+          let _ = proc::child_kill_tree(world, child)
+          let _ = proc::child_wait(world, child)
+        }
+        _ => ()
+      }
+    }
+    Ok(_) => ()
+  }
+  proc::child_close(world, child)
+  result
+}
+
+pub fn capture(world : World, argv : Array[String]) -> Result[String, String] {
+  match pipe(world, argv, Bytes::new(0)) {
+    Ok(b) => Ok(b.to_string())
+    Err(e) => Err(e)
+  }
+}
+
+pub fn has_tool(world : World, name : String, flag : String) -> Bool {
+  match capture(world, [name, flag]) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}

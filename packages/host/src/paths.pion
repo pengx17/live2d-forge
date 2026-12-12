@@ -1,0 +1,86 @@
+fn separator(c : Int) -> Bool {
+  c == 47 || (windows() && c == 92)
+}
+
+pub fn rooted(path : String) -> Bool {
+  if path.length() == 0 { return false }
+  if separator(path.code_unit_at(0)) { return true }
+  windows() && path.length() >= 3 && path.code_unit_at(1) == 58 && separator(path.code_unit_at(2))
+}
+
+fn last_separator(path : String) -> Int {
+  let mut i = path.length() - 1
+  while i >= 0 {
+    if separator(path.code_unit_at(i)) { return i }
+    i = i - 1
+  }
+  -1
+}
+
+pub fn parent(path : String) -> String {
+  parent_or(path, ".")
+}
+
+pub fn parent_or(path : String, fallback : String) -> String {
+  let i = last_separator(path)
+  if i < 0 { return fallback }
+  if i == 0 || (windows() && i == 2 && path.code_unit_at(1) == 58) {
+    return path.slice(0, i + 1)
+  }
+  path.slice(0, i)
+}
+
+pub fn strip_ext(path : String) -> String {
+  let start = last_separator(path) + 1
+  let mut i = path.length() - 1
+  while i > start {
+    if path.code_unit_at(i) == 46 { return path.slice(0, i) }
+    i = i - 1
+  }
+  path
+}
+
+pub fn stem(path : String) -> String {
+  strip_ext(path.slice(last_separator(path) + 1, path.length()))
+}
+
+fn choose_temp(temp : String, tmp : String, tmpdir : String, win : Bool) -> String {
+  if !win && tmpdir.length() > 0 { return tmpdir }
+  if temp.length() > 0 { return temp }
+  if tmp.length() > 0 { return tmp }
+  if tmpdir.length() > 0 { return tmpdir }
+  if win { "." } else { "/tmp" }
+}
+
+pub fn temp_root(world : World) -> String {
+  choose_temp(env_get(world, "TEMP").unwrap_or(""), env_get(world, "TMP").unwrap_or(""), env_get(world, "TMPDIR").unwrap_or(""), windows())
+}
+
+pub fn new_temp_dir(world : World, prefix : String) -> Result[String, String] {
+  let base = temp_root(world) + "/" + prefix + clock_now_ms(world).to_string()
+  let mut i = 0
+  while i < 32 {
+    let path = base + "_" + i.to_string()
+    if directory_op(path, true) { return Ok(path) }
+    if !fs_exists(world, path) { break }
+    i = i + 1
+  }
+  Err("cannot create temporary directory: " + base)
+}
+
+pub fn remove_tree(world : World, path : String) -> Bool {
+  let info = match fs_lstat(world, path) {
+    Ok(v) => v
+    Err(_) => return !fs_exists(world, path)
+  }
+  if !info.starts_with("dir|") {
+    return fs_remove(world, path) || (info.starts_with("link|") && directory_op(path, false))
+  }
+  let entries = fs_list_dir(world, path)
+  let mut i = 0
+  while i < entries.length() {
+    if !remove_tree(world, path + "/" + entries[i]) { return false }
+    i = i + 1
+  }
+  directory_op(path, false)
+}

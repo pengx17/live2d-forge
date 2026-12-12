@@ -1,6 +1,7 @@
 import "base64"
 import "codec"
 import "cv"
+import "host"
 import "json"
 
 let NB3_ENDPOINT : String = "https://generativelanguage.googleapis.com/v1beta/interactions"
@@ -107,21 +108,7 @@ fn nb3_round4(v : Double) -> Double {
 }
 
 fn nb3_stem(path : String) -> String {
-  let mut start = 0
-  let mut i = 0
-  while i < path.length() {
-    let ch = path.code_unit_at(i)
-    if ch == 47 || ch == 92 { start = i + 1 }
-    i = i + 1
-  }
-  let base = path.slice(start, path.length())
-  let mut dot = base.length()
-  i = base.length() - 1
-  while i >= 0 {
-    if base.code_unit_at(i) == 46 { dot = i; break }
-    i = i - 1
-  }
-  let s = base.slice(0, dot)
+  let s = host::stem(path)
   if s.ends_with("_rgba") && s.length() > 5 { s.slice(0, s.length() - 5) } else { s }
 }
 
@@ -620,7 +607,7 @@ fn nb3_submit_one_job(
   let mut attempt = 0
   let mut last_err = ""
   while attempt < 5 {
-    let http_code = nb3_curl_http_code(proc_exec_capture(world, [
+    let http_code = nb3_curl_http_code(host::capture(world, [
       "curl", "-sS", "--http1.1", "--max-time", "90",
       "-w", "\n%{http_code}",
       "-X", "POST", NB3_ENDPOINT,
@@ -651,7 +638,7 @@ fn nb3_submit_one_job(
             last_err = "[" + j.tag + "] submit failed status=" + st + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 })
             if attempt < 4 {
               io_println(world, "[" + j.tag + "] submit status=" + st + ", retrying (" + (attempt + 2).to_string() + "/5)...")
-              let _ = proc_exec_capture(world, ["sleep", "3"])
+              sleep_ms(world, 3000)
             } else {
               break
             }
@@ -666,7 +653,7 @@ fn nb3_submit_one_job(
       last_err = "[" + j.tag + "] submit HTTP " + http_code + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 })
       if attempt < 4 && nb3_is_transient_http(http_code) {
         io_println(world, "[" + j.tag + "] transient submit HTTP " + http_code + ", retrying (" + (attempt + 2).to_string() + "/5)...")
-        let _ = proc_exec_capture(world, ["sleep", "2"])
+        sleep_ms(world, 2000)
       } else {
         break
       }
@@ -733,7 +720,7 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
         return Err("NB3 background polling timed out after 480s (" + rem.to_string() + " jobs pending)")
       }
       if poll_iter > 0 {
-        let _ = proc_exec_capture(world, ["sleep", "3"])
+        sleep_ms(world, 3000)
       }
       poll_iter = poll_iter + 1
       let mut pi = 0
@@ -743,7 +730,7 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
           let iid = pending_ids[pi]
           let pend_p = j.out_dir + "/" + j.tag + "_pending.txt"
           let resp_p = j.out_dir + "/" + j.tag + "_resp.json"
-          let http_code = nb3_curl_http_code(proc_exec_capture(world, [
+          let http_code = nb3_curl_http_code(host::capture(world, [
             "curl", "-sS", "--http1.1", "--compressed", "--max-time", "180",
             "-w", "\n%{http_code}",
             NB3_ENDPOINT + "/" + iid,
@@ -764,7 +751,7 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
                       if pending_retries[pi] < 2 {
                         pending_retries[pi] = pending_retries[pi] + 1
                         io_println(world, "[" + j.tag + "] empty/bad completion (" + e + "), resubmitting (" + pending_retries[pi].to_string() + "/2)...")
-                        let _ = proc_exec_capture(world, ["sleep", "3"])
+                        sleep_ms(world, 3000)
                         match nb3_submit_one_job(world, j, model, api_key) {
                           Ok((done_now, new_iid)) => {
                             if done_now { pending_done[pi] = true; rem = rem - 1 } else { pending_ids[pi] = new_iid }
@@ -781,7 +768,7 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
                   if pending_retries[pi] < 2 {
                     pending_retries[pi] = pending_retries[pi] + 1
                     io_println(world, "[" + j.tag + "] interaction " + st + ", resubmitting (" + pending_retries[pi].to_string() + "/2)...")
-                    let _ = proc_exec_capture(world, ["sleep", "3"])
+                    sleep_ms(world, 3000)
                     match nb3_submit_one_job(world, j, model, api_key) {
                       Ok((done_now, new_iid)) => {
                         if done_now { pending_done[pi] = true; rem = rem - 1 } else { pending_ids[pi] = new_iid }
@@ -1153,7 +1140,7 @@ fn nb3_build_skull_projection_mask(
     if face_m.data[p] != b'\x00' || bh_m.data[p] != b'\x00' {
       head_union.data[p] = b'\xFF'
     } else if py >= crown_top && py < fy1 + (0.18 * face_h).round().to_int() &&
-      (fh_m.data[p] != b'\x00' || acc_m.data[p] != b'\x00') {
+    (fh_m.data[p] != b'\x00' || acc_m.data[p] != b'\x00') {
       head_union.data[p] = b'\xFF'
     } else if py >= fy0 && py < neck_bot && px >= fx0 - (0.25 * face_w).round().to_int() && px < fx1 + (0.25 * face_w).round().to_int() && neck_m.data[p] != b'\x00' {
       head_union.data[p] = b'\xFF'
@@ -1337,10 +1324,10 @@ fn nb3_compute_amodal_topology(
         // Confirm B occludes A whenever depth(B) > depth(A), with anatomical z-priority for near-equal monocular depth
         // and lower-jawline handling for side hair behind cheeks/ears.
         let confirmed = (db > da + 2) ||
-          ((db - da).abs() <= 2 && pb > pa) ||
-          ((b == "accessories" || b == "headwear") && pb > pa) ||
-          (a == "back_hair" && pb > pa) ||
-          jaw_occ
+        ((db - da).abs() <= 2 && pb > pa) ||
+        ((b == "accessories" || b == "headwear") && pb > pa) ||
+        (a == "back_hair" && pb > pa) ||
+        jaw_occ
         if confirmed {
           occs.push(b)
           let use_contact = if jaw_occ && !(db > da + 2) {
@@ -1454,7 +1441,7 @@ fn nb3_compute_amodal_topology(
       while q < npix {
         let px = q % w
         if face_m.data[q] != b'\x00' && ed_a.dist[q].to_double() <= ring_r &&
-          (px.to_double() - face_cx).abs() >= 0.30 * face_w {
+        (px.to_double() - face_cx).abs() >= 0.30 * face_w {
           jaw_band_c.data[q] = b'\xFF'
         }
         q = q + 1
@@ -1466,7 +1453,7 @@ fn nb3_compute_amodal_topology(
         while q < npix {
           let px = q % w
           if face_m.data[q] != b'\x00' && ed_j.dist[q].to_double() <= r_jaw &&
-            (px.to_double() - face_cx).abs() >= 0.26 * face_w {
+          (px.to_double() - face_cx).abs() >= 0.26 * face_w {
             amod.data[q] = b'\xFF'
           }
           q = q + 1

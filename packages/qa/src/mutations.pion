@@ -437,7 +437,11 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     if band_x.length() > 0 { x7 = cv::median_f64(band_x).to_int() }
   }
   match m7.get("上衣") {
-    Some(im) => fill_rect_rgba(im, x7 - 45, y7 - 70, x7 + 45, y7 + 70, sr7, sg7, sb7, 255)
+    Some(im) => {
+      // Keep the duplicate lateral to a fabric edge even on bare-shoulder fixtures.
+      fill_rect_rgba(im, x7 - 55, y7 - 80, x7 + 110, y7 + 80, 48, 60, 82, 255)
+      fill_rect_rgba(im, x7 - 45, y7 - 70, x7 + 45, y7 + 70, sr7, sg7, sb7, 255)
+    }
     None => ()
   }
   match m7.get("腕") {

@@ -32,6 +32,8 @@ jobs:
             target: linux-arm64
           - os: macos-latest
             target: darwin-arm64
+          - os: windows-latest
+            target: windows-x86_64
     steps:
       - uses: actions/checkout@v4
 
@@ -42,8 +44,13 @@ jobs:
           path: ~/.cache/pion-toolchain
           key: pion-toolchain-${{ matrix.target }}-${{ env.PION_REV }}
 
-      - name: Build Pion toolchain (cache miss only)
-        if: steps.pion-toolchain.outputs.cache-hit != 'true'
+      - name: Build Windows Pion toolchain
+        if: runner.os == 'Windows' && steps.pion-toolchain.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash scripts/bootstrap-windows.sh
+
+      - name: Build Unix Pion toolchain
+        if: runner.os != 'Windows' && steps.pion-toolchain.outputs.cache-hit != 'true'
         run: |
           set -eu
           git clone --depth 1 https://github.com/AFK-surf/pion.git /tmp/pion-src
@@ -69,14 +76,21 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/.cache/pion-toolchain/bin:$PATH"
-          export PION_QBE="$HOME/.cache/pion-toolchain/bin/qbe"
-          export PION_RT_LIB="$HOME/.cache/pion-toolchain/lib/libpionrt.a"
-          export PION_CACHE_DIR="$HOME/.cache/pion/cas"
+          cache="$HOME/.cache"
+          exe=""
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cache=$(cygpath -m "$cache")
+            exe=".exe"
+          fi
+          export PION_QBE="$cache/pion-toolchain/bin/qbe$exe"
+          export PION_RT_LIB="$cache/pion-toolchain/lib/libpionrt.a"
+          export PION_CACHE_DIR="$cache/pion/cas"
 
           pionc test --json | grep -q '"failed":0'
-          pionc build --release -o ./live2d-forge
-          chmod +x ./live2d-forge
-          ./live2d-forge --help
+          bin="./live2d-forge$exe"
+          pionc build --release -o "$bin"
+          chmod +x "$bin"
+          "$bin" --help
 
           TAG="${GITHUB_REF_NAME}"
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
@@ -84,7 +98,7 @@ jobs:
           fi
           PKG="live2d-forge-${TAG}-${{ matrix.target }}"
           mkdir -p "dist/${PKG}"
-          cp ./live2d-forge README.md LICENSE "dist/${PKG}/"
+          cp "$bin" README.md LICENSE "dist/${PKG}/"
           tar -czf "dist/${PKG}.tar.gz" -C dist "${PKG}"
           rm -rf "dist/${PKG}"
           ls -lh "dist/${PKG}.tar.gz"

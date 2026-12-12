@@ -1,5 +1,6 @@
 import "codec"
 import "cv"
+import "host"
 import "json"
 import "psd_pipeline"
 
@@ -277,13 +278,13 @@ fn sample_img_bilinear(im : codec::Image, fx : Double, fy : Double) -> (Double, 
   let i01 = (y1 * w + x0) * 4
   let i11 = (y1 * w + x1) * 4
   let r = im.data[i00].to_int().to_double() * w00 + im.data[i10].to_int().to_double() * w10 +
-    im.data[i01].to_int().to_double() * w01 + im.data[i11].to_int().to_double() * w11
+  im.data[i01].to_int().to_double() * w01 + im.data[i11].to_int().to_double() * w11
   let g = im.data[i00 + 1].to_int().to_double() * w00 + im.data[i10 + 1].to_int().to_double() * w10 +
-    im.data[i01 + 1].to_int().to_double() * w01 + im.data[i11 + 1].to_int().to_double() * w11
+  im.data[i01 + 1].to_int().to_double() * w01 + im.data[i11 + 1].to_int().to_double() * w11
   let b = im.data[i00 + 2].to_int().to_double() * w00 + im.data[i10 + 2].to_int().to_double() * w10 +
-    im.data[i01 + 2].to_int().to_double() * w01 + im.data[i11 + 2].to_int().to_double() * w11
+  im.data[i01 + 2].to_int().to_double() * w01 + im.data[i11 + 2].to_int().to_double() * w11
   let a = im.data[i00 + 3].to_int().to_double() * w00 + im.data[i10 + 3].to_int().to_double() * w10 +
-    im.data[i01 + 3].to_int().to_double() * w01 + im.data[i11 + 3].to_int().to_double() * w11
+  im.data[i01 + 3].to_int().to_double() * w01 + im.data[i11 + 3].to_int().to_double() * w11
   (r, g, b, a)
 }
 
@@ -494,8 +495,8 @@ fn sanitize_pupil_layer(
         let dy = (y.to_double() - py_abs) / r_use
         let rn = (dx * dx + dy * dy).sqrt()
         let lum = 0.299 * iris_in.data[sp].to_int().to_double() +
-          0.587 * iris_in.data[sp + 1].to_int().to_double() +
-          0.114 * iris_in.data[sp + 2].to_int().to_double()
+        0.587 * iris_in.data[sp + 1].to_int().to_double() +
+        0.114 * iris_in.data[sp + 2].to_int().to_double()
         if rn <= 0.30 {
           core_luma = core_luma + lum
           core_n = core_n + 1
@@ -773,8 +774,8 @@ fn build_nb3_eye(
       let gsp = (gy * w + gx) * 4
       let ua = upper_lash_clean.data[gsp + 3].to_int()
       let ulum = 0.299 * upper_lash_clean.data[gsp].to_int().to_double() +
-        0.587 * upper_lash_clean.data[gsp + 1].to_int().to_double() +
-        0.114 * upper_lash_clean.data[gsp + 2].to_int().to_double()
+      0.587 * upper_lash_clean.data[gsp + 1].to_int().to_double() +
+      0.114 * upper_lash_clean.data[gsp + 2].to_int().to_double()
       if ua >= 24 && ulum < 134.0 {
         if !seen_lash {
           seen_lash = true
@@ -796,8 +797,8 @@ fn build_nb3_eye(
       let ua = upper_lash_clean.data[gsp + 3].to_int()
       if ua > 0 {
         let ulum = 0.299 * upper_lash_clean.data[gsp].to_int().to_double() +
-          0.587 * upper_lash_clean.data[gsp + 1].to_int().to_double() +
-          0.114 * upper_lash_clean.data[gsp + 2].to_int().to_double()
+        0.587 * upper_lash_clean.data[gsp + 1].to_int().to_double() +
+        0.114 * upper_lash_clean.data[gsp + 2].to_int().to_double()
         if (detach_y >= ry0 && gy <= detach_y) || (ulum > 134.0 && gy.to_double() < u_ext[csx] - 4.0) {
           upper_lash_clean.data[gsp] = b'\x00'
           upper_lash_clean.data[gsp + 1] = b'\x00'
@@ -879,8 +880,8 @@ fn build_nb3_eye(
           let sp = (yy * w + gx) * 4
           if front_occ.data[sp + 3].to_int() < 90 && cg.data[sp + 3].to_int() > 160 {
             let lum = 0.299 * cg.data[sp].to_int().to_double() +
-              0.587 * cg.data[sp + 1].to_int().to_double() +
-              0.114 * cg.data[sp + 2].to_int().to_double()
+            0.587 * cg.data[sp + 1].to_int().to_double() +
+            0.114 * cg.data[sp + 2].to_int().to_double()
             if lum < min_l { min_l = lum; best_y = yy.to_double() }
           }
           yy = yy + 1
@@ -958,7 +959,7 @@ fn build_nb3_eye(
           fx >= xa.to_double() - c_pad_x &&
           fx <= xb.to_double() + c_pad_x {
             let t_x = clamp_d((fx - (xa.to_double() - c_pad_x)) / 10.0, 0.0, 1.0) *
-              clamp_d(((xb.to_double() + c_pad_x) - fx) / 10.0, 0.0, 1.0)
+            clamp_d(((xb.to_double() + c_pad_x) - fx) / 10.0, 0.0, 1.0)
             let y_top = u_lid_ext[rx] - c_top_h
             if fy >= y_top && fy <= u_lid_ext[rx] + 3.0 {
               let t_top = clamp_d((fy - y_top) / 10.0, 0.0, 1.0)
@@ -1889,7 +1890,7 @@ pub fn build_k2d_nb3_inner(
 ) -> Result[(json::Json, Array[PendingPng]), String] {
   let w = doc.width
   let h = doc.height
-  let psd_dir = k2d_path_parent(psd_path)
+  let psd_dir = host::parent_or(psd_path, "")
   let (raw_layers, order, group_of, visible_of) = doc.extract_canvas_layers_with_meta()
   let (orig_raw, orig_src) = find_orig_portrait_nb3(world, root, psd_dir, char_name, orig_override, w, h, raw_layers, order, visible_of)
   let (piv_x, piv_y, rest_roll, up_deg) = compute_upright_transform_nb3(raw_layers)
@@ -2580,7 +2581,7 @@ pub fn build_k2d_nb3_inner(
   let model_dir = if out_dir.length() > 0 { out_dir } else { root + "/models_k2d/" + char_name }
   let parts_dir = model_dir + "/parts"
   if write_pngs {
-    let _ = proc_exec_capture(world, ["rm", "-rf", parts_dir])
+    if !host::remove_tree(world, parts_dir) { return Err("cannot clean " + parts_dir) }
     if !fs_mkdir_p(world, parts_dir) {
       return Err("mkdir failed: " + parts_dir)
     }
@@ -2676,8 +2677,8 @@ pub fn build_k2d_nb3_inner(
       let sp = q_bh * 4
       if back_core_src.data[sp + 3].to_int() > 210 {
         let lum = 0.299 * back_core_src.data[sp].to_int().to_double() +
-          0.587 * back_core_src.data[sp + 1].to_int().to_double() +
-          0.114 * back_core_src.data[sp + 2].to_int().to_double()
+        0.587 * back_core_src.data[sp + 1].to_int().to_double() +
+        0.114 * back_core_src.data[sp + 2].to_int().to_double()
         if lum < 95.0 {
           bh_sr = bh_sr + back_core_src.data[sp].to_int().to_double()
           bh_sg = bh_sg + back_core_src.data[sp + 1].to_int().to_double()
@@ -3178,11 +3179,11 @@ pub fn build_k2d_nb3_inner(
 
   let cname_l = ascii_lower(char_name)
   let is_male_char =
-    cname_l.contains("qinglan") ||
-    cname_l.contains("chenzhou") ||
-    cname_l.contains("otome_") ||
-    cname_l.contains("_male") ||
-    cname_l.contains("_boy")
+  cname_l.contains("qinglan") ||
+  cname_l.contains("chenzhou") ||
+  cname_l.contains("otome_") ||
+  cname_l.contains("_male") ||
+  cname_l.contains("_boy")
   let (bust_cups_val, has_bust_cups) = match (raw_layers.get("cup_R"), raw_layers.get("cup_L")) {
     (Some(cr_im), Some(cl_im)) => {
       let mr = cv::Mask::from_alpha_gt(cr_im, 40)
@@ -3703,8 +3704,8 @@ pub fn build_k2d_nb3_inner(
             if ex >= 0 && ex < w && ey >= 0 && ey < h {
               let esp = (ey * w + ex) * 4
               let elum = 0.299 * face_clean.data[esp].to_int().to_double() +
-                0.587 * face_clean.data[esp + 1].to_int().to_double() +
-                0.114 * face_clean.data[esp + 2].to_int().to_double()
+              0.587 * face_clean.data[esp + 1].to_int().to_double() +
+              0.114 * face_clean.data[esp + 2].to_int().to_double()
               let ssp = if elum > 234.0 { nsp } else { esp }
               face_clean.data[sp] = face_clean.data[ssp]
               face_clean.data[sp + 1] = face_clean.data[ssp + 1]

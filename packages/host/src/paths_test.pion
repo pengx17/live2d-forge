@@ -1,0 +1,22 @@
+test "parent and stem respect roots and dotted directories" {
+  debug_assert(parent("/a.png") == "/", "root")
+  debug_assert(parent("a.png") == ".", "relative")
+  debug_assert(stem("dir.ext/.hidden") == ".hidden", "dotfile")
+  debug_assert(strip_ext("dir.ext/a.b.png") == "dir.ext/a.b", "extension")
+  if windows() {
+    debug_assert(rooted("C:\\work\\a") && rooted("d:/a"), "drive")
+    debug_assert(rooted("\\\\server\\share\\a"), "UNC")
+    debug_assert(!rooted("C:relative"), "drive-relative")
+    debug_assert(parent("C:\\a.png") == "C:\\", "drive root")
+    debug_assert(stem("C:\\目录 1/dir.ext\\a.b.png") == "a.b", "mixed separators")
+  } else {
+    debug_assert(stem("a\\b.png") == "a\\b", "literal Unix backslash")
+  }
+}
+
+test "temporary roots prefer the platform convention and ignore empty values" {
+  debug_assert(choose_temp("A", "B", "C", true) == "A", "TEMP")
+  debug_assert(choose_temp("", "B", "C", true) == "B", "TMP")
+  debug_assert(choose_temp("A", "B", "C", false) == "C", "TMPDIR")
+  debug_assert(choose_temp("", "", "", true) == ".", "Windows fallback")
+}

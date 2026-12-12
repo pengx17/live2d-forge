@@ -1,0 +1,10 @@
+extern "C" fn mkdir_posix(path : Ptr, mode : Int) -> Int = "mkdir"
+extern "C" fn rmdir_posix(path : Ptr) -> Int = "rmdir"
+
+fn directory_op(path : String, create : Bool) -> Bool {
+  if create { mkdir_posix(path.as_cstr(), 448) == 0 } else { rmdir_posix(path.as_cstr()) == 0 }
+}
+
+fn windows() -> Bool {
+  false
+}

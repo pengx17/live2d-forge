@@ -3,6 +3,7 @@ name = "qa"
 version = "0.1.0"
 
 [dependencies]
+host = { path = "../host" }
 codec = { path = "../codec" }
 cv = { path = "../cv" }
 json = { workspace = true }

@@ -1,5 +1,6 @@
 import "codec"
 import "crypto"
+import "host"
 import "json"
 import "k2d"
 import "psd_pipeline"
@@ -184,7 +185,7 @@ fn cmd_decompose(world : World, args : Array[String]) -> Int {
     return 1
   }
   if manifest_p.length() > 0 && char_id.length() > 0 {
-    let root = run_parent_dir(manifest_p)
+    let root = host::parent(manifest_p)
     let chars = match load_manifest_chars(world, manifest_p, [char_id]) {
       Ok(v) => v
       Err(e) => { io_eprintln(world, e); return 1 }
@@ -338,7 +339,7 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
   let mut bust_phys = true
   let mut manifest_p = ""
   let mut root = "."
-  let mut audit_dir = "/tmp/live2d_forge_audit"
+  let mut audit_dir = host::temp_root(world) + "/live2d_forge_audit"
   let mut out_json = ""
   let mut self_test = false
   let mut vlm_mode = "off"
@@ -393,7 +394,7 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
     }
   }
   if self_test {
-    let st_root = if manifest_p.length() > 0 { run_parent_dir(manifest_p) } else { root }
+    let st_root = if manifest_p.length() > 0 { host::parent(manifest_p) } else { root }
     return qa::run_mutation_self_test(world, st_root)
   }
   let prov = if vlm_mode == "off" { "auto" } else { vlm_mode }
@@ -407,7 +408,7 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
     return emit_vlm_result(world, qa::audit_localized_overlay(world, char_id, vlm_overlay, rubric_p, misses_p, prov, effort), out_json)
   }
   if manifest_p.length() > 0 {
-    let mroot = run_parent_dir(manifest_p)
+    let mroot = host::parent(manifest_p)
     let target_chars = if chars.length() > 0 {
       chars
     } else {

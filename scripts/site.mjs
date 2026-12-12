@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 
 const MIME = {
@@ -177,7 +178,7 @@ function cmdStatus(root, filter) {
 
 function runChildAsync(cmd, argv) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, argv, { stdio: "inherit" });
+    const child = spawn(cmd, argv, { stdio: "inherit", windowsHide: true });
     child.on("error", reject);
     child.on("close", (code) => resolve(code ?? 1));
   });
@@ -246,9 +247,9 @@ async function smokeCheckLive(root, baseUrl) {
 
 async function cmdReleaseGate(root, chars, opts) {
   const targets = chars.length ? chars : ["r1999_malachite_nb3"];
-  const outDir = opts.outDir || `/tmp/release_gate_${targets[0]}`;
+  const outDir = opts.outDir || path.join(os.tmpdir(), `release_gate_${targets[0]}`);
   const vlmProv = opts.vlm || "codex";
-  const cliBin = path.resolve(root, "live2d-forge");
+  const cliBin = path.resolve(root, process.platform === "win32" ? "live2d-forge.exe" : "live2d-forge");
   fs.mkdirSync(outDir, { recursive: true });
   const failedStages = [];
 
@@ -343,7 +344,11 @@ async function cmdDeploy(root, project, branch, dryRun) {
     console.log(`[site-deploy] dry-run OK: ${pagesDir} validated for ${project} (${branch})`);
     return 0;
   }
-  const r = spawnSync("npx", ["-y", "wrangler", "pages", "deploy", pagesDir, "--project-name", project, "--branch", branch, "--commit-dirty=true"], { stdio: "inherit" });
+  const args = ["-y", "wrangler", "pages", "deploy", pagesDir, "--project-name", project, "--branch", branch, "--commit-dirty=true"];
+  const npx = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npx-cli.js");
+  const useNode = process.platform === "win32" && fs.existsSync(npx);
+  const r = spawnSync(useNode ? process.execPath : "npx", useNode ? [npx, ...args] : args, { stdio: "inherit", windowsHide: true });
+  if (r.error) throw r.error;
   if ((r.status ?? 1) !== 0) return r.status ?? 1;
   const liveBase = branch === "main" ? `https://${project}.pages.dev` : `https://${branch}.${project}.pages.dev`;
   return await smokeCheckLive(root, liveBase);

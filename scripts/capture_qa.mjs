@@ -1,42 +1,15 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from "node:child_process";
+import { launchChromium } from "./chromium.mjs";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-
-function findChromium() {
-  const roots = [
-    path.join(os.homedir(), "Library/Caches/ms-playwright"),
-    path.join(os.homedir(), ".cache/ms-playwright"),
-  ];
-  const hits = [];
-  for (const r of roots) {
-    if (!fs.existsSync(r)) continue;
-    for (const d of fs.readdirSync(r)) {
-      if (!d.startsWith("chromium_headless_shell-")) continue;
-      const p1 = path.join(r, d);
-      for (const sub of fs.readdirSync(p1)) {
-        const bin = path.join(p1, sub, "chrome-headless-shell");
-        if (fs.existsSync(bin)) hits.push(bin);
-      }
-    }
-  }
-  if (hits.length) return hits.sort().at(-1);
-  for (const cand of [
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-    "/usr/bin/google-chrome",
-  ]) {
-    if (fs.existsSync(cand)) return cand;
-  }
-  throw new Error("No Chromium or chrome-headless-shell binary found");
-}
 
 class CdpSession {
   constructor(ws) {
     this.ws = ws;
     this.id = 0;
+    this.errors = [];
     this.pending = new Map();
     ws.addEventListener("message", (ev) => {
       const msg = JSON.parse(String(ev.data));
@@ -45,8 +18,10 @@ class CdpSession {
         this.pending.delete(msg.id);
         if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
         else resolve(msg.result);
-      } else if (this.onEvent) {
-        this.onEvent(msg);
+      } else if (msg.method === "Runtime.exceptionThrown") {
+        this.errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+      } else if (msg.method === "Runtime.consoleAPICalled" && msg.params.type === "error") {
+        this.errors.push(msg.params.args.map((a) => a.value ?? a.description).join(" "));
       }
     });
   }
@@ -91,46 +66,8 @@ class CdpSession {
 }
 
 async function launchCdp(width, height, dpr) {
-  const bin = findChromium();
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "l2d-cdp-"));
-  const isShell = path.basename(bin).includes("headless-shell");
-  const args = [
-    ...(isShell ? [] : ["--headless=new"]),
-    "--remote-debugging-port=0",
-    `--user-data-dir=${userDataDir}`,
-    "--no-sandbox",
-    "--disable-gpu-sandbox",
-    "--enable-unsafe-webgpu",
-    "--use-angle=metal",
-    `--window-size=${width},${height}`,
-    "about:blank",
-  ];
-  const proc = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
-  let stderr = "";
-  const wsUrl = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Chromium start timeout: ${stderr}`)), 15000);
-    proc.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-      const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (m) {
-        clearTimeout(timer);
-        resolve(m[1]);
-      }
-    });
-    proc.on("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Chromium exited (${code}): ${stderr}`));
-    });
-  });
-
-  const port = new URL(wsUrl).port;
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  const pageTarget = targets.find((t) => t.type === "page") || targets[0];
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener("open", resolve, { once: true });
-    ws.addEventListener("error", reject, { once: true });
-  });
+  const browser = await launchChromium(width, height);
+  const { ws } = browser;
   const cdp = new CdpSession(ws);
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
@@ -142,10 +79,9 @@ async function launchCdp(width, height, dpr) {
   });
   return {
     cdp,
-    close: () => {
+    close: async () => {
       cdp.close();
-      try { proc.kill("SIGTERM"); } catch {}
-      try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+      await browser.close();
     },
   };
 }
@@ -412,7 +348,7 @@ async function runPhysics(baseUrl, chars, outJson) {
       if (charErrs.length) errors.push(`${cid}: ${charErrs.join("; ")}`);
     }
   } finally {
-    close();
+    await close();
   }
   if (outJson) {
     fs.mkdirSync(path.dirname(outJson), { recursive: true });
@@ -456,7 +392,7 @@ async function runCapture(baseUrl, chars, outDir) {
       console.log(`[capture-qa] Saved WebGPU QA shots -> ${outDir}/${cid}_*.png`);
     }
   } finally {
-    close();
+    await close();
   }
   return 0;
 }
@@ -604,11 +540,13 @@ async function runEnAudit(baseUrl, outDir) {
     }
     console.log(`[en-audit] standalone stage: ${stageAudit.leaks.length === 0 ? "PASS (0 leaks)" : "FAIL (" + stageAudit.leaks.length + " leaks)"}`);
     for (const l of stageAudit.leaks) errors.push(`stage: ${l}`);
+    console.log(`[en-audit] runtime errors=${cdp.errors.length}`);
+    errors.push(...cdp.errors);
   } finally {
-    close();
+    await close();
   }
   if (errors.length) {
-    for (const e of errors) console.error("  EN LEAK:", e);
+    for (const e of errors) console.error("  EN AUDIT:", e);
     return 1;
   }
   return 0;
@@ -618,14 +556,7 @@ async function runK2dLive(baseUrl, chars, outJson) {
   const { cdp, close } = await launchCdp(1440, 900, 1);
   const report = {};
   const errors = [];
-  const runtimeErrs = [];
-  cdp.onEvent = (msg) => {
-    if (msg.method === "Runtime.exceptionThrown") {
-      runtimeErrs.push(msg.params?.exceptionDetails?.text || "exception");
-    } else if (msg.method === "Runtime.consoleAPICalled" && msg.params?.type === "error") {
-      runtimeErrs.push((msg.params.args || []).map((a) => a.value || a.description).join(" "));
-    }
-  };
+  const runtimeErrs = cdp.errors;
   try {
     for (const cid of chars) {
       runtimeErrs.length = 0;
@@ -634,6 +565,7 @@ async function runK2dLive(baseUrl, chars, outJson) {
       await cdp.waitFor(`window.__loadedCharId === ${JSON.stringify(cid)} && Boolean(window.__k2d)`, 25000);
       await new Promise((r) => setTimeout(r, 800));
 
+      const gpu = await cdp.evalJs(`[window.__p2l.adapterInfo.vendor, window.__p2l.adapterInfo.architecture].filter(Boolean).join(" ")`);
       const restTel = await cdp.evalJs(`window.__k2d.getTelemetry()`);
       if (restTel.armSandwich && restTel.armSandwich.length) {
         charErrs.push(`Law8 arm z-order sandwich: ${JSON.stringify(restTel.armSandwich)}`);
@@ -686,7 +618,6 @@ async function runK2dLive(baseUrl, chars, outJson) {
         await cdp.evalJs(`window.__relight && window.__relight.setMood(${JSON.stringify(m)})`);
         await new Promise((r) => setTimeout(r, 250));
       }
-      if (runtimeErrs.length) charErrs.push(`Law10 runtime errors: ${runtimeErrs.slice(0, 3).join(" | ")}`);
 
       const uiLayout = {};
       for (const [w, h] of [[1440, 900], [900, 1100], [720, 960]]) {
@@ -763,6 +694,7 @@ async function runK2dLive(baseUrl, chars, outJson) {
       await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await new Promise((r) => setTimeout(r, 120));
 
+      if (runtimeErrs.length) charErrs.push(`Law10 runtime errors: ${runtimeErrs.slice(0, 3).join(" | ")}`);
       report[cid] = {
         ok: charErrs.length === 0,
         law8_max_inward_rad: [+maxInward1.toFixed(4), +maxInward2.toFixed(4)],
@@ -776,11 +708,11 @@ async function runK2dLive(baseUrl, chars, outJson) {
         law15_hair_stratum: restTel.hairStratumViolations || [],
         errors: charErrs,
       };
-      console.log(`[k2d-live] ${cid}: ${charErrs.length === 0 ? "PASS (Laws 8-15)" : "FAIL (" + charErrs.join("; ") + ")"}`);
+      console.log(`[k2d-live] ${cid} (WebGPU ${gpu || "unknown"}, runtime errors=${runtimeErrs.length}): ${charErrs.length === 0 ? "PASS (Laws 8-15)" : "FAIL (" + charErrs.join("; ") + ")"}`);
       if (charErrs.length) errors.push(`${cid}: ${charErrs.join("; ")}`);
     }
   } finally {
-    close();
+    await close();
   }
   if (outJson) {
     fs.mkdirSync(path.dirname(outJson), { recursive: true });
@@ -790,7 +722,8 @@ async function runK2dLive(baseUrl, chars, outJson) {
 }
 
 function runFfmpeg(args) {
-  const r = spawnSync("ffmpeg", ["-y", ...args], { encoding: "utf8" });
+  const r = spawnSync("ffmpeg", ["-y", ...args], { encoding: "utf8", windowsHide: true });
+  if (r.error) throw r.error;
   if (r.status !== 0) {
     throw new Error(`ffmpeg failed: ${(r.stderr || "").slice(-400)}`);
   }
@@ -980,7 +913,7 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
       console.log(`[release-sheet] ${cid}: saved 5 audit sheets -> ${outDir}/${cid}_{orig_vs_rest,dynamic_stress,mouth_blink,micro_face,hair_stress}.png`);
     }
   } finally {
-    close();
+    await close();
   }
   return 0;
 }
@@ -989,7 +922,7 @@ async function main() {
   const args = process.argv.slice(2);
   const mode = args[0];
   let url = "http://127.0.0.1:8798";
-  let outDir = "/tmp/qa_overlay";
+  let outDir = path.join(os.tmpdir(), "qa_overlay");
   let outJson = "";
   let origPath = "";
   const chars = [];

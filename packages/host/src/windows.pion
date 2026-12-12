@@ -1,0 +1,16 @@
+extern "C" fn utf16(cp : Int, flags : Int, src : Ptr, n : Int, dst : Ptr, cap : Int) -> Int = "MultiByteToWideChar"
+extern "C" fn mkdir_w(path : Ptr) -> Int = "_wmkdir"
+extern "C" fn rmdir_w(path : Ptr) -> Int = "_wrmdir"
+
+fn directory_op(path : String, create : Bool) -> Bool {
+  let cap = path.length() + 1
+  let buf = ptr_alloc(cap.to_int64() * 2L)
+  let n = utf16(65001, 8, path.as_cstr(), -1, buf, cap)
+  let ok = n > 0 && (if create { mkdir_w(buf) } else { rmdir_w(buf) }) == 0
+  ptr_free(buf)
+  ok
+}
+
+fn windows() -> Bool {
+  true
+}

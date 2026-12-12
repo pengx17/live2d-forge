@@ -1,5 +1,6 @@
 import "codec"
 import "cv"
+import "host"
 import "json"
 
 pub struct CharCfg {
@@ -13,7 +14,7 @@ pub struct CharCfg {
 
 pub fn qa_resolve_path(world : World, root : String, p : String) -> String {
   if p.length() == 0 { return "" }
-  if p.starts_with("/") || root.length() == 0 || root == "." || fs_exists(world, p) {
+  if host::rooted(p) || root.length() == 0 || root == "." || fs_exists(world, p) {
     p
   } else {
     root + "/" + p

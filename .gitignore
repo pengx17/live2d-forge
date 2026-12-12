@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 target/
 live2d-forge
+live2d-forge.exe
 .wrangler/
 build/
 psd/

@@ -1,5 +1,6 @@
 import "codec"
 import "crypto"
+import "host"
 import "json"
 import "webp"
 
@@ -68,87 +69,6 @@ pub fn parse_k2d_header(data : Bytes) -> Result[(json::Json, Int), String] {
   Ok((doc, 8 + jlen))
 }
 
-fn encode_layer_webp(
-  world : World,
-  png_path : String,
-  lossless : Bool,
-  quality : Int,
-) -> Result[Bytes, String] {
-  if !lossless && quality < 100 {
-    // Use `cwebp` for compact lossy WebP (matching Pillow quality=94 method=4 exact=True)
-    // and fall back transparently to pure-Pion VP8L lossless if cwebp is absent.
-    let res = proc_exec_capture_bytes(
-      world,
-      [
-        "cwebp",
-        "-quiet",
-        "-exact",
-        "-m",
-        "4",
-        "-q",
-        quality.to_string(),
-        png_path,
-        "-o",
-        "-",
-      ],
-    )
-    match res {
-      Ok(raw) => {
-        if raw.length() >= 12 && raw[0] == b'R' && raw[1] == b'I' && raw[8] == b'W' {
-          return Ok(raw)
-        }
-      }
-      Err(_) => ()
-    }
-  }
-  let img = match codec::read_image(world, png_path) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  match webp::encode_lossless_rgba_with_options(
-    img.to_bytes(),
-    img.width,
-    img.height,
-    webp::EncodeOptions::exact(),
-  ) {
-    Ok(v) => Ok(v)
-    Err(e) => Err("pure-Pion WebP encode failed: " + e.to_string())
-  }
-}
-
-fn batch_cwebp_lossy(
-  world : World,
-  parts_dir : String,
-  rel_names : Array[String],
-  quality : Int,
-) -> Option[String] {
-  if rel_names.length() == 0 {
-    return None
-  }
-  let tmp_dir = parts_dir + "/.webp_tmp"
-  let _ = fs_mkdir_p(world, tmp_dir)
-  // Run up to 8 cwebp encoders in parallel in a single shell invocation.
-  let args_sb = StringBuilder::with_capacity(rel_names.length() * 24)
-  let mut i = 0
-  while i < rel_names.length() {
-    if i > 0 { args_sb.write_byte(b'\n') }
-    args_sb.write_string(rel_names[i])
-    i = i + 1
-  }
-  let list_path = tmp_dir + "/list.txt"
-  match fs_write(world, list_path, args_sb.to_string() + "\n") {
-    Ok(_) => ()
-    Err(_) => return None
-  }
-  let cmd = "command -v cwebp >/dev/null 2>&1 || exit 127; " +
-  "xargs -P 12 -I{} cwebp -quiet -exact -m 0 -q " + quality.to_string() +
-  " \"" + parts_dir + "/{}\" -o \"" + tmp_dir + "/{}.webp\" < \"" + list_path + "\""
-  match proc_exec_capture(world, ["sh", "-c", cmd]) {
-    Ok(_) => Some(tmp_dir)
-    Err(_) => None
-  }
-}
-
 pub fn pack_char(
   world : World,
   root : String,
@@ -166,142 +86,7 @@ pub fn pack_char(
     Ok(v) => v
     Err(e) => return Err("parse " + man_path + " failed: " + e.message)
   }
-  let layers = match model.get_array("layers") {
-    Some(v) => v
-    None => return Err("missing layers array in " + man_path)
-  }
-  let parts_dir = src_dir + "/parts"
-
-  // Batch-encode all lossy layers concurrently via cwebp when available.
-  let lossy_rels : Array[String] = []
-  if !force_lossless && quality < 100 {
-    let mut k = 0
-    while k < layers.length() {
-      let lyr = layers[k]
-      let lpath = lyr.get_str("path").unwrap_or("")
-      if lpath != "頭/顔/口P2L" {
-        match lyr.get_str("src") {
-          Some(s) => lossy_rels.push(s)
-          None => ()
-        }
-      }
-      k = k + 1
-    }
-  }
-  let batch_dir = batch_cwebp_lossy(world, parts_dir, lossy_rels, quality)
-
-  let chunks : Array[Bytes] = []
-  let layers_out : Array[json::Json] = []
-  let mut offset = 0
-  let mut i = 0
-  while i < layers.length() {
-    let lyr = layers[i]
-    let src_rel = match lyr.get_str("src") {
-      Some(s) => s
-      None => return Err("layer " + i.to_string() + " missing src")
-    }
-    let lpath = match lyr.get_str("path") {
-      Some(s) => s
-      None => ""
-    }
-    let is_lossless = force_lossless || lpath == "頭/顔/口P2L"
-    let raw = match (is_lossless, batch_dir) {
-      (false, Some(tdir)) => {
-        let wp = tdir + "/" + src_rel + ".webp"
-        match fs_read_bytes(world, wp) {
-          Ok(b) => {
-            if b.length() >= 12 && b[0] == b'R' && b[1] == b'I' && b[8] == b'W' {
-              b
-            } else {
-              match encode_layer_webp(world, parts_dir + "/" + src_rel, is_lossless, quality) {
-                Ok(v) => v
-                Err(e) => return Err("layer " + src_rel + ": " + e)
-              }
-            }
-          }
-          Err(_) => {
-            match encode_layer_webp(world, parts_dir + "/" + src_rel, is_lossless, quality) {
-              Ok(v) => v
-              Err(e) => return Err("layer " + src_rel + ": " + e)
-            }
-          }
-        }
-      }
-      _ => {
-        match encode_layer_webp(world, parts_dir + "/" + src_rel, is_lossless, quality) {
-          Ok(v) => v
-          Err(e) => return Err("layer " + src_rel + ": " + e)
-        }
-      }
-    }
-    let stripped = match lyr.without_keys(["src"]) {
-      Ok(v) => v
-      Err(e) => return Err(e.message)
-    }
-    let e1 = match stripped.set_field("off", json::Json::int(offset.to_int64())) {
-      Ok(v) => v
-      Err(e) => return Err(e.message)
-    }
-    let e2 = match e1.set_field("len", json::Json::int(raw.length().to_int64())) {
-      Ok(v) => v
-      Err(e) => return Err(e.message)
-    }
-    let e3 = match e2.set_field("mime", json::Json::str("image/webp")) {
-      Ok(v) => v
-      Err(e) => return Err(e.message)
-    }
-    layers_out.push(e3)
-    chunks.push(raw)
-    offset = offset + raw.length()
-    i = i + 1
-  }
-  match batch_dir {
-    Some(tdir) => { let _ = proc_exec_capture(world, ["rm", "-rf", tdir]) }
-    None => ()
-  }
-
-  let model_out = match model.set_field("layers", json::Json::arr(layers_out)) {
-    Ok(v) => v
-    Err(e) => return Err(e.message)
-  }
-  let payload = match build_k2d_bytes(model_out, chunks) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let out_path = root + "/stage/" + char_name + ".k2d"
-  match fs_write_bytes(world, out_path, payload) {
-    Ok(_) => ()
-    Err(e) => return Err("write " + out_path + " failed: " + e)
-  }
-  let h10 = crypto::sha256_hex(payload).slice(0, 10)
-  Ok((h10, payload.length(), layers_out.length()))
-}
-
-fn write_pam_rgba(world : World, path : String, img : codec::Image) -> Bool {
-  let hdr = "P7\nWIDTH " + img.width.to_string() + "\nHEIGHT " + img.height.to_string() +
-  "\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
-  let hlen = hdr.length()
-  let d = img.data
-  let dlen = d.length()
-  let out = Bytes::new(hlen + dlen)
-  out.copy_from_string(0, hdr, 0, hlen)
-  if dlen > 0 {
-    out.copy_from_fixed_array(hlen, d, 0, dlen)
-  }
-  match fs_write_bytes(world, path, out) {
-    Ok(_) => true
-    Err(_) => false
-  }
-}
-
-fn pack_parent_dir(path : String) -> String {
-  let mut last = -1
-  let mut i = 0
-  while i < path.length() {
-    if path.code_unit_at(i) == 47 { last = i }
-    i = i + 1
-  }
-  if last <= 0 { "." } else { path.slice(0, last) }
+  pack_layers(world, model, Map::new(), src_dir + "/parts", root + "/stage/" + char_name + ".k2d", quality, force_lossless)
 }
 
 pub fn pack_to_k2d_file(
@@ -313,97 +98,115 @@ pub fn pack_to_k2d_file(
   quality : Int,
   force_lossless : Bool,
 ) -> Result[(String, Int, Int), String] {
-  let layers = match model.get_array("layers") {
-    Some(v) => v
-    None => return Err("missing layers array in model")
-  }
   let img_map : Map[String, codec::Image] = Map::new()
   let mut pi = 0
   while pi < pending.length() {
     img_map.set(pending[pi].src_name, pending[pi].img)
     pi = pi + 1
   }
-  let tmp_dir = "/tmp/l2d_pack_" + char_name + "_" + layers.length().to_string()
-  let use_cwebp = !force_lossless && quality < 100
-  let mut batch_ok = false
-  if use_cwebp {
-    let _ = fs_mkdir_p(world, tmp_dir)
-    let args_sb = StringBuilder::with_capacity(layers.length() * 24)
-    let mut k = 0
-    let mut n_lossy = 0
-    while k < layers.length() {
-      let lyr = layers[k]
-      let lpath = lyr.get_str("path").unwrap_or("")
-      if lpath != "頭/顔/口P2L" {
-        match lyr.get_str("src") {
-          Some(s) => match img_map.get(s) {
-            Some(im) => {
-              if write_pam_rgba(world, tmp_dir + "/" + s + ".pam", im) {
-                if n_lossy > 0 { args_sb.write_byte(b'\n') }
-                args_sb.write_string(s)
-                n_lossy = n_lossy + 1
-              }
-            }
-            None => ()
+  pack_layers(world, model, img_map, "", out_path, quality, force_lossless)
+}
+
+let WEBP_BATCH_SIZE : Int = 12
+
+fn encode_batch(
+  world : World,
+  layers : Array[json::Json],
+  imgs : Map[String, codec::Image],
+  parts_dir : String,
+  quality : Int,
+  start : Int,
+) -> Map[Int, ImmBytes] {
+  let results : Channel[(Int, ImmBytes)] = Channel::new(WEBP_BATCH_SIZE)
+  scope(world, fn(s : Scope) -> Unit {
+    let mut k = start
+    while k < layers.length() && k < start + WEBP_BATCH_SIZE {
+      let idx = k
+      let layer = layers[idx]
+      let name = layer.get_str("src").unwrap_or("")
+      if name.length() > 0 && layer.get_str("path").unwrap_or("") != "頭/顔/口P2L" {
+        let input = if parts_dir.length() > 0 {
+          fs_read_bytes(world, parts_dir + "/" + name).unwrap_or(Bytes::new(0))
+        } else {
+          match imgs.get(name) {
+            // Windows cwebp uses WIC, which accepts PNG but rejects PAM.
+            Some(im) => codec::encode_png_fast(im).unwrap_or(Bytes::new(0))
+            None => Bytes::new(0)
           }
-          None => ()
+        }
+        if input.length() > 0 {
+          let data = input.to_imm()
+          spawn(s, fn() -> Unit {
+            let argv = ["cwebp", "-quiet", "-exact", "-m", "0", "-q", quality.to_string(), "-o", "-", "--", "-"]
+            match host::pipe(world, argv, data.to_bytes()) {
+              Ok(b) => if b.length() >= 12 && b.slice(0, 4).to_string() == "RIFF" && b.slice(8, 12).to_string() == "WEBP" {
+                let _ = results.send((idx, b.to_imm()))
+              }
+              Err(_) => ()
+            }
+          })
         }
       }
       k = k + 1
     }
-    if n_lossy > 0 {
-      let list_path = tmp_dir + "/list.txt"
-      match fs_write(world, list_path, args_sb.to_string() + "\n") {
-        Ok(_) => {
-          let cmd = "command -v cwebp >/dev/null 2>&1 || exit 127; " +
-          "xargs -P 12 -I{} cwebp -quiet -exact -m 0 -q " + quality.to_string() +
-          " \"" + tmp_dir + "/{}.pam\" -o \"" + tmp_dir + "/{}.webp\" < \"" + list_path + "\""
-          match proc_exec_capture(world, ["sh", "-c", cmd]) {
-            Ok(_) => batch_ok = true
-            Err(_) => ()
-          }
-        }
-        Err(_) => ()
-      }
+  })
+  results.close()
+  let encoded : Map[Int, ImmBytes] = Map::new()
+  while true {
+    match results.recv() {
+      Some((idx, b)) => encoded.set(idx, b)
+      None => break
     }
   }
+  encoded
+}
 
+fn pack_layers(
+  world : World,
+  model : json::Json,
+  imgs : Map[String, codec::Image],
+  parts_dir : String,
+  out_path : String,
+  quality : Int,
+  force_lossless : Bool,
+) -> Result[(String, Int, Int), String] {
+  let layers = match model.get_array("layers") {
+    Some(v) => v
+    None => return Err("missing layers array in model")
+  }
+  let use_cwebp = !force_lossless && quality < 100 && host::has_tool(world, "cwebp", "-version")
+  let mut encoded : Map[Int, ImmBytes] = Map::new()
   let chunks : Array[Bytes] = []
   let layers_out : Array[json::Json] = []
   let mut offset = 0
   let mut i = 0
   while i < layers.length() {
+    if use_cwebp && i % WEBP_BATCH_SIZE == 0 {
+      encoded = encode_batch(world, layers, imgs, parts_dir, quality, i)
+    }
     let lyr = layers[i]
     let src_rel = match lyr.get_str("src") {
       Some(s) => s
       None => return Err("layer " + i.to_string() + " missing src")
     }
-    let lpath = lyr.get_str("path").unwrap_or("")
-    let is_lossless = force_lossless || lpath == "頭/顔/口P2L"
-    let raw = if !is_lossless && batch_ok {
-      match fs_read_bytes(world, tmp_dir + "/" + src_rel + ".webp") {
-        Ok(b) => if b.length() >= 12 && b[0] == b'R' && b[1] == b'I' && b[8] == b'W' {
-          b
+    let raw = match encoded.get(i) {
+      Some(b) => b.to_bytes()
+      None => {
+        let im = if parts_dir.length() > 0 {
+          match codec::read_image(world, parts_dir + "/" + src_rel) {
+            Ok(img) => img
+            Err(e) => return Err("layer " + src_rel + ": " + e)
+          }
         } else {
-          let im = match img_map.get(src_rel) { Some(v) => v; None => return Err("missing layer image " + src_rel) }
-          match webp::encode_lossless_rgba_with_options(im.to_bytes(), im.width, im.height, webp::EncodeOptions::exact()) {
-            Ok(v) => v
-            Err(e) => return Err("pure-Pion WebP encode failed: " + e.to_string())
+          match imgs.get(src_rel) {
+            Some(img) => img
+            None => return Err("missing layer image " + src_rel)
           }
         }
-        Err(_) => {
-          let im = match img_map.get(src_rel) { Some(v) => v; None => return Err("missing layer image " + src_rel) }
-          match webp::encode_lossless_rgba_with_options(im.to_bytes(), im.width, im.height, webp::EncodeOptions::exact()) {
-            Ok(v) => v
-            Err(e) => return Err("pure-Pion WebP encode failed: " + e.to_string())
-          }
+        match webp::encode_lossless_rgba_with_options(im.to_bytes(), im.width, im.height, webp::EncodeOptions::exact()) {
+          Ok(b) => b
+          Err(e) => return Err("pure-Pion WebP encode failed: " + e.to_string())
         }
-      }
-    } else {
-      let im = match img_map.get(src_rel) { Some(v) => v; None => return Err("missing layer image " + src_rel) }
-      match webp::encode_lossless_rgba_with_options(im.to_bytes(), im.width, im.height, webp::EncodeOptions::exact()) {
-        Ok(v) => v
-        Err(e) => return Err("pure-Pion WebP encode failed: " + e.to_string())
       }
     }
     let stripped = match lyr.without_keys(["src"]) {
@@ -427,10 +230,6 @@ pub fn pack_to_k2d_file(
     offset = offset + raw.length()
     i = i + 1
   }
-  if use_cwebp {
-    let _ = proc_exec_capture(world, ["rm", "-rf", tmp_dir])
-  }
-
   let model_out = match model.set_field("layers", json::Json::arr(layers_out)) {
     Ok(v) => v
     Err(e) => return Err(e.message)
@@ -439,7 +238,7 @@ pub fn pack_to_k2d_file(
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  let pdir = pack_parent_dir(out_path)
+  let pdir = host::parent(out_path)
   if pdir != "." {
     let _ = fs_mkdir_p(world, pdir)
   }

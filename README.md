@@ -36,7 +36,7 @@ flowchart TD
 
 ### Prebuilt Binaries (Recommended — No Toolchain Required)
 
-Download the standalone native `live2d-forge` binary (~2.2 MB, zero Python/Java dependencies) from **[GitHub Releases](https://github.com/pengx17/live2d-forge/releases)** (`darwin-arm64`, `linux-x86_64`, `linux-arm64`):
+Check **[GitHub Releases](https://github.com/pengx17/live2d-forge/releases)** for the standalone binary for your platform. The release workflow builds `darwin-arm64`, `linux-x86_64`, `linux-arm64` and `windows-x86_64` archives. For tags predating Windows support, follow the source build below.
 
 ```bash
 # Example: macOS Apple Silicon (replace v0.1.0 / target as needed)
@@ -51,13 +51,39 @@ curl -fsSL https://github.com/pengx17/live2d-forge/releases/latest/download/live
 - Optional: **Node.js 22+** for showcase site ops (`scripts/site.mjs`), headless WebGPU QA (`scripts/capture_qa.mjs`), and auxiliary tools (`tools/`)
 
 ```bash
-# Run unit tests (15 pure-Pion codec/CV/k2d tests)
 pionc test
-
-# Build the standalone native CLI binary (~2.2 MB)
 pionc build --release -o ./live2d-forge
 ./live2d-forge --help
 ```
+
+### Windows 11 x64 (PowerShell)
+
+Install Git for Windows and add a 64-bit MinGW-w64 toolchain to `PATH` (tested with LLVM-MinGW UCRT, Clang 20.1.5). To bootstrap the pinned compiler, also provide Python 3 as `python3` or `python` for upstream build timings. Run from the repository root.
+
+```powershell
+& "$env:ProgramFiles\Git\bin\bash.exe" scripts/bootstrap-windows.sh
+$env:Path = "$HOME\.cache\pion-toolchain\bin;$env:Path"
+pionc doctor --json
+pionc test
+pionc build --release -o live2d-forge.exe
+.\live2d-forge.exe --help
+.\live2d-forge.exe probe .\portrait.png
+.\live2d-forge.exe prep .\portrait.png -o .\clean.png --vlm off
+.\live2d-forge.exe build .\avatar.psd -o .\avatar.k2d --orig .\clean.png
+```
+
+Only the compiler bootstrap uses Git Bash. With LLVM strip, the pinned Pion build can expand COFF `.bss` in the runtime archive. The helper skips the upstream size check for that tool while keeping the compiler self-rebuild check (see [Pion #684](https://github.com/AFK-surf/pion/pull/684)). Forge runs directly from PowerShell or cmd. Online backends use Windows `curl.exe` or a provider CLI such as `codex.exe` on `PATH`.
+
+For a local stage, use Node.js 22+ and Chrome or Edge with WebGPU. Set `$env:CHROME_PATH` to override browser detection. The first command downloads missing demo bundles and checks them against `stage/manifest.json`. Skip it if you already have those assets.
+
+```powershell
+node tools/fetch_stage_extras.mjs --models
+node scripts/site.mjs sync
+node scripts/site.mjs qa
+node scripts/site.mjs serve 8798
+```
+
+QA runs headless. The preview server serves [the stage](http://127.0.0.1:8798/stage/) until Ctrl+C. The demo bundles contain player data only. For `verify --manifest` or `verify --self-test`, supply the original PSDs, build manifests and matching See-through inputs referenced by `characters.json` locally. These assets are excluded from Git.
 
 ## Choosing a Decomposition Backend
 
@@ -136,7 +162,7 @@ Generative layer decomposition can fail semantically (z-order inversions, chest/
    - **28 deterministic pixel/geometric gates** (`live2d-forge verify avatar.psd --orig clean.png`): catches flush cuts, accessory leaks, back-hair slivers, eyelash bloat, neck flares/bites, jawline skirts, bust-cup drift, and rest fidelity.
    - **PSD composition VLM review** (`--vlm auto`): renders a 3-panel `Original | PSD Rest Composite | 5x Diff Heatmap` sheet and grades z-order, seams, and texture integrity.
    - **Live rig & 1:1 crop VLM audits**: `verify --vlm-rig <orig_vs_rest.png> --dynamic <stress.png> --mouth <prog.png>` and `verify --vlm-overlay <crop_dir> --char-id <id>`.
-   - **Verifier self-test**: `live2d-forge verify --self-test` verifies 11/11 synthetic defect mutations are caught with 0 false positives on clean baselines.
+   - **Verifier self-test**: `live2d-forge verify --self-test` checks 15 synthetic defect mutations and the clean baseline for false positives.
 
 ### Environment Variables
 
@@ -182,7 +208,7 @@ node scripts/site.mjs status
 node scripts/site.mjs serve 8798
 node scripts/site.mjs qa --chars r1999_malachite guofeng_qinglan r1999_bohemian
 node scripts/site.mjs sync
-sh tools/fetch_stage_extras.sh
+node tools/fetch_stage_extras.mjs
 node scripts/site.mjs deploy --project live2d-workflow --branch main
 
 # Optional auxiliary helpers (outside core compiler)
@@ -201,6 +227,7 @@ live2d-forge/
 ├── toolchain.toml        # Pinned Pion & Node toolchain versions
 ├── src/                  # Slim 6-command CLI (`main`, `prep`, `nb3_forge_plan`, `nb3_forge_asm`, `run`)
 ├── packages/
+│   ├── host/             # Platform paths, temporary directories and child processes
 │   ├── codec/            # Pure-Pion PNG, JPEG, WebP, and layered PSD reader/writer
 │   ├── cv/               # Pure-Pion connected components, 2D EDT, morphology, filters, Telea inpaint, Delaunay
 │   ├── psd_pipeline/     # 6-stage 2K studio PSD assembly, anatomy, overlaps, back-hair, bust landmarks
@@ -210,7 +237,7 @@ live2d-forge/
 ├── scripts/
 │   ├── capture_qa.mjs    # Zero-dependency Node 22 CDP headless WebGPU physics & capture driver
 │   └── site.mjs          # Showcase site ops (`sync`, `serve`, `deploy`, `status`, `qa`)
-├── tools/                # Optional auxiliary scripts (`gen_guides.mjs`, `voice/gen_voice.mjs`, `fetch_stage_extras.sh`)
+├── tools/                # Optional auxiliary scripts (`gen_guides.mjs`, `voice/gen_voice.mjs`, `fetch_stage_extras.mjs`)
 ├── colab/                # Cloud-only PyTorch GPU scripts (See-through + BiRefNet-HR)
 ├── qa_bank/              # QA rubric and regression history
 ├── pages_dist/           # Workflow explainer page shell (`pages_dist/stage/` synced at deploy time)

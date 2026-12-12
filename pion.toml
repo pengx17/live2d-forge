@@ -5,6 +5,7 @@ version = "0.1.0"
 [workspace]
 members = [
   "packages/codec",
+  "packages/host",
   "packages/cv",
   "packages/k2d",
   "packages/qa",
@@ -19,6 +20,7 @@ crypto = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/base64" }
 
 [dependencies]
+host = { path = "packages/host" }
 codec = { path = "packages/codec" }
 cv = { path = "packages/cv" }
 k2d = { path = "packages/k2d" }

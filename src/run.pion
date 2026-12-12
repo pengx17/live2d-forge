@@ -1,42 +1,16 @@
 import "crypto"
+import "host"
 import "json"
 import "k2d"
 import "psd_pipeline"
 import "qa"
 
 fn run_join(root : String, rel : String) -> String {
-  if rel.length() == 0 || rel.starts_with("/") || root == "." || root.length() == 0 {
+  if rel.length() == 0 || host::rooted(rel) || root == "." || root.length() == 0 {
     rel
   } else {
     root + "/" + rel
   }
-}
-
-fn run_parent_dir(path : String) -> String {
-  let mut last = -1
-  let mut i = 0
-  while i < path.length() {
-    if path.code_unit_at(i) == 47 { last = i }
-    i = i + 1
-  }
-  if last <= 0 { "." } else { path.slice(0, last) }
-}
-
-fn run_stem(path : String) -> String {
-  let mut slash = -1
-  let mut i = 0
-  while i < path.length() {
-    if path.code_unit_at(i) == 47 { slash = i }
-    i = i + 1
-  }
-  let base = path.slice(slash + 1, path.length())
-  let mut dot = -1
-  i = 0
-  while i < base.length() {
-    if base.code_unit_at(i) == 46 { dot = i }
-    i = i + 1
-  }
-  if dot > 0 { base.slice(0, dot) } else { base }
 }
 
 fn load_manifest_chars(
@@ -110,7 +84,7 @@ pub fn cmd_build_manifest(
   quality : Int,
   lossless : Bool,
 ) -> Int {
-  let root = run_parent_dir(manifest_path)
+  let root = host::parent(manifest_path)
   let chars = match load_manifest_chars(world, manifest_path, filter) {
     Ok(v) => v
     Err(e) => { io_eprintln(world, e); return 1 }
@@ -212,12 +186,12 @@ pub fn cmd_run(world : World, args : Array[String]) -> Int {
     io_eprintln(world, "unknown backend: " + backend + " (expected nb3 or seethrough)")
     return 1
   }
-  let stem = run_stem(out_k2d)
+  let stem = host::stem(out_k2d)
   let wdir = if work_dir.length() > 0 {
     work_dir
   } else {
-    let pdir = run_parent_dir(out_k2d)
-    (if pdir == "." { "." } else { pdir }) + "/." + stem + "_forge"
+    let pdir = host::parent(out_k2d)
+    pdir + "/." + stem + "_forge"
   }
   let _ = fs_mkdir_p(world, wdir)
   let clean_rgba = if skip_prep { input_p } else { wdir + "/clean_rgba.png" }

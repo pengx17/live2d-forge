@@ -1,5 +1,6 @@
 import "codec"
 import "cv"
+import "host"
 import "json"
 import "psd_pipeline"
 import "qa"
@@ -320,26 +321,6 @@ fn estimate_stage_framing(rgba : codec::Image) -> (Double, Int) {
   }
 }
 
-fn prep_parent_dir(path : String) -> String {
-  let bs = path.to_bytes()
-  let mut last = -1
-  let mut i = 0
-  while i < bs.length() { if bs[i] == b'/' { last = i }; i = i + 1 }
-  if last <= 0 { "." } else { bs.slice(0, last).to_string() }
-}
-
-fn prep_stem(path : String) -> String {
-  let bs = path.to_bytes()
-  let mut sl = -1; let mut dt = -1; let mut i = 0
-  while i < bs.length() {
-    if bs[i] == b'/' { sl = i; dt = -1 } else if bs[i] == b'.' { dt = i }
-    i = i + 1
-  }
-  let s = sl + 1
-  let e = if dt > s { dt } else { bs.length() }
-  bs.slice(s, e).to_string()
-}
-
 pub fn cmd_prep(world : World, args : Array[String]) -> Int {
   let mut input_p = ""
   let mut out_rgba = ""
@@ -431,12 +412,12 @@ pub fn cmd_prep(world : World, args : Array[String]) -> Int {
     ]))
   }
 
-  let _ = fs_mkdir_p(world, prep_parent_dir(out_rgba))
+  let _ = fs_mkdir_p(world, host::parent(out_rgba))
   match codec::write_png(world, out_rgba, clean) {
     Ok(_) => ()
     Err(e) => { io_eprintln(world, "prep-rgba write failed: " + e); return 1 }
   }
-  if prev_p.length() == 0 { prev_p = "/tmp/prep_rgba_" + prep_stem(out_rgba) + "_dark.png" }
+  if prev_p.length() == 0 { prev_p = host::temp_root(world) + "/prep_rgba_" + host::stem(out_rgba) + "_dark.png" }
   let prev = codec::Image::new(1024, 1024)
   let mut p = 0
   while p < 1024 * 1024 {
@@ -448,7 +429,10 @@ pub fn cmd_prep(world : World, args : Array[String]) -> Int {
     prev.data[sp + 3] = b'\xff'
     p = p + 1
   }
-  let _ = codec::write_png(world, prev_p, prev)
+  match codec::write_png(world, prev_p, prev) {
+    Ok(_) => ()
+    Err(e) => { io_eprintln(world, "preview write failed: " + e); return 1 }
+  }
   let (zoom, offset_y) = estimate_stage_framing(clean)
   let audit_j = if audit_art != "off" {
     match qa::audit_input_artwork(world, prev_p, audit_art, "medium") {
@@ -472,7 +456,7 @@ pub fn cmd_prep(world : World, args : Array[String]) -> Int {
   ])
   let txt = json::stringify_pretty(res, 2).unwrap_or("{}")
   if out_json.length() > 0 {
-    let _ = fs_mkdir_p(world, prep_parent_dir(out_json))
+    let _ = fs_mkdir_p(world, host::parent(out_json))
     let _ = fs_write(world, out_json, txt + "\n")
   }
   io_println(world, txt)

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,8 +18,11 @@ env:
 
 jobs:
   verify:
-    name: Linux x86_64
-    runs-on: ubuntu-latest
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Windows x86_64' || 'Linux x86_64' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'windows-latest' || 'ubuntu-latest' }}
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 3
     steps:
       - name: Record job start
@@ -35,10 +39,15 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-toolchain
-          key: pion-toolchain-linux-x86_64-${{ env.PION_REV }}
+          key: pion-toolchain-${{ runner.os == 'Windows' && 'windows' || 'linux' }}-x86_64-${{ env.PION_REV }}
 
-      - name: Build Pion toolchain (cache miss only)
-        if: steps.pion-toolchain.outputs.cache-hit != 'true'
+      - name: Build Windows Pion toolchain
+        if: runner.os == 'Windows' && steps.pion-toolchain.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash scripts/bootstrap-windows.sh
+
+      - name: Build Unix Pion toolchain
+        if: runner.os != 'Windows' && steps.pion-toolchain.outputs.cache-hit != 'true'
         run: |
           set -eu
           git clone --depth 1 https://github.com/AFK-surf/pion.git /tmp/pion-src
@@ -57,24 +66,30 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/pion-toolchain
-          key: pion-toolchain-linux-x86_64-${{ env.PION_REV }}
+          key: pion-toolchain-${{ runner.os == 'Windows' && 'windows' || 'linux' }}-x86_64-${{ env.PION_REV }}
 
       - name: Cache Pion CAS
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-cas-linux-x86_64-${{ env.PION_REV }}-${{ hashFiles('pion.toml', 'pion.lock', 'packages/**/*.pion', 'src/**/*.pion') }}
+          key: pion-cas-${{ runner.os == 'Windows' && 'windows' || 'linux' }}-x86_64-${{ env.PION_REV }}-${{ hashFiles('pion.toml', 'pion.lock', 'packages/**/*.pion', 'src/**/*.pion') }}
           restore-keys: |
-            pion-cas-linux-x86_64-${{ env.PION_REV }}-
+            pion-cas-${{ runner.os == 'Windows' && 'windows' || 'linux' }}-x86_64-${{ env.PION_REV }}-
 
       - name: Format, check, test, JS syntax, and hygiene (single-runner multicore)
         shell: bash
         run: |
           set -euo pipefail
           export PATH="$HOME/.cache/pion-toolchain/bin:$PATH"
-          export PION_QBE="$HOME/.cache/pion-toolchain/bin/qbe"
-          export PION_RT_LIB="$HOME/.cache/pion-toolchain/lib/libpionrt.a"
-          export PION_CACHE_DIR="$HOME/.cache/pion/cas"
+          cache="$HOME/.cache"
+          exe=""
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cache=$(cygpath -m "$cache")
+            exe=".exe"
+          fi
+          export PION_QBE="$cache/pion-toolchain/bin/qbe$exe"
+          export PION_RT_LIB="$cache/pion-toolchain/lib/libpionrt.a"
+          export PION_CACHE_DIR="$cache/pion/cas"
 
           (
             set -euo pipefail
@@ -156,6 +171,12 @@ jobs:
             exit "$rc"
           fi
 
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            pionc check --target amd64_win --json
+          else
+            pionc build --release -o live2d-forge.exe
+            ./live2d-forge.exe --help
+          fi
           OUT="$(pionc test --json)"
           printf '%s\n' "$OUT"
           printf '%s' "$OUT" | grep -q '"ok":true'
@@ -165,7 +186,7 @@ jobs:
         if: always()
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          echo "Job linux duration: ${ELAPSED}s"
+          echo "Job $RUNNER_OS duration: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::linux took ${ELAPSED}s (target <= 60s, hard timeout 180s)"
+            echo "::warning title=CI duration > 60s::$RUNNER_OS took ${ELAPSED}s (target <= 60s, hard timeout 180s)"
           fi
