@@ -27,6 +27,8 @@ export function createGyroGaze({ onGaze, onLost }) {
   let samples = 0;
   let lastSeen = 0;
   let smX = 0, smY = 0;
+  let velX = 0, velY = 0;
+  let prevX = null, prevY = null, prevT = 0;
   let raf = 0;
 
   const screenAngle = () => {
@@ -50,7 +52,18 @@ export function createGyroGaze({ onGaze, onLost }) {
     const gamma = typeof ev.gamma === "number" ? ev.gamma : null;
     if (beta === null || gamma === null) return;
     const [sx, sy] = toScreen(beta, gamma);
-    lastSeen = performance.now();
+    const now = performance.now();
+    if (prevX !== null) {
+      const dt = Math.max(0.004, Math.min(0.1, (now - prevT) / 1000));
+      // Degrees per second of the handset itself: a shake should travel into the hair, not just the gaze.
+      const rx = (sx - prevX) / dt;
+      const ry = (sy - prevY) / dt;
+      const a = 1 - Math.exp(-dt * 18);
+      velX += (rx - velX) * a;
+      velY += (ry - velY) * a;
+    }
+    prevX = sx; prevY = sy; prevT = now;
+    lastSeen = now;
     if (!neutral) {
       neutral = { x: sx, y: sy };
       samples = 1;
@@ -86,7 +99,7 @@ export function createGyroGaze({ onGaze, onLost }) {
       if (onLost) onLost();
       return;
     }
-    onGaze(smX, smY);
+    onGaze(smX, smY, velX, velY);
   };
 
   return {
@@ -98,7 +111,8 @@ export function createGyroGaze({ onGaze, onLost }) {
       running = true;
       neutral = null;
       samples = 0;
-      smX = smY = 0;
+      smX = smY = velX = velY = 0;
+      prevX = prevY = null;
       lastSeen = performance.now();
       window.addEventListener("deviceorientation", onOrient, { passive: true });
       raf = requestAnimationFrame(tick);
