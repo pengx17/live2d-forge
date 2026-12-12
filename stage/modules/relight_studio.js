@@ -30,6 +30,12 @@ const SCENES = [
   { id: 'conservatory', zh: '花房',     en: 'Conservatory', mood: 'golden', sw: '#7ea66a', url: './relight_maps/bg_conservatory.webp', thumb: './relight_maps/thumb_conservatory.webp' },
   { id: 'balcony',      zh: '露台',     en: 'Balcony',      mood: 'golden', sw: '#e5c893', url: './relight_maps/bg_balcony.webp',      thumb: './relight_maps/thumb_balcony.webp' },
 ];
+// The three plain stages live in the same row as the painted ones: "what is behind her" is one choice.
+const PLAINS = [
+  { id: 'studio', zh: '暖酒馆', en: 'Warm Studio', tone: 'linear-gradient(160deg, #3a2730, #0b0a0e)' },
+  { id: 'slate',  zh: '深灰棚', en: 'Cool Slate',  tone: 'linear-gradient(160deg, #2b3340, #0b0e14)' },
+  { id: 'paper',  zh: '宣纸光', en: 'Warm Paper',  tone: 'linear-gradient(160deg, #fbf7ee, #d8cdb9)' },
+];
 const LAYER_GROUPS = [
   { id: 'all',  zh: '整体', en: 'Whole' },
   { id: 'hair', zh: '头发', en: 'Hair' },
@@ -127,7 +133,7 @@ function norm3(x, y, z) {
 }
 
 export function mountRelightStudio(opts) {
-  const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed, onBarOpen, getBreeze, toggleBreeze, onLayerSolo } = opts;
+  const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed, onBarOpen, getBreeze, toggleBreeze, onLayerSolo, getBackdrop, setBackdrop } = opts;
   const mapCache = new Map();
   const bgCache = new Map();
   let currentCharId = null;
@@ -478,17 +484,21 @@ export function mountRelightStudio(opts) {
         onClick: () => setScene(sc.id),
       });
     }
-    addCard({
-      label: t('纯色', 'Plain'),
-      tone: 'linear-gradient(160deg, #2a1d22, #0b0a0e)',
-      data: { scene: SCENE_NONE },
-      on: !lit || activeScene === SCENE_NONE,
-      title: t('不放场景图，保留打光与底层纯色背景', 'Drop the scene image while keeping lighting and solid stage colors'),
-      onClick: () => {
-        if (mood === 'off') mood = 'golden';
-        setScene(SCENE_NONE);
-      },
-    });
+    const plainNow = typeof getBackdrop === 'function' ? getBackdrop() : 'studio';
+    for (const pl of PLAINS) {
+      addCard({
+        label: getLang() === 'en' ? pl.en : pl.zh,
+        tone: pl.tone,
+        data: { scene: SCENE_NONE, bg: pl.id },
+        on: activeScene === SCENE_NONE && plainNow === pl.id,
+        title: t('不放场景图，只留这块纯色舞台', 'No painted environment, just this plain stage'),
+        onClick: () => {
+          if (typeof setBackdrop === 'function') setBackdrop(pl.id);
+          if (mood === 'off') mood = 'golden';
+          setScene(SCENE_NONE);
+        },
+      });
+    }
 
     const styleRow = addRow('画风', 'Style');
     for (const st of STYLES) {

@@ -124,14 +124,6 @@
         </div>
       </div>
       <div class="more-row">
-        <span class="more-lbl" id="lbl-light">背景</span>
-        <div class="more-ctl">
-          <button class="btn btn-swatch active" data-bg="studio">暖酒馆</button>
-          <button class="btn btn-swatch" data-bg="slate">深灰棚</button>
-          <button class="btn btn-swatch" data-bg="paper">宣纸光</button>
-        </div>
-      </div>
-      <div class="more-row">
         <span class="more-lbl" id="lbl-layer">分层</span>
         <div class="more-ctl" id="layer-ctl"></div>
       </div>
@@ -388,12 +380,6 @@ function applyStageLang(lang, persist = false) {
   setTxt("btn-nod", "点头", "Nod");
   setTxt("btn-tilt", "歪头", "Tilt");
   setTxt("btn-blink", "眨眼", "Blink");
-  setTxt("lbl-light", "背景", "Backdrop");
-  const bgMap = { studio: ["暖酒馆", "Warm Studio"], slate: ["深灰棚", "Cool Slate"], paper: ["宣纸光", "Warm Paper"] };
-  for (const b of document.querySelectorAll("[data-bg]")) {
-    const pair = bgMap[b.dataset.bg];
-    if (pair) b.textContent = en ? pair[1] : pair[0];
-  }
   setTxt("lbl-layer", "分层", "Layers");
   setTxt("lbl-debug", "调试", "Debug");
   setTxt("btn-debug-rig", "骨骼线", "Rig");
@@ -1919,14 +1905,12 @@ window.__getTouchState = () => ({
 document.getElementById("btn-reset").onclick = () => resetStageView(stT("已重置视角", "View reset"));
 const langBtn = document.getElementById("btn-lang");
 if (langBtn) langBtn.onclick = () => applyStageLang(stageLang === "en" ? "zh" : "en", true);
-for (const btn of document.querySelectorAll("[data-bg]")) {
-  btn.onclick = () => {
-    document.body.classList.remove("bg-slate", "bg-paper");
-    if (btn.dataset.bg === "slate") document.body.classList.add("bg-slate");
-    if (btn.dataset.bg === "paper") document.body.classList.add("bg-paper");
-    for (const b of document.querySelectorAll("[data-bg]")) b.classList.toggle("active", b === btn);
-    if (relightStudio && relightStudio.setScene) relightStudio.setScene("none");
-  };
+let backdropId = "studio";
+function setBackdrop(id) {
+  backdropId = ["studio", "slate", "paper"].includes(id) ? id : "studio";
+  document.body.classList.remove("bg-slate", "bg-paper");
+  if (backdropId === "slate") document.body.classList.add("bg-slate");
+  if (backdropId === "paper") document.body.classList.add("bg-paper");
 }
 
 // Webcam Face Tracking
@@ -2135,6 +2119,8 @@ try {
     isEmbed: EMBED_PAGE,
     onBarOpen: () => closeOtherSheets("light"),
     onLayerSolo: (id) => syncLayerButtons(id),
+    getBackdrop: () => backdropId,
+    setBackdrop,
     getBreeze: () => breezeOn,
     toggleBreeze: () => setBreeze(!breezeOn),
   });
