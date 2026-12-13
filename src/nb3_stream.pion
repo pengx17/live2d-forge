@@ -1,0 +1,124 @@
+import "base64"
+import "json"
+
+fn nb3_decode_layers(images : Array[String]) -> Result[Array[Bytes], String] {
+  if images.length() == 0 { return Err("no output images") }
+  let layers : Array[Bytes] = []
+  for i in 0..images.length() {
+    let png = match base64::decode(images[i]) {
+      Ok(b) => b
+      Err(_) => return Err("invalid image base64")
+    }
+    let n = png.length()
+    if n < 45 || png[0] != b'\x89' || png.slice(1, 8).to_string() != "PNG\r\n\x1a\n" ||
+    png.slice(12, 16).to_string() != "IHDR" || png.slice(n - 8, n - 4).to_string() != "IEND" {
+      return Err("incomplete PNG")
+    }
+    layers.push(png)
+  }
+  Ok(layers)
+}
+
+// Gemini sends one JSON object per data line. Accept only a complete, ordered
+// stream for this pending ID. A new wire format can always use the JSON GET.
+fn nb3_stream_layers(raw : String, iid : String) -> Result[Array[Bytes], String] {
+  let images : Array[String] = []
+  let mut pos = 0
+  let mut index = 0L
+  let mut step = ""
+  let mut has_output = false
+  let mut completed = false
+  let mut done = false
+  let limits = json::JsonLimits::{
+    max_depth: 64, max_bytes: 67108864, max_elements: 100000,
+    max_string_bytes: 67108864, duplicate_keys: json::DuplicateKeyPolicy::LastWins,
+  }
+  while pos < raw.length() {
+    let start = pos
+    while pos < raw.length() && raw.code_unit_at(pos) != 10 { pos = pos + 1 }
+    let line = raw.slice(start, pos).trim()
+    pos = pos + 1
+    if line.length() == 0 || line.starts_with(":") || line.starts_with("event:") { continue }
+    if !line.starts_with("data:") || done { return Err("invalid SSE framing") }
+    let data = line.slice(5, line.length()).trim()
+    if data == "[DONE]" { done = true; continue }
+    if completed { return Err("unexpected event after completion") }
+    let event = match json::parse_with_limits(data, limits) {
+      Ok(v) => v
+      Err(_) => return Err("invalid SSE data")
+    }
+    let kind = event.get_str("event_type").unwrap_or("")
+    if kind == "interaction.created" || kind == "interaction.completed" {
+      let interaction = event.get("interaction").unwrap_or(json::Json::null())
+      if interaction.get_str("id").unwrap_or("") != iid { return Err("wrong interaction") }
+      if kind == "interaction.completed" {
+        if step != "" || interaction.get_str("status").unwrap_or("") != "completed" {
+          return Err("incomplete interaction")
+        }
+        completed = true
+      }
+    } else if kind == "interaction.status_update" {
+      if event.get_str("interaction_id").unwrap_or(iid) != iid { return Err("wrong interaction") }
+    } else {
+      if event.get_i64("index").unwrap_or(-1L) != index { return Err("unexpected step index") }
+      if kind == "step.start" && step == "" {
+        has_output = false
+        step = event.get("step").unwrap_or(json::Json::null()).get_str("type").unwrap_or("")
+        if step == "" { return Err("missing step type") }
+      } else if kind == "step.delta" && step != "" {
+        if step == "model_output" {
+          let delta = event.get("delta").unwrap_or(json::Json::null())
+          let t = delta.get_str("type").unwrap_or("")
+          if t == "image" {
+            has_output = true
+            let b64 = delta.get_str("data").unwrap_or("")
+            if images.length() == 0 || images[images.length() - 1] != b64 { images.push(b64) }
+          } else if t != "text" { return Err("unknown output delta") }
+        }
+      } else if kind == "step.stop" && step != "" {
+        if step == "model_output" && !has_output { return Err("empty output step") }
+        step = ""
+        index = index + 1L
+      } else { return Err("unexpected SSE event") }
+    }
+  }
+  if !completed || !done { return Err("stream ended early") }
+  nb3_decode_layers(images)
+}
+
+enum Nb3Poll {
+  Ready(Array[Bytes])
+  Waiting
+  Retry(String)
+  Failed(String)
+}
+
+fn nb3_poll_pending(iid : String, first : Bool, get : (String) -> (String, String)) -> Nb3Poll {
+  let url = NB3_ENDPOINT + "/" + iid
+  if first {
+    let (code, stream) = get(url + "?stream=true")
+    if code == "200" {
+      match nb3_stream_layers(stream, iid) {
+        Ok(layers) => return Nb3Poll::Ready(layers)
+        Err(_) => ()
+      }
+    }
+  }
+  let (code, raw) = get(url)
+  if code != "200" {
+    if nb3_is_transient_http(code) { return Nb3Poll::Retry(code) }
+    return Nb3Poll::Failed("GET " + code)
+  }
+  match nb3_extract_interaction_images(raw) {
+    Ok((id, status, images)) => {
+      if id != iid { return Nb3Poll::Retry("wrong interaction") }
+      if status == "in_progress" { return Nb3Poll::Waiting }
+      if status != "completed" { return Nb3Poll::Failed("interaction " + status) }
+      match nb3_decode_layers(images) {
+        Ok(layers) => Nb3Poll::Ready(layers)
+        Err(e) => Nb3Poll::Failed(e)
+      }
+    }
+    Err(e) => Nb3Poll::Retry(e)
+  }
+}
