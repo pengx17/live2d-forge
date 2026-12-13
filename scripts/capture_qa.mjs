@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { auditBundle, compareDetails } from "./detail_audit.mjs";
-import { checkArmOwnership, checkSleeveTrim, copiedTrim } from "./pose_qa.mjs";
+import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from "./pose_qa.mjs";
 import { launchChromium } from "./chromium.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -623,20 +623,19 @@ async function runK2dLive(baseUrl, chars, outJson) {
       if (maxInward2 > 0.032) charErrs.push(`Law8 arm inward theta2 ${maxInward2.toFixed(4)} > 0.032`);
 
       const dirs = [
-        ["left",   440, 260, (o) => o.rx <= -5.0 && o.lx <= -5.0],
-        ["top",    720,  80, (o) => o.ry <= -3.5 && o.ly <= -3.5],
-        ["right", 1000, 260, (o) => o.rx >=  5.0 && o.lx >=  5.0],
-        ["down",   720, 560, (o) => o.ry >=  3.5 && o.ly >=  3.5],
+        ["left", 440, 260], ["top", 720, 80],
+        ["right", 1000, 260], ["down", 720, 560],
       ];
       const gazeLog = {};
-      for (const [name, x, y, check] of dirs) {
+      for (const [name, x, y] of dirs) {
         await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
         await new Promise((r) => setTimeout(r, 800));
         const st = await cdp.evalJs(`({ tel: window.__k2d.getTelemetry(), lan: window.__relight?.getLanternState?.() || null })`);
-        gazeLog[name] = { iris: st.tel.irisOffsetPx, ptrInside: st.lan?.ptrInside };
+        const { irisOffsetPx: iris, eyeSizePx } = st.tel;
+        gazeLog[name] = { iris, eyeSizePx, ptrInside: st.lan?.ptrInside };
         if (!st.lan || !st.lan.ptrInside) charErrs.push(`Law9 ${name} (${x},${y}) lost ptrInside`);
-        if (!st.tel.irisOffsetPx || !check(st.tel.irisOffsetPx)) {
-          charErrs.push(`Law9 ${name} weak iris shift ${JSON.stringify(st.tel.irisOffsetPx)}`);
+        if (!checkIrisShift(name, iris, eyeSizePx)) {
+          charErrs.push(`Law9 ${name} weak iris shift ${JSON.stringify({ iris, eyeSizePx })}`);
         }
       }
 
