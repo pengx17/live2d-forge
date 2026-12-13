@@ -737,3 +737,76 @@ test "exterior clipping preserves the opaque shirt under thin internal seams onl
   debug_assert(shirt.get_a(10, 12) == 255 && shirt.get_r(10, 12) == 160, "punctured fabric")
   debug_assert(shirt.get_a(1, 12) == 0 && shirt.get_a(20, 20) == 0, "filled negative space")
 }
+
+test "optical color lock cannot bleed through a weak moving fringe" {
+  let skin = codec::Image::new(80, 80)
+  let hair = codec::Image::new(80, 80)
+  let zone = cv::Mask::new(80, 80)
+  fill_rect_mask(zone, 0, 0, 80, 80)
+  for y in 0..80 {
+    for x in 0..80 { skin.set_rgba(x, y, 210, 180, 160, 255) }
+    hair.set_rgba(40, y, 40, 25, 20, 8)
+  }
+  let reference = skin.clone()
+  for y in 0..80 { reference.set_rgba(40, y, 160, 130, 110, 255) }
+  reference.set_rgba(15, 15, 180, 150, 130, 255)
+  let regions : Map[String, cv::Mask] = Map::new()
+  regions.set("face", zone)
+  let result = nb3_optical_anchor_stack([
+    Nb3LayerItem::{ name: "face_complete", img: skin, visible: true, allow_anchor: true },
+    Nb3LayerItem::{ name: "lock", img: hair, visible: true, allow_anchor: false },
+  ], ["face", "front_hair"], regions, reference)
+  debug_assert(result[0].img.get_r(40, 35) == 210, "source ink leaked through the blurred lock")
+  debug_assert(result[0].img.get_r(15, 15) == 180, "exposed face lost its original color")
+}
+
+test "soft hair and same-label cloth details retain their own residual and contact shadow" {
+  for cloth in [false, true] {
+    let base = codec::Image::new(64, 32)
+    let front = codec::Image::new(64, 32)
+    let zone = cv::Mask::new(64, 32)
+    fill_rect_mask(zone, 0, 0, 64, 32)
+    for y in 0..32 {
+      for x in 0..64 { base.set_rgba(x, y, 220, 210, 200, 255) }
+      front.set_rgba(24, y, 50, 40, 30, 255)
+      front.set_rgba(25, y, 50, 40, 30, 96)
+    }
+    let comp = base.clone()
+    codec::alpha_over_in_place(comp, front)
+    let orig = comp.clone()
+    orig.set_rgba(25, 12, 140, 130, 120, 255)
+    orig.set_rgba(26, 12, 160, 150, 140, 255)
+    orig.set_rgba(26, 14, 240, 205, 215, 255)
+    orig.set_rgba(50, 12, 170, 160, 150, 255)
+    let sem = if cloth { "topwear" } else { "face" }
+    let regions : Map[String, cv::Mask] = Map::new()
+    regions.set(sem, zone)
+    let _ = nb3_restore_visible_pixels(orig, comp, [
+      Nb3LayerItem::{ name: if cloth { "topwear_base" } else { "face_complete" }, img: base, visible: true, allow_anchor: true },
+      Nb3LayerItem::{ name: if cloth { "topwear_front_detail" } else { "lock" }, img: front, visible: true, allow_anchor: true },
+    ], [sem, if cloth { sem } else { "front_hair" }], regions)
+    debug_assert(base.get_r(25, 12) == 220 && base.get_r(26, 12) == 220, "baked edge or shadow")
+    debug_assert(front.get_a(25, 12) == 96 && front.get_a(26, 12) > 0, "lost moving paint")
+    debug_assert(base.get_r(26, 14) == 240 && base.get_r(50, 12) == 170, "lost exposed paint")
+    let rest = base.clone()
+    codec::alpha_over_in_place(rest, front)
+    for x in 25..27 {
+      debug_assert((rest.get_r(x, 12) - orig.get_r(x, 12)).abs() <= 1, "rest mismatch")
+    }
+  }
+}
+
+test "hidden poses and hair behind the face cannot reserve exposed skin" {
+  let skin = codec::Image::new(12, 12)
+  let paint = codec::Image::new(12, 12)
+  skin.set_rgba(6, 6, 210, 180, 160, 255)
+  paint.set_rgba(6, 6, 60, 40, 10, 128)
+  let orig = skin.clone()
+  orig.set_rgba(6, 6, 150, 120, 100, 255)
+  let _ = nb3_restore_visible_pixels(orig, skin.clone(), [
+    Nb3LayerItem::{ name: "rear", img: paint, visible: true, allow_anchor: true },
+    Nb3LayerItem::{ name: "face_complete", img: skin, visible: true, allow_anchor: true },
+    Nb3LayerItem::{ name: "alternate", img: paint, visible: false, allow_anchor: true },
+  ], ["front_hair", "face", "accessories"], Map::new())
+  debug_assert(skin.get_r(6, 6) == 150 && paint.get_r(6, 6) == 60, "wrong z order or visibility")
+}
