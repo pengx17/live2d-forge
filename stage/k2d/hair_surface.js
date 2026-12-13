@@ -107,14 +107,14 @@ export function hairSurface(w, h, normals, depth, material) {
 export function clothSurface(w, h, normals, depth, material, occData, clothData) {
   const n = w * h, stride = w + 1;
   const occ = new Uint8Array(n);
-  let occCount = 0;
+  let overlap = false;
   for (let p = 0; p < n; p++) {
     if (occData[p * 4 + 3] > 16) {
       occ[p] = 1;
-      occCount++;
+      if (clothData[p * 4 + 3]) overlap = true;
     }
   }
-  if (occCount < 8) return null;
+  if (!overlap) return null;
   const integral = new Int32Array(stride * (h + 1));
   function buildInt(mask) {
     for (let y = 0, p = 0; y < h; y++) {
@@ -162,6 +162,13 @@ export function clothSurface(w, h, normals, depth, material, occData, clothData)
     valid[p] = 1;
     validCount++;
   }
-  if (validCount < 16) return null;
-  return buildSurface(w, h, valid, normals, depth, material, (p) => alphaMap[p]);
+  const fill = validCount >= 16 && buildSurface(w, h, valid, normals, depth, material, p => alphaMap[p]);
+  if (fill) return fill;
+  // No exposed donors: keep neutral cloth instead of the occluder's relief.
+  const surface = new Uint8ClampedArray(n * 4), response = new Uint8ClampedArray(n * 4);
+  for (let p = 0; p < n; p++) {
+    surface.set([128, 128, 255, alphaMap[p]], p * 4);
+    response.set([140, 166, 140, 255], p * 4);
+  }
+  return { surface, response };
 }

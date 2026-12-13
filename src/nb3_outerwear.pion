@@ -175,6 +175,8 @@ fn nb3_complete_shoulders(layers : Array[Nb3LayerItem], sems : Array[String]) ->
       cloth = cloth.or_mask(cv::Mask::from_alpha_gt(layers[i].img, 80))
     }
   }
+  // Narrow transparent spaces inside a braid also need skin below them.
+  let envelope = cv::dilate_rect(cover, (span/3).max(3) | 1, 1)
   let holes = cv::Mask::new(w, h)
   let mut n = 0
   for y in chin..h {
@@ -183,7 +185,7 @@ fn nb3_complete_shoulders(layers : Array[Nb3LayerItem], sems : Array[String]) ->
       if !neck.get(x, y) && !cloth.get(x, y) { continue }
       if prev >= 0 && x-prev <= span && (neck.get(x, y) || neck.get(prev, y)) {
         for u in (prev+1)..x {
-          if cover.get(u, y) && img.get_a(u, y) == 0 { holes.set(u, y, true); n = n + 1 }
+          if envelope.get(u, y) && img.get_a(u, y) < 80 { holes.set(u, y, true); n = n + 1 }
         }
       }
       prev = x
@@ -191,17 +193,42 @@ fn nb3_complete_shoulders(layers : Array[Nb3LayerItem], sems : Array[String]) ->
   }
   if n == 0 { return 0 }
   let donors = cv::Mask::from_alpha_gt(img, 239)
-  let core = cv::erode_rect(donors, 7, 7)
+  // A cutout edge following the hair can include a painted cast shadow.
+  // Extend from the interior of the skin, never from that contour.
+  let inset = (span/6).max(3)
+  let interior = cv::erode_rect(donors, inset*2+1, inset*2+1)
+  let safe = interior.sub_mask(cover)
+  let core = if safe.count() > 0 { safe } else { cv::erode_rect(donors, 7, 7) }
   if core.count() == 0 { return 0 }
   let edge = cv::edt_to_nonzero(core)
-  let support = cv::connected_components(cv::dilate_rect(neck.or_mask(holes), 5, 5))
+  let support = cv::connected_components(cv::dilate_rect(neck.or_mask(holes), 2*inset+1, 2*inset+1))
+  // Round the junction where the shoulder meets the narrow neck. A
+  // row-only fill leaves a step just above the first row touching cloth.
+  let near_skin = cv::edt_to_nonzero(neck)
+  let closed = cv::erode_rect(cv::dilate_rect(neck.or_mask(holes),inset+1,1),inset+1,1)
+  let proximity = cv::edt_to_nonzero(holes)
+  let depth = cv::edt(donors)
   let mut filled = 0
-  for p in 0..w*h {
-    if holes.data[p].to_int() == 0 { continue }
+  for p in chin*w..w*h {
+    let distance = proximity.dist[p].to_double()/inset.to_double()
+    let radius = (2.0-distance)*inset.to_double()/3.0
+    let corner = envelope.data[p].to_int() > 0 && near_skin.dist[p].to_double() < radius
+    let gap = holes.data[p].to_int() > 0 || (!neck.get(p%w,p/w) && (corner || (closed.data[p].to_int() > 0 && envelope.data[p].to_int() > 0)))
+    if !gap && (distance >= 2.0 || !neck.get(p%w,p/w) || depth.dist[p].to_int() >= inset) { continue }
     let shade = match nb3_edge_tone(img, edge, support, p, span/3) { Some(v) => v; None => continue }
-    for k in 0..3 { img.data[4*p+k] = shade[k].to_byte() }
-    img.data[4*p+3] = 255.to_byte()
-    filled = filled + 1
+    let edge_mix = nb3_clamp_d(2.0*depth.dist[p].to_double()/inset.to_double()-1.0,0.0,1.0)
+    let rise = nb3_clamp_d((p/w-chin).to_double()/inset.to_double(),0.0,1.0)
+    let fade = nb3_clamp_d(2.0-distance,0.0,1.0)
+    let t = if gap { 0.0 } else { 1.0-(1.0-edge_mix)*rise*fade }
+    for k in 0..3 {
+      let old = img.data[4*p+k].to_int()
+      img.data[4*p+k] = codec::clamp_u8(shade[k]+((old-shade[k]).to_double()*t).round().to_int())
+    }
+    let opacity = if corner && closed.data[p].to_int() == 0 && gap {
+      nb3_clamp_d((radius-near_skin.dist[p].to_double())/2.0,0.0,1.0)
+    } else { 1.0 }
+    img.data[4*p+3] = codec::clamp_u8((255.0*opacity).round().to_int())
+    if gap { filled = filled + 1 }
   }
   filled
 }

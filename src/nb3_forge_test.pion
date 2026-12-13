@@ -2,7 +2,7 @@ import "json"
 import "codec"
 import "cv"
 
-test "missing paint follows its edge without contaminating occluded surfaces" {
+test "missing paint stays off moving silhouettes and occluded surfaces" {
   let orig = codec::Image::new(64, 32)
   let comp = codec::Image::new(64, 32)
   for y in 0..32 {
@@ -24,7 +24,7 @@ test "missing paint follows its edge without contaminating occluded surfaces" {
     None => panic("missing isolated foreground")
   }
   debug_assert(front.get_r(0, 0) == 74 && back.get_r(0, 0) == 10, "bounded visible correction")
-  debug_assert(front.get_a(10, 0) == 255 && front.get_a(12, 0) == 0, "narrow edge")
+  debug_assert(front.get_a(10, 0) == 0 && front.get_a(12, 0) == 0, "narrow edge")
   debug_assert(extra.get_a(10, 0) == 0 && extra.get_a(12, 0) == 0, "no moving double outline")
   debug_assert(cv::Mask::from_alpha_gt(extra, 0).count() == 24 * 32, "only missing foreground")
   debug_assert(hidden.get_r(0, 0) == 220 && hidden.get_a(12, 0) == 255, "hidden pose preserved")
@@ -520,7 +520,7 @@ test "hidden hair uses one texture, including fine edges, without bleaching the 
   debug_assert(rear.get_a(65, 45) == 155 && (rear.get_r(65, 45) - 120).abs() <= 2, "grey matte on wisp")
 }
 
-test "optical anchoring blocks transparent cutout holes from darkening opaque backing cloth" {
+test "visible restoration blocks transparent cutout holes from darkening opaque backing cloth" {
   let w = 64
   let h = 64
   let orig = codec::Image::new(w, h)
@@ -537,10 +537,10 @@ test "optical anchoring blocks transparent cutout holes from darkening opaque ba
   fill_rect_mask(all_m, 0, 0, w, h)
   masks.set("topwear", all_m)
   let layers = [Nb3LayerItem::{ name: "topwear_base", img: cloth, visible: true, allow_anchor: true }]
-  let out_cloth = nb3_optical_anchor_stack(layers, ["topwear"], masks, orig)[0].img
+  let _ = nb3_restore_visible_pixels(orig, cloth.clone(), layers, ["topwear"], masks)
   for y in 28..34 {
     for x in 28..34 {
-      debug_assert(out_cloth.get_r(x, y) >= 220, "transparent cutout hole darkened cloth")
+      debug_assert(cloth.get_r(x, y) == 214, "transparent cutout hole darkened cloth")
     }
   }
 }
@@ -741,7 +741,7 @@ test "exterior clipping preserves the opaque shirt under thin internal seams onl
   debug_assert(shirt.get_a(1, 12) == 0 && shirt.get_a(20, 20) == 0, "filled negative space")
 }
 
-test "optical color lock cannot bleed through a weak moving fringe" {
+test "visible restoration cannot bleed through a weak moving fringe" {
   let skin = codec::Image::new(80, 80)
   let hair = codec::Image::new(80, 80)
   let zone = cv::Mask::new(80, 80)
@@ -755,15 +755,15 @@ test "optical color lock cannot bleed through a weak moving fringe" {
   reference.set_rgba(15, 15, 180, 150, 130, 255)
   let regions : Map[String, cv::Mask] = Map::new()
   regions.set("face", zone)
-  let result = nb3_optical_anchor_stack([
+  let _ = nb3_restore_visible_pixels(reference, skin.clone(), [
     Nb3LayerItem::{ name: "face_complete", img: skin, visible: true, allow_anchor: true },
     Nb3LayerItem::{ name: "lock", img: hair, visible: true, allow_anchor: false },
-  ], ["face", "front_hair"], regions, reference)
-  debug_assert(result[0].img.get_r(40, 35) == 210, "source ink leaked through the blurred lock")
-  debug_assert(result[0].img.get_r(15, 15) == 180, "exposed face lost its original color")
+  ], ["face", "front_hair"], regions)
+  debug_assert(skin.get_r(40, 35) == 210, "source ink leaked through the blurred lock")
+  debug_assert(skin.get_r(15, 15) == 180, "exposed face lost its original color")
 }
 
-test "soft hair and same-label cloth details retain their own residual and contact shadow" {
+test "motion margins keep source shading off unrelated hair and cloth details" {
   for cloth in [false, true] {
     let base = codec::Image::new(64, 32)
     let front = codec::Image::new(64, 32)
@@ -789,13 +789,9 @@ test "soft hair and same-label cloth details retain their own residual and conta
       Nb3LayerItem::{ name: if cloth { "topwear_front_detail" } else { "lock" }, img: front, visible: true, allow_anchor: true },
     ], [sem, if cloth { sem } else { "front_hair" }], regions)
     debug_assert(base.get_r(25, 12) == 220 && base.get_r(26, 12) == 220, "baked edge or shadow")
-    debug_assert(front.get_a(25, 12) == 96 && front.get_a(26, 12) > 0, "lost moving paint")
-    debug_assert(base.get_r(26, 14) == 240 && base.get_r(50, 12) == 170, "lost exposed paint")
-    let rest = base.clone()
-    codec::alpha_over_in_place(rest, front)
-    for x in 25..27 {
-      debug_assert((rest.get_r(x, 12) - orig.get_r(x, 12)).abs() <= 1, "rest mismatch")
-    }
+    debug_assert(front.get_a(25, 12) == 96 && front.get_r(25, 12) == 50, "soft edge recolored")
+    debug_assert(front.get_a(26, 12) == 0 && front.get_a(26, 14) == 0, "invented contact paint")
+    debug_assert(base.get_r(26, 14) == 220 && base.get_r(50, 12) == 170, "wrong exposed color")
   }
 }
 
@@ -854,14 +850,14 @@ test "moving highlights stay off backing layers, including late contacts and unk
     ]
     let sems = [if cloth { "topwear" } else { "face" }, name]
     let _ = nb3_restore_visible_pixels(orig, base.clone(), layers, sems, Map::new())
-    debug_assert(base.get_r(20, 14) == 190 && front.get_r(20, 14) == 255, "soft edge ownership")
+    debug_assert(base.get_r(20, 14) == 190 && front.get_r(20, 14) == 190, "soft edge ownership")
     if !cloth { debug_assert(base.get_r(22, 14) == 190 && front.get_a(22, 14) == 0, "baked or invented highlight") }
     debug_assert(base.get_r(35, 14) == 248, "exposed highlight lost")
   }
 }
 
-test "lower lashes keep their fine coverage without baking the residual into skin" {
-  for name in ["lower_lash", "lower_lash_R", "lower_lash_L"] {
+test "moving details keep fine coverage without baking the residual into skin" {
+  for name in ["lower_lash", "lower_lash_R", "lower_lash_L", "unclassified", "brow_L", "bangs_center", "accessory_1"] {
     let skin = codec::Image::new(64, 32)
     let lash = skin.clone()
     for y in 0..32 {
@@ -884,5 +880,39 @@ test "lower lashes keep their fine coverage without baking the residual into ski
     debug_assert(lash.get_r(20, 16) == 90 && lash.get_r(21, 16) == 90, "soft ink clipped")
     debug_assert(skin.get_r(20, 16) == 220 && skin.get_r(20, 17) == 220, "lash baked into skin")
     debug_assert(skin.get_r(48, 16) == 194, "exposed color lost")
+  }
+}
+
+test "neck support is continuous at a shared jaw without widening into free space" {
+  let face = codec::Image::new(100, 112)
+  let skin = face.clone()
+  for y in 8..68 {
+    for x in 10..90 { face.set_rgba(x,y,190,170,150,255) }
+  }
+  for y in 68..112 {
+    for x in 34..66 { skin.set_rgba(x,y,if y == 68 { 30 } else { 220 },160,130,255) }
+  }
+  nb3_neck_underlap(skin,face)
+  debug_assert(skin.get_a(48,63) == 255 && skin.get_r(48,68) == 220,"gap or duplicate contour")
+  debug_assert(skin.get_a(22,63) == 0 && skin.get_a(48,42) == 0,"unsupported skin")
+}
+
+test "narrow breaks in moving parts are not missing fabric" {
+  let im = codec::Image::new(32,32)
+  let region = cv::Mask::new(32,32)
+  for y in 0..32 {
+    for x in 0..32 {
+      if x != 15 { im.set_rgba(x,y,40,30,35,255) }
+      region.set(x,y,true)
+    }
+  }
+  let source = im.clone()
+  source.set_rgba(15,20,185,140,110,255)
+  let masks : Map[String,cv::Mask] = Map::new()
+  for sem in ["front_hair","topwear","sleeves_outer"] {
+    masks.set(sem,region)
+    let part = Nb3LayerItem::{ name:"detail", img:im, visible:true, allow_anchor:true }
+    let _ = nb3_restore_visible_pixels(source, im.clone(), [part], [sem], masks)
+    debug_assert(im.get_a(15,20) == 0,"backing stolen by detail")
   }
 }

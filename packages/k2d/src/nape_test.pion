@@ -1,0 +1,24 @@
+import "codec"
+
+test "nape follows bilateral contact, preserving free curls and detached locks" {
+  for gap in [0, 8] {
+    let rear = codec::Image::new(160,160)
+    let neck = rear.clone()
+    let face = rear.clone()
+    for y in 10..144 {
+      for x in 22..138 {
+        if y < 92 { face.set_rgba(x,y,240,180,170,255) }
+        if y < 80 || (y < 126 && (x < 58-gap || x > 101+gap)) {
+          rear.set_rgba(x,y,45,30,20,255)
+        }
+        if y > 76 && x >= 58 && x <= 101 { neck.set_rgba(x,y,240,180,170,255) }
+      }
+    }
+    nape_underlap(rear,neck,face)
+    for x in [63,96] {
+      debug_assert(rear.get_a(x,105) == (if gap == 0 { 255 } else { 0 }), "wrong hidden overlap")
+    }
+    debug_assert(rear.get_a(80,137)==0 && rear.get_a(20,105)==0, "changed silhouette")
+    debug_assert(rear.get_r(30,105)==45 && rear.get_r(132,105)==45, "changed free texture")
+  }
+}

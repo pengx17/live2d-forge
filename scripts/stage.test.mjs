@@ -1191,3 +1191,29 @@ test('compact opaque omissions block below the area threshold without promoting 
     assert.equal(review.regions[0].reason, null);
   }
 });
+
+test('hidden cloth ignores both normal and depth changes even without exposed donors', () => {
+  const w = 48, h = 48;
+  const plane = rgba => {
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < data.length; i += 4) data.set(rgba, i);
+    return data;
+  };
+  const cloth = plane([255, 255, 255, 255]);
+  for (const width of [8, w]) {
+    const occ = plane([0, 0, 0, 0]);
+    const n = plane([135, 128, 254, 255]);
+    const d = plane([115, 0, 0, 255]);
+    for (let p = 0; p < w*h; p++) if (p % w < width) occ[p*4+3] = 255;
+    const before = clothSurface(w, h, n, d, null, occ, cloth);
+    for (let p = 0; p < w*h; p++) {
+      if (!occ[p*4+3]) continue;
+      n[p*4] = 0;
+      d[p*4] = 255;
+    }
+    const after = clothSurface(w, h, n, d, null, occ, cloth);
+    assert.equal(after.surface[3], 255);
+    assert.deepEqual(after.surface, before.surface);
+    assert.deepEqual(after.response, before.response);
+  }
+});

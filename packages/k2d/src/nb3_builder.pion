@@ -1732,40 +1732,6 @@ fn extend_underlap(im : codec::Image, host : cv::Mask, width : Int) -> codec::Im
   out
 }
 
-fn exposed_hair(lower : codec::Image, upper : codec::Image, reach : Double) -> codec::Image {
-  let n = lower.width * lower.height
-  let visible = cv::Mask::new(lower.width, lower.height)
-  for p in 0..n {
-    let a = p * 4 + 3
-    if lower.data[a].to_int() - upper.data[a].to_int() > 80 { visible.data[p] = b'\x01' }
-  }
-  let cc = cv::connected_components(visible)
-  let keep = FixedArray::make(cc.comps.length() + 1, false)
-  for i in 0..cc.comps.length() {
-    let c = cc.comps[i]
-    if c.area.to_double() > 0.06 * reach * reach { keep[c.label] = true }
-  }
-  for p in 0..n {
-    if !keep[cc.labels[p]] { visible.data[p] = b'\x00' }
-  }
-  let distance = cv::edt_to_nonzero(visible)
-  let interior = cv::edt(cv::Mask::from_alpha_gt(lower, 145).or_mask(cv::Mask::from_alpha_gt(upper, 145)))
-  let out = lower.clone()
-  for p in 0..n {
-    let a = p * 4 + 3
-    if lower.data[a].to_int() > 0 {
-      let d = distance.dist[p].to_double()
-      let r = clamp_d(interior.dist[p].to_double() * 0.88, 1.0, reach)
-      let fade = clamp_d((r - d + 0.5) / (0.45 * r + 0.5), 0.0, 1.0)
-      let coverage = clamp_d((lower.data[a].to_int() - upper.data[a].to_int()).to_double() / (256 - upper.data[a].to_int()).to_double(), 0.0, 1.0)
-      let under = fade * lower.data[a].to_int().to_double()
-      let edge = if d <= 2.0 { coverage * 255.0 } else { 0.0 }
-      out.data[a] = codec::clamp_u8((if edge > under { edge } else { under }).round().to_int())
-    }
-  }
-  out
-}
-
 fn prune_tiny_hair_islands(im : codec::Image, min_area : Int) -> codec::Image {
   let m = cv::Mask::from_alpha_gt(im, 16)
   let cc = cv::connected_components(m)
@@ -2830,92 +2796,26 @@ pub fn build_k2d_nb3_inner(
         }
         yt = yt + 1
       }
-      // Trim duplicate outer side-braid wisps from 後ろ髪 on active mid_hair sides outside the
-      // solid skull/neck core so fast whips never expose a lagging duplicate contour behind 中髪.
-      // A nearby strand isn't evidence of a duplicate on a continuous backdrop.
-      // Only trim wisps that would actually be hidden by the mid layer at rest.
-      let mid_cover = cv::erode_ellipse(cv::Mask::from_alpha_gt(mid_hair, 200), 9, 9)
-      let y_bh_fade0 = (eye_mid_y - 0.16 * face_h).round().to_int()
-      let y_bh_fade1 = (eye_mid_y + 0.06 * face_h).round().to_int()
-      let y_bh_span = (y_bh_fade1 - y_bh_fade0).to_double() + 1.0
-      let r_in = 0.72 * r0
-      let r_out = 0.98 * r0
-      let r_span = (r_out - r_in) + 1.0
-      let mut yb = if y_bh_fade0 > 0 { y_bh_fade0 } else { 0 }
-      while yb < h {
-        let vt = clamp_d((yb - y_bh_fade0).to_double() / y_bh_span, 0.0, 1.0)
-        let vw = vt * vt * (3.0 - 2.0 * vt)
-        let row = yb * w
-        for xb in 0..w {
-          let side_active = (xb < hx_i && has_mid_l) || (xb >= hx_i && has_mid_r)
-          if side_active {
-            let idx = row + xb
-            let sp = idx * 4 + 3
-            let a_old = back_core_src.data[sp].to_int()
-            if a_old > 0 && mid_cover.data[idx] != b'\x00' {
-              let adx = (xb.to_double() - hx).abs()
-              if adx > r_in {
-                let rt = clamp_d((adx - r_in) / r_span, 0.0, 1.0)
-                let rw = rt * rt * (3.0 - 2.0 * rt)
-                let keep = 1.0 - vw * rw
-                back_core_src.data[sp] = codec::clamp_u8((a_old.to_double() * keep).round().to_int())
-              }
-            }
-          }
-        }
-        yb = yb + 1
-      }
     }
   }
 
   if has_mid_hair && !nested {
     transfer_detached_tips(front_emit_img, mid_hair, y_jaw_cut, y1_f)
   }
-  let (back_core_src, mid_hair, front_emit_img) = if nested {
-    let mid = exposed_hair(drape, crown, 0.16 * face_h)
-    prefer_visible_clump(crown, front_full, reference, pins, Some(mid))
-    let cap = crown.clone()
-    codec::alpha_over_in_place(cap, mid)
-    let rear = exposed_hair(back_core_src, cap, 0.18 * face_h)
-    if gather_side != "" {
-      let d_mid = cv::edt(cv::Mask::from_alpha_gt(mid, 170))
-      let d_rear = cv::edt(cv::Mask::from_alpha_gt(back_core_src, 170))
-      let overlap = mid.width * mid.height
-      let mut matches = 0
-      let mut total = 0
-      for p in 0..overlap {
-        if d_mid.dist[p] > 0.0f && d_rear.dist[p] > 0.0f {
-          total = total + 1
-          let mut error = 0
-          for c in 0..3 {
-            let i = p * 4 + c
-            error = error + (mid.data[i].to_int() - back_core_src.data[i].to_int()).abs()
-          }
-          if error < 36 { matches = matches + 1 }
-        }
-      }
-      if matches * 4 > total * 3 {
-        for p in 0..overlap {
-          let edge = 1.0 - clamp_d(d_mid.dist[p].to_double() / (0.11 * face_h), 0.0, 1.0)
-          let inner = clamp_d(d_rear.dist[p].to_double() / (0.06 * face_h), 0.0, 1.0)
-          let t = edge * inner
-          if t > 0.0 && mid.data[p * 4 + 3].to_int() > 0 {
-            for c in 0..3 {
-              let i = p * 4 + c
-              mid.data[i] = codec::clamp_u8(((1.0 - t) * mid.data[i].to_int().to_double() + t * back_core_src.data[i].to_int().to_double()).round().to_int())
-            }
-          }
-        }
-      }
-    }
-    (rear, mid, crown)
-  } else { (back_core_src, mid_hair, front_emit_img) }
+  let (mid_hair, front_emit_img) = if nested {
+    prefer_visible_clump(crown, front_full, reference, pins, Some(drape))
+    (drape, crown)
+  } else { (mid_hair, front_emit_img) }
+  match get_up("neck_chest_skin") {
+    Some(neck) => nape_underlap(back_core_src,neck,face_up)
+    None => ()
+  }
   let mut total_back_strands = 0
   let mut any_twintail = false
   // The rigid scalp must not trace the moving outer silhouette.
   let scalp = cv::edt(cv::Mask::from_alpha_gt(back_core_src,128))
   let inset = (r0*0.10).max(2.0)
-  let back_under = back_core_src.clone()
+  let back_under = codec::Image::new(w, h)
   let crown_den = if 0.34 * face_h > 1.0 { 0.34 * face_h } else { 1.0 }
   let rad_den = if 0.32 * r0 > 1.0 { 0.32 * r0 } else { 1.0 }
   for yy_u in 0..h {
@@ -2923,10 +2823,13 @@ pub fn build_k2d_nb3_inner(
     for xx_u in 0..w {
       let rw_v = clamp_d((1.28 * r0 - (xx_u.to_double() - hx).abs()) / rad_den, 0.0, 1.0)
       let sp = (yy_u * w + xx_u) * 4 + 3
-      let a_old = back_under.data[sp].to_int().to_double()
+      let a_old = back_core_src.data[sp].to_int().to_double()
       let depth = scalp.dist[yy_u*w+xx_u].to_double()
       let fade = clamp_d((depth-inset)/inset,0.0,1.0)
-      back_under.data[sp] = codec::clamp_u8((a_old * cw_v * rw_v * fade).to_int())
+      let alpha = (a_old * cw_v * rw_v * fade).to_int()
+      if alpha <= 0 { continue }
+      for c in 1..4 { back_under.data[sp-c] = back_core_src.data[sp-c] }
+      back_under.data[sp] = codec::clamp_u8(alpha)
     }
   }
   match raw_layers.get("held_back") {
@@ -2936,7 +2839,7 @@ pub fn build_k2d_nb3_inner(
   let _ = emit_layer(world, st, "後頭部", "後ろ髪", back_under, 1.0, false, 0, false)
   if cv::Mask::from_alpha_gt(back_core_src, 16).count() >= 200 {
     let _ = emit_layer(world, st, "後ろ髪", "後ろ髪", back_core_src, 1.0, false, 0, false)
-    let (spec_opt, n_st, is_tt) = make_nb3_clump_spec(world, "後ろ髪", back_core_src, "back", "clumpBack", 6, hx, r0, true, clip_anchors, y1_f, face_h, gather_side, if nested { hair_contact(back_core_src, mid_hair, 0.28 * face_h) } else { None })
+    let (spec_opt, n_st, is_tt) = make_nb3_clump_spec(world, "後ろ髪", back_core_src, "back", "clumpBack", 6, hx, r0, true, clip_anchors, y1_f, face_h, gather_side, if has_mid_hair { hair_contact(back_core_src, mid_hair, 0.28 * face_h) } else { None })
     if is_tt { any_twintail = true }
     match spec_opt {
       Some(sj) => {
@@ -3465,7 +3368,11 @@ pub fn build_k2d_nb3_inner(
         match raw_layers.get(name) {
           Some(im) => {
             let neck = match raw_layers.get("face_complete") {
-              Some(fc) => clean_nb3_neck_chin_seam(im,fc,hx,r0)
+              Some(fc) => if group_of.get(name).unwrap_or("").contains("[jaw-resolved]") {
+                im
+              } else {
+                clean_nb3_neck_chin_seam(im,fc,hx,r0)
+              }
               None => im
             }
             let _ = emit_layer(world,st,"首","上半身",neck,1.0,false,0,false)

@@ -562,7 +562,6 @@ fn nb3_apply_safe_semantic_gate(
   let bh_seg0 = seg_masks.get("back_hair").unwrap_or(empty_m)
   let face_seg0 = seg_masks.get("face").unwrap_or(empty_m)
   let neck_seg0 = seg_masks.get("neck_chest").unwrap_or(empty_m)
-  let neck_core_keep = cv::dilate_ellipse(neck_seg0, 14, 14)
   let face_bot_y = {
     let cc_f = cv::connected_components(face_seg0)
     let mut best_a = 0
@@ -601,11 +600,6 @@ fn nb3_apply_safe_semantic_gate(
       }
     }
   }
-  let join_width = match cv::largest_component_mask(face_seg0).bbox() {
-    Some((x0, _, x1, _)) => (x1 - x0).to_double() * 0.14
-    None => 0.0
-  }
-  let to_nape = cv::edt_to_nonzero(neck_core_keep.or_mask(face_seg0))
   let hidden_overlap = cv::erode_ellipse(drape_coverage, 9, 9)
   let flat_layers : Array[Nb3LayerItem] = []
   let flat_sems : Array[String] = []
@@ -750,11 +744,8 @@ fn nb3_apply_safe_semantic_gate(
             None => false
           }
           let blocked_clump_fh = is_bh_clump && ((!is_own && fh_m_all.data[p] != b'\x00') || fh_bridge_m.data[p] != b'\x00')
-          // Below chin outside face/neck, yield back_hair_core where a continuous front braid owns the exterior silhouette.
-          let blocked_core_braid = u.sem == "back_hair" && !is_bh_clump && (p / NB3_W) >= face_bot_y && face_m_all.data[p] == b'\x00' && neck_core_keep.data[p] == b'\x00' && (fh_bridge_m.data[p] != b'\x00' || fh_m_all.data[p] != b'\x00')
-          if blocked_core_braid && to_nape.dist[p].to_double() <= join_width && hidden_overlap.data[p] != b'\x00' {
-            allowed.data[p] = b'\xFF'
-          } else if !blocked_by_bh && !blocked_clump_fh && !blocked_core_braid && (is_own || is_am || (own_wide.data[p] != b'\x00' && !behind_other) || own_tight.data[p] != b'\x00' || allow_occ) {
+          let buried = u.sem == "back_hair" && !is_bh_clump && hidden_overlap.data[p].to_int() > 0
+          if buried || (!blocked_by_bh && !blocked_clump_fh && (is_own || is_am || (own_wide.data[p].to_int() > 0 && !behind_other) || own_tight.data[p].to_int() > 0 || allow_occ)) {
             allowed.data[p] = b'\xFF'
           }
         }
@@ -873,595 +864,74 @@ fn nb3_apply_safe_semantic_gate(
   (flat_layers, flat_sems)
 }
 
-// A mobile detail can share a segmentation label with its backing cloth.
-// Only its visible paint above this surface can cast a contact shadow.
+// Source-over has no unique inverse near a moving edge. Leave both
+// surfaces alone there and feather back to the exposed source color.
 fn nb3_motion_band(
-  layers : Array[Nb3LayerItem], sems : Array[String], base : Int,
-) -> (FixedArray[Int], FixedArray[Float], cv::Mask) {
+  layers : Array[Nb3LayerItem], base : Int,
+) -> FixedArray[Float] {
   let item = layers[base]
-  if !item.visible || (item.name != "face_complete" && item.name != "topwear_base") {
-    return (FixedArray::make(0, -1), FixedArray::make(0, 0.0f), cv::Mask::new(0, 0))
+  if !item.visible || (item.name != "face_complete" && item.name != "topwear_base" && item.name != "neck_chest_skin") {
+    return FixedArray::make(0, 0.0f)
   }
   let w = item.img.width
   let h = item.img.height
-  let part = FixedArray::make(w * h, -1)
-  let mask = cv::Mask::new(w, h)
+  let mask = cv::Mask::new(w,h)
   for j in (base + 1)..layers.length() {
-    if !layers[j].visible { continue }
-    if sems[j] != "front_hair" && sems[j] != "mid_hair" && sems[j] != "side_hair" &&
-    sems[j] != "headwear" && sems[j] != "accessories" &&
-    layers[j].name != "topwear_front_detail" { continue }
-    let paint = layers[j].img
-    for p in 0..w*h {
-      if paint.data[p * 4 + 3].to_int() >= 8 && item.img.data[p * 4 + 3].to_int() >= 8 {
-        part[p] = j
-        mask.data[p] = b'\xff'
-      }
-    }
+    if layers[j].visible { mask.include_alpha_gt(layers[j].img, 7) }
   }
-  let fringe = FixedArray::make(w * h, 0.0f)
-  if mask.count() > 0 {
-    let near = cv::edt_to_nonzero(mask)
-    // Fade the outer half of the contact band to avoid a hard shadow edge.
-    let radius = (w.min(h) / 128).max(2).to_float()
-    for p in 0..w*h {
-      if near.dist[p] >= radius || part[p] >= 0 { continue }
-      part[p] = part[near.nn_y[p] * w + near.nn_x[p]]
-      let t = (2.0 * (near.dist[p] / radius).to_double() - 1.0).max(0.0)
-      fringe[p] = (1.0 - t * t * (3.0 - 2.0 * t)).to_float()
-    }
+  if mask.count() == 0 { return FixedArray::make(0, 0.0f) }
+  let near = cv::edt_to_nonzero(mask)
+  let scale = if item.name == "face_complete" { 200 } else { 80 }
+  let radius = (w.min(h)/scale).max(10).to_double()
+  for p in 0..w*h {
+    let t = nb3_clamp_d((near.dist[p].to_double() / radius - 0.2) / 0.8, 0.0, 1.0)
+    near.dist[p] = (t*t*(3.0-2.0*t)).to_float()
   }
-  let (x0, y0, x1, y1) = match item.img.bbox_alpha(7) {
+  near.dist
+}
+
+// Only extend columns supported by the neck below the jaw. Sampling the
+// plate interior avoids copying the shared contour into either surface.
+fn nb3_neck_underlap(neck : codec::Image, face : codec::Image) -> Unit {
+  let (left, top, right, bottom) = match face.bbox_alpha(128) {
     Some(box) => box
-    None => return (part, fringe, mask)
+    None => return
   }
-  // Any visible part above a backing can move, including late contacts.
-  // Extend facial features only to the local rim. Direct paint wins over
-  // a neighboring part's shadow, including the faintest retained alpha.
-  for j in (base + 1)..layers.length() {
-    let l = layers[j]
-    if !l.visible { continue }
-    let paint = cv::Mask::from_alpha_gt(l.img, 7)
-    let rim = if item.name == "face_complete" { cv::dilate_ellipse(paint, 5, 5) } else { paint }
-    for y in y0..y1 {
-      for x in x0..x1 {
-        let p = y * w + x
-        if rim.data[p].to_int() == 0 || item.img.data[p * 4 + 3].to_int() < 8 { continue }
-        if paint.data[p].to_int() != 0 { mask.data[p] = b'\xff' }
-        else if part[p] >= 0 { continue }
-        part[p] = j
-        fringe[p] = 1.0f
+  let span = (bottom-top).min(right-left)
+  if span < 32 { return }
+  let reach = span/6
+  let pad = (span/36).max(2)
+  let source = neck.clone()
+  let w = neck.width
+  for x in left..right {
+    let mut y = (bottom+pad).min(neck.height-1)
+    while y > bottom-2*reach && face.get_a(x,y) < 128 { y = y-1 }
+    if y <= bottom-2*reach { continue }
+    let seam = y+1
+    let sample = (seam+pad).min(neck.height-1)
+    if source.get_a(x,sample) < 200 { continue }
+    let color = [0,0,0]
+    let mut count = 0
+    for dx in (-pad)..(pad+1) {
+      let sx = x+dx
+      if sx < 0 || sx >= w || source.get_a(sx,sample) < 245 { continue }
+      let k = (sample*w+sx)*4
+      for c in 0..3 { color[c] = color[c] + source.data[k+c].to_int() }
+      count = count+1
+    }
+    if count == 0 { continue }
+    for row in (seam-reach).max(0)..sample {
+      if row < seam && face.get_a(x,row) == 0 { continue }
+      let k = (row*w+x)*4
+      let t = (row-seam).max(0).to_double()/pad.to_double()
+      for c in 0..3 {
+        let original = source.data[k+c].to_int().to_double()
+        let v = color[c].to_double()/count.to_double()
+        neck.data[k+c] = codec::clamp_u8((v+(original-v)*t).round().to_int())
       }
+      neck.data[k+3] = codec::clamp_u8((255*(row-seam+reach)/pad).min(255))
     }
   }
-  (part, fringe, mask)
-}
-
-// A resolved rim must skip the backing correction, even if no paint
-// was added. For contact shadows solve source-over at minimum opacity.
-fn nb3_resolve_fringe(
-  orig : codec::Image, base : codec::Image, front : codec::Image, k : Int, fade : Float, skin : Bool, near : Bool,
-) -> Bool {
-  let mut sum = 0
-  let mut lighter = false
-  let mut darker = false
-  for c in 0..3 {
-    let b = base.data[k + c].to_int()
-    let diff = b - orig.data[k + c].to_int()
-    if diff < 0 { lighter = true }
-    if diff > 0 { darker = true }
-    if diff * 4 > b * 3 { return false }
-    sum = sum + diff
-  }
-  // A broad highlight on exposed skin or cloth is still source paint.
-  // Only suppress the narrow fringe next to a moving contour.
-  if lighter { return near && (!darker || (skin && sum >= 0)) }
-  if base.data[k + 3].to_int() != 255 || orig.data[k + 3].to_int() < 245 { return false }
-  let strength = if skin && near { 1.0 } else { nb3_clamp_d((sum - 18).to_double() / 48.0, 0.0, 1.0) }
-  let weight = fade.to_double() * strength
-  let mut alpha = 0
-  for c in 0..3 {
-    let target = orig.data[k + c].to_int()
-    let d = ((base.data[k + c].to_int() - target).to_double() * weight).round().to_int()
-    let b = target + d
-    if d > 0 { alpha = alpha.max((d * 255 + b - 1) / b) }
-  }
-  if alpha < 8 { return skin && near }
-  for c in 0..3 {
-    let target = orig.data[k + c].to_int()
-    let d = ((base.data[k + c].to_int() - target).to_double() * weight).round().to_int()
-    base.data[k + c] = codec::clamp_u8(target + d)
-    front.data[k + c] = codec::clamp_u8(target + d - (d * 255 + alpha / 2) / alpha)
-  }
-  front.data[k + 3] = codec::clamp_u8(alpha)
-  true
-}
-
-fn nb3_optical_anchor_stack(
-  flat_layers : Array[Nb3LayerItem],
-  flat_sems : Array[String],
-  seg_masks : Map[String, cv::Mask],
-  orig : codec::Image,
-) -> Array[Nb3LayerItem] {
-  let n = flat_layers.length()
-  let w = orig.width
-  let h = orig.height
-  let npix = w * h
-  let empty_m = cv::Mask::new(w, h)
-  let above_a : Array[FixedArray[Float]] = []
-  let mut k = 0
-  while k < n { above_a.push(FixedArray::make(npix, 0.0f)); k = k + 1 }
-  let running = FixedArray::make(npix, 0.0f)
-  k = n - 1
-  while k >= 0 {
-    let dst = above_a[k]
-    let mut p = 0
-    while p < npix { dst[p] = running[p]; p = p + 1 }
-    if flat_layers[k].visible {
-      let im = flat_layers[k].img
-      p = 0
-      while p < npix {
-        let a = im.data[p * 4 + 3].to_int().to_double() / 255.0
-        let r = running[p].to_double()
-        running[p] = (r + a * (1.0 - r)).to_float()
-        p = p + 1
-      }
-    }
-    k = k - 1
-  }
-
-  let ds_w = (w / 4).max(1)
-  let ds_h = (h / 4).max(1)
-  let ds_n = ds_w * ds_h
-  let out : Array[Nb3LayerItem] = []
-  k = 0
-  while k < n {
-    let it = flat_layers[k]
-    let arr = nb3_clean_layer(it.img, 8)
-    if !it.visible || !it.allow_anchor {
-      out.push(Nb3LayerItem::{ name: it.name, img: arr, visible: it.visible, allow_anchor: it.allow_anchor })
-      k = k + 1
-      continue
-    }
-    // For iris_base, ignore soft pupil_ring above it when computing visibility so the 2K original iris+pupil brushwork locks cleanly.
-    let is_iris = it.name.contains("iris_base")
-    let ab = if is_iris {
-      let ab_ir = FixedArray::make(npix, 0.0f)
-      let mut j = n - 1
-      while j > k {
-        if flat_layers[j].visible && !flat_layers[j].name.contains("pupil_ring") {
-          let jim = flat_layers[j].img
-          for pj in 0..npix {
-            let a = jim.data[pj * 4 + 3].to_int().to_double() / 255.0
-            let r = ab_ir[pj].to_double()
-            ab_ir[pj] = (r + a * (1.0 - r)).to_float()
-          }
-        }
-        j = j - 1
-      }
-      ab_ir
-    } else {
-      above_a[k]
-    }
-    let (edge, _, _) = nb3_motion_band(flat_layers, flat_sems, k)
-    let is_face_skin = it.name.contains("face_complete")
-    let is_acc_or_hw = it.name.contains("accessory") || it.name.contains("headwear")
-    let is_eye_part = is_iris || it.name.contains("sclera") || it.name.contains("highlights") || it.name.contains("lash")
-    let is_face_feature = it.name.contains("brow") || it.name.contains("nose") || it.name.contains("mouth")
-    let is_fine_detail = is_acc_or_hw || is_eye_part || is_face_feature
-    let occ_m = cv::Mask::new(w, h)
-    let mut p = 0
-    while p < npix {
-      if ab[p].to_double() > 0.05 { occ_m.data[p] = b'\xFF' }
-      p = p + 1
-    }
-    let occ_near = if is_fine_detail {
-      cv::dilate_ellipse(occ_m, 3, 3)
-    } else if is_face_skin {
-      cv::dilate_ellipse(occ_m, 5, 5)
-    } else {
-      cv::dilate_ellipse(occ_m, 7, 7)
-    }
-    let occ_deep = if is_fine_detail {
-      cv::dilate_ellipse(occ_m, 5, 5)
-    } else if is_face_skin {
-      cv::dilate_ellipse(occ_m, 9, 9)
-    } else {
-      cv::dilate_ellipse(occ_m, 13, 13)
-    }
-    let vis_hard = cv::Mask::new(w, h)
-    let vis_alpha_thr = if is_fine_detail { 160 } else { 230 }
-    let min_vh = if is_fine_detail { 24 } else { 180 }
-    let min_inlier = if is_fine_detail { 12 } else { 90 }
-    let bias_inlier_max = if is_face_skin || is_acc_or_hw || is_eye_part { 76.0 } else { 40.0 }
-    let bias_clamp = if is_face_skin { 72.0 } else if is_acc_or_hw || is_eye_part { 48.0 } else { 28.0 }
-    let mut vh_cnt = 0
-    let mut inlier_cnt = 0
-    p = 0
-    while p < npix {
-      let sp = p * 4
-      let clear = edge.length() == 0 || edge[p] < 0
-      if clear && arr.data[sp + 3].to_int() > vis_alpha_thr && occ_near.data[p] == b'\x00' && orig.data[sp + 3].to_int() > 200 {
-        vis_hard.data[p] = b'\xFF'
-        vh_cnt = vh_cnt + 1
-        let d_mean = ((orig.data[sp].to_int() - arr.data[sp].to_int()).abs() +
-          (orig.data[sp + 1].to_int() - arr.data[sp + 1].to_int()).abs() +
-          (orig.data[sp + 2].to_int() - arr.data[sp + 2].to_int()).abs()).to_double() / 3.0
-        if d_mean < bias_inlier_max { inlier_cnt = inlier_cnt + 1 }
-      }
-      p = p + 1
-    }
-    if vh_cnt < min_vh {
-      out.push(Nb3LayerItem::{ name: it.name, img: arr, visible: true, allow_anchor: true })
-      k = k + 1
-      continue
-    }
-
-    let br_ds = FixedArray::make(ds_n, 0.0f)
-    let bg_ds = FixedArray::make(ds_n, 0.0f)
-    let bb_ds = FixedArray::make(ds_n, 0.0f)
-    if inlier_cnt >= min_inlier {
-      let w_ds = FixedArray::make(ds_n, 0.0f)
-      let dr_ds = FixedArray::make(ds_n, 0.0f)
-      let dg_ds = FixedArray::make(ds_n, 0.0f)
-      let db_ds = FixedArray::make(ds_n, 0.0f)
-      for dy in 0..ds_h {
-        let sy = dy * 4
-        for dx in 0..ds_w {
-          let sx = dx * 4
-          let idx = sy * w + sx
-          if vis_hard.data[idx] != b'\x00' {
-            let sp = idx * 4
-            let dr = (orig.data[sp].to_int() - arr.data[sp].to_int()).to_double()
-            let dg = (orig.data[sp + 1].to_int() - arr.data[sp + 1].to_int()).to_double()
-            let db = (orig.data[sp + 2].to_int() - arr.data[sp + 2].to_int()).to_double()
-            if (dr.abs() + dg.abs() + db.abs()) / 3.0 < bias_inlier_max {
-              let dp = dy * ds_w + dx
-              w_ds[dp] = 1.0f
-              dr_ds[dp] = dr.to_float()
-              dg_ds[dp] = dg.to_float()
-              db_ds[dp] = db.to_float()
-            }
-          }
-        }
-      }
-      let w_near = cv::gaussian_blur_f32(w_ds, ds_w, ds_h, 14.0)
-      let w_far = cv::gaussian_blur_f32(w_ds, ds_w, ds_h, 48.0)
-      let nr_near = cv::gaussian_blur_f32(dr_ds, ds_w, ds_h, 14.0)
-      let nr_far = cv::gaussian_blur_f32(dr_ds, ds_w, ds_h, 48.0)
-      let ng_near = cv::gaussian_blur_f32(dg_ds, ds_w, ds_h, 14.0)
-      let ng_far = cv::gaussian_blur_f32(dg_ds, ds_w, ds_h, 48.0)
-      let nb_near = cv::gaussian_blur_f32(db_ds, ds_w, ds_h, 14.0)
-      let nb_far = cv::gaussian_blur_f32(db_ds, ds_w, ds_h, 48.0)
-      for dp in 0..ds_n {
-        let wn = { let v = w_near[dp].to_double(); if v > 1.0e-4 { v } else { 1.0e-4 } }
-        let wf = { let v = w_far[dp].to_double(); if v > 1.0e-4 { v } else { 1.0e-4 } }
-        let mix = nb3_clamp_d(w_near[dp].to_double() / 0.08, 0.0, 1.0)
-        br_ds[dp] = nb3_clamp_d(mix * (nr_near[dp].to_double() / wn) + (1.0 - mix) * (nr_far[dp].to_double() / wf), -bias_clamp, bias_clamp).to_float()
-        bg_ds[dp] = nb3_clamp_d(mix * (ng_near[dp].to_double() / wn) + (1.0 - mix) * (ng_far[dp].to_double() / wf), -bias_clamp, bias_clamp).to_float()
-        bb_ds[dp] = nb3_clamp_d(mix * (nb_near[dp].to_double() / wn) + (1.0 - mix) * (nb_far[dp].to_double() / wf), -bias_clamp, bias_clamp).to_float()
-      }
-    }
-
-    let raw_sem = seg_masks.get(flat_sems[k]).unwrap_or(empty_m)
-    let own_sem_er = if is_fine_detail {
-      raw_sem
-    } else if is_face_skin {
-      cv::erode_ellipse(raw_sem, 3, 3)
-    } else {
-      cv::erode_ellipse(raw_sem, 7, 7)
-    }
-    let vis_er = if is_fine_detail { vis_hard } else { cv::erode_ellipse(vis_hard, 3, 3) }
-    let md_hi = if is_acc_or_hw || is_iris || it.name.contains("sclera") {
-      74.0
-    } else if is_face_skin || is_eye_part {
-      56.0
-    } else {
-      38.0
-    }
-    let md_span = if is_fine_detail { 24.0 } else { 18.0 }
-    let allow_deep_uncond = !it.name.contains("lash") && !is_face_feature && !it.name.contains("highlights")
-    let lock_f = FixedArray::make(npix, 0.0f)
-    let mut y = 0
-    while y < h {
-      let dy = (y / 4).min(ds_h - 1)
-      for x in 0..w {
-        let p_idx = y * w + x
-        let sp = p_idx * 4
-        let ak = arr.data[sp + 3].to_int()
-        if edge.length() > 0 && edge[p_idx] >= 0 { continue }
-        if ak > vis_alpha_thr && orig.data[sp + 3].to_int() > 200 {
-          let dp = dy * ds_w + (x / 4).min(ds_w - 1)
-          let rh = nb3_clamp_d(arr.data[sp].to_int().to_double() + br_ds[dp].to_double(), 0.0, 255.0)
-          let gh = nb3_clamp_d(arr.data[sp + 1].to_int().to_double() + bg_ds[dp].to_double(), 0.0, 255.0)
-          let bh = nb3_clamp_d(arr.data[sp + 2].to_int().to_double() + bb_ds[dp].to_double(), 0.0, 255.0)
-          let md = ((orig.data[sp].to_int().to_double() - rh).abs() +
-            (orig.data[sp + 1].to_int().to_double() - gh).abs() +
-            (orig.data[sp + 2].to_int().to_double() - bh).abs()) / 3.0
-          let mat_ok = nb3_clamp_d((md_hi - md) / md_span, 0.0, 1.0)
-          let deep = allow_deep_uncond && occ_deep.data[p_idx] == b'\x00' && own_sem_er.data[p_idx] != b'\x00'
-          let v_lock = if deep {
-            if is_face_skin || is_acc_or_hw || is_iris || it.name.contains("sclera") { 1.0 } else { mat_ok }
-          } else if vis_er.data[p_idx] != b'\x00' {
-            mat_ok
-          } else {
-            0.0
-          }
-          lock_f[p_idx] = v_lock.to_float()
-        }
-      }
-      y = y + 1
-    }
-    let w_vis_blur = cv::gaussian_blur_f32(lock_f, w, h, if is_fine_detail { 0.8 } else { 1.2 })
-    let res = arr.clone()
-    y = 0
-    while y < h {
-      let dy = (y / 4).min(ds_h - 1)
-      for x in 0..w {
-        let p_idx = y * w + x
-        let sp = p_idx * 4
-        let a_u8 = res.data[sp + 3].to_int()
-        if a_u8 == 0 {
-          res.data[sp] = b'\x00'
-          res.data[sp + 1] = b'\x00'
-          res.data[sp + 2] = b'\x00'
-        } else {
-          let dp = dy * ds_w + (x / 4).min(ds_w - 1)
-          let rh = nb3_clamp_d(arr.data[sp].to_int().to_double() + br_ds[dp].to_double(), 0.0, 255.0)
-          let gh = nb3_clamp_d(arr.data[sp + 1].to_int().to_double() + bg_ds[dp].to_double(), 0.0, 255.0)
-          let bh = nb3_clamp_d(arr.data[sp + 2].to_int().to_double() + bb_ds[dp].to_double(), 0.0, 255.0)
-          let ak = a_u8.to_double() / 255.0
-          // Guard against transparent cutout holes in orig leaking [0,0,0] RGB via w_vis_blur.
-          let orig_ok = nb3_clamp_d((orig.data[sp + 3].to_int().to_double() - 200.0) / 55.0, 0.0, 1.0)
-          // Reapply after blurring so a weak fringe cannot inherit the source color.
-          let lock = if edge.length() > 0 && edge[p_idx] >= 0 { 0.0 } else { w_vis_blur[p_idx].to_double() }
-          let wv = lock * orig_ok * nb3_clamp_d((ak - 0.45) * 2.0, 0.0, 1.0) * nb3_clamp_d(1.0 - ab[p_idx].to_double() * 4.0, 0.0, 1.0)
-          res.data[sp] = codec::clamp_u8((rh * (1.0 - wv) + orig.data[sp].to_int().to_double() * wv).round().to_int())
-          res.data[sp + 1] = codec::clamp_u8((gh * (1.0 - wv) + orig.data[sp + 1].to_int().to_double() * wv).round().to_int())
-          res.data[sp + 2] = codec::clamp_u8((bh * (1.0 - wv) + orig.data[sp + 2].to_int().to_double() * wv).round().to_int())
-        }
-      }
-      y = y + 1
-    }
-    out.push(Nb3LayerItem::{ name: it.name, img: res, visible: true, allow_anchor: true })
-    k = k + 1
-  }
-  out
-}
-
-fn nb3_ensure_neck_chin_plug(
-  anchored : Array[Nb3LayerItem],
-  flat_sems : Array[String],
-  orig : codec::Image,
-) -> Array[Nb3LayerItem] {
-  let n = anchored.length()
-  let npix = NB3_W * NB3_H
-  let mut face_idx = -1
-  let mut i = 0
-  while i < n {
-    if anchored[i].visible && anchored[i].name.contains("face_complete") {
-      face_idx = i
-      break
-    }
-    i = i + 1
-  }
-  if face_idx < 0 { return anchored }
-  let face_m = cv::Mask::from_alpha_gt(anchored[face_idx].img, 20)
-  if face_m.count() < 500 { return anchored }
-  let face_dil4 = cv::dilate_ellipse(face_m, 9, 9)
-  let face_dil16 = cv::dilate_ellipse(face_m, 33, 33)
-  let under_chin = cv::Mask::new(NB3_W, NB3_H)
-  let mut p = 0
-  while p < npix {
-    if face_dil16.data[p] != b'\x00' && face_dil4.data[p] == b'\x00' && orig.data[p * 4 + 3].to_int() > 200 {
-      under_chin.data[p] = b'\xFF'
-    }
-    p = p + 1
-  }
-
-  let out : Array[Nb3LayerItem] = []
-  i = 0
-  while i < n { out.push(anchored[i]); i = i + 1 }
-
-  let mut k = 0
-  while k < n {
-    if !anchored[k].visible || flat_sems[k] != "neck_chest" { k = k + 1; continue }
-    let cur = anchored[k].img.clone()
-    let neck_m = cv::Mask::from_alpha_gt(cur, 80)
-    let above_nf = FixedArray::make(npix, 0.0f)
-    let mut j = k + 1
-    while j < n {
-      if j != face_idx && anchored[j].visible {
-        let aim = anchored[j].img
-        p = 0
-        while p < npix {
-          let a = aim.data[p * 4 + 3].to_int().to_double() / 255.0
-          let r = above_nf[p].to_double()
-          above_nf[p] = (r + a * (1.0 - r)).to_float()
-          p = p + 1
-        }
-      }
-      j = j + 1
-    }
-    let chin_fix = cv::Mask::new(NB3_W, NB3_H)
-    let mut cf_cnt = 0
-    p = 0
-    while p < npix {
-      if neck_m.data[p] != b'\x00' && under_chin.data[p] != b'\x00' && above_nf[p].to_double() < 0.05 {
-        chin_fix.data[p] = b'\xFF'
-        cf_cnt = cf_cnt + 1
-      }
-      p = p + 1
-    }
-    if cf_cnt > 30 {
-      let wf = cv::gaussian_blur_mask(chin_fix, 1.2)
-      p = 0
-      while p < npix {
-        if neck_m.data[p] != b'\x00' {
-          let wv = wf[p].to_double() * nb3_clamp_d(1.0 - above_nf[p].to_double() * 5.0, 0.0, 1.0)
-          if wv > 0.005 {
-            let sp = p * 4
-            cur.data[sp] = codec::clamp_u8((cur.data[sp].to_int().to_double() * (1.0 - wv) + orig.data[sp].to_int().to_double() * wv).round().to_int())
-            cur.data[sp + 1] = codec::clamp_u8((cur.data[sp + 1].to_int().to_double() * (1.0 - wv) + orig.data[sp + 1].to_int().to_double() * wv).round().to_int())
-            cur.data[sp + 2] = codec::clamp_u8((cur.data[sp + 2].to_int().to_double() * (1.0 - wv) + orig.data[sp + 2].to_int().to_double() * wv).round().to_int())
-          }
-        }
-        p = p + 1
-      }
-    }
-
-    let y_hist = FixedArray::make(NB3_H, 0)
-    let mut nk_cnt = 0
-    let mut y = 0
-    while y < NB3_H {
-      let row = y * NB3_W
-      for x in 0..NB3_W {
-        if neck_m.data[row + x] != b'\x00' && under_chin.data[row + x] != b'\x00' {
-          y_hist[y] = y_hist[y] + 1
-          nk_cnt = nk_cnt + 1
-        }
-      }
-      y = y + 1
-    }
-    if nk_cnt > 20 {
-      let mut chin_y = 0
-      let mut acc = 0
-      let tgt = (nk_cnt.to_double() * 0.20).to_int()
-      y = 0
-      while y < NB3_H {
-        acc = acc + y_hist[y]
-        if acc >= tgt { chin_y = y; break }
-        y = y + 1
-      }
-      let x_hist = FixedArray::make(NB3_W, 0)
-      let mut x_cnt = 0
-      let y_lim = if chin_y + 55 < NB3_H { chin_y + 55 } else { NB3_H }
-      y = 0
-      while y < y_lim {
-        let row = y * NB3_W
-        for x in 0..NB3_W {
-          if neck_m.data[row + x] != b'\x00' && face_dil4.data[row + x] == b'\x00' {
-            x_hist[x] = x_hist[x] + 1
-            x_cnt = x_cnt + 1
-          }
-        }
-        y = y + 1
-      }
-      if x_cnt > 30 {
-        let mut x_min = 0
-        let mut x_max = NB3_W - 1
-        let t_lo = (x_cnt.to_double() * 0.03).to_int()
-        let t_hi = (x_cnt.to_double() * 0.97).to_int()
-        acc = 0
-        let mut x = 0
-        while x < NB3_W {
-          acc = acc + x_hist[x]
-          if x_min == 0 && acc >= t_lo { x_min = x }
-          if acc >= t_hi { x_max = x; break }
-          x = x + 1
-        }
-        let xs_ok : Array[Int] = []
-        let tops_ok : Array[Int] = []
-        let raw_r : Array[Double] = []
-        let raw_g : Array[Double] = []
-        let raw_b : Array[Double] = []
-        x = x_min
-        while x <= x_max {
-          let mut top_y = -1
-          y = 0
-          while y < NB3_H {
-            let idx = y * NB3_W + x
-            if neck_m.data[idx] != b'\x00' && face_dil4.data[idx] == b'\x00' {
-              top_y = y
-              break
-            }
-            y = y + 1
-          }
-          if top_y >= 0 {
-            let s_lo = if top_y + 5 < NB3_H - 1 { top_y + 5 } else { NB3_H - 1 }
-            let s_hi = if top_y + 22 < NB3_H { top_y + 22 } else { NB3_H }
-            let mut sr = 0.0
-            let mut sg = 0.0
-            let mut sb = 0.0
-            let mut sc = 0
-            let mut gr = 0.0
-            let mut gg = 0.0
-            let mut gb = 0.0
-            let mut gc = 0
-            y = s_lo
-            while y < s_hi {
-              let sp = (y * NB3_W + x) * 4
-              if cur.data[sp + 3].to_int() > 180 {
-                let rv = cur.data[sp].to_int().to_double()
-                let gv = cur.data[sp + 1].to_int().to_double()
-                let bv = cur.data[sp + 2].to_int().to_double()
-                sr = sr + rv; sg = sg + gv; sb = sb + bv; sc = sc + 1
-                if 0.299 * rv + 0.587 * gv + 0.114 * bv > 95.0 {
-                  gr = gr + rv; gg = gg + gv; gb = gb + bv; gc = gc + 1
-                }
-              }
-              y = y + 1
-            }
-            if sc > 0 {
-              xs_ok.push(x)
-              tops_ok.push(top_y)
-              if gc > 0 {
-                raw_r.push(gr / gc.to_double()); raw_g.push(gg / gc.to_double()); raw_b.push(gb / gc.to_double())
-              } else {
-                raw_r.push(sr / sc.to_double()); raw_g.push(sg / sc.to_double()); raw_b.push(sb / sc.to_double())
-              }
-            }
-          }
-          x = x + 1
-        }
-        p = 0
-        while p < npix {
-          if face_m.data[p] != b'\x00' || (face_dil4.data[p] != b'\x00' && above_nf[p].to_double() < 0.05) {
-            let sp = p * 4
-            cur.data[sp] = b'\x00'
-            cur.data[sp + 1] = b'\x00'
-            cur.data[sp + 2] = b'\x00'
-            cur.data[sp + 3] = b'\x00'
-          }
-          p = p + 1
-        }
-        let m_ok = xs_ok.length()
-        if m_ok >= 5 {
-          for xi in 0..m_ok {
-            let mut wr = 0.0; let mut wg = 0.0; let mut wb = 0.0; let mut ws = 0.0
-            let mut jj = if xi - 12 > 0 { xi - 12 } else { 0 }
-            let j_end = if xi + 12 < m_ok - 1 { xi + 12 } else { m_ok - 1 }
-            while jj <= j_end {
-              let dx = (jj - xi).to_double() / 6.0
-              let w = 1.0 / (1.0 + dx * dx)
-              wr = wr + raw_r[jj] * w; wg = wg + raw_g[jj] * w; wb = wb + raw_b[jj] * w; ws = ws + w
-              jj = jj + 1
-            }
-            let cr = wr / ws; let cg = wg / ws; let cb = wb / ws
-            let col_x = xs_ok[xi]
-            let top_y = tops_ok[xi]
-            for dy in 0..52 {
-              let yy = top_y - dy
-              if yy >= 0 {
-                let fade = nb3_clamp_d(1.0 - (if dy > 36 { (dy - 36).to_double() / 16.0 } else { 0.0 }), 0.0, 1.0)
-                if fade > 0.01 {
-                  let shade = 1.0 - 0.0022 * dy.to_double()
-                  let sp = (yy * NB3_W + col_x) * 4
-                  cur.data[sp] = codec::clamp_u8((cr * shade).round().to_int())
-                  cur.data[sp + 1] = codec::clamp_u8((cg * shade).round().to_int())
-                  cur.data[sp + 2] = codec::clamp_u8((cb * shade).round().to_int())
-                  cur.data[sp + 3] = codec::clamp_u8((fade * 255.0).round().to_int())
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    out[k] = Nb3LayerItem::{ name: anchored[k].name, img: cur, visible: true, allow_anchor: anchored[k].allow_anchor }
-    k = k + 1
-  }
-  out
 }
 
 fn nb3_held_masks(parts : Map[String, cv::Mask]) -> Option[(cv::Mask, cv::Mask)] {
@@ -1556,10 +1026,7 @@ fn nb3_limit_exterior(orig : codec::Image, comp : codec::Image, layers : Array[N
       if seams.data[p].to_int() > 0 && layers[i].name == "topwear_base" && a >= 245 { continue }
       let keep = a.min(remaining)
       img.data[k+3] = codec::clamp_u8(keep)
-      if keep > 0 {
-        for c in 0..3 { img.data[k+c] = orig.data[k+c] }
-        remaining = (remaining-keep)*255/(255-keep)
-      }
+      if keep > 0 { remaining = (remaining-keep)*255/(255-keep) }
     }
   }
 }
@@ -1581,66 +1048,61 @@ fn nb3_restore_visible_pixels(
       None => true
     }
   }
-  let top_any = FixedArray::make(n, -1)
+  // A mixed pixel cannot identify a single material. Reserve it, but
+  // do not invert the composite or distribute residuals to a neighbour.
   let owner = FixedArray::make(n, -1)
   let covered = cv::Mask::new(w, h)
-  // Only adjust the exposed paint. Hidden surfaces must stay clean when parts separate.
-  let mut i = layers.length() - 1
-  while i >= 0 {
-    if layers[i].visible {
-      let im = layers[i].img
-      for p in 0..n {
-        let k = p * 4
-        if top_any[p] < 0 && im.data[k + 3].to_int() > 8 { top_any[p] = i }
-        if owner[p] < 0 && im.data[k + 3].to_int() >= 128 {
-          owner[p] = i
-          covered.data[p] = b'\xff'
-        }
+  let visibility = FixedArray::make(n, 0.0f)
+  let stride = (w+3)/4
+  let rows = (h+3)/4
+  let mut i = layers.length()
+  while i > 0 {
+    i = i - 1
+    if !layers[i].visible { continue }
+    let im = layers[i].img
+    let weight = nb3_motion_band(layers, i)
+    let plate = weight.length() > 0
+    let size = if plate { stride * rows } else { 0 }
+    let samples = FixedArray::make(size, 0.0f)
+    let bias = [FixedArray::make(size, 0.0f), FixedArray::make(size, 0.0f), FixedArray::make(size, 0.0f)]
+    let mut count = 0
+    for p in 0..n {
+      let a = im.data[p * 4 + 3].to_int()
+      if a < 8 || owner[p] >= 0 { continue }
+      owner[p] = i
+      if a >= 128 { covered.data[p] = 255.to_byte() }
+      if a >= 230 && evidence(sems[i], p) {
+        visibility[p] = if plate { weight[p] } else { 1.0f }
+        if !plate || weight[p] < 1.0f || orig.data[p*4+3].to_int() < 240 { continue }
+        if (p%w)%4 != 0 || (p/w)%4 != 0 { continue }
+        let q = (p/w/4)*stride + (p%w)/4
+        let mut error = 0
+        for c in 0..3 { error = error + (orig.data[p*4+c].to_int()-im.data[p*4+c].to_int()).abs() }
+        if error >= 228 { continue }
+        samples[q] = 1.0f
+        count = count+1
+        for c in 0..3 { bias[c][q] = (orig.data[p*4+c].to_int()-im.data[p*4+c].to_int()).to_float() }
       }
     }
-    i = i - 1
+    // Continue only the low frequency colour cast of the same plate under
+    // moving details. No occluded or mixed sample contributes to this field.
+    if count < 16 { continue }
+    let scale = (w.min(h).to_double()/256.0).max(2.0)
+    let support = cv::gaussian_blur_f32(samples, stride, rows, scale)
+    for c in 0..3 {
+      let field = cv::gaussian_blur_f32(bias[c], stride, rows, scale)
+      for p in 0..n {
+        let k = p*4
+        if im.data[k+3].to_int() < 230 || (visibility[p] == 1.0f && owner[p] == i) { continue }
+        let q = (p/w/4)*stride+(p%w)/4
+        let cast = field[q].to_double()/support[q].to_double().max(0.02)
+        let blend = if owner[p] == i { 1.0-visibility[p].to_double() } else { 1.0 }
+        im.data[k+c] = codec::clamp_u8(im.data[k+c].to_int()+(cast*blend).round().to_int())
+      }
+    }
   }
   if covered.count() == 0 { return None }
-  let fade = FixedArray::make(n, 0.0f)
-  let contact = cv::Mask::new(w, h)
-  let motion = FixedArray::make(n, -1)
-  let lower_lash = FixedArray::make(layers.length(), false)
-  for j in 0..layers.length() {
-    let name = layers[j].name
-    lower_lash[j] = name == "lower_lash" || name.starts_with("lower_lash_")
-    let (part, weight, paint) = nb3_motion_band(layers, sems, j)
-    if part.length() == 0 { continue }
-    // Freeze the rim before shadow transfer adds pixels to the moving parts.
-    let rim = cv::dilate_ellipse(paint, 9, 9)
-    for p in 0..part.length() {
-      if part[p] >= 0 && (owner[p] == j || (owner[p] < 0 && layers[j].img.data[p * 4 + 3].to_int() >= 8)) {
-        contact.data[p] = rim.data[p]
-        motion[p] = part[p]
-        fade[p] = weight[p]
-      }
-    }
-  }
   let nearest = cv::edt_to_nonzero(covered)
-  // Segmentation can put a collar on the neck or a hem on a sleeve.
-  // Reconcile adjacent labels only on their exposed garment surfaces.
-  let region_union = fn(keys : Array[String]) -> cv::Mask {
-    let out = cv::Mask::new(w,h)
-    for key in keys {
-      match regions.get(key) {
-        Some(m) => {
-          for p in 0..n { if m.data[p] != b'\x00' { out.data[p] = b'\xff' } }
-        }
-        None => ()
-      }
-    }
-    out
-  }
-  let lower = region_union(["waist_belt","lower_garment","sleeves_outer"])
-  let collar = region_union(["neck_chest","topwear"])
-  let trim = region_union(["accessories"])
-  let rear = region_union(["back_hair"])
-  let is_lower = fn(sem : String) -> Bool { sem == "waist_belt" || sem == "lower_garment" }
-  let is_upper = fn(sem : String) -> Bool { sem == "topwear" || sem == "neck_chest" || sem == "outerwear_back" }
   let support = codec::Image::new(w, h)
   let mut count = 0
   for p in 0..n {
@@ -1648,83 +1110,40 @@ fn nb3_restore_visible_pixels(
     let a = orig.data[k + 3].to_int()
     let b = comp.data[k + 3].to_int()
     if a <= 20 { continue }
-    let front = motion[p]
-    if front >= 0 {
-      // Keep the rim reserved against skin imprinting. A fine lash cannot
-      // absorb a contact shadow or an inverse-alpha color correction.
-      if lower_lash[front] { continue }
-      let fg = layers[front].img
-      let alpha = fg.data[k + 3].to_int()
-      if alpha >= 8 {
-        // Soft edges sit above the majority-alpha owner. Apply only the
-        // visible residual to that edge, with the existing correction cap.
-        if a >= 224 && b >= 224 {
-          for c in 0..3 {
-            let d = orig.data[k + c].to_int() - comp.data[k + c].to_int()
-            fg.data[k + c] = codec::clamp_u8(fg.data[k + c].to_int() + d.max(-64).min(64) * 255 / alpha)
-          }
-        }
-        continue
-      }
-      if top_any[p] > owner[p] { continue }
-      if owner[p] >= 0 {
-        let base = layers[owner[p]]
-        if nb3_resolve_fringe(orig, base.img, fg, k, fade[p], base.name == "face_complete", contact.data[p].to_int() != 0) { continue }
-      }
-    }
-    let apparel = lower.data[p] != b'\x00' || collar.data[p] != b'\x00' || trim.data[p] != b'\x00'
-    if (apparel || rear.data[p] != b'\x00') && a >= 240 {
-      let ow = top_any[p]
+    if owner[p] < 0 && a >= 240 && nearest.dist[p] <= 4.0f {
+      // Only a registered interior seam, bracketed by the same opaque
+      // surface on both sides, can recover missing coverage.
       let q = nearest.nn_y[p]*w+nearest.nn_x[p]
-      let target = if ow < 0 { owner[q] } else { ow }
-      let host = if target < 0 { "" } else { sems[target] }
-      let registered = (is_lower(host) && lower.data[p] != b'\x00') ||
-      (is_upper(host) && collar.data[p] != b'\x00') ||
-      (host == "accessories" && trim.data[p] != b'\x00') ||
-      (host == "back_hair" && rear.data[p] != b'\x00')
-      if registered {
-        let im = layers[target].img
-        let mut exposed = true
-        let x = p % w
-        let y = p / w
-        for yy in (y - 2).max(0)..(y + 3).min(h) {
-          for xx in (x - 2).max(0)..(x + 3).min(w) {
-            let other = top_any[yy * w + xx]
-            if other <= target || (is_lower(host) && is_lower(sems[other])) ||
-            (is_upper(host) && is_upper(sems[other])) { continue }
-            exposed = false
-            break
-          }
-          if !exposed { break }
+      let j = owner[q]
+      if sems[j] != "waist_belt" && sems[j] != "lower_garment" && layers[j].name != "topwear_base" { continue }
+      let mask = match regions.get(sems[j]) { Some(m) => m; None => continue }
+      if mask.data[p].to_int() == 0 || layers[j].img.data[q*4+3].to_int() < 240 { continue }
+      let dx = (p%w - q%w).max(-1).min(1)
+      let dy = (p/w - q/w).max(-1).min(1)
+      for step in 1..9 {
+        let x = p%w + dx*step
+        let y = p/w + dy*step
+        if x < 0 || x >= w || y < 0 || y >= h { break }
+        let r = y*w+x
+        if mask.data[r].to_int() == 0 { break }
+        if owner[r] < 0 { continue }
+        if owner[r] == j && layers[j].img.data[r*4+3].to_int() >= 240 {
+          for c in 0..4 { layers[j].img.data[k+c] = orig.data[k+c] }
         }
-        if exposed && nearest.dist[p] <= 4.0f && (ow < 0 || im.data[k+3].to_int() >= 230 || b < 128) {
-          for c in 0..4 { im.data[k+c] = orig.data[k+c] }
-          continue
-        }
+        break
       }
-    }
-    if b < 128 && b < a {
-      let q = nearest.nn_y[p] * w + nearest.nn_x[p]
-      // Extend the nearest painted edge only within its antialiasing band.
-      let sem = sems[owner[q]]
-      let radius = if sem == "back_hair" || sem == "lower_garment" || sem == "outerwear_back" { 4.0f } else { 1.5f }
-      if nearest.dist[p] <= radius {
-        if !evidence(sem, p) { continue }
-        let im = layers[owner[q]].img
-        for c in 0..4 { im.data[k + c] = orig.data[k + c] }
-      } else if nearest.dist[p] > 4.0f || (apparel && (sem == "waist_belt" || sem == "accessories")) {
-        for c in 0..3 { support.data[k + c] = orig.data[k + c] }
-        support.data[k + 3] = codec::clamp_u8((a - b) * 255 / (255 - b))
-        count = count + 1
-      }
-    } else if a >= 224 && b >= 224 && owner[p] >= 0 {
+    } else if b < 128 && b < a && nearest.dist[p] > 4.0f {
+      for c in 0..3 { support.data[k + c] = orig.data[k + c] }
+      support.data[k + 3] = codec::clamp_u8((a - b) * 255 / (255 - b))
+      count = count + 1
+    } else if a >= 224 && b >= 224 && visibility[p] > 0.0f {
       let im = layers[owner[p]].img
-      let sem = sems[owner[p]]
-      if !evidence(sem, p) { continue }
+      let registered = match regions.get(sems[owner[p]]) { Some(m) => m.data[p].to_int() > 0; None => false }
       for c in 0..3 {
         let d = orig.data[k + c].to_int() - comp.data[k + c].to_int()
-        let delta = if d > 64 { 64 } else if d < -64 { -64 } else { d }
-        im.data[k + c] = codec::clamp_u8(im.data[k + c].to_int() + delta)
+        let bound = if registered && im.data[k+3].to_int() == 255 { 255 } else { 64 }
+        let delta = d.max(-bound).min(bound)
+        im.data[k + c] = codec::clamp_u8(im.data[k + c].to_int() + (delta.to_double() * visibility[p].to_double()).round().to_int())
       }
     }
   }
@@ -2223,8 +1642,20 @@ fn nb3_assemble_pipeline(
   let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, attachments, seg_masks, amodal_masks, reachable, orig)
   resolve_waist_overlap(gated,orig)
   let raw_comp = nb3_over_all(gated)
-  let anchored0 = nb3_optical_anchor_stack(gated, flat_sems, seg_masks, orig)
-  let base = nb3_ensure_neck_chin_plug(anchored0, flat_sems, orig)
+  let base : Array[Nb3LayerItem] = []
+  for it in gated {
+    base.push(Nb3LayerItem::{ name: it.name, img: nb3_clean_layer(it.img, 8), visible: it.visible, allow_anchor: it.allow_anchor })
+  }
+  let mut resolved = false
+  for face in base {
+    if !face.visible || face.name != "face_complete" { continue }
+    for neck in base {
+      if neck.visible && neck.name == "neck_chest_skin" {
+        nb3_neck_underlap(neck.img, face.img)
+        resolved = true
+      }
+    }
+  }
   let shoulder_px = nb3_complete_shoulders(base, flat_sems)
   if shoulder_px > 0 { io_println(world, "[shoulders] completed " + shoulder_px.to_string() + " px beneath front hair") }
   let painted : Array[Nb3LayerItem] = []
@@ -2460,7 +1891,8 @@ fn nb3_assemble_pipeline(
       }
       li = li + 1
     }
-    psd_items.push(codec::PsdWriteItem::{ name: u.title, kind: 1, visible: true, opacity: 255, clipping: false, image: None })
+    let title = if resolved && u.sem == "neck_chest" { u.title + " [jaw-resolved]" } else { u.title }
+    psd_items.push(codec::PsdWriteItem::{ name: title, kind: 1, visible: true, opacity: 255, clipping: false, image: None })
     ui = ui + 1
   }
   let psd_bytes = match codec::encode_psd_parallel(world, NB3_W, NB3_H, psd_items) {

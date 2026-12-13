@@ -1,0 +1,78 @@
+import "codec"
+
+// A lock clipped against the neck needs an underlap when the head turns.
+// Require a sustained contact and only continue the stroke behind opaque skin.
+fn nape_underlap(hair : codec::Image, neck : codec::Image, face : codec::Image) -> Unit {
+  let (left, top, right, chin) = match face.bbox_alpha(127) {
+    Some(box) => box
+    None => return
+  }
+  let w = hair.width
+  let span = (right - left).min(chin - top)
+  if span < 32 { return }
+  let pad = (span / 45).max(2)
+  let reach = span / 6
+  let source = hair.clone()
+  let y0 = (chin - span / 3).max(0)
+  let y1 = (chin + span / 2).min(hair.height)
+  for side in [-1, 1] {
+    let edge = FixedArray::make(y1 + 1, -1)
+    for y in y0..y1 {
+      let mut x = if side > 0 { right - 1 } else { left }
+      while x >= left && x < right && neck.get_a(x,y) < 255 { x = x - side }
+      if x < left || x >= right || x < 2*pad || x >= w-2*pad { continue }
+      if source.get_a(x - side * pad,y) > 32 || source.get_a(x + side * pad,y) < 200 { continue }
+      if neck.get_a(x - side * pad,y) < 255 { continue }
+      edge[y] = x
+    }
+    let mut start = y0
+    for end in y0..(y1+1) {
+      if edge[end] >= 0 && (end == start || (edge[end]-edge[end-1]).abs() <= pad) { continue }
+      if end - start >= reach {
+        let mut first = start
+        while first > y0 && start-first < reach {
+          let x = edge[first]
+          if neck.get_a(x-side*pad,first-1) < 240 { break }
+          first = first-1
+          edge[first] = x
+        }
+        for y in first..end {
+          let len = (span*2/3).min(3*(end-y)+reach/2)
+          for d in (-pad)..len {
+            let x = edge[y] - side*d
+            if x < 0 || x >= w { break }
+            let a = source.get_a(x,y)
+            if d > 0 && neck.get_a(x,y) < 244 {
+              let far = x - side*pad*2
+              if far < 0 || far >= w || source.get_a(far,y) < 240 { break }
+            }
+            if d < 0 && a < 128 && neck.get_a(x,y) < 240 { continue }
+            if (y < start || d > pad) && a >= 235 { continue }
+            let t = d.max(0).to_double()
+            let u = clamp_d(t / reach.to_double(), 0.0, 1.0)
+            let blend = u*u*(3.0-2.0*u)
+            let dy = (end-y).to_double()
+            let shift = (t+pad.to_double()) * dy / (dy+t+pad.to_double())
+            let sy = (y-shift.round().to_int()).max(start)
+            let sx = edge[sy] + side*(pad+d.max(0)/6)
+            let tx = x+side*((y-first)/3)
+            let ty = start - (end-y)/2 - pad
+            let sx_safe = if sx >= 0 && sx < w && source.get_a(sx,sy) >= 192 { sx } else { edge[sy]+side*pad }
+            let alpha = (255*(len-d)/pad).min(255)
+            let shade = 1.0 - 0.28*u
+            let p = (y*w+x)*4
+            let k = (sy*w+sx_safe)*4
+            let q = if tx >= 0 && tx < w && ty >= 0 && source.get_a(tx,ty) >= 240 { (ty*w+tx)*4 } else { k }
+            for c in 0..3 {
+              let v = (source.data[k+c].to_int().to_double()*(1.0-blend)+source.data[q+c].to_int().to_double()*blend)*shade
+              let mix = if d <= pad { (-d).max(0).to_double()/pad.to_double() } else { a.to_double()/255.0 }
+              hair.data[p+c] = codec::clamp_u8((source.data[p+c].to_int().to_double()*mix + v*(1.0-mix)).round().to_int())
+            }
+            hair.data[p+3] = codec::clamp_u8(alpha.max(a))
+          }
+        }
+      }
+      start = if edge[end] < 0 { end + 1 } else { end }
+    }
+  }
+}
