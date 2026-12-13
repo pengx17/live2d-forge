@@ -43,3 +43,74 @@ export async function checkArmOwnership(model, decode) {
   }
   return errors;
 }
+
+export function copiedTrim(trim, liner, w, h, collect = false) {
+  const stride = w + 2;
+  const mask = new Uint8Array(stride * (h + 2));
+  const queue = new Int32Array(w * h);
+  const offsets = [-stride-1, -stride, -stride+1, -1, 1, stride-1, stride, stride+1];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    mask[(y+1)*stride+x+1] = trim[4*(y*w+x)+3] >= 96;
+  }
+  const copies = [];
+  for (let i = stride; i < mask.length; i++) {
+    if (!mask[i]) continue;
+    let end = 1, left = w, top = h, right = 0, bottom = 0;
+    let count = 0, matched = 0, residual = 0, squares = 0;
+    const sum = [0, 0, 0];
+    const indices = collect ? [] : null;
+    queue[0] = i;
+    mask[i] = 0;
+    for (let j = 0; j < end; j++) {
+      const p = queue[j], x = p % stride - 1, y = Math.floor(p / stride) - 1;
+      for (const d of offsets) {
+        if (!mask[p+d]) continue;
+        mask[p+d] = 0;
+        queue[end++] = p+d;
+      }
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+      const k = 4*(y*w+x);
+      if (trim[k+3] < 200) continue;
+      count++;
+      if (liner[k+3] < 200) continue;
+      let diff = 0;
+      for (let c = 0; c < 3; c++) diff += Math.abs(trim[k+c] - liner[k+c]);
+      if (diff > 54) continue;
+      matched++;
+      indices?.push(k/4);
+      for (let c = 0; c < 3; c++) {
+        const v = trim[k+c];
+        sum[c] += v;
+        squares += v*v;
+        residual += (v-liner[k+c])**2;
+      }
+    }
+    if (end < 32 || matched < 24 || matched < count*.8) continue;
+    // A shared flat color provides no evidence of copied linework.
+    const variance = squares - sum.reduce((s, v) => s + v*v, 0) / matched;
+    if (variance > 3*matched*12**2 && residual < variance/2) {
+      copies.push({bbox: [left, top, right, bottom], matched, count,
+        ...(indices && {trimLocalIndices: indices.sort((a,b) => a-b)})});
+    }
+  }
+  return copies;
+}
+
+export function checkSleeveTrim(model, decode, compare, collect) {
+  const hits = [];
+  const drawn = l => !l.hidden && (l.opacity ?? 1) > 0;
+  for (const [index, trim] of model.layers.entries()) {
+    if (!drawn(trim) || !trim.limbSide || !trim.name?.startsWith('accessory_')) continue;
+    const sleeve = model.layers.slice(0, index).reverse().find(l => drawn(l) &&
+      (l.limbSide == null || l.limbSide === trim.limbSide) && l.name?.startsWith('sleeve_outer_') &&
+      l.x < trim.x+trim.w && trim.x < l.x+l.w && l.y < trim.y+trim.h && trim.y < l.y+l.h);
+    if (!sleeve) continue;
+    const marks = compare(decode(trim, trim), decode(sleeve, trim), trim.w, trim.h, collect);
+    if (marks.length) hits.push({trim: trim.name, sleeve: sleeve.name,
+      trimBox: [trim.x, trim.y, trim.w, trim.h], marks});
+  }
+  return hits;
+}

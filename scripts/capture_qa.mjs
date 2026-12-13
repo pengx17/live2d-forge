@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { auditBundle, compareDetails } from "./detail_audit.mjs";
-import { checkArmOwnership } from "./pose_qa.mjs";
+import { checkArmOwnership, checkSleeveTrim, copiedTrim } from "./pose_qa.mjs";
 import { launchChromium } from "./chromium.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -569,13 +569,23 @@ async function runK2dLive(baseUrl, chars, outJson) {
 
       const gpu = await cdp.evalJs(`[window.__p2l.adapterInfo.vendor, window.__p2l.adapterInfo.architecture].filter(Boolean).join(" ")`);
       const restTel = await cdp.evalJs(`window.__k2d.getTelemetry()`);
-      const armErrors = await cdp.evalJs(`(${checkArmOwnership.toString()})(window.__k2d.model, (layer, box) => {
-        const canvas = new OffscreenCanvas(box.w, box.h);
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(layer.img, layer.x - box.x, layer.y - box.y);
-        return ctx.getImageData(0, 0, box.w, box.h).data;
-      })`);
+      const {armErrors, trimMatches} = await cdp.evalJs(`(async () => {
+        const decode = (layer, box) => {
+          const canvas = new OffscreenCanvas(box.w, box.h);
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(layer.img, layer.x - box.x, layer.y - box.y);
+          return ctx.getImageData(0, 0, box.w, box.h).data;
+        };
+        const model = window.__k2d.model;
+        const armErrors = await (${checkArmOwnership})(model, decode);
+        const trimMatches = (${checkSleeveTrim})(model, decode, ${copiedTrim}, ${!!outJson});
+        return {armErrors, trimMatches};
+      })()`);
       charErrs.push(...armErrors);
+      for (const {trim, sleeve, marks} of trimMatches) {
+        const summary = marks.map(({bbox, matched, count}) => ({bbox, matched, count}));
+        charErrs.push(`Possible duplicate trim on ${trim} and ${sleeve} (trim-local): ${JSON.stringify(summary)}`);
+      }
       if (restTel.armSandwich && restTel.armSandwich.length) {
         charErrs.push(`Law8 arm z-order sandwich: ${JSON.stringify(restTel.armSandwich)}`);
       }
@@ -715,6 +725,7 @@ async function runK2dLive(baseUrl, chars, outJson) {
         ok: charErrs.length === 0,
         law8_max_inward_rad: [+maxInward1.toFixed(4), +maxInward2.toFixed(4)],
         law8_arm_sandwich: restTel.armSandwich || [],
+        trimMatches,
         law9_gaze_4dir: gazeLog,
         law10_runtime_errors: runtimeErrs.length,
         law11_topbar_layout: uiLayout,
