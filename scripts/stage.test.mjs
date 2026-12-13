@@ -14,7 +14,7 @@ import { createLimbPhysics, isLegLayer, legTransform } from '../stage/k2d/limb_p
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
-import { accessorySurface, resolveMedium } from '../stage/k2d/webgpu_renderer.js';
+import { accessorySurface, hasPackedMetal, resolveMedium } from '../stage/k2d/webgpu_renderer.js';
 import { resolveHairShader, studioMaterials, STYLES, stageLook, resolveStyle, usesWindowLight } from '../stage/modules/relight_studio.js';
 
 test('rear hair follows the upper face silhouette at any model scale', () => {
@@ -528,6 +528,33 @@ test('switching artwork keeps the clean comparison setting', () => {
 });
 
 const shader = readFileSync(new URL('../stage/k2d/webgpu_renderer.js', import.meta.url), 'utf8');
+test('depth-only exports do not turn light cloth into metal', () => {
+  const depth = new Uint8ClampedArray(256 * 4);
+  for (let i = 0; i < 256; i++) depth.set([i, i, i, 255], 4 * i);
+  assert.equal(hasPackedMetal(depth), false);
+  for (let i = 0; i < 256; i++) depth[4 * i + 1] += i % 9 - 4;
+  depth.set([200, 0, 0, 255], 0);
+  for (let i = 128; i < 256; i++) depth.set([180, 0, 0, 0], 4 * i);
+  assert.equal(hasPackedMetal(depth), false);
+  for (let i = 64; i < 128; i++) depth.set([i, 240, 0, 255], 4 * i);
+  assert.equal(hasPackedMetal(depth), true);
+  assert.equal(hasPackedMetal(new Uint8Array(16)), false);
+});
+
+test('generic optics uses one material response per light and keeps studio overlays separate', () => {
+  assert.match(shader, /let singlePass = mode == OPTICS && fxOn && r\.studioCfg\.x < 0\.5/);
+  assert.match(shader, /let legacyAcc = select\(jewelry, 0\.0, studio \|\| singlePass\)/);
+  const overlay = shader.slice(shader.indexOf('let lampMix ='), shader.indexOf('let depthFog ='));
+  for (const mask of ['hairMask', 'clothBase', 'jewelry'])
+    assert.ok(overlay.includes('if (!singlePass && ' + mask + ' >'));
+  for (const light of ['L_key', 'Ll_save']) {
+    assert.ok(shader.includes('paintedJewel(N, V_live, ' + light + ', baseLin'));
+    assert.ok(shader.includes('fabricLight(N_use, ' + light + ', V_base, baseLin'));
+  }
+  assert.match(shader, /let hairSecCol = baseLin \*/);
+  assert.doesNotMatch(shader, /max\(baseLin, vec3f\(0\.04, 0\.025, 0\.065\)/);
+});
+
 test('satin loses direction on flat normals while keeping the GGX footprint for both lights', () => {
   const block = shader.slice(shader.indexOf('if (silkCloth > 0.05)'), shader.indexOf('let lampMix'));
   assert.match(block, /let slope = dot\(N_use.xy, N_use.xy\)/);
