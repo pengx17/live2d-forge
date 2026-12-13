@@ -86,9 +86,11 @@ fn hair_finish(
   if !fs_exists(world, dest) && !fs_exists(world, api) {
     if mode != "generate" { return Err("missing hair finish " + dest) }
     // The NB3 interactions endpoint is configured for square output.
-    let square = dir + "/square_input.png"
-    match codec::write_png_fast(world, square, hair_square(input)) { Err(e) => return Err(e); Ok(_) => () }
-    let job = Nb3ApiJob::{ img_paths: [("Image 1", square), ("Image 2", b)], prompt: HAIR_FINISH_PROMPT,
+    let square = dir + "/square_input.webp"
+    let portrait_api = dir + "/portrait_input.webp"
+    match nb3_write_api_input_img(world, square, hair_square(input)) { Err(e) => return Err(e); Ok(_) => () }
+    match nb3_write_api_input_img(world, portrait_api, portrait) { Err(e) => return Err(e); Ok(_) => () }
+    let job = Nb3ApiJob::{ img_paths: [("Image 1", square), ("Image 2", portrait_api)], prompt: HAIR_FINISH_PROMPT,
       image_size: "2K", out_dir: dir, tag: "square", thinking: "medium", single_output: true }
     match nb3_run_api_jobs(world, [job]) { Err(e) => return Err(e); Ok(_) => () }
   }
