@@ -429,14 +429,14 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     out[1] = BODY_BOTTOM + dx * sr + dy * cr - breathLift - body.act * S * k1 - bounceLift - body.sh * S * Math.min(Math.abs(dx) / (600 * S), 1.0) * k1 * 0.5;
   }
 
-  function dressHemT(x, y, out) {
+  function dressHemT(x, y, out, root = waistY, span = Math.max(1, BODY_BOTTOM - root), phi = body.hemPhi) {
     bodyT(x, y, out);
-    const hemT = clamp((y - waistY) / Math.max(1, BODY_BOTTOM - waistY), 0, 1);
+    const hemT = clamp((y - root) / span, 0, 1);
     if (hemT > 0.001) {
       const w2 = hemT * hemT;
       const sideU = clamp((x - HX) / Math.max(1, 1.6 * R0), -1.5, 1.5);
-      out[0] += body.hemPhi * (BODY_BOTTOM - waistY) * 0.14 * w2;
-      out[1] -= Math.abs(body.hemPhi) * (BODY_BOTTOM - waistY) * 0.018 * w2 * Math.abs(sideU);
+      out[0] += phi * span * 0.14 * w2;
+      out[1] -= Math.abs(phi) * span * 0.018 * w2 * Math.abs(sideU);
     }
   }
 

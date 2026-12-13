@@ -362,12 +362,86 @@ test('collar jewelry follows the neck only inside the chest region', () => {
   assert.ok(!follows('shirt', 75, 95));
 });
 
-function rig() {
-  const model = { size: [320, 640], curves: { face: { cx: 160, y0: 60, R: Array(180).fill(80) } } };
+function rig(height = 640) {
+  const model = { size: [320, height], curves: { face: { cx: 160, y0: 60, R: Array(180).fill(80) } } };
   model.curves.eyeR = { xa: 105, xb: 140, iris: [123, 150] };
   model.curves.eyeL = { xa: 180, xb: 215, iris: [197, 150] };
   return createHead3D(model, [], { depth: 1, bodyMove: 1, yawMax: 14, upMax: 9, downMax: 13, rollMax: 10, headTilt: 0.8 });
 }
+
+function idlePanel(length) {
+  const head = rig(1400), waistY = 500;
+  const panel = { name: 'panel', path: '下装', x: 10, y: waistY, w: 300, h: length };
+  const limbs = createLimbPhysics({ waistY }, [panel], {}, head, { body: 1 });
+  const director = createActingDirector({ seed: 2026 });
+  const phys = createHairInertiaPhysics({}, {}, head, { sway: 1, inertia: 1, turn: 1 }, {}, { sway: 1 });
+  const planted = legTransform({ x: 80, y: 600, w: 80, h: 800 }, true, head.bodyT, limbs.legs);
+  const point = (x, t) => {
+    const p = [];
+    limbs.lowerLimbDeform(x, waistY + length * t, p, panel);
+    return p;
+  };
+  return Array.from({ length: 600 }, (_, i) => {
+    const dt = 1 / 60, ms = i * 1000 / 60;
+    const { yaw, pitch, roll, breath, mouthOpen } = director.step(dt, ms, { idle: true });
+    const F = { yaw, pitch, roll, mouthOpen, bodyX: 0, _actingBreath: breath };
+    head.updateHeadPose(yaw, pitch, roll, true, ms, dt, F, 1);
+    phys.step(dt, { eyes: {}, eyeRest: 1, idle: true, exprName: 'neutral', dragAccX: 0, dragAccY: 0 });
+    limbs.step(dt, ms, { F, idle: true, dragAccX: 0 });
+    const seam = [], toe = [];
+    head.bodyT(30, waistY, seam);
+    assert.deepEqual(point(30, 0), seam);
+    planted(120, 1380, toe);
+    assert.deepEqual(toe, [120, 1380]);
+    return { left: point(30, 0.8)[0], right: point(290, 0.8)[0],
+      mid: point(30, 0.55), low: point(30, 0.87), sole: point(160, 0.98) };
+  });
+}
+
+const travel = values => Math.max(...values) - Math.min(...values);
+
+test('native idle opens a suspended hem on opposite sides without pulling the waist or planted foot', () => {
+  const frames = idlePanel(380);
+  const widths = frames.map(f => f.right - f.left);
+  const change = travel(widths) / 260;
+  assert.ok(change > 0.04 && change < 0.09, `relative opening ${change}`);
+  const narrow = frames[widths.indexOf(Math.min(...widths))];
+  const wide = frames[widths.indexOf(Math.max(...widths))];
+  assert.ok(wide.left < narrow.left && wide.right > narrow.right);
+  const mean = key => frames.reduce((sum, f) => sum + f[key], 0) / frames.length;
+  const left = mean('left'), right = mean('right');
+  assert.ok(frames.reduce((sum, f) => sum + (f.left - left) * (f.right - right), 0) < 0);
+});
+
+test('native idle retains movement in the middle of a long panel and damps the floor edge', () => {
+  const frames = idlePanel(900);
+  const mid = travel(frames.map(f => f.mid[0])), low = travel(frames.map(f => f.low[0]));
+  assert.ok(mid > 1 && low > 0 && low < mid * 0.6, `mid ${mid}, low ${low}`);
+  assert.ok(travel(frames.map(f => f.low[1])) > 0.5 * travel(frames.map(f => f.mid[1])));
+});
+
+test('a shoe painted into a floor-length panel stays planted through native idle', () => {
+  const frames = idlePanel(900);
+  for (const axis of [0, 1]) {
+    const drift = travel(frames.map(f => f.sole[axis]));
+    assert.ok(drift < 0.25, `axis ${axis} drift ${drift}`);
+  }
+});
+
+test('a low flounce bends over its own length and a cropped portrait stays free at the canvas edge', () => {
+  const head = rig(), waistY = 400;
+  const panels = [{ name: 'flounce', x: 60, y: 460, w: 200, h: 90 },
+    { name: 'crop', x: 20, y: 390, w: 280, h: 250 }];
+  const limbs = createLimbPhysics({ waistY }, panels, {}, head, { body: 1 });
+  limbs.legs.hemTheta = 0.02;
+  for (const layer of panels) {
+    const root = Math.max(waistY, layer.y), end = layer.y + layer.h, p = [];
+    limbs.lowerLimbDeform(160, root, p, layer);
+    assert.deepEqual(p, [160, root]);
+    limbs.lowerLimbDeform(160, end, p, layer);
+    assert.ok(p[0] - 160 > 0.01 * (end - root));
+  }
+});
 
 test('torso stays grounded at its pivot during sway roll and breathing', () => {
   const h = rig(), out = [];
