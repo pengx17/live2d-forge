@@ -1,0 +1,126 @@
+import "codec"
+import "host"
+import "json"
+
+fn retry_png(im : codec::Image) -> Bytes {
+  match codec::encode_png(im) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
+  let root = match host::new_temp_dir(world, "split_test_") { Ok(v) => v; Err(e) => panic(e) }
+  let sp = root + "/split_layers"
+  let _ = fs_mkdir_p(world, sp)
+  let orig = codec::Image::new(96, 64)
+  let overlay = codec::Image::new(96, 64)
+  for y in 0..64 {
+    for x in 0..96 {
+      orig.set_rgba(x, y, 20, 40, 60, 255)
+      overlay.set_rgba(x, y, 240, 230, 235, 255)
+    }
+  }
+  let arms : Array[Bytes] = []
+  for i in 0..4 {
+    let im = codec::Image::new(96, 64)
+    let x = if i < 2 { 12 } else { 60 }
+    let y = if i % 2 == 0 { 8 } else { 28 }
+    for u in x..(x+18) { for v in y..(y+24) { im.set_rgba(u, v, 30, 50, 80, 255) } }
+    arms.push(retry_png(im))
+  }
+  let id = if limb { "arms_hands" } else { "topwear_sleeves" }
+  let target = if limb { "arm_upper_viewer_left" } else { "topwear_front_detail" }
+  let index = if limb { 0 } else { 1 }
+  let specs = if limb {
+    nb3_json_specs([("arm_upper_viewer_left", true), ("forearm_hand_viewer_left", true),
+      ("arm_upper_viewer_right", true), ("forearm_hand_viewer_right", true)])
+  } else { nb3_json_specs([("topwear_base", true), ("topwear_front_detail", true)]) }
+  let tasks = [
+    json::Json::obj([("id", json::Json::str(id)), ("layer_specs", specs)]),
+    json::Json::obj([("id", json::Json::str("head_base")), ("layer_specs", nb3_json_specs([("face_skin_complete", true)]))]),
+  ]
+  let clean = retry_png(orig)
+  let outputs = if limb { [arms[2], arms[1], arms[2], arms[3]] } else { [clean, retry_png(overlay)] }
+  let fixed = if limb { arms[0] } else { clean }
+  let calls : Array[String] = []
+  let build = fn(t : json::Json) -> Nb3ApiJob {
+    Nb3ApiJob::{ img_paths: [], prompt: "(1) " + target + ": isolate this part", image_size: "2K",
+      out_dir: sp, tag: t.get_str("id").unwrap_or(""), thinking: "medium", single_output: false }
+  }
+  let submit = fn(jobs : Array[Nb3ApiJob]) -> Result[Unit, String] {
+    for job in jobs {
+      calls.push(job.tag)
+      let data = if job.single_output {
+        debug_assert(jobs.length() == 1 && job.prompt.contains(target), "retry scope")
+        debug_assert(job.prompt.contains(if limb { "duplicate_limb" } else { "baked_cross_layer" }), "missing evidence")
+        debug_assert(job.img_paths.length() == outputs.length(), "sibling references")
+        if mode == "bad" { [outputs[index]] }
+        else if mode == "multiple" { [fixed, clean] }
+        else if mode == "blank" { [retry_png(codec::Image::new(96, 64))] }
+        else { [fixed] }
+      } else if job.tag == "head_base" { [clean] } else { outputs }
+      match nb3_save_layers(world, job, "200", "completed", data) { Ok(_) => (); Err(e) => return Err(e) }
+    }
+    Ok(())
+  }
+  if mode == "override" {
+    let _ = fs_mkdir_p(world, root + "/overrides")
+    let _ = fs_write_bytes(world, root + "/overrides/" + target + ".png", outputs[index])
+  }
+  let policy = if mode == "cached" { "0" } else { "fresh" }
+  let first = split_wave(world, root, "", orig, "off", 0, tasks, tasks, policy, build, submit)
+  let result = if mode == "cached" {
+    match first { Ok(_) => panic("disabled retry"); Err(_) => () }
+    match split_wave(world, root, "", orig, "off", 0, [], tasks, "fresh", build, submit) {
+      Ok(_) => panic("accepted cached defect")
+      Err(_) => debug_assert(calls.length() == 2, "retried cache without opt-in")
+    }
+    split_wave(world, root, "", orig, "off", 0, [], tasks, "1", build, submit)
+  } else { first }
+  let passes = mode == "good" || mode == "cached"
+  match result {
+    Ok(_) => debug_assert(passes, "failed retry admitted")
+    Err(e) => debug_assert(!passes && e.starts_with("UNRESOLVED"), e)
+  }
+  let final_path = root + "/audit/split_wave_1/report.json"
+  let final_doc = json::parse(fs_read(world, final_path).unwrap_or("")).unwrap_or(json::Json::null())
+  debug_assert(final_doc.get_str("status") == Some(if passes { "SKIPPED" } else { "UNRESOLVED" }), "final verdict")
+  debug_assert(calls[0] == id && calls[1] == "head_base", "initial jobs")
+  if mode == "override" { debug_assert(calls.length() == 2, "retry cannot replace overrides") }
+  else { debug_assert(calls.length() == 3 && calls[2].contains(id + "_" + nb3_pad2(index)), "only one retry") }
+  for i in 0..outputs.length() {
+    let expected = if passes && i == index { fixed } else { outputs[i] }
+    match fs_read_bytes(world, split_slot(root, id, i)) {
+      Ok(data) => debug_assert(canvas_digest(data) == canvas_digest(expected), "unexpected cache change")
+      Err(e) => panic(e)
+    }
+  }
+  let _ = host::remove_tree(world, root)
+}
+
+test "single instance retries fix duplicate limbs and overlay conflicts without repeating sibling jobs" (world : World) {
+  retry_fixture(world, true, "good")
+  retry_fixture(world, false, "good")
+}
+
+test "single instance retries stop after one failed attempt and never accept an empty replacement" (world : World) {
+  retry_fixture(world, true, "bad")
+  retry_fixture(world, false, "blank")
+  retry_fixture(world, false, "multiple")
+}
+
+test "single instance retries only repair cached outputs with opt in and leave overrides untouched" (world : World) {
+  retry_fixture(world, true, "cached")
+  retry_fixture(world, false, "override")
+}
+
+test "single instance retries combine duplicate requests but a wave veto takes precedence" {
+  let issue = split_issue("arm", "duplicate_limb", "elbow", "duplicate")
+  let report = fn(d : json::Json) -> json::Json { json::Json::obj([("defects", json::Json::arr([issue, d]))]) }
+  match retry_reasons(report(issue)) {
+    Ok(items) => debug_assert(items.keys().length() == 1, "duplicate retries")
+    Err(e) => panic(e)
+  }
+  for action in ["reject_split", "reject_wave", "block_release"] {
+    let veto = issue.set_field("action", json::Json::str(action)).unwrap_or(issue)
+    match retry_reasons(report(veto)) { Err(_) => (); Ok(_) => panic("ignored wave veto") }
+  }
+}

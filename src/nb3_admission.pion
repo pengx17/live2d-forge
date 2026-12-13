@@ -136,9 +136,13 @@ fn split_override_dirs(root : String, stem : String) -> Array[String] {
   dirs
 }
 
+fn split_slot(root : String, id : String, i : Int) -> String {
+  root + "/split_layers/" + id + "_layer_" + nb3_pad2(i) + ".png"
+}
+
 fn split_review(
   world : World, root : String, stem : String, tasks : Array[json::Json], orig : codec::Image,
-  dir : String, provider : String, effort : String,
+  dir : String, provider : String, effort : String, candidates : Map[String, String],
 ) -> Result[json::Json, String] {
   let layers : Map[String, codec::Image] = Map::new()
   let names : Array[String] = []
@@ -189,7 +193,8 @@ fn split_review(
       if name.length() == 0 || name.contains("/") || name.contains("\\") || split_has(names, name) {
         return Err("invalid or duplicate instance")
       }
-      let mut file = root + "/split_layers/" + id + "_layer_" + nb3_pad2(i) + ".png"
+      let slot = split_slot(root, id, i)
+      let mut file = candidates.get(slot).unwrap_or(slot)
       let mut replaced = false
       for folder in dirs {
         let path = folder + "/" + name + ".png"
@@ -202,10 +207,17 @@ fn split_review(
           continue
         }
       }
+      let native = if t.get_str("size") == Some("1K") { 1024 } else { NB3_W }
+      if candidates.contains(slot) && nb3_parse_crop_box(t.get("crop")).is_some() &&
+      (im.width != native || im.height != native) {
+        issues.push(split_issue(name, "other", "canvas", "unregistered crop replacement"))
+        continue
+      }
       let (x, y, r, b) = match im.bbox_alpha(32) {
         Some(box) => box
         None => {
-          if split_has(["face_complete", "back_hair_core", "topwear_base"], name) {
+          if candidates.contains(slot) ||
+          split_has(["face_complete", "back_hair_core", "topwear_base"], name) {
             issues.push(split_issue(name, "missing_backing", "canvas", "empty mandatory backing"))
           }
           continue
@@ -296,7 +308,8 @@ fn split_review(
 fn split_report(
   world : World, root : String, stem : String, tasks : Array[json::Json], orig : codec::Image,
   dir : String, provider : String, effort : String, output : String,
-) -> Result[Unit, String] {
+  candidates : Map[String, String],
+) -> Result[json::Json, String] {
   let _ = fs_mkdir_p(world, dir)
   let file = if output.length() > 0 { output } else { dir + "/report.json" }
   // An interrupted or malformed visual review must not leave a stale PASS.
@@ -304,7 +317,7 @@ fn split_report(
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  let report = match split_review(world, root, stem, tasks, orig, dir, provider, effort) {
+  let report = match split_review(world, root, stem, tasks, orig, dir, provider, effort, candidates) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
@@ -314,8 +327,7 @@ fn split_report(
   }
   let status = report.get_str("status").unwrap_or("UNRESOLVED")
   io_println(world, "[split] " + status + " " + file)
-  if status == "UNRESOLVED" { return Err("UNRESOLVED: inspect " + file) }
-  Ok(())
+  Ok(report)
 }
 
 fn audit_cache(
@@ -345,5 +357,157 @@ fn audit_cache(
   for id in selected {
     if !split_has(ids, id) { return Err("missing split task: " + id) }
   }
-  split_report(world, root, stem, tasks, orig, dir, provider, effort, output)
+  match split_report(world, root, stem, tasks, orig, dir, provider, effort, output, Map::new()) {
+    Err(e) => Err(e)
+    Ok(report) => if report.get_str("status") == Some("UNRESOLVED") {
+      Err("UNRESOLVED: inspect " + if output != "" { output } else { dir + "/report.json" })
+    } else { Ok(()) }
+  }
+}
+
+fn retry_reasons(report : json::Json) -> Result[Map[String, String], String] {
+  let reasons : Map[String, String] = Map::new()
+  for defect in report.get_array("defects").unwrap_or([]) {
+    let action = defect.get_str("action").unwrap_or("")
+    if action == "none" && defect.get_str("severity") == Some("minor") { continue }
+    let name = defect.get_str("instance").unwrap_or("")
+    if action != "retry_instance" || name == "" || defect.get_str("stage") != Some("split") {
+      return Err("wave requires review")
+    }
+    let reason = defect.get_str("category").unwrap_or("") + " at " + defect.get_str("location").unwrap_or("") +
+    ": " + defect.get_str("evidence").unwrap_or("")
+    reasons.set(name, reasons.get(name).unwrap_or("") + "\n" + reason)
+  }
+  Ok(reasons)
+}
+
+fn instance_job(
+  world : World, root : String, stem : String, task : json::Json, index : Int,
+  part : String, reason : String, base : Nb3ApiJob, dir : String,
+) -> Result[Nb3ApiJob, String] {
+  let inputs : Array[(String, String)] = []
+  for image in base.img_paths { inputs.push(image) }
+  let specs = task.get_array("layer_specs").unwrap_or([])
+  let dirs = split_override_dirs(root, stem)
+  let mut description = part
+  for i in 0..specs.length() {
+    let pair = specs[i].as_array().unwrap_or([])
+    let raw = pair[0].as_str().unwrap_or("")
+    let name = if base.tag == "head_base" && i == 0 { "face_complete" } else { raw }
+    if name == "" || name.contains("/") || name.contains("\\") { return Err("invalid reference name") }
+    let mut file = split_slot(root, base.tag, i)
+    for folder in dirs {
+      let path = folder + "/" + name + ".png"
+      if fs_exists(world, path) {
+        if index == i { return Err("override owns " + part) }
+        file = path
+      }
+    }
+    if i == index {
+      let start = base.prompt.index_of(raw + ":")
+      if start >= 0 {
+        let line = base.prompt.slice(start, base.prompt.length())
+        let end = line.index_of("\n")
+        description = if end >= 0 { line.slice(0, end) } else { line }
+      }
+    }
+    if fs_exists(world, file) {
+      let label = if i == index { "Rejected output: " } else { "Separate reference only: " }
+      // Native PNGs can contain a full canvas of RGB noise under zero alpha.
+      let ref = dir + "/" + base.tag + "_ref_" + nb3_pad2(i) + ".webp"
+      let im = match codec::read_image(world, file) { Ok(v) => v; Err(_) => continue }
+      let guide = if im.width > 1024 { cv::resize_lanczos(im, 1024, 1024) } else { im }
+      match nb3_write_api_input_img(world, ref, guide) { Ok(_) => (); Err(e) => return Err(e) }
+      inputs.push((label + name, ref))
+    }
+  }
+  let constraint = if base.tag == "arms_hands" {
+    "Trace the requested shoulder to its elbow and wrist. Never duplicate a neighboring segment."
+  } else if part == "topwear_front_detail" {
+    "Keep the overlay transparent wherever the backing already matches the artwork."
+  } else {
+    "Complete hidden backing while excluding foreground details owned by the separate references."
+  }
+  let prompt = "Return exactly ONE registered transparent RGBA image for " + part + ". " + description +
+  "\nMatch Image 1 pose, canvas, colors and visible coordinates. " + constraint +
+  " Correct the following observations in this layer only:" + reason
+  // Pending interaction IDs must never transfer across input pixels or recipes.
+  let keys = [env_get(world, "NB3_MODEL").unwrap_or(NB3_DEFAULT_MODEL), base.image_size, base.prompt, prompt]
+  for input in inputs {
+    let (label, path) = input
+    match fs_read_bytes(world, path) {
+      Ok(data) => keys.push(label + canvas_digest(data))
+      Err(e) => return Err(e)
+    }
+  }
+  let key = canvas_digest(keys.join("\n").to_bytes()).slice(0, 20)
+  Ok(Nb3ApiJob::{
+    tag: "retry_" + base.tag + "_" + nb3_pad2(index) + "_" + key, out_dir: dir,
+    img_paths: inputs, prompt: prompt, image_size: base.image_size,
+    thinking: base.thinking, single_output: true,
+  })
+}
+
+fn admit_wave(
+  world : World, root : String, stem : String, tasks : Array[json::Json], orig : codec::Image,
+  dir : String, provider : String, eligible : Array[json::Json],
+  build : (json::Json) -> Nb3ApiJob, submit : (Array[Nb3ApiJob]) -> Result[Unit, String],
+) -> Result[Unit, String] {
+  let candidates : Map[String, String] = Map::new()
+  let report = match split_report(world, root, stem, tasks, orig, dir, provider, "medium", "", candidates) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if report.get_str("status") != Some("UNRESOLVED") { return Ok(()) }
+  let stop = "UNRESOLVED: inspect " + dir + "/report.json"
+  if eligible.length() == 0 { return Err(stop) }
+  let reasons = match retry_reasons(report) { Ok(v) => v; Err(_) => return Err(stop) }
+  let jobs : Array[Nb3ApiJob] = []
+  let attempt = dir + "/retry"
+  let _ = fs_mkdir_p(world, attempt)
+  for task in eligible {
+    let id = task.get_str("id").unwrap_or("")
+    if !split_task(id) { continue }
+    let specs = task.get_array("layer_specs").unwrap_or([])
+    for i in 0..specs.length() {
+      if id == "head_base" && i > 0 { continue }
+      let pair = specs[i].as_array().unwrap_or([])
+      let name = if id == "head_base" { "face_complete" } else { pair[0].as_str().unwrap_or("") }
+      let reason = match reasons.get(name) { Some(v) => v; None => continue }
+      let job = match instance_job(world, root, stem, task, i, name, reason, build(task), attempt) {
+        Ok(v) => v
+        Err(e) => return Err(stop + ": " + e)
+      }
+      candidates.set(split_slot(root, id, i), attempt + "/" + job.tag + ".png")
+      jobs.push(job)
+    }
+  }
+  if jobs.length() == 0 || jobs.length() != reasons.keys().length() { return Err(stop) }
+  // One round only. Recheck candidates together with the untouched wave before publishing.
+  match submit(jobs) { Err(e) => return Err(stop + ": " + e); Ok(_) => () }
+  match fs_write(world, dir + "/initial.json", json::stringify_pretty(report, 2).unwrap_or("{}")) {
+    Err(e) => return Err(stop + ": " + e)
+    Ok(_) => ()
+  }
+  let checked = match split_review(world, root, stem, tasks, orig, dir, provider, "medium", candidates) {
+    Ok(v) => v
+    Err(e) => return Err(stop + ": " + e)
+  }
+  let status = checked.get_str("status").unwrap_or("UNRESOLVED")
+  if status != "UNRESOLVED" {
+    for slot in candidates.keys() {
+      let data = match fs_read_bytes(world, candidates.get(slot).unwrap_or("")) {
+        Ok(v) => v
+        Err(e) => return Err(stop + ": " + e)
+      }
+      match fs_write_bytes(world, slot, data) { Err(e) => return Err(stop + ": " + e); Ok(_) => () }
+    }
+  }
+  match fs_write(world, dir + "/report.json", json::stringify_pretty(checked, 2).unwrap_or("{}")) {
+    Err(e) => return Err(stop + ": " + e)
+    Ok(_) => ()
+  }
+  io_println(world, "[split] after one retry: " + status + " " + dir + "/report.json")
+  if status == "UNRESOLVED" { return Err(stop) }
+  Ok(())
 }
