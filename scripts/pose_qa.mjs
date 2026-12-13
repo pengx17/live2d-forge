@@ -1,3 +1,22 @@
+export function checkIrisShift(direction, offset, size) {
+  if (!offset || !size) return false;
+  const { rx, ry, lx, ly } = offset;
+  const { rw, rh, lw, lh } = size;
+  if (![rx, ry, lx, ly].every(Number.isFinite) ||
+      ![rw, rh, lw, lh].every(v => Number.isFinite(v) && v > 0)) return false;
+
+  // Upward travel is shorter than downward travel. Keep a half-pixel noise floor on small rigs.
+  const both = (r, l, rightSpan, leftSpan, ratio) =>
+    r >= Math.max(0.5, rightSpan * ratio) && l >= Math.max(0.5, leftSpan * ratio);
+  switch (direction) {
+    case 'left': return both(-rx, -lx, rw, lw, 0.10);
+    case 'right': return both(rx, lx, rw, lw, 0.10);
+    case 'top': return both(-ry, -ly, rh, lh, 0.085);
+    case 'down': return both(ry, ly, rh, lh, 0.16);
+    default: return false;
+  }
+}
+
 export async function checkArmOwnership(model, decode) {
   const errors = [];
   for (const arm of model.limbs?.arms ?? []) {

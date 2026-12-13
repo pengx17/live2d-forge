@@ -4,9 +4,9 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compareDetails } from './detail_audit.mjs';
-import { checkArmOwnership, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
+import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { hairSurface } from '../stage/k2d/hair_surface.js';
-import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, inwardTravel, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
+import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, inwardTravel, irisOffset, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -242,6 +242,42 @@ test('painted lids contain the sclera at both corners during a partial blink', (
     assert.equal(paintedScleraY(22, 15, 0.55, side, 20), 22);
   }
   assert.equal(paintedScleraY(12, 15, 0.55, 0, 20), 15);
+});
+
+test('iris offsets use the drawn directional travel and inward foreshortening', () => {
+  const eye = { key: 'R', group: { sx: 1 }, gxNeg: 8, gxPos: 6, gyUp: 4, gyDown: 6 };
+  const partner = { group: { sx: 0.75 } };
+  assert.deepEqual(irisOffset({ ...eye, gx: 1, gy: -0.5 }, partner), [4.5, -2]);
+  assert.deepEqual(irisOffset({ ...eye, gx: -1, gy: 0.5 }, partner), [-8, 3]);
+});
+
+test('Law 9 checks both eyes against their own dimensions at any model scale', () => {
+  for (const scale of [0.5, 1, 2]) {
+    const size = { rw: 40 * scale, rh: 20 * scale, lw: 60 * scale, lh: 30 * scale };
+    for (const [direction, r, l, travel] of [
+      ['left', 'rx', 'lx', -5], ['right', 'rx', 'lx', 5],
+      ['top', 'ry', 'ly', -2.5], ['down', 'ry', 'ly', 4],
+    ]) {
+      const offset = { rx: 0, ry: 0, lx: 0, ly: 0, [r]: travel * scale, [l]: travel * scale * 1.5 };
+      assert.ok(checkIrisShift(direction, offset, size));
+      assert.equal(checkIrisShift(direction, { ...offset, [l]: offset[r] }, size), false);
+      for (const key of [r, l]) {
+        for (const factor of [0, -1, 0.2, Infinity, NaN]) {
+          assert.equal(checkIrisShift(direction, { ...offset, [key]: offset[key] * factor }, size), false);
+        }
+      }
+      for (const key of Object.keys(size)) {
+        assert.equal(checkIrisShift(direction, offset, { ...size, [key]: 0 }), false);
+      }
+    }
+  }
+});
+
+test('Law 9 rejects weak travel on large eyes and subpixel noise on tiny eyes', () => {
+  const large = { rw: 100, lw: 100, rh: 50, lh: 50 };
+  assert.equal(checkIrisShift('right', { rx: 6, lx: 6, ry: 0, ly: 0 }, large), false);
+  assert.equal(checkIrisShift('top', { rx: 0, lx: 0, ry: -3.6, ly: -3.6 }, large), false);
+  assert.equal(checkIrisShift('right', { rx: 0.3, lx: 0.3, ry: 0, ly: 0 }, { rw: 2, lw: 2, rh: 1, lh: 1 }), false);
 });
 
 test('narrow eyes keep enough inward travel without crossing the other eye', () => {

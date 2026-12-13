@@ -163,6 +163,14 @@ export function inwardTravel(width, room, partnerTravel) {
   return Math.min(width * 0.22, Math.max(minTravel, room * 0.62), partnerTravel * lerp(0.86, 0.95, narrow));
 }
 
+export function irisOffset(e, partner) {
+  const inward = (e.key === 'R' && e.gx > 0) || (e.key === 'L' && e.gx < 0);
+  const foreshort = inward ? clamp(partner.group.sx / Math.max(e.group.sx, 0.5), 0.55, 1.0) : 1.0;
+  const dx = (e.gx < 0 ? e.gx * e.gxNeg : e.gx * e.gxPos) * foreshort;
+  const dy = e.gy * (e.gy < 0 ? e.gyUp : e.gyDown);
+  return [dx, dy];
+}
+
 export function paintedScleraY(y, lid, close, u, height) {
   const inset = sstep(0.60, 1, Math.abs(u)) * height * 0.14;
   return lerp(y, Math.max(y, lid + inset), sstep(0, 0.20, close));
@@ -534,7 +542,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     const irisX1 = bIris ? (bIris.x + bIris.w) : (e.cx + e.lrx * 0.85);
     const visXa = typeof c.visXa === 'number' ? c.visXa : c.xa;
     const visXb = typeof c.visXb === 'number' ? c.visXb : c.xb;
-    const visW = Math.max(12 * S, visXb - visXa);
+    e.apertureWidth = visXb - visXa;
+    const visW = Math.max(12 * S, e.apertureWidth);
     const roomL = Math.max(0, irisX0 - visXa);
     const roomR = Math.max(0, visXb - irisX1);
     e.visW = visW;
@@ -547,7 +556,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
     e.gyUp = Math.min(e.H * 0.22, Math.max(e.H * 0.16, 4.2 * S));
     e.gyDown = Math.min(e.H * 0.32, Math.max(e.H * 0.24, 5.8 * S));
-    e.gyMax = e.gyDown;
+    e.irisPx = [0, 0];
     e.update = (open, smile, gx, gy) => {
       e.open = open; e.smile = smile; e.gx = gx; e.gy = gy;
       const o1 = Math.min(1, open * 3);
@@ -624,7 +633,6 @@ export async function createK2DEngine(canvas, opts = {}) {
     eyes.L.gxPos = Math.min(eyes.L.gxPos, eyes.R.gxPos + eyes.L.visW * 0.085);
     eyes.R.gyUp = eyes.L.gyUp = Math.min(eyes.R.gyUp, eyes.L.gyUp);
     eyes.R.gyDown = eyes.L.gyDown = Math.min(eyes.R.gyDown, eyes.L.gyDown);
-    eyes.R.gyMax = eyes.L.gyMax = eyes.R.gyDown;
   }
   const brows = {
     R: makeGroup(model.curves.browR[0], model.curves.browR[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ }),
@@ -1013,11 +1021,8 @@ export async function createK2DEngine(canvas, opts = {}) {
         const ik = 1 + 0.2 * (F.irisSize || 0);
         const px = e.cx + dx * sx * ik + j.jx * S * k;
         const py = e.cy + dy * sy * ik + j.jy * S * k;
-        const partner = eyes[key === 'R' ? 'L' : 'R'];
-        const inward = (key === 'R' && e.gx > 0) || (key === 'L' && e.gx < 0);
-        const foreshort = inward ? clamp(partner.group.sx / Math.max(e.group.sx, 0.5), 0.55, 1.0) : 1.0;
-        const gxPx = (e.gx < 0 ? e.gx * e.gxNeg : e.gx * e.gxPos) * foreshort * hl;
-        const gyPx = (e.gy < 0 ? e.gy * e.gyUp : e.gy * e.gyDown) * hl;
+        const gxPx = e.irisPx[0] * hl;
+        const gyPx = e.irisPx[1] * hl;
         e.group.apply(px + gxPx, py + gyPx + (e.paintedLid ? 0 : (1 - Math.min(e.open, 1)) * 10 * S), out);
       };
       if (n.startsWith('瞳孔')) {
@@ -2105,6 +2110,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     eyes.R.lift = eyes.L.lift = tune.link * (0.03 * clamp(F.mouthForm, 0, 1) + 0.022 * clamp(F.mouthOpen, 0, 1));
     eyes.R.update(F.eyeR, F.eyeSmile * smileSide.R, F.gazeX, F.gazeY);
     eyes.L.update(F.eyeL, F.eyeSmile * smileSide.L, F.gazeX, F.gazeY);
+    eyes.R.irisPx = irisOffset(eyes.R, eyes.L);
+    eyes.L.irisPx = irisOffset(eyes.L, eyes.R);
     brows.R.update(); brows.L.update(); nose.update(); pinGroup.update(); cheeks[0].update(); cheeks[1].update();
     mouthGroup.update();
     if (mouthRig) mouthRig.update();
@@ -2660,16 +2667,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     getSkeletonOverlay,
     getSleeveSeamDiagnostics,
     getTelemetry: () => {
-      const irisOff = (e, key) => {
-        const partner = eyes[key === 'R' ? 'L' : 'R'];
-        const inward = (key === 'R' && e.gx > 0) || (key === 'L' && e.gx < 0);
-        const foreshort = inward ? clamp(partner.group.sx / Math.max(e.group.sx, 0.5), 0.55, 1.0) : 1.0;
-        const dx = (e.gx < 0 ? e.gx * e.gxNeg : e.gx * e.gxPos) * foreshort;
-        const dy = e.gy * e.gyMax;
-        return [+dx.toFixed(2), +dy.toFixed(2)];
-      };
-      const [rx, ry] = irisOff(eyes.R, 'R');
-      const [lx, ly] = irisOff(eyes.L, 'L');
+      const [rx, ry] = eyes.R.irisPx.map(v => +v.toFixed(2));
+      const [lx, ly] = eyes.L.irisPx.map(v => +v.toFixed(2));
       let maxSkirtIdx = -1, minTopIdx = 1e9;
       for (let i = 0; i < LAYERS.length; i++) {
         const Lp = LAYERS[i].path || '';
@@ -2798,6 +2797,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         apertR: +(eyes.R.ke ? eyes.R.ke.apert : eyes.R.open).toFixed(3),
         apertL: +(eyes.L.ke ? eyes.L.ke.apert : eyes.L.open).toFixed(3),
         irisOffsetPx: { rx, ry, lx, ly },
+        eyeSizePx: { rw: eyes.R.apertureWidth, rh: eyes.R.H, lw: eyes.L.apertureWidth, lh: eyes.L.H },
         armAngles: limbs.arms.map((a) => ({
           side: a.side,
           handAnchored: !!a.handAnchored,
