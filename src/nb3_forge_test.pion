@@ -619,3 +619,35 @@ test "antialiased exterior coverage is shared and opaque backing is preserved" {
   codec::alpha_over_in_place(back,front)
   debug_assert(back.get_a(0,0)==0 && (back.get_a(1,0)-128).abs()<=1,"stacked opacity")
 }
+
+test "a closed wrap exposes both legs and the lining between them when opened" {
+  let rect = fn(name : String, x0 : Int, x1 : Int, y0 : Int, y1 : Int, r : Int) -> Nb3LayerItem {
+    let im = codec::Image::new(48, 48)
+    for y in y0..y1 { for x in x0..x1 { im.set_rgba(x, y, r, 10, 20, 255) } }
+    Nb3LayerItem::{ name: name, img: im, visible: true, allow_anchor: true }
+  }
+  let rear = rect("skirt_rear", 4, 44, 2, 32, 40)
+  let front = rect("skirt_front", 4, 44, 2, 32, 90)
+  let far = rect("leg_far", 8, 18, 16, 48, 170)
+  let near = rect("leg_near", 30, 40, 16, 48, 220)
+  let panels = Nb3Unit::{ id: "panels", sem: "lower_garment", stratum: 1, title: "", layers: [rear, front] }
+  let legs = Nb3Unit::{ id: "legs", sem: "lower_garment", stratum: 1, title: "", layers: [far, near] }
+  let edges : Map[String, Map[String, Bool]] = Map::new()
+  let above : Map[String, Bool] = Map::new()
+  above.set("topwear", true)
+  edges.set(panels.id, above)
+  let ordered = wrap_limb_layers([legs, panels], edges)
+  debug_assert(ordered.length() == 3 && ordered[1].id == legs.id, "lost the independent pair")
+  debug_assert(edges.get(ordered[0].id).unwrap_or(Map::new()).contains("topwear"), "lost occluders")
+  let stack = codec::Image::new(48, 48)
+  for i in 0..2 { for it in ordered[i].layers { codec::alpha_over_in_place(stack, it.img) } }
+  debug_assert(stack.get_r(12, 28) == 170 && stack.get_r(34, 28) == 220 && stack.get_r(24, 28) == 40, "wrong support")
+  codec::alpha_over_in_place(stack, ordered[2].layers[0].img)
+  debug_assert(stack.get_r(12, 28) == 90 && stack.get_r(34, 28) == 90, "changed rest pose")
+  debug_assert(wrap_limb_layers([panels, legs], edges).length() == 2, "reversed depth")
+  legs.layers[1] = rect("leg_near", 30, 40, 34, 48, 220)
+  debug_assert(wrap_limb_layers([legs, panels], edges).length() == 2, "missing support")
+  legs.layers[1] = near
+  panels.layers[1] = rect("skirt_front", 4, 44, 2, 20, 90)
+  debug_assert(wrap_limb_layers([legs, panels], edges).length() == 2, "changed visible lining")
+}

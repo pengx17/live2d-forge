@@ -253,6 +253,50 @@ fn nb3_depth_median_in_mask(depth_u8 : FixedArray[Byte], mask : cv::Mask) -> Dou
   255.0
 }
 
+// The depth solver orders whole groups. Split only a closed wrap directly
+// above both legs so that lifting the front reveals legs before the lining.
+fn wrap_limb_layers(
+  units : Array[Nb3Unit],
+  reachable : Map[String, Map[String, Bool]],
+) -> Array[Nb3Unit] {
+  let out : Array[Nb3Unit] = []
+  for u in units {
+    let i = out.length() - 1
+    if i < 0 || u.sem != "lower_garment" || u.layers.length() != 2 {
+      out.push(u)
+      continue
+    }
+    let legs = out[i]
+    let rear = u.layers[0]
+    let front = u.layers[1]
+    if legs.sem != u.sem || legs.stratum != u.stratum || legs.layers.length() != 2 ||
+    rear.name != "skirt_rear" || front.name != "skirt_front" || !rear.visible || !front.visible ||
+    legs.layers[0].name != "leg_far" || legs.layers[1].name != "leg_near" {
+      out.push(u)
+      continue
+    }
+    let lining = cv::Mask::from_alpha_gt(rear.img, 190)
+    let cover = cv::Mask::from_alpha_gt(front.img, 190)
+    let mut closed = true
+    for leg in legs.layers {
+      let mask = cv::Mask::from_alpha_gt(leg.img, 190)
+      let overlap = mask.and_mask(lining)
+      let count = overlap.count()
+      if !leg.visible || count == 0 || count * 20 < mask.count() || overlap.sub_mask(cover).count() > 0 {
+        closed = false
+        break
+      }
+    }
+    if !closed { out.push(u); continue }
+    let id = u.id + "_rear"
+    match reachable.get(u.id) { Some(edges) => reachable.set(id, edges); None => () }
+    out[i] = Nb3Unit::{ id: id, sem: u.sem, stratum: u.stratum, title: id + " (1L)", layers: [rear] }
+    out.push(legs)
+    out.push(Nb3Unit::{ id: u.id, sem: u.sem, stratum: u.stratum, title: u.id + " (1L)", layers: [front] })
+  }
+  out
+}
+
 fn nb3_solve_stratum_dag(
   units : Array[Nb3Unit],
   seg_masks : Map[String, cv::Mask],
@@ -484,7 +528,7 @@ fn nb3_solve_stratum_dag(
   let sorted : Array[Nb3Unit] = []
   i = 0
   while i < order.length() { sorted.push(units[order[i]]); i = i + 1 }
-  (sorted, logs, reachable)
+  (wrap_limb_layers(sorted, reachable), logs, reachable)
 }
 
 fn nb3_apply_safe_semantic_gate(
