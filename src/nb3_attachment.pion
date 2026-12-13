@@ -79,9 +79,11 @@ fn attached_details(
               }
             }
           }
-          if joins < 3 { continue }
+          // A disconnected copy cannot own the detail, but it still
+          // contradicts a unique transfer to another layer.
+          if joins < 3 { second = second.max(matches); continue }
           if matches > best {
-            second = best
+            second = second.max(best)
             best = matches
             owner = layer.name
             painted = candidate
@@ -91,7 +93,24 @@ fn attached_details(
         }
       }
       if best * 3 >= c.area * 2 && (best - second) * 8 >= c.area {
-        out.push(Nb3Attachment::{ region: region, owner: owner, pixels: painted })
+        // Optical anchoring uses the visible surface. A buried match
+        // cannot claim an ornament that will be painted above it.
+        let mut above = false
+        let mut covered = 0
+        for u in units {
+          for layer in u.layers {
+            if layer.name == owner { above = true; continue }
+            if !above || !layer.visible { continue }
+            let mut overlap = 0
+            for p in painted {
+              if layer.img.data[4 * p + 3].to_int() >= 200 { overlap = overlap + 1 }
+            }
+            covered = covered.max(overlap)
+          }
+        }
+        if covered * 2 < painted.length() {
+          out.push(Nb3Attachment::{ region: region, owner: owner, pixels: painted })
+        }
       }
     }
   }

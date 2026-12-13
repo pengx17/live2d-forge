@@ -3,6 +3,99 @@ import "codec"
 import "json"
 import "webp"
 
+test "separate copied trim and reconstruct a continuous opaque fabric gradient" {
+  let cloth = codec::Image::new(80, 48)
+  let trim = codec::Image::new(80, 48)
+  for y in 0..48 {
+    for x in 0..80 {
+      cloth.set_rgba(x, y, 40 + x, 70 + y, 90 + x + y, 255)
+      if y >= 12 && y < 32 {
+        let ink = if x % 4 < 2 { 24 } else { 220 }
+        if x >= 8 && x < 32 {
+          trim.set_rgba(x, y, ink, 35, 80, 255)
+          cloth.set_rgba(x, y, ink + 4, 37, 78, 255)
+        } else if x >= 40 && x < 52 {
+          trim.set_rgba(x, y, ink, 35, 80, 255)
+        } else if x >= 60 && x < 72 {
+          trim.set_rgba(x, y, 82, 84, 91, 255)
+          cloth.set_rgba(x, y, 82, 84, 91, 255)
+        }
+      }
+    }
+  }
+  cloth.set_rgba(20, 20, 0, 0, 0, 0)
+  let original = cloth.clone()
+  let foreground = trim.clone()
+  reconstruct_trim(cloth, trim)
+  for y in 0..48 {
+    for x in 0..80 {
+      if x >= 8 && x < 32 && y >= 12 && y < 32 {
+        debug_assert(cloth.get_a(x, y) == 255, "hole in reconstructed cloth")
+        debug_assert((cloth.get_r(x, y) - 40 - x).abs() <= 2 && (cloth.get_g(x, y) - 70 - y).abs() <= 2 &&
+          (cloth.get_b(x, y) - 90 - x - y).abs() <= 2, "copied ink or broken gradient")
+      } else {
+        let p = 4 * (y * 80 + x)
+        for i in p..(p + 4) { debug_assert(cloth.data[i] == original.data[i], "changed clean backing") }
+      }
+    }
+  }
+  let once = cloth.clone()
+  reconstruct_trim(cloth, trim)
+  for i in 0..trim.data.length() {
+    debug_assert(trim.data[i] == foreground.data[i], "changed foreground")
+    debug_assert(cloth.data[i] == once.data[i], "unstable second pass")
+  }
+}
+
+test "trim survives shading differences but cannot borrow color through a cutout" {
+  let cloth = codec::Image::new(84, 40)
+  let trim = codec::Image::new(84, 40)
+  for y in 0..40 {
+    for x in 0..84 {
+      if x < 40 { cloth.set_rgba(x, y, 40, 80, 120, 255) }
+      else if x < 42 { cloth.set_rgba(x, y, 255, 0, 0, 0) }
+      else { cloth.set_rgba(x, y, 2 * x, 2 * x, 2 * x, 255) }
+      if y < 10 || y >= 30 { continue }
+      if x >= 28 && x < 41 {
+        let v = if y % 2 == 1 { 80 } else { 160 }
+        trim.set_rgba(x, y, v, v, v, 255)
+        if x < 40 { cloth.set_rgba(x, y, v + 30, v + 24, v + 20, 255) }
+      } else if x >= 46 && x < 80 {
+        trim.set_rgba(x, y, 2 * x, 2 * x, 2 * x, 255)
+      }
+    }
+  }
+  let pristine = cloth.clone()
+  reconstruct_trim(cloth, trim)
+  for y in 0..40 {
+    for x in 0..84 {
+      if x < 40 {
+        debug_assert(cloth.get_r(x, y) == 40 && cloth.get_g(x, y) == 80 &&
+          cloth.get_b(x, y) == 120 && cloth.get_a(x, y) == 255, "tinted copy or edge bleed")
+      } else {
+        let p = 4 * (y * 84 + x)
+        for i in p..(p + 4) { debug_assert(cloth.data[i] == pristine.data[i], "changed cutout or shared light") }
+      }
+    }
+  }
+}
+
+test "isolated trim cannot take a donor from a separate cloth island" {
+  let cloth = codec::Image::new(48, 32)
+  let trim = codec::Image::new(48, 32)
+  for y in 8..24 {
+    for x in 0..16 {
+      let v = if x % 2 == 0 { 55 } else { 180 }
+      trim.set_rgba(x, y, v, v, v, 255)
+      cloth.set_rgba(x, y, v, v, v, 255)
+      cloth.set_rgba(x + 18, y, 250, 250, 250, 255)
+    }
+  }
+  let original = cloth.clone()
+  reconstruct_trim(cloth, trim)
+  for i in 0..cloth.data.length() { debug_assert(cloth.data[i] == original.data[i], "invented backing") }
+}
+
 test "split distinct support and raised lower branches but leave a continuous skirt intact" {
   let im = codec::Image::new(180, 300)
   for y in 10..285 {

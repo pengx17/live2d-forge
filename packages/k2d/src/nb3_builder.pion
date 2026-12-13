@@ -3265,6 +3265,15 @@ pub fn build_k2d_nb3_inner(
         } else if cat == "sleeves_outer" {
           let sl_side = coupled_sleeve_side.get(nm).unwrap_or(0)
           let rigged = (sl_side < 0 && arm_r_rigged) || (sl_side > 0 && arm_l_rigged)
+          for j in (oi + 1)..order.length() {
+            let acc = order[j]
+            let side = arm_acc_side.get(acc).unwrap_or(0)
+            if side == 0 || (rigged && side != sl_side) || !visible_of.get(acc).unwrap_or(true) { continue }
+            match raw_layers.get(acc) {
+              Some(trim) => reconstruct_trim(im, trim)
+              None => ()
+            }
+          }
           let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, if rigged { sl_side } else { 0 }, false)
         } else if cat == "waist_belt" {
           let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, 0, false)

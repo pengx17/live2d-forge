@@ -1,0 +1,154 @@
+import "codec"
+import "cv"
+
+// Correlate the registered RGB detail after subtracting each layer's mean.
+// Shared flat pigment or a smooth lighting ramp alone is not evidence.
+fn copied_piece(cloth : codec::Image, trim : codec::Image, cc : cv::CcResult, c : cv::Component) -> Bool {
+  if c.area < 32 { return false }
+  let mut opaque = 0
+  let mut common = 0
+  let mut edges = 0
+  let offsets = [1, trim.width]
+  let a = [0.0, 0.0, 0.0]
+  let b = [0.0, 0.0, 0.0]
+  let mut aa = 0.0
+  let mut bb = 0.0
+  let mut ab = 0.0
+  for y in c.y0..c.y1 {
+    for x in c.x0..c.x1 {
+      let p = y * trim.width + x
+      if cc.labels[p] != c.label || trim.get_a(x, y) < 200 { continue }
+      opaque = opaque + 1
+      if cloth.get_a(x, y) < 200 { continue }
+      common = common + 1
+      for k in 0..3 {
+        let i = 4 * p + k
+        let u = trim.data[i].to_int().to_double()
+        let v = cloth.data[i].to_int().to_double()
+        a[k] = a[k] + u
+        b[k] = b[k] + v
+        aa = aa + u * u
+        bb = bb + v * v
+        ab = ab + u * v
+      }
+      for d in offsets {
+        if (d == 1 && x == 0) || p < d || trim.data[4 * (p - d) + 3].to_int() < 200 { continue }
+        let mut jump = 0
+        for k in 0..3 {
+          jump = jump + (trim.data[4 * p + k].to_int() - trim.data[4 * (p - d) + k].to_int()).abs()
+        }
+        if jump >= 36 { edges = edges + 1 }
+      }
+    }
+  }
+  if common < 24 || common * 5 < opaque * 4 || edges * 100 < common { return false }
+  let n = common.to_double()
+  for k in 0..3 {
+    if (a[k] - b[k]).abs() > 36.0 * n { return false }
+    aa = aa - a[k] * a[k] / n
+    bb = bb - b[k] * b[k] / n
+    ab = ab - a[k] * b[k] / n
+  }
+  let floor = 3.0 * 12.0 * 12.0 * n
+  aa > floor && bb > floor && ab > 0.8 * (aa * bb).sqrt()
+}
+
+fn reconstruct_trim(cloth : codec::Image, trim : codec::Image) -> Unit {
+  if cloth.width != trim.width || cloth.height != trim.height { return }
+  let (x0, y0, x1, y1) = match trim.bbox_alpha(95) { Some(b) => b; None => return }
+  let left = (x0 - 5).max(0)
+  let top = (y0 - 5).max(0)
+  let fg = trim.crop(left, top, x1 + 5, y1 + 5)
+  let bg = cloth.crop(left, top, x1 + 5, y1 + 5)
+  let w = fg.width
+  let h = fg.height
+  let cc = cv::connected_components(cv::Mask::from_alpha_gt(fg, 95))
+  let copies = cv::Mask::new(w, h)
+  for c in cc.comps {
+    if !copied_piece(bg, fg, cc, c) { continue }
+    for y in c.y0..c.y1 {
+      for x in c.x0..c.x1 {
+        if cc.labels[y * w + x] == c.label { copies.set(x, y, true) }
+      }
+    }
+  }
+  if copies.count() == 0 { return }
+  let support = cv::binary_fill_holes(cv::Mask::from_alpha_gt(bg, 199))
+  // A resampled edge can leave a one-pixel outline outside the soft matte.
+  let soft = cv::Mask::from_alpha_gt(fg, 0).sub_mask(cv::Mask::from_alpha_gt(fg, 254))
+  let fringe = cv::dilate_rect(copies, 3, 3).and_mask(soft)
+  let target = copies.or_mask(cv::dilate_rect(fringe, 3, 3)).and_mask(support)
+  let solve = cv::dilate_cross3(target).and_mask(support)
+  let donors = cv::Mask::from_alpha_gt(bg, 239).sub_mask(solve).and_mask(cv::dilate_cross3(solve))
+  if donors.count() == 0 { return }
+  fill_trim(cloth, bg, left, top, target, solve, donors)
+}
+
+fn fill_trim(
+  cloth : codec::Image, bg : codec::Image, left : Int, top : Int,
+  target : cv::Mask, solve : cv::Mask, donors : cv::Mask,
+) -> Unit {
+  let w = bg.width
+  let h = bg.height
+  let stride = w + 2
+  let offsets = [-stride, -1, 1, stride]
+  let source = FixedArray::make(stride * (h + 2), -1)
+  let queue : Array[Int] = []
+  for y in 0..h {
+    for x in 0..w {
+      let q = (y + 1) * stride + x + 1
+      if donors.get(x, y) {
+        source[q] = q
+        queue.push(q)
+      }
+    }
+  }
+  let fixed = queue.length()
+  let mut head = 0
+  while head < queue.length() {
+    let q = queue[head]
+    for d in offsets {
+      let r = q + d
+      if source[r] < 0 && solve.get(r % stride - 1, r / stride - 1) {
+        source[r] = source[q]
+        queue.push(r)
+      }
+    }
+    head = head + 1
+  }
+  // Seed from the nearest reachable fabric, then relax the discrete Laplacian.
+  // Omitting missing neighbours keeps hidden RGB out of the boundary conditions.
+  let v = FixedArray::make(source.length(), 0.0)
+  for k in 0..3 {
+    for i in 0..queue.length() {
+      let q = queue[i]
+      let p = (source[q] / stride - 1) * w + source[q] % stride - 1
+      v[q] = bg.data[4 * p + k].to_int().to_double()
+    }
+    for iter in 0..160 {
+      let mut changed = false
+      for i in fixed..queue.length() {
+        let q = queue[i]
+        let mut sum = 0.0
+        let mut n = 0.0
+        for d in offsets {
+          if source[q + d] >= 0 { sum = sum + v[q + d]; n = n + 1.0 }
+        }
+        let delta = 1.75 * (sum / n - v[q])
+        v[q] = v[q] + delta
+        if delta.abs() > 0.01 { changed = true }
+      }
+      if !changed { break }
+    }
+    for i in fixed..queue.length() {
+      let q = queue[i]
+      let x = q % stride - 1
+      let y = q / stride - 1
+      if target.get(x, y) {
+        let p = 4 * ((top + y) * cloth.width + left + x)
+        cloth.data[p + k] = codec::clamp_u8(v[q].round().to_int())
+        cloth.data[p + 3] = b'\xFF'
+      }
+    }
+  }
+}
