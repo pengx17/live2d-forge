@@ -98,7 +98,55 @@ function fixture(t) {
 
 const first = "eval --ring 1 --target sample";
 const second = "eval --ring 2 --target sway";
-const score = (copiedTrim, ok = true) => ({ metrics: { copiedTrim }, checks: { tests: ok }, live: true });
+function score(copiedTrim, ok = true) {
+  const report = { ok: true, orig_rest_fidelity: { ok: true, bad_bbox: [] },
+    motion_imprint: { ok: true }, limb_pair_separation: { ok: true } };
+  for (let i = 0; i < 31; i++) report["gate" + i] = { ok: true };
+  return { metrics: { copiedTrim }, checks: { tests: ok }, live: true, verification: { ok: true, report } };
+}
+
+for (const name of ["limb_pair_separation", "motion_imprint", "orig_rest_fidelity"]) {
+  test("Ring 1 blocks a green objective and revokes approval on " + name, t => {
+    const { cli } = fixture(t);
+    const pass = cli(0, "READY_FOR_PR", first, score(0));
+    assert.deepEqual(pass.verify, { total: 34, failed: [] });
+    const data = score(0);
+    data.verification.ok = data.verification.report.ok = data.verification.report[name].ok = false;
+    const fail = cli(0, "FLAT", first + " --ack-pr", data);
+    assert.equal(fail.checks.verify, false);
+    assert.equal(fail.passed, false);
+    assert.deepEqual(fail.verify.failed, [name]);
+    assert.deepEqual(fail.errors, ["verify: " + name]);
+    cli(5, "RING1_REQUIRED", second);
+  });
+}
+
+test("Ring 1 fails closed on missing, partial, skipped or inconsistent verification", t => {
+  const { cli } = fixture(t);
+  const cases = [
+    data => delete data.verification,
+    data => delete data.verification.report.gate0,
+    data => delete data.verification.report.orig_rest_fidelity.bad_bbox,
+    data => data.verification.report.motion_imprint.ok = false,
+    data => data.verification.ok = false,
+  ];
+  for (const [i, change] of cases.entries()) {
+    const data = score(0);
+    change(data);
+    const result = cli(0, "BASELINE", first + " --state ../case" + i + ".json", data);
+    assert.equal(result.green, false);
+  }
+});
+
+test("a legacy PR lock and PSD approval require a fresh verification", t => {
+  const { cli, write, work } = fixture(t);
+  cli(0, "READY_FOR_PR", first, score(0));
+  const state = JSON.parse(fs.readFileSync(path.join(work, "bench-state.json")));
+  delete state.scores["1/sample"].checks.verify;
+  write("work/bench-state.json", JSON.stringify(state));
+  cli(5, "RING1_REQUIRED", second);
+  cli(0, "READY_FOR_PR", first, score(0));
+});
 
 test("gate edits invalidate scores and PSD approvals only on explicit update", t => {
   const { cli, write } = fixture(t);
