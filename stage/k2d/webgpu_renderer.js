@@ -36,6 +36,53 @@ fn fs_main(in: VSOut) -> @location(0) vec4f {
   var c = textureSample(uTex, uSampler, in.uv);
   let mode = u.params.x;
   let alpha = u.tintAlpha.a;
+  if (mode < 0.5 && c.a > 0.002) {
+    let tStep = vec2f(1.0) / max(vec2f(textureDimensions(uTex, 0)), vec2f(4.0));
+    let tN = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(0.0, -tStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
+    let tS = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(0.0, tStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
+    let tW = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(-tStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+    let tE = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(tStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+    let minA = min(min(tN.a, tS.a), min(tW.a, tE.a));
+    if (c.a < 0.95 || minA < 0.78) {
+      let cRgb = c.rgb / max(c.a, 0.004);
+      let cMax = max(cRgb.r, max(cRgb.g, cRgb.b));
+      let cMin = min(cRgb.r, min(cRgb.g, cRgb.b));
+      let cSat = (cMax - cMin) / max(cMax, 0.004);
+      if (cSat < 0.24 && cMax > 0.34) {
+        let lumaW = vec3f(0.299, 0.587, 0.114);
+        let curL = dot(cRgb, lumaW);
+        let tN2 = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(0.0, -2.0 * tStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
+        let tS2 = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(0.0, 2.0 * tStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
+        let tW2 = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(-2.0 * tStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+        let tE2 = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(2.0 * tStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+        var darkRgb = cRgb;
+        var darkL = curL;
+        var found = false;
+        let taps = array<vec4f, 8>(tN, tS, tW, tE, tN2, tS2, tW2, tE2);
+        for (var k: i32 = 0; k < 8; k = k + 1) {
+          let s = taps[k];
+          if (s.a > 0.55) {
+            let sRgb = s.rgb / max(s.a, 0.004);
+            let sL = dot(sRgb, lumaW);
+            if (sL < darkL) {
+              darkL = sL;
+              darkRgb = sRgb;
+              found = true;
+            }
+          }
+        }
+        if (found) {
+          let brightDiff = smoothstep(0.10, 0.30, curL - darkL) * smoothstep(0.24, 0.12, cSat);
+          if (brightDiff > 0.005) {
+            let cleanRgb = mix(cRgb, darkRgb, brightDiff * 0.94);
+            let edgeCut = (1.0 - smoothstep(0.12, 0.82, c.a)) * 0.55 + (1.0 - smoothstep(0.0, 0.50, minA)) * 0.22;
+            let cleanA = c.a * (1.0 - brightDiff * min(edgeCut, 0.72));
+            c = vec4f(cleanRgb * cleanA, cleanA);
+          }
+        }
+      }
+    }
+  }
   if (mode > 2.5) {
     let uvS = clamp(in.scr, vec2f(0.0), vec2f(1.0));
     let jawBand = smoothstep(u.sel1.z, u.sel1.w, uvS.y);
@@ -886,13 +933,27 @@ fn studioReflection(R: vec3f, rough: f32, L: vec3f, rim: vec3f) -> vec3f {
 
 fn studioLight(N: vec3f, V: vec3f, L: vec3f, weights: vec3f, base: vec3f) -> vec3f {
   let nl = max(dot(N, L), 0.0);
+  let ndv = clamp(dot(N, V), 0.04, 1.0);
   let gold = vec3f(1.0, 0.68, 0.28) * ggxIso(N, V, L, 0.26) * 0.46;
   let pearl = vec3f(0.98, 0.98, 1.0) * (ggxIso(N, V, L, 0.41) * 0.11 + ggxIso(N, V, L, 0.24) * 0.04);
-  let hue = base / max(max(base.r, max(base.g, base.b)), 0.04);
-  let trans = refract(-L, N, 1.0 / 1.76);
-  let pavilion = normalize(vec3f(-N.xy, 0.72));
-  let fire = pow(max(0.0, dot(reflect(trans, pavilion), V)), 9.0);
-  let stone = vec3f(ggxIso(N, V, L, 0.22) * 0.13) * nl + fire * hue * 0.74;
+  let hue = clamp(base / max(max(base.r, max(base.g, base.b)), 0.04), vec3f(0.04), vec3f(1.0));
+  let beer = exp(-(vec3f(1.0) - hue) * (1.65 - ndv * 0.68));
+  let transR = refract(-L, N, 1.0 / 1.73);
+  let transG = refract(-L, N, 1.0 / 1.77);
+  let transB = refract(-L, N, 1.0 / 1.83);
+  let pavilion = normalize(vec3f(-N.xy * 1.24, 0.62));
+  let fire = vec3f(
+    pow(max(0.0, dot(reflect(transR, pavilion), V)), 6.0),
+    pow(max(0.0, dot(reflect(transG, pavilion), V)), 6.6),
+    pow(max(0.0, dot(reflect(transB, pavilion), V)), 5.0),
+  );
+  let oppRaw = smoothstep(-0.08, 0.82, dot(N.xy, -L.xy) + 0.14);
+  let causticCrescent = oppRaw * oppRaw * (0.35 + 0.65 * pow(1.0 - ndv, 1.35));
+  let causticCol = mix(hue * vec3f(0.42, 0.96, 1.55), beer * vec3f(0.55, 1.18, 1.72), 0.65);
+  let internal = causticCol * (fire * (0.45 + 1.15 * oppRaw) + vec3f(causticCrescent * 0.72));
+  let crown = vec3f(ggxIso(N, V, L, 0.048) * 0.78 + ggxIso(N, V, L, 0.14) * 0.10) * (0.30 + 0.70 * nl);
+  let rimCrystal = pow(1.0 - ndv, 3.0) * beer * 0.54;
+  let stone = crown + internal * 0.95 + rimCrystal;
   return (weights.x * gold + weights.y * pearl) * nl + weights.z * stone;
 }
 
@@ -1214,9 +1275,49 @@ fn computePost(uv: vec2f) -> PostResult {
   }
   let zoomScale = max(0.5, r.lanVel.w);
 
+  let invPost = (vec2f(1.0) / max(dimsPost, vec2f(64.0))) * clamp(dpiK * 0.9, 0.85, 1.6);
   var charRgb = vec3f(0.0);
+  var edgeDeHaloAlpha = a;
   if (a > 0.002) {
     var baseRgb = clamp(sc.rgb / max(a, 0.012), vec3f(0.0), vec3f(1.0));
+    if (a < 0.92) {
+      let s1 = invPost;
+      let s2 = invPost * 2.4;
+      let nN = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, -s1.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let nS = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, s1.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let nW = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(-s1.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+      let nE = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(s1.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+      let fN = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, -s2.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let fS = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, s2.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let fW = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(-s2.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+      let fE = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(s2.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+      let fNW = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(-s2.x, -s2.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let fNE = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(s2.x, -s2.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let fSW = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(-s2.x, s2.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let fSE = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(s2.x, s2.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      var best = sc;
+      if (nN.a > best.a) { best = nN; }
+      if (nS.a > best.a) { best = nS; }
+      if (nW.a > best.a) { best = nW; }
+      if (nE.a > best.a) { best = nE; }
+      if (fN.a > best.a) { best = fN; }
+      if (fS.a > best.a) { best = fS; }
+      if (fW.a > best.a) { best = fW; }
+      if (fE.a > best.a) { best = fE; }
+      if (fNW.a > best.a) { best = fNW; }
+      if (fNE.a > best.a) { best = fNE; }
+      if (fSW.a > best.a) { best = fSW; }
+      if (fSE.a > best.a) { best = fSE; }
+      if (best.a > a + 0.05 && best.a > 0.25) {
+        let bestRgb = clamp(best.rgb / max(best.a, 0.012), vec3f(0.0), vec3f(1.0));
+        let curL = dot(baseRgb, inkLum);
+        let bestL = dot(bestRgb, inkLum);
+        let brightDiff = smoothstep(0.025, 0.14, curL - bestL);
+        let haloW = brightDiff * (1.0 - smoothstep(0.18, 0.90, a));
+        baseRgb = mix(baseRgb, bestRgb, haloW * 0.96);
+        edgeDeHaloAlpha = a * (1.0 - brightDiff * (1.0 - smoothstep(0.06, 0.42, a)) * 0.68);
+      }
+    }
     let solidAlpha = smoothstep(0.12, 0.72, a);
 
     let maskVal = textureSampleLevel(uMaskTex, rSampler, uv, 0.0);
@@ -1313,6 +1414,28 @@ fn computePost(uv: vec2f) -> PostResult {
       N_use = normalize(mix(N_sharp, nSmooth, blendAmt));
     }
 
+    var eyeSocketFlatten = 0.0;
+    if (hasMaps && faceLayer > 0.05 && eyeLayer < 0.95) {
+      let dRo = (uv - r.eyeCenters.xy) / max(r.eyeRadii.xy, vec2f(0.002));
+      let dLo = (uv - r.eyeCenters.zw) / max(r.eyeRadii.zw, vec2f(0.002));
+      let useRo = dot(dRo, dRo) <= dot(dLo, dLo);
+      let pOrb = select(dLo, dRo, useRo);
+      let eRadO = select(r.eyeRadii.zw, r.eyeRadii.xy, useRo);
+      if (eRadO.x > 0.0035) {
+        let sideSign = select(1.0, -1.0, useRo);
+        let xScale = select(1.85, 1.32, pOrb.x * sideSign < 0.0);
+        let yOff = pOrb.y - 0.22;
+        let rOrb = length(vec2f(pOrb.x / xScale, yOff / 1.65));
+        eyeSocketFlatten = (1.0 - smoothstep(0.65, 1.42, rOrb)) * faceLayer * (1.0 - eyeLayer);
+        if (eyeSocketFlatten > 0.005) {
+          let nCheek = normalize(vec3f(N_use.x * 0.52, max(N_use.y, 0.08), max(N_use.z, 0.88)));
+          N_use = normalize(mix(N_use, nCheek, eyeSocketFlatten * 0.92));
+          N_sharp = normalize(mix(N_sharp, nCheek, eyeSocketFlatten * 0.92));
+          bakedAO = mix(bakedAO, 1.0, eyeSocketFlatten * 0.90);
+        }
+      }
+    }
+
     let matteW = smoothstep(0.68, 0.90, roughVal);
     let clothBase = (1.0 - skinMask) * (1.0 - eyeLayer) * (1.0 - hairMask) * (1.0 - accMask) * (1.0 - smoothstep(0.55, 0.82, metalRaw)) * solidAlpha;
     let knitCloth = clothBase * matteW;
@@ -1370,7 +1493,7 @@ fn computePost(uv: vec2f) -> PostResult {
           aoOcc += smoothstep(0.048, 0.145, dz) * smoothstep(0.30, 0.16, dz);
         }
       }
-      let aoScale = (1.0 - eyeLayer * 0.90) * (1.0 - skinMask * 0.28) * solidAlpha;
+      let aoScale = (1.0 - eyeLayer * 0.90) * (1.0 - eyeSocketFlatten * 0.82) * (1.0 - skinMask * 0.28) * solidAlpha;
       ao = 1.0 - clamp((aoOcc * 0.125) * r.skyAmb.w * aoScale, 0.0, 0.30);
     }
     ao *= mix(1.0, bakedAO, 0.75 * solidAlpha * (1.0 - eyeLayer));
@@ -1396,7 +1519,7 @@ fn computePost(uv: vec2f) -> PostResult {
     var selfShad = 1.0;
     if (hasMaps && r.keyDir.w > 0.01) {
       let rawShad = marchSelfShadow(uv, D, L_key, aspect);
-      let faceSoftShad = mix(1.0, 0.56, faceLayer);
+      let faceSoftShad = mix(1.0, 0.56, faceLayer) * (1.0 - eyeSocketFlatten * 0.70);
       let shadGain = r.keyDir.w * mix(mix(0.90, 0.74, matteW), 0.62 * faceSoftShad, skinMask) * solidAlpha;
       selfShad = mix(1.0, rawShad, shadGain);
     }
@@ -1455,7 +1578,7 @@ fn computePost(uv: vec2f) -> PostResult {
     let cMax = max(baseRgb.r, max(baseRgb.g, baseRgb.b));
     let cMin = min(baseRgb.r, min(baseRgb.g, baseRgb.b));
     let sat = (cMax - cMin) / max(cMax, 0.001);
-    let isCoolGem = smoothstep(0.24, 0.44, sat) * smoothstep(0.10, 0.22, cMax) *
+    let isCoolGem = smoothstep(0.18, 0.38, sat) * smoothstep(0.08, 0.20, cMax) *
                     max(smoothstep(0.84, 1.06, baseRgb.b / max(baseRgb.r, 0.02)),
                         smoothstep(1.02, 1.20, baseRgb.g / max(baseRgb.r, 0.02)));
     let isRedGem = smoothstep(0.52, 0.72, sat) *
@@ -1630,19 +1753,24 @@ fn computePost(uv: vec2f) -> PostResult {
       let weights = vec3f(1.0 - gem - pearl, pearl, gem);
       let coverage = accMask * solidAlpha * fxJewel;
       let N = N_sharp;
-      let ndv = clamp(dot(N, V_live), 0.0, 1.0);
-      let rough = dot(weights, vec3f(0.26, 0.41, 0.22));
-      let f0 = weights.x * vec3f(1.0, 0.68, 0.28) + vec3f(pearl * 0.04 + gem * 0.08);
+      let ndv = clamp(dot(N, V_live), 0.04, 1.0);
+      let rough = dot(weights, vec3f(0.26, 0.41, 0.08));
+      let f0 = weights.x * vec3f(1.0, 0.68, 0.28) + vec3f(pearl * 0.04 + gem * 0.09);
       let env = studioReflection(reflect(-V_live, N), rough, L_key, rimColor);
       let paintedMetal = smoothstep(0.10, 0.86, luma);
-      let reflected = env * schlickFresnel(f0, ndv) * (0.16 + 0.80 * paintedMetal);
+      let reflected = env * schlickFresnel(f0, ndv) * mix(0.16 + 0.80 * paintedMetal, 0.92, gem);
       var direct = studioLight(N, V_live, L_key, weights, baseLin) * r.keyCol.rgb * keyCastCol * keyAtt * selfShad;
       if (lanActive) {
         direct += studioLight(N, V_live, Ll_save, weights, baseLin) * r.lanternCol.rgb * lCast_save * lAtt_save * lShad_save;
       }
-      let body = litLin * dot(weights, vec3f(0.80, 0.96, 0.84));
+      let gemHueS = clamp(baseLin / max(max(baseLin.r, max(baseLin.g, baseLin.b)), 0.04), vec3f(0.04), vec3f(1.0));
+      let gemBeer = exp(-(vec3f(1.0) - gemHueS) * (1.85 - ndv * 0.72));
+      let gemOpp = smoothstep(-0.10, 0.78, dot(N.xy, -L_key.xy) + 0.12);
+      let gemClearCenter = mix(vec3f(0.56, 0.76, 1.12), vec3f(0.32, 0.48, 0.82), smoothstep(0.45, 0.92, ndv) * (1.0 - gemOpp * 0.65));
+      let gemCaustic = gemBeer * vec3f(0.42, 0.98, 1.56) * gemOpp * gemOpp * (0.28 + 0.45 * smoothstep(0.08, 0.65, luma)) * (0.45 + 0.55 * keyAtt) * gem;
+      let body = litLin * mix(vec3f(dot(weights, vec3f(0.80, 0.96, 1.0))), gemClearCenter, gem) + gemCaustic;
       litLin = mix(litLin, body, min(1.0, coverage));
-      specLin += (reflected + direct / (1.0 + direct * 0.58)) * coverage;
+      specLin += (reflected + direct / (1.0 + direct * 0.44)) * coverage;
     }
 
     if (fxJewel > 0.01 && hasMaps) {
@@ -1945,9 +2073,9 @@ fn computePost(uv: vec2f) -> PostResult {
         let lustre = glint * (0.085 + 1.48*polished + 0.41*satinGold);
         let jewel = (flash * (0.062+0.46*sat) + lustre) * visible * accMask;
         let fire = max(isCoolGem,isRedGem) * accMask;
-        litLin = mix(litLin,litLin*vec3f(0.48,0.76,1.34),fire*isCoolGem);
+        litLin = mix(litLin,litLin*vec3f(0.76,0.96,1.24),fire*isCoolGem*0.58);
         specLin += (pearl - 0.30)*0.12*flowCurv*visible*accMask;
-        litLin *= 1.0 - sat*accMask*0.23;
+        litLin *= 1.0 - sat*accMask*(1.0 - fire*0.82)*0.23;
         specLin += jewel / (1.0 + 0.48*jewel);
         bloomEmit += max(jewel-0.51,vec3f(0.0))*0.19;
       }
@@ -2130,19 +2258,50 @@ fn computePost(uv: vec2f) -> PostResult {
     }
   }
 
+  var aOut = edgeDeHaloAlpha;
+  if (a > 0.002) {
+    let step1 = invPost * 1.15;
+    let step2 = invPost * 2.15;
+    let aN = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, -step1.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
+    let aS = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, step1.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
+    let aW = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(-step1.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).a;
+    let aE = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(step1.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).a;
+    let aN2 = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, -step2.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
+    let aS2 = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, step2.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
+    let aW2 = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(-step2.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).a;
+    let aE2 = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(step2.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).a;
+    let aMin4 = min(min(aN, aS), min(aW, aE));
+    let aMin8 = min(aMin4, min(min(aN2, aS2), min(aW2, aE2)));
+    if (aMin8 < 0.97) {
+      let aNW = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(-step1.x, -step1.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
+      let aNE = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(step1.x, -step1.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
+      let aSW = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(-step1.x, step1.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
+      let aSE = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(step1.x, step1.y), vec2f(0.0), vec2f(1.0)), 0.0).a;
+      let aRing1 = (edgeDeHaloAlpha * 4.0 + (aN + aS + aW + aE) * 2.0 + (aNW + aNE + aSW + aSE)) * 0.0625;
+      let aRing2 = (aN2 + aS2 + aW2 + aE2) * 0.25;
+      let aBlur = mix(aRing1, aRing2, mix(0.28, 0.14, hairMask));
+      let edgeSoftW = mix(0.80, 0.56, hairMask) * (1.0 - smoothstep(0.76, 0.97, aMin8));
+      aOut = mix(edgeDeHaloAlpha, aBlur, edgeSoftW);
+      if (hasBgOpaque) {
+        let outerWrap = (1.0 - smoothstep(0.14, 0.94, aOut)) * (1.0 - smoothstep(0.40, 0.94, aMin8));
+        charRgb = mix(charRgb, mix(charRgb, bgRgb, 0.34), outerWrap);
+      }
+    }
+  }
+
   var out: PostResult;
   out.bloomSeed = vec4f(clamp(bloomEmit * fxBloom, vec3f(0.0), vec3f(6.0)), clamp(starEmit * fxBloom, 0.0, 4.0));
   if (hasBgOpaque) {
-    let outRgb = mix(bgRgb, charRgb, a);
+    let outRgb = mix(bgRgb, charRgb, aOut);
     out.baseOut = vec4f(clamp(outRgb, vec3f(0.0), vec3f(1.0)), 1.0);
   } else {
-    let premul = charRgb * a;
+    let premul = charRgb * aOut;
     if (rayStr > 0.005) {
-      let addR = rimColor * volBeam * rayStr * (1.0 - a * 0.72) * 0.65;
+      let addR = rimColor * volBeam * rayStr * (1.0 - aOut * 0.72) * 0.65;
       let ra = clamp(max(addR.r, max(addR.g, addR.b)), 0.0, 1.0);
-      out.baseOut = vec4f(clamp(premul + addR, vec3f(0.0), vec3f(1.0)), clamp(a + ra * (1.0 - a), 0.0, 1.0));
+      out.baseOut = vec4f(clamp(premul + addR, vec3f(0.0), vec3f(1.0)), clamp(aOut + ra * (1.0 - aOut), 0.0, 1.0));
     } else {
-      out.baseOut = vec4f(premul, a);
+      out.baseOut = vec4f(premul, aOut);
     }
   }
   return out;
