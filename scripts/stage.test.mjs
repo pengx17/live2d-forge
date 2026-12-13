@@ -550,7 +550,12 @@ test('generic optics uses one material response per light and keeps studio overl
   for (const light of ['L_key', 'Ll_save']) {
     assert.ok(shader.includes('paintedJewel(N, V_live, ' + light + ', baseLin'));
     assert.ok(shader.includes('fabricLight(N_use, ' + light + ', V_base, baseLin'));
+    assert.ok(shader.includes('strandLight(T_surf, N_use, V_live, ' + light));
+    assert.ok(shader.includes('conductorLight(N, V_live, ' + light));
   }
+  assert.match(shader, /let dielectric = jewelry \* \(1\.0 - metalPart\)/);
+  assert.match(shader, /let wGold = .*studio \|\| singlePass/);
+  assert.match(shader, /base \* light \* echo/);
   assert.match(shader, /let hairSecCol = baseLin \*/);
   assert.doesNotMatch(shader, /max\(baseLin, vec3f\(0\.04, 0\.025, 0\.065\)/);
 });

@@ -76,10 +76,10 @@ export function decodePng(buf) {
       break;
     }
   }
-  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2)) {
+  const bpp = { 0: 1, 2: 3, 4: 2, 6: 4 }[colorType];
+  if (bitDepth !== 8 || !bpp) {
     throw Error(`Unsupported PNG format (depth=${bitDepth}, color=${colorType})`);
   }
-  const bpp = colorType === 6 ? 4 : 3;
   const stride = w * bpp;
   const raw = zlib.inflateSync(Buffer.concat(idat));
   const recon = new Uint8Array(h * stride);
@@ -102,11 +102,11 @@ export function decodePng(buf) {
   }
   if (bpp === 4) return { w, h, data: recon };
   const rgba = new Uint8Array(w * h * 4);
-  for (let i = 0, j = 0; i < recon.length; i += 3, j += 4) {
+  for (let i = 0, j = 0; i < recon.length; i += bpp, j += 4) {
     rgba[j] = recon[i];
-    rgba[j + 1] = recon[i + 1];
-    rgba[j + 2] = recon[i + 2];
-    rgba[j + 3] = 255;
+    rgba[j + 1] = bpp === 3 ? recon[i + 1] : recon[i];
+    rgba[j + 2] = bpp === 3 ? recon[i + 2] : recon[i];
+    rgba[j + 3] = bpp === 2 ? recon[i + 1] : 255;
   }
   return { w, h, data: rgba };
 }
