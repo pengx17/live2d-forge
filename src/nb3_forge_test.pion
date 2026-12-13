@@ -459,7 +459,10 @@ test "attachment ownership requires a visible continuous source regardless of se
       Nb3Unit::{ id: item.name, sem: label, stratum: 1, title: "", layers: [item] }
     }
     let host_part = unit(a, sleeve)
-    let pieces = attached_details([unit(b, under), host_part], masks, image)
+    let inputs = [unit(b, under), host_part]
+    debug_assert(attached_details(inputs, attachment_regions(masks, trim), image).length() == 0, "claimed reserved detail")
+    debug_assert(attached_details(inputs, attachment_regions(masks, support), image).length() == 0, "used reserved host")
+    let pieces = attached_details(inputs, masks, image)
     debug_assert(pieces.length() == 1 && pieces[0].owner == sleeve.name, "missing cross-label attachment")
     match check_attached_details(pieces, [under, sleeve], image) { Ok(_) => (); Err(e) => panic(e) }
     match check_attached_details(pieces, [sleeve, copy], image) { Ok(_) => panic("duplicate"); Err(_) => () }

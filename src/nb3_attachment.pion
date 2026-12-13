@@ -15,6 +15,19 @@ fn agrees_with_source(im : codec::Image, orig : codec::Image, p : Int) -> Bool {
   delta <= 100
 }
 
+// The prop pass owns this exact footprint. It can neither donate a detail
+// nor serve as the contact that attaches one to an unrelated moving layer.
+fn attachment_regions(masks : Map[String, cv::Mask], reserved : cv::Mask) -> Map[String, cv::Mask] {
+  let free : Map[String, cv::Mask] = Map::new()
+  for key in masks.keys() {
+    match masks.get(key) {
+      Some(mask) => free.set(key, mask.sub_mask(reserved))
+      None => ()
+    }
+  }
+  free
+}
+
 // A semantic region can be painted on a larger moving part. Transfer ownership
 // only if its own layers lack that detail and one continuous source wins.
 fn attached_details(
