@@ -986,7 +986,10 @@ fn fabricLight(N: vec3f, L: vec3f, V: vec3f, base: vec3f, knit: f32, satin: f32)
   let T = normalize(vec3f(max(0.15, N.z), 0.0, -N.x));
   let B = normalize(cross(N, T));
   let lobe = ggxAniso(N, V, L, T, B, 0.19, 0.45);
-  let silk = mix(base, vec3f(1.0), 0.26) * (lobe / (1.0 + lobe)) * 0.52;
+  let baseLuma = dot(base, vec3f(0.299, 0.587, 0.114));
+  let brightW = smoothstep(0.06, 0.42, baseLuma);
+  let silkTint = mix(base * 1.45 + vec3f(0.032), mix(base, vec3f(1.0), 0.24), brightW);
+  let silk = silkTint * (lobe / (1.0 + lobe)) * mix(0.22, 0.48, brightW);
   return (knit * base * nap * 0.55 + satin * silk) * nl;
 }
 
@@ -2041,10 +2044,12 @@ fn computePost(uv: vec2f) -> PostResult {
         let envSilk = sampleEnvIBL(R_silk, 0.28, bgMode, L_key, r.keyCol.rgb, rimColor);
         let envSilkCool = mix(envSilk, vec3f(dot(envSilk, vec3f(0.28, 0.56, 0.16))) * vec3f(0.96, 0.99, 1.06), 0.42);
         let silkRim = pow(1.0 - ndvCloth, 2.0) * smoothstep(-0.12, 0.55, ndotl) * keyAtt * 0.42;
-        specLin += (mix(baseLin, mix(vec3f(0.98, 0.99, 1.04), r.keyCol.rgb, 0.55), 0.36) * (silkSpec * 0.56 + silkRim) + envSilkCool * silkFres * 0.36) * silkIrid * silkCloth * fxImpasto;
+        let darkSilkW = smoothstep(0.08, 0.46, luma);
+        let silkWhiteMix = mix(0.08, 0.36, darkSilkW);
+        specLin += (mix(baseLin, mix(vec3f(0.98, 0.99, 1.04), r.keyCol.rgb, 0.55), silkWhiteMix) * (silkSpec * mix(0.24, 0.56, darkSilkW) + silkRim * mix(0.35, 1.0, darkSilkW)) + envSilkCool * silkFres * mix(0.16, 0.36, darkSilkW)) * silkIrid * silkCloth * fxImpasto;
         if (lanActive) {
           let silkSpecL = ggxAniso(N_use, V_live, Ll_save, silkT, silkB, widthT, widthB) * smoothstep(-0.08, 0.52, dot(N_use, Ll_save)) * mix(0.36, 1.0, lShad_save) * lAtt_save;
-          specLin += mix(baseLin, mix(vec3f(0.98, 0.99, 1.04), r.lanternCol.rgb, 0.62), 0.38) * silkSpecL * 0.52 * silkIrid * silkCloth * fxImpasto;
+          specLin += mix(baseLin, mix(vec3f(0.98, 0.99, 1.04), r.lanternCol.rgb, 0.62), mix(0.08, 0.38, darkSilkW)) * silkSpecL * mix(0.22, 0.52, darkSilkW) * silkIrid * silkCloth * fxImpasto;
         }
       }
     }
@@ -2068,17 +2073,21 @@ fn computePost(uv: vec2f) -> PostResult {
         litLin += (baseLin*(warmth+wrap)+silk*power) * skinLayer*(1.0-eyeLayer)*lineProtect;
       }
       if (clothBase > 0.01) {
-        let pile = 1.0-smoothstep(0.24,0.54,luma);
-        let fuzz = pow(1.0-facing,1.45) * (0.38+0.62*soft) * power;
-        let velvet = mix(vec3f(0.27,0.28,0.51),baseRgb,0.44)*fuzz*(0.51+1.08*pile);
-        let nap = evalCharlieSheen(0.65,nh) * (1.0-facing) * soft;
-        let axis = normalize(vec3f(max(0.2,N_use.z),0.0,-N_use.x));
-        let satin = ggxAniso(N_use,V_live,key,axis,normalize(cross(N_use,axis)),0.13,0.42);
-        let silk = satin/(1.0+satin) * (0.46 + 0.63 * sheenVal) * visible * (1.0-matteW)*(1.0-0.67*luma*luma);
-        let fold = smoothstep(0.42,0.90,nh);
-        let silkShade = mix(vec3f(0.63,0.70,0.92),vec3f(1.04,0.995,0.96),fold);
-        litLin *= mix(vec3f(1.0),silkShade,clothBase*(1.0-0.65*matteW));
-        specLin += (velvet + (nap*matteW*0.75 + silk)*shadeTint) * clothBase;
+        let pile = 1.0 - smoothstep(0.24, 0.54, luma);
+        let fuzz = pow(1.0 - facing, 1.45) * (0.38 + 0.62 * soft) * power;
+        let darkCloth = smoothstep(0.08, 0.46, luma);
+        let velvetTint = mix(vec3f(0.075, 0.082, 0.145), baseLin * 1.15 + vec3f(0.03), 0.50);
+        let velvet = velvetTint * fuzz * (0.42 + 0.78 * pile);
+        let nap = evalCharlieSheen(0.65, nh) * (1.0 - facing) * soft;
+        let axis = normalize(vec3f(max(0.2, N_use.z), 0.0, -N_use.x));
+        let satin = ggxAniso(N_use, V_live, key, axis, normalize(cross(N_use, axis)), 0.16, 0.44);
+        let silkGain = select(1.0, 0.38, fabric) * mix(0.16, 1.0, darkCloth);
+        let silk = satin / (1.0 + satin) * (0.46 + 0.63 * sheenVal) * visible * (1.0 - matteW) * (1.0 - 0.67 * luma * luma) * silkGain;
+        let silkTint = mix(baseLin * 1.35 + vec3f(0.035), shadeTint, darkCloth);
+        let fold = smoothstep(0.42, 0.90, nh);
+        let silkShade = mix(vec3f(0.63, 0.70, 0.92), vec3f(1.04, 0.995, 0.96), fold);
+        litLin *= mix(vec3f(1.0), silkShade, clothBase * (1.0 - 0.65 * matteW) * mix(0.35, 1.0, darkCloth));
+        specLin += (velvet + nap * matteW * 0.75 * shadeTint + silk * silkTint) * clothBase;
       }
       if (hairMask > 0.01 && fxHairAniso > 0.01) {
         let t = dot(T_surf,halfway) + 0.16*(flowCurv-0.5);

@@ -1030,3 +1030,10 @@ test('all five idle expressions reuse the original beat timing and motion', () =
   }
   assert.deepEqual(seen, new Set(Object.keys(guide.poses)));
 });
+
+test('dark satin cloth scales specular tint and gain by albedo instead of injecting chrome white', () => {
+  const wgsl = readFileSync(new URL('../stage/k2d/webgpu_renderer.js', import.meta.url), 'utf8');
+  assert.match(wgsl, /let baseLuma = dot\(base, vec3f\(0\.299, 0\.587, 0\.114\)\);/);
+  assert.match(wgsl, /let silkGain = select\(1\.0, 0\.38, fabric\) \* mix\(0\.16, 1\.0, darkCloth\);/);
+  assert.doesNotMatch(wgsl, /mix\(base, vec3f\(1\.0\), 0\.26\)/);
+});
