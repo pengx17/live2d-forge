@@ -719,3 +719,21 @@ test "a closed wrap exposes both legs and the lining between them when opened" {
   panels.layers[1] = rect("skirt_front", 4, 44, 2, 20, 90)
   debug_assert(wrap_limb_layers([legs, panels], edges).length() == 2, "changed visible lining")
 }
+
+test "exterior clipping preserves the opaque shirt under thin internal seams only" {
+  let ref = codec::Image::new(32, 32)
+  let shirt = codec::Image::new(32, 32)
+  for y in 0..32 {
+    for x in 0..32 {
+      shirt.set_rgba(x, y, 160, 90, 40, 255)
+      if x > 1 && x < 30 && !(x == 10 && y > 8 && y < 22) && !(x > 16 && x < 26 && y > 16 && y < 26) {
+        ref.set_rgba(x, y, 110, 100, 40, 255)
+      }
+    }
+  }
+  nb3_limit_exterior(ref, shirt.clone(), [
+    Nb3LayerItem::{name:"topwear_base",img:shirt,visible:true,allow_anchor:true},
+  ])
+  debug_assert(shirt.get_a(10, 12) == 255 && shirt.get_r(10, 12) == 160, "punctured fabric")
+  debug_assert(shirt.get_a(1, 12) == 0 && shirt.get_a(20, 20) == 0, "filled negative space")
+}
