@@ -208,6 +208,18 @@ Useful stage URL parameters on `/stage/`:
 
 > **WebGL2 / Cross-Engine Playback**: Both `.k2d` bundles (including `p2lMouth` dual-flap mouth meshes) and layered 2K `.psd` exports can also be played in WebGL2 browsers via [LivLiv Player](https://github.com/livliv-dev/player) (`@livliv-dev/player/import`, Apache-2.0) — [try the browser importer](https://livliv-dev.github.io/player/example/import.html) for lip sync, MediaPipe face tracking, and `.livliv` export.
 
+### Checking hand contact and cloth deformation
+
+For a gesture intended to move the hand relative to fabric, run `node scripts/contact_response.mjs control.json repeat.json driven.json`. Record a control twice and change only the gesture in the third run. Each file contains the same model SHA256 in `model`, `"coordinateFrame":"fixed"` and a `frames` array. Each frame contains the sample time in seconds (`time`) and equal-sized `hand` and `cloth` arrays of [x,y] positions in screen pixels. Project paired material points from the initial contact patch in the same order throughout. Use a fixed view and deterministic geometry. A failed repeat invalidates the comparison.
+
+The report locates the frame with the largest median relative displacement after subtracting the control. It reports the hand and fabric contributions at that instant. Exit 2 means only the fabric moved detectably or the response was unresolved at one-pixel precision. A detected hand response still requires visual review of direction, timing, occlusion and contact. Test gestures that keep a grip separately.
+
+To check whether a constraint distorts nearby artwork, run `node scripts/mesh_strain.mjs layer.json control.json repeat.json driven.json` for one regular renderer grid. Capture all three clips at a constant rate, from the same initial state and with the same runtime. Repeat the control exactly. Record a fresh control for each runtime change.
+
+* Put the model SHA256 in `model` in all four files. The layer needs `name,x,y,w,h,cols,n` (total vertices in `n`) and `alpha` (base64 of the original layer's row-major 8-bit alpha plane, one byte per pixel).
+* Each clip needs `fps` and `frames`. Number each frame consecutively from zero in `i`. In each frame's `geometry.parts` array include the same layer fields except alpha and a flat `pos` array of model-space x,y pairs in grid order before camera projection.
+* Inspect both `fromRest` (original artwork) and `fromControl` (same-frame idle mesh). The report gives the 95th percentile and peak absolute departure of principal stretches from 1 across frames and sampled triangles. The peak includes the source triangle center and frame index. A triangle contributes if its centroid or a midpoint between that centroid and a vertex has alpha above 190. This samples paint coverage only. Check occlusion and local distortion in the actual footage. Any flipped or collapsed triangle, including in transparent padding, triggers exit 2. Invalid controls invalidate the run.
+
 ## Showcase Site & Auxiliary Tools (Outside Core CLI)
 
 Operations specific to this repository's demo website live cleanly outside `live2d-forge` in `scripts/` and `tools/` (zero-dependency Node 22):
