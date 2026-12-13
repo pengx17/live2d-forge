@@ -48,7 +48,50 @@ fn split_nb3_front_ornament(im : codec::Image) -> Option[(codec::Image, Option[c
     }
     i = i + 1
   }
-  let bow_mask = cv::dilate_ellipse(bow_core, 5, 5).and_mask(cv::Mask::from_alpha_gt(im, 2))
+  let m_soft = cv::Mask::from_alpha_gt(im, 2)
+  let bow_mask = cv::dilate_ellipse(bow_core, 5, 5).and_mask(m_soft)
+  // Reclaim tapered ornament tips sheared off by morphological opening without absorbing long collar trim lines.
+  let m_rem = m_all.sub_mask(bow_mask)
+  let rem_cc = cv::connected_components(m_rem)
+  if rem_cc.comps.length() > 0 {
+    let bow_adj = cv::dilate_rect(bow_mask, 3, 3)
+    let tips = cv::Mask::new(w, h)
+    let mut any_tip = false
+    for ci in 0..rem_cc.comps.length() {
+      let c = rem_cc.comps[ci]
+      if c.area > 400 || (c.x1 - c.x0) > 36 || (c.y1 - c.y0) > 36 { continue }
+      let mut touches = false
+      for y in c.y0..c.y1 {
+        for x in c.x0..c.x1 {
+          let idx = y * w + x
+          if rem_cc.labels[idx] == c.label && bow_adj.data[idx] != b'\x00' {
+            touches = true
+            break
+          }
+        }
+        if touches { break }
+      }
+      if !touches { continue }
+      any_tip = true
+      for y in c.y0..c.y1 {
+        for x in c.x0..c.x1 {
+          let idx = y * w + x
+          if rem_cc.labels[idx] == c.label {
+            bow_mask.data[idx] = b'\x01'
+            tips.data[idx] = b'\x01'
+          }
+        }
+      }
+    }
+    if any_tip {
+      let tip_fringe = cv::dilate_rect(tips, 3, 3).and_mask(m_soft)
+      for idx in 0..n_px {
+        if tip_fringe.data[idx] != b'\x00' && m_all.data[idx] == b'\x00' {
+          bow_mask.data[idx] = b'\x01'
+        }
+      }
+    }
+  }
   let bow_im = codec::Image::new(w, h)
   let trim_im = codec::Image::new(w, h)
   let mut bow_cnt = 0

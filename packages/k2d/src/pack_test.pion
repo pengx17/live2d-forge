@@ -471,3 +471,36 @@ test "copied trim over alternating pleats retains gradient energy and phase" {
   debug_assert(energy >= expected * 9 / 10 && energy <= expected * 11 / 10, "lost pleat gradient energy")
   debug_assert(error <= 28 * 48 * 4, "misplaced pleat")
 }
+
+test "split front ornament reclaims sharp ribbon tips without absorbing collar piping" {
+  let im = codec::Image::new(220, 180)
+  // Long thin collar piping spanning across the top, touching the bow knot.
+  for y in 30..34 {
+    for x in 10..210 { im.set_rgba(x, y, 42, 40, 52, 255) }
+  }
+  // Thick bow core centered at x=110, y=34..76.
+  for y in 34..76 {
+    for x in 76..144 { im.set_rgba(x, y, 36, 34, 48, 255) }
+  }
+  // Tapered ribbon tail narrowing from 22 px down to a 1 px sharp point at y=156.
+  for y in 76..157 {
+    let half = ((157 - y) * 11 + 40) / 81
+    let cx = 122 + (y - 76) / 6
+    for x in (cx - half)..(cx + half + 1) {
+      im.set_rgba(x, y, 36, 34, 48, 255)
+    }
+  }
+  // Detached crease stroke below the bow that must stay in trim_im.
+  for y in 120..123 {
+    for x in 60..92 { im.set_rgba(x, y, 90, 86, 95, 255) }
+  }
+  match split_nb3_front_ornament(im) {
+    Some((bow_im, Some(trim_im))) => {
+      debug_assert(bow_im.get_a(135, 156) == 255, "ribbon tip lost from bow layer")
+      debug_assert(trim_im.get_a(135, 156) == 0, "ribbon tip leaked into trim layer")
+      debug_assert(trim_im.get_a(20, 32) == 255 && trim_im.get_a(198, 32) == 255, "collar piping absorbed into bow")
+      debug_assert(trim_im.get_a(76, 121) == 255, "detached crease stroke absorbed into bow")
+    }
+    _ => panic("expected bow and trim split")
+  }
+}

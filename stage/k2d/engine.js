@@ -1,5 +1,5 @@
 import { ornamentVolume, mountOrnament } from './ornament_volume.js';
-import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.2';
+import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.4';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.3';
 import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.3';
@@ -2001,6 +2001,8 @@ export async function createK2DEngine(canvas, opts = {}) {
   const canvasAspect = invCanvasH / Math.max(1e-6, invCanvasW);
   const portraitFrame = [HX * invCanvasW, (eyes.R.cy + eyes.L.cy) * 0.5 * invCanvasH, FACE_H * invCanvasH];
   const gbufDraws = [];
+  const clothOccluders = [];
+  const clothBackings = [];
   for (const d of draws) {
     if (!d.p) continue;
     const p = d.p, L = p.L;
@@ -2020,6 +2022,13 @@ export async function createK2DEngine(canvas, opts = {}) {
     const isFrontCaster = isFrontHair || isAccessory || isFrontDetail;
     const flowRec = flowTexByLayer[L.name] || null;
     const matType = isFaceBase ? 3 : (isNeckSkin ? 2 : (isHairMat ? 1 : 0));
+    if (L.img && !isHeadLayer) {
+      if (isFrontDetail || isAccessory) {
+        clothOccluders.push({ img: L.img, x: L.x, y: L.y, w: L.w, h: L.h });
+      } else if (matType === 0 && !isFrontCaster) {
+        clothBackings.push({ img: L.img, x: L.x, y: L.y, w: L.w, h: L.h });
+      }
+    }
     const rect = [L.x * invCanvasW, L.y * invCanvasH, L.w * invCanvasW, L.h * invCanvasH];
     const options = {
       sel2: p.sel2, excludeFace: L.path === '頭/耳飾', matType,
@@ -2719,7 +2728,12 @@ export async function createK2DEngine(canvas, opts = {}) {
       return l && l.strength > 0.05 ? { active: true, x: l.x, y: l.y, strength: l.strength } : null;
     },
     getEyeModelCenter: () => [0.5 * (eyes.R.cx + eyes.L.cx), 0.5 * (eyes.R.cy + eyes.L.cy)],
-    setRelightMaps: (n, d, m = null) => { gpu.setRelightMaps(n, d, m); },
+    setRelightMaps: (n, d, m = null) => {
+      const clothLayers = clothOccluders.length && clothBackings.length
+        ? { cw: model.size[0], ch: model.size[1], occluders: clothOccluders, backings: clothBackings }
+        : null;
+      gpu.setRelightMaps(n, d, m, clothLayers);
+    },
     setRelightBg: (bg) => { gpu.setRelightBg(bg); },
     hasRelightMaps: () => gpu.hasRelightMaps(),
     resetRelightParticles: () => { if (gpu.resetParticles) gpu.resetParticles(); },

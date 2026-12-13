@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compareDetails } from './detail_audit.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
-import { hairSurface } from '../stage/k2d/hair_surface.js';
+import { hairSurface, clothSurface } from '../stage/k2d/hair_surface.js';
 import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, inwardTravel, irisOffset, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
@@ -784,6 +784,33 @@ test('hidden hair inherits adjacent brush relief independently of the occluder',
 test('insufficient hair evidence preserves the standard renderer fallback', () => {
   const data = new Uint8Array(20 * 17 * 4);
   assert.equal(hairSurface(20, 17, data, data, data), null);
+});
+
+test('cloth backing behind moving ornaments inherits only surrounding exposed cloth', () => {
+  const w = 72, h = 64;
+  const n = new Uint8Array(w * h * 4), d = n.slice(), m = n.slice();
+  const occ = new Uint8Array(w * h * 4), cloth = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      const inSkin = y < 14;
+      const inBow = x >= 29 && x < 43 && y >= 22 && y < 38;
+      if (!inSkin) cloth.set([255, 255, 255, 255], p * 4);
+      if (inBow) occ.set([255, 255, 255, 255], p * 4);
+      n.set(inSkin ? [20, 20, 240, 255] : inBow ? [245, 30, 60, 255] : [132, 126, 242, 255], p * 4);
+      d.set([inSkin ? 210 : inBow ? 240 : 152, 0, 0, 255], p * 4);
+      m.set(inSkin ? [210, 0, 12, 240] : inBow ? [70, 0, 190, 95] : [148, 0, 118, 224], p * 4);
+    }
+  }
+  const out = clothSurface(w, h, n, d, m, occ, cloth);
+  assert.ok(out);
+  const center = 4 * (30 * w + 36);
+  assert.equal(out.surface[center + 3], 255);
+  assert.equal(out.surface[center], 132);
+  assert.equal(out.surface[center + 1], 126);
+  assert.deepEqual([...out.response.slice(center, center + 4)], [152, 148, 118, 224]);
+  assert.equal(out.surface[4 * (56 * w + 8) + 3], 0);
+  assert.equal(clothSurface(w, h, n, d, m, new Uint8Array(w * h * 4), cloth), null);
 });
 
 test('rest detail audit catches missing and invented shapes on intact backing and tolerates registration noise', () => {
