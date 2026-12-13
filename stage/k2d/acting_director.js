@@ -46,8 +46,7 @@ export function createActingDirector(opts = {}) {
   };
 
   // Physiological 4.2s breath wave: 32% smooth inhale -> 10% calm hold -> 46% relaxed exhale -> 12% quiet pause.
-  function breathWave(timeMs) {
-    const u = ((timeMs / 4200) % 1 + 1) % 1;
+  function breathWave(u) {
     if (u < 0.32) return smoother(u / 0.32) * 2 - 1;
     if (u < 0.42) return 1 - 0.04 * ((u - 0.32) / 0.10);
     if (u < 0.88) return lerp(0.96, -1.0, smoother((u - 0.42) / 0.46));
@@ -99,8 +98,10 @@ export function createActingDirector(opts = {}) {
     out.mood = null;
     out.activeReaction = null;
 
-    const br = breathWave(timeMs);
+    const phase = ((timeMs / 4200) % 1 + 1) % 1;
+    const br = breathWave(phase);
     out.breath = br;
+    out.rebound = -Math.cos(2 * TAU * phase);
     if (!enabled) return out;
 
     const isIdle = ctx.idle !== false;

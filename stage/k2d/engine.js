@@ -1,9 +1,9 @@
 import { ornamentVolume, mountOrnament } from './ornament_volume.js';
 import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.2';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.53';
-import { createLimbPhysics, isLegLayer, legTransform } from './limb_physics_k2d.js?v=10.0.51';
-import { createActingDirector } from './acting_director.js?v=10.0.53';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.3';
+import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.3';
+import { createActingDirector } from './acting_director.js?v=10.3.3';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
@@ -1198,7 +1198,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     const n = L.name, path = L.path;
     if (path === 'held' && held) return { cell: 64, maxDiv: 8, deform: held };
     if (isLegLayer(L)) {
-      const planted = n === 'leg_support' || (n !== 'leg_lifted' && Math.abs(L.y + L.h - BODY_BOTTOM) < L.h * 0.02);
+      const planted = isPlantedLeg(L, LAYERS, BODY_BOTTOM);
       const deform = planted || n === 'leg_lifted' ? legTransform(L, planted, bodyT, limbs.legs) : bodyT;
       return { cell: 10, maxDiv: 52, deform };
     }
@@ -2052,6 +2052,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     poseRevision++;
     for (const p of PARAMS) F[p.key] = cur[p.key];
     F._actingBreath = undefined;
+    F._actingRebound = undefined;
     let act = null;
     if (actingEnabled && (mode !== 'manual' || extActingOn)) {
       const lanOnNow = Boolean(relightConfig && relightConfig.enabled && relightConfig.lantern && relightConfig.lantern.strength > 0.05);
@@ -2063,6 +2064,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         externalDirector: mode === 'manual',
       });
       F._actingBreath = act.breath;
+      F._actingRebound = act.rebound;
       if (!lanOnNow) {
         F.yaw = clamp(F.yaw + act.yaw, -30, 30);
         F.pitch = clamp(F.pitch + act.pitch, -25, 25);
@@ -2129,7 +2131,8 @@ export async function createK2DEngine(canvas, opts = {}) {
 
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body);
     const inhale = limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
-    phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX, dragAccY, inhale });
+    const rebound = limbDrive.active ? limbDrive.rebound : F._actingRebound;
+    phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX, dragAccY, inhale, rebound });
     stepLimbs(dt, timeMs);
     stepBust(dt);
     stepBow(dt, timeMs);
@@ -2410,6 +2413,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     extActingOn = !!ext.acting;
     if (typeof ext.idle === 'boolean') idle = ext.idle;
     if (ext.p2lMouthParams) assignDrive(p2lMouthParams, ext.p2lMouthParams);
+    limbDrive.rebound = undefined;
     if (ext.limbDrive) assignDrive(limbDrive, ext.limbDrive);
     applyPose(ext, target, cur, ext.immediate);
     if (!ext.immediate) {
