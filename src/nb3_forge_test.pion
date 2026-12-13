@@ -1,3 +1,4 @@
+import "json"
 import "codec"
 import "cv"
 
@@ -461,4 +462,20 @@ test "attachment ownership depends on source continuity, not semantic names, bod
     debug_assert(attached_details([unit(b, copy), host_part], masks, image).length() == 0, "stole dedicated paint")
     debug_assert(attached_details([host_part, unit(a, copy)], masks, image).length() == 0, "ambiguous match")
   }
+}
+
+test "split reuse follows the recipe and its dependency, not task order or unrelated changes" {
+  let base = json::Json::obj([("id",json::Json::str("base")),("prompt",json::Json::str("one"))])
+  let detail = json::Json::obj([("id",json::Json::str("detail")),("depends_on",json::Json::str("base"))])
+  let changed = base.set_field("prompt",json::Json::str("two")).unwrap_or(base)
+  let cropped = base.set_field("crop",json::Json::arr([json::Json::int(2L)])).unwrap_or(base)
+  let before = nb3_recipe([base,detail],"detail")
+  debug_assert(before != "" && before == nb3_recipe([detail,base],"detail"),"unstable recipe")
+  debug_assert(before != nb3_recipe([changed,detail],"detail"),"ignored parent prompt")
+  debug_assert(before != nb3_recipe([cropped,detail],"detail"),"ignored parent crop")
+  debug_assert(nb3_recipe([base],"base") == nb3_recipe([base,detail],"base"),"unrelated invalidation")
+  debug_assert(nb3_recipe([detail],"detail") == "","missing parent")
+  debug_assert(nb3_recipe([base],"detail") == "", "removed pending job")
+  let cycle = base.set_field("depends_on",json::Json::str("detail")).unwrap_or(base)
+  debug_assert(nb3_recipe([cycle,detail],"detail") == "","dependency cycle")
 }
