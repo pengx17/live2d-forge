@@ -1,5 +1,5 @@
 import { lightIsolated } from './motion_metrics.mjs';
-import { isFrontDetailLayer } from './engine.js';
+import { isFrontDetailLayer, shadowOrders } from './engine.js';
 import { createWebGPURenderer, MEDIUM } from './webgpu_renderer.js';
 
 function tile(w, h, color) {
@@ -38,7 +38,8 @@ export async function lightTrial() {
     keyDir: [0.85, 0, 0.52],
     keyCol: [1, 1, 1],
   };
-  function draw(swung, detail) {
+  const orders = shadowOrders([backing, panel]);
+  function draw(swung, detail, rank = orders[1], opacity = 1) {
     gpu.beginFrame([64, 64, 1 / 64, 1 / 64], true);
     for (const l of [backing, panel]) {
       const m = l.mesh;
@@ -52,11 +53,15 @@ export async function lightTrial() {
         }
       }
       gpu.uploadPos(m);
-      gpu.drawMesh(m, l.tex, 1);
+      gpu.drawMesh(m, l.tex, l === panel ? opacity : 1);
     }
     if (!gpu.beginGbufPass(MEDIUM.OPTICS)) throw Error('Missing lighting pass');
     for (const l of [backing, panel])
-      gpu.drawGbufMesh(l.mesh, l.tex, l.rect, [0, 0, 0], { isFrontCaster: detail && l === panel });
+      gpu.drawGbufMesh(l.mesh, l.tex, l.rect, [0, 0, 0], {
+        frontRelief: detail && l === panel,
+        shadowOrder: l === panel ? rank : orders[0],
+        opacity: l === panel ? opacity : 1,
+      });
     gpu.endGbufPass();
     gpu.endFrame(cfg);
     ctx.drawImage(canvas, 0, 0);
@@ -89,7 +94,30 @@ export async function lightTrial() {
         exposed = delta(1);
       trials.push({ role, detail, front, exposed, ok: lightIsolated(front, exposed) });
     }
-    return { light: trials, ok: trials.every(t => t.ok) };
+    // On the same flat backing, reversing the light must swap the shadowed
+    // edge. Changing only the order must not darken the opposite side.
+    cfg.matfx = { enabled: true, bloom: 0, particles: 0 };
+    cfg.zoomScale = 3;
+    const shadow = [];
+    function edges(rank, opacity) {
+      draw(false, false, rank, opacity);
+      return [panel.x - 2, panel.x + panel.w + 1].map(x => ctx.getImageData(x, 64, 1, 1).data[1]);
+    }
+    for (const sign of [-1, 1]) {
+      cfg.keyDir[0] = 0.85 * sign;
+      const delta = (rank, opacity) => {
+        const flat = edges(orders[0], opacity);
+        return edges(rank, opacity).map((v, i) => flat[i] - v);
+      };
+      const cast = delta(orders[1], 1);
+      const below = delta(0, 1);
+      const hidden = delta(orders[1], 0);
+      const side = sign > 0 ? 0 : 1;
+      const ok = cast[side] > 4 && Math.abs(cast[1 - side]) <= 1
+        && below.every(v => Math.abs(v) <= 1) && hidden.every(v => Math.abs(v) <= 1);
+      shadow.push({ sign, cast, below, hidden, ok });
+    }
+    return { light: trials, shadow, ok: [...trials, ...shadow].every(t => t.ok) };
   } finally {
     gpu.dispose();
   }

@@ -1,5 +1,5 @@
 import { ornamentVolume, mountOrnament } from './ornament_volume.js';
-import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.11';
+import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.12';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.6';
 import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.3';
@@ -218,6 +218,23 @@ export function isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) {
     && (L.y + L.h * 0.5 >= CHIN_Y - 0.15 * FACE_H)
     && (L.y < (bust ? bust.chestCy + 0.30 * FACE_H : CHIN_Y + 2.5 * FACE_H))
     && (Math.abs((L.x + L.w * 0.5) - HX) < R0 * 1.6);
+}
+
+// Use the compositing order of the visible surfaces, including rig-specific
+// overrides. Consecutive pieces of one surface must not shadow their seams.
+export function shadowOrders(layers) {
+  let previous, rank = 0;
+  const ranks = layers.map(layer => {
+    const { path, name } = layer;
+    const group = /^(後ろ髪|頭\/前髪|頭\/中髪)$/.test(path) ? path
+      : /^(hand_wrist_palm|hand_fingers)$/.test(name) ? 'hand'
+      : /^(輪郭ベース|顎裏)$/.test(name) ? 'face'
+      : layer;
+    if (group !== previous) rank++;
+    previous = group;
+    return rank;
+  });
+  return ranks.map(value => value / rank);
 }
 
 export function isFrontDetailLayer(L, hasDedicatedBowLayer) {
@@ -2126,12 +2143,12 @@ export async function createK2DEngine(canvas, opts = {}) {
       || /耳飾|ピン留め|アクセ|首飾|腕輪|宝石/.test((L.path || '') + (L.name || ''));
     const isFrontHair = L.path === '頭/前髪' || L.path === '頭/中髪' || /^(前髪|中髪|横髪|横前髪|中央前髪)/.test(L.name || '');
     const isFrontDetail = isFrontDetailLayer(L, hasDedicatedBowLayer);
-    const isFrontCaster = isFrontHair || isAccessory || isFrontDetail;
+    const frontRelief = isFrontHair || isAccessory || isFrontDetail;
     const flowRec = flowTexByLayer[L.name] || null;
     const matType = isFaceBase ? 3 : (isNeckSkin ? 2 : (isHairMat ? 1 : 0));
     if (L.img) {
       surfaces.push({ img: L.img, tex: p.tex, x: L.x, y: L.y, w: L.w, h: L.h,
-        backing: !isHeadLayer && matType === 0 && !isFrontCaster });
+        backing: !isHeadLayer && matType === 0 && !frontRelief });
     }
     const rect = [L.x * invCanvasW, L.y * invCanvasH, L.w * invCanvasW, L.h * invCanvasH];
     const options = {
@@ -2139,7 +2156,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       surface: L.path === '頭/耳飾' || L.path === '頭/ピン留め' ||
         (L.path?.startsWith('上半身') && L.name?.startsWith('accessory_')) ? L.surface : undefined,
       faceCenter: isFaceBase ? faceCenterUV : null,
-      portraitFrame, cuvRoll: isHeadLayer ? headCuvRoll : null, canvasAspect, isAccessory, isFrontCaster,
+      portraitFrame, cuvRoll: isHeadLayer ? headCuvRoll : null, canvasAspect, isAccessory, frontRelief,
       flowTex: flowRec?.tex, flowMap: flowRec?.map, layerAspect: L.w / Math.max(1, L.h),
     };
     const isBareArm = /^forearm_hand_/.test(L.name || '');
@@ -2147,6 +2164,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     const mixedSkin = /^(腕2?[LR]|下装|上衣2?)$/.test(L.name);
     gbufDraws.push({ d, rect, options, isHeadLayer, isBareArm, isHand, mixedSkin });
   }
+  const orders = shadowOrders(gbufDraws.map(({ d }) => d.p.L));
+  gbufDraws.forEach(({ options }, i) => { options.shadowOrder = orders[i]; });
 
   function deformPart(p, o) {
     const m = p.mesh;
@@ -2425,6 +2444,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         if (isHand) options.matType = useOptics ? 4 : 0;
         if (mixedSkin) options.matType = useOptics ? 5 : 0;
         options.sel1 = p.lashFree && tune.lash > 0 ? NONE : p.sel1;
+        options.opacity = d.frameAlpha;
         gpu.drawGbufMesh(p.mesh, p.tex, rect, isHeadLayer ? headRot : bodyRot, options);
       }
       gpu.endGbufPass();

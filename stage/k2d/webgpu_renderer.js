@@ -1,5 +1,5 @@
 import { createPaintCache } from './acrylic.js?v=1';
-import { hairSurface, clothSurface } from './hair_surface.js?v=10.3.11';
+import { hairSurface, clothSurface } from './hair_surface.js?v=10.3.12';
 
 const SHADER_WGSL = `
 struct Uniforms {
@@ -242,6 +242,7 @@ struct GbufUniforms {
   cuvRoll: vec4f,
   flowMap: vec4f,
   extra: vec4f,
+  layer: vec4f, // x = ordered surface, y = live draw opacity
   look: vec4f, // mode, eye midpoint in canvas UV, face height
 };
 
@@ -403,7 +404,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     if (s2 > 0.5) { f *= dot(m, u.sel2); }
     if (invFace > 0.5) { f *= (1.0 - m.r); }
   }
-  let a = c.a * f;
+  let a = c.a * f * u.layer.y;
   if (a < 0.004) {
     discard;
   }
@@ -424,7 +425,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   }
   let isHairLayer = matType > 0.5 && matType < 1.5;
   let isAcc = min(1.0, u.extra.x);
-  let isFrontCaster = u.extra.y;
+  let frontRelief = u.extra.y;
   let hasFlow = u.extra.z > 0.5;
   let layerAspect = max(0.05, u.extra.w);
   let rawMetal = select(select(dm.g, matS.g, hasMat), 0.0, u.faceCenter.z < 0.5);
@@ -493,7 +494,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       n = normalize(mix(n, vec3f(0.0, 0.08, 0.996), clamp((rawMetal - 0.28) * 2.2, 0.0, 0.92)));
     }
   }
-  if (!isHairLayer && matType == 0.0 && isFrontCaster < 0.5 && isAcc < 0.5 && u.faceCenter.z > -0.5) {
+  if (!isHairLayer && matType == 0.0 && frontRelief < 0.5 && isAcc < 0.5 && u.faceCenter.z > -0.5) {
     let surface = textureSampleLevel(uClothSurface, uSampler, cuv, 0.0);
     if (surface.a > 0.005) {
       let response = textureSampleLevel(uClothResponse, uSampler, cuv, 0.0);
@@ -508,7 +509,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       }
     }
   }
-  let isDetailRelief = isFrontCaster > 0.5 && !isHairLayer && isAcc < 0.5;
+  let isDetailRelief = frontRelief > 0.5 && !isHairLayer && isAcc < 0.5;
   var nacre = 0.0;
   if (isAcc > 0.5 || isDetailRelief) {
     let dim = vec2f(textureDimensions(uTex, 0));
@@ -675,7 +676,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     out.mat = vec4f(clamp(dye,vec3f(0.0),vec3f(1.0))*a, a);
   }
   out.aux = vec4f(tEnc.x * a, tEnc.y * a, hairOut * a, a);
-  out.fx = vec4f(isAcc * a, isFrontCaster * a, flowCurv * a, a);
+  out.fx = vec4f(isAcc * a, u.layer.x * a, flowCurv * a, a);
   // Keep relief and shadow casting independent of the jewelry response.
   if (u.extra.x >= 2.0) {
     out.depth.g = 0.0;
@@ -945,45 +946,49 @@ fn marchSelfShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32) -> f32 {
   return 1.0 - clamp(occSum * 1.65, 0.0, 0.86);
 }
 
-fn marchHairCastShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32, zoomScale: f32) -> vec2f {
-  let rawDir = vec2f(L3.x, -L3.y) + vec2f(0.0, -0.22);
-  let rLen = max(0.18, length(rawDir));
-  let reach = clamp(length(L3.xy) * 1.25 + 0.34, 0.42, 1.52) * clamp(zoomScale, 0.55, 4.5);
-  let dirUV = vec2f((rawDir.x / rLen) / max(0.5, aspect), rawDir.y / rLen) * reach;
-  let perpUV = vec2f(-dirUV.y / max(0.5, aspect), dirUV.x * max(0.5, aspect));
-  let dists = array<f32, 8>(0.0014, 0.0032, 0.0056, 0.0086, 0.0124, 0.0168, 0.0220, 0.0282);
-  let wts   = array<f32, 8>(0.22,   0.20,   0.17,   0.135,  0.10,   0.075,  0.055,  0.045);
-  var contactSum = 0.0;
-  var softSum = 0.0;
-  for (var s: i32 = 0; s < 8; s = s + 1) {
-    let p = uv + dirUV * dists[s];
-    if (p.x >= 0.002 && p.x <= 0.998 && p.y >= 0.002 && p.y <= 0.998) {
-      let fxC = textureSampleLevel(uGbufFx, rSampler, p, 0.0);
-      let gdC = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
-      var hit = 0.0;
-      if (fxC.a > 0.24 && gdC.a > 0.24) {
-        let cW = clamp(fxC.g / fxC.a, 0.0, 1.0);
-        let dTap = gdC.r / gdC.a;
-        let depthOk = smoothstep(-0.20, -0.01, dTap - D);
-        hit = cW * depthOk * smoothstep(0.24, 0.76, fxC.a);
-      }
-      if (s >= 3) {
-        let spread = (0.0013 + f32(s - 3) * 0.00068) * clamp(zoomScale, 0.55, 3.2);
-        let pL = clamp(p - perpUV * spread, vec2f(0.002), vec2f(0.998));
-        let pR = clamp(p + perpUV * spread, vec2f(0.002), vec2f(0.998));
-        let fxL = textureSampleLevel(uGbufFx, rSampler, pL, 0.0);
-        let fxR = textureSampleLevel(uGbufFx, rSampler, pR, 0.0);
-        let hL = select(0.0, clamp(fxL.g / max(fxL.a, 0.01), 0.0, 1.0) * smoothstep(0.24, 0.76, fxL.a), fxL.a > 0.24);
-        let hR = select(0.0, clamp(fxR.g / max(fxR.a, 0.01), 0.0, 1.0) * smoothstep(0.24, 0.76, fxR.a), fxR.a > 0.24);
-        hit = hit * 0.44 + (hL + hR) * 0.28;
-      }
-      if (s < 3) {
-        contactSum += hit * wts[s] * 1.85;
-      }
-      softSum += hit * wts[s];
-    }
+// FX.g contains premultiplied order. Test each filtered tap independently;
+// comparing the mean of several ranks lets a lower layer cast across a seam.
+fn castTap(p: vec2f, receiver: f32, depth: f32) -> f32 {
+  let fx = textureSampleLevel(uGbufFx, rSampler, p, 0.0);
+  let delta = fx.g / max(fx.a, 0.01) - receiver;
+  if (delta <= 0.006 || fx.a <= 0.28) { return 0.0; }
+  let nearer = smoothstep(0.006, 0.040, delta);
+  let z = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
+  // Depth maps describe the rest pose. Reject large depth reversals but
+  // allow a moved detail to sit on its own backing at equal depth.
+  let valid = smoothstep(-0.32, -0.06, z.r / max(z.a, 0.01) - depth);
+  let inside = all(p >= vec2f(0.0)) && all(p <= vec2f(1.0));
+  return select(0.0, nearer * valid * smoothstep(0.28, 0.86, fx.a), inside);
+}
+
+fn layerShadow(uv: vec2f, order: f32, depth: f32, L: vec3f, aspect: f32, zoom: f32) -> vec2f {
+  let axis = vec2f(L.x, -L.y);
+  let scale = vec2f(1.0 / aspect, 1.0) * clamp(zoom, 0.5, 5.0);
+  let ray = axis * scale;
+  let side = vec2f(-axis.y, axis.x) * scale;
+  // Stagger radial and lateral distances. Repeated distances produce
+  // visible bands on flat cloth, while per-frame noise shimmers in motion.
+  var edge = 0.0;
+  var soft = 0.0;
+  for (var i = 0; i < 24; i++) {
+    let t = (f32(i) + 0.5) / 24.0;
+    let spread = fract(f32(i) * 0.618034 + 0.5) - 0.5;
+    let p = uv + (ray + side * (0.42 * spread)) * (0.00035 + t * 0.020);
+    let hit = castTap(p, order, depth);
+    edge += hit * max(0.0, 1.0 - t * 4.0) / 3.0;
+    soft += hit * (1.0 - t) / 12.0;
   }
-  return vec2f(clamp(contactSum, 0.0, 1.0), clamp(softSum * 1.65, 0.0, 1.0));
+  return vec2f(edge, soft);
+}
+
+fn lidShadow(uv: vec2f, L: vec3f, aspect: f32, zoom: f32) -> f32 {
+  let ray = vec2f(L.x / aspect, -L.y) * min(zoom, 3.5);
+  var shadow = 0.0;
+  for (var i = 1; i <= 3; i++) {
+    let opening = textureSampleLevel(uMaskTex, rSampler, uv + ray * (0.0022 * f32(i)), 0.0).gb;
+    shadow += 1.0 - max(opening.x, opening.y);
+  }
+  return shadow * smoothstep(0.0, 0.42, L.y) / 3.0;
 }
 
 // The stage backdrop is a single plate. Use it as a filtered reflection probe,
@@ -1252,7 +1257,7 @@ fn computePost(uv: vec2f) -> PostResult {
   var tang2 = vec2f(0.0, -1.0);
   var hairMask = 0.0;
   var accMask = 0.0;
-  var frontCaster = 0.0;
+  var surfaceOrder = 0.0;
   var flowCurv = 0.5;
 
   if (hasMaps || mode != CLASSIC) {
@@ -1280,7 +1285,7 @@ fn computePost(uv: vec2f) -> PostResult {
     }
     if (gf.a > 0.01) {
       accMask = clamp(gf.r / gf.a, 0.0, 1.0);
-      frontCaster = clamp(gf.g / gf.a, 0.0, 1.0);
+      surfaceOrder = clamp(gf.g / gf.a, 0.0, 1.0);
       flowCurv = clamp(gf.b / gf.a, 0.0, 1.0);
     }
   } else if (a > 0.01) {
@@ -1686,16 +1691,39 @@ fn computePost(uv: vec2f) -> PostResult {
       selfShad = mix(1.0, rawShad, shadGain);
     }
 
-    let canReceiveHairCast = (1.0 - smoothstep(0.14, 0.44, frontCaster)) * solidAlpha * (1.0 - eyeLayer * 0.78);
-    var hairCastKey = vec2f(0.0);
-    if (hasMaps && fxHairShad > 0.01 && canReceiveHairCast > 0.05) {
-      hairCastKey = marchHairCastShadow(uv, D, L_key, aspect, zoomScale) * canReceiveHairCast * fxHairShad;
+    let receive = solidAlpha * (1.0 - eyeLayer * 0.84) * fxHairShad;
+    let canCast = (hasMaps || mode != CLASSIC) && receive > 0.01 && surfaceOrder < 0.999;
+    var castKey = vec2f(0.0);
+    if (canCast) {
+      castKey = layerShadow(uv, surfaceOrder, D, L_key, aspect, zoomScale) * receive;
     }
-    let castTintWarm = mix(vec3f(0.46, 0.42, 0.52), vec3f(0.36, 0.34, 0.46), hairCastKey.x);
-    let castTintCool = mix(vec3f(0.40, 0.46, 0.68), vec3f(0.30, 0.38, 0.62), hairCastKey.x);
-    let castTint = select(castTintWarm, castTintCool, bgMode >= 2.5);
-    let keyCastCol = mix(vec3f(1.0), castTint, clamp(hairCastKey.y * 0.82 + hairCastKey.x * 0.48, 0.0, 0.88));
-    let ambContact = mix(vec3f(1.0), castTint, clamp(hairCastKey.x * 0.44 + hairCastKey.y * 0.18, 0.0, 0.48));
+    let lanActive = lanOn && !isCandlePoint;
+    var Ll_save = vec3f(0.0, 0.0, 1.0);
+    var lAtt_save = 0.0;
+    var castLamp = vec2f(0.0);
+    if (lanActive) {
+      let dxy = (r.lanternPos.xy - uv) * vec2f(aspect, 1.0);
+      let dz = clamp((r.lanternPos.z - D) * 0.22, 0.11, 0.24);
+      let toL = vec3f(dxy.x, -dxy.y, dz);
+      let d2 = dot(toL, toL);
+      let Ll = toL / sqrt(max(d2, 0.0008));
+      let lAtt = r.lanternPos.w / (1.0 + d2 * 4.2);
+      Ll_save = Ll;
+      lAtt_save = lAtt;
+      if (canCast) {
+        castLamp = layerShadow(uv, surfaceOrder, D, Ll, aspect, zoomScale) * receive;
+      }
+    }
+
+    let lampShare = lAtt_save / (keyAtt + lAtt_save);
+    let cool = smoothstep(0.86, 1.19, r.keyCol.b / max(0.01, r.keyCol.r));
+    let skinWrap = vec3f(0.095, 0.034, 0.032) * skinMask;
+    let warmTint = vec3f(0.42, 0.29, 0.37) + skinWrap;
+    let castTint = mix(warmTint, vec3f(0.32, 0.36, 0.55) + skinWrap, cool);
+    let keyCastCol = mix(vec3f(1.0), castTint, min(1.0, dot(castKey, vec2f(0.35, 1.13))));
+    let lCast_save = mix(vec3f(1.0), warmTint, min(1.0, dot(castLamp, vec2f(0.35, 1.13))));
+    let contact = min(0.86, dot(mix(castKey, castLamp, lampShare), vec2f(0.53, 0.47)));
+    let ambContact = mix(vec3f(1.0), mix(castTint, warmTint, lampShare), contact);
 
     let hemi = N_use.y * 0.5 + 0.5;
     let oppBounce = max(dot(N_use, -L_key), 0.0) * 0.16;
@@ -1783,33 +1811,16 @@ fn computePost(uv: vec2f) -> PostResult {
     }
 
     var lanSpecLin = vec3f(0.0);
-    var lanActive = false;
-    var Ll_save = vec3f(0.0, 0.0, 1.0);
-    var lAtt_save = 0.0;
     var lShad_save = 1.0;
-    var lCast_save = vec3f(1.0);
-
-    if (lanOn && !isCandlePoint) {
-      lanActive = true;
-      let dxy = (r.lanternPos.xy - uv) * vec2f(aspect, 1.0);
-      let dz = clamp((r.lanternPos.z - D) * 0.22, 0.11, 0.24);
-      let toL = vec3f(dxy.x, -dxy.y, dz);
-      let d2 = dot(toL, toL);
-      let Ll = toL / sqrt(max(d2, 0.0008));
-      let lAtt = r.lanternPos.w / (1.0 + d2 * 4.2);
+    if (lanActive) {
+      let Ll = Ll_save;
+      let lAtt = lAtt_save;
       var lShad = 1.0;
       if (hasMaps) {
         lShad = mix(1.0, marchSelfShadow(uv, D, Ll, aspect), 0.82 * mix(mix(0.92, 0.74, matteW), 0.72, skinMask) * solidAlpha);
       }
-      var lCastCol = vec3f(1.0);
-      if (hasMaps && fxHairShad > 0.01 && canReceiveHairCast > 0.05) {
-        let hcL = marchHairCastShadow(uv, D, Ll, aspect, zoomScale) * canReceiveHairCast * fxHairShad;
-        lCastCol = mix(vec3f(1.0), vec3f(0.44, 0.42, 0.54), clamp(hcL.y * 0.76 + hcL.x * 0.42, 0.0, 0.80));
-      }
-      Ll_save = Ll;
-      lAtt_save = lAtt;
+      let lCastCol = lCast_save;
       lShad_save = lShad;
-      lCast_save = lCastCol;
 
       let lNdotL = dot(N_use, Ll);
       let lCloth = smoothstep(-0.10 - matteW * 0.08, 0.74 + matteW * 0.08, lNdotL) * mix(mix(0.16, 0.28, matteW), 1.0, lShad);
@@ -1839,7 +1850,7 @@ fn computePost(uv: vec2f) -> PostResult {
       if (lanActive) {
         skinLight += r.lanternCol.rgb * lAtt_save * lCast_save * portraitLight(dot(N_use, Ll_save), lShad_save, r.gndAmb.w);
       }
-      let bounce = vec3f(0.19, 0.15, 0.13) * ao * ambContact;
+      let bounce = vec3f(0.19, 0.15, 0.13) * ao * ambContact * (1.0 - 0.46 * contact);
       let response = skinLight * 0.80 + bounce;
       totalIrrad = mix(totalIrrad, response, skinMask * (1.0 - eyeLayer));
     }
@@ -1872,7 +1883,14 @@ fn computePost(uv: vec2f) -> PostResult {
 
     if (fxEye > 0.01 && eyeLayer > 0.05) {
       let lidTint = select(vec3f(0.56, 0.52, 0.68), vec3f(0.46, 0.50, 0.70), bgMode >= 2.5);
-      litLin *= mix(vec3f(1.0), lidTint, lidOcc);
+      // Trace the moving upper aperture before adding corneal highlights.
+      var lid = lidShadow(uv, L_key, aspect, zoomScale);
+      if (lanActive) {
+        let lampLid = lidShadow(uv, Ll_save, aspect, zoomScale);
+        lid = mix(lid, lampLid, lampShare);
+      }
+      let occlusion = 0.54 * lidOcc + 0.58 * lid * eyeLayer * fxEye;
+      litLin *= mix(vec3f(1.0), lidTint, min(0.84, occlusion));
     }
     if (depthEyes && hasEyeDome && irisMask > 0.02 && eyeGate > 0.0) {
       let V = normalize(vec3f(r.irisLens.xy * vec2f(1.0, -1.0), 1.0));
@@ -2182,9 +2200,9 @@ fn computePost(uv: vec2f) -> PostResult {
         let guard = 1.0 - smoothstep(0.72, 0.97, luma);
         let gloss = mix(0.15, 0.50, smoothstep(0.10, 0.56, luma));
         let shift = (luma - 0.25) * 0.22 + (flowCurv - 0.5) * 0.16;
-        var shine = strandLight(T_surf, N_use, V_live, L_key, r.keyCol.rgb, baseLin, shift, gloss) * keyAtt * selfShad;
+        var shine = strandLight(T_surf, N_use, V_live, L_key, r.keyCol.rgb, baseLin, shift, gloss) * keyAtt * selfShad * keyCastCol;
         if (lanActive) {
-          shine += strandLight(T_surf, N_use, V_live, Ll_save, r.lanternCol.rgb, baseLin, shift, gloss) * lAtt_save * lShad_save;
+          shine += strandLight(T_surf, N_use, V_live, Ll_save, r.lanternCol.rgb, baseLin, shift, gloss) * lAtt_save * lShad_save * lCast_save;
         }
         let edge = pow(1.0 - clamp(dot(N_use, V_live), 0.0, 1.0), 2.0);
         let rim = edge * smoothstep(0.0, 0.68, dot(N_use, L_rim)) * r.rimDir.w * rimColor;
@@ -2289,6 +2307,7 @@ fn computePost(uv: vec2f) -> PostResult {
       let key = normalize(mix(L_key,Ll_save,lampMix) + vec3f(0.0,0.0,0.01));
       let halfway = normalize(key+V_live);
       let power = mix(keyAtt,lAtt_save,lampMix);
+      let visibleLight = mix(keyCastCol, lCast_save, lampMix);
       let nl = dot(N_use,key);
       let nh = clamp(dot(N_use,halfway),0.0,1.0);
       let facing = clamp(dot(N_use,V_live),0.0,1.0);
@@ -2300,7 +2319,7 @@ fn computePost(uv: vec2f) -> PostResult {
         let warmth = vec3f(0.21,0.074,0.045)*transmission*power*(1.0-0.44*luma);
         let wrap = mix(vec3f(0.082,0.096,0.129),vec3f(0.040,0.028,0.027),soft);
         let silk = pow(nh,32.0)*vec3f(0.052,0.036,0.032)*(1.0-0.55*luma);
-        litLin += (baseLin*(warmth+wrap)+silk*power) * skinLayer*(1.0-eyeLayer)*lineProtect;
+        litLin += (baseLin*(warmth+wrap)+silk*power) * visibleLight * skinLayer*(1.0-eyeLayer)*lineProtect;
       }
       if (!singlePass && clothBase > 0.01) {
         let pile = 1.0 - smoothstep(0.24, 0.54, luma);
@@ -2327,7 +2346,7 @@ fn computePost(uv: vec2f) -> PostResult {
         let gloss = main * vec3f(0.25,0.245,0.31) + tail * vec3f(0.15,0.095,0.067);
         let rim = pow(1.0-facing,2.15) * vec3f(0.36,0.14,0.076) * (1.0-soft);
         litLin *= 1.0 - hairMask * (0.22 - 0.17*strand);
-        specLin += (gloss*(0.27+0.84*soft)*strand+rim)*power*hairMask;
+        specLin += (gloss*(0.27+0.84*soft)*strand*visibleLight+rim)*power*hairMask;
       }
       if (!singlePass && jewelry > 0.02 && fxJewel > 0.01) {
         let spread = vec3f(-0.047,0.0,0.047);
@@ -2355,21 +2374,6 @@ fn computePost(uv: vec2f) -> PostResult {
         let irisTint = baseRgb / max(0.18, max(baseRgb.r, max(baseRgb.g, baseRgb.b)));
         let caustic = mix(vec3f(0.10,0.24,0.37), irisTint*irisTint*0.44, 0.72);
         litLin += (caustic*pool + vec3f(1.56,1.54,1.50)*glint)*visibleEye*fxEye;
-      }
-      if (canReceiveHairCast > 0.05 && eyeLayer < 0.1) {
-        var bounceColor = vec3f(0.0);
-        var contact = 0.0;
-        for (var i=1; i<=3; i++) {
-          let p = uv + vec2f(key.x/aspect,-key.y)*f32(i)*zoomScale*0.0029;
-          let z = textureSampleLevel(uGbufDepth,rSampler,p,0.0);
-          let blocker = textureSampleLevel(uGbufFx,rSampler,p,0.0);
-          let albedo = textureSampleLevel(uSceneColor,rSampler,p,0.0);
-          let w = max(blocker.g, smoothstep(0.032,0.14,z.r - D)) * (0.52-0.10*f32(i));
-          bounceColor += albedo.rgb * w;
-          contact += w;
-        }
-        litLin *= 1.0 - 0.29*contact*canReceiveHairCast;
-        litLin += bounceColor*baseLin*0.18*canReceiveHairCast;
       }
     }
 
@@ -2411,7 +2415,7 @@ fn computePost(uv: vec2f) -> PostResult {
       let field = smoothstep(0.04, 0.41, oblique) * (1.0 - smoothstep(0.827, 1.0, oblique));
       let left = 1.0 - smoothstep(0.355, 0.572, x + (0.52 - D) * 0.043);
       let normalLight = smoothstep(-0.14, 0.71, dot(N_use, L_key));
-      let occlusion = clamp(0.78 * hairCastKey.x + 0.62 * hairCastKey.y, 0.0, 1.0);
+      let occlusion = clamp(0.78 * castKey.x + 0.62 * castKey.y, 0.0, 1.0);
       let incident = (0.53 + 0.47 * normalLight) * (0.46 + 0.54 * selfShad) * (1.0 - occlusion * 0.81);
       let shaft = field * left * incident;
       let sun = vec3f(1.0, 0.83, 0.61);
@@ -2443,7 +2447,7 @@ fn computePost(uv: vec2f) -> PostResult {
     if (art) {
       let lit = dot(charRgb, inkLum);
       let light = normalize(mix(L_key, Ll_save, lampMix) + vec3f(0.0,0.0,0.01));
-      let diffuse = dot(N_use,light) * mix(0.55,1.0,selfShad) - hairCastKey.y*0.28;
+      let diffuse = dot(N_use,light) * mix(0.55,1.0,selfShad) - castKey.y*0.28;
       let value = mix(luma,lit,0.62);
       let protect = max(eyeLayer, maskVal.a * faceLayer);
       let halfway = normalize(light + V_live);
@@ -3095,7 +3099,7 @@ export async function createWebGPURenderer(canvas) {
 
   const gbufGroup0Layout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 160 } },
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 176 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -3434,7 +3438,7 @@ export async function createWebGPURenderer(canvas) {
     return device.createBindGroup({
       layout: gbufGroup0Layout,
       entries: [
-        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 160 } },
+        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 176 } },
         { binding: 1, resource: linearSampler },
         { binding: 2, resource: maskView },
         { binding: 3, resource: (relightNormTex || dummyNormTex).createView() },
@@ -4182,11 +4186,13 @@ export async function createWebGPURenderer(canvas) {
     s[off + 28] = fm ? fm[0] : 1; s[off + 29] = fm ? fm[1] : 1; s[off + 30] = fm ? fm[2] : 0; s[off + 31] = fm ? fm[3] : 0;
     s[off + 32] = accessorySurface(opts.isAccessory, opts.surface);
     if (s[off + 32] === 2) hasSilver = true;
-    s[off + 33] = opts.isFrontCaster ? 1 : 0;
+    s[off + 33] = opts.frontRelief ? 1 : 0;
     s[off + 34] = opts.flowTex ? 1 : 0;
     s[off + 35] = opts.layerAspect || 1;
-    s[off + 36] = medium;
-    if (medium === MEDIUM.CEL) s.set(opts.portraitFrame, off + 37);
+    s[off + 36] = opts.shadowOrder ?? 0;
+    s[off + 37] = opts.opacity ?? 1;
+    s[off + 40] = medium;
+    if (medium === MEDIUM.CEL) s.set(opts.portraitFrame, off + 41);
     const uOff = drawCount * UNIFORM_STRIDE;
     drawCount++;
     setUniform(clothMaps.get(tex)?.group ?? gbufBG0, uOff);

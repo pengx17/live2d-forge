@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { compareDetails } from './detail_audit.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { hairSurface, clothSurface } from '../stage/k2d/hair_surface.js';
-import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, inwardTravel, irisOffset, irisLens, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
+import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -284,6 +284,17 @@ test('the iris lens closes per eye and fades continuously through a squint', () 
   assert.ok(Math.abs(lens(0.42).gate - 0.5) < 1e-8);
   assert.ok(lens(0.42).x < lens(1).x && lens(0.42).y < lens(1).y);
   assert.deepEqual(lens(0.62), lens(1));
+});
+
+test('shadow order follows the stack and joins only adjacent parts of a surface', () => {
+  const mid = { path: '頭/中髪' }, face = { name: '輪郭ベース' }, fringe = { path: '頭/前髪' };
+  const pin = { path: '頭/ピン留め' };
+  assert.deepEqual(shadowOrders([]), []);
+  assert.deepEqual(shadowOrders([mid, face, fringe, pin]), [0.25, 0.5, 0.75, 1]);
+  assert.deepEqual(shadowOrders([face, mid, { ...mid }, fringe, mid]), [0.25, 0.5, 0.5, 0.75, 1]);
+  const hand = [{ name: 'hand_wrist_palm' }, { name: 'hand_fingers' }];
+  const clothes = ['topwear_base', 'sleeve_outer_viewer_right', 'outerwear_front_plackets'];
+  assert.deepEqual(shadowOrders([...clothes.map(name => ({ name })), ...hand]), [0.25, 0.5, 0.75, 1, 1]);
 });
 
 test('iris offsets use the drawn directional travel and inward foreshortening', () => {
