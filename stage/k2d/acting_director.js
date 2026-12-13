@@ -157,7 +157,7 @@ export function createActingDirector(opts = {}) {
           out.pitch += 1.6 * softEnv;
           out.gazeX += -beat.side * 0.18 * softEnv;
           out.browY += 0.14 * softEnv;
-          out.eyeSmile += 0.16 * softEnv;
+          if (!beat.mood) out.eyeSmile += 0.16 * softEnv;
           out.mouthForm += 0.20 * softEnv;
           out.irisSize += 0.05 * softEnv;
         } else if (beat.kind === 'glance_return') {
@@ -181,7 +181,7 @@ export function createActingDirector(opts = {}) {
           const inhale = smoother(clamp(u / 0.35, 0, 1));
           const exhale = smoother(clamp((u - 0.35) / 0.65, 0, 1));
           out.pitch += (2.8 * inhale - 4.4 * exhale) * (1 - 0.4 * exhale);
-          out.eyeMul = lerp(1.0, 0.84, Math.sin(Math.PI * clamp(u, 0, 1)));
+          if (!beat.mood) out.eyeMul = lerp(1.0, 0.84, Math.sin(Math.PI * clamp(u, 0, 1)));
           out.browY += 0.14 * inhale - 0.18 * exhale;
           out.mouthOpen += 0.10 * Math.sin(Math.PI * clamp((u - 0.32) / 0.42, 0, 1));
         }
