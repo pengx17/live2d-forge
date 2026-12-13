@@ -137,6 +137,24 @@ fn rotate_layers(
   result
 }
 
+fn validate_mouth(closed : codec::Image, cavity : codec::Image, face_width : Double) -> Result[Unit,String] {
+  match (closed.bbox_alpha(24),cavity.bbox_alpha(48)) {
+    (Some((l,t,r,b)),Some((x,y,u,v))) => {
+      let width = (r-l).to_double()
+      let opening = (u-x).to_double()
+      if width < 0.045*face_width || width > 0.50*face_width ||
+      opening < 0.035*face_width || opening > 0.52*face_width || (b-t).to_double() > 0.22*face_width {
+        return Err("mouth width or height outside lip region; inspect closed and open layers")
+      }
+      if (x+u-l-r).abs().to_double() > 0.15*face_width || (y+v-t-b).abs().to_double() > 0.18*face_width {
+        return Err("open and closed mouth centers disagree")
+      }
+      Ok(())
+    }
+    _ => Err("missing mouth ink or cavity")
+  }
+}
+
 fn fit_mouth(
   closed_up : codec::Image, hx : Double, y1_f : Int,
   open : (Int, Int, Double) -> (codec::Image, codec::Image, codec::Image),

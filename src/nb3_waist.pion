@@ -1,0 +1,35 @@
+import "codec"
+import "cv"
+
+fn surface_error(im : codec::Image, orig : codec::Image, p : Int) -> Int {
+  let mut delta = 0
+  for k in (4 * p)..(4 * p + 3) { delta = delta + (im.data[k].to_int() - orig.data[k].to_int()).abs() }
+  delta
+}
+
+// A high waist can overlap a rear coat panel. Yield only registered pixels
+// where the coat itself explains the source better than the lower garment.
+fn resolve_waist_overlap(layers : Array[Nb3LayerItem], orig : codec::Image) -> Unit {
+  for back in layers {
+    if back.name != "outerwear_back" || !back.visible { continue }
+    for lower in layers {
+      if lower.name != "lower_garment_base" || !lower.visible { continue }
+      let support = cv::Mask::from_alpha_gt(back.img,245)
+      let wins = cv::Mask::new(orig.width,orig.height)
+      for p in 0..orig.width*orig.height {
+        if support.data[p] == b'\x00' || lower.img.data[4*p+3].to_int() < 100 || orig.data[4*p+3].to_int() < 240 { continue }
+        let a = surface_error(back.img,orig,p)
+        let b = surface_error(lower.img,orig,p)
+        if a < 95 && a+55 < b { wins.data[p] = b'\x01' }
+      }
+      let core = cv::morph_open_ellipse(wins,5,5)
+      if core.count() < 40 { continue }
+      let remove = cv::dilate_rect(core,13,13).and_mask(support)
+      for p in 0..orig.width*orig.height {
+        if remove.data[p] != b'\x00' && surface_error(back.img,orig,p) <= surface_error(lower.img,orig,p)+12 {
+          lower.img.data[4*p+3] = b'\x00'
+        }
+      }
+    }
+  }
+}

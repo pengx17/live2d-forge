@@ -1596,6 +1596,122 @@ fn hair_contact(lo : codec::Image, hi : codec::Image, reach : Double) -> Option[
   ]))
 }
 
+// A brow pass can duplicate the full open lash. Drop overlapping components
+// only, leaving the independent brow even on tilted portraits.
+fn clean_brow(brow : codec::Image, lid : cv::Mask) -> codec::Image {
+  let cc = cv::connected_components(cv::Mask::from_alpha_gt(brow,24))
+  let overlap = FixedArray::make(cc.comps.length()+1,0)
+  for p in 0..cc.labels.length() {
+    if lid.data[p] != b'\x00' { overlap[cc.labels[p]] = overlap[cc.labels[p]] + 1 }
+  }
+  let drop = FixedArray::make(cc.comps.length()+1,false)
+  for c in cc.comps { drop[c.label] = overlap[c.label]*2 > c.area }
+  let out = brow.clone()
+  for p in 0..cc.labels.length() {
+    if drop[cc.labels[p]] || (cc.labels[p] == 0 && lid.data[p] != b'\x00') { out.data[p*4+3] = b'\x00' }
+  }
+  out
+}
+
+fn clean_eye_ink(face : codec::Image, lid : cv::Mask, radius : Int) -> codec::Image {
+  let ink = cv::Mask::new(face.width,face.height)
+  // Both the light rim and the dark stroke of an antialiased lash can
+  // survive on the backing. Compare against skin on both sides.
+  let dy = radius*face.width
+  for p in dy..(face.width*face.height-dy) {
+    if lid.data[p] == b'\x00' { continue }
+    let y0 = (p-dy)*4
+    let y1 = (p+dy)*4
+    let green = face.data[p*4+1].to_int()
+    if face.data[y0+3].to_int() > 240 && face.data[y1+3].to_int() > 240 &&
+    (face.data[p*4+3].to_int() < 255 || (face.data[y0+1].to_int()+face.data[y1+1].to_int()-2*green).abs() > 20) {
+      ink.data[p] = b'\x01'
+    }
+  }
+  if ink.count() == 0 { return face.clone() }
+  // A transparent lash cutout shows the rear hair through the closing lid.
+  // Telea repairs RGB only, so seal the gap before generating the lid skin.
+  let solid = cv::erode_ellipse(cv::Mask::from_alpha_gt(face,230),7,7)
+  for p in 0..face.width*face.height {
+    if solid.data[p] == b'\x00' && face.data[4*p+3].to_int() == 255 { ink.data[p] = b'\x00' }
+  }
+  let repaired = cv::inpaint_telea(face,cv::dilate_rect(ink,5,5),3)
+  for p in 0..face.width*face.height {
+    if ink.data[p] != b'\x00' { repaired.data[p*4+3] = b'\xff' }
+  }
+  let w = face.width
+  let h = face.height
+  let r = (radius/2).max(2).min(8)
+  let weight = cv::gaussian_blur_mask(lid,r.to_double()*0.6)
+  let out = repaired.clone()
+  for p in 0..w*h {
+    if weight[p] < 0.01f || solid.data[p] == b'\x00' { continue }
+    let x = p % w
+    let y = p / w
+    let sum = FixedArray::make(3,0)
+    let mut n = 0
+    for yy in (y-r).max(0)..(y+r+1).min(h) {
+      for xx in (x-r).max(0)..(x+r+1).min(w) {
+        let q = yy*w+xx
+        if solid.data[q] == b'\x00' { continue }
+        for c in 0..3 { sum[c] = sum[c] + repaired.data[4*q+c].to_int() }
+        n = n + 1
+      }
+    }
+    let a = weight[p].to_double()
+    for c in 0..3 {
+      let old = repaired.data[4*p+c].to_int().to_double()
+      out.data[4*p+c] = codec::clamp_u8((old*(1.0-a)+a*sum[c].to_double()/n.to_double()).round().to_int())
+    }
+  }
+  out
+}
+
+fn clean_hair_fringe(hair : codec::Image) -> Unit {
+  let strong = cv::Mask::from_alpha_gt(hair,104)
+  if strong.count() == 0 { return }
+  let edge = cv::dilate_rect(strong,7,7)
+  for p in 0..hair.width*hair.height {
+    if edge.data[p] == b'\x00' { hair.data[p*4+3] = b'\x00' }
+  }
+}
+
+fn shoulder_side(name : String) -> Int {
+  if name.ends_with("_viewer_left") { return -1 }
+  if name.ends_with("_viewer_right") { return 1 }
+  0
+}
+
+// A nested sleeve can leave an entire duplicate arm on the opposite chain.
+// Remove its antialiased border too.
+fn separate_sleeves(a : codec::Image, b : codec::Image) -> Unit {
+  let ma = cv::Mask::from_alpha_gt(a,120)
+  let mb = cv::Mask::from_alpha_gt(b,120)
+  let na = ma.count()
+  let nb = mb.count()
+  let overlap = ma.and_mask(mb).count()
+  if overlap == 0 || overlap*10 < na.min(nb)*9 || overlap*10 > na.max(nb)*9 { return }
+  let (merged,single) = if na > nb { (a,mb) } else { (b,ma) }
+  let inside = cv::dilate_rect(single,7,7)
+  for p in 0..a.width*a.height {
+    if inside.data[p] != b'\x00' { merged.data[4*p+3] = b'\x00' }
+  }
+}
+
+fn extend_underlap(im : codec::Image, host : cv::Mask, width : Int) -> codec::Image {
+  let core = cv::Mask::from_alpha_gt(im, 180)
+  if core.count() == 0 { return im }
+  let e = cv::edt_to_nonzero(core)
+  let out = im.clone()
+  for p in 0..im.width*im.height {
+    if host.data[p] != b'\x00' && im.data[4*p+3].to_int() < 128 && e.dist[p].to_int() <= width {
+      let src = e.nn_y[p]*im.width + e.nn_x[p]
+      for k in 0..4 { out.data[p*4+k] = im.data[src*4+k] }
+    }
+  }
+  out
+}
+
 fn exposed_hair(lower : codec::Image, upper : codec::Image, reach : Double) -> codec::Image {
   let n = lower.width * lower.height
   let visible = cv::Mask::new(lower.width, lower.height)
@@ -1858,24 +1974,40 @@ pub fn build_k2d_nb3_inner(
   let psd_dir = host::parent_or(psd_path, "")
   let (raw_layers, order, group_of, visible_of) = doc.extract_canvas_layers_with_meta()
   let (orig_raw, orig_src) = find_orig_portrait(world, root, psd_dir, char_name, orig_override, w, h, raw_layers, doc, Some(visible_of))
+  match (raw_layers.get("sleeve_outer_viewer_left"),raw_layers.get("sleeve_outer_viewer_right")) {
+    (Some(a),Some(b)) => separate_sleeves(a,b)
+    _ => ()
+  }
   let (piv_x, piv_y, rest_roll, up_deg) = upright_transform(raw_layers, true)
 
   // Raw face metrics for classifying head-side earrings vs chest necklaces before upright rotation.
-  let (hx_raw, r0_raw, face_y0_raw, chin_y_raw, face_h_raw) = match raw_layers.get("face_complete") {
-    Some(fc) => {
-      let fm = cv::Mask::from_alpha_gt(fc, 24)
-      match fm.bbox() {
-        Some((fx0, fy0, fx1, fy1)) => {
-          let fw = (fx1 - fx0).to_double()
-          let fh = (fy1 - fy0).to_double()
-          (0.5 * (fx0 + fx1).to_double(), 0.5 * fw, fy0.to_double(), (fy1 - 1).to_double(), fh)
-        }
-        None => (w.to_double() * 0.5, 180.0, 250.0, 700.0, 450.0)
-      }
-    }
-    None => return Err("empty face_complete in " + psd_path)
+  let face_mask = match raw_layers.get("face_complete") {
+    Some(fc) => cv::Mask::from_alpha_gt(fc, 100)
+    None => return Err("missing face_complete")
   }
-
+  let (fx, _, ex, _) = match face_mask.bbox() {
+    Some(b) => b
+    None => return Err("empty face_complete")
+  }
+  let hx_raw = 0.5 * (fx+ex).to_double()
+  let r0_raw = 0.5 * (ex-fx).to_double()
+  let ears = cv::Mask::new(w,h)
+  let shoulders = cv::Mask::new(w,h)
+  let belt = cv::Mask::new(w,h)
+  for nm in order {
+    let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
+    match raw_layers.get(nm) {
+      Some(im) => {
+        if nm == "ears" || nm == "ear_L" || nm == "ear_R" { ears.include_alpha_gt(im, 80) }
+        if nm.starts_with("sleeve_outer") || nm.starts_with("topwear") { shoulders.include_alpha_gt(im, 80) }
+        if cat == "waist_belt" { belt.include_alpha_gt(im, 80) }
+      }
+      None => ()
+    }
+  }
+  let contact_width = ((ex-fx)/12).max(3) | 1
+  let contact = cv::dilate_rect(shoulders, contact_width, contact_width)
+  let hosts : Map[String,String] = Map::new()
   let is_earring_acc : Map[String, Bool] = Map::new()
   let head_rot_keys : Array[String] = []
   let mut first_front_hair_idx = order.length()
@@ -1888,22 +2020,12 @@ pub fn build_k2d_nb3_inner(
       first_front_hair_idx = oi
     }
     if cat == "accessories" {
-      let is_ear = match raw_layers.get(nm) {
-        Some(im) => {
-          let m = cv::Mask::from_alpha_gt(im, 24)
-          match m.bbox() {
-            Some((_, ay0, _, _)) => {
-              let (acx, acy) = mask_centroid(m)
-              ay0.to_double() >= face_y0_raw + 0.34 * face_h_raw &&
-              ay0.to_double() <= chin_y_raw + 0.08 * face_h_raw &&
-              acy >= face_y0_raw + 0.45 * face_h_raw &&
-              (acx - hx_raw).abs() > 0.25 * r0_raw
-            }
-            None => false
-          }
-        }
-        None => false
+      let host = match raw_layers.get(nm) {
+        Some(im) => cv::accessory_host(cv::Mask::from_alpha_gt(im,100),face_mask,ears,contact,belt)
+        None => "torso"
       }
+      hosts.set(nm,host)
+      let is_ear = host == "ear"
       is_earring_acc.set(nm, is_ear)
       if is_ear { head_rot_keys.push(nm) }
     } else if cat == "back_hair" || cat == "head_face" || cat == "front_hair" || cat == "headwear" {
@@ -1936,7 +2058,13 @@ pub fn build_k2d_nb3_inner(
     }
   }
 
-  let face_up = get_up_or("face_complete")
+  let eye_mask = cv::Mask::new(w,h)
+  for key in ["sclera_R","sclera_L","upper_lash_R","upper_lash_L","lower_lash_R","lower_lash_L"] {
+    match get_up(key) { Some(im) => eye_mask.include_alpha_gt(im,40); None => () }
+  }
+  let lid_pad = ((ex-fx)/54).max(2)
+  let lid = cv::dilate_rect(eye_mask,2*lid_pad+1,2*lid_pad+1)
+  let face_up = clean_eye_ink(get_up_or("face_complete"),lid,2*lid_pad)
   let front_occ = codec::Image::new(w, h)
   oi = 0
   while oi < order.length() {
@@ -2209,6 +2337,20 @@ pub fn build_k2d_nb3_inner(
       closed_up = mask_rgba(closed_up, cv::dilate_rect(keep_m, 7, 7))
     }
   }
+  if used_painted_mouth {
+    match validate_mouth(closed_up,painted_cav,2.0*r0) { Err(e) => return Err(e); Ok(_) => () }
+  }
+  match closed_up.bbox_alpha(24) {
+    Some((left,top,right,bottom)) => {
+      let y = (top+bottom)/2
+      let row = y-y0_f
+      if row < 0 || row >= rl_sm.length() || y.to_double() <= eye_mid_y ||
+      left.to_double() < hx-rl_sm[row]+0.08*r0 || right.to_double() > hx+rr_sm[row]-0.08*r0 {
+        return Err("closed mouth violates the neutral cheek or chin margin")
+      }
+    }
+    None => return Err("missing closed mouth")
+  }
   let (mouth_curve, mouth_open_curve, mouth_curves, cav_up, llip_up, ulip_up) = fit_mouth(
     closed_up, hx, y1_f, fn(m_xa : Int, m_xb : Int, m_mean_y : Double) -> (codec::Image, codec::Image, codec::Image) {
       if used_painted_mouth { (painted_cav, painted_llip, painted_ulip) }
@@ -2216,8 +2358,9 @@ pub fn build_k2d_nb3_inner(
     },
   )
 
-  let brow_r_up = get_up_or("brow_R")
-  let brow_l_up = get_up_or("brow_L")
+  match validate_mouth(closed_up,cav_up,2.0*r0) { Err(e) => return Err(e); Ok(_) => () }
+  let brow_r_up = clean_brow(get_up_or("brow_R"),lid)
+  let brow_l_up = clean_brow(get_up_or("brow_L"),lid)
   let nose_up = match (raw_layers.get("face_complete"), raw_layers.get("nose")) {
     (Some(face_raw), Some(nose_raw)) => {
       let (mw, mh) = if w > 1280 { (w / 2, h / 2) } else { (w, h) }
@@ -2364,7 +2507,8 @@ pub fn build_k2d_nb3_inner(
     }
     bi = bi + 1
   }
-  let back_core_src = back_full
+  clean_hair_fringe(back_full)
+  let back_core_src = prune_tiny_hair_islands(back_full, (r0*r0*0.025).to_int())
   let face_inner_m = cv::erode_ellipse(cv::Mask::from_alpha_gt(face_up, 40), 15, 15)
   let mut fi_tot = 0
   let mut fi_cov = 0
@@ -2739,6 +2883,9 @@ pub fn build_k2d_nb3_inner(
   } else { (back_core_src, mid_hair, front_emit_img) }
   let mut total_back_strands = 0
   let mut any_twintail = false
+  // The rigid scalp must not trace the moving outer silhouette.
+  let scalp = cv::edt(cv::Mask::from_alpha_gt(back_core_src,128))
+  let inset = (r0*0.10).max(2.0)
   let back_under = back_core_src.clone()
   let crown_den = if 0.34 * face_h > 1.0 { 0.34 * face_h } else { 1.0 }
   let rad_den = if 0.32 * r0 > 1.0 { 0.32 * r0 } else { 1.0 }
@@ -2748,7 +2895,9 @@ pub fn build_k2d_nb3_inner(
       let rw_v = clamp_d((1.28 * r0 - (xx_u.to_double() - hx).abs()) / rad_den, 0.0, 1.0)
       let sp = (yy_u * w + xx_u) * 4 + 3
       let a_old = back_under.data[sp].to_int().to_double()
-      back_under.data[sp] = codec::clamp_u8((a_old * cw_v * rw_v).to_int())
+      let depth = scalp.dist[yy_u*w+xx_u].to_double()
+      let fade = clamp_d((depth-inset)/inset,0.0,1.0)
+      back_under.data[sp] = codec::clamp_u8((a_old * cw_v * rw_v * fade).to_int())
     }
   }
   match raw_layers.get("held_back") {
@@ -2803,6 +2952,7 @@ pub fn build_k2d_nb3_inner(
   let torso_dil = cv::dilate_ellipse(tw_union_m.or_mask(bw_union_m), 25, 25)
 
   let arm_side_of : Map[String, Int] = Map::new()
+  let folded_sleeves : Map[Int,cv::Mask] = Map::new()
   let coupled_sleeve_side : Map[String, Int] = Map::new()
   let arm_acc_side : Map[String, Int] = Map::new()
   let ambiguous : Map[Int,Bool] = Map::new()
@@ -2823,7 +2973,7 @@ pub fn build_k2d_nb3_inner(
     if nb3_category(grp, nm) == "arms" {
       let nl = ascii_lower(nm)
       let gl = ascii_lower(grp)
-      let side_sgn = if nl.ends_with("_r") || nl.contains("_r_") || gl.contains("_r ") || gl.ends_with("_r") {
+      let side_sgn = if shoulder_side(nl) != 0 { shoulder_side(nl) } else if nl.ends_with("_r") || nl.contains("_r_") || gl.contains("_r ") || gl.ends_with("_r") {
         -1
       } else if nl.ends_with("_l") || nl.contains("_l_") || gl.contains("_l ") || gl.ends_with("_l") {
         1
@@ -2889,9 +3039,15 @@ pub fn build_k2d_nb3_inner(
               // A sleeve layer that overlaps the sternum/chest centerline is a compound lapel+sleeve robe panel
               // (not an isolated arm sleeve) and must stay torso-masked rather than rotating rigidly from the shoulder.
               let crosses_chest = sx0.to_double() < hx_raw + 0.35 * r0_raw && sx1.to_double() > hx_raw - 0.35 * r0_raw
-              if !crosses_chest {
+              let named = shoulder_side(nm)
+              let distal = forearms.get(named)
+              let linked = match distal {
+                Some(hand) => sm.and_mask(hand).count()*5 > sm.count().min(hand.count())
+                None => false
+              }
+              if !crosses_chest || linked {
                 let (scx, _) = mask_centroid(sm)
-                let side_sgn = if scx < hx_raw { -1 } else { 1 }
+                let side_sgn = if linked { named } else if scx < hx_raw { -1 } else { 1 }
                 let target_dil = if side_sgn < 0 { arm_r_dil } else { arm_l_dil }
                 let mut ov = 0
                 let mut q = 0
@@ -2901,6 +3057,7 @@ pub fn build_k2d_nb3_inner(
                 }
                 if ov >= 60 {
                   coupled_sleeve_side.set(nm, side_sgn)
+                  if linked { folded_sleeves.set(side_sgn,cv::largest_component_mask(sm)) }
                   let behind = last_tw_idx >= 0 && oi < last_tw_idx
                   q = 0
                   while q < n_px {
@@ -2936,11 +3093,12 @@ pub fn build_k2d_nb3_inner(
   }
 
   let limbs_arms : Array[json::Json] = []
+
   let mut arm_r_rigged = false
   let mut arm_l_rigged = false
   if arm_r_cnt > 0 && long_arm_r {
     let distal = if ambiguous.get(-1).unwrap_or(false) { None } else { forearms.get(-1) }
-    match fit_arm_joint_spec(arm_union_r, -1, hx, r0, "腕R", tw_union_m, arm_behind_r, torso_dil,
+    match fit_sleeved_arm(folded_sleeves,arm_union_r, -1, hx, r0, "腕R", tw_union_m, arm_behind_r, torso_dil,
       upper_arms.get(-1), distal) {
       Some(sp) => { limbs_arms.push(sp); arm_r_rigged = true }
       None => ()
@@ -2948,7 +3106,7 @@ pub fn build_k2d_nb3_inner(
   }
   if arm_l_cnt > 0 && long_arm_l {
     let distal = if ambiguous.get(1).unwrap_or(false) { None } else { forearms.get(1) }
-    match fit_arm_joint_spec(arm_union_l, 1, hx, r0, "腕L", tw_union_m, arm_behind_l, torso_dil,
+    match fit_sleeved_arm(folded_sleeves,arm_union_l, 1, hx, r0, "腕L", tw_union_m, arm_behind_l, torso_dil,
       upper_arms.get(1), distal) {
       Some(sp) => { limbs_arms.push(sp); arm_l_rigged = true }
       None => ()
@@ -3190,14 +3348,28 @@ pub fn build_k2d_nb3_inner(
   }
   let mut has_lower_limb = false
   let mut has_leg = false
-  let mut emitted_chest_acc = false
+  let mut chest_idx = -1
+  let mut belt_idx = -1
+  for idx in 0..order.length() {
+    let name = order[idx]
+    let category = nb3_category(group_of.get(name).unwrap_or(""),name)
+    if category == "topwear" || category == "neck_chest" { chest_idx = idx }
+    if category == "waist_belt" { belt_idx = idx }
+  }
   let arm_r_full_dil = cv::dilate_ellipse(arm_union_r, 9, 9)
   let arm_l_full_dil = cv::dilate_ellipse(arm_union_l, 9, 9)
   let chest_acc_names : Array[String] = []
+  let waist_acc_names : Array[String] = []
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
     if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "accessories" && !is_earring_acc.get(nm).unwrap_or(false) {
+      let host = hosts.get(nm).unwrap_or("torso")
+      if host == "behind" || host == "waist" {
+        if host == "waist" { waist_acc_names.push(nm) }
+        oi = oi + 1
+        continue
+      }
       let mut bound_side = 0
       match raw_layers.get(nm) {
         Some(aim) => {
@@ -3231,6 +3403,14 @@ pub fn build_k2d_nb3_inner(
   while oi < order.length() {
     let nm = order[oi]
     let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
+    if hosts.get(nm).unwrap_or("") == "behind" {
+      match raw_layers.get(nm) {
+        Some(im) => {
+          let _ = emit_layer(world, st, nm, "上半身/上着後ろ", extend_underlap(im,shoulders,contact_width), 1.0, false, 0, false)
+        }
+        None => ()
+      }
+    }
     if cat == "outerwear_back" {
       match raw_layers.get(nm) {
         Some(im) => {
@@ -3244,6 +3424,19 @@ pub fn build_k2d_nb3_inner(
     oi = oi + 1
   }
 
+  // Skin is the backing surface of an open collar. Keep both in front of
+  // the rear panel but emit the lapels after skin, irrespective of PSD order.
+  for nm in order {
+    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "neck_chest" {
+      match (raw_layers.get(nm),raw_layers.get("face_complete")) {
+        (Some(im), Some(fc)) => {
+          let neck = clean_nb3_neck_chin_seam(im,fc,hx,r0)
+          let _ = emit_layer(world,st,"首","上半身",neck,1.0,false,0,false)
+        }
+        _ => ()
+      }
+    }
+  }
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
@@ -3255,21 +3448,7 @@ pub fn build_k2d_nb3_inner(
         } else if cat == "outerwear_back" || nm == "held_back" || nm == "held_grip" {
           ()
         } else if cat == "neck_chest" {
-          let neck_clean = match raw_layers.get("face_complete") {
-            Some(fc_raw) => clean_nb3_neck_chin_seam(im, fc_raw, hx, r0)
-            None => im
-          }
-          let _ = emit_layer(world, st, "首", "上半身", neck_clean, 1.0, false, 0, false)
-          if !emitted_chest_acc {
-            for ci in 0..chest_acc_names.length() {
-              let anm = chest_acc_names[ci]
-              match raw_layers.get(anm) {
-                Some(aim) => { let _ = emit_layer(world, st, anm, "上半身", aim, 1.0, false, 0, false) }
-                None => ()
-              }
-            }
-            emitted_chest_acc = true
-          }
+          ()
         } else if cat == "leg" {
           if emit_layer(world, st, nm, "下装/脚", im, 1.0, false, 0, false).is_some() {
             has_leg = true
@@ -3340,16 +3519,23 @@ pub fn build_k2d_nb3_inner(
       }
       None => ()
     }
-    oi = oi + 1
-  }
-  if !emitted_chest_acc {
-    for ci in 0..chest_acc_names.length() {
-      let anm = chest_acc_names[ci]
-      match raw_layers.get(anm) {
-        Some(aim) => { let _ = emit_layer(world, st, anm, "上半身", aim, 1.0, false, 0, false) }
-        None => ()
+    if oi == chest_idx || (chest_idx < 0 && oi+1 == order.length()) {
+      for name in chest_acc_names {
+        match raw_layers.get(name) {
+          Some(aim) => { let _ = emit_layer(world, st, name, "上半身", aim, 1.0, false, 0, false) }
+          None => ()
+        }
       }
     }
+    if oi == belt_idx {
+      for name in waist_acc_names {
+        match raw_layers.get(name) {
+          Some(aim) => { let _ = emit_layer(world, st, name, "上半身", aim, 1.0, false, 0, false) }
+          None => ()
+        }
+      }
+    }
+    oi = oi + 1
   }
 
   // 2.5. Emit 頭/中髪 (above 上半身 torso/cardigan, behind 頭/耳 & 輪郭ベース).
@@ -3713,6 +3899,15 @@ pub fn build_k2d_nb3_inner(
 
   let (ink_r, ink_g, ink_b) = sample_face_outline_ink(face_up, eye_mid_y, y1_f)
   if rig { calibrate_rig(world, st, orig_raw, hx, waist_y, limbs_arms) }
+  match (forearms.get(-1),forearms.get(1)) {
+    (Some(a),Some(b)) => {
+      if limbs_arms.length() < 2 || a.and_mask(b).count()*4 > a.count().min(b.count())*3 {
+        return Err("arm ownership: missing chain or duplicated hands; retry arms_hands")
+      }
+    }
+    (None,None) => ()
+    _ => io_eprintln(world,"[WARN] only one forearm side present; check for merged hands or retry arms_hands")
+  }
   let model_json = json::Json::obj([
     ("name", json::Json::str(char_name)),
     ("pipeline", json::Json::str("nb3")),

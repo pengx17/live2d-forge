@@ -504,3 +504,65 @@ test "split front ornament reclaims sharp ribbon tips without absorbing collar p
     _ => panic("expected bow and trim split")
   }
 }
+
+test "reject missing, jaw-wide or displaced mouth ink at pack time" {
+  let patch = fn(x0 : Int, x1 : Int) -> codec::Image {
+    let im = codec::Image::new(128,128)
+    for y in 84..90 { for x in x0..x1 { im.set_rgba(x,y,45,12,16,255) } }
+    im
+  }
+  let mouth = patch(52,77)
+  match validate_mouth(mouth,patch(53,75),100.0) { Ok(_) => (); Err(e) => panic(e) }
+  for bad in [patch(11,99),patch(0,0),patch(15,36)] {
+    match validate_mouth(bad,mouth,100.0) { Ok(_) => panic("invalid mouth"); Err(_) => () }
+  }
+}
+
+test "a blinking lid covers both copied ink and transparent lash holes" {
+  let face = codec::Image::new(90,80)
+  let brow = codec::Image::new(90,80)
+  let lid = cv::Mask::new(90,80)
+  for y in 0..80 { for x in 0..90 { face.set_rgba(x,y,235,210,200,255) } }
+  for x in 25..62 {
+    face.set_rgba(x,40,45,23,22,if x < 40 { 0 } else { 255 })
+    face.set_rgba(x,47,253,246,239,255)
+    lid.set(x,47,true)
+    brow.set_rgba(x,40,45,23,22,255)
+    brow.set_rgba(x,25,45,23,22,255)
+    lid.set(x,40,true)
+  }
+  let base = clean_eye_ink(face,lid,5)
+  let cleaned = clean_brow(brow,lid)
+  debug_assert(base.get_a(32,40)==255 && base.data[(40*90+50)*4+1].to_int()>150,"lash remnant")
+  debug_assert(base.data[(47*90+50)*4+1].to_int()<225,"bright lash rim")
+  debug_assert(cleaned.get_a(40,40)==0 && cleaned.get_a(40,25)==255,"brow loss")
+}
+
+test "overlapping sleeves follow their named shoulders across the midline" {
+  let a = codec::Image::new(160,160)
+  let b = codec::Image::new(160,160)
+  for y in 42..136 {
+    for x in 10..148 {
+      if x < 28 || x >= 120 || (x>54 && y>114) { a.set_rgba(x,y,60,50,40,255) }
+      if x >= 120 || (x>54 && y>114) { b.set_rgba(x,y,60,50,40,255) }
+    }
+  }
+  separate_sleeves(a,b)
+  debug_assert(a.get_a(133,84)==0 && a.get_a(15,84)==255,"nested sleeve")
+  let distal = cv::Mask::new(160,160)
+  for y in 14..130 { for x in 48..65 { distal.set(x,y,true) } }
+  let sleeve = cv::Mask::from_alpha_gt(b,128)
+  let sleeves : Map[Int,cv::Mask] = Map::new()
+  sleeves.set(1,sleeve)
+  let empty = cv::Mask::new(160,160)
+  let side = shoulder_side("forearm_hand_viewer_right")
+  let arm = fit_sleeved_arm(sleeves,sleeve.or_mask(distal),side,80.0,24.0,"arm",sleeve,empty,empty,None,Some(distal))
+  match arm {
+    Some(spec) => {
+      debug_assert(spec.get_str("source").unwrap_or("")=="sleeve","missing proximal support")
+      debug_assert(spec.get_array("sh").unwrap_or([])[0].as_f64().unwrap_or(0.0)>80.0,"raised hand became shoulder")
+      debug_assert(spec.get_array("tip").unwrap_or([])[0].as_f64().unwrap_or(100.0)<80.0,"crossed fingertip")
+    }
+    None => panic("missing chain")
+  }
+}

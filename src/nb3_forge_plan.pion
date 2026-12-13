@@ -187,6 +187,38 @@ fn nb3_parse_semantic_masks(seg : codec::Image) -> Map[String, cv::Mask] {
   out
 }
 
+// Skin labels may include bare arms and chest. Anchor on hair contact, then
+// recover disconnected forehead and ear islands within one head's reach.
+fn nb3_face_region(skin : cv::Mask, hair : cv::Mask) -> cv::Mask {
+  let cc = cv::connected_components(skin)
+  if cc.comps.length() < 2 { return skin }
+  let r = (skin.width.min(skin.height) / 80).max(2)
+  let band = cv::dilate_rect(hair, 2*r+1, 2*r+1)
+  let contact = FixedArray::make(cc.comps.length()+1, 0)
+  for p in 0..cc.labels.length() {
+    if band.data[p] != b'\x00' { contact[cc.labels[p]] = contact[cc.labels[p]] + 1 }
+  }
+  let mut main = cc.comps[0]
+  let mut best = -1.0
+  for c in cc.comps {
+    let score = (c.area + 8 * contact[c.label]).to_double() * (1.0 - 0.65*c.cy/skin.height.to_double())
+    if score > best { best = score; main = c }
+  }
+  let span = (main.x1-main.x0).max(main.y1-main.y0)
+  let keep = FixedArray::make(cc.comps.length()+1, false)
+  for c in cc.comps {
+    let dx = (c.x0-main.x1).max(main.x0-c.x1).max(0)
+    let dy = (c.y0-main.y1).max(main.y0-c.y1).max(0)
+    keep[c.label] = c.label == main.label || (dx.max(dy)*2 < span &&
+      c.y1 <= main.y1 + span/6 && c.y0 >= main.y0-span && contact[c.label] > 0)
+  }
+  let out = cv::Mask::new(skin.width, skin.height)
+  for p in 0..cc.labels.length() {
+    if keep[cc.labels[p]] { out.data[p] = skin.data[p] }
+  }
+  out
+}
+
 fn nb3_clean_semantic_mask(mask : cv::Mask, min_comp_px : Int) -> cv::Mask {
   let opened = cv::morph_open_ellipse(mask, 3, 3)
   let cc = cv::connected_components(opened)
@@ -1586,6 +1618,9 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   }
   let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
   let masks = nb3_parse_semantic_masks(seg_2k)
+  let empty = cv::Mask::new(NB3_W, NB3_H)
+  let hair = masks.get("front_hair").unwrap_or(empty).or_mask(masks.get("back_hair").unwrap_or(empty))
+  masks.set("face", nb3_face_region(nb3_clean_semantic_mask(masks.get("face").unwrap_or(empty), 80), hair))
   let orig_2k = match nb3_load_rgba_2k(world, orig_path) {
     Ok(v) => v
     Err(e) => return Err(e)
@@ -1625,7 +1660,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   let cnt_of = fn(k : String) -> Int { counts.get(k).unwrap_or(0) }
   let mask_of = fn(k : String) -> cv::Mask { masks.get(k).unwrap_or(cv::Mask::new(NB3_W, NB3_H)) }
 
-  let face_m = nb3_clean_semantic_mask(mask_of("face"), 80)
+  let face_m = mask_of("face")
   let head_box = nb3_square_bbox_from_mask(face_m, 2.15, 520, -0.12)
   let eye_band = face_m.clone()
   match face_m.bbox() {
@@ -1756,10 +1791,10 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       tw_sems.push(json::Json::str("topwear"))
     }
     if has_slv {
-      tw_parts.push("sleeve_outer_viewer_left: ONLY the viewer-left outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (viewer-left half of Bright Green #00DD44 in Image 3) — cleanly inpaint behind any front hair/braid/ribbon with ZERO hair strands, ZERO ghost ribbon outlines, and ZERO back hair curls!")
+      tw_parts.push("sleeve_outer_viewer_left: ONLY the viewer-left outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (trace from the viewer-left SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly inpaint behind any front hair/braid/ribbon with ZERO hair strands, ZERO ghost ribbon outlines, and ZERO back hair curls!")
       tw_specs.push(("sleeve_outer_viewer_left", true))
       tw_sems.push(json::Json::str("sleeves_outer"))
-      tw_parts.push("sleeve_outer_viewer_right: ONLY the viewer-right outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (viewer-right half of Bright Green #00DD44 in Image 3) — cleanly tucked with continuous knit/fabric texture and ZERO smeared vertical borders or back hair curls!")
+      tw_parts.push("sleeve_outer_viewer_right: ONLY the viewer-right outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (trace from the viewer-right SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly tucked with continuous knit/fabric texture and ZERO smeared vertical borders or back hair curls!")
       tw_specs.push(("sleeve_outer_viewer_right", true))
       tw_sems.push(json::Json::str("sleeves_outer"))
     }
@@ -1798,7 +1833,13 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     let ah_box = nb3_square_bbox_from_mask(mask_of("arms_hands"), 1.45, 360, 0.0)
     let ah_side = ah_box[2] - ah_box[0]
     task_ids.push("arms_hands")
-    if ah_side <= 950 {
+    let hands = mask_of("arms_hands")
+    let large = (hands.count()/7).max(300)
+    let mut visible = 0
+    for c in cv::connected_components(hands).comps {
+      if c.area >= large { visible = visible + 1 }
+    }
+    if ah_side <= 950 && visible < 2 {
       tasks.push(json::Json::obj([
         ("id", json::Json::str("arms_hands")),
         ("sem", json::Json::str("arms_hands")),
@@ -1831,11 +1872,13 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
           "CRITICAL MATERIAL-CUFF RULE: Preserve Image 1's EXACT boundaries between bare skin, sleeves, gloves, cuffs, and bracelets at their EXACT pixel coordinates — NEVER raise or lower a glove/sleeve cuff! " +
           "Round/inpaint each elbow joint cap cleanly so rotating the forearm never opens a gap. STRICTLY EXCLUDE outer green sleeves, waist belt, torso cloth, and back hair. " +
           "If one side has only a hand/forearm visible (no separate upper arm), leave its upper-arm layer minimal/empty rather than inventing a fake limb. " +
-          "Output 4 DISTINCT full-canvas registered RGBA layers on transparent backgrounds (NEVER duplicate the viewer-left arm into layer 3 or 4! Layers 1–2 live on the LEFT half of the canvas; layers 3–4 live on the RIGHT half of the canvas):\n" +
-          "(1) arm_upper_viewer_left: viewer-left (left half of canvas) upper arm down to elbow with rounded elbow cap (if visible/present);\n" +
-          "(2) forearm_hand_viewer_left: viewer-left (left half of canvas) forearm, wrist, palm, and fingers starting cleanly at elbow/wrist;\n" +
-          "(3) arm_upper_viewer_right: viewer-right (right half of canvas) upper arm down to elbow with rounded elbow cap (if visible/present);\n" +
-          "(4) forearm_hand_viewer_right: viewer-right (right half of canvas) forearm, wrist, palm, and fingers starting cleanly at elbow/wrist.")),
+          "Trace each shoulder through elbow, cuff, wrist and fingertips in Image 1. LEFT and RIGHT identify the SHOULDER only. Both hands may be on the same side or touching. Skin may be peach instead of orange. " +
+          "Each visible hand must appear exactly once in its own forearm layer, with hidden fingers and wrist completed behind other fingers. Do not combine two gloves. Keep upper arm layers empty if fully covered. " +
+          "Output 4 DISTINCT full-canvas registered RGBA layers on transparent backgrounds:\n" +
+          "(1) arm_upper_viewer_left: viewer-left shoulder chain’s upper arm down to elbow with rounded elbow cap (if visible/present);\n" +
+          "(2) forearm_hand_viewer_left: viewer-left shoulder chain’s forearm, wrist, palm, and fingers starting cleanly at elbow/wrist;\n" +
+          "(3) arm_upper_viewer_right: viewer-right shoulder chain’s upper arm down to elbow with rounded elbow cap (if visible/present);\n" +
+          "(4) forearm_hand_viewer_right: viewer-right shoulder chain’s forearm, wrist, palm, and fingers starting cleanly at elbow/wrist.")),
       ]))
     }
   }
@@ -1860,11 +1903,11 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       "CRITICAL ART-STYLE LOCK: Preserve 100% of Image 1's EXACT original skin hue, painterly grain/lineart, subtle cheek blush, eye-socket shading, and jawline contour — do NOT brighten, whiten, or flatten the face! " +
       "Cut cleanly along the jawline/chin with ZERO neck or collar below the chin. " +
       "Decompose into 5 separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order (STRICTLY EXCLUDE the eyes themselves — inpaint matching skin where the eyes sit):\n" +
-      "(1) face_skin_complete: complete bald head dome and face skin stopping cleanly at the chin/jawline, KEEPING all subtle original shading and blush, with ONLY front hair, eyes, eyebrows, nose, mouth, and ears cleanly removed and inpainted;\n" +
+      "(1) face_skin_complete: complete bald head dome and face skin stopping cleanly at the chin/jawline, KEEPING all subtle original shading and blush, with ALL hair, eyes, lashes, eyeliner, lids, eyebrows, nose, mouth, ears removed and inpainted with continuous skin;\n" +
       "(2) ears: left and/or right visible ears ONLY;\n" +
       "(3) eyebrows: both eyebrows ONLY (exact original color and brushwork);\n" +
       "(4) nose: exact original nose line, shadow, and highlight ONLY;\n" +
-      "(5) mouth_closed: exact original closed mouth line and subtle lip shading ONLY.")),
+      "(5) mouth_closed: ONLY the original narrow lip stroke and subtle lip shading below the nose. Preserve a slight opening. NO cheek, chin, surrounding skin or jaw outline.")),
   ]))
 
   task_ids.push("eyes")
@@ -2240,7 +2283,20 @@ fn nb3_guard_pending(world : World, root : String, tasks : Array[json::Json]) ->
   for task in previous {
     let id = task.get_str("id").unwrap_or("")
     if id == "" { return Err("prior plan.json missing task id") }
-    if !fs_exists(world, root + "/split_layers/" + id + "_pending.txt") { continue }
+    let path = root + "/split_layers/" + id
+    if !fs_exists(world, path + "_pending.txt") {
+      if fs_exists(world,path + ".png") || fs_exists(world,path + "_layer_00.png") {
+        for next in tasks {
+          if next.get_str("id").unwrap_or("") != id { continue }
+          for field in ["crop","layer_specs"] {
+            let a = json::stringify(task.get(field).unwrap_or(json::Json::null())).unwrap_or("")
+            let b = json::stringify(next.get(field).unwrap_or(json::Json::null())).unwrap_or("")
+            if a != b { return Err("cached split " + id + " has incompatible " + field + "; use a new --work-dir") }
+          }
+        }
+      }
+      continue
+    }
     let before = nb3_recipe(previous, id)
     if before == "" || before != nb3_recipe(tasks, id) {
       return Err("changed or removed task " + id + " has a pending request; finish the prior plan or use a new --work-dir")
