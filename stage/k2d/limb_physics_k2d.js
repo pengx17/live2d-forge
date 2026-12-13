@@ -729,7 +729,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     out[1] += tmpLow[1];
     const contact = fullLength * (1 - sstep(0, 0.16, clearance));
     // Floor friction limits sideways travel before the cloth loses its lift.
-    out[0] = lerp(out[0], x, contact * smoother(clamp((t - 0.4) / 0.55, 0, 1)));
+    out[0] = lerp(out[0], x, contact * sstep(0.15, 1, t));
     out[1] = lerp(out[1], y, contact * sstep(0.86, 0.96, t));
     if (byName.leg_support && byName.leg_lifted) {
       const jointY = byName.leg_support.y;
