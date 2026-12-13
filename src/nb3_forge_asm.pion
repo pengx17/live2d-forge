@@ -881,8 +881,7 @@ fn nb3_motion_band(
   }
   if mask.count() == 0 { return FixedArray::make(0, 0.0f) }
   let near = cv::edt_to_nonzero(mask)
-  let scale = if item.name == "face_complete" { 200 } else { 80 }
-  let radius = (w.min(h)/scale).max(10).to_double()
+  let radius = (w.min(h)/80).max(10).to_double()
   for p in 0..w*h {
     let t = nb3_clamp_d((near.dist[p].to_double() / radius - 0.2) / 0.8, 0.0, 1.0)
     near.dist[p] = (t*t*(3.0-2.0*t)).to_float()
@@ -1072,8 +1071,8 @@ fn nb3_restore_visible_pixels(
       owner[p] = i
       if a >= 128 { covered.data[p] = 255.to_byte() }
       if a >= 230 && evidence(sems[i], p) {
-        visibility[p] = if plate { weight[p] } else { 1.0f }
-        if !plate || weight[p] < 1.0f || orig.data[p*4+3].to_int() < 240 { continue }
+        visibility[p] = if plate { weight[p]*weight[p] } else { 1.0f }
+        if !plate || weight[p] <= 0.0f || orig.data[p*4+3].to_int() < 240 { continue }
         if (p%w)%4 != 0 || (p/w)%4 != 0 { continue }
         let q = (p/w/4)*stride + (p%w)/4
         let mut error = 0
@@ -1087,15 +1086,28 @@ fn nb3_restore_visible_pixels(
     // Continue only the low frequency colour cast of the same plate under
     // moving details. No occluded or mixed sample contributes to this field.
     if count < 16 { continue }
-    let scale = (w.min(h).to_double()/256.0).max(2.0)
+    let scale = (w.min(h).to_double()/320.0).max(2.0)
     let support = cv::gaussian_blur_f32(samples, stride, rows, scale)
+    let broad = cv::gaussian_blur_f32(samples, stride, rows, scale*4.0)
     for c in 0..3 {
       let field = cv::gaussian_blur_f32(bias[c], stride, rows, scale)
+      let diffuse = cv::gaussian_blur_f32(bias[c], stride, rows, scale*4.0)
+      for q in 0..size {
+        let mass = support[q].to_double()+0.1*broad[q].to_double()
+        field[q] = ((field[q].to_double()+0.1*diffuse[q].to_double())/mass.max(0.001)).to_float()
+      }
       for p in 0..n {
         let k = p*4
         if im.data[k+3].to_int() < 230 || (visibility[p] == 1.0f && owner[p] == i) { continue }
-        let q = (p/w/4)*stride+(p%w)/4
-        let cast = field[q].to_double()/support[q].to_double().max(0.02)
+        let x = p%w
+        let y = p/w
+        let x1 = (x/4+1).min(stride-1)
+        let y1 = (y/4+1).min(rows-1)
+        let u = (x%4).to_double()/4.0
+        let v = (y%4).to_double()/4.0
+        let a = field[(y/4)*stride+x/4].to_double()*(1.0-u)+field[(y/4)*stride+x1].to_double()*u
+        let b = field[y1*stride+x/4].to_double()*(1.0-u)+field[y1*stride+x1].to_double()*u
+        let cast = a*(1.0-v)+b*v
         let blend = if owner[p] == i { 1.0-visibility[p].to_double() } else { 1.0 }
         im.data[k+c] = codec::clamp_u8(im.data[k+c].to_int()+(cast*blend).round().to_int())
       }

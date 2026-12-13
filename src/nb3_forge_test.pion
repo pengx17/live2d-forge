@@ -916,3 +916,24 @@ test "narrow breaks in moving parts are not missing fabric" {
     debug_assert(im.get_a(15,20) == 0,"backing stolen by detail")
   }
 }
+
+test "a thin opening between moving locks cannot stamp a sharp shadow on skin" {
+  let skin = codec::Image::new(80,64)
+  let hair = skin.clone()
+  for y in 0..64 {
+    for x in 0..80 { skin.set_rgba(x,y,220,200,180,255) }
+    for x in [20,30] { hair.set_rgba(x,y,60,40,30,255) }
+  }
+  let comp = skin.clone()
+  codec::alpha_over_in_place(comp,hair)
+  let orig = comp.clone()
+  for y in 24..38 {
+    for x in [25,60] { orig.set_rgba(x,y,160,140,120,255) }
+  }
+  let _ = nb3_restore_visible_pixels(orig,comp,[
+    Nb3LayerItem::{ name:"face_complete", img:skin, visible:true, allow_anchor:true },
+    Nb3LayerItem::{ name:"lock", img:hair, visible:true, allow_anchor:true },
+  ],["face","front_hair"],Map::new())
+  debug_assert(skin.get_r(25,30) >= 210 && hair.get_a(25,30) == 0,"sharp imprint in narrow opening")
+  debug_assert(skin.get_r(60,30) == 160,"exposed detail lost")
+}
