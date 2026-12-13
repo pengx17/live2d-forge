@@ -2296,6 +2296,7 @@ pub fn run_layer_integrity(
     ("hair_dedup_iou", check_hair_dedup_iou(run_ctx, layers, order)),
     ("face_rest_fidelity", check_face_rest_fidelity(world, run_ctx, cid, layers, order)),
     ("motion_imprint", check_motion_imprint(layers, visible_order)),
+    ("limb_pair_separation", limb_pair_separation(layers, visible_order)),
   ]
   let mut all_ok = true
   for i in 0..checks.length() {

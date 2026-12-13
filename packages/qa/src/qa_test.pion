@@ -160,3 +160,50 @@ test "contrasting weave and an unrelated crease are not moving imprints" {
   let report = check_motion_imprint(layers, ["topwear_base", "topwear_front_detail"])
   debug_assert(report.get_bool("ok").unwrap_or(false), "high-contrast weave blocked")
 }
+
+fn limb_rect(x : Int, y : Int, w : Int, h : Int) -> codec::Image {
+  let im = codec::Image::new(128, 96)
+  qa_fill(im, x, y, x + w, y + h, 120, 90, 50, 255)
+  im
+}
+
+test "limb copies fail on opaque overlap, not hidden alternatives or translucent padding" {
+  debug_assert(duplicate_upper_arm_caught(), "upper arm mutation escaped")
+  let layers : Map[String, codec::Image] = Map::new()
+  for kind in ["forearm", "leg", "腕", "腕2", "depth"] {
+    let left = if kind == "depth" { "leg_near" } else if kind.starts_with("腕") { kind + "L" } else { kind + "_l" }
+    let right = if kind == "depth" { "leg_far" } else if kind.starts_with("腕") { kind + "R" } else { kind + "_r" }
+    layers.set(left, limb_rect(10, 12, 30, 60))
+    layers.set(right, limb_rect(14, 12, 30, 60))
+    debug_assert(!limb_pair_separation(layers, [left, right]).get_bool("ok").unwrap_or(true), "offset copy")
+    layers.set(right, limb_rect(12, 12, 18, 60))
+    debug_assert(!limb_pair_separation(layers, [left, right]).get_bool("ok").unwrap_or(true), "contained copy")
+    debug_assert(limb_pair_separation(layers, [left]).get_i64("pairs").unwrap_or(-1L) == 0L, "hidden pair")
+    let right_im = limb_rect(80, 12, 30, 60)
+    qa_fill(right_im, 10, 12, 40, 72, 0, 0, 0, 190)
+    layers.set(right, right_im)
+    debug_assert(limb_pair_separation(layers, [left, right]).get_bool("ok").unwrap_or(false), "soft fringe")
+  }
+}
+
+test "crossed hands keep their own elbows, swapped and missing forearms fail" {
+  let parts : Map[String, codec::Image] = Map::new()
+  let keys = ["upper_arm_l", "upper_arm_r", "forearm_l", "forearm_r"]
+  parts.set(keys[0], limb_rect(12, 4, 16, 32))
+  parts.set(keys[1], limb_rect(100, 4, 16, 32))
+  let left = codec::Image::new(128, 96)
+  let right = codec::Image::new(128, 96)
+  for i in 0..80 {
+    qa_fill(left, 12 + i, 36 + i / 2, 28 + i, 46 + i / 2, 60, 80, 90, 255)
+    qa_fill(right, 100 - i, 36 + i / 2, 116 - i, 46 + i / 2, 60, 80, 90, 255)
+  }
+  parts.set(keys[2], left)
+  parts.set(keys[3], right)
+  let good = limb_pair_separation(parts, keys)
+  debug_assert(good.get_bool("ok").unwrap_or(false) && good.get_i64("pairs").unwrap_or(0L) == 2L, "crossing")
+  debug_assert(limb_pair_separation(parts, [keys[2], keys[3]]).get_bool("ok").unwrap_or(false), "covered shoulders")
+  debug_assert(!limb_pair_separation(parts, [keys[0], keys[1], keys[2]]).get_bool("ok").unwrap_or(true), "missing arm")
+  parts.set(keys[2], right)
+  parts.set(keys[3], left)
+  debug_assert(!limb_pair_separation(parts, keys).get_bool("ok").unwrap_or(true), "detached elbows")
+}
