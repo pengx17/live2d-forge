@@ -426,7 +426,7 @@ test "an attached ribbon stays with its lock without taking the crown or a match
   debug_assert(find(orig).length() == 0, "borrowed a contact from another layer")
 }
 
-test "attachment ownership depends on source continuity, not semantic names, body height or layer order" {
+test "attachment ownership requires a visible continuous source regardless of semantic names" {
   let image = codec::Image::new(96, 64)
   let support = cv::Mask::new(96, 64)
   let trim = cv::Mask::new(96, 64)
@@ -461,6 +461,11 @@ test "attachment ownership depends on source continuity, not semantic names, bod
     match check_attached_details(pieces, [copy], image) { Ok(_) => panic("moved to wrong layer"); Err(_) => () }
     debug_assert(attached_details([unit(b, copy), host_part], masks, image).length() == 0, "stole dedicated paint")
     debug_assert(attached_details([host_part, unit(a, copy)], masks, image).length() == 0, "ambiguous match")
+    let floating = image.clone()
+    for y in 5..21 { for x in 6..18 { floating.set_rgba(x, y, 0, 0, 0, 0) } }
+    let rival = unit(a, part("floating", floating))
+    debug_assert(attached_details([rival, host_part], masks, image).length() == 0, "ignored disconnected competing paint")
+    debug_assert(attached_details([host_part, unit(a, under)], masks, image).length() == 0, "transferred an occluded detail")
   }
 }
 
