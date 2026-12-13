@@ -139,6 +139,10 @@ export GEMINI_API_KEY="your-key"
 ./live2d-forge probe avatar.k2d
 ```
 
+NB3 generates one extra 1K closed-eye reference from the eye crop. Keep the matching `*_closed_eyes.png` and `*_open_mouth.png` files beside the PSD when moving it for a later build. A stage that declares an expression guide now fails live QA if the player cannot load it.
+
+When the part map contains both a top and outer sleeves, the garment split reserves a sixth slot for the torso-mounted front panels of an open coat. It can be empty. Use a fresh work directory when upgrading a previous five-slot split. Check arm motion for duplicate opening edges and inspect the lining under the sleeves.
+
 Reuse the same `--work-dir` to resume an interrupted NB3 run. Forge checks the normalized canvas against `stage0/orig_2k.png` before reusing results. Pick a new directory for a changed image. `--vlm off` disables the visual critic only. Both backends still write `audit/integrity.json` inside the run directory unless you pass `--skip-verify`. A failed integrity check returns a nonzero exit status and leaves the PSD and K2D available for inspection.
 
 NB3 can recover missing foreground in a separate `source_underlay` bound to the upper body. Check `nb3_pack.json` for `source_underlay_px`. At 1% or more of the foreground, Forge sets `review_attachment` and prints the largest recovered region's bounding box. Inspect moving attachments even if static verification passes. Recovered props do not have independent joints.

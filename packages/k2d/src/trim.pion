@@ -3,10 +3,11 @@ import "cv"
 
 // Correlate the registered RGB detail after subtracting each layer's mean.
 // Shared flat pigment or a smooth lighting ramp alone is not evidence.
-fn copied_piece(cloth : codec::Image, trim : codec::Image, cc : cv::CcResult, c : cv::Component) -> Bool {
+pub fn copied_piece(cloth : codec::Image, trim : codec::Image, cc : cv::CcResult, c : cv::Component, panel : Bool) -> Bool {
   if c.area < 32 { return false }
   let mut opaque = 0
   let mut common = 0
+  let mut close = 0
   let mut edges = 0
   let offsets = [1, trim.width]
   let a = [0.0, 0.0, 0.0]
@@ -21,6 +22,7 @@ fn copied_piece(cloth : codec::Image, trim : codec::Image, cc : cv::CcResult, c 
       opaque = opaque + 1
       if cloth.get_a(x, y) < 200 { continue }
       common = common + 1
+      let mut diff = 0
       for k in 0..3 {
         let i = 4 * p + k
         let u = trim.data[i].to_int().to_double()
@@ -30,7 +32,9 @@ fn copied_piece(cloth : codec::Image, trim : codec::Image, cc : cv::CcResult, c 
         aa = aa + u * u
         bb = bb + v * v
         ab = ab + u * v
+        diff = diff + (u - v).abs().to_int()
       }
+      if diff <= 54 { close = close + 1 }
       for d in offsets {
         if (d == 1 && x == 0) || p < d || trim.data[4 * (p - d) + 3].to_int() < 200 { continue }
         let mut jump = 0
@@ -50,7 +54,8 @@ fn copied_piece(cloth : codec::Image, trim : codec::Image, cc : cv::CcResult, c 
     ab = ab - a[k] * b[k] / n
   }
   let floor = 3.0 * 12.0 * 12.0 * n
-  aa > floor && bb > floor && ab > 0.8 * (aa * bb).sqrt()
+  let threshold = if panel && close * 5 >= common * 4 { 0.75 } else { 0.8 }
+  aa > floor && bb > floor && ab > threshold * (aa * bb).sqrt()
 }
 
 fn reconstruct_trim(cloth : codec::Image, trim : codec::Image) -> Unit {
@@ -65,7 +70,7 @@ fn reconstruct_trim(cloth : codec::Image, trim : codec::Image) -> Unit {
   let cc = cv::connected_components(cv::Mask::from_alpha_gt(fg, 95))
   let copies = cv::Mask::new(w, h)
   for c in cc.comps {
-    if !copied_piece(bg, fg, cc, c) { continue }
+    if !copied_piece(bg, fg, cc, c, false) { continue }
     for y in c.y0..c.y1 {
       for x in c.x0..c.x1 {
         if cc.labels[y * w + x] == c.label { copies.set(x, y, true) }

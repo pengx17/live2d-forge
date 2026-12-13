@@ -1610,6 +1610,86 @@ fn nb3_prepare_wave_assets(
   let _ = codec::write_png_fast(world, inp_dir + "/wave3_amodal_back_hair.png", bh_solid_guide)
 }
 
+fn nb3_garment_task(has_top : Bool, has_slv : Bool, two_hop : Bool) -> json::Json {
+  let hdr = nb3_common_split_header()
+  let tw_parts : Array[String] = []
+  let tw_specs : Array[(String, Bool)] = []
+  let tw_sems : Array[json::Json] = []
+  if has_top && has_slv {
+    tw_parts.push("outerwear_back: if the character wears an open cardigan, jacket, coat, or draped outer wrap over inner topwear, paint the continuous SHADED back interior and back collar/drape of that outer garment seen BEHIND the neck, shoulders, armpits, inner topwear, and waist so torso or sleeve motion never opens dark background holes (use natural shadowed interior tones, strictly inside the outerwear silhouette; lining only, NO front opening edge, lapels, ribbed bands, buttons or sleeves; leave transparent if there is no open outer wrap)")
+    tw_specs.push(("outerwear_back", false))
+    tw_sems.push(json::Json::str("outerwear_back"))
+  }
+  if has_top {
+    tw_parts.push("topwear_base: the main upper-torso garment foundation / inner collar / shirt / bodice base (Bright Magenta #DD00EE in Image 3), cleanly inpainting behind any front hair braids, lapels, crossover wrap, or hands with continuous fabric texture. Continue the neckline, straps and shoulder seams all the way underneath draped hair. Fill to the shoulder and armhole with overlap, never trace a braid-shaped cutout. Remove surface ornaments and their shadows")
+    tw_specs.push(("topwear_base", true))
+    tw_sems.push(json::Json::str("topwear"))
+    tw_parts.push("topwear_front_detail: overlapping inner garment folds, chest ornaments, bows with complete tapered ends, inner clasps or embroidery (exclude the outer garment opening) sitting on top of topwear_base (Bright Magenta #DD00EE in Image 3)")
+    tw_specs.push(("topwear_front_detail", true))
+    tw_sems.push(json::Json::str("topwear"))
+  }
+  if has_slv {
+    tw_parts.push("sleeve_outer_viewer_left: ONLY the viewer-left sleeve fabric that moves with the arm. Stop at the armhole seam; exclude the torso panel, inner waist shadow, front opening bands, buttons and lapels. Continue the sleeve behind any crossing hair (trace from the viewer-left SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly inpaint behind any front hair/braid/ribbon with ZERO hair strands, ZERO ghost ribbon outlines, and ZERO back hair curls!")
+    tw_specs.push(("sleeve_outer_viewer_left", true))
+    tw_sems.push(json::Json::str("sleeves_outer"))
+    tw_parts.push("sleeve_outer_viewer_right: ONLY the viewer-right sleeve fabric that moves with the arm. Stop at the armhole seam; exclude the torso panel, inner waist shadow, front opening bands, buttons and lapels. Continue the sleeve behind any crossing hair (trace from the viewer-right SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly tucked with continuous knit/fabric texture and ZERO smeared vertical borders or back hair curls!")
+    tw_specs.push(("sleeve_outer_viewer_right", true))
+    tw_sems.push(json::Json::str("sleeves_outer"))
+  }
+  if has_top && has_slv {
+    tw_parts.push("outerwear_front_plackets: ONLY the torso-mounted front panels of an OPEN outer garment. Include BOTH opening edges from collar to hem, lapels, button bands, fasteners and attached inner shadow folds, even where Image 3 groups them with green sleeves. Continue the panels behind hair, NEVER include moving sleeves. Leave this layer fully transparent when no open outer garment exists.")
+    tw_specs.push(("outerwear_front_plackets", true))
+    tw_sems.push(json::Json::str("outerwear_front"))
+  }
+  let sb = StringBuilder::new()
+  for k in 0..tw_parts.length() {
+    if k > 0 { sb.write_string(";\n") }
+    sb.write_string("(" + (k + 1).to_string() + ") " + tw_parts[k])
+  }
+  let hop2_note = if has_top && two_hop {
+    " Use Image 4 (Hop-1 Peeled Unoccluded Upper-Torso Base) as the structural guide for areas hidden behind heavy front occluders while locking all directly visible pixels to Image 1."
+  } else {
+    ""
+  }
+  let tw_fields : Array[(String, json::Json)] = [
+    ("id", json::Json::str("topwear_sleeves")),
+    ("sem", json::Json::str("multi")),
+    ("stratum", json::Json::int(1L)),
+    ("size", json::Json::str("2K")),
+    ("crop", json::Json::null()),
+    ("layer_specs", nb3_json_specs(tw_specs)),
+    ("layer_sems", json::Json::arr(tw_sems)),
+    ("prompt", json::Json::str(hdr +
+      "Decompose ONLY the upper torso garment and outer sleeves guided by Image 3 (Bright Magenta #DD00EE = topwear, Bright Green #00DD44 = outer sleeves/robes) and Image 2 (White Clay)." + hop2_note + " " +
+      "STRICTLY EXCLUDE hair, head, bare chest skin, waist belt, and Vivid Orange hands resting in front (cleanly inpaint cloth underneath any front hand!). " +
+      "Output " + tw_parts.length().to_string() + " separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
+      sb.to_string() + ".")),
+  ]
+  if has_top && two_hop {
+    tw_fields.push(("depends_on", json::Json::str("topwear_peel_base")))
+  }
+  json::Json::obj(tw_fields)
+}
+
+fn nb3_closed_eyes_task(box : Array[Int]) -> json::Json {
+  json::Json::obj([
+    ("id", json::Json::str("closed_eyes")),
+    ("sem", json::Json::str("face")),
+    ("size", json::Json::str("1K")),
+    ("crop", nb3_json_box(box)),
+    ("single_output", json::Json::bool(true)),
+    ("guide_only", json::Json::bool(true)),
+    ("input_mode", json::Json::str("orig_only")),
+    ("layer_specs", nb3_json_specs([("closed_eyes_guide", false)])),
+    ("prompt", json::Json::str(
+      "Edit ONLY the visible eyes of this original illustration crop into a natural relaxed full blink. " +
+      "Close both eyelids completely, no iris, catchlights or whites. Keep both corners of each eye fixed. " +
+      "Lower the upper lashes to a gentle resting arc near the lower lid, preserving the original fine tapered lashes and brushwork. " +
+      "Paint matching skin and subtle lid shading above them. Keep the exact framing, head tilt, brows, hair, lighting and all other pixels unchanged. " +
+      "Return ONE complete edited image at the same scale and position, not an isolated layer or a sheet.")),
+  ])
+}
+
 fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> Result[json::Json, String] {
   let s0 = out_root + "/stage0"
   let seg_raw = match codec::read_image(world, s0 + "/part_seg.png") {
@@ -1717,7 +1797,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   let tf_specs : Array[(String, Bool)] = []
   let tf_sems : Array[json::Json] = []
   if cnt_of("neck_chest") >= 800 {
-    tf_parts.push("neck_and_chest_skin: ONLY the continuous bare neck cylinder and exposed collarbone/chest/shoulder skin (Hot Pink #FF44AA in Image 3), extending smoothly 40px upward BEHIND the jawline using shaded neck-shadow tone (NEVER draw a bright white face/chin outline on top of the neck!), and cleanly removing/inpainting behind any necklace, collar overlap, or draping hair")
+    tf_parts.push("neck_and_chest_skin: ONLY the continuous bare neck cylinder and exposed collarbone/chest/shoulder skin (Hot Pink #FF44AA in Image 3), extending smoothly 40px upward BEHIND the jawline using shaded neck-shadow tone (NEVER draw a bright white face/chin outline on top of the neck!), and cleanly removing/inpainting behind any necklace, collar overlap, or draping hair. Continue the shoulder surface under every lock up to and slightly behind the garment edges. A braid is an occluder, never a notch in the shoulder")
     tf_specs.push(("neck_chest_skin", true))
     tf_sems.push(json::Json::str("neck_chest"))
   }
@@ -1774,59 +1854,8 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     ]))
   }
   if has_top || has_slv {
-    let tw_parts : Array[String] = []
-    let tw_specs : Array[(String, Bool)] = []
-    let tw_sems : Array[json::Json] = []
-    if has_top && has_slv {
-      tw_parts.push("outerwear_back: if the character wears an open cardigan, jacket, coat, or draped outer wrap over inner topwear, paint the continuous SHADED back interior and back collar/drape of that outer garment seen BEHIND the neck, shoulders, armpits, inner topwear, and waist so torso or sleeve motion never opens dark background holes (use natural shadowed interior tones, strictly inside the outerwear silhouette; leave transparent if there is no open outer wrap)")
-      tw_specs.push(("outerwear_back", false))
-      tw_sems.push(json::Json::str("outerwear_back"))
-    }
-    if has_top {
-      tw_parts.push("topwear_base: the main upper-torso garment foundation / inner collar / shirt / bodice base (Bright Magenta #DD00EE in Image 3), cleanly inpainting behind any front hair braids, lapels, crossover wrap, or hands with continuous fabric texture (ZERO horizontal edge smear or stray specks)")
-      tw_specs.push(("topwear_base", true))
-      tw_sems.push(json::Json::str("topwear"))
-      tw_parts.push("topwear_front_detail: the frontmost overlapping upper-garment sculptural folds, lapels, crossover wrap, chest cups, clasps, or central embroidery sitting on top of topwear_base (Bright Magenta #DD00EE in Image 3)")
-      tw_specs.push(("topwear_front_detail", true))
-      tw_sems.push(json::Json::str("topwear"))
-    }
-    if has_slv {
-      tw_parts.push("sleeve_outer_viewer_left: ONLY the viewer-left outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (trace from the viewer-left SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly inpaint behind any front hair/braid/ribbon with ZERO hair strands, ZERO ghost ribbon outlines, and ZERO back hair curls!")
-      tw_specs.push(("sleeve_outer_viewer_left", true))
-      tw_sems.push(json::Json::str("sleeves_outer"))
-      tw_parts.push("sleeve_outer_viewer_right: ONLY the viewer-right outer sleeve, wide sleeve, off-shoulder wrap, or outer coat/robe panel (trace from the viewer-right SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly tucked with continuous knit/fabric texture and ZERO smeared vertical borders or back hair curls!")
-      tw_specs.push(("sleeve_outer_viewer_right", true))
-      tw_sems.push(json::Json::str("sleeves_outer"))
-    }
-    let sb = StringBuilder::new()
-    for k in 0..tw_parts.length() {
-      if k > 0 { sb.write_string(";\n") }
-      sb.write_string("(" + (k + 1).to_string() + ") " + tw_parts[k])
-    }
-    let hop2_note = if has_top && occl.triggered_2hop {
-      " Use Image 4 (Hop-1 Peeled Unoccluded Upper-Torso Base) as the structural guide for areas hidden behind heavy front occluders while locking all directly visible pixels to Image 1."
-    } else {
-      ""
-    }
-    let tw_fields : Array[(String, json::Json)] = [
-      ("id", json::Json::str("topwear_sleeves")),
-      ("sem", json::Json::str("multi")),
-      ("stratum", json::Json::int(1L)),
-      ("size", json::Json::str("2K")),
-      ("crop", json::Json::null()),
-      ("layer_specs", nb3_json_specs(tw_specs)),
-      ("layer_sems", json::Json::arr(tw_sems)),
-      ("prompt", json::Json::str(hdr +
-        "Decompose ONLY the upper torso garment and outer sleeves guided by Image 3 (Bright Magenta #DD00EE = topwear, Bright Green #00DD44 = outer sleeves/robes) and Image 2 (White Clay)." + hop2_note + " " +
-        "STRICTLY EXCLUDE hair, head, bare chest skin, waist belt, and Vivid Orange hands resting in front (cleanly inpaint cloth underneath any front hand!). " +
-        "Output " + tw_parts.length().to_string() + " separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
-        sb.to_string() + ".")),
-    ]
-    if has_top && occl.triggered_2hop {
-      tw_fields.push(("depends_on", json::Json::str("topwear_peel_base")))
-    }
     task_ids.push("topwear_sleeves")
-    tasks.push(json::Json::obj(tw_fields))
+    tasks.push(nb3_garment_task(has_top, has_slv, occl.triggered_2hop))
   }
 
   if cnt_of("arms_hands") >= 1200 {
@@ -1941,6 +1970,9 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       "(6) upper_eyelashes_crease: exact original upper eyelashes, warm lash-line shadow, and delicate double-eyelid crease.")),
   ]))
 
+  task_ids.push("closed_eyes")
+  tasks.push(nb3_closed_eyes_task(eyes_box))
+
   task_ids.push("open_mouth")
   tasks.push(json::Json::obj([
     ("id", json::Json::str("open_mouth")),
@@ -2016,7 +2048,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
         "Extract ONLY the headwear/ornament at its EXACT pixel coordinates (ZERO hair pixels!). " +
         "Output 2 separate full-canvas registered RGBA layers on transparent backgrounds, back-to-front:\n" +
         "(1) headwear_base: the main hairpin shaft, band, hat base, or back decorative mount;\n" +
-        "(2) headwear_detail_front: the frontmost ornate crest, wings, gemstones, ribbons, or hanging ornament parts.")),
+        "(2) headwear_detail_front: the frontmost ornate crest, wings, gemstones, ribbons, or hanging ornament parts. Preserve each small pale drop, dangling leaf and narrow jewel against dark hair, including partially occluded ones not marked yellow. Do not replace them with round beads.")),
     ]))
   }
 
@@ -2327,6 +2359,7 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   let wave2 : Array[json::Json] = []
   let wave3 : Array[json::Json] = []
   let hair_checks : Array[json::Json] = []
+  let mut garment_sems : Array[json::Json] = []
   match plan.get("tasks") {
     Some(json::Json::Array(tasks)) => {
       let mut ti = 0
@@ -2340,13 +2373,15 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
           }
         }
         if run_it {
+          if tid == "topwear_sleeves" { garment_sems = t.get_array("layer_sems").unwrap_or([]) }
           let single = t.get_bool("single_output").unwrap_or(false)
           let out_probe = if single { sp_dir + "/" + tid + ".png" } else { sp_dir + "/" + tid + "_layer_00.png" }
           if tid == "back_hair" && !fs_exists(world, out_root + "/overrides/back_hair_core.png") &&
           !fs_exists(world, host::parent(out_root) + "/overrides/back_hair_core.png") {
             hair_checks.push(t)
           }
-          if only_ids.length() == 0 && fs_exists(world, out_probe) {
+          if only_ids.length() == 0 && (fs_exists(world, out_probe) ||
+            (tid == "closed_eyes" && fs_exists(world, host::parent(out_root) + "/overrides/closed_eyes.png"))) {
             io_println(world, "[split] " + tid + " already exists, skipping.")
           } else {
             let wv = t.get_i64("wave").unwrap_or(if t.get_str("depends_on").unwrap_or("").length() > 0 { 2L } else { 1L }).to_int()
@@ -2379,6 +2414,7 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+  match nb3_split_outerwear(world, sp_dir, garment_sems) { Ok(_) => (); Err(e) => return Err(e) }
   match run_wave(wave3) { Err(e) => return Err(e); Ok(_) => () }
   for i in 0..hair_checks.length() {
     let task = hair_checks[i]

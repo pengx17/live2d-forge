@@ -1,0 +1,207 @@
+import "codec"
+import "cv"
+import "json"
+import "k2d"
+
+fn nb3_edge_tone(img : codec::Image, edge : cv::EdtResult, support : cv::CcResult, p : Int, r : Int) -> Option[Array[Int]] {
+  let w = edge.width
+  let h = edge.height
+  let x = p % w
+  let y = p / w
+  let shade = [0, 0, 0]
+  let mut samples = 0
+  let radius = (edge.dist[p].to_int() / 4).min(r / 6)
+  for j in -radius..(radius+1) {
+    for i in -radius..(radius+1) {
+      let u = x+i*3
+      let v = y+j*3
+      if u < 0 || v < 0 || u >= w || v >= h { continue }
+      let z = v*w+u
+      let near = edge.nn_y[z]*w + edge.nn_x[z]
+      if support.labels[p] != support.labels[near] { continue }
+      for k in 0..3 { shade[k] = shade[k] + img.data[4*near+k].to_int() }
+      samples = samples + 1
+    }
+  }
+  if samples == 0 { return None }
+  for k in 0..3 { shade[k] = shade[k] / samples }
+  Some(shade)
+}
+
+// Sample overlapping blocks on the same connected piece of fabric. A rigid
+// offset within each block preserves the weave around curved opening edges.
+fn nb3_extend_fabric(img : codec::Image, repair : cv::Mask, donors : cv::Mask, sleeve : Bool) -> Int {
+  let w = img.width
+  let h = img.height
+  let support = cv::connected_components(repair.or_mask(donors))
+  let r = (w.min(h) / 64).max(4)
+  let centers = cv::erode_rect(donors, 2*r+1, 2*r+1)
+  if centers.count() == 0 { return 0 }
+  let (nx, ny) = cv::edt_nn_to_nonzero(centers)
+  let edge = cv::edt_to_nonzero(donors)
+  let mut filled = 0
+  for p in 0..w*h {
+    if repair.data[p].to_int() == 0 { continue }
+    let x = p % w
+    let y = p / w
+    let rgb = [0, 0, 0]
+    let mut total = 0
+    for j in 0..2 {
+      for i in 0..2 {
+        let cx = (x / r + i) * r
+        let cy = (y / r + j) * r
+        if cx >= w || cy >= h { continue }
+        let c = cy*w+cx
+        let sx = nx[c]+x-cx
+        let sy = ny[c]+y-cy
+        if !donors.get(sx, sy) { continue }
+        let q = sy*w+sx
+        if support.labels[p] != support.labels[q] { continue }
+        let weight = (r - (x-cx).abs()) * (r - (y-cy).abs())
+        for k in 0..3 { rgb[k] = rgb[k] + img.data[4*q+k].to_int()*weight }
+        total = total + weight
+      }
+    }
+    if total == 0 { continue }
+    // Keep the local shading on the inner sleeve. Copying the highlights
+    // from the outside of a curved arm would create a second bright band.
+    let shade = match nb3_edge_tone(img, edge, support, p, r) { Some(v) => v; None => continue }
+    let t = (edge.dist[p].to_double() / r.to_double()).min(1.0)
+    let mix = if sleeve { 0.24 + 0.54*t } else { (t*4.0).min(1.0) }
+    for k in 0..3 {
+      let near = shade[k].to_double()
+      let weave = (rgb[k]/total).to_double()
+      let tone = if sleeve { weave * 0.56 } else { weave }
+      img.data[4*p+k] = codec::clamp_u8((near + mix*(tone-near)).round().to_int())
+    }
+    filled = filled + 1
+  }
+  filled
+}
+
+// A panel may overlap an arm without sharing its paint. Only replace registered
+// copies, keeping the original sleeve and lining silhouettes for motion.
+fn nb3_copied_fabric(cloth : codec::Image, panel : codec::Image, mask : cv::Mask) -> cv::Mask {
+  let w = cloth.width
+  let h = cloth.height
+  let cc = cv::connected_components(mask)
+  let copies = cv::Mask::new(w, h)
+  for c in cc.comps {
+    if !k2d::copied_piece(cloth, panel, cc, c, true) { continue }
+    for y in c.y0..c.y1 {
+      for x in c.x0..c.x1 {
+        if cc.labels[y * w + x] == c.label { copies.set(x, y, true) }
+      }
+    }
+  }
+  copies
+}
+
+fn nb3_panel_underlap(cloth : codec::Image, panel : codec::Image, sleeves : Array[codec::Image]) -> Int {
+  if panel.width != cloth.width || panel.height != cloth.height { return 0 }
+  let mut copies = nb3_copied_fabric(cloth, panel, cv::Mask::from_alpha_gt(panel, 95))
+  for arm in sleeves {
+    if arm.width != cloth.width || arm.height != cloth.height { continue }
+    let shared = cv::Mask::from_alpha_gt(cloth, 95).and_mask(cv::Mask::from_alpha_gt(arm, 95))
+    copies = copies.or_mask(nb3_copied_fabric(cloth, arm, shared))
+  }
+  if copies.count() == 0 { return 0 }
+  let region = cv::dilate_rect(copies, 5, 5)
+  let surface = cv::Mask::from_alpha_gt(cloth, 0)
+  let repair = region.and_mask(surface)
+  let donors = cv::Mask::from_alpha_gt(cloth, 239).sub_mask(region)
+  if donors.count() == 0 { return 0 }
+  nb3_extend_fabric(cloth, repair, donors, sleeves.length() == 0)
+}
+
+fn nb3_split_outerwear(world : World, dir : String, sems : Array[json::Json]) -> Result[Unit, String] {
+  let path = fn(i : Int) -> String { dir + "/topwear_sleeves_layer_" + nb3_pad2(i) + ".png" }
+  for i in 0..sems.length() {
+    if sems[i].as_str().unwrap_or("") != "outerwear_front" { continue }
+    let panel = match codec::read_image(world, path(i)) {
+      Ok(im) => im
+      Err(e) => return Err("Missing outerwear front slot; retry topwear_sleeves: " + e)
+    }
+    if cv::Mask::from_alpha_gt(panel, 20).count() < 200 { continue }
+    let sleeves : Array[codec::Image] = []
+    for j in 0..sems.length() {
+      if sems[j].as_str().unwrap_or("") == "sleeves_outer" {
+        match codec::read_image(world, path(j)) { Ok(im) => sleeves.push(im); Err(e) => return Err(e) }
+      }
+    }
+    for j in 0..sems.length() {
+      let sem = sems[j].as_str().unwrap_or("")
+      if sem != "outerwear_back" && sem != "sleeves_outer" { continue }
+      let cloth = match codec::read_image(world, path(j)) { Ok(im) => im; Err(e) => return Err(e) }
+      let n = nb3_panel_underlap(cloth, panel, if sem == "outerwear_back" { sleeves } else { [] })
+      if n > 0 {
+        match codec::write_png_fast(world, path(j), cloth) { Ok(_) => (); Err(e) => return Err(e) }
+        io_println(world, "[split] restored " + n.to_string() + " px under front panel in " + path(j))
+      }
+    }
+  }
+  Ok(())
+}
+
+// Only bridge an interior shoulder gap between painted surfaces. The visible
+// hair matte, rather than the coarse semantic map, bounds every new pixel.
+fn nb3_complete_shoulders(layers : Array[Nb3LayerItem], sems : Array[String]) -> Int {
+  let mut skin = -1
+  let mut chin = 0
+  let mut span = 0
+  for i in 0..layers.length() {
+    if !layers[i].visible { continue }
+    if sems[i] == "neck_chest" { skin = i }
+    if layers[i].name == "face_complete" {
+      match layers[i].img.bbox_alpha(80) {
+        Some((x, _, right, bottom)) => { chin = bottom; span = (right - x) / 2 }
+        None => ()
+      }
+    }
+  }
+  if skin < 0 || span == 0 { return 0 }
+  let img = layers[skin].img
+  let w = img.width
+  let h = img.height
+  let neck = cv::Mask::from_alpha_gt(img, 80)
+  let mut cover = cv::Mask::new(w, h)
+  let mut cloth = cv::Mask::new(w, h)
+  for i in 0..layers.length() {
+    if !layers[i].visible { continue }
+    let sem = sems[i]
+    if sem == "front_hair" && i > skin {
+      cover = cover.or_mask(cv::Mask::from_alpha_gt(layers[i].img, 251))
+    } else if sem == "topwear" || sem == "sleeves_outer" || sem == "outerwear_front" {
+      cloth = cloth.or_mask(cv::Mask::from_alpha_gt(layers[i].img, 80))
+    }
+  }
+  let holes = cv::Mask::new(w, h)
+  let mut n = 0
+  for y in chin..h {
+    let mut prev = -1
+    for x in 0..w {
+      if !neck.get(x, y) && !cloth.get(x, y) { continue }
+      if prev >= 0 && x-prev <= span && (neck.get(x, y) || neck.get(prev, y)) {
+        for u in (prev+1)..x {
+          if cover.get(u, y) && img.get_a(u, y) == 0 { holes.set(u, y, true); n = n + 1 }
+        }
+      }
+      prev = x
+    }
+  }
+  if n == 0 { return 0 }
+  let donors = cv::Mask::from_alpha_gt(img, 239)
+  let core = cv::erode_rect(donors, 7, 7)
+  if core.count() == 0 { return 0 }
+  let edge = cv::edt_to_nonzero(core)
+  let support = cv::connected_components(cv::dilate_rect(neck.or_mask(holes), 5, 5))
+  let mut filled = 0
+  for p in 0..w*h {
+    if holes.data[p].to_int() == 0 { continue }
+    let shade = match nb3_edge_tone(img, edge, support, p, span/3) { Some(v) => v; None => continue }
+    for k in 0..3 { img.data[4*p+k] = shade[k].to_byte() }
+    img.data[4*p+3] = 255.to_byte()
+    filled = filled + 1
+  }
+  filled
+}

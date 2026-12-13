@@ -340,6 +340,14 @@ fn nb3_solve_stratum_dag(
       if ov_cnt < 120 { j = j + 1; continue }
       let si = units[i].sem
       let sj = units[j].sem
+      if si == "outerwear_front" || sj == "outerwear_front" {
+        let other = if si == "outerwear_front" { sj } else { si }
+        let above = other == "neck_chest" || other == "topwear" || other == "lower_garment" || other == "sleeves_outer"
+        let edge = if (si == "outerwear_front") == above { j*n+i } else { i*n+j }
+        edge_w[edge] = 100.0
+        j = j + 1
+        continue
+      }
       // A skin plate can extend below a high collar. Its amodal overlap
       // should never make it the frontmost garment surface.
       if (si == "neck_chest" && sj == "topwear") || (sj == "neck_chest" && si == "topwear") {
@@ -618,6 +626,8 @@ fn nb3_apply_safe_semantic_gate(
       }
       let joined = cv::dilate_rect(cv::morph_open_ellipse(collar,3,3),11,11)
       seg_masks.get(u.sem).unwrap_or(empty_m).or_mask(joined.and_mask(neck_seg0))
+    } else if u.sem == "outerwear_front" {
+      seg_masks.get("sleeves_outer").unwrap_or(empty_m).or_mask(seg_masks.get("topwear").unwrap_or(empty_m))
     } else if u.sem == "outerwear_back" {
       let slv_m = seg_masks.get("sleeves_outer").unwrap_or(empty_m)
       let top_m = seg_masks.get("topwear").unwrap_or(empty_m)
@@ -1417,6 +1427,12 @@ fn nb3_separate_prop(
 // opacity at the exterior. Resolve coverage front to back only on the
 // translucent silhouette, never cutting layers behind opaque artwork.
 fn nb3_limit_exterior(orig : codec::Image, comp : codec::Image, layers : Array[Nb3LayerItem]) -> Unit {
+  // Narrow cutout seams inside the source can punch through an otherwise
+  // continuous shirt. Preserve only opaque backing inside enclosed slits.
+  let solid = cv::Mask::from_alpha_gt(orig, 244)
+  let holes = cv::binary_fill_holes(solid).sub_mask(solid)
+  let wide = cv::dilate_rect(cv::erode_rect(holes, 5, 5), 5, 5)
+  let seams = holes.sub_mask(wide)
   for p in 0..orig.width*orig.height {
     let k = p*4
     let alpha = orig.data[k+3].to_int()
@@ -1430,6 +1446,7 @@ fn nb3_limit_exterior(orig : codec::Image, comp : codec::Image, layers : Array[N
       let img = layers[i].img
       let a = img.data[k+3].to_int()
       if a == 0 { continue }
+      if seams.data[p].to_int() > 0 && layers[i].name == "topwear_base" && a >= 245 { continue }
       let keep = a.min(remaining)
       img.data[k+3] = codec::clamp_u8(keep)
       if keep > 0 {
@@ -1721,6 +1738,7 @@ fn nb3_assemble_pipeline(
   let eye_layers : Array[Nb3LayerItem] = []
   let mut eyes_slot_idx = -1
   let mut open_mouth_crop_box : Option[Array[Int]] = None
+  let mut blink_planned = false
   let mut eyes_crop_box : Option[Array[Int]] = None
 
   match plan.get("tasks") {
@@ -1735,6 +1753,7 @@ fn nb3_assemble_pipeline(
         let guide_only = t.get_bool("guide_only").unwrap_or(false)
         let bx_opt = nb3_parse_crop_box(t.get("crop"))
         if guide_only || tid == "open_mouth" || tid == "topwear_peel_base" {
+          if tid == "closed_eyes" { blink_planned = true }
           if tid == "open_mouth" {
             open_mouth_crop_box = bx_opt
           }
@@ -2044,6 +2063,8 @@ fn nb3_assemble_pipeline(
   let raw_comp = nb3_over_all(gated)
   let anchored0 = nb3_optical_anchor_stack(gated, flat_sems, seg_masks, orig)
   let base = nb3_ensure_neck_chin_plug(anchored0, flat_sems, orig)
+  let shoulder_px = nb3_complete_shoulders(base, flat_sems)
+  if shoulder_px > 0 { io_println(world, "[shoulders] completed " + shoulder_px.to_string() + " px beneath front hair") }
   let painted : Array[Nb3LayerItem] = []
   let sems : Array[String] = []
   let prop = match nb3_held_masks(seg_masks) {
@@ -2276,17 +2297,19 @@ fn nb3_assemble_pipeline(
           None => if ce_im.width == NB3_W && ce_im.height == NB3_H { ce_im } else { cv::resize_lanczos(ce_im, NB3_W, NB3_H) }
         }
         let work_ce = out_root + "/closed_eyes.png"
-        let _ = codec::write_png_fast(world, work_ce, ce_2k)
+        match codec::write_png_fast(world, work_ce, ce_2k) { Err(e) => return Err(e); Ok(_) => () }
         let pdir = host::parent(psd_path)
         let pstem = nb3_stem(psd_path)
         let beside_ce = (if pdir == "." { "." } else { pdir }) + "/" + pstem + "_closed_eyes.png"
         if beside_ce != work_ce {
-          let _ = codec::write_png_fast(world, beside_ce, ce_2k)
+          match codec::write_png_fast(world, beside_ce, ce_2k) { Err(e) => return Err(e); Ok(_) => () }
         }
         io_println(world, "[closed_eyes] Saved painted closed-eyes guide -> " + beside_ce)
       }
-      Err(_) => ()
+      Err(e) => return Err("closed_eyes: " + e)
     }
+  } else if blink_planned {
+    return Err("Missing closed_eyes guide; retry the closed_eyes split")
   }
   let bm_raw_path = out_root + "/stage0/bust_landmarks.png"
   if fs_exists(world, bm_raw_path) {

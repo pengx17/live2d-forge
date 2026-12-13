@@ -230,9 +230,10 @@ export function checkSleeveGarmentDup(model, decode, compare = copiedOverlap, mi
   const drawn = l => !l.hidden && (l.opacity ?? 1) > 0;
   for (const [index, sleeve] of model.layers.entries()) {
     if (!drawn(sleeve) || !sleeve.name?.startsWith('sleeve_outer_')) continue;
-    for (let j = 0; j < index; j++) {
+    for (let j = 0; j < model.layers.length; j++) {
       const under = model.layers[j];
-      if (!drawn(under) || !/^(outerwear_back|topwear_base|topwear_front_detail)$/.test(under.name ?? '')) continue;
+      if (j >= index && under.name !== "outerwear_front_plackets") continue;
+      if (!drawn(under) || !/^(outerwear_back|outerwear_front_plackets|topwear_base|topwear_front_detail)$/.test(under.name ?? '')) continue;
       const x = Math.max(sleeve.x, under.x), y = Math.max(sleeve.y, under.y);
       const x1 = Math.min(sleeve.x + sleeve.w, under.x + under.w);
       const y1 = Math.min(sleeve.y + sleeve.h, under.y + under.h);
