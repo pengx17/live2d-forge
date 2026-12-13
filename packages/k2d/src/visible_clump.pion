@@ -1,0 +1,92 @@
+import "codec"
+import "cv"
+
+fn paint_distance(a : codec::Image, i : Int, b : codec::Image, j : Int) -> Int {
+  let mut delta = 0
+  for k in 0..3 { delta = delta + (a.data[i+k].to_int()-b.data[j+k].to_int()).abs() }
+  delta
+}
+
+fn pin_contact(pin : codec::Image, clump : codec::Image, x : Int, y : Int, radius : Int) -> Bool {
+  let w = pin.width
+  for yy in (y-radius).max(0)..y {
+    for xx in (x-radius).max(0)..(x+radius+1).min(w) {
+      if (xx-x)*(xx-x)+(yy-y)*(yy-y) > radius*radius || pin.get_a(xx,yy) < 160 { continue }
+      if paint_distance(pin, 4*(yy*w+xx), clump, 4*(y*w+x)) <= 150 { return true }
+    }
+  }
+  false
+}
+
+// Assign only compact, hanging details with a single plausible attachment
+// above the root. Measure every contact before adding any paint to the pins.
+fn hanging_pins(
+  cc : cv::CcResult, pins : Array[codec::Image], clump : codec::Image,
+) -> Map[Int,codec::Image] {
+  let w = clump.width
+  let h = clump.height
+  let radius = (w.max(h)/512).max(2)
+  let owners : Map[Int,codec::Image] = Map::new()
+  for c in cc.comps {
+    if c.area < 24 || c.area > w*h/2000 || 2*c.area < (c.x1-c.x0)*(c.y1-c.y0) { continue }
+    let mut count = 0
+    let mut index = 0
+    for i in 0..pins.length() {
+      let mut contacts = 0
+      for y in c.y0..(c.y0+(c.y1-c.y0)/3+1).min(c.y1) {
+        for x in c.x0..c.x1 {
+          if cc.labels[y*w+x] == c.label && pin_contact(pins[i], clump, x, y, radius) { contacts = contacts + 1 }
+        }
+        if contacts >= 3 { break }
+      }
+      if contacts >= 3 { count = count + 1; index = i }
+    }
+    if count == 1 { owners.set(c.label, pins[index]) }
+  }
+  owners
+}
+
+// Nested hair shares a silhouette, but the completed core can lack visible
+// strokes. Only use paint already present on a registered, opaque clump.
+fn prefer_visible_clump(
+  core : codec::Image, clump : codec::Image, reference : codec::Image,
+  pins : Array[codec::Image], mid : Option[codec::Image],
+) -> Unit {
+  let (x0,y0,x1,y1) = match clump.bbox_alpha(239) { Some(box) => box; None => return }
+  let w = core.width
+  let h = core.height
+  let tips = if pins.length() > 0 { cv::Mask::new(w,h) } else { cv::Mask::new(0,0) }
+  for y in y0..y1 {
+    for x in x0..x1 {
+      let i = 4 * (y * w + x)
+      if clump.data[i+3].to_int() < 240 || core.data[i+3].to_int() < 240 || reference.data[i+3].to_int() < 240 { continue }
+      let before = paint_distance(core, i, reference, i)
+      if before <= 48 { continue }
+      let after = paint_distance(clump, i, reference, i)
+      if after > 24 || before <= after + 48 { continue }
+      let mut covered = false
+      for pin in pins { if pin.data[i+3].to_int() >= 16 { covered = true; break } }
+      if covered { continue }
+      if pins.length() > 0 && before >= 210 {
+        let free = match mid { Some(im) => im.data[i+3].to_int() < 16; None => true }
+        if free { tips.set(x,y,true); continue }
+      }
+      for j in i..(i+3) { core.data[j] = clump.data[j] }
+    }
+  }
+  if pins.length() == 0 { return }
+  let cc = cv::connected_components(tips)
+  let owners = hanging_pins(cc, pins, clump)
+  for c in cc.comps {
+    let pin = owners.get(c.label)
+    let target = pin.unwrap_or(core)
+    for y in c.y0..c.y1 {
+      for x in c.x0..c.x1 {
+        if cc.labels[y*w+x] != c.label { continue }
+        let i = 4 * (y*w+x)
+        let channels = if pin.is_some() { 4 } else { 3 }
+        for j in i..(i+channels) { target.data[j] = clump.data[j] }
+      }
+    }
+  }
+}
