@@ -2,7 +2,7 @@
 
 General-purpose, single-binary **single-image-to-Live2D** compiler CLI (`live2d-forge`) and pure-WebGPU browser player: turn any static anime/illustration portrait into a layered 2K `.psd`, a compact single-file `.k2d` character bundle (~1.2–2.0 MB), and a 60 fps real-time browser avatar with true-3D skull projection, brushstroke hair-flow physics, dual-flap mouth morphs, dynamic jawline ink, eye gaze, lip-sync, and webcam face tracking.
 
-All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD assembly, `.k2d` rigging & direct mouth morph synthesis, 33-gate pixel integrity verifier, and VLM visual critic) compiles to a single native binary in **[Pion](https://github.com/AFK-surf/pion)** with zero local Python, zero Java/PSD2Live, and zero native C dependencies.
+All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD assembly, `.k2d` rigging & direct mouth morph synthesis, 34-gate pixel integrity verifier, and VLM visual critic) compiles to a single native binary in **[Pion](https://github.com/AFK-surf/pion)** with zero local Python, zero Java/PSD2Live, and zero native C dependencies.
 
 - **Interactive Workflow Explainer (Celeste Flagship)**: https://live2d-forge.pages.dev
 - **Live WebGPU Stage (Celeste Flagship)**: https://live2d-forge.pages.dev/stage/
@@ -25,7 +25,7 @@ flowchart TD
     PSD --> BUILD["3. build — Auto-detect Backend · Hair Flow · Optional --vlm-rig -> .k2d"]
     BUILD --> K2D["Single-file avatar.k2d"]
 
-    PSD --> VER{"4. verify — 33-Gate Integrity + VLM Visual Critic"}
+    PSD --> VER{"4. verify — 34-Gate Integrity + VLM Visual Critic"}
     K2D --> VER
 
     VER -- "Fail (Pinpoint Defect)" --> DEC
@@ -110,7 +110,7 @@ QA runs headless. The preview server serves [the stage](http://127.0.0.1:8798/st
 | `prep` | `live2d-forge prep <img> -o <rgba.png> [--matte <png>] [--vlm auto\|off] [--out-json <path>]` | Background cutout (with light-color protection), 1024 RGBA normalization, and entry VLM artwork audit |
 | `decompose` | `live2d-forge decompose <rgba.png> -o <out.psd> --backend nb3\|seethrough [--no-hair-finish] [options]` | Run NanoBanana 3 pyramid split (`--stage all\|stage0\|plan\|split\|assemble`) or assemble See-through layers into a 2K PSD |
 | `build` | `live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--vlm-rig] [--no-pack] [--quality 94] [--lossless]` | Auto-detect PSD backend, extract head/face curves, brushstroke hair-flow fields, dual-flap mouth morphs, limb/bust/accessory physics, optional VLM rig hints, and pack `.k2d` |
-| `verify` | `live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto\|off] [--self-test] [options]` | Run 33-gate pixel/geometric integrity checks (including NB3 rest/face/mouth fidelity & `motion_imprint`) + integrated VLM visual critic |
+| `verify` | `live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto\|off] [--self-test] [options]` | Run 34-gate pixel/geometric integrity checks (including NB3 rest/face/mouth fidelity, `motion_imprint` & `limb_pair_separation`) + integrated VLM visual critic |
 | `run` | `live2d-forge run <img> -o <out.k2d> [--backend nb3\|seethrough] [--work-dir <dir>] [--vlm auto\|off] [--vlm-rig] [--no-hair-finish]` | End-to-end `prep -> decompose -> build -> verify` in one command |
 | `probe` | `live2d-forge probe <png\|jpg\|webp\|psd\|k2d>` | Fast inspection of image dimensions/alpha, PSD layer tree, or `.k2d` bundle metadata & SHA |
 
@@ -189,11 +189,11 @@ Generative layer decomposition can fail semantically (z-order inversions, chest/
 2. **Post-Decomposition & Rig Audit (`verify`)**:
    - **Detail ownership during NB3 assembly**. Before clipping, compare connected regions in the part map with the original artwork and visible split layers. Preserve an attached detail on a neighboring layer only when its nominal group has little matching paint and a single connected candidate wins. Record transfers in `nb3_pack.json` under `qa.attachments`. Assembly stops if a transferred detail loses more than 2% of its original support or appears mostly duplicated on another visible layer. Ambiguous cases keep the normal clipping rules.
    - **Packed detail audit**. Run `node scripts/site.mjs release-gate --char <id> --orig <aligned.png>` with an aligned source image. For NB3 the release sheet step also compares the decoded rest textures with that image in both directions. It writes `<id>_details.json` and a paired crop sheet when regions are found. Red boxes mark connected color or alpha discrepancies covering at least 0.01% of the canvas (minimum 12 pixels). The gate also blocks compact missing marks as small as 0.002% (minimum 12 pixels) when they cover at least half their bounding box, span at least three registration radii on both axes and show strong contrast on opaque paint across at least 80% of the discrepancy. Red regions and identical visible textures at the same placement fail the gate. Amber boxes flag other differences for review. Lip meshes and the procedural face stroke are assessed on the live pose sheets. Opaque references cannot verify missing outer silhouettes. Locating a difference alone does not identify the responsible layer.
-   - **33 deterministic pixel/geometric gates** (`live2d-forge verify avatar.psd --orig clean.png`): catches flush cuts, accessory leaks, back-hair slivers, eyelash bloat, neck flares/bites, jawline skirts, bust-cup drift, NB3 rest-pose body/face/mouth local fidelity (`orig_rest_fidelity`, `face_cc45`, `mouth_cc45`), garment-hair sandwich inversions, and moving-foreground under-layer contamination (`motion_imprint`).
+   - **34 deterministic pixel/geometric gates** (`live2d-forge verify avatar.psd --orig clean.png`): catches flush cuts, accessory leaks, back-hair slivers, eyelash bloat, neck flares/bites, jawline skirts, bust-cup drift, NB3 rest-pose body/face/mouth local fidelity (`orig_rest_fidelity`, `face_cc45`, `mouth_cc45`), garment-hair sandwich inversions, moving-foreground under-layer contamination (`motion_imprint`), and duplicate limbs or disconnected elbows (`limb_pair_separation`).
    - **Live WebGPU & 1:1 diff-panel audits**: `scripts/capture_qa.mjs` enforces Laws 8–15, declared expression-guide loading, and sleeve-to-garment duplication (`checkSleeveGarmentDup` in `scripts/pose_qa.mjs`); `scripts/diff_panel.mjs` renders zero-dependency 1:1 `[Orig | Before | After | Heatmap]` Top-3 worst local region panels accounting for `headRestRoll`.
    - **PSD composition VLM review** (`--vlm auto`): renders a 3-panel `Original | PSD Rest Composite | 5x Diff Heatmap` sheet and grades z-order, seams, and texture integrity.
    - **Live rig & 1:1 crop VLM audits**: `verify --vlm-rig <orig_vs_rest.png> --dynamic <stress.png> --mouth <prog.png>` and `verify --vlm-overlay <crop_dir> --char-id <id>`.
-   - **Verifier self-test**: `live2d-forge verify --self-test` checks up to 15 synthetic defect mutations and the clean baseline for false positives.
+   - **Verifier self-test**: `live2d-forge verify --self-test` checks up to 16 synthetic defect mutations and the clean baseline for false positives.
 
 ### Environment Variables
 
@@ -283,7 +283,7 @@ live2d-forge/
 │   ├── cv/               # Pure-Pion connected components, 2D EDT, morphology, filters, Telea inpaint, Delaunay, attachments, lip isolation
 │   ├── psd_pipeline/     # 6-stage 2K studio PSD assembly, anatomy, overlaps, back-hair, bust landmarks
 │   ├── k2d/              # Pure-Pion `.k2d` builders (See-through + NB3), hair-flow, visible-clump & trim preservation, dual-flap mouth morphs, `--vlm-rig` hints, packer
-│   └── qa/               # 33-gate layer integrity verifier (`motion_imprint`, NB3 rest/face/mouth fidelity), 15-mutation self-test, and VLM visual critic
+│   └── qa/               # 34-gate layer integrity verifier (`motion_imprint`, NB3 rest/face/mouth fidelity), 16-mutation self-test, and VLM visual critic
 ├── stage/                # Interactive pure-WebGPU browser player (`stage/k2d/`, `stage/modules/`, `stage/index.html`)
 ├── scripts/
 │   ├── capture_qa.mjs    # Zero-dependency Node 22 CDP headless WebGPU Laws 8–15 & capture driver
@@ -305,7 +305,7 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 
 | Project | License | Role in Live2D Forge |
 |---|---|---|
-| **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, PSD assembly, `.k2d` builder, and 33-gate verifier |
+| **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, PSD assembly, `.k2d` builder, and 34-gate verifier |
 | **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (`--backend seethrough`, LayerDiff 3D + pseudo-depth) |
 | **[Live2D multi-key editing](https://docs.live2d.com/en/cubism-editor-manual/multi-key/), [Haru expressions](https://github.com/Live2D/CubismWebSamples/tree/develop/Samples/Resources/Haru/expressions) & [Palkaloid](https://palkaloid.com/431/set-smile-eyes/)** | Animation reference | Combining eye openness with a smiling lash arc and independent mouth shaping in the WebGPU player |
 | **[@NatsuPP3 — Low side bun](https://x.com/natsupp3/status/2131013562487251008)** | Creative Reference | Direct animation & kinematics reference for our 4-node cascading S-wave hair physics rhythm (root-to-tip phase lag & 2× tip overshoot) and spherical 3D head-turn volume shift — implemented from scratch in Pion + WebGPU |

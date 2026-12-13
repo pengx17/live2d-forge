@@ -1,0 +1,82 @@
+import "codec"
+import "cv"
+import "json"
+
+fn limb_slot(name : String) -> String {
+  let n = qa_ascii_lower(name)
+  if n == "leg_near" { return "depth_leg_l" }
+  if n == "leg_far" { return "depth_leg_r" }
+  for side in ["l", "r"] {
+    let suffix = if side == "l" { "left" } else { "right" }
+    if n == "腕" + side { return "arm_" + side }
+    if n == "腕2" + side { return "underarm_" + side }
+    for end in ["_" + side, "_" + suffix, "_viewer_" + suffix] {
+      if n == "arm_upper" + end || n == "upper_arm" + end { return "upper_arm_" + side }
+      if n == "forearm_hand" + end || n == "forearm" + end { return "forearm_" + side }
+      if n == "leg" + end { return "leg_" + side }
+    }
+  }
+  ""
+}
+
+// Both the split and the PSD supply registered, full-canvas layers.
+// Side identifies a shoulder chain, never the horizontal position of the hand.
+pub fn limb_pair_separation(layers : Map[String, codec::Image], order : Array[String]) -> json::Json {
+  let parts : Map[String, cv::Mask] = Map::new()
+  for key in order {
+    let slot = limb_slot(key)
+    if slot == "" { continue }
+    let im = match layers.get(key) { Some(v) => v; None => continue }
+    let m = cv::Mask::from_alpha_gt(im, 190)
+    if m.count() >= 64 { parts.set(slot, m) }
+  }
+  let results : Array[(String, json::Json)] = []
+  let mut ok = true
+  let mut pairs = 0
+  for kind in ["upper_arm", "forearm", "leg", "depth_leg", "arm", "underarm"] {
+    let a = match parts.get(kind + "_l") { Some(v) => v; None => continue }
+    let b = match parts.get(kind + "_r") { Some(v) => v; None => continue }
+    let x = a.count()
+    let y = b.count()
+    let common = a.and_mask(b).count()
+    let iou = common.to_double() / (x + y - common).to_double()
+    let coverage = common.to_double() / x.min(y).to_double()
+    // A short crossing or a small visible tip inside a much larger limb
+    // is not evidence of two copies of the same segment.
+    let duplicate = iou >= 0.70 || (coverage >= 0.90 && x.min(y) * 2 >= x.max(y))
+    if duplicate { ok = false }
+    pairs = pairs + 1
+    results.push((kind, json::Json::obj([
+      ("iou", json::Json::float(iou)),
+      ("overlap_min", json::Json::float(coverage)),
+      ("ok", json::Json::bool(!duplicate)),
+    ])))
+  }
+  for side in ["l", "r"] {
+    // Upper arms can be hidden by sleeves. Require the corresponding
+    // forearm only when both shoulders and a distal segment are present.
+    let upper = match parts.get("upper_arm_" + side) { Some(v) => v; None => continue }
+    let fore = match parts.get("forearm_" + side) {
+      Some(v) => v
+      None => {
+        if parts.contains("upper_arm_l") && parts.contains("upper_arm_r") &&
+        (parts.contains("forearm_l") || parts.contains("forearm_r")) {
+          results.push(("missing_forearm_" + side, json::Json::bool(true)))
+          ok = false
+        }
+        continue
+      }
+    }
+    let area = upper.count().min(fore.count())
+    let contact = (area / 200).max(1)
+    let radius = (area.to_double().sqrt() / 5.0).to_int().max(2)
+    let k = 2 * radius + 1
+    let linked = upper.and_mask(fore).count() >= contact ||
+    cv::dilate_rect(upper, k, k).and_mask(fore).count() >= contact
+    results.push(("elbow_" + side, json::Json::bool(linked)))
+    if !linked { ok = false }
+  }
+  results.push(("pairs", json::Json::int(pairs.to_int64())))
+  results.push(("ok", json::Json::bool(ok)))
+  json::Json::obj(results)
+}

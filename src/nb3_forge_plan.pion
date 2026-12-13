@@ -3,6 +3,7 @@ import "codec"
 import "cv"
 import "host"
 import "json"
+import "qa"
 
 let NB3_ENDPOINT : String = "https://generativelanguage.googleapis.com/v1beta/interactions"
 let NB3_DEFAULT_MODEL : String = "gemini-nano-banana-3"
@@ -2337,6 +2338,25 @@ fn nb3_guard_pending(world : World, root : String, tasks : Array[json::Json]) ->
   Ok(())
 }
 
+fn nb3_arm_split_warning(
+  specs : Array[json::Json], load : (Int) -> Result[codec::Image, String],
+) -> Option[String] {
+  if specs.length() != 4 { return None }
+  let layers : Map[String, codec::Image] = Map::new()
+  let names : Array[String] = []
+  for i in 0..specs.length() {
+    let pair = match specs[i] { json::Json::Array(v) => v; _ => return None }
+    if pair.length() == 0 { return None }
+    let name = pair[0].as_str().unwrap_or("")
+    let im = match load(i) { Ok(v) => v; Err(e) => return Some(e) }
+    names.push(name)
+    layers.set(name, im)
+  }
+  let report = qa::limb_pair_separation(layers, names)
+  if report.get_bool("ok").unwrap_or(false) { return None }
+  Some("inspect arms_hands before assembly: " + json::stringify(report).unwrap_or("limb_pair_separation"))
+}
+
 fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, only_ids : Array[String]) -> Result[Unit, String] {
   let raw = match fs_read(world, out_root + "/plan.json") {
     Ok(s) => s
@@ -2358,6 +2378,7 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   let wave1 : Array[json::Json] = []
   let wave2 : Array[json::Json] = []
   let wave3 : Array[json::Json] = []
+  let mut arm_specs : Array[json::Json] = []
   let hair_checks : Array[json::Json] = []
   let mut garment_sems : Array[json::Json] = []
   match plan.get("tasks") {
@@ -2373,6 +2394,7 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
           }
         }
         if run_it {
+          if tid == "arms_hands" { arm_specs = t.get_array("layer_specs").unwrap_or([]) }
           if tid == "topwear_sleeves" { garment_sems = t.get_array("layer_sems").unwrap_or([]) }
           let single = t.get_bool("single_output").unwrap_or(false)
           let out_probe = if single { sp_dir + "/" + tid + ".png" } else { sp_dir + "/" + tid + "_layer_00.png" }
@@ -2409,6 +2431,12 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   match run_wave(wave1) {
     Ok(_) => ()
     Err(e) => return Err(e)
+  }
+  match nb3_arm_split_warning(arm_specs, fn(i : Int) -> Result[codec::Image, String] {
+    nb3_load_rgba_2k(world, sp_dir + "/arms_hands_layer_" + nb3_pad2(i) + ".png")
+  }) {
+    Some(warning) => io_eprintln(world, "[WARN] " + warning)
+    None => ()
   }
   match run_wave(wave2) {
     Ok(_) => ()

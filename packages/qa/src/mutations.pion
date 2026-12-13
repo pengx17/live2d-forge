@@ -608,6 +608,8 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   }
   results.push(("mut15_face_eye_washout", !check_face_rest_fidelity(world, clone_ctx_cow(ctx, wash_keys), cid, m15, order).get_bool("ok").unwrap_or(true)))
 
+  results.push(("mut16_duplicate_upper_arm", duplicate_upper_arm_caught()))
+
   let mut caught_n = 0
   for ri in 0..results.length() {
     let (nm, ok) = results[ri]
@@ -621,4 +623,18 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     " (" + (if all_ok { "PASS" } else { "FAIL" }) + ")",
   )
   if all_ok { 0 } else { 1 }
+}
+
+fn duplicate_upper_arm_caught() -> Bool {
+  let parts : Map[String, codec::Image] = Map::new()
+  let order = ["arm_upper_viewer_left", "arm_upper_viewer_right"]
+  let left = codec::Image::new(96, 64)
+  let right = codec::Image::new(96, 64)
+  fill_rect_rgba(left, 10, 10, 30, 50, 80, 60, 40, 255)
+  fill_rect_rgba(right, 58, 10, 78, 50, 80, 60, 40, 255)
+  parts.set(order[0], left)
+  parts.set(order[1], right)
+  if !limb_pair_separation(parts, order).get_bool("ok").unwrap_or(false) { return false }
+  parts.set(order[1], left.clone())
+  !limb_pair_separation(parts, order).get_bool("ok").unwrap_or(true)
 }

@@ -813,3 +813,26 @@ test "hidden poses and hair behind the face cannot reserve exposed skin" {
   ], ["front_hair", "face", "accessories"], Map::new())
   debug_assert(skin.get_r(6, 6) == 150 && paint.get_r(6, 6) == 60, "wrong z order or visibility")
 }
+
+test "split warns on duplicate shoulders before assembly and skips the single hand recipe" {
+  let task = json::Json::obj([("layer_specs", nb3_json_specs([
+    ("arm_upper_viewer_left", true), ("forearm_hand_viewer_left", true),
+    ("arm_upper_viewer_right", true), ("forearm_hand_viewer_right", true),
+  ]))])
+  let specs = task.get_array("layer_specs").unwrap_or([])
+  let load = fn(i : Int) -> Result[codec::Image, String] {
+    let im = codec::Image::new(96, 64)
+    let start = if i < 2 { 12 } else { 60 }
+    let top = if i % 2 == 0 { 8 } else { 28 }
+    for y in top..(top + 24) {
+      for x in start..(start + 18) { im.set_rgba(x, y, 20, 40, 60, 255) }
+    }
+    Ok(im)
+  }
+  debug_assert(nb3_arm_split_warning(specs, load) == None, "clean split")
+  let warning = nb3_arm_split_warning(specs, fn(i : Int) -> Result[codec::Image, String] {
+    load(if i == 0 { 2 } else { i })
+  })
+  debug_assert(warning.unwrap_or("").contains("upper_arm"), "missing duplicate warning")
+  debug_assert(nb3_arm_split_warning([specs[0], specs[1]], load) == None, "single hand")
+}
