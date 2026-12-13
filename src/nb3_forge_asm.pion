@@ -1094,7 +1094,7 @@ fn nb3_limit_exterior(orig : codec::Image, comp : codec::Image, layers : Array[N
 // Only a material region attached to real skin can extend the plate.
 // Sample the opaque interior, never a mixed edge or the backing paint.
 fn nb3_exposed_skin(
-  orig : codec::Image, layers : Array[Nb3LayerItem], sems : Array[String],
+  orig : codec::Image, comp : codec::Image, layers : Array[Nb3LayerItem], sems : Array[String],
   region : cv::Mask, owner : FixedArray[Int], visibility : FixedArray[Float],
 ) -> Unit {
   let w = orig.width
@@ -1107,7 +1107,7 @@ fn nb3_exposed_skin(
       if region.data[p].to_int() == 0 || orig.data[p*4+3].to_int() != 255 { continue }
       let j = owner[p]
       if j < 0 || j >= i || (sems[j] != "back_hair" && layers[j].name != "outerwear_back") { continue }
-      if layers[j].img.data[p*4+3].to_int() < 245 { continue }
+      if comp.data[p*4+3].to_int() < 245 { continue }
       missing.data[p] = 255.to_byte()
     }
     let core = cv::erode_ellipse(missing,5,5)
@@ -1215,7 +1215,7 @@ fn nb3_restore_visible_pixels(
   }
   if covered.count() == 0 { return None }
   match regions.get("neck_chest") {
-    Some(region) => nb3_exposed_skin(orig,layers,sems,region,owner,visibility)
+    Some(region) => nb3_exposed_skin(orig,comp,layers,sems,region,owner,visibility)
     None => ()
   }
   let nearest = cv::edt_to_nonzero(covered)

@@ -42,18 +42,23 @@ test "exposed skin extends its own plate without dyeing the lining or a moving e
       }
     }
   }
-  let comp = lining.clone()
+  let rear = lining.clone()
+  for y in 0..48 { lining.set_rgba(23,y,25,20,30,140) }
+  let comp = rear.clone()
+  codec::alpha_over_in_place(comp,lining)
   codec::alpha_over_in_place(comp,skin)
   codec::alpha_over_in_place(comp,detail)
   let masks : Map[String,cv::Mask] = Map::new()
   masks.set("neck_chest",region)
   let layers = [
+    Nb3LayerItem::{ name:"back_hair_core", img:rear, visible:true, allow_anchor:true },
     Nb3LayerItem::{ name:"outerwear_back", img:lining, visible:true, allow_anchor:true },
     Nb3LayerItem::{ name:"neck_chest_skin", img:skin, visible:true, allow_anchor:true },
     Nb3LayerItem::{ name:"strand", img:detail, visible:true, allow_anchor:true },
   ]
-  let _ = nb3_restore_visible_pixels(orig,comp,layers,["outerwear_back","neck_chest","front_hair"],masks)
+  let _ = nb3_restore_visible_pixels(orig,comp,layers,["back_hair","outerwear_back","neck_chest","front_hair"],masks)
   debug_assert(skin.get_a(21,24) == 255 && skin.get_r(21,24) == 192, "skin not restored")
+  debug_assert(skin.get_a(23,24) == 255 && lining.get_a(23,24) == 140, "seam at backing transition")
   debug_assert(lining.get_r(21,24) == 25 && lining.get_b(21,24) == 30, "lining recolored")
   debug_assert(skin.get_a(28,24) == 0 && skin.get_r(27,24) == 192, "mixed edge copied")
   debug_assert(skin.get_a(55,24) == 0 && skin.get_a(41,24) == 0, "detached plate")
