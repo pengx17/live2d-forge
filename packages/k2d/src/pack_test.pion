@@ -525,6 +525,8 @@ test "a blinking lid covers both copied ink and transparent lash holes" {
   for y in 0..80 { for x in 0..90 { face.set_rgba(x,y,235,210,200,255) } }
   for x in 25..62 {
     face.set_rgba(x,40,45,23,22,if x < 40 { 0 } else { 255 })
+    face.set_rgba(x,47,253,246,239,255)
+    lid.set(x,47,true)
     brow.set_rgba(x,40,45,23,22,255)
     brow.set_rgba(x,25,45,23,22,255)
     lid.set(x,40,true)
@@ -532,6 +534,7 @@ test "a blinking lid covers both copied ink and transparent lash holes" {
   let base = clean_eye_ink(face,lid,5)
   let cleaned = clean_brow(brow,lid)
   debug_assert(base.get_a(32,40)==255 && base.data[(40*90+50)*4+1].to_int()>150,"lash remnant")
+  debug_assert(base.data[(47*90+50)*4+1].to_int()<225,"bright lash rim")
   debug_assert(cleaned.get_a(40,40)==0 && cleaned.get_a(40,25)==255,"brow loss")
 }
 

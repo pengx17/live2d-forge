@@ -1615,6 +1615,8 @@ fn clean_brow(brow : codec::Image, lid : cv::Mask) -> codec::Image {
 
 fn clean_eye_ink(face : codec::Image, lid : cv::Mask, radius : Int) -> codec::Image {
   let ink = cv::Mask::new(face.width,face.height)
+  // Both the light rim and the dark stroke of an antialiased lash can
+  // survive on the backing. Compare against skin on both sides.
   let dy = radius*face.width
   for p in dy..(face.width*face.height-dy) {
     if lid.data[p] == b'\x00' { continue }
@@ -1622,18 +1624,47 @@ fn clean_eye_ink(face : codec::Image, lid : cv::Mask, radius : Int) -> codec::Im
     let y1 = (p+dy)*4
     let green = face.data[p*4+1].to_int()
     if face.data[y0+3].to_int() > 240 && face.data[y1+3].to_int() > 240 &&
-    (face.data[p*4+3].to_int() < 255 || face.data[y0+1].to_int()+face.data[y1+1].to_int() > 2*green+60) {
+    (face.data[p*4+3].to_int() < 255 || (face.data[y0+1].to_int()+face.data[y1+1].to_int()-2*green).abs() > 20) {
       ink.data[p] = b'\x01'
     }
   }
   if ink.count() == 0 { return face.clone() }
   // A transparent lash cutout shows the rear hair through the closing lid.
   // Telea repairs RGB only, so seal the gap before generating the lid skin.
+  let solid = cv::erode_ellipse(cv::Mask::from_alpha_gt(face,230),7,7)
+  for p in 0..face.width*face.height {
+    if solid.data[p] == b'\x00' && face.data[4*p+3].to_int() == 255 { ink.data[p] = b'\x00' }
+  }
   let repaired = cv::inpaint_telea(face,cv::dilate_rect(ink,5,5),3)
   for p in 0..face.width*face.height {
     if ink.data[p] != b'\x00' { repaired.data[p*4+3] = b'\xff' }
   }
-  repaired
+  let w = face.width
+  let h = face.height
+  let r = (radius/2).max(2).min(8)
+  let weight = cv::gaussian_blur_mask(lid,r.to_double()*0.6)
+  let out = repaired.clone()
+  for p in 0..w*h {
+    if weight[p] < 0.01f || solid.data[p] == b'\x00' { continue }
+    let x = p % w
+    let y = p / w
+    let sum = FixedArray::make(3,0)
+    let mut n = 0
+    for yy in (y-r).max(0)..(y+r+1).min(h) {
+      for xx in (x-r).max(0)..(x+r+1).min(w) {
+        let q = yy*w+xx
+        if solid.data[q] == b'\x00' { continue }
+        for c in 0..3 { sum[c] = sum[c] + repaired.data[4*q+c].to_int() }
+        n = n + 1
+      }
+    }
+    let a = weight[p].to_double()
+    for c in 0..3 {
+      let old = repaired.data[4*p+c].to_int().to_double()
+      out.data[4*p+c] = codec::clamp_u8((old*(1.0-a)+a*sum[c].to_double()/n.to_double()).round().to_int())
+    }
+  }
+  out
 }
 
 fn clean_hair_fringe(hair : codec::Image) -> Unit {
