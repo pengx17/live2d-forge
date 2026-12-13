@@ -70,3 +70,20 @@ test "legacy nape rounds into the side contacts and a second pass changes nothin
   nape_underlap(hair,neck,face)
   for i in 0..hair.data.length() { debug_assert(once.data[i] == hair.data[i], "repainted a completed nape") }
 }
+
+test "a clump matching the neck edge cannot stamp that edge on the painted nape" {
+  let hair = codec::Image::new(64,64)
+  let neck = hair.clone()
+  let clump = hair.clone()
+  for y in 0..64 {
+    for x in 0..64 {
+      if x < 30 { neck.set_rgba(x,y,230,178,147,255) }
+      hair.set_rgba(x,y,90,80,70,255)
+      if x >= 30 { clump.set_rgba(x,y,25,21,16,255) }
+    }
+  }
+  let portrait = clump.clone()
+  prefer_visible_clump(hair,clump,rear_paint_reference(portrait,neck,64),[],None)
+  debug_assert(hair.get_r(30,32) == 90 && hair.get_r(40,32) == 25, "wrong clump ownership")
+  debug_assert(portrait.get_a(30,32) == 255, "mutated shared reference")
+}

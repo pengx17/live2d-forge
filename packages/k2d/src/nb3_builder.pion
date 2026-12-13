@@ -2491,6 +2491,13 @@ pub fn build_k2d_nb3_inner(
     bi = bi + 1
   }
   let back_full = codec::Image::new(w, h)
+  let nape_resolved = group_of.get("back_hair_core").unwrap_or("").contains("[nape-resolved]")
+  let rear_reference = if nape_resolved {
+    match get_up("neck_chest_skin") {
+      Some(neck) => rear_paint_reference(reference,neck,ex-fx)
+      None => reference
+    }
+  } else { reference }
   if has_back_core {
     codec::alpha_over_in_place(back_full, get_up_or("back_hair_core"))
   }
@@ -2502,7 +2509,7 @@ pub fn build_k2d_nb3_inner(
         Some(src_b) => {
           let clean_b = prune_tiny_hair_islands(src_b, 280)
           if has_back_core {
-            prefer_visible_clump(back_full, clean_b, reference, [], None)
+            prefer_visible_clump(back_full, clean_b, rear_reference, [], None)
             // Composite secondary back-hair clumps BEHIND solid back_hair_core so protruding
             // tips/twintails are preserved without overwriting clean core hair with clump smears.
             let n_bp = w * h
@@ -2829,7 +2836,7 @@ pub fn build_k2d_nb3_inner(
     Some(front) => (drape, front)
     None => (mid_hair, front_emit_img)
   }
-  if !group_of.get("back_hair_core").unwrap_or("").contains("[nape-resolved]") {
+  if !nape_resolved {
     match get_up("neck_chest_skin") {
       Some(neck) => nape_underlap(back_core_src,neck,face_up)
       None => ()

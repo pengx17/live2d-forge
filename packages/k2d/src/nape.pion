@@ -1,4 +1,5 @@
 import "codec"
+import "cv"
 
 // Locate a neck cutout, not the negative space between free curls. Both
 // flanks must stay in contact with opaque skin for a sustained interval.
@@ -94,4 +95,16 @@ pub fn nape_guide(hair : codec::Image, neck : codec::Image, face : codec::Image,
       if y >= root && (opaque_matte || old < 235) { hair.data[p+3] = codec::clamp_u8(coverage.max(old)) }
     }
   }
+}
+
+// The edge of an occluded clump can match the neck outline in the portrait.
+// It is not evidence for replacing the completed hair when the neck moves.
+fn rear_paint_reference(reference : codec::Image, neck : codec::Image, face_width : Int) -> codec::Image {
+  let pad = (face_width/48).max(2)
+  let contact = cv::dilate_ellipse(cv::Mask::from_alpha_gt(neck,15),2*pad+1,2*pad+1)
+  let result = reference.clone()
+  for p in 0..contact.data.length() {
+    if contact.data[p].to_int() > 0 { result.data[p*4+3] = b'\x00' }
+  }
+  result
 }
