@@ -898,17 +898,33 @@ fn nb3_motion_band(
       }
     }
   }
-  if mask.count() == 0 { return (FixedArray::make(0, -1), FixedArray::make(0, 0.0f)) }
-  let near = cv::edt_to_nonzero(mask)
-  // Fade the outer half of the contact band to avoid a hard shadow edge.
-  let radius = (w.min(h) / 128).max(2).to_float()
-  for p in 0..w*h {
-    if near.dist[p] >= radius || part[p] >= 0 { continue }
-    part[p] = part[near.nn_y[p] * w + near.nn_x[p]]
-    let t = (2.0 * (near.dist[p] / radius).to_double() - 1.0).max(0.0)
-    near.dist[p] = (1.0 - t * t * (3.0 - 2.0 * t)).to_float()
+  let fringe = FixedArray::make(w * h, 0.0f)
+  if mask.count() > 0 {
+    let near = cv::edt_to_nonzero(mask)
+    // Fade the outer half of the contact band to avoid a hard shadow edge.
+    let radius = (w.min(h) / 128).max(2).to_float()
+    for p in 0..w*h {
+      if near.dist[p] >= radius || part[p] >= 0 { continue }
+      part[p] = part[near.nn_y[p] * w + near.nn_x[p]]
+      let t = (2.0 * (near.dist[p] / radius).to_double() - 1.0).max(0.0)
+      fringe[p] = (1.0 - t * t * (3.0 - 2.0 * t)).to_float()
+    }
   }
-  (part, near.dist)
+  // Keep eye corrections local. Fringes at a hair crossing belong to the hair.
+  if item.name == "face_complete" {
+    for j in (base + 1)..layers.length() {
+      let l = layers[j]
+      if !l.visible || (!l.name.contains("lash") && !l.name.starts_with("brow")) { continue }
+      let eye = cv::Mask::from_alpha_gt(l.img, 7)
+      let rim = cv::dilate_ellipse(eye, 5, 5)
+      for p in 0..w*h {
+        if part[p] >= 0 || rim.data[p].to_int() == 0 { continue }
+        part[p] = j
+        fringe[p] = 0.5f
+      }
+    }
+  }
+  (part, fringe)
 }
 
 // Split a contact shadow out of opaque backing. Solve source-over for
