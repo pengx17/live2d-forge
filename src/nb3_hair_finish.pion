@@ -41,7 +41,7 @@ fn hair_square(input : codec::Image) -> codec::Image {
 }
 
 fn resolve_hair_finish_mode(cli_mode : String, env_mode : Option[String]) -> Result[String, String] {
-  let mode = if cli_mode.length() > 0 { cli_mode } else { env_mode.unwrap_or("off") }
+  let mode = if cli_mode.length() > 0 { cli_mode } else { env_mode.unwrap_or("generate") }
   if mode != "off" && mode != "generate" && mode != "prepare" && mode != "cache" {
     return Err("hair_finish expects off, generate, prepare or cache")
   }
