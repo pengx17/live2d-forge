@@ -1,0 +1,27 @@
+import "codec"
+import "cv"
+
+test "nape paint supplies both alpha and pigment without replacing a detached curl" {
+  let rear = codec::Image::new(168,168)
+  let guide = rear.clone()
+  let paint = rear.clone()
+  let hidden = cv::Mask::new(168,168)
+  for y in 0..168 {
+    for x in 0..168 {
+      let hole = x >= 64 && x < 104 && y >= 75
+      if !hole && y < 130 { rear.set_rgba(x,y,53,30,65,255) }
+      if y < 130 { guide.set_rgba(x,y,53,30,65,255) }
+      if hole { hidden.set(x,y,true) }
+      if y < 113 { paint.set_rgba(x,y,73,38,64,255) }
+      else { paint.set_rgba(x,y,158,171,173,255) }
+    }
+  }
+  rear.set_rgba(20,146,80,30,40,173)
+  match finish_nape(rear,guide,paint,hidden,0,0) {
+    Err(e) => panic(e)
+    Ok(_) => ()
+  }
+  debug_assert(rear.get_r(80,95) == 73 && rear.get_a(80,95) == 255, "paint skipped a transparent pixel")
+  debug_assert(rear.get_a(80,122) == 255 && rear.get_r(80,122) < 73, "missing backing under a split lock")
+  debug_assert(rear.get_a(80,137) == 0 && rear.get_a(20,146) == 173, "changed the free silhouette")
+}

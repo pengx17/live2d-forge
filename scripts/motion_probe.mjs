@@ -165,6 +165,7 @@ async function motion() {
       if (!metrics.hasPaint(p.L, metrics.matte(p.L))) throw Error('Empty layer: ' + p.L.name);
     }
     const { rigid, result: pins } = anchors(parts);
+    const skin = metrics.matte(neck.L);
     const m = {
       faceH: f,
       rigid,
@@ -174,6 +175,7 @@ async function motion() {
       sweeps: 0,
       guide,
       jaw: metrics.jawSteps(face.L, metrics.matte(face.L)),
+      napeCut: hair.map(p => metrics.napeCut(p.L, metrics.matte(p.L), skin, HX, CHIN_Y, f)).find(Boolean) || null,
       notch: hair.map(p => metrics.squareNotch(p.L, metrics.matte(p.L), f)).find(Boolean) || null,
     };
     const cloth = parts.filter(p => /^(topwear|上衣|accessory_|outerwear_front|cardigan_front)/.test(p.L.name));
@@ -342,8 +344,8 @@ async function motion() {
       k.simulateSteps(count / 60, 60, (_, i) => pointer(i));
       crop('panel', count + 200, HX, k.model.bustCups?.chestCy || CHIN_Y + f);
     }
-    if (m.notch) {
-      const { x, y } = m.notch;
+    if (m.notch || m.napeCut) {
+      const { x, y } = m.notch || m.napeCut;
       const ctx = surface(256, 256);
       for (const { L } of hair) ctx.drawImage(L.img, L.x - x + 128, L.y - y + 128);
       crops.set('rear', { file: 'rear.png', x, y, png: ctx.canvas.toDataURL() });
