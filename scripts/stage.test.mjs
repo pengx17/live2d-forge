@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compareDetails } from './detail_audit.mjs';
+import { checkArmOwnership } from './pose_qa.mjs';
 import { hairSurface } from '../stage/k2d/hair_surface.js';
 import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, inwardTravel, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
@@ -177,6 +178,45 @@ test('the planted shoe stays put while the other swings from its joint', () => {
     if (planted) assert.deepEqual(p, [50, 280]);
     else assert.ok(Math.abs(p[0] - 50) > 1);
   }
+});
+
+test('a raised hand cannot be the shoulder and a long sleeve cannot supply fingertips',async()=>{
+  for(const side of [-1,1]) for(const scale of [1,2]){
+    const pt=(x,y)=>[(100+side*x)*scale,y*scale];
+    const arm={side,sh:pt(10,40),el:pt(40,80),wr:pt(60,45),tip:pt(60,15)};
+    const layer=(name,x,y,w,h)=>({name,limbSide:side,x:pt(side>0?x:x+w,y)[0],y:y*scale,w:w*scale,h:h*scale});
+    const layers=[layer('arm_upper_viewer_test',0,30,46,60),layer('forearm_hand_viewer_test',35,5,35,85),
+      layer('sleeve_outer_viewer_test',0,30,45,95)];
+    const decode=async l=>new Uint8Array(l.w*l.h*4).fill(255);
+    const check=changes=>checkArmOwnership({limbs:{arms:[{...arm,...changes}]},layers},decode);
+    assert.deepEqual(await check({}),[]);
+    assert.match((await check({sh:arm.tip})).join(' '),/shoulder/i);
+    assert.match((await check({tip:pt(26,116)})).join(' '),/tip/i);
+    assert.match((await check({wr:pt(26,75)})).join(' '),/wrist/i);
+    assert.match((await check({wr:[NaN,0]})).join(' '),/invalid/i);
+    assert.deepEqual(await check({wr:undefined}),[]);
+    assert.deepEqual(await check({tip:pt(35,79)}),[]);
+    layers[2].hidden=true;
+    assert.deepEqual(await check({tip:pt(26,116)}),[]);
+    layers[1].limbSide=-side;
+    assert.deepEqual(await check({sh:arm.tip}),[]);
+  }
+});
+
+test('a cuff edge can leave the hand tip outside the sleeve when the entire hand misses its layer', async()=>{
+  const arm={side:1,sh:[50,50],el:[50,150],wr:[50,220],tip:[50,250]};
+  const layers=['arm_upper_R','forearm_hand_R','sleeve_outer_R'].map((name,i)=>
+    ({name,limbSide:1,x:i===1?100:0,y:0,w:100,h:i===2?252:300}));
+  const decode=async(l,b)=>{
+    const data = new Uint8Array(4*b.w*b.h);
+    for (let y=0; y<b.h; y++) for(let x=0; x<b.w; x++)
+      if (y+b.y<l.h && x+b.x>=l.x) data[4*(y*b.w+x)+3]=255;
+    return data;
+  };
+  const check=()=>checkArmOwnership({limbs:{arms:[arm]},layers},decode);
+  assert.match((await check()).join(' '),/wrist/i);
+  arm.wr=[120,220];
+  assert.deepEqual(await check(),[]);
 });
 
 test('QA and release checks reject missing characters before launching Chrome', () => {

@@ -180,6 +180,132 @@ fn mask_rgba(img : codec::Image, m : cv::Mask) -> codec::Image {
   out
 }
 
+// Sleeve paint can extend well beyond the hand. In raised poses the
+// highest point may belong to the fingers rather than the shoulder.
+fn arm_cap(points : Array[(Double,Double)], weights : Array[Double], percentile : Double) -> (Double,Double) {
+  let cut = cv::percentile_f64(weights, percentile)
+  let mut sx = 0.0
+  let mut sy = 0.0
+  let mut count = 0
+  for i in 0..points.length() {
+    if weights[i] >= cut {
+      let (x,y) = points[i]
+      sx = sx + x; sy = sy + y; count = count + 1
+    }
+  }
+  (sx/count.to_double(), sy/count.to_double())
+}
+
+fn arm_end(points : Array[(Double,Double)], ox : Double, oy : Double) -> (Double,Double) {
+  let scores : Array[Double] = []
+  for i in 0..points.length() {
+    let (x,y) = points[i]
+    scores.push((x-ox)*(x-ox) + (y-oy)*(y-oy))
+  }
+  arm_cap(points,scores,92.0)
+}
+
+fn arm_support(mask : cv::Mask, x : Double, y : Double, radius : Int) -> Double {
+  let cx = x.round().to_int()
+  let cy = y.round().to_int()
+  let mut count = 0
+  let mut hit = 0
+  for iy in (cy-radius)..(cy+radius+1) {
+    for ix in (cx-radius)..(cx+radius+1) {
+      if (iy-cy)*(iy-cy)+(ix-cx)*(ix-cx) <= radius*radius {
+        count = count+1
+        if ix>=0 && iy>=0 && ix<mask.width && iy<mask.height && mask.data[iy*mask.width+ix] != b'\x00' {
+          hit = hit+1
+        }
+      }
+    }
+  }
+  hit.to_double()/count.to_double()
+}
+
+// A distal centroid can fall in a gap between fingers. Recenter locally
+// without searching beyond the joint's neighborhood for unrelated artwork.
+fn supported_arm_point(mask : cv::Mask, x : Double, y : Double, radius : Int) -> Option[(Double,Double)] {
+  let mut px = x
+  let mut py = y
+  for step in 0..4 {
+    let cx = round1(px).round().to_int()
+    let cy = round1(py).round().to_int()
+    let painted = fn(ix : Int, iy : Int) -> Bool {
+      ix>=0 && iy>=0 && ix<mask.width && iy<mask.height && mask.data[iy*mask.width+ix] != b'\x00'
+    }
+    if arm_support(mask,px,py,radius) >= 0.5 && painted(cx,cy) { return Some((px,py)) }
+    let mut count = 0
+    let mut sx = 0.0
+    let mut sy = 0.0
+    for iy in (cy-radius)..(cy+radius+1) {
+      for ix in (cx-radius)..(cx+radius+1) {
+        if (iy-cy)*(iy-cy)+(ix-cx)*(ix-cx) <= radius*radius && painted(ix,iy) {
+          count = count+1
+          sx = sx+ix.to_double()
+          sy = sy+iy.to_double()
+        }
+      }
+    }
+    if count == 0 { return None }
+    px = sx/count.to_double()
+    py = sy/count.to_double()
+    if (px-x)*(px-x)+(py-y)*(py-y) > (radius*radius).to_double() { return None }
+  }
+  None
+}
+
+fn segment_arm(upper : cv::Mask, forearm : cv::Mask, side : Int,
+  sh_x : Double, sh_y : Double, el_x : Double, el_y : Double, tip_x : Double, tip_y : Double
+) -> Option[(Double,Double,Double,Double,Double,Double,Double,Double)] {
+  if upper.width != forearm.width || upper.height != forearm.height { return None }
+  let proximal = ((sh_x-el_x)*(sh_x-el_x)+(sh_y-el_y)*(sh_y-el_y)).sqrt()
+  let distal = ((tip_x-el_x)*(tip_x-el_x)+(tip_y-el_y)*(tip_y-el_y)).sqrt()
+  let short = if proximal < distal { proximal } else { distal }
+  let r = (0.06*short).round().to_int()
+  let radius = if r < 2 { 2 } else if r > 64 { 64 } else { r }
+  let supported = arm_support(upper,sh_x,sh_y,radius)
+  let raised = supported < 0.05 && arm_support(forearm,sh_x,sh_y,radius) > 0.75
+  if !raised {
+    let wx = el_x + 0.72*(tip_x-el_x)
+    let wy = el_y + 0.72*(tip_y-el_y)
+    if supported < 0.5 || arm_support(forearm,tip_x,tip_y,radius) >= 0.05 ||
+      arm_support(forearm,wx,wy,radius) >= 0.05 { return None }
+  }
+  let root : Array[(Double,Double)] = []
+  let weights : Array[Double] = []
+  let joint : Array[(Double,Double)] = []
+  let hand : Array[(Double,Double)] = []
+  for i in 0..upper.data.length() {
+    let u = upper.data[i] != b'\x00'
+    let f = forearm.data[i] != b'\x00'
+    if u || f {
+      let x = (i%upper.width).to_double()
+      let y = (i/upper.width).to_double()
+      if u && f { joint.push((x,y)) }
+      else if f { hand.push((x,y)) }
+      else { root.push((x,y)); weights.push(-side.to_double()*x - 0.5*y) }
+    }
+  }
+  if root.length()<80 || joint.length()<80 || hand.length()<80 { return None }
+  let (sx,sy) = if raised { arm_cap(root,weights,86.0) } else { (sh_x,sh_y) }
+  let (ex,ey) = if raised { arm_end(joint,sx,sy) } else { (el_x,el_y) }
+  let (dx,dy) = arm_end(hand,ex,ey)
+  let (tx,ty) = match supported_arm_point(forearm,dx,dy,radius) {
+    Some(p) => p
+    None => return None
+  }
+  let a = ((ex-sx)*(ex-sx)+(ey-sy)*(ey-sy)).sqrt()
+  let b = ((tx-ex)*(tx-ex)+(ty-ey)*(ty-ey)).sqrt()
+  if a<1.0 || b<0.4*a || b>2.5*a { return None }
+  if arm_support(upper,sx,sy,radius)<0.5 { return None }
+  let (wx,wy) = match supported_arm_point(forearm,ex+0.72*(tx-ex),ey+0.72*(ty-ey),radius) {
+    Some(p) => p
+    None => return None
+  }
+  Some((sx,sy,ex,ey,wx,wy,tx,ty))
+}
+
 pub fn build_arm_joint_spec(
   m : cv::Mask,
   side_sign : Int,
@@ -189,6 +315,21 @@ pub fn build_arm_joint_spec(
   tw_union_m : cv::Mask,
   arm_behind_m : cv::Mask,
   torso_dil : cv::Mask,
+) -> Option[json::Json] {
+  fit_arm_joint_spec(m, side_sign, hx, r0, layer_nm, tw_union_m, arm_behind_m, torso_dil, None, None)
+}
+
+fn fit_arm_joint_spec(
+  m : cv::Mask,
+  side_sign : Int,
+  hx : Double,
+  r0 : Double,
+  layer_nm : String,
+  tw_union_m : cv::Mask,
+  arm_behind_m : cv::Mask,
+  torso_dil : cv::Mask,
+  upper : Option[cv::Mask],
+  forearm : Option[cv::Mask],
 ) -> Option[json::Json] {
   let w = m.width
   let h = m.height
@@ -230,8 +371,8 @@ pub fn build_arm_joint_spec(
       i = i + 1
     }
   }
-  let sh_x = if tcnt > 0 { tsx / tcnt.to_double() } else { xs_a[0] }
-  let sh_y = if tcnt > 0 { tsy / tcnt.to_double() } else { ys_a[0] }
+  let mut sh_x = if tcnt > 0 { tsx / tcnt.to_double() } else { xs_a[0] }
+  let mut sh_y = if tcnt > 0 { tsy / tcnt.to_double() } else { ys_a[0] }
 
   let d_sh : Array[Double] = Array::make(n, 0.0)
   i = 0
@@ -265,11 +406,36 @@ pub fn build_arm_joint_spec(
     }
     i = i + 1
   }
-  let tip_x = if tip_cnt > 0 { tip_sx / tip_cnt.to_double() } else { sh_x }
-  let tip_y = if tip_cnt > 0 { tip_sy / tip_cnt.to_double() } else { sh_y + r_max }
-  let el_x = if el_cnt >= 8 { el_sx / el_cnt.to_double() } else { 0.52 * sh_x + 0.48 * tip_x }
-  let el_y = if el_cnt >= 8 { el_sy / el_cnt.to_double() } else { 0.52 * sh_y + 0.48 * tip_y }
+  let mut tip_x = if tip_cnt > 0 { tip_sx / tip_cnt.to_double() } else { sh_x }
+  let mut tip_y = if tip_cnt > 0 { tip_sy / tip_cnt.to_double() } else { sh_y + r_max }
+  let mut el_x = if el_cnt >= 8 { el_sx / el_cnt.to_double() } else { 0.52 * sh_x + 0.48 * tip_x }
+  let mut el_y = if el_cnt >= 8 { el_sy / el_cnt.to_double() } else { 0.52 * sh_y + 0.48 * tip_y }
 
+  let mut wr_x = el_x + 0.72 * (tip_x - el_x)
+  let mut wr_y = el_y + 0.72 * (tip_y - el_y)
+  match (upper,forearm) {
+    (Some(u),Some(f)) => {
+      match segment_arm(u,f,side_sign,sh_x,sh_y,el_x,el_y,tip_x,tip_y) {
+        Some((sx,sy,ex,ey,wx,wy,tx,ty)) => {
+          sh_x = sx; sh_y = sy; el_x = ex; el_y = ey; tip_x = tx; tip_y = ty
+          wr_x = wx; wr_y = wy
+          tip_cnt = 0; tip_touch = 0
+          let radius = 0.12 * ((tx-ex)*(tx-ex)+(ty-ey)*(ty-ey)).sqrt()
+          for q in 0..n {
+            let ux = xs_a[q] - tx
+            let uy = ys_a[q] - ty
+            let idx = ys_a[q].to_int()*w+xs_a[q].to_int()
+            if ux*ux+uy*uy <= radius*radius && f.data[idx] != b'\x00' {
+              tip_cnt = tip_cnt+1
+              if torso_dil.data[idx] != b'\x00' { tip_touch = tip_touch+1 }
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
   let l1 = { let v = ((el_x - sh_x) * (el_x - sh_x) + (el_y - sh_y) * (el_y - sh_y)).sqrt(); if v > 1.0 { v } else { 1.0 } }
   let l2 = { let v = ((tip_x - el_x) * (tip_x - el_x) + (tip_y - el_y) * (tip_y - el_y)).sqrt(); if v > 1.0 { v } else { 1.0 } }
   let s_f = side_sign.to_double()
@@ -334,8 +500,6 @@ pub fn build_arm_joint_spec(
     k = k + 1
   }
 
-  let wr_x = el_x + 0.72 * (tip_x - el_x)
-  let wr_y = el_y + 0.72 * (tip_y - el_y)
   let ch_dx = tip_x - sh_x
   let ch_dy = tip_y - sh_y
   let ch_l = { let v = (ch_dx * ch_dx + ch_dy * ch_dy).sqrt(); if v > 1.0 { v } else { 1.0 } }

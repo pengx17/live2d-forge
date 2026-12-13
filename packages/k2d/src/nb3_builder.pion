@@ -2756,6 +2756,9 @@ pub fn build_k2d_nb3_inner(
   let arm_side_of : Map[String, Int] = Map::new()
   let coupled_sleeve_side : Map[String, Int] = Map::new()
   let arm_acc_side : Map[String, Int] = Map::new()
+  let ambiguous : Map[Int,Bool] = Map::new()
+  let upper_arms : Map[Int,cv::Mask] = Map::new()
+  let forearms : Map[Int,cv::Mask] = Map::new()
   let arm_union_r = cv::Mask::new(w, h)
   let arm_union_l = cv::Mask::new(w, h)
   let arm_behind_r = cv::Mask::new(w, h)
@@ -2789,6 +2792,13 @@ pub fn build_k2d_nb3_inner(
       match raw_layers.get(nm) {
         Some(im) => {
           let m = cv::Mask::from_alpha_gt(im, 20)
+          if nl.starts_with("forearm_hand_") || nl.starts_with("arm_upper_") {
+            let segments = if nl.starts_with("forearm_hand_") { forearms } else { upper_arms }
+            match segments.get(side_sgn) {
+              Some(_) => ambiguous.set(side_sgn,true)
+              None => segments.set(side_sgn,cv::Mask::from_alpha_gt(im,127))
+            }
+          }
           let behind = last_tw_idx >= 0 && oi < last_tw_idx
           for q in 0..n_px {
             if m.data[q] != b'\x00' {
@@ -2880,13 +2890,17 @@ pub fn build_k2d_nb3_inner(
   let mut arm_r_rigged = false
   let mut arm_l_rigged = false
   if arm_r_cnt > 0 && long_arm_r {
-    match build_arm_joint_spec(arm_union_r, -1, hx, r0, "腕R", tw_union_m, arm_behind_r, torso_dil) {
+    let distal = if ambiguous.get(-1).unwrap_or(false) { None } else { forearms.get(-1) }
+    match fit_arm_joint_spec(arm_union_r, -1, hx, r0, "腕R", tw_union_m, arm_behind_r, torso_dil,
+      upper_arms.get(-1), distal) {
       Some(sp) => { limbs_arms.push(sp); arm_r_rigged = true }
       None => ()
     }
   }
   if arm_l_cnt > 0 && long_arm_l {
-    match build_arm_joint_spec(arm_union_l, 1, hx, r0, "腕L", tw_union_m, arm_behind_l, torso_dil) {
+    let distal = if ambiguous.get(1).unwrap_or(false) { None } else { forearms.get(1) }
+    match fit_arm_joint_spec(arm_union_l, 1, hx, r0, "腕L", tw_union_m, arm_behind_l, torso_dil,
+      upper_arms.get(1), distal) {
       Some(sp) => { limbs_arms.push(sp); arm_l_rigged = true }
       None => ()
     }
