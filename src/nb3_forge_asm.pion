@@ -970,21 +970,10 @@ fn nb3_optical_anchor_stack(
       cv::erode_ellipse(raw_sem, 7, 7)
     }
     let vis_er = if is_fine_detail { vis_hard } else { cv::erode_ellipse(vis_hard, 3, 3) }
-    let use_smooth_occ = !is_fine_detail
-    let occ_dist : Option[cv::EdtResult] = if use_smooth_occ && occ_m.count() > 0 {
-      // dilate_ellipse takes kernel diameter; guard ~6-7 px radius so foreground AA fringes and cast shadows stay off backing layers.
-      let pad_d = if is_face_skin { 15 } else { 15 }
-      Some(cv::edt_to_nonzero(cv::dilate_ellipse(occ_m, pad_d, pad_d)))
-    } else {
-      None
-    }
-    let ramp_span = if is_face_skin { 14.0 } else { 18.0 }
     let md_hi = if is_acc_or_hw || is_iris || it.name.contains("sclera") {
       74.0
-    } else if is_eye_part {
+    } else if is_face_skin || is_eye_part {
       56.0
-    } else if is_face_skin {
-      34.0
     } else {
       38.0
     }
@@ -1007,24 +996,13 @@ fn nb3_optical_anchor_stack(
             (orig.data[sp + 1].to_int().to_double() - gh).abs() +
             (orig.data[sp + 2].to_int().to_double() - bh).abs()) / 3.0
           let mat_ok = nb3_clamp_d((md_hi - md) / md_span, 0.0, 1.0)
-          let v_lock = if use_smooth_occ {
-            let occ_ramp = match occ_dist {
-              Some(ed) => {
-                let t = nb3_clamp_d(ed.dist[p_idx].to_double() / ramp_span, 0.0, 1.0)
-                t * t * (3.0 - 2.0 * t)
-              }
-              None => 1.0
-            }
-            mat_ok * occ_ramp
+          let deep = allow_deep_uncond && occ_deep.data[p_idx] == b'\x00' && own_sem_er.data[p_idx] != b'\x00'
+          let v_lock = if deep {
+            if is_face_skin || is_acc_or_hw || is_iris || it.name.contains("sclera") { 1.0 } else { mat_ok }
+          } else if vis_er.data[p_idx] != b'\x00' {
+            mat_ok
           } else {
-            let deep = allow_deep_uncond && occ_deep.data[p_idx] == b'\x00' && own_sem_er.data[p_idx] != b'\x00'
-            if deep {
-              if is_acc_or_hw || is_iris || it.name.contains("sclera") { 1.0 } else { mat_ok }
-            } else if vis_er.data[p_idx] != b'\x00' {
-              mat_ok
-            } else {
-              0.0
-            }
+            0.0
           }
           lock_f[p_idx] = v_lock.to_float()
         }
@@ -1050,7 +1028,7 @@ fn nb3_optical_anchor_stack(
           let gh = nb3_clamp_d(arr.data[sp + 1].to_int().to_double() + bg_ds[dp].to_double(), 0.0, 255.0)
           let bh = nb3_clamp_d(arr.data[sp + 2].to_int().to_double() + bb_ds[dp].to_double(), 0.0, 255.0)
           let ak = a_u8.to_double() / 255.0
-          // Guard against transparent cutout holes or soft edges in orig leaking [0,0,0] RGB via w_vis_blur.
+          // Guard against transparent cutout holes in orig leaking [0,0,0] RGB via w_vis_blur.
           let orig_ok = nb3_clamp_d((orig.data[sp + 3].to_int().to_double() - 200.0) / 55.0, 0.0, 1.0)
           let wv = w_vis_blur[p_idx].to_double() * orig_ok * nb3_clamp_d((ak - 0.45) * 2.0, 0.0, 1.0) * nb3_clamp_d(1.0 - ab[p_idx].to_double() * 4.0, 0.0, 1.0)
           res.data[sp] = codec::clamp_u8((rh * (1.0 - wv) + orig.data[sp].to_int().to_double() * wv).round().to_int())
@@ -1340,7 +1318,6 @@ fn nb3_separate_prop(
   layers : Array[Nb3LayerItem],
   back : cv::Mask,
   grip : cv::Mask,
-  attachments : Array[Nb3Attachment],
 ) -> (Nb3LayerItem, Nb3LayerItem) {
   let w = orig.width
   let h = orig.height
@@ -1349,12 +1326,6 @@ fn nb3_separate_prop(
   let rear = cv::dilate_ellipse(back, 13, 13)
   let front = cv::dilate_ellipse(grip, 17, 17)
   let inner = cv::erode_ellipse(back, 21, 21)
-  for part in attachments {
-    for p in part.pixels {
-      rear.set(p % w, p / w, false)
-      front.set(p % w, p / w, false)
-    }
-  }
   let nearest = cv::edt_to_nonzero(inner)
   for p in 0..(w * h) {
     let k = p * 4
@@ -1394,7 +1365,6 @@ fn nb3_restore_visible_pixels(
     }
   }
   let owner = FixedArray::make(n, -1)
-  let top_any = FixedArray::make(n, -1)
   let covered = cv::Mask::new(w, h)
   // Only adjust the exposed paint. Hidden surfaces must stay clean when parts separate.
   let mut i = layers.length() - 1
@@ -1402,9 +1372,8 @@ fn nb3_restore_visible_pixels(
     if layers[i].visible {
       let im = layers[i].img
       for p in 0..n {
-        let a = im.data[p * 4 + 3].to_int()
-        if top_any[p] < 0 && a > 8 { top_any[p] = i }
-        if owner[p] < 0 && a >= 128 {
+        let k = p * 4
+        if owner[p] < 0 && im.data[k + 3].to_int() >= 128 {
           owner[p] = i
           covered.data[p] = b'\xff'
         }
@@ -1413,27 +1382,6 @@ fn nb3_restore_visible_pixels(
     i = i - 1
   }
   if covered.count() == 0 { return None }
-  // Smooth Euclidean guard around layer-to-layer overlap boundaries so foreground AA rims and painted cast shadows never etch onto backing layers.
-  let seam_m = cv::Mask::new(w, h)
-  for y in 0..h {
-    let row = y * w
-    for x in 0..w {
-      let p = row + x
-      let ta = top_any[p]
-      if ta < 0 { continue }
-      if owner[p] >= 0 && ta > owner[p] {
-        seam_m.data[p] = b'\xff'
-        continue
-      }
-      if (x > 0 && owner[p - 1] >= 0 && owner[p - 1] < ta) ||
-      (x + 1 < w && owner[p + 1] >= 0 && owner[p + 1] < ta) ||
-      (y > 0 && owner[p - w] >= 0 && owner[p - w] < ta) ||
-      (y + 1 < h && owner[p + w] >= 0 && owner[p + w] < ta) {
-        seam_m.data[p] = b'\xff'
-      }
-    }
-  }
-  let seam_edt = cv::edt_to_nonzero(seam_m)
   let nearest = cv::edt_to_nonzero(covered)
   let support = codec::Image::new(w, h)
   let mut count = 0
@@ -1457,38 +1405,12 @@ fn nb3_restore_visible_pixels(
         count = count + 1
       }
     } else if a >= 224 && b >= 224 && owner[p] >= 0 {
-      let ow = top_any[p]
-      let mut w_clear = 1.0
-      if ow > owner[p] {
-        if sems[ow] != "face" && sems[ow] != "front_hair" { continue }
-        if layers[ow].img.data[k + 3].to_int() < 32 { continue }
-      } else {
-        let sq = seam_edt.nn_y[p] * w + seam_edt.nn_x[p]
-        if seam_m.data[sq] != b'\x00' && top_any[sq] > ow {
-          let local = match regions.get(sems[ow]) {
-            Some(region) => region.data[p].to_int() > 0 && agrees_with_source(layers[ow].img, orig, p)
-            None => false
-          }
-          let dist = seam_edt.dist[p].to_double()
-          let t = if (sems[ow] == "face" || sems[ow] == "front_hair") && sems[top_any[sq]] == sems[ow] {
-            nb3_clamp_d(dist / 2.0, 0.0, 1.0)
-          } else if local && sems[ow] != "topwear" {
-            nb3_clamp_d((dist - 2.0) / 5.0, 0.0, 1.0)
-          } else {
-            nb3_clamp_d((dist - 12.0) / 14.0, 0.0, 1.0)
-          }
-          w_clear = t * t * (3.0 - 2.0 * t)
-        }
-      }
-      if w_clear <= 0.0 { continue }
-      let im = layers[ow].img
-      let sem = sems[ow]
+      let im = layers[owner[p]].img
+      let sem = sems[owner[p]]
       if !evidence(sem, p) { continue }
       for c in 0..3 {
         let d = orig.data[k + c].to_int() - comp.data[k + c].to_int()
-        let corrected = if sem == "face" || sem == "front_hair" { d * 255 / im.data[k + 3].to_int() } else { d }
-        let clamped = corrected.max(-64).min(64)
-        let delta = (clamped.to_double() * w_clear).round().to_int()
+        let delta = if d > 64 { 64 } else if d < -64 { -64 } else { d }
         im.data[k + c] = codec::clamp_u8(im.data[k + c].to_int() + delta)
       }
     }
@@ -1942,8 +1864,7 @@ fn nb3_assemble_pipeline(
   }
   let amodal_masks = nb3_load_or_compute_amodal_masks(world, out_root, seg_masks, depth_u8, orig)
 
-  trim_overpaint(units, orig, seg_masks)
-  let (ordered, dag_logs, reachable) = nb3_solve_stratum_dag(wrap_limb_layers(units, orig), seg_masks, depth_u8)
+  let (ordered, dag_logs, reachable) = nb3_solve_stratum_dag(units, seg_masks, depth_u8)
   let sorted_units : Array[Nb3Unit] = []
   io_println(world, "=== AUTO-SOLVED Z-ORDER (back -> front) ===")
   let mut ui = 0
@@ -1953,18 +1874,7 @@ fn nb3_assemble_pipeline(
     ui = ui + 1
   }
 
-  let held = nb3_held_masks(seg_masks)
-  let zones : Map[String, cv::Mask] = Map::new()
-  for key in seg_masks.keys() {
-    let mask = match seg_masks.get(key) { Some(m) => m; None => continue }
-    match held {
-      Some((back, grip)) => if key == "headwear" || key == "accessories" {
-        zones.set(key, mask.sub_mask(back).sub_mask(grip))
-      } else { zones.set(key, mask) }
-      None => zones.set(key, mask)
-    }
-  }
-  let attachments = attached_details(ordered, zones, orig)
+  let attachments = attached_details(ordered, seg_masks, orig)
   for a in attachments {
     io_println(world, "[attachment] " + a.owner + " carries " + a.pixels.length().to_string() + " pixels from " + a.region)
   }
@@ -1974,8 +1884,8 @@ fn nb3_assemble_pipeline(
   let base = nb3_ensure_neck_chin_plug(anchored0, flat_sems, orig)
   let painted : Array[Nb3LayerItem] = []
   let sems : Array[String] = []
-  let prop = match held {
-    Some((back, grip)) => Some(nb3_separate_prop(orig, base, back, grip, attachments))
+  let prop = match nb3_held_masks(seg_masks) {
+    Some((back, grip)) => Some(nb3_separate_prop(orig, base, back, grip))
     None => None
   }
   let add_prop = fn(it : Nb3LayerItem, z : Int) -> Unit {
