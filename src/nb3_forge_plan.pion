@@ -565,6 +565,9 @@ fn nb3_save_layers(
   status_s : String,
   layers : Array[Bytes],
 ) -> Result[Array[String], String] {
+  if job.tag.starts_with("retry_") && layers.length() != 1 {
+    return Err("expected exactly one replacement layer")
+  }
   let saved : Array[String] = []
   let saved_j : Array[json::Json] = []
   for i in 0..layers.length() {
@@ -637,7 +640,8 @@ fn nb3_submit_one_job(
   let resp_p = j.out_dir + "/" + j.tag + "_resp.json"
   let mut attempt = 0
   let mut last_err = ""
-  while attempt < 5 {
+  let limit = if j.tag.starts_with("retry_") { 1 } else { 5 }
+  while attempt < limit {
     let http_code = nb3_curl_http_code(host::curl(world, [
       "-sS", "--http1.1", "--max-time", "90",
       "-w", "\n%{http_code}",
@@ -671,7 +675,7 @@ fn nb3_submit_one_job(
             return Ok((false, iid))
           } else {
             last_err = "[" + j.tag + "] submit failed status=" + st + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 })
-            if attempt < 4 {
+            if attempt + 1 < limit {
               io_println(world, "[" + j.tag + "] submit status=" + st + ", retrying (" + (attempt + 2).to_string() + "/5)...")
               sleep_ms(world, 3000)
             } else {
@@ -687,7 +691,7 @@ fn nb3_submit_one_job(
     } else {
       let detail = if http_code.starts_with("curl ") { http_code } else { "HTTP " + http_code + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 }) }
       last_err = "[" + j.tag + "] submit " + detail
-      if attempt < 4 && nb3_is_transient_http(http_code) {
+      if attempt + 1 < limit && nb3_is_transient_http(http_code) {
         io_println(world, last_err + ", retrying (" + (attempt + 2).to_string() + "/5)...")
         sleep_ms(world, 2000)
       } else {
@@ -2362,6 +2366,7 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   let wave2 : Array[json::Json] = []
   let wave3 : Array[json::Json] = []
   let reviews : Array[Array[json::Json]] = [[], [], []]
+  let retry = env_get(world, "NB3_RETRY_INSTANCE").unwrap_or("fresh")
   if only_ids.length() == 0 {
     match split_plan_coverage(plan) { Err(e) => return Err(e); Ok(_) => () }
   }
@@ -2382,8 +2387,15 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
           let out_probe = if single { sp_dir + "/" + tid + ".png" } else { sp_dir + "/" + tid + "_layer_00.png" }
           let wv = t.get_i64("wave").unwrap_or(if t.get_str("depends_on").unwrap_or("").length() > 0 { 2L } else { 1L }).to_int()
           if split_task(tid) { reviews[wv.max(1).min(3)-1].push(t) }
-          if only_ids.length() == 0 && (fs_exists(world, out_probe) ||
-            (tid == "closed_eyes" && fs_exists(world, host::parent(out_root) + "/overrides/closed_eyes.png"))) {
+          let mut cached = only_ids.length() == 0 && (fs_exists(world, out_probe) ||
+            (tid == "closed_eyes" && fs_exists(world, host::parent(out_root) + "/overrides/closed_eyes.png")))
+          if retry == "1" && split_task(tid) {
+            // A missing first slot must not cause regeneration of its intact siblings.
+            for i in 0..t.get_array("layer_specs").unwrap_or([]).length() {
+              if fs_exists(world, split_slot(out_root, tid, i)) { cached = true; break }
+            }
+          }
+          if cached {
             io_println(world, "[split] " + tid + " already exists, skipping.")
           } else {
             if wv >= 3 { wave3.push(t) }
@@ -2397,35 +2409,41 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
     _ => return Err("plan.json missing tasks array")
   }
 
-  let run_wave = fn(wtasks : Array[json::Json]) -> Result[Unit, String] {
-    if wtasks.length() == 0 { return Ok(()) }
-    let jobs : Array[Nb3ApiJob] = []
-    let mut wi = 0
-    while wi < wtasks.length() {
-      jobs.push(nb3_build_split_job(world, wtasks[wi], sp_dir, inp_dir, orig, clay, seg))
-      wi = wi + 1
-    }
-    nb3_run_api_jobs(world, jobs)
+  let build = fn(t : json::Json) -> Nb3ApiJob {
+    nb3_build_split_job(world, t, sp_dir, inp_dir, orig, clay, seg)
   }
+  let submit = fn(jobs : Array[Nb3ApiJob]) -> Result[Unit, String] { nb3_run_api_jobs(world, jobs) }
   let waves = [wave1, wave2, wave3]
   for i in 0..3 {
-    match run_wave(waves[i]) { Err(e) => return Err(e); Ok(_) => () }
-    for t in reviews[i] {
-      if t.get_str("id") == Some("topwear_sleeves") {
-        match nb3_split_outerwear(world, sp_dir, t.get_array("layer_sems").unwrap_or([])) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-      }
-    }
-    // Cached tasks are absent from jobs but must pass the same inspection.
-    if reviews[i].length() > 0 {
-      let dir = out_root + "/audit/split_wave_" + (i+1).to_string()
-      match split_report(world, out_root, stem, reviews[i], orig, dir, provider, "medium", "") {
-        Err(e) => return Err(e)
-        Ok(_) => ()
-      }
+    match split_wave(world, out_root, stem, orig, provider, i, waves[i], reviews[i], retry, build, submit) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
     }
   }
   Ok(())
+}
+
+fn split_wave(
+  world : World, out_root : String, stem : String, orig : codec::Image, provider : String, wave : Int,
+  fresh : Array[json::Json], review : Array[json::Json], retry : String,
+  build : (json::Json) -> Nb3ApiJob, submit : (Array[Nb3ApiJob]) -> Result[Unit, String],
+) -> Result[Unit, String] {
+  if fresh.length() > 0 {
+    let jobs : Array[Nb3ApiJob] = []
+    for task in fresh { jobs.push(build(task)) }
+    match submit(jobs) { Err(e) => return Err(e); Ok(_) => () }
+  }
+  if review.length() == 0 { return Ok(()) }
+  for t in fresh {
+    if t.get_str("id") == Some("topwear_sleeves") {
+      match nb3_split_outerwear(world, out_root + "/split_layers", t.get_array("layer_sems").unwrap_or([])) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  // Cache reads do not authorize new generation. Opt in explicitly to repair a cached split.
+  let eligible = if retry == "1" { review } else if retry == "fresh" { fresh } else { [] }
+  let dir = out_root + "/audit/split_wave_" + (wave+1).to_string()
+  admit_wave(world, out_root, stem, review, orig, dir, provider, eligible, build, submit)
 }
