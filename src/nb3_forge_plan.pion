@@ -525,31 +525,27 @@ fn nb3_extract_interaction_images(raw : String) -> Result[(String, String, Array
   Ok((id_s, status_s, imgs))
 }
 
-fn nb3_save_extracted_images(
+fn nb3_save_layers(
   world : World,
   job : Nb3ApiJob,
   http_code : String,
   status_s : String,
-  imgs : Array[String],
+  layers : Array[Bytes],
 ) -> Result[Array[String], String] {
   let saved : Array[String] = []
   let saved_j : Array[json::Json] = []
-  let mut i = 0
-  while i < imgs.length() {
-    match base64::decode(imgs[i]) {
-      Ok(raw_png) => {
-        let lp = if job.single_output && imgs.length() == 1 {
-          job.out_dir + "/" + job.tag + ".png"
-        } else {
-          job.out_dir + "/" + job.tag + "_layer_" + nb3_pad2(i) + ".png"
-        }
-        let _ = fs_write_bytes(world, lp, raw_png)
-        saved.push(lp)
-        saved_j.push(json::Json::str(lp))
-      }
-      Err(_) => ()
+  for i in 0..layers.length() {
+    let lp = if job.single_output && layers.length() == 1 {
+      job.out_dir + "/" + job.tag + ".png"
+    } else {
+      job.out_dir + "/" + job.tag + "_layer_" + nb3_pad2(i) + ".png"
     }
-    i = i + 1
+    match fs_write_bytes(world, lp, layers[i]) {
+      Ok(_) => ()
+      Err(e) => return Err("write " + lp + ": " + e)
+    }
+    saved.push(lp)
+    saved_j.push(json::Json::str(lp))
   }
   let meta = json::Json::obj([
     ("tag", json::Json::str(job.tag)),
@@ -559,11 +555,11 @@ fn nb3_save_extracted_images(
     ("status", json::Json::str(status_s)),
     ("layers", json::Json::arr(saved_j)),
   ])
-  let _ = fs_write(world, job.out_dir + "/" + job.tag + "_meta.json", json::stringify_pretty(meta, 2).unwrap_or("{}") + "\n")
-  io_println(world, "[" + job.tag + "] http=" + http_code + " imgs=" + saved.length().to_string() + " status=" + status_s)
-  if saved.length() == 0 {
-    return Err("[" + job.tag + "] returned 0 images (http=" + http_code + " status=" + status_s + ")")
+  match fs_write(world, job.out_dir + "/" + job.tag + "_meta.json", json::stringify_pretty(meta, 2).unwrap_or("{}") + "\n") {
+    Ok(_) => ()
+    Err(e) => return Err("write " + job.tag + " metadata: " + e)
   }
+  io_println(world, "[" + job.tag + "] http=" + http_code + " imgs=" + saved.length().to_string() + " status=" + status_s)
   Ok(saved)
 }
 
@@ -627,7 +623,11 @@ fn nb3_submit_one_job(
         Ok((iid, st, imgs)) => {
           if st == "completed" {
             let _ = fs_remove(world, rp)
-            match nb3_save_extracted_images(world, j, http_code, st, imgs) {
+            let layers = match nb3_decode_layers(imgs) {
+              Ok(v) => v
+              Err(e) => return Err("[" + j.tag + "] " + e)
+            }
+            match nb3_save_layers(world, j, http_code, st, layers) {
               Ok(_) => return Ok((true, ""))
               Err(e) => return Err(e)
             }
@@ -684,7 +684,6 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
     let pending_jobs : Array[Nb3ApiJob] = []
     let pending_ids : Array[String] = []
     let pending_done : Array[Bool] = []
-    let pending_retries : Array[Int] = []
     let poll_errors : Array[Int] = []
 
     // Submit batch via background=true so every POST returns immediately and runs concurrently server-side.
@@ -698,7 +697,6 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
         pending_jobs.push(j)
         pending_ids.push(existing_id)
         pending_done.push(false)
-        pending_retries.push(0)
         k = k + 1
         continue
       }
@@ -708,7 +706,6 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
             pending_jobs.push(j)
             pending_ids.push(iid)
             pending_done.push(false)
-            pending_retries.push(0)
           }
         }
         Err(e) => return Err(e)
@@ -734,70 +731,32 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
           let iid = pending_ids[pi]
           let pend_p = j.out_dir + "/" + j.tag + "_pending.txt"
           let resp_p = j.out_dir + "/" + j.tag + "_resp.json"
-          let http_code = nb3_curl_http_code(host::curl(world, [
-            "-sS", "--http1.1", "--compressed", "--max-time", "180",
-            "-w", "\n%{http_code}",
-            NB3_ENDPOINT + "/" + iid,
-            "-H", "x-goog-api-key: " + api_key,
-            "-H", "Api-Revision: " + NB3_API_REVISION,
-            "-o", resp_p,
-          ]))
-          let raw = fs_read(world, resp_p).unwrap_or("")
-          let _ = fs_remove(world, resp_p)
-          if http_code == "200" {
-            poll_errors[pi] = 0
-            match nb3_extract_interaction_images(raw) {
-              Ok((_, st, imgs)) => {
-                if st == "completed" {
-                  match nb3_save_extracted_images(world, j, http_code, st, imgs) {
-                    Ok(_) => { let _ = fs_remove(world, pend_p); pending_done[pi] = true; rem = rem - 1 }
-                    Err(e) => {
-                      let _ = fs_remove(world, pend_p)
-                      if pending_retries[pi] < 2 {
-                        pending_retries[pi] = pending_retries[pi] + 1
-                        io_println(world, "[" + j.tag + "] empty/bad completion (" + e + "), resubmitting (" + pending_retries[pi].to_string() + "/2)...")
-                        sleep_ms(world, 3000)
-                        match nb3_submit_one_job(world, j, model, api_key) {
-                          Ok((done_now, new_iid)) => {
-                            if done_now { pending_done[pi] = true; rem = rem - 1 } else { pending_ids[pi] = new_iid }
-                          }
-                          Err(se) => return Err(se)
-                        }
-                      } else {
-                        return Err(e)
-                      }
-                    }
-                  }
-                } else if st == "failed" || st == "cancelled" {
-                  let _ = fs_remove(world, pend_p)
-                  if pending_retries[pi] < 2 {
-                    pending_retries[pi] = pending_retries[pi] + 1
-                    io_println(world, "[" + j.tag + "] interaction " + st + ", resubmitting (" + pending_retries[pi].to_string() + "/2)...")
-                    sleep_ms(world, 3000)
-                    match nb3_submit_one_job(world, j, model, api_key) {
-                      Ok((done_now, new_iid)) => {
-                        if done_now { pending_done[pi] = true; rem = rem - 1 } else { pending_ids[pi] = new_iid }
-                      }
-                      Err(se) => return Err(se)
-                    }
-                  } else {
-                    return Err("[" + j.tag + "] interaction " + st + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 }))
-                  }
-                }
-              }
-              Err(e) => {
-                io_println(world, "[" + j.tag + "] poll parse transient (" + e + "), retrying...")
+          let get = fn(url : String) -> (String, String) {
+            let code = nb3_curl_http_code(host::curl(world, [
+              "-sS", "--http1.1", "--compressed", "--max-time", "180",
+              "-w", "\n%{http_code}", url,
+              "-H", "x-goog-api-key: " + api_key,
+              "-H", "Api-Revision: " + NB3_API_REVISION,
+              "-o", resp_p,
+            ]))
+            let raw = fs_read(world, resp_p).unwrap_or("")
+            let _ = fs_remove(world, resp_p)
+            (code, raw)
+          }
+          match nb3_poll_pending(iid, poll_iter == 1, get) {
+            Nb3Poll::Ready(layers) => {
+              match nb3_save_layers(world, j, "200", "completed", layers) {
+                Ok(_) => { let _ = fs_remove(world, pend_p); pending_done[pi] = true; rem = rem - 1 }
+                Err(e) => return Err(e)
               }
             }
-          } else if http_code.starts_with("curl ") {
-            if !nb3_is_transient_http(http_code) || poll_errors[pi] >= 2 {
-              return Err("[" + j.tag + "] poll " + http_code + " Pending job retained for resume.")
+            Nb3Poll::Waiting => poll_errors[pi] = 0
+            Nb3Poll::Retry(e) => {
+              if poll_errors[pi] >= 2 { return Err("[" + j.tag + "] poll " + e + " Pending job retained for resume.") }
+              poll_errors[pi] = poll_errors[pi] + 1
+              io_println(world, "[" + j.tag + "] poll " + e + ", retrying...")
             }
-            poll_errors[pi] = poll_errors[pi] + 1
-            io_println(world, "[" + j.tag + "] poll " + http_code + ", retrying...")
-          } else if !nb3_is_transient_http(http_code) {
-            let _ = fs_remove(world, pend_p)
-            return Err("[" + j.tag + "] poll HTTP " + http_code + ": " + raw.slice(0, if raw.length() < 240 { raw.length() } else { 240 }))
+            Nb3Poll::Failed(e) => return Err("[" + j.tag + "] " + e + ". Pending job retained for resume.")
           }
         }
       }
