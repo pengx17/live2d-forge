@@ -8,6 +8,54 @@ import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.0.50';
 
 export const LIMB_FIXED_DT = 1 / 240;
 
+export const isLegLayer = L => /^leg_(support|lifted|near|far|left|right)$/.test(L.name);
+
+// A floor-length crop alone is ambiguous. Require a single narrow projection
+// between two separate folds and a painted boundary across its attachment.
+function groundContact(L, bottom) {
+  const { w, h } = L;
+  if (!L.img || h < w || Math.abs(L.y + h - bottom) > h * 0.01 || w < 48) return null;
+  const c = document.createElement('canvas');
+  const depth = Math.ceil(w * 0.30);
+  c.width = w; c.height = depth;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(L.img, 0, depth - h);
+  const pixels = ctx.getImageData(0, 0, w, depth).data;
+  const runs = y => {
+    const row = [];
+    for (let x = 0; x < w;) {
+      if (pixels[(y * w + x) * 4 + 3] < 180) { x++; continue; }
+      const start = x++;
+      while (x < w && pixels[(y * w + x) * 4 + 3] >= 180) x++;
+      if (x - start >= w * 0.02) row.push([start, x]);
+    }
+    return row;
+  };
+  const tip = runs(depth - Math.ceil(w * 0.03));
+  if (tip.length !== 1) return null;
+  const [a, b] = tip[0], center = (a + b) / 2;
+  if (b - a > w * 0.18 || Math.abs(center - w / 2) > w * 0.28) return null;
+  for (let y = depth - Math.ceil(w * 0.08); y >= depth - w * 0.16; y--) {
+    const row = runs(y);
+    if (row.length !== 3) continue;
+    const [left, right] = row[1];
+    if (left > a || right < b || right - left > 0.23 * w) continue;
+    let edges = 0;
+    const step = Math.ceil(w * 0.01);
+    for (let x = a; x < b; x++) {
+      for (let j = y; j > y - w * 0.10; j--) {
+        const i = (j * w + x) * 4, k = i - step * w * 4;
+        if (pixels[k + 3] < 180 || pixels[i + 3] < 180) break;
+        const contrast = Math.abs(pixels[i] - pixels[k]) + Math.abs(pixels[i + 1] - pixels[k + 1])
+          + Math.abs(pixels[i + 2] - pixels[k + 2]);
+        if (contrast > 3 * 36) { edges++; break; }
+      }
+    }
+    if (edges >= 0.7 * (b - a)) return L.x + center;
+  }
+  return null;
+}
+
 export function legTransform(layer, planted, torso, legs) {
   const root = [0, 0];
   const y0 = layer.y + layer.h * 0.04;
@@ -194,7 +242,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   const topwearSeamMeta = {};
   for (let i = 0; i < layers.length; i++) {
     const L = layers[i];
-    if (L.hidden || L.path !== '上半身' || typeof L.limbSide === 'number' || L.name === '首') continue;
+    if (L.hidden || L.path !== '上半身' || typeof L.limbSide === 'number' || L.name === '首' || isLegLayer(L)) continue;
     const belowWaist = (L.y + L.h) - waistY;
     const hasLongTail = belowWaist > 0.36 * tailSpanRef;
     const placketSides = [];
@@ -218,6 +266,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     }
   }
 
+  let tipPhi = 0, tipVelocity = 0, strain = 0;
   const legs = {
     theta: 0, omega: 0, prevOmega: 0,
     hemTheta: 0, hemOmega: 0,
@@ -419,6 +468,12 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     const wHem = isJelly ? 7.2 : 6.4, zHem = isJelly ? 0.50 : 0.70;
     lg.hemOmega += (wHem * wHem * (tgtHem - lg.hemTheta) - 2 * zHem * wHem * lg.hemOmega) * h;
     lg.hemTheta += lg.hemOmega * h;
+
+    // The hem follows the middle under the same impulse, with no extra drive.
+    const frequency = 8;
+    tipVelocity += (frequency ** 2 * (body.hemPhi - tipPhi) - 1.6 * frequency * tipVelocity) * h;
+    tipPhi += tipVelocity * h;
+    strain = 0.05 * Math.tanh(12 * (body.hemPhi - tipPhi));
 
     lg.spread = kOn * (
       0.005 * breathPhase +
@@ -674,35 +729,62 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   }
 
   // Smooth C2 lower-garment / skirt / leg deformer (fixes the x=HX centerline discontinuity & adds 2-stage hem wave).
-  function evalLowerOffset(x, y, outDelta) {
+  function evalLowerOffset(x, y, outDelta, root, span, cloth) {
     const lg = legs;
-    const span = Math.max(1, BODY_BOTTOM - waistY);
-    const sY = clamp((y - waistY) / span, 0, 1);
+    const sY = clamp((y - root) / span, 0, 1);
     const wHip = smoother(clamp((sY - 0.04) / 0.34, 0, 1));
     if (wHip <= 1e-4) {
       outDelta[0] = 0; outDelta[1] = 0;
       return;
     }
-    const wHem = smoother(clamp((sY - 0.22) / 0.62, 0, 1));
-    const ang = lg.theta * wHip + lg.hemTheta * wHem;
+    const wHem = cloth ? smoother(clamp((sY - 0.32) / 0.58, 0, 1)) : smoother(clamp((sY - 0.22) / 0.62, 0, 1));
+    // The second pendulum already includes the hip drive. Fade out the
+    // direct contribution as its delayed response takes over.
+    const hip = cloth ? lg.theta * (1 - 0.75 * wHem) : lg.theta;
+    const ang = hip * wHip + lg.hemTheta * wHem;
     const c = Math.cos(ang), s = Math.sin(ang);
     const dx = x - HX;
-    const dy = y - waistY;
+    const dy = y - root;
     const flare = 1 + lg.spread * (0.45 * wHip + 0.55 * wHem);
     const rx = HX + (dx * c + dy * s) * flare;
     const sideSmooth = Math.tanh(dx / Math.max(40 * S, 0.72 * R0));
     const hemLift = Math.abs(lg.hemTheta) * span * 0.024 * wHem * sideSmooth * sideSmooth;
-    const ry = waistY + (-dx * s + dy * c) + lg.weightY * sideSmooth * wHip * 0.36 - hemLift;
+    const ry = root + (-dx * s + dy * c) + lg.weightY * sideSmooth * wHip * 0.36 - hemLift;
     outDelta[0] = rx - x;
     outDelta[1] = ry - y;
   }
 
   const tmpLow = [0, 0];
-  function lowerLimbDeform(x, y, out) {
-    dressHemT(x, y, out);
-    evalLowerOffset(x, y, tmpLow);
-    out[0] += tmpLow[0];
+  const contacts = new Map();
+  if (!layers.some(isLegLayer)) {
+    for (const L of layers) {
+      if (L.hidden || !(L.dressHem || L.path === '下装')) continue;
+      const contact = groundContact(L, BODY_BOTTOM);
+      if (contact !== null) contacts.set(L, contact);
+    }
+  }
+  function lowerLimbDeform(x, y, out, L) {
+    const root = Math.max(waistY, L.y);
+    const span = Math.max(1, L.y + L.h - root);
+    const t = clamp((y - root) / span, 0, 1);
+    const distal = smoother(clamp((t - 0.42) / 0.52, 0, 1));
+    const bend = body.hemPhi - tipPhi;
+    const phi = 0.72 * (body.hemPhi - bend * distal);
+    dressHemT(x, y, out, root, span, phi);
+    evalLowerOffset(x, y, tmpLow, root, span, true);
+    // Differential drag opens the folds. The trailing side yields more.
+    const u = clamp((x - L.x) / L.w - 0.5, -0.5, 0.5);
+    const open = Math.abs(strain) - u * strain * 0.7;
+    out[0] += tmpLow[0] + L.w * u * open * distal;
     out[1] += tmpLow[1];
+    const contact = contacts.get(L);
+    if (contact !== undefined) {
+      const lock = sstep(0.60, 0.94, t) * (1 - sstep(0.09, 0.36, Math.abs(x - contact) / L.w));
+      const limit = L.w * 0.08;
+      const travel = lerp(out[0] - x, limit * Math.tanh((out[0] - x) / limit), sstep(0.3, 0.6, t));
+      out[0] = x + (1 - lock) * travel;
+      out[1] = lerp(out[1], y, lock);
+    }
     if (byName.leg_support && byName.leg_lifted) {
       const jointY = byName.leg_support.y;
       const weight = sstep(waistY, jointY, y);
@@ -719,7 +801,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     if (!meta) return;
 
     if (meta.hasLongTail && y > waistY) {
-      evalLowerOffset(x, y, tmpLow);
+      evalLowerOffset(x, y, tmpLow, waistY, Math.max(1, BODY_BOTTOM - waistY), false);
       const sTail = smoother(clamp((y - waistY) / Math.max(80 * S, 0.45 * tailSpanRef), 0, 1));
       out[0] += tmpLow[0] * 0.55 * sTail;
       out[1] += tmpLow[1] * 0.40 * sTail;
@@ -777,6 +859,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       ws.phi1 = ws.w1 = ws.prevW1 = ws.phi2 = ws.w2 = ws.liftY = ws.liftVy = 0;
     }
     legs.theta = legs.omega = legs.prevOmega = legs.hemTheta = legs.hemOmega = 0;
+    tipPhi = tipVelocity = strain = 0;
     legs.spread = legs.weightY = legs.weightVy = 0;
     legs.c = 1; legs.s = 0;
   }

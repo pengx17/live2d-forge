@@ -180,6 +180,116 @@ test('the planted shoe stays put while the other swings from its joint', () => {
   }
 });
 
+function clothRig(layers) {
+  const head = rig();
+  const byName = Object.fromEntries(layers.map(l => [l.name, l]));
+  const limbs = createLimbPhysics({ waistY: 400 }, layers, byName, head, { body: 1 });
+  const delta = (layer, x, y) => {
+    const p = [], q = [];
+    limbs.lowerLimbDeform(x, y, p, layer);
+    head.bodyT(x, y, q);
+    return p[0] - q[0];
+  };
+  return { head, limbs, delta };
+}
+
+test('local cloth length gives a short panel the full second bend and keeps the attachment still', () => {
+  const short = { name: 'panel', path: '下装', x: 60, y: 390, w: 200, h: 110 };
+  const long = { ...short, name: 'back', h: 250 };
+  const low = { ...short, name: 'flounce', y: 450, h: 100 };
+  const { limbs, delta } = clothRig([short, long, low]);
+  limbs.legs.hemTheta = 0.02;
+  for (const l of [short, long, low]) {
+    const root = Math.max(l.y, limbs.waistY), length = l.y + l.h - root;
+    assert.equal(delta(l, 160, root), 0);
+    assert.ok(Math.abs(delta(l, 160, root + length) / length - Math.sin(0.02)) < 1e-6);
+    assert.ok(Math.abs(delta(l, 160, root + 0.35 * length)) < 0.1);
+  }
+});
+
+test('a cloth reversal opens the edges differently and the tip trails the middle', () => {
+  const l = { name: 'panel', path: '下装', x: 60, y: 400, w: 200, h: 200 };
+  const { head, limbs, delta } = clothRig([l]);
+  const widths = [], mid = [], tip = [], asymmetry = [];
+  for (let i = 0; i < 360; i++) {
+    head.body.hemPhi = 0.2 * Math.sin(Math.PI * i / 60);
+    limbs.step(1 / 60, i * 1000 / 60, { F: { yaw: 0, bodyX: 0, roll: 0, mouthOpen: 0 }, idle: false, dragAccX: 0 });
+    if (i < 240) continue;
+    assert.equal(delta(l, 60, 400), 0);
+    widths.push(delta(l, 260, 600) - delta(l, 60, 600));
+    mid.push(delta(l, 160, 500));
+    tip.push(delta(l, 160, 600));
+    asymmetry.push((delta(l, 260, 600) + delta(l, 60, 600)) / 2 - tip.at(-1));
+  }
+  const peak = x => x.indexOf(Math.max(...x));
+  assert.ok(Math.max(...widths) - Math.min(...widths) > 3);
+  assert.ok(Math.min(...asymmetry) < -0.5 && Math.max(...asymmetry) > 0.5);
+  assert.ok(peak(tip) - peak(mid) >= 3);
+  limbs.reset();
+  head.body.hemPhi = 0;
+  assert.equal(delta(l, 60, 600), 0);
+});
+
+test('leg layers tagged as topwear never pick up coat tails', () => {
+  const layers = ['leg_far', 'leg_near', 'coat'].map(name =>
+    ({ name, path: '上半身', x: 80, y: 395, w: 140, h: 245, bustTarget: true }));
+  const { limbs } = clothRig(layers);
+  limbs.legs.theta = 0.02;
+  for (const l of layers) {
+    const p = [160, 635];
+    limbs.applyTopwearSeamFollow(l.name, ...p, p);
+    if (l.name === 'coat') assert.ok(p[0] > 161);
+    else assert.deepEqual(p, [160, 635]);
+  }
+});
+
+test('only a distinct sole protruding between folds at ground level holds a continuous panel', t => {
+  const l = { name: 'panel', path: '下装', x: 60, y: 400, w: 200, h: 240, img: {} };
+  const data = new Uint8Array(l.w * l.h * 4);
+  mockLayerAlpha(t, data.subarray(-4 * l.w * Math.ceil(0.30 * l.w)));
+  for (let y = 0; y < l.h; y++) for (let x = 0; x < l.w; x++) {
+    const toe = Math.abs(x - 100) < 14;
+    const fold = Math.abs(x - 100) > 20;
+    if (y < 210 || toe || (fold && y < 224)) {
+      data.fill(toe && y >= 208 ? 70 : 180, 4 * (l.w * y + x), 4 * (l.w * y + x) + 3);
+      data[4 * (l.w * y + x) + 3] = 255;
+    }
+  }
+  const check = (layer, grounded) => {
+    const { head, limbs, delta } = clothRig([layer]);
+    limbs.legs.hemTheta = 0.02;
+    const y = layer.y + layer.h - 5;
+    assert.ok(grounded ? Math.abs(delta(layer, 160, y)) < 0.5 : delta(layer, 160, y) > 3);
+    assert.ok(delta(layer, 90, y - 20) > 2);
+    if (!grounded) return;
+    const area = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    for (const sign of [-1, 1]) {
+      head.body.hemPhi = sign * 0.55;
+      limbs.legs.theta = sign * 0.042;
+      limbs.legs.hemTheta = sign * 0.055;
+      let prev;
+      for (let j = 0; j <= 24; j++) {
+        const row = [];
+        for (let i = 0; i <= 20; i++) {
+          const p = [];
+          limbs.lowerLimbDeform(layer.x + 10 * i, layer.y + 10 * j, p, layer);
+          row.push(p);
+          if (!i || !j) continue;
+          assert.ok(area(prev[i - 1], prev[i], row[i - 1]) > 0);
+          assert.ok(area(row[i], row[i - 1], prev[i]) > 0);
+        }
+        prev = row;
+      }
+    }
+  };
+  check(l, true);
+  check({ ...l, y: 370 }, false);
+  for (let i = 0; i < data.length; i += 4) data.fill(180, i, i + 3);
+  check(l, false);
+  data.fill(255);
+  check(l, false);
+});
+
 test('a raised hand cannot be the shoulder and a long sleeve cannot supply fingertips',async()=>{
   for(const side of [-1,1]) for(const scale of [1,2]){
     const pt=(x,y)=>[(100+side*x)*scale,y*scale];

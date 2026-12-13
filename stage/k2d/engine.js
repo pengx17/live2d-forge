@@ -2,7 +2,7 @@ import { ornamentVolume, mountOrnament } from './ornament_volume.js';
 import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.52';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.52';
-import { createLimbPhysics, legTransform } from './limb_physics_k2d.js?v=10.0.50';
+import { createLimbPhysics, isLegLayer, legTransform } from './limb_physics_k2d.js?v=10.0.50';
 import { createActingDirector } from './acting_director.js?v=10.0.22';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
@@ -1167,8 +1167,10 @@ export async function createK2DEngine(canvas, opts = {}) {
   function classify(L) {
     const n = L.name, path = L.path;
     if (path === 'held' && held) return { cell: 64, maxDiv: 8, deform: held };
-    if (path === '下装' && (n === 'leg_support' || n === 'leg_lifted')) {
-      return { cell: 10, maxDiv: 52, deform: legTransform(L, n === 'leg_support', bodyT, limbs.legs) };
+    if (isLegLayer(L)) {
+      const planted = n === 'leg_support' || (n !== 'leg_lifted' && Math.abs(L.y + L.h - BODY_BOTTOM) < L.h * 0.02);
+      const deform = planted || n === 'leg_lifted' ? legTransform(L, planted, bodyT, limbs.legs) : bodyT;
+      return { cell: 10, maxDiv: 52, deform };
     }
     if (PHYS_BY_LAYER[n]) return physPart(L, PHYS_BY_LAYER[n], makeFrame, pinFrame, pinGroup);
     if ((model.eyeAttach || []).includes(n)) return eyeFollowPart(FACE);
@@ -1216,7 +1218,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       };
     }
     if (L.dressHem || path === '下装' || n === '下装') {
-      return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: lowerLimbDeform };
+      return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: (x, y, out) => lowerLimbDeform(x, y, out, L) };
     }
     if ((path === '上半身/腕' || typeof L.limbSide === 'number') && limbs.bySide[L.limbSide]) {
       const arm = limbs.bySide[L.limbSide];
