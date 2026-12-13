@@ -295,6 +295,22 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 
 Live2D Forge is an independent open-source project and is not affiliated with or endorsed by Live2D Inc. (no proprietary Cubism SDK components are included).
 
+### Stage materials and print styles
+
+Clean (`?style=off`) uses the new optics by default. Open `?optics=classic` to compare the previous lighting on the same character. The other choices are Gold Leaf (`?style=gold`), Comic (`?style=comic`) and Holo Foil (`?style=holo`). The lantern and camera change the lighting while marks follow each deformed sprite. Retired style links fall back to Clean.
+
+The stage approximates these effects in real time. It uses the original layer colors for local relief where normal maps are unavailable. The following works informed the shading and art direction.
+
+- [Epic · Digital Humans](https://dev.epicgames.com/documentation/en-us/unreal-engine/digital-humans?application_version=4.27) for cornea, iris and skin.
+- [Scheuermann · Ruby](https://shaderwrangler.com/publications/hairsketch/) for dual hair highlights.
+- [Google · Filament](https://github.com/google/filament/blob/main/docs/Filament.md.html) for velvet and anisotropic silk.
+- [Rubjo · gemrenderer](https://rubjo.github.io/gemrenderer/) for gem dispersion.
+- [Ritschel · SSDO](https://diglib.eg.org/bitstream/handle/10.2312/8227/ritschel.pdf?sequence=1#page=65) for directional occlusion and color bounce.
+- [Sony Pictures Imageworks](https://www.imageworks.com/our-craft/feature-animation/movies/spider-man-spider-verse) for comic dots and hatching.
+- [Cleveland Museum of Art](https://www.clevelandart.org/art/1969.127) for mineral colors and gold leaf.
+- [JAANUS · Seigaiha](https://www.aisf.or.jp/~jaanus/deta/s/seigaiha.htm) for overlapping waves.
+- [Belcour & Barla](https://belcour.github.io/blog/research/publication/2017/05/01/brdf-thin-film.html) for thin films.
+
 ### Showcase Character & Artwork Notice
 
 The public showcase (`live2d-forge.pages.dev` and default `/stage/` tabs) displays **2 characters**:

@@ -570,6 +570,18 @@
     #cinema-bar button.cm-switch { padding: 0 9px; font-size: 12.5px; }
     :root:lang(en) #cinema-bar .cm-ctl { gap: 4px; }
     :root:lang(en) #cinema-bar button.cm-pick, :root:lang(en) #cinema-bar button.cm-switch { padding: 0 7px; letter-spacing: 0; }
+    @media (max-width: 480px) {
+      #cinema-bar .cm-ctl { gap: 4px; padding: 0 5px; }
+      #cinema-bar button.cm-pick, #cinema-bar button.cm-switch,
+      :root:lang(en) #cinema-bar button.cm-pick, :root:lang(en) #cinema-bar button.cm-switch {
+        padding: 0 clamp(3px, 1.1vw, 5px); gap: 3px; letter-spacing: 0; font-size: clamp(10px, 3vw, 12px);
+      }
+    }
+    @media (max-width: 375px) {
+      :root:lang(en) #cinema-bar button.cm-pick, :root:lang(en) #cinema-bar button.cm-switch {
+        padding: 0 clamp(1px, 5vw - 15.3px, 3px);
+      }
+    }
     /* Leave her face clear: the sheet scrolls rather than climbing over her. */
     #more-drawer, #live-drawer { width: 100%; max-height: calc(100dvh - 380px - var(--safe-t)); overflow-y: auto; -webkit-overflow-scrolling: touch; }
     .more-row { grid-template-columns: 52px minmax(0, 1fr); padding: 10px 12px; gap: 0 10px; }

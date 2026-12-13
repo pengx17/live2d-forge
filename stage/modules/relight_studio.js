@@ -13,6 +13,25 @@ const HAS_TRIPO_MAP = new Set(['oc_celeste']);
 const HAIR_SHADERS = new Set(['classic', 'matte', 'silk', 'band']);
 const HAIR_DEFAULTS = new Map([['oc_celeste', 'matte']]);
 
+export const STYLES = [
+  { id: 'off', zh: '清透', en: 'Clean', sw: '#d9d4cc' },
+  { id: 'gold', zh: '岩彩金箔', en: 'Gold Leaf', sw: '#ddb842' },
+  { id: 'comic', zh: '网点漫画', en: 'Comic', sw: '#ea4464' },
+  { id: 'holo', zh: '全息镭射', en: 'Holo Foil', sw: '#80dfcf' },
+];
+
+export function resolveStyle(requested) {
+  const id = String(requested).toLowerCase();
+  return STYLES.some(st => st.id === id) ? id : 'off';
+}
+
+export function stageLook(query) {
+  return {
+    style: resolveStyle(query.get('style')),
+    optics: query.get('optics') === 'classic' ? 'classic' : 'studio',
+  };
+}
+
 export function resolveHairShader(charId, requested) {
   if (HAIR_SHADERS.has(requested)) return requested;
   return HAIR_DEFAULTS.get(charId) ?? 'classic';
@@ -153,27 +172,6 @@ export function mountRelightStudio(opts) {
     return Number.isFinite(v) ? Math.max(0, Math.min(2, v)) : defVal;
   };
   const matfxDefault = initQs.get('matfx') === '0' ? false : true;
-  const STYLES = [
-    { id: 'off',  zh: '清透',   en: 'Clean', sw: '#d9d4cc' },
-    { id: 'oil',  zh: '油画',   en: 'Oil',   sw: '#d49a5a' },
-    { id: 'cel',  zh: '赛璐璐', en: 'Cel',   sw: '#7caef0' },
-    { id: 'wash', zh: '水彩',   en: 'Wash',  sw: '#a79bd8' },
-  ];
-  const STYLE_IDS = new Set(STYLES.map((s) => s.id));
-  const parseInitStyle = () => {
-    const req = (initQs.get('style') || '').toLowerCase();
-    if (STYLE_IDS.has(req)) return req;
-    if (initQs.has('styleOil') && Number(initQs.get('styleOil')) > 0.01) return 'oil';
-    return 'off';
-  };
-  let activeStyle = parseInitStyle();
-  const parseStyleOil = () => {
-    if (initQs.has('styleOil')) {
-      const v = Number(initQs.get('styleOil'));
-      return Number.isFinite(v) ? Math.max(0, Math.min(1.5, v)) : 0;
-    }
-    return activeStyle === 'oil' ? 1.0 : 0.0;
-  };
   const requestedHairShader = initQs.get('hairShader');
   const studio = initQs.get('materials') !== 'classic';
   const matfxState = {
@@ -187,9 +185,7 @@ export function mountRelightStudio(opts) {
     impasto: parseFxNum('matfxImpasto', 1),
     bloom: parseFxNum('matfxBloom', 1),
     particles: initQs.has('particles') ? parseFxNum('particles', 1) : (matfxDefault ? 1 : 0),
-    styleOil: parseStyleOil(),
-    styleCel: activeStyle === 'cel' ? 1.0 : 0.0,
-    styleWash: activeStyle === 'wash' ? 1.0 : 0.0,
+    ...stageLook(initQs),
   };
   let lanternOn = false;
   let ptrX = 0.5, ptrY = 0.45;
@@ -519,7 +515,7 @@ export function mountRelightStudio(opts) {
     for (const st of STYLES) {
       addBtn(styleRow, {
         kind: 'pick', label: getLang() === 'en' ? st.en : st.zh, swatch: st.sw, data: { style: st.id },
-        on: lit && st.id === activeStyle, off: !lit,
+        on: lit && st.id === matfxState.style, off: !lit,
         title: t('切换实时 WebGPU 着色风格，光线与场景不变', 'Switch real-time WebGPU shader style, keeping light and scene'),
         onClick: () => selectStyle(st.id),
       });
@@ -548,19 +544,8 @@ export function mountRelightStudio(opts) {
   }
 
   function selectStyle(mode) {
-    if (typeof mode === 'number') {
-      activeStyle = mode > 0.01 ? 'oil' : 'off';
-      matfxState.styleOil = Math.max(0, Math.min(1.5, mode));
-      matfxState.styleCel = 0.0;
-      matfxState.styleWash = 0.0;
-    } else {
-      const next = STYLE_IDS.has(mode) ? mode : 'off';
-      activeStyle = next;
-      matfxState.styleOil = next === 'oil' ? 1.0 : 0.0;
-      matfxState.styleCel = next === 'cel' ? 1.0 : 0.0;
-      matfxState.styleWash = next === 'wash' ? 1.0 : 0.0;
-    }
-    if (activeStyle !== 'off' && mood === 'off') {
+    matfxState.style = resolveStyle(mode);
+    if (matfxState.style !== 'off' && mood === 'off') {
       setMood('golden');
       return;
     }
@@ -694,17 +679,16 @@ export function mountRelightStudio(opts) {
         if (typeof val.enabled === 'boolean') matfxState.enabled = val.enabled;
         if (HAIR_SHADERS.has(val.hairShader)) matfxState.hairShader = val.hairShader;
         if (typeof val.studio === 'boolean') Object.assign(matfxState, studioMaterials(currentCharId, val.studio));
-        for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles', 'styleOil', 'styleCel', 'styleWash']) {
+        for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles']) {
           if (typeof val[k] === 'number' || typeof val[k] === 'boolean') {
             matfxState[k] = Number(val[k]);
           }
         }
-        activeStyle = matfxState.styleOil > 0.01 ? 'oil' : (matfxState.styleCel > 0.01 ? 'cel' : (matfxState.styleWash > 0.01 ? 'wash' : 'off'));
         renderBar();
       }
     },
     setStyle: (mode) => selectStyle(mode),
-    getStyle: () => activeStyle,
+    getStyle: () => matfxState.style,
     getMatFx: () => Object.assign({}, matfxState),
     resetParticles: () => {
       const p = getPlayer();

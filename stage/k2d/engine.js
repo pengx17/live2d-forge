@@ -1,5 +1,5 @@
 import { ornamentVolume, mountOrnament } from './ornament_volume.js';
-import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.52';
+import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.2.0';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.52';
 import { createLimbPhysics, legTransform } from './limb_physics_k2d.js?v=10.0.50';
@@ -1992,7 +1992,9 @@ export async function createK2DEngine(canvas, opts = {}) {
       flowTex: flowRec?.tex, flowMap: flowRec?.map, layerAspect: L.w / Math.max(1, L.h),
     };
     const isBareArm = /^forearm_hand_/.test(L.name || '');
-    gbufDraws.push({ d, rect, options, isHeadLayer, isBareArm });
+    const isHand = /^hand_(wrist_palm|fingers)$/.test(L.name);
+    const mixedSkin = /^(腕2?[LR]|下装|上衣2?)$/.test(L.name);
+    gbufDraws.push({ d, rect, options, isHeadLayer, isBareArm, isHand, mixedSkin });
   }
 
   function deformPart(p, o) {
@@ -2221,16 +2223,21 @@ export async function createK2DEngine(canvas, opts = {}) {
       }
     }
 
-    if (useRelight && gpu.beginGbufPass()) {
+    const fx = relightConfig?.matfx;
+    const medium = resolveMedium(fx);
+    if (useRelight && gpu.beginGbufPass(medium)) {
       const hYaw = clamp(pose.sinY || 0, -0.5, 0.5) * 0.72;
       const hPitch = clamp(pose.sinP || 0, -0.45, 0.45) * 0.65;
       const hRoll = clamp(pose.neckSr || 0, -0.4, 0.4) * 0.65;
       const headRot = [hYaw, hPitch, hRoll];
       const bodyRot = [hYaw * 0.18, hPitch * 0.12, hRoll * 0.15];
-      for (const { d, rect, options, isHeadLayer, isBareArm } of gbufDraws) {
+      const useOptics = medium !== MEDIUM.CLASSIC;
+      for (const { d, rect, options, isHeadLayer, isBareArm, isHand, mixedSkin } of gbufDraws) {
         if (d.frameAlpha <= 0.004) continue;
         const p = d.p;
-        if (isBareArm) options.matType = relightConfig.matfx?.skinShader && relightConfig.matfx.enabled ? 4 : 0;
+        if (isBareArm) options.matType = useOptics || (fx?.skinShader && fx.enabled) ? 4 : 0;
+        if (isHand) options.matType = useOptics ? 4 : 0;
+        if (mixedSkin) options.matType = useOptics ? 5 : 0;
         options.sel1 = p.lashFree && tune.lash > 0 ? NONE : p.sel1;
         gpu.drawGbufMesh(p.mesh, p.tex, rect, isHeadLayer ? headRot : bodyRot, options);
       }
