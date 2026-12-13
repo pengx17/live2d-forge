@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compareDetails } from './detail_audit.mjs';
-import { checkArmOwnership } from './pose_qa.mjs';
+import { checkArmOwnership, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { hairSurface } from '../stage/k2d/hair_surface.js';
 import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, inwardTravel, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
@@ -616,4 +616,68 @@ test('rest detail audit separates transparent holes, new silhouettes and normal 
   assert.equal(regions[1].extra, 20 * 20);
   assert.equal(regions[1].missing, 0);
   assert.throws(() => compareDetails(w + 1, h, src, dst), /dimensions/);
+});
+
+test('arm trim needs distinct backing even if the duplicate is recompressed',()=>{
+  const w=64,h=40;
+  const trim=new Uint8Array(w*h*4), liner=new Uint8Array(trim.length);
+  for (let y=0;y<h;y++) for(let x=0;x<w;x++) {
+    const i=4*(y*w+x), ink=x<22 ? 120 : 180;
+    liner.set([160,160,160,255],i);
+    if (y>=6 && y<34 && x>=8 && x<36) trim.set([ink,ink,ink,255],i);
+  }
+  const check=under=>copiedTrim(trim,under,w,h);
+  assert.deepEqual(check(liner),[]);
+  assert.deepEqual(check(new Uint8Array(trim.length)),[]);
+  const copy=liner.slice();
+  for(let i=0;i<trim.length;i+=4) if(trim[i+3]) copy.fill(trim[i]+5,i,i+3);
+  assert.deepEqual(check(copy).map(p=>p.bbox),[[8,6,35,33]]);
+  for(let i=0;i<trim.length;i+=4) if(trim[i+3]) trim.fill(160,i,i+3);
+  assert.deepEqual(check(liner),[]);
+});
+
+test('trim evidence includes only matched texels of rejected components, never the entire box',()=>{
+  const w=20, h=16;
+  const trim=new Uint8Array(4*w*h), liner=new Uint8Array(trim.length);
+  const expected=[];
+  for (let y=0;y<h;y++) for (let x=0;x<w;x++) {
+    const p=y*w+x;
+    const ink=x%2 ? 55 : 200;
+    const edge=x===0 || x===w-1 || y===0 || y===h-1;
+    if (!edge && (x<5 || x>13 || y<4 || y>10)) continue;
+    trim.set([ink,ink,ink,255],4*p);
+    liner.set([ink,ink,ink,255],4*p);
+    if (edge && x===4) liner[4*p+3]=0;
+    else if (edge && x===5) liner[4*p]=0;
+    else if (edge) expected.push(p);
+    else {
+      trim.fill(100,4*p,4*p+3);
+      liner.fill(100,4*p,4*p+3);
+    }
+  }
+  const marks = copiedTrim(trim, liner, w, h, true);
+  assert.equal(marks.length, 1);
+  const [{trimLocalIndices, ...summary}] = marks;
+  assert.deepEqual([summary], copiedTrim(trim, liner, w, h));
+  assert.deepEqual(trimLocalIndices, expected);
+});
+
+test('trim checks select a visible carrier below the ornament and sample both in trim coordinates', () => {
+  const sleeve = {name:'sleeve_outer_left', x:5, y:0, w:50, h:100, limbSide:-1};
+  const trim = {name:'accessory_1', x:9, y:11, w:8, h:6, limbSide:-1};
+  const layers = [sleeve, {...sleeve, limbSide:1}, {...sleeve, hidden:true},
+    {...sleeve, opacity:0}, {...sleeve, x:17}, trim, {...sleeve}];
+  const art = new Uint8Array(8*6*4);
+  for (let p = 0; p < 48; p++) art.set([p%2 ? 200 : 55, 90, 40, 255], 4*p);
+  const sampled = [];
+  const hits = checkSleeveTrim({layers}, (l, box) => {
+    assert.equal(box, trim);
+    sampled.push(l);
+    return art;
+  }, copiedTrim);
+  assert.equal(sampled.length, 2);
+  assert.equal(sampled[0], trim);
+  assert.equal(sampled[1], sleeve);
+  assert.deepEqual(hits, [{trim:trim.name, sleeve:sleeve.name, trimBox:[9,11,8,6],
+    marks:[{bbox:[0,0,7,5], matched:48, count:48}]}]);
 });
