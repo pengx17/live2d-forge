@@ -2,10 +2,10 @@
 
 General-purpose, single-binary **single-image-to-Live2D** compiler CLI (`live2d-forge`) and pure-WebGPU browser player: turn any static anime/illustration portrait into a layered 2K `.psd`, a compact single-file `.k2d` character bundle (~1.2–2.0 MB), and a 60 fps real-time browser avatar with true-3D skull projection, brushstroke hair-flow physics, dual-flap mouth morphs, dynamic jawline ink, eye gaze, lip-sync, and webcam face tracking.
 
-All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD assembly, `.k2d` rigging & direct mouth morph synthesis, 32-gate pixel integrity verifier, and VLM visual critic) compiles to a single native binary in **[Pion](https://github.com/AFK-surf/pion)** with zero local Python, zero Java/PSD2Live, and zero native C dependencies.
+All local tooling (PNG/JPEG/WebP/PSD codecs, computer vision, dual-backend PSD assembly, `.k2d` rigging & direct mouth morph synthesis, 33-gate pixel integrity verifier, and VLM visual critic) compiles to a single native binary in **[Pion](https://github.com/AFK-surf/pion)** with zero local Python, zero Java/PSD2Live, and zero native C dependencies.
 
 - **Interactive Workflow Explainer (Celeste Flagship)**: https://live2d-forge.pages.dev
-- **Live WebGPU Stage (Celeste + Official Reverse: 1999 Beryl)**: https://live2d-forge.pages.dev/stage/
+- **Live WebGPU Stage (Celeste Flagship)**: https://live2d-forge.pages.dev/stage/
 
 ## Pipeline Workflow
 
@@ -17,15 +17,15 @@ flowchart TD
     VLM1 -- "Pass" --> DEC{"2. decompose — Choose Backend"}
 
     DEC -- "--backend seethrough (Free GPU)" --> ST["See-through Layers + Optional Guides -> Pure-Pion 2K PSD"]
-    DEC -- "--backend nb3 (GPU-free API)" --> NB["NanoBanana 3 Perception + Single-Hop Multi-Scale <=6-Layer Split -> PSD"]
+    DEC -- "--backend nb3 (GPU-free API)" --> NB["NanoBanana 3 Perception + Multi-Scale <=6-Layer Split + Auto Blink -> PSD"]
 
     ST --> PSD["Layered 2K PSD"]
     NB --> PSD
 
-    PSD --> BUILD["3. build — Auto-detect Backend · Hair Flow · Rigging -> .k2d"]
+    PSD --> BUILD["3. build — Auto-detect Backend · Hair Flow · Optional --vlm-rig -> .k2d"]
     BUILD --> K2D["Single-file avatar.k2d"]
 
-    PSD --> VER{"4. verify — 32-Gate Integrity + VLM Visual Critic"}
+    PSD --> VER{"4. verify — 33-Gate Integrity + VLM Visual Critic"}
     K2D --> VER
 
     VER -- "Fail (Pinpoint Defect)" --> DEC
@@ -93,7 +93,7 @@ QA runs headless. The preview server serves [the stage](http://127.0.0.1:8798/st
 
 | Backend | Flag | Hardware / Cost | Output | Best For |
 |---|---|---|---|---|
-| **NanoBanana 3** | `--backend nb3` | No GPU required · `GEMINI_API_KEY` | 35–60 layers (5 perception maps + single-hop multi-scale `<=6`-layer split + auto Z-order DAG) | Running anywhere without a 24 GB GPU; fine separated eyes, hair locks, and accessories |
+| **NanoBanana 3** | `--backend nb3` | No GPU required · `GEMINI_API_KEY` | 35–60 layers (6 perception maps + single-hop multi-scale `<=6`-layer split + 6-slot open-coat plackets + auto 1K blink guide + compressed SSE download + auto Z-order DAG) | Running anywhere without a 24 GB GPU; fine separated eyes, hair locks, coat panels, and accessories |
 | **See-through** | `--backend seethrough` | Free Colab T4 / local 24 GB GPU · $0 API | ~31–37 layers (dual-scale body + 2× head decomposition + pure-Pion 6-stage assembly) | Zero API cost, fast batch builds, continuous painted back hair |
 
 `live2d-forge build` auto-detects whether an input `.psd` came from `nb3` or `seethrough` — no manual flag needed downstream.
@@ -107,11 +107,11 @@ QA runs headless. The preview server serves [the stage](http://127.0.0.1:8798/st
 
 | Command | Usage | Purpose |
 |---|---|---|
-| `prep` | `live2d-forge prep <img> -o <rgba.png> [--matte <png>] [--vlm auto\|off]` | Background cutout (with light-color protection), 1024 RGBA normalization, and entry VLM artwork audit |
-| `decompose` | `live2d-forge decompose <rgba.png> -o <out.psd> --backend nb3\|seethrough [options]` | Run NanoBanana 3 pyramid split (`--stage all\|stage0\|plan\|split\|assemble`) or assemble See-through layers into a 2K PSD |
-| `build` | `live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--no-pack] [--quality 94] [--lossless]` | Auto-detect PSD backend, extract head/face curves, brushstroke hair-flow fields, dual-flap mouth morphs, limb/bust/accessory physics, and pack `.k2d` |
-| `verify` | `live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto\|off] [--self-test]` | Run 32-gate pixel/geometric integrity checks + integrated VLM visual critic (`--vlm`, `--vlm-art`, `--vlm-rig`, `--vlm-overlay`) |
-| `run` | `live2d-forge run <img> -o <out.k2d> [--backend nb3\|seethrough] [--work-dir <dir>] [--skip-prep] [--vlm auto\|off]` | End-to-end `prep -> decompose -> build -> verify` in one command |
+| `prep` | `live2d-forge prep <img> -o <rgba.png> [--matte <png>] [--vlm auto\|off] [--out-json <path>]` | Background cutout (with light-color protection), 1024 RGBA normalization, and entry VLM artwork audit |
+| `decompose` | `live2d-forge decompose <rgba.png> -o <out.psd> --backend nb3\|seethrough [--no-hair-finish] [options]` | Run NanoBanana 3 pyramid split (`--stage all\|stage0\|plan\|split\|assemble`) or assemble See-through layers into a 2K PSD |
+| `build` | `live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--vlm-rig] [--no-pack] [--quality 94] [--lossless]` | Auto-detect PSD backend, extract head/face curves, brushstroke hair-flow fields, dual-flap mouth morphs, limb/bust/accessory physics, optional VLM rig hints, and pack `.k2d` |
+| `verify` | `live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto\|off] [--self-test] [options]` | Run 33-gate pixel/geometric integrity checks (including NB3 rest/face/mouth fidelity & `motion_imprint`) + integrated VLM visual critic |
+| `run` | `live2d-forge run <img> -o <out.k2d> [--backend nb3\|seethrough] [--work-dir <dir>] [--vlm auto\|off] [--vlm-rig] [--no-hair-finish]` | End-to-end `prep -> decompose -> build -> verify` in one command |
 | `probe` | `live2d-forge probe <png\|jpg\|webp\|psd\|k2d>` | Fast inspection of image dimensions/alpha, PSD layer tree, or `.k2d` bundle metadata & SHA |
 
 `build` and `run` accept `--vlm-rig` (off by default). The same reference and crop sheet used for arm calibration also request two optional layer fields. Visible head ornaments are appended when the sheet still fits within 64 crops. An absent or misaligned hints array leaves arm validation intact. Unknown values are ignored.
@@ -177,8 +177,8 @@ bash colab/run_seethrough_colab.sh my_char clean.png
 Repositories managing multiple characters via `characters.json` can batch-build and batch-verify:
 
 ```bash
-./live2d-forge build --manifest characters.json --chars zzz_yixuan r1999_malachite_nb3 --force
-./live2d-forge verify --manifest characters.json --chars zzz_yixuan
+./live2d-forge build --manifest characters.json --chars oc_celeste guofeng_qinglan_nb3 --force
+./live2d-forge verify --manifest characters.json --chars oc_celeste
 ```
 
 ## Quality Gates & VLM Visual Critic
@@ -189,7 +189,8 @@ Generative layer decomposition can fail semantically (z-order inversions, chest/
 2. **Post-Decomposition & Rig Audit (`verify`)**:
    - **Detail ownership during NB3 assembly**. Before clipping, compare connected regions in the part map with the original artwork and visible split layers. Preserve an attached detail on a neighboring layer only when its nominal group has little matching paint and a single connected candidate wins. Record transfers in `nb3_pack.json` under `qa.attachments`. Assembly stops if a transferred detail loses more than 2% of its original support or appears mostly duplicated on another visible layer. Ambiguous cases keep the normal clipping rules.
    - **Packed detail audit**. Run `node scripts/site.mjs release-gate --char <id> --orig <aligned.png>` with an aligned source image. For NB3 the release sheet step also compares the decoded rest textures with that image in both directions. It writes `<id>_details.json` and a paired crop sheet when regions are found. Red boxes mark connected color or alpha discrepancies covering at least 0.01% of the canvas (minimum 12 pixels). The gate also blocks compact missing marks as small as 0.002% (minimum 12 pixels) when they cover at least half their bounding box, span at least three registration radii on both axes and show strong contrast on opaque paint across at least 80% of the discrepancy. Red regions and identical visible textures at the same placement fail the gate. Amber boxes flag other differences for review. Lip meshes and the procedural face stroke are assessed on the live pose sheets. Opaque references cannot verify missing outer silhouettes. Locating a difference alone does not identify the responsible layer.
-   - **32 deterministic pixel/geometric gates** (`live2d-forge verify avatar.psd --orig clean.png`): catches flush cuts, accessory leaks, back-hair slivers, eyelash bloat, neck flares/bites, jawline skirts, bust-cup drift, and rest fidelity.
+   - **33 deterministic pixel/geometric gates** (`live2d-forge verify avatar.psd --orig clean.png`): catches flush cuts, accessory leaks, back-hair slivers, eyelash bloat, neck flares/bites, jawline skirts, bust-cup drift, NB3 rest-pose body/face/mouth local fidelity (`orig_rest_fidelity`, `face_cc45`, `mouth_cc45`), garment-hair sandwich inversions, and moving-foreground under-layer contamination (`motion_imprint`).
+   - **Live WebGPU & 1:1 diff-panel audits**: `scripts/capture_qa.mjs` enforces Laws 8–15, declared expression-guide loading, and sleeve-to-garment duplication (`checkSleeveGarmentDup` in `scripts/pose_qa.mjs`); `scripts/diff_panel.mjs` renders zero-dependency 1:1 `[Orig | Before | After | Heatmap]` Top-3 worst local region panels accounting for `headRestRoll`.
    - **PSD composition VLM review** (`--vlm auto`): renders a 3-panel `Original | PSD Rest Composite | 5x Diff Heatmap` sheet and grades z-order, seams, and texture integrity.
    - **Live rig & 1:1 crop VLM audits**: `verify --vlm-rig <orig_vs_rest.png> --dynamic <stress.png> --mouth <prog.png>` and `verify --vlm-overlay <crop_dir> --char-id <id>`.
    - **Verifier self-test**: `live2d-forge verify --self-test` checks up to 15 synthetic defect mutations and the clean baseline for false positives.
@@ -256,7 +257,7 @@ Operations specific to this repository's demo website live cleanly outside `live
 # Showcase site status, local preview, headless WebGPU physics + i18n QA, sync, and Cloudflare Pages deploy
 node scripts/site.mjs status
 node scripts/site.mjs serve 8798
-node scripts/site.mjs qa --chars r1999_malachite guofeng_qinglan r1999_bohemian
+node scripts/site.mjs qa --chars oc_celeste guofeng_qinglan_nb3 obsidian_lyra otome_chenzhou
 node scripts/site.mjs sync
 node tools/fetch_stage_extras.mjs
 node scripts/site.mjs deploy --project live2d-forge --branch main
@@ -275,18 +276,22 @@ live2d-forge/
 ├── pion.toml             # Pion multi-package workspace manifest
 ├── pion.lock             # Locked AFK-surf/pion-packages dependencies
 ├── toolchain.toml        # Pinned Pion & Node toolchain versions
-├── src/                  # Slim 6-command CLI (`main`, `prep`, `nb3_forge_plan`, `nb3_forge_asm`, `run`)
+├── src/                  # Slim 6-command CLI (`main`, `prep`, `run`, `nb3_forge_plan`, `nb3_forge_asm`, `nb3_stream`, `nb3_outerwear`, `nb3_front_locks`, `nb3_contacts`, `nb3_attachment`, `nb3_waist`, `nb3_hair_finish`)
 ├── packages/
 │   ├── host/             # Platform paths, temporary directories and child processes
 │   ├── codec/            # Pure-Pion PNG, JPEG, WebP, and layered PSD reader/writer
-│   ├── cv/               # Pure-Pion connected components, 2D EDT, morphology, filters, Telea inpaint, Delaunay
+│   ├── cv/               # Pure-Pion connected components, 2D EDT, morphology, filters, Telea inpaint, Delaunay, attachments, lip isolation
 │   ├── psd_pipeline/     # 6-stage 2K studio PSD assembly, anatomy, overlaps, back-hair, bust landmarks
-│   ├── k2d/              # Pure-Pion `.k2d` builders (See-through + NB3), hair-flow, dual-flap mouth morphs, packer
-│   └── qa/               # 32-gate layer integrity verifier, 15-mutation self-test, and VLM visual critic
+│   ├── k2d/              # Pure-Pion `.k2d` builders (See-through + NB3), hair-flow, visible-clump & trim preservation, dual-flap mouth morphs, `--vlm-rig` hints, packer
+│   └── qa/               # 33-gate layer integrity verifier (`motion_imprint`, NB3 rest/face/mouth fidelity), 15-mutation self-test, and VLM visual critic
 ├── stage/                # Interactive pure-WebGPU browser player (`stage/k2d/`, `stage/modules/`, `stage/index.html`)
 ├── scripts/
-│   ├── capture_qa.mjs    # Zero-dependency Node 22 CDP headless WebGPU physics & capture driver
-│   └── site.mjs          # Showcase site ops (`sync`, `serve`, `deploy`, `status`, `qa`)
+│   ├── capture_qa.mjs    # Zero-dependency Node 22 CDP headless WebGPU Laws 8–15 & capture driver
+│   ├── pose_qa.mjs       # Dynamic pose, arm ownership, face geometry, and sleeve-garment duplication checks
+│   ├── detail_audit.mjs  # Packed rest-texture detail & compact high-contrast omission audit
+│   ├── diff_panel.mjs    # Zero-dependency 1:1 `[Orig | Before | After | Heatmap]` local diff panel renderer
+│   ├── bench_loop.mjs    # Offline Ring 1 / Ring 2 benchmark evaluator & PR gate
+│   └── site.mjs          # Showcase site ops (`sync`, `serve`, `deploy`, `status`, `qa`, `release-gate`)
 ├── tools/                # Optional auxiliary scripts (`gen_guides.mjs`, `voice/gen_voice.mjs`, `fetch_stage_extras.mjs`)
 ├── colab/                # Cloud-only PyTorch GPU scripts (See-through + BiRefNet-HR)
 ├── qa_bank/              # QA rubric and regression history
@@ -300,13 +305,13 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 
 | Project | License | Role in Live2D Forge |
 |---|---|---|
-| **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, PSD assembly, `.k2d` builder, and 32-gate verifier |
+| **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, PSD assembly, `.k2d` builder, and 33-gate verifier |
 | **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (`--backend seethrough`, LayerDiff 3D + pseudo-depth) |
 | **[Live2D multi-key editing](https://docs.live2d.com/en/cubism-editor-manual/multi-key/), [Haru expressions](https://github.com/Live2D/CubismWebSamples/tree/develop/Samples/Resources/Haru/expressions) & [Palkaloid](https://palkaloid.com/431/set-smile-eyes/)** | Animation reference | Combining eye openness with a smiling lash arc and independent mouth shaping in the WebGPU player |
 | **[@NatsuPP3 — Low side bun](https://x.com/natsupp3/status/2131013562487251008)** | Creative Reference | Direct animation & kinematics reference for our 4-node cascading S-wave hair physics rhythm (root-to-tip phase lag & 2× tip overshoot) and spherical 3D head-turn volume shift — implemented from scratch in Pion + WebGPU |
-| **[Cubism Breath](https://docs.live2d.com/en/cubism-sdk-manual/breath/) & [Spine physics constraints](https://esotericsoftware.com/spine-physics-constraints)** | Idle motion · 待机动作 | Cubism's cyclic inputs and Spine's inertia and damping inspired this implementation. Forge adds a second harmonic for short hems and shoulder-length hair, and estimates the load on each hair guide from the width it carries. 参考 Cubism 周期输入与 Spine 的惯性和阻尼。Forge 用二次谐波驱动短裙与及肩发束，按每条引导线分担的宽度估算负载。 |
+| **[Cubism Breath](https://docs.live2d.com/en/cubism-sdk-manual/breath/) & [Spine physics constraints](https://esotericsoftware.com/spine-physics-constraints)** | Idle motion | Cubism's cyclic inputs and Spine's inertia and damping inspired this implementation. Forge adds a second harmonic for short hems and shoulder-length hair, and estimates the load on each hair guide from the width it carries. |
 | **[Live2D Cubism physics](https://docs.live2d.com/en/cubism-editor-manual/physical-operation-setting/) and [KAZUYA's skirt tutorial](https://sites.google.com/cybernoids.jp/cubism2/tutorials/user_tutorials/kazuya1)** | Animation reference | Multi-stage pendulum outputs and curved skirt deformation inspired the separate middle and hem responses on each garment panel. |
-| **[Live2D Cubism](https://docs.live2d.com/en/cubism-editor-manual/physical-operation-setting/) & [Esoteric Software · Animating with Spine #8](https://esotericsoftware.com/blog/Follow-through-and-overlapping-action-Animating-with-Spine-8)** | Animation reference · 动作参考 | Cubism's multi-stage pendulums and Spine's overlapping action inspired the delay from shoulder to hair tip and from wrist to cuff during breathing. 参考 Cubism 多段摆锤与 Spine 跟随动作教程，让发梢稍晚于肩部起伏，袖口稍晚于手腕摆动。 |
+| **[Live2D Cubism](https://docs.live2d.com/en/cubism-editor-manual/physical-operation-setting/) & [Esoteric Software · Animating with Spine #8](https://esotericsoftware.com/blog/Follow-through-and-overlapping-action-Animating-with-Spine-8)** | Animation reference | Cubism's multi-stage pendulums and Spine's overlapping action inspired the delay from shoulder to hair tip and from wrist to cuff during breathing. |
 | **Kavan et al. (I3D 2007 / TOG 2008), Perlin (SIGGRAPH 2002) & Thomas & Johnston (1981)** | Academic / Animation Reference | Mathematical basis for `stage/k2d/limb_physics_k2d.js`: 2D SE(2) volume-preserving rotational skinning, $C^2$ quintic smootherstep joint blending, and 3-stage cascaded proximal-to-distal overlapping action for arms, torso-masked wide sleeves, and lower-garment hems |
 | **[@jenny178888 — Nijicon 7 Showcase](https://x.com/jenny178888/status/2130894303325303219)** | Creative Reference | Benchmark reference for high-emotion micro-expressions and accessory optical micro-interactions (explored in an isolated branch, held back pending higher fidelity) |
 | **[Keshin2D](https://github.com/rotejin/Keshin2D)** (by `@rotejin`) | MIT | Core inspiration and architectural reference for Stage B (`stage/k2d/`): 3D head projection, multi-strand continuous hair inertia, and keyshape eyelids — rewritten in pure WebGPU WGSL and extended with 3-MRT PBR relighting, automatic female dual-cup bust physics, automatic extreme-pose safe envelopes, brushstroke hair-flow fields, dynamic jawline ink, and anti-convergence binocular gaze |
@@ -320,7 +325,7 @@ Live2D Forge is an independent open-source project and is not affiliated with or
 
 ### Stage materials and print styles
 
-Clean (`?style=off`) uses the new optics by default. Open `?optics=classic` to compare the previous lighting on the same character. Acrylic (`?style=acrylic`) uses a WebGPU compute pass to cache two scales of flat brush marks and pigment height in sprite space. Holo Foil, Cel, Watercolor, Gold Leaf and Comic use the same layer coordinates for thin-film highlights, ink contours, pigment pooling, leaf patterns and halftones. Select them with `?style=holo`, `?style=cel`, `?style=wash`, `?style=gold` or `?style=comic`. The lantern and camera change the lighting while marks follow each deformed sprite. Retired style links fall back to Clean.
+Clean (`?style=off`) uses single-pass albedo-preserving optics by default (preserving painted hair, cloth, and glass hues under directional lighting and pointer-following lanterns, and distinguishing grayscale depth maps from packed metal channels). Bundles built with `--vlm-rig` can also tag isolated accessories (`silver`, `wax`, `matte`) and rigid head pins / fitted garment panels (`rigid`). Open `?optics=classic` to compare the previous lighting on the same character. Acrylic (`?style=acrylic`) uses a WebGPU compute pass to cache two scales of flat brush marks and pigment height in sprite space. Holo Foil, Cel, Watercolor, Gold Leaf and Comic use the same layer coordinates for thin-film highlights, ink contours, pigment pooling, leaf patterns and halftones. Select them with `?style=holo`, `?style=cel`, `?style=wash`, `?style=gold` or `?style=comic`. The lantern and camera change the lighting while marks follow each deformed sprite. Retired style links fall back to Clean.
 
 The Greenhouse pairs Clean with afternoon light from its upper-left windows. Use `?scene=conservatory&style=off&lantern=0` for daylight alone and add `&window=0` to compare with the original lighting. The soft shadows follow the painted window rails on the back wall and lower clothing. Other environments, transparent backgrounds and print styles keep their own lighting.
 
@@ -345,12 +350,9 @@ The stage approximates these effects in real time. It uses the original layer co
 
 ### Showcase Character & Artwork Notice
 
-The public showcase (`live2d-forge.pages.dev` and default `/stage/` tabs) displays **2 characters**:
+The default public showcase (`live2d-forge.pages.dev` and default `/stage/` view) displays the original flagship character **Celeste** (`oc_celeste`), created for Live2D Forge with full bilingual Gemini 3.8 Flash TTS acting and Gemini 4 Live voice chat.
 
-1. **Celeste** (`oc_celeste`, flagship) — original character created for Live2D Forge with full bilingual Gemini 3.8 Flash TTS acting and Gemini 4 Live voice chat.
-2. **Beryl** (`r1999_beryl_official`) — official character from *Reverse: 1999* v3.2 (`© Bluepoch / 深蓝互动`), included strictly as a **non-commercial open-source technical demonstration** of single-image decomposition, 4-channel PBR relighting, and real-time WebGPU animation (speech / AI voice synthesis is intentionally disabled for official third-party characters).
-
-Additional original characters (`guofeng_qinglan_nb3`, `obsidian_lyra`, `otome_chenzhou`) and historical technical test assets (`r1999_*`, `zzz_yixuan`, `vocaloid_miku`, `deepseek_dafeiyu`, `claude_code`) remain retained on disk with `"hidden": true` in `stage/manifest.json` strictly for offline regression benchmarking. All third-party names and copyrights belong to their respective owners, with no affiliation or endorsement implied. If any rightsholder prefers an asset removed, please open a [GitHub Issue](https://github.com/pengx17/live2d-forge/issues) and it will be taken down promptly.
+Additional original demo bundles (`guofeng_qinglan_nb3`, `obsidian_lyra`, `otome_chenzhou`) and historical offline regression entries remain marked `"hidden": true` in `stage/manifest.json` for automated WebGPU QA and regression benchmarking. Any third-party names and copyrights referenced in historical manifest entries or academic/artistic citations belong to their respective owners, with no affiliation or endorsement implied. If any rightsholder prefers an entry removed, please open a [GitHub Issue](https://github.com/pengx17/live2d-forge/issues) and it will be taken down promptly.
 
 ## License
 
