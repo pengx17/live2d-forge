@@ -1,5 +1,6 @@
 import "codec"
 import "cv"
+import "k2d"
 
 let HAIR_FINISH_PROMPT : String = "Edit image 1 only, the isolated painted rear hair asset. " +
 "Image 2 is the full portrait, for understanding the actual hair flow, lighting and any gathering point. " +
@@ -13,7 +14,9 @@ let HAIR_FINISH_PROMPT : String = "Edit image 1 only, the isolated painted rear 
 "Follow the real texture, direction, lock widths, curvature, length, hair color and highlight palette in the portrait. Keep straight hair straight and curls curled. " +
 "Only for gathered hair, sweep diagonally along the nape into the SAME gathering point as the portrait, with the same highlights and shadows as the visible strands. " +
 "Continue each visible side lock naturally behind the occluder. Preserve free ends as free ends. " +
-"Keep the existing lower silhouette and separate fine flyaway strands. " +
+"Follow the lower silhouette. Repaint any temporary fill at the nape as flowing curved locks, all the way to the bottom. " +
+"Let the tips taper naturally into the lower contour. No straight cut, ledge, vertical streaks, internal gaps or visible join. " +
+"Preserve separate fine flyaway strands and the background between free curls. " +
 "Avoid invented bangs, new braids, changes in hairstyle, fuzzy gradients or flat shadow filler. " +
 "Match the painterly brush size of the original. " +
 "Maintain the precise layout and margins of image 1. " +
@@ -55,18 +58,51 @@ fn hair_finish(
   orig : codec::Image,
   masks : Map[String, cv::Mask],
   cli_mode : String,
+  neck : Option[codec::Image],
+  face_skin : Option[codec::Image],
 ) -> Result[Unit, String] {
   let mode = match resolve_hair_finish_mode(cli_mode, env_get(world, "NB3_HAIR_FINISH")) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
+  // Keep the original matte as registration evidence. Newly proposed
+  // support must not count as original paint during alignment checks.
+  let guide = if mode == "off" { rear } else { rear.clone() }
+  match (neck, face_skin) {
+    (Some(skin), Some(head)) => k2d::nape_guide(guide,skin,head,mode != "off")
+    _ => ()
+  }
   if mode == "off" { return Ok(()) }
-  let (l, t, r, b) = match rear.bbox_alpha(15) { Some(box) => box; None => return Ok(()) }
+  match finish_plate(world, root, rear, guide, orig, masks, mode) {
+    Ok(_) => Ok(())
+    Err(e) => {
+      // A cache-only replay can predate the curved guide. Reuse its original
+      // registered paint, then extend only the still-empty contact.
+      if mode != "cache" || !e.starts_with("missing hair finish ") { return Err(e) }
+      let old = rear.clone()
+      match finish_plate(world, root, rear, old, orig, masks, mode) {
+        Err(_) => return Err(e)
+        Ok(_) => ()
+      }
+      match (neck, face_skin) {
+        (Some(skin), Some(head)) => k2d::nape_guide(rear,skin,head,false)
+        _ => ()
+      }
+      Ok(())
+    }
+  }
+}
+
+fn finish_plate(
+  world : World, root : String, rear : codec::Image, guide : codec::Image,
+  orig : codec::Image, masks : Map[String, cv::Mask], mode : String,
+) -> Result[Unit, String] {
+  let (l, t, r, b) = match guide.bbox_alpha(15) { Some(box) => box; None => return Ok(()) }
   let span = (r - l).max(b - t)
   let pad = (span.to_double() * 0.06).round().to_int()
   let x0 = (l - pad).max(0)
   let y0 = (t - pad).max(0)
-  let input = hair_reference(rear.crop(x0, y0, r + pad, b + pad))
+  let input = hair_reference(guide.crop(x0, y0, r + pad, b + pad))
   let cx = (l + r) / 2
   let half = span * 4 / 5
   let top = (t - span / 4).max(0)
@@ -111,7 +147,104 @@ fn hair_finish(
   let face = masks.get("face").unwrap_or(empty)
   let height = match cv::largest_component_mask(face).bbox() { Some((_, f0, _, f1)) => f1 - f0; None => return Ok(()) }
   let target = if native { cv::resize_lanczos(paint, input.width, input.height) } else { paint }
-  blend_hair_finish(rear, target, buried, masks.get("front_hair").unwrap_or(empty), x0, y0, height.to_double())
+  let front = masks.get("front_hair").unwrap_or(empty)
+  match blend_hair_finish(rear, target, buried, front, x0, y0, height.to_double()) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  finish_nape(rear, guide, target, buried.or_mask(front), x0, y0)
+}
+
+fn finish_nape(
+  rear : codec::Image, guide : codec::Image, paint : codec::Image,
+  hidden : cv::Mask, x0 : Int, y0 : Int,
+) -> Result[Unit, String] {
+  let bridge = cv::Mask::from_alpha_gt(guide,128).sub_mask(cv::Mask::from_alpha_gt(rear,128))
+  let (l,t,r,b) = match bridge.bbox() { Some(box) => box; None => return Ok(()) }
+  let span = r-l
+  let region = cv::dilate_ellipse(hidden, 17,17)
+  let depth = cv::edt(region)
+  let distance = fn(i : Int) -> Int {
+    (paint.data[i*4].to_int()-158).abs() + (paint.data[i*4+1].to_int()-171).abs() + (paint.data[i*4+2].to_int()-173).abs()
+  }
+  // Reject matte RGB at the painted edges. A small enclosed highlight can
+  // approach the plate colour without being a hole through a lock.
+  let body = cv::Mask::new(paint.width,paint.height)
+  for i in 0..body.data.length() {
+    if distance(i) > 55 { body.data[i] = b'\xff' }
+  }
+  // Only borrow straight colour from the interior, irrespective of hair hue.
+  let locks = cv::erode_ellipse(body,5,5)
+  if locks.count() == 0 { return Err("missing nape pigment") }
+  let solid = cv::edt(cv::keep_components_min_area(body.invert(), 22).invert())
+  let edge_map = cv::edt_to_nonzero(locks)
+  let pad = (span/24).max(2)
+  let reach = (span/4).max(1)
+  let starts = FixedArray::make(rear.height,r)
+  let ends = FixedArray::make(rear.height,l)
+  for y in t..b {
+    for x in l..r {
+      if bridge.get(x,y) { starts[y] = starts[y].min(x); ends[y] = ends[y].max(x) }
+    }
+  }
+  let mut count = 0
+  for y in (t-span/4).max(y0)..(b+span/3).min(y0+paint.height) {
+    let left = starts[y]
+    let right = ends[y]
+    for x in (l-span).max(x0)..(r+span).min(x0+paint.width) {
+      let p = y*rear.width+x
+      let added = bridge.get(x,y)
+      let side = if x < (left+right)/2 { -1 } else { 1 }
+      let offset = if side > 0 { right-x } else { x-left }
+      let rim = right > left && offset >= -pad && offset < reach && y > t && guide.get_a(x,y) > 128
+      if !added && !region.get(x,y) && !rim { continue }
+      let k = (x-l).min(r-x)
+      // Ease the new tips into the existing side locks away from the gap.
+      let tuck = nb3_clamp_d(-k.to_double()*2.0/span.to_double(),0.0,1.0)
+      let shift = tuck*tuck*(3.0-2.0*tuck)*(y-t).max(0).to_double()*0.13
+      let sy = (y-y0+shift.round().to_int()).min(paint.height-1)
+      let q = sy*paint.width+x-x0
+      let delta = distance(q)
+      let interior = solid.dist[q].to_double() > 1.45
+      let inside = edge_map.nn_y[q]*paint.width+edge_map.nn_x[q]
+      let painted = if interior { 255 } else { ((delta-42)*255/(distance(inside)-42).max(1)).max(0).min(255) }
+      if added && painted > 127 { count = count+1 }
+      let old = rear.get_a(x,y)
+      let floor = if rim && offset < 0 { 255 } else if k >= 0 { guide.get_a(x,y) } else { 0 }
+      let alpha = painted.max(floor)
+      if old == 0 && alpha == 0 { continue }
+      let edge = (y-t+span/4).min(x-l+span).min(r+span-x)
+      let strength = nb3_clamp_d(edge.to_double()*6.0/span.to_double(),0.0,1.0)
+      let mix = if added { 1.0 } else { strength*(depth.dist[p].to_double()/9.0).min(1.0) }
+      let blend_a = if rim { 1.0 } else if k < 0 && old < 128 && !hidden.get(x,y) { 0.0 } else { mix }
+      // Keep a darker continuation behind openings within the motion
+      // envelope. Follow the contact uphill to pick up the side texture.
+      let donor = (sy-span*2/3).max(0)*paint.width+x-x0
+      let weight = if alpha == 0 { 0.0 } else { painted.to_double()/alpha.to_double() }
+      let sy2 = (y-(offset+pad).max(0)).max(0)
+      let sx = (if side > 0 { ends[sy2] } else { starts[sy2] })+side*pad
+      let along = nb3_clamp_d((y-t).to_double()/(b-t).to_double()*4.0-1.0,0.0,1.0)
+      let seam = if rim && sx >= 0 && sx < rear.width && ends[sy2] > starts[sy2] && guide.get_a(sx,sy2) >= 245 {
+        let v = 1.0-offset.max(0).to_double()/reach.to_double()
+        let detail = nb3_clamp_d(offset.to_double()/pad.to_double(),0.0,1.0)
+        let preserve = nb3_clamp_d(solid.dist[q].to_double()/pad.to_double()-1.0,0.0,1.0)
+        let release = nb3_clamp_d((b-y).to_double()/reach.to_double()*1.45,0.0,1.0)
+        v*v*(3.0-2.0*v)*along*(1.0-detail*weight)*(1.0-preserve)*release
+      } else { 0.0 }
+      for c in 0..3 {
+        let value = paint.data[(if interior { q } else { inside })*4+c].to_int().to_double()
+        let backing = paint.data[donor*4+c].to_int().to_double()*0.57
+        let under = if seam > 0.0 { guide.data[(sy2*rear.width+sx)*4+c].to_int().to_double() } else { backing }
+        let target = value*weight + backing*(1.0-weight)
+        let original = rear.data[p*4+c].to_int()
+        let v = target*mix+original.to_double()*(1.0-mix)
+        rear.data[p*4+c] = codec::clamp_u8((under*seam+v*(1.0-seam)).round().to_int())
+      }
+      rear.data[p*4+3] = codec::clamp_u8((alpha.to_double()*blend_a+old.to_double()*(1.0-blend_a)).round().to_int())
+    }
+  }
+  if count*3 < bridge.count() { return Err("incomplete painted nape") }
+  Ok(())
 }
 
 fn blend_hair_finish(

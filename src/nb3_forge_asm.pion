@@ -542,6 +542,7 @@ fn nb3_solve_stratum_dag(
 fn nb3_apply_safe_semantic_gate(
   world : World,
   sorted_units : Array[Nb3Unit],
+  nape_support : cv::Mask,
   attachments : Array[Nb3Attachment],
   seg_masks : Map[String, cv::Mask],
   amodal_masks : Map[String, cv::Mask],
@@ -600,7 +601,7 @@ fn nb3_apply_safe_semantic_gate(
       }
     }
   }
-  let hidden_overlap = cv::erode_ellipse(drape_coverage, 9, 9)
+  let hidden_overlap = cv::erode_ellipse(drape_coverage, 9, 9).or_mask(nape_support)
   let flat_layers : Array[Nb3LayerItem] = []
   let flat_sems : Array[String] = []
   let mut ui = 0
@@ -1602,6 +1603,15 @@ fn nb3_assemble_pipeline(
   if n_ov > 0 {
     io_println(world, "[overrides] Applied " + n_ov.to_string() + " reproducible layer override(s)")
   }
+  let mut nape_support = cv::Mask::new(NB3_W, NB3_H)
+  let layer_image = fn(name : String) -> Option[codec::Image] {
+    for u in units {
+      for l in u.layers {
+        if l.visible && l.name == name { return Some(l.img) }
+      }
+    }
+    None
+  }
   for i in 0..units.length() {
     if units[i].sem != "back_hair" { continue }
     let layers = units[i].layers
@@ -1612,8 +1622,15 @@ fn nb3_assemble_pipeline(
           Ok(_) => ()
           Err(e) => return Err(e)
         }
-        match hair_finish(world, out_root, layers[j].img, orig, seg_masks, hair_finish_mode) {
-          Ok(_) => ()
+        let original = cv::Mask::from_alpha_gt(layers[j].img, 128)
+        match hair_finish(world, out_root, layers[j].img, orig, seg_masks, hair_finish_mode, layer_image("neck_chest_skin"), layer_image("face_complete")) {
+          Ok(_) => {
+            // Preserve only newly completed coverage through the semantic gate.
+            let extra = cv::Mask::from_alpha_gt(layers[j].img,128).sub_mask(original)
+            if extra.count() > 0 {
+              nape_support = cv::dilate_ellipse(extra,11,11)
+            }
+          }
           Err(e) => return Err(e)
         }
       }
@@ -1651,7 +1668,7 @@ fn nb3_assemble_pipeline(
     let repaired = repair_garment_guide(orig, u.layers)
     if repaired > 0 { io_println(world, "[guide] restored overlay color on " + repaired.to_string() + " pixels") }
   }
-  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, attachments, seg_masks, amodal_masks, reachable, orig)
+  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, nape_support, attachments, seg_masks, amodal_masks, reachable, orig)
   resolve_waist_overlap(gated,orig)
   let raw_comp = nb3_over_all(gated)
   let base : Array[Nb3LayerItem] = []
@@ -1903,7 +1920,9 @@ fn nb3_assemble_pipeline(
       }
       li = li + 1
     }
-    let title = if resolved && u.sem == "neck_chest" { u.title + " [jaw-resolved]" } else { u.title }
+    let title = if resolved && u.sem == "neck_chest" { u.title + " [jaw-resolved]" }
+    else if u.sem == "back_hair" && nape_support.count() > 0 { u.title + " [nape-resolved]" }
+    else { u.title }
     psd_items.push(codec::PsdWriteItem::{ name: title, kind: 1, visible: true, opacity: 255, clipping: false, image: None })
     ui = ui + 1
   }

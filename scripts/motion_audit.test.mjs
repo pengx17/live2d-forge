@@ -10,6 +10,7 @@ import {
   paintIsolated,
   requiredLayers,
   squareNotch,
+  napeCut,
 } from './motion_metrics.mjs';
 import { topwearMotion } from '../stage/k2d/engine.js';
 
@@ -156,4 +157,16 @@ test('a candidate cannot shed its rigid attachment or hide a repeated layer to e
   assert.deepEqual(lostLayers(before, [trim, pin]), ['trim']);
   assert.deepEqual(lostLayers(before, [trim, trim, { ...pin, hidden: true }]), ['pin']);
   assert.deepEqual(lostLayers(before, [trim, trim, { name: 'pin' }]), ['pin']);
+});
+
+test('the isolated nape rejects flat ledges and oblique cuts but permits curved tips and free ends', () => {
+  const edge = (shape, skin = () => 255) =>
+    napeCut({ y: 0, h: 160 }, (x, y) => Math.min(255, Math.max(0, Math.round(255 * (shape(x) - y)))), skin, 80, 80, 120);
+  for (const shape of [() => 99, x => 110 - x / 3, x => Math.floor(66 + x / 3)]) {
+    assert.ok(edge(shape));
+    assert.ok(failures({ ...healthy(), napeCut: edge(shape) }).includes('straight nape cut'));
+    assert.equal(edge(shape, () => 0), null);
+  }
+  assert.equal(edge(x => 119 - ((x - 80) ** 2) / 120), null);
+  assert.equal(edge(() => 99, x => (x >= 60 && x < 75 ? 255 : 0)), null);
 });

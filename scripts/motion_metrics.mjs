@@ -56,6 +56,40 @@ export function squareNotch(l, alpha, faceH) {
   return null;
 }
 
+// Scan the bare lock where it crosses the neck. Integrating the soft
+// edge recovers fractional heights so a rasterised arc is not a flat cut.
+export function napeCut(l, alpha, skin, hx, chin, faceH) {
+  const run = [];
+  const low = Math.min(l.y + l.h - 1, Math.floor(chin + faceH * 0.55));
+  const high = Math.max(l.y, Math.floor(chin - faceH * 0.18));
+  for (let x = Math.ceil(hx - faceH * 0.36); x <= hx + faceH * 0.36; x++) {
+    let y = low;
+    while (y >= high && alpha(x, y) < 128) y--;
+    if (y < high || alpha(x, y + 1) >= 128 || skin(x, y) < 200 || alpha(x, y - 5) < 200) {
+      run.length = 0;
+      continue;
+    }
+    let h = y - 3;
+    for (let i = -3; i <= 3; i++) h += alpha(x, y + i) / 255;
+    run.push(h);
+    if (run.length > 32) run.shift();
+    for (const n of [16, 32]) {
+      if (run.length < n) continue;
+      const line = run.slice(-n);
+      const center = (n - 1) / 2;
+      const mean = line.reduce((a, b) => a + b) / n;
+      const slope = line.reduce((a, b, i) => a + (i - center) * b, 0) / (n * (n * n - 1) / 12);
+      const rms = Math.sqrt(line.reduce((a, b, i) => a + (b - mean - slope * (i - center)) ** 2, 0) / n);
+      // A shallow bend can appear straight for 16 columns. Require subpixel
+      // precision there, or a sustained ramp across twice the distance.
+      const exact = rms < 1.5 / 255 || (line.every(Number.isInteger) && rms < 0.31);
+      if (exact || (n === 32 && rms < 0.12 && Math.abs(slope) > 0.1))
+        return { x: x - n / 2, y: Math.round(mean), slope, rms, columns: n };
+    }
+  }
+  return null;
+}
+
 // In the owner pass red and green stand for the two contacting surfaces.
 // Only count bounded gaps, not the outside silhouette or a hole in one owner.
 export function contactGap(black, white, w, h, radius, vertical = false) {
@@ -114,6 +148,7 @@ export function failures(m) {
   )
     errors.push('incomplete sampling');
   if (m.notch) errors.push('rear hair notch');
+  if (m.napeCut) errors.push('straight nape cut');
   if (m.jaw.length >= 3) errors.push('jaw discontinuities');
   if (m.rigid && (!(m.anchors > 0) || !(m.slip <= 0.5))) errors.push('rigid panel slip');
   for (const band of m.bands) {
