@@ -1502,7 +1502,13 @@ fn clean_nb3_neck_chin_seam(
             let olum = 0.299 * or_ + 0.587 * og + 0.114 * ob
             if edge_d < 5 && dy <= 16 && olum < 96.0 {
               out.data[sp + 3] = b'\x00'
-            } else if edge_d >= 4 {
+            } else if edge_d < 5 {
+              // Continue the side taper below the plug instead of
+              // snapping back to full opacity on the next scanline.
+              let t = clamp_d((dy - 5).to_double() / 8.0, 0.0, 1.0)
+              let mix = side_w + (1.0 - side_w) * t
+              out.data[sp + 3] = codec::clamp_u8((orig_a.to_double() * mix).round().to_int())
+            } else {
               let t0 = 1.0 - clamp_d((dy - 5).to_double() / 8.0, 0.0, 1.0)
               let mut bw = t0 * t0 * (3.0 - 2.0 * t0) * side_w
               if olum < plug_lum - 16.0 && dy <= 9 {

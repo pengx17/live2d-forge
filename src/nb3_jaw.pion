@@ -68,8 +68,24 @@ fn split_shared_jaw(
   }
   let core = cv::erode_ellipse(support, 2 * d + 1, 2 * d + 1)
   if core.count() < d * d { return 0 }
+  // Mirror the overlap depth below the jaw, stopping at the collar.
+  // Use the supported span so occluded columns stay filled under hair.
+  let mut left = hi
+  let mut right = lo
+  for x in lo..hi {
+    for y in (jaw[x] + 4 * d).min(y1)..bottom_y {
+      if neck.get_a(x, y) > 128 || guide.get_a(x, y) > 128 {
+        left = left.min(x)
+        right = right.max(x)
+        break
+      }
+    }
+  }
+  if left >= right { return 0 }
   let (sx, sy) = cv::edt_nn_to_nonzero(core)
   for x in lo..hi {
+    let inset = (x - left).min(right - x)
+    if inset < 0 { continue }
     let start = (jaw[x] - 4 * d).max(top)
     let mut floor = jaw[x]
     for y in start..bottom_y {
@@ -90,16 +106,33 @@ fn split_shared_jaw(
         let b = neck.data[dst + c].to_int()
         neck.data[dst + c] = (a + (b - a) * keep / (2 * d)).to_byte()
       }
-      neck.data[dst + 3] = 255.to_byte()
+      let alpha = (64 + inset * 128).min(255)
+      neck.data[dst + 3] = alpha.max(neck.get_a(x, y)).to_byte()
     }
   }
   separate_nape(orig, neck, hair, lock, jaw, lo, hi, y1, w, d)
+  // Sample a continuous jaw rather than quantizing the outline twice
+  // (once here and again when the stage strokes the rotated alpha edge).
+  let radius = d.min(6)
   let mut moved = 0
   for x in lo..hi {
-    for y in (jaw[x] + 2)..bottom_y {
-      if face.get_a(x, y) == 0 { continue }
-      face.data[(y * face.width + x) * 4 + 3] = 0.to_byte()
-      moved = moved + 1
+    let r = radius.min(x - lo).min(hi - 1 - x)
+    let mut sum = 0
+    for i in (-r)..(r + 1) {
+      sum = sum + (r + 1 - i.abs()) * jaw[x + i]
+    }
+    let edge = sum.to_double() / ((r + 1) * (r + 1)).to_double() + 1.5
+    for y in (edge.to_int() - 1)..bottom_y {
+      let a = face.get_a(x, y)
+      if a == 0 { continue }
+      let coverage = nb3_clamp_d(0.5 + (edge - y.to_double()) / 2.0, 0.0, 1.0)
+      let alpha = (a.to_double() * coverage).round().to_int()
+      if alpha == 0 {
+        face.set_rgba(x, y, 0, 0, 0, 0)
+        moved = moved + 1
+      } else {
+        face.data[(y * face.width + x) * 4 + 3] = alpha.to_byte()
+      }
     }
   }
   moved

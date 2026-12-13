@@ -21,11 +21,11 @@ fn jaw_fixture(shared : Bool, mirror : Bool, flat : Bool) -> Unit {
         orig.set_rgba(u, y, 50, 32, 14, 255)
       }
       if !covered || y > 120 { face.set_rgba(u, y, g, g, g, 255) }
-      if y > 80 && !covered {
+      if y > 80 && !covered && (x >= 24 || y <= line + 3) {
         guide.set_rgba(u, y, g, if shared { g } else { 150 }, g, 255)
       }
     }
-    for y in 125..150 { neck.set_rgba(side(x), y, 172, 165, 162, 255) }
+    if x >= 24 { for y in 125..150 { neck.set_rgba(side(x), y, 172, 165, 162, 255) } }
   }
   hair.set(side(136), 104, true)
   orig.set_rgba(side(136), 104, 40, 20, 20, 255)
@@ -36,6 +36,11 @@ fn jaw_fixture(shared : Bool, mirror : Bool, flat : Bool) -> Unit {
   }
   debug_assert(lock.get_a(side(136), 104) == 0, "unrelated hair")
   debug_assert(n > 0 && face.get_g(side(56), 117) == 45 && face.get_a(side(56), 117) == 255, "lost jaw")
+  debug_assert(neck.get_a(side(18), 102) == 0, "projected neck outside its support")
+  let a = face.get_a(side(56), 118)
+  let b = face.get_a(side(56), 119)
+  debug_assert(a < 255 && a > b && b > 0, "binary cut at the chin")
+  debug_assert(face.get_a(side(56), 121) == 0 && face.get_g(side(56), 121) == 0, "hidden color at cut")
   debug_assert(neck.get_g(side(56), 117) == 165, "duplicated outline")
   for y in 106..123 {
     debug_assert(neck.get_a(side(126), y) == 255 && neck.get_g(side(126), y) == 165, "cut into neck")

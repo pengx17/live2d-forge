@@ -671,3 +671,22 @@ test "a bridged lid crease stays continuous and a swept lash keeps its tip" {
   }
   debug_assert(e.upper_lash.get_a(106, 26) == 255, "swept lash clipped")
 }
+
+test "neck side coverage stays continuous below the jaw overlap" {
+  let face = codec::Image::new(96, 100)
+  let neck = codec::Image::new(96, 100)
+  for x in 10..86 {
+    for y in 8..51 { face.set_rgba(x, y, 232, 203, 190, 255) }
+  }
+  for x in 28..68 {
+    for y in 43..100 { neck.set_rgba(x, y, 182, 145, 124, 255) }
+  }
+  let out = clean_nb3_neck_chin_seam(neck, face, 48.0, 38.0)
+  for x in [29, 66] {
+    for y in 56..64 {
+      let delta = out.get_a(x, y) - out.get_a(x, y - 1)
+      debug_assert(delta >= 0 && delta <= 32, "abrupt edge at overlap")
+    }
+    debug_assert(out.get_a(x, 63) == 255, "lost support below seam")
+  }
+}
