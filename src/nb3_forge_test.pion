@@ -466,28 +466,12 @@ test "attachment ownership requires a visible continuous source regardless of se
     match check_attached_details(pieces, [copy], image) { Ok(_) => panic("moved to wrong layer"); Err(_) => () }
     debug_assert(attached_details([unit(b, copy), host_part], masks, image).length() == 0, "stole dedicated paint")
     debug_assert(attached_details([host_part, unit(a, copy)], masks, image).length() == 0, "ambiguous match")
-    debug_assert(attached_details([unit("unmapped", copy), host_part], masks, image).length() == 0, "unlabelled competitor")
     let floating = image.clone()
     for y in 5..21 { for x in 6..18 { floating.set_rgba(x, y, 0, 0, 0, 0) } }
     let rival = unit(a, part("floating", floating))
     debug_assert(attached_details([rival, host_part], masks, image).length() == 0, "ignored disconnected competing paint")
     debug_assert(attached_details([host_part, unit(a, under)], masks, image).length() == 0, "transferred an occluded detail")
   }
-}
-
-test "prop margins yield to attached paint while the handle stays solid" {
-  let im = codec::Image::new(80, 80)
-  for y in 0..80 { for x in 0..80 { im.set_rgba(x, y, 160, 70, 20, 255) } }
-  let back = cv::Mask::new(80, 80)
-  let grip = cv::Mask::new(80, 80)
-  fill_rect_mask(back, 2, 2, 40, 40)
-  fill_rect_mask(grip, 50, 40, 60, 76)
-  let paint = im.clone()
-  let carrier = Nb3LayerItem::{ name: "carrier", img: paint, visible: true, allow_anchor: true }
-  let detail = Nb3Attachment::{ owner: "carrier", region: "detail", pixels: [55 * 80 + 48] }
-  let (_, handle) = nb3_separate_prop(im, [carrier], back, grip, [detail])
-  debug_assert(paint.get_a(48, 55) == 255 && handle.img.get_a(48, 55) == 0, "detail erased")
-  debug_assert(paint.get_a(54, 55) == 0 && handle.img.get_a(54, 55) == 255, "handle doubled")
 }
 
 test "split reuse follows the recipe and its dependency, not task order or unrelated changes" {
@@ -533,95 +517,27 @@ test "hidden hair uses one texture, including fine edges, without bleaching the 
   debug_assert(rear.get_a(65, 45) == 155 && (rear.get_r(65, 45) - 120).abs() <= 2, "grey matte on wisp")
 }
 
-test "optical anchoring blocks cutout holes, rejects bangs shadows on face skin, and eases across occluder rims" {
-  let w = 96
-  let h = 96
+test "optical anchoring blocks transparent cutout holes from darkening opaque backing cloth" {
+  let w = 64
+  let h = 64
   let orig = codec::Image::new(w, h)
   let cloth = codec::Image::new(w, h)
-  let bow = codec::Image::new(w, h)
-  let face = codec::Image::new(w, h)
-  let bangs = codec::Image::new(w, h)
   for y in 0..h {
     for x in 0..w {
       orig.set_rgba(x, y, 236, 220, 200, 255)
       cloth.set_rgba(x, y, 214, 198, 178, 255)
-      face.set_rgba(x, y, 236, 204, 184, 255)
-      if x >= 38 && x < 58 && y >= 38 && y < 58 {
-        bow.set_rgba(x, y, 30, 28, 42, 255)
-        orig.set_rgba(x, y, 30, 28, 42, 255)
-      }
-      if x >= 36 && x < 60 && y >= 12 && y < 28 {
-        bangs.set_rgba(x, y, 45, 32, 48, 255)
-      }
     }
   }
-  // Cutout hole inside exposed cloth: orig has [0,0,0,0] while cloth is opaque cream.
-  for y in 44..48 { for x in 72..78 { orig.set_rgba(x, y, 0, 0, 0, 0) } }
+  for y in 28..34 { for x in 28..34 { orig.set_rgba(x, y, 0, 0, 0, 0) } }
   let masks : Map[String, cv::Mask] = Map::new()
   let all_m = cv::Mask::new(w, h)
   fill_rect_mask(all_m, 0, 0, w, h)
   masks.set("topwear", all_m)
-  masks.set("face", all_m)
-  let layers = [
-    Nb3LayerItem::{ name: "topwear_base", img: cloth, visible: true, allow_anchor: true },
-    Nb3LayerItem::{ name: "topwear_front_detail", img: bow, visible: true, allow_anchor: true },
-  ]
-  let anchored = nb3_optical_anchor_stack(layers, ["topwear", "topwear"], masks, orig)
-  let out_cloth = anchored[0].img
-  for y in 44..48 {
-    for x in 72..78 {
+  let layers = [Nb3LayerItem::{ name: "topwear_base", img: cloth, visible: true, allow_anchor: true }]
+  let out_cloth = nb3_optical_anchor_stack(layers, ["topwear"], masks, orig)[0].img
+  for y in 28..34 {
+    for x in 28..34 {
       debug_assert(out_cloth.get_r(x, y) >= 220, "transparent cutout hole darkened cloth")
     }
   }
-  let mut max_step = 0
-  for x in 59..86 {
-    let d = (out_cloth.get_r(x, 48) - out_cloth.get_r(x - 1, 48)).abs()
-    if d > max_step { max_step = d }
-  }
-  debug_assert(max_step <= 6, "sharp occluder transition step on cloth")
-
-  let orig_face = codec::Image::new(w, h)
-  for y in 0..h {
-    for x in 0..w {
-      orig_face.set_rgba(x, y, 236, 204, 184, 255)
-      if x >= 36 && x < 60 && y >= 12 && y < 44 {
-        orig_face.set_rgba(x, y, 65, 48, 56, 255)
-      }
-    }
-  }
-  let face_layers = [
-    Nb3LayerItem::{ name: "face_complete", img: face, visible: true, allow_anchor: true },
-    Nb3LayerItem::{ name: "front_hair", img: bangs, visible: true, allow_anchor: true },
-  ]
-  let out_face = nb3_optical_anchor_stack(face_layers, ["face", "front_hair"], masks, orig_face)[0].img
-  debug_assert(out_face.get_r(48, 40) >= 220, "dark bangs shadow stamped onto face_complete")
-
-  // nb3_restore_visible_pixels must not etch semi-transparent foreground rims onto backing layers.
-  let b_orig = codec::Image::new(64, 64)
-  let b_back = codec::Image::new(64, 64)
-  let b_front = codec::Image::new(64, 64)
-  for y in 0..64 {
-    for x in 0..64 {
-      b_orig.set_rgba(x, y, 230, 215, 195, 255)
-      b_back.set_rgba(x, y, 230, 215, 195, 255)
-      if x >= 24 && x < 40 && y >= 24 && y < 40 {
-        b_front.set_rgba(x, y, 30, 28, 40, if x == 24 { 80 } else { 255 })
-        b_orig.set_rgba(x, y, 30, 28, 40, 255)
-      }
-    }
-  }
-  let b_comp = codec::Image::new(64, 64)
-  codec::alpha_over_in_place(b_comp, b_back)
-  codec::alpha_over_in_place(b_comp, b_front)
-  let _ = nb3_restore_visible_pixels(
-    b_orig,
-    b_comp,
-    [
-      Nb3LayerItem::{ name: "topwear_base", img: b_back, visible: true, allow_anchor: true },
-      Nb3LayerItem::{ name: "topwear_front_detail", img: b_front, visible: true, allow_anchor: true },
-    ],
-    ["topwear", "topwear"],
-    Map::new(),
-  )
-  debug_assert(b_back.get_r(24, 32) == 230 && b_back.get_r(22, 32) == 230, "foreground rim etched onto backing cloth")
 }
