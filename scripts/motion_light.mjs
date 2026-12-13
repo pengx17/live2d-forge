@@ -118,22 +118,26 @@ export async function lightTrial() {
         && below.every(v => Math.abs(v) <= 1) && hidden.every(v => Math.abs(v) <= 1);
       shadow.push({ sign, cast, below, hidden, ok });
     }
-    // Hold the silhouette fixed. Only skin painted across a torso split
-    // should lose its cast. A fabric edge on the same layer must keep it.
+    // Hold the silhouette fixed. Matching skin or cloth across a split
+    // should lose its cast. A fabric edge on the neck must keep it.
     const seams = [];
     const skin = '#f2bdab';
     function surface(l, name, matType, color) {
       l.material = { matType, torso: isTorsoLayer({ name }) };
       l.tex = gpu.makeTexture(tile(l.w, l.h, color).canvas);
     }
-    surface(backing, '首', 2, skin);
-    for (const [role, name, matType, color, continuous] of [
+    const cloth = '#eef3ff';
+    for (const [role, name, matType, color, continuous, shirt] of [
       ['chest', '上衣', 5, skin, true],
       ['chest2', '上衣2', 5, skin, true],
-      ['collar', '上衣', 5, '#eef3ff', false],
+      ['collar', '上衣', 5, cloth, false],
       ['jaw', '輪郭ベース', 3, skin, false],
       ['arm', '腕R', 5, skin, false],
+      ['shirt patch', '上衣2', 5, cloth, true, true],
+      ['sleeve', '腕L', 5, cloth, false, true],
     ]) {
+      if (shirt) surface(backing, '上衣', 5, cloth);
+      else surface(backing, '首', 2, skin);
       surface(panel, name, matType, color);
       const flat = edges(orders[0], 1);
       const [drop, opposite] = edges(orders[1], 1).map((v, i) => flat[i] - v);

@@ -955,7 +955,7 @@ fn torsoSkin(skin: f32) -> f32 {
 
 // FX.g contains premultiplied order. Test each filtered tap independently;
 // comparing the mean of several ranks lets a lower layer cast across a seam.
-fn castTap(p: vec2f, receiver: f32, depth: f32, body: f32, t: f32) -> f32 {
+fn castTap(p: vec2f, receiver: f32, depth: f32, body: vec2f, t: f32) -> f32 {
   let fx = textureSampleLevel(uGbufFx, rSampler, p, 0.0);
   let delta = fx.g / max(fx.a, 0.01) - receiver;
   if (delta <= 0.006 || fx.a <= 0.28) { return 0.0; }
@@ -964,8 +964,10 @@ fn castTap(p: vec2f, receiver: f32, depth: f32, body: f32, t: f32) -> f32 {
   // A collar rests close to the neck. Keep its contact, but do not
   // project through a cutout onto exposed skin far inside the shirt.
   // Jaw and arm skin move independently and retain their full reach.
-  let torso = body * smoothstep(0.59, 0.83, fx.b / fx.a) * (1.0 - fx.r / fx.a);
-  let seam = torso * max(torsoSkin(z.b / max(z.a, 0.01)), smoothstep(0.07, 0.32, t));
+  let torso = body.x * smoothstep(0.59, 0.83, fx.b / fx.a) * (1.0 - fx.r / fx.a);
+  // The extra shirt patch over a sleeve is a copy of the same fabric.
+  let contact = body.y * (1.0 - torsoSkin(z.b / max(z.a, 0.01))) * (1.0 - smoothstep(0.07, 0.32, t));
+  let seam = torso * (1.0 - contact);
   // Depth maps describe the rest pose. Reject large depth reversals but
   // allow a moved detail to sit on its own backing at equal depth.
   let valid = (1.0 - seam) * smoothstep(-0.32, -0.06, z.r / max(z.a, 0.01) - depth);
@@ -973,7 +975,7 @@ fn castTap(p: vec2f, receiver: f32, depth: f32, body: f32, t: f32) -> f32 {
   return select(0.0, nearer * valid * smoothstep(0.28, 0.86, fx.a), inside);
 }
 
-fn layerShadow(uv: vec2f, order: f32, depth: f32, body: f32, L: vec3f, aspect: f32, zoom: f32, jitter: vec2f) -> vec2f {
+fn layerShadow(uv: vec2f, order: f32, depth: f32, body: vec2f, L: vec3f, aspect: f32, zoom: f32, jitter: vec2f) -> vec2f {
   let axis = vec2f(L.x, -L.y);
   let scale = vec2f(1.0 / aspect, 1.0) * clamp(zoom, 0.5, 5.0);
   let ray = axis * scale;
@@ -1708,7 +1710,8 @@ fn computePost(uv: vec2f) -> PostResult {
 
     let receive = solidAlpha * (1.0 - eyeLayer * 0.84) * fxHairShad;
     let canCast = (hasMaps || mode != CLASSIC) && receive > 0.01 && surfaceOrder < 0.999;
-    let body = smoothstep(0.59, 0.83, flowCurv) * torsoSkin(skinLayer);
+    let torso = smoothstep(0.59, 0.83, flowCurv) * (1.0 - max(hairMask, accMask));
+    let body = vec2f(torso, torsoSkin(skinLayer));
     // Interleaved gradient noise indexes the pixel, never the frame. Only
     // move the samples within their strata so the weight sum stays fixed.
     let pixel = floor(uv * dimsPost);
