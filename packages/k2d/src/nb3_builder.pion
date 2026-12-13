@@ -1502,7 +1502,13 @@ fn clean_nb3_neck_chin_seam(
             let olum = 0.299 * or_ + 0.587 * og + 0.114 * ob
             if edge_d < 5 && dy <= 16 && olum < 96.0 {
               out.data[sp + 3] = b'\x00'
-            } else if edge_d >= 4 {
+            } else if edge_d < 5 {
+              // Continue the side taper below the plug instead of
+              // snapping back to full opacity on the next scanline.
+              let t = clamp_d((dy - 5).to_double() / 8.0, 0.0, 1.0)
+              let mix = side_w + (1.0 - side_w) * t
+              out.data[sp + 3] = codec::clamp_u8((orig_a.to_double() * mix).round().to_int())
+            } else {
               let t0 = 1.0 - clamp_d((dy - 5).to_double() / 8.0, 0.0, 1.0)
               let mut bw = t0 * t0 * (3.0 - 2.0 * t0) * side_w
               if olum < plug_lum - 16.0 && dy <= 9 {
@@ -2156,7 +2162,7 @@ pub fn build_k2d_nb3_inner(
   let chin_x = if chin_cnt > 0 { chin_sx / chin_cnt.to_double() } else { w.to_double() * 0.5 }
   let eye_mid_x = 0.5 * (eye_r.iris_x + eye_l.iris_x)
   let eye_mid_y = 0.5 * (eye_r.iris_y + eye_l.iris_y)
-  let hx = round2(0.5 * (eye_mid_x + chin_x))
+  let hx = round2(nb3_head_axis(fa_curve, eye_mid_y, eye_mid_x, chin_x))
   let y0_cap = (eye_mid_y - 1.05 * (y1_f.to_double() - eye_mid_y)).round().to_int()
   let y0_f = if y0_cap > y0_raw && y0_cap < y1_f - 40 { y0_cap } else { y0_raw }
   let face_h = (y1_f - y0_f + 1).to_double()
@@ -3567,6 +3573,11 @@ pub fn build_k2d_nb3_inner(
     oi = oi + 1
   }
 
+  match get_up("head_nape") {
+    Some(im) => { let _ = emit_layer(world, st, "襟足", "頭/中髪", im, 1.0, false, 0, false) }
+    None => ()
+  }
+
   // 2.5. Emit 頭/中髪 (above 上半身 torso/cardigan, behind 頭/耳 & 輪郭ベース).
   let mut total_mid_strands = 0
   if has_mid_hair && cv::Mask::from_alpha_gt(mid_hair, 16).count() >= 150 {
@@ -4059,4 +4070,21 @@ pub fn build_k2d_nb3_inner(
     ", orig=" + orig_src,
   )
   Ok((model_json, st.pending_pngs))
+}
+
+// A tilted jaw can put the chin far to one side of the skull. Bound the
+// rotation axis with the ear-excluded cross section through the eyes.
+fn nb3_head_axis(mask : cv::Mask, eye_y : Double, eye_x : Double, chin : Double) -> Double {
+  let estimate = 0.5 * (eye_x + chin)
+  let y = eye_y.round().to_int()
+  if y < 0 || y >= mask.height { return estimate }
+  let mut a = eye_x.round().to_int()
+  if !mask.get(a, y) { return estimate }
+  let mut b = a
+  while mask.get(a - 1, y) { a = a - 1 }
+  while mask.get(b + 1, y) { b = b + 1 }
+  if a.to_double() >= eye_x || b.to_double() <= eye_x { return estimate }
+  let mid = (a + b).to_double() * 0.5
+  let span = (b - a).to_double() * 0.10
+  clamp_d(estimate, mid - span, mid + span)
 }

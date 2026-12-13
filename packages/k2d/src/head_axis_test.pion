@@ -1,0 +1,10 @@
+import "cv"
+
+test "head pivot bounds asymmetric chins only with a supported eye cross section" {
+  let mask = cv::Mask::new(150, 100)
+  for x in 10..111 { mask.set(x, 40, true) }
+  debug_assert(nb3_head_axis(mask, 40.0, 58.0, 66.0) == 62.0, "shifted frontal pivot")
+  debug_assert(nb3_head_axis(mask, 40.0, 50.0, 16.0) == 50.0, "left tilt")
+  debug_assert(nb3_head_axis(mask, 40.0, 70.0, 104.0) == 70.0, "right tilt")
+  debug_assert(nb3_head_axis(mask, 45.0, 50.0, 16.0) == 33.0, "empty row")
+}

@@ -2298,6 +2298,27 @@ fn nb3_assemble_pipeline(
     None => ()
   }
   nb3_limit_exterior(orig,composite,painted)
+  // Resolve the seam after anchoring, or visible-pixel restoration
+  // will stamp the fringe and the chin outline back onto the neck.
+  let nape = codec::Image::new(orig.width, orig.height)
+  let moved = nb3_separate_neck(base, ordered, seg_masks, nape, orig)
+  if moved > 0 { io_println(world, "[jaw] transferred " + moved.to_string() + " pixels to neck") }
+  if moved > 0 && cv::Mask::from_alpha_gt(nape, 0).count() > 0 {
+    let it = Nb3LayerItem::{ name: "head_nape", img: nape, visible: true, allow_anchor: false }
+    for i in 0..sorted_units.length() {
+      if sorted_units[i].sem == "face" {
+        sorted_units[i].layers.insert(0, it)
+        break
+      }
+    }
+    for i in 0..painted.length() {
+      if sems[i] == "face" {
+        painted.insert(i, it)
+        sems.insert(i, it.name)
+        break
+      }
+    }
+  }
   // Finish anchoring and exterior coverage first so the recovered lock cannot
   // change the color or alpha of the clothing that moves underneath it.
   match seg_masks.get("front_hair") {
