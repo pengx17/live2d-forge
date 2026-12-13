@@ -1248,7 +1248,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       };
     }
     if (L.dressHem || path === '下装' || n === '下装') {
-      return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: lowerLimbDeform };
+      return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: (x, y, out) => lowerLimbDeform(x, y, out, L) };
     }
     if ((path === '上半身/腕' || typeof L.limbSide === 'number') && limbs.bySide[L.limbSide]) {
       const arm = limbs.bySide[L.limbSide];

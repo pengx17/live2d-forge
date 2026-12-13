@@ -220,6 +220,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     }
   }
 
+  let tipPhi = 0, tipVelocity = 0, opening = 0, openingVelocity = 0;
   const legs = {
     theta: 0, omega: 0, prevOmega: 0,
     hemTheta: 0, hemOmega: 0,
@@ -422,6 +423,14 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     lg.hemOmega += (wHem * wHem * (tgtHem - lg.hemTheta) - 2 * zHem * wHem * lg.hemOmega) * h;
     lg.hemTheta += lg.hemOmega * h;
 
+    // Follow the moving waist with a delay. The signed breath opens both
+    // sides together even when the lateral pendulum is nearly at rest.
+    const flare = clamp(kOn * (0.029 * drv.inhale + 0.012 * jSqNorm), -0.05, 0.05);
+    openingVelocity += (64 * (flare - opening) - 13 * openingVelocity) * h;
+    opening += openingVelocity * h;
+    tipVelocity += (64 * (body.hemPhi - tipPhi) - 13 * tipVelocity) * h;
+    tipPhi += tipVelocity * h;
+
     lg.spread = kOn * (
       0.005 * breathPhase +
       0.003 * Math.sin(t * 0.52 + 1.0) +
@@ -462,6 +471,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
     const drv = {
       kOn, cs, breathRaw, dragNormX, velYaw,
+      inhale: extOn ? 2 * breathRaw - 1 : (F._actingBreath ?? body.breath - 0.5),
       bodyX: extOn ? limbDrive.bodyX : F.bodyX * 10,
       bodyZ: extOn ? limbDrive.bodyZ : F.roll * 0.35,
       headTilt: extOn ? limbDrive.headTilt : F.roll * 0.5,
@@ -492,6 +502,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       for (let sub = 0; sub < nSub; sub++) {
         const f = nSub > 1 ? (sub + 1) / nSub : 1;
         subDrv.breathRaw = lerp(pD.breathRaw, drv.breathRaw, f);
+        subDrv.inhale = lerp(pD.inhale, drv.inhale, f);
         subDrv.dragNormX = lerp(pD.dragNormX, drv.dragNormX, f);
         subDrv.velYaw = lerp(pD.velYaw, drv.velYaw, f);
         subDrv.bodyX = lerp(pD.bodyX, drv.bodyX, f);
@@ -675,36 +686,51 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     bodyT(tx, ty, out);
   }
 
-  // Smooth C2 lower-garment / skirt / leg deformer (fixes the x=HX centerline discontinuity & adds 2-stage hem wave).
-  function evalLowerOffset(x, y, outDelta) {
+  const lowerSpan = Math.max(1, BODY_BOTTOM - waistY);
+  function evalLowerOffset(x, y, outDelta, root = waistY, span = lowerSpan, suspended = 0) {
     const lg = legs;
-    const span = Math.max(1, BODY_BOTTOM - waistY);
-    const sY = clamp((y - waistY) / span, 0, 1);
+    const sY = clamp((y - root) / span, 0, 1);
     const wHip = smoother(clamp((sY - 0.04) / 0.34, 0, 1));
     if (wHip <= 1e-4) {
       outDelta[0] = 0; outDelta[1] = 0;
       return;
     }
     const wHem = smoother(clamp((sY - 0.22) / 0.62, 0, 1));
-    const ang = lg.theta * wHip + lg.hemTheta * wHem;
+    const hip = lg.theta * (1 - 0.75 * wHem * suspended);
+    const ang = hip * wHip + lg.hemTheta * wHem;
     const c = Math.cos(ang), s = Math.sin(ang);
     const dx = x - HX;
-    const dy = y - waistY;
+    const dy = y - root;
     const flare = 1 + lg.spread * (0.45 * wHip + 0.55 * wHem);
     const rx = HX + (dx * c + dy * s) * flare;
     const sideSmooth = Math.tanh(dx / Math.max(40 * S, 0.72 * R0));
     const hemLift = Math.abs(lg.hemTheta) * span * 0.024 * wHem * sideSmooth * sideSmooth;
-    const ry = waistY + (-dx * s + dy * c) + lg.weightY * sideSmooth * wHip * 0.36 - hemLift;
+    const ry = root + (-dx * s + dy * c) + lg.weightY * sideSmooth * wHip * 0.36 - hemLift;
     outDelta[0] = rx - x;
     outDelta[1] = ry - y;
   }
 
   const tmpLow = [0, 0];
-  function lowerLimbDeform(x, y, out) {
-    dressHemT(x, y, out);
-    evalLowerOffset(x, y, tmpLow);
-    out[0] += tmpLow[0];
+  // A portrait crop can end at the canvas edge without reaching the floor.
+  const fullLength = sstep(2.5, 4, lowerSpan / FACE_H);
+  function lowerLimbDeform(x, y, out, layer) {
+    const root = Math.max(waistY, layer.y);
+    const span = Math.max(1, layer.y + layer.h - root);
+    const t = clamp((y - root) / span, 0, 1);
+    const distal = smoother(clamp((t - 0.3) / 0.55, 0, 1));
+    const clearance = (BODY_BOTTOM - layer.y - layer.h) / lowerSpan;
+    const suspended = sstep(0.02, 0.35, clearance);
+    const phi = lerp(body.hemPhi, tipPhi, distal) * (1 - 0.28 * suspended);
+    dressHemT(x, y, out, root, span, phi);
+    evalLowerOffset(x, y, tmpLow, root, span, suspended);
+    const radius = x - (layer.x + layer.w * 0.5);
+    const free = suspended * distal;
+    out[0] = x + (out[0] - x + tmpLow[0]) * (1 - 0.4 * free) + radius * opening * free;
     out[1] += tmpLow[1];
+    const contact = fullLength * (1 - sstep(0, 0.16, clearance));
+    // Floor friction limits sideways travel before the cloth loses its lift.
+    out[0] = lerp(out[0], x, contact * sstep(0.15, 1, t));
+    out[1] = lerp(out[1], y, contact * sstep(0.86, 0.96, t));
     if (byName.leg_support && byName.leg_lifted) {
       const jointY = byName.leg_support.y;
       const weight = sstep(waistY, jointY, y);
@@ -779,6 +805,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       ws.phi1 = ws.w1 = ws.prevW1 = ws.phi2 = ws.w2 = ws.liftY = ws.liftVy = 0;
     }
     legs.theta = legs.omega = legs.prevOmega = legs.hemTheta = legs.hemOmega = 0;
+    tipPhi = tipVelocity = opening = openingVelocity = 0;
     legs.spread = legs.weightY = legs.weightVy = 0;
     legs.c = 1; legs.s = 0;
   }
