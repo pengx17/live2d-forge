@@ -293,6 +293,92 @@ test "segment masks disambiguate raised hands on either side and ignore isolated
   }
 }
 
+test "a wide sleeve can displace both ends of the union away from a bent arm" {
+  let upper = cv::Mask::new(160, 160)
+  let hand = cv::Mask::new(160, 160)
+  let sleeve = cv::Mask::new(160, 160)
+  let empty = cv::Mask::new(160, 160)
+  for y in 2..156 {
+    for x in 20..120 {
+      let u = x < 40 && y >= 20 && y < 84
+      let f = x < 94 && y >= 64 && y < 84
+      upper.set(x, y, u)
+      hand.set(x, y, f)
+      sleeve.set(x, y, u || f || x >= 60)
+    }
+  }
+  let point = fn(spec : json::Json, key : String) -> (Double, Double) {
+    let p = spec.get_array(key).unwrap_or([])
+    (p[0].as_f64().unwrap_or(-1.0), p[1].as_f64().unwrap_or(-1.0))
+  }
+  let coarse = match build_arm_joint_spec(sleeve, 1, 0.0, 20.0, "arm", empty, empty, empty) {
+    Some(spec) => spec
+    None => panic("missing union estimate")
+  }
+  let (cx, cy) = point(coarse, "sh")
+  let (dx, dy) = point(coarse, "tip")
+  debug_assert(arm_support(upper, cx, cy, 4) == 0.0 && arm_support(hand, dx, dy, 4) == 0.0, "fixture did not displace both ends")
+  debug_assert(arm_support(sleeve, dx, dy, 4) >= 0.5, "coarse fingertip missed the cuff")
+  let fit = match fit_arm_joint_spec(sleeve, 1, 0.0, 20.0, "arm", empty, empty, empty, Some(upper), Some(hand)) {
+    Some(spec) => spec
+    None => panic("missing segmented arm")
+  }
+  let (sx, sy) = point(fit, "sh")
+  let (ex, ey) = point(fit, "el")
+  let (wx, wy) = point(fit, "wr")
+  let (tx, ty) = point(fit, "tip")
+  debug_assert(sy < 32.0 && arm_support(upper, sx, sy, 3) >= 0.5, "shoulder on sleeve")
+  debug_assert(arm_support(upper, ex, ey, 3) >= 0.5 && arm_support(hand, ex, ey, 3) >= 0.5, "elbow outside overlap")
+  debug_assert(wx > 60.0 && wx < tx && arm_support(hand, wx, wy, 3) >= 0.5, "wrist on sleeve")
+  debug_assert(tx > 84.0 && arm_support(hand, tx, ty, 3) >= 0.5, "fingertip on sleeve")
+}
+
+test "a hanging arm keeps supported joints and recovers from an offset sleeve" {
+  let upper = cv::Mask::new(128, 128)
+  let hand = cv::Mask::new(128, 128)
+  for x in 30..50 {
+    for y in 8..64 { upper.set(x, y, true) }
+    for y in 48..116 { hand.set(x, y, true) }
+  }
+  match segment_arm(upper, hand, 1, 40.0, 13.0, 40.0, 55.0, 40.0, 112.0) {
+    Some(_) => panic("displaced a supported arm")
+    None => ()
+  }
+  match segment_arm(upper, hand, 1, 75.0, 9.0, 75.0, 62.0, 75.0, 121.0) {
+    Some((sx,sy,ex,ey,wx,wy,tx,ty)) => {
+      debug_assert(sy < 22.0 && ey >= 48.0 && ey < 64.0 && wy > ey && wy < ty && ty > 108.0, "wrong joint order")
+      for x in [sx,ex,wx,tx] { debug_assert(x >= 30.0 && x < 50.0, "joint on sleeve") }
+    }
+    None => panic("missed hanging arm")
+  }
+}
+
+test "a hand layer covering the upper arm uses the connected distal extension" {
+  for side in [-1, 1] {
+    let upper = cv::Mask::new(160, 160)
+    let hand = cv::Mask::new(160, 160)
+    let mirror = fn(x : Int) -> Int { if side > 0 { x } else { 159 - x } }
+    for y in 18..116 {
+      for x in 34..54 {
+        upper.set(mirror(x), y, true)
+        hand.set(mirror(x), y, true)
+      }
+    }
+    for y in 96..116 { for x in 54..94 { hand.set(mirror(x), y, true) } }
+    for y in 3..16 { for x in 124..148 { hand.set(mirror(x), y, true) } }
+    let sleeve_x = mirror(104).to_double()
+    match segment_arm(upper, hand, side, sleeve_x, 8.0, sleeve_x, 80.0, sleeve_x, 151.0) {
+      Some((sx,sy,ex,ey,wx,wy,tx,ty)) => {
+        debug_assert(sy < 32.0 && arm_support(upper, sx, sy, 3) >= 0.5, "missing proximal cap")
+        debug_assert(ey > 55.0 && ey < 80.0 && arm_support(upper, ex, ey, 3) >= 0.5, "missing elbow")
+        debug_assert(wy >= 96.0 && arm_support(hand, wx, wy, 3) >= 0.5, "missing wrist")
+        debug_assert((tx - mirror(92).to_double()).abs() < 6.0 && ty >= 96.0, "detached paint used as fingers")
+      }
+      None => panic("missed nested arm")
+    }
+  }
+}
+
 test "a long sleeve beyond the hand must not move a supported shoulder or elbow" {
   let u = cv::Mask::new(128,128)
   let f = cv::Mask::new(128,128)

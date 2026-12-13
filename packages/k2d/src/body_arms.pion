@@ -255,51 +255,69 @@ fn supported_arm_point(mask : cv::Mask, x : Double, y : Double, radius : Int) ->
   None
 }
 
+fn arm_radius(proximal : Double, distal : Double) -> Int {
+  let short = if proximal < distal { proximal } else { distal }
+  let r = (0.06*short).round().to_int()
+  if r < 2 { 2 } else if r > 64 { 64 } else { r }
+}
+
 fn segment_arm(upper : cv::Mask, forearm : cv::Mask, side : Int,
   sh_x : Double, sh_y : Double, el_x : Double, el_y : Double, tip_x : Double, tip_y : Double
 ) -> Option[(Double,Double,Double,Double,Double,Double,Double,Double)] {
   if upper.width != forearm.width || upper.height != forearm.height { return None }
   let proximal = ((sh_x-el_x)*(sh_x-el_x)+(sh_y-el_y)*(sh_y-el_y)).sqrt()
   let distal = ((tip_x-el_x)*(tip_x-el_x)+(tip_y-el_y)*(tip_y-el_y)).sqrt()
-  let short = if proximal < distal { proximal } else { distal }
-  let r = (0.06*short).round().to_int()
-  let radius = if r < 2 { 2 } else if r > 64 { 64 } else { r }
-  let supported = arm_support(upper,sh_x,sh_y,radius)
-  let raised = supported < 0.05 && arm_support(forearm,sh_x,sh_y,radius) > 0.75
-  if !raised {
+  let coarse = arm_radius(proximal,distal)
+  let keep_shoulder = arm_support(upper,sh_x,sh_y,coarse) >= 0.5
+  if keep_shoulder {
     let wx = el_x + 0.72*(tip_x-el_x)
     let wy = el_y + 0.72*(tip_y-el_y)
-    if supported < 0.5 || arm_support(forearm,tip_x,tip_y,radius) >= 0.05 ||
-    arm_support(forearm,wx,wy,radius) >= 0.05 { return None }
+    if arm_support(forearm,tip_x,tip_y,coarse) >= 0.05 &&
+    arm_support(forearm,wx,wy,coarse) >= 0.05 { return None }
   }
+  let connected = cv::largest_component_mask(forearm)
+  let extension = cv::largest_component_mask(connected.sub_mask(upper))
+  let overlap = upper.and_mask(connected)
   let root : Array[(Double,Double)] = []
   let weights : Array[Double] = []
   let joint : Array[(Double,Double)] = []
   let hand : Array[(Double,Double)] = []
   for i in 0..upper.data.length() {
     let u = upper.data[i] != b'\x00'
-    let f = forearm.data[i] != b'\x00'
+    let f = connected.data[i] != b'\x00'
     if u || f {
       let x = (i%upper.width).to_double()
       let y = (i/upper.width).to_double()
       if u && f { joint.push((x,y)) }
-      else if f { hand.push((x,y)) }
-      else { root.push((x,y)); weights.push(-side.to_double()*x - 0.5*y) }
+      else if u { root.push((x,y)); weights.push(-side.to_double()*x - 0.5*y) }
+      else if extension.data[i] != b'\x00' { hand.push((x,y)) }
     }
   }
-  if root.length()<80 || joint.length()<80 || hand.length()<80 { return None }
-  let (sx,sy) = if raised { arm_cap(root,weights,86.0) } else { (sh_x,sh_y) }
-  let (ex,ey) = if raised { arm_end(joint,sx,sy) } else { (el_x,el_y) }
-  let (dx,dy) = arm_end(hand,ex,ey)
-  let (tx,ty) = match supported_arm_point(forearm,dx,dy,radius) {
+  if joint.length()<80 || hand.length()<80 { return None }
+  // When the hand layer repeats nearly the entire upper arm, the overlap
+  // spans shoulder to wrist. Thin registration slivers cannot locate the root.
+  let nested = root.length()*10 < joint.length()
+  if !nested && root.length()<80 { return None }
+  let (sx,sy) = if keep_shoulder { (sh_x,sh_y) } else if nested {
+    let (hx,hy) = mask_centroid(extension)
+    arm_end(joint,hx,hy)
+  } else { arm_cap(root,weights,86.0) }
+  let (ex,ey) = if keep_shoulder && arm_support(overlap,el_x,el_y,coarse)>=0.5 {
+    (el_x,el_y)
+  } else if nested { mask_centroid(overlap) } else { arm_end(joint,sx,sy) }
+  let (ox,oy) = if nested { arm_end(joint,sx,sy) } else { (ex,ey) }
+  let (dx,dy) = arm_end(hand,ox,oy)
+  let a = ((ex-sx)*(ex-sx)+(ey-sy)*(ey-sy)).sqrt()
+  let radius = arm_radius(a,((dx-ex)*(dx-ex)+(dy-ey)*(dy-ey)).sqrt())
+  if arm_support(upper,sx,sy,radius)<0.5 || arm_support(overlap,ex,ey,radius)<0.5 { return None }
+  let (tx,ty) = match supported_arm_point(connected,dx,dy,radius) {
     Some(p) => p
     None => return None
   }
-  let a = ((ex-sx)*(ex-sx)+(ey-sy)*(ey-sy)).sqrt()
   let b = ((tx-ex)*(tx-ex)+(ty-ey)*(ty-ey)).sqrt()
   if a<1.0 || b<0.4*a || b>2.5*a { return None }
-  if arm_support(upper,sx,sy,radius)<0.5 { return None }
-  let (wx,wy) = match supported_arm_point(forearm,ex+0.72*(tx-ex),ey+0.72*(ty-ey),radius) {
+  let (x,y) = if nested { (ox,oy) } else { (ex+0.72*(tx-ex),ey+0.72*(ty-ey)) }
+  let (wx,wy) = match supported_arm_point(connected,x,y,radius) {
     Some(p) => p
     None => return None
   }
