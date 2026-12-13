@@ -190,6 +190,16 @@ fn vNoise(p: vec2f) -> f32 {
 }
 `;
 
+export function accessorySurface(accessory, surface) {
+  if (!accessory) return 0;
+  switch (surface) {
+    case 'silver': return 2;
+    case 'wax': return 3;
+    case 'matte': return 4;
+    default: return 1;
+  }
+}
+
 const GBUF_WGSL = `
 struct GbufUniforms {
   view: vec4f,
@@ -381,7 +391,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
               * smoothstep(0.036, 0.094, rgb.r - rgb.b);
   }
   let isHairLayer = matType > 0.5 && matType < 1.5;
-  let isAcc = u.extra.x;
+  let isAcc = min(1.0, u.extra.x);
   let isFrontCaster = u.extra.y;
   let hasFlow = u.extra.z > 0.5;
   let layerAspect = max(0.05, u.extra.w);
@@ -633,6 +643,17 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   }
   out.aux = vec4f(tEnc.x * a, tEnc.y * a, hairOut * a, a);
   out.fx = vec4f(isAcc * a, isFrontCaster * a, flowCurv * a, a);
+  // Keep relief and shadow casting independent of the jewelry response.
+  if (u.extra.x >= 2.0) {
+    out.depth.g = 0.0;
+    if (u.extra.x >= 3.0) {
+      out.fx.r = 0.0;
+      if (i32(u.look.x) < GOLD) {
+        let finish = select(vec2f(0.80, 0.12), vec2f(0.94, 0.04), u.extra.x == 4.0);
+        out.mat = vec4f(finish * a, out.mat.ba);
+      }
+    }
+  }
   return out;
 }
 `;
@@ -657,7 +678,7 @@ struct RelightUniforms {
   styleCfg: vec4f,   // x=medium, y=window light, w=hair response
   eyeCenters: vec4f, // xy=rightEyeUV, zw=leftEyeUV
   eyeRadii: vec4f,   // xy=rightEyeRadUV, zw=leftEyeRadUV
-  studioCfg: vec4f,  // x=jewels, y=skin from layer IDs, z=fabric
+  studioCfg: vec4f,  // x=jewels, y=skin from layer IDs, z=fabric, w=silver present
 };
 
 @group(0) @binding(0) var<uniform> r: RelightUniforms;
@@ -1615,8 +1636,16 @@ fn computePost(uv: vec2f) -> PostResult {
                    smoothstep(1.45, 1.95, baseRgb.r / max(baseRgb.g, 0.02)) *
                    smoothstep(1.40, 1.85, baseRgb.r / max(baseRgb.b, 0.02));
     let metalMask = smoothstep(0.60, 0.88, metalRaw) * (1.0 - skinMask) * (1.0 - eyeLayer) * solidAlpha;
-    let studio = r.studioCfg.x > 0.5 && fxJewel > 0.01 && accMask > 0.01;
-    let legacyAcc = select(accMask, 0.0, studio);
+    // All unhinted jewelry writes at least 0.72 metal per unit of accessory
+    // coverage. Recover silver from the remaining coverage after MSAA resolve.
+    var silver = 0.0;
+    if (r.studioCfg.w > 0.5) {
+      silver = max(0.0, accMask - metalRaw / 0.72);
+      silver *= smoothstep(0.01, 0.05, silver);
+    }
+    let jewelry = accMask - silver;
+    let studio = r.studioCfg.x > 0.5 && fxJewel > 0.01 && jewelry > 0.01;
+    let legacyAcc = select(jewelry, 0.0, studio);
     let wGem = legacyAcc * clamp(max(isCoolGem, isRedGem), 0.0, 1.0) * smoothstep(0.05, 0.14, luma) * solidAlpha * fxJewel;
     let pearlGate = smoothstep(0.54, 0.72, luma) * smoothstep(0.38, 0.20, sat);
     let wPearl = legacyAcc * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * pearlGate * solidAlpha * fxJewel;
@@ -1777,11 +1806,26 @@ fn computePost(uv: vec2f) -> PostResult {
 
     var specLin = lanSpecLin;
 
+    if (silver > 0.01 && fxJewel > 0.01) {
+      let coverage = silver * solidAlpha * min(1.0, fxJewel);
+      let level = smoothstep(0.10, 0.82, luma);
+      let env = studioReflection(reflect(-V_live, N_sharp), 0.22, L_key, rimColor);
+      var highlight = ggxIso(N_sharp, V_live, L_key, 0.24) * keyAtt * selfShad;
+      if (lanActive) {
+        highlight += ggxIso(N_sharp, V_live, Ll_save, 0.24) * lAtt_save * lShad_save;
+      }
+      let neutral = vec3f(0.89, 0.95, 1.0);
+      let lum = dot(litLin, vec3f(0.28, 0.56, 0.16));
+      litLin = mix(litLin, neutral * lum, coverage * 0.72);
+      let reflection = mix(env, vec3f(dot(env, vec3f(0.28, 0.56, 0.16))), 0.65);
+      specLin += neutral * (reflection * 0.56 + highlight / (1.8 + highlight)) * level * coverage;
+    }
+
     if (studio) {
       let gem = max(isCoolGem, isRedGem);
       let pearl = (1.0 - gem) * flowCurv;
       let weights = vec3f(1.0 - gem - pearl, pearl, gem);
-      let coverage = accMask * solidAlpha * fxJewel;
+      let coverage = jewelry * solidAlpha * fxJewel;
       let N = N_sharp;
       let ndv = clamp(dot(N, V_live), 0.04, 1.0);
       let rough = dot(weights, vec3f(0.26, 0.41, 0.08));
@@ -2099,7 +2143,7 @@ fn computePost(uv: vec2f) -> PostResult {
         litLin *= 1.0 - hairMask * (0.22 - 0.17*strand);
         specLin += (gloss*(0.27+0.84*soft)*strand+rim)*power*hairMask;
       }
-      if (accMask > 0.02 && fxJewel > 0.01) {
+      if (jewelry > 0.02 && fxJewel > 0.01) {
         let spread = vec3f(-0.047,0.0,0.047);
         let flash = exp(-abs(vec3f(dot(N_sharp.xy-halfway.xy,vec2f(0.71,0.71)))+spread)*21.0);
         let pearl = 0.55+0.45*cos(vec3f(0.0,2.1,4.2)+facing*11.0+key.x*1.4);
@@ -2107,11 +2151,11 @@ fn computePost(uv: vec2f) -> PostResult {
         let polished = pow(nh,120.0);
         let satinGold = pow(max(0.0,1.0-abs(dot(T_surf,halfway))),18.0) * (1.0-flowCurv);
         let lustre = glint * (0.085 + 1.48*polished + 0.41*satinGold);
-        let jewel = (flash * (0.062+0.46*sat) + lustre) * visible * accMask;
-        let fire = max(isCoolGem,isRedGem) * accMask;
+        let jewel = (flash * (0.062+0.46*sat) + lustre) * visible * jewelry;
+        let fire = max(isCoolGem,isRedGem) * jewelry;
         litLin = mix(litLin,litLin*vec3f(0.76,0.96,1.24),fire*isCoolGem*0.58);
-        specLin += (pearl - 0.30)*0.12*flowCurv*visible*accMask;
-        litLin *= 1.0 - sat*accMask*(1.0 - fire*0.82)*0.23;
+        specLin += (pearl - 0.30)*0.12*flowCurv*visible*jewelry;
+        litLin *= 1.0 - sat*jewelry*(1.0 - fire*0.82)*0.23;
         specLin += jewel / (1.0 + 0.48*jewel);
         bloomEmit += max(jewel-0.51,vec3f(0.0))*0.19;
       }
@@ -3880,8 +3924,10 @@ export async function createWebGPURenderer(canvas) {
 
   const paintSprite = createPaintCache(device, linearSampler, makeTexBind, generateMipmaps, trackedTextures);
   let medium = MEDIUM.CLASSIC;
+  let hasSilver = false;
   function beginGbufPass(selectedMedium) {
     medium = selectedMedium;
+    hasSilver = false;
     if (!relightActive || (!hasRelightMaps && medium === MEDIUM.CLASSIC)) return false;
     if (mainPass) { mainPass.end(); mainPass = null; }
     activePass = encoder.beginRenderPass({
@@ -3917,7 +3963,8 @@ export async function createWebGPURenderer(canvas) {
     s[off + 20] = fc ? fc[0] : 0; s[off + 21] = fc ? fc[1] : 0; s[off + 22] = hairMaps ? 2 : hasRelightMatMap ? 1 : hasRelightMaps ? 0 : -1; s[off + 23] = opts.canvasAspect || 1;
     s[off + 24] = cr ? cr[0] : 0; s[off + 25] = cr ? cr[1] : 0; s[off + 26] = cr ? cr[2] : 1; s[off + 27] = cr ? cr[3] : 0;
     s[off + 28] = fm ? fm[0] : 1; s[off + 29] = fm ? fm[1] : 1; s[off + 30] = fm ? fm[2] : 0; s[off + 31] = fm ? fm[3] : 0;
-    s[off + 32] = opts.isAccessory ? 1 : 0;
+    s[off + 32] = accessorySurface(opts.isAccessory, opts.surface);
+    if (s[off + 32] === 2) hasSilver = true;
     s[off + 33] = opts.isFrontCaster ? 1 : 0;
     s[off + 34] = opts.flowTex ? 1 : 0;
     s[off + 35] = opts.layerAspect || 1;
@@ -4020,6 +4067,7 @@ export async function createWebGPURenderer(canvas) {
       u[72] = mfx?.jewelShader === 'studio' ? 1 : 0;
       u[73] = mfx?.skinShader ? 1 : 0;
       u[74] = mfx?.clothShader ? 1 : 0;
+      u[75] = hasSilver ? 1 : 0;
       device.queue.writeBuffer(relightUniformBuf, 0, u);
 
       const useParticles = particlesGain > 0.01 && bgM > 0.5;

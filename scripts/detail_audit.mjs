@@ -5,6 +5,7 @@ export function compareDetails(w, h, source, packed, dynamic) {
   if (w < 1 || h < 1 || source.length !== 4 * n || packed.length !== 4 * n) throw Error("Invalid rest image dimensions");
   const radius = Math.max(1, Math.round(Math.max(w, h) / 1024));
   const threshold = Math.max(12, Math.ceil(n / 10000));
+  const compactThreshold = Math.max(12, Math.ceil(n / 50000));
   const hasCutout = source.some((v, i) => (i & 3) === 3 && v < 32);
   const flags = new Uint8Array(n);
   function matches(a, b, i, j) {
@@ -29,12 +30,18 @@ export function compareDetails(w, h, source, packed, dynamic) {
   for (let p = 0; p < n; p++) {
     if (!flags[p]) continue;
     let left = w, top = h, right = 0, bottom = 0, missing = 0, extra = 0, deferred = 0, staticMissing = 0, staticExtra = 0;
+    let highContrast = 0;
     const visit = q => {
       if (!flags[q]) return;
       if (dynamic?.[4 * q + 3]) deferred++;
       else {
         if (flags[q] & 1) staticMissing++;
         if (flags[q] & 2) staticExtra++;
+        const i = 4 * q;
+        if ((flags[q] & 1) && source[i + 3] >= 240 && packed[i + 3] >= 240) {
+          const delta = Math.abs(source[i] - packed[i]) + Math.abs(source[i + 1] - packed[i + 1]) + Math.abs(source[i + 2] - packed[i + 2]);
+          if (delta >= 270) highContrast++;
+        }
       }
       if (flags[q] & 1) missing++;
       if (flags[q] & 2) extra++;
@@ -53,10 +60,17 @@ export function compareDetails(w, h, source, packed, dynamic) {
     }
     const size = Math.max(missing, extra);
     const staticSize = Math.max(staticMissing, staticExtra);
-    if (size >= 8) regions.push({ size, staticSize, deferred, missing, extra, left, top, right, bottom });
+    if (size < 8) continue;
+    // A compact missing mark on opaque paint can be much smaller than a
+    // silhouette defect. Thin contours and soft alpha edges stay advisory.
+    const width = right - left + 1, height = bottom - top + 1;
+    const compact = staticMissing >= compactThreshold && highContrast >= 0.8 * staticSize &&
+      staticMissing * 2 >= width * height && Math.min(width, height) >= 3 * radius;
+    const reason = staticSize >= threshold ? "area" : compact ? "compact" : null;
+    regions.push({ size, staticSize, deferred, missing, extra, highContrast, reason, left, top, right, bottom });
   }
-  regions.sort((a, b) => b.staticSize - a.staticSize || b.size - a.size);
-  return { threshold, hasCutout, rejected: regions.filter(r => r.staticSize >= threshold).length, regions: regions.slice(0, 20) };
+  regions.sort((a, b) => Number(!!b.reason) - Number(!!a.reason) || b.staticSize - a.staticSize || b.size - a.size);
+  return { threshold, compactThreshold, hasCutout, rejected: regions.filter(r => r.reason).length, regions: regions.slice(0, 20) };
 }
 
 export async function auditBundle(engine, url, compare) {
@@ -140,7 +154,7 @@ export async function auditBundle(engine, url, compare) {
       pen.fillStyle = "#353541";
       pen.fillRect(x, y, 320, 260);
       pen.drawImage(img, cx - 160 / scale, cy - 110 / scale, 320 / scale, 220 / scale, x, y, 320, 220);
-      pen.strokeStyle = r.staticSize >= result.threshold ? "#ff695d" : "#ffdc7a";
+      pen.strokeStyle = r.reason ? "#ff695d" : "#ffdc7a";
       pen.strokeRect(x + 160 - rw * scale / 2 - 3, y + 110 - rh * scale / 2 - 3, rw * scale + 6, rh * scale + 6);
       pen.fillStyle = "#fff";
       pen.font = "15px sans-serif";

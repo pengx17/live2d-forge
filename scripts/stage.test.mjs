@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { compareDetails } from './detail_audit.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { hairSurface, clothSurface } from '../stage/k2d/hair_surface.js';
-import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, inwardTravel, irisOffset, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
+import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, rigidPinGroup, inwardTravel, irisOffset, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -14,7 +14,7 @@ import { createLimbPhysics, isLegLayer, legTransform } from '../stage/k2d/limb_p
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
-import { resolveMedium } from '../stage/k2d/webgpu_renderer.js';
+import { accessorySurface, resolveMedium } from '../stage/k2d/webgpu_renderer.js';
 import { resolveHairShader, studioMaterials, STYLES, stageLook, resolveStyle, usesWindowLight } from '../stage/modules/relight_studio.js';
 
 test('rear hair follows the upper face silhouette at any model scale', () => {
@@ -592,6 +592,53 @@ test('cheek normals return toward the sphere under jewelry occlusion', () => {
   assert.match(shader, /mix\(aoOut, 1\.0, occMask/);
 });
 
+test('only recognized accessory surfaces change the draw uniform', () => {
+  for (const value of [undefined, null, {}, ['silver'], 'metal', 3, 'constructor']) {
+    assert.equal(accessorySurface(true, value), 1);
+  }
+  for (const [name, id] of [['silver', 2], ['wax', 3], ['matte', 4]]) {
+    assert.equal(accessorySurface(true, name), id);
+    assert.equal(accessorySurface(false, name), 0);
+  }
+});
+
+test('only explicit rigidity disables both ribbon sway and the mounted bow spring', () => {
+  const panel = { path: '上半身/リボン', bustTarget: true };
+  assert.ok(flexibleBow(panel));
+  for (const rigidity of [true, 0, 'stiff', ['rigid']]) assert.ok(flexibleBow({ ...panel, rigidity }));
+  assert.ok(!flexibleBow({ ...panel, rigidity: 'rigid' }));
+  assert.ok(!flexibleBow({ path: '上半身' }));
+});
+
+test('a shared pin requires unanimous rigid pieces on an existing hair anchor', () => {
+  const layers = ['a', 'b'].map(name => ({ name, path: '頭/ピン留め', rigidity: 'rigid' }));
+  const pin = { anchor: [14, 19], follow: 'bangs', surf: 'clumpFront' };
+  const pins = { a: pin, b: { ...pin } };
+  const active = () => layers.map(l => rigidPinGroup(l, layers, pins));
+  assert.deepEqual(active(), [true, true]);
+  delete layers[1].rigidity;
+  assert.deepEqual(active(), [false, false]);
+  layers[1].rigidity = 'rigid';
+  pins.b.follow = 'back';
+  assert.deepEqual(active(), [false, false]);
+  assert.equal(rigidPinGroup(layers[0], layers, {}), false);
+  assert.equal(rigidPinGroup(layers[0], layers, { a: { ...pin, anchor: [NaN, 1] } }), false);
+});
+
+test('rigid ear pieces lose only the second bend and retain existing limits', () => {
+  const make = (rigidity, path = '頭/耳飾') => {
+    const byName = { drop: { name: 'drop', x: 12, y: 24, w: 16, h: 170, path, rigidity } };
+    const spec = { id: 'drop', type: 'pendulum', layers: ['drop'], frame: { surf: 'ear' }, gain: 9, max: 9 };
+    return createHairInertiaPhysics({ physics: [spec] }, byName, rig(), {}, {}, {}).PHYS[0];
+  };
+  const original = make(), rigid = make('rigid');
+  assert.equal(rigid.stiff, true);
+  assert.deepEqual(rigid, { ...original, stiff: true });
+  assert.equal(rigid.gain, 0.78);
+  assert.equal(rigid.max, 0.40);
+  assert.ok(!original.stiff && !make(1).stiff && !make('rigid', '上半身').stiff);
+});
+
 test('earrings hang with gravity, trail roll inertia, stay rigid and C1 across pivot, and hold still without wind', () => {
   const h = rig();
   const earLayer = { name: 'earR', x: 96, y: 150, w: 12, h: 30 };
@@ -1036,4 +1083,29 @@ test('dark satin cloth scales specular tint and gain by albedo instead of inject
   assert.match(wgsl, /let baseLuma = dot\(base, vec3f\(0\.299, 0\.587, 0\.114\)\);/);
   assert.match(wgsl, /let silkGain = select\(1\.0, 0\.38, fabric\) \* mix\(0\.16, 1\.0, darkCloth\);/);
   assert.doesNotMatch(wgsl, /mix\(base, vec3f\(1\.0\), 0\.26\)/);
+});
+
+test('compact opaque omissions block below the area threshold without promoting shadows, thin lines or soft edges', () => {
+  const w = 1024, h = 1024;
+  const packed = new Uint8ClampedArray(w * h * 4).fill(255);
+  function audit(width, height, color = 20, alpha = 255, defer = false) {
+    const source = packed.slice(), dynamic = new Uint8ClampedArray(source.length);
+    for (let y = 30; y < 30 + height; y++) {
+      for (let x = 50; x < 50 + width; x++) {
+        const p = 4 * (w * y + x);
+        source.set([color, color, color, alpha], p);
+        if (defer) dynamic[p + 3] = 255;
+      }
+    }
+    return compareDetails(w, h, source, packed, dynamic);
+  }
+  const result = audit(6, 9);
+  assert.equal(result.threshold, 105);
+  assert.equal(result.compactThreshold, 21);
+  assert.equal(result.rejected, 1);
+  assert.equal(result.regions[0].reason, 'compact');
+  for (const review of [audit(2, 27), audit(6, 9, 185), audit(6, 9, 20, 210), audit(6, 9, 20, 255, true)]) {
+    assert.equal(review.rejected, 0);
+    assert.equal(review.regions[0].reason, null);
+  }
 });

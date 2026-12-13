@@ -803,7 +803,7 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
           const { preview, ...details } = report;
           if (preview) fs.writeFileSync(target + ".png", Buffer.from(preview, "base64"));
           fs.writeFileSync(target + ".json", JSON.stringify(details, null, 2) + "\n");
-          console.log(`[details] ${cid} ${report.ok ? "PASS" : "FAIL"}: ${report.rejected} large differences, ${report.duplicates.length} duplicates`);
+          console.log(`[details] ${cid} ${report.ok ? "PASS" : "FAIL"}: ${report.rejected} blocking differences, ${report.duplicates.length} duplicates`);
           if (!report.ok) detailFailures++;
         }
       } else {

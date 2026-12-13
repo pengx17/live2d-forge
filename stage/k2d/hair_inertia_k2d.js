@@ -126,6 +126,8 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     if (!base || !PHYS_DEF[spec.type]) continue;
     const s = Object.assign({}, PHYS_DEF[spec.type], spec, { phi: 0, w: 0, phi2: 0, w2: 0, by: 0, wy: 0, seed: PHYS.length * 1.7, ug: 1 });
     if (s.type === 'pendulum') {
+      if (s.frame?.surf === 'ear' && Array.isArray(spec.layers) && spec.layers.every(n =>
+        byName[n]?.path === '頭/耳飾' && byName[n].rigidity === 'rigid')) s.stiff = true;
       s.c = Math.max(s.c, 4.8);
       s.gain = Math.min(s.gain, 0.78);
       s.max = Math.min(s.max, 0.40);
