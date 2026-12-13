@@ -22,3 +22,23 @@ test "nape follows bilateral contact, preserving free curls and detached locks" 
     debug_assert(rear.get_r(30,105)==45 && rear.get_r(132,105)==45, "changed free texture")
   }
 }
+
+test "hidden cutout matte cannot imprint a dark seam on the nape underlap" {
+  let rear = codec::Image::new(160,160)
+  let neck = rear.clone()
+  let face = rear.clone()
+  for y in 10..126 {
+    for x in 22..138 {
+      if y < 92 { face.set_rgba(x,y,240,180,170,255) }
+      if y < 80 || x < 58 || x > 101 { rear.set_rgba(x,y,70,50,40,255) }
+      if y >= 75 && x >= 58 && x <= 101 { neck.set_rgba(x,y,240,180,170,255) }
+    }
+  }
+  rear.set_rgba(89,79,0,0,0,246)
+  rear.set_rgba(89,80,0,0,0,128)
+  rear.set_rgba(38,79,0,0,0,246)
+  nape_underlap(rear,neck,face)
+  debug_assert(rear.get_r(89,79) >= 45 && rear.get_r(89,80) >= 45, "hidden matte retained")
+  debug_assert(rear.get_a(89,79) == 246 && rear.get_a(89,80) == 255, "changed coverage")
+  debug_assert(rear.get_r(38,79) == 0 && rear.get_a(38,79) == 246, "changed free edge")
+}
