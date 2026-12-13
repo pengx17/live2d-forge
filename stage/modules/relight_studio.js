@@ -651,12 +651,17 @@ export function mountRelightStudio(opts) {
       if (!isEmbed) { barOpen = true; bar.classList.add('open'); }
     }
   }
-  if (qs.get('lantern') === '1') {
+  const qLantern = qs.get('lantern');
+  if (qLantern === '1') {
     lanternOn = true;
     if (mood === 'off') {
       mood = 'candle';
       if (!isEmbed) { barOpen = true; bar.classList.add('open'); }
     }
+  } else if (qLantern === '0') {
+    lanternOn = false;
+  } else if (!isEmbed && mood !== 'off') {
+    lanternOn = true;
   }
 
   const api = {
