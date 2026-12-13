@@ -387,8 +387,9 @@ pub fn build_k2d_character(
   world : World,
   root : String,
   char_name : String,
+  rig : Bool,
 ) -> Result[Unit, String] {
-  match build_k2d_character_inner(world, root, char_name, root + "/psd/" + char_name + ".psd", "", "", "", root + "/models_k2d/" + char_name, true) {
+  match build_k2d_character_inner(world, root, char_name, root + "/psd/" + char_name + ".psd", "", "", "", root + "/models_k2d/" + char_name, true, rig) {
     Ok(_) => Ok(())
     Err(e) => Err(e)
   }
@@ -404,10 +405,11 @@ pub fn build_k2d_from_psd(
   unpacked : Bool,
   quality : Int,
   force_lossless : Bool,
+  rig : Bool,
 ) -> Result[(String, Int, Int), String] {
   let char_name = host::stem(psd_path)
   if unpacked {
-    match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, out_path, true) {
+    match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, out_path, true, rig) {
       Ok((model_json, _)) => {
         let nlayers = match model_json.get_array("layers") { Some(a) => a.length(); None => 0 }
         Ok(("unpacked", 0, nlayers))
@@ -415,7 +417,7 @@ pub fn build_k2d_from_psd(
       Err(e) => Err(e)
     }
   } else {
-    match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, "", false) {
+    match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, "", false, rig) {
       Ok((model_json, pending)) => pack_to_k2d_file(world, char_name, model_json, pending, out_path, quality, force_lossless)
       Err(e) => Err(e)
     }
@@ -432,6 +434,7 @@ fn build_k2d_character_inner(
   build_manifest_override : String,
   out_dir : String,
   write_pngs : Bool,
+  rig : Bool,
 ) -> Result[(json::Json, Array[PendingPng]), String] {
   if !fs_exists(world, psd_path) {
     return Err("PSD not found: " + psd_path)
@@ -451,7 +454,7 @@ fn build_k2d_character_inner(
     }
   }
   if nb3 {
-    return build_k2d_nb3_inner(world, root, char_name, psd_path, orig_override, open_mouth_override, out_dir, doc, write_pngs)
+    return build_k2d_nb3_inner(world, root, char_name, psd_path, orig_override, open_mouth_override, out_dir, doc, write_pngs, rig)
   }
   let (raw_layers, order) = doc.extract_canvas_layers()
   let psd_dir = host::parent_or(psd_path, "")
@@ -1086,6 +1089,7 @@ fn build_k2d_character_inner(
   }
 
   let (ink_r, ink_g, ink_b) = sample_face_outline_ink(face_up, eye_mid_y, y1_f)
+  if rig { calibrate_rig(world, st, orig_raw, hx, body_res.waist_y, body_res.limbs_arms) }
   let model_json = json::Json::obj([
     ("name", json::Json::str(char_name)),
     ("faceInk", json::Json::arr([json::Json::float(round4(ink_r)), json::Json::float(round4(ink_g)), json::Json::float(round4(ink_b))])),
@@ -1305,6 +1309,7 @@ pub fn build_k2d_command(
   do_pack : Bool,
   quality : Int,
   force_lossless : Bool,
+  rig : Bool,
 ) -> Result[Unit, String] {
   let targets : Array[String] = if all {
     let man_path = root + "/stage/manifest.json"
@@ -1335,7 +1340,7 @@ pub fn build_k2d_command(
       io_println(world, "Skipping existing " + cid)
       if do_pack { fallback_pack.push(cid) }
     } else if do_pack {
-      match build_k2d_character_inner(world, root, cid, root + "/psd/" + cid + ".psd", "", "", "", root + "/models_k2d/" + cid, false) {
+      match build_k2d_character_inner(world, root, cid, root + "/psd/" + cid + ".psd", "", "", "", root + "/models_k2d/" + cid, false, rig) {
         Ok((model_json, pending)) => {
           match pack_char_from_memory(world, root, cid, model_json, pending, quality, force_lossless) {
             Ok((h10, sz, nlayers)) => {
@@ -1354,7 +1359,7 @@ pub fn build_k2d_command(
         Err(e) => return Err(e)
       }
     } else {
-      match build_k2d_character(world, root, cid) {
+      match build_k2d_character(world, root, cid, rig) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }

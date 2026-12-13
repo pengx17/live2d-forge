@@ -1,0 +1,231 @@
+import "codec"
+import "cv"
+import "host"
+import "json"
+
+let RIG_PROMPT : String = "Return only a JSON object. Use the two images only, no tools. " +
+"Image 1 is the full reference canvas. In image 2 each cell is a separate layer crop. " +
+"L/R means viewer left/right shoulder, even if arms cross. " +
+"Use [x,y] in [0,1000] from top left of IMAGE 1, normalized separately by width and height. " +
+"For each side give shoulder ball center under clothing, elbow pivot, wrist center at cuff, longest fingertip. " +
+"Use null for each cropped or uncertain point. Infer obscured elbows only when clear. " +
+"Return {\"L\":[shoulder,elbow,wrist,tip],\"R\":[shoulder,elbow,wrist,tip],\"roles\":[...]} " +
+"with one string per crop, row-major, using hand_L, hand_R (include forearm and fingers), " +
+"sleeve_L, sleeve_R, arm_L, arm_R, neck, top, belt, skirt, leg_L, leg_R, ornament or other. " +
+"Four columns. Ignore trailing empty cells. Original pixel boxes [x,y,w,h] in row-major order: "
+
+fn rig_tiles(st : LayerEmitState) -> Array[Int] {
+  let ids : Array[Int] = []
+  for i in 0..st.layers.length() {
+    let l = st.layers[i]
+    let p = l.get_str("path").unwrap_or("")
+    if !l.get_bool("hidden").unwrap_or(false) &&
+    (p.starts_with("上半身") || p.starts_with("下装") || p == "頭/耳飾" || p == "体") {
+      ids.push(i)
+    }
+  }
+  ids
+}
+
+fn rig_request(
+  world : World, dir : String, orig : codec::Image, st : LayerEmitState, ids : Array[Int],
+) -> Result[json::Json, String] {
+  let sheet = codec::Image::new(1024, 256 * ((ids.length() + 3) / 4))
+  let boxes = StringBuilder::with_capacity(512)
+  for k in 0..ids.length() {
+    let i = ids[k]
+    let l = st.layers[i]
+    let im = st.pending_pngs[i].img
+    let scale = 240.0 / im.width.max(im.height).to_double()
+    let w = (im.width.to_double() * scale).round().to_int().max(1)
+    let h = (im.height.to_double() * scale).round().to_int().max(1)
+    sheet.blit_at(cv::resize_lanczos(im, w, h), k % 4 * 256 + (256-w)/2, k / 4 * 256 + (256-h)/2)
+    boxes.write_string("[" + l.get_i64("x").unwrap_or(0L).to_string() + "," +
+      l.get_i64("y").unwrap_or(0L).to_string() + "," + im.width.to_string() + "," + im.height.to_string() + "] ")
+  }
+  let a = dir + "/art.png"
+  let b = dir + "/layers.png"
+  let out = dir + "/rig.json"
+  match codec::write_png(world, a, orig) { Err(e) => return Err(e); Ok(_) => () }
+  match codec::write_png(world, b, sheet) { Err(e) => return Err(e); Ok(_) => () }
+  let argv = ["codex", "exec", "--ephemeral", "--ignore-user-config", "--sandbox", "read-only",
+    "--skip-git-repo-check", "-C", dir, "-c", "project_doc_max_bytes=0", "-m", "gpt-6.3-astra",
+    "-i", a, "-i", b, "-o", out, "-"]
+  let prompt = RIG_PROMPT + st.w.to_string() + "x" + st.h.to_string() + ", " + ids.length().to_string() + " crops: " + boxes.to_string()
+  match host::pipe(world, argv, prompt.to_bytes()) {
+    Err(e) => return Err("codex exec failed: " + e)
+    Ok(_) => ()
+  }
+  let raw = match fs_read(world, out) { Ok(v) => v; Err(e) => return Err(e) }
+  match json::parse(raw.trim()) {
+    Ok(doc) => Ok(doc)
+    Err(_) => Err("invalid JSON")
+  }
+}
+
+fn rig_point(p : json::Json, w : Int, h : Int) -> Option[(Int,Int)] {
+  let a = p.as_array().unwrap_or([])
+  if a.length() != 2 { return None }
+  let x = a[0].as_f64().unwrap_or(-1.0)
+  let y = a[1].as_f64().unwrap_or(-1.0)
+  if !(x >= 0.0 && x <= 1000.0 && y >= 0.0 && y <= 1000.0) { return None }
+  Some(((x * w.to_double() / 1000.0).round().to_int().min(w-1),
+    (y * h.to_double() / 1000.0).round().to_int().min(h-1)))
+}
+
+fn rig_distance(a : (Int,Int), b : (Int,Int)) -> Double {
+  let (ax,ay) = a
+  let (bx,by) = b
+  let dx = (ax-bx).to_double()
+  let dy = (ay-by).to_double()
+  (dx*dx + dy*dy).sqrt()
+}
+
+fn rig_supported(st : LayerEmitState, i : Int, p : (Int,Int), radius : Int) -> Bool {
+  let (px,py) = p
+  let l = st.layers[i]
+  let im = st.pending_pngs[i].img
+  let cx = px - l.get_i64("x").unwrap_or(0L).to_int()
+  let cy = py - l.get_i64("y").unwrap_or(0L).to_int()
+  let mut count = 0
+  for y in (cy-radius).max(0)..(cy+radius+1).min(im.height) {
+    for x in (cx-radius).max(0)..(cx+radius+1).min(im.width) {
+      if im.get_a(x,y) > 127 { count = count + 1 }
+    }
+  }
+  count >= (radius * radius / 3).max(1)
+}
+
+fn rig_chain(
+  pts : Array[json::Json], st : LayerEmitState, ids : Array[Int], roles : Array[String],
+  side : Int, hx : Double, waist : Int, arms : Array[json::Json],
+) -> Bool {
+  if pts.length() != 4 { return false }
+  let points : Array[(Int,Int)] = []
+  for i in 0..4 {
+    match rig_point(pts[i], st.w, st.h) {
+      Some(p) => points.push(p)
+      None => return false
+    }
+  }
+  let (sx,sy) = points[0]
+  let (ex,ey) = points[1]
+  let (wx,wy) = points[2]
+  let (tx,ty) = points[3]
+  let upper = rig_distance(points[0],points[1])
+  let fore = rig_distance(points[1],points[2])
+  let palm = rig_distance(points[2],points[3])
+  let span = st.w.max(st.h).to_double()
+  if (sx.to_double()-hx)*side.to_double() <= 0.0 || sy >= waist ||
+  upper < span*0.04 || upper > span*0.55 || fore < upper*0.25 || fore > upper*2.4 ||
+  palm < fore*0.08 || palm > fore*1.25 || rig_distance(points[1],points[3]) <= fore { return false }
+  let suffix = if side < 0 { "_L" } else { "_R" }
+  let r = (st.h / 100).max(2)
+  let ok = [false,false,false,false]
+  let bind : Array[Int] = []
+  for k in 0..ids.length() {
+    let i = ids[k]
+    let l = st.layers[i]
+    let name = l.get_str("name").unwrap_or("")
+    let role = roles[k]
+    let old_side = l.get_i64("limbSide").unwrap_or(0L).to_int()
+    if old_side != 0 && old_side != side { continue }
+    if name.starts_with("arm_upper_") && old_side == side { return false }
+    if (side < 0 && name.contains("viewer_right")) || (side > 0 && name.contains("viewer_left")) { continue }
+    if role == "neck" && name == "首" && rig_supported(st,i,points[0],r) { ok[0] = true }
+    if !role.ends_with(suffix) || !l.get_str("path").unwrap_or("").starts_with("上半身") ||
+    l.get_bool("bustTarget").unwrap_or(false) { continue }
+    let combined = old_side == side && name.starts_with("腕") && role == "arm" + suffix
+    if (role == "sleeve" + suffix || role == "arm" + suffix) &&
+    (name.starts_with("sleeve_") || name.starts_with("arm_upper_") || old_side == side) {
+      if rig_supported(st,i,points[0],r) { ok[0] = true }
+      if rig_supported(st,i,points[1],r) { ok[1] = true }
+    }
+    if combined || (role == "hand" + suffix &&
+      (name.starts_with("forearm_hand_") || name.starts_with("hand_") || name.starts_with("fingers_") || name.starts_with("palm_"))) {
+      let wrist = rig_supported(st,i,points[2],r)
+      let tip = rig_supported(st,i,points[3],r)
+      if wrist { ok[2] = true }
+      if tip { ok[3] = true }
+      if wrist || tip { bind.push(i) }
+    }
+  }
+  for valid in ok { if !valid { return false } }
+  let mut idx = arms.length()
+  for k in 0..arms.length() {
+    if arms[k].get_i64("side").unwrap_or(0L).to_int() == side {
+      if arms[k].get_bool("handAnchored").unwrap_or(false) || arms[k].get("sleeveExit").is_some() { return false }
+      idx = k
+    }
+  }
+  let point = fn(x : Int, y : Int) -> json::Json {
+    json::Json::arr([json::Json::int(x.to_int64()),json::Json::int(y.to_int64())])
+  }
+  let arm = json::Json::obj([
+    ("side",json::Json::int(side.to_int64())), ("sh",point(sx,sy)), ("el",point(ex,ey)),
+    ("wr",point(wx,wy)), ("tip",point(tx,ty)), ("source",json::Json::str("vlm")),
+    ("layer",json::Json::str(if side < 0 { "腕R" } else { "腕L" })),
+  ])
+  if idx == arms.length() { arms.push(arm) } else { arms[idx] = arm }
+  for i in bind {
+    let l = st.layers[i]
+    st.layers[i] = l.set_field("limbSide",json::Json::int(side.to_int64())).unwrap_or(l)
+  }
+  true
+}
+
+fn apply_rig(
+  doc : json::Json, st : LayerEmitState, ids : Array[Int], hx : Double, waist : Int, arms : Array[json::Json],
+) -> Result[Int,String] {
+  let labels = doc.get_array("roles").unwrap_or([])
+  if labels.length() != ids.length() { return Err("layer count mismatch") }
+  let roles : Array[String] = []
+  for v in labels {
+    let label = v.as_str().unwrap_or("")
+    let mut known = false
+    for role in ["hand_L","hand_R","sleeve_L","sleeve_R","arm_L","arm_R","neck","top","belt","skirt","leg_L","leg_R","ornament","other"] {
+      if label == role { known = true }
+    }
+    if !known { return Err("unknown layer role") }
+    roles.push(label)
+  }
+  let mut accepted = 0
+  for s in ["L","R"] {
+    let pts = doc.get_array(s).unwrap_or([])
+    if pts.length() != 4 { return Err("expected four points per arm") }
+    for p in pts {
+      if !p.is_null() && !rig_point(p,st.w,st.h).is_some() { return Err("invalid normalized point") }
+    }
+  }
+  for side in [-1,1] {
+    let pts = doc.get_array(if side < 0 { "L" } else { "R" }).unwrap_or([])
+    if rig_chain(pts,st,ids,roles,side,hx,waist,arms) { accepted = accepted + 1 }
+  }
+  for k in 0..ids.length() {
+    let i = ids[k]
+    let l = st.layers[i]
+    st.layers[i] = l.set_field("rigRole",json::Json::str(roles[k])).unwrap_or(l)
+  }
+  Ok(accepted)
+}
+
+fn calibrate_rig(
+  world : World, st : LayerEmitState, orig : codec::Image, hx : Double, waist : Int, arms : Array[json::Json],
+) -> Unit {
+  let ids = rig_tiles(st)
+  if ids.length() == 0 || ids.length() > 64 { io_eprintln(world,"[vlm-rig] unsupported layer count"); return }
+  let dir = match host::new_temp_dir(world,"forge_rig_") {
+    Ok(d) => d
+    Err(e) => { io_eprintln(world,"[vlm-rig] " + e); return }
+  }
+  let response = rig_request(world,dir,orig,st,ids)
+  if !host::remove_tree(world,dir) { io_eprintln(world,"[vlm-rig] cannot clean temp directory") }
+  let result = match response {
+    Ok(doc) => apply_rig(doc,st,ids,hx,waist,arms)
+    Err(e) => Err(e)
+  }
+  match result {
+    Ok(n) => io_println(world,"[vlm-rig] roles=" + ids.length().to_string() + ", accepted arms=" + n.to_string())
+    Err(e) => io_eprintln(world,"[vlm-rig] retaining CV: " + e)
+  }
+}

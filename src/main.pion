@@ -12,13 +12,14 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "Usage:")
   io_println(world, "  live2d-forge prep <img> -o <rgba.png> [--matte <png>] [--vlm auto|off] [--out-json <path>]")
   io_println(world, "  live2d-forge decompose <rgba.png> -o <out.psd> --backend nb3|seethrough [--no-hair-finish] [options]")
-  io_println(world, "  live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--no-pack] [--quality <n>] [--lossless]")
+  io_println(world, "  live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--vlm-rig] [--no-pack] [--quality <n>] [--lossless]")
   io_println(world, "  live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto|off] [--self-test] [options]")
-  io_println(world, "  live2d-forge run <img> -o <out.k2d> [--backend nb3|seethrough] [--work-dir <dir>] [--vlm auto|off] [--no-hair-finish]")
+  io_println(world, "  live2d-forge run <img> -o <out.k2d> [--backend nb3|seethrough] [--work-dir <dir>] [--vlm auto|off] [--vlm-rig] [--no-hair-finish]")
   io_println(world, "  live2d-forge probe <png|jpg|webp|psd|k2d>")
+  io_println(world, "  build/run --vlm-rig sends the reference and layer crops via Codex for optional arm calibration (default off).")
   io_println(world, "")
   io_println(world, "Batch / Manifest mode (multi-character repositories):")
-  io_println(world, "  live2d-forge build --manifest <characters.json> [--chars <id...>] [--force] [--quality <n>]")
+  io_println(world, "  live2d-forge build --manifest <characters.json> [--chars <id...>] [--vlm-rig] [--force] [--quality <n>]")
   io_println(world, "  live2d-forge verify --manifest <characters.json> [--chars <id...>] [--out-json <path>]")
   io_println(world, "")
   io_println(world, "VLM visual review inside verify:")
@@ -262,6 +263,7 @@ fn cmd_build(world : World, args : Array[String]) -> Int {
   let mut manifest_p = ""
   let mut force = false
   let mut unpacked = false
+  let mut rig = false
   let mut quality = 94
   let mut lossless = false
   let chars : Array[String] = []
@@ -274,6 +276,7 @@ fn cmd_build(world : World, args : Array[String]) -> Int {
     else if a == "--build-manifest" && i + 1 < args.length() { build_manifest = args[i + 1]; i = i + 2 }
     else if a == "--manifest" && i + 1 < args.length() { manifest_p = args[i + 1]; i = i + 2 }
     else if a == "--force" { force = true; i = i + 1 }
+    else if a == "--vlm-rig" { rig = true; i = i + 1 }
     else if a == "--no-pack" { unpacked = true; i = i + 1 }
     else if a == "--lossless" { lossless = true; i = i + 1 }
     else if a == "--quality" && i + 1 < args.length() { quality = args[i + 1].to_int().unwrap_or(94); i = i + 2 }
@@ -294,13 +297,13 @@ fn cmd_build(world : World, args : Array[String]) -> Int {
     }
   }
   if manifest_p.length() > 0 {
-    return cmd_build_manifest(world, manifest_p, chars, force, !unpacked, quality, lossless)
+    return cmd_build_manifest(world, manifest_p, chars, force, !unpacked, quality, lossless, rig)
   }
   if psd_path.length() == 0 {
     io_eprintln(
       world,
-      "usage: live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--no-pack] [--quality <n>] [--lossless]\n" +
-      "   or: live2d-forge build --manifest <characters.json> [--chars <id...>] [--force]",
+      "usage: live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--vlm-rig] [--no-pack] [--quality <n>] [--lossless]\n" +
+      "   or: live2d-forge build --manifest <characters.json> [--chars <id...>] [--vlm-rig] [--force]",
     )
     return 1
   }
@@ -308,7 +311,7 @@ fn cmd_build(world : World, args : Array[String]) -> Int {
     let base = if psd_path.ends_with(".psd") { psd_path.slice(0, psd_path.length() - 4) } else { psd_path }
     out_path = if unpacked { base + "_k2d" } else { base + ".k2d" }
   }
-  match k2d::build_k2d_from_psd(world, psd_path, out_path, orig_path, open_mouth, build_manifest, unpacked, quality, lossless) {
+  match k2d::build_k2d_from_psd(world, psd_path, out_path, orig_path, open_mouth, build_manifest, unpacked, quality, lossless, rig) {
     Ok((h10, sz, nlayers)) => {
       if unpacked {
         io_println(world, "Built unpacked model -> " + out_path + " (" + nlayers.to_string() + " layers)")
