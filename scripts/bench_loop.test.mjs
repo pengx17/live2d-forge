@@ -4,6 +4,54 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
+import { runInNewContext } from "node:vm";
+import { drawFrame, referenceScale } from "./bench_loop.mjs";
+
+test("Ring 2 runs ten seconds of native idle at 60 Hz even with legacy drive settings", () => {
+  for (const fps of [30, 60]) {
+    let ticks = 0, resets = 0;
+    const performance = {};
+    const window = {
+      __reset1999() { resets++; },
+      __step1999(dt, override, draw) {
+        assert.equal(resets, 1);
+        assert.equal(dt, 1 / 60);
+        assert.equal(override, null);
+        assert.equal(draw, true);
+        assert.equal(performance.now(), 1000 * (ticks++ / 60));
+      },
+      __k2d: { getTelemetry: () => ({ maxPhi2Deg: 3, bounceY: 1 }) },
+    };
+    const canvas = {
+      getContext: () => ({ fillRect() {}, drawImage() {} }),
+      toDataURL: () => "data:image/png;base64,AAA=",
+    };
+    const document = { createElement: () => canvas, getElementById: () => canvas };
+    const render = runInNewContext("(" + drawFrame + ")", { performance, window, document });
+    for (let i = 0; i < 10 * fps; i++) {
+      const frame = render(i, { fps, hz: 0.5, drag: 3, gaze: 0.85 });
+      assert.equal(frame.png, "AAA=");
+      assert.equal(ticks, (i + 1) * (60 / fps));
+    }
+    assert.equal(ticks, 600);
+  }
+});
+
+test("reference zoom matches visible height and protects wide or off-centre silhouettes", () => {
+  function preview(x, y, w, h) {
+    const width = 480, height = 720, rgb = Buffer.alloc(width * height * 3, 50);
+    for (let row = y; row < y + h; row++) rgb.fill(200, (row * width + x) * 3, (row * width + x + w) * 3);
+    return { width, height, rgb };
+  }
+  const candidate = preview(120, 30, 240, 660);
+  const scale = ref => referenceScale(candidate, ref);
+  assert.match(scale(preview(160, 140, 160, 440)), /^scale=-2:1080,crop=/);
+  assert.match(scale(preview(50, 140, 380, 440)), /^scale=-2:864,crop=/);
+  assert.match(scale(preview(160, 70, 160, 440)), /^scale=-2:864,crop=/);
+  for (const ref of [candidate, preview(0, 0, 0, 0), preview(0, 140, 160, 440)]) {
+    assert.match(scale(ref), /force_original_aspect_ratio=decrease/);
+  }
+});
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "forge-test-"));
