@@ -1,3 +1,4 @@
+import "cv"
 import "codec"
 import "json"
 import "webp"
@@ -163,6 +164,69 @@ test "coincident hair rims belong to one surface and the braid keeps a hidden ov
   }
   match hair_contact(mid, codec::Image::new(160, 240), 40.0) {
     Some(_) => panic("unrelated layers attached")
+    None => ()
+  }
+}
+
+test "segment masks disambiguate raised hands on either side and ignore isolated holes" {
+  for scale in [1, 2] {
+    for side in [-1, 1] {
+      let n = 128 * scale
+      let u = cv::Mask::new(n,n)
+      let f = cv::Mask::new(n,n)
+      let mirror = fn(x : Int) -> Int { if side > 0 { x } else { n-1-x } }
+      let px = fn(x : Int) -> Double { mirror(x*scale).to_double() }
+      let py = fn(y : Int) -> Double { (y*scale).to_double() }
+      for y in (70*scale)..(90*scale) {
+        for x in (20*scale)..(101*scale) { u.set(mirror(x),y,true) }
+      }
+      for y in (8*scale)..(90*scale) {
+        for x in (81*scale)..(101*scale) { f.set(mirror(x),y,true) }
+      }
+      match segment_arm(u,f,side,px(90),py(13),px(60),py(50),px(25),py(80)) {
+        Some((sx,sy,ex,ey,_,_,tx,ty)) => {
+          debug_assert((sx-px(25)).abs()<py(8) && sy>=py(70), "shoulder on fingers")
+          debug_assert((ex-px(90)).abs()<py(11) && ey>=py(70), "elbow outside joint")
+          debug_assert((tx-px(90)).abs()<py(12) && ty<py(17), "hand at cuff")
+        }
+        None => debug_assert(false, "missed raised hand")
+      }
+      f.set(mirror(90*scale),13*scale,false)
+      match segment_arm(u,f,side,px(25),py(80),px(90),py(80),px(90),py(13)) {
+        Some(_) => debug_assert(false, "a single missing pixel displaced a valid tip")
+        None => ()
+      }
+    }
+  }
+}
+
+test "a long sleeve beyond the hand must not move a supported shoulder or elbow" {
+  let u = cv::Mask::new(128,128)
+  let f = cv::Mask::new(128,128)
+  for y in 8..61 { for x in 30..50 { u.set(x,y,true) } }
+  for y in 45..65 { for x in 30..105 { f.set(x,y,true) } }
+  match segment_arm(u,f,1,40.0,14.0,40.0,54.0,40.0,117.0) {
+    Some((sx,sy,ex,ey,_,_,tx,ty)) => {
+      debug_assert(sx==40.0 && sy==14.0 && ex==40.0 && ey==54.0, "moved proximal joints")
+      debug_assert(tx>95.0 && ty<65.0, "sleeve used as hand")
+    }
+    None => debug_assert(false, "missed long sleeve")
+  }
+  match segment_arm(u,cv::Mask::new(128,128),1,40.0,14.0,40.0,54.0,40.0,117.0) {
+    Some(_) => debug_assert(false, "fabricated unsupported hand")
+    None => ()
+  }
+}
+
+test "local wrist support recovers an edge but cannot jump to a distant patch" {
+  let m = cv::Mask::new(120,120)
+  for y in 20..80 { for x in 50..80 { m.set(x,y,true) } }
+  match supported_arm_point(m,47.0,43.0,9) {
+    Some((x,y)) => debug_assert(x>=50.0 && x<=56.0 && (y-43.0).abs()<1.0, "missed nearby hand")
+    None => debug_assert(false, "missed supported edge")
+  }
+  match supported_arm_point(m,35.0,43.0,9) {
+    Some(_) => debug_assert(false, "jumped empty space")
     None => ()
   }
 }
