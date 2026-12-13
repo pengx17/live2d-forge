@@ -11,6 +11,20 @@ export const LIMB_FIXED_DT = 1 / 240;
 
 export const isLegLayer = L => L.path === '下装/脚' || /^leg_(support|lifted|near|far|(?:viewer_)?(?:left|right))$/i.test(L.name);
 
+const bottom = l => l.y + l.h;
+const center = l => l.x + l.w / 2;
+
+export function isPlantedLeg(layer, layers, floor) {
+  if (layer.name === 'leg_lifted') return false;
+  if (layer.name === 'leg_support' || Math.abs(bottom(layer) - floor) < 0.02 * layer.h) return true;
+  // Perspective raises the far sole by up to a foot length. Require a
+  // second, floor-touching leg starting at the same hip level.
+  if (Math.abs(bottom(layer) - floor) >= 0.15 * layer.h) return false;
+  return layers.some(other => other !== layer && !other.hidden && isLegLayer(other) &&
+    other.name !== 'leg_lifted' && Math.abs(bottom(other) - floor) < 0.02 * other.h &&
+    Math.abs(layer.y - other.y) < 0.1 * layer.h);
+}
+
 export function legTransform(layer, planted, torso, legs) {
   const root = [0, 0];
   const y0 = layer.y + layer.h * 0.04;
@@ -231,6 +245,16 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   }
 
   let tipPhi = 0, tipVelocity = 0, opening = 0, openingVelocity = 0;
+  let swing = 0, swingVelocity = 0;
+  const supports = layers.filter(l => !l.hidden && isLegLayer(l) && isPlantedLeg(l, layers, BODY_BOTTOM))
+    .sort((a, b) => center(a) - center(b));
+  const [left, right] = supports;
+  const stance = supports.length === 2
+    ? clamp((bottom(right) - bottom(left)) / (0.1 * Math.min(left.h, right.h)), -1, 1)
+    : 0;
+  // As the panel swings toward the nearer foot, transfer less of the
+  // lateral hip travel to its edge. Unpaired flounces keep their full bend.
+  const isolation = 0.4 + 0.3 * Math.abs(stance);
   const legs = {
     theta: 0, omega: 0, prevOmega: 0,
     hemTheta: 0, hemOmega: 0,
@@ -436,9 +460,11 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
     // Follow the moving waist with a delay. The signed breath opens both
     // sides together even when the lateral pendulum is nearly at rest.
-    const flare = clamp(kOn * (0.029 * drv.inhale + 0.012 * jSqNorm), -0.05, 0.05);
+    const flare = clamp(kOn * (drv.flare + 0.012 * jSqNorm), -0.05, 0.05);
     openingVelocity += (64 * (flare - opening) - 13 * openingVelocity) * h;
     opening += openingVelocity * h;
+    swingVelocity += (36 * (kOn * drv.rebound - swing) - 10 * swingVelocity) * h;
+    swing += swingVelocity * h;
     tipVelocity += (64 * (body.hemPhi - tipPhi) - 13 * tipVelocity) * h;
     tipPhi += tipVelocity * h;
 
@@ -480,9 +506,12 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     prevBodyRv = body.rv;
     prevBodyBounceV = body.bounceV;
 
+    const inhale = extOn ? 2 * breathRaw - 1 : (F._actingBreath ?? body.breath - 0.5);
+    const rebound = extOn ? limbDrive.rebound : F._actingRebound;
     const drv = {
-      kOn, cs, breathRaw, dragNormX, velYaw,
-      inhale: extOn ? 2 * breathRaw - 1 : (F._actingBreath ?? body.breath - 0.5),
+      rebound: rebound ?? 0,
+      flare: rebound == null ? 0.029 * inhale : 0.004 * inhale + 0.038 * rebound,
+      kOn, cs, breathRaw, inhale, dragNormX, velYaw,
       bodyX: extOn ? limbDrive.bodyX : F.bodyX * 10,
       bodyZ: extOn ? limbDrive.bodyZ : F.roll * 0.35,
       headTilt: extOn ? limbDrive.headTilt : F.roll * 0.5,
@@ -514,6 +543,8 @@ export function createLimbPhysics(model, layers, byName, head, user) {
         const f = nSub > 1 ? (sub + 1) / nSub : 1;
         subDrv.breathRaw = lerp(pD.breathRaw, drv.breathRaw, f);
         subDrv.inhale = lerp(pD.inhale, drv.inhale, f);
+        subDrv.rebound = lerp(pD.rebound, drv.rebound, f);
+        subDrv.flare = lerp(pD.flare, drv.flare, f);
         subDrv.dragNormX = lerp(pD.dragNormX, drv.dragNormX, f);
         subDrv.velYaw = lerp(pD.velYaw, drv.velYaw, f);
         subDrv.bodyX = lerp(pD.bodyX, drv.bodyX, f);
@@ -744,7 +775,8 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     evalLowerOffset(x, y, tmpLow, root, span, suspended);
     const radius = x - (layer.x + layer.w * 0.5);
     const free = suspended * distal;
-    out[0] = x + (out[0] - x + tmpLow[0]) * (1 - 0.4 * free) + radius * opening * free;
+    const drift = 0.011 * Math.min(span, layer.w) * stance * swing;
+    out[0] = x + (out[0] - x + tmpLow[0]) * (1 - isolation * free) + (radius * opening + drift) * free;
     out[1] += tmpLow[1];
     const contact = fullLength * (1 - sstep(0, 0.16, clearance));
     // Floor friction limits sideways travel before the cloth loses its lift.
@@ -805,6 +837,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     follow.reset();
     accum = 0;
     Object.assign(limbDrive, {
+      rebound: undefined,
       active: false, breathRaw: 0.5, dragNormX: 0, velYaw: 0,
       bodyX: 0, bodyZ: 0, headTilt: 0, mouthOpen: 0,
       handLX: 0, handLY: 0, handRX: 0, handRY: 0,
@@ -826,6 +859,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     }
     legs.theta = legs.omega = legs.prevOmega = legs.hemTheta = legs.hemOmega = 0;
     tipPhi = tipVelocity = opening = openingVelocity = 0;
+    swing = swingVelocity = 0;
     legs.spread = legs.weightY = legs.weightVy = 0;
     legs.c = 1; legs.s = 0;
   }

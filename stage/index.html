@@ -164,7 +164,7 @@
 
 <div id="face-pip"><video playsinline muted></video><span id="face-pip-st">面捕启动中…</span></div>
 <script type="module">
-import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.3.2";
+import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.3.3";
 import { CHAR_PERSONAS } from "./modules/char_personas.js?v=10.0.50";
 import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.40";
 import { mountRelightStudio } from "./modules/relight_studio.js?v=10.3.2";
@@ -1243,7 +1243,8 @@ function stepDirector(dt, override = null, doDraw = true) {
   const t = simTime;
   const isJelly = override ? Boolean(override.jelly) : (physicsStyle === "jelly");
   const noBStep = Boolean(override && override.noBreath);
-  const breathRaw = noBStep ? 0.5 : (0.5 + 0.5 * Math.sin(t * (2 * Math.PI / 4.8)));
+  const breathAngle = t * (2 * Math.PI / 4.8);
+  const breathRaw = noBStep ? 0.5 : (0.5 + 0.5 * Math.sin(breathAngle));
   const effBreezeOn = (override && typeof override.breeze === "boolean") ? override.breeze : breezeOn;
   const breathSoft = noBStep ? 0.0 : (0.16 + 0.34 * breathRaw);
   const breathLag = noBStep ? 0.0 : Math.sin((t - 0.38) * (2 * Math.PI / 4.8));
@@ -1666,6 +1667,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   if (player.setLimbDrive) {
     player.setLimbDrive({
       active: advChk.checked && (!override || Boolean(override.limbs) || isJelly),
+      rebound: noBStep ? 0 : -Math.cos(2 * breathAngle),
       breathRaw, dragNormX, velYaw: smVelYaw, bodyX: outBodyX, bodyZ: outBodyZ,
       headTilt: outTilt, mouthOpen: sm.mouthOpen,
       handLX: sm.handLX + (override?.armL || 0), handLY: sm.handLY,
