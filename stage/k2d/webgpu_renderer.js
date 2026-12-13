@@ -638,7 +638,7 @@ struct RelightUniforms {
   matFx2: vec4f,     // x=eyeGain, y=impastoGain, z=bloomGain, w=particlesGain
   headState: vec4f,  // x=sinY, y=sinP, z=sinR, w=eyeOpenAvg
   lanVel: vec4f,     // x=lanVx, y=lanVy, z=dtSec, w=zoomScale
-  styleCfg: vec4f,   // x=medium, w=hair response
+  styleCfg: vec4f,   // x=medium, y=window light, w=hair response
   eyeCenters: vec4f, // xy=rightEyeUV, zw=leftEyeUV
   eyeRadii: vec4f,   // xy=rightEyeRadUV, zw=leftEyeRadUV
   studioCfg: vec4f,  // x=jewels, y=skin from layer IDs, z=fabric
@@ -1083,6 +1083,7 @@ fn computePost(uv: vec2f) -> PostResult {
   let bgMode = r.flags.w;
   let mode = i32(r.styleCfg.x);
   let art = mode >= GOLD;
+  let afternoon = r.styleCfg.y > 0.5;
   let inkLum = vec3f(0.299,0.587,0.114);
   var paint = vec3f(0.0);
   let fxOn = r.matFx1.x > 0.5;
@@ -1260,6 +1261,16 @@ fn computePost(uv: vec2f) -> PostResult {
     let ld = length((r.lanternPos.xy - uv) * vec2f(aspect, 1.0));
     bgRgb = screenBlend(bgRgb, r.lanternCol.rgb * exp(-ld * 4.6) * r.lanternPos.w * 0.16);
   }
+  if (afternoon) {
+    // Conservatory plate. The existing upper rail runs into the back wall
+    // at about (0.37,0.30). Stop its penumbra before the shelving.
+    let wall = smoothstep(0.38, 0.46, bgUV.x) * (1.0 - smoothstep(0.57, 0.74, bgUV.x));
+    let crossbar = bgUV.y - 0.30 - (bgUV.x - 0.37) * 0.85;
+    let shade = 1.0 - smoothstep(0.0, 0.052, abs(crossbar));
+    let recess = smoothstep(0.34, 0.70, bgUV.x);
+    bgRgb *= vec3f(1.0) - vec3f(0.182, 0.161, 0.121) * recess - 0.28 * wall * shade;
+  }
+
   if (hasBgOpaque && art) {
     let y = dot(bgRgb,inkLum);
     if (mode == COMIC) {
@@ -2131,6 +2142,45 @@ fn computePost(uv: vec2f) -> PostResult {
       let airTint = mix(vec3f(1.0), toLinear(rimColor), 0.55);
       let airLin = airTint * volWrap * rayStr * depthFog * (1.0 - skinMask * 0.90) * solidAlpha * 0.10;
       litLin += airLin;
+    }
+
+    if (afternoon) {
+      // The greenhouse's left transom ends at (0.36,0.565) in the plate.
+      // Project only that rail onto fabric, separated in depth from the wall.
+      let x = bgUV.x;
+      let y = bgUV.y;
+      let oblique = y - 0.85 * (x - 0.36);
+      let railOffset = oblique - 0.565 - 0.132 - 0.067 * (D - 0.5) + 0.005 * N_use.y;
+      let hem = smoothstep(0.48, 0.64, y) * (1.0 - smoothstep(0.51, 0.65, x));
+      let rail = (1.0 - smoothstep(0.008, 0.048, abs(railOffset))) * hem * clothBase;
+      let field = smoothstep(0.04, 0.41, oblique) * (1.0 - smoothstep(0.827, 1.0, oblique));
+      let left = 1.0 - smoothstep(0.355, 0.572, x + (0.52 - D) * 0.043);
+      let normalLight = smoothstep(-0.14, 0.71, dot(N_use, L_key));
+      let occlusion = clamp(0.78 * hairCastKey.x + 0.62 * hairCastKey.y, 0.0, 1.0);
+      let incident = (0.53 + 0.47 * normalLight) * (0.46 + 0.54 * selfShad) * (1.0 - occlusion * 0.81);
+      let shaft = field * left * incident;
+      let sun = vec3f(1.0, 0.83, 0.61);
+      let room = vec3f(0.54, 0.60, 0.73);
+      let lit = litLin;
+      let openLight = shaft * (1.0 - 0.81 * rail);
+      let textile = lit * mix(room, vec3f(1.72, 1.64, 1.47), openLight)
+                    + sun * openLight * (0.052 + 0.144 * luma) * (0.41 + 0.59 * normalLight);
+      let sky = 1.0 - smoothstep(0.32, 0.64, x);
+      let hairLight = sky * incident * lineProtect;
+      let toward = vec2f(-0.006 / aspect, -0.0038) * zoomScale;
+      let outer = 1.0 - textureSampleLevel(uSceneColor, rSampler, uv + toward, 0.0).a;
+      let outsideHair = 1.0 - textureSampleLevel(uGbufAux, rSampler, uv + toward * 1.8, 0.0).b;
+      let edge = (0.174 * outer + 0.091 * outsideHair) * hairLight;
+      let locks = lit * mix(vec3f(0.75, 0.79, 0.88), vec3f(1.68, 1.43, 1.19), hairLight)
+                + sun * (edge + 0.063 * hairLight * luma);
+      let cheek = smoothstep(0.26, 0.65, x);
+      let skin = lit * (vec3f(1.0) + vec3f(0.12, 0.074, 0.024) * sky * incident
+                - vec3f(0.18, 0.17, 0.124) * cheek - vec3f(0.34, 0.38, 0.38) * occlusion);
+      var targetColor = mix(textile, locks, hairMask);
+      targetColor = mix(targetColor, skin, skinMask);
+      let protect = max(max(eyeLayer, faceLayer * maskVal.a), max(accMask, eyeSocketFlatten));
+      let coverage = (1.0 - protect) * solidAlpha * lineProtect * (1.0 - lampMix);
+      litLin = mix(lit, targetColor, coverage);
     }
 
     charRgb = toSrgb(filmicShoulderLin(litLin));
@@ -3904,6 +3954,7 @@ export async function createWebGPURenderer(canvas) {
       const zoomScale = relightCfg.zoomScale || 1;
       u[56] = lanVx; u[57] = lanVy; u[58] = dtSec; u[59] = zoomScale;
       u[60] = medium;
+      u[61] = bgM === 1 && medium === MEDIUM.OPTICS && relightCfg.windowLight ? 1 : 0;
       u[63] = mfx?.hairShader === 'matte' ? 1 : mfx?.hairShader === 'silk' ? 2 : mfx?.hairShader === 'band' ? 3 : 0;
       const ec = relightCfg.eyeCenters || [0, 0, 0, 0];
       const er = relightCfg.eyeRadii || [0.001, 0.001, 0.001, 0.001];
