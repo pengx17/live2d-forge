@@ -1,0 +1,159 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  lostLayers,
+  hasPaint,
+  contactGap,
+  failures,
+  jawSteps,
+  lightIsolated,
+  paintIsolated,
+  requiredLayers,
+  squareNotch,
+} from './motion_metrics.mjs';
+import { topwearMotion } from '../stage/k2d/engine.js';
+
+function healthy() {
+  return {
+    yaw: 40,
+    roll: 20,
+    brow: 1,
+    blink: 1,
+    swing: 4,
+    pointer: 8,
+    face: 4,
+    hair: 5,
+    faceH: 300,
+    jaw: [],
+    rigid: true,
+    anchors: 4,
+    slip: 0,
+    sweeps: 387,
+    samples: 122,
+    drawError: 0,
+    bands: ['jaw', 'sleeve-1', 'sleeve1'].map(name => ({ name, samples: 122, contacts: 80, longest: 0, rest: 0 })),
+  };
+}
+
+test('motion cannot pass on a frozen axis, invisible owner, stale mesh or absent observations', () => {
+  assert.deepEqual(failures(healthy()), []);
+  for (const key of [
+    'yaw',
+    'roll',
+    'brow',
+    'blink',
+    'swing',
+    'pointer',
+    'face',
+    'hair',
+    'samples',
+    'anchors',
+    'sweeps',
+  ]) {
+    for (const value of [0, NaN]) assert.ok(failures({ ...healthy(), [key]: value }).length, key);
+  }
+  assert.ok(failures({ ...healthy(), bands: [] }).length);
+  const empty = healthy();
+  empty.bands[0].samples = 0;
+  assert.ok(failures(empty).length);
+  assert.ok(failures({ ...healthy(), drawError: 1 }).length);
+  const layers = [
+    '輪郭ベース',
+    '首',
+    '眉R',
+    '眉L',
+    '前髪',
+    '白目R',
+    '白目L',
+    '上まつ毛R',
+    '上まつ毛L',
+    '後ろ髪',
+    '上衣',
+    'sleeve_outer_viewer_left',
+    'sleeve_outer_viewer_right',
+  ].map(name => ({ name, path: name, w: 40, h: 40 }));
+  assert.deepEqual(requiredLayers(layers), []);
+  assert.equal(
+    hasPaint({ x: 0, y: 0, w: 20, h: 20 }, () => 0),
+    false,
+  );
+  for (const l of layers) assert.ok(requiredLayers(layers.filter(k => k !== l)).length, l.name);
+});
+
+test('opposing owners reveal a transparent slit on two backgrounds, a third surface closes it', () => {
+  const w = 90,
+    h = 30;
+  function measure(cover, oneOwner) {
+    const black = new Uint8Array(w * h * 4),
+      white = black.slice();
+    for (let i = 0; i < w * h; i++) {
+      const x = i % w,
+        channel = x < 40 ? 0 : x >= 45 ? (oneOwner ? 0 : 1) : cover ? 2 : -1;
+      if (channel < 0) white.fill(255, i * 4, i * 4 + 4);
+      else black[i * 4 + channel] = white[i * 4 + channel] = 255;
+    }
+    return contactGap(black, white, w, h, 15);
+  }
+  assert.equal(measure(false, false).longest, h);
+  assert.equal(measure(false, true).longest, 0);
+  assert.equal(measure(true, false).longest, 0);
+  const m = healthy();
+  Object.assign(m.bands[1], measure(false, false));
+  assert.deepEqual(failures(m), ['owner gap:sleeve-1']);
+});
+
+test('local alpha rejects a cut corner and a serrated jaw, preserving loop openings and soft chins', () => {
+  for (const scale of [1, 2, 3]) {
+    const s = 100 * scale,
+      l = { x: 0, y: 0, w: s, h: s };
+    const square = (x, y) => (x > s / 3 && x < (2 * s) / 3 && y > s / 3 && y < (2 * s) / 3 ? 0 : 255);
+    const round = (x, y) => (Math.hypot(x - s / 2, y - s / 2) < s / 4 ? 0 : 255);
+    assert.ok(squareNotch(l, square, s));
+    assert.equal(squareNotch(l, round, s), null);
+    const chin = (x, y) => (y < s - 0.6 * Math.abs(x - s / 2) ? 255 : 0);
+    const nick = (x, y) => chin(x, y + (x % 20 < 10 ? s * 0.12 : 0));
+    assert.equal(jawSteps(l, chin).length, 0);
+    assert.ok(jawSteps(l, nick).length > 2);
+  }
+});
+
+test('swapping a rigid seam for a spring trips the same drift gate without freezing the torso', () => {
+  const base = { name: 'topwear_base', path: '上半身', x: 0, y: 0, w: 2, h: 2 };
+  const panel = { ...base, path: '上半身/リボン', rigidity: 'rigid' };
+  let time = 0;
+  const body = () => 10 * Math.sin(time),
+    spring = () => body() + 2 * Math.cos(time);
+  const pixels = () => new Uint8Array(16).fill(255);
+  const fixed = topwearMotion(base, [base, panel], body, spring, pixels);
+  const loose = topwearMotion(base, [base], body, spring, pixels);
+  const measure = fn => {
+    let slip = 0;
+    for (time = 0; time < 7; time += 1 / 60) slip = Math.max(slip, Math.abs(fn() - body()));
+    return failures({ ...healthy(), slip });
+  };
+  assert.deepEqual(measure(fixed), []);
+  assert.deepEqual(measure(loose), ['rigid panel slip']);
+});
+
+test('counterfactuals require positive response and exact zero off-owner change', () => {
+  for (const response of [1, 32, 255]) {
+    assert.ok(paintIsolated(response, 0, 0, 0));
+    assert.ok(!paintIsolated(response, 1, 0, 0));
+    assert.ok(!paintIsolated(response, 0, 1, 0));
+    assert.ok(!paintIsolated(response, 0, 0, 1));
+    assert.ok(lightIsolated({ peak: response }, { peak: 0 }));
+    assert.ok(!lightIsolated({ peak: response }, { peak: 1 }));
+  }
+  assert.ok(!paintIsolated(0, 0, 0, 0));
+  assert.ok(!lightIsolated({ peak: 0 }, { peak: 0 }));
+});
+
+test('a candidate cannot shed its rigid attachment or hide a repeated layer to escape sampling', () => {
+  const pin = { name: 'pin', rigidity: 'rigid' };
+  const trim = { name: 'trim' };
+  const before = [pin, trim, trim];
+  assert.deepEqual(lostLayers(before, before), []);
+  assert.deepEqual(lostLayers(before, [trim, pin]), ['trim']);
+  assert.deepEqual(lostLayers(before, [trim, trim, { ...pin, hidden: true }]), ['pin']);
+  assert.deepEqual(lostLayers(before, [trim, trim, { name: 'pin' }]), ['pin']);
+});
