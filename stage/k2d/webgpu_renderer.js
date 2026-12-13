@@ -1007,6 +1007,46 @@ fn studioLight(N: vec3f, V: vec3f, L: vec3f, weights: vec3f, base: vec3f) -> vec
   return (weights.x * gold + weights.y * pearl) * nl + weights.z * stone;
 }
 
+fn conductorNormal(uv: vec2f, N: vec3f, slope: vec2f, step: vec2f) -> vec3f {
+  // Filter the small normal fluctuations before reflecting the full-contrast plate.
+  let a = decodeNorm(textureSampleLevel(uGbufNorm, rSampler, uv + step, 0.0));
+  let b = decodeNorm(textureSampleLevel(uGbufNorm, rSampler, uv - step, 0.0));
+  let c = decodeNorm(textureSampleLevel(uGbufNorm, rSampler, uv + vec2f(step.x, -step.y), 0.0));
+  let d = decodeNorm(textureSampleLevel(uGbufNorm, rSampler, uv - vec2f(step.x, -step.y), 0.0));
+  return normalize(mix(N, (a + b + c + d) * 0.25, 0.84) + vec3f(slope, 0.0));
+}
+
+fn conductorLight(N: vec3f, V: vec3f, L: vec3f, T: vec3f, f0: vec3f) -> vec3f {
+  let H = normalize(L + V);
+  let nh = clamp(dot(N, H), 0.0, 1.0);
+  let nl = max(0.0, dot(N, L));
+  let fresnel = schlickFresnel(f0, clamp(dot(V, H), 0.0, 1.0));
+  // Finite emitter footprint, separate from the much wider brushed lobe.
+  let mirror = exp((nh * nh - 1.0) / (0.09 * 0.09));
+  let brushed = ggxAniso(N, V, L, T, cross(N, T), 0.38, 0.079);
+  return fresnel * nl * (mirror * 2.4 + brushed * 0.32);
+}
+
+fn conductorProbe(N: vec3f, V: vec3f, L: vec3f, f0: vec3f, silver: f32) -> vec3f {
+  let R = reflect(-V, N);
+  let env = studioReflection(R, 0.18, L, r.rimCol.rgb);
+  let y = dot(env, vec3f(0.2126, 0.7152, 0.0722));
+  let radiance = mix(env, vec3f(y), 0.60 + silver * 0.34);
+  return schlickFresnel(f0, clamp(dot(N, V), 0.0, 1.0)) * radiance * (0.12 + 0.68 * smoothstep(0.32, 1.02, y));
+}
+
+fn strandLight(T: vec3f, N: vec3f, V: vec3f, L: vec3f, light: vec3f, base: vec3f, shift: f32, gloss: f32) -> vec3f {
+  let H = normalize(L + V);
+  let h = dot(T, H);
+  let n = max(dot(N, H), 0.0);
+  let primary = h - (0.085 - shift * 0.64) * n;
+  let secondary = h + (0.155 + shift * 0.78) * n;
+  let band = exp(-primary * primary * 320.0);
+  let echo = exp(-secondary * secondary * 64.0);
+  let visible = smoothstep(0.04, 0.54, dot(N, L)) * smoothstep(0.23, 0.78, n);
+  return (gloss * band * mix(vec3f(1.0), light, 0.57) + base * light * echo * 0.75) * visible;
+}
+
 fn paintedJewel(N: vec3f, V: vec3f, L: vec3f, base: vec3f, f0: vec3f, rough: f32, gem: f32) -> vec3f {
   let spec = ggxIso(N, V, L, rough);
   let surface = f0 * spec / (1.0 + spec);
@@ -1520,7 +1560,9 @@ fn computePost(uv: vec2f) -> PostResult {
     let knitCloth = clothBase * matteW;
     let silkCloth = clothBase * (1.0 - matteW) * smoothstep(0.18, 0.44, sheenVal);
 
-    if (fxImpasto > 0.01 && solidAlpha > 0.15) {
+    var metalSlope = vec2f(0.0);
+    let metalRelief = singlePass && fxJewel > 0.01 && (accMask > 0.01 || metalRaw > 0.60);
+    if ((fxImpasto > 0.01 || metalRelief) && solidAlpha > 0.15) {
       let dims = vec2f(textureDimensions(uSceneColor, 0));
       let texel1 = vec2f(1.20) / max(dims, vec2f(64.0));
       let texel2 = vec2f(2.60) / max(dims, vec2f(64.0));
@@ -1534,6 +1576,9 @@ fn computePost(uv: vec2f) -> PostResult {
       let lD = dot(sD.rgb / max(sD.a, 0.05), vec3f(0.299, 0.587, 0.114));
       let alphaCont = smoothstep(0.65, 0.95, min(min(sR.a, sL.a), min(sU.a, sD.a)));
       var gRaw = vec2f(lL - lR, lD - lU);
+      if (metalRelief) {
+        metalSlope = tanh(gRaw * 2.4) * (0.078 * alphaCont);
+      }
       if (knitCloth > 0.15 || silkCloth > 0.15) {
         let bR = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(texel2.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
         let bL = textureSampleLevel(uSceneColor, rSampler, clamp(uv - vec2f(texel2.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
@@ -1676,7 +1721,7 @@ fn computePost(uv: vec2f) -> PostResult {
     let wGem = legacyAcc * clamp(max(isCoolGem, isRedGem), 0.0, 1.0) * smoothstep(0.05, 0.14, luma) * solidAlpha * fxJewel;
     let pearlGate = smoothstep(0.54, 0.72, luma) * smoothstep(0.38, 0.20, sat);
     let wPearl = legacyAcc * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * pearlGate * solidAlpha * fxJewel;
-    let wGold = max(legacyAcc * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * (1.0 - pearlGate) * smoothstep(0.08, 0.22, luma), select(metalMask * (1.0 - accMask), 0.0, studio)) * solidAlpha * fxJewel;
+    let wGold = max(legacyAcc * (1.0 - clamp(max(isCoolGem, isRedGem), 0.0, 1.0)) * (1.0 - pearlGate) * smoothstep(0.08, 0.22, luma), select(metalMask * (1.0 - accMask), 0.0, studio || singlePass)) * solidAlpha * fxJewel;
 
     // Virtual crystalline facet normal for gemstones
     var N_facet = N_sharp;
@@ -1840,7 +1885,31 @@ fn computePost(uv: vec2f) -> PostResult {
 
     var specLin = lanSpecLin;
 
-    if (silver > 0.01 && fxJewel > 0.01) {
+    let glass = max(isCoolGem, redChroma);
+    // The accessory floor (0.72) alone is not evidence for overriding nacre.
+    let metalPart = (1.0 - glass) * max(1.0 - flowCurv, smoothstep(0.74, 0.95, metalRaw));
+    let mapped = metalMask * (1.0 - accMask) * (1.0 - hairMask) * (1.0 - glass);
+    let conductor = silver + metalPart * jewelry + mapped;
+    if (singlePass && conductor > 0.01 && fxJewel > 0.01) {
+      let coverage = min(1.0, conductor * fxJewel) * solidAlpha;
+      let cool = silver / conductor;
+      let N = conductorNormal(uv, N_sharp, metalSlope, (0.82 * dpiK) / dimsPost);
+      let axis = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(N.y) > 0.98);
+      let T = normalize(axis - N * dot(axis, N));
+      let tint = baseLin / max(0.04, max(baseLin.r, max(baseLin.g, baseLin.b)));
+      let f0 = mix(mix(vec3f(0.92), tint, 0.52), vec3f(0.88, 0.94, 0.99), cool);
+      let env = conductorProbe(N, V_live, L_key, f0, cool);
+      var direct = conductorLight(N, V_live, L_key, T, f0) * r.keyCol.rgb * keyAtt * selfShad;
+      if (lanActive) {
+        direct += conductorLight(N, V_live, Ll_save, T, f0) * r.lanternCol.rgb * lAtt_save * lShad_save;
+      }
+      let level = smoothstep(0.13, 0.59, luma);
+      let diffuse = mix(litLin, vec3f(dot(litLin, vec3f(0.28, 0.56, 0.16))) * f0, cool);
+      litLin = mix(litLin, diffuse * 0.29, coverage);
+      let shine = (env + direct * r.matCfg.x) * coverage * level;
+      specLin += shine;
+      bloomEmit += max(shine - vec3f(0.90), vec3f(0.0)) * 0.08;
+    } else if (!singlePass && silver > 0.01 && fxJewel > 0.01) {
       let coverage = silver * solidAlpha * min(1.0, fxJewel);
       let level = smoothstep(0.10, 0.82, luma);
       let env = studioReflection(reflect(-V_live, N_sharp), 0.22, L_key, rimColor);
@@ -1855,22 +1924,21 @@ fn computePost(uv: vec2f) -> PostResult {
       specLin += neutral * (reflection * 0.56 + highlight / (1.8 + highlight)) * level * coverage;
     }
 
-    if (singlePass && jewelry > 0.01 && fxJewel > 0.01) {
+    let dielectric = jewelry * (1.0 - metalPart);
+    if (singlePass && dielectric > 0.01 && fxJewel > 0.01) {
       // Retain saturated reds through magenta, including the gap between the legacy gates.
-      let gem = max(isCoolGem, redChroma);
-      let pearl = (1.0 - gem) * flowCurv;
-      let metal = 1.0 - gem - pearl;
+      let gem = glass / (1.0 - metalPart);
       let N = N_sharp;
       let cosV = clamp(dot(N, V_live), 0.0, 1.0);
-      let rough = 0.26 * metal + 0.42 * pearl + 0.17 * gem;
+      let rough = mix(0.42, 0.17, gem);
       let env = studioReflection(reflect(-V_live, N), rough, L_key, rimColor);
-      let f0 = mix(vec3f(0.043), mix(baseLin, vec3f(1.0), 0.12) * 0.72, metal);
+      let f0 = vec3f(0.043);
       let reflection = env * schlickFresnel(f0, cosV) * smoothstep(0.08, 0.68, luma);
       var direct = paintedJewel(N, V_live, L_key, baseLin, f0, rough, gem) * r.keyCol.rgb * keyCastCol * keyAtt * selfShad;
       if (lanActive) {
         direct += paintedJewel(N, V_live, Ll_save, baseLin, f0, rough, gem) * r.lanternCol.rgb * lCast_save * lAtt_save * lShad_save;
       }
-      specLin += (reflection + direct) * jewelry * solidAlpha * fxJewel;
+      specLin += (reflection + direct) * dielectric * solidAlpha * fxJewel;
     } else if (studio) {
       let gem = max(isCoolGem, isRedGem);
       let pearl = (1.0 - gem) * flowCurv;
@@ -1897,7 +1965,7 @@ fn computePost(uv: vec2f) -> PostResult {
       specLin += (reflected + direct / (1.0 + direct * 0.44)) * coverage;
     }
 
-    if (fxJewel > 0.01 && hasMaps) {
+    if (!singlePass && fxJewel > 0.01 && hasMaps) {
       let R_sharp = reflect(-V_live, N_sharp);
       let ndvS = clamp(dot(N_sharp, V_live), 0.04, 1.0);
       if (wGold > 0.01) {
@@ -2054,6 +2122,18 @@ fn computePost(uv: vec2f) -> PostResult {
           litLin *= mix(vec3f(1.0), mix(vec3f(0.68, 0.70, 0.91), vec3f(0.89, 0.86, 0.93), band), coverage);
           specLin += (tint + vec3f(0.111, 0.097, 0.141)) * energy * coverage;
         }
+      } else if (singlePass) {
+        let coverage = hairMask * (1.0 - accMask) * solidAlpha * fxHairAniso * r.matCfg.y;
+        let guard = 1.0 - smoothstep(0.72, 0.97, luma);
+        let gloss = mix(0.15, 0.50, smoothstep(0.10, 0.56, luma));
+        let shift = (luma - 0.25) * 0.22 + (flowCurv - 0.5) * 0.16;
+        var shine = strandLight(T_surf, N_use, V_live, L_key, r.keyCol.rgb, baseLin, shift, gloss) * keyAtt * selfShad;
+        if (lanActive) {
+          shine += strandLight(T_surf, N_use, V_live, Ll_save, r.lanternCol.rgb, baseLin, shift, gloss) * lAtt_save * lShad_save;
+        }
+        let edge = pow(1.0 - clamp(dot(N_use, V_live), 0.0, 1.0), 2.0);
+        let rim = edge * smoothstep(0.0, 0.68, dot(N_use, L_rim)) * r.rimDir.w * rimColor;
+        specLin += (shine + rim * (0.09 + baseLin)) * coverage * guard;
       } else {
         let strandFreq = 46.0 / clamp(zoomScale, 0.7, 3.2);
         let strandCoord = dot(uv * vec2f(aspect, 1.0), B_surf.xy) * strandFreq;
