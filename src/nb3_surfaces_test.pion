@@ -1,0 +1,73 @@
+import "codec"
+import "cv"
+
+fn surface_item(name : String, img : codec::Image) -> Nb3LayerItem {
+  Nb3LayerItem::{ name: name, img: img, visible: true, allow_anchor: true }
+}
+
+fn surface_stack(items : Array[Nb3LayerItem]) -> codec::Image {
+  let im = codec::Image::new(items[0].img.width, items[0].img.height)
+  for it in items { codec::alpha_over_in_place(im, it.img) }
+  im
+}
+
+test "a flush hem reveals both legs before the lining and preserves the gap between them" {
+  let rect = fn(x0 : Int, x1 : Int, y0 : Int, y1 : Int, r : Int) -> codec::Image {
+    let im = codec::Image::new(64, 64)
+    for y in y0..y1 { for x in x0..x1 { im.set_rgba(x, y, r, 10, 20, 255) } }
+    im
+  }
+  let rear = surface_item("skirt_rear", rect(4, 60, 2, 40, 40))
+  let front = surface_item("skirt_front", rect(4, 60, 2, 40, 90))
+  let a = surface_item("leg_far", rect(10, 25, 20, 64, 170))
+  let b = surface_item("leg_near", rect(36, 50, 20, 64, 220))
+  let panels = Nb3Unit::{ id: "wrap", sem: "lower_garment", stratum: 1, title: "", layers: [rear, front] }
+  let legs = Nb3Unit::{ id: "legs", sem: "lower_garment", stratum: 1, title: "", layers: [a, b] }
+  let orig = surface_stack([a, b, rear, front])
+  let units = wrap_limb_layers([legs, panels], orig)
+  debug_assert(units.length() == 1 && units[0].layers.length() == 4, "lost a layer")
+  let layers = units[0].layers
+  debug_assert(surface_stack(layers).get_r(15, 35) == 90, "changed rest pose")
+  let opened = surface_stack([layers[0], layers[1], layers[2]])
+  debug_assert(opened.get_r(15, 35) == 170 && opened.get_r(42, 35) == 220 && opened.get_r(30, 35) == 40, "lining covers legs")
+  legs.layers[1] = surface_item("leg_near", rect(36, 50, 42, 64, 220))
+  debug_assert(wrap_limb_layers([panels, legs], orig).length() == 2, "combined unrelated paint")
+  legs.layers[1] = surface_item("leg_near", rect(16, 50, 20, 64, 80))
+  let crossing = wrap_limb_layers([panels, legs], orig)
+  debug_assert(surface_stack(crossing[0].layers).get_r(18, 50) == 170, "wrong leg in front")
+}
+
+test "a second full garment yields to the matching base while retaining trim and unsupported edges" {
+  let orig = codec::Image::new(96, 64)
+  let base = codec::Image::new(96, 64)
+  let detail = codec::Image::new(96, 64)
+  for y in 0..64 {
+    for x in 0..96 {
+      let trim = x >= 42 && x < 54
+      base.set_rgba(x, y, 10, 30, 50, if x < 90 { 255 } else { 0 })
+      detail.set_rgba(x, y, 230, 30, 50, 255)
+      orig.set_rgba(x, y, if trim || x >= 90 { 230 } else { 10 }, 30, 50, 255)
+    }
+  }
+  let masks : Map[String, cv::Mask] = Map::new()
+  masks.set("topwear", cv::Mask::from_alpha_gt(orig, 20))
+  let u = Nb3Unit::{ id: "upper", sem: "topwear", stratum: 1, title: "",
+    layers: [surface_item("topwear_base", base), surface_item("topwear_front_detail", detail)] }
+  trim_overpaint([u], detail.clone(), masks)
+  debug_assert(detail.get_a(12, 30) == 255, "removed matching foreground")
+  trim_overpaint([u], orig, masks)
+  debug_assert(detail.get_a(12, 30) == 0 && detail.get_a(44, 30) == 255 && detail.get_a(94, 30) == 255, "lost trim or coverage")
+}
+
+test "translucent foreground strokes receive the residual without changing the skin beneath" {
+  let back = codec::Image::new(32, 32)
+  let front = codec::Image::new(32, 32)
+  for y in 0..32 { for x in 0..32 { back.set_rgba(x, y, 200, 180, 120, 255) } }
+  front.set_rgba(12, 12, 100, 40, 60, 64)
+  let layers = [surface_item("skin", back), surface_item("lash", front)]
+  let comp = surface_stack(layers)
+  let orig = comp.clone()
+  orig.set_rgba(12, 12, comp.get_r(12, 12) - 10, 145, 105, 255)
+  let _ = nb3_restore_visible_pixels(orig, comp, layers, ["face", "face"], Map::new())
+  debug_assert(back.get_r(12, 12) == 200 && front.get_r(12, 12) < 70, "wrong contributor")
+}

@@ -1,0 +1,112 @@
+import "codec"
+import "cv"
+
+fn surface_error(im : codec::Image, orig : codec::Image, p : Int) -> Int {
+  let mut delta = 0
+  for k in (4 * p)..(4 * p + 3) { delta = delta + (im.data[k].to_int() - orig.data[k].to_int()).abs() }
+  delta
+}
+
+// A detail pass may repaint the entire garment. Only yield solid, registered
+// backing where the base wins decisively, preserving independent trim and tips.
+fn trim_overpaint(units : Array[Nb3Unit], orig : codec::Image, parts : Map[String, cv::Mask]) -> Unit {
+  let zone = match parts.get("topwear") { Some(m) => m; None => return }
+  let w = orig.width
+  let h = orig.height
+  for u in units {
+    if u.sem != "topwear" || u.layers.length() != 2 || !u.layers[0].visible || !u.layers[1].visible { continue }
+    if u.layers[0].name != "topwear_base" || u.layers[1].name != "topwear_front_detail" { continue }
+    let base = u.layers[0].img
+    let detail = u.layers[1].img
+    let backing = cv::Mask::from_alpha_gt(base, 249)
+    let common = cv::Mask::from_alpha_gt(detail, 190).and_mask(backing).and_mask(zone)
+    let count = common.count()
+    if count == 0 || count * 2 < zone.count() { continue }
+    let wins = cv::Mask::new(w, h)
+    let loses = cv::Mask::new(w, h)
+    for p in 0..(w * h) {
+      if common.data[p].to_int() == 0 || orig.data[p * 4 + 3].to_int() < 224 { continue }
+      let a = surface_error(base, orig, p)
+      let b = surface_error(detail, orig, p)
+      if b + 60 < a && b < 110 { wins.set(p % w, p / w, true) }
+      if a + 60 < b && a < 110 { loses.set(p % w, p / w, true) }
+    }
+    let rejected = loses.count()
+    if rejected * 4 < count || wins.count() > rejected { continue }
+    let keep = cv::dilate_ellipse(cv::morph_open_ellipse(wins, 3, 3), 17, 17)
+    let remove = cv::dilate_ellipse(loses, 21, 21).and_mask(backing).sub_mask(keep)
+    let fade = cv::gaussian_blur_mask(remove, 1.2)
+    for p in 0..(w * h) {
+      if backing.data[p].to_int() == 0 || wins.data[p].to_int() > 0 { continue }
+      let k = p * 4 + 3
+      detail.data[k] = codec::clamp_u8((detail.data[k].to_int().to_double() * (1.0 - fade[p].to_double())).round().to_int())
+    }
+  }
+}
+
+// A single depth edge cannot put legs on both sides of a paired garment.
+// Keep the four registered surfaces together when ordering against other parts.
+fn wrap_limb_layers(units : Array[Nb3Unit], orig : codec::Image) -> Array[Nb3Unit] {
+  let mut panels = -1
+  let mut legs = -1
+  for i in 0..units.length() {
+    let u = units[i]
+    if u.sem != "lower_garment" || u.layers.length() != 2 { continue }
+    let a = u.layers[0]
+    let b = u.layers[1]
+    if !a.visible || !b.visible { continue }
+    if a.name == "skirt_rear" && b.name == "skirt_front" {
+      if panels >= 0 { return units }
+      panels = i
+    }
+    if a.name == "leg_far" && b.name == "leg_near" {
+      if legs >= 0 { return units }
+      legs = i
+    }
+  }
+  if panels < 0 || legs < 0 || units[legs].stratum != units[panels].stratum { return units }
+  let u = units[panels]
+  let rear = u.layers[0]
+  let front = u.layers[1]
+  let pair = units[legs].layers
+  let lining = cv::Mask::from_alpha_gt(rear.img, 190)
+  let apron = cv::Mask::from_alpha_gt(front.img, 190)
+  let coverage = apron.or_mask(lining)
+  for limb in pair {
+    let m = cv::Mask::from_alpha_gt(limb.img, 190)
+    let n = m.count()
+    if n == 0 || m.and_mask(lining).count() * 20 < n || m.and_mask(apron).count() * 20 < n { return units }
+    coverage.include_alpha_gt(limb.img, 190)
+  }
+  let mut first = 0
+  let mut second = 0
+  for p in 0..(orig.width * orig.height) {
+    let k = p * 4 + 3
+    if front.img.data[k].to_int() > 20 || orig.data[k].to_int() < 224 ||
+    pair[0].img.data[k].to_int() < 190 || pair[1].img.data[k].to_int() < 190 { continue }
+    let a = surface_error(pair[0].img, orig, p)
+    let b = surface_error(pair[1].img, orig, p)
+    if a + 60 < b { first = first + 1 }
+    if b + 60 < a { second = second + 1 }
+  }
+  let swap = first >= 32 && first > second * 3
+  let far = if swap { pair[1] } else { pair[0] }
+  let near = if swap { pair[0] } else { pair[1] }
+  let result : Array[Nb3Unit] = []
+  for i in 0..units.length() {
+    if i == legs { continue }
+    if i == panels {
+      result.push(Nb3Unit::{ id: u.id, sem: u.sem, stratum: u.stratum, title: u.id + " (4L)",
+        layers: [rear, far, near, front] })
+      continue
+    }
+    let other = units[i]
+    if other.sem == u.sem && other.stratum == u.stratum && other.layers.length() == 1 && other.layers[0].name == "lower_garment_base" {
+      let base = cv::Mask::from_alpha_gt(other.layers[0].img, 190)
+      let shared = base.and_mask(coverage).count()
+      if shared * 100 >= 97 * base.count().max(coverage.count()) { continue }
+    }
+    result.push(other)
+  }
+  result
+}

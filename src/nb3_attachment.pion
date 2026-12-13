@@ -24,6 +24,7 @@ fn attached_details(
 ) -> Array[Nb3Attachment] {
   let out : Array[Nb3Attachment] = []
   let w = orig.width
+  let unlabelled = cv::Mask::new(w, orig.height)
   let neighbors = [(0, -1), (0, 1), (-1, 0), (1, 0)]
   for region in masks.keys() {
     if region == "bg" { continue }
@@ -57,7 +58,7 @@ fn attached_details(
       let mut painted : Array[Int] = []
       for u in units {
         if u.sem == region { continue }
-        let host_mask = match masks.get(u.sem) { Some(m) => m; None => continue }
+        let host_mask = masks.get(u.sem).unwrap_or(unlabelled)
         for layer in u.layers {
           if !layer.visible { continue }
           let im = layer.img
