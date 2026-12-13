@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { compareDetails } from './detail_audit.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { hairSurface, clothSurface } from '../stage/k2d/hair_surface.js';
-import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, rigidPinGroup, inwardTravel, irisOffset, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
+import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, inwardTravel, irisOffset, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -640,6 +640,30 @@ test('only explicit rigidity disables both ribbon sway and the mounted bow sprin
   for (const rigidity of [true, 0, 'stiff', ['rigid']]) assert.ok(flexibleBow({ ...panel, rigidity }));
   assert.ok(!flexibleBow({ ...panel, rigidity: 'rigid' }));
   assert.ok(!flexibleBow({ path: '上半身' }));
+});
+
+test('fitted fronts and their painted support follow the breathing torso without lateral slip', () => {
+  const fabric = { name: 'topwear_base', path: '上半身', bustTarget: true, x: 4, y: 6, w: 8, h: 8 };
+  const panel = { ...fabric, name: 'front', path: '上半身/リボン', rigidity: 'rigid', x: 8, y: 4 };
+  const pixels = new Map([fabric, panel].map(l => [l, new Uint8Array(l.w * l.h * 4).fill(255)]));
+  const torso = (x, y, out) => { out[0] = x + 3; out[1] = y - 2; };
+  const spring = (x, y, out) => { torso(x, y, out); out[0] += 5; };
+  const motion = (l, front = panel) => topwearMotion(l, [fabric, front], torso, spring, part => pixels.get(part));
+  for (const l of [panel, fabric]) {
+    const p = [];
+    motion(l)(9, 8, p);
+    assert.deepEqual(p, [12, 6]);
+  }
+  const bow = { ...panel, rigidity: undefined };
+  assert.ok(flexibleBow(bow));
+  assert.equal(motion(bow, bow), spring);
+  assert.equal(motion(fabric, bow), spring);
+  assert.equal(motion(fabric, { ...panel, hidden: true }), spring);
+  assert.equal(motion({ ...fabric, name: 'cardigan_front_plackets' }), spring);
+  // The same crop can contain two disjoint silhouettes.
+  pixels.get(panel).fill(0);
+  for (let y = 0; y < panel.h; y++) pixels.get(panel)[4 * (y * panel.w + 6) + 3] = 255;
+  assert.equal(motion(fabric), spring);
 });
 
 test('a shared pin requires unanimous rigid pieces on an existing hair anchor', () => {

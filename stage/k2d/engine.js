@@ -213,6 +213,36 @@ export function flexibleBow(layer) {
   return layer.path === '上半身/リボン' && layer.rigidity !== 'rigid';
 }
 
+function garmentAlpha(layer) {
+  const ctx = new OffscreenCanvas(layer.w, layer.h).getContext('2d');
+  ctx.drawImage(layer.img, 0, 0);
+  return ctx.getImageData(0, 0, layer.w, layer.h).data;
+}
+
+// A fitted front and the cloth directly under it must share the skin's
+// transform. Test painted overlap at load time, not just the crop bounds.
+export function topwearMotion(layer, layers, torso, spring, pixels = garmentAlpha) {
+  if (layer.rigidity === 'rigid') return torso;
+  if (layer.path !== '上半身' || !/^(topwear_base|topwear_front_detail|上衣|上衣2)$/.test(layer.name)) return spring;
+  for (const panel of layers) {
+    if (panel.hidden || panel.path !== '上半身/リボン' || panel.rigidity !== 'rigid') continue;
+    const x0 = Math.max(layer.x, panel.x), y0 = Math.max(layer.y, panel.y);
+    const x1 = Math.min(layer.x + layer.w, panel.x + panel.w);
+    const y1 = Math.min(layer.y + layer.h, panel.y + panel.h);
+    if (x1 <= x0 || y1 <= y0) continue;
+    const a = pixels(layer), b = pixels(panel);
+    let contact = 0;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y - layer.y) * layer.w + x - layer.x;
+        const j = (y - panel.y) * panel.w + x - panel.x;
+        if (a[i * 4 + 3] >= 128 && b[j * 4 + 3] >= 128 && ++contact >= 4) return torso;
+      }
+    }
+  }
+  return spring;
+}
+
 export function rigidPinGroup(layer, layers, pins) {
   if (layer.rigidity !== 'rigid' || layer.path !== '頭/ピン留め') return false;
   const pin = pins?.[layer.name];
@@ -1333,7 +1363,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const tailSpan = Math.max(20 * S, L.y + L.h - tailStartY);
         const earSpanX = Math.max(16 * S, L.w * 0.50);
         const tailAmp = Math.min(28 * S, Math.max(12 * S, tailSpan * 0.24));
-        const baseFn = bust && L.bustTarget ? topwearDeform : bodyT;
+        const baseFn = bust && L.bustTarget ? topwearMotion(L, LAYERS, bodyT, topwearDeform) : bodyT;
         return {
           cell: Math.max(6, Math.round(12 * S)),
           maxDiv: 32,
@@ -1365,12 +1395,13 @@ export async function createK2DEngine(canvas, opts = {}) {
       const hasSeam = Boolean(limbs.topwearSeamMeta[n]);
       if (L.bustTarget || n === '上衣' || n === '上衣2' || n === '上衣_後' || n === '外套前襟') {
         if (bust) {
+          const baseFn = topwearMotion(L, LAYERS, bodyT, topwearDeform);
           return {
             cell: Math.max(14, Math.round(28 * S)),
             maxDiv: hasSeam ? 34 : 28,
             deform: hasSeam
-              ? (x, y, out) => { topwearDeform(x, y, out); applyTopwearSeamFollow(n, x, y, out); }
-              : topwearDeform,
+              ? (x, y, out) => { baseFn(x, y, out); applyTopwearSeamFollow(n, x, y, out); }
+              : baseFn,
           };
         }
       }
