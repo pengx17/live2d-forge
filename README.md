@@ -114,6 +114,15 @@ QA runs headless. The preview server serves [the stage](http://127.0.0.1:8798/st
 | `run` | `live2d-forge run <img> -o <out.k2d> [--backend nb3\|seethrough] [--work-dir <dir>] [--skip-prep] [--vlm auto\|off]` | End-to-end `prep -> decompose -> build -> verify` in one command |
 | `probe` | `live2d-forge probe <png\|jpg\|webp\|psd\|k2d>` | Fast inspection of image dimensions/alpha, PSD layer tree, or `.k2d` bundle metadata & SHA |
 
+`build` and `run` accept `--vlm-rig` (off by default). The same reference and crop sheet used for arm calibration also request two optional layer fields. Visible head ornaments are appended when the sheet still fits within 64 crops. An absent or misaligned hints array leaves arm validation intact. Unknown values are ignored.
+
+| Layer field | Allowed values | Playback |
+|---|---|---|
+| `surface` | `silver`, `wax`, `matte` | Isolated accessory layers can use neutral metal reflections or skip jewelry lighting for wax and fabric. Leave mixed materials unset. |
+| `rigidity` | `rigid` | Fitted front panels retain torso and seam motion without ribbon sway. Matching pinned pieces move together when all agree. Solid ear pendulums keep the primary swing without secondary bending. |
+
+Hints cannot specify attachments, joint coordinates or spring coefficients. Bundles without hints use the original heuristics. Review newly built bundles in motion because the visual model can misclassify a crop.
+
 ### Quick Start: NanoBanana 3 Backend (No GPU)
 
 ```bash
