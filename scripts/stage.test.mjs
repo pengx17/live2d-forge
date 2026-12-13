@@ -315,6 +315,17 @@ test('free elbows stay within mirrored stops through impulse and reset', () => {
 });
 
 const shader = readFileSync(new URL('../stage/k2d/webgpu_renderer.js', import.meta.url), 'utf8');
+test('satin loses direction on flat normals while keeping the GGX footprint for both lights', () => {
+  const block = shader.slice(shader.indexOf('if (silkCloth > 0.05)'), shader.indexOf('let varnishK'));
+  assert.match(block, /let slope = dot\(N_use.xy, N_use.xy\)/);
+  assert.match(block, /inverseSqrt\(max\(slope, 1e-12\)\)/);
+  assert.match(block, /let weight = smoothstep\(0.0, warp \* warp, slope\)/);
+  assert.match(block, /let widthT = mix\(sqrt\(warp \* weft\), warp, weight\)/);
+  assert.match(block, /let widthB = warp \* weft \/ widthT/);
+  for (const light of ['L_key','Ll_save'])
+    assert.ok(block.includes('ggxAniso(N_use, V_live, '+light+', silkT, silkB, widthT, widthB)'));
+});
+
 test('G-buffer interpolates premultiplied coverage instead of material IDs', () => {
   assert.match(shader, /isSkinOut\s*=\s*select\(0\.0, 1\.0, matType > 1\.5\)/);
   assert.match(shader, /out\.depth\s*=\s*vec4f\(dVal \* a, ms \* a, isSkinOut \* a, a\)/);

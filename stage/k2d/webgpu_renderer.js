@@ -1861,9 +1861,16 @@ fn computePost(uv: vec2f) -> PostResult {
         }
       }
       if (silkCloth > 0.05) {
-        let silkT = normalize(vec3f(-N_use.y, N_use.x + 0.001, 0.0));
+        let slope = dot(N_use.xy, N_use.xy);
+        let silkT = select(vec3f(1.0, 0.0, 0.0),
+            vec3f(-N_use.y, N_use.x, 0.0) * inverseSqrt(max(slope, 1e-12)), slope > 1e-12);
+        let warp = 0.16;
+        let weft = 0.42;
+        let weight = smoothstep(0.0, warp * warp, slope);
+        let widthT = mix(sqrt(warp * weft), warp, weight);
+        let widthB = warp * weft / widthT;
         let silkB = normalize(cross(N_use, silkT));
-        let silkSpec = ggxAniso(N_use, V_live, L_key, silkT, silkB, 0.16, 0.42) * smoothstep(-0.08, 0.52, ndotl) * mix(0.36, 1.0, selfShad) * keyAtt;
+        let silkSpec = ggxAniso(N_use, V_live, L_key, silkT, silkB, widthT, widthB) * smoothstep(-0.08, 0.52, ndotl) * mix(0.36, 1.0, selfShad) * keyAtt;
         let silkIrid = mix(vec3f(0.96, 0.98, 1.04), evalIridescence(ndvCloth, 465.0) * vec3f(0.92, 0.99, 1.14), 0.24);
         let silkFres = schlickFresnel(vec3f(0.045), ndvCloth);
         let R_silk = reflect(-V_live, N_use);
@@ -1872,7 +1879,7 @@ fn computePost(uv: vec2f) -> PostResult {
         let silkRim = pow(1.0 - ndvCloth, 2.0) * smoothstep(-0.12, 0.55, ndotl) * keyAtt * 0.42;
         specLin += (mix(baseLin, mix(vec3f(0.98, 0.99, 1.04), r.keyCol.rgb, 0.55), 0.36) * (silkSpec * 0.56 + silkRim) + envSilkCool * silkFres * 0.36) * silkIrid * silkCloth * fxImpasto;
         if (lanActive) {
-          let silkSpecL = ggxAniso(N_use, V_live, Ll_save, silkT, silkB, 0.16, 0.42) * smoothstep(-0.08, 0.52, dot(N_use, Ll_save)) * mix(0.36, 1.0, lShad_save) * lAtt_save;
+          let silkSpecL = ggxAniso(N_use, V_live, Ll_save, silkT, silkB, widthT, widthB) * smoothstep(-0.08, 0.52, dot(N_use, Ll_save)) * mix(0.36, 1.0, lShad_save) * lAtt_save;
           specLin += mix(baseLin, mix(vec3f(0.98, 0.99, 1.04), r.lanternCol.rgb, 0.62), 0.38) * silkSpecL * 0.52 * silkIrid * silkCloth * fxImpasto;
         }
       }
