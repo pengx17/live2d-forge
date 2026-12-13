@@ -119,3 +119,44 @@ test "nb3 garment hair sandwich catches front garments below back hair while all
   let bad = check_garment_hair_sandwich(["topwear_base", "back_hair_core", "face_complete"])
   if bad.get_bool("ok").unwrap_or(true) { panic("topwear_base below back_hair_core must fail") }
 }
+
+test "imprinted bangs, lashes and trim block even when opaque foreground hides the damage" {
+  for front in ["bangs_center", "upper_lash_R", "topwear_front_detail"] {
+    let name = if front == "topwear_front_detail" { "topwear_base" } else { "face_complete" }
+    let layers : Map[String, codec::Image] = Map::new()
+    let base = codec::Image::new(96, 80)
+    let part = codec::Image::new(96, 80)
+    qa_fill(base, 0, 0, 96, 80, 230, 210, 190, 255)
+    qa_fill(part, 28, 18, 60, 44, 30, 26, 22, 255)
+    layers.set(name, base)
+    layers.set(front, part)
+    let order = [name, front]
+    let clean = base.clone()
+    codec::alpha_over_in_place(clean, part)
+    debug_assert(check_motion_imprint(layers, order).get_bool("ok").unwrap_or(false), "clean surface blocked")
+    qa_fill(base, 28, 18, 60, 44, 145, 131, 110, 255)
+    let dirty = base.clone()
+    codec::alpha_over_in_place(dirty, part)
+    for p in 0..dirty.data.length() { debug_assert(clean.data[p] == dirty.data[p], "rest changed") }
+    debug_assert(!check_motion_imprint(layers, order).get_bool("ok").unwrap_or(true), "hidden imprint passed")
+    debug_assert(check_motion_imprint(layers, [front, name]).get_bool("ok").unwrap_or(false), "wrong paint order")
+  }
+}
+
+test "contrasting weave and an unrelated crease are not moving imprints" {
+  let layers : Map[String, codec::Image] = Map::new()
+  let base = codec::Image::new(120, 80)
+  let part = codec::Image::new(120, 80)
+  for y in 0..80 {
+    for x in 0..120 {
+      let tone = if (x + y) % 4 < 2 { 230 } else { 110 }
+      base.set_rgba(x, y, tone, tone, tone, 255)
+    }
+  }
+  qa_fill(base, 11, 0, 18, 80, 45, 36, 35, 255)
+  qa_fill(part, 32, 12, 80, 68, 20, 20, 40, 255)
+  layers.set("topwear_base", base)
+  layers.set("topwear_front_detail", part)
+  let report = check_motion_imprint(layers, ["topwear_base", "topwear_front_detail"])
+  debug_assert(report.get_bool("ok").unwrap_or(false), "high-contrast weave blocked")
+}

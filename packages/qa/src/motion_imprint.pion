@@ -1,0 +1,94 @@
+import "codec"
+import "json"
+
+fn backing_jump(im : codec::Image, p : Int, q : Int) -> Int {
+  let mut jump = 0
+  for c in 0..3 {
+    jump = jump + (im.data[p * 4 + c].to_int() - im.data[q * 4 + c].to_int()).abs()
+  }
+  jump
+}
+
+fn imprint_peak(left : Int, center : Int, right : Int) -> Bool {
+  center >= 3 * 30 && center > left.max(right) + 3 * 12
+}
+
+// Inspect the backing alone at the overlying part's half-alpha contour.
+// A copied edge produces a sharp color step precisely there, unlike a
+// smooth shadow or texture that continues across the contour.
+fn imprint_edges(
+  base : codec::Image, alpha : FixedArray[Byte],
+) -> (Int, Int, Int) {
+  let w = base.width
+  let mut samples = 0
+  let mut hits = 0
+  let mut offset = 0
+  let steps = [-w, -1, 1, w]
+  for y in 3..(base.height - 3) {
+    for x in 3..(w - 3) {
+      let p = y * w + x
+      if alpha[p].to_int() < 128 || base.data[p * 4 + 3].to_int() < 240 { continue }
+      for step in steps {
+        let q = p + step
+        if alpha[q].to_int() >= 128 { continue }
+        let mut solid = true
+        for i in -2..4 {
+          if base.data[(p + step * i) * 4 + 3].to_int() < 240 { solid = false; break }
+        }
+        if !solid { continue }
+        samples = samples + 1
+        let jump = backing_jump(base, p, q)
+        let left = backing_jump(base, p - step, p)
+        let right = backing_jump(base, q, q + step)
+        if imprint_peak(left, jump, right) { hits = hits + 1 }
+        if imprint_peak(backing_jump(base, p - 2 * step, p - step), left, jump) { offset = offset + 1 }
+        if imprint_peak(jump, right, backing_jump(base, q + step, q + 2 * step)) { offset = offset + 1 }
+      }
+    }
+  }
+  (samples, hits, offset)
+}
+
+fn check_motion_imprint(layers : Map[String, codec::Image], order : Array[String]) -> json::Json {
+  let results : Array[(String, json::Json)] = []
+  let mut ok = true
+  for group in ["hair", "eye", "trim"] {
+    let name = if group == "trim" { "topwear_base" } else { "face_complete" }
+    let base = match layers.get(name) { Some(v) => v; None => continue }
+    let alpha = FixedArray::make(base.width * base.height, b'\x00')
+    let mut above = false
+    let mut found = false
+    for key in order {
+      if key == name { above = true; continue }
+      if !above { continue }
+      let match_part = if group == "hair" {
+        qa_is_front_hair_name(key) || qa_is_headwear_name(key)
+      } else if group == "eye" {
+        key.contains("lash") || key.starts_with("brow")
+      } else {
+        key == "topwear_front_detail" || key.starts_with("accessory_")
+      }
+      if !match_part { continue }
+      let part = match layers.get(key) { Some(v) => v; None => continue }
+      found = true
+      for p in 0..alpha.length() {
+        let a = part.data[p * 4 + 3]
+        if a > alpha[p] { alpha[p] = a }
+      }
+    }
+    if !found { continue }
+    let (samples, hits, offset) = imprint_edges(base, alpha)
+    // Compare against both one-pixel shifts. A textured backing can
+    // contain many strong edges without favoring the moving contour.
+    let blocked = hits >= 16 && hits * 10 >= samples && hits * 4 > offset * 3
+    if blocked { ok = false }
+    results.push((group, json::Json::obj([
+      ("samples", json::Json::int(samples.to_int64())),
+      ("aligned", json::Json::int(hits.to_int64())),
+      ("shifted_sum", json::Json::int(offset.to_int64())),
+      ("ok", json::Json::bool(!blocked)),
+    ])))
+  }
+  results.push(("ok", json::Json::bool(ok)))
+  json::Json::obj(results)
+}

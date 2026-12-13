@@ -873,6 +873,93 @@ fn nb3_apply_safe_semantic_gate(
   (flat_layers, flat_sems)
 }
 
+// A mobile detail can share a segmentation label with its backing cloth.
+// Only its visible paint above this surface can cast a contact shadow.
+fn nb3_motion_band(
+  layers : Array[Nb3LayerItem], sems : Array[String], base : Int,
+) -> (FixedArray[Int], FixedArray[Float]) {
+  let item = layers[base]
+  if !item.visible || (item.name != "face_complete" && item.name != "topwear_base") {
+    return (FixedArray::make(0, -1), FixedArray::make(0, 0.0f))
+  }
+  let w = item.img.width
+  let h = item.img.height
+  let part = FixedArray::make(w * h, -1)
+  let mask = cv::Mask::new(w, h)
+  for j in (base + 1)..layers.length() {
+    if !layers[j].visible { continue }
+    if sems[j] != "front_hair" && sems[j] != "headwear" && sems[j] != "accessories" &&
+    layers[j].name != "topwear_front_detail" { continue }
+    let paint = layers[j].img
+    for p in 0..w*h {
+      if paint.data[p * 4 + 3].to_int() >= 8 && item.img.data[p * 4 + 3].to_int() >= 8 {
+        part[p] = j
+        mask.data[p] = b'\xff'
+      }
+    }
+  }
+  let fringe = FixedArray::make(w * h, 0.0f)
+  if mask.count() > 0 {
+    let near = cv::edt_to_nonzero(mask)
+    // Fade the outer half of the contact band to avoid a hard shadow edge.
+    let radius = (w.min(h) / 128).max(2).to_float()
+    for p in 0..w*h {
+      if near.dist[p] >= radius || part[p] >= 0 { continue }
+      part[p] = part[near.nn_y[p] * w + near.nn_x[p]]
+      let t = (2.0 * (near.dist[p] / radius).to_double() - 1.0).max(0.0)
+      fringe[p] = (1.0 - t * t * (3.0 - 2.0 * t)).to_float()
+    }
+  }
+  // Keep eye corrections local. Fringes at a hair crossing belong to the hair.
+  if item.name == "face_complete" {
+    for j in (base + 1)..layers.length() {
+      let l = layers[j]
+      if !l.visible || (!l.name.contains("lash") && !l.name.starts_with("brow")) { continue }
+      let eye = cv::Mask::from_alpha_gt(l.img, 7)
+      let rim = cv::dilate_ellipse(eye, 5, 5)
+      for p in 0..w*h {
+        if part[p] >= 0 || rim.data[p].to_int() == 0 { continue }
+        part[p] = j
+        fringe[p] = 0.5f
+      }
+    }
+  }
+  (part, fringe)
+}
+
+// Split a contact shadow out of opaque backing. Solve source-over for
+// the least opacity that keeps the moving shadow's RGB in gamut.
+fn nb3_transfer_shadow(
+  orig : codec::Image, base : codec::Image, front : codec::Image, k : Int, fade : Float,
+) -> Bool {
+  if base.data[k + 3].to_int() != 255 || orig.data[k + 3].to_int() < 245 { return false }
+  let mut sum = 0
+  for c in 0..3 {
+    let b = base.data[k + c].to_int()
+    let diff = b - orig.data[k + c].to_int()
+    // Leave highlights, saturated ink and actual color changes to visible restoration.
+    if diff < 0 || diff * 4 > b * 3 { return false }
+    sum = sum + diff
+  }
+  let weight = fade.to_double() * nb3_clamp_d((sum - 18).to_double() / 48.0, 0.0, 1.0)
+  let mut alpha = 0
+  for c in 0..3 {
+    let target = orig.data[k + c].to_int()
+    let d = ((base.data[k + c].to_int() - target).to_double() * weight).round().to_int()
+    let b = target + d
+    if d > 0 { alpha = alpha.max((d * 255 + b - 1) / b) }
+  }
+  if alpha < 8 { return false }
+  for c in 0..3 {
+    let target = orig.data[k + c].to_int()
+    let d = ((base.data[k + c].to_int() - target).to_double() * weight).round().to_int()
+    base.data[k + c] = codec::clamp_u8(target + d)
+    front.data[k + c] = codec::clamp_u8(target + d - (d * 255 + alpha / 2) / alpha)
+  }
+  front.data[k + 3] = codec::clamp_u8(alpha)
+  true
+}
+
 fn nb3_optical_anchor_stack(
   flat_layers : Array[Nb3LayerItem],
   flat_sems : Array[String],
@@ -939,6 +1026,7 @@ fn nb3_optical_anchor_stack(
     } else {
       above_a[k]
     }
+    let (edge, _) = nb3_motion_band(flat_layers, flat_sems, k)
     let is_face_skin = it.name.contains("face_complete")
     let is_acc_or_hw = it.name.contains("accessory") || it.name.contains("headwear")
     let is_eye_part = is_iris || it.name.contains("sclera") || it.name.contains("highlights") || it.name.contains("lash")
@@ -975,7 +1063,8 @@ fn nb3_optical_anchor_stack(
     p = 0
     while p < npix {
       let sp = p * 4
-      if arr.data[sp + 3].to_int() > vis_alpha_thr && occ_near.data[p] == b'\x00' && orig.data[sp + 3].to_int() > 200 {
+      let clear = edge.length() == 0 || edge[p] < 0
+      if clear && arr.data[sp + 3].to_int() > vis_alpha_thr && occ_near.data[p] == b'\x00' && orig.data[sp + 3].to_int() > 200 {
         vis_hard.data[p] = b'\xFF'
         vh_cnt = vh_cnt + 1
         let d_mean = ((orig.data[sp].to_int() - arr.data[sp].to_int()).abs() +
@@ -1063,6 +1152,7 @@ fn nb3_optical_anchor_stack(
         let p_idx = y * w + x
         let sp = p_idx * 4
         let ak = arr.data[sp + 3].to_int()
+        if edge.length() > 0 && edge[p_idx] >= 0 { continue }
         if ak > vis_alpha_thr && orig.data[sp + 3].to_int() > 200 {
           let dp = dy * ds_w + (x / 4).min(ds_w - 1)
           let rh = nb3_clamp_d(arr.data[sp].to_int().to_double() + br_ds[dp].to_double(), 0.0, 255.0)
@@ -1106,7 +1196,9 @@ fn nb3_optical_anchor_stack(
           let ak = a_u8.to_double() / 255.0
           // Guard against transparent cutout holes in orig leaking [0,0,0] RGB via w_vis_blur.
           let orig_ok = nb3_clamp_d((orig.data[sp + 3].to_int().to_double() - 200.0) / 55.0, 0.0, 1.0)
-          let wv = w_vis_blur[p_idx].to_double() * orig_ok * nb3_clamp_d((ak - 0.45) * 2.0, 0.0, 1.0) * nb3_clamp_d(1.0 - ab[p_idx].to_double() * 4.0, 0.0, 1.0)
+          // Reapply after blurring so a weak fringe cannot inherit the source color.
+          let lock = if edge.length() > 0 && edge[p_idx] >= 0 { 0.0 } else { w_vis_blur[p_idx].to_double() }
+          let wv = lock * orig_ok * nb3_clamp_d((ak - 0.45) * 2.0, 0.0, 1.0) * nb3_clamp_d(1.0 - ab[p_idx].to_double() * 4.0, 0.0, 1.0)
           res.data[sp] = codec::clamp_u8((rh * (1.0 - wv) + orig.data[sp].to_int().to_double() * wv).round().to_int())
           res.data[sp + 1] = codec::clamp_u8((gh * (1.0 - wv) + orig.data[sp + 1].to_int().to_double() * wv).round().to_int())
           res.data[sp + 2] = codec::clamp_u8((bh * (1.0 - wv) + orig.data[sp + 2].to_int().to_double() * wv).round().to_int())
@@ -1494,6 +1586,17 @@ fn nb3_restore_visible_pixels(
     i = i - 1
   }
   if covered.count() == 0 { return None }
+  let fade = FixedArray::make(n, 0.0f)
+  let motion = FixedArray::make(n, -1)
+  for j in 0..layers.length() {
+    let (part, weight) = nb3_motion_band(layers, sems, j)
+    for p in 0..part.length() {
+      if part[p] >= 0 && (owner[p] == j || (owner[p] < 0 && layers[j].img.data[p * 4 + 3].to_int() >= 8)) {
+        motion[p] = part[p]
+        fade[p] = weight[p]
+      }
+    }
+  }
   let nearest = cv::edt_to_nonzero(covered)
   // Segmentation can put a collar on the neck or a hem on a sleeve.
   // Reconcile adjacent labels only on their exposed garment surfaces.
@@ -1522,6 +1625,24 @@ fn nb3_restore_visible_pixels(
     let a = orig.data[k + 3].to_int()
     let b = comp.data[k + 3].to_int()
     if a <= 20 { continue }
+    let front = motion[p]
+    if front >= 0 {
+      let fg = layers[front].img
+      let alpha = fg.data[k + 3].to_int()
+      if alpha >= 8 {
+        // Soft edges sit above the majority-alpha owner. Apply only the
+        // visible residual to that edge, with the existing correction cap.
+        if a >= 224 && b >= 224 {
+          for c in 0..3 {
+            let d = orig.data[k + c].to_int() - comp.data[k + c].to_int()
+            fg.data[k + c] = codec::clamp_u8(fg.data[k + c].to_int() + d.max(-64).min(64) * 255 / alpha)
+          }
+        }
+        continue
+      }
+      if top_any[p] > owner[p] { continue }
+      if owner[p] >= 0 && nb3_transfer_shadow(orig, layers[owner[p]].img, fg, k, fade[p]) { continue }
+    }
     let apparel = lower.data[p] != b'\x00' || collar.data[p] != b'\x00' || trim.data[p] != b'\x00'
     if (apparel || rear.data[p] != b'\x00') && a >= 240 {
       let ow = top_any[p]
