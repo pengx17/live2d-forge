@@ -10,6 +10,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { launchChromium } from "./chromium.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
+const fitColumn = "scale=480:720:force_original_aspect_ratio=decrease:force_divisible_by=2";
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 32 << 20, windowsHide: true });
@@ -313,16 +314,13 @@ async function evaluate(ctx) {
 }
 
 // Runs in the page. Read the WebGPU canvas before the browser presents it.
-function drawFrame(i, { fps, hz, drag, gaze }) {
+export function drawFrame(i, { fps }) {
   if (!i) window.__reset1999();
   for (let j = 0; j < 60 / fps; j++) {
     const time = (i * (60 / fps) + j) / 60;
     performance.now = () => 1000 * time;
-    const phase = 2 * Math.PI * hz * time;
-    window.__step1999(1 / 60, {
-      mouse: [gaze * Math.sin(phase), 0], drag: [drag * Math.cos(phase), 0],
-      limbs: true, head3d: true, breeze: false, eyeOpen: 1,
-    }, true);
+    // Even an empty override disables the stage's idle gaze and body motion.
+    window.__step1999(1 / 60, null, true);
   }
   const view = document.getElementById("stage");
   const out = document.createElement("canvas");
@@ -352,6 +350,8 @@ async function record(ctx, url, prefix, id, drive) {
   }
   const js = async expression => (await send("Runtime.evaluate", { expression, returnByValue: true })).result.value;
   try {
+    // Chromium only installs the new-document script for an enabled Page domain.
+    await send("Page.enable");
     await send("Emulation.setDeviceMetricsOverride", { width: 480, height: 720, deviceScaleFactor: 1, mobile: false });
     await send("Page.addScriptToEvaluateOnNewDocument", {
       // Block automatic physics ticks during loading, before the first manual reset.
@@ -385,22 +385,66 @@ async function record(ctx, url, prefix, id, drive) {
   }
 }
 
+function preview(file, env) {
+  const ppm = execFileSync("ffmpeg", ["-v", "error", "-i", file, "-frames:v", "1", "-vf", fitColumn,
+    "-c:v", "ppm", "-f", "image2pipe", "-"], { env, windowsHide: true, maxBuffer: 2 << 20 });
+  const header = /^P6\n(\d+) (\d+)\n255\n/.exec(ppm.toString("ascii", 0, 32));
+  if (!header) throw Error("Invalid FFmpeg preview");
+  return { width: +header[1], height: +header[2], rgb: ppm.subarray(header[0].length) };
+}
+
+// Estimate the silhouette on a flat backdrop. Keep the original fit for ambiguous footage.
+function silhouette({ width, height, rgb }) {
+  const foreground = i => Math.max(Math.abs(rgb[i] - rgb[0]), Math.abs(rgb[i + 1] - rgb[1]),
+    Math.abs(rgb[i + 2] - rgb[2])) > 18;
+  let top = height, bottom = -1, margin = width;
+  for (let y = 0; y < height; y++) {
+    let count = 0, rowMargin = width;
+    for (let x = 0; x < width; x++) {
+      if (!foreground(3 * (y * width + x))) continue;
+      if (!x || !y || x === width - 1 || y === height - 1) return null;
+      count++;
+      rowMargin = Math.min(rowMargin, x, width - 1 - x);
+    }
+    if (count < 3) continue;
+    top = Math.min(top, y);
+    bottom = y;
+    margin = Math.min(margin, rowMargin);
+  }
+  if (bottom - top < height / 3) return null;
+  return { height: bottom - top + 1, centeredWidth: width - 2 * margin,
+    centeredHeight: height - 2 * Math.min(top, height - 1 - bottom) };
+}
+
+// One fixed, aspect-preserving crop for the whole clip. Leave room for idle motion on every side.
+export function referenceScale(candidate, reference) {
+  const target = silhouette(candidate), source = silhouette(reference);
+  if (!target || !source) return fitColumn;
+  const margin = 12;
+  const zoom = Math.min(target.height / source.height, (480 - 2 * margin) / source.centeredWidth,
+    (720 - 2 * margin) / source.centeredHeight, 2);
+  if (zoom <= 1) return fitColumn;
+  const height = 2 * Math.floor(reference.height * zoom / 2);
+  return "scale=-2:" + height + ",crop='min(iw,480)':'min(ih,720)'";
+}
+
 async function compare(ctx, url) {
   const { config, gap, scratch, input, item, work } = ctx;
-  const drive = { ...config.drive, ...gap.drive };
-  const { fps, hz, drag, gaze } = drive;
-  if (![fps, hz, drag, gaze].every(Number.isFinite) || ![30, 60].includes(fps))
-    throw Error("Set drive.fps (30 or 60), hz, drag and gaze");
+  const fps = gap.drive?.fps ?? config.drive?.fps;
+  if (![30, 60].includes(fps)) throw Error("Set drive.fps (30 or 60)");
+  const drive = { mode: "idle", fps };
   const motion = {
     flagship: await record(ctx, url, "a", config.flagship, drive),
     candidate: await record(ctx, url, "b", "candidate", drive),
   };
   const video = path.join(scratch, "ring2_compare.mp4");
   const frames = prefix => ["-framerate", String(fps), "-i", path.join(scratch, prefix + "%d.png")];
-  const filter = "[2:v]fps=" + fps + ",scale=480:720:force_original_aspect_ratio=decrease," +
+  const reference = input(item.reference);
+  const scale = referenceScale(preview(path.join(scratch, "b0.png"), ctx.env), preview(reference, ctx.env));
+  const filter = "[2:v]fps=" + fps + "," + scale + "," +
     "pad=480:720:(ow-iw)/2:(oh-ih)/2,setsar=1[ref];[0:v][1:v][ref]hstack=inputs=3:shortest=1";
   await command("ffmpeg", ["-v", "error", ...frames("a"), ...frames("b"), "-stream_loop", "-1",
-    "-i", input(item.reference), "-filter_complex", filter, "-t", "10", "-an", "-c:v", "libx264",
+    "-i", reference, "-filter_complex", filter, "-t", "10", "-an", "-c:v", "libx264",
     "-crf", "12", "-g", "1", "-pix_fmt", "yuv420p", video], ctx);
   fs.renameSync(video, path.join(work, "ring2_compare.mp4"));
   return { drive, motion };
