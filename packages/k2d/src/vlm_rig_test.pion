@@ -1,0 +1,84 @@
+import "codec"
+import "json"
+
+fn rig_fixture() -> LayerEmitState {
+  let st = LayerEmitState::{ parts_dir: "", w: 200, h: 100, lid: 0, layers: [], pending_pngs: [] }
+  for i in 0..2 {
+    let im = codec::Image::new(24,44)
+    for y in 0..44 {
+      for x in 0..24 { im.set_rgba(x,y,120,30,30,255) }
+    }
+    st.layers.push(json::Json::obj([
+      ("name",json::Json::str(if i == 0 { "sleeve_outer_viewer_left" } else { "hand_fingers" })),
+      ("path",json::Json::str("上半身")),
+      ("x",json::Json::int(28L)), ("y",json::Json::int(if i == 0 { 10L } else { 54L })),
+    ]))
+    st.pending_pngs.push(PendingPng::{ src_name: "", path: "", img: im })
+  }
+  st
+}
+
+fn rig_mock(left : String, right : String) -> json::Json {
+  json::parse("{\"roles\":[\"sleeve_L\",\"hand_L\"],\"L\":" + left + ",\"R\":" + right + "}").unwrap_or(json::Json::null())
+}
+
+test "a supported arm binds the hand only and keeps a cropped chain out of playback" {
+  let st = rig_fixture()
+  let arms : Array[json::Json] = []
+  let doc = rig_mock("[[200,200],[200,450],[200,700],[200,900]]","[[800,200],[850,500],null,null]")
+  let n = apply_rig(doc,st,rig_tiles(st),100.0,62,arms).unwrap_or(-1)
+  debug_assert(n == 1 && arms.length() == 1,"one visible arm")
+  let wrist = arms[0].get_array("wr").unwrap_or([])
+  debug_assert(wrist[0].as_i64().unwrap_or(0L) == 40L && wrist[1].as_i64().unwrap_or(0L) == 70L,"width and height")
+  debug_assert(!st.layers[0].get("limbSide").is_some(),"never rotate the whole sleeve")
+  debug_assert(st.layers[1].get_i64("limbSide").unwrap_or(0L) == -1L,"attach hand")
+  debug_assert(st.layers[1].get_str("rigRole").unwrap_or("") == "hand_L","retain role")
+}
+
+test "reject malformed responses before mutating either arm or layer metadata" {
+  let good = "[[200,200],[200,450],[200,700],[200,900]]"
+  for doc in [
+    rig_mock(good,"[[1001,1],null,null,null]"),rig_mock(good,"[[-1,1],null,null,null]"),
+    rig_mock(good,"[true,null,null,null]"),rig_mock(good,"[null]"),
+    rig_mock(good,good).set_field("roles",json::Json::arr([])).unwrap_or(json::Json::null()),
+    json::Json::null(),
+  ] {
+    let st = rig_fixture()
+    let arms : Array[json::Json] = []
+    match apply_rig(doc,st,rig_tiles(st),100.0,62,arms) {
+      Ok(_) => panic("bad response accepted")
+      Err(_) => ()
+    }
+    debug_assert(arms.length() == 0 && !st.layers[0].get("rigRole").is_some(),"no partial commit")
+  }
+}
+
+test "same-side paint and plausible segment order are required before replacing CV" {
+  for left in [
+    "[[200,200],[200,450],[200,700],[200,600]]",
+    "[[200,200],[200,450],[200,700],[450,900]]",
+    "[[200,200],[200,450],[200,700],null]",
+    "[[800,200],[200,450],[200,700],[200,900]]",
+    "[[200,200],[200,200],[200,700],[200,900]]",
+  ] {
+    let st = rig_fixture()
+    let arms = [json::Json::obj([("side",json::Json::int(-1L))])]
+    let doc = rig_mock(left,"[null,null,null,null]")
+    debug_assert(apply_rig(doc,st,rig_tiles(st),100.0,62,arms).unwrap_or(-1) == 0,"reject")
+    debug_assert(arms.length() == 1 && !arms[0].get("source").is_some(),"keep baseline")
+  }
+}
+
+test "declared side and existing anchors take precedence over model labels" {
+  let left = "[[200,200],[200,450],[200,700],[200,900]]"
+  let doc = rig_mock(left,"[null,null,null,null]")
+  for anchored in [false,true] {
+    let st = rig_fixture()
+    if !anchored {
+      st.layers[1] = st.layers[1].set_field("name",json::Json::str("hand_viewer_right")).unwrap_or(st.layers[1])
+    }
+    let arms = [json::Json::obj([("side",json::Json::int(-1L)),("handAnchored",json::Json::bool(anchored))])]
+    debug_assert(apply_rig(doc,st,rig_tiles(st),100.0,62,arms).unwrap_or(-1) == 0,"retain CV")
+    debug_assert(!st.layers[1].get("limbSide").is_some(),"do not attach")
+  }
+}

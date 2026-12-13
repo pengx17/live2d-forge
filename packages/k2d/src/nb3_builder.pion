@@ -1808,6 +1808,7 @@ pub fn build_k2d_nb3_inner(
   out_dir : String,
   doc : codec::PsdDoc,
   write_pngs : Bool,
+  rig : Bool,
 ) -> Result[(json::Json, Array[PendingPng]), String] {
   let w = doc.width
   let h = doc.height
@@ -3668,6 +3669,7 @@ pub fn build_k2d_nb3_inner(
   }
 
   let (ink_r, ink_g, ink_b) = sample_face_outline_ink(face_up, eye_mid_y, y1_f)
+  if rig { calibrate_rig(world, st, orig_raw, hx, waist_y, limbs_arms) }
   let model_json = json::Json::obj([
     ("name", json::Json::str(char_name)),
     ("pipeline", json::Json::str("nb3")),
