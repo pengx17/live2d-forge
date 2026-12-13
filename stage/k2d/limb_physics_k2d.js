@@ -1,4 +1,5 @@
 import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.0.50';
+import { createBreathFollow } from './breath_follow.js';
 
 // 240Hz fixed-substep 3-tier articulated limb, torso-masked wide-sleeve, and lower-garment physics.
 // References:
@@ -157,6 +158,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   });
 
   const bySide = {};
+  const follow = createBreathFollow();
   for (const a of arms) bySide[a.side] = a;
 
   // Automatically detect hanging wide-sleeve layers on sides without a rigged arm (e.g. wide Hanfu sleeves).
@@ -188,6 +190,14 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     };
     wideSleeves.push(ws);
     wideSleeveByLayer[L.name] = ws;
+  }
+
+  const looseHands = !arms.length && wideSleeves.length
+    ? layers.filter(l => !l.hidden && l.path === '上半身' && /^hand(_|$)/.test(l.name)) : [];
+  const palmY = Math.min(...looseHands.map(l => l.y));
+  function palmLift(x, y, out) {
+    const w = looseHands.length ? sstep(palmY - FACE_H, palmY, y) : 0;
+    bodyT(x, y - 0.012 * FACE_H * w * follow.sample(0), out);
   }
 
   // Automatically detect hanging open-front garment layers (cardigan plackets / long coat tails)
@@ -249,6 +259,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   }
 
   function stepSub(h, t, drv) {
+    follow.step(h, clamp(drv.inhale * drv.kOn, -1, 1));
     const {
       kOn, cs, breathRaw, dragNormX, velYaw, bodyX, bodyZ, headTilt, mouthOpen,
       handLX, handLY, handRX, handRY, isJelly, jAmp, jSqNorm, jellyBend,
@@ -550,7 +561,8 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
   function armLocalPoint(a, x, y, out) {
     const th1 = a.theta1, th2 = a.theta2, th3 = a.theta3, ly = a.liftY;
-    if (Math.abs(th1) < 1e-5 && Math.abs(th2) < 1e-5 && Math.abs(th3) < 1e-5 && Math.abs(ly) < 1e-4) {
+    if (Math.abs(th1) < 1e-5 && Math.abs(th2) < 1e-5 && Math.abs(th3) < 1e-5 && Math.abs(ly) < 1e-4 &&
+        !follow.sample(0) && !follow.sample(1)) {
       out[0] = x; out[1] = y;
       return;
     }
@@ -586,7 +598,8 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       const elbowBell = rootW * (1 - smoother(clamp((sArc - 0.50) / 0.40, 0, 1)));
       if (elbowBell > 1e-4) {
         const bowPx = a.side * (th2 * 0.85 + th1 * 0.28) * a.L1 * 0.38;
-        tx += a.elOutX * bowPx * elbowBell;
+        const drape = 0.028 * a.poseGain * a.L2 * follow.sample(p2);
+        tx += a.elOutX * (bowPx + drape) * elbowBell;
         ty += a.elOutY * bowPx * elbowBell + ly * 0.85 * elbowBell;
       }
       out[0] = tx;
@@ -652,6 +665,11 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     const liftProfile = 0.42 + 0.58 * smoother(clamp(proj1 / 1.15, 0, 1));
     ty += ly * w1 * liftProfile + a.cuffDropY * w3;
 
+    // Use one continuous field for skin, cuff and jewellery, including painted overlaps.
+    const reach = sstep(0, 1, proj2);
+    const swing = 0.032 * Math.min(a.L2, 1.5 * FACE_H) * a.poseGain * w1 * reach;
+    tx += a.side * swing * follow.sample(1 - w3);
+
     out[0] = tx;
     out[1] = ty;
   }
@@ -666,14 +684,14 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   function wideSleeveDeform(ws, x, y, out) {
     const latDist = ws.side * (x - HX);
     if (latDist <= ws.lapelInner) {
-      bodyT(x, y, out);
+      palmLift(x, y, out);
       return;
     }
     const wLat = smoother(clamp((latDist - ws.lapelInner) / Math.max(20 * S, ws.lapelOuter - ws.lapelInner), 0, 1));
     const wVert = smoother(clamp((y - (ws.y0 + 0.12 * ws.h)) / Math.max(40 * S, 0.28 * ws.h), 0, 1));
     const wDrape = wLat * wVert;
     if (wDrape <= 1e-4) {
-      bodyT(x, y, out);
+      palmLift(x, y, out);
       return;
     }
     const wLower = smoother(clamp((y - (ws.y0 + 0.40 * ws.h)) / Math.max(40 * S, 0.46 * ws.h), 0, 1));
@@ -683,7 +701,8 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     const ripple = (ws.phi2 - ws.phi1) * 34 * S * Math.sin(((y - ws.pivY) / Math.max(80 * S, ws.h * 0.45)) * Math.PI) * wLower * wDrape;
     const tx = ws.pivX + (px * c + py * s) + ripple;
     const ty = ws.pivY + (-px * s + py * c) + ws.liftY * wDrape;
-    bodyT(tx, ty, out);
+    const lag = 0.012 * FACE_H * wDrape * follow.sample(1);
+    palmLift(tx + ws.side * lag, ty, out);
   }
 
   const lowerSpan = Math.max(1, BODY_BOTTOM - waistY);
@@ -783,6 +802,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     prevBodyBounceV = 0;
     filtAccX = filtAccR = filtAccY = 0;
     prevDrv = null;
+    follow.reset();
     accum = 0;
     Object.assign(limbDrive, {
       active: false, breathRaw: 0.5, dragNormX: 0, velYaw: 0,
@@ -815,6 +835,8 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     bySide,
     wideSleeves,
     wideSleeveByLayer,
+    looseHands,
+    palmLift,
     topwearSeamMeta,
     legs,
     waistY,
