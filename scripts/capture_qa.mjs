@@ -568,6 +568,16 @@ async function runK2dLive(baseUrl, chars, outJson) {
       await new Promise((r) => setTimeout(r, 800));
 
       const gpu = await cdp.evalJs(`[window.__p2l.adapterInfo.vendor, window.__p2l.adapterInfo.architecture].filter(Boolean).join(" ")`);
+      const expressionGuide = await cdp.evalJs(`(async () => {
+        const entries = await (await fetch("./manifest.json")).json();
+        const entry = entries.find(item => item.id === window.__loadedCharId);
+        const k = window.__k2d;
+        return { declared: !!entry?.expressionGuide, loaded: !!k.hasExpressionGuide,
+          blink: !!k.model.paintedBlink, mouth: !!k.model.p2lMouth };
+      })()`);
+      if (expressionGuide.declared && !expressionGuide.loaded) {
+        charErrs.push(`Declared expression guide failed to load: ${JSON.stringify(expressionGuide)}`);
+      }
       const restTel = await cdp.evalJs(`window.__k2d.getTelemetry()`);
       const geometry = await cdp.evalJs(`(() => {
         const {head, model, tune} = window.__k2d;
@@ -733,6 +743,7 @@ async function runK2dLive(baseUrl, chars, outJson) {
         ok: charErrs.length === 0,
         law8_max_inward_rad: [+maxInward1.toFixed(4), +maxInward2.toFixed(4)],
         geometry,
+        expressionGuide,
         law8_arm_sandwich: restTel.armSandwich || [],
         trimMatches,
         sleeveGarmentDup,

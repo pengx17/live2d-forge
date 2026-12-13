@@ -57,15 +57,21 @@ test('sleeve garment dup catches partial textured placket copied over outerwear_
   const flatUnder = make(() => [180, 175, 165, 255]);
   const flatSleeve = make(() => [180, 175, 165, 255]);
 
-  const run = (bgBuf, slBuf) => {
+  const run = (bgBuf, slBuf, front = false) => {
     const model = {
       layers: [
         { name: 'outerwear_back', x: 0, y: 0, w, h, buf: bgBuf },
         { name: 'sleeve_outer_viewer_left', x: 0, y: 0, w, h, buf: slBuf },
       ],
     };
+    if (front) {
+      model.layers[0].name = 'outerwear_front_plackets';
+      model.layers.reverse();
+    }
     return checkSleeveGarmentDup(model, (l) => l.buf, undefined, 200);
   };
+  assert.equal(run(under, dupSleeve, true)[0].under, 'outerwear_front_plackets');
+  assert.deepEqual(run(under, cleanSleeve, true), []);
   const dupHits = run(under, dupSleeve);
   assert.equal(dupHits.length, 1);
   assert.equal(dupHits[0].sleeve, 'sleeve_outer_viewer_left');

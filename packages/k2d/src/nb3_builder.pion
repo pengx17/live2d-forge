@@ -1971,7 +1971,7 @@ pub fn build_k2d_nb3_inner(
 ) -> Result[(json::Json, Array[PendingPng]), String] {
   let w = doc.width
   let h = doc.height
-  let psd_dir = host::parent_or(psd_path, "")
+  let psd_dir = host::parent(psd_path)
   let (raw_layers, order, group_of, visible_of) = doc.extract_canvas_layers_with_meta()
   let (orig_raw, orig_src) = find_orig_portrait(world, root, psd_dir, char_name, orig_override, w, h, raw_layers, doc, Some(visible_of))
   match (raw_layers.get("sleeve_outer_viewer_left"),raw_layers.get("sleeve_outer_viewer_right")) {
@@ -3478,6 +3478,8 @@ pub fn build_k2d_nb3_inner(
           } else {
             let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, 0, false)
           }
+        } else if nm == "outerwear_front_plackets" {
+          let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, 0, false)
         } else if cat == "topwear" {
           if is_nb3_front_ornament_name(nm) {
             match split_nb3_front_ornament(im) {

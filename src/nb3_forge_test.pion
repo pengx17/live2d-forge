@@ -619,3 +619,71 @@ test "antialiased exterior coverage is shared and opaque backing is preserved" {
   codec::alpha_over_in_place(back,front)
   debug_assert(back.get_a(0,0)==0 && (back.get_a(1,0)-128).abs()<=1,"stacked opacity")
 }
+
+test "garment plan keeps the lining, moving sleeves and torso opening separate" {
+  for config in [(true, true, 6), (false, true, 2), (true, false, 2)] {
+    let (top, sleeves, n) = config
+    let t = nb3_garment_task(top, sleeves, false)
+    let specs = t.get_array("layer_specs").unwrap_or([])
+    let sems = t.get_array("layer_sems").unwrap_or([])
+    debug_assert(specs.length() == n && sems.length() == n, "wrong garment slot count")
+    if top && sleeves {
+      let expected = ["outerwear_back", "topwear", "topwear", "sleeves_outer", "sleeves_outer", "outerwear_front"]
+      for k in 0..n {
+        debug_assert(sems[k].as_str().unwrap_or("") == expected[k], "garment semantic mismatch")
+      }
+    }
+  }
+}
+
+test "a painted blink uses the eye crop and never enters the PSD stack" {
+  let guide = nb3_closed_eyes_task([12, 25, 92, 105])
+  debug_assert(guide.get_str("id").unwrap_or("") == "closed_eyes", "wrong sidecar")
+  debug_assert(guide.get_str("input_mode").unwrap_or("") == "orig_only", "blink should use original art")
+  debug_assert(guide.get_bool("single_output").unwrap_or(false) && guide.get_bool("guide_only").unwrap_or(false), "blink must be one guide")
+  match nb3_parse_crop_box(guide.get("crop")) {
+    Some(box) => debug_assert(box[0] == 12 && box[1] == 25 && box[2] == 92 && box[3] == 105, "wrong crop")
+    None => panic("missing blink crop")
+  }
+}
+
+test "a copied opening gets clean fabric beneath it without alpha cuts" {
+  let cloth = codec::Image::new(128, 80)
+  let panel = codec::Image::new(128, 80)
+  for y in 0..80 {
+    for x in 0..108 {
+      let v = if y % 4 == 0 { 215 } else { 32 }
+      if x >= 80 {
+        panel.set_rgba(x, y, v, v, v, 255)
+        cloth.set_rgba(x, y, v, v, v, 255)
+      } else {
+        cloth.set_rgba(x, y, 117, 105, 87, 255)
+      }
+    }
+  }
+  debug_assert(nb3_panel_underlap(cloth, panel, []) > 0, "missed duplicate opening")
+  debug_assert(cloth.get_r(92, 40) >= 70 && cloth.get_r(92, 40) <= 117 && panel.get_r(92, 40) == 215, "paint ownership")
+  debug_assert(cloth.get_a(107, 40) == 255 && cloth.get_a(108, 40) == 0, "changed silhouette")
+  debug_assert(nb3_panel_underlap(cloth, panel, []) == 0, "altered clean overlapping cloth")
+}
+
+test "shoulder fill requires a hidden interior span and excludes the back lining" {
+  let face = codec::Image::new(80, 64)
+  let skin = codec::Image::new(80, 64)
+  let sleeve = codec::Image::new(80, 64)
+  let hair = codec::Image::new(80, 64)
+  for x in 10..70 { face.set_rgba(x, 15, 110, 90, 80, 255) }
+  for y in 10..60 {
+    for x in 28..48 { skin.set_rgba(x, y, 234, 203, 170, 255) }
+    for x in 1..12 { sleeve.set_rgba(x, y, 10, 60, 90, 255) }
+    for x in 10..72 { hair.set_rgba(x, y, 60, 40, 20, if y == 32 { 180 } else { 255 }) }
+  }
+  let item = fn(n : String, im : codec::Image) -> Nb3LayerItem {
+    Nb3LayerItem::{ name: n, img: im, visible: true, allow_anchor: true }
+  }
+  let layers = [item("neck_chest_skin", skin), item("cloth", sleeve), item("face_complete", face), item("lock", hair)]
+  debug_assert(nb3_complete_shoulders(layers, ["neck_chest", "outerwear_back", "face", "front_hair"]) == 0, "lining counted")
+  let n = nb3_complete_shoulders(layers, ["neck_chest", "sleeves_outer", "face", "front_hair"])
+  debug_assert(n > 0 && skin.get_r(21, 31) == 234 && skin.get_a(21, 31) == 255, "missing shoulder")
+  debug_assert(skin.get_a(21, 32) == 0 && skin.get_a(21, 11) == 0 && skin.get_a(49, 31) == 0, "exposed skin added")
+}
