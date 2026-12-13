@@ -171,3 +171,83 @@ export function checkSleeveTrim(model, decode, compare, collect) {
   }
   return hits;
 }
+
+export function copiedOverlap(front, under, w, h, minArea = 400) {
+  const n = w * h;
+  const match = new Uint8Array(n);
+  for (let p = 0; p < n; p++) {
+    const k = 4 * p;
+    if (front[k + 3] >= 200 && under[k + 3] >= 200 &&
+        Math.abs(front[k] - under[k]) + Math.abs(front[k + 1] - under[k + 1]) + Math.abs(front[k + 2] - under[k + 2]) <= 48) {
+      match[p] = 1;
+    }
+  }
+  const seen = new Uint8Array(n);
+  const queue = new Int32Array(n);
+  const hits = [];
+  for (let i = 0; i < n; i++) {
+    if (!match[i] || seen[i]) continue;
+    let head = 0, tail = 0;
+    queue[tail++] = i;
+    seen[i] = 1;
+    let left = w, top = h, right = 0, bottom = 0, residual = 0, squares = 0;
+    const sum = [0, 0, 0];
+    while (head < tail) {
+      const p = queue[head++];
+      const x = p % w, y = (p / w) | 0;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+      const k = 4 * p;
+      for (let c = 0; c < 3; c++) {
+        const v = front[k + c];
+        sum[c] += v;
+        squares += v * v;
+        residual += (v - under[k + c]) ** 2;
+      }
+      if (x > 0 && match[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; queue[tail++] = p - 1; }
+      if (x + 1 < w && match[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; queue[tail++] = p + 1; }
+      if (y > 0 && match[p - w] && !seen[p - w]) { seen[p - w] = 1; queue[tail++] = p - w; }
+      if (y + 1 < h && match[p + w] && !seen[p + w]) { seen[p + w] = 1; queue[tail++] = p + w; }
+    }
+    if (tail < minArea) continue;
+    const variance = squares - (sum[0] ** 2 + sum[1] ** 2 + sum[2] ** 2) / tail;
+    if (variance > 3 * tail * 14 ** 2 && residual < variance * 0.35) {
+      hits.push({
+        area: tail,
+        bbox: [left, top, right, bottom],
+        std: +Math.sqrt(variance / (3 * tail)).toFixed(1),
+        rms: +Math.sqrt(residual / (3 * tail)).toFixed(1),
+      });
+    }
+  }
+  return hits.sort((a, b) => b.area - a.area);
+}
+
+export function checkSleeveGarmentDup(model, decode, compare = copiedOverlap, minArea = 400) {
+  const hits = [];
+  const drawn = l => !l.hidden && (l.opacity ?? 1) > 0;
+  for (const [index, sleeve] of model.layers.entries()) {
+    if (!drawn(sleeve) || !sleeve.name?.startsWith('sleeve_outer_')) continue;
+    for (let j = 0; j < index; j++) {
+      const under = model.layers[j];
+      if (!drawn(under) || !/^(outerwear_back|topwear_base|topwear_front_detail)$/.test(under.name ?? '')) continue;
+      const x = Math.max(sleeve.x, under.x), y = Math.max(sleeve.y, under.y);
+      const x1 = Math.min(sleeve.x + sleeve.w, under.x + under.w);
+      const y1 = Math.min(sleeve.y + sleeve.h, under.y + under.h);
+      if (x1 - x < 16 || y1 - y < 16) continue;
+      const box = { x, y, w: x1 - x, h: y1 - y };
+      const regions = compare(decode(sleeve, box), decode(under, box), box.w, box.h, minArea);
+      if (regions.length) {
+        hits.push({
+          sleeve: sleeve.name,
+          under: under.name,
+          overlapBox: [x, y, box.w, box.h],
+          regions: regions.slice(0, 3),
+        });
+      }
+    }
+  }
+  return hits;
+}

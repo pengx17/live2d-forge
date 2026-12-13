@@ -1,10 +1,22 @@
 import "codec"
 
-test "hair overlap follows PSD paint order even with the same map" {
-  let ctx = VerifyCtx::{
+fn qa_test_ctx() -> VerifyCtx {
+  VerifyCtx::{
     root: "", audit_dir: "", chars: Map::new(), orig_cache: Map::new(),
     raw_cache: Map::new(), layers_1k: Map::new(), layer_bboxes: Map::new(), orig_solid_cache: Map::new(),
   }
+}
+
+fn qa_fill(im : codec::Image, x0 : Int, y0 : Int, x1 : Int, y1 : Int, r : Int, g : Int, b : Int, a : Int) -> Unit {
+  for y in y0..y1 {
+    for x in x0..x1 {
+      im.set_rgba(x, y, r, g, b, a)
+    }
+  }
+}
+
+test "hair overlap follows PSD paint order even with the same map" {
+  let ctx = qa_test_ctx()
   let layers : Map[String, codec::Image] = Map::new()
   let red = codec::Image::new(1024, 1024)
   let blue = codec::Image::new(1024, 1024)
@@ -18,4 +30,92 @@ test "hair overlap follows PSD paint order even with the same map" {
   if a.get_f64("dup_rgb_iou").unwrap_or(-1.0) != 0.0 || b.get_f64("dup_rgb_iou").unwrap_or(-1.0) != 1.0 {
     panic("noncommuting source-over composites ignored order")
   }
+}
+
+test "nb3 orig rest fidelity passes clean and 1px shift, catches missing bow and washed vest" {
+  let orig = codec::Image::new(1024, 1024)
+  qa_fill(orig, 300, 300, 700, 800, 65, 115, 150, 255)
+  qa_fill(orig, 460, 420, 520, 460, 195, 35, 35, 255)
+  let face = codec::Image::new(1024, 1024)
+  qa_fill(face, 420, 120, 580, 280, 240, 212, 196, 255)
+  qa_fill(orig, 420, 120, 580, 280, 240, 212, 196, 255)
+  let base = codec::Image::new(1024, 1024)
+  qa_fill(base, 300, 300, 700, 800, 65, 115, 150, 255)
+  let bow = codec::Image::new(1024, 1024)
+  qa_fill(bow, 461, 420, 521, 460, 195, 35, 35, 255)
+  let order = ["topwear_base", "topwear_front_detail", "face_complete"]
+
+  let clean : Map[String, codec::Image] = Map::new()
+  clean.set("topwear_base", base)
+  clean.set("topwear_front_detail", bow)
+  clean.set("face_complete", face)
+  let (r_ok, _, _) = eval_orig_rest_fidelity(qa_test_ctx(), "clean", orig, clean, order)
+  if !r_ok.get_bool("ok").unwrap_or(false) { panic("1px-shifted clean NB3 falsely failed") }
+
+  // Bitten right half of red bow (20x20 at 1K)
+  let bitten = bow.clone()
+  qa_fill(bitten, 495, 420, 521, 460, 0, 0, 0, 0)
+  let m_bow : Map[String, codec::Image] = Map::new()
+  m_bow.set("topwear_base", base)
+  m_bow.set("topwear_front_detail", bitten)
+  m_bow.set("face_complete", face)
+  let (r_bow, _, _) = eval_orig_rest_fidelity(qa_test_ctx(), "bow", orig, m_bow, order)
+  if r_bow.get_bool("ok").unwrap_or(true) || r_bow.get_i64("cc45").unwrap_or(0L) < 500L {
+    panic("missed bitten red bow on NB3")
+  }
+
+  // Dark armpit hole (18x18 at 1K)
+  let dark = base.clone()
+  qa_fill(dark, 340, 420, 360, 440, 18, 16, 20, 255)
+  let m_pit : Map[String, codec::Image] = Map::new()
+  m_pit.set("topwear_base", dark)
+  m_pit.set("topwear_front_detail", bow)
+  m_pit.set("face_complete", face)
+  let (r_pit, _, _) = eval_orig_rest_fidelity(qa_test_ctx(), "pit", orig, m_pit, order)
+  if r_pit.get_bool("ok").unwrap_or(true) { panic("missed dark armpit hole on NB3") }
+}
+
+test "nb3 face rest fidelity catches vanished small mouth and cheek shard despite high face SSIM" {
+  let orig = codec::Image::new(1024, 1024)
+  let face = codec::Image::new(1024, 1024)
+  qa_fill(orig, 360, 200, 660, 540, 242, 214, 198, 255)
+  qa_fill(face, 360, 200, 660, 540, 242, 214, 198, 255)
+  // Paint realistic small mouth (26x10 at 1K) on orig and mouth_closed
+  qa_fill(orig, 496, 448, 524, 460, 110, 55, 60, 255)
+  let mouth = codec::Image::new(1024, 1024)
+  qa_fill(mouth, 496, 448, 524, 460, 110, 55, 60, 255)
+  let order = ["face_complete", "mouth_closed"]
+
+  let ok_map : Map[String, codec::Image] = Map::new()
+  ok_map.set("face_complete", face)
+  ok_map.set("mouth_closed", mouth)
+  let (r_ok, _, _) = eval_face_rest_fidelity(orig, face, ok_map, order)
+  if !r_ok.get_bool("ok").unwrap_or(false) { panic("clean NB3 face failed") }
+
+  // Vanish mouth -> whole-face SSIM stays > 0.98, but mouth_cc45 must catch it
+  let no_mouth : Map[String, codec::Image] = Map::new()
+  no_mouth.set("face_complete", face)
+  no_mouth.set("mouth_closed", codec::Image::new(1024, 1024))
+  let (r_mouth, _, _) = eval_face_rest_fidelity(orig, face, no_mouth, order)
+  if r_mouth.get_bool("ok").unwrap_or(true) || r_mouth.get_i64("mouth_cc45").unwrap_or(0L) <= 35L {
+    panic("missed vanished small mouth on NB3 face")
+  }
+
+  // Foreign purple cheek shard (14x14 at 1K)
+  let shard = face.clone()
+  qa_fill(shard, 405, 360, 421, 376, 120, 70, 155, 255)
+  let m_shard : Map[String, codec::Image] = Map::new()
+  m_shard.set("face_complete", shard)
+  m_shard.set("mouth_closed", mouth)
+  let (r_shard, _, _) = eval_face_rest_fidelity(orig, shard, m_shard, order)
+  if r_shard.get_bool("ok").unwrap_or(true) || r_shard.get_i64("face_cc45").unwrap_or(0L) <= 100L {
+    panic("missed purple cheek shard on NB3 face")
+  }
+}
+
+test "nb3 garment hair sandwich catches front garments below back hair while allowing outerwear_back" {
+  let ok = check_garment_hair_sandwich(["outerwear_back", "back_hair_core", "topwear_base", "skirt_front", "face_complete"])
+  if !ok.get_bool("ok").unwrap_or(false) { panic("outerwear_back below back_hair should be allowed") }
+  let bad = check_garment_hair_sandwich(["topwear_base", "back_hair_core", "face_complete"])
+  if bad.get_bool("ok").unwrap_or(true) { panic("topwear_base below back_hair_core must fail") }
 }

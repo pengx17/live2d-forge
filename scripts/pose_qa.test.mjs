@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { beltSupportsTrim } from '../stage/k2d/engine.js';
 import assert from 'node:assert/strict';
-import { checkFaceGeometry, checkArmOwnership } from './pose_qa.mjs';
+import { checkFaceGeometry, checkArmOwnership, checkSleeveGarmentDup } from './pose_qa.mjs';
 
 test('rest pose rejects collapsed yaw, misplaced openings and jaw-sized mouths', () => {
   const curves = {
@@ -38,4 +38,39 @@ test('belt support requires painted overlap without competing arm ink', () => {
   assert.equal(beltSupportsTrim(trim, empty, empty), false);
   assert.equal(beltSupportsTrim(trim, trim, trim), false);
   assert.equal(beltSupportsTrim(empty, trim, empty), false);
+});
+
+test('sleeve garment dup catches partial textured placket copied over outerwear_back while ignoring flat overlap', () => {
+  const w = 80, h = 60;
+  const make = (fn) => {
+    const out = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const [r, g, b, a] = fn(x, y);
+      out.set([r, g, b, a], 4 * (y * w + x));
+    }
+    return out;
+  };
+  const textured = (x, y) => [((x * 19 + y * 11) % 140) + 60, ((x * 7 + y * 23) % 120) + 50, ((x * 13 + y * 5) % 110) + 40, 255];
+  const under = make((x, y) => x < 24 ? textured(x, y) : [180, 175, 165, 255]);
+  const dupSleeve = make((x, y) => x < 24 ? textured(x, y) : [110, 130, 150, 255]);
+  const cleanSleeve = make((x, y) => x < 24 ? [60, 80, 110, 255] : [110, 130, 150, 255]);
+  const flatUnder = make(() => [180, 175, 165, 255]);
+  const flatSleeve = make(() => [180, 175, 165, 255]);
+
+  const run = (bgBuf, slBuf) => {
+    const model = {
+      layers: [
+        { name: 'outerwear_back', x: 0, y: 0, w, h, buf: bgBuf },
+        { name: 'sleeve_outer_viewer_left', x: 0, y: 0, w, h, buf: slBuf },
+      ],
+    };
+    return checkSleeveGarmentDup(model, (l) => l.buf, undefined, 200);
+  };
+  const dupHits = run(under, dupSleeve);
+  assert.equal(dupHits.length, 1);
+  assert.equal(dupHits[0].sleeve, 'sleeve_outer_viewer_left');
+  assert.equal(dupHits[0].under, 'outerwear_back');
+  assert.ok(dupHits[0].regions[0].area >= 1200);
+  assert.deepEqual(run(under, cleanSleeve), []);
+  assert.deepEqual(run(flatUnder, flatSleeve), []);
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { auditBundle, compareDetails } from "./detail_audit.mjs";
-import { checkFaceGeometry, checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from "./pose_qa.mjs";
+import { checkFaceGeometry, checkArmOwnership, checkIrisShift, checkSleeveTrim, checkSleeveGarmentDup, copiedTrim, copiedOverlap } from "./pose_qa.mjs";
 import { launchChromium } from "./chromium.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -577,7 +577,7 @@ async function runK2dLive(baseUrl, chars, outJson) {
         return { chinAlignOk: rest.chinAlignOk, envelope, errors };
       })()`);
       charErrs.push(...geometry.errors);
-      const {armErrors, trimMatches} = await cdp.evalJs(`(async () => {
+      const {armErrors, trimMatches, sleeveGarmentDup} = await cdp.evalJs(`(async () => {
         const decode = (layer, box) => {
           const canvas = new OffscreenCanvas(box.w, box.h);
           const ctx = canvas.getContext("2d");
@@ -587,7 +587,8 @@ async function runK2dLive(baseUrl, chars, outJson) {
         const model = window.__k2d.model;
         const armErrors = await (${checkArmOwnership})(model, decode);
         const trimMatches = (${checkSleeveTrim})(model, decode, ${copiedTrim}, ${!!outJson});
-        return {armErrors, trimMatches};
+        const sleeveGarmentDup = (${checkSleeveGarmentDup})(model, decode, ${copiedOverlap});
+        return {armErrors, trimMatches, sleeveGarmentDup};
       })()`);
       charErrs.push(...armErrors);
       for (const {trim, sleeve, marks} of trimMatches) {
@@ -734,6 +735,7 @@ async function runK2dLive(baseUrl, chars, outJson) {
         geometry,
         law8_arm_sandwich: restTel.armSandwich || [],
         trimMatches,
+        sleeveGarmentDup,
         law9_gaze_4dir: gazeLog,
         law10_runtime_errors: runtimeErrs.length,
         law11_topbar_layout: uiLayout,
