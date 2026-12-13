@@ -1,0 +1,37 @@
+import "codec"
+import "json"
+
+test "split matte preserves native pixels on a solid background" {
+  let im = codec::Image::new(401, 3)
+  im.set_rgba(400, 2, 10, 20, 30, 255)
+  im.set_rgba(1, 0, 0, 0, 0, 128)
+  let view = split_matte(im)
+  debug_assert(view.width == 401 && view.height == 3, "no resize")
+  debug_assert(view.data[0].to_int() == 182 && view.data[3].to_int() == 255, "matte")
+  debug_assert((view.data[4].to_int() - 91).abs() <= 1, "soft edge")
+  debug_assert(view.data[view.width * 12 - 4].to_int() == 10, "far corner")
+  debug_assert(im.data[3].to_int() == 0, "source unchanged")
+}
+
+test "only a connected overlay over a matching substrate contradicts the reference" {
+  let base = codec::Image::new(16, 16)
+  let detail = codec::Image::new(16, 16)
+  for y in 0..16 {
+    for x in 0..16 {
+      base.set_rgba(x, y, 20, 40, 60, 255)
+      detail.set_rgba(x, y, 230, 230, 230, 255)
+    }
+  }
+  debug_assert(split_overlay_conflict(base, base, detail).is_some(), "opaque replacement")
+  debug_assert(split_overlay_conflict(detail, base, detail).is_none(), "actual trim")
+  debug_assert(split_overlay_conflict(base, detail, detail).is_none(), "ambiguous ownership")
+}
+
+test "plan coverage rejects a missing required group" {
+  let task = json::Json::obj([("id", json::Json::str("head_base"))])
+  let plan = json::Json::obj([
+    ("tasks", json::Json::arr([task])),
+    ("semantic_pixel_counts", json::Json::obj([("arms_hands", json::Json::int(4000L))])),
+  ])
+  match split_plan_coverage(plan) { Ok(_) => panic("missing arms"); Err(_) => () }
+}

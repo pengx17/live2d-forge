@@ -1,0 +1,64 @@
+import "json"
+
+fn defect_schema() -> String {
+  #|{"type":"object","additionalProperties":false,"required":["inspected","defects"],"properties":{"inspected":{"type":"array","items":{"type":"string"}},"defects":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["stage","instance","category","severity","location","evidence","action"],"properties":{"stage":{"type":"string","enum":["split","asm","builder","relight"]},"instance":{"type":"string"},"category":{"type":"string","enum":["duplicate_limb","missing_backing","baked_cross_layer","hard_cutout","expression_artifact","neck_gap","relight_ghost","other"]},"severity":{"type":"string","enum":["blocker","major","minor"]},"location":{"type":"string"},"evidence":{"type":"string"},"action":{"type":"string","enum":["retry_instance","reject_split","block_release","none"]}}}}}}
+}
+
+fn listed(items : Array[String], value : String) -> Bool {
+  for item in items { if item == value { return true } }
+  false
+}
+
+pub fn skipped_review() -> json::Json {
+  json::Json::obj([
+    ("vlm_skipped", json::Json::bool(true)), ("strict_pass", json::Json::bool(false)),
+    ("inspected", json::Json::arr([])), ("defects", json::Json::arr([])),
+  ])
+}
+
+// CLI wrappers and remote providers do not all enforce the response schema.
+fn judge_defects(doc : json::Json, expected : Array[String], split : Bool) -> Result[json::Json, String] {
+  let fields = match doc.as_obj() { Some(o) => o.entries().length(); None => 0 }
+  if fields != 2 || expected.length() == 0 { return Err("invalid critic report or empty scope") }
+  let seen : Array[String] = []
+  for key in doc.get_array("inspected").unwrap_or([]) {
+    let name = key.as_str().unwrap_or("")
+    if !listed(expected, name) || listed(seen, name) { return Err("unexpected or repeated view: " + name) }
+    seen.push(name)
+  }
+  for name in expected {
+    if !listed(seen, name) { return Err("missing review: " + name) }
+  }
+  let defects = match doc.get_array("defects") { Some(v) => v; None => return Err("missing defects array") }
+  let mut pass = true
+  for d in defects {
+    let n = match d.as_obj() { Some(o) => o.entries().length(); None => 0 }
+    if n != 7 { return Err("invalid defect fields") }
+    for field in ["stage", "instance", "category", "severity", "location", "evidence", "action"] {
+      if d.get_str(field).unwrap_or("").trim().length() == 0 { return Err("missing defect " + field) }
+    }
+    let stage = d.get_str("stage").unwrap_or("")
+    let severity = d.get_str("severity").unwrap_or("")
+    let action = d.get_str("action").unwrap_or("")
+    let category = d.get_str("category").unwrap_or("")
+    if !listed(["split", "asm", "builder", "relight"], stage) ||
+    !listed(["duplicate_limb", "missing_backing", "baked_cross_layer", "hard_cutout", "expression_artifact", "neck_gap", "relight_ghost", "other"], category) ||
+    !listed(["blocker", "major", "minor"], severity) ||
+    !listed(["retry_instance", "reject_split", "block_release", "none"], action) {
+      return Err("unknown defect classification")
+    }
+    if split && (stage != "split" || !listed(expected, d.get_str("instance").unwrap_or(""))) {
+      return Err("unknown split instance or stage")
+    }
+    if severity != "minor" || action != "none" { pass = false }
+  }
+  let marked = doc.set_field("vlm_skipped", json::Json::bool(false)).unwrap_or(doc)
+  Ok(marked.set_field("strict_pass", json::Json::bool(pass)).unwrap_or(marked))
+}
+
+fn defect_brief(names : Array[String]) -> String {
+  "Inspect every attached view. Return only JSON with inspected (each of these IDs exactly once in image order: " +
+  names.join(", ") + ") and defects (empty if clean). Never score or average. Report each visible fault on its worst view. " +
+  "Give stage, instance, category, severity, location (view and precise region or frame), evidence (what actually contradicts the reference), action. " +
+  "A visible structural or ownership error is major or blocker. Tiny cosmetic deviations are minor. Do not infer hidden defects from a pose alone. "
+}

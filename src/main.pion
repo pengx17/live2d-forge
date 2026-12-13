@@ -25,6 +25,8 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "VLM visual review inside verify:")
   io_println(world, "  live2d-forge verify <in.psd> --orig <rgba.png> --vlm auto|gemini|openai|codex")
   io_println(world, "  live2d-forge verify --vlm-art <img> [--provider auto] [--out-json <path>]")
+  io_println(world, "  live2d-forge verify --motion-report <report.json> --vlm <provider> [--out-json <report>]")
+  io_println(world, "  live2d-forge verify --split-dir <work> --audit-dir <dir> [--tasks <ids>] [--vlm off|codex|gemini|agy|claude] [--out-json <report>]")
   io_println(world, "  live2d-forge verify --vlm-rig <orig_vs_rest> --dynamic <img> --mouth <img> [--char-id <id>]")
   io_println(world, "  live2d-forge verify --vlm-overlay <crop_dir> --char-id <id> [--rubric <json>] [--misses <jsonl>]")
 }
@@ -167,6 +169,7 @@ fn cmd_decompose(world : World, args : Array[String]) -> Int {
   let mut manifest_p = ""
   let mut char_id = ""
   let mut hair_finish_mode = ""
+  let mut split_provider = "off"
   let mut i = 2
   while i < args.length() {
     let a = args[i]
@@ -175,6 +178,7 @@ fn cmd_decompose(world : World, args : Array[String]) -> Int {
     else if (a == "-o" || a == "--out") && i + 1 < args.length() { out_psd = args[i + 1]; i = i + 2 }
     else if a == "--work-dir" && i + 1 < args.length() { work_dir = args[i + 1]; i = i + 2 }
     else if a == "--stage" && i + 1 < args.length() { stage = args[i + 1]; i = i + 2 }
+    else if a == "--vlm" && i + 1 < args.length() { split_provider = args[i + 1]; i = i + 2 }
     else if a == "--tasks" && i + 1 < args.length() { tasks_csv = args[i + 1]; i = i + 2 }
     else if a == "--seethrough-dir" && i + 1 < args.length() { st_dir = args[i + 1]; i = i + 2 }
     else if a == "--seethrough-head-dir" && i + 1 < args.length() { st_head = Some(args[i + 1]); i = i + 2 }
@@ -193,7 +197,7 @@ fn cmd_decompose(world : World, args : Array[String]) -> Int {
     else { i = i + 1 }
   }
   if backend == "nb3" {
-    return run_nb3_decompose(world, input_p, out_psd, work_dir, stage, tasks_csv, hair_finish_mode)
+    return run_nb3_decompose(world, input_p, out_psd, work_dir, stage, tasks_csv, hair_finish_mode, split_provider)
   }
   if backend != "seethrough" {
     io_eprintln(world, "unknown backend: " + backend + " (expected nb3 or seethrough)")
@@ -337,7 +341,10 @@ fn emit_vlm_result(world : World, res : Result[json::Json, String], out_json : S
     Ok(doc) => {
       let txt = json::stringify_pretty(doc, 2).unwrap_or("{}")
       if out_json.length() > 0 {
-        let _ = fs_write(world, out_json, txt + "\n")
+        match fs_write(world, out_json, txt + "\n") {
+          Ok(_) => ()
+          Err(e) => { io_eprintln(world, e); return 1 }
+        }
       }
       io_println(world, txt)
       if doc.get_bool("strict_pass").unwrap_or(false) { 0 } else { 2 }
@@ -359,7 +366,10 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
   let mut audit_dir = host::temp_root(world) + "/live2d_forge_audit"
   let mut out_json = ""
   let mut self_test = false
-  let mut vlm_mode = "off"
+  let mut vlm_mode = ""
+  let mut split_dir = ""
+  let mut motion_report = ""
+  let mut tasks = ""
   let mut vlm_art = ""
   let mut vlm_rig = ""
   let mut vlm_overlay = ""
@@ -381,6 +391,9 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
     else if a == "--no-bust-physics" { bust_phys = false; i = i + 1 }
     else if a == "--manifest" && i + 1 < args.length() { manifest_p = args[i + 1]; i = i + 2 }
     else if a == "--root" && i + 1 < args.length() { root = args[i + 1]; i = i + 2 }
+    else if a == "--motion-report" && i + 1 < args.length() { motion_report = args[i + 1]; i = i + 2 }
+    else if a == "--split-dir" && i + 1 < args.length() { split_dir = args[i + 1]; i = i + 2 }
+    else if a == "--tasks" && i + 1 < args.length() { tasks = args[i + 1]; i = i + 2 }
     else if a == "--audit-dir" && i + 1 < args.length() { audit_dir = args[i + 1]; i = i + 2 }
     else if a == "--out-json" && i + 1 < args.length() { out_json = args[i + 1]; i = i + 2 }
     else if (a == "--vlm" || a == "--provider") && i + 1 < args.length() { vlm_mode = args[i + 1]; i = i + 2 }
@@ -414,7 +427,22 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
     let st_root = if manifest_p.length() > 0 { host::parent(manifest_p) } else { root }
     return qa::run_mutation_self_test(world, st_root)
   }
-  let prov = if vlm_mode == "off" { "auto" } else { vlm_mode }
+  if motion_report.length() > 0 {
+    let provider = if vlm_mode == "" { "off" } else { vlm_mode }
+    return emit_vlm_result(world, qa::audit_motion_report(world, motion_report, provider, effort), out_json)
+  }
+  if split_dir.length() > 0 {
+    let provider = if vlm_mode == "" { "off" } else { vlm_mode }
+    if char_id.contains("/") || char_id.contains("\\") || char_id == ".." { return 1 }
+    match audit_cache(world, split_dir, char_id, nb3_split_csv(tasks), audit_dir, provider, effort, out_json) {
+      Ok(_) => return 0
+      Err(e) => { io_eprintln(world, e); return if e.starts_with("UNRESOLVED") { 2 } else { 1 } }
+    }
+  }
+  let prov = if vlm_mode == "" { "auto" } else { vlm_mode }
+  if prov == "off" && (vlm_art != "" || vlm_rig != "" || vlm_overlay != "") {
+    return emit_vlm_result(world, Ok(qa::skipped_review()), out_json)
+  }
   if vlm_art.length() > 0 {
     return emit_vlm_result(world, qa::audit_input_artwork(world, vlm_art, prov, effort), out_json)
   }
@@ -457,7 +485,7 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
     return 1
   }
   let rc = qa::verify_psd_file(world, psd_path, orig_path, seethrough_dir, bust_phys, audit_dir, out_json)
-  if vlm_mode != "off" {
+  if vlm_mode != "" && vlm_mode != "off" {
     let vlm_rc = emit_vlm_result(world, qa::audit_psd_composition(world, psd_path, orig_path, audit_dir, vlm_mode, effort), "")
     if rc != 0 { return rc }
     return vlm_rc

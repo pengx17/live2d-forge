@@ -1,0 +1,68 @@
+import "json"
+
+fn review_fixture(level : String) -> json::Json {
+  json::Json::obj([
+    ("inspected", json::Json::arr([json::Json::str("strand")])),
+    ("defects", json::Json::arr([json::Json::obj([
+      ("stage", json::Json::str("split")),
+      ("instance", json::Json::str("strand")),
+      ("category", json::Json::str("hard_cutout")),
+      ("severity", json::Json::str(level)),
+      ("location", json::Json::str("lower tip")),
+      ("evidence", json::Json::str("opaque square edge")),
+      ("action", json::Json::str(if level == "minor" { "none" } else { "retry_instance" })),
+    ])])),
+  ])
+}
+
+test "one structural finding vetoes a review and skipping never passes" {
+  for level in ["minor", "major", "blocker"] {
+    match judge_defects(review_fixture(level), ["strand"], true) {
+      Ok(v) => {
+        debug_assert(v.get_bool("strict_pass") == Some(level == "minor"), "severity")
+        debug_assert(v.get_bool("vlm_skipped") == Some(false), "reviewed")
+      }
+      Err(e) => panic(e)
+    }
+  }
+  debug_assert(skipped_review().get_bool("strict_pass") == Some(false), "skipped")
+  debug_assert(skipped_review().get_bool("vlm_skipped") == Some(true), "skip marker")
+}
+
+test "critic requires complete distinct coverage without trusting a supplied verdict" {
+  let clean = review_fixture("minor").set_field("defects", json::Json::arr([])).unwrap_or(json::Json::null())
+  match judge_defects(clean, ["strand"], true) {
+    Ok(v) => debug_assert(v.get_bool("strict_pass") == Some(true), "clean")
+    Err(e) => panic(e)
+  }
+  for broken in [
+    clean.set_field("strict_pass", json::Json::bool(true)).unwrap_or(clean),
+    clean.set_field("inspected", json::Json::arr([json::Json::str("strand"), json::Json::str("strand")])).unwrap_or(clean),
+    clean.set_field("defects", json::Json::bool(false)).unwrap_or(clean),
+    review_fixture("critical"),
+  ] {
+    match judge_defects(broken, ["strand"], true) { Ok(_) => panic("bad report"); Err(_) => () }
+  }
+  match judge_defects(clean, ["strand", "sleeve"], false) { Ok(_) => panic("missing view"); Err(_) => () }
+}
+
+test "unconstrained providers cannot invent split instances or classifications" {
+  let doc = review_fixture("major")
+  let fault = doc.get_array("defects").unwrap_or([])[0]
+  for change in [("category", "bad"), ("severity", "warning"), ("action", "ignore"),
+    ("instance", "other_part"), ("location", " "), ("stage", "asm"), ("evidence", ""), ("new_key", "value")] {
+    let (key, value) = change
+    let bad = fault.set_field(key, json::Json::str(value)).unwrap_or(fault)
+    let report = doc.set_field("defects", json::Json::arr([bad])).unwrap_or(doc)
+    match judge_defects(report, ["strand"], true) { Ok(_) => panic(key); Err(_) => () }
+  }
+}
+
+test "a clean visual review cannot override a failed motion probe" {
+  let green = json::Json::obj([("strict_pass", json::Json::bool(true))])
+  let failed = json::Json::obj([("ok", json::Json::bool(false))])
+  debug_assert(motion_verdict(failed, green).get_bool("strict_pass") == Some(false), "probe")
+  let passed = json::Json::obj([("ok", json::Json::bool(true))])
+  debug_assert(motion_verdict(passed, green).get_bool("strict_pass") == Some(true), "clean")
+  debug_assert(motion_verdict(passed, skipped_review()).get_bool("strict_pass") == Some(false), "skipped")
+}
