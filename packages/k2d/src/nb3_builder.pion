@@ -159,9 +159,28 @@ fn split_lower_branches(im : codec::Image) -> Option[(codec::Image, codec::Image
   Some((top, planted, lifted))
 }
 
+// A small disconnected lock below the jaw may not activate the full
+// side partition. It still belongs on the middle hair mesh.
+fn transfer_detached_tips(front : codec::Image, mid : codec::Image, jaw : Int, chin : Int) -> Unit {
+  let w = front.width
+  let tips = cv::connected_components(cv::Mask::from_alpha_gt(front, 0))
+  for region in tips.comps {
+    if region.y0 < jaw || region.y1 <= chin { continue }
+    for y in region.y0..region.y1 {
+      for x in region.x0..region.x1 {
+        let p = y * w + x
+        if tips.labels[p] != region.label { continue }
+        for c in 0..4 { mid.data[4 * p + c] = front.data[4 * p + c] }
+        front.data[4 * p + 3] = 0.to_byte()
+      }
+    }
+  }
+}
+
 fn nb3_category(grp : String, nm : String) -> String {
   let gl = ascii_lower(grp)
   let nl = ascii_lower(nm)
+  if nl.starts_with("contact_forearm_hand_") { return "contact" }
   if gl.starts_with("back_hair") || nl.starts_with("back_hair") {
     return "back_hair"
   }
@@ -2890,6 +2909,9 @@ pub fn build_k2d_nb3_inner(
     }
   }
 
+  if has_mid_hair && !nested {
+    transfer_detached_tips(front_emit_img, mid_hair, y_jaw_cut, y1_f)
+  }
   let (back_core_src, mid_hair, front_emit_img) = if nested {
     let mid = exposed_hair(drape, crown, 0.16 * face_h)
     prefer_visible_clump(crown, front_full, reference, pins, Some(mid))
@@ -3497,7 +3519,7 @@ pub fn build_k2d_nb3_inner(
       Some(im) => {
         if nm == "source_underlay" {
           let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, 0, false)
-        } else if cat == "outerwear_back" || nm == "held_back" || nm == "held_grip" {
+        } else if cat == "contact" || cat == "outerwear_back" || nm == "held_back" || nm == "held_grip" {
           ()
         } else if cat == "neck_chest" {
           ()
@@ -3836,6 +3858,17 @@ pub fn build_k2d_nb3_inner(
     }
   }
 
+  for host in order {
+    if !host.starts_with("forearm_hand_") { continue }
+    let name = "contact_" + host
+    match raw_layers.get(name) {
+      Some(im) => {
+        let side = arm_side_of.get(host).unwrap_or(0)
+        let _ = emit_layer(world, st, name, "前景/手", im, 1.0, false, side, false)
+      }
+      None => ()
+    }
+  }
   for fgei in 0..fg_earrings.length() {
     emit_earring_nb3(fg_earrings[fgei], ear_idx)
     ear_idx = ear_idx + 1

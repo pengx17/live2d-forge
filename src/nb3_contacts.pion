@@ -1,0 +1,100 @@
+import "codec"
+import "cv"
+
+// A flat guide swatch can survive on an overlay. Require a solid core
+// and independent evidence from the registered backing. Preserve alpha.
+fn repair_garment_guide(orig : codec::Image, items : Array[Nb3LayerItem]) -> Int {
+  let mut base = None
+  let mut detail = None
+  for item in items {
+    if !item.visible { continue }
+    if item.name == "topwear_base" { base = Some(item.img) }
+    if item.name == "topwear_front_detail" { detail = Some(item.img) }
+  }
+  match (base, detail) {
+    (Some(back), Some(front)) => {
+      for key in nb3_palette() {
+        if key.name == "topwear" { return resolve_guide_fill(orig, front, back, key) }
+      }
+    }
+    _ => ()
+  }
+  0
+}
+
+fn resolve_guide_fill(orig : codec::Image, layer : codec::Image, base : codec::Image, key : Nb3SemColor) -> Int {
+  let w = orig.width
+  let h = orig.height
+  let leak = cv::Mask::new(w, h)
+  let mut matched = 0
+  for p in 0..(w * h) {
+    let k = 4 * p
+    if layer.data[k + 3].to_int() < 16 { continue }
+    let d = (layer.data[k].to_int() - key.r).abs() + (layer.data[k + 1].to_int() - key.g).abs() + (layer.data[k + 2].to_int() - key.b).abs()
+    if d < 40 && !agrees_with_source(layer, orig, p) {
+      leak.set(p % w, p / w, true)
+      if agrees_with_source(base, orig, p) { matched = matched + 1 }
+    }
+  }
+  if matched < 64 || matched * 2 < leak.count() { return 0 }
+  let core = cv::erode_ellipse(leak, 5, 5)
+  if core.count() == 0 { return 0 }
+  let near = cv::dilate_ellipse(core, 9, 9).and_mask(cv::dilate_ellipse(leak, 5, 5))
+  let mut n = 0
+  for p in 0..(w * h) {
+    if near.data[p].to_int() == 0 { continue }
+    let k = p * 4
+    if layer.data[k + 3].to_int() < 8 { continue }
+    let mut d = 0
+    for c in 0..3 { d = d + (layer.data[k + c].to_int() - orig.data[k + c].to_int()).abs() }
+    if d < 120 { continue }
+    let tint = (layer.data[k].to_int() - key.r).abs() + (layer.data[k + 1].to_int() - key.g).abs() + (layer.data[k + 2].to_int() - key.b).abs()
+    if tint > 180 { continue }
+    let donor = if agrees_with_source(base, orig, p) { orig } else if base.data[k + 3].to_int() > 180 { base } else { continue }
+    for c in 0..3 { layer.data[k + c] = donor.data[k + c] }
+    n = n + 1
+  }
+  n
+}
+
+// Only the connected hand that crosses a face-side lock belongs in front.
+// Its sleeve and the remainder of its forearm keep their original depth.
+fn face_contact(orig : codec::Image, arm : codec::Image, hand : cv::Mask, face : cv::Mask, hair : cv::Mask) -> Option[codec::Image] {
+  let w = orig.width
+  let h = orig.height
+  let (x0, y0, x1, y1) = match cv::largest_component_mask(face).bbox() { Some(b) => b; None => return None }
+  let radius = ((y1 - y0) / 12).max(1)
+  let close = cv::dilate_ellipse(face, radius * 2 + 1, radius * 2 + 1)
+  let visible = cv::Mask::from_alpha_gt(arm, 20).and_mask(hand)
+  let cc = cv::connected_components(visible)
+  let mut target = 0
+  for region in cc.comps {
+    if region.y0 >= y1 || region.y1 < y0 || region.x0 > x1 + radius || region.x1 < x0 - radius { continue }
+    let mut near = 0
+    let mut painted = 0
+    let mut overlap = 0
+    for y in region.y0..region.y1 {
+      for x in region.x0..region.x1 {
+        let p = y * w + x
+        if cc.labels[p] != region.label { continue }
+        if close.get(x, y) { near = near + 1 }
+        if hair.get(x, y) { overlap = overlap + 1 }
+        if agrees_with_source(arm, orig, p) { painted = painted + 1 }
+      }
+    }
+    if near >= radius * radius && overlap >= radius && painted * 2 > region.area {
+      if target != 0 { return None }
+      target = region.label
+    }
+  }
+  if target == 0 { return None }
+  let palm = codec::Image::new(w, h)
+  for p in 0..(w * h) {
+    if cc.labels[p] != target { continue }
+    let k = p * 4
+    for c in 0..3 { palm.data[k + c] = orig.data[k + c] }
+    palm.data[k + 3] = arm.data[k + 3]
+    arm.data[k + 3] = 0.to_byte()
+  }
+  Some(palm)
+}

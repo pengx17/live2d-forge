@@ -1,0 +1,14 @@
+import "codec"
+
+test "only disconnected lower locks change hair depth" {
+  let front = codec::Image::new(30, 30)
+  let mid = codec::Image::new(30, 30)
+  for y in 2..27 {
+    front.set_rgba(5, y, 60, 30, 10, 255)
+    if y > 17 { front.set_rgba(15, y, 90, 40, 70, 186) }
+  }
+  front.set_rgba(23, 18, 60, 30, 10, 255)
+  transfer_detached_tips(front, mid, 15, 21)
+  debug_assert(front.get_a(5, 26) == 255 && front.get_a(23, 18) == 255, "changed crown or short wisp")
+  debug_assert(front.get_a(15, 26) == 0 && mid.get_a(15, 26) == 186 && mid.get_r(15, 26) == 90, "lost tip")
+}

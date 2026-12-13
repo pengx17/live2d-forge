@@ -1392,16 +1392,14 @@ fn nb3_held_masks(parts : Map[String, cv::Mask]) -> Option[(cv::Mask, cv::Mask)]
 fn nb3_separate_prop(
   orig : codec::Image,
   layers : Array[Nb3LayerItem],
-  back : cv::Mask,
-  grip : cv::Mask,
+  rear : cv::Mask,
+  front : cv::Mask,
+  inner : cv::Mask,
 ) -> (Nb3LayerItem, Nb3LayerItem) {
   let w = orig.width
   let h = orig.height
   let panel = codec::Image::new(w, h)
   let handle = codec::Image::new(w, h)
-  let rear = cv::dilate_ellipse(back, 13, 13)
-  let front = cv::dilate_ellipse(grip, 17, 17)
-  let inner = cv::erode_ellipse(back, 21, 21)
   let nearest = cv::edt_to_nonzero(inner)
   for p in 0..(w * h) {
     let k = p * 4
@@ -2054,9 +2052,25 @@ fn nb3_assemble_pipeline(
     ui = ui + 1
   }
 
-  let attachments = attached_details(ordered, seg_masks, orig)
+  let held = match (nb3_held_masks(seg_masks), seg_masks.get("arms_hands")) {
+    (Some((back, grip)), Some(hands)) => {
+      let rear = cv::dilate_ellipse(back, 13, 13).sub_mask(hands)
+      Some((rear, cv::dilate_ellipse(grip, 17, 17), cv::erode_ellipse(back, 21, 21)))
+    }
+    _ => None
+  }
+  let hosts = match held {
+    Some((rear, front, _)) => attachment_regions(seg_masks, rear.or_mask(front))
+    None => seg_masks
+  }
+  let attachments = attached_details(ordered, hosts, orig)
   for a in attachments {
     io_println(world, "[attachment] " + a.owner + " carries " + a.pixels.length().to_string() + " pixels from " + a.region)
+  }
+  for u in ordered {
+    if u.sem != "topwear" { continue }
+    let repaired = repair_garment_guide(orig, u.layers)
+    if repaired > 0 { io_println(world, "[guide] restored overlay color on " + repaired.to_string() + " pixels") }
   }
   let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, attachments, seg_masks, amodal_masks, reachable, orig)
   resolve_waist_overlap(gated,orig)
@@ -2067,24 +2081,43 @@ fn nb3_assemble_pipeline(
   if shoulder_px > 0 { io_println(world, "[shoulders] completed " + shoulder_px.to_string() + " px beneath front hair") }
   let painted : Array[Nb3LayerItem] = []
   let sems : Array[String] = []
-  let prop = match nb3_held_masks(seg_masks) {
-    Some((back, grip)) => Some(nb3_separate_prop(orig, base, back, grip))
+  let prop = match held {
+    Some((rear, front, inner)) => Some(nb3_separate_prop(orig, base, rear, front, inner))
     None => None
   }
-  let add_prop = fn(it : Nb3LayerItem, z : Int) -> Unit {
+  let add_layer = fn(it : Nb3LayerItem, z : Int) -> Unit {
     painted.push(it)
     sems.push(it.name)
     sorted_units.push(Nb3Unit::{ id: it.name, sem: it.name, stratum: z, title: it.name, layers: [it] })
   }
-  match prop { Some((back, _)) => add_prop(back, 0); None => () }
+  match prop { Some((back, _)) => add_layer(back, 0); None => () }
   for i in 0..ordered.length() { sorted_units.push(ordered[i]) }
   for i in 0..base.length() { painted.push(base[i]); sems.push(flat_sems[i]) }
   match prop {
     Some((_, grip)) => {
-      add_prop(grip, 2)
+      add_layer(grip, 2)
       io_println(world, "[rig] held_back and held_grip share one rigid transform")
     }
     None => ()
+  }
+  match (seg_masks.get("arms_hands"), seg_masks.get("face")) {
+    (Some(hand), Some(face)) => {
+      let hair = cv::Mask::new(orig.width, orig.height)
+      for i in 0..base.length() {
+        if flat_sems[i] == "front_hair" { hair.include_alpha_gt(base[i].img, 80) }
+      }
+      for item in base {
+        if !item.visible || !item.name.starts_with("forearm_hand_") { continue }
+        match face_contact(orig, item.img, hand, face, hair) {
+          Some(im) => {
+            io_println(world, "[contact] " + item.name)
+            add_layer(Nb3LayerItem::{ name: "contact_" + item.name, img: im, visible: true, allow_anchor: false }, 2)
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
   }
   let anchored : Array[Nb3LayerItem] = []
   let mut recovered = 0
