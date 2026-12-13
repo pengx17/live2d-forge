@@ -57,6 +57,7 @@
     user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   }
   body.bg-slate { background: var(--bg-slate); }
+  body.acrylic.bg-paper { --bg-paper: radial-gradient(ellipse at 50% 38%, #fffcfb, #faf6f5 74%, #f4eef0); }
   body.bg-paper { background: var(--bg-paper); }
   #app {
     position: fixed; inset: 0; width: 100%; height: 100%; height: 100dvh;
@@ -411,12 +412,15 @@
   #cinema-bar button.cm-card.active .cm-t { color: #fff; }
   #cinema-bar button.cm-card.cm-light.active .cm-t { color: #16151a; }
 
-  #cinema-bar .cm-ctl { height: 44px; padding: 0 8px 0 14px; gap: 14px; }
-  #cinema-bar .cm-fx { margin-left: auto; }
+  #cinema-bar .cm-ctl { height: 44px; padding: 0 6px 0 10px; gap: 8px; }
+  #cinema-bar .cm-fx { margin-left: auto; flex: none; }
+  #cinema-bar .cm-lbl { display: none; }
+  #cinema-bar button.cm-switch { padding: 0 6px; gap: 4px; }
+  :root:lang(en) #cinema-bar .cm-ctl button { letter-spacing: 0; }
   #cinema-bar .cm-seg .cm-items {
     height: 26px; border: 1px solid var(--hair-2); border-radius: 2px; overflow: hidden;
   }
-  #cinema-bar button.cm-pick { padding: 0 12px; min-width: 52px; }
+  #cinema-bar button.cm-pick { padding: 0 4px; min-width: 34px; }
   #cinema-bar button.cm-pick + button.cm-pick { border-left: 1px solid var(--hair); }
   #cinema-bar button.cm-pick.active { background: rgba(var(--tint), 0.13); }
   #cinema-bar button.cm-pick.active::after {
@@ -562,14 +566,25 @@
     #cinema-bar button.cm-card { flex: 0 0 76px; height: 57px; scroll-snap-align: start; }
     #cinema-bar button.cm-card.cm-plain { flex-basis: 52px; }
     #cinema-bar .cm-sep { flex: 0 0 1px; }
-    #cinema-bar .cm-ctl { height: 48px; padding: 0 4px 0 12px; gap: 8px; }
-    #cinema-bar .cm-lbl { display: none; }
-    #cinema-bar .cm-seg .cm-items { height: 30px; }
-    #cinema-bar button.cm-pick { min-width: 0; padding: 0 10px; font-size: 12.5px; }
-    #cinema-bar .cm-fx .cm-items { height: 48px; }
-    #cinema-bar button.cm-switch { padding: 0 9px; font-size: 12.5px; }
-    :root:lang(en) #cinema-bar .cm-ctl { gap: 4px; }
-    :root:lang(en) #cinema-bar button.cm-pick, :root:lang(en) #cinema-bar button.cm-switch { padding: 0 7px; letter-spacing: 0; }
+    #cinema-bar .cm-ctl { min-height: 80px; padding: 6px 8px; gap: 6px; }
+    #cinema-bar .cm-seg { flex: 1; }
+    #cinema-bar .cm-seg .cm-items {
+      display: grid; grid-template-columns: repeat(12, minmax(0,1fr)); width: 100%; height: 68px;
+    }
+    #cinema-bar button.cm-pick { grid-column: span 3; min-width: 0; padding: 0; font-size: clamp(11px, 3.1vw, 13px); letter-spacing: 0; }
+    #cinema-bar button.cm-pick:nth-child(n+5) { grid-column: span 4; border-top: 1px solid var(--hair); }
+    #cinema-bar button.cm-pick:nth-child(5) { border-left: 0; }
+    #cinema-bar .cm-fx .cm-items { height: 68px; flex-direction: column; }
+    #cinema-bar button.cm-switch { flex: 1; justify-content: flex-start; padding: 0 3px; font-size: 12px; }
+    @media (max-width: 380px) {
+      .dock-bar button.btn { padding: 0 7px; }
+      .dock-grp { padding: 0 4px; }
+    }
+    @media (max-width: 359px) {
+      .dock-bar button.btn { padding: 0 5px; font-size: 12px; }
+      #cinema-bar .cm-ctl { padding-inline: 4px; gap: 3px; }
+      :root:lang(en) #cinema-bar .cm-ctl button { font-size: 10.5px; }
+    }
     /* Leave her face clear: the sheet scrolls rather than climbing over her. */
     #more-drawer, #live-drawer { width: 100%; max-height: calc(100dvh - 380px - var(--safe-t)); overflow-y: auto; -webkit-overflow-scrolling: touch; }
     .more-row { grid-template-columns: 52px minmax(0, 1fr); padding: 10px 12px; gap: 0 10px; }
