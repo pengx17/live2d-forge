@@ -3,7 +3,8 @@ import { createWebGPURenderer } from './webgpu_renderer.js?v=10.0.52';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.52';
 import { createLimbPhysics, legTransform } from './limb_physics_k2d.js?v=10.0.50';
-import { createActingDirector } from './acting_director.js?v=10.0.22';
+import { createActingDirector } from './acting_director.js?v=10.0.53';
+import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js';
 import { setupKeyShapes } from './keyshape_k2d.js';
 
 const PARAMS = [
@@ -235,8 +236,9 @@ export async function createK2DEngine(canvas, opts = {}) {
   for (const L of LAYERS) byName[L.name] = L;
 
   const bitmaps = [];
-  const [gpu] = await Promise.all([
+  const [gpu, art] = await Promise.all([
     createWebGPURenderer(canvas),
+    loadExpressionGuide(opts.expressionGuide, model, opts.signal),
     Promise.all(LAYERS.map(async (L) => {
       if (bundle.bytes) {
         const start = bundle.payloadBase + L.off;
@@ -248,6 +250,11 @@ export async function createK2DEngine(canvas, opts = {}) {
       }
     })),
   ]);
+
+  if (art) {
+    LAYERS.push(art.layer);
+    bitmaps.push(art.layer.img);
+  }
 
   function bakeClip(L, base) {
     if (!L || !base) return;
@@ -464,6 +471,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   const EYE_KEYS = [0.86, 0.68, 0.48, 0.22, 0];
+  let expression = null;
   function makeEye(c, key) {
     const n = c.U.length;
     const e = {
@@ -577,6 +585,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         e.ob = W[0]; e.cb = W[K.length - 1];
       } else if (e.paintedLid) {
         e.ob = sstep(0.02, 0.16, open);
+        if (expression?.wink && key === 'R') e.ob *= 1 - sstep(0.47, 0.685, expression.wink);
       } else if (model.paintedBlink) {
         e.cb = sstep(0.74, 0.92, e.close);
         e.ob = 1 - sstep(0.84, 0.96, e.close);
@@ -589,6 +598,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         e.Ut[i] = C + (e.U[i] - C) * open;
         const raised = e.L[i] - (smile * 0.24 + (e.lift || 0)) * H * Math.pow(Math.max(0, 1 - u * u), 0.8);
         e.Lt[i] = e.paintedLid ? raised : C + (raised - C) * o1;
+        if (expression) e.Lt[i] += e.lowerShift[i] * open + e.squintShift[i];
       }
       if (e.ke) {
         e.ke.update(open, smile, F.eyeTilt || 0, F.eyeJito || 0, F.eyeShut || 0);
@@ -601,7 +611,8 @@ export async function createK2DEngine(canvas, opts = {}) {
       const Uy = e.U[i], Ly = e.L[i];
       if (e.paintedLid || model.paintedBlink) {
         const t = sstep(0, 1, (y - Uy) / Math.max(Ly - Uy, 24 * S));
-        return (e.Lt[i] - Ly) * t;
+        const upper = expression ? e.upperShift[i] * e.open : 0;
+        return (e.Lt[i] - Ly) * t + upper * (1 - t);
       }
       const t = e.ke ? clamp((y - Uy) / Math.max(Ly - Uy, 1), 0, 1) : sstep(0, 1, (y - Uy) / Math.max(Ly - Uy, 24 * S));
       return lerp(e.Ut[i] - Uy, e.Lt[i] - Ly, t);
@@ -617,6 +628,10 @@ export async function createK2DEngine(canvas, opts = {}) {
       curTmp[0] = yO;
       curTmp[1] = yC;
       curTmp[2] = yO + (yC - yO) * clamp(e.close, 0, 1) - archKeep;
+      if (expression) {
+        curTmp[2] += lerp(e.upperShift[j0], e.upperShift[j1], jf) * e.open
+          + lerp(e.closedShift[j0], e.closedShift[j1], jf) * e.close;
+      }
       return curTmp;
     };
     return e;
@@ -626,6 +641,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     R: makeEye(model.curves.eyeR, 'R'),
     L: makeEye(model.curves.eyeL, 'L'),
   };
+  const painted = art && createPaintedExpression(art.guide, eyes);
+  let physicsEyes = eyes;
   {
     eyes.L.gxNeg = inwardTravel(eyes.L.visW, eyes.L.inwardRoom, eyes.R.gxNeg);
     eyes.R.gxNeg = Math.min(eyes.R.gxNeg, eyes.L.gxNeg + eyes.R.visW * 0.085);
@@ -821,6 +838,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (!items.length) return null;
 
     const getP = (name) => {
+      if (expression && typeof expression.mouth[name] === 'number') return expression.mouth[name];
       if (typeof p2lMouthParams[name] === 'number') return p2lMouthParams[name];
       if (name === 'ParamMouthOpenY') return clamp(F.mouthOpen, 0, 1);
       if (name === 'ParamMouthForm') return clamp(F.mouthForm || 0, -1, 1);
@@ -885,7 +903,11 @@ export async function createK2DEngine(canvas, opts = {}) {
 
           const pos = it.mesh.pos;
           for (let k = 0; k < it.nv; k++) {
-            mouthGroup.apply(work[k * 2], work[k * 2 + 1], outPt);
+            const x = work[k * 2], y = work[k * 2 + 1];
+            if (expression) {
+              painted.lipPoint(x, y, mouthCx, mouthYc0, mouthHw0, expression, outPt);
+              mouthGroup.apply(outPt[0], outPt[1], outPt);
+            } else mouthGroup.apply(x, y, outPt);
             pos[k * 2] = outPt[0];
             pos[k * 2 + 1] = outPt[1];
           }
@@ -1049,7 +1071,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           const yO = cv[0], yC = cv[1], yCur = cv[2];
           const u = clamp((x - xmE) / xhE, -1, 1);
           const archUp = -clamp(e.smile, 0, 1) * e.H * 0.18 * (1 - u * u) * e.close;
-          const yCurS = yCur + archUp;
+          const yCurS = yCur + archUp + (expression?.wink && key === 'R' ? painted.lashTip(x) : 0);
           const yAnchor = yO - browSpan;
           const closTop = yC - rigidBand;
           const curTop = yCurS - rigidBand;
@@ -1133,8 +1155,10 @@ export async function createK2DEngine(canvas, opts = {}) {
           p.cell = Math.max(2, Math.round(3 * S));
           p.deform = (x, y, out) => {
             const u = 2 * (x - e.xa) / Math.max(1, e.n - 1) - 1;
-            const py = paintedScleraY(y + e.lidDy(x, y), e.curY(x)[2], e.close, u, e.H);
-            e.group.apply(x, py, out);
+            const lid = e.curY(x)[2];
+            const py = paintedScleraY(y + e.lidDy(x, y), lid, e.close, u, e.H);
+            const seal = expression?.wink && key === 'R' ? sstep(0.54, 0.86, expression.wink) : 0;
+            e.group.apply(x, seal ? lerp(py, lid, seal) : py, out);
           };
         }
         const a0 = p.alpha || ONE;
@@ -1160,7 +1184,13 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   function skinPart(sel) {
     const Sh = sel === FACE ? SHADE : SKIN;
-    return { cell: Math.max(12, Math.round(28 * S)), maxDiv: 32, sel1: sel || NONE, deform: (x, y, out) => { surfMap(Sh, x, y, out); headPose(out); } };
+    return {
+      cell: Math.max(12, Math.round(28 * S)), maxDiv: 32, sel1: sel || NONE,
+      deform: (x, y, out) => {
+        surfMap(Sh, x, expression?.wink ? y + painted.cheekLift(x, y) : y, out);
+        headPose(out);
+      },
+    };
   }
 
   const held = model.heldGrip ? heldTransform(model.heldGrip, body, bodyT) : null;
@@ -1359,7 +1389,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           const span = Math.max(12 * S, CHIN_Y - mouthYc0);
           yy += jawDrop * ((y - mouthYc0) / span);
         }
-        surfMap(Sh, x, yy, out);
+        surfMap(Sh, x, expression?.wink ? yy + painted.cheekLift(x, yy) : yy, out);
         headPose(out);
       };
       return p;
@@ -1802,7 +1832,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   const actingEnabled = q.get('acting') !== '0';
   const dynOutlineEnabled = q.get('dynOutline') !== '0';
   const faceInk = Array.isArray(model.faceInk) && model.faceInk.length >= 3 ? model.faceInk : [0.24, 0.19, 0.18];
-  const acting = createActingDirector({ enabled: actingEnabled, seed: 2026 });
+  const acting = createActingDirector({ enabled: actingEnabled, seed: 2026, painted: Boolean(painted) });
   let extActingOn = false;
 
   function setExpr(name, immediate = false) {
@@ -2009,15 +2039,16 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
   }
 
-  function renderFrame(timeMs, dt, skipDraw = false) {
+  function renderFrame(timeMs, dt, skipDraw = false, cue = null) {
     frameT = timeMs;
     poseRevision++;
     for (const p of PARAMS) F[p.key] = cur[p.key];
     F._actingBreath = undefined;
+    let act = null;
     if (actingEnabled && (mode !== 'manual' || extActingOn)) {
       const lanOnNow = Boolean(relightConfig && relightConfig.enabled && relightConfig.lantern && relightConfig.lantern.strength > 0.05);
       const ptrActive = lanOnNow || ((timeMs - lastPointerMoveMs) < 2200 && Math.hypot(mouse.x, mouse.y) > 0.08);
-      const act = acting.step(dt, timeMs, {
+      act = acting.step(dt, timeMs, {
         idle,
         pointerActive: ptrActive,
         speaking: Boolean(activeVoice && activeVoice.playing),
@@ -2089,7 +2120,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     F.mouthWidth = F.mouthWidth * ex.mouthWidth;
 
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body);
-    phys.step(dt, { eyes, eyeRest, idle, exprName, dragAccX, dragAccY });
+    phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX, dragAccY });
     stepLimbs(dt, timeMs);
     stepBust(dt);
     stepBow(dt, timeMs);
@@ -2107,6 +2138,14 @@ export async function createK2DEngine(canvas, opts = {}) {
       return;
     }
 
+    if (painted) {
+      // Next frame's pupil springs must see the unmodified gaze and blink.
+      const native = key => ({ jig: eyes[key].jig, open: F['eye' + key], gx: F.gazeX, gy: F.gazeY });
+      const base = { R: native('R'), L: native('L') };
+      expression = painted.step(dt, cue, act, F, eyeRest, p2lMouthParams);
+      physicsEyes = expression ? base : eyes;
+      diffW[art.layer.name] = expression?.blush ?? 0;
+    }
     eyes.R.lift = eyes.L.lift = tune.link * (0.03 * clamp(F.mouthForm, 0, 1) + 0.022 * clamp(F.mouthOpen, 0, 1));
     eyes.R.update(F.eyeR, F.eyeSmile * smileSide.R, F.gazeX, F.gazeY);
     eyes.L.update(F.eyeL, F.eyeSmile * smileSide.L, F.gazeX, F.gazeY);
@@ -2373,7 +2412,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       cur.gazeY = target.gazeY;
     }
     stepExpr(dt, !!ext.immediate);
-    renderFrame(timeMs, dt, !doDraw);
+    renderFrame(timeMs, dt, !doDraw, ext.expression);
   }
 
   function reset() {
@@ -2410,6 +2449,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     head.reset();
     phys.reset(eyes);
     acting.reset();
+    painted?.reset();
+    expression = null;
+    physicsEyes = eyes;
     extActingOn = false;
     if (gpu.resetParticles) gpu.resetParticles();
   }
@@ -2634,6 +2676,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     triggerBounce,
     triggerActing,
     getActingState: () => acting.getState(),
+    getExpressionState: () => expression,
+    hasExpressionGuide: Boolean(painted),
     getFlowFields: () => {
       const out = {};
       if (CLUMPS) {

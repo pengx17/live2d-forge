@@ -12,6 +12,7 @@ import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
 import { createLimbPhysics, legTransform } from '../stage/k2d/limb_physics_k2d.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
+import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
 import { resolveHairShader, studioMaterials } from '../stage/modules/relight_studio.js';
 
@@ -716,4 +717,113 @@ test('trim checks select a visible carrier below the ornament and sample both in
   assert.equal(sampled[1], sleeve);
   assert.deepEqual(hits, [{trim:trim.name, sleeve:sleeve.name, trimBox:[9,11,8,6],
     marks:[{bbox:[0,0,7,5], matched:48, count:48}]}]);
+});
+
+const guide = JSON.parse(readFileSync(new URL('../stage/expressions/oc_celeste.json', import.meta.url)));
+function expressionRig() {
+  const eye = key => ({
+    key, n: 5, H: 30, visW: 64, xa: 10, cx: 42, cy: 375,
+    U: [374, 362, 360, 364, 376], L: [375, 388, 390, 386, 377], Cc: [377, 382, 383, 382, 377],
+  });
+  const eyes = { L: eye('L'), R: eye('R') };
+  const rig = createPaintedExpression(guide, eyes);
+  const tick = (cue, open = 1, params = {}, acting = null) => {
+    const face = { eyeL: open, eyeR: open, eyeSmile: 0, cheek: 0, browY: 0, browAngle: 0, browForm: 0,
+      gazeX: 0, gazeY: 0, mouthOpen: 0, mouthForm: 0 };
+    return { state: rig.step(1 / 60, cue, acting, face, 1, params), face };
+  };
+  return { rig, eyes, tick };
+}
+
+test('painted expressions opt in via the manifest and match their paired cheek texture', () => {
+  const entries = JSON.parse(readFileSync(new URL('../stage/manifest.json', import.meta.url)));
+  const entry = entries.find(e => e.id === guide.model);
+  assert.ok(validGuide(guide));
+  assert.equal(validGuide({ ...guide, closed: [] }), false);
+  assert.equal(validGuide({ ...guide, poses: {} }), false);
+  const url = new URL(entry.expressionGuide, new URL('../stage/', import.meta.url));
+  assert.equal(url.pathname.split('/').at(-1), guide.model + '.json');
+  url.pathname = url.pathname.replace(/\.json$/, '.png');
+  const png = readFileSync(url);
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [guide.cheek.w, guide.cheek.h]);
+  for (const id of ['guofeng_qinglan_nb3', 'obsidian_lyra', 'otome_chenzhou']) {
+    assert.equal(entries.find(e => e.id === id).expressionGuide, undefined);
+  }
+});
+
+test('voice overrides a reaction, which overrides a free acting beat', () => {
+  const beat = { activeBeat: 'serene_sigh' };
+  assert.equal(expressionName(null, beat), 'sigh');
+  beat.activeReaction = 'cheek';
+  assert.equal(expressionName(null, beat), 'shy');
+  assert.equal(expressionName('neutral', beat), null);
+  assert.equal(expressionName('surprised', beat), 'curious');
+  for (const suffix of ['', '_en']) {
+    const { emotions } = JSON.parse(readFileSync(new URL('../stage/voice_oc_celeste' + suffix + '.json', import.meta.url)));
+    assert.deepEqual(emotions.slice(0, 4).map(e => expressionName(e.mood, beat)), ['smile', 'curious', 'shy', 'wink']);
+  }
+});
+
+test('switching painted poses preserves speech and zero weight cancels all face offsets immediately', () => {
+  const { tick } = expressionRig();
+  const params = Object.freeze({ ParamMouthOpenY: 0.71, ParamMouthFunnel: 0.26, ParamA: 0.88, ParamMouthForm: -0.2 });
+  for (const mood of Object.keys(guide.poses)) {
+    for (let i = 0; i < 32; i++) {
+      const { state } = tick({ mood, speech: true }, 1, params);
+      assert.equal(state.mouth.ParamMouthOpenY, params.ParamMouthOpenY);
+      assert.equal(state.mouth.ParamMouthFunnel, params.ParamMouthFunnel);
+      assert.ok(!('ParamA' in state.mouth));
+      if (i === 31) assert.equal(state.weight, 1);
+    }
+    const zero = tick({ mood, weight: 0 }, 0.2, params);
+    assert.equal(zero.state, null);
+    assert.deepEqual(zero.face, expressionRig().tick(null, 0.2, params).face);
+    assert.equal(tick(null).state, null);
+  }
+  const before = tick({ mood: 'shy' }).state;
+  const after = tick({ mood: 'curious' }).state;
+  assert.ok(before.weight > 0 && before.weight < after.weight && after.weight < 1);
+  assert.ok(after.blush > 0);
+});
+
+test('a wink waits for open eyes, raises the painted arc and covers a late double blink only once', () => {
+  const { eyes, tick } = expressionRig();
+  const cue = { mood: 'teasing' };
+  for (let i = 0; i < 18; i++) {
+    const { face, state } = tick(cue, 0);
+    assert.equal(state.guarded, false);
+    assert.equal(face.eyeL, 0);
+  }
+  let closures = 0, closed = false;
+  for (let i = 0; i < 120; i++) {
+    const { face, state } = tick(cue, (i >= 12 && i <= 25) || (i >= 32 && i <= 49) ? 0 : 1);
+    assert.ok(face.eyeL >= 0.98);
+    if (face.eyeR < 0.01) {
+      if (!closed) closures++;
+      const { closedShift: dy, squintShift } = eyes.R;
+      assert.ok(dy[2] < dy[0] && dy[2] < dy[4] && squintShift[2] < 0);
+      assert.equal(eyes.L.squintShift[2], 0);
+    }
+    closed = face.eyeR < 0.01;
+    if (i > 52) assert.equal(state.guarded, false);
+  }
+  assert.equal(closures, 1);
+  assert.equal(tick(cue, 0).face.eyeL, 0);
+});
+
+test('all five idle expressions reuse the original beat timing and motion', () => {
+  const plain = createActingDirector({ seed: 2026 });
+  const enhanced = createActingDirector({ seed: 2026, painted: true });
+  const seen = new Set();
+  for (let i = 0; i < 3000; i++) {
+    const ctx = { idle: true, externalDirector: true };
+    const baseline = plain.step(0.05, i * 200, ctx);
+    const actual = enhanced.step(0.05, i * 200, ctx);
+    assert.equal(actual.activeBeat, baseline.activeBeat);
+    assert.equal(actual.yaw, baseline.yaw);
+    assert.equal(actual.irisSize, baseline.irisSize);
+    const mood = expressionName(null, actual);
+    if (mood) seen.add(mood);
+  }
+  assert.deepEqual(seen, new Set(Object.keys(guide.poses)));
 });

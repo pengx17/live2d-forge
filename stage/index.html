@@ -164,7 +164,7 @@
 
 <div id="face-pip"><video playsinline muted></video><span id="face-pip-st">面捕启动中…</span></div>
 <script type="module">
-import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.52";
+import { K2DStagePlayer } from "./k2d/k2d_stage_player.js?v=10.0.53";
 import { CHAR_PERSONAS } from "./modules/char_personas.js?v=10.0.50";
 import { mountDebugOverlay } from "./modules/debug_overlay.js?v=10.0.40";
 import { mountRelightStudio } from "./modules/relight_studio.js?v=10.1.1";
@@ -482,6 +482,7 @@ function resetPhysicsState() {
   curNx = curNy = headLagX = headLagY = mouseGainCur = prevYaw = smVelYaw = 0;
   jellyBody.sq = jellyBody.vsq = jellyBody.bend = jellyBody.vbend = jellyBody.happySmileHold = 0;
   blinkPhase = -1; blinkClock = 2.6;
+  liveState.emotionTime = 0;
 }
 function triggerGesture(kind, holdSec = 1.35, tapX = 0.5) {
   lastTapSide = tapX < 0.5 ? -1 : 1;
@@ -579,7 +580,7 @@ const liveState = {
   connected: false, demoActive: false, provider: "gemini",
   pc: null, dc: null, ws: null, micStream: null, micProc: null,
   remoteAudioEl: null, remoteStreamNode: null, synthNodes: null, demoTimer: null,
-  geminiPlayHead: 0, geminiSources: [], transcriptBuf: "", emotionCheekHold: 0,
+  geminiPlayHead: 0, geminiSources: [], transcriptBuf: "", emotionCheekHold: 0, emotion: null, emotionTime: 0, emotionEvent: 0,
   lastOut: {
     active: false, speaking: false, rms: 0, f1Hz: 500, f2Hz: 1500,
     open: 0, vA: 0, vI: 0, vU: 0, vE: 0, vO: 0,
@@ -641,11 +642,22 @@ function ensureLiveAudioGraph() {
   return liveState.ctx;
 }
 
+function liveEmotions() {
+  const names = ["neutral", "smile", "shy", "surprised"];
+  if (player?.k2d.hasExpressionGuide) names.push("curious", "wink", "sigh");
+  return names;
+}
+
 function applyCharacterEmotionTool(args) {
   if (!args || typeof args !== "object") return;
   const emo = String(args.emotion || "").toLowerCase();
   const gest = String(args.gesture || "").toLowerCase();
-  if (emo === "shy" || emo === "smile") liveState.emotionCheekHold = 3.2;
+  if (player?.k2d.hasExpressionGuide && liveEmotions().includes(emo)) {
+    liveState.emotion = emo;
+    liveState.emotionEvent++;
+    liveState.emotionTime = 3.2;
+    liveState.emotionCheekHold = 0;
+  } else if (emo === "shy" || emo === "smile") liveState.emotionCheekHold = 3.2;
   if (gest === "nod" || gest === "tilt" || gest === "pat" || gest === "tap") triggerGesture(gest, gest === "pat" ? 2.1 : 1.75, 0.5);
   else if (emo === "shy") triggerGesture("pat", 2.0, 0.5);
   else if (emo === "smile") triggerGesture("nod", 1.5, 0.5);
@@ -813,6 +825,7 @@ function startFormantDemo() {
 }
 function disconnectLiveSession(resetNote = true) {
   stopSynthNodes();
+  liveState.emotionTime = 0;
   for (const s of liveState.geminiSources) { try { s.stop(); } catch (_) {} }
   liveState.geminiSources = [];
   if (liveState.micProc) { try { liveState.micProc.disconnect(); } catch (_) {} liveState.micProc = null; }
@@ -877,7 +890,7 @@ async function connectOpenAIRealtime(apiKey, model, voice, wantMic) {
         turn_detection: { type: "server_vad", threshold: 0.5, prefix_padding_ms: 280, silence_duration_ms: 520 },
         tools: [{
           type: "function", name: "set_character_emotion", description: "切换角色表情与微动作",
-          parameters: { type: "object", properties: { emotion: { type: "string", enum: ["neutral", "smile", "shy", "surprised"] }, gesture: { type: "string", enum: ["none", "nod", "tilt", "pat"] } }, required: ["emotion"] },
+          parameters: { type: "object", properties: { emotion: { type: "string", enum: liveEmotions() }, gesture: { type: "string", enum: ["none", "nod", "tilt", "pat"] } }, required: ["emotion"] },
         }], tool_choice: "auto",
       },
     }));
@@ -925,7 +938,7 @@ async function connectGeminiLive(apiKey, rawModel, wantMic) {
       setup: {
         model, generationConfig: { responseModalities: ["AUDIO"] }, outputAudioTranscription: {},
         systemInstruction: { parts: [{ text: persona.prompt }] },
-        tools: [{ functionDeclarations: [{ name: "set_character_emotion", description: "切换表情与微动作", parameters: { type: "OBJECT", properties: { emotion: { type: "STRING", enum: ["neutral", "smile", "shy", "surprised"] }, gesture: { type: "STRING", enum: ["none", "nod", "tilt", "pat"] } }, required: ["emotion"] } }] }],
+        tools: [{ functionDeclarations: [{ name: "set_character_emotion", description: "切换表情与微动作", parameters: { type: "OBJECT", properties: { emotion: { type: "STRING", enum: liveEmotions() }, gesture: { type: "STRING", enum: ["none", "nod", "tilt", "pat"] } }, required: ["emotion"] } }] }],
       },
     }));
     ws.onmessage = async (ev) => {
@@ -1091,6 +1104,7 @@ async function loadCharacter(entry) {
     if (mySeq !== loadSeq) return;
     updateStageLoader(stT("上传 WebGPU 贴图与初始化物理…", "Uploading WebGPU textures & physics…"), 90);
     const nextPlayer = await K2DStagePlayer.fromBytes(canvas, rigRes.bytes, {
+      expressionGuide: entry.expressionGuide, signal: ctrl.signal,
       maxDpr: dprCap,
       baseOffsetY: entry.offsetY ?? 18,
     });
@@ -1426,7 +1440,7 @@ function stepDirector(dt, override = null, doDraw = true) {
     const u = fi - Math.floor(fi);
     return arr[i0] * (1 - u) + arr[i1] * u;
   };
-  let useVoiceTime = null;
+  let useVoiceTime = null, voiceEmotion = null;
   if (override && typeof override.voiceTime === "number" && voiceData) useVoiceTime = override.voiceTime;
   else if (voicePlaying && voiceData) {
     if (voiceAudio && voiceAudioStarted) {
@@ -1489,6 +1503,7 @@ function stepDirector(dt, override = null, doDraw = true) {
     eyeSmile = isStoic ? (actSquint * 0.25 + voSmile * 0.25) : (0.08 + actSquint * 0.55 + voSmile * 0.65);
     mouthEl.value = mouthOpen.toFixed(2);
     const em = sampleVoiceEmotion(voiceData, useVoiceTime);
+    voiceEmotion = em?.mood ?? "neutral";
     if (em && em.idx !== lastVoiceEmoIdx) {
       lastVoiceEmoIdx = em.idx;
       if (!override && voicePlaying) showSubtitle(`${voiceData.voice} · ${stageLang === "en" ? em.mood : (EMOTION_LABELS[em.mood] || em.mood)}`, em.clause || voiceData.text);
@@ -1657,6 +1672,17 @@ function stepDirector(dt, override = null, doDraw = true) {
       handRX: sm.handRX + (override?.armR || 0), handRY: sm.handRY,
       isJelly, jellySqVel: jellyBody.vsq, jellyBend: jellyBody.bend,
       tapW: wt, patW: wp, tapSide: lastTapSide, outYaw,
+    });
+  }
+  if (player.k2d.hasExpressionGuide) {
+    liveState.emotionTime = Math.max(0, liveState.emotionTime - dt);
+    const liveMood = !override && liveState.emotionTime > 0 ? liveState.emotion : null;
+    const speech = useVoiceTime !== null || liveOut?.active || manualMouth > 0.01;
+    player.expression({
+      mood: voiceEmotion ?? liveMood,
+      event: voiceEmotion ? lastVoiceEmoIdx : liveState.emotionEvent,
+      speech,
+      weight: ft || (override && !override.acting && useVoiceTime === null) ? 0 : 1,
     });
   }
   if (player.setActingEnabled) player.setActingEnabled(!override || Boolean(override.acting));

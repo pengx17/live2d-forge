@@ -217,6 +217,12 @@ Useful stage URL parameters on `/stage/`:
 
 > **WebGL2 / Cross-Engine Playback**: Both `.k2d` bundles (including `p2lMouth` dual-flap mouth meshes) and layered 2K `.psd` exports can also be played in WebGL2 browsers via [LivLiv Player](https://github.com/livliv-dev/player) (`@livliv-dev/player/import`, Apache-2.0) — [try the browser importer](https://livliv-dev.github.io/player/example/import.html) for lip sync, MediaPipe face tracking, and `.livliv` export.
 
+### Painted expressions on stage
+
+An optional `expressionGuide` in the stage manifest pairs a JSON profile with a PNG cheek layer of the same basename. Celeste's profile records five samples from left to right in model pixels for each lid and the lip line. Lid and lip offsets are relative to the neutral artwork. The closed lash line and cheek rectangle use bundle coordinates. Re-register them if the source artwork changes. The standalone K2D download stays unchanged.
+
+Celeste maps Chinese and English clause moods to smile, curiosity, shyness and a wink. Free acting uses all five poses, including a soft sigh. The live voice tool accepts `smile`, `curious` (or `surprised`), `shy`, `wink`, `sigh` and `neutral`. Face tracking bypasses the guide. With `stepExternal`, use `expression: { mood: 'smile', speech: true }` to keep the current vowel and opening, or `expression: { weight: 0 }` for an immediate return to the original frame.
+
 ### Checking hand contact and cloth deformation
 
 For a gesture intended to move the hand relative to fabric, run `node scripts/contact_response.mjs control.json repeat.json driven.json`. Record a control twice and change only the gesture in the third run. Each file contains the same model SHA256 in `model`, `"coordinateFrame":"fixed"` and a `frames` array. Each frame contains the sample time in seconds (`time`) and equal-sized `hand` and `cloth` arrays of [x,y] positions in screen pixels. Project paired material points from the initial contact patch in the same order throughout. Use a fixed view and deterministic geometry. A failed repeat invalidates the comparison.
@@ -283,6 +289,7 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 |---|---|---|
 | **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, PSD assembly, `.k2d` builder, and 32-gate verifier |
 | **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (`--backend seethrough`, LayerDiff 3D + pseudo-depth) |
+| **[Live2D multi-key editing](https://docs.live2d.com/en/cubism-editor-manual/multi-key/), [Haru expressions](https://github.com/Live2D/CubismWebSamples/tree/develop/Samples/Resources/Haru/expressions) & [Palkaloid](https://palkaloid.com/431/set-smile-eyes/)** | Animation reference | Combining eye openness with a smiling lash arc and independent mouth shaping in the WebGPU player |
 | **[@NatsuPP3 — Low side bun](https://x.com/natsupp3/status/2131013562487251008)** | Creative Reference | Direct animation & kinematics reference for our 4-node cascading S-wave hair physics rhythm (root-to-tip phase lag & 2× tip overshoot) and spherical 3D head-turn volume shift — implemented from scratch in Pion + WebGPU |
 | **Kavan et al. (I3D 2007 / TOG 2008), Perlin (SIGGRAPH 2002) & Thomas & Johnston (1981)** | Academic / Animation Reference | Mathematical basis for `stage/k2d/limb_physics_k2d.js`: 2D SE(2) volume-preserving rotational skinning, $C^2$ quintic smootherstep joint blending, and 3-stage cascaded proximal-to-distal overlapping action for arms, torso-masked wide sleeves, and lower-garment hems |
 | **[@jenny178888 — Nijicon 7 Showcase](https://x.com/jenny178888/status/2130894303325303219)** | Creative Reference | Benchmark reference for high-emotion micro-expressions and accessory optical micro-interactions (explored in an isolated branch, held back pending higher fidelity) |

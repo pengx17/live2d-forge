@@ -37,6 +37,7 @@ pages_dist/stage/
 !assets/guides/*.jpg
 !pages_dist/assets/*.jpg
 *.png
+!stage/expressions/*.png
 !assets/guides/*.png
 workflow_site/
 *.pt
