@@ -1667,6 +1667,38 @@ fn clean_eye_ink(face : codec::Image, lid : cv::Mask, radius : Int) -> codec::Im
   out
 }
 
+// A free rear arm may pass behind the skirt, but cannot swing between
+// skirt and torso. Keep arms with substantial skirt overlap in front.
+fn rear_arm_order(
+  order : Array[String], groups : Map[String,String], sides : Map[String,Int],
+  right : cv::Mask, left : cv::Mask, skirt : cv::Mask,
+) -> Array[String] {
+  let stop = neck_slot(order, groups)
+  let mut hem = stop
+  for i in 0..stop {
+    if nb3_category(groups.get(order[i]).unwrap_or(""), order[i]) == "lower_garment" { hem = i; break }
+  }
+  if hem == stop { return order }
+  let out : Array[String] = []
+  let behind : Map[Int,Bool] = Map::new()
+  for i in 0..hem { out.push(order[i]) }
+  for i in hem..stop {
+    let name = order[i]
+    let side = sides.get(name).unwrap_or(0)
+    if side == 0 { continue }
+    if !behind.contains(side) {
+      let arm = if side < 0 { right } else { left }
+      behind.set(side, arm.and_mask(skirt).count()*50 <= arm.count())
+    }
+    if behind.get(side).unwrap_or(false) { out.push(name) }
+  }
+  for i in hem..order.length() {
+    if i < stop && behind.get(sides.get(order[i]).unwrap_or(0)).unwrap_or(false) { continue }
+    out.push(order[i])
+  }
+  out
+}
+
 // Preserve arms behind skin while keeping skin below an open collar.
 fn neck_slot(order : Array[String], groups : Map[String,String]) -> Int {
   for i in 0..order.length() {
@@ -3364,6 +3396,7 @@ pub fn build_k2d_nb3_inner(
   }
   let mut has_lower_limb = false
   let mut has_leg = false
+  let order = rear_arm_order(order, group_of, arm_side_of, arm_union_r, arm_union_l, bw_union_m)
   let skin_idx = neck_slot(order, group_of)
   let mut chest_idx = -1
   let mut belt_idx = -1

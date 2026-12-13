@@ -620,3 +620,27 @@ test "skin stays above the rear arm and below lapels regardless of neck order" {
   debug_assert(neck_slot(["arm", "lapel", "skin"], groups) == 1, "skin over collar")
   debug_assert(neck_slot(["skin", "arm", "lapel"], groups) == 0, "covered front arm")
 }
+
+test "hanging arm clears the skirt and the forward hand keeps its original order" {
+  let groups : Map[String,String] = Map::new()
+  groups.set("skin", "neck_chest")
+  let sides : Map[String,Int] = Map::new()
+  for name in ["rear","hand","front"] { groups.set(name, "arms") }
+  sides.set("rear", -1)
+  sides.set("hand", -1)
+  sides.set("front", 1)
+  let right = cv::Mask::new(16,16)
+  let left = cv::Mask::new(16,16)
+  let skirt = cv::Mask::new(16,16)
+  for y in 0..16 {
+    for x in 0..16 {
+      if x < 4 { right.set(x,y,true) }
+      if x > 9 { left.set(x,y,true) }
+      if y >= 9 && x > 6 { skirt.set(x,y,true) }
+    }
+  }
+  let order = rear_arm_order(["skirt_base","rear","hand","front","skin","lapel"], groups, sides, right, left, skirt)
+  let expected = ["rear","hand","skirt_base","front","skin","lapel"]
+  debug_assert(order.length() == expected.length(), "lost arm layer")
+  for i in 0..expected.length() { debug_assert(order[i] == expected[i], "wrong occlusion order") }
+}
