@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PION_REV: "22f06cf88db7c625f8d86fe938e05ec3fd961687"
+  PION_REV: "075b10fa86721fb678843f6823f3f08596abb56f"
 
 jobs:
   verify:

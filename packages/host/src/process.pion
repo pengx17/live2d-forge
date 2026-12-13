@@ -16,7 +16,7 @@ fn communicate(world : World, child : proc::Child, input : Bytes, diagnostics : 
     let remaining = if sent == 0 { input } else { input.slice(sent, input.length()) }
     match proc::child_write_stdin(world, child, remaining) {
       Ok(n) => if n > 0 { sent = sent + n } else { return Err("closed stdin early") }
-      Err(e) => return Err(e)
+      Err(e) => return Err(e.to_string())
     }
   }
   proc::child_close_stdin(world, child)
@@ -30,7 +30,7 @@ fn communicate(world : World, child : proc::Child, input : Bytes, diagnostics : 
         Ok(proc::ReadChunk::Data(b)) => buf.write_bytes(b)
         Ok(proc::ReadChunk::Timeout) => ()
         Ok(proc::ReadChunk::Eof) => stdout = false
-        Err(e) => return Err(e)
+        Err(e) => return Err(e.to_string())
       }
     }
     if stderr {
@@ -38,7 +38,7 @@ fn communicate(world : World, child : proc::Child, input : Bytes, diagnostics : 
         Ok(proc::ReadChunk::Eof) => stderr = false
         Ok(proc::ReadChunk::Data(b)) => if diagnostics { tail = stderr_tail(tail, b) }
         Ok(proc::ReadChunk::Timeout) => ()
-        Err(e) => return Err(e)
+        Err(e) => return Err(e.to_string())
       }
     }
   }
@@ -46,14 +46,14 @@ fn communicate(world : World, child : proc::Child, input : Bytes, diagnostics : 
     Ok(proc::ExitStatus::Exited(0)) => Ok(buf.take_bytes())
     Ok(proc::ExitStatus::Exited(n)) => Err("exit code " + n.to_string() + if tail.trim().length() > 0 { ": " + tail.trim() } else { "" })
     Ok(proc::ExitStatus::Signaled(n)) => Err("signal " + n.to_string())
-    Err(e) => Err(e)
+    Err(e) => Err(e.to_string())
   }
 }
 
 pub fn pipe(world : World, argv : Array[String], input : Bytes) -> Result[Bytes, String] {
   let child = match proc::child_spawn(world, argv, proc::spawn_options()) {
     Ok(v) => v
-    Err(e) => return Err(e)
+    Err(e) => return Err(e.to_string())
   }
   let result = communicate(world, child, input, argv.length() > 0 && argv[0] == "curl")
   match result {

@@ -32,8 +32,8 @@ subdir = "packages/json"
 [[package]]
 name = "proc"
 git = "https://github.com/AFK-surf/pion.git"
-ref = "rev:31737990452420c152819938832c065dbb756611"
-rev = "31737990452420c152819938832c065dbb756611"
+ref = "rev:075b10fa86721fb678843f6823f3f08596abb56f"
+rev = "075b10fa86721fb678843f6823f3f08596abb56f"
 subdir = "std/proc"
 
 [[package]]
