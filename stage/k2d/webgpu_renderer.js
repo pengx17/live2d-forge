@@ -242,7 +242,7 @@ struct GbufUniforms {
   cuvRoll: vec4f,
   flowMap: vec4f,
   extra: vec4f,
-  layer: vec4f, // x = ordered surface, y = live draw opacity
+  layer: vec4f, // x = ordered surface, y = live draw opacity, z = torso or neck
   look: vec4f, // mode, eye midpoint in canvas UV, face height
 };
 
@@ -676,7 +676,10 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     out.mat = vec4f(clamp(dye,vec3f(0.0),vec3f(1.0))*a, a);
   }
   out.aux = vec4f(tEnc.x * a, tEnc.y * a, hairOut * a, a);
-  out.fx = vec4f(isAcc * a, u.layer.x * a, flowCurv * a, a);
+  // FX.b holds curvature on hair and nacre on accessories. On the torso
+  // the same slot marks continuity across the neck / painted chest split.
+  let fxB = select(flowCurv, 1.0, u.layer.z > 0.5);
+  out.fx = vec4f(isAcc * a, u.layer.x * a, fxB * a, a);
   // Keep relief and shadow casting independent of the jewelry response.
   if (u.extra.x >= 2.0) {
     out.depth.g = 0.0;
@@ -946,37 +949,49 @@ fn marchSelfShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32) -> f32 {
   return 1.0 - clamp(occSum * 1.65, 0.0, 0.86);
 }
 
+fn torsoSkin(skin: f32) -> f32 {
+  return smoothstep(0.02, 0.30, skin);
+}
+
 // FX.g contains premultiplied order. Test each filtered tap independently;
 // comparing the mean of several ranks lets a lower layer cast across a seam.
-fn castTap(p: vec2f, receiver: f32, depth: f32) -> f32 {
+fn castTap(p: vec2f, receiver: f32, depth: f32, body: f32, t: f32) -> f32 {
   let fx = textureSampleLevel(uGbufFx, rSampler, p, 0.0);
   let delta = fx.g / max(fx.a, 0.01) - receiver;
   if (delta <= 0.006 || fx.a <= 0.28) { return 0.0; }
   let nearer = smoothstep(0.006, 0.040, delta);
   let z = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
+  // A collar rests close to the neck. Keep its contact, but do not
+  // project through a cutout onto exposed skin far inside the shirt.
+  // Jaw and arm skin move independently and retain their full reach.
+  let torso = body * smoothstep(0.59, 0.83, fx.b / fx.a) * (1.0 - fx.r / fx.a);
+  let seam = torso * max(torsoSkin(z.b / max(z.a, 0.01)), smoothstep(0.07, 0.32, t));
   // Depth maps describe the rest pose. Reject large depth reversals but
   // allow a moved detail to sit on its own backing at equal depth.
-  let valid = smoothstep(-0.32, -0.06, z.r / max(z.a, 0.01) - depth);
+  let valid = (1.0 - seam) * smoothstep(-0.32, -0.06, z.r / max(z.a, 0.01) - depth);
   let inside = all(p >= vec2f(0.0)) && all(p <= vec2f(1.0));
   return select(0.0, nearer * valid * smoothstep(0.28, 0.86, fx.a), inside);
 }
 
-fn layerShadow(uv: vec2f, order: f32, depth: f32, L: vec3f, aspect: f32, zoom: f32) -> vec2f {
+fn layerShadow(uv: vec2f, order: f32, depth: f32, body: f32, L: vec3f, aspect: f32, zoom: f32, jitter: vec2f) -> vec2f {
   let axis = vec2f(L.x, -L.y);
   let scale = vec2f(1.0 / aspect, 1.0) * clamp(zoom, 0.5, 5.0);
   let ray = axis * scale;
   let side = vec2f(-axis.y, axis.x) * scale;
+  // Keep contact resolved when the full ray spans less than one pixel per tap.
+  let contactScale = min(1.0, scale.y * 0.020 * f32(textureDimensions(uGbufFx).y) / 24.0);
   // Stagger radial and lateral distances. Repeated distances produce
   // visible bands on flat cloth, while per-frame noise shimmers in motion.
   var edge = 0.0;
   var soft = 0.0;
   for (var i = 0; i < 24; i++) {
-    let t = (f32(i) + 0.5) / 24.0;
-    let spread = fract(f32(i) * 0.618034 + 0.5) - 0.5;
+    let t = (f32(i) + jitter.x) / 24.0;
+    let spread = fract(f32(i) * 0.618034 + jitter.y) - 0.5;
     let p = uv + (ray + side * (0.42 * spread)) * (0.00035 + t * 0.020);
-    let hit = castTap(p, order, depth);
-    edge += hit * max(0.0, 1.0 - t * 4.0) / 3.0;
-    soft += hit * (1.0 - t) / 12.0;
+    let hit = castTap(p, order, depth, body, t * contactScale);
+    let midpoint = (f32(i) + 0.5) / 24.0;
+    edge += hit * max(0.0, 1.0 - midpoint * 4.0) / 3.0;
+    soft += hit * (1.0 - midpoint) / 12.0;
   }
   return vec2f(edge, soft);
 }
@@ -1693,9 +1708,15 @@ fn computePost(uv: vec2f) -> PostResult {
 
     let receive = solidAlpha * (1.0 - eyeLayer * 0.84) * fxHairShad;
     let canCast = (hasMaps || mode != CLASSIC) && receive > 0.01 && surfaceOrder < 0.999;
+    let body = smoothstep(0.59, 0.83, flowCurv) * torsoSkin(skinLayer);
+    // Interleaved gradient noise indexes the pixel, never the frame. Only
+    // move the samples within their strata so the weight sum stays fixed.
+    let pixel = floor(uv * dimsPost);
+    let seed = vec2f(0.06711056, 0.00583715);
+    let jitter = fract(52.9829189 * fract(vec2f(dot(pixel, seed), dot(pixel.yx, seed))));
     var castKey = vec2f(0.0);
     if (canCast) {
-      castKey = layerShadow(uv, surfaceOrder, D, L_key, aspect, zoomScale) * receive;
+      castKey = layerShadow(uv, surfaceOrder, D, body, L_key, aspect, zoomScale, jitter) * receive;
     }
     let lanActive = lanOn && !isCandlePoint;
     var Ll_save = vec3f(0.0, 0.0, 1.0);
@@ -1711,7 +1732,7 @@ fn computePost(uv: vec2f) -> PostResult {
       Ll_save = Ll;
       lAtt_save = lAtt;
       if (canCast) {
-        castLamp = layerShadow(uv, surfaceOrder, D, Ll, aspect, zoomScale) * receive;
+        castLamp = layerShadow(uv, surfaceOrder, D, body, Ll, aspect, zoomScale, jitter) * receive;
       }
     }
 
@@ -4191,6 +4212,7 @@ export async function createWebGPURenderer(canvas) {
     s[off + 35] = opts.layerAspect || 1;
     s[off + 36] = opts.shadowOrder ?? 0;
     s[off + 37] = opts.opacity ?? 1;
+    s[off + 38] = opts.torso ? 1 : 0;
     s[off + 40] = medium;
     if (medium === MEDIUM.CEL) s.set(opts.portraitFrame, off + 41);
     const uOff = drawCount * UNIFORM_STRIDE;

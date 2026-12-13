@@ -1,5 +1,5 @@
 import { lightIsolated } from './motion_metrics.mjs';
-import { isFrontDetailLayer, shadowOrders } from './engine.js';
+import { isFrontDetailLayer, isTorsoLayer, shadowOrders } from './engine.js';
 import { createWebGPURenderer, MEDIUM } from './webgpu_renderer.js';
 
 function tile(w, h, color) {
@@ -58,6 +58,7 @@ export async function lightTrial() {
     if (!gpu.beginGbufPass(MEDIUM.OPTICS)) throw Error('Missing lighting pass');
     for (const l of [backing, panel])
       gpu.drawGbufMesh(l.mesh, l.tex, l.rect, [0, 0, 0], {
+        ...l.material,
         frontRelief: detail && l === panel,
         shadowOrder: l === panel ? rank : orders[0],
         opacity: l === panel ? opacity : 1,
@@ -117,7 +118,29 @@ export async function lightTrial() {
         && below.every(v => Math.abs(v) <= 1) && hidden.every(v => Math.abs(v) <= 1);
       shadow.push({ sign, cast, below, hidden, ok });
     }
-    return { light: trials, shadow, ok: [...trials, ...shadow].every(t => t.ok) };
+    // Hold the silhouette fixed. Only skin painted across a torso split
+    // should lose its cast. A fabric edge on the same layer must keep it.
+    const seams = [];
+    const skin = '#f2bdab';
+    function surface(l, name, matType, color) {
+      l.material = { matType, torso: isTorsoLayer({ name }) };
+      l.tex = gpu.makeTexture(tile(l.w, l.h, color).canvas);
+    }
+    surface(backing, '首', 2, skin);
+    for (const [role, name, matType, color, continuous] of [
+      ['chest', '上衣', 5, skin, true],
+      ['chest2', '上衣2', 5, skin, true],
+      ['collar', '上衣', 5, '#eef3ff', false],
+      ['jaw', '輪郭ベース', 3, skin, false],
+      ['arm', '腕R', 5, skin, false],
+    ]) {
+      surface(panel, name, matType, color);
+      const flat = edges(orders[0], 1);
+      const [drop, opposite] = edges(orders[1], 1).map((v, i) => flat[i] - v);
+      const ok = (continuous ? Math.abs(drop) <= 1 : drop > 4) && Math.abs(opposite) <= 1;
+      seams.push({ role, drop, opposite, ok });
+    }
+    return { light: trials, shadow, seams, ok: [...trials, ...shadow, ...seams].every(t => t.ok) };
   } finally {
     gpu.dispose();
   }

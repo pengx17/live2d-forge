@@ -237,6 +237,10 @@ export function shadowOrders(layers) {
   return ranks.map(value => value / rank);
 }
 
+export function isTorsoLayer(L) {
+  return /^(首|上衣2?)$/.test(L.name);
+}
+
 export function isFrontDetailLayer(L, hasDedicatedBowLayer) {
   return L.path === '上半身/リボン'
     || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
@@ -2127,6 +2131,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   const canvasAspect = invCanvasH / Math.max(1e-6, invCanvasW);
   const portraitFrame = [HX * invCanvasW, (eyes.R.cy + eyes.L.cy) * 0.5 * invCanvasH, FACE_H * invCanvasH];
   const gbufDraws = [];
+  const splitTorso = model.layers.some(l => /^上衣2?$/.test(l.name));
   const surfaces = [];
   for (const d of draws) {
     if (!d.p) continue;
@@ -2155,6 +2160,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       sel2: p.sel2, excludeFace: L.path === '頭/耳飾', matType,
       surface: L.path === '頭/耳飾' || L.path === '頭/ピン留め' ||
         (L.path?.startsWith('上半身') && L.name?.startsWith('accessory_')) ? L.surface : undefined,
+      torso: splitTorso && isTorsoLayer(L),
       faceCenter: isFaceBase ? faceCenterUV : null,
       portraitFrame, cuvRoll: isHeadLayer ? headCuvRoll : null, canvasAspect, isAccessory, frontRelief,
       flowTex: flowRec?.tex, flowMap: flowRec?.map, layerAspect: L.w / Math.max(1, L.h),
