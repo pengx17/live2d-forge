@@ -1,0 +1,95 @@
+import "codec"
+import "cv"
+
+test "oblique jaw reaches recessed support without borrowing chin paint" {
+  let face = codec::Image::new(120, 140)
+  let neck = face.clone()
+  for x in 12..108 {
+    let bottom = 105 - (x-60).abs()/2
+    for y in 8..bottom { face.set_rgba(x,y,40,40,40,255) }
+    if x >= 42 && x < 78 {
+      for y in 105..140 { neck.set_rgba(x,y,190,140,135,255) }
+    }
+    if x >= 78 { neck.set_rgba(x,130,25,25,25,255) }
+  }
+  let cover = cv::Mask::new(120,140)
+  fill_rect_mask(cover,60,80,88,114)
+  nb3_neck_underlap(neck,face)
+  nb3_support_jaw(neck,face,Some(cover))
+  for y in 92..106 {
+    debug_assert(neck.get_a(76,y) == 255 && neck.get_r(76,y) == 190, "recessed seam")
+  }
+  debug_assert(neck.get_a(86,94) == 0 && neck.get_a(44,95) == 0, "unsupported column")
+}
+
+test "exposed skin extends its own plate without dyeing the lining or a moving edge" {
+  let lining = codec::Image::new(72,48)
+  let skin = lining.clone()
+  let detail = lining.clone()
+  let orig = lining.clone()
+  let region = cv::Mask::new(72,48)
+  for y in 0..48 {
+    for x in 0..72 {
+      lining.set_rgba(x,y,25,20,30,255)
+      orig.set_rgba(x,y,25,20,30,255)
+      if y < 6 || y >= 42 || x < 5 || (x >= 38 && x < 50) || x >= 66 { continue }
+      region.set(x,y,true)
+      orig.set_rgba(x,y,192,141,114,255)
+      if x < 15 { skin.set_rgba(x,y,192,141,114,255) }
+      if x == 28 {
+        detail.set_rgba(x,y,60,60,60,128)
+        orig.set_rgba(x,y,42,40,45,255)
+      }
+    }
+  }
+  let comp = lining.clone()
+  codec::alpha_over_in_place(comp,skin)
+  codec::alpha_over_in_place(comp,detail)
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set("neck_chest",region)
+  let layers = [
+    Nb3LayerItem::{ name:"outerwear_back", img:lining, visible:true, allow_anchor:true },
+    Nb3LayerItem::{ name:"neck_chest_skin", img:skin, visible:true, allow_anchor:true },
+    Nb3LayerItem::{ name:"strand", img:detail, visible:true, allow_anchor:true },
+  ]
+  let _ = nb3_restore_visible_pixels(orig,comp,layers,["outerwear_back","neck_chest","front_hair"],masks)
+  debug_assert(skin.get_a(21,24) == 255 && skin.get_r(21,24) == 192, "skin not restored")
+  debug_assert(lining.get_r(21,24) == 25 && lining.get_b(21,24) == 30, "lining recolored")
+  debug_assert(skin.get_a(28,24) == 0 && skin.get_r(27,24) == 192, "mixed edge copied")
+  debug_assert(skin.get_a(55,24) == 0 && skin.get_a(41,24) == 0, "detached plate")
+}
+
+test "rear panel behind a moving jaw keeps its grip and exposed trim" {
+  let orig = codec::Image::new(64,64)
+  let sheet = orig.clone()
+  let face = orig.clone()
+  let skin = orig.clone()
+  let rear = cv::Mask::new(64,64)
+  let grip = cv::Mask::new(64,64)
+  for y in 0..64 {
+    for x in 0..64 {
+      orig.set_rgba(x,y,92,88,90,255)
+      sheet.set_rgba(x,y,31,41,51,255)
+      if y < 12 { rear.set(x,y,true) }
+      if x > 16 && x < 48 && y >= 16 && y < 44 { face.set_rgba(x,y,240,220,200,255) }
+      if x > 24 && x < 40 && y >= 36 { skin.set_rgba(x,y,169,141,121,255) }
+    }
+  }
+  let trim = codec::Image::new(64,64)
+  trim.set_rgba(27,40,185,163,122,255)
+  grip.set(34,40,true)
+  let layers = [
+    Nb3LayerItem::{ name:"neck_chest_skin", img:skin, visible:true, allow_anchor:true },
+    Nb3LayerItem::{ name:"accessory_1", img:sheet, visible:true, allow_anchor:true },
+    Nb3LayerItem::{ name:"face_complete", img:face, visible:true, allow_anchor:true },
+    Nb3LayerItem::{ name:"topwear_front_detail", img:trim, visible:true, allow_anchor:true },
+  ]
+  let sems = ["neck_chest","accessories","face","topwear"]
+  let ambiguous = [layers[0],layers[1],layers[2],layers[1]]
+  debug_assert(!nb3_panel_at_jaw(ambiguous,["neck_chest","accessories","face","accessories"],rear).is_some(), "ambiguous panel")
+  let (back,front) = nb3_separate_prop(orig,layers,sems,rear,grip,rear)
+  debug_assert(sheet.get_a(31,40) == 0 && back.img.get_r(31,40) == 31, "panel remained above neck")
+  debug_assert(sheet.get_a(27,39) == 255 && sheet.get_a(31,45) == 255, "visible trim lost")
+  debug_assert(front.img.get_r(34,40) == 92 && back.img.get_a(34,40) == 0, "grip lost")
+  debug_assert(skin.get_r(31,40) == 169 && face.get_r(31,40) == 240, "skin recolored")
+}

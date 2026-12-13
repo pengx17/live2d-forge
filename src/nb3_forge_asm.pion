@@ -889,9 +889,11 @@ fn nb3_motion_band(
   near.dist
 }
 
-// Only extend columns supported by the neck below the jaw. Sampling the
-// plate interior avoids copying the shared contour into either surface.
 fn nb3_neck_underlap(neck : codec::Image, face : codec::Image) -> Unit {
+  nb3_support_jaw(neck,face,None)
+}
+
+fn nb3_support_jaw(neck : codec::Image, face : codec::Image, cover : Option[cv::Mask]) -> Unit {
   let (left, top, right, bottom) = match face.bbox_alpha(128) {
     Some(box) => box
     None => return
@@ -907,8 +909,25 @@ fn nb3_neck_underlap(neck : codec::Image, face : codec::Image) -> Unit {
     while y > bottom-2*reach && face.get_a(x,y) < 128 { y = y-1 }
     if y <= bottom-2*reach { continue }
     let seam = y+1
-    let sample = (seam+pad).min(neck.height-1)
-    if source.get_a(x,sample) < 200 { continue }
+    let mut sample = (seam+pad).min(neck.height-1)
+    let recessed = source.get_a(x,sample) < 200
+    if !recessed && cover.is_some() { continue }
+    if recessed {
+      // Follow an occluded seam to the shoulder. Allow a narrow lateral
+      // margin for the oblique edge to stay covered under mesh sampling.
+      let mask = match cover { Some(m) => m; None => continue }
+      let limit = (seam+reach).min(neck.height-1)
+      let mut found = false
+      for row in seam..(limit+1) {
+        if !mask.get(x,row) { break }
+        if row < sample { continue }
+        if source.get_a(x,row) >= 245 { sample = row; found = true; break }
+        for sx in (x-pad).max(0)..(x+pad+1).min(w) {
+          if source.get_a(sx,row) >= 245 { sample = row; found = true; break }
+        }
+      }
+      if !found { continue }
+    }
     let color = [0,0,0]
     let mut count = 0
     for dx in (-pad)..(pad+1) {
@@ -922,7 +941,7 @@ fn nb3_neck_underlap(neck : codec::Image, face : codec::Image) -> Unit {
     for row in (seam-reach).max(0)..sample {
       if row < seam && face.get_a(x,row) == 0 { continue }
       let k = (row*w+x)*4
-      let t = (row-seam).max(0).to_double()/pad.to_double()
+      let t = if recessed { 0.0 } else { (row-seam).max(0).to_double()/pad.to_double() }
       for c in 0..3 {
         let original = source.data[k+c].to_int().to_double()
         let v = color[c].to_double()/count.to_double()
@@ -967,9 +986,40 @@ fn nb3_held_masks(parts : Map[String, cv::Mask]) -> Option[(cv::Mask, cv::Mask)]
   None
 }
 
+// A large rear panel can survive the prop split above the neck. Move only
+// its continuation behind the jaw, leaving working room for collar motion.
+fn nb3_panel_at_jaw(
+  layers : Array[Nb3LayerItem], sems : Array[String], rear : cv::Mask,
+) -> Option[(codec::Image,cv::Mask)] {
+  let face = cv::Mask::new(rear.width,rear.height)
+  let neck = cv::Mask::new(rear.width,rear.height)
+  let trim = cv::Mask::new(rear.width,rear.height)
+  for item in layers {
+    if !item.visible { continue }
+    if item.name == "face_complete" { face.include_alpha_gt(item.img,0) }
+    if item.name == "topwear_front_detail" { trim.include_alpha_gt(item.img,16) }
+    if item.name == "neck_chest_skin" { neck.include_alpha_gt(item.img,244) }
+  }
+  let pad = match face.bbox() { Some((l,_,r,_)) => ((r-l)/14).max(1); None => return None }
+  let overlap = face.and_mask(neck).sub_mask(cv::dilate_ellipse(trim,2*pad+1,2*pad+1))
+  let mut panel = None
+  if overlap.count() == 0 { return None }
+  for i in 0..layers.length() {
+    let item = layers[i]
+    if !item.visible || sems[i] != "accessories" { continue }
+    let solid = cv::Mask::from_alpha_gt(item.img,244)
+    if solid.and_mask(rear).count()*2 > rear.count() && solid.and_mask(face).count()*2 > face.count() {
+      if panel.is_some() { return None }
+      panel = Some((item.img,solid.and_mask(overlap)))
+    }
+  }
+  panel
+}
+
 fn nb3_separate_prop(
   orig : codec::Image,
   layers : Array[Nb3LayerItem],
+  sems : Array[String],
   rear : cv::Mask,
   front : cv::Mask,
   inner : cv::Mask,
@@ -978,6 +1028,7 @@ fn nb3_separate_prop(
   let h = orig.height
   let panel = codec::Image::new(w, h)
   let handle = codec::Image::new(w, h)
+  let hidden = nb3_panel_at_jaw(layers,sems,rear)
   let nearest = cv::edt_to_nonzero(inner)
   for p in 0..(w * h) {
     let k = p * 4
@@ -992,6 +1043,16 @@ fn nb3_separate_prop(
       let q = (nearest.nn_y[p] * w + nearest.nn_x[p]) * 4
       for c in 0..4 { panel.data[k + c] = orig.data[q + c] }
     }
+  }
+  match hidden {
+    Some((sheet,overlap)) => {
+      for p in 0..w*h {
+        if overlap.data[p].to_int() == 0 || front.data[p].to_int() > 0 || rear.data[p].to_int() > 0 { continue }
+        for c in 0..4 { panel.data[p*4+c] = sheet.data[p*4+c] }
+        sheet.data[p*4+3] = 0.to_byte()
+      }
+    }
+    None => ()
   }
   (
     Nb3LayerItem::{ name: "held_back", img: panel, visible: true, allow_anchor: false },
@@ -1027,6 +1088,45 @@ fn nb3_limit_exterior(orig : codec::Image, comp : codec::Image, layers : Array[N
       img.data[k+3] = codec::clamp_u8(keep)
       if keep > 0 { remaining = (remaining-keep)*255/(255-keep) }
     }
+  }
+}
+
+// Only a material region attached to real skin can extend the plate.
+// Sample the opaque interior, never a mixed edge or the backing paint.
+fn nb3_exposed_skin(
+  orig : codec::Image, layers : Array[Nb3LayerItem], sems : Array[String],
+  region : cv::Mask, owner : FixedArray[Int], visibility : FixedArray[Float],
+) -> Unit {
+  let w = orig.width
+  let h = orig.height
+  for i in 0..layers.length() {
+    if !layers[i].visible || layers[i].name != "neck_chest_skin" { continue }
+    let skin = layers[i].img
+    let missing = cv::Mask::new(w,h)
+    for p in 0..w*h {
+      if region.data[p].to_int() == 0 || orig.data[p*4+3].to_int() != 255 { continue }
+      let j = owner[p]
+      if j < 0 || j >= i || (sems[j] != "back_hair" && layers[j].name != "outerwear_back") { continue }
+      if layers[j].img.data[p*4+3].to_int() < 245 { continue }
+      missing.data[p] = 255.to_byte()
+    }
+    let core = cv::erode_ellipse(missing,5,5)
+    if core.count() == 0 { return }
+    let cc = cv::connected_components(missing)
+    let attached = FixedArray::make(cc.comps.length()+1,false)
+    let edge = cv::dilate_rect(cv::Mask::from_alpha_gt(skin,229),3,3)
+    for p in 0..w*h {
+      if cc.labels[p] > 0 && edge.data[p].to_int() > 0 { attached[cc.labels[p]] = true }
+    }
+    let (sx, sy) = cv::edt_nn_to_nonzero(core)
+    for p in 0..w*h {
+      if missing.data[p].to_int() == 0 || !attached[cc.labels[p]] { continue }
+      let q = sy[p]*w+sx[p]
+      if cc.labels[p] != cc.labels[q] { continue }
+      visibility[p] = 0.0f
+      for c in 0..4 { skin.data[p*4+c] = orig.data[q*4+c] }
+    }
+    return
   }
 }
 
@@ -1114,6 +1214,10 @@ fn nb3_restore_visible_pixels(
     }
   }
   if covered.count() == 0 { return None }
+  match regions.get("neck_chest") {
+    Some(region) => nb3_exposed_skin(orig,layers,sems,region,owner,visibility)
+    None => ()
+  }
   let nearest = cv::edt_to_nonzero(covered)
   let support = codec::Image::new(w, h)
   let mut count = 0
@@ -1658,22 +1762,30 @@ fn nb3_assemble_pipeline(
   for it in gated {
     base.push(Nb3LayerItem::{ name: it.name, img: nb3_clean_layer(it.img, 8), visible: it.visible, allow_anchor: it.allow_anchor })
   }
-  let mut resolved = false
-  for face in base {
-    if !face.visible || face.name != "face_complete" { continue }
-    for neck in base {
-      if neck.visible && neck.name == "neck_chest_skin" {
-        nb3_neck_underlap(neck.img, face.img)
-        resolved = true
-      }
-    }
+  let mut face_idx = -1
+  let mut neck_idx = -1
+  for i in 0..base.length() {
+    if !base[i].visible { continue }
+    if base[i].name == "face_complete" { face_idx = i }
+    if base[i].name == "neck_chest_skin" { neck_idx = i }
   }
+  let resolved = face_idx >= 0 && neck_idx >= 0
+  if resolved { nb3_neck_underlap(base[neck_idx].img,base[face_idx].img) }
   let shoulder_px = nb3_complete_shoulders(base, flat_sems)
   if shoulder_px > 0 { io_println(world, "[shoulders] completed " + shoulder_px.to_string() + " px beneath front hair") }
+  if resolved {
+    let cover = cv::Mask::new(orig.width,orig.height)
+    for j in (neck_idx+1)..base.length() {
+      if base[j].visible && (flat_sems[j] == "arms_hands" || flat_sems[j] == "accessories") {
+        cover.include_alpha_gt(base[j].img, 250)
+      }
+    }
+    if cover.count() > 0 { nb3_support_jaw(base[neck_idx].img,base[face_idx].img,Some(cover)) }
+  }
   let painted : Array[Nb3LayerItem] = []
   let sems : Array[String] = []
   let prop = match held {
-    Some((rear, front, inner)) => Some(nb3_separate_prop(orig, base, rear, front, inner))
+    Some((rear, front, inner)) => Some(nb3_separate_prop(orig, base, flat_sems, rear, front, inner))
     None => None
   }
   let add_layer = fn(it : Nb3LayerItem, z : Int) -> Unit {
