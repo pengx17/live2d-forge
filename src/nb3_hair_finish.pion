@@ -124,9 +124,6 @@ fn blend_hair_finish(
   if face_h < 1.0 || x0 < 0 || y0 < 0 || x0 + paint.width > rear.width || y0 + paint.height > rear.height {
     return Err("invalid hair finish geometry")
   }
-  let front = cv::edt_to_nonzero(foreground)
-  let in_mask = cv::edt(hidden)
-  let out_mask = cv::edt_to_nonzero(hidden)
   let valid = cv::Mask::new(paint.width, paint.height)
   for p in 0..valid.data.length() {
     let k = p * 4
@@ -152,30 +149,59 @@ fn blend_hair_finish(
   if union == 0 || intersection * 10 < union * 7 || expected == 0 || covered * 20 < expected * 19 {
     return Err("misaligned hair finish or missing occluded paint")
   }
-  let support = cv::edt(valid)
-  let border = cv::edt(cv::Mask::from_alpha_gt(rear, 214))
-  let mut changed = 0
-  for y in 0..paint.height {
-    for x in 0..paint.width {
+  let w = paint.width
+  let h = paint.height
+  let allowed = cv::Mask::new(w, h)
+  let error = FixedArray::make(w * h, 0)
+  let color = paint.clone()
+  let matte = [158, 171, 173]
+  for y in 0..h {
+    for x in 0..w {
+      let a = rear.get_a(x0 + x, y0 + y)
+      if a == 0 || !valid.get(x, y) { continue }
       let p = (y0 + y) * rear.width + x0 + x
-      let i = p * 4
-      if rear.data[i + 3].to_int() < 235 { continue }
-      let q = y * paint.width + x
-      let d = in_mask.dist[p].to_double() - out_mask.dist[p].to_double()
-      let t = nb3_clamp_d((d / face_h + 0.24) / 0.255, 0.0, 1.0)
-      let margin = nb3_clamp_d((support.dist[q].to_double().min(border.dist[p].to_double()) - 2.0) / (face_h * 0.065), 0.0, 1.0)
-      let join = nb3_clamp_d(front.dist[p].to_double() / (0.16 * face_h), 0.0, 1.0)
-      let w = t * t * (3.0 - 2.0 * t) * margin * join * join * (3.0 - 2.0 * join)
-      if w <= 0.0 { continue }
-      changed = changed + 1
-      let avg = (paint.data[q * 4].to_int() + paint.data[q * 4 + 1].to_int() + paint.data[q * 4 + 2].to_int()).to_double() / 3.0
+      let q = y * w + x
+      if hidden.get(x0 + x, y0 + y) && !foreground.get(x0 + x, y0 + y) { allowed.set(x, y, true) }
       for c in 0..3 {
-        let old = rear.data[i + c].to_int().to_double()
-        let new = paint.data[q * 4 + c].to_int().to_double() * 0.77 + avg * 0.21
-        rear.data[i + c] = codec::clamp_u8((old + w * (new - old)).round().to_int())
+        let i = 4 * q + c
+        // The API sees an opaque grey plate. Undo that composite before
+        // storing straight RGB under the original soft alpha.
+        let v = paint.data[i].to_int()
+        color.data[i] = codec::clamp_u8((v * 255 - matte[c] * (255 - a) + a / 2) / a)
+        error[q] = error[q] + (rear.data[4 * p + c].to_int() - color.data[i].to_int()).abs()
       }
     }
   }
-  if changed == 0 { return Err("missing painted hair support") }
+  let band = (face_h * 0.014).round().to_int().max(1).min(6)
+  let cut = cv::seam_cut(allowed, error, band)
+  if cut.count() == 0 { return Err("missing painted hair support") }
+  let depth = cv::edt(cut)
+  let old = rear.crop(x0, y0, x0 + w, y0 + h)
+  for y in 0..h {
+    for x in 0..w {
+      if !cut.get(x, y) { continue }
+      let q = y * w + x
+      let p = (y0 + y) * rear.width + x0 + x
+      let d = depth.dist[q].to_double()
+      let bias = [0, 0, 0]
+      let mut n = 0
+      if d < 3.0 {
+        for j in (y - 3)..(y + 4) {
+          for i in (x - 3)..(x + 4) {
+            if !valid.get(i, j) || old.get_a(i, j) < 240 { continue }
+            for c in 0..3 {
+              let k = 4 * (j * w + i) + c
+              bias[c] = bias[c] + old.data[k].to_int() - color.data[k].to_int()
+            }
+            n = n + 1
+          }
+        }
+      }
+      for c in 0..3 {
+        let shift = if n == 0 { 0.0 } else { (bias[c].to_double() / n.to_double()).max(-12.0).min(12.0) * (3.0 - d) / 2.0 }
+        rear.data[4 * p + c] = codec::clamp_u8(color.data[4 * q + c].to_int() + shift.round().to_int())
+      }
+    }
+  }
   Ok(())
 }

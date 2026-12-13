@@ -1,0 +1,165 @@
+import "codec"
+
+// Grow from strong edges first. Synthesized pixels can guide the match, but
+// every copied block must come from the original, connected donor surface.
+pub fn inpaint_exemplar(img : codec::Image, holes : Mask, donors : Mask, exclude : Mask) -> Unit {
+  let w = img.width
+  let h = img.height
+  let islands = connected_components(holes.or_mask(donors))
+  let known = donors.sub_mask(exclude)
+  let full = erode_rect(known, 9, 9)
+  let seeded = FixedArray::make(islands.comps.length() + 1, false)
+  for p in 0..known.data.length() {
+    if known.data[p].to_int() > 0 { seeded[islands.labels[p]] = true }
+  }
+  for p in 0..known.data.length() {
+    if !seeded[islands.labels[p]] { known.data[p] = donors.data[p] }
+  }
+  let offset = FixedArray::make(w * h, 0)
+  let uncertain = Mask::new(w, h)
+  let heap = FmmHeap::new()
+  let pending = Mask::new(w, h)
+  let offer = fn(x : Int, y : Int) -> Unit {
+    if !holes.get(x, y) || known.get(x, y) || pending.get(x, y) { return }
+    let mut lo = 256
+    let mut hi = -1
+    let mut count = 0
+    for j in (y - 3)..(y + 4) {
+      for i in (x - 3)..(x + 4) {
+        if !known.get(i, j) || islands.labels[j * w + i] != islands.labels[y * w + x] { continue }
+        let v = (img.get_r(i, j) + 2 * img.get_g(i, j) + img.get_b(i, j)) / 4
+        lo = lo.min(v)
+        hi = hi.max(v)
+        count = count + 1
+      }
+    }
+    if count > 0 {
+      pending.set(x, y, true)
+      heap.push(((lo - hi) * 4 - count).to_double(), y * w + x)
+    }
+  }
+  for y in 0..h {
+    for x in 0..w { offer(x, y) }
+  }
+  while heap.idxs.length() > 0 {
+    let p = heap.pop()
+    let x = p % w
+    let y = p / w
+    if known.get(x, y) { continue }
+    let offsets : Array[Int] = []
+    let mut nearest = -1
+    let mut distance = 1000
+    for j in (y - 4)..(y + 5) {
+      for i in (x - 4)..(x + 5) {
+        let q = j * w + i
+        if !known.get(i, j) || islands.labels[q] != islands.labels[p] { continue }
+        offsets.push(q - p)
+        let d = (i - x).abs() + (j - y).abs()
+        if d < distance { distance = d; nearest = q }
+      }
+    }
+    let mut best = nearest
+    let mut cost = 1.0e20
+    let bias = [0, 0, 0]
+    let n = offsets.length().to_double()
+    // A two-pixel grid followed by full-resolution refinement.
+    for step in [2, 1] {
+      let radius = if step == 2 { 32 } else { 1 }
+      let cx = if step == 2 { x } else { best % w }
+      let cy = if step == 2 { y } else { best / w }
+      let mut j = cy - radius
+      while j <= cy + radius {
+        let mut i = cx - radius
+        while i <= cx + radius {
+          let q = j * w + i
+          if i >= 4 && i < w - 4 && j >= 4 && j < h - 4 && full.get(i, j) && islands.labels[q] == islands.labels[p] {
+            let mut score = ((i - x) * (i - x) + (j - y) * (j - y)).to_double() * 0.04
+            let delta = [0, 0, 0]
+            for k in 0..3 {
+              let mut sum = 0
+              let mut sq = 0
+              for d in offsets {
+                let v = img.data[4 * (p + d) + k].to_int() - img.data[4 * (q + d) + k].to_int()
+                sum = sum + v
+                sq = sq + v * v
+              }
+              let mean = sum.to_double() / n
+              delta[k] = mean.round().to_int().max(-24).min(24)
+              score = score + sq.to_double() / n - 0.85 * mean * mean
+              if score >= cost { break }
+            }
+            if score < cost {
+              cost = score
+              best = q
+              for k in 0..3 { bias[k] = delta[k] }
+            }
+          }
+          i = i + step
+        }
+        j = j + step
+      }
+    }
+    // Narrow islands may have no complete patch. Propagate only along that island.
+    let r = if best == nearest { 0 } else if cost > 250.0 { 1 } else { 2 }
+    for j in (y - r)..(y + r + 1) {
+      for i in (x - r)..(x + r + 1) {
+        let q = j * w + i
+        if !holes.get(i, j) || known.get(i, j) || islands.labels[q] != islands.labels[p] { continue }
+        for k in 0..3 {
+          img.data[q * 4 + k] = codec::clamp_u8(img.data[(best + q - p) * 4 + k].to_int() + bias[k])
+        }
+        known.set(i, j, true)
+        offset[q] = best - p
+        if cost > 100.0 { uncertain.set(i, j, true) }
+      }
+    }
+    for j in (y - r - 2)..(y + r + 3) {
+      for i in (x - r - 2)..(x + r + 3) { offer(i, j) }
+    }
+  }
+  align_patches(img, holes, donors, uncertain, offset)
+}
+
+// Solve for a small RGB offset across mismatched patches. Penalize jumps
+// between different source blocks while preserving gradients inside a block.
+fn align_patches(img : codec::Image, holes : Mask, donors : Mask, uncertain : Mask, offset : FixedArray[Int]) -> Unit {
+  let w = img.width
+  let active : Array[Int] = []
+  let neighbours = holes.or_mask(donors)
+  let dirs = [(1, 0), (0, 1), (-1, 0), (0, -1)]
+  let correction = FixedArray::make(w * img.height, 0.0)
+  let residual = FixedArray::make(w * img.height, 0.0)
+  for p in 0..uncertain.data.length() {
+    if uncertain.get(p % w, p / w) { active.push(p) }
+  }
+  for c in 0..3 {
+    for p in active {
+      let mut sum = 0
+      for dir in dirs {
+        let (dx, dy) = dir
+        let q = p + dy * w + dx
+        if !neighbours.get(p % w + dx, p / w + dy) || offset[q] == offset[p] { continue }
+        sum = sum + img.data[4 * q + c].to_int() - img.data[4 * p + c].to_int()
+      }
+      residual[p] = sum.to_double()
+      correction[p] = 0.0
+    }
+    for _iter in 0..12 {
+      for p in active {
+        let mut sum = residual[p]
+        let mut weight = 0.12
+        for dir in dirs {
+          let (dx, dy) = dir
+          if !neighbours.get(p % w + dx, p / w + dy) { continue }
+          sum = sum + correction[p + dy * w + dx]
+          weight = weight + 1.0
+        }
+        correction[p] = sum / weight
+      }
+    }
+    for p in active {
+      let i = 4 * p + c
+      img.data[i] = codec::clamp_u8(img.data[i].to_int() + correction[p].round().to_int())
+    }
+  }
+}

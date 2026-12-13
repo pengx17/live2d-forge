@@ -489,3 +489,30 @@ test "split reuse follows the recipe and its dependency, not task order or unrel
   let cycle = base.set_field("depends_on",json::Json::str("detail")).unwrap_or(base)
   debug_assert(nb3_recipe([cycle,detail],"detail") == "","dependency cycle")
 }
+
+test "hidden hair uses one texture, including fine edges, without bleaching the paint" {
+  let rear = codec::Image::new(128, 96)
+  let paint = codec::Image::new(128, 96)
+  let hidden = cv::Mask::new(128, 96)
+  let front = cv::Mask::new(128, 96)
+  fill_rect_mask(hidden, 32, 8, 110, 88)
+  for y in 0..96 {
+    for x in 0..128 {
+      let v = if x % 4 < 2 { 120 } else { 20 }
+      rear.set_rgba(x, y, 140 - v, 35, 78, 255)
+      paint.set_rgba(x, y, v, 35, 78, 255)
+    }
+  }
+  rear.set_rgba(65, 45, 20, 35, 78, 155)
+  paint.set_rgba(65, 45, 135, 88, 115, 255)
+  match blend_hair_finish(rear, paint, hidden, front, 0, 0, 120.0) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  for x in 0..100 {
+    let v = if x % 4 < 2 { 120 } else { 20 }
+    if x < 32 { debug_assert(rear.get_r(x, 40) == 140 - v, "changed visible hair") }
+    if x >= 40 { debug_assert(rear.get_r(x, 40) == v, "double exposure") }
+  }
+  debug_assert(rear.get_a(65, 45) == 155 && (rear.get_r(65, 45) - 120).abs() <= 2, "grey matte on wisp")
+}
