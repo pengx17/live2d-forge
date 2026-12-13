@@ -13,19 +13,50 @@ let RIG_PROMPT : String = "Return only a JSON object. Use the two images only, n
 "Return {\"L\":[shoulder,elbow,wrist,tip],\"R\":[shoulder,elbow,wrist,tip],\"roles\":[...]} " +
 "with one string per crop, row-major, using hand_L, hand_R (include forearm and fingers), " +
 "sleeve_L, sleeve_R, arm_L, arm_R, neck, top, belt, skirt, leg_L, leg_R, ornament or other. " +
-"Four columns. Ignore trailing empty cells. Original pixel boxes [x,y,w,h] in row-major order: "
+"Also return hints, an array of objects in the same order and length as roles. Use {} by default. " +
+"For an isolated accessory or head ornament of ONE clear material set surface to silver (neutral polished metal), " +
+"wax (opaque sealing wax), or matte (ordinary fabric including detached uniform trims and collars). " +
+"Check each small crop against its full-canvas position. Use matte for a cloth fragment even if it has " +
+"painted piping, and silver for a metal fitting with incidental paint. Never guess from color alone. " +
+"Leave surface absent on mixed materials, skin, limbs, glass, gems, pearls and uncertain fragments. " +
+"Independently set rigidity to rigid for solid hair pins and solid earring pieces. For each front panel " +
+"check whether it should flap independently like a bow. If it is a fitted garment front, structured collar " +
+"or lapels attached to the torso, set rigidity to rigid even when there is no surface hint. " +
+"Never for bows, ribbons, flowers, chains or soft drapes. " +
+"Four columns. Ignore trailing empty cells. Original pixel boxes [x,y,w,h] with optional crop type in row-major order: "
 
 fn rig_tiles(st : LayerEmitState) -> Array[Int] {
   let ids : Array[Int] = []
+  let pins : Array[Int] = []
   for i in 0..st.layers.length() {
     let l = st.layers[i]
     let p = l.get_str("path").unwrap_or("")
-    if !l.get_bool("hidden").unwrap_or(false) &&
-    (p.starts_with("上半身") || p.starts_with("下装") || p == "頭/耳飾" || p == "体") {
+    if l.get_bool("hidden").unwrap_or(false) { continue }
+    if p == "頭/ピン留め" { pins.push(i) }
+    if p.starts_with("上半身") || p.starts_with("下装") || p == "頭/耳飾" || p == "体" {
       ids.push(i)
     }
   }
+  if ids.length() + pins.length() <= 64 {
+    for i in pins { ids.push(i) }
+  }
   ids
+}
+
+fn rig_layer_hints(layer : json::Json, hint : json::Json) -> json::Json {
+  let path = layer.get_str("path").unwrap_or("")
+  let pin = path == "頭/ピン留め" || path == "頭/耳飾"
+  let detail = path == "上半身/リボン"
+  let accessory = path.starts_with("上半身") && layer.get_str("name").unwrap_or("").starts_with("accessory_")
+  let mut out = layer
+  let surface = hint.get_str("surface").unwrap_or("")
+  if (pin || accessory) && (surface == "silver" || surface == "wax" || surface == "matte") {
+    out = out.set_field("surface",json::Json::str(surface)).unwrap_or(out)
+  }
+  if (pin || detail) && hint.get_str("rigidity").unwrap_or("") == "rigid" {
+    out = out.set_field("rigidity",json::Json::str("rigid")).unwrap_or(out)
+  }
+  out
 }
 
 fn rig_parse_json(raw : String) -> Result[json::Json, String] {
@@ -213,6 +244,9 @@ fn rig_request(
     sheet.blit_at(cv::resize_lanczos(im, w, h), k % 4 * 256 + (256-w)/2, k / 4 * 256 + (256-h)/2)
     boxes.write_string("[" + l.get_i64("x").unwrap_or(0L).to_string() + "," +
       l.get_i64("y").unwrap_or(0L).to_string() + "," + im.width.to_string() + "," + im.height.to_string() + "] ")
+    let path = l.get_str("path").unwrap_or("")
+    if path == "上半身/リボン" { boxes.write_string("(front panel) ") }
+    if path == "頭/ピン留め" { boxes.write_string("(head ornament) ") }
   }
   let a = dir + "/art.png"
   let b = dir + "/layers.png"
@@ -376,10 +410,14 @@ fn apply_rig(
     let pts = doc.get_array(if side < 0 { "L" } else { "R" }).unwrap_or([])
     if rig_chain(pts,st,ids,roles,side,hx,waist,arms) { accepted = accepted + 1 }
   }
+  let hints = doc.get_array("hints").unwrap_or([])
   for k in 0..ids.length() {
     let i = ids[k]
     let l = st.layers[i]
     st.layers[i] = l.set_field("rigRole",json::Json::str(roles[k])).unwrap_or(l)
+    if hints.length() == ids.length() {
+      st.layers[i] = rig_layer_hints(st.layers[i], hints[k])
+    }
   }
   Ok(accepted)
 }

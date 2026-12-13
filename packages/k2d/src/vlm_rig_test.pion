@@ -95,3 +95,43 @@ test "vlm rig fallback order prefers Astra then Codex default, OpenAI, and Gemin
     Err(e) => panic(e)
   }
 }
+
+test "rig hints append head crops and cannot retarget a limb or create a spring" {
+  let st = rig_fixture()
+  st.layers.push(json::Json::obj([("path",json::Json::str("頭/ピン留め"))]))
+  st.layers.push(json::Json::obj([("path",json::Json::str("上半身/リボン"))]))
+  st.layers.push(json::Json::obj([("path",json::Json::str("頭/ピン留め")),("hidden",json::Json::bool(true))]))
+  let ids = rig_tiles(st)
+  debug_assert(ids.length() == 4 && ids[2] == 3 && ids[3] == 2, "visible pins last")
+  let hint = json::Json::obj([
+    ("surface",json::Json::str("silver")), ("rigidity",json::Json::str("rigid")),
+    ("gain",json::Json::float(500.0)), ("limbSide",json::Json::int(1L)),
+  ])
+  let doc = json::Json::obj([
+    ("L",json::Json::arr([json::Json::null(),json::Json::null(),json::Json::null(),json::Json::null()])),
+    ("R",json::Json::arr([json::Json::null(),json::Json::null(),json::Json::null(),json::Json::null()])),
+    ("roles",json::Json::arr([json::Json::str("sleeve_L"),json::Json::str("hand_L"),json::Json::str("top"),json::Json::str("ornament")])),
+    ("hints",json::Json::arr([hint,hint,hint,hint])),
+  ])
+  debug_assert(apply_rig(doc,st,ids,100.0,62,[]).unwrap_or(-1) == 0,"apply without arms")
+  debug_assert(!st.layers[1].get("surface").is_some() && !st.layers[1].get("rigidity").is_some(),"protect limb")
+  debug_assert(st.layers[2].get_str("surface").unwrap_or("") == "silver" && !st.layers[2].get("gain").is_some(),"pin")
+  debug_assert(st.layers[3].get_str("rigidity").unwrap_or("") == "rigid" && !st.layers[3].get("surface").is_some(),"front panel")
+  debug_assert(!st.layers[3].get("limbSide").is_some() && !st.layers[4].get("rigRole").is_some(),"preserve binding")
+}
+
+test "optional surface hints fail closed without losing arm calibration" {
+  let st = rig_fixture()
+  let layer = json::Json::obj([("name",json::Json::str("accessory_7")),("path",json::Json::str("上半身"))])
+  for surface in ["wax","matte","silver","unknown",""] {
+    let out = rig_layer_hints(layer,json::Json::obj([("surface",json::Json::str(surface)),("rigidity",json::Json::str("rigid"))]))
+    debug_assert(out.get("surface").is_some() == (surface != "unknown" && surface != "") && !out.get("rigidity").is_some(),"whitelist")
+  }
+  st.layers.push(layer)
+  let doc = rig_mock("[[200,200],[200,450],[200,700],[200,900]]","[null,null,null,null]")
+  let roles = json::Json::arr([json::Json::str("sleeve_L"),json::Json::str("hand_L"),json::Json::str("ornament")])
+  let hints = json::Json::arr([json::Json::null(),json::Json::null(),json::Json::obj([("surface",json::Json::str("wax"))]),json::Json::null()])
+  let bad = doc.set_field("roles",roles).unwrap_or(doc).set_field("hints",hints).unwrap_or(doc)
+  debug_assert(apply_rig(bad,st,rig_tiles(st),100.0,62,[]).unwrap_or(-1) == 1,"arm unaffected")
+  debug_assert(!st.layers[2].get("surface").is_some(),"no partial hints")
+}

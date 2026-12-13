@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { compareDetails } from './detail_audit.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { hairSurface, clothSurface } from '../stage/k2d/hair_surface.js';
-import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, inwardTravel, irisOffset, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
+import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, rigidPinGroup, inwardTravel, irisOffset, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -14,7 +14,7 @@ import { createLimbPhysics, isLegLayer, legTransform } from '../stage/k2d/limb_p
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
-import { resolveMedium } from '../stage/k2d/webgpu_renderer.js';
+import { accessorySurface, resolveMedium } from '../stage/k2d/webgpu_renderer.js';
 import { resolveHairShader, studioMaterials, STYLES, stageLook, resolveStyle, usesWindowLight } from '../stage/modules/relight_studio.js';
 
 test('rear hair follows the upper face silhouette at any model scale', () => {
@@ -590,6 +590,53 @@ test('cheek normals return toward the sphere under jewelry occlusion', () => {
   const weights = shader.match(/mix\(n, nSphere, mix\(([\d.]+), ([\d.]+), occMask\)\)/);
   assert.ok(weights && +weights[1] < 0.5 && +weights[2] > 0.9 && +weights[2] <= 1);
   assert.match(shader, /mix\(aoOut, 1\.0, occMask/);
+});
+
+test('only recognized accessory surfaces change the draw uniform', () => {
+  for (const value of [undefined, null, {}, ['silver'], 'metal', 3, 'constructor']) {
+    assert.equal(accessorySurface(true, value), 1);
+  }
+  for (const [name, id] of [['silver', 2], ['wax', 3], ['matte', 4]]) {
+    assert.equal(accessorySurface(true, name), id);
+    assert.equal(accessorySurface(false, name), 0);
+  }
+});
+
+test('only explicit rigidity disables both ribbon sway and the mounted bow spring', () => {
+  const panel = { path: '上半身/リボン', bustTarget: true };
+  assert.ok(flexibleBow(panel));
+  for (const rigidity of [true, 0, 'stiff', ['rigid']]) assert.ok(flexibleBow({ ...panel, rigidity }));
+  assert.ok(!flexibleBow({ ...panel, rigidity: 'rigid' }));
+  assert.ok(!flexibleBow({ path: '上半身' }));
+});
+
+test('a shared pin requires unanimous rigid pieces on an existing hair anchor', () => {
+  const layers = ['a', 'b'].map(name => ({ name, path: '頭/ピン留め', rigidity: 'rigid' }));
+  const pin = { anchor: [14, 19], follow: 'bangs', surf: 'clumpFront' };
+  const pins = { a: pin, b: { ...pin } };
+  const active = () => layers.map(l => rigidPinGroup(l, layers, pins));
+  assert.deepEqual(active(), [true, true]);
+  delete layers[1].rigidity;
+  assert.deepEqual(active(), [false, false]);
+  layers[1].rigidity = 'rigid';
+  pins.b.follow = 'back';
+  assert.deepEqual(active(), [false, false]);
+  assert.equal(rigidPinGroup(layers[0], layers, {}), false);
+  assert.equal(rigidPinGroup(layers[0], layers, { a: { ...pin, anchor: [NaN, 1] } }), false);
+});
+
+test('rigid ear pieces lose only the second bend and retain existing limits', () => {
+  const make = (rigidity, path = '頭/耳飾') => {
+    const byName = { drop: { name: 'drop', x: 12, y: 24, w: 16, h: 170, path, rigidity } };
+    const spec = { id: 'drop', type: 'pendulum', layers: ['drop'], frame: { surf: 'ear' }, gain: 9, max: 9 };
+    return createHairInertiaPhysics({ physics: [spec] }, byName, rig(), {}, {}, {}).PHYS[0];
+  };
+  const original = make(), rigid = make('rigid');
+  assert.equal(rigid.stiff, true);
+  assert.deepEqual(rigid, { ...original, stiff: true });
+  assert.equal(rigid.gain, 0.78);
+  assert.equal(rigid.max, 0.40);
+  assert.ok(!original.stiff && !make(1).stiff && !make('rigid', '上半身').stiff);
 });
 
 test('earrings hang with gravity, trail roll inertia, stay rigid and C1 across pivot, and hold still without wind', () => {

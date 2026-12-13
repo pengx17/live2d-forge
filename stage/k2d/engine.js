@@ -1,7 +1,7 @@
 import { ornamentVolume, mountOrnament } from './ornament_volume.js';
-import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.5';
+import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.6';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.3';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.6';
 import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.3';
 import { createActingDirector } from './acting_director.js?v=10.3.3';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js';
@@ -207,6 +207,22 @@ export function isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) {
     && (L.y + L.h * 0.5 >= CHIN_Y - 0.15 * FACE_H)
     && (L.y < (bust ? bust.chestCy + 0.30 * FACE_H : CHIN_Y + 2.5 * FACE_H))
     && (Math.abs((L.x + L.w * 0.5) - HX) < R0 * 1.6);
+}
+
+export function flexibleBow(layer) {
+  return layer.path === '上半身/リボン' && layer.rigidity !== 'rigid';
+}
+
+export function rigidPinGroup(layer, layers, pins) {
+  if (layer.rigidity !== 'rigid' || layer.path !== '頭/ピン留め') return false;
+  const pin = pins?.[layer.name];
+  if (pin?.surf !== 'clumpFront' || !pin.follow || !Array.isArray(pin.anchor) ||
+      pin.anchor.length !== 2 || !pin.anchor.every(Number.isFinite)) return false;
+  return layers.every(other => {
+    const peer = pins[other.name];
+    return peer?.anchor?.[0] !== pin.anchor[0] || peer.anchor[1] !== pin.anchor[1] ||
+      (peer.follow === pin.follow && peer.surf === pin.surf && other.rigidity === 'rigid' && other.path === layer.path);
+  });
 }
 
 export function applyPose(input, target, current, immediate) {
@@ -1236,6 +1252,10 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (PHYS_BY_LAYER[n]) return physPart(L, PHYS_BY_LAYER[n], makeFrame, pinFrame, pinGroup);
     if ((model.eyeAttach || []).includes(n)) return eyeFollowPart(FACE);
     if (model.rigidPins && model.rigidPins[n]) {
+      if (rigidPinGroup(L, LAYERS, model.rigidPins)) {
+        const frame = makeFrame({ ...model.rigidPins[n], stand: true });
+        return { cell: Math.max(14, Math.round(32 * S)), maxDiv: 24, deform: frame.apply };
+      }
       const f = pinFrame(n);
       const petals = n === 'headwear_detail_front';
       const curved = head.hairShell && (petals || n === 'headwear_base');
@@ -1305,6 +1325,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         };
       }
       if (path === '上半身/リボン') {
+        const sway = flexibleBow(L);
         const hasSeam = Boolean(limbs.topwearSeamMeta[n]);
         const knotX = L.x + L.w * 0.50;
         const knotY = L.y + L.h * 0.16;
@@ -1319,6 +1340,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           deform: (x, y, out) => {
             baseFn(x, y, out);
             if (hasSeam) applyTopwearSeamFollow(n, x, y, out);
+            if (!sway) return;
             const dxK = x - knotX;
             const earU = clamp(Math.abs(dxK) / earSpanX, 0, 1);
             const earZone = 1 - sstep(knotY + L.h * 0.14, knotY + L.h * 0.34, y);
@@ -1577,7 +1599,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     p.mesh = gpu.gridMesh(L, p.cell, p.maxDiv || 0);
     if (ornaments) {
       const kind = L.path === '頭/耳飾' && p.phys ? 'ear'
-        : L.path === '上半身/リボン' ? 'bow'
+        : flexibleBow(L) ? 'bow'
         : isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) ? 'chain'
         : L.path === '頭/中髪' && L.h > 1.8 * FACE_H ? 'braid' : null;
       if (kind === 'bow' || kind === 'chain') {
@@ -2063,6 +2085,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     const rect = [L.x * invCanvasW, L.y * invCanvasH, L.w * invCanvasW, L.h * invCanvasH];
     const options = {
       sel2: p.sel2, excludeFace: L.path === '頭/耳飾', matType,
+      surface: L.path === '頭/耳飾' || L.path === '頭/ピン留め' ||
+        (L.path?.startsWith('上半身') && L.name?.startsWith('accessory_')) ? L.surface : undefined,
       faceCenter: isFaceBase ? faceCenterUV : null,
       portraitFrame, cuvRoll: isHeadLayer ? headCuvRoll : null, canvasAspect, isAccessory, isFrontCaster,
       flowTex: flowRec?.tex, flowMap: flowRec?.map, layerAspect: L.w / Math.max(1, L.h),
