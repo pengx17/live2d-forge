@@ -296,6 +296,14 @@ fn nb3_solve_stratum_dag(
       if ov_cnt < 120 { j = j + 1; continue }
       let si = units[i].sem
       let sj = units[j].sem
+      // A skin plate can extend below a high collar. Its amodal overlap
+      // should never make it the frontmost garment surface.
+      if (si == "neck_chest" && sj == "topwear") || (sj == "neck_chest" && si == "topwear") {
+        let edge = if si == "neck_chest" { i*n+j } else { j*n+i }
+        edge_w[edge] = 100.0
+        j = j + 1
+        continue
+      }
       if si == "back_hair" && sj == "outerwear_back" {
         edge_w[i * n + j] = 100.0
         j = j + 1
@@ -552,7 +560,21 @@ fn nb3_apply_safe_semantic_gate(
   let mut ui = 0
   while ui < sorted_units.length() {
     let u = sorted_units[ui]
-    let own = if u.sem == "outerwear_back" {
+    let own = if u.sem == "topwear" {
+      // Segmentation often labels a high collar as bare neck. Admit only
+      // fabric supported by the original within that shared contact region.
+      let collar = cv::Mask::new(NB3_W, NB3_H)
+      for item in u.layers {
+        if !item.visible { continue }
+        for p in 0..npix {
+          if neck_seg0.data[p] != b'\x00' && agrees_with_source(item.img,orig,p) {
+            collar.data[p] = b'\xff'
+          }
+        }
+      }
+      let joined = cv::dilate_rect(cv::morph_open_ellipse(collar,3,3),11,11)
+      seg_masks.get(u.sem).unwrap_or(empty_m).or_mask(joined.and_mask(neck_seg0))
+    } else if u.sem == "outerwear_back" {
       let slv_m = seg_masks.get("sleeves_outer").unwrap_or(empty_m)
       let top_m = seg_masks.get("topwear").unwrap_or(empty_m)
       let nck_m = seg_masks.get("neck_chest").unwrap_or(empty_m)
@@ -1347,6 +1369,33 @@ fn nb3_separate_prop(
   )
 }
 
+// A dilated semantic gate is useful for hidden support but accumulates
+// opacity at the exterior. Resolve coverage front to back only on the
+// translucent silhouette, never cutting layers behind opaque artwork.
+fn nb3_limit_exterior(orig : codec::Image, comp : codec::Image, layers : Array[Nb3LayerItem]) -> Unit {
+  for p in 0..orig.width*orig.height {
+    let k = p*4
+    let alpha = orig.data[k+3].to_int()
+    let actual = comp.data[k+3].to_int()
+    if alpha >= 245 || actual <= alpha { continue }
+    let mut remaining = alpha
+    let mut i = layers.length()
+    while i > 0 {
+      i = i-1
+      if !layers[i].visible { continue }
+      let img = layers[i].img
+      let a = img.data[k+3].to_int()
+      if a == 0 { continue }
+      let keep = a.min(remaining)
+      img.data[k+3] = codec::clamp_u8(keep)
+      if keep > 0 {
+        for c in 0..3 { img.data[k+c] = orig.data[k+c] }
+        remaining = (remaining-keep)*255/(255-keep)
+      }
+    }
+  }
+}
+
 fn nb3_restore_visible_pixels(
   orig : codec::Image,
   comp : codec::Image,
@@ -1364,6 +1413,7 @@ fn nb3_restore_visible_pixels(
       None => true
     }
   }
+  let top_any = FixedArray::make(n, -1)
   let owner = FixedArray::make(n, -1)
   let covered = cv::Mask::new(w, h)
   // Only adjust the exposed paint. Hidden surfaces must stay clean when parts separate.
@@ -1373,6 +1423,7 @@ fn nb3_restore_visible_pixels(
       let im = layers[i].img
       for p in 0..n {
         let k = p * 4
+        if top_any[p] < 0 && im.data[k + 3].to_int() > 8 { top_any[p] = i }
         if owner[p] < 0 && im.data[k + 3].to_int() >= 128 {
           owner[p] = i
           covered.data[p] = b'\xff'
@@ -1383,6 +1434,26 @@ fn nb3_restore_visible_pixels(
   }
   if covered.count() == 0 { return None }
   let nearest = cv::edt_to_nonzero(covered)
+  // Segmentation can put a collar on the neck or a hem on a sleeve.
+  // Reconcile adjacent labels only on their exposed garment surfaces.
+  let region_union = fn(keys : Array[String]) -> cv::Mask {
+    let out = cv::Mask::new(w,h)
+    for key in keys {
+      match regions.get(key) {
+        Some(m) => {
+          for p in 0..n { if m.data[p] != b'\x00' { out.data[p] = b'\xff' } }
+        }
+        None => ()
+      }
+    }
+    out
+  }
+  let lower = region_union(["waist_belt","lower_garment","sleeves_outer"])
+  let collar = region_union(["neck_chest","topwear"])
+  let trim = region_union(["accessories"])
+  let rear = region_union(["back_hair"])
+  let is_lower = fn(sem : String) -> Bool { sem == "waist_belt" || sem == "lower_garment" }
+  let is_upper = fn(sem : String) -> Bool { sem == "topwear" || sem == "neck_chest" || sem == "outerwear_back" }
   let support = codec::Image::new(w, h)
   let mut count = 0
   for p in 0..n {
@@ -1390,6 +1461,37 @@ fn nb3_restore_visible_pixels(
     let a = orig.data[k + 3].to_int()
     let b = comp.data[k + 3].to_int()
     if a <= 20 { continue }
+    let apparel = lower.data[p] != b'\x00' || collar.data[p] != b'\x00' || trim.data[p] != b'\x00'
+    if (apparel || rear.data[p] != b'\x00') && a >= 240 {
+      let ow = top_any[p]
+      let q = nearest.nn_y[p]*w+nearest.nn_x[p]
+      let target = if ow < 0 { owner[q] } else { ow }
+      let host = if target < 0 { "" } else { sems[target] }
+      let registered = (is_lower(host) && lower.data[p] != b'\x00') ||
+      (is_upper(host) && collar.data[p] != b'\x00') ||
+      (host == "accessories" && trim.data[p] != b'\x00') ||
+      (host == "back_hair" && rear.data[p] != b'\x00')
+      if registered {
+        let im = layers[target].img
+        let mut exposed = true
+        let x = p % w
+        let y = p / w
+        for yy in (y - 2).max(0)..(y + 3).min(h) {
+          for xx in (x - 2).max(0)..(x + 3).min(w) {
+            let other = top_any[yy * w + xx]
+            if other <= target || (is_lower(host) && is_lower(sems[other])) ||
+            (is_upper(host) && is_upper(sems[other])) { continue }
+            exposed = false
+            break
+          }
+          if !exposed { break }
+        }
+        if exposed && nearest.dist[p] <= 4.0f && (ow < 0 || im.data[k+3].to_int() >= 230 || b < 128) {
+          for c in 0..4 { im.data[k+c] = orig.data[k+c] }
+          continue
+        }
+      }
+    }
     if b < 128 && b < a {
       let q = nearest.nn_y[p] * w + nearest.nn_x[p]
       // Extend the nearest painted edge only within its antialiasing band.
@@ -1399,7 +1501,7 @@ fn nb3_restore_visible_pixels(
         if !evidence(sem, p) { continue }
         let im = layers[owner[q]].img
         for c in 0..4 { im.data[k + c] = orig.data[k + c] }
-      } else if nearest.dist[p] > 4.0f {
+      } else if nearest.dist[p] > 4.0f || (apparel && (sem == "waist_belt" || sem == "accessories")) {
         for c in 0..3 { support.data[k + c] = orig.data[k + c] }
         support.data[k + 3] = codec::clamp_u8((a - b) * 255 / (255 - b))
         count = count + 1
@@ -1614,6 +1716,16 @@ fn nb3_assemble_pipeline(
           let brows = load_i(2)
           let nose = load_i(3)
           let mouth = load_i(4)
+          match (mouth, face) {
+            (Some(mm), Some(fm)) => {
+              let lip = cv::lip_mask(mm,fm,nose)
+              if lip.count() == 0 { return Err("head_base: no isolated lip below nose; retry head_base") }
+              for p in 0..mm.width*mm.height {
+                if lip.data[p] == b'\x00' { mm.data[p*4+3] = b'\x00' }
+              }
+            }
+            _ => ()
+          }
           match (ears, face) {
             (Some(em), Some(fm)) => match nb3_find_lr_split_x(em) {
               Some(ex) => {
@@ -1721,6 +1833,7 @@ fn nb3_assemble_pipeline(
           let specs_arr = match t.get("layer_specs") { Some(json::Json::Array(a)) => a; _ => [] }
           let sems_arr = match t.get("layer_sems") { Some(json::Json::Array(a)) => a; _ => [] }
           if tid == "arms_hands" {
+            let mut visible_hands = 0
             let mut k = 0
             while k < specs_arr.length() {
               match specs_arr[k] {
@@ -1729,6 +1842,7 @@ fn nb3_assemble_pipeline(
                   let anc = pair[1].as_bool().unwrap_or(true)
                   match load_i(k) {
                     Some(im) => if cv::Mask::from_alpha_gt(im, 20).count() >= 300 {
+                      if nm.starts_with("forearm_hand_") { visible_hands = visible_hands + 1 }
                       units.push(Nb3Unit::{
                         id: nm, sem: "arms_hands", stratum: 1,
                         title: "Arm · " + nm,
@@ -1741,6 +1855,9 @@ fn nb3_assemble_pipeline(
                 _ => ()
               }
               k = k + 1
+            }
+            if specs_arr.length() == 4 && visible_hands == 0 {
+              return Err("arms_hands returned no usable forearms; retry the arm split")
             }
           } else if t_sem == "multi" {
             let sem_order : Array[String] = []
@@ -1879,6 +1996,7 @@ fn nb3_assemble_pipeline(
     io_println(world, "[attachment] " + a.owner + " carries " + a.pixels.length().to_string() + " pixels from " + a.region)
   }
   let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, attachments, seg_masks, amodal_masks, reachable, orig)
+  resolve_waist_overlap(gated,orig)
   let raw_comp = nb3_over_all(gated)
   let anchored0 = nb3_optical_anchor_stack(gated, flat_sems, seg_masks, orig)
   let base = nb3_ensure_neck_chin_plug(anchored0, flat_sems, orig)
@@ -1906,7 +2024,8 @@ fn nb3_assemble_pipeline(
   let anchored : Array[Nb3LayerItem] = []
   let mut recovered = 0
   let mut review = false
-  match nb3_restore_visible_pixels(orig, nb3_over_all(painted), painted, sems, seg_masks) {
+  let composite = nb3_over_all(painted)
+  match nb3_restore_visible_pixels(orig, composite, painted, sems, seg_masks) {
     Some(layer) => {
       let mask = cv::Mask::from_alpha_gt(layer.img, 0)
       recovered = mask.count()
@@ -1928,6 +2047,7 @@ fn nb3_assemble_pipeline(
     }
     None => ()
   }
+  nb3_limit_exterior(orig,composite,painted)
   for i in 0..painted.length() { anchored.push(painted[i]) }
   match check_attached_details(attachments, anchored, orig) { Ok(_) => (); Err(e) => return Err(e) }
   let final_comp = nb3_over_all(anchored)

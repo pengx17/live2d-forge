@@ -306,10 +306,11 @@ fn rig_chain(
     if old_side != 0 && old_side != side { continue }
     if name.starts_with("arm_upper_") && old_side == side { return false }
     if (side < 0 && name.contains("viewer_right")) || (side > 0 && name.contains("viewer_left")) { continue }
+    if role == "top" && name.starts_with("topwear_") && rig_supported(st,i,points[0],r) { ok[0] = true }
     if role == "neck" && name == "首" && rig_supported(st,i,points[0],r) { ok[0] = true }
     if !role.ends_with(suffix) || !l.get_str("path").unwrap_or("").starts_with("上半身") ||
     l.get_bool("bustTarget").unwrap_or(false) { continue }
-    let combined = old_side == side && name.starts_with("腕") && role == "arm" + suffix
+    let combined = old_side == side && (name.starts_with("腕") || name.starts_with("forearm_hand_")) && role == "arm" + suffix
     if (role == "sleeve" + suffix || role == "arm" + suffix) &&
     (name.starts_with("sleeve_") || name.starts_with("arm_upper_") || old_side == side) {
       if rig_supported(st,i,points[0],r) { ok[0] = true }
@@ -402,7 +403,10 @@ fn calibrate_rig(
     Err(e) => Err(e)
   }
   match result {
-    Ok((prov, n)) => io_println(world,"[vlm-rig] provider=" + prov + ", roles=" + ids.length().to_string() + ", accepted arms=" + n.to_string())
+    Ok((prov, n)) => {
+      io_println(world,"[vlm-rig] provider=" + prov + ", roles=" + ids.length().to_string() + ", accepted arms=" + n.to_string())
+      if n == 0 { io_eprintln(world,"[WARN] vlm-rig accepted no arm chains; verify CV joint placement and sleeve ownership") }
+    }
     Err(e) => io_eprintln(world,"[vlm-rig] retaining CV: " + e)
   }
 }

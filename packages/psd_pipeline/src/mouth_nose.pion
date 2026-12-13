@@ -104,8 +104,7 @@ pub fn build_painted_mouth_layers(
   let h = orig.height
   let n = w * h
   let face_in = cv::erode_ellipse(cv::Mask::from_alpha_gt(face, 200), 13, 13)
-  let mut m = cv::Mask::from_alpha_gt(mouth_raw, 20).and_mask(face_in)
-  if m.count() == 0 { m = cv::Mask::from_alpha_gt(mouth_raw, 20) }
+  let m = cv::lip_mask(mouth_raw,face,None).and_mask(face_in)
   if m.count() == 0 { return Ok(Map::new()) }
   let m_main = cv::largest_component_mask(m)
   let (mx0, my0, mx1_ex, my1_ex) = match m_main.bbox() {

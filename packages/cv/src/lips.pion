@@ -1,0 +1,64 @@
+import "codec"
+
+// Restrict extraction to interior skin below the nose. For an opaque lower
+// face matte, use local ink contrast instead of treating the cheek as a lip.
+pub fn lip_mask(mouth : codec::Image, face : codec::Image, nose : Option[codec::Image]) -> Mask {
+  let w = face.width
+  let h = face.height
+  let skin = Mask::from_alpha_gt(face, 120)
+  let out = Mask::new(w,h)
+  let (x0,y0,x1,y1) = match skin.bbox() { Some(b) => b; None => return out }
+  let fw = x1-x0
+  let fh = y1-y0
+  let mut top = y0+fh*2/3
+  match nose {
+    Some(im) => match im.bbox_alpha(64) {
+      Some((_,ny,_,by)) => {
+        let mid = (ny+by)/2
+        if mid > top && mid < y0+fh*4/5 { top = mid }
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let inset = (fw/28).max(1)
+  let interior = erode_ellipse(skin,inset*2+1,inset*2+1)
+  let ink = Mask::new(w,h)
+  for y in top..(y1-fh/20) {
+    for x in (x0+fw/5)..(x1-fw/5) {
+      let i = y*w+x
+      let p = i*4
+      if interior.data[i] == b'\x00' || mouth.data[p+3].to_int() <= 20 { continue }
+      out.data[i] = b'\x01'
+      let dy = (fh/36).max(1)
+      let g = mouth.data[p+1].to_int()
+      let a = p-4*w*dy
+      let b = p+4*w*dy
+      if face.data[p+1].to_int()-g > 28 ||
+      (a >= 0 && b+3 < mouth.data.length() && mouth.data[a+3].to_int() > 20 &&
+        mouth.data[b+3].to_int() > 20 && mouth.data[a+1].to_int()+mouth.data[b+1].to_int()-2*g > 56) {
+        ink.data[i] = b'\x01'
+      }
+    }
+  }
+  match out.bbox() {
+    Some((l,t,r,b)) => if (r-l)*5 <= fw*2 && (b-t)*6 <= fh { return out }
+    None => return out
+  }
+  let pad = (fw/70).max(1)
+  let cc = connected_components(dilate_rect(ink,pad*2+1,pad*2+1))
+  let mut best = 0
+  let mut score = 0
+  for c in cc.comps {
+    let span = c.x1-c.x0
+    let height = c.y1-c.y0
+    if span*5 <= fw*2 && height*6 <= fh && span >= height && c.area > score {
+      score = c.area
+      best = c.label
+    }
+  }
+  for i in 0..w*h {
+    if best == 0 || cc.labels[i] != best { out.data[i] = b'\x00' }
+  }
+  out
+}

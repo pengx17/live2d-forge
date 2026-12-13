@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { auditBundle, compareDetails } from "./detail_audit.mjs";
-import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from "./pose_qa.mjs";
+import { checkFaceGeometry, checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from "./pose_qa.mjs";
 import { launchChromium } from "./chromium.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -569,6 +569,14 @@ async function runK2dLive(baseUrl, chars, outJson) {
 
       const gpu = await cdp.evalJs(`[window.__p2l.adapterInfo.vendor, window.__p2l.adapterInfo.architecture].filter(Boolean).join(" ")`);
       const restTel = await cdp.evalJs(`window.__k2d.getTelemetry()`);
+      const geometry = await cdp.evalJs(`(() => {
+        const {head, model, tune} = window.__k2d;
+        const rest = head.evaluatePoseInvariants(0, 0);
+        const envelope = head.getSafeEnvelope()?.cardinalDeg;
+        const errors = (${checkFaceGeometry})(model.curves, rest, envelope, tune.yawMax);
+        return { chinAlignOk: rest.chinAlignOk, envelope, errors };
+      })()`);
+      charErrs.push(...geometry.errors);
       const {armErrors, trimMatches} = await cdp.evalJs(`(async () => {
         const decode = (layer, box) => {
           const canvas = new OffscreenCanvas(box.w, box.h);
@@ -723,6 +731,7 @@ async function runK2dLive(baseUrl, chars, outJson) {
       report[cid] = {
         ok: charErrs.length === 0,
         law8_max_inward_rad: [+maxInward1.toFixed(4), +maxInward2.toFixed(4)],
+        geometry,
         law8_arm_sandwich: restTel.armSandwich || [],
         trimMatches,
         law9_gaze_4dir: gazeLog,

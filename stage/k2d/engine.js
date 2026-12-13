@@ -187,6 +187,19 @@ export function heldTransform(grip, body, bodyT) {
   };
 }
 
+// Crossing arms can enclose a belt ornament in their bounding rectangle
+// without touching its ink. Require positive support from the belt itself.
+export function beltSupportsTrim(trim, belt, arms) {
+  let count = 0, onBelt = 0, onArm = 0;
+  for (let i = 3; i < trim.length; i += 4) {
+    if (trim[i] < 128) continue;
+    count++;
+    if (belt[i] >= 128) onBelt++;
+    if (arms[i] >= 128) onArm++;
+  }
+  return count > 0 && onBelt >= .75 * count && onArm < .1 * count;
+}
+
 export function isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) {
   const { path, name: n } = L;
   return path === '上半身'
@@ -232,6 +245,24 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   const LAYERS = model.layers;
+  const beltSupport = new WeakMap();
+  function mountedOnBelt(layer) {
+    if (!layer.name.startsWith('accessory_')) return false;
+    if (beltSupport.has(layer)) return beltSupport.get(layer);
+    const belt = LAYERS.filter(l => !l.hidden && l.name === 'waist_belt');
+    if (!belt.length) return false;
+    const canvas = new OffscreenCanvas(layer.w, layer.h);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const pixels = layers => {
+      ctx.clearRect(0, 0, layer.w, layer.h);
+      for (const l of layers) ctx.drawImage(l.img, l.x - layer.x, l.y - layer.y);
+      return ctx.getImageData(0, 0, layer.w, layer.h).data;
+    };
+    const arms = LAYERS.filter(l => !l.hidden && typeof l.limbSide === 'number');
+    const supported = beltSupportsTrim(pixels([layer]), pixels(belt), pixels(arms));
+    beltSupport.set(layer, supported);
+    return supported;
+  }
   const byName = Object.create(null);
   for (const L of LAYERS) byName[L.name] = L;
 
@@ -2791,6 +2822,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           const armRatio = ovArea / aArea;
           const isSleeve = L.name.toLowerCase().includes('sleeve');
           if (selfRatio >= 0.35 || isSleeve || armRatio >= 0.20) {
+            if (!isSleeve && mountedOnBelt(L)) continue;
             armCouplingViolations.push({
               name: L.name,
               side: a.side,

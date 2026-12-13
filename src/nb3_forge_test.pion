@@ -541,3 +541,81 @@ test "optical anchoring blocks transparent cutout holes from darkening opaque ba
     }
   }
 }
+
+test "hair contact isolates the cranial skin from a larger forearm and chest" {
+  let skin = cv::Mask::new(160,200)
+  let hair = cv::Mask::new(160,200)
+  for y in 10..80 {
+    for x in 45..110 {
+      if x < 55 || y < 25 || x >= 100 { hair.set(x,y,true) }
+      else { skin.set(x,y,true) }
+    }
+  }
+  for y in 30..175 { for x in 4..24 { skin.set(x,y,true) } }
+  for y in 90..130 { for x in 50..115 { skin.set(x,y,true) } }
+  let face = nb3_face_region(skin,hair)
+  debug_assert(face.get(75,45) && !face.get(12,65) && !face.get(70,97),"merged skin")
+}
+
+test "rear coat can reclaim source-confirmed paint from a high waist" {
+  let coat = codec::Image::new(80,60)
+  let waist = codec::Image::new(80,60)
+  let orig = codec::Image::new(80,60)
+  for y in 0..60 {
+    for x in 0..80 {
+      if y < 40 { coat.set_rgba(x,y,230,180,100,255) }
+      if y >= 10 { waist.set_rgba(x,y,20,35,50,255) }
+      if y < 30 { orig.set_rgba(x,y,230,180,100,255) } else { orig.set_rgba(x,y,20,35,50,255) }
+    }
+  }
+  resolve_waist_overlap([
+    Nb3LayerItem::{ name:"outerwear_back",img:coat,visible:true,allow_anchor:false },
+    Nb3LayerItem::{ name:"lower_garment_base",img:waist,visible:true,allow_anchor:false },
+  ],orig)
+  debug_assert(waist.get_a(30,20)==0 && waist.get_a(30,31)==255 && waist.get_a(30,50)==255,"waist registration")
+}
+
+test "waist reconstruction seals exposed gaps while protecting an overlying cuff" {
+  let orig = codec::Image::new(80,60)
+  let belt = codec::Image::new(80,60)
+  let cuff = codec::Image::new(80,60)
+  let zone = cv::Mask::new(80,60)
+  for y in 0..60 {
+    for x in 0..80 {
+      orig.set_rgba(x,y,220,189,160,255)
+      zone.set(x,y,true)
+      if x < 46 || x >= 54 { belt.set_rgba(x,y,40,40,40,255) }
+      if y < 14 { cuff.set_rgba(x,y,128,150,160,255) }
+    }
+  }
+  let comp = belt.clone()
+  codec::alpha_over_in_place(comp,cuff)
+  let regions : Map[String,cv::Mask] = Map::new()
+  regions.set("waist_belt",zone)
+  let _ = nb3_restore_visible_pixels(orig,comp,[
+    Nb3LayerItem::{ name:"waist_belt",img:belt,visible:true,allow_anchor:true },
+    Nb3LayerItem::{ name:"cuff",img:cuff,visible:true,allow_anchor:true },
+  ],["waist_belt","sleeves_outer"],regions)
+  debug_assert(belt.get_r(10,40)==220 && belt.get_a(48,40)==255,"exposed fabric")
+  debug_assert(belt.get_r(10,8)==40 && belt.get_a(48,8)==0,"buried fabric")
+}
+
+test "antialiased exterior coverage is shared and opaque backing is preserved" {
+  let ref = codec::Image::new(3,1)
+  let back = codec::Image::new(3,1)
+  let front = codec::Image::new(3,1)
+  for x in 0..3 {
+    ref.set_rgba(x,0,42,64,85,if x == 0 { 0 } else if x == 1 { 128 } else { 255 })
+    back.set_rgba(x,0,32,48,72,255)
+    front.set_rgba(x,0,70,57,45,80)
+  }
+  let comp = back.clone()
+  codec::alpha_over_in_place(comp,front)
+  nb3_limit_exterior(ref,comp,[
+    Nb3LayerItem::{name:"back",img:back,visible:true,allow_anchor:true},
+    Nb3LayerItem::{name:"front",img:front,visible:true,allow_anchor:true},
+  ])
+  debug_assert(back.get_a(2,0)==255 && back.get_r(2,0)==32,"hidden support")
+  codec::alpha_over_in_place(back,front)
+  debug_assert(back.get_a(0,0)==0 && (back.get_a(1,0)-128).abs()<=1,"stacked opacity")
+}

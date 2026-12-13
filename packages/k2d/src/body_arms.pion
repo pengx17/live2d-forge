@@ -337,6 +337,58 @@ pub fn build_arm_joint_spec(
   fit_arm_joint_spec(m, side_sign, hx, r0, layer_nm, tw_union_m, arm_behind_m, torso_dil, None, None)
 }
 
+// When the hand is raised above the elbow, the topmost pixels of the arm
+// are fingers. Use the garment for the proximal chain and hand paint for
+// the distal endpoint, otherwise keep the general segment solver.
+fn fit_sleeved_arm(
+  sleeves : Map[Int,cv::Mask], m : cv::Mask, side : Int, hx : Double, r0 : Double,
+  name : String, torso : cv::Mask, behind : cv::Mask, dil : cv::Mask,
+  upper : Option[cv::Mask], hand : Option[cv::Mask],
+) -> Option[json::Json] {
+  match (sleeves.get(side),hand,upper,torso.bbox()) {
+    (Some(s),Some(f),None,Some((_,top,_,_))) => {
+      let prox : Array[(Double,Double)] = []
+      let distal : Array[(Double,Double)] = []
+      let low : Array[Double] = []
+      let high : Array[Double] = []
+      for p in 0..m.width*m.height {
+        let x = (p%m.width).to_double()
+        let y = (p/m.width).to_double()
+        if s.data[p] != b'\x00' {
+          prox.push((x,y)); low.push(y); high.push(-y)
+        }
+        if f.data[p] != b'\x00' { distal.push((x,y)) }
+      }
+      if prox.length() > 80 && distal.length() > 80 {
+        let (ex,ey) = arm_cap(prox,low,92.0)
+        let (tx,ty) = arm_end(distal,ex,ey)
+        let (sx,sy) = arm_cap(prox,high,92.0)
+        let dir = side.to_double()
+        let hidden = sy > top.to_double()+1.5*r0
+        let shoulder = if hidden {
+          supported_arm_point(torso,hx+dir*1.45*r0,top.to_double()+0.85*r0,(0.7*r0).to_int())
+        } else { Some((sx,sy)) }
+        match shoulder {
+          Some((ax,ay)) => if (ax-hx)*dir > 0.0 && ey-ay > r0 && ey-ty > r0 && arm_support(f,tx,ty,(r0/8.0).to_int().max(2)) > 0.05 {
+            let point = fn(x : Double,y : Double) -> json::Json {
+              json::Json::arr([json::Json::float(round1(x)),json::Json::float(round1(y))])
+            }
+            return Some(json::Json::obj([
+              ("side",json::Json::int(side.to_int64())),("layer",json::Json::str(name)),
+              ("sh",point(ax,ay)),("el",point(ex,ey)),("tip",point(tx,ty)),
+              ("wr",point(ex+0.72*(tx-ex),ey+0.72*(ty-ey))),
+              ("source",json::Json::str("sleeve")),("poseGain",json::Json::float(0.58)),
+            ]))
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  fit_arm_joint_spec(m,side,hx,r0,name,torso,behind,dil,upper,hand)
+}
+
 fn fit_arm_joint_spec(
   m : cv::Mask,
   side_sign : Int,

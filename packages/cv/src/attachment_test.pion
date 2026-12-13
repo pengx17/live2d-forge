@@ -1,0 +1,37 @@
+import "codec"
+
+fn region(x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> Mask {
+  let out = Mask::new(160,200)
+  for y in y0..y1 { for x in x0..x1 { out.set(x,y,true) } }
+  out
+}
+
+test "small ear attachment, high collar, rear prop and belt contacts are distinct" {
+  let face = region(50,10,110,90)
+  let ears = region(108,55,119,71)
+  let shoulder = region(28,92,135,151)
+  let belt = region(40,150,120,173)
+  let host = fn(m : Mask) -> String { accessory_host(m,face,ears,shoulder,belt) }
+  debug_assert(host(region(113,66,118,91)) == "ear","ear root")
+  debug_assert(host(region(83,81,107,104)) == "torso","collar")
+  debug_assert(host(region(125,58,154,133)) == "behind","rear shoulder")
+  debug_assert(host(region(55,149,67,169)) == "waist","belt")
+  debug_assert(host(region(42,59,47,76)) != "ear","no root on this side")
+}
+
+test "jaw matte and eye ink cannot become the closed lip" {
+  let skin = codec::Image::new(120,140)
+  let matte = codec::Image::new(120,140)
+  for y in 10..130 {
+    for x in 10..110 {
+      skin.set_rgba(x,y,235,190,170,255)
+      if y > 78 { matte.set_rgba(x,y,235,190,170,255) }
+      if y == 62 || y == 128 || (x >= 50 && x < 70 && y == 105) {
+        matte.set_rgba(x,y,60,34,31,255)
+      }
+    }
+  }
+  let lips = lip_mask(matte,skin,None)
+  debug_assert(lips.get(60,105) && !lips.get(60,128) && !lips.get(60,62),"lip location")
+  debug_assert(lips.count() < 100,"reject lower face")
+}

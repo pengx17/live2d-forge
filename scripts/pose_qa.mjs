@@ -17,9 +17,47 @@ export function checkIrisShift(direction, offset, size) {
   }
 }
 
+export function checkFaceGeometry(curves, rest, envelope, yawMax) {
+  const errors = [];
+  const f = curves?.face;
+  const width = 2 * Math.max(...(f?.R ?? []));
+  const measure = (curve, line, min, max) => {
+    const ys = curve?.[line];
+    const span = curve?.xb - curve?.xa;
+    if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(span) ||
+        span < width * min || span > width * max ||
+        !Array.isArray(ys) || !ys.length || !ys.every(Number.isFinite)) {
+      errors.push(`Invalid mouth curve ${line} (width ${span}, face ${width})`);
+      return null;
+    }
+    return [(curve.xa + curve.xb) / 2, ys[Math.floor(ys.length / 2)]];
+  };
+  const closed = measure(curves?.mouth, 'Y', .045, .50);
+  const open = measure(curves?.mouthOpen, 'C0', .035, .52);
+  if (closed && open && (Math.abs(closed[0] - open[0]) > width * .075 ||
+                        Math.abs(closed[1] - open[1]) > width * .09)) {
+    errors.push('Open and closed mouth centers disagree');
+  }
+  if (rest?.chinAlignOk !== true) errors.push('Rest chin alignment failed');
+  const left = -envelope?.left, right = envelope?.right;
+  if (![left, right, yawMax].every(Number.isFinite) || yawMax <= 0 ||
+      Math.min(left, right) <= Math.max(3, .2 * yawMax + .05)) {
+    errors.push(`Unusable safe yaw range (${-left}, ${right})`);
+  }
+  return errors;
+}
+
 export async function checkArmOwnership(model, decode) {
   const errors = [];
-  for (const arm of model.limbs?.arms ?? []) {
+  const arms = model.limbs?.arms ?? [];
+  const distal = model.layers.filter(l => !l.hidden && /^forearm_hand_viewer_(left|right)$/.test(l.name));
+  for (const l of distal) {
+    const side = l.name.endsWith('_left') ? -1 : 1;
+    if (l.limbSide !== side || arms.filter(a => a.side === side).length !== 1) {
+      errors.push(`Missing or misassigned arm chain for ${l.name}`);
+    }
+  }
+  for (const arm of arms) {
     const {side, sh, el, tip} = arm;
     const onSide = prefix => model.layers.filter(l => l.limbSide === side &&
       !l.hidden && (l.opacity ?? 1) > 0 && l.name?.startsWith(prefix));
