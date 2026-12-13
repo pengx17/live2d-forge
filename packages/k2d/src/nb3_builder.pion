@@ -161,6 +161,11 @@ fn nb3_category(grp : String, nm : String) -> String {
   if gl.contains("neck_chest") || nl.contains("neck_chest") {
     return "neck_chest"
   }
+  if gl.starts_with("leg_pair") || nl == "leg_near" || nl == "leg_far" ||
+  nl == "leg_left" || nl == "leg_right" || nl == "leg_support" || nl == "leg_lifted" ||
+  nl == "leg_viewer_left" || nl == "leg_viewer_right" {
+    return "leg"
+  }
   if gl.contains("lower_garment") || nl.starts_with("skirt_") || nl.starts_with("lower_garment") {
     return "lower_garment"
   }
@@ -3140,6 +3145,7 @@ pub fn build_k2d_nb3_inner(
     if v < h - 60 { v } else { h - 60 }
   }
   let mut has_lower_limb = false
+  let mut has_leg = false
   let mut emitted_chest_acc = false
   let arm_r_full_dil = cv::dilate_ellipse(arm_union_r, 9, 9)
   let arm_l_full_dil = cv::dilate_ellipse(arm_union_l, 9, 9)
@@ -3219,6 +3225,10 @@ pub fn build_k2d_nb3_inner(
               }
             }
             emitted_chest_acc = true
+          }
+        } else if cat == "leg" {
+          if emit_layer(world, st, nm, "下装/脚", im, 1.0, false, 0, false).is_some() {
+            has_leg = true
           }
         } else if cat == "lower_garment" {
           if !has_lower_limb {
@@ -3730,7 +3740,7 @@ pub fn build_k2d_nb3_inner(
       ("arms", json::Json::arr(limbs_arms)),
       ("legs", json::Json::obj([
         ("waistY", json::Json::int(waist_y.to_int64())),
-        ("hasLower", json::Json::bool(has_lower_limb)),
+        ("hasLower", json::Json::bool(has_lower_limb || has_leg)),
       ])),
     ])),
     ("voices", json::Json::arr(voices)),

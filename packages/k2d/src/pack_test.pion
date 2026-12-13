@@ -96,6 +96,16 @@ test "isolated trim cannot take a donor from a separate cloth island" {
   for i in 0..cloth.data.length() { debug_assert(cloth.data[i] == original.data[i], "invented backing") }
 }
 
+test "leg layers never contribute to topwear or the garment waist" {
+  for name in ["leg_near", "leg_far", "leg_left", "leg_right", "leg_support", "leg_lifted", "LEG_VIEWER_LEFT"] {
+    debug_assert(nb3_category("lower_garment", name) == "leg", name)
+  }
+  debug_assert(nb3_category("leg_pair", "front") == "leg", "group")
+  debug_assert(nb3_category("lower_garment", "skirt_front") == "lower_garment", "skirt")
+  debug_assert(nb3_category("accessories", "leg_charm") == "accessories", "ornament")
+  debug_assert(nb3_category("topwear", "leg_trim") == "topwear", "trim")
+}
+
 test "split distinct support and raised lower branches but leave a continuous skirt intact" {
   let im = codec::Image::new(180, 300)
   for y in 10..285 {

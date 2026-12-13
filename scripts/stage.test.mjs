@@ -10,7 +10,7 @@ import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, inwardTra
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
-import { createLimbPhysics, legTransform } from '../stage/k2d/limb_physics_k2d.js';
+import { createLimbPhysics, isLegLayer, legTransform } from '../stage/k2d/limb_physics_k2d.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
@@ -165,6 +165,20 @@ test('rigid items keep their grip and span during a turn', () => {
     move(315, -350, q);
     assert.ok(Math.abs(Math.hypot(p[0] - q[0], p[1] - q[1]) - 500) < 1e-8);
   }
+});
+
+test('leg panels bypass sleeve and trailing cloth physics even in old bundles', () => {
+  const h = rig();
+  const layers = ['leg_far', 'leg_near', 'coat'].map(name => ({
+    name, path: '上半身', x: h.HX, y: 120, w: 3 * h.R0, h: 600, bustTarget: name === 'leg_near',
+  }));
+  const limbs = createLimbPhysics({}, layers, {}, h, { body: 1 });
+  assert.deepEqual(Object.keys(limbs.topwearSeamMeta), ['coat']);
+  assert.equal(limbs.wideSleeveByLayer.leg_far, undefined);
+  assert.ok(isLegLayer({ name: 'front', path: '下装/脚' }));
+  assert.ok(isLegLayer({ name: 'leg_viewer_left', path: '下装', dressHem: true }));
+  assert.ok(!isLegLayer({ name: 'leg_charm', path: '上半身' }));
+  assert.ok(!isLegLayer({ name: 'skirt_front', path: '下装', dressHem: true }));
 });
 
 test('the planted shoe stays put while the other swings from its joint', () => {
