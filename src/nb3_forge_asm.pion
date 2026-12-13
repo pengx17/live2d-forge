@@ -2092,6 +2092,20 @@ fn nb3_assemble_pipeline(
     None => ()
   }
   nb3_limit_exterior(orig,composite,painted)
+  // Finish anchoring and exterior coverage first so the recovered lock cannot
+  // change the color or alpha of the clothing that moves underneath it.
+  match seg_masks.get("front_hair") {
+    Some(front) => {
+      for u in ordered {
+        for l in u.layers {
+          if !l.visible || l.name != "back_hair_core" { continue }
+          let retained = nb3_front_locks(orig, l.img, front, painted, sems)
+          if retained > 0 { io_println(world, "[safe-gate] foreground lock paint: " + retained.to_string()) }
+        }
+      }
+    }
+    None => ()
+  }
   for i in 0..painted.length() { anchored.push(painted[i]) }
   match check_attached_details(attachments, anchored, orig) { Ok(_) => (); Err(e) => return Err(e) }
   let final_comp = nb3_over_all(anchored)

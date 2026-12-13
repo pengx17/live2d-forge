@@ -1,0 +1,42 @@
+import "codec"
+import "cv"
+
+fn lock_fixture(second : Bool, cloth : Int, hand : Bool, hair : Int) -> Int {
+  let rect = fn(name : String, x0 : Int, x1 : Int, color : Int) -> Nb3LayerItem {
+    let img = codec::Image::new(10, 8)
+    for y in 2..6 { for x in x0..x1 { img.set_rgba(x, y, color, color, color, 255) } }
+    Nb3LayerItem::{ name: name, img: img, visible: true, allow_anchor: true }
+  }
+  let orig = rect("source", 1, 7, 216).img
+  let art = rect("back_hair_core", 2, 6, hair).img
+  let front = cv::Mask::from_alpha_gt(orig, 0)
+  let sleeve = rect("sleeve", 2, 6, cloth)
+  let left = rect("side_hair_left", 1, 2, 210)
+  let right = rect("side_hair_right", if second { 6 } else { 8 }, 9, 212)
+  let palm = rect("hand", 2, if hand { 6 } else { 2 }, 100)
+  let n = nb3_front_locks(orig, art, front, [sleeve, palm, left, right],
+    ["sleeves_outer", "arms_hands", "front_hair", "front_hair"])
+  for y in 2..6 {
+    for x in 2..6 {
+      debug_assert(sleeve.img.get_r(x, y) == cloth && sleeve.img.get_a(x, y) == 255, "changed fabric")
+      debug_assert(art.get_r(x, y) == hair && art.get_a(x, y) == 255, "changed rear support")
+      debug_assert(right.img.get_a(x, y) == 0 && left.img.get_a(x, y) == (if n == 0 { 0 } else { 255 }), "wrong owner")
+      if n > 0 { debug_assert(left.img.get_r(x, y) == hair, "lost registered paint") }
+    }
+  }
+  n
+}
+
+test "a single side lock continues over conflicting cloth without cutting the support" {
+  debug_assert(lock_fixture(false, 20, false, 210) == 16, "missing lock")
+}
+
+test "ambiguous contacts leave both locks intact" {
+  debug_assert(lock_fixture(true, 20, false, 210) == 0, "ambiguous lock")
+}
+
+test "a front label alone cannot overpaint matching clothes or hands" {
+  debug_assert(lock_fixture(false, 216, false, 210) == 0, "matching cloth")
+  debug_assert(lock_fixture(false, 20, true, 210) == 0, "occluding hand")
+  debug_assert(lock_fixture(false, 20, false, 100) == 0, "unregistered hair")
+}
