@@ -270,7 +270,7 @@ fn segment_arm(upper : cv::Mask, forearm : cv::Mask, side : Int,
     let wx = el_x + 0.72*(tip_x-el_x)
     let wy = el_y + 0.72*(tip_y-el_y)
     if supported < 0.5 || arm_support(forearm,tip_x,tip_y,radius) >= 0.05 ||
-      arm_support(forearm,wx,wy,radius) >= 0.05 { return None }
+    arm_support(forearm,wx,wy,radius) >= 0.05 { return None }
   }
   let root : Array[(Double,Double)] = []
   let weights : Array[Double] = []
