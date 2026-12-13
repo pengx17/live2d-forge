@@ -15,6 +15,8 @@ import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
 import { accessorySurface, hasPackedMetal, resolveMedium } from '../stage/k2d/webgpu_renderer.js';
+import { GBUF_WGSL as gbuf } from '../stage/k2d/wgsl_gbuffer.js';
+import { RELIGHT_POST_WGSL as relight } from '../stage/k2d/wgsl_relight.js';
 import { resolveHairShader, studioMaterials, STYLES, stageLook, resolveStyle, usesWindowLight } from '../stage/modules/relight_studio.js';
 
 test('rear hair follows the upper face silhouette at any model scale', () => {
@@ -564,7 +566,6 @@ test('switching artwork keeps the clean comparison setting', () => {
   }
 });
 
-const shader = readFileSync(new URL('../stage/k2d/webgpu_renderer.js', import.meta.url), 'utf8');
 test('depth-only exports do not turn light cloth into metal', () => {
   const depth = new Uint8ClampedArray(256 * 4);
   for (let i = 0; i < 256; i++) depth.set([i, i, i, 255], 4 * i);
@@ -579,26 +580,26 @@ test('depth-only exports do not turn light cloth into metal', () => {
 });
 
 test('generic optics uses one material response per light and keeps studio overlays separate', () => {
-  assert.match(shader, /let singlePass = mode == OPTICS && fxOn && r\.studioCfg\.x < 0\.5/);
-  assert.match(shader, /let legacyAcc = select\(jewelry, 0\.0, studio \|\| singlePass\)/);
-  const overlay = shader.slice(shader.indexOf('let lampMix ='), shader.indexOf('let depthFog ='));
+  assert.match(relight, /let singlePass = mode == OPTICS && fxOn && r\.studioCfg\.x < 0\.5/);
+  assert.match(relight, /let legacyAcc = select\(jewelry, 0\.0, studio \|\| singlePass\)/);
+  const overlay = relight.slice(relight.indexOf('let lampMix ='), relight.indexOf('let depthFog ='));
   for (const mask of ['hairMask', 'clothBase', 'jewelry'])
     assert.ok(overlay.includes('if (!singlePass && ' + mask + ' >'));
   for (const light of ['L_key', 'Ll_save']) {
-    assert.ok(shader.includes('paintedJewel(N, V_live, ' + light + ', baseLin'));
-    assert.ok(shader.includes('fabricLight(N_use, ' + light + ', V_base, baseLin'));
-    assert.ok(shader.includes('strandLight(T_surf, N_use, V_live, ' + light));
-    assert.ok(shader.includes('conductorLight(N, V_live, ' + light));
+    assert.ok(relight.includes('paintedJewel(N, V_live, ' + light + ', baseLin'));
+    assert.ok(relight.includes('fabricLight(N_use, ' + light + ', V_base, baseLin'));
+    assert.ok(relight.includes('strandLight(T_surf, N_use, V_live, ' + light));
+    assert.ok(relight.includes('conductorLight(N, V_live, ' + light));
   }
-  assert.match(shader, /let dielectric = jewelry \* \(1\.0 - metalPart\)/);
-  assert.match(shader, /let wGold = .*studio \|\| singlePass/);
-  assert.match(shader, /base \* light \* echo/);
-  assert.match(shader, /let hairSecCol = baseLin \*/);
-  assert.doesNotMatch(shader, /max\(baseLin, vec3f\(0\.04, 0\.025, 0\.065\)/);
+  assert.match(relight, /let dielectric = jewelry \* \(1\.0 - metalPart\)/);
+  assert.match(relight, /let wGold = .*studio \|\| singlePass/);
+  assert.match(relight, /base \* light \* echo/);
+  assert.match(relight, /let hairSecCol = baseLin \*/);
+  assert.doesNotMatch(relight, /max\(baseLin, vec3f\(0\.04, 0\.025, 0\.065\)/);
 });
 
 test('satin loses direction on flat normals while keeping the GGX footprint for both lights', () => {
-  const block = shader.slice(shader.indexOf('if (silkCloth > 0.05)'), shader.indexOf('let lampMix'));
+  const block = relight.slice(relight.indexOf('if (silkCloth > 0.05)'), relight.indexOf('let lampMix'));
   assert.match(block, /let slope = dot\(N_use.xy, N_use.xy\)/);
   assert.match(block, /inverseSqrt\(max\(slope, 1e-12\)\)/);
   assert.match(block, /let weight = smoothstep\(0.0, warp \* warp, slope\)/);
@@ -637,28 +638,28 @@ test('acrylic strokes bake once per sprite revision and retain the height textur
 });
 
 test('print marks stay in the layer pass and reuse the material attachment', () => {
-  const start = shader.indexOf('fn media(');
-  const end = shader.indexOf('@fragment', start);
+  const start = gbuf.indexOf('fn media(');
+  const end = gbuf.indexOf('@fragment', start);
   assert.ok(start >= 0 && end > start);
-  const marks = shader.slice(start, end);
+  const marks = gbuf.slice(start, end);
   assert.match(marks, /let p = coord \*/);
   assert.doesNotMatch(marks, /in\.scr|tSec|r\.flags|uSceneColor/);
-  assert.match(shader, /media\(in\.uv, cuv,/);
-  assert.match(shader, /out\.mat = vec4f\(clamp\(dye/);
-  assert.match(shader, /paint = gm\.rgb \//);
+  assert.match(gbuf, /media\(in\.uv, cuv,/);
+  assert.match(gbuf, /out\.mat = vec4f\(clamp\(dye/);
+  assert.match(relight, /paint = gm\.rgb \//);
 });
 
 test('G-buffer interpolates premultiplied coverage instead of material IDs', () => {
-  assert.match(shader, /isSkinOut\s*=\s*select\(0\.0, 1\.0, matType > 1\.5\)/);
-  assert.match(shader, /out\.depth\s*=\s*vec4f\(dVal \* a, ms \* a, isSkinOut \* a, a\)/);
-  assert.match(shader, /matEnc\s*=\s*clamp\(gd\.b \/ gd\.a, 0\.0, 1\.0\)/);
+  assert.match(gbuf, /isSkinOut\s*=\s*select\(0\.0, 1\.0, matType > 1\.5\)/);
+  assert.match(gbuf, /out\.depth\s*=\s*vec4f\(dVal \* a, ms \* a, isSkinOut \* a, a\)/);
+  assert.match(relight, /matEnc\s*=\s*clamp\(gd\.b \/ gd\.a, 0\.0, 1\.0\)/);
 });
 
 test('cheek normals return toward the sphere under jewelry occlusion', () => {
-  assert.match(shader, /occMask\s*=\s*clamp\(max\(matOcc, nDev\)/);
-  const weights = shader.match(/mix\(n, nSphere, mix\(([\d.]+), ([\d.]+), occMask\)\)/);
+  assert.match(gbuf, /occMask\s*=\s*clamp\(max\(matOcc, nDev\)/);
+  const weights = gbuf.match(/mix\(n, nSphere, mix\(([\d.]+), ([\d.]+), occMask\)\)/);
   assert.ok(weights && +weights[1] < 0.5 && +weights[2] > 0.9 && +weights[2] <= 1);
-  assert.match(shader, /mix\(aoOut, 1\.0, occMask/);
+  assert.match(gbuf, /mix\(aoOut, 1\.0, occMask/);
 });
 
 test('only recognized accessory surfaces change the draw uniform', () => {
@@ -822,8 +823,7 @@ test('externalDirector suppresses duplicate look-away saccades and hair G-buffer
     assert.notEqual(out.activeBeat, 'glance_return');
     assert.ok(Math.abs(out.gazeY) < 1e-6, `unexpected externalDirector gazeY=${out.gazeY}`);
   }
-  const wgsl = readFileSync(new URL('../stage/k2d/webgpu_renderer.js', import.meta.url), 'utf8');
-  assert.match(wgsl, /let hairOcc = clamp\(max\(smoothstep\(/);
+  assert.match(gbuf, /let hairOcc = clamp\(max\(smoothstep\(/);
 });
 
 function pinnedRig(query = '', paired = true) {
@@ -1172,10 +1172,9 @@ test('all five idle expressions reuse the original beat timing and motion', () =
 });
 
 test('dark satin cloth scales specular tint and gain by albedo instead of injecting chrome white', () => {
-  const wgsl = readFileSync(new URL('../stage/k2d/webgpu_renderer.js', import.meta.url), 'utf8');
-  assert.match(wgsl, /let baseLuma = dot\(base, vec3f\(0\.299, 0\.587, 0\.114\)\);/);
-  assert.match(wgsl, /let silkGain = select\(1\.0, 0\.38, fabric\) \* mix\(0\.16, 1\.0, darkCloth\);/);
-  assert.doesNotMatch(wgsl, /mix\(base, vec3f\(1\.0\), 0\.26\)/);
+  assert.match(relight, /let baseLuma = dot\(base, vec3f\(0\.299, 0\.587, 0\.114\)\);/);
+  assert.match(relight, /let silkGain = select\(1\.0, 0\.38, fabric\) \* mix\(0\.16, 1\.0, darkCloth\);/);
+  assert.doesNotMatch(relight, /mix\(base, vec3f\(1\.0\), 0\.26\)/);
 });
 
 test('compact opaque omissions block below the area threshold without promoting shadows, thin lines or soft edges', () => {

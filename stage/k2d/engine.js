@@ -1,5 +1,5 @@
 import { ornamentVolume, mountOrnament } from './ornament_volume.js';
-import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.12';
+import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.13';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.6';
 import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.3';
