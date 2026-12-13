@@ -49,6 +49,49 @@ fn imprint_edges(
   (samples, hits, offset)
 }
 
+fn backing_light(base : codec::Image, p : Int) -> Int {
+  let k = p * 4
+  base.data[k].to_int() + base.data[k + 1].to_int() + base.data[k + 2].to_int()
+}
+
+// A thin highlight can miss the half-alpha contour entirely. Look for a
+// narrow peak at the last painted pixel and its two outer neighbors.
+// Compare with the same test three pixels in either direction.
+fn bright_imprint(base : codec::Image, alpha : FixedArray[Byte]) -> (Int, Int, Int) {
+  let w = base.width
+  let mut samples = 0
+  let mut peaks = 0
+  let mut shifted = 0
+  let steps = [-w, -1, 1, w]
+  for y in 6..(base.height - 6) {
+    for x in 6..(w - 6) {
+      let p = y * w + x
+      if alpha[p].to_int() < 8 { continue }
+      for step in steps {
+        if alpha[p + step].to_int() >= 8 { continue }
+        let mut solid = true
+        for i in -4..7 {
+          if base.data[(p + i * step) * 4 + 3].to_int() < 240 { solid = false; break }
+        }
+        if !solid { continue }
+        samples = samples + 1
+        for offset in [-3, 0, 3] {
+          let q = p + offset * step
+          let outside = backing_light(base, q - step).max(backing_light(base, q + 3 * step))
+          let peak = backing_light(base, q).max(backing_light(base, q + step)).max(backing_light(base, q + 2 * step))
+          if peak < outside + 3 * 10 { continue }
+          if offset == 0 { peaks = peaks + 1 } else { shifted = shifted + 1 }
+        }
+      }
+    }
+  }
+  (samples, peaks, shifted)
+}
+
+fn imprint_blocked(samples : Int, hits : Int, shifted : Int) -> Bool {
+  hits >= 16 && hits * 10 >= samples && hits * 4 > shifted * 3
+}
+
 fn check_motion_imprint(layers : Map[String, codec::Image], order : Array[String]) -> json::Json {
   let results : Array[(String, json::Json)] = []
   let mut ok = true
@@ -62,7 +105,7 @@ fn check_motion_imprint(layers : Map[String, codec::Image], order : Array[String
       if key == name { above = true; continue }
       if !above { continue }
       let match_part = if group == "hair" {
-        qa_is_front_hair_name(key) || qa_is_headwear_name(key)
+        qa_is_front_hair_name(key) || key.starts_with("mid_hair") || qa_is_headwear_name(key)
       } else if group == "eye" {
         key.contains("lash") || key.starts_with("brow")
       } else {
@@ -80,12 +123,16 @@ fn check_motion_imprint(layers : Map[String, codec::Image], order : Array[String
     let (samples, hits, offset) = imprint_edges(base, alpha)
     // Compare against both one-pixel shifts. A textured backing can
     // contain many strong edges without favoring the moving contour.
-    let blocked = hits >= 16 && hits * 10 >= samples && hits * 4 > offset * 3
+    let (rims, peaks, shifted) = if group == "trim" { (0, 0, 0) } else { bright_imprint(base, alpha) }
+    let blocked = imprint_blocked(samples, hits, offset) || imprint_blocked(rims, peaks, shifted)
     if blocked { ok = false }
     results.push((group, json::Json::obj([
       ("samples", json::Json::int(samples.to_int64())),
       ("aligned", json::Json::int(hits.to_int64())),
       ("shifted_sum", json::Json::int(offset.to_int64())),
+      ("rim_samples", json::Json::int(rims.to_int64())),
+      ("bright_peaks", json::Json::int(peaks.to_int64())),
+      ("bright_shifted_sum", json::Json::int(shifted.to_int64())),
       ("ok", json::Json::bool(!blocked)),
     ])))
   }

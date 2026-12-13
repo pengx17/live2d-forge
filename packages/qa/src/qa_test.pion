@@ -207,3 +207,22 @@ test "crossed hands keep their own elbows, swapped and missing forearms fail" {
   parts.set(keys[3], left)
   debug_assert(!limb_pair_separation(parts, keys).get_bool("ok").unwrap_or(true), "detached elbows")
 }
+
+test "thin bright imprints follow the low-alpha contour, unlike a broad highlight or a displaced line" {
+  let layers : Map[String, codec::Image] = Map::new()
+  let skin = codec::Image::new(96, 80)
+  let part = codec::Image::new(96, 80)
+  let order = ["face_complete", "mid_hair"]
+  layers.set(order[0], skin)
+  layers.set(order[1], part)
+  qa_fill(part, 24, 12, 50, 68, 80, 90, 110, 255)
+  qa_fill(part, 50, 12, 53, 68, 80, 90, 110, 24)
+  for start in [53, 56] {
+    qa_fill(skin, 0, 0, 96, 80, 222, 209, 205, 255)
+    qa_fill(skin, start, 12, start + 2, 68, 239, 226, 222, 255)
+    let ok = check_motion_imprint(layers, order).get_bool("ok").unwrap_or(false)
+    debug_assert(ok == (start == 56), "bright rim localization")
+  }
+  qa_fill(skin, 40, 0, 70, 80, 239, 226, 222, 255)
+  debug_assert(check_motion_imprint(layers, order).get_bool("ok").unwrap_or(false), "broad highlight")
+}

@@ -877,10 +877,10 @@ fn nb3_apply_safe_semantic_gate(
 // Only its visible paint above this surface can cast a contact shadow.
 fn nb3_motion_band(
   layers : Array[Nb3LayerItem], sems : Array[String], base : Int,
-) -> (FixedArray[Int], FixedArray[Float]) {
+) -> (FixedArray[Int], FixedArray[Float], cv::Mask) {
   let item = layers[base]
   if !item.visible || (item.name != "face_complete" && item.name != "topwear_base") {
-    return (FixedArray::make(0, -1), FixedArray::make(0, 0.0f))
+    return (FixedArray::make(0, -1), FixedArray::make(0, 0.0f), cv::Mask::new(0, 0))
   }
   let w = item.img.width
   let h = item.img.height
@@ -888,7 +888,8 @@ fn nb3_motion_band(
   let mask = cv::Mask::new(w, h)
   for j in (base + 1)..layers.length() {
     if !layers[j].visible { continue }
-    if sems[j] != "front_hair" && sems[j] != "headwear" && sems[j] != "accessories" &&
+    if sems[j] != "front_hair" && sems[j] != "mid_hair" && sems[j] != "side_hair" &&
+    sems[j] != "headwear" && sems[j] != "accessories" &&
     layers[j].name != "topwear_front_detail" { continue }
     let paint = layers[j].img
     for p in 0..w*h {
@@ -910,38 +911,54 @@ fn nb3_motion_band(
       fringe[p] = (1.0 - t * t * (3.0 - 2.0 * t)).to_float()
     }
   }
-  // Keep eye corrections local. Fringes at a hair crossing belong to the hair.
-  if item.name == "face_complete" {
-    for j in (base + 1)..layers.length() {
-      let l = layers[j]
-      if !l.visible || (!l.name.contains("lash") && !l.name.starts_with("brow")) { continue }
-      let eye = cv::Mask::from_alpha_gt(l.img, 7)
-      let rim = cv::dilate_ellipse(eye, 5, 5)
-      for p in 0..w*h {
-        if part[p] >= 0 || rim.data[p].to_int() == 0 { continue }
+  let (x0, y0, x1, y1) = match item.img.bbox_alpha(7) {
+    Some(box) => box
+    None => return (part, fringe, mask)
+  }
+  // Any visible part above a backing can move, including late contacts.
+  // Extend facial features only to the local rim. Direct paint wins over
+  // a neighboring part's shadow, including the faintest retained alpha.
+  for j in (base + 1)..layers.length() {
+    let l = layers[j]
+    if !l.visible { continue }
+    let paint = cv::Mask::from_alpha_gt(l.img, 7)
+    let rim = if item.name == "face_complete" { cv::dilate_ellipse(paint, 5, 5) } else { paint }
+    for y in y0..y1 {
+      for x in x0..x1 {
+        let p = y * w + x
+        if rim.data[p].to_int() == 0 || item.img.data[p * 4 + 3].to_int() < 8 { continue }
+        if paint.data[p].to_int() != 0 { mask.data[p] = b'\xff' }
+        else if part[p] >= 0 { continue }
         part[p] = j
-        fringe[p] = 0.5f
+        fringe[p] = 1.0f
       }
     }
   }
-  (part, fringe)
+  (part, fringe, mask)
 }
 
-// Split a contact shadow out of opaque backing. Solve source-over for
-// the least opacity that keeps the moving shadow's RGB in gamut.
-fn nb3_transfer_shadow(
-  orig : codec::Image, base : codec::Image, front : codec::Image, k : Int, fade : Float,
+// A resolved rim must skip the backing correction, even if no paint
+// was added. For contact shadows solve source-over at minimum opacity.
+fn nb3_resolve_fringe(
+  orig : codec::Image, base : codec::Image, front : codec::Image, k : Int, fade : Float, skin : Bool, near : Bool,
 ) -> Bool {
-  if base.data[k + 3].to_int() != 255 || orig.data[k + 3].to_int() < 245 { return false }
   let mut sum = 0
+  let mut lighter = false
+  let mut darker = false
   for c in 0..3 {
     let b = base.data[k + c].to_int()
     let diff = b - orig.data[k + c].to_int()
-    // Leave highlights, saturated ink and actual color changes to visible restoration.
-    if diff < 0 || diff * 4 > b * 3 { return false }
+    if diff < 0 { lighter = true }
+    if diff > 0 { darker = true }
+    if diff * 4 > b * 3 { return false }
     sum = sum + diff
   }
-  let weight = fade.to_double() * nb3_clamp_d((sum - 18).to_double() / 48.0, 0.0, 1.0)
+  // A broad highlight on exposed skin or cloth is still source paint.
+  // Only suppress the narrow fringe next to a moving contour.
+  if lighter { return near && (!darker || (skin && sum >= 0)) }
+  if base.data[k + 3].to_int() != 255 || orig.data[k + 3].to_int() < 245 { return false }
+  let strength = if skin && near { 1.0 } else { nb3_clamp_d((sum - 18).to_double() / 48.0, 0.0, 1.0) }
+  let weight = fade.to_double() * strength
   let mut alpha = 0
   for c in 0..3 {
     let target = orig.data[k + c].to_int()
@@ -949,7 +966,7 @@ fn nb3_transfer_shadow(
     let b = target + d
     if d > 0 { alpha = alpha.max((d * 255 + b - 1) / b) }
   }
-  if alpha < 8 { return false }
+  if alpha < 8 { return skin && near }
   for c in 0..3 {
     let target = orig.data[k + c].to_int()
     let d = ((base.data[k + c].to_int() - target).to_double() * weight).round().to_int()
@@ -1026,7 +1043,7 @@ fn nb3_optical_anchor_stack(
     } else {
       above_a[k]
     }
-    let (edge, _) = nb3_motion_band(flat_layers, flat_sems, k)
+    let (edge, _, _) = nb3_motion_band(flat_layers, flat_sems, k)
     let is_face_skin = it.name.contains("face_complete")
     let is_acc_or_hw = it.name.contains("accessory") || it.name.contains("headwear")
     let is_eye_part = is_iris || it.name.contains("sclera") || it.name.contains("highlights") || it.name.contains("lash")
@@ -1585,11 +1602,16 @@ fn nb3_restore_visible_pixels(
   }
   if covered.count() == 0 { return None }
   let fade = FixedArray::make(n, 0.0f)
+  let contact = cv::Mask::new(w, h)
   let motion = FixedArray::make(n, -1)
   for j in 0..layers.length() {
-    let (part, weight) = nb3_motion_band(layers, sems, j)
+    let (part, weight, paint) = nb3_motion_band(layers, sems, j)
+    if part.length() == 0 { continue }
+    // Freeze the rim before shadow transfer adds pixels to the moving parts.
+    let rim = cv::dilate_ellipse(paint, 9, 9)
     for p in 0..part.length() {
       if part[p] >= 0 && (owner[p] == j || (owner[p] < 0 && layers[j].img.data[p * 4 + 3].to_int() >= 8)) {
+        contact.data[p] = rim.data[p]
         motion[p] = part[p]
         fade[p] = weight[p]
       }
@@ -1639,7 +1661,10 @@ fn nb3_restore_visible_pixels(
         continue
       }
       if top_any[p] > owner[p] { continue }
-      if owner[p] >= 0 && nb3_transfer_shadow(orig, layers[owner[p]].img, fg, k, fade[p]) { continue }
+      if owner[p] >= 0 {
+        let base = layers[owner[p]]
+        if nb3_resolve_fringe(orig, base.img, fg, k, fade[p], base.name == "face_complete", contact.data[p].to_int() != 0) { continue }
+      }
     }
     let apparel = lower.data[p] != b'\x00' || collar.data[p] != b'\x00' || trim.data[p] != b'\x00'
     if (apparel || rear.data[p] != b'\x00') && a >= 240 {

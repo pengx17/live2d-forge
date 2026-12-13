@@ -836,3 +836,29 @@ test "split warns on duplicate shoulders before assembly and skips the single ha
   debug_assert(warning.unwrap_or("").contains("upper_arm"), "missing duplicate warning")
   debug_assert(nb3_arm_split_warning([specs[0], specs[1]], load) == None, "single hand")
 }
+
+test "moving highlights stay off backing layers, including late contacts and unknown soft edges" {
+  for name in ["mid_hair", "side_hair", "contact_forearm_hand_viewer_left", "mouth_closed", "iris_base_R", "sclera_L", "unclassified"] {
+    let cloth = name == "unclassified"
+    let backing = if cloth { "topwear_base" } else { "face_complete" }
+    let base = codec::Image::new(48, 32)
+    let front = codec::Image::new(48, 32)
+    for y in 0..32 {
+      for x in 0..48 { base.set_rgba(x, y, 190, 180, 170, 255) }
+      front.set_rgba(20, y, 190, 180, 170, 8)
+    }
+    let orig = base.clone()
+    orig.set_rgba(20, 14, 248, 244, 240, 255)
+    orig.set_rgba(22, 14, 248, 244, 240, 255)
+    orig.set_rgba(35, 14, 248, 244, 240, 255)
+    let layers = [
+      Nb3LayerItem::{ name: backing, img: base, visible: true, allow_anchor: true },
+      Nb3LayerItem::{ name: name, img: front, visible: true, allow_anchor: false },
+    ]
+    let sems = [if cloth { "topwear" } else { "face" }, name]
+    let _ = nb3_restore_visible_pixels(orig, base.clone(), layers, sems, Map::new())
+    debug_assert(base.get_r(20, 14) == 190 && front.get_r(20, 14) == 255, "soft edge ownership")
+    if !cloth { debug_assert(base.get_r(22, 14) == 190 && front.get_a(22, 14) == 0, "baked or invented highlight") }
+    debug_assert(base.get_r(35, 14) == 248, "exposed highlight lost")
+  }
+}
