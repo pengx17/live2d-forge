@@ -437,13 +437,17 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
   }
   results.push(("mut8_detached_backhair_sliver", !check_backhair_detached_arm_slivers(world, clone_ctx_cow(ctx, [bh_k]), cid, m8).get_bool("ok").unwrap_or(true)))
 
-  // Mutation 9: smear 180x180 patch inside exposed 上衣
-  let m9 = clone_layers_cow(layers, ["上衣"])
-  match (m9.get("上衣"), m9.get("顔")) {
+  let tw9_k = if layers.contains("上衣") { "上衣" } else { "topwear_base" }
+  let fc9_k = if layers.contains("顔") { "顔" } else { "face_complete" }
+  let m9 = clone_layers_cow(layers, [tw9_k])
+  match (m9.get(tw9_k), m9.get(fc9_k)) {
     (Some(tw9), Some(fc9)) => {
       let tw_vis = cv::Mask::new(tw9.width, tw9.height)
-      let t2_9 = m9.get("上衣2")
-      let (tx0, ty0, tx1, ty1) = match ctx.layer_bboxes.get("上衣") {
+      let t2_9 = match m9.get("上衣2") {
+        Some(im) => Some(im)
+        None => m9.get("topwear_front_detail")
+      }
+      let (tx0, ty0, tx1, ty1) = match ctx.layer_bboxes.get(tw9_k) {
         Some(b) => b
         None => (0, 0, tw9.width, tw9.height)
       }
@@ -478,7 +482,7 @@ pub fn run_mutation_self_test(world : World, root : String) -> Int {
     }
     _ => ()
   }
-  results.push(("mut9_orig_topwear_smear", !check_orig_rest_fidelity(world, clone_ctx_cow(ctx, ["上衣"]), cid, m9, order).get_bool("ok").unwrap_or(true)))
+  results.push(("mut9_orig_topwear_smear", !check_orig_rest_fidelity(world, clone_ctx_cow(ctx, [tw9_k]), cid, m9, order).get_bool("ok").unwrap_or(true)))
 
   // Mutation 10: punch enclosed 80px-radius hole inside opaque back hair across intersecting layers
   let m10 : Map[String, codec::Image] = Map::new()

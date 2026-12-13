@@ -1089,23 +1089,75 @@ pub fn check_backhair_detached_arm_slivers(
 }
 
 fn is_skip_non_rest(nm : String) -> Bool {
+  let nl = qa_ascii_lower(nm)
   nm == "上唇" || nm == "下唇" || nm == "口腔" || nm == "上歯" || nm == "舌" ||
   nm == "口腔底" || nm == "上唇线" || nm == "下唇线" || nm == "頬紅" || nm == "顔影" ||
   nm == "左目閉じ" || nm == "右目閉じ" || nm == "左目閉" || nm == "右目閉" ||
-  nm == "左笑顔目" || nm == "右笑顔目" || (nm.contains("閉") && nm != "閉口")
+  nm == "左笑顔目" || nm == "右笑顔目" || (nm.contains("閉") && nm != "閉口") ||
+  nl.starts_with("mouth_open") || nl.starts_with("closed_eye") ||
+  nl.starts_with("eye_closed") || nl.starts_with("smile_eye") ||
+  nm.starts_with("表情差分") || nm == "顎裏"
 }
 
-pub fn check_orig_rest_fidelity(
-  world : World,
+fn qa_is_face_rest_name(nm : String) -> Bool {
+  let nl = qa_ascii_lower(nm)
+  nm == "顔" || nm == "輪郭ベース" || nm == "左目白" || nm == "右目白" || nm == "左瞳" ||
+  nm == "右瞳" || nm == "左まつ毛" || nm == "右まつ毛" || nm == "閉口" ||
+  nl == "face_complete" || nl.starts_with("eye_") || nl.starts_with("iris") ||
+  nl.starts_with("sclera") || nl.starts_with("lash") || nl.starts_with("brow") ||
+  nl == "nose" || nl == "mouth_closed" || nl == "blush"
+}
+
+fn pixel_exceeds_3x3(
+  comp : codec::Image,
+  orig : codec::Image,
+  w : Int,
+  h : Int,
+  x : Int,
+  y : Int,
+  thr_sq : Int,
+) -> Bool {
+  let sp = (y * w + x) * 4
+  let r1 = comp.data[sp].to_int()
+  let g1 = comp.data[sp + 1].to_int()
+  let b1 = comp.data[sp + 2].to_int()
+  let dr0 = r1 - orig.data[sp].to_int()
+  let dg0 = g1 - orig.data[sp + 1].to_int()
+  let db0 = b1 - orig.data[sp + 2].to_int()
+  if orig.data[sp + 3].to_int() > 180 && dr0 * dr0 + dg0 * dg0 + db0 * db0 <= thr_sq {
+    return false
+  }
+  let y0 = if y > 0 { y - 1 } else { 0 }
+  let y1 = if y + 1 < h { y + 1 } else { h - 1 }
+  let x0 = if x > 0 { x - 1 } else { 0 }
+  let x1 = if x + 1 < w { x + 1 } else { w - 1 }
+  let mut ny = y0
+  while ny <= y1 {
+    let row = ny * w
+    let mut nx = x0
+    while nx <= x1 {
+      let osp = (row + nx) * 4
+      if orig.data[osp + 3].to_int() > 180 {
+        let dr = r1 - orig.data[osp].to_int()
+        let dg = g1 - orig.data[osp + 1].to_int()
+        let db = b1 - orig.data[osp + 2].to_int()
+        if dr * dr + dg * dg + db * db <= thr_sq { return false }
+      }
+      nx = nx + 1
+    }
+    ny = ny + 1
+  }
+  true
+}
+
+pub fn eval_orig_rest_fidelity(
   ctx : VerifyCtx,
   cid : String,
+  orig_1k : codec::Image,
   layers : Map[String, codec::Image],
   order : Array[String],
-) -> json::Json {
-  let orig_1k = match load_orig_image(world, ctx, cid, 1024, 1024) {
-    Some(v) => v
-    None => return json::Json::obj([("cc45", json::Json::int(0L)), ("hole", json::Json::int(0L)), ("ok", json::Json::bool(true))])
-  }
+) -> (json::Json, codec::Image, cv::Mask) {
+  let is_nb3 = layers.contains("face_complete")
   let n = 1024 * 1024
   let comp = codec::Image::new(1024, 1024)
   let top_tw_bh = FixedArray::make(n, b'\x00')
@@ -1116,9 +1168,8 @@ pub fn check_orig_rest_fidelity(
       match layers.get(nm) {
         Some(im) => {
           let sub = to_1k_cached(ctx, nm, im)
-          let is_fc = nm == "顔" || nm == "左目白" || nm == "右目白" || nm == "左瞳" ||
-          nm == "右瞳" || nm == "左まつ毛" || nm == "右まつ毛" || nm == "閉口"
-          let is_tbh = nm == "上衣" || nm == "上衣2" || nm == "後髪" || nm == "後髪左束" || nm == "後髪右束"
+          let is_fc = qa_is_face_rest_name(nm)
+          let is_tbh = is_nb3 || nm == "上衣" || nm == "上衣2" || nm == "後髪" || nm == "後髪左束" || nm == "後髪右束"
           let bounds = match ctx.layer_bboxes.get(nm) {
             Some((x0, y0, x1, y1)) => {
               if im.width == 2048 && im.height == 2048 {
@@ -1167,15 +1218,24 @@ pub fn check_orig_rest_fidelity(
     let ca = comp.data[sp + 3].to_int()
     if ca > 120 { comp_solid.data[p] = b'\x01' }
     if top_tw_bh[p] != b'\x00' && orig_solid.data[p] != b'\x00' && ca > 180 && face_m.data[p] == b'\x00' {
-      let d = rgb_dist(
-        comp.data[sp].to_int(), comp.data[sp + 1].to_int(), comp.data[sp + 2].to_int(),
-        orig_1k.data[sp].to_int(), orig_1k.data[sp + 1].to_int(), orig_1k.data[sp + 2].to_int(),
-      )
-      if d > 45.0 { bad45.data[p] = b'\x01' }
+      if is_nb3 {
+        let px = p % 1024
+        let py = p / 1024
+        if px >= 4 && px < 1020 && py >= 4 && py < 1020 && pixel_exceeds_3x3(comp, orig_1k, 1024, 1024, px, py, 2500) {
+          bad45.data[p] = b'\x01'
+        }
+      } else {
+        let d = rgb_dist(
+          comp.data[sp].to_int(), comp.data[sp + 1].to_int(), comp.data[sp + 2].to_int(),
+          orig_1k.data[sp].to_int(), orig_1k.data[sp + 1].to_int(), orig_1k.data[sp + 2].to_int(),
+        )
+        if d > 45.0 { bad45.data[p] = b'\x01' }
+      }
     }
     p = p + 1
   }
-  let cc45_res = cv::connected_components(bad45)
+  let bad_core = if is_nb3 { cv::morph_open_ellipse(bad45, 3, 3) } else { bad45 }
+  let cc45_res = cv::connected_components(bad_core)
   let mut max_cc45 = 0
   let mut ci = 0
   while ci < cc45_res.comps.length() {
@@ -1198,15 +1258,42 @@ pub fn check_orig_rest_fidelity(
     if cceh.comps[ci].area > max_eh { max_eh = cceh.comps[ci].area }
     ci = ci + 1
   }
-  let ok = max_cc45 <= 1050 && max_eh <= 750
-  if !ok && ctx.audit_dir.length() > 0 {
-    save_crop(world, bad45.or_mask(eh), comp, ctx.audit_dir + "/" + cid + "_orig_fidelity.png")
+  let cc45_limit = if is_nb3 { 140 } else { 1050 }
+  let hole_limit = if is_nb3 { 160 } else { 750 }
+  let ok = max_cc45 <= cc45_limit && max_eh <= hole_limit
+  let bad_union = bad_core.or_mask(eh)
+  let bbox_j = match bad_union.bbox() {
+    Some((x0, y0, x1, y1)) => json::Json::arr([
+      json::Json::int(x0.to_int64()), json::Json::int(y0.to_int64()),
+      json::Json::int(x1.to_int64()), json::Json::int(y1.to_int64()),
+    ])
+    None => json::Json::arr([])
   }
-  json::Json::obj([
+  let res = json::Json::obj([
     ("cc45", json::Json::int(max_cc45.to_int64())),
     ("hole", json::Json::int(max_eh.to_int64())),
+    ("bad_bbox", bbox_j),
     ("ok", json::Json::bool(ok)),
   ])
+  (res, comp, bad_union)
+}
+
+pub fn check_orig_rest_fidelity(
+  world : World,
+  ctx : VerifyCtx,
+  cid : String,
+  layers : Map[String, codec::Image],
+  order : Array[String],
+) -> json::Json {
+  let orig_1k = match load_orig_image(world, ctx, cid, 1024, 1024) {
+    Some(v) => v
+    None => return json::Json::obj([("cc45", json::Json::int(0L)), ("hole", json::Json::int(0L)), ("ok", json::Json::bool(true))])
+  }
+  let (res, comp, bad_union) = eval_orig_rest_fidelity(ctx, cid, orig_1k, layers, order)
+  if !res.get_bool("ok").unwrap_or(true) && ctx.audit_dir.length() > 0 {
+    save_crop(world, bad_union, comp, ctx.audit_dir + "/" + cid + "_orig_fidelity.png")
+  }
+  res
 }
 
 pub fn check_arm_underlay_seam(
@@ -1408,7 +1495,7 @@ pub fn check_garment_hair_sandwich(order : Array[String]) -> json::Json {
   let mut bh_top = -1
   let mut i = 0
   while i < order.length() {
-    if order[i].starts_with("後髪") { bh_top = i }
+    if qa_is_back_hair_name(order[i]) { bh_top = i }
     i = i + 1
   }
   if bh_top < 0 {
@@ -1418,7 +1505,10 @@ pub fn check_garment_hair_sandwich(order : Array[String]) -> json::Json {
   i = 0
   while i < bh_top {
     let nm = order[i]
-    if nm == "上衣" || nm == "上衣_後" || nm == "上衣2" || nm == "下装" || nm == "領飾" {
+    let nl = qa_ascii_lower(nm)
+    if nm == "上衣" || nm == "上衣_後" || nm == "上衣2" || nm == "下装" || nm == "領飾" ||
+    nl == "topwear_base" || nl == "topwear_front_detail" ||
+    nl == "lower_garment_base" || nl == "skirt_front" || nl == "waist_belt" {
       below.push(json::Json::str(nm))
     }
     i = i + 1
@@ -1928,27 +2018,18 @@ pub fn check_hair_dedup_iou(
   ])
 }
 
-pub fn check_face_rest_fidelity(
-  world : World,
-  ctx : VerifyCtx,
-  cid : String,
+pub fn eval_face_rest_fidelity(
+  orig : codec::Image,
+  face_im : codec::Image,
   layers : Map[String, codec::Image],
   order : Array[String],
-) -> json::Json {
-  let (_, face_im) = match qa_find_face_layer(layers) {
-    Some(v) => v
-    None => return json::Json::obj([("face_mae", json::Json::float(0.0)), ("face_ssim", json::Json::float(1.0)), ("ok", json::Json::bool(true))])
-  }
+) -> (json::Json, codec::Image, Option[cv::Mask]) {
   let w = face_im.width
   let h = face_im.height
-  let orig = match load_orig_image(world, ctx, cid, w, h) {
-    Some(v) => v
-    None => return json::Json::obj([("face_mae", json::Json::float(0.0)), ("face_ssim", json::Json::float(1.0)), ("ok", json::Json::bool(true))])
-  }
   let fm = cv::Mask::from_alpha_gt(face_im, 120)
   let (fx0, fy0, fx1, fy1) = match fm.bbox() {
     Some(b) => b
-    None => return json::Json::obj([("face_mae", json::Json::float(0.0)), ("face_ssim", json::Json::float(1.0)), ("ok", json::Json::bool(true))])
+    None => return (json::Json::obj([("face_mae", json::Json::float(0.0)), ("face_ssim", json::Json::float(1.0)), ("ok", json::Json::bool(true))]), codec::Image::new(1, 1), None)
   }
   let pad_x = ((fx1 - fx0).to_double() * 0.16).round().to_int()
   let pad_y = ((fy1 - fy0).to_double() * 0.10).round().to_int()
@@ -1959,7 +2040,7 @@ pub fn check_face_rest_fidelity(
   let rw = x1 - x0
   let rh = y1 - y0
   if rw < 16 || rh < 16 {
-    return json::Json::obj([("face_mae", json::Json::float(0.0)), ("face_ssim", json::Json::float(1.0)), ("ok", json::Json::bool(true))])
+    return (json::Json::obj([("face_mae", json::Json::float(0.0)), ("face_ssim", json::Json::float(1.0)), ("ok", json::Json::bool(true))]), codec::Image::new(1, 1), None)
   }
   let comp = codec::Image::new(w, h)
   for oi in 0..order.length() {
@@ -2034,18 +2115,133 @@ pub fn check_face_rest_fidelity(
   let eye_mae = if eye_mae_cnt > 0 { eye_mae_sum / eye_mae_cnt.to_double() } else { face_mae }
   let eye_ssim = if eye_ssim_blk > 0 { eye_ssim_sum / eye_ssim_blk.to_double() } else { face_ssim }
   let is_nb3 = layers.contains("face_complete")
+  let mut face_cc45 = 0
+  let mut mouth_cc45 = 0
+  let mut audit_mask : Option[cv::Mask] = None
+  if is_nb3 {
+    let rad = if w >= 1536 { 2 } else { 1 }
+    let open_d = rad * 2 + 1
+    let fm_in = cv::erode_rect(fm, open_d + 2, open_d + 2)
+    let fbad = cv::Mask::new(rw, rh)
+    let mbad = cv::Mask::new(rw, rh)
+    let mouth_x0 = fx0 + ((fx1 - fx0).to_double() * 0.22).round().to_int()
+    let mouth_x1 = fx1 - ((fx1 - fx0).to_double() * 0.22).round().to_int()
+    let mouth_y0 = fy0 + ((fy1 - fy0).to_double() * 0.62).round().to_int()
+    let mouth_y1 = fy0 + ((fy1 - fy0).to_double() * 0.92).round().to_int()
+    for gy in y0..y1 {
+      let row = gy * w
+      let lrow = (gy - y0) * rw
+      for gx in x0..x1 {
+        let p = row + gx
+        if fm_in.data[p] != b'\x00' && orig.data[p * 4 + 3].to_int() > 200 && comp.data[p * 4 + 3].to_int() > 180 {
+          let in_mouth = gx >= mouth_x0 && gx <= mouth_x1 && gy >= mouth_y0 && gy <= mouth_y1
+          let sp = p * 4
+          let r1 = comp.data[sp].to_int()
+          let g1 = comp.data[sp + 1].to_int()
+          let b1 = comp.data[sp + 2].to_int()
+          let dr0 = r1 - orig.data[sp].to_int()
+          let dg0 = g1 - orig.data[sp + 1].to_int()
+          let db0 = b1 - orig.data[sp + 2].to_int()
+          let d0_sq = dr0 * dr0 + dg0 * dg0 + db0 * db0
+          if d0_sq > 2025 {
+            let mut min_sq = d0_sq
+            let ny0 = if gy - rad < 0 { 0 } else { gy - rad }
+            let ny1 = if gy + rad >= h { h - 1 } else { gy + rad }
+            let nx0 = if gx - rad < 0 { 0 } else { gx - rad }
+            let nx1 = if gx + rad >= w { w - 1 } else { gx + rad }
+            let mut ny = ny0
+            while ny <= ny1 && min_sq > 2025 {
+              let nrow = ny * w
+              let mut nx = nx0
+              while nx <= nx1 {
+                let osp = (nrow + nx) * 4
+                if orig.data[osp + 3].to_int() > 180 {
+                  let dr = r1 - orig.data[osp].to_int()
+                  let dg = g1 - orig.data[osp + 1].to_int()
+                  let db = b1 - orig.data[osp + 2].to_int()
+                  let dsq = dr * dr + dg * dg + db * db
+                  if dsq < min_sq { min_sq = dsq }
+                  if min_sq <= 2025 { break }
+                }
+                nx = nx + 1
+              }
+              ny = ny + 1
+            }
+            if min_sq > 3025 { fbad.data[lrow + (gx - x0)] = b'\x01' }
+            if in_mouth && min_sq > 2025 { mbad.data[lrow + (gx - x0)] = b'\x01' }
+          }
+        }
+      }
+    }
+    let fbad_core = cv::morph_open_ellipse(fbad, open_d, open_d)
+    let fcc = cv::connected_components(fbad_core)
+    let mut raw_max = 0
+    for fi in 0..fcc.comps.length() {
+      if fcc.comps[fi].area > raw_max { raw_max = fcc.comps[fi].area }
+    }
+    let mbad_core = cv::morph_open_ellipse(mbad, 3, 3)
+    let mcc = cv::connected_components(mbad_core)
+    let mut mouth_raw = 0
+    for mi in 0..mcc.comps.length() {
+      if mcc.comps[mi].area > mouth_raw { mouth_raw = mcc.comps[mi].area }
+    }
+    let norm = if w > 0 && h > 0 { (1024.0 * 1024.0) / (w.to_double() * h.to_double()) } else { 1.0 }
+    face_cc45 = (raw_max.to_double() * norm).round().to_int()
+    mouth_cc45 = (mouth_raw.to_double() * norm).round().to_int()
+    if face_cc45 > 100 || mouth_cc45 > 35 {
+      let full_bad = cv::Mask::new(w, h)
+      for ly in 0..rh {
+        let src_r = ly * rw
+        let dst_r = (y0 + ly) * w
+        for lx in 0..rw {
+          if fbad_core.data[src_r + lx] != b'\x00' || mbad_core.data[src_r + lx] != b'\x00' {
+            full_bad.data[dst_r + x0 + lx] = b'\x01'
+          }
+        }
+      }
+      audit_mask = Some(full_bad)
+    }
+  }
   let ok = if is_nb3 {
-    face_mae <= 5.5 && face_ssim >= 0.925 && eye_mae <= 7.0 && eye_ssim >= 0.88
+    face_mae <= 5.5 && face_ssim >= 0.925 && eye_mae <= 7.0 && eye_ssim >= 0.88 && face_cc45 <= 100 && mouth_cc45 <= 35
   } else {
     face_mae <= 13.0 && face_ssim >= 0.78 && eye_mae <= 16.5 && eye_ssim >= 0.72
   }
-  json::Json::obj([
+  let res = json::Json::obj([
     ("face_mae", json::Json::float(round_n(face_mae, 2))),
     ("face_ssim", json::Json::float(round_n(face_ssim, 4))),
     ("eye_mae", json::Json::float(round_n(eye_mae, 2))),
     ("eye_ssim", json::Json::float(round_n(eye_ssim, 4))),
+    ("face_cc45", json::Json::int(face_cc45.to_int64())),
+    ("mouth_cc45", json::Json::int(mouth_cc45.to_int64())),
     ("ok", json::Json::bool(ok)),
   ])
+  (res, comp, audit_mask)
+}
+
+pub fn check_face_rest_fidelity(
+  world : World,
+  ctx : VerifyCtx,
+  cid : String,
+  layers : Map[String, codec::Image],
+  order : Array[String],
+) -> json::Json {
+  let (_, face_im) = match qa_find_face_layer(layers) {
+    Some(v) => v
+    None => return json::Json::obj([("face_mae", json::Json::float(0.0)), ("face_ssim", json::Json::float(1.0)), ("ok", json::Json::bool(true))])
+  }
+  let orig = match load_orig_image(world, ctx, cid, face_im.width, face_im.height) {
+    Some(v) => v
+    None => return json::Json::obj([("face_mae", json::Json::float(0.0)), ("face_ssim", json::Json::float(1.0)), ("ok", json::Json::bool(true))])
+  }
+  let (res, comp, audit_mask) = eval_face_rest_fidelity(orig, face_im, layers, order)
+  match audit_mask {
+    Some(mask) => if ctx.audit_dir.length() > 0 {
+      save_crop(world, mask, comp, ctx.audit_dir + "/" + cid + "_face_fidelity.png")
+    }
+    None => ()
+  }
+  res
 }
 
 pub fn run_layer_integrity(
