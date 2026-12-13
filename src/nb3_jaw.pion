@@ -1,0 +1,170 @@
+import "codec"
+import "cv"
+
+// A high collar can leave the same strip of shaded neck in both head and
+// torso passes. Require the two independent paintings to agree on the ink
+// inside that strip before changing which surface owns it.
+fn split_shared_jaw(
+  face : codec::Image, neck : codec::Image, guide : codec::Image,
+  hair : cv::Mask, lock : codec::Image, orig : codec::Image,
+) -> Int {
+  let (x0, y0, x1, y1) = match cv::Mask::from_alpha_gt(face, 128).bbox() {
+    Some(b) => b
+    None => return 0
+  }
+  let w = x1 - x0
+  let h = y1 - y0
+  if w < 24 || h < 32 { return 0 }
+  let d = (h / 90).max(2)
+  let jaw = FixedArray::make(face.width, -1)
+  let mut start = x0
+  let mut lo = 0
+  let mut hi = 0
+  for x in x0..x1 {
+    let mut best = 40
+    for y in (y1 - h / 3)..(y1 - d) {
+      if face.get_a(x, y - d) < 128 || face.get_a(x, y + d) < 128 || face.get_a(x, y) < 128 ||
+      guide.get_a(x, y - d) < 128 || guide.get_a(x, y + d) < 128 || guide.get_a(x, y) < 128 { continue }
+      let a = face.get_g(x, y)
+      let b = guide.get_g(x, y)
+      let edge = (face.get_g(x, y - d) - a).min(guide.get_g(x, y - d) - b)
+      let below = (face.get_g(x, y + d) - a).min(guide.get_g(x, y + d) - b)
+      let score = edge + (below - 15).min(0)
+      if score > best { jaw[x] = y; best = score }
+    }
+    if jaw[x] < 0 { start = x + 1; continue }
+    if x > start && (jaw[x] - jaw[x - 1]).abs() > 3 { start = x }
+    if x + 1 - start > hi - lo { lo = start; hi = x + 1 }
+  }
+  if hi - lo < (w / 5).max(d + 1) { return 0 }
+  let mut bottom = 0
+  let mut highest = y1
+  for x in lo..hi { bottom = bottom.max(jaw[x]); highest = highest.min(jaw[x]) }
+  if bottom - highest < 2 * d || bottom < y1 - h / 10 { return 0 }
+  // At the ends the cheek meets the silhouette and no longer has room
+  // for a sample below it. Continue the stroke only to the nearby edge.
+  for dir in [-1, 1] {
+    let end = if dir < 0 { lo } else { hi - 1 }
+    let slope = jaw[end] - jaw[end - dir * d]
+    for i in 1..(3 * d + 1) {
+      let x = end + dir * i
+      let y = jaw[end] + slope * i / d
+      if x < x0 || x >= x1 || y < y1 - h / 2 || y >= y1 || face.get_a(x, y - d) < 64 { break }
+      jaw[x] = y
+      if dir < 0 { lo = x } else { hi = x + 1 }
+    }
+  }
+  // Use only interior neck paint as support. The outer edge of both
+  // paintings can contain the very same occluding hair or jaw stroke.
+  let top = (y1 - h / 2).max(0)
+  let bottom_y = (y1 + d).min(face.height)
+  let support = cv::Mask::new(hi - lo, bottom_y - top)
+  for x in lo..hi {
+    for y in (jaw[x] + d).max(top)..bottom_y {
+      if guide.get_a(x, y) > 200 && face.get_a(x, y) > 200 && !hair.get(x, y) {
+        support.set(x - lo, y - top, true)
+      }
+    }
+  }
+  let core = cv::erode_ellipse(support, 2 * d + 1, 2 * d + 1)
+  if core.count() < d * d { return 0 }
+  let (sx, sy) = cv::edt_nn_to_nonzero(core)
+  for x in lo..hi {
+    let start = (jaw[x] - 4 * d).max(top)
+    let mut floor = jaw[x]
+    for y in start..bottom_y {
+      if face.get_a(x, y) > 0 || neck.get_a(x, y) > 128 { floor = y }
+    }
+    if floor < jaw[x] + 2 { continue }
+    for y in start..(floor + 1) {
+      if y <= jaw[x] && guide.get_a(x, y) < 128 { continue }
+      if orig.get_a(x, y) < 128 { continue }
+      let p = (y - top) * (hi - lo) + x - lo
+      let u = lo + sx[p]
+      let v = top + sy[p]
+      let dst = 4 * (y * neck.width + x)
+      let src = 4 * (v * face.width + u)
+      let keep = if neck.get_a(x, y) > 200 { (y - y1 + d).max(0) } else { 0 }
+      for c in 0..3 {
+        let a = face.data[src + c].to_int()
+        let b = neck.data[dst + c].to_int()
+        neck.data[dst + c] = (a + (b - a) * keep / (2 * d)).to_byte()
+      }
+      neck.data[dst + 3] = 255.to_byte()
+    }
+  }
+  separate_nape(orig, neck, hair, lock, jaw, lo, hi, y1, w, d)
+  let mut moved = 0
+  for x in lo..hi {
+    for y in (jaw[x] + 2)..bottom_y {
+      if face.get_a(x, y) == 0 { continue }
+      face.data[(y * face.width + x) * 4 + 3] = 0.to_byte()
+      moved = moved + 1
+    }
+  }
+  moved
+}
+
+// A lock crossing the neck belongs above the skin but below the jaw.
+// Do not merge it into the bangs: their length controls ear occlusion.
+fn separate_nape(
+  orig : codec::Image, neck : codec::Image, hair : cv::Mask, lock : codec::Image,
+  jaw : FixedArray[Int], lo : Int, hi : Int, y1 : Int, w : Int, d : Int,
+) -> Unit {
+  for dir in [-1, 1] {
+    let end = if dir < 0 { lo } else { hi - 1 }
+    if y1 - jaw[end] < 5 * d { continue }
+    let limit = w / 5
+    let root = (jaw[end] - limit).max(0)
+    let patch = cv::Mask::new(limit + w / 8, y1 - root)
+    for y in root..y1 {
+      for j in (-limit)..(w / 8) {
+        let x = end - dir * j
+        if hair.get(x, y) && orig.get_a(x, y) >= 240 { patch.set(limit + j, y - root, true) }
+      }
+    }
+    let cc = cv::connected_components(patch)
+    let overlap = FixedArray::make(cc.comps.length() + 1, 0)
+    for y in (jaw[end] + 2)..y1 {
+      for j in 0..(w / 8) {
+        let x = end - dir * j
+        let label = cc.labels[(y - root) * patch.width + limit + j]
+        if label > 0 && x >= lo && x < hi && neck.get_a(x, y) > 200 { overlap[label] = overlap[label] + 1 }
+      }
+    }
+    for y in root..y1 {
+      for j in (-limit)..(w / 8) {
+        let label = cc.labels[(y - root) * patch.width + limit + j]
+        if overlap[label] < d * d { continue }
+        let x = end - dir * j
+        let fade = (limit + j).min(y - root).min(4 * d)
+        lock.set_rgba(x, y, orig.get_r(x, y), orig.get_g(x, y), orig.get_b(x, y), 255 * fade / (4 * d))
+      }
+    }
+  }
+}
+
+fn nb3_separate_neck(
+  layers : Array[Nb3LayerItem], units : Array[Nb3Unit], masks : Map[String, cv::Mask],
+  lock : codec::Image, orig : codec::Image,
+) -> Int {
+  let mut face : Option[codec::Image] = None
+  let mut neck : Option[codec::Image] = None
+  for layer in layers {
+    if !layer.visible { continue }
+    if layer.name == "face_complete" { face = Some(layer.img) }
+    if layer.name == "neck_chest_skin" { neck = Some(layer.img) }
+  }
+  match (face, neck) {
+    (Some(f), Some(n)) => {
+      let hair = masks.get("back_hair").unwrap_or(cv::Mask::new(orig.width, orig.height))
+      for u in units {
+        for raw in u.layers {
+          if raw.visible && raw.name == "neck_chest_skin" { return split_shared_jaw(f, n, raw.img, hair, lock, orig) }
+        }
+      }
+    }
+    _ => ()
+  }
+  0
+}
