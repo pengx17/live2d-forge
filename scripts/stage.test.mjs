@@ -15,7 +15,7 @@ import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
 import { resolveMedium } from '../stage/k2d/webgpu_renderer.js';
-import { resolveHairShader, studioMaterials, STYLES, stageLook, resolveStyle } from '../stage/modules/relight_studio.js';
+import { resolveHairShader, studioMaterials, STYLES, stageLook, resolveStyle, usesWindowLight } from '../stage/modules/relight_studio.js';
 
 test('rear hair follows the upper face silhouette at any model scale', () => {
   const alpha = new Uint8Array(80 * 80 * 4);
@@ -487,6 +487,25 @@ test('the stage offers seven bilingual looks in display order', () => {
     ['holo', '全息镭射', 'Holo Foil'], ['cel', '赛璐璐', 'Cel'], ['wash', '水彩', 'Watercolor'],
   ]);
   for (const { id } of STYLES) assert.equal(resolveStyle(id.toUpperCase()), id);
+});
+
+test('window light requires the loaded greenhouse plate and its daylight preset', () => {
+  const clean = { ...stageLook(new URLSearchParams()), enabled: true, windowLight: true };
+  assert.equal(usesWindowLight('conservatory', 'golden', clean), true);
+  for (const scene of [null, 'none', 'atelier', 'balcony', 'rain_study', 'observatory']) {
+    assert.equal(usesWindowLight(scene, 'golden', clean), false);
+  }
+  for (const mood of ['off', 'moon', 'candle']) {
+    assert.equal(usesWindowLight('conservatory', mood, clean), false);
+  }
+});
+
+test('the greenhouse leaves print styles, classic optics and comparisons alone', () => {
+  const clean = { ...stageLook(new URLSearchParams()), enabled: true, windowLight: true };
+  const alternatives = STYLES.slice(1).map(({ id }) => ({ style: id }));
+  for (const change of [...alternatives, { optics: 'classic' }, { enabled: false }, { windowLight: false }]) {
+    assert.equal(usesWindowLight('conservatory', 'golden', { ...clean, ...change }), false);
+  }
 });
 
 test('clean defaults to studio optics and tolerates retired style links', () => {

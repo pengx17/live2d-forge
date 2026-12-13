@@ -308,8 +308,11 @@ Live2D Forge is an independent open-source project and is not affiliated with or
 
 Clean (`?style=off`) uses the new optics by default. Open `?optics=classic` to compare the previous lighting on the same character. Acrylic (`?style=acrylic`) uses a WebGPU compute pass to cache two scales of flat brush marks and pigment height in sprite space. Holo Foil, Cel, Watercolor, Gold Leaf and Comic use the same layer coordinates for thin-film highlights, ink contours, pigment pooling, leaf patterns and halftones. Select them with `?style=holo`, `?style=cel`, `?style=wash`, `?style=gold` or `?style=comic`. The lantern and camera change the lighting while marks follow each deformed sprite. Retired style links fall back to Clean.
 
+The Greenhouse pairs Clean with afternoon light from its upper-left windows. Use `?scene=conservatory&style=off&lantern=0` for daylight alone and add `&window=0` to compare with the original lighting. The soft shadows follow the painted window rails on the back wall and lower clothing. Other environments, transparent backgrounds and print styles keep their own lighting.
+
 The stage approximates these effects in real time. It uses the original layer colors for local relief where normal maps are unavailable. The following works informed the shading and art direction.
 
+- [Bluepoch · Reverse: 1999](https://store.steampowered.com/app/3092660/Reverse_1999/) for portrait contrast, [American Cinematographer · The Taste of Things](https://theasc.com/article/the-taste-of-things-cinematography/) for window light and reflected fill, and the [ARRI Lighting Handbook](https://www.arri.com/resource/blob/83996/409091c612f371b0c68b41d9dcb636db/arri-lighting-handbook-english-data.pdf#page=5) for soft shadows.
 - [Epic · Digital Humans](https://dev.epicgames.com/documentation/en-us/unreal-engine/digital-humans?application_version=4.27) for cornea, iris and skin.
 - [Scheuermann · Ruby](https://shaderwrangler.com/publications/hairsketch/) for dual hair highlights.
 - [Google · Filament](https://github.com/google/filament/blob/main/docs/Filament.md.html) for velvet and anisotropic silk.

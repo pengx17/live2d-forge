@@ -28,6 +28,11 @@ export function resolveStyle(requested) {
   return STYLES.some(st => st.id === id) ? id : 'off';
 }
 
+export function usesWindowLight(scene, mood, fx) {
+  return scene === 'conservatory' && mood === 'golden' && fx.style === 'off' &&
+    fx.optics === 'studio' && fx.enabled && fx.windowLight;
+}
+
 export function stageLook(query) {
   return {
     style: resolveStyle(query.get('style')),
@@ -161,6 +166,7 @@ export function mountRelightStudio(opts) {
   let currentCharId = null;
   let mapSeq = 0;
   let bgSeq = 0;
+  let loadedScene = null;
 
   let barOpen = false;
   let mood = 'off';
@@ -181,6 +187,7 @@ export function mountRelightStudio(opts) {
     ...studioMaterials(currentCharId, studio),
     hairShader: resolveHairShader(currentCharId, requestedHairShader),
     enabled: matfxDefault,
+    windowLight: initQs.get('window') !== '0',
     jewel: parseFxNum('matfxJewel', 1),
     hairShadow: parseFxNum('matfxHairShadow', 1),
     hairAniso: parseFxNum('matfxHairAniso', 1),
@@ -242,6 +249,7 @@ export function mountRelightStudio(opts) {
       liveCfg.timeSec = timeSec || 0;
       const m = MOODS[mood];
       if (!m) return;
+      liveCfg.windowLight = usesWindowLight(loadedScene, mood, matfxState);
       const step = Math.min(0.1, Math.max(0.001, dt || 1 / 60));
       const hasPtr = ptrInside || touchLightLocked;
       const vxTarget = hasPtr ? ptrX : 0.5;
@@ -266,7 +274,7 @@ export function mountRelightStudio(opts) {
       } else {
         liveCfg.keyCol = m.keyCol;
         liveCfg.rimDir = m.rimDir;
-        if (touchLightLocked && !lanternOn) {
+        if (touchLightLocked && !lanternOn && !liveCfg.windowLight) {
           liveCfg.keyDir = norm3(
             (viewX - 0.5) * 2.1,
             (0.42 - viewY) * 1.65,
@@ -397,15 +405,19 @@ export function mountRelightStudio(opts) {
     const p = getPlayer();
     if (!p || !p.isK2D || !p.setRelightBg) return;
     const key = effSceneId();
-    if (key === SCENE_NONE) return;
     const seq = ++bgSeq;
-    if (bgCache.has(key)) { p.setRelightBg(bgCache.get(key)); return; }
+    // Do not project the greenhouse windows onto a previous or pending plate.
+    loadedScene = null;
+    if (key === SCENE_NONE) return;
     try {
-      const im = await loadImg(SCENE_BY_ID.get(key).url + '?v=10.1.0');
+      const im = bgCache.get(key) || await loadImg(SCENE_BY_ID.get(key).url + '?v=10.1.0');
       bgCache.set(key, im);
       if (seq !== bgSeq) return;
       const pNow = getPlayer();
-      if (pNow && pNow.isK2D && pNow.setRelightBg) pNow.setRelightBg(im);
+      if (pNow && pNow.isK2D && pNow.setRelightBg) {
+        pNow.setRelightBg(im);
+        loadedScene = key;
+      }
     } catch (_) {}
   }
 
@@ -488,7 +500,9 @@ export function mountRelightStudio(opts) {
         thumb: sc.thumb,
         data: { scene: sc.id },
         on: lit && activeScene === sc.id,
-        title: t('把角色放进这个环境，并用它该有的光', 'Place the character in this environment under its own light'),
+        title: sc.id === 'conservatory'
+          ? t('花房 · 清透画风下呈现窗边的午后侧光', 'Greenhouse · Afternoon window light with the Clean style')
+          : t('把角色放进这个环境，并用它该有的光', 'Place the character in this environment under its own light'),
         onClick: () => setScene(sc.id),
       });
     }
@@ -681,6 +695,7 @@ export function mountRelightStudio(opts) {
         matfxState.particles = matfxState.enabled ? 1 : 0;
       } else if (val && typeof val === 'object') {
         if (typeof val.enabled === 'boolean') matfxState.enabled = val.enabled;
+        if (typeof val.windowLight === 'boolean') matfxState.windowLight = val.windowLight;
         if (HAIR_SHADERS.has(val.hairShader)) matfxState.hairShader = val.hairShader;
         if (typeof val.studio === 'boolean') Object.assign(matfxState, studioMaterials(currentCharId, val.studio));
         for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles']) {
