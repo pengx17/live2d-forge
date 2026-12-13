@@ -1,4 +1,5 @@
 import { scalpForRig, constrainRearMesh } from './scalp_k2d.js';
+import { createBreathFollow } from './breath_follow.js';
 import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.0.50';
 
 export function contactWeight(map, x, y) {
@@ -74,6 +75,16 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
   const swayByLayer = {};
   const CLUMP_DEF = {};
   const clumpResetters = [];
+  const lift = createBreathFollow();
+  function liftAt(x, y, root, length) {
+    if (length <= 0 || y <= root) return 0;
+    const t = clamp((y - root) / length, 0, 1);
+    const span = Math.min(length, 3 * FACE_H) * sstep(0.75, 1.6, length / FACE_H);
+    // Fanned ends lift together. Extending the quadratic ramp here stretches the outer curls.
+    const free = sstep(R0, 4 * R0, Math.abs(x - HX));
+    const weight = lerp(t * t, sstep(0, 0.75, t), free);
+    return 0.02 * span * weight * lift.sample(t);
+  }
 
   function swayInst(grp, clump = false, lenPx = 0, groupId = null) {
     const g = (clump && CLUMP_SWAY[grp]) || SWAY[grp];
@@ -185,6 +196,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const { eyes, eyeRest, idle, exprName, dragAccX = 0, dragAccY = 0 } = state;
     const inertia = typeof tune.inertia === 'number' ? tune.inertia : 1;
     const swayGain = tune.sway * user.sway * inertia;
+    lift.step(h, idle && forcedSway === null ? kin.inhale * clamp(swayGain, 0, 1) * (user.body ?? 1) : 0);
 
     // Normalize kinematic displacements to chiwa-scale reference coordinates so inertia gain is identical across canvas resolutions.
     const invS = 1 / Math.max(S, 1e-4);
@@ -448,6 +460,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
   function step(dt, state) {
     if (dt <= 0) return;
     const curK = sampleKin();
+    curK.inhale = state.inhale ?? 0;
     const prevK = frameKinPrev || curK;
     accum += Math.min(dt, 0.1);
     const nSub = Math.floor((accum + 1e-9) / FIXED_DT);
@@ -465,6 +478,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       kin.bx = lerp(prevK.bx, curK.bx, f);
       kin.byy = lerp(prevK.byy, curK.byy, f);
       kin.roll = lerp(prevK.roll, curK.roll, f);
+      kin.inhale = lerp(prevK.inhale, curK.inhale, f);
       stepSub(FIXED_DT, state, kin);
       accum -= FIXED_DT;
     }
@@ -602,6 +616,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const flow = k.flow && k.flow.w > 1 && Array.isArray(k.flow.tx) ? k.flow : null;
       const topRootY = Math.min(...strands.map((st) => st.ry));
       const maxTipY = Math.max(...strands.map((st) => st.ty));
+      const liftRoot = Math.max(...strands.map(st => st.ry));
       const isLongSideDrape = !back && (k.g === 'side' || k.shell === 'sideL' || k.shell === 'sideR' || k.shell === 'midHair') && maxTipY > CHIN_Y + 0.20 * FACE_H;
       const isMid = Sh === SHELL.midHair;
       const target = back ? '中髪' : isMid ? '前髪' : null;
@@ -892,6 +907,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
             clumpPose(sx, sy, tmpOut);
             applySideTraction(x, y, sx, sy, tmpOut);
             applyNapeGather(x, y, sx, sy, tmpOut);
+            tmpOut[1] -= liftAt(x, y, liftRoot, maxTipY - liftRoot);
             if (cache.pins) pin(x, y, cache.pins[vi], tmpOut);
             if (contact) attach(x, y, tmpOut);
             dst[vi * 2] = tmpOut[0];
@@ -976,6 +992,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           clumpPose(sx, sy, out);
           applySideTraction(x, y, sx, sy, out);
           applyNapeGather(x, y, sx, sy, out);
+          out[1] -= liftAt(x, y, liftRoot, maxTipY - liftRoot);
           if (scalpOn && scalpWeight) pin(x, y, scalpWeight(x, y), out);
           if (contact) attach(x, y, out);
           if (meshCache?.frame === stamp) meshCache.area?.correctPoint(x, y, out);
@@ -1006,6 +1023,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           out[1] = lerp(out[1], pitchY(sy, z * pose.cosY), wrap);
         }
         clumpPose(sx, sy, out);
+        out[1] -= liftAt(x, y, sc.ry, sc.ty - sc.ry);
       },
     };
     CLUMP_DEF[L.name] = part.deform;
@@ -1040,6 +1058,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
         hairPose(sx, y, out);
         if (under) pin(x, y, scalp.weight(x, y), out);
         if (sc) out[1] += amp * Math.abs(len) * sc.by * Math.pow(t, 1.3);
+        if (sc) out[1] -= amp * liftAt(x, y, root, len);
       },
     };
   }
@@ -1162,6 +1181,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
   }
 
   function reset(eyes = null) {
+    lift.reset();
     accum = 0;
     simTimeMs = 0;
     windX = 0; windY = 0;

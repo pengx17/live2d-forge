@@ -1,8 +1,8 @@
 import { ornamentVolume, mountOrnament } from './ornament_volume.js';
 import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.2';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.52';
-import { createLimbPhysics, isLegLayer, legTransform } from './limb_physics_k2d.js?v=10.0.50';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.0.53';
+import { createLimbPhysics, isLegLayer, legTransform } from './limb_physics_k2d.js?v=10.0.51';
 import { createActingDirector } from './acting_director.js?v=10.0.53';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js';
 import { setupKeyShapes } from './keyshape_k2d.js';
@@ -1255,6 +1255,9 @@ export async function createK2DEngine(canvas, opts = {}) {
       return { cell: Math.max(12, Math.round(24 * S)), maxDiv: 36, deform: (x, y, out) => armDeform(arm, x, y, out) };
     }
     if (path.startsWith('カーディガン') || path.startsWith('上半身') || path === '体') {
+      if (limbs.looseHands.includes(L)) {
+        return { cell: Math.max(12, Math.round(24 * S)), maxDiv: 36, deform: limbs.palmLift };
+      }
       if (limbs.wideSleeveByLayer[n]) {
         const ws = limbs.wideSleeveByLayer[n];
         return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: (x, y, out) => wideSleeveDeform(ws, x, y, out) };
@@ -2125,7 +2128,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     F.mouthWidth = F.mouthWidth * ex.mouthWidth;
 
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body);
-    phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX, dragAccY });
+    const inhale = limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
+    phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX, dragAccY, inhale });
     stepLimbs(dt, timeMs);
     stepBust(dt);
     stepBow(dt, timeMs);
