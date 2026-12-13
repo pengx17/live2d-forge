@@ -1667,6 +1667,16 @@ fn clean_eye_ink(face : codec::Image, lid : cv::Mask, radius : Int) -> codec::Im
   out
 }
 
+// Preserve arms behind skin while keeping skin below an open collar.
+fn neck_slot(order : Array[String], groups : Map[String,String]) -> Int {
+  for i in 0..order.length() {
+    let name = order[i]
+    let category = nb3_category(groups.get(name).unwrap_or(""), name)
+    if category == "neck_chest" || category == "topwear" || category == "sleeves_outer" { return i }
+  }
+  order.length()
+}
+
 fn clean_hair_fringe(hair : codec::Image) -> Unit {
   let strong = cv::Mask::from_alpha_gt(hair,104)
   if strong.count() == 0 { return }
@@ -2035,9 +2045,9 @@ pub fn build_k2d_nb3_inner(
   }
 
   let up_cache : Map[String, Option[codec::Image]] = Map::new()
-  if up_deg.abs() >= 1.0e-4 {
-    let _ = rotate_layers(world, doc, head_rot_keys, raw_layers, up_cache, piv_x, piv_y, up_deg, None)
-  }
+  let reference = if up_deg.abs() >= 1.0e-4 {
+    rotate_layers(world, doc, head_rot_keys, raw_layers, up_cache, piv_x, piv_y, up_deg, Some(orig_raw)).unwrap_or(orig_raw)
+  } else { orig_raw }
   let get_up = fn(nm : String) -> Option[codec::Image] {
     match up_cache.get(nm) {
       Some(cached) => return cached
@@ -2419,6 +2429,7 @@ pub fn build_k2d_nb3_inner(
   let face_uv_cx = clamp_d((0.5 * (eye_r.iris_x + eye_l.iris_x) - fx0_raw.to_double()) / face_w_u, 0.25, 0.75)
   let face_uv_cy = clamp_d((0.5 * (eye_mid_y + ny_raw) - y0_raw.to_double()) / face_h_u, 0.35, 0.80)
 
+  let pins : Array[codec::Image] = []
   let clip_anchors : Array[(Double, Double)] = []
   oi = 0
   while oi < order.length() {
@@ -2427,7 +2438,10 @@ pub fn build_k2d_nb3_inner(
       match get_up(nm) {
         Some(im) => {
           let m = cv::Mask::from_alpha_gt(im, 24)
-          if m.count() > 0 { clip_anchors.push(mask_centroid(m)) }
+          if m.count() > 0 {
+            clip_anchors.push(mask_centroid(m))
+            if visible_of.get(nm).unwrap_or(true) { pins.push(im) }
+          }
         }
         None => ()
       }
@@ -2478,6 +2492,7 @@ pub fn build_k2d_nb3_inner(
         Some(src_b) => {
           let clean_b = prune_tiny_hair_islands(src_b, 280)
           if has_back_core {
+            prefer_visible_clump(back_full, clean_b, reference, [], None)
             // Composite secondary back-hair clumps BEHIND solid back_hair_core so protruding
             // tips/twintails are preserved without overwriting clean core hair with clump smears.
             let n_bp = w * h
@@ -2845,6 +2860,7 @@ pub fn build_k2d_nb3_inner(
 
   let (back_core_src, mid_hair, front_emit_img) = if nested {
     let mid = exposed_hair(drape, crown, 0.16 * face_h)
+    prefer_visible_clump(crown, front_full, reference, pins, Some(mid))
     let cap = crown.clone()
     codec::alpha_over_in_place(cap, mid)
     let rear = exposed_hair(back_core_src, cap, 0.18 * face_h)
@@ -3348,6 +3364,7 @@ pub fn build_k2d_nb3_inner(
   }
   let mut has_lower_limb = false
   let mut has_leg = false
+  let skin_idx = neck_slot(order, group_of)
   let mut chest_idx = -1
   let mut belt_idx = -1
   for idx in 0..order.length() {
@@ -3424,23 +3441,25 @@ pub fn build_k2d_nb3_inner(
     oi = oi + 1
   }
 
-  // Skin is the backing surface of an open collar. Keep both in front of
-  // the rear panel but emit the lapels after skin, irrespective of PSD order.
-  for nm in order {
-    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "neck_chest" {
-      match (raw_layers.get(nm),raw_layers.get("face_complete")) {
-        (Some(im), Some(fc)) => {
-          let neck = clean_nb3_neck_chin_seam(im,fc,hx,r0)
-          let _ = emit_layer(world,st,"首","上半身",neck,1.0,false,0,false)
-        }
-        _ => ()
-      }
-    }
-  }
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
     let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
+    if oi == skin_idx {
+      for name in order {
+        if nb3_category(group_of.get(name).unwrap_or(""), name) != "neck_chest" { continue }
+        match raw_layers.get(name) {
+          Some(im) => {
+            let neck = match raw_layers.get("face_complete") {
+              Some(fc) => clean_nb3_neck_chin_seam(im,fc,hx,r0)
+              None => im
+            }
+            let _ = emit_layer(world,st,"首","上半身",neck,1.0,false,0,false)
+          }
+          None => ()
+        }
+      }
+    }
     match raw_layers.get(nm) {
       Some(im) => {
         if nm == "source_underlay" {

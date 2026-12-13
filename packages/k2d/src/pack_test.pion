@@ -566,3 +566,57 @@ test "overlapping sleeves follow their named shoulders across the midline" {
     None => panic("missing chain")
   }
 }
+
+test "registered strokes survive opaque hair overlap without baking unrelated paint or changing coverage" {
+  let core = codec::Image::new(16, 16)
+  let clump = codec::Image::new(16, 16)
+  let source = codec::Image::new(16, 16)
+  for x in 0..5 {
+    core.set_rgba(x, 4, 30, 25, 25, if x == 1 { 0 } else { 246 })
+    clump.set_rgba(x, 4, 130, 120, 90, if x == 2 { 140 } else { 255 })
+    source.set_rgba(x, 4, if x == 3 { 210 } else { 133 }, 120, 90, if x == 4 { 0 } else { 255 })
+  }
+  prefer_visible_clump(core, clump, source, [], None)
+  debug_assert(core.get_r(0,4) == 130 && core.get_a(0,4) == 246, "use registered paint, retain alpha")
+  for x in 1..5 { debug_assert(core.get_r(x,4) == 30, "unproven stroke") }
+  debug_assert(core.get_a(1,4) == 0, "background filled")
+}
+
+test "a hanging stroke travels with one matching pin and stays on the hair when ownership is uncertain" {
+  for mode in ["unique","ambiguous","unrelated","distant","overlap","covered"] {
+    let core = codec::Image::new(320, 320)
+    let clump = codec::Image::new(320, 320)
+    let mid = codec::Image::new(320, 320)
+    let pin = codec::Image::new(320, 320)
+    for x in 20..25 {
+      let row = if mode == "distant" { 9 } else { 19 }
+      let value = if mode == "unrelated" { 30 } else { 200 }
+      pin.set_rgba(x, row, value, value, value, 255)
+      for y in 20..28 {
+        core.set_rgba(x,y,20,21,22,255)
+        clump.set_rgba(x,y,210,190,180,255)
+        if mode == "overlap" { mid.set_rgba(x,y,190,190,190,255) }
+        if mode == "covered" { pin.set_rgba(x,y,180,180,180,255) }
+      }
+    }
+    let pins = if mode == "ambiguous" { [pin, pin.clone()] } else { [pin] }
+    prefer_visible_clump(core, clump, clump.clone(), pins, Some(mid))
+    if mode == "unique" {
+      debug_assert(pin.get_r(21,24) == 210 && pin.get_a(21,24) == 255 && core.get_r(21,24) == 20, "lost or duplicated tip")
+    } else if mode == "covered" {
+      debug_assert(pin.get_r(21,24) == 180 && core.get_r(21,24) == 20, "overwrote existing pin")
+    } else {
+      for im in pins { debug_assert(im.get_a(21,24) == 0, "false pin") }
+      debug_assert(core.get_r(21,24) == 210, "lost visible stroke")
+    }
+  }
+}
+
+test "skin stays above the rear arm and below lapels regardless of neck order" {
+  let groups : Map[String,String] = Map::new()
+  groups.set("arm", "arms")
+  groups.set("skin", "neck_chest")
+  debug_assert(neck_slot(["arm", "skin", "lapel"], groups) == 1, "arm over chest")
+  debug_assert(neck_slot(["arm", "lapel", "skin"], groups) == 1, "skin over collar")
+  debug_assert(neck_slot(["skin", "arm", "lapel"], groups) == 0, "covered front arm")
+}

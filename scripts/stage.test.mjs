@@ -1037,3 +1037,28 @@ test('dark satin cloth scales specular tint and gain by albedo instead of inject
   assert.match(wgsl, /let silkGain = select\(1\.0, 0\.38, fabric\) \* mix\(0\.16, 1\.0, darkCloth\);/);
   assert.doesNotMatch(wgsl, /mix\(base, vec3f\(1\.0\), 0\.26\)/);
 });
+
+test('compact opaque omissions block below the area threshold without promoting shadows, thin lines or soft edges', () => {
+  const w = 1024, h = 1024;
+  const packed = new Uint8ClampedArray(w * h * 4).fill(255);
+  function audit(width, height, color = 20, alpha = 255, defer = false) {
+    const source = packed.slice(), dynamic = new Uint8ClampedArray(source.length);
+    for (let y = 30; y < 30 + height; y++) {
+      for (let x = 50; x < 50 + width; x++) {
+        const p = 4 * (w * y + x);
+        source.set([color, color, color, alpha], p);
+        if (defer) dynamic[p + 3] = 255;
+      }
+    }
+    return compareDetails(w, h, source, packed, dynamic);
+  }
+  const result = audit(6, 9);
+  assert.equal(result.threshold, 105);
+  assert.equal(result.compactThreshold, 21);
+  assert.equal(result.rejected, 1);
+  assert.equal(result.regions[0].reason, 'compact');
+  for (const review of [audit(2, 27), audit(6, 9, 185), audit(6, 9, 20, 210), audit(6, 9, 20, 255, true)]) {
+    assert.equal(review.rejected, 0);
+    assert.equal(review.regions[0].reason, null);
+  }
+});
