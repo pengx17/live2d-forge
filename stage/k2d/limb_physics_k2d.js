@@ -8,6 +8,8 @@ import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.0.50';
 
 export const LIMB_FIXED_DT = 1 / 240;
 
+export const isLegLayer = L => L.path === '下装/脚' || /^leg_(support|lifted|near|far|(?:viewer_)?(?:left|right))$/i.test(L.name);
+
 export function legTransform(layer, planted, torso, legs) {
   const root = [0, 0];
   const y0 = layer.y + layer.h * 0.04;
@@ -163,7 +165,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   const wideSleeveByLayer = {};
   for (let i = 0; i < layers.length; i++) {
     const L = layers[i];
-    if (L.hidden || L.path !== '上半身' || typeof L.limbSide === 'number' || L.bustTarget || L.name === '首') continue;
+    if (L.hidden || L.path !== '上半身' || typeof L.limbSide === 'number' || L.bustTarget || L.name === '首' || isLegLayer(L)) continue;
     if (L.h < 3.6 * R0) continue;
     const leftExt = HX - L.x;
     const rightExt = (L.x + L.w) - HX;
@@ -194,7 +196,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   const topwearSeamMeta = {};
   for (let i = 0; i < layers.length; i++) {
     const L = layers[i];
-    if (L.hidden || L.path !== '上半身' || typeof L.limbSide === 'number' || L.name === '首') continue;
+    if (L.hidden || L.path !== '上半身' || typeof L.limbSide === 'number' || L.name === '首' || isLegLayer(L)) continue;
     const belowWaist = (L.y + L.h) - waistY;
     const hasLongTail = belowWaist > 0.36 * tailSpanRef;
     const placketSides = [];
