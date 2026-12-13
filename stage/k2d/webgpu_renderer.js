@@ -31,9 +31,27 @@ fn vs_main(@location(0) aPos: vec2f, @location(1) aUV: vec2f) -> VSOut {
   return out;
 }
 
+// Work in the iris sprite before composition, so the lens cannot fetch a lash
+// or a pixel of sclera. Subtract the frontal ray already painted into the art.
+fn irisUV(uv: vec2f, view: vec2f) -> vec2f {
+  let p = 2.0 * uv - 1.0;
+  let r2 = dot(p, p);
+  let N = normalize(vec3f(p * 0.61, sqrt(max(0.1, 1.0 - 0.3721 * r2))));
+  let ray = refract(-normalize(vec3f(view, 1.0)), N, 1.0 / 1.38);
+  let front = refract(vec3f(0.0, 0.0, -1.0), N, 1.0 / 1.38);
+  let slope = ray.xy / max(-ray.z, 0.3) - front.xy / max(-front.z, 0.3);
+  let bowl = 0.23 * (1.0 - 0.65 * min(r2, 1.0));
+  let depth = mix(0.44, bowl, smoothstep(0.075, 0.40, r2));
+  return uv - slope * (0.5 * depth * (1.0 - smoothstep(0.45, 0.73, r2)));
+}
+
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4f {
-  var c = textureSample(uTex, uSampler, in.uv);
+  var sampleUV = in.uv;
+  if (u.params.z < 1.0 && any(u.params.zw != vec2f(0.0))) {
+    sampleUV = irisUV(in.uv, u.params.zw);
+  }
+  var c = textureSample(uTex, uSampler, sampleUV);
   let mode = u.params.x;
   let alpha = u.tintAlpha.a;
   if (mode < 0.5 && c.a > 0.002) {
@@ -121,6 +139,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4f {
     if (s1 > 0.5) { f *= dot(m, u.sel1); }
     if (s2 > 0.5) { f *= dot(m, u.sel2); }
     if (invFace > 0.5) { f *= (1.0 - m.r); }
+    if (u.params.z > 1.0) { f *= m.a; }
   }
   c *= alpha * f;
   if (mode > 0.5) {
@@ -688,10 +707,11 @@ struct RelightUniforms {
   matFx2: vec4f,     // x=eyeGain, y=impastoGain, z=bloomGain, w=particlesGain
   headState: vec4f,  // x=sinY, y=sinP, z=sinR, w=eyeOpenAvg
   lanVel: vec4f,     // x=lanVx, y=lanVy, z=dtSec, w=zoomScale
-  styleCfg: vec4f,   // x=medium, y=window light, w=hair response
+  styleCfg: vec4f,   // x=medium, y=window light, z=iris depth, w=hair response
   eyeCenters: vec4f, // xy=rightEyeUV, zw=leftEyeUV
   eyeRadii: vec4f,   // xy=rightEyeRadUV, zw=leftEyeRadUV
   studioCfg: vec4f,  // x=jewels, y=skin from layer IDs, z=fabric, w=silver present
+  irisLens: vec4f,   // xy = view slope, zw = right and left aperture gates
 };
 
 @group(0) @binding(0) var<uniform> r: RelightUniforms;
@@ -1183,6 +1203,20 @@ fn fiberResponse(T: vec3f, N: vec3f, V: vec3f, L: vec3f, mode: f32, shift: f32, 
   return (ribbon + echo * 0.38) * smoothstep(0.34, 0.72, n) * smoothstep(0.23, 0.64, strand);
 }
 
+fn crystalEyeLight(p: vec2f, N: vec3f, V: vec3f, L: vec3f, color: vec3f, pigment: vec3f) -> vec3f {
+  let H = normalize(L + V);
+  let align = clamp(dot(N, H), 0.0, 1.0);
+  let glint = pow(align, 260.0) + 0.12 * pow(align, 56.0);
+  // The transmitted ray reaches the far wall of the iris bowl.
+  let ray = refract(-L, N, 1.0 / 1.38);
+  let radius = length(p);
+  let facing = dot(p, ray.xy) / max(0.001, radius * length(ray.xy));
+  let arc = exp(-180.0 * pow(abs(radius - 0.53), 2.0)) * smoothstep(0.18, 0.96, facing);
+  let core = exp(-240.0 * pow(abs(radius - 0.34), 2.0)) * smoothstep(0.58, 1.0, facing);
+  let transmission = pigment * (0.68 * arc + 0.20 * core) * smoothstep(0.05, 0.48, length(ray.xy));
+  return (vec3f(glint * 1.28) + transmission) * mix(vec3f(1.0), color, 0.28);
+}
+
 fn computePost(uv: vec2f) -> PostResult {
   let tSec = r.flags.x;
   let hasMaps = r.flags.y > 0.5;
@@ -1444,6 +1478,8 @@ fn computePost(uv: vec2f) -> PostResult {
     let eyeLayer = clamp(max(maskVal.g, maskVal.b), 0.0, 1.0) * smoothstep(0.35, 0.85, skinLayer);
     let irisMask = clamp(maskVal.a, 0.0, 1.0) * eyeLayer;
 
+    let depthEyes = r.styleCfg.z > 0.5 && mode == OPTICS;
+    var eyeGate = 0.0;
     var eyeLocal = vec2f(0.0);
     var hasEyeDome = false;
     var lidOcc = 0.0;
@@ -1460,7 +1496,8 @@ fn computePost(uv: vec2f) -> PostResult {
         hasEyeDome = true;
       }
 
-      if (hasEyeDome && irisMask > 0.25) {
+      eyeGate = select(r.irisLens.w, r.irisLens.z, useR);
+      if (!depthEyes && hasEyeDome && irisMask > 0.25) {
         let r2 = clamp(dot(eyeLocal, eyeLocal), 0.0, 1.0);
         let depthK = (1.0 - r2 * 0.78);
         let refractShift = (vec2f(r.headState.x * 0.16 - r.volCfg.z * 2.8, -r.headState.y * 0.14 + r.volCfg.w * 2.4) - eyeLocal * 0.08) * eRad * depthK;
@@ -1835,7 +1872,24 @@ fn computePost(uv: vec2f) -> PostResult {
     if (fxEye > 0.01 && eyeLayer > 0.05) {
       let lidTint = select(vec3f(0.56, 0.52, 0.68), vec3f(0.46, 0.50, 0.70), bgMode >= 2.5);
       litLin *= mix(vec3f(1.0), lidTint, lidOcc);
-
+    }
+    if (depthEyes && hasEyeDome && irisMask > 0.02 && eyeGate > 0.0) {
+      let V = normalize(vec3f(r.irisLens.xy * vec2f(1.0, -1.0), 1.0));
+      let p = eyeLocal * vec2f(1.0, -1.0);
+      let N = normalize(vec3f(p * vec2f(0.95, 1.16), sqrt(max(0.14, 1.0 - dot(p, p)))));
+      let pigment = baseLin / max(0.075, max(baseLin.r, max(baseLin.g, baseLin.b)));
+      let coverage = smoothstep(0.12, 0.94, irisMask) * eyeGate * (1.0 - lidOcc) * min(1.0, fxEye);
+      let wall = p + V.xy * (0.20 * eyeGate);
+      var shine = crystalEyeLight(wall, N, V, L_key, r.keyCol.rgb, pigment) * keyAtt;
+      if (lanActive) {
+        shine += crystalEyeLight(wall, N, V, Ll_save, r.lanternCol.rgb, pigment) * lAtt_save;
+      }
+      let env = studioReflection(reflect(-V, N), 0.14, L_key, rimColor);
+      let NoV = clamp(dot(N, V), 0.0, 1.0);
+      let F = schlickFresnel(vec3f(0.0255), NoV) * smoothstep(0.23, 0.58, NoV) * (1.0 - smoothstep(0.42, 0.64, dot(p, p)));
+      litLin += (shine + F * env - 0.12 * litLin) * coverage;
+    }
+    if (!depthEyes && fxEye > 0.01 && eyeLayer > 0.05) {
       let pE = select(vec2f(0.0, 0.45), eyeLocal, hasEyeDome);
       let rE = length(pE);
       let outDir = select(vec2f(0.0, 1.0), pE / max(rE, 0.001), rE > 0.05);
@@ -1986,7 +2040,7 @@ fn computePost(uv: vec2f) -> PostResult {
         specLin += envPearlCool * fPearl * wPearl * 0.46;
       }
     }
-    if (fxEye > 0.01 && eyeLayer > 0.05 && hasEyeDome) {
+    if (!depthEyes && fxEye > 0.01 && eyeLayer > 0.05 && hasEyeDome) {
       let rE2 = min(dot(eyeLocal, eyeLocal), 0.92);
       let nCorneaIbl = normalize(vec3f(eyeLocal.x * 0.78, -eyeLocal.y * 0.78, sqrt(max(0.28, 1.0 - rE2 * 0.58))));
       let R_eye = reflect(-V_live, nCorneaIbl);
@@ -2290,7 +2344,7 @@ fn computePost(uv: vec2f) -> PostResult {
         specLin += jewel / (1.0 + 0.48*jewel);
         bloomEmit += max(jewel-0.51,vec3f(0.0))*0.19;
       }
-      if (eyeLayer > 0.01 && hasEyeDome) {
+      if (!depthEyes && eyeLayer > 0.01 && hasEyeDome) {
         let reflection = vec2f(halfway.x*0.73 + 0.19, -0.32 - 0.24 * halfway.y);
         let offset = (eyeLocal-reflection)*vec2f(1.0,1.32);
         let glint = exp(-dot(offset,offset)*116.0);
@@ -3031,6 +3085,10 @@ export async function createWebGPURenderer(canvas) {
     maskR: makePipeline('rgba8unorm', maxBlend, GPUColorWrite.RED),
     maskG: makePipeline('rgba8unorm', maxBlend, GPUColorWrite.GREEN),
     maskB: makePipeline('rgba8unorm', maxBlend, GPUColorWrite.BLUE),
+    coverIris: makePipeline('rgba8unorm', {
+      color: premulBlend.color,
+      alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' },
+    }, GPUColorWrite.ALPHA),
     maskA: makePipeline('rgba8unorm', maxBlend, GPUColorWrite.ALPHA),
   };
 
@@ -3073,7 +3131,7 @@ export async function createWebGPURenderer(canvas) {
 
   const relightLayout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 304 } },
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 320 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -3105,10 +3163,10 @@ export async function createWebGPURenderer(canvas) {
     primitive: { topology: 'triangle-list' },
   });
   const relightUniformBuf = device.createBuffer({
-    size: 304,
+    size: 320,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const relightUniformData = new Float32Array(76);
+  const relightUniformData = new Float32Array(80);
 
   const bloomLayout = device.createBindGroupLayout({
     entries: [
@@ -3948,9 +4006,10 @@ export async function createWebGPURenderer(canvas) {
     activePass.drawIndexed(mesh.count);
   }
 
+  const maskPipelines = [pipelines.maskR, pipelines.maskG, pipelines.maskB, pipelines.maskA, pipelines.coverIris];
   function drawMask(channel, mesh, tex, alpha) {
     if (!mesh || mesh.count <= 0 || alpha <= 0.003) return;
-    const pipe = channel === 0 ? pipelines.maskR : channel === 1 ? pipelines.maskG : channel === 2 ? pipelines.maskB : pipelines.maskA;
+    const pipe = maskPipelines[channel];
     const uOff = allocUniform(currentView, NONE_MASK, NONE_MASK, ONE_TINT, alpha, 2);
     if (uOff < 0) return;
     if (activePipe !== pipe) { activePass.setPipeline(pipe); activePipe = pipe; }
@@ -3995,6 +4054,14 @@ export async function createWebGPURenderer(canvas) {
     const invFace = !inLayerPass && opts.excludeFace ? 1 : 0;
     const uOff = allocUniform(view4, inLayerPass ? NONE_MASK : sel1, inLayerPass ? NONE_MASK : sel2, tint, alpha, mode, invFace);
     if (uOff < 0) return;
+    // params.zw holds the iris view slope, or the out-of-range tag for a
+    // separate pupil / catchlight that must stay inside the visible iris.
+    if (opts.irisRay) {
+      uniformStage[uOff / 4 + 18] = opts.irisRay.x;
+      uniformStage[uOff / 4 + 19] = opts.irisRay.y;
+    } else if (opts.clipIris) {
+      uniformStage[uOff / 4 + 18] = 2;
+    }
     const bg0 = inLayerPass ? dummyMaskBG0 : maskBG0;
     if (activePipe !== pipe) { activePass.setPipeline(pipe); activePipe = pipe; }
     setUniform(bg0, uOff);
@@ -4195,6 +4262,7 @@ export async function createWebGPURenderer(canvas) {
       u[56] = lanVx; u[57] = lanVy; u[58] = dtSec; u[59] = zoomScale;
       u[60] = medium;
       u[61] = bgM === 1 && medium === MEDIUM.OPTICS && relightCfg.windowLight ? 1 : 0;
+      u[62] = relightCfg.irisLens ? 1 : 0;
       u[63] = mfx?.hairShader === 'matte' ? 1 : mfx?.hairShader === 'silk' ? 2 : mfx?.hairShader === 'band' ? 3 : 0;
       const ec = relightCfg.eyeCenters || [0, 0, 0, 0];
       const er = relightCfg.eyeRadii || [0.001, 0.001, 0.001, 0.001];
@@ -4204,6 +4272,7 @@ export async function createWebGPURenderer(canvas) {
       u[73] = mfx?.skinShader ? 1 : 0;
       u[74] = mfx?.clothShader ? 1 : 0;
       u[75] = hasSilver ? 1 : 0;
+      if (relightCfg.irisLens) u.set(relightCfg.irisLens, 76);
       device.queue.writeBuffer(relightUniformBuf, 0, u);
 
       const useParticles = particlesGain > 0.01 && bgM > 0.5;

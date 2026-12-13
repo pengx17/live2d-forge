@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { compareDetails } from './detail_audit.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { hairSurface, clothSurface } from '../stage/k2d/hair_surface.js';
-import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, inwardTravel, irisOffset, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
+import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, inwardTravel, irisOffset, irisLens, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -258,6 +258,32 @@ test('painted lids contain the sclera at both corners during a partial blink', (
     assert.equal(paintedScleraY(22, 15, 0.55, side, 20), 22);
   }
   assert.equal(paintedScleraY(12, 15, 0.55, 0, 20), 15);
+});
+
+test('the pupil follows the refracted ray at the painted iris center', () => {
+  for (const sign of [-1, 1]) {
+    for (const pose of [[0.2, -0.1, 0, 0], [0, 0, 0.9, 0.7], [0.6, -0.5, 1, 1]]) {
+      const [yaw, pitch, gx, gy] = pose.map(v => v * sign);
+      const { x, y, pupilX, pupilY } = irisLens(yaw, pitch, gx, gy, 1);
+      assert.ok(x * sign > 0 && y * sign > 0);
+      assert.ok(pupilX * sign < 0 && pupilY * sign < 0);
+      const angle = Math.atan(Math.hypot(x, y));
+      const travel = 0.44 * Math.tan(Math.asin(Math.sin(angle) / 1.38));
+      assert.ok(Math.abs(Math.hypot(pupilX, pupilY) - travel) < 1e-8);
+      assert.ok(travel < 0.19);
+    }
+  }
+});
+
+test('the iris lens closes per eye and fades continuously through a squint', () => {
+  const lens = aperture => irisLens(0.5, -0.4, 1, 1, aperture);
+  for (const eye of [lens(0), lens(0.18), lens(0.22)]) {
+    assert.equal(eye.gate, 0);
+    assert.equal(Math.hypot(eye.pupilX, eye.pupilY), 0);
+  }
+  assert.ok(Math.abs(lens(0.42).gate - 0.5) < 1e-8);
+  assert.ok(lens(0.42).x < lens(1).x && lens(0.42).y < lens(1).y);
+  assert.deepEqual(lens(0.62), lens(1));
 });
 
 test('iris offsets use the drawn directional travel and inward foreshortening', () => {
