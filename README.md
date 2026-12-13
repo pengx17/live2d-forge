@@ -68,7 +68,7 @@ pionc test
 pionc build --release -o live2d-forge.exe
 .\live2d-forge.exe --help
 .\live2d-forge.exe probe .\portrait.png
-.\live2d-forge.exe prep .\portrait.png -o .\clean.png --vlm off
+.\live2d-forge.exe prep .\portrait.png -o .\clean.png --vlm codex --out-json .\prep_report.json
 .\live2d-forge.exe build .\avatar.psd -o .\avatar.k2d --orig .\clean.png
 ```
 
@@ -172,7 +172,7 @@ Repositories managing multiple characters via `characters.json` can batch-build 
 
 Generative layer decomposition can fail semantically (z-order inversions, chest/neck seams, unnatural open-mouth styling) in ways pure pixel heuristics miss. Quality gating is built into the core loop in two stages:
 
-1. **Entry Artwork Audit (`prep --vlm auto` or `verify --vlm-art <img>`)**: grades framing, hair/hand occlusion, sheer fabric hazards, cutout halos, and riggability before spending decomposition time.
+1. **Entry Artwork Audit** (`prep --vlm auto` or `verify --vlm-art <img>`) evaluates a single illustrated character, including full-body and airborne poses. In the prep report, `art_audit.issues` lists source defects and layer checks. Minor checks such as `held_prop` and `jaw_contact` identify where to separate layers and what to test in motion. Multiple subjects, unreadable facial features, severe blur, unfinished artwork and failed cutouts block entry even if labeled minor. Passing still requires the critic's approval, no major or blocker issues, and minimum scores of 7.5 for art, 6 for pose and 7 for riggability.
 2. **Post-Decomposition & Rig Audit (`verify`)**:
    - **Detail ownership during NB3 assembly**. Before clipping, compare connected regions in the part map with the original artwork and visible split layers. Preserve an attached detail on a neighboring layer only when its nominal group has little matching paint and a single connected candidate wins. Record transfers in `nb3_pack.json` under `qa.attachments`. Assembly stops if a transferred detail loses more than 2% of its original support or appears mostly duplicated on another visible layer. Ambiguous cases keep the normal clipping rules.
    - **Packed detail audit**. Run `node scripts/site.mjs release-gate --char <id> --orig <aligned.png>` with an aligned source image. For NB3 the release sheet step also compares the decoded rest textures with that image in both directions. It writes `<id>_details.json` and a paired crop sheet when regions are found. Red boxes mark connected color or alpha discrepancies covering at least 0.01% of the canvas (minimum 12 pixels). These and identical visible textures at the same placement fail the gate. Amber boxes flag smaller differences for review. Lip meshes and the procedural face stroke are assessed on the live pose sheets. Opaque references cannot verify missing outer silhouettes. Locating a difference alone does not identify the responsible layer.

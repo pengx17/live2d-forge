@@ -1,0 +1,71 @@
+import "json"
+
+fn audit_example(category : String, severity : String) -> json::Json {
+  json::Json::obj([
+    ("pass", json::Json::bool(true)),
+    ("art_quality_score", json::Json::float(7.5)),
+    ("pose_naturalness_score", json::Json::float(6.0)),
+    ("riggability_score", json::Json::float(7.0)),
+    ("issues", json::Json::arr([json::Json::obj([
+      ("severity", json::Json::str(severity)),
+      ("category", json::Json::str(category)),
+      ("description", json::Json::str("Inspect the visible boundary during movement.")),
+    ])])),
+  ])
+}
+
+test "entry rejects source defects even if the critic mistakenly labels them minor" {
+  let prompt = input_art_prompt()
+  for category in ["multiple_subjects", "non_character", "cropped_head", "unreadable_face", "poor_resolution", "unfinished_art", "failed_cutout", "broken_anatomy"] {
+    if !prompt.contains(category) { panic("missing veto for " + category) }
+    if input_art_passes(audit_example(category, "minor")) { panic("accepted " + category) }
+  }
+}
+
+test "entry treats supported overlaps as layer checks without overriding vetoes" {
+  let prompt = input_art_prompt()
+  if !prompt.contains("full-body") || !prompt.contains("airborne") { panic("missing full-body pose guidance") }
+  for category in ["held_prop", "jaw_contact", "legs", "sleeves", "garment_contact", "hair_overlap", "fine_detail", "mouth_pose"] {
+    if !prompt.contains(category) { panic("missing guidance for " + category) }
+    if !input_art_passes(audit_example(category, "minor")) { panic("blocked " + category) }
+    for severity in ["major", "blocker"] {
+      if input_art_passes(audit_example(category, severity)) { panic("ignored " + severity) }
+    }
+  }
+}
+
+test "entry categories stay separate from PSD review" {
+  let path = "/properties/issues/items/properties/category/enum"
+  let entry = json::parse(input_art_schema()).unwrap_or(json::Json::null())
+  let psd = json::parse(art_audit_schema_str()).unwrap_or(json::Json::null())
+  let choices = entry.pointer(path).unwrap_or(None).unwrap_or(json::Json::null()).as_array().unwrap_or([])
+  let original = psd.pointer(path).unwrap_or(None).unwrap_or(json::Json::null()).as_array().unwrap_or([])
+  if original.length() != 6 || original[2].as_str().unwrap_or("") != "occlusion" { panic("changed PSD categories") }
+  let expected = rig_art_rules()
+  for check in layer_checks() { expected.push(check) }
+  if choices.length() != expected.length() { panic("missing entry categories") }
+  for i in 0..expected.length() {
+    if choices[i].as_str().unwrap_or("") != expected[i].0 { panic("missing " + expected[i].0) }
+  }
+}
+
+test "entry rejects malformed reports and mixed defects" {
+  let good = audit_example("hair_overlap", "minor")
+  let issues = good.get_array("issues").unwrap_or([])
+  let bad = audit_example("cropped_head", "minor")
+  issues.push(bad.get_array("issues").unwrap_or([])[0])
+  if input_art_passes(good.set_field("issues", json::Json::arr(issues)).unwrap_or(good)) { panic("missed later defect") }
+  if input_art_passes(audit_example("unknown", "minor")) { panic("unknown category") }
+  if input_art_passes(audit_example("legs", "")) { panic("missing severity") }
+  if input_art_passes(good.set_field("issues", json::Json::null()).unwrap_or(good)) { panic("missing issues") }
+  if !input_art_passes(good.set_field("issues", json::Json::arr([])).unwrap_or(good)) { panic("clean report") }
+}
+
+test "entry still requires the model verdict and all three minimum scores" {
+  let good = audit_example("held_prop", "minor")
+  if input_art_passes(good.set_field("pass", json::Json::bool(false)).unwrap_or(good)) { panic("ignored veto") }
+  for pair in [("art_quality_score", 7.49), ("pose_naturalness_score", 5.99), ("riggability_score", 6.99)] {
+    let (key, score) = pair
+    if input_art_passes(good.set_field(key, json::Json::float(score)).unwrap_or(good)) { panic("ignored " + key) }
+  }
+}
