@@ -90,11 +90,26 @@ async function regress(ctx, full = false) {
 const green = checks => Object.values(checks).every(ok => ok === true);
 const verdict = (code, verdict, extra) => ({ code, verdict, ...extra });
 
-function grade(state, ctx, data, psdHash) {
+function grade(state, ctx, measurement, psdHash) {
   const { ring, target, item } = ctx;
   state.ring = ring;
   const key = ring + "/" + target;
-  if (ring === 2) return state.scores[key] = verdict(0, "NEED_HUMAN_EYE", { ring, target, psdHash, ...data });
+  if (ring === 2) return state.scores[key] = verdict(0, "NEED_HUMAN_EYE", { ring, target, psdHash, ...measurement });
+  const { verification, ...data } = measurement;
+  if (psdHash) {
+    const { ok, ...gates } = verification?.report ?? {};
+    const names = Object.keys(gates);
+    const failed = names.filter(name => gates[name]?.ok !== true);
+    // The verifier returns a passing placeholder without bad_bbox if the original could not be decoded.
+    const complete = names.length >= 34 && names.includes("limb_pair_separation") && names.includes("motion_imprint") &&
+      Array.isArray(gates.orig_rest_fidelity?.bad_bbox);
+    data.checks.verify = verification?.ok === true && ok === true && complete && !failed.length;
+    data.verify = { total: names.length, failed };
+    if (!data.checks.verify) {
+      const reason = failed.length ? failed.join(", ") : complete ? "command failed" : "incomplete report or missing original";
+      data.errors = [...(data.errors ?? []), "verify: " + reason];
+    }
+  }
   const metric = item.metric ?? "copiedTrim";
   const value = data.metrics[metric];
   if (!Number.isFinite(value)) throw Error("Missing metric " + metric);
@@ -157,6 +172,14 @@ async function execute(ctx, measure) {
   }
   const fresh = () => ({ ring: 1, scores: {}, ring1_passed: {} });
   let state = fs.existsSync(file) ? read(file) : fresh();
+  // Old approvals predate independent verification and share the same gate hash.
+  for (const id of Object.keys(config.targets)) {
+    const key = "1/" + id;
+    if (state.scores[key]?.checks?.verify === true) continue;
+    if (state.ready?.target === id) delete state.ready;
+    delete state.ring1_passed[id];
+    if (state.scores[key]?.green) delete state.scores[key];
+  }
   if (action === "eval") {
     let gate;
     try { gate = gateHash(); } catch { return verdict(2, "GATE_TAMPERED"); }
@@ -282,9 +305,21 @@ async function withStage(ctx, callback) {
   }
 }
 
+async function verify(ctx) {
+  const { exe, psd, scratch, item, input } = ctx;
+  const orig = ctx.orig ?? input(item.orig ?? item.source ?? "");
+  if (!fs.statSync(orig, { throwIfNoEntry: false })?.isFile())
+    throw Error("Ring 1 requires an original image. Set orig or source for a frozen PSD.");
+  const out = path.join(scratch, "verify.json");
+  const { ok } = await command(exe, ["verify", psd, "--orig", orig, "--vlm", "off", "--out-json", out,
+    "--audit-dir", path.join(scratch, "audit")], ctx, true);
+  return { ok, report: read(out)[path.parse(psd).name] };
+}
+
 async function evaluate(ctx) {
   const { config, flags, scratch, exe, psd, ring, work } = ctx;
   if (!fs.existsSync(exe)) await command("pionc", ["build", "--release", "-o", exe], ctx);
+  const verification = ring === 1 ? await verify(ctx) : undefined;
   const args = ["build", psd, "-o", path.join(scratch, "candidate.k2d")];
   if (ctx.orig) args.push("--orig", ctx.orig);
   const mouth = path.join(scratch, "model_open_mouth.png");
@@ -310,7 +345,7 @@ async function evaluate(ctx) {
     fs.renameSync(path.join(scratch, "cache/audit/audit_overview_heatmap.png"), path.join(work, "compare.png"));
   }
   checks.runtime = candidate.law10_runtime_errors === 0;
-  return { metrics, checks, live: candidate.ok, errors: candidate.errors };
+  return { metrics, checks, live: candidate.ok, errors: candidate.errors, verification };
 }
 
 // Runs in the page. Read the WebGPU canvas before the browser presents it.
