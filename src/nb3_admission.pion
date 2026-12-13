@@ -1,0 +1,349 @@
+import "codec"
+import "cv"
+import "host"
+import "json"
+import "qa"
+
+fn split_matte(im : codec::Image) -> codec::Image {
+  let out = codec::Image::new(im.width, im.height)
+  for y in 0..im.height {
+    for x in 0..im.width { out.set_rgba(x, y, 182, 226, 232, 255) }
+  }
+  codec::alpha_over_in_place(out, im)
+  out
+}
+
+fn split_issue(instance : String, category : String, location : String, evidence : String) -> json::Json {
+  json::Json::obj([
+    ("stage", json::Json::str("split")), ("instance", json::Json::str(instance)),
+    ("severity", json::Json::str("blocker")), ("category", json::Json::str(category)),
+    ("location", json::Json::str(location)), ("evidence", json::Json::str(evidence)),
+    ("action", json::Json::str("retry_instance")),
+  ])
+}
+
+fn split_bounds(im : codec::Image) -> String {
+  match im.bbox_alpha(32) {
+    Some((x, y, r, b)) => json::stringify(nb3_json_box([x, y, r, b])).unwrap_or("")
+    None => "empty canvas"
+  }
+}
+
+// Require a connected, opaque disagreement with a matching substrate.
+// Contrast against the reference, never against a fixed garment color.
+fn split_overlay_conflict(orig : codec::Image, base : codec::Image, detail : codec::Image) -> Option[json::Json] {
+  let mask = cv::Mask::new(orig.width, orig.height)
+  let mut area = 0
+  for p in 0..(orig.width * orig.height) {
+    let k = p * 4
+    if detail.data[k+3].to_int() <= 230 { continue }
+    area = area + 1
+    if base.data[k+3].to_int() <= 230 || orig.data[k+3].to_int() <= 230 { continue }
+    let mut back = 0
+    let mut front = 0
+    for c in 0..3 {
+      let v = orig.data[k+c].to_int()
+      back = back + (base.data[k+c].to_int() - v).abs()
+      front = front + (detail.data[k+c].to_int() - v).abs()
+    }
+    if back < 80 && front > 180 { mask.set(p % orig.width, p / orig.width, true) }
+  }
+  let patch = cv::largest_component_mask(mask)
+  if patch.count() < 64 || patch.count() * 5 < area { return None }
+  match patch.bbox() {
+    Some((x, y, r, b)) => Some(split_issue("topwear_front_detail", "baked_cross_layer",
+      json::stringify(nb3_json_box([x, y, r, b])).unwrap_or(""),
+      patch.count().to_string() + " opaque overlay pixels contradict the reference where the backing matches"))
+    None => None
+  }
+}
+
+fn split_rules(
+  layers : Map[String, codec::Image], names : Array[String], orig : codec::Image,
+) -> Array[json::Json] {
+  let issues : Array[json::Json] = []
+  let limbs = qa::limb_pair_separation(layers, names)
+  for entry in [
+    ("upper_arm", "arm_upper_viewer_left", "arm_upper_viewer_right"),
+    ("forearm", "forearm_hand_viewer_left", "forearm_hand_viewer_right"),
+    ("depth_leg", "leg_far", "leg_near"),
+  ] {
+    let (kind, left, right) = entry
+    let pair = limbs.get(kind).unwrap_or(json::Json::null())
+    if !pair.get_bool("ok").unwrap_or(true) {
+      for id in [left, right] {
+        // A detached elbow identifies which duplicated shoulder chain to replace.
+        let side = if id == left { "l" } else { "r" }
+        let other = if id == left { "r" } else { "l" }
+        if kind == "upper_arm" && limbs.get_bool("elbow_" + side) == Some(true) &&
+        limbs.get_bool("elbow_" + other) == Some(false) { continue }
+        match layers.get(id) {
+          Some(im) => issues.push(split_issue(id, "duplicate_limb", split_bounds(im), json::stringify(pair).unwrap_or(kind)))
+          None => ()
+        }
+      }
+    }
+  }
+  for side_pair in [("l", "left"), ("r", "right")] {
+    let (side, suffix) = side_pair
+    let id = "forearm_hand_viewer_" + suffix
+    let upper = limbs.get("upper_arm").unwrap_or(json::Json::null())
+    if upper.get_bool("ok") == Some(false) && limbs.get_bool("elbow_" + side) == Some(false) { continue }
+    if limbs.get_bool("missing_forearm_" + side).unwrap_or(false) || !limbs.get_bool("elbow_" + side).unwrap_or(true) {
+      let at = match layers.get(id) { Some(im) => split_bounds(im); None => "elbow" }
+      issues.push(split_issue(id, "missing_backing", at, "missing or disconnected segment at elbow"))
+    }
+  }
+  match (layers.get("topwear_base"), layers.get("topwear_front_detail")) {
+    (Some(base), Some(detail)) => {
+      if base.width != orig.width || base.height != orig.height || detail.width != orig.width || detail.height != orig.height {
+        issues.push(split_issue("topwear_front_detail", "other", "canvas", "unregistered garment pair"))
+      } else {
+        match split_overlay_conflict(orig, base, detail) { Some(v) => issues.push(v); None => () }
+      }
+    }
+    _ => ()
+  }
+  issues
+}
+
+fn split_has(items : Array[String], key : String) -> Bool {
+  for it in items { if key == it { return true } }
+  false
+}
+
+fn split_task(id : String) -> Bool {
+  split_has(["head_base", "front_hair", "back_hair", "topwear_sleeves", "arms_hands", "leg_pair", "skirt_wrap"], id)
+}
+
+fn split_plan_coverage(plan : json::Json) -> Result[Unit, String] {
+  let counts = plan.get("semantic_pixel_counts").unwrap_or(json::Json::null())
+  let ids : Array[String] = []
+  for t in plan.get_array("tasks").unwrap_or([]) { ids.push(t.get_str("id").unwrap_or("")) }
+  for item in [("face", "head_base", 0L), ("arms_hands", "arms_hands", 1200L), ("front_hair", "front_hair", 1200L),
+    ("back_hair", "back_hair", 1500L), ("topwear", "topwear_sleeves", 1500L), ("sleeves_outer", "topwear_sleeves", 1500L)] {
+    let (sem, id, minimum) = item
+    if (sem == "face" || counts.get_i64(sem).unwrap_or(0L) >= minimum) && !split_has(ids, id) {
+      return Err("UNRESOLVED: missing planned task " + id)
+    }
+  }
+  Ok(())
+}
+
+fn split_override_dirs(root : String, stem : String) -> Array[String] {
+  let dirs = [root + "/overrides", host::parent(root) + "/overrides"]
+  if stem != "" { dirs.push("work/" + stem + "/overrides") }
+  dirs
+}
+
+fn split_review(
+  world : World, root : String, stem : String, tasks : Array[json::Json], orig : codec::Image,
+  dir : String, provider : String, effort : String,
+) -> Result[json::Json, String] {
+  let layers : Map[String, codec::Image] = Map::new()
+  let names : Array[String] = []
+  let images = [dir + "/reference.png"]
+  let reviewed_tasks : Array[json::Json] = []
+  let views : Array[json::Json] = []
+  let issues : Array[json::Json] = []
+  let dirs = split_override_dirs(root, stem)
+  let mut x0 = orig.width
+  let mut y0 = orig.height
+  let mut x1 = 0
+  let mut y1 = 0
+  for t in tasks {
+    let id = t.get_str("id").unwrap_or("")
+    if !split_task(id) { continue }
+    reviewed_tasks.push(json::Json::str(id))
+    let before = names.length()
+    let specs = t.get_array("layer_specs").unwrap_or([])
+    let declared : Array[String] = []
+    for spec in specs {
+      let pair = spec.as_array().unwrap_or([])
+      if pair.length() == 0 { return Err("empty layer specification") }
+      declared.push(pair[0].as_str().unwrap_or(""))
+    }
+    if id == "arms_hands" {
+      let required = if specs.length() == 2 { ["hand_wrist_palm", "hand_fingers"] } else {
+        ["arm_upper_viewer_left", "forearm_hand_viewer_left", "arm_upper_viewer_right", "forearm_hand_viewer_right"]
+      }
+      for part in required {
+        if !split_has(declared, part) { issues.push(split_issue(part, "missing_backing", "plan", "incomplete limb recipe")) }
+      }
+    }
+    if id == "back_hair" && !split_has(declared, "back_hair_core") {
+      issues.push(split_issue("back_hair_core", "missing_backing", "plan", "missing hair backing"))
+    }
+    // Older plans can acquire a separate lining through an assembly override.
+    if id == "topwear_sleeves" && !split_has(declared, "outerwear_back") {
+      for folder in dirs {
+        if fs_exists(world, folder + "/outerwear_back.png") {
+          declared.push("outerwear_back")
+          break
+        }
+      }
+    }
+    for i in 0..declared.length() {
+      if id == "head_base" && i > 0 { continue }
+      let name = if id == "head_base" { "face_complete" } else { declared[i] }
+      if name.length() == 0 || name.contains("/") || name.contains("\\") || split_has(names, name) {
+        return Err("invalid or duplicate instance")
+      }
+      let mut file = root + "/split_layers/" + id + "_layer_" + nb3_pad2(i) + ".png"
+      let mut replaced = false
+      for folder in dirs {
+        let path = folder + "/" + name + ".png"
+        if fs_exists(world, path) { file = path; replaced = true }
+      }
+      let im = match codec::read_image(world, file) {
+        Ok(im) => im
+        Err(_) => {
+          issues.push(split_issue(name, "missing_backing", "canvas", "missing or unreadable planned layer"))
+          continue
+        }
+      }
+      let (x, y, r, b) = match im.bbox_alpha(32) {
+        Some(box) => box
+        None => {
+          if split_has(["face_complete", "back_hair_core", "topwear_base"], name) {
+            issues.push(split_issue(name, "missing_backing", "canvas", "empty mandatory backing"))
+          }
+          continue
+        }
+      }
+      let boxed = !replaced && nb3_parse_crop_box(t.get("crop")).is_some()
+      if boxed && (id == "leg_pair" || (id == "arms_hands" && specs.length() == 4)) {
+        issues.push(split_issue(name, "other", "canvas", "paired limbs require a common full canvas"))
+        continue
+      }
+      if !boxed && (im.width != orig.width || im.height != orig.height) {
+        issues.push(split_issue(name, "other", "canvas", "layer is not registered to reference dimensions"))
+        continue
+      }
+      let l = (x-10).max(0)
+      let top = (y-10).max(0)
+      let right = (r+10).min(im.width)
+      let bottom = (b+10).min(im.height)
+      if !boxed {
+        x0 = x0.min(l); y0 = y0.min(top); x1 = x1.max(right); y1 = y1.max(bottom)
+      } else {
+        x0 = 0; y0 = 0; x1 = orig.width; y1 = orig.height
+      }
+      let out = dir + "/view_" + nb3_pad2(names.length()) + ".png"
+      match codec::write_png_fast(world, out, split_matte(im.crop(l, top, right, bottom))) {
+        Err(e) => return Err(e)
+        Ok(_) => ()
+      }
+      images.push(out)
+      names.push(name)
+      views.push(json::Json::obj([
+        ("instance", json::Json::str(name)), ("file", json::Json::str(host::stem(out) + ".png")),
+        ("box", nb3_json_box([l, top, right, bottom])),
+        ("native_size", json::Json::arr([json::Json::int(im.width.to_int64()), json::Json::int(im.height.to_int64())])),
+        ("canvas", if boxed { t.get("crop").unwrap_or(json::Json::null()) } else { nb3_json_box([0, 0, orig.width, orig.height]) }),
+      ]))
+      if name == "back_hair_core" {
+        let seg = match codec::read_image(world, root + "/stage0/part_seg.png") {
+          Ok(v) => nb3_resize_nearest_rgba(v, im.width, im.height)
+          Err(_) => return Err("UNRESOLVED: missing hair coverage reference")
+        }
+        let masks = nb3_parse_semantic_masks(seg)
+        let empty = cv::Mask::new(im.width, im.height)
+        match nb3_hair_check(masks.get("face").unwrap_or(empty), masks.get("back_hair").unwrap_or(empty), cv::Mask::from_alpha_gt(im, 128)) {
+          Err(e) => issues.push(split_issue(name, "missing_backing", split_bounds(im), e))
+          Ok(_) => ()
+        }
+      }
+      if (!boxed && (id == "arms_hands" || id == "leg_pair")) || name == "topwear_base" || name == "topwear_front_detail" {
+        layers.set(name, im)
+      }
+    }
+    if id == "arms_hands" && specs.length() == 4 &&
+    !split_has(names, "forearm_hand_viewer_left") && !split_has(names, "forearm_hand_viewer_right") {
+      issues.push(split_issue(id, "missing_backing", "canvas", "no usable forearm"))
+    } else if names.length() == before {
+      issues.push(split_issue(id, "missing_backing", "canvas", "no usable coverage for this task"))
+    }
+  }
+  for issue in split_rules(layers, names, orig) { issues.push(issue) }
+  if tasks.length() == 0 { issues.push(split_issue("plan", "missing_backing", "canvas", "no auditable instances")) }
+  let visual = if names.length() == 0 { qa::skipped_review() } else {
+    match codec::write_png_fast(world, images[0], split_matte(orig.crop(x0, y0, x1, y1))) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
+    let registration = "Reference rectangle [left,top,right,bottom] " +
+    json::stringify(nb3_json_box([x0, y0, x1, y1])).unwrap_or("") +
+    ". Each box is in native pixels, canvas is its full layer extent in reference coordinates: " +
+    json::stringify(json::Json::arr(views)).unwrap_or("")
+    match qa::audit_split_layers(world, names, images, registration, provider, effort) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+  }
+  let skipped = visual.get_bool("vlm_skipped").unwrap_or(true)
+  let unresolved = issues.length() > 0 || (!skipped && !visual.get_bool("strict_pass").unwrap_or(false))
+  let rules = issues.length()
+  for d in visual.get_array("defects").unwrap_or([]) { issues.push(d) }
+  Ok(json::Json::obj([
+    ("status", json::Json::str(if unresolved { "UNRESOLVED" } else if skipped { "SKIPPED" } else { "PASS" })),
+    ("strict_pass", json::Json::bool(!unresolved && !skipped)), ("vlm_skipped", json::Json::bool(skipped)),
+    ("tasks", json::Json::arr(reviewed_tasks)), ("views", json::Json::arr(views)),
+    ("rule_defects", json::Json::int(rules.to_int64())), ("defects", json::Json::arr(issues)), ("visual", visual),
+  ]))
+}
+
+fn split_report(
+  world : World, root : String, stem : String, tasks : Array[json::Json], orig : codec::Image,
+  dir : String, provider : String, effort : String, output : String,
+) -> Result[Unit, String] {
+  let _ = fs_mkdir_p(world, dir)
+  let file = if output.length() > 0 { output } else { dir + "/report.json" }
+  // An interrupted or malformed visual review must not leave a stale PASS.
+  match fs_write(world, file, "{\"status\":\"UNRESOLVED\",\"strict_pass\":false}") {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  let report = match split_review(world, root, stem, tasks, orig, dir, provider, effort) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  match fs_write(world, file, json::stringify_pretty(report, 2).unwrap_or("{}")) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  let status = report.get_str("status").unwrap_or("UNRESOLVED")
+  io_println(world, "[split] " + status + " " + file)
+  if status == "UNRESOLVED" { return Err("UNRESOLVED: inspect " + file) }
+  Ok(())
+}
+
+fn audit_cache(
+  world : World, root : String, stem : String, selected : Array[String], dir : String,
+  provider : String, effort : String, output : String,
+) -> Result[Unit, String] {
+  let plan = match fs_read(world, root + "/plan.json") {
+    Ok(s) => json::parse(s).unwrap_or(json::Json::null())
+    Err(e) => return Err(e)
+  }
+  let orig = match codec::read_image(world, root + "/stage0/orig_2k.png") {
+    Ok(im) => im
+    Err(e) => return Err(e)
+  }
+  if selected.length() == 0 {
+    match split_plan_coverage(plan) { Err(e) => return Err(e); Ok(_) => () }
+  }
+  let tasks : Array[json::Json] = []
+  let ids : Array[String] = []
+  for task in plan.get_array("tasks").unwrap_or([]) {
+    let id = task.get_str("id").unwrap_or("")
+    if split_task(id) && (selected.length() == 0 || split_has(selected, id)) {
+      ids.push(id)
+      tasks.push(task)
+    }
+  }
+  for id in selected {
+    if !split_has(ids, id) { return Err("missing split task: " + id) }
+  }
+  split_report(world, root, stem, tasks, orig, dir, provider, effort, output)
+}

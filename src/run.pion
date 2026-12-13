@@ -216,7 +216,7 @@ pub fn cmd_run(world : World, args : Array[String]) -> Int {
   // 2. Decompose into layered PSD
   io_println(world, "[run 2/4] decompose (" + backend + ") -> " + psd_path)
   if backend == "nb3" {
-    let rc2 = run_nb3_decompose(world, clean_rgba, psd_path, wdir + "/nb3", "all", "", hair_finish_mode)
+    let rc2 = run_nb3_decompose(world, clean_rgba, psd_path, wdir + "/nb3", "all", "", hair_finish_mode, vlm_mode)
     if rc2 != 0 { return rc2 }
     if open_mouth.length() == 0 {
       let c1 = wdir + "/" + stem + "_open_mouth.png"

@@ -814,27 +814,24 @@ test "hidden poses and hair behind the face cannot reserve exposed skin" {
   debug_assert(skin.get_r(6, 6) == 150 && paint.get_r(6, 6) == 60, "wrong z order or visibility")
 }
 
-test "split warns on duplicate shoulders before assembly and skips the single hand recipe" {
-  let task = json::Json::obj([("layer_specs", nb3_json_specs([
-    ("arm_upper_viewer_left", true), ("forearm_hand_viewer_left", true),
-    ("arm_upper_viewer_right", true), ("forearm_hand_viewer_right", true),
-  ]))])
-  let specs = task.get_array("layer_specs").unwrap_or([])
-  let load = fn(i : Int) -> Result[codec::Image, String] {
+test "split rejects duplicate shoulders before assembly and allows a single hand" {
+  let names = ["arm_upper_viewer_left", "forearm_hand_viewer_left", "arm_upper_viewer_right", "forearm_hand_viewer_right"]
+  let layers : Map[String, codec::Image] = Map::new()
+  let orig = codec::Image::new(96, 64)
+  for i in 0..4 {
     let im = codec::Image::new(96, 64)
     let start = if i < 2 { 12 } else { 60 }
     let top = if i % 2 == 0 { 8 } else { 28 }
     for y in top..(top + 24) {
       for x in start..(start + 18) { im.set_rgba(x, y, 20, 40, 60, 255) }
     }
-    Ok(im)
+    layers.set(names[i], im)
   }
-  debug_assert(nb3_arm_split_warning(specs, load) == None, "clean split")
-  let warning = nb3_arm_split_warning(specs, fn(i : Int) -> Result[codec::Image, String] {
-    load(if i == 0 { 2 } else { i })
-  })
-  debug_assert(warning.unwrap_or("").contains("upper_arm"), "missing duplicate warning")
-  debug_assert(nb3_arm_split_warning([specs[0], specs[1]], load) == None, "single hand")
+  debug_assert(split_rules(layers, names, orig).length() == 0, "clean split")
+  layers.set(names[0], layers.get(names[2]).unwrap_or(orig))
+  let failed = split_rules(layers, names, orig)
+  debug_assert(failed.length() == 1 && failed[0].get_str("instance") == Some(names[0]) && failed[0].get_str("category") == Some("duplicate_limb"), "duplicate")
+  debug_assert(split_rules(layers, [names[1]], orig).length() == 0, "single hand")
 }
 
 test "moving highlights stay off backing layers, including late contacts and unknown soft edges" {

@@ -2338,26 +2338,9 @@ fn nb3_guard_pending(world : World, root : String, tasks : Array[json::Json]) ->
   Ok(())
 }
 
-fn nb3_arm_split_warning(
-  specs : Array[json::Json], load : (Int) -> Result[codec::Image, String],
-) -> Option[String] {
-  if specs.length() != 4 { return None }
-  let layers : Map[String, codec::Image] = Map::new()
-  let names : Array[String] = []
-  for i in 0..specs.length() {
-    let pair = match specs[i] { json::Json::Array(v) => v; _ => return None }
-    if pair.length() == 0 { return None }
-    let name = pair[0].as_str().unwrap_or("")
-    let im = match load(i) { Ok(v) => v; Err(e) => return Some(e) }
-    names.push(name)
-    layers.set(name, im)
-  }
-  let report = qa::limb_pair_separation(layers, names)
-  if report.get_bool("ok").unwrap_or(false) { return None }
-  Some("inspect arms_hands before assembly: " + json::stringify(report).unwrap_or("limb_pair_separation"))
-}
-
-fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, only_ids : Array[String]) -> Result[Unit, String] {
+fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, only_ids : Array[String],
+  stem : String, provider : String,
+) -> Result[Unit, String] {
   let raw = match fs_read(world, out_root + "/plan.json") {
     Ok(s) => s
     Err(e) => return Err("read plan.json: " + e)
@@ -2378,9 +2361,10 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   let wave1 : Array[json::Json] = []
   let wave2 : Array[json::Json] = []
   let wave3 : Array[json::Json] = []
-  let mut arm_specs : Array[json::Json] = []
-  let hair_checks : Array[json::Json] = []
-  let mut garment_sems : Array[json::Json] = []
+  let reviews : Array[Array[json::Json]] = [[], [], []]
+  if only_ids.length() == 0 {
+    match split_plan_coverage(plan) { Err(e) => return Err(e); Ok(_) => () }
+  }
   match plan.get("tasks") {
     Some(json::Json::Array(tasks)) => {
       let mut ti = 0
@@ -2394,19 +2378,14 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
           }
         }
         if run_it {
-          if tid == "arms_hands" { arm_specs = t.get_array("layer_specs").unwrap_or([]) }
-          if tid == "topwear_sleeves" { garment_sems = t.get_array("layer_sems").unwrap_or([]) }
           let single = t.get_bool("single_output").unwrap_or(false)
           let out_probe = if single { sp_dir + "/" + tid + ".png" } else { sp_dir + "/" + tid + "_layer_00.png" }
-          if tid == "back_hair" && !fs_exists(world, out_root + "/overrides/back_hair_core.png") &&
-          !fs_exists(world, host::parent(out_root) + "/overrides/back_hair_core.png") {
-            hair_checks.push(t)
-          }
+          let wv = t.get_i64("wave").unwrap_or(if t.get_str("depends_on").unwrap_or("").length() > 0 { 2L } else { 1L }).to_int()
+          if split_task(tid) { reviews[wv.max(1).min(3)-1].push(t) }
           if only_ids.length() == 0 && (fs_exists(world, out_probe) ||
             (tid == "closed_eyes" && fs_exists(world, host::parent(out_root) + "/overrides/closed_eyes.png"))) {
             io_println(world, "[split] " + tid + " already exists, skipping.")
           } else {
-            let wv = t.get_i64("wave").unwrap_or(if t.get_str("depends_on").unwrap_or("").length() > 0 { 2L } else { 1L }).to_int()
             if wv >= 3 { wave3.push(t) }
             else if wv == 2 { wave2.push(t) }
             else { wave1.push(t) }
@@ -2428,44 +2407,23 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
     }
     nb3_run_api_jobs(world, jobs)
   }
-  match run_wave(wave1) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match nb3_arm_split_warning(arm_specs, fn(i : Int) -> Result[codec::Image, String] {
-    nb3_load_rgba_2k(world, sp_dir + "/arms_hands_layer_" + nb3_pad2(i) + ".png")
-  }) {
-    Some(warning) => io_eprintln(world, "[WARN] " + warning)
-    None => ()
-  }
-  match run_wave(wave2) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match nb3_split_outerwear(world, sp_dir, garment_sems) { Ok(_) => (); Err(e) => return Err(e) }
-  match run_wave(wave3) { Err(e) => return Err(e); Ok(_) => () }
-  for i in 0..hair_checks.length() {
-    let task = hair_checks[i]
-    let masks = nb3_parse_semantic_masks(seg)
-    let face = masks.get("face").unwrap_or(cv::Mask::new(NB3_W, NB3_H))
-    let back = masks.get("back_hair").unwrap_or(cv::Mask::new(NB3_W, NB3_H))
-    let check = fn() -> Result[Unit, String] {
-      let im = match nb3_load_rgba_2k(world, sp_dir + "/back_hair_layer_00.png") {
-        Ok(im) => im
-        Err(e) => return Err(e)
+  let waves = [wave1, wave2, wave3]
+  for i in 0..3 {
+    match run_wave(waves[i]) { Err(e) => return Err(e); Ok(_) => () }
+    for t in reviews[i] {
+      if t.get_str("id") == Some("topwear_sleeves") {
+        match nb3_split_outerwear(world, sp_dir, t.get_array("layer_sems").unwrap_or([])) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
       }
-      nb3_hair_check(face, back, cv::Mask::from_alpha_gt(im, 128))
     }
-    match check() {
-      Ok(_) => ()
-      Err(e) => {
-        io_println(world, "[hair] " + e + " Retrying only back_hair once.")
-        let job = nb3_build_split_job(world, task, sp_dir, inp_dir, orig, clay, seg)
-        let retry = Nb3ApiJob::{ img_paths: job.img_paths, tag: job.tag, image_size: job.image_size,
-          out_dir: job.out_dir, single_output: job.single_output, thinking: job.thinking,
-          prompt: job.prompt + " The previous candidate failed: " + e }
-        match nb3_run_api_jobs(world, [retry]) { Err(err) => return Err(err); Ok(_) => () }
-        return check()
+    // Cached tasks are absent from jobs but must pass the same inspection.
+    if reviews[i].length() > 0 {
+      let dir = out_root + "/audit/split_wave_" + (i+1).to_string()
+      match split_report(world, out_root, stem, reviews[i], orig, dir, provider, "medium", "") {
+        Err(e) => return Err(e)
+        Ok(_) => ()
       }
     }
   }

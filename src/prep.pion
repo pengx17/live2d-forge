@@ -402,7 +402,8 @@ pub fn cmd_prep(world : World, args : Array[String]) -> Int {
     }
   } else {
     json::Json::obj([
-      ("strict_pass", json::Json::bool(true)),
+      ("strict_pass", json::Json::bool(false)),
+      ("vlm_skipped", json::Json::bool(true)),
       ("recommended_mouth_mood", json::Json::str("warm")),
       ("skipped", json::Json::bool(true)),
     ])
@@ -421,5 +422,5 @@ pub fn cmd_prep(world : World, args : Array[String]) -> Int {
     let _ = fs_write(world, out_json, txt + "\n")
   }
   io_println(world, txt)
-  if audit_j.get_bool("strict_pass").unwrap_or(false) { 0 } else { 2 }
+  if audit_art == "off" || audit_j.get_bool("strict_pass").unwrap_or(false) { 0 } else { 2 }
 }
