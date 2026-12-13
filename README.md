@@ -134,6 +134,15 @@ Reuse the same `--work-dir` to resume an interrupted NB3 run. Forge checks the n
 
 NB3 can recover missing foreground in a separate `source_underlay` bound to the upper body. Check `nb3_pack.json` for `source_underlay_px`. At 1% or more of the foreground, Forge sets `review_attachment` and prints the largest recovered region's bounding box. Inspect moving attachments even if static verification passes. Recovered props do not have independent joints.
 
+### Offline benchmark loop
+
+Keep `bench.json` outside the checkout. Use `node scripts/bench_loop.mjs <command> --bench-dir DIR --work-dir TMP --json` with the same private work directory throughout.\
+Define `targets[id]` with a `cache` (assembled from its saved canvas) or frozen `psd`, a lower-is-better `metric` and `max` (defaults to `copiedTrim` and 0). Paths resolve from DIR.\
+Run `status`, then `eval --ring 1 --target ID`. Add `--with-public` for the models listed in `public` under `publicDir`. Set `privateTerms` for aliases beyond the target IDs.\
+Two consecutive flat or worse scores stop that target. A green objective locks evaluation until `status --ack-pr` or checkout of an updated origin/main. Only full live QA approves the PSD.\
+For `eval --ring 2 --target GAP`, set `gaps[GAP].target`, the target's `reference` video, `flagship` from `public`, and `drive` with `fps` (30 or 60), `hz`, `drag` and `gaze`.\
+Review the 10-second flagship, candidate and reference comparison locally. Run `pr-check` before pushing. Evaluation needs Pion and WebGPU Chromium, plus FFmpeg for video.
+
 ### Quick Start: See-through Backend (Free GPU)
 
 ```bash
