@@ -862,3 +862,30 @@ test "moving highlights stay off backing layers, including late contacts and unk
     debug_assert(base.get_r(35, 14) == 248, "exposed highlight lost")
   }
 }
+
+test "lower lashes keep their fine coverage without baking the residual into skin" {
+  for name in ["lower_lash", "lower_lash_R", "lower_lash_L"] {
+    let skin = codec::Image::new(64, 32)
+    let lash = skin.clone()
+    for y in 0..32 {
+      for x in 0..64 { skin.set_rgba(x, y, 220, 200, 180, 255) }
+    }
+    lash.set_rgba(20, 16, 90, 75, 65, 8)
+    lash.set_rgba(21, 16, 90, 75, 65, 96)
+    let comp = skin.clone()
+    codec::alpha_over_in_place(comp, lash)
+    let orig = comp.clone()
+    orig.set_rgba(20, 16, 130, 110, 90, 255)
+    orig.set_rgba(21, 16, 254, 245, 241, 255)
+    orig.set_rgba(20, 17, 145, 130, 110, 255)
+    orig.set_rgba(48, 16, 194, 184, 172, 255)
+    let _ = nb3_restore_visible_pixels(orig, comp, [
+      Nb3LayerItem::{ name: "face_complete", img: skin, visible: true, allow_anchor: true },
+      Nb3LayerItem::{ name: name, img: lash, visible: true, allow_anchor: true },
+    ], ["face", "face"], Map::new())
+    debug_assert(lash.get_a(20, 17) == 0, "shadow grew a new lash pixel")
+    debug_assert(lash.get_r(20, 16) == 90 && lash.get_r(21, 16) == 90, "soft ink clipped")
+    debug_assert(skin.get_r(20, 16) == 220 && skin.get_r(20, 17) == 220, "lash baked into skin")
+    debug_assert(skin.get_r(48, 16) == 194, "exposed color lost")
+  }
+}
