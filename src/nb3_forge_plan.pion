@@ -2077,6 +2077,10 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     Ok(s) => s
     Err(e) => return Err("stringify plan: " + e.message)
   }
+  match nb3_guard_pending(world, out_root, tasks) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
   match fs_write(world, out_root + "/plan.json", txt + "\n") {
     Ok(_) => ()
     Err(e) => return Err("write plan.json: " + e)
@@ -2239,6 +2243,51 @@ fn nb3_build_split_job(
     thinking: "medium",
     single_output: single,
   }
+}
+
+fn nb3_recipe(tasks : Array[json::Json], id : String) -> String {
+  let parts : Array[String] = []
+  let mut key = id
+  for _i in 0..(tasks.length()+1) {
+    let mut found = false
+    for task in tasks {
+      if task.get_str("id").unwrap_or("") != key { continue }
+      found = true
+      for field in ["prompt","input_mode","size","crop","single_output","layer_specs","depends_on"] {
+        parts.push(json::stringify(task.get(field).unwrap_or(json::Json::null())).unwrap_or(""))
+      }
+      key = task.get_str("depends_on").unwrap_or("")
+      break
+    }
+    if !found { return "" }
+    if key == "" { return parts.join("\n") }
+  }
+  ""
+}
+
+// A pending ID belongs to its whole input recipe, including the upstream job.
+// Walk the previous plan because a removed job cannot be resumed via the new one.
+fn nb3_guard_pending(world : World, root : String, tasks : Array[json::Json]) -> Result[Unit, String] {
+  let file = root + "/plan.json"
+  if !fs_exists(world, file) { return Ok(()) }
+  let raw = match fs_read(world, file) { Ok(s) => s; Err(e) => return Err(e) }
+  let previous = match json::parse(raw) {
+    Ok(plan) => match plan.get_array("tasks") {
+      Some(items) => items
+      None => return Err("prior plan.json missing tasks array")
+    }
+    Err(_) => return Err("invalid prior plan.json; restore it or use a new --work-dir")
+  }
+  for task in previous {
+    let id = task.get_str("id").unwrap_or("")
+    if id == "" { return Err("prior plan.json missing task id") }
+    if !fs_exists(world, root + "/split_layers/" + id + "_pending.txt") { continue }
+    let before = nb3_recipe(previous, id)
+    if before == "" || before != nb3_recipe(tasks, id) {
+      return Err("changed or removed task " + id + " has a pending request; finish the prior plan or use a new --work-dir")
+    }
+  }
+  Ok(())
 }
 
 fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, only_ids : Array[String]) -> Result[Unit, String] {
