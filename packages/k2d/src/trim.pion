@@ -56,10 +56,10 @@ fn copied_piece(cloth : codec::Image, trim : codec::Image, cc : cv::CcResult, c 
 fn reconstruct_trim(cloth : codec::Image, trim : codec::Image) -> Unit {
   if cloth.width != trim.width || cloth.height != trim.height { return }
   let (x0, y0, x1, y1) = match trim.bbox_alpha(95) { Some(b) => b; None => return }
-  let left = (x0 - 5).max(0)
-  let top = (y0 - 5).max(0)
-  let fg = trim.crop(left, top, x1 + 5, y1 + 5)
-  let bg = cloth.crop(left, top, x1 + 5, y1 + 5)
+  let left = (x0 - 44).max(0)
+  let top = (y0 - 44).max(0)
+  let fg = trim.crop(left, top, x1 + 44, y1 + 44)
+  let bg = cloth.crop(left, top, x1 + 44, y1 + 44)
   let w = fg.width
   let h = fg.height
   let cc = cv::connected_components(cv::Mask::from_alpha_gt(fg, 95))
@@ -77,78 +77,62 @@ fn reconstruct_trim(cloth : codec::Image, trim : codec::Image) -> Unit {
   // A resampled edge can leave a one-pixel outline outside the soft matte.
   let soft = cv::Mask::from_alpha_gt(fg, 0).sub_mask(cv::Mask::from_alpha_gt(fg, 254))
   let fringe = cv::dilate_rect(copies, 3, 3).and_mask(soft)
-  let target = copies.or_mask(cv::dilate_rect(fringe, 3, 3)).and_mask(support)
-  let solve = cv::dilate_cross3(target).and_mask(support)
-  let donors = cv::Mask::from_alpha_gt(bg, 239).sub_mask(solve).and_mask(cv::dilate_cross3(solve))
-  if donors.count() == 0 { return }
-  fill_trim(cloth, bg, left, top, target, solve, donors)
-}
-
-fn fill_trim(
-  cloth : codec::Image, bg : codec::Image, left : Int, top : Int,
-  target : cv::Mask, solve : cv::Mask, donors : cv::Mask,
-) -> Unit {
-  let w = bg.width
-  let h = bg.height
-  let stride = w + 2
-  let offsets = [-stride, -1, 1, stride]
-  let source = FixedArray::make(stride * (h + 2), -1)
-  let queue : Array[Int] = []
+  let region = copies.or_mask(cv::dilate_rect(fringe, 3, 3))
+  let target = region.and_mask(support)
+  let clean = cv::Mask::from_alpha_gt(bg, 239).sub_mask(region)
+  let inside = cv::binary_fill_holes(clean)
+  let attached = cv::connected_components(support)
+  let backed = FixedArray::make(attached.comps.length() + 1, false)
+  for p in 0..clean.data.length() {
+    if clean.data[p] != b'\x00' { backed[attached.labels[p]] = true }
+  }
+  for p in 0..target.data.length() {
+    if !backed[attached.labels[p]] { target.data[p] = 0.to_byte() }
+  }
+  if target.count() == 0 { return }
+  let keep = inside.clone()
   for y in 0..h {
     for x in 0..w {
-      let q = (y + 1) * stride + x + 1
-      if donors.get(x, y) {
-        source[q] = q
-        queue.push(q)
-      }
-    }
-  }
-  let fixed = queue.length()
-  let mut head = 0
-  while head < queue.length() {
-    let q = queue[head]
-    for d in offsets {
-      let r = q + d
-      if source[r] < 0 && solve.get(r % stride - 1, r / stride - 1) {
-        source[r] = source[q]
-        queue.push(r)
-      }
-    }
-    head = head + 1
-  }
-  // Seed from the nearest reachable fabric, then relax the discrete Laplacian.
-  // Omitting missing neighbours keeps hidden RGB out of the boundary conditions.
-  let v = FixedArray::make(source.length(), 0.0)
-  for k in 0..3 {
-    for i in 0..queue.length() {
-      let q = queue[i]
-      let p = (source[q] / stride - 1) * w + source[q] % stride - 1
-      v[q] = bg.data[4 * p + k].to_int().to_double()
-    }
-    for iter in 0..160 {
-      let mut changed = false
-      for i in fixed..queue.length() {
-        let q = queue[i]
-        let mut sum = 0.0
-        let mut n = 0.0
-        for d in offsets {
-          if source[q + d] >= 0 { sum = sum + v[q + d]; n = n + 1.0 }
+      if !target.get(x, y) || inside.get(x, y) { continue }
+      // Bridge only a continuous span between two genuine fabric banks.
+      for dir in [(1, 0), (0, 1), (1, 1), (1, -1)] {
+        let (dx, dy) = dir
+        if cloth_bank(clean, target, x, y, dx, dy) && cloth_bank(clean, target, x, y, -dx, -dy) {
+          keep.set(x, y, true)
+          break
         }
-        let delta = 1.75 * (sum / n - v[q])
-        v[q] = v[q] + delta
-        if delta.abs() > 0.01 { changed = true }
-      }
-      if !changed { break }
-    }
-    for i in fixed..queue.length() {
-      let q = queue[i]
-      let x = q % stride - 1
-      let y = q / stride - 1
-      if target.get(x, y) {
-        let p = 4 * ((top + y) * cloth.width + left + x)
-        cloth.data[p + k] = codec::clamp_u8(v[q].round().to_int())
-        cloth.data[p + 3] = b'\xFF'
       }
     }
   }
+  // Crossing bridges may enclose narrow gaps. Only the exterior can be cut.
+  let outline = cv::binary_fill_holes(keep)
+  let removed = target.sub_mask(outline)
+  let cut = cv::dilate_rect(removed, 3, 3)
+  let edge = cv::dilate_rect(removed, 7, 7).and_mask(cv::dilate_rect(region, 5, 5))
+  let coverage = cv::gaussian_blur_mask(outline, 0.85)
+  let repair = cv::Mask::new(w, h)
+  for y in 0..h {
+    for x in 0..w {
+      let p = y * w + x
+      if !target.get(x, y) {
+        if edge.get(x, y) && bg.get_a(x, y) <= 199 { bg.data[p * 4 + 3] = 0.to_byte() }
+        continue
+      }
+      let a = if !cut.get(x, y) || inside.get(x, y) { 255 } else { ((coverage[p].to_double() - 0.2) * 425.0).round().to_int() }
+      bg.data[p * 4 + 3] = codec::clamp_u8(a)
+      if a > 0 { repair.set(x, y, true) }
+    }
+  }
+  cv::inpaint_exemplar(bg, repair, clean, cv::dilate_rect(region.or_mask(soft), 5, 5))
+  cloth.blit_at(bg, left, top)
+}
+
+fn cloth_bank(clean : cv::Mask, target : cv::Mask, x : Int, y : Int, dx : Int, dy : Int) -> Bool {
+  let mut i = x + dx
+  let mut j = y + dy
+  while target.get(i, j) {
+    i = i + dx
+    j = j + dy
+  }
+  clean.get(i, j) && clean.get(i + dx, j + dy) && clean.get(i + 2 * dx, j + 2 * dy)
 }

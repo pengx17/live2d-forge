@@ -323,3 +323,55 @@ test "local wrist support recovers an edge but cannot jump to a distant patch" {
     None => ()
   }
 }
+
+test "prune only the hanging part of a copied tassel" {
+  let cloth = codec::Image::new(90, 80)
+  let trim = codec::Image::new(90, 80)
+  for y in 0..80 {
+    for x in 0..90 {
+      if x < 50 { cloth.set_rgba(x, y, 40, 60, 85, 255) }
+      if x >= 39 && x < 76 && y >= 30 && y < 50 {
+        let c = if x % 2 == 0 { 150 } else { 55 }
+        cloth.set_rgba(x, y, c, 80, 52, 255)
+        trim.set_rgba(x, y, c, 80, 52, 255)
+      }
+    }
+  }
+  reconstruct_trim(cloth, trim)
+  for y in 30..50 {
+    for x in 39..76 {
+      if x >= 51 { debug_assert(cloth.get_a(x, y) == 0, "solid tassel silhouette") }
+      if x < 49 { debug_assert(cloth.get_a(x, y) == 255 && cloth.get_r(x, y) == 40, "missing cuff") }
+    }
+  }
+}
+
+test "copied trim over alternating pleats retains gradient energy and phase" {
+  let cloth = codec::Image::new(96, 80)
+  let trim = codec::Image::new(96, 80)
+  for y in 0..80 {
+    for x in 0..96 {
+      let v = if x % 12 < 6 { 40 } else { 190 }
+      cloth.set_rgba(x, y, v, v + 4, v + 8, 255)
+      if x >= 24 && x < 72 && y >= 26 && y < 54 {
+        let ink = if y % 2 == 0 { 75 } else { 180 }
+        cloth.set_rgba(x, y, ink, 80, 52, 255)
+        trim.set_rgba(x, y, ink, 80, 52, 255)
+      }
+    }
+  }
+  reconstruct_trim(cloth, trim)
+  let mut energy = 0
+  let mut error = 0
+  for y in 26..54 {
+    for x in 24..72 {
+      let v = if x % 12 < 6 { 40 } else { 190 }
+      let g = cloth.get_r(x, y) - cloth.get_r(x - 1, y)
+      energy = energy + g * g
+      error = error + (cloth.get_r(x, y) - v).abs()
+    }
+  }
+  let expected = 28 * 8 * 150 * 150
+  debug_assert(energy >= expected * 9 / 10 && energy <= expected * 11 / 10, "lost pleat gradient energy")
+  debug_assert(error <= 28 * 48 * 4, "misplaced pleat")
+}
