@@ -1,5 +1,5 @@
 import { ornamentVolume, mountOrnament } from './ornament_volume.js';
-import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.8';
+import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.10';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.6';
 import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.3';
@@ -170,6 +170,17 @@ export function irisOffset(e, partner) {
   const dx = (e.gx < 0 ? e.gx * e.gxNeg : e.gx * e.gxPos) * foreshort;
   const dy = e.gy * (e.gy < 0 ? e.gyUp : e.gyDown);
   return [dx, dy];
+}
+
+// The painted iris often includes a pupil beneath the separate pupil sprite.
+// Match both at the corneal apex, using the same Snell ratio and depth as irisUV.
+export function irisLens(sinYaw, sinPitch, gazeX, gazeY, aperture) {
+  const gate = sstep(0.22, 0.62, aperture);
+  const x = clamp(1.32 * sinYaw + 0.32 * gazeX, -0.50, 0.50) * gate;
+  const y = clamp(-1.20 * sinPitch + 0.25 * gazeY, -0.36, 0.36) * gate;
+  const n2 = 1.38 ** 2;
+  const scale = -0.44 / Math.sqrt(n2 + (n2 - 1) * (x*x + y*y));
+  return { x, y, gate, pupilX: x * scale, pupilY: y * scale };
 }
 
 export function paintedScleraY(y, lid, close, u, height) {
@@ -1109,6 +1120,9 @@ export async function createK2DEngine(canvas, opts = {}) {
       const hl = /^ハイライト/.test(n) ? 0.8 : 1;
       p.cell = Math.max(5, Math.round(8 * S));
       const isHl = /^ハイライト/.test(n);
+      const isPupil = n.startsWith('瞳孔');
+      if (n.startsWith('瞳ベース')) p.irisEye = e;
+      if (isPupil || isHl) p.innerEye = e;
       p.deform = (x, y, out) => {
         const j = e.jig, k = isHl ? 1.4 : 1;
         const dx = x - e.cx, dy = y - e.cy;
@@ -1120,8 +1134,13 @@ export async function createK2DEngine(canvas, opts = {}) {
         const ik = 1 + 0.2 * (F.irisSize || 0);
         const px = e.cx + dx * sx * ik + j.jx * S * k;
         const py = e.cy + dy * sy * ik + j.jy * S * k;
-        const gxPx = e.irisPx[0] * hl;
-        const gyPx = e.irisPx[1] * hl;
+        let gxPx = e.irisPx[0] * hl, gyPx = e.irisPx[1] * hl;
+        const lens = e.lens;
+        if (lens && (isPupil || isHl)) {
+          const rx = e.lrx * ik / 1.12, ry = e.lry * ik / 1.12;
+          gxPx += e.irisPx[0] * (1 - hl) * lens.gate + rx * (isHl ? lens.glintX : lens.pupilX);
+          gyPx += e.irisPx[1] * (1 - hl) * lens.gate + ry * (isHl ? lens.glintY : lens.pupilY);
+        }
         e.group.apply(px + gxPx, py + gyPx + (e.paintedLid ? 0 : (1 - Math.min(e.open, 1)) * 10 * S), out);
       };
       if (n.startsWith('瞳孔')) {
@@ -1712,8 +1731,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (alpha <= 0.005) return;
     const rx = e.lrx * 0.16, ry = e.lry * 0.15;
     const j = e.jig;
-    const gx = e.gx * 16 * S + j.jx * 1.35 * S;
-    const gy = e.gy * 10 * S + j.jy * 1.35 * S + (1 - Math.min(e.open, 1)) * 6 * S;
+    const gx = (e.lens ? e.irisPx[0] + e.lrx * e.lens.glintX : e.gx * 16 * S) + j.jx * 1.35 * S;
+    const gy = (e.lens ? e.irisPx[1] + e.lry * e.lens.glintY : e.gy * 10 * S) + j.jy * 1.35 * S + (1 - Math.min(e.open, 1)) * 6 * S;
     const spots = [
       { cx: e.cx - e.lrx * 0.28 + gx, cy: e.cy - e.lry * 0.26 + gy, rx, ry, a: alpha },
       { cx: e.cx + e.lrx * 0.24 + gx * 0.8, cy: e.cy + e.lry * 0.28 + gy * 0.8, rx: rx * 0.52, ry: ry * 0.48, a: alpha * 0.65 },
@@ -1734,7 +1753,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         m.pos[ci * 2 + 1] = tmp[1];
       }
       gpu.uploadPos(m);
-      gpu.drawMesh(m, gpu.GLOSS_TEX, sp.a, { sel1: FACE, sel2: sel });
+      gpu.drawMesh(m, gpu.GLOSS_TEX, sp.a, { sel1: FACE, sel2: sel, clipIris: !!e.lens });
       lastGlossDraws++;
     }
   }
@@ -1791,6 +1810,8 @@ export async function createK2DEngine(canvas, opts = {}) {
   const pWhiteL = parts.find((p) => p.L.name === '白目L');
   const pIrisR = parts.find((p) => p.L.name === '瞳ベースR');
   const pIrisL = parts.find((p) => p.L.name === '瞳ベースL');
+
+  const eyeCovers = parts.filter(p => /^(上まぶた肌|[上下]まつ[毛げ]|閉じ目|笑い目)[RL]$/.test(p.L.name) && !p.L.hidden);
 
   const flowTexByLayer = {};
   if (CLUMPS && gpu.makeFlowTexture) {
@@ -2266,6 +2287,35 @@ export async function createK2DEngine(canvas, opts = {}) {
     const aspect = Math.max(1, canvas.width) / Math.max(1, canvas.height);
     const view4 = [VIEW.cx, VIEW.cy, 1 / (VIEW.half * aspect), 1 / VIEW.half];
     const useRelight = Boolean(relightConfig && relightConfig.enabled);
+    const fx = relightConfig?.matfx;
+    const medium = resolveMedium(fx);
+    const depthEyes = Boolean(useRelight && medium === MEDIUM.OPTICS && fx?.irisDepth === true &&
+      fx.enabled && fx.eye > 0.01 && pIrisR && pIrisL && pWhiteR && pWhiteL);
+    if (depthEyes) {
+      relightConfig.tick?.(timeMs / 1000, dt);
+      const lamp = relightConfig.lantern;
+      const pos = [0, 0];
+      for (const e of [eyes.R, eyes.L]) {
+        const lens = irisLens(pose.sinY, pose.sinP, e.gx, e.gy, e.ke ? e.ke.apert : e.open);
+        lens.glintX = 0.38 * lens.x;
+        lens.glintY = 0.38 * lens.y;
+        if (lamp?.strength > 0) {
+          e.group.apply(e.cx + e.irisPx[0], e.cy + e.irisPx[1], pos);
+          const dx = (lamp.x - 0.5 - (pos[0] - VIEW.cx) * view4[2] * 0.5) * aspect;
+          const dy = lamp.y - 0.5 - (pos[1] - VIEW.cy) * view4[3] * 0.5;
+          const tracking = 0.15 * lens.gate * lamp.strength / Math.hypot(dx, dy, 0.20);
+          lens.glintX += dx * tracking;
+          lens.glintY += dy * tracking;
+        }
+        e.lens = lens;
+      }
+      const { R, L } = eyes;
+      const view = R.lens.gate >= L.lens.gate ? R.lens : L.lens;
+      relightConfig.irisLens = [view.x, view.y, R.lens.gate, L.lens.gate];
+    } else {
+      eyes.R.lens = eyes.L.lens = null;
+      if (relightConfig) relightConfig.irisLens = null;
+    }
     gpu.beginFrame(view4, useRelight);
 
     const o = [0, 0];
@@ -2285,6 +2335,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (pWhiteL) gpu.drawMask(2, pWhiteL.mesh, pWhiteL.tex, pWhiteL.alpha());
     if (pIrisR) gpu.drawMask(3, pIrisR.mesh, pIrisR.tex, pIrisR.alpha());
     if (pIrisL) gpu.drawMask(3, pIrisL.mesh, pIrisL.tex, pIrisL.alpha());
+    if (depthEyes) {
+      for (const p of eyeCovers) gpu.drawMask(4, p.mesh, p.tex, p.alpha() * (p.L.opacity ?? 1));
+    }
     gpu.endMaskPass();
 
     lastGlossDraws = 0;
@@ -2325,6 +2378,8 @@ export async function createK2DEngine(canvas, opts = {}) {
       d.frameAlpha = a;
       if (a <= 0.003) continue;
       gpu.drawMesh(p.mesh, p.tex, a, {
+        irisRay: p.irisEye?.lens,
+        clipIris: !!p.innerEye?.lens,
         multiply: L.blend === 'multiply',
         sel1: p.lashFree && tune.lash > 0 ? NONE : p.sel1,
         sel2: p.sel2,
@@ -2367,8 +2422,6 @@ export async function createK2DEngine(canvas, opts = {}) {
       }
     }
 
-    const fx = relightConfig?.matfx;
-    const medium = resolveMedium(fx);
     if (useRelight && gpu.beginGbufPass(medium)) {
       const hYaw = clamp(pose.sinY || 0, -0.5, 0.5) * 0.72;
       const hPitch = clamp(pose.sinP || 0, -0.45, 0.45) * 0.65;
@@ -2389,7 +2442,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
 
     if (useRelight) {
-      if (typeof relightConfig.tick === 'function') relightConfig.tick(timeMs / 1000, dt);
+      if (!depthEyes && typeof relightConfig.tick === 'function') relightConfig.tick(timeMs / 1000, dt);
       relightConfig.parallaxX = clamp(-(pose.sinY || 0) * 0.024, -0.022, 0.022);
       relightConfig.parallaxY = clamp((pose.sinP || 0) * 0.018, -0.018, 0.018);
       relightConfig.headState = [pose.sinY || 0, pose.sinP || 0, pose.neckSr || 0, 0.5 * (eyes.R.open + eyes.L.open)];
