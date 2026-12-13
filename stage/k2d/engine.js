@@ -209,6 +209,10 @@ export function isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) {
     && (Math.abs((L.x + L.w * 0.5) - HX) < R0 * 1.6);
 }
 
+export function flexibleBow(layer) {
+  return layer.path === '上半身/リボン' && layer.rigidity !== 'rigid';
+}
+
 export function rigidPinGroup(layer, layers, pins) {
   if (layer.rigidity !== 'rigid' || layer.path !== '頭/ピン留め') return false;
   const pin = pins?.[layer.name];
@@ -1321,7 +1325,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         };
       }
       if (path === '上半身/リボン') {
-        const rigid = L.rigidity === 'rigid';
+        const sway = flexibleBow(L);
         const hasSeam = Boolean(limbs.topwearSeamMeta[n]);
         const knotX = L.x + L.w * 0.50;
         const knotY = L.y + L.h * 0.16;
@@ -1336,7 +1340,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           deform: (x, y, out) => {
             baseFn(x, y, out);
             if (hasSeam) applyTopwearSeamFollow(n, x, y, out);
-            if (rigid) return;
+            if (!sway) return;
             const dxK = x - knotX;
             const earU = clamp(Math.abs(dxK) / earSpanX, 0, 1);
             const earZone = 1 - sstep(knotY + L.h * 0.14, knotY + L.h * 0.34, y);
@@ -1595,7 +1599,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     p.mesh = gpu.gridMesh(L, p.cell, p.maxDiv || 0);
     if (ornaments) {
       const kind = L.path === '頭/耳飾' && p.phys ? 'ear'
-        : L.path === '上半身/リボン' ? 'bow'
+        : flexibleBow(L) ? 'bow'
         : isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) ? 'chain'
         : L.path === '頭/中髪' && L.h > 1.8 * FACE_H ? 'braid' : null;
       if (kind === 'bow' || kind === 'chain') {

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { compareDetails } from './detail_audit.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { hairSurface, clothSurface } from '../stage/k2d/hair_surface.js';
-import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, rigidPinGroup, inwardTravel, irisOffset, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
+import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, rigidPinGroup, inwardTravel, irisOffset, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -600,6 +600,14 @@ test('only recognized accessory surfaces change the draw uniform', () => {
     assert.equal(accessorySurface(true, name), id);
     assert.equal(accessorySurface(false, name), 0);
   }
+});
+
+test('only explicit rigidity disables both ribbon sway and the mounted bow spring', () => {
+  const panel = { path: '上半身/リボン', bustTarget: true };
+  assert.ok(flexibleBow(panel));
+  for (const rigidity of [true, 0, 'stiff', ['rigid']]) assert.ok(flexibleBow({ ...panel, rigidity }));
+  assert.ok(!flexibleBow({ ...panel, rigidity: 'rigid' }));
+  assert.ok(!flexibleBow({ path: '上半身' }));
 });
 
 test('a shared pin requires unanimous rigid pieces on an existing hair anchor', () => {
