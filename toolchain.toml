@@ -1,5 +1,5 @@
 [toolchain]
-pion_rev = "31737990452420c152819938832c065dbb756611"
+pion_rev = "22f06cf88db7c625f8d86fe938e05ec3fd961687"
 pion_packages_rev = "c805894ae6841892e23969a03f6fa413df89697c"
 node = "22"
 chromium = "headless (WebGPU enabled, zero-dep CDP via scripts/capture_qa.mjs)"

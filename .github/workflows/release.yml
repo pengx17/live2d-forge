@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 env:
-  PION_REV: "31737990452420c152819938832c065dbb756611"
+  PION_REV: "22f06cf88db7c625f8d86fe938e05ec3fd961687"
 
 jobs:
   build:
