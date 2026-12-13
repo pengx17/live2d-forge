@@ -466,12 +466,28 @@ test "attachment ownership requires a visible continuous source regardless of se
     match check_attached_details(pieces, [copy], image) { Ok(_) => panic("moved to wrong layer"); Err(_) => () }
     debug_assert(attached_details([unit(b, copy), host_part], masks, image).length() == 0, "stole dedicated paint")
     debug_assert(attached_details([host_part, unit(a, copy)], masks, image).length() == 0, "ambiguous match")
+    debug_assert(attached_details([unit("unmapped", copy), host_part], masks, image).length() == 0, "unlabelled competitor")
     let floating = image.clone()
     for y in 5..21 { for x in 6..18 { floating.set_rgba(x, y, 0, 0, 0, 0) } }
     let rival = unit(a, part("floating", floating))
     debug_assert(attached_details([rival, host_part], masks, image).length() == 0, "ignored disconnected competing paint")
     debug_assert(attached_details([host_part, unit(a, under)], masks, image).length() == 0, "transferred an occluded detail")
   }
+}
+
+test "prop margins yield to attached paint while the handle stays solid" {
+  let im = codec::Image::new(80, 80)
+  for y in 0..80 { for x in 0..80 { im.set_rgba(x, y, 160, 70, 20, 255) } }
+  let back = cv::Mask::new(80, 80)
+  let grip = cv::Mask::new(80, 80)
+  fill_rect_mask(back, 2, 2, 40, 40)
+  fill_rect_mask(grip, 50, 40, 60, 76)
+  let paint = im.clone()
+  let carrier = Nb3LayerItem::{ name: "carrier", img: paint, visible: true, allow_anchor: true }
+  let detail = Nb3Attachment::{ owner: "carrier", region: "detail", pixels: [55 * 80 + 48] }
+  let (_, handle) = nb3_separate_prop(im, [carrier], back, grip, [detail])
+  debug_assert(paint.get_a(48, 55) == 255 && handle.img.get_a(48, 55) == 0, "detail erased")
+  debug_assert(paint.get_a(54, 55) == 0 && handle.img.get_a(54, 55) == 255, "handle doubled")
 }
 
 test "split reuse follows the recipe and its dependency, not task order or unrelated changes" {
