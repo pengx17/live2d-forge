@@ -1,4 +1,4 @@
-import { createK2DEngine } from './engine.js?v=10.0.52';
+import { createK2DEngine } from './engine.js?v=10.0.53';
 import { clamp } from './head3d_k2d.js?v=10.0.50';
 
 export class K2DStagePlayer {
@@ -45,13 +45,13 @@ export class K2DStagePlayer {
   }
 
   static async fromBytes(canvas, bundleBytes, opts = {}) {
-    const k2d = await createK2DEngine(canvas, { bundleBytes, query: opts.query });
+    const k2d = await createK2DEngine(canvas, { bundleBytes, query: opts.query, expressionGuide: opts.expressionGuide, signal: opts.signal });
     return new K2DStagePlayer(canvas, k2d, opts);
   }
 
   behaviors() {}
   play() {}
-  expression() {}
+  expression(cue) { this._expression = cue; }
   wind(vx, vy) {
     if (!this._disposed && this.k2d.phys && this.k2d.phys.setWind) {
       this.k2d.phys.setWind(vx, vy);
@@ -201,6 +201,7 @@ export class K2DStagePlayer {
     this._limbDrive = null;
     this._pendingDt = 0;
     this._timeMs = 0;
+    this._expression = null;
     if (this.k2d && this.k2d.reset) this.k2d.reset();
   }
 
@@ -310,6 +311,7 @@ export class K2DStagePlayer {
       mouthWidth,
       mouthRound,
       p2lMouthParams,
+      expression: this._expression,
       limbDrive: this._limbDrive,
     }, true);
   }

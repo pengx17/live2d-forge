@@ -55,18 +55,24 @@ export function createActingDirector(opts = {}) {
   }
 
   function startBeat(timeMs, kind = null, externalDirector = false) {
-    let pick = kind;
+    let pick = kind, mood = null;
     if (!pick) {
       const r = rand();
       if (externalDirector) {
         pick = r < 0.62 ? 'curious_tilt' : 'serene_sigh';
+        // Reuse the beat draw so enabling painted lids never advances the motion RNG.
+        if (opts.painted) {
+          if (r < 0.08) mood = 'wink';
+          else if (r < 0.30) mood = 'smile';
+          else if (r > 0.86) mood = 'shy';
+        }
       } else {
         pick = r < 0.50 ? 'curious_tilt' : (r < 0.85 ? 'serene_sigh' : 'glance_return');
       }
     }
     const dur = pick === 'curious_tilt' ? 3200 : pick === 'glance_return' ? 2800 : 3000;
     const side = rand() < 0.5 ? -1 : 1;
-    beat = { kind: pick, t0: timeMs, dur, side, blinked: false };
+    beat = { kind: pick, mood, t0: timeMs, dur, side, blinked: false };
     beatNextMs = timeMs + dur + rnd(5200, 9200);
   }
 
@@ -90,6 +96,7 @@ export function createActingDirector(opts = {}) {
     out.mouthForm = 0; out.mouthOpen = 0;
     out.blinkTrig = false;
     out.activeBeat = 'calm';
+    out.mood = null;
     out.activeReaction = null;
 
     const br = breathWave(timeMs);
@@ -141,6 +148,7 @@ export function createActingDirector(opts = {}) {
         beat = null;
       } else {
         out.activeBeat = beat.kind;
+        out.mood = beat.mood;
         const env = Math.sin(Math.PI * clamp(u, 0, 1));
         const softEnv = Math.pow(env, 0.72);
         if (beat.kind === 'curious_tilt') {
