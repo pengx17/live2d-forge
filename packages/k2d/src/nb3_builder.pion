@@ -1529,12 +1529,46 @@ fn clean_nb3_neck_chin_seam(
   out
 }
 
-fn hair_contact(lo : codec::Image, hi : codec::Image, reach : Double) -> Option[json::Json] {
+// A stray dot below the jaw must not turn a short lock into a drape.
+fn drapes_below_chin(im : codec::Image, chin : Int, face_h : Double) -> Bool {
+  let (left, top, right, bottom) = match im.bbox_alpha(64) { Some(b) => b; None => return false }
+  let span = (0.12 * face_h).round().to_int().max(2)
+  if bottom < chin + span { return false }
+  let mut run = 0
+  for y in chin.max(top)..bottom {
+    let mut x = left
+    while x < right && im.get_a(x,y) <= 64 { x = x + 1 }
+    run = if x < right { run + 1 } else { 0 }
+    if run >= span { return true }
+  }
+  false
+}
+
+// A shared root establishes separate silhouettes even when the painted
+// strands differ. Only matching strokes also need a motion constraint.
+fn hair_overlap(lo : codec::Image, hi : codec::Image, reach : Double) -> Option[cv::Mask] {
   let low = cv::Mask::from_alpha_gt(lo, 140)
   let high = cv::Mask::from_alpha_gt(hi, 140)
   let contact = low.and_mask(high)
+  if contact.count().to_double() < reach * reach * 0.10 { None } else { Some(contact) }
+}
+
+fn nested_front(
+  crown : codec::Image, drape : codec::Image, fringe : codec::Image,
+  chin : Int, face_h : Double, full : codec::Image, reference : codec::Image, pins : Array[codec::Image],
+) -> Option[codec::Image] {
+  if drapes_below_chin(crown, chin, face_h) || hair_overlap(drape, crown, 0.24 * face_h).is_none() {
+    return None
+  }
+  prefer_visible_clump(crown, full, reference, pins, Some(drape))
+  // Composite the crown exactly once, retaining short tips and their soft edges.
+  codec::alpha_over_in_place(fringe, crown)
+  Some(fringe)
+}
+
+fn hair_contact(lo : codec::Image, hi : codec::Image, reach : Double) -> Option[json::Json] {
+  let contact = match hair_overlap(lo, hi, reach) { Some(m) => m; None => return None }
   let n = contact.count()
-  if n.to_double() < reach * reach * 0.10 { return None }
   let mut same = 0
   for p in 0..contact.data.length() {
     if contact.data[p] == b'\x00' { continue }
@@ -2680,29 +2714,18 @@ pub fn build_k2d_nb3_inner(
   let short = codec::Image::new(w, h)
   for i in 0..front_names.length() {
     let nm = front_names[i]
+    if nm == "hair_crown" { continue }
     let im = get_up_or(nm)
-    let bounds = cv::Mask::from_alpha_gt(im, 64).bbox()
-    let long = match bounds {
-      Some((_, _, _, bottom)) => bottom.to_double() > y1_f.to_double() + 0.12 * face_h
-      None => false
-    }
-    if long && ascii_lower(nm).starts_with("side_hair") {
+    if ascii_lower(nm).starts_with("side_hair") && drapes_below_chin(im, y1_f, face_h) {
       codec::alpha_over_in_place(drape, im)
     } else {
       codec::alpha_over_in_place(short, im)
     }
   }
-  let mut short_n = 0
-  let mut covered = 0
-  for p in 0..n_px_bh {
-    if short.data[p * 4 + 3].to_int() > 80 {
-      short_n = short_n + 1
-      if crown.data[p * 4 + 3].to_int() > 80 { covered = covered + 1 }
-    }
-  }
-  let nested = has_mid_hair && core_skull_cov > 0.90 && short_n > 0 &&
-  cv::Mask::from_alpha_gt(drape, 80).count() > 0 && covered * 100 > 97 * short_n
-  io_println(world, "hair overlap " + covered.to_string() + "/" + short_n.to_string() + " nested=" + nested.to_string())
+  let joined = if has_mid_hair {
+    nested_front(crown, drape, short, y1_f, face_h, front_full, reference, pins)
+  } else { None }
+  let nested = joined.is_some()
   if has_mid_hair && !nested {
     let face_up_m = cv::Mask::from_alpha_gt(face_up, 100)
     let in_face_core = cv::erode_ellipse(face_up_m, 19, 19)
@@ -2802,10 +2825,10 @@ pub fn build_k2d_nb3_inner(
   if has_mid_hair && !nested {
     transfer_detached_tips(front_emit_img, mid_hair, y_jaw_cut, y1_f)
   }
-  let (mid_hair, front_emit_img) = if nested {
-    prefer_visible_clump(crown, front_full, reference, pins, Some(drape))
-    (drape, crown)
-  } else { (mid_hair, front_emit_img) }
+  let (mid_hair, front_emit_img) = match joined {
+    Some(front) => (drape, front)
+    None => (mid_hair, front_emit_img)
+  }
   match get_up("neck_chest_skin") {
     Some(neck) => nape_underlap(back_core_src,neck,face_up)
     None => ()

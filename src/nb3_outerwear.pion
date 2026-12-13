@@ -165,33 +165,45 @@ fn nb3_complete_shoulders(layers : Array[Nb3LayerItem], sems : Array[String]) ->
   let h = img.height
   let neck = cv::Mask::from_alpha_gt(img, 80)
   let mut cover = cv::Mask::new(w, h)
-  let mut cloth = cv::Mask::new(w, h)
+  let cloth = cv::Mask::new(w, h)
+  let top = cv::Mask::new(w, h)
   for i in 0..layers.length() {
     if !layers[i].visible { continue }
     let sem = sems[i]
     if sem == "front_hair" && i > skin {
       cover = cover.or_mask(cv::Mask::from_alpha_gt(layers[i].img, 251))
-    } else if sem == "topwear" || sem == "sleeves_outer" || sem == "outerwear_front" {
-      cloth = cloth.or_mask(cv::Mask::from_alpha_gt(layers[i].img, 80))
+    } else if sem == "topwear" {
+      top.include_alpha_gt(layers[i].img, 80)
+    } else if sem == "sleeves_outer" || sem == "outerwear_front" {
+      cloth.include_alpha_gt(layers[i].img, 80)
     }
   }
-  // Narrow transparent spaces inside a braid also need skin below them.
-  let envelope = cv::dilate_rect(cover, (span/3).max(3) | 1, 1)
-  let holes = cv::Mask::new(w, h)
-  let mut n = 0
-  for y in chin..h {
-    let mut prev = -1
-    for x in 0..w {
-      if !neck.get(x, y) && !cloth.get(x, y) { continue }
-      if prev >= 0 && x-prev <= span && (neck.get(x, y) || neck.get(prev, y)) {
-        for u in (prev+1)..x {
-          if envelope.get(u, y) && img.get_a(u, y) < 80 { holes.set(u, y, true); n = n + 1 }
+  // A thin shoulder strap can cross the hidden span without ending it.
+  // Open only the support mask; the actual strap still draws above skin.
+  let width = (span/3).max(3) | 1
+  let broad = cv::dilate_rect(cv::erode_rect(top,width,1),width,1)
+  let envelope = cv::dilate_rect(cover, width, 1)
+  let spans = fn(anchor : cv::Mask) -> cv::Mask {
+    let gaps = cv::Mask::new(w, h)
+    for y in chin..h {
+      let mut prev = -1
+      for x in 0..w {
+        if !neck.get(x, y) && !anchor.get(x, y) { continue }
+        if prev >= 0 && x-prev <= span && (neck.get(x, y) || neck.get(prev, y)) {
+          for u in (prev+1)..x {
+            if envelope.get(u,y) && !top.get(u,y) && img.get_a(u,y) < 80 { gaps.set(u,y,true) }
+          }
         }
+        prev = x
       }
-      prev = x
     }
+    gaps
   }
-  if n == 0 { return 0 }
+  // Only direct gaps drive corner rounding. Looking through straps may
+  // add exposed skin, but must not expand the fill under the garment.
+  let holes = spans(cloth.or_mask(top))
+  let fill = holes.or_mask(spans(cloth.or_mask(broad)))
+  if fill.count() == 0 { return 0 }
   let donors = cv::Mask::from_alpha_gt(img, 239)
   // A cutout edge following the hair can include a painted cast shadow.
   // Extend from the interior of the skin, never from that contour.
@@ -201,7 +213,7 @@ fn nb3_complete_shoulders(layers : Array[Nb3LayerItem], sems : Array[String]) ->
   let core = if safe.count() > 0 { safe } else { cv::erode_rect(donors, 7, 7) }
   if core.count() == 0 { return 0 }
   let edge = cv::edt_to_nonzero(core)
-  let support = cv::connected_components(cv::dilate_rect(neck.or_mask(holes), 2*inset+1, 2*inset+1))
+  let support = cv::connected_components(cv::dilate_rect(neck.or_mask(fill), 2*inset+1, 2*inset+1))
   // Round the junction where the shoulder meets the narrow neck. A
   // row-only fill leaves a step just above the first row touching cloth.
   let near_skin = cv::edt_to_nonzero(neck)
@@ -213,7 +225,7 @@ fn nb3_complete_shoulders(layers : Array[Nb3LayerItem], sems : Array[String]) ->
     let distance = proximity.dist[p].to_double()/inset.to_double()
     let radius = (2.0-distance)*inset.to_double()/3.0
     let corner = envelope.data[p].to_int() > 0 && near_skin.dist[p].to_double() < radius
-    let gap = holes.data[p].to_int() > 0 || (!neck.get(p%w,p/w) && (corner || (closed.data[p].to_int() > 0 && envelope.data[p].to_int() > 0)))
+    let gap = fill.data[p].to_int() > 0 || (!neck.get(p%w,p/w) && (corner || (closed.data[p].to_int() > 0 && envelope.data[p].to_int() > 0)))
     if !gap && (distance >= 2.0 || !neck.get(p%w,p/w) || depth.dist[p].to_int() >= inset) { continue }
     let shade = match nb3_edge_tone(img, edge, support, p, span/3) { Some(v) => v; None => continue }
     let edge_mix = nb3_clamp_d(2.0*depth.dist[p].to_double()/inset.to_double()-1.0,0.0,1.0)
@@ -224,7 +236,7 @@ fn nb3_complete_shoulders(layers : Array[Nb3LayerItem], sems : Array[String]) ->
       let old = img.data[4*p+k].to_int()
       img.data[4*p+k] = codec::clamp_u8(shade[k]+((old-shade[k]).to_double()*t).round().to_int())
     }
-    let opacity = if corner && closed.data[p].to_int() == 0 && gap {
+    let opacity = if corner && !fill.get(p%w,p/w) && closed.data[p].to_int() == 0 && gap {
       nb3_clamp_d((radius-near_skin.dist[p].to_double())/2.0,0.0,1.0)
     } else { 1.0 }
     img.data[4*p+3] = codec::clamp_u8((255.0*opacity).round().to_int())

@@ -47,7 +47,18 @@ fn nape_underlap(hair : codec::Image, neck : codec::Image, face : codec::Image) 
               if far < 0 || far >= w || source.get_a(far,y) < 240 { break }
             }
             if d < 0 && a < 128 && neck.get_a(x,y) < 240 { continue }
-            if (y < start || d > pad) && a >= 235 { continue }
+            // Fade out the cutout matte towards the opening, but only
+            // inside the hidden contact. Leave the free silhouette intact.
+            let mut interior = if a >= 235 { 1.0 } else { a.to_double()/255.0 }
+            if d > pad && a > 0 && neck.get_a(x,y) == 255 {
+              for j in 1..(pad+1) {
+                if y+j >= end || neck.get_a(x,y+j) < 255 { break }
+                if source.get_a(x,y+j) >= 235 { continue }
+                interior = interior.min(smoothstep_d(0.0,pad.to_double(),(j-1).to_double()))
+                break
+              }
+            }
+            if (y < start || d > pad) && interior == 1.0 { continue }
             let t = d.max(0).to_double()
             let u = clamp_d(t / reach.to_double(), 0.0, 1.0)
             let blend = u*u*(3.0-2.0*u)
@@ -63,12 +74,12 @@ fn nape_underlap(hair : codec::Image, neck : codec::Image, face : codec::Image) 
             let p = (y*w+x)*4
             let k = (sy*w+sx_safe)*4
             let q = if tx >= 0 && tx < w && ty >= 0 && source.get_a(tx,ty) >= 240 { (ty*w+tx)*4 } else { k }
+            let mix = if d <= pad { (-d).max(0).to_double()/pad.to_double() } else { interior }
             for c in 0..3 {
               let v = (source.data[k+c].to_int().to_double()*(1.0-blend)+source.data[q+c].to_int().to_double()*blend)*shade
-              let mix = if d <= pad { (-d).max(0).to_double()/pad.to_double() } else { a.to_double()/255.0 }
               hair.data[p+c] = codec::clamp_u8((source.data[p+c].to_int().to_double()*mix + v*(1.0-mix)).round().to_int())
             }
-            hair.data[p+3] = codec::clamp_u8(alpha.max(a))
+            if a < 235 || (y >= start && d <= pad) { hair.data[p+3] = codec::clamp_u8(alpha.max(a)) }
           }
         }
       }
