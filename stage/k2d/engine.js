@@ -220,6 +220,11 @@ export function isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) {
     && (Math.abs((L.x + L.w * 0.5) - HX) < R0 * 1.6);
 }
 
+export function isFrontDetailLayer(L, hasDedicatedBowLayer) {
+  return L.path === '上半身/リボン'
+    || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
+}
+
 export function flexibleBow(layer) {
   return layer.path === '上半身/リボン' && layer.rigidity !== 'rigid';
 }
@@ -1657,7 +1662,6 @@ export async function createK2DEngine(canvas, opts = {}) {
         if (support) {
           p.mount = mountOrnament(kind, L, p.mesh, support);
           if (p.mount) {
-            support.carries = true;
             mounts.push(p);
           }
         }
@@ -2122,8 +2126,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       || /accessory|jewel|gem|pendant|earring|hairpin|necklace|bracelet|brooch|crown|tiara|ring|choker|buckle/i.test(L.name || '')
       || /耳飾|ピン留め|アクセ|首飾|腕輪|宝石/.test((L.path || '') + (L.name || ''));
     const isFrontHair = L.path === '頭/前髪' || L.path === '頭/中髪' || /^(前髪|中髪|横髪|横前髪|中央前髪)/.test(L.name || '');
-    const isFrontDetail = L.path === '上半身/リボン'
-      || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
+    const isFrontDetail = isFrontDetailLayer(L, hasDedicatedBowLayer);
     const isFrontCaster = isFrontHair || isAccessory || isFrontDetail;
     const flowRec = flowTexByLayer[L.name] || null;
     const matType = isFaceBase ? 3 : (isNeckSkin ? 2 : (isHairMat ? 1 : 0));
@@ -2255,17 +2258,6 @@ export async function createK2DEngine(canvas, opts = {}) {
     dragAccX *= Math.exp(-dt * 18);
     dragAccY *= Math.exp(-dt * 18);
 
-    if (skipDraw) {
-      if (mounts.length) {
-        const pt = [0, 0];
-        for (const p of parts) {
-          if (p.carries) deformPart(p, pt);
-          if (p.mount) p.mount(dt, user.body);
-        }
-      }
-      return;
-    }
-
     if (painted) {
       // Next frame's pupil springs must see the unmodified gaze and blink.
       const native = key => ({ jig: eyes[key].jig, open: F['eye' + key], gx: F.gazeX, gy: F.gazeY });
@@ -2316,7 +2308,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       eyes.R.lens = eyes.L.lens = null;
       if (relightConfig) relightConfig.irisLens = null;
     }
-    gpu.beginFrame(view4, useRelight);
+    if (!skipDraw) gpu.beginFrame(view4, useRelight);
 
     const o = [0, 0];
     for (const p of parts) {
@@ -2326,8 +2318,9 @@ export async function createK2DEngine(canvas, opts = {}) {
       if (p.mount) p.mount(dt, user.body);
       else deformPart(p, o);
       if (p.volume) p.volume();
-      gpu.uploadPos(p.mesh);
+      if (!skipDraw) gpu.uploadPos(p.mesh);
     }
+    if (skipDraw) return;
 
     gpu.beginMaskPass();
     if (pFace) gpu.drawMask(0, pFace.mesh, pFace.tex, 1);
@@ -2881,6 +2874,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     getClosedEyeGlossDraws: () => lastGlossDraws,
     getSkeletonOverlay,
     getSleeveSeamDiagnostics,
+    getMotionParts: () => parts,
     getTelemetry: () => {
       const [rx, ry] = eyes.R.irisPx.map(v => +v.toFixed(2));
       const [lx, ly] = eyes.L.irisPx.map(v => +v.toFixed(2));
