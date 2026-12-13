@@ -937,3 +937,29 @@ test "a thin opening between moving locks cannot stamp a sharp shadow on skin" {
   debug_assert(skin.get_r(25,30) >= 210 && hair.get_a(25,30) == 0,"sharp imprint in narrow opening")
   debug_assert(skin.get_r(60,30) == 160,"exposed detail lost")
 }
+
+test "a moving lock reveals skin up to a thin strap but not through a broad shirt" {
+  for width in [4, 14] {
+    let skin = codec::Image::new(96, 72)
+    let sleeve = skin.clone()
+    let top = skin.clone()
+    let face = skin.clone()
+    let hair = skin.clone()
+    for x in 8..88 { face.set_rgba(x, 12, 180, 150, 110, 255) }
+    for y in 17..65 {
+      for x in 36..78 { skin.set_rgba(x, y, 215, 170, 138, 255) }
+      for x in 1..14 { sleeve.set_rgba(x, y, 55, 60, 90, 255) }
+      for x in (36-width)..38 { top.set_rgba(x, y, 253, 241, 223, 255) }
+      for x in 8..39 { hair.set_rgba(x, y, 38, 27, 29, 255) }
+    }
+    let item = fn(n : String, im : codec::Image) -> Nb3LayerItem {
+      Nb3LayerItem::{ name: n, img: im, visible: true, allow_anchor: true }
+    }
+    let layers = [item("neck_chest_skin", skin), item("shirt", top), item("sleeve", sleeve),
+      item("face_complete", face), item("lock", hair)]
+    let _ = nb3_complete_shoulders(layers, ["neck_chest", "topwear", "sleeves_outer", "face", "front_hair"])
+    debug_assert(skin.get_a(18, 39) == (if width == 4 { 255 } else { 0 }), "incorrect shoulder extent")
+    debug_assert(skin.get_a(34, 39) == 0 && top.get_r(34, 39) == 253, "strap repainted")
+    debug_assert(skin.get_a(12, 39) == 0, "crossed outer sleeve")
+  }
+}
