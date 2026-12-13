@@ -1,3 +1,4 @@
+import "base64"
 import "codec"
 import "cv"
 import "host"
@@ -27,9 +28,179 @@ fn rig_tiles(st : LayerEmitState) -> Array[Int] {
   ids
 }
 
+fn rig_parse_json(raw : String) -> Result[json::Json, String] {
+  let mut s = raw.trim()
+  if s.starts_with("```") {
+    let nl = s.index_of("\n")
+    if nl >= 0 {
+      s = s.slice(nl + 1, s.length()).trim()
+      if s.ends_with("```") { s = s.slice(0, s.length() - 3).trim() }
+    }
+  }
+  match json::parse(s) {
+    Ok(doc) => Ok(doc)
+    Err(_) => Err("invalid JSON")
+  }
+}
+
+fn rig_fallback_list(
+  override_csv : Option[String], has_codex : Bool, has_openai : Bool, has_gemini : Bool,
+) -> Array[String] {
+  let out : Array[String] = []
+  match override_csv {
+    Some(csv) => {
+      let mut start = 0
+      let n = csv.length()
+      for i in 0..(n + 1) {
+        if i == n || csv.slice(i, i + 1) == "," {
+          let tok = csv.slice(start, i).trim()
+          if tok.length() > 0 { out.push(tok) }
+          start = i + 1
+        }
+      }
+      if out.length() > 0 { return out }
+    }
+    None => ()
+  }
+  if has_codex {
+    out.push("codex:gpt-6.3-astra")
+    out.push("codex:default")
+  }
+  if has_openai { out.push("openai") }
+  if has_gemini { out.push("gemini") }
+  out
+}
+
+fn rig_call_codex(
+  world : World, model : String, dir : String, a : String, b : String, prompt : String,
+) -> Result[json::Json, String] {
+  let out = dir + "/rig.json"
+  let argv : Array[String] = [
+    "codex", "exec", "--ephemeral", "--ignore-user-config", "--sandbox", "read-only",
+    "--skip-git-repo-check", "-C", dir, "-c", "project_doc_max_bytes=0",
+  ]
+  if model.length() > 0 && model != "default" {
+    argv.push("-m")
+    argv.push(model)
+  }
+  for tok in ["-i", a, "-i", b, "-o", out, "-"] { argv.push(tok) }
+  match host::pipe(world, argv, prompt.to_bytes()) {
+    Err(e) => return Err("codex exec failed: " + e)
+    Ok(_) => ()
+  }
+  let raw = match fs_read(world, out) { Ok(v) => v; Err(e) => return Err(e) }
+  rig_parse_json(raw)
+}
+
+fn rig_call_openai(
+  world : World, model_arg : String, dir : String, a : String, b : String, prompt : String,
+) -> Result[json::Json, String] {
+  let api_key = env_get(world, "OPENAI_API_KEY").unwrap_or("").trim()
+  if api_key.length() == 0 { return Err("OPENAI_API_KEY unset") }
+  let model = if model_arg.length() > 0 { model_arg } else { env_get(world, "OPENAI_RIG_MODEL").unwrap_or("gpt-5.4") }
+  let content : Array[json::Json] = [json::Json::obj([("type", json::Json::str("text")), ("text", json::Json::str(prompt))])]
+  for p in [a, b] {
+    let raw = match fs_read_bytes(world, p) { Ok(v) => v; Err(e) => return Err(e) }
+    content.push(json::Json::obj([
+      ("type", json::Json::str("image_url")),
+      ("image_url", json::Json::obj([
+        ("url", json::Json::str("data:image/png;base64," + base64::encode(raw))),
+        ("detail", json::Json::str("high")),
+      ])),
+    ]))
+  }
+  let req_j = json::Json::obj([
+    ("model", json::Json::str(model)),
+    ("temperature", json::Json::float(0.1)),
+    ("response_format", json::Json::obj([("type", json::Json::str("json_object"))])),
+    ("messages", json::Json::arr([json::Json::obj([("role", json::Json::str("user")), ("content", json::Json::arr(content))])])),
+  ])
+  let req_p = dir + "/rig_openai.json"
+  match fs_write(world, req_p, json::stringify(req_j).unwrap_or("{}")) { Ok(_) => (); Err(e) => return Err(e) }
+  let resp = match host::curl(world, [
+    "-sS", "--max-time", "120", "-X", "POST", "https://api.openai.com/v1/chat/completions",
+    "-H", "Content-Type: application/json",
+    "-H", "Authorization: Bearer " + api_key,
+    "--data-binary", "@" + req_p,
+  ]) {
+    Ok(v) => v
+    Err(e) => return Err("openai curl failed: " + e)
+  }
+  let doc = match json::parse(resp) { Ok(v) => v; Err(_) => return Err("openai invalid response") }
+  let txt = match doc.pointer("/choices/0/message/content") {
+    Ok(Some(v)) => v.as_str().unwrap_or("")
+    _ => return Err("unexpected openai response")
+  }
+  rig_parse_json(txt)
+}
+
+fn rig_call_gemini(
+  world : World, model_arg : String, dir : String, a : String, b : String, prompt : String,
+) -> Result[json::Json, String] {
+  let api_key = env_get(world, "GEMINI_API_KEY").unwrap_or("").trim()
+  if api_key.length() == 0 { return Err("GEMINI_API_KEY unset") }
+  let model = if model_arg.length() > 0 { model_arg } else { env_get(world, "GEMINI_RIG_MODEL").unwrap_or("gemini-3.8-flash") }
+  let parts : Array[json::Json] = [json::Json::obj([("text", json::Json::str(prompt))])]
+  for p in [a, b] {
+    let raw = match fs_read_bytes(world, p) { Ok(v) => v; Err(e) => return Err(e) }
+    parts.push(json::Json::obj([
+      ("inlineData", json::Json::obj([
+        ("mimeType", json::Json::str("image/png")),
+        ("data", json::Json::str(base64::encode(raw))),
+      ])),
+    ]))
+  }
+  let req_j = json::Json::obj([
+    ("contents", json::Json::arr([json::Json::obj([("parts", json::Json::arr(parts))])])),
+    ("generationConfig", json::Json::obj([
+      ("responseMimeType", json::Json::str("application/json")),
+      ("temperature", json::Json::float(0.1)),
+    ])),
+  ])
+  let req_p = dir + "/rig_gemini.json"
+  match fs_write(world, req_p, json::stringify(req_j).unwrap_or("{}")) { Ok(_) => (); Err(e) => return Err(e) }
+  let url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"
+  let resp = match host::curl(world, [
+    "-sS", "--http1.1", "--max-time", "120", "-X", "POST", url,
+    "-H", "Expect:",
+    "-H", "Content-Type: application/json",
+    "-H", "x-goog-api-key: " + api_key,
+    "--data-binary", "@" + req_p,
+  ]) {
+    Ok(v) => v
+    Err(e) => return Err("gemini curl failed: " + e)
+  }
+  let doc = match json::parse(resp) { Ok(v) => v; Err(_) => return Err("gemini invalid response") }
+  let txt = match doc.pointer("/candidates/0/content/parts/0/text") {
+    Ok(Some(v)) => v.as_str().unwrap_or("")
+    _ => return Err("unexpected gemini response")
+  }
+  rig_parse_json(txt)
+}
+
+fn rig_request_provider(
+  world : World, spec : String, dir : String, a : String, b : String, prompt : String,
+) -> Result[json::Json, String] {
+  if spec == "codex" || spec == "codex:default" {
+    rig_call_codex(world, "", dir, a, b, prompt)
+  } else if spec.starts_with("codex:") {
+    rig_call_codex(world, spec.slice(6, spec.length()), dir, a, b, prompt)
+  } else if spec == "openai" {
+    rig_call_openai(world, "", dir, a, b, prompt)
+  } else if spec.starts_with("openai:") {
+    rig_call_openai(world, spec.slice(7, spec.length()), dir, a, b, prompt)
+  } else if spec == "gemini" {
+    rig_call_gemini(world, "", dir, a, b, prompt)
+  } else if spec.starts_with("gemini:") {
+    rig_call_gemini(world, spec.slice(7, spec.length()), dir, a, b, prompt)
+  } else {
+    Err("unknown vlm-rig provider: " + spec)
+  }
+}
+
 fn rig_request(
   world : World, dir : String, orig : codec::Image, st : LayerEmitState, ids : Array[Int],
-) -> Result[json::Json, String] {
+) -> Result[(String, json::Json), String] {
   let sheet = codec::Image::new(1024, 256 * ((ids.length() + 3) / 4))
   let boxes = StringBuilder::with_capacity(512)
   for k in 0..ids.length() {
@@ -45,22 +216,25 @@ fn rig_request(
   }
   let a = dir + "/art.png"
   let b = dir + "/layers.png"
-  let out = dir + "/rig.json"
   match codec::write_png(world, a, orig) { Err(e) => return Err(e); Ok(_) => () }
   match codec::write_png(world, b, sheet) { Err(e) => return Err(e); Ok(_) => () }
-  let argv = ["codex", "exec", "--ephemeral", "--ignore-user-config", "--sandbox", "read-only",
-    "--skip-git-repo-check", "-C", dir, "-c", "project_doc_max_bytes=0", "-m", "gpt-6.3-astra",
-    "-i", a, "-i", b, "-o", out, "-"]
   let prompt = RIG_PROMPT + st.w.to_string() + "x" + st.h.to_string() + ", " + ids.length().to_string() + " crops: " + boxes.to_string()
-  match host::pipe(world, argv, prompt.to_bytes()) {
-    Err(e) => return Err("codex exec failed: " + e)
-    Ok(_) => ()
+  let has_codex = host::has_tool(world, "codex", "--version")
+  let has_openai = env_get(world, "OPENAI_API_KEY").unwrap_or("").trim().length() > 0
+  let has_gemini = env_get(world, "GEMINI_API_KEY").unwrap_or("").trim().length() > 0
+  let providers = rig_fallback_list(env_get(world, "FORGE_VLM_RIG_PROVIDERS"), has_codex, has_openai, has_gemini)
+  if providers.length() == 0 { return Err("no vlm-rig provider available (need codex, OPENAI_API_KEY, or GEMINI_API_KEY)") }
+  let errs = StringBuilder::with_capacity(256)
+  for spec in providers {
+    match rig_request_provider(world, spec, dir, a, b, prompt) {
+      Ok(doc) => return Ok((spec, doc))
+      Err(e) => {
+        if errs.length() > 0 { errs.write_string("; ") }
+        errs.write_string(spec + ": " + e)
+      }
+    }
   }
-  let raw = match fs_read(world, out) { Ok(v) => v; Err(e) => return Err(e) }
-  match json::parse(raw.trim()) {
-    Ok(doc) => Ok(doc)
-    Err(_) => Err("invalid JSON")
-  }
+  Err("all providers failed (" + errs.to_string() + ")")
 }
 
 fn rig_point(p : json::Json, w : Int, h : Int) -> Option[(Int,Int)] {
@@ -221,11 +395,14 @@ fn calibrate_rig(
   let response = rig_request(world,dir,orig,st,ids)
   if !host::remove_tree(world,dir) { io_eprintln(world,"[vlm-rig] cannot clean temp directory") }
   let result = match response {
-    Ok(doc) => apply_rig(doc,st,ids,hx,waist,arms)
+    Ok((prov, doc)) => match apply_rig(doc,st,ids,hx,waist,arms) {
+      Ok(n) => Ok((prov, n))
+      Err(e) => Err(prov + ": " + e)
+    }
     Err(e) => Err(e)
   }
   match result {
-    Ok(n) => io_println(world,"[vlm-rig] roles=" + ids.length().to_string() + ", accepted arms=" + n.to_string())
+    Ok((prov, n)) => io_println(world,"[vlm-rig] provider=" + prov + ", roles=" + ids.length().to_string() + ", accepted arms=" + n.to_string())
     Err(e) => io_eprintln(world,"[vlm-rig] retaining CV: " + e)
   }
 }

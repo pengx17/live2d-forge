@@ -82,3 +82,16 @@ test "declared side and existing anchors take precedence over model labels" {
     debug_assert(!st.layers[1].get("limbSide").is_some(),"do not attach")
   }
 }
+
+test "vlm rig fallback order prefers Astra then Codex default, OpenAI, and Gemini" {
+  let full = rig_fallback_list(None, true, true, true)
+  debug_assert(full.length() == 4 && full[0] == "codex:gpt-6.3-astra" && full[1] == "codex:default" && full[2] == "openai" && full[3] == "gemini", "default chain")
+  let no_codex = rig_fallback_list(None, false, false, true)
+  debug_assert(no_codex.length() == 1 && no_codex[0] == "gemini", "gemini fallback")
+  let custom = rig_fallback_list(Some(" gemini:gemini-3.8-flash , openai "), true, true, true)
+  debug_assert(custom.length() == 2 && custom[0] == "gemini:gemini-3.8-flash" && custom[1] == "openai", "override chain")
+  match rig_parse_json("```json\n{\"L\":[null,null,null,null]}\n```") {
+    Ok(doc) => debug_assert(doc.get_array("L").unwrap_or([]).length() == 4, "strip markdown fence")
+    Err(e) => panic(e)
+  }
+}
