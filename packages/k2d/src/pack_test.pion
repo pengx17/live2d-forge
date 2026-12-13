@@ -644,3 +644,30 @@ test "hanging arm clears the skirt and the forward hand keeps its original order
   debug_assert(order.length() == expected.length(), "lost arm layer")
   for i in 0..expected.length() { debug_assert(order[i] == expected[i], "wrong occlusion order") }
 }
+
+test "a bridged lid crease stays continuous and a swept lash keeps its tip" {
+  let empty = codec::Image::new(128, 96)
+  let scl = empty.clone()
+  let lash = empty.clone()
+  for x in 24..104 {
+    for y in 40..65 { scl.set_rgba(x, y, 248, 248, 248, 255) }
+    for y in 37..41 { lash.set_rgba(x, y, 42, 32, 28, 255) }
+  }
+  for x in 36..84 {
+    let y = 28 + (x - 60) * (x - 60) / 128
+    lash.set_rgba(x, y, 120, 92, 70, 200)
+    lash.set_rgba(x, y + 1, 120, 92, 70, 200)
+  }
+  for x in [47, 54] {
+    for y in 30..37 { lash.set_rgba(x, y, 90, 70, 50, 180) }
+  }
+  for i in 0..12 {
+    for x in (94+i)..(97+i) { lash.set_rgba(x, 37-i, 60, 40, 30, 255) }
+  }
+  let e = build_nb3_eye(empty, empty, None, scl, None, None, None, None, Some(lash))
+  for x in 36..84 {
+    let y = 28 + (x - 60) * (x - 60) / 128
+    debug_assert(e.upper_lash.get_a(x, y) == 200, "bridged crease fragmented")
+  }
+  debug_assert(e.upper_lash.get_a(106, 26) == 255, "swept lash clipped")
+}

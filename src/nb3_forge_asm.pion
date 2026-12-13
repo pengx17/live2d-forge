@@ -1604,7 +1604,10 @@ fn nb3_restore_visible_pixels(
   let fade = FixedArray::make(n, 0.0f)
   let contact = cv::Mask::new(w, h)
   let motion = FixedArray::make(n, -1)
+  let lower_lash = FixedArray::make(layers.length(), false)
   for j in 0..layers.length() {
+    let name = layers[j].name
+    lower_lash[j] = name == "lower_lash" || name.starts_with("lower_lash_")
     let (part, weight, paint) = nb3_motion_band(layers, sems, j)
     if part.length() == 0 { continue }
     // Freeze the rim before shadow transfer adds pixels to the moving parts.
@@ -1647,6 +1650,9 @@ fn nb3_restore_visible_pixels(
     if a <= 20 { continue }
     let front = motion[p]
     if front >= 0 {
+      // Keep the rim reserved against skin imprinting. A fine lash cannot
+      // absorb a contact shadow or an inverse-alpha color correction.
+      if lower_lash[front] { continue }
       let fg = layers[front].img
       let alpha = fg.data[k + 3].to_int()
       if alpha >= 8 {
