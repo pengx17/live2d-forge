@@ -14,7 +14,8 @@ import { createLimbPhysics, isLegLayer, legTransform } from '../stage/k2d/limb_p
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
-import { resolveHairShader, studioMaterials } from '../stage/modules/relight_studio.js';
+import { resolveMedium } from '../stage/k2d/webgpu_renderer.js';
+import { resolveHairShader, studioMaterials, STYLES, stageLook, resolveStyle } from '../stage/modules/relight_studio.js';
 
 test('rear hair follows the upper face silhouette at any model scale', () => {
   const alpha = new Uint8Array(80 * 80 * 4);
@@ -405,9 +406,37 @@ test('free elbows stay within mirrored stops through impulse and reset', () => {
   for (const a of l.arms) assert.equal(Math.abs(a.theta1) + Math.abs(a.theta2), 0);
 });
 
+test('the stage offers seven bilingual looks in display order', () => {
+  assert.deepEqual(STYLES.map(({ id, zh, en }) => [id, zh, en]), [
+    ['off', '清透', 'Clean'], ['acrylic', '丙烯笔触', 'Acrylic'],
+    ['gold', '岩彩金箔', 'Gold Leaf'], ['comic', '网点漫画', 'Comic'],
+    ['holo', '全息镭射', 'Holo Foil'], ['cel', '赛璐璐', 'Cel'], ['wash', '水彩', 'Watercolor'],
+  ]);
+  for (const { id } of STYLES) assert.equal(resolveStyle(id.toUpperCase()), id);
+});
+
+test('clean defaults to studio optics and tolerates retired style links', () => {
+  for (const query of ['', 'style=oil', 'styleOil=1', 'style=unknown']) {
+    const look = stageLook(new URLSearchParams(query));
+    assert.deepEqual(look, { style: 'off', optics: 'studio' });
+    assert.equal(resolveMedium(look), 1);
+  }
+  assert.equal(resolveMedium({ enabled: false }), 0);
+  assert.equal(resolveMedium(stageLook(new URLSearchParams('optics=classic'))), 0);
+});
+
+test('switching artwork keeps the clean comparison setting', () => {
+  const look = stageLook(new URLSearchParams('style=gold&optics=classic'));
+  assert.equal(resolveMedium(look), 2);
+  for (const [style, expected] of [['comic', 3], ['acrylic', 4], ['holo', 5], ['cel', 6], ['wash', 7], ['off', 0]]) {
+    look.style = resolveStyle(style);
+    assert.equal(resolveMedium(look), expected);
+  }
+});
+
 const shader = readFileSync(new URL('../stage/k2d/webgpu_renderer.js', import.meta.url), 'utf8');
 test('satin loses direction on flat normals while keeping the GGX footprint for both lights', () => {
-  const block = shader.slice(shader.indexOf('if (silkCloth > 0.05)'), shader.indexOf('let varnishK'));
+  const block = shader.slice(shader.indexOf('if (silkCloth > 0.05)'), shader.indexOf('let lampMix'));
   assert.match(block, /let slope = dot\(N_use.xy, N_use.xy\)/);
   assert.match(block, /inverseSqrt\(max\(slope, 1e-12\)\)/);
   assert.match(block, /let weight = smoothstep\(0.0, warp \* warp, slope\)/);
@@ -415,6 +444,46 @@ test('satin loses direction on flat normals while keeping the GGX footprint for 
   assert.match(block, /let widthB = warp \* weft \/ widthT/);
   for (const light of ['L_key','Ll_save'])
     assert.ok(block.includes('ggxAniso(N_use, V_live, '+light+', silkT, silkB, widthT, widthB)'));
+});
+
+test('acrylic strokes bake once per sprite revision and retain the height texture', async t => {
+  if (!globalThis.GPUTextureUsage) {
+    globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 };
+    t.after(() => { delete globalThis.GPUTextureUsage; });
+  }
+  const { createPaintCache } = await import('../stage/k2d/acrylic.js');
+  const tracked = [], draws = [];
+  const texture = { createView() {} };
+  const pass = { setPipeline() {}, setBindGroup() {}, end() {}, dispatchWorkgroups(x,y) { draws.push([x,y]); } };
+  const gpu = {
+    queue: { submit() {} }, createBindGroup() {}, createShaderModule() {},
+    createTexture: () => texture,
+    createComputePipeline: () => ({ getBindGroupLayout() {} }),
+    createCommandEncoder: () => ({ beginComputePass: () => pass, finish() {} }),
+  };
+  const bake = createPaintCache(gpu, {}, () => ({ bg: {} }), () => {}, tracked);
+  const sprite = { tex: texture, w: 95, h: 317, mipLevelCount: 9 };
+  const binding = bake(sprite);
+  assert.equal(bake(sprite), binding);
+  assert.deepEqual(draws, [[12, 40]]);
+  sprite.revision = 1;
+  assert.equal(bake(sprite), binding);
+  assert.equal(draws.length, 2);
+  assert.equal(tracked.length, 1);
+  assert.notEqual(bake({ ...sprite }), binding);
+  assert.equal(tracked.length, 2);
+});
+
+test('print marks stay in the layer pass and reuse the material attachment', () => {
+  const start = shader.indexOf('fn media(');
+  const end = shader.indexOf('@fragment', start);
+  assert.ok(start >= 0 && end > start);
+  const marks = shader.slice(start, end);
+  assert.match(marks, /let p = coord \*/);
+  assert.doesNotMatch(marks, /in\.scr|tSec|r\.flags|uSceneColor/);
+  assert.match(shader, /media\(in\.uv, cuv,/);
+  assert.match(shader, /out\.mat = vec4f\(clamp\(dye/);
+  assert.match(shader, /paint = gm\.rgb \//);
 });
 
 test('G-buffer interpolates premultiplied coverage instead of material IDs', () => {

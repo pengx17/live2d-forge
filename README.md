@@ -302,6 +302,28 @@ Live2D Forge builds on and draws inspiration from the following open-source proj
 
 Live2D Forge is an independent open-source project and is not affiliated with or endorsed by Live2D Inc. (no proprietary Cubism SDK components are included).
 
+### Stage materials and print styles
+
+Clean (`?style=off`) uses the new optics by default. Open `?optics=classic` to compare the previous lighting on the same character. Acrylic (`?style=acrylic`) uses a WebGPU compute pass to cache two scales of flat brush marks and pigment height in sprite space. Holo Foil, Cel, Watercolor, Gold Leaf and Comic use the same layer coordinates for thin-film highlights, ink contours, pigment pooling, leaf patterns and halftones. Select them with `?style=holo`, `?style=cel`, `?style=wash`, `?style=gold` or `?style=comic`. The lantern and camera change the lighting while marks follow each deformed sprite. Retired style links fall back to Clean.
+
+The stage approximates these effects in real time. It uses the original layer colors for local relief where normal maps are unavailable. The following works informed the shading and art direction.
+
+- [Epic · Digital Humans](https://dev.epicgames.com/documentation/en-us/unreal-engine/digital-humans?application_version=4.27) for cornea, iris and skin.
+- [Scheuermann · Ruby](https://shaderwrangler.com/publications/hairsketch/) for dual hair highlights.
+- [Google · Filament](https://github.com/google/filament/blob/main/docs/Filament.md.html) for velvet and anisotropic silk.
+- [Rubjo · gemrenderer](https://rubjo.github.io/gemrenderer/) for gem dispersion.
+- [Ritschel · SSDO](https://diglib.eg.org/bitstream/handle/10.2312/8227/ritschel.pdf?sequence=1#page=65) for directional occlusion and color bounce.
+- [Sony Pictures Imageworks](https://www.imageworks.com/our-craft/feature-animation/movies/spider-man-spider-verse) for comic dots and hatching.
+- [Cleveland Museum of Art](https://www.clevelandart.org/art/1969.127) for mineral colors and gold leaf.
+- [JAANUS · Seigaiha](https://www.aisf.or.jp/~jaanus/deta/s/seigaiha.htm) for overlapping waves.
+- [Belcour & Barla](https://belcour.github.io/blog/research/publication/2017/05/01/brdf-thin-film.html) for thin films.
+- [Motomura · GDC 2015](https://media.gdcvault.com/gdc2015/presentations/Motomura_Junya_GuiltyGearXrd.pdf) for cel shading.
+- [Curtis et al.](https://grail.cs.washington.edu/wp-content/uploads/2015/08/curtis-1997-cgw.pdf) for watercolor edge pooling and granulation.
+- [Bousseau et al.](https://www.npcglib.org/paper.php?entryid=741) for watercolor temporal coherence.
+- [Hertzmann · Painterly Rendering](https://mrl.cs.nyu.edu/publications/painterly98/) for multiple brush scales and contours.
+- [Hertzmann · Fast Paint Texture](https://www.dgp.toronto.edu/papers/ahertzmann_NPAR2002.pdf) for height fields for paint relief.
+- [Alla Eddine Rakik · Stroke-Based Rendering](https://allarakik.com/stroke-rendering) for stable per-stroke samples.
+
 ### Showcase Character & Artwork Notice
 
 The public showcase (`live2d-forge.pages.dev` and default `/stage/` tabs) displays **2 characters**:
