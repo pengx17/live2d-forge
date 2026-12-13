@@ -11,10 +11,10 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "")
   io_println(world, "Usage:")
   io_println(world, "  live2d-forge prep <img> -o <rgba.png> [--matte <png>] [--vlm auto|off] [--out-json <path>]")
-  io_println(world, "  live2d-forge decompose <rgba.png> -o <out.psd> --backend nb3|seethrough [options]")
+  io_println(world, "  live2d-forge decompose <rgba.png> -o <out.psd> --backend nb3|seethrough [--hair-finish] [options]")
   io_println(world, "  live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--no-pack] [--quality <n>] [--lossless]")
   io_println(world, "  live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto|off] [--self-test] [options]")
-  io_println(world, "  live2d-forge run <img> -o <out.k2d> [--backend nb3|seethrough] [--work-dir <dir>] [--vlm auto|off]")
+  io_println(world, "  live2d-forge run <img> -o <out.k2d> [--backend nb3|seethrough] [--work-dir <dir>] [--vlm auto|off] [--hair-finish]")
   io_println(world, "  live2d-forge probe <png|jpg|webp|psd|k2d>")
   io_println(world, "")
   io_println(world, "Batch / Manifest mode (multi-character repositories):")
@@ -165,6 +165,7 @@ fn cmd_decompose(world : World, args : Array[String]) -> Int {
   let mut bust_phys = true
   let mut manifest_p = ""
   let mut char_id = ""
+  let mut hair_finish_mode = ""
   let mut i = 2
   while i < args.length() {
     let a = args[i]
@@ -183,13 +184,15 @@ fn cmd_decompose(world : World, args : Array[String]) -> Int {
     else if (a == "--tail" || a == "--tail-png") && i + 1 < args.length() { tail_png = Some(args[i + 1]); i = i + 2 }
     else if a == "--single-headwear" { single_hw = true; i = i + 1 }
     else if a == "--no-bust-physics" { bust_phys = false; i = i + 1 }
+    else if a == "--hair-finish" { hair_finish_mode = "generate"; i = i + 1 }
+    else if a == "--no-hair-finish" { hair_finish_mode = "off"; i = i + 1 }
     else if a == "--manifest" && i + 1 < args.length() { manifest_p = args[i + 1]; i = i + 2 }
     else if a == "--char" && i + 1 < args.length() { char_id = args[i + 1]; i = i + 2 }
     else if !a.starts_with("-") && input_p.length() == 0 { input_p = a; i = i + 1 }
     else { i = i + 1 }
   }
   if backend == "nb3" {
-    return run_nb3_decompose(world, input_p, out_psd, work_dir, stage, tasks_csv)
+    return run_nb3_decompose(world, input_p, out_psd, work_dir, stage, tasks_csv, hair_finish_mode)
   }
   if backend != "seethrough" {
     io_eprintln(world, "unknown backend: " + backend + " (expected nb3 or seethrough)")

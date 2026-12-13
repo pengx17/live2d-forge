@@ -375,6 +375,11 @@ test "repainting hidden hair keeps wisps, silhouette and foreground joins, and r
   debug_assert(rear.get_a(40, 30) == 255 && rear.get_a(0, 0) == 0, "changed silhouette")
   let square = hair_square(paint)
   debug_assert(square.height == 80 && square.get_r(20, 14) == 72 && square.get_r(20, 9) == 158, "letterbox")
+  match resolve_hair_finish_mode("", None) { Ok(m) => debug_assert(m == "off", "default off"); Err(e) => panic(e) }
+  match resolve_hair_finish_mode("", Some("cache")) { Ok(m) => debug_assert(m == "cache", "env fallback"); Err(e) => panic(e) }
+  match resolve_hair_finish_mode("generate", Some("off")) { Ok(m) => debug_assert(m == "generate", "cli overrides env"); Err(e) => panic(e) }
+  match resolve_hair_finish_mode("off", Some("generate")) { Ok(m) => debug_assert(m == "off", "no-hair-finish overrides env"); Err(e) => panic(e) }
+  match resolve_hair_finish_mode("bogus", None) { Ok(_) => panic("accepted bogus"); Err(_) => () }
 }
 
 test "an attached ribbon stays with its lock without taking the crown or a matching dress bow" {

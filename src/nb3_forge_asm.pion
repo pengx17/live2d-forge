@@ -1533,6 +1533,7 @@ fn nb3_assemble_pipeline(
   orig_path : String,
   out_root : String,
   out_psd_override : String,
+  hair_finish_mode : String,
 ) -> Result[Unit, String] {
   let s0 = out_root + "/stage0"
   let sp_dir = out_root + "/split_layers"
@@ -1850,7 +1851,7 @@ fn nb3_assemble_pipeline(
           Ok(_) => ()
           Err(e) => return Err(e)
         }
-        match hair_finish(world, out_root, layers[j].img, orig, seg_masks) {
+        match hair_finish(world, out_root, layers[j].img, orig, seg_masks, hair_finish_mode) {
           Ok(_) => ()
           Err(e) => return Err(e)
         }
@@ -2275,6 +2276,7 @@ pub fn run_nb3_decompose(
   work_dir : String,
   stage : String,
   tasks_csv : String,
+  hair_finish_mode : String,
 ) -> Int {
   let out_dir = if work_dir.length() > 0 {
     work_dir
@@ -2339,7 +2341,7 @@ pub fn run_nb3_decompose(
   } else if stage == "split" {
     nb3_run_split_tasks(world, input_p, out_dir, only)
   } else if stage == "assemble" {
-    nb3_assemble_pipeline(world, input_p, out_dir, out_psd)
+    nb3_assemble_pipeline(world, input_p, out_dir, out_psd, hair_finish_mode)
   } else if stage == "all" || stage == "run" || stage.length() == 0 {
     match nb3_run_stage0(world, input_p, out_dir, []) {
       Err(e) => Err(e)
@@ -2347,7 +2349,7 @@ pub fn run_nb3_decompose(
         Err(e) => Err(e)
         Ok(_) => match nb3_run_split_tasks(world, input_p, out_dir, []) {
           Err(e) => Err(e)
-          Ok(_) => nb3_assemble_pipeline(world, input_p, out_dir, out_psd)
+          Ok(_) => nb3_assemble_pipeline(world, input_p, out_dir, out_psd, hair_finish_mode)
         }
       }
     }
