@@ -15,7 +15,7 @@ fn lock_fixture(second : Bool, cloth : Int, hand : Bool, hair : Int) -> Int {
   let right = rect("side_hair_right", if second { 6 } else { 8 }, 9, 212)
   let palm = rect("hand", 2, if hand { 6 } else { 2 }, 100)
   let n = nb3_front_locks(orig, art, front, [sleeve, palm, left, right],
-    ["sleeves_outer", "arms_hands", "front_hair", "front_hair"])
+    ["sleeves_outer", "arms_hands", "front_hair", "front_hair"], cv::Mask::new(10, 8))
   for y in 2..6 {
     for x in 2..6 {
       debug_assert(sleeve.img.get_r(x, y) == cloth && sleeve.img.get_a(x, y) == 255, "changed fabric")
@@ -39,4 +39,50 @@ test "a front label alone cannot overpaint matching clothes or hands" {
   debug_assert(lock_fixture(false, 216, false, 210) == 0, "matching cloth")
   debug_assert(lock_fixture(false, 20, true, 210) == 0, "occluding hand")
   debug_assert(lock_fixture(false, 20, false, 100) == 0, "unregistered hair")
+}
+
+test "only opaque cloth can hide an intervening arm beneath a continuous lock" {
+  for alpha in [140, 255] {
+    let layer = fn(name : String, a : Int) -> Nb3LayerItem {
+      let img = codec::Image::new(16, 8)
+      for y in 2..6 { for x in 4..12 { img.set_rgba(x, y, 10, 20, 30, a) } }
+      Nb3LayerItem::{ name: name, img: img, visible: true, allow_anchor: true }
+    }
+    let hand = layer("arm_upper_viewer_left", 255)
+    let sleeve = layer("sleeve_outer_viewer_left", alpha)
+    let lock = layer("side_hair_viewer_left", 0)
+    let orig = codec::Image::new(16, 8)
+    for y in 2..6 {
+      lock.img.set_rgba(3, y, 200, 200, 200, 255)
+      for x in 4..12 { orig.set_rgba(x, y, 200, 200, 200, 255) }
+    }
+    let front = cv::Mask::from_alpha_gt(orig, 0)
+    let recovered = cv::Mask::new(16, 8)
+    lock.img.set_rgba(15, 4, 180, 180, 180, 255)
+    let n = nb3_front_locks(orig, orig, front, [hand, sleeve, lock], ["arms_hands", "sleeves_outer", "front_hair"], recovered)
+    debug_assert(recovered.count() == (if alpha == 255 { 36 } else { 0 }), "unrelated strand protected")
+    debug_assert(n == (if alpha == 255 { 32 } else { 0 }), "hidden arm veto")
+    debug_assert(sleeve.img.get_r(6, 3) == 10 && sleeve.img.get_a(6, 3) == alpha, "sleeve changed")
+  }
+}
+
+test "visible restoration protects the sleeve along a moving lock but still restores distant fabric" {
+  let item = fn(name : String) -> Nb3LayerItem {
+    Nb3LayerItem::{ name: name, img: codec::Image::new(64, 48), visible: true, allow_anchor: true }
+  }
+  let sleeve = item("sleeve_outer_viewer_right")
+  let lock = item("side_hair_viewer_left")
+  let orig = codec::Image::new(64, 48)
+  for y in 0..48 {
+    for x in 0..64 {
+      sleeve.img.set_rgba(x, y, 20, 40, 60, 255)
+      if x < 20 { lock.img.set_rgba(x, y, 210, 185, 160, 255) }
+      orig.set_rgba(x, y, if x < 21 { 210 } else { 55 }, 40, 60, 255)
+    }
+  }
+  let layers = [sleeve, lock]
+  let weight = nb3_margin_weights(cv::Mask::from_alpha_gt(lock.img, 7))
+  let _ = nb3_restore_with_locks(orig, sleeve.img.clone(), layers, ["sleeves_outer", "front_hair"], Map::new(), weight)
+  debug_assert(sleeve.img.get_r(10, 16) == 20 && sleeve.img.get_r(20, 16) == 20, "baked curl")
+  debug_assert(sleeve.img.get_r(44, 16) == 55 && sleeve.img.get_a(20, 16) == 255, "exposed fabric")
 }

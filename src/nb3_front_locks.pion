@@ -1,11 +1,12 @@
 import "codec"
 import "cv"
 
-fn nb3_front_locks(orig : codec::Image, art : codec::Image, front : cv::Mask, layers : Array[Nb3LayerItem], sems : Array[String]) -> Int {
+fn nb3_front_locks(orig : codec::Image, art : codec::Image, front : cv::Mask, layers : Array[Nb3LayerItem], sems : Array[String], recovered : cv::Mask) -> Int {
   let w = orig.width
   let h = orig.height
   let claim = cv::Mask::new(w, h)
   let exposed = cv::Mask::new(w, h)
+  let covered = cv::Mask::new(w, h)
   let locks : Array[codec::Image] = []
   for p in 0..(w * h) {
     let k = 4 * p
@@ -13,20 +14,23 @@ fn nb3_front_locks(orig : codec::Image, art : codec::Image, front : cv::Mask, la
     claim.data[p] = 255.to_byte()
   }
   if claim.count() == 0 { return 0 }
-  for i in 0..layers.length() {
+  for j in 0..layers.length() {
+    let i = layers.length() - 1 - j
     let item = layers[i]
     if !item.visible { continue }
     if sems[i] == "front_hair" && item.name.starts_with("side_hair_") { locks.push(item.img) }
     let clothing = sems[i] == "sleeves_outer" || sems[i] == "topwear" || sems[i] == "outerwear_back"
     if sems[i] == "back_hair" { continue }
     for p in 0..claim.data.length() {
-      if claim.data[p].to_int() == 0 { continue }
+      if claim.data[p].to_int() == 0 || covered.data[p].to_int() > 0 { continue }
       let k = 4 * p
       if item.img.data[k + 3].to_int() < 96 { continue }
       if !clothing {
         claim.data[p] = 0.to_byte()
         continue
       }
+      // A hidden arm under an opaque sleeve cannot occlude a lock above it.
+      if item.img.data[k + 3].to_int() >= 245 { covered.data[p] = 255.to_byte() }
       let mut diff = 0
       for c in 0..3 { diff = diff + (item.img.data[k + c].to_int() - orig.data[k + c].to_int()).abs() }
       exposed.set(p % w, p / w, diff > 135)
@@ -67,11 +71,26 @@ fn nb3_front_locks(orig : codec::Image, art : codec::Image, front : cv::Mask, la
     if region.area < 16 || conflicts[l] * 4 < region.area || contacts[l] < 3 || error_sum[l] > region.area * 48 { target[l] = -1 }
   }
   let mut count = 0
+  let changed = FixedArray::make(locks.length(), false)
   for p in 0..cc.labels.length() {
     let i = target[cc.labels[p]]
     if i < 0 { continue }
     for c in 0..4 { locks[i].data[4 * p + c] = art.data[4 * p + c] }
+    changed[i] = true
     count = count + 1
+  }
+  // Protect only the connected strand receiving the extension, not every
+  // strand on the same layer or the sleeve under an unrelated lock.
+  for i in 0..locks.length() {
+    if !changed[i] { continue }
+    let parts = cv::connected_components(cv::Mask::from_alpha_gt(locks[i], 7))
+    let touched = FixedArray::make(parts.comps.length() + 1, false)
+    for p in 0..cc.labels.length() {
+      if target[cc.labels[p]] == i { touched[parts.labels[p]] = true }
+    }
+    for p in 0..parts.labels.length() {
+      if touched[parts.labels[p]] { recovered.data[p] = 255.to_byte() }
+    }
   }
   count
 }
