@@ -178,6 +178,154 @@ fn transfer_detached_tips(front : codec::Image, mid : codec::Image, jaw : Int, c
   }
 }
 
+struct LayerIndex {
+  roles : Map[String,String]
+  headers : Map[String,json::Json]
+  side_locks : Map[String,Bool]
+  resolved : json::Json
+}
+
+fn layer_kind(role : String, id : String) -> String {
+  // Props and recovered pixels have dedicated emitters even when their material comes from an accessory or hair.
+  if id == "held_back" || id == "held_grip" || id == "source_underlay" { return "topwear" }
+  match role {
+    "face" | "ears" | "eyes" | "mouth" => "head_face"
+    "arms_hands" => if id.starts_with("contact_forearm_hand_") { "contact" } else { "arms" }
+    "legs" => "leg"
+    "side_hair" => "front_hair"
+    "outerwear_front" => "topwear"
+    "front_hair" | "back_hair" | "neck_chest" | "topwear" | "outerwear_back" |
+    "sleeves_outer" | "lower_garment" | "waist_belt" | "accessories" | "headwear" => role
+    _ => ""
+  }
+}
+
+fn unit_value(value : json::Json) -> Bool {
+  let x = value.as_f64().unwrap_or(-1.0)
+  x >= 0.0 && x <= 1.0
+}
+
+fn runtime_header(layer : json::Json) -> Option[json::Json] {
+  match layer.get_str("domain").unwrap_or("") {
+    "fabric" | "metal" | "hair" | "eye" | "skin" | "dielectric" => ()
+    _ => return None
+  }
+  let mat = layer.get_array("mat").unwrap_or([])
+  if mat.length() != 4 { return None }
+  for x in mat { if !unit_value(x) { return None } }
+  let attach = layer.get("attach").unwrap_or(json::Json::null())
+  match attach.get_str("frame").unwrap_or("") {
+    "head" | "neck" | "body" | "arm_l" | "arm_r" | "leg_l" | "leg_r" | "prop" => ()
+    _ => return None
+  }
+  if attach.get("anchor").is_some() {
+    let anchor = attach.get_array("anchor").unwrap_or([])
+    if anchor.length() != 2 || !unit_value(anchor[0]) || !unit_value(anchor[1]) { return None }
+  }
+  if attach.get("occluded").is_some() && attach.get_bool("occluded").is_none() { return None }
+  if attach.get("edges").is_some() {
+    let edges = match attach.get_array("edges") { Some(v) => v; None => return None }
+    for edge in edges {
+      let kind = edge.get_str("kind").unwrap_or("")
+      if (kind != "sliding" && kind != "fixed") || edge.get_str("neighbor").unwrap_or("") == "" ||
+      edge.get_i64("underlap_px").unwrap_or(-1L) < 0L { return None }
+    }
+  }
+  let group = layer.get_i64("seam_group").unwrap_or(-1L)
+  if group < 0L || group > 255L || layer.get_bool("occluder").is_none() { return None }
+  let fields : Array[(String,json::Json)] = [("seamGroup",json::Json::int(group))]
+  for k in ["domain","mat","rigidity","weight","attach","occluder"] {
+    let v = layer.get(k).unwrap_or(json::Json::null())
+    if (k == "rigidity" || k == "weight") && !unit_value(v) { return None }
+    fields.push((k,v))
+  }
+  Some(json::Json::obj(fields))
+}
+
+fn index_layers(
+  ir : Option[json::Json], order : Array[String], groups : Map[String,String], w : Int, h : Int,
+) -> Result[LayerIndex,String] {
+  let roles : Map[String,String] = Map::new()
+  let headers : Map[String,json::Json] = Map::new()
+  let side_locks : Map[String,Bool] = Map::new()
+  let doc = match ir {
+    None => {
+      for name in order {
+        roles.set(name,nb3_category(groups.get(name).unwrap_or(""),name))
+        if ascii_lower(name).starts_with("side_hair") { side_locks.set(name,true) }
+      }
+      return Ok(LayerIndex::{ roles: roles, headers: headers, side_locks: side_locks, resolved: json::Json::null() })
+    }
+    Some(v) => v
+  }
+  let canvas = doc.get("canvas").unwrap_or(json::Json::null())
+  if doc.get_i64("schema_version") != Some(1L) || canvas.get_i64("width") != Some(w.to_int64()) ||
+  canvas.get_i64("height") != Some(h.to_int64()) { return Err("invalid layer IR version or canvas") }
+  let resolved = doc.get("resolved").unwrap_or(json::Json::null())
+  for key in ["jaw","nape"] {
+    if resolved.get(key).is_some() && resolved.get_bool(key).is_none() { return Err("invalid layer IR flag: " + key) }
+  }
+  for key in ["upper_arm_left","upper_arm_right"] {
+    if resolved.get(key).unwrap_or(json::Json::null()).is_null() { continue }
+    match resolved.get_str(key).unwrap_or("") {
+      "present" | "occluded" => ()
+      _ => return Err("invalid layer IR state: " + key)
+    }
+  }
+  let entries : Map[String,json::Json] = Map::new()
+  for layer in doc.get_array("layers").unwrap_or([]) {
+    let id = layer.get_str("id").unwrap_or("")
+    if id == "" || entries.contains(id) { return Err("empty or duplicate layer IR id: " + id) }
+    let path = layer.get_str("psd_path").unwrap_or(id)
+    if path != id && !path.ends_with("/"+id) { return Err("inconsistent layer IR path: " + id) }
+    entries.set(id,layer)
+  }
+  for name in order {
+    let layer = match entries.get(name) { Some(v) => v; None => return Err("missing layer IR: " + name) }
+    let role = layer.get_str("role").unwrap_or("")
+    let kind = layer_kind(role,name)
+    if kind == "" { return Err("unsupported layer IR role: " + name + " (" + role + ")") }
+    if role == "side_hair" && kind == "front_hair" { side_locks.set(name,true) }
+    roles.set(name,kind)
+    match runtime_header(layer) {
+      Some(header) => headers.set(name,header)
+      None => return Err("invalid layer IR: " + name)
+    }
+  }
+  Ok(LayerIndex::{ roles: roles, headers: headers, side_locks: side_locks, resolved: resolved })
+}
+
+fn read_assembly_ir(world : World, psd : String) -> Result[Option[json::Json],String] {
+  let stem = host::strip_ext(psd)
+  for path in [stem + ".layer_ir.json",host::parent(psd) + "/layer_ir.json"] {
+    if !fs_exists(world,path) { continue }
+    let raw = match fs_read(world,path) { Ok(s) => s; Err(e) => return Err(e) }
+    let doc = match json::parse(raw) { Ok(j) => j; Err(_) => return Err("invalid layer IR JSON") }
+    let receipts = doc.get("receipts").unwrap_or(json::Json::null())
+    if receipts.get("assembly_psd_sha256").is_some() {
+      let hash = receipts.get_str("assembly_psd_sha256").unwrap_or("")
+      if hash.length() != 64 { return Err("invalid assembly PSD digest") }
+      let bytes = match fs_read_bytes(world,psd) { Ok(b) => b; Err(e) => return Err(e) }
+      if crypto::sha256_hex(bytes) != hash { return Err("layer IR belongs to another PSD") }
+    }
+    return Ok(Some(doc))
+  }
+  Ok(None)
+}
+
+// Synthesized textures inherit the material and attachment of their source.
+fn bind_headers(layers : Array[json::Json], headers : Map[String,json::Json]) -> Result[Unit,String] {
+  for i in 0..layers.length() {
+    let name = layers[i].get_str("name").unwrap_or("")
+    let header = match headers.get(name) {
+      Some(v) => v
+      None => return Err("missing material for packed layer: " + name)
+    }
+    layers[i] = match layers[i].set_field("ir",header) { Ok(v) => v; Err(e) => return Err(e.message) }
+  }
+  Ok(())
+}
+
 fn nb3_category(grp : String, nm : String) -> String {
   let gl = ascii_lower(grp)
   let nl = ascii_lower(nm)
@@ -1683,13 +1831,13 @@ fn clean_eye_ink(face : codec::Image, lid : cv::Mask, radius : Int) -> codec::Im
 // A free rear arm may pass behind the skirt, but cannot swing between
 // skirt and torso. Keep arms with substantial skirt overlap in front.
 fn rear_arm_order(
-  order : Array[String], groups : Map[String,String], sides : Map[String,Int],
+  order : Array[String], roles : Map[String,String], sides : Map[String,Int],
   right : cv::Mask, left : cv::Mask, skirt : cv::Mask,
 ) -> Array[String] {
-  let stop = neck_slot(order, groups)
+  let stop = neck_slot(order, roles)
   let mut hem = stop
   for i in 0..stop {
-    if nb3_category(groups.get(order[i]).unwrap_or(""), order[i]) == "lower_garment" { hem = i; break }
+    if roles.get(order[i]).unwrap_or("") == "lower_garment" { hem = i; break }
   }
   if hem == stop { return order }
   let out : Array[String] = []
@@ -1713,10 +1861,10 @@ fn rear_arm_order(
 }
 
 // Preserve arms behind skin while keeping skin below an open collar.
-fn neck_slot(order : Array[String], groups : Map[String,String]) -> Int {
+fn neck_slot(order : Array[String], roles : Map[String,String]) -> Int {
   for i in 0..order.length() {
     let name = order[i]
-    let category = nb3_category(groups.get(name).unwrap_or(""), name)
+    let category = roles.get(name).unwrap_or("")
     if category == "neck_chest" || category == "topwear" || category == "sleeves_outer" { return i }
   }
   order.length()
@@ -1994,6 +2142,13 @@ pub fn build_k2d_nb3_inner(
   let h = doc.height
   let psd_dir = host::parent(psd_path)
   let (raw_layers, order, group_of, visible_of) = doc.extract_canvas_layers_with_meta()
+  let ir = match read_assembly_ir(world,psd_path) { Ok(v) => v; Err(e) => return Err(e) }
+  let index = match index_layers(ir,order,group_of,w,h) { Ok(v) => v; Err(e) => return Err(e) }
+  let roles = index.roles
+  let inherit = fn(output : String, owner : String) -> String {
+    match index.headers.get(owner) { Some(v) => index.headers.set(output,v); None => () }
+    output
+  }
   let (orig_raw, orig_src) = find_orig_portrait(world, root, psd_dir, char_name, orig_override, w, h, raw_layers, doc, Some(visible_of))
   match (raw_layers.get("sleeve_outer_viewer_left"),raw_layers.get("sleeve_outer_viewer_right")) {
     (Some(a),Some(b)) => separate_sleeves(a,b)
@@ -2016,7 +2171,7 @@ pub fn build_k2d_nb3_inner(
   let shoulders = cv::Mask::new(w,h)
   let belt = cv::Mask::new(w,h)
   for nm in order {
-    let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
+    let cat = roles.get(nm).unwrap_or("")
     match raw_layers.get(nm) {
       Some(im) => {
         if nm == "ears" || nm == "ear_L" || nm == "ear_R" { ears.include_alpha_gt(im, 80) }
@@ -2035,8 +2190,7 @@ pub fn build_k2d_nb3_inner(
   let mut oi = 0
   while oi < order.length() {
     let nm = order[oi]
-    let grp = group_of.get(nm).unwrap_or("")
-    let cat = nb3_category(grp, nm)
+    let cat = roles.get(nm).unwrap_or("")
     if cat == "front_hair" && oi < first_front_hair_idx {
       first_front_hair_idx = oi
     }
@@ -2090,8 +2244,7 @@ pub fn build_k2d_nb3_inner(
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
-    let grp = group_of.get(nm).unwrap_or("")
-    if nb3_category(grp, nm) == "front_hair" {
+    if roles.get(nm).unwrap_or("") == "front_hair" {
       match get_up(nm) {
         Some(im) => codec::alpha_over_in_place(front_occ, im)
         None => ()
@@ -2445,7 +2598,7 @@ pub fn build_k2d_nb3_inner(
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
-    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "headwear" {
+    if roles.get(nm).unwrap_or("") == "headwear" {
       match get_up(nm) {
         Some(im) => {
           let m = cv::Mask::from_alpha_gt(im, 24)
@@ -2477,22 +2630,13 @@ pub fn build_k2d_nb3_inner(
 
   // 1. Back Hair: solid full-skull core + native independent swaying back clumps (zero cranial hole or forced single-slab merge).
   let back_names : Array[String] = []
-  oi = 0
-  while oi < order.length() {
-    let nm = order[oi]
-    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "back_hair" {
-      back_names.push(nm)
-    }
-    oi = oi + 1
+  for nm in order {
+    if roles.get(nm) == Some("back_hair") { back_names.push(nm) }
   }
-  let mut has_back_core = false
-  let mut bi = 0
-  while bi < back_names.length() {
-    if ascii_lower(back_names[bi]) == "back_hair_core" { has_back_core = true }
-    bi = bi + 1
-  }
+  let has_back_core = roles.get("back_hair_core") == Some("back_hair")
+  let back_owner = if has_back_core { "back_hair_core" } else if back_names.length() > 0 { back_names[0] } else { "" }
   let back_full = codec::Image::new(w, h)
-  let nape_resolved = group_of.get("back_hair_core").unwrap_or("").contains("[nape-resolved]")
+  let nape_resolved = index.resolved.get_bool("nape").unwrap_or(group_of.get("back_hair_core").unwrap_or("").contains("[nape-resolved]"))
   let rear_reference = if nape_resolved {
     match get_up("neck_chest_skin") {
       Some(neck) => rear_paint_reference(reference,neck,ex-fx)
@@ -2502,9 +2646,7 @@ pub fn build_k2d_nb3_inner(
   if has_back_core {
     codec::alpha_over_in_place(back_full, get_up_or("back_hair_core"))
   }
-  bi = 0
-  while bi < back_names.length() {
-    let bnm = back_names[bi]
+  for bnm in back_names {
     if !has_back_core || ascii_lower(bnm) != "back_hair_core" {
       match get_up(bnm) {
         Some(src_b) => {
@@ -2538,112 +2680,15 @@ pub fn build_k2d_nb3_inner(
         None => ()
       }
     }
-    bi = bi + 1
+
   }
   clean_hair_fringe(back_full)
   let back_core_src = prune_tiny_hair_islands(back_full, (r0*r0*0.025).to_int())
-  let face_inner_m = cv::erode_ellipse(cv::Mask::from_alpha_gt(face_up, 40), 15, 15)
-  let mut fi_tot = 0
-  let mut fi_cov = 0
-  let n_px_bh = w * h
-  let mut q_bh = 0
-  while q_bh < n_px_bh {
-    if face_inner_m.data[q_bh] != b'\x00' {
-      fi_tot = fi_tot + 1
-      if back_core_src.data[q_bh * 4 + 3].to_int() > 140 { fi_cov = fi_cov + 1 }
-    }
-    q_bh = q_bh + 1
-  }
-  let core_skull_cov = if fi_tot > 0 { fi_cov.to_double() / fi_tot.to_double() } else { 1.0 }
-  // Only apply the synthetic behind-face cavity fill for legacy PSDs that still contain a face hole (<90% solid).
-  if core_skull_cov < 0.90 {
-    let mut bh_sr = 0.0
-    let mut bh_sg = 0.0
-    let mut bh_sb = 0.0
-    let mut bh_sc = 0
-    q_bh = 0
-    while q_bh < n_px_bh {
-      let sp = q_bh * 4
-      if back_core_src.data[sp + 3].to_int() > 210 {
-        let lum = 0.299 * back_core_src.data[sp].to_int().to_double() +
-        0.587 * back_core_src.data[sp + 1].to_int().to_double() +
-        0.114 * back_core_src.data[sp + 2].to_int().to_double()
-        if lum < 95.0 {
-          bh_sr = bh_sr + back_core_src.data[sp].to_int().to_double()
-          bh_sg = bh_sg + back_core_src.data[sp + 1].to_int().to_double()
-          bh_sb = bh_sb + back_core_src.data[sp + 2].to_int().to_double()
-          bh_sc = bh_sc + 1
-        }
-      }
-      q_bh = q_bh + 1
-    }
-    let def_bh_r = if bh_sc > 0 { (bh_sr / bh_sc.to_double()) * 0.84 } else { 36.0 }
-    let def_bh_g = if bh_sc > 0 { (bh_sg / bh_sc.to_double()) * 0.84 } else { 28.0 }
-    let def_bh_b = if bh_sc > 0 { (bh_sb / bh_sc.to_double()) * 0.84 } else { 42.0 }
-    let face_cav_edt = cv::edt_to_nonzero(cv::Mask::from_alpha_gt(face_up, 40))
-    let fill_y0 = { let v = (y0_f.to_double() - 0.15 * face_h).to_int(); if v < 0 { 0 } else { v } }
-    let fill_y1 = { let v = y1_f + 16; if v >= h { h - 1 } else if v < fill_y0 { fill_y0 } else { v } }
-    let hx_i = hx.round().to_int()
-    let mut fy = fill_y0
-    while fy <= fill_y1 {
-      let row = fy * w
-      let mut xl = -1
-      let mut xr = -1
-      let mut x = 0
-      while x < hx_i {
-        if back_core_src.data[(row + x) * 4 + 3].to_int() > 160 { xl = x; break }
-        x = x + 1
-      }
-      x = w - 1
-      while x > hx_i {
-        if back_core_src.data[(row + x) * 4 + 3].to_int() > 160 { xr = x; break }
-        x = x - 1
-      }
-      if xl >= 0 && xr > xl + 8 && (xr - xl).to_double() <= 3.8 * r0 {
-        let span = (xr - xl).to_double()
-        let mut fx = xl + 1
-        while fx < xr {
-          let idx = row + fx
-          let sp = idx * 4
-          let a_old = back_core_src.data[sp + 3].to_int()
-          if a_old < 252 {
-            let df = face_cav_edt.dist[idx].to_double()
-            if df < 14.0 {
-              let f_raw = clamp_d((14.0 - df) / 12.0, 0.0, 1.0)
-              let fill_a = f_raw * f_raw * (3.0 - 2.0 * f_raw)
-              if fill_a > 0.004 {
-                let t = (fx - xl).to_double() / span
-                let edge_d = if t < 1.0 - t { t } else { 1.0 - t }
-                let shade = 0.96 - 0.16 * clamp_d(edge_d * 2.5, 0.0, 1.0)
-                let fr = def_bh_r * shade
-                let fg = def_bh_g * shade
-                let fb = def_bh_b * shade
-                let af = a_old.to_double() / 255.0
-                let add_a = (1.0 - af) * fill_a
-                let out_a = af + add_a
-                if out_a > 1.0e-4 {
-                  back_core_src.data[sp] = codec::clamp_u8(((back_core_src.data[sp].to_int().to_double() * af + fr * add_a) / out_a).round().to_int())
-                  back_core_src.data[sp + 1] = codec::clamp_u8(((back_core_src.data[sp + 1].to_int().to_double() * af + fg * add_a) / out_a).round().to_int())
-                  back_core_src.data[sp + 2] = codec::clamp_u8(((back_core_src.data[sp + 2].to_int().to_double() * af + fb * add_a) / out_a).round().to_int())
-                  back_core_src.data[sp + 3] = codec::clamp_u8((out_a * 255.0).round().to_int())
-                }
-              }
-            }
-          }
-          fx = fx + 1
-        }
-      }
-      fy = fy + 1
-    }
-  }
-
-  // 1.5. Unified Front/Mid Hair 3-Stratum Partition (computed before emitting 後ろ髪 so outer
-  // chest-draping side-braid curls are never duplicated across 後ろ髪, 中髪, and 前髪).
   let front_names : Array[String] = []
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
-    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "front_hair" {
+    if roles.get(nm).unwrap_or("") == "front_hair" {
       front_names.push(nm)
     }
     oi = oi + 1
@@ -2657,36 +2702,6 @@ pub fn build_k2d_nb3_inner(
       }
       None => ()
     }
-  }
-  let eye_bot_y = {
-    let mut eb = eye_mid_y + 0.06 * face_h
-    match eye_r.sclera.bbox_alpha(40) {
-      Some((_, _, _, y1e)) => if y1e.to_double() > eb { eb = y1e.to_double() }
-      None => ()
-    }
-    match eye_l.sclera.bbox_alpha(40) {
-      Some((_, _, _, y1e)) => if y1e.to_double() > eb { eb = y1e.to_double() }
-      None => ()
-    }
-    eb
-  }
-  let y_mid_ov_top = {
-    let v = (eye_mid_y - 0.22 * face_h).round().to_int()
-    if v < 0 { 0 } else if v >= h { h - 1 } else { v }
-  }
-  let y_cheek_cut = {
-    let v = (eye_mid_y + 0.02 * face_h).round().to_int()
-    if v < y_mid_ov_top + 12 { y_mid_ov_top + 12 } else if v >= h { h - 1 } else { v }
-  }
-  let y_jaw_cut = {
-    let v = (eye_bot_y + 0.07 * face_h).round().to_int()
-    let cap = y1_f - (0.16 * face_h).round().to_int()
-    let v2 = if cap > y_cheek_cut + 12 && v > cap { cap } else { v }
-    if v2 < y_cheek_cut + 12 { y_cheek_cut + 12 } else if v2 >= h { h - 1 } else { v2 }
-  }
-  let y_chin_keep = {
-    let v = (y1_f.to_double() - 0.14 * face_h).round().to_int()
-    if v < y_jaw_cut { y_jaw_cut } else if v >= h { h - 1 } else { v }
   }
   let hx_i = hx.round().to_int()
   let mut below_jaw_l = 0
@@ -2715,16 +2730,22 @@ pub fn build_k2d_nb3_inner(
   } else {
     ""
   }
-  let front_emit_img = if has_mid_hair { codec::Image::new(w, h) } else { front_full }
-  let mid_hair = codec::Image::new(w, h)
   let crown = get_up_or("hair_crown")
+  let front_owner = if roles.get("hair_crown") == Some("front_hair") { "hair_crown" }
+  else if front_names.length() > 0 { front_names[0] } else { "" }
+  let mut drape_owner = front_owner
+  let mut drape_area = 0
   let drape = codec::Image::new(w, h)
   let short = codec::Image::new(w, h)
   for i in 0..front_names.length() {
     let nm = front_names[i]
     if nm == "hair_crown" { continue }
     let im = get_up_or(nm)
-    if ascii_lower(nm).starts_with("side_hair") && drapes_below_chin(im, y1_f, face_h) {
+    if index.side_locks.contains(nm) && drapes_below_chin(im, y1_f, face_h) {
+      if ir.is_some() {
+        let area = cv::Mask::from_alpha_gt(im,24).count()
+        if area > drape_area { drape_owner = nm; drape_area = area }
+      }
       codec::alpha_over_in_place(drape, im)
     } else {
       codec::alpha_over_in_place(short, im)
@@ -2734,108 +2755,26 @@ pub fn build_k2d_nb3_inner(
     nested_front(crown, drape, short, y1_f, face_h, front_full, reference, pins)
   } else { None }
   let nested = joined.is_some()
-  if has_mid_hair && !nested {
-    let face_up_m = cv::Mask::from_alpha_gt(face_up, 100)
-    let in_face_core = cv::erode_ellipse(face_up_m, 19, 19)
-    let front_opaque = cv::Mask::from_alpha_gt(front_full, 180)
-    let front_core = cv::erode_ellipse(front_opaque, 11, 11)
-    let mid_src_m = cv::Mask::new(w, h)
-    let ov_span = (y_cheek_cut - y_mid_ov_top).to_double() + 1.0
-    let cut_span = (y_jaw_cut - y_cheek_cut).to_double() + 1.0
-    for yh in 0..h {
-      let row = yh * w
-      for xh in 0..w {
-        let idx = row + xh
-        let sp = idx * 4
-        let a_i = front_full.data[sp + 3].to_int()
-        if a_i > 0 {
-          let rr = front_full.data[sp]
-          let gg = front_full.data[sp + 1]
-          let bb = front_full.data[sp + 2]
-          let side_active = (xh < hx_i && has_mid_l) || (xh >= hx_i && has_mid_r)
-          let in_fc = in_face_core.data[idx] != b'\x00'
-          let wf = if !side_active || yh < y_cheek_cut {
-            1.0
-          } else if in_fc && yh < y_chin_keep {
-            1.0
-          } else if yh < y_jaw_cut {
-            let t = clamp_d((yh - y_cheek_cut).to_double() / cut_span, 0.0, 1.0)
-            1.0 - t * t * (3.0 - 2.0 * t)
-          } else {
-            0.0
-          }
-          let af = codec::clamp_u8((a_i.to_double() * wf).round().to_int())
-          if af.to_int() > 0 {
-            front_emit_img.data[sp] = rr
-            front_emit_img.data[sp + 1] = gg
-            front_emit_img.data[sp + 2] = bb
-            front_emit_img.data[sp + 3] = af
-          }
-          if side_active && yh >= y_mid_ov_top {
-            let wm = if yh >= y_cheek_cut {
-              1.0
-            } else if front_core.data[idx] != b'\x00' {
-              let t = clamp_d((yh - y_mid_ov_top).to_double() / ov_span, 0.0, 1.0)
-              t * t * (3.0 - 2.0 * t)
-            } else {
-              0.0
-            }
-            let am = codec::clamp_u8((a_i.to_double() * wm).round().to_int())
-            if am.to_int() > 0 {
-              mid_hair.data[sp] = rr
-              mid_hair.data[sp + 1] = gg
-              mid_hair.data[sp + 2] = bb
-              mid_hair.data[sp + 3] = am
-              if yh >= y_cheek_cut - 4 && !in_fc && am.to_int() >= 140 {
-                mid_src_m.data[idx] = b'\xFF'
-              }
-            }
-          }
-        }
-      }
-    }
-    if mid_src_m.count() >= 200 {
-      let edt_mid = cv::edt_to_nonzero(mid_src_m)
-      let (nn_mx, nn_my) = cv::edt_nn_to_nonzero(mid_src_m)
-      let tuck_y1 = if y1_f + 4 < h { y1_f + 4 } else { h - 1 }
-      let mut yt = y_cheek_cut
-      while yt <= tuck_y1 {
-        let row = yt * w
-        for xt in 0..w {
-          let side_active = (xt < hx_i && has_mid_l) || (xt >= hx_i && has_mid_r)
-          let idx = row + xt
-          if side_active && face_up_m.data[idx] != b'\x00' {
-            let d = edt_mid.dist[idx].to_double()
-            if d > 0.0 && d <= 44.0 {
-              let nx = nn_mx[idx]
-              let ny = nn_my[idx]
-              if nx >= 0 && nx < w && ny >= 0 && ny < h {
-                let sp = idx * 4
-                let nsp = (ny * w + nx) * 4
-                let tuck_a = (255.0 * clamp_d((44.0 - d) / 14.0, 0.0, 1.0)).round().to_int()
-                let cur_a = mid_hair.data[sp + 3].to_int()
-                if tuck_a > cur_a {
-                  let shade = 0.84
-                  mid_hair.data[sp] = codec::clamp_u8((mid_hair.data[nsp].to_int().to_double() * shade).round().to_int())
-                  mid_hair.data[sp + 1] = codec::clamp_u8((mid_hair.data[nsp + 1].to_int().to_double() * shade).round().to_int())
-                  mid_hair.data[sp + 2] = codec::clamp_u8((mid_hair.data[nsp + 2].to_int().to_double() * shade).round().to_int())
-                  mid_hair.data[sp + 3] = codec::clamp_u8(tuck_a)
-                }
-              }
-            }
-          }
-        }
-        yt = yt + 1
-      }
-    }
-  }
-
-  if has_mid_hair && !nested {
-    transfer_detached_tips(front_emit_img, mid_hair, y_jaw_cut, y1_f)
-  }
   let (mid_hair, front_emit_img) = match joined {
     Some(front) => (drape, front)
-    None => (mid_hair, front_emit_img)
+    None => {
+      let mid = codec::Image::new(w,h)
+      if has_mid_hair {
+        let mut eye_bottom = eye_mid_y + 0.06 * face_h
+        for eye in [eye_r.sclera,eye_l.sclera] {
+          match eye.bbox_alpha(40) {
+            Some((_,_,_,y)) => eye_bottom = eye_bottom.max(y.to_double())
+            None => ()
+          }
+        }
+        let jaw = (eye_bottom + 0.07 * face_h).round().to_int()
+        let cap = y1_f - (0.16 * face_h).round().to_int()
+        let cheek = (eye_mid_y + 0.02 * face_h).round().to_int() + 12
+        let cut = if cap > cheek { jaw.min(cap) } else { jaw }
+        transfer_detached_tips(front_full, mid, cut.max(cheek), y1_f)
+      }
+      (mid,front_full)
+    }
   }
   if !nape_resolved {
     match get_up("neck_chest_skin") {
@@ -2869,9 +2808,9 @@ pub fn build_k2d_nb3_inner(
     Some(im) => { let _ = emit_layer(world, st, "held_back", "held", im, 1.0, false, 0, false) }
     None => ()
   }
-  let _ = emit_layer(world, st, "後頭部", "後ろ髪", back_under, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, inherit("後頭部",back_owner), "後ろ髪", back_under, 1.0, false, 0, false)
   if cv::Mask::from_alpha_gt(back_core_src, 16).count() >= 200 {
-    let _ = emit_layer(world, st, "後ろ髪", "後ろ髪", back_core_src, 1.0, false, 0, false)
+    let _ = emit_layer(world, st, inherit("後ろ髪",back_owner), "後ろ髪", back_core_src, 1.0, false, 0, false)
     let (spec_opt, n_st, is_tt) = make_nb3_clump_spec(world, "後ろ髪", back_core_src, "back", "clumpBack", 6, hx, r0, true, clip_anchors, y1_f, face_h, gather_side, if has_mid_hair { hair_contact(back_core_src, mid_hair, 0.28 * face_h) } else { None })
     if is_tt { any_twintail = true }
     match spec_opt {
@@ -2891,24 +2830,16 @@ pub fn build_k2d_nb3_inner(
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
-    let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
+    let cat = roles.get(nm).unwrap_or("")
     if cat == "topwear" || cat == "waist_belt" {
       if oi > last_tw_idx { last_tw_idx = oi }
       match raw_layers.get(nm) {
-        Some(im) => {
-          let m = cv::Mask::from_alpha_gt(im, 40)
-          let mut q = 0
-          while q < n_px { if m.data[q] != b'\x00' { tw_union_m.data[q] = b'\x01' }; q = q + 1 }
-        }
+        Some(im) => tw_union_m.include_alpha_gt(im,40)
         None => ()
       }
     } else if cat == "lower_garment" {
       match raw_layers.get(nm) {
-        Some(im) => {
-          let m = cv::Mask::from_alpha_gt(im, 60)
-          let mut q = 0
-          while q < n_px { if m.data[q] != b'\x00' { bw_union_m.data[q] = b'\x01' }; q = q + 1 }
-        }
+        Some(im) => bw_union_m.include_alpha_gt(im,60)
         None => ()
       }
     }
@@ -2919,7 +2850,10 @@ pub fn build_k2d_nb3_inner(
   let arm_side_of : Map[String, Int] = Map::new()
   let covered_arm = fn(side : Int) -> Bool {
     let suffix = if side < 0 { "left" } else { "right" }
-    group_of.get("forearm_hand_viewer_" + suffix).unwrap_or("").ends_with("[upper-occluded]")
+    match index.resolved.get_str("upper_arm_" + suffix) {
+      Some(state) => state == "occluded"
+      None => group_of.get("forearm_hand_viewer_" + suffix).unwrap_or("").ends_with("[upper-occluded]")
+    }
   }
   let arm_support_mask = fn(side : Int) -> cv::Mask {
     if covered_arm(side) {
@@ -2942,15 +2876,20 @@ pub fn build_k2d_nb3_inner(
   let arm_behind_l = cv::Mask::new(w, h)
   let mut long_arm_r = false
   let mut long_arm_l = false
-  let mut arm_r_cnt = 0
-  let mut arm_l_cnt = 0
+  let include_arm = fn(side : Int, im : codec::Image, threshold : Int, idx : Int) -> Unit {
+    let arm = if side < 0 { arm_union_r } else { arm_union_l }
+    arm.include_alpha_gt(im,threshold)
+    if idx < last_tw_idx {
+      let rear = if side < 0 { arm_behind_r } else { arm_behind_l }
+      rear.include_alpha_gt(im,threshold)
+    }
+  }
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
-    let grp = group_of.get(nm).unwrap_or("")
-    if nb3_category(grp, nm) == "arms" {
+    if roles.get(nm).unwrap_or("") == "arms" {
       let nl = ascii_lower(nm)
-      let gl = ascii_lower(grp)
+      let gl = ascii_lower(group_of.get(nm).unwrap_or(""))
       let side_sgn = if shoulder_side(nl) != 0 { shoulder_side(nl) } else if nl.ends_with("_r") || nl.contains("_r_") || gl.contains("_r ") || gl.ends_with("_r") {
         -1
       } else if nl.ends_with("_l") || nl.contains("_l_") || gl.contains("_l ") || gl.ends_with("_l") {
@@ -2968,7 +2907,6 @@ pub fn build_k2d_nb3_inner(
       let is_long_part = nl.contains("upper") || nl.contains("forearm")
       match raw_layers.get(nm) {
         Some(im) => {
-          let m = cv::Mask::from_alpha_gt(im, 20)
           if nl.starts_with("forearm_hand_") || nl.starts_with("arm_upper_") {
             let segments = if nl.starts_with("forearm_hand_") { forearms } else { upper_arms }
             match segments.get(side_sgn) {
@@ -2976,24 +2914,9 @@ pub fn build_k2d_nb3_inner(
               None => segments.set(side_sgn,cv::Mask::from_alpha_gt(im,127))
             }
           }
-          let behind = last_tw_idx >= 0 && oi < last_tw_idx
-          for q in 0..n_px {
-            if m.data[q] != b'\x00' {
-              if side_sgn < 0 {
-                arm_union_r.data[q] = b'\x01'
-                if behind { arm_behind_r.data[q] = b'\x01' }
-              } else {
-                arm_union_l.data[q] = b'\x01'
-                if behind { arm_behind_l.data[q] = b'\x01' }
-              }
-            }
-          }
-          if side_sgn < 0 {
-            arm_r_cnt = arm_r_cnt + 1
-            if is_long_part { long_arm_r = true }
-          } else {
-            arm_l_cnt = arm_l_cnt + 1
-            if is_long_part { long_arm_l = true }
+          include_arm(side_sgn,im,20,oi)
+          if is_long_part {
+            if side_sgn < 0 { long_arm_r = true } else { long_arm_l = true }
           }
         }
         None => ()
@@ -3007,8 +2930,7 @@ pub fn build_k2d_nb3_inner(
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
-    let grp = group_of.get(nm).unwrap_or("")
-    if nb3_category(grp, nm) == "sleeves_outer" {
+    if roles.get(nm).unwrap_or("") == "sleeves_outer" {
       match raw_layers.get(nm) {
         Some(im) => {
           let sm = cv::Mask::from_alpha_gt(im, 24)
@@ -3027,41 +2949,16 @@ pub fn build_k2d_nb3_inner(
                 let (scx, _) = mask_centroid(sm)
                 let side_sgn = if linked { named } else if scx < hx_raw { -1 } else { 1 }
                 let target_dil = if side_sgn < 0 { arm_r_dil } else { arm_l_dil }
-                let mut ov = 0
-                let mut q = 0
-                while q < n_px {
-                  if sm.data[q] != b'\x00' && target_dil.data[q] != b'\x00' { ov = ov + 1 }
-                  q = q + 1
-                }
-                if ov >= 60 {
+                if sm.and_mask(target_dil).count() >= 60 {
                   coupled_sleeve_side.set(nm, side_sgn)
                   if linked {
                     folded_sleeves.set(side_sgn, if covered_arm(side_sgn) { sm } else { cv::largest_component_mask(sm) })
                   }
-                  let behind = last_tw_idx >= 0 && oi < last_tw_idx
-                  q = 0
-                  while q < n_px {
-                    if sm.data[q] != b'\x00' {
-                      if side_sgn < 0 {
-                        arm_union_r.data[q] = b'\x01'
-                        if behind { arm_behind_r.data[q] = b'\x01' }
-                      } else {
-                        arm_union_l.data[q] = b'\x01'
-                        if behind { arm_behind_l.data[q] = b'\x01' }
-                      }
-                    }
-                    q = q + 1
-                  }
-                  if side_sgn < 0 { arm_r_cnt = arm_r_cnt + 1; long_arm_r = true }
-                  else { arm_l_cnt = arm_l_cnt + 1; long_arm_l = true }
-                } else {
-                  let mut q2 = 0
-                  while q2 < n_px { if sm.data[q2] != b'\x00' { tw_union_m.data[q2] = b'\x01' }; q2 = q2 + 1 }
+                  include_arm(side_sgn,im,24,oi)
+                  if side_sgn < 0 { long_arm_r = true } else { long_arm_l = true }
                 }
-              } else {
-                let mut q2 = 0
-                while q2 < n_px { if sm.data[q2] != b'\x00' { tw_union_m.data[q2] = b'\x01' }; q2 = q2 + 1 }
               }
+              if !coupled_sleeve_side.contains(nm) { tw_union_m.include_alpha_gt(im,24) }
             }
             None => ()
           }
@@ -3075,7 +2972,7 @@ pub fn build_k2d_nb3_inner(
   let limbs_arms : Array[json::Json] = []
   let mut arm_r_rigged = false
   let mut arm_l_rigged = false
-  if arm_r_cnt > 0 && long_arm_r {
+  if long_arm_r {
     let distal = if ambiguous.get(-1).unwrap_or(false) { None } else { forearms.get(-1) }
     match fit_sleeved_arm(folded_sleeves,arm_union_r, -1, hx, r0, "腕R", arm_support_mask(-1), arm_behind_r, torso_dil,
       upper_arms.get(-1), distal, covered_arm(-1)) {
@@ -3083,7 +2980,7 @@ pub fn build_k2d_nb3_inner(
       None => ()
     }
   }
-  if arm_l_cnt > 0 && long_arm_l {
+  if long_arm_l {
     let distal = if ambiguous.get(1).unwrap_or(false) { None } else { forearms.get(1) }
     match fit_sleeved_arm(folded_sleeves,arm_union_l, 1, hx, r0, "腕L", arm_support_mask(1), arm_behind_l, torso_dil,
       upper_arms.get(1), distal, covered_arm(1)) {
@@ -3092,13 +2989,6 @@ pub fn build_k2d_nb3_inner(
     }
   }
 
-  let cname_l = ascii_lower(char_name)
-  let is_male_char =
-  cname_l.contains("qinglan") ||
-  cname_l.contains("chenzhou") ||
-  cname_l.contains("otome_") ||
-  cname_l.contains("_male") ||
-  cname_l.contains("_boy")
   let (bust_cups_val, has_bust_cups) = match (raw_layers.get("cup_R"), raw_layers.get("cup_L")) {
     (Some(cr_im), Some(cl_im)) => {
       let mr = cv::Mask::from_alpha_gt(cr_im, 40)
@@ -3125,7 +3015,7 @@ pub fn build_k2d_nb3_inner(
         _ => (json::Json::null(), false)
       }
     }
-    _ => if !is_male_char {
+    _ => {
       let mut nb3_bust_res : Option[json::Json] = None
       let bm_path = if psd_path.ends_with(".psd") {
         psd_path.slice(0, psd_path.length() - 4) + "_bust_landmarks.png"
@@ -3190,7 +3080,7 @@ pub fn build_k2d_nb3_inner(
           for bi_tw in 0..order.length() {
             let tnm = order[bi_tw]
             let tnl = ascii_lower(tnm)
-            let tcat = nb3_category(group_of.get(tnm).unwrap_or(""), tnm)
+            let tcat = roles.get(tnm).unwrap_or("")
             if tcat == "topwear" && !tnl.contains("placket") && !tnl.contains("cardigan") && !tnl.contains("lapel") && !tnl.contains("outer") {
               match raw_layers.get(tnm) {
                 Some(tim) => {
@@ -3316,8 +3206,6 @@ pub fn build_k2d_nb3_inner(
           }
         }
       }
-    } else {
-      (json::Json::null(), false)
     }
   }
 
@@ -3327,13 +3215,13 @@ pub fn build_k2d_nb3_inner(
   }
   let mut has_lower_limb = false
   let mut has_leg = false
-  let order = rear_arm_order(order, group_of, arm_side_of, arm_union_r, arm_union_l, bw_union_m)
-  let skin_idx = neck_slot(order, group_of)
+  let order = rear_arm_order(order, roles, arm_side_of, arm_union_r, arm_union_l, bw_union_m)
+  let skin_idx = neck_slot(order, roles)
   let mut chest_idx = -1
   let mut belt_idx = -1
   for idx in 0..order.length() {
     let name = order[idx]
-    let category = nb3_category(group_of.get(name).unwrap_or(""),name)
+    let category = roles.get(name).unwrap_or("")
     if category == "topwear" || category == "neck_chest" { chest_idx = idx }
     if category == "waist_belt" { belt_idx = idx }
   }
@@ -3344,7 +3232,7 @@ pub fn build_k2d_nb3_inner(
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
-    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "accessories" && !is_earring_acc.get(nm).unwrap_or(false) {
+    if roles.get(nm).unwrap_or("") == "accessories" && !is_earring_acc.get(nm).unwrap_or(false) {
       let host = hosts.get(nm).unwrap_or("torso")
       if host == "behind" || host == "waist" {
         if host == "waist" { waist_acc_names.push(nm) }
@@ -3383,7 +3271,7 @@ pub fn build_k2d_nb3_inner(
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
-    let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
+    let cat = roles.get(nm).unwrap_or("")
     if hosts.get(nm).unwrap_or("") == "behind" {
       match raw_layers.get(nm) {
         Some(im) => {
@@ -3408,21 +3296,21 @@ pub fn build_k2d_nb3_inner(
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
-    let cat = nb3_category(group_of.get(nm).unwrap_or(""), nm)
+    let cat = roles.get(nm).unwrap_or("")
     if oi == skin_idx {
       for name in order {
-        if nb3_category(group_of.get(name).unwrap_or(""), name) != "neck_chest" { continue }
+        if roles.get(name).unwrap_or("") != "neck_chest" { continue }
         match raw_layers.get(name) {
           Some(im) => {
             let neck = match raw_layers.get("face_complete") {
-              Some(fc) => if group_of.get(name).unwrap_or("").contains("[jaw-resolved]") {
+              Some(fc) => if index.resolved.get_bool("jaw").unwrap_or(group_of.get(name).unwrap_or("").contains("[jaw-resolved]")) {
                 im
               } else {
                 clean_nb3_neck_chin_seam(im,fc,hx,r0)
               }
               None => im
             }
-            let _ = emit_layer(world,st,"首","上半身",neck,1.0,false,0,false)
+            let _ = emit_layer(world,st,inherit("首",name),"上半身",neck,1.0,false,0,false)
           }
           None => ()
         }
@@ -3447,11 +3335,11 @@ pub fn build_k2d_nb3_inner(
               None => ()
             }
           }
-          let split = if nm == "lower_garment_base" { split_lower_branches(im) } else { None }
+          let split = if nm == "lower_garment_base" && !roles.contains("leg_support") && !roles.contains("leg_lifted") { split_lower_branches(im) } else { None }
           match split {
             Some((top, planted, lifted)) => {
-              let _ = emit_layer(world, st, "leg_support", "下装", planted, 1.0, false, 0, false)
-              let _ = emit_layer(world, st, "leg_lifted", "下装", lifted, 1.0, false, 0, false)
+              let _ = emit_layer(world, st, inherit("leg_support",nm), "下装", planted, 1.0, false, 0, false)
+              let _ = emit_layer(world, st, inherit("leg_lifted",nm), "下装", lifted, 1.0, false, 0, false)
               let _ = emit_layer(world, st, nm, "下装", top, 1.0, false, 0, true)
               io_println(world, "  [rig] separated lower garment, support leg and lifted leg")
             }
@@ -3468,11 +3356,11 @@ pub fn build_k2d_nb3_inner(
         } else if nm == "outerwear_front_plackets" {
           let _ = emit_layer(world, st, nm, "上半身", im, 1.0, false, 0, false)
         } else if cat == "topwear" {
-          if is_nb3_front_ornament_name(nm) {
+          if is_nb3_front_ornament_name(nm) && !roles.contains(nm + "_bow") {
             match split_nb3_front_ornament(im) {
               Some((bow_im, Some(trim_im))) => {
                 let _ = emit_layer_ex(world, st, nm, "上半身", trim_im, 1.0, false, 0, false, has_bust_cups)
-                let _ = emit_layer_ex(world, st, nm + "_bow", "上半身/リボン", bow_im, 1.0, false, 0, false, has_bust_cups)
+                let _ = emit_layer_ex(world, st, inherit(nm + "_bow",nm), "上半身/リボン", bow_im, 1.0, false, 0, false, has_bust_cups)
               }
               Some((bow_im, None)) => {
                 let _ = emit_layer_ex(world, st, nm, "上半身/リボン", bow_im, 1.0, false, 0, false, has_bust_cups)
@@ -3528,14 +3416,14 @@ pub fn build_k2d_nb3_inner(
   }
 
   match get_up("head_nape") {
-    Some(im) => { let _ = emit_layer(world, st, "襟足", "頭/中髪", im, 1.0, false, 0, false) }
+    Some(im) => { let _ = emit_layer(world, st, inherit("襟足","head_nape"), "頭/中髪", im, 1.0, false, 0, false) }
     None => ()
   }
 
   // 2.5. Emit 頭/中髪 (above 上半身 torso/cardigan, behind 頭/耳 & 輪郭ベース).
   let mut total_mid_strands = 0
   if has_mid_hair && cv::Mask::from_alpha_gt(mid_hair, 16).count() >= 150 {
-    let _ = emit_layer(world, st, "中髪", "頭/中髪", mid_hair, 1.0, false, 0, false)
+    let _ = emit_layer(world, st, inherit("中髪",drape_owner), "頭/中髪", mid_hair, 1.0, false, 0, false)
     let (mspec_opt, m_st, _) = make_nb3_clump_spec(world, "中髪", mid_hair, "side", "midHair", 6, hx, r0, false, [], y1_f, face_h, "", if nested { hair_contact(mid_hair, front_emit_img, 0.24 * face_h) } else { None })
     match mspec_opt {
       Some(sj) => {
@@ -3583,15 +3471,15 @@ pub fn build_k2d_nb3_inner(
     }
   }
   match get_up("ear_R") {
-    Some(im) => { let _ = emit_layer(world, st, "右耳", "頭/耳", im, 1.0, false, 0, false) }
+    Some(im) => { let _ = emit_layer(world, st, inherit("右耳","ear_R"), "頭/耳", im, 1.0, false, 0, false) }
     None => ()
   }
   match get_up("ear_L") {
-    Some(im) => { let _ = emit_layer(world, st, "左耳", "頭/耳", im, 1.0, false, 0, false) }
+    Some(im) => { let _ = emit_layer(world, st, inherit("左耳","ear_L"), "頭/耳", im, 1.0, false, 0, false) }
     None => ()
   }
   match get_up("ears") {
-    Some(im) => { let _ = emit_layer(world, st, "耳", "頭/耳", im, 1.0, false, 0, false) }
+    Some(im) => { let _ = emit_layer(world, st, inherit("耳","ears"), "頭/耳", im, 1.0, false, 0, false) }
     None => ()
   }
   let fg_earrings : Array[String] = []
@@ -3703,67 +3591,52 @@ pub fn build_k2d_nb3_inner(
   }
   let jaw_under = build_jaw_underside_layer(face_clean, y0_f, y1_f, face_h, hx, r0)
   if cv::Mask::from_alpha_gt(jaw_under, 20).count() >= 120 {
-    let _ = emit_layer(world, st, "顎裏", "頭/顔/顎裏", jaw_under, 1.0, false, 0, false)
+    let _ = emit_layer(world, st, inherit("顎裏","face_complete"), "頭/顔/顎裏", jaw_under, 1.0, false, 0, false)
   }
-  let _ = emit_layer(world, st, "輪郭ベース", "頭/顔/輪郭", face_clean, 1.0, false, 0, false)
-  let _ = emit_layer(world, st, "鼻", "頭/顔/鼻", nose_up, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, inherit("輪郭ベース","face_complete"), "頭/顔/輪郭", face_clean, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, inherit("鼻","nose"), "頭/顔/鼻", nose_up, 1.0, false, 0, false)
 
-  let _ = emit_layer(world, st, "白目R", "頭/顔/瞳R", eye_r.sclera, 1.0, false, 0, false)
-  let _ = emit_layer(world, st, "瞳ベースR", "頭/顔/瞳R", eye_r.iris, 1.0, false, 0, false)
-  match eye_r.pupil {
-    Some(im) => { let _ = emit_layer(world, st, "瞳孔R", "頭/顔/瞳R", im, 1.0, false, 0, false) }
-    None => ()
-  }
-  match eye_r.highlights {
-    Some(im) => { let _ = emit_layer(world, st, "ハイライト1R", "頭/顔/瞳R", im, 1.0, false, 0, false) }
-    None => ()
-  }
-  let _ = emit_layer(world, st, "下まつ毛R", "頭/顔/瞳R", eye_r.lower_lash, 1.0, false, 0, false)
-  let _ = emit_layer(world, st, "上まぶた肌R", "頭/顔/瞳R", eye_r.lid_skin, 1.0, false, 0, false)
-  let _ = emit_layer(world, st, "上まつ毛R", "頭/顔/瞳R", eye_r.upper_lash, 1.0, false, 0, false)
-  match eye_r.closed_eye {
-    Some(im) => { let _ = emit_layer(world, st, "閉じ目R", "頭/顔/瞳R", im, 1.0, false, 0, false) }
-    None => ()
-  }
-
-  let _ = emit_layer(world, st, "白目L", "頭/顔/瞳L", eye_l.sclera, 1.0, false, 0, false)
-  let _ = emit_layer(world, st, "瞳ベースL", "頭/顔/瞳L", eye_l.iris, 1.0, false, 0, false)
-  match eye_l.pupil {
-    Some(im) => { let _ = emit_layer(world, st, "瞳孔L", "頭/顔/瞳L", im, 1.0, false, 0, false) }
-    None => ()
-  }
-  match eye_l.highlights {
-    Some(im) => { let _ = emit_layer(world, st, "ハイライト1L", "頭/顔/瞳L", im, 1.0, false, 0, false) }
-    None => ()
-  }
-  let _ = emit_layer(world, st, "下まつ毛L", "頭/顔/瞳L", eye_l.lower_lash, 1.0, false, 0, false)
-  let _ = emit_layer(world, st, "上まぶた肌L", "頭/顔/瞳L", eye_l.lid_skin, 1.0, false, 0, false)
-  let _ = emit_layer(world, st, "上まつ毛L", "頭/顔/瞳L", eye_l.upper_lash, 1.0, false, 0, false)
-  match eye_l.closed_eye {
-    Some(im) => { let _ = emit_layer(world, st, "閉じ目L", "頭/顔/瞳L", im, 1.0, false, 0, false) }
-    None => ()
+  for pair in [("R",eye_r),("L",eye_l)] {
+    let (side,eye) = pair
+    let emit_eye = fn(label : String,owner : String,im : Option[codec::Image]) -> Unit {
+      match im {
+        Some(paint) => {
+          let name = inherit(label+side,owner)
+          let _ = emit_layer(world,st,name,"頭/顔/瞳"+side,paint,1.0,false,0,false)
+        }
+        None => ()
+      }
+    }
+    emit_eye("白目","sclera_"+side,Some(eye.sclera))
+    emit_eye("瞳ベース","iris_base_"+side,Some(eye.iris))
+    emit_eye("瞳孔","pupil_ring_"+side,eye.pupil)
+    emit_eye("ハイライト1","highlights_"+side,eye.highlights)
+    emit_eye("下まつ毛","lower_lash_"+side,Some(eye.lower_lash))
+    emit_eye("上まぶた肌","face_complete",Some(eye.lid_skin))
+    emit_eye("上まつ毛","upper_lash_"+side,Some(eye.upper_lash))
+    emit_eye("閉じ目","upper_lash_"+side,eye.closed_eye)
   }
 
   let (mouth_texs, p2l_mouth_j) = build_direct_p2l_mouth(face_up, cav_up, llip_up, ulip_up, closed_up, mouth_curves)
   let p2l_mouth_val = if mouth_texs.length() > 0 {
     for ti in 0..mouth_texs.length() {
       let (tnm, tim) = mouth_texs[ti]
-      let _ = emit_raw_layer(world, st, tnm, "頭/顔/口P2L", tim)
+      let _ = emit_raw_layer(world, st, inherit(tnm,"mouth_closed"), "頭/顔/口P2L", tim)
     }
     p2l_mouth_j
   } else {
-    let _ = emit_layer(world, st, "閉口", "頭/顔/口", closed_up, 1.0, false, 0, false)
+    let _ = emit_layer(world, st, inherit("閉口","mouth_closed"), "頭/顔/口", closed_up, 1.0, false, 0, false)
     json::Json::null()
   }
 
-  let _ = emit_layer(world, st, "眉R", "頭/顔/眉毛", brow_r_up, 1.0, false, 0, false)
-  let _ = emit_layer(world, st, "眉L", "頭/顔/眉毛", brow_l_up, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, inherit("眉R","brow_R"), "頭/顔/眉毛", brow_r_up, 1.0, false, 0, false)
+  let _ = emit_layer(world, st, inherit("眉L","brow_L"), "頭/顔/眉毛", brow_l_up, 1.0, false, 0, false)
 
   // 5. Crown & Forehead/Temple Bangs (頭/前髪, above 輪郭ベース).
   let mut total_front_strands = total_mid_strands
   if front_names.length() > 0 {
     if cv::Mask::from_alpha_gt(front_emit_img, 16).count() >= 150 {
-      let _ = emit_layer(world, st, "前髪", "頭/前髪", front_emit_img, 1.0, false, 0, false)
+      let _ = emit_layer(world, st, inherit("前髪",front_owner), "頭/前髪", front_emit_img, 1.0, false, 0, false)
       let max_front_st = if has_mid_hair { 6 } else if front_names.length() >= 3 { 8 } else { 7 }
       let (spec_opt, n_st, _) = make_nb3_clump_spec(world, "前髪", front_emit_img, "bangs", "clumpFront", max_front_st, hx, r0, false, [], y1_f, face_h, "", None)
       match spec_opt {
@@ -3803,7 +3676,7 @@ pub fn build_k2d_nb3_inner(
   oi = 0
   while oi < order.length() {
     let nm = order[oi]
-    if nb3_category(group_of.get(nm).unwrap_or(""), nm) == "headwear" {
+    if roles.get(nm).unwrap_or("") == "headwear" {
       hw_names.push(nm)
       match get_up(nm) {
         Some(im) => {
@@ -3903,6 +3776,9 @@ pub fn build_k2d_nb3_inner(
   }
 
   let (ink_r, ink_g, ink_b) = sample_face_outline_ink(face_up, eye_mid_y, y1_f)
+  if ir.is_some() {
+    match bind_headers(st.layers,index.headers) { Ok(_) => (); Err(e) => return Err(e) }
+  }
   if rig { calibrate_rig(world, st, orig_raw, hx, waist_y, limbs_arms) }
   match (forearms.get(-1),forearms.get(1)) {
     (Some(a),Some(b)) => {
