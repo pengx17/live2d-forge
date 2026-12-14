@@ -1,4 +1,4 @@
-function buildSurface(w, h, valid, normals, depth, material, computeAlpha) {
+function buildSurface(w, h, valid, normals, depth, material, computeAlpha, macroNormals = false) {
   const n = w * h, stride = w + 1;
   const integral = new Int32Array(stride * (h + 1));
   function accumulate(src, channel, mask = valid) {
@@ -37,7 +37,9 @@ function buildSurface(w, h, valid, normals, depth, material, computeAlpha) {
     const x = p % w, y = (p / w) | 0;
     const alpha = computeAlpha(p, x, y, base, box);
     surface[4 * p + 3] = alpha;
-    if (!alpha) continue;
+    // Filter hair in rest space over trusted hair samples only. Coverage
+    // still controls completion of depth and material, not normal filtering.
+    if (!alpha && !macroNormals) continue;
     anyFill = true;
     let r = base * 2;
     while (r < Math.max(w, h) && box(x, y, r) < Math.max(4, r * r * 0.5)) r *= 2;
@@ -59,7 +61,8 @@ function buildSurface(w, h, valid, normals, depth, material, computeAlpha) {
     }
     accumulate(src, ch);
     for (let p = 0; p < n; p++) {
-      dst[p * 4 + out] = radius[p] ? box(p % w, (p / w) | 0, radius[p]) * weights[p] : src[p * 4 + ch];
+      const filter = radius[p] && (dst === surface || surface[p * 4 + 3]);
+      dst[p * 4 + out] = filter ? box(p % w, (p / w) | 0, radius[p]) * weights[p] : src[p * 4 + ch];
     }
   }
   // Smooth the transitions between support radii inside the missing region.
@@ -70,7 +73,7 @@ function buildSurface(w, h, valid, normals, depth, material, computeAlpha) {
       for (let y = 1; y < h - 1; y++) {
         for (let x = 1; x < w - 1; x++) {
           const i = (y * w + x) * 4;
-          if (!radius[y * w + x]) continue;
+          if (!radius[y * w + x] || (data === response && !surface[i + 3])) continue;
           for (let k = i; k < i + (data === surface ? 3 : 4); k++) {
             dst[k] = (src[k - 4] + src[k + 4] + src[k - 4 * w] + src[k + 4 * w] + 2 * src[k]) / 6;
           }
@@ -99,7 +102,7 @@ export function hairSurface(w, h, normals, depth, material) {
     const coverage = box(x, y, base * 2) / ((base * 4 + 1) ** 2);
     const t = Math.min(1, (1 - coverage) * 2.7);
     return valid[p] ? 255 * t * t * (3 - 2 * t) : 255;
-  });
+  }, true);
 }
 
 // Reconstruct clean cloth normals, depth and material underneath moving front

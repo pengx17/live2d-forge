@@ -1215,14 +1215,35 @@ test('hidden cloth ignores both normal and depth changes even without exposed do
   }
 });
 
-test('hair relief and filament visibility are local to the moving strand', () => {
+test('hair macro normals reject alternating ridges but retain the broad head turn', () => {
+  const w = 160, h = 80, n = new Uint8Array(w * h * 4), d = n.slice(), m = n.slice();
+  for (let p = 0; p < w * h; p++) {
+    const x = p % w;
+    n.set([(x < w / 2 ? 92 : 164) + (x % 2 ? 64 : -64), 128, 224, 255], 4 * p);
+    d.set([x, 0, 0, 255], 4 * p);
+    m.set([120, 0, 200, 240], 4 * p);
+  }
+  const { surface, response } = hairSurface(w, h, n, d, m);
+  for (const x of [40, 41, 120, 121]) {
+    const i = 4 * (40 * w + x);
+    assert.ok(Math.abs(surface[i] - (x < 80 ? 92 : 164)) < 5);
+    assert.equal(response[i], x);
+    assert.equal(surface[i + 3], 0);
+  }
+});
+
+test('brush strokes shift the two strand tangents independently of diffuse relief', () => {
   const locks = gbuf.slice(gbuf.indexOf('if (lockVolume)'), gbuf.indexOf('let t3Raw'));
-  assert.match(locks, /if \(rearLock \|\| u\.faceCenter\.z < -0\.5\)/);
-  assert.match(locks, /layerColor\(in\.uv - .*crossUV/);
-  assert.match(locks, /layerColor\(in\.uv \+ .*crossUV/);
-  assert.doesNotMatch(locks, /uNormMap|uMatMap|uSceneColor/);
+  assert.match(locks, /if \(rearLock \|\| u\.faceCenter\.z < 2\.5\)/);
+  assert.match(locks, /fiberMean\(in\.uv - .*crossUV/);
+  assert.match(locks, /fiberMean\(in\.uv \+ .*crossUV/);
+  assert.doesNotMatch(locks, /uNormMap|uMatMap|uSceneColor|shape \+ across/);
   assert.match(locks, /filament = \(1\.0-gap\)/);
   assert.match(locks, /flowCurv \+ strandShift/);
+  const lobes = relight.slice(relight.indexOf('fn strandLight'), relight.indexOf('fn paintedJewel'));
+  assert.equal(lobes.match(/normalize\(T \+ N \*/g)?.length, 2);
+  assert.match(lobes, /sqrt\(base\)/);
+  assert.doesNotMatch(lobes, /vec3f\(0\.96/);
   assert.match(relight, /fxHairAniso\*pigment\*edgeWeight\*filament/);
   assert.doesNotMatch(relight, /roll\*\(0\.053|pow\(nh,32\.0\)|conductorNormal\(/);
 });

@@ -847,7 +847,7 @@ fn computePost(uv: vec2f) -> PostResult {
       }
       let across = 1.0-clamp(dot(N_use,V_live),0.0,1.0);
       let edge = across*across*max(0.0,dot(N_use,L_rim))*rimColor;
-      specLin += (sheen + edge*0.09)*hairMask*solidAlpha*(1.0-accMask)*fxHairAniso*pigment*edgeWeight*filament;
+      specLin += (sheen + edge*0.026*sqrt(baseLin))*hairMask*solidAlpha*(1.0-accMask)*fxHairAniso*pigment*edgeWeight*filament;
     }
     if (fxImpasto > 0.01 && clothBase > 0.01) {
       var shine = fabricLight(N_use, L_key, V_base, baseLin, knitCloth, silkCloth) * r.keyCol.rgb * keyCastCol * keyAtt * selfShad;
@@ -930,7 +930,7 @@ fn computePost(uv: vec2f) -> PostResult {
       let matRimScale = mix(1.0, 0.34, matteW);
       var rimBand = fres * mix(0.85 * matRimScale, 0.38, skinMask) * (1.0 - eyeLayer * 0.90) * solidAlpha;
       let rimTintLin = mix(vec3f(1.0), toLinear(rimColor), 0.60);
-      if (fxHairAniso > 0.01) { rimBand *= mix(1.0, 0.35*smoothstep(0.0,0.59,sheenVal), hairMask*(1.0-accMask)); }
+      if (fxHairAniso > 0.01) { rimBand *= mix(1.0, 0.095*smoothstep(0.0,0.59,sheenVal), hairMask*(1.0-accMask)); }
       let rimLin = rimTintLin * rimBand * rimAlign * rimStr * lineProtect * mix(0.45, 1.0, volWrap);
       litLin += rimLin * (0.28 + 0.72 * baseLin);
     }

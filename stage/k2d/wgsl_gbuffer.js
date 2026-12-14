@@ -76,6 +76,40 @@ fn layerColor(uv: vec2f, level: f32, fallback: vec3f) -> vec3f {
   return mix(fallback, s.rgb / max(0.02, s.a), smoothstep(0.35, 0.95, s.a));
 }
 
+fn brushAxis(uv: vec2f, dim: vec2f, src: vec3f, guide: vec2f) -> vec2f {
+  // Accumulating doubled angles lets opposing brush edges vote for one axis.
+  var grid: array<f32,9>;
+  for (var i = 0; i < 9; i++) {
+    let p = uv + (vec2f(f32(i % 3), f32(i / 3)) - 1.0) * 5.0 / dim;
+    grid[i] = dot(layerColor(p,2.45,src),LUMA);
+  }
+  var axis = vec2f(0.0);
+  var energy = 0.0;
+  for (var j = 0; j < 4; j++) {
+    let k = j + j / 2;
+    let d = grid[k+4] - grid[k];
+    let e = grid[k+3] - grid[k+1];
+    let dx = d-e;
+    let dy = d+e;
+    axis += vec2f(dy*dy-dx*dx, -2.0*dx*dy);
+    energy += dx*dx + dy*dy;
+  }
+  let strength = length(axis);
+  if (strength < 0.0001) { return guide; }
+  let angle = 0.5 * atan2(axis.y, axis.x);
+  let t = vec2f(cos(angle),sin(angle));
+  let aligned = select(-t, t, dot(t,guide) >= 0.0);
+  return normalize(mix(guide, aligned, 0.85*smoothstep(0.18,0.84,strength/(energy+0.003))));
+}
+
+fn fiberMean(uv: vec2f, along: vec2f, level: f32, src: vec3f) -> f32 {
+  let center = layerColor(uv,level,src);
+  let near = layerColor(uv-along,level,src) + layerColor(uv+along,level,src);
+  let far = layerColor(uv-2.0*along,level,src) + layerColor(uv+2.0*along,level,src);
+  let ends = layerColor(uv-3.0*along,level,src) + layerColor(uv+3.0*along,level,src);
+  return dot(0.22*center + 0.19*near + 0.13*far + 0.07*ends,LUMA);
+}
+
 fn brushSlope(uv: vec2f, texel: vec2f, level: f32, src: vec3f) -> vec2f {
   let x = vec2f(texel.x,0.0);
   let y = vec2f(0.0,texel.y);
@@ -240,15 +274,8 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       let surface = textureSampleLevel(uHairSurface, uSampler, cuv, 0.0);
       let response = textureSampleLevel(uHairResponse, uSampler, cuv, 0.0);
       let blend = max(surface.a, max(1.0 - smoothstep(0.36, 0.62, matS.b), smoothstep(0.14, 0.32, rawMetal)));
-      let step = 1.5 / vec2f(textureDimensions(uTex, 0));
-      let luma = vec3f(0.299, 0.587, 0.114);
-      let dx = vec2f(step.x, 0.0);
-      let dy = vec2f(0.0, step.y);
-      let gx = dot(luma, textureSampleLevel(uTex, uSampler, in.uv - dx, 0.0).rgb - textureSampleLevel(uTex, uSampler, in.uv + dx, 0.0).rgb);
-      let gy = dot(luma, textureSampleLevel(uTex, uSampler, in.uv + dy, 0.0).rgb - textureSampleLevel(uTex, uSampler, in.uv - dy, 0.0).rgb);
-      let relief = clamp(vec2f(gx, gy) * 0.8, vec2f(-0.10), vec2f(0.10));
-      let filled = normalize(mix(surface.xyz * 2.0 - vec3f(1.0), vec3f(0.0, 0.0, 1.0), 0.48) + vec3f(relief, 0.0));
-      n = normalize(mix(n, filled, blend) + vec3f(0.0, 0.0, 0.001));
+      let volume = surface.xyz * 2.0 - vec3f(1.0);
+      n = normalize(vec3f(volume.xy, max(0.45, volume.z)));
       ds = mix(ds, max(response.r, 0.28), blend);
       roughOut = mix(roughOut, max(response.g, 0.44), blend);
       sheenOut = mix(sheenOut, min(response.b, 0.72), blend);
@@ -398,6 +425,10 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       txImg = rx / rl;
       tyImg = ry / rl;
     }
+    let src = c.rgb / max(c.a, 0.02);
+    let axis = brushAxis(in.uv,dim,src,vec2f(txImg,tyImg));
+    txImg = axis.x;
+    tyImg = axis.y;
     let dUV = vec2f(txImg / layerAspect, tyImg);
     let det = dux * dvy - duy * dvx;
     if (abs(det) > 1e-9) {
@@ -422,35 +453,31 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       var shape = mix(n.xy, warped, 0.75);
 
       // Only disocclusions and unmapped strands need a synthetic shell.
-      let src = c.rgb / max(c.a, 0.02);
-      if (rearLock || u.faceCenter.z < -0.5) {
+      if (rearLock || u.faceCenter.z < 2.5) {
         let span = crossUV * max(5.0, u.look.w * 2048.0 * 0.024);
         let left = layerColor(in.uv-span, max(lod,1.8), src);
         let right = layerColor(in.uv+span, max(lod,1.8), src);
         let curve = clamp(dot(left-right,LUMA)*1.45,-0.48,0.48);
         let cap = (u.rect.xy + in.uv*u.rect.zw - u.look.yz) * vec2f(u.faceCenter.w,-1.0) / max(u.look.w,0.01);
         let crown = 1.0 - smoothstep(0.06,0.48,-cap.y);
-        shape += across*curve + vec2f(cap.x,cap.y-0.06)*crown*0.54;
+        shape = shape*0.42 + across*curve*0.32 + vec2f(cap.x,cap.y-0.06)*crown*0.58;
         flowCurv += 0.22*curve;
       }
 
-      // Measure the brush stroke in sprite texels, then rotate its slope
-      // into the deformed strand frame. Fade subpixel detail at distance.
-      let level = lod;
-      let l = dot(layerColor(in.uv - 1.25*crossUV, level, src), LUMA);
-      let r = dot(layerColor(in.uv + 1.25*crossUV, level, src), LUMA);
-      let lo = dot(layerColor(in.uv - 2.8*crossUV, max(0.8,lod), src), LUMA);
-      let hi = dot(layerColor(in.uv + 2.8*crossUV, max(0.8,lod), src), LUMA);
-      let center = dot(layerColor(in.uv, level, src), LUMA);
-      let mean = (l+r)*0.32 + (lo+hi)*0.18;
+      // Fine texture shifts the fiber tangent only, never the diffuse normal.
+      let along = axis * 1.95 / dim;
+      let level = max(0.12,lod);
+      let center = fiberMean(in.uv,along,level,src);
+      let left = fiberMean(in.uv - 1.6*crossUV,along,level,src);
+      let right = fiberMean(in.uv + 1.6*crossUV,along,level,src);
+      let mean = 0.5*(left+right);
       let detail = smoothstep(0.24,0.94,a) * (1.0-smoothstep(0.88,2.35,lod));
-      let ridge = clamp((center-mean)/(0.10+mean),-0.5,0.5)*detail;
-      let slope = tanh((l-r + 0.32*(lo-hi))/(0.13+mean))*detail;
-      let gap = smoothstep(0.01,0.13,-ridge);
-      filament = (1.0-gap) * mix(0.64,1.50,smoothstep(-0.025,0.11,ridge));
-      let strandShift = 0.62*ridge + 0.26*slope;
+      let ridge = clamp((center-mean)/(0.08+mean),-0.5,0.5)*detail;
+      let gap = smoothstep(0.015,0.17,-ridge);
+      filament = (1.0-gap) * mix(0.40,1.52,smoothstep(-0.020,0.083,ridge));
+      let strandShift = 1.86*ridge + 0.13*detail*tanh((left-right)/(0.11+mean));
       flowCurv = clamp(flowCurv + strandShift,0.0,1.0);
-      n = normalize(vec3f(shape + across*(0.29*slope), max(0.36,n.z)));
+      n = normalize(vec3f(shape, max(0.48,n.z)));
     }
     let t3Raw = vec3f(t2.x, t2.y, 0.0);
     let t3Proj = t3Raw - n * dot(t3Raw, n);

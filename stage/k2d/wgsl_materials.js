@@ -36,14 +36,15 @@ fn conductorProbe(N: vec3f, V: vec3f, L: vec3f, f0: vec3f, silver: f32) -> vec3f
 
 fn strandLight(T: vec3f, N: vec3f, V: vec3f, L: vec3f, light: vec3f, base: vec3f, shift: f32, gloss: f32) -> vec3f {
   let H = normalize(L + V);
-  let h = dot(T, H);
-  let n = max(dot(N, H), 0.0);
-  let primary = h - (0.085 - shift * 0.64) * n;
-  let secondary = h + (0.155 + shift * 0.78) * n;
-  let band = exp(-primary * primary * 380.0);
-  let echo = exp(-secondary * secondary * 98.0);
-  let visible = smoothstep(0.04, 0.54, dot(N, L)) * smoothstep(0.23, 0.78, n);
-  return (gloss * band * mix(vec3f(0.96,0.99,1.0), light, 0.58) + base * light * echo * 0.91) * visible;
+  let reflection = normalize(T + N * (shift - 0.085));
+  let transmission = normalize(T + N * (0.155 + 0.72*shift));
+  let h1 = dot(reflection,H);
+  let h2 = dot(transmission,H);
+  let band = pow(max(0.0,1.0-h1*h1), 590.0);
+  let echo = pow(max(0.0,1.0-h2*h2), 148.0);
+  let visible = smoothstep(0.04,0.54,dot(N,L)) * smoothstep(0.23,0.78,dot(N,H));
+  let dye = sqrt(base) * mix(vec3f(1.0), light, 0.64);
+  return (gloss * dye * band * 0.86 + base * light * echo * 0.66) * visible;
 }
 
 fn paintedJewel(N: vec3f, V: vec3f, L: vec3f, base: vec3f, f0: vec3f, rough: f32, gem: f32) -> vec3f {
