@@ -38,6 +38,14 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
     json::Json::obj([("id", json::Json::str("head_base")), ("layer_specs", nb3_json_specs([("face_skin_complete", true)]))]),
   ]
   let clean = retry_png(orig)
+  if mode == "trim" {
+    for y in 8..20 {
+      for x in 10..22 {
+        orig.set_rgba(x, y, 180, 35, 25, 255)
+        overlay.set_rgba(x, y, 175, 35, 25, 255)
+      }
+    }
+  }
   let outputs = if limb { [arms[2], arms[1], arms[2], arms[3]] } else { [clean, retry_png(overlay)] }
   let fixed = if limb { arms[0] } else { clean }
   let calls : Array[String] = []
@@ -51,7 +59,22 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
       let data = if job.single_output {
         debug_assert(jobs.length() == 1 && job.prompt.contains(target), "retry scope")
         debug_assert(job.prompt.contains(if limb { "duplicate_limb" } else { "baked_cross_layer" }), "missing evidence")
-        debug_assert(job.img_paths.length() == outputs.length(), "sibling references")
+        if limb {
+          debug_assert(job.img_paths.length() == outputs.length(), "limb references")
+        } else {
+          debug_assert(!job.prompt.contains("isolate this part") && job.prompt.contains("Compare Image 1"), "difference prompt")
+          debug_assert(job.img_paths.length() == (if mode == "trim" { 2 } else { 1 }), "exclude rejected overlay")
+          let (label, _) = job.img_paths[0]
+          debug_assert(label.contains("topwear_base"), "missing backing")
+          if mode == "trim" {
+            let (title, path) = job.img_paths[1]
+            debug_assert(title.contains("Independent trim"), "guide label")
+            let guide = match codec::read_image(world, path) { Ok(im) => im; Err(e) => panic(e) }
+            debug_assert(guide.width == 96 && guide.height == 64, "guide registration")
+            debug_assert(guide.data[0].to_int() == 0 && guide.data[3].to_int() == 0, "conflict fully cleared")
+            debug_assert(guide.data[(8*96 + 10)*4].to_int() == 175, "preserve detail, never copy reference")
+          }
+        }
         if mode == "bad" { [outputs[index]] }
         else if mode == "multiple" { [fixed, clean] }
         else if mode == "blank" { [retry_png(codec::Image::new(96, 64))] }
@@ -75,7 +98,7 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
     }
     split_wave(world, root, "", orig, "off", 0, [], tasks, "1", build, submit)
   } else { first }
-  let passes = mode == "good" || mode == "cached"
+  let passes = mode == "good" || mode == "cached" || mode == "trim"
   match result {
     Ok(_) => debug_assert(passes, "failed retry admitted")
     Err(e) => debug_assert(!passes && e.starts_with("UNRESOLVED"), e)
@@ -99,6 +122,26 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
 test "single instance retries fix duplicate limbs and overlay conflicts without repeating sibling jobs" (world : World) {
   retry_fixture(world, true, "good")
   retry_fixture(world, false, "good")
+}
+
+test "overlay retry supplies only registered independent evidence when available" (world : World) {
+  retry_fixture(world, false, "trim")
+}
+
+test "fragmented positive evidence cannot silently discard a separate ornament" {
+  let orig = codec::Image::new(48, 24)
+  let base = codec::Image::new(48, 24)
+  let detail = codec::Image::new(48, 24)
+  for y in 0..24 {
+    for x in 0..48 {
+      base.set_rgba(x, y, 210, 220, 230, 255)
+      detail.set_rgba(x, y, 10, 40, 30, 255)
+      if x < 12 || (x > 40 && y < 6) { orig.set_rgba(x, y, 10, 40, 30, 255) }
+      else { orig.set_rgba(x, y, 210, 220, 230, 255) }
+    }
+  }
+  debug_assert(split_overlay_conflict(orig, base, detail).is_some(), "backing confirmed")
+  debug_assert(split_detail_guide(orig, base, detail).is_none(), "incomplete guide")
 }
 
 test "single instance retries stop after one failed attempt and never accept an empty replacement" (world : World) {
