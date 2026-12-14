@@ -906,3 +906,78 @@ test "reject incomplete indexes and invalid materials before compiling" {
   match index_layers(Some(doc),["lapel"],Map::new(),4,5) { Err(_) => (); Ok(_) => panic("wrong canvas") }
   match bind_headers([row],Map::new()) { Err(_) => (); Ok(_) => panic("missing packed owner") }
 }
+
+test "stage three anchors a covered sleeve on the outer torso instead of a narrow inner shirt" {
+  let layers : Map[String,codec::Image] = Map::new()
+  let shirt = codec::Image::new(192,224)
+  let back = shirt.clone()
+  let sleeve = cv::Mask::new(192,224)
+  let hand = sleeve.clone()
+  let empty = sleeve.clone()
+  for y in 16..84 {
+    for x in 80..112 { shirt.set_rgba(x,y,100,90,80,255) }
+    for x in 104..132 { back.set_rgba(x,y,80,60,40,255) }
+  }
+  for y in 32..156 { for x in 120..152 { sleeve.set(x,y,true) } }
+  for y in 150..212 { for x in 126..146 { hand.set(x,y,true) } }
+  layers.set("topwear_base",shirt)
+  layers.set("outerwear_back",back)
+  let torso = covered_arm_torso(layers,empty)
+  debug_assert(hanging_sleeve(sleeve,hand,torso,20.0),"lost outer shoulder")
+  let sleeves : Map[Int,cv::Mask] = Map::new()
+  sleeves.set(1,sleeve)
+  debug_assert(fit_sleeved_arm(sleeves,sleeve.or_mask(hand),1,96.0,20.0,"arm",torso,empty,empty,None,Some(hand),true).is_some(),"missing chain")
+}
+
+test "extended backing keeps a shoulder contact but rejects a waist-only sleeve" {
+  let sleeve = cv::Mask::new(128,192)
+  let hand = sleeve.clone()
+  let waist = sleeve.clone()
+  for y in 24..132 { for x in 72..100 { sleeve.set(x,y,true) } }
+  for y in 124..176 { for x in 80..96 { hand.set(x,y,true) } }
+  for y in 112..128 { for x in 48..88 { waist.set(x,y,true) } }
+  debug_assert(!hanging_sleeve(sleeve,hand,waist,16.0),"low contact alone cannot anchor a sleeve")
+  let back = waist.clone()
+  for y in 24..112 { for x in 48..88 { back.set(x,y,true) } }
+  debug_assert(hanging_sleeve(sleeve,hand,back,16.0),"lost upper contact on a long back panel")
+}
+
+test "stage three fits raised and hanging hands above long sleeve hems" {
+  check_long_sleeve_hands(false)
+}
+
+test "extended backing does not turn a long sleeve into a tucked arm" {
+  check_long_sleeve_hands(true)
+}
+
+fn check_long_sleeve_hands(backed : Bool) -> Unit {
+  let empty = cv::Mask::new(192,288)
+  let torso = empty.clone()
+  let span = if backed { 56 } else { 10 }
+  for y in 16..176 { for x in (96-span)..(96+span) { torso.set(x,y,true) } }
+  let sleeves : Map[Int,cv::Mask] = Map::new()
+  for side in [-1,1] {
+    let sleeve = empty.clone()
+    let hand = empty.clone()
+    for y in 72..272 { for d in 18..48 { sleeve.set(96+side*d,y,true) } }
+    if side < 0 {
+      for y in 24..124 { for x in 56..72 { hand.set(x,y,true) } }
+    } else {
+      for y in 96..176 { for x in 128..144 { hand.set(x,y,true) } }
+      for y in 160..212 { for x in 144..160 { hand.set(x,y,true) } }
+    }
+    sleeves.set(side,sleeve)
+    let behind = if backed { hand } else { empty }
+    debug_assert((behind.and_mask(hand).and_mask(torso).count() > 80) == backed,"wrong overlap fixture")
+    let spec = match fit_sleeved_arm(sleeves,sleeve.or_mask(hand),side,96.0,20.0,"arm",torso,behind,empty,None,Some(hand),true) {
+      Some(v) => v
+      None => panic("missing wide sleeve chain")
+    }
+    let coord = fn(k : String,i : Int) -> Int { spec.get_array(k).unwrap_or([])[i].as_f64().unwrap_or(0.0).round().to_int() }
+    let y = coord("el",1)
+    debug_assert(torso.get(coord("sh",0),coord("sh",1)) && (coord("sh",0)-96)*side > 0,"unsupported shoulder")
+    debug_assert(sleeve.get(coord("el",0),y) && y > coord("sh",1) && y < 150,"elbow at hem")
+    debug_assert(sleeve.and_mask(hand).get(coord("wr",0),coord("wr",1)),"wrist outside cuff")
+    debug_assert(hand.sub_mask(sleeve).get(coord("tip",0),coord("tip",1)) && (if side < 0 { coord("tip",1) < 40 } else { coord("tip",1) > 196 }),"wrong hand end")
+  }
+}
