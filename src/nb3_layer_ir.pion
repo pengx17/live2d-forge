@@ -56,7 +56,7 @@ fn ir_domain(role : String) -> String {
   if role == "eyes" { "eye" }
   else if role == "back_hair" || role == "front_hair" || role == "side_hair" { "hair" }
   else if split_has(["face","ears","arms_hands","neck_chest","legs"], role) { "skin" }
-  else if role == "accessories" { "metal" }
+  else if role == "accessories" { "dielectric" }
   else { "fabric" }
 }
 

@@ -45,6 +45,23 @@ test "a crossing belongs to the figure independent of the crossed object" {
   debug_assert(attach.get_str("frame") == Some("body") && attach.get_str("parent") == Some("topwear_base"),"crossing owner")
 }
 
+test "accessory IR defaults to dielectric and preserves explicit material and domain hints" {
+  let check = fn(hint : json::Json, expected : String, metalness : Double) -> Unit {
+    let layer = ir_layer("accessory_1","","accessories",(30,100,100,600),hint,[],false)
+    debug_assert(layer.get_str("domain") == Some(expected),"expected accessory domain " + expected)
+    let mat = layer.get_array("mat").unwrap_or([])
+    debug_assert(mat.length() == 4 && mat[1].as_f64() == Some(metalness),"accessory metalness")
+  }
+  check(json::Json::null(),"dielectric",0.0)
+  check(json::Json::obj([("domain",json::Json::str("metal"))]),"metal",0.92)
+  for kind in ["gold","silver","brass"] {
+    check(json::Json::obj([("material",json::Json::str(kind))]),"metal",0.92)
+  }
+  for kind in ["gem","pearl","glass","wax"] {
+    check(json::Json::obj([("material",json::Json::str(kind)),("domain",json::Json::str("metal"))]),"dielectric",0.0)
+  }
+}
+
 test "IR domains own their material and arm frames remain independent of the opening" {
   let wax = json::Json::obj([("domain",json::Json::str("fabric")),("material",json::Json::str("wax")),
     ("mat",ir_numbers([0.8,0.0,0.5,0.0])),("weight",json::Json::float(5.0))])
@@ -222,11 +239,13 @@ test "Stage 0 skips offline enrichment and binds cached hints to the reference" 
   let dir = root+"/stage0/"
   let hints = dir+"layer_ir_hints.json"
   let base = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(!fs_exists(world,hints) && ir_prior(base,"accessories").get_str("domain") == Some("metal"),"offline prior")
+  debug_assert(!fs_exists(world,hints) && ir_prior(base,"accessories").get_str("domain") == Some("dielectric"),"offline prior")
   ir_write_advice(world,dir)
   let hash = file_digest(world,hints).as_str()
   let doc = match ir_stage0(world,root,"fixture","auto") { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(ir_prior(doc,"accessories").get_str("domain") == Some("dielectric"),"cached material")
+  let cached = ir_prior(doc,"accessories")
+  let mat = cached.get_array("mat").unwrap_or([])
+  debug_assert(cached.get_str("domain") == Some("dielectric") && mat.length() == 4 && mat[0].as_f64() == Some(0.76),"cached wax")
   debug_assert(doc.get("receipts").unwrap_or(json::Json::null()).get_str("hints_sha256") == hash,"hint digest")
   let _ = fs_write(world,dir+"orig_2k.png","changed")
   match ir_stage0(world,root,"fixture","auto") {
@@ -242,7 +261,8 @@ test "plan binds deterministic priors and rejects a different Stage 0 or advisor
   let dir = root+"/stage0/"
   ir_write_advice(world,dir)
   let a = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(ir_prior(a,"accessories").get_str("domain") == Some("dielectric"),"unapplied advice")
+  let mat = ir_prior(a,"accessories").get_array("mat").unwrap_or([])
+  debug_assert(mat.length() == 4 && mat[0].as_f64() == Some(0.76),"unapplied wax advice")
   let plan = json::Json::obj([("stage0_ir_sha256",file_digest(world,dir+"layer_ir.json"))])
   let _ = ir_stage0(world,root,"fixture","off")
   match ir_for_plan(world,root,"fixture",plan) { Err(e) => panic(e); Ok(_) => () }
