@@ -24,7 +24,14 @@ export function hemFreedom(layer, y, waistY, bodyBottom, faceHeight, vertical = 
   return 1 - contact * (vertical ? sstep(0.86, 0.96, t) : sstep(0.15, 1, t));
 }
 
-export function isPlantedLeg(layer, layers, floor) {
+export function lowerRigLeg(layer, lowerRig) {
+  if (!layer || lowerRig?.version !== 1 || !Array.isArray(lowerRig.legs)) return null;
+  return lowerRig.legs.find(leg => leg && (leg.layer === layer.name || leg.shoe === layer.name)) || null;
+}
+
+export function isPlantedLeg(layer, layers, floor, lowerRig) {
+  const spec = lowerRigLeg(layer, lowerRig);
+  if (spec && (spec.stance === 'planted' || spec.stance === 'lifted')) return spec.stance === 'planted';
   if (layer.name === 'leg_lifted') return false;
   if (layer.name === 'leg_support' || Math.abs(bottom(layer) - floor) < 0.02 * layer.h) return true;
   // Perspective raises the far sole by up to a foot length. Require a
@@ -35,15 +42,19 @@ export function isPlantedLeg(layer, layers, floor) {
     Math.abs(layer.y - other.y) < 0.1 * layer.h);
 }
 
-export function legTransform(layer, planted, torso, legs) {
+export function legTransform(layer, planted, torso, legs, spec, size) {
   const root = [0, 0];
-  const y0 = layer.y + layer.h * 0.04;
-  const x0 = layer.x + layer.w * 0.5;
+  const valid = spec && Array.isArray(spec.hip) && Array.isArray(spec.ankle) &&
+    Array.isArray(size) && size[0] > 0 && size[1] > 0 && spec.ankle[1] > spec.hip[1];
+  const x0 = valid ? spec.hip[0] * size[0] : layer.x + layer.w * 0.5;
+  const y0 = valid ? spec.hip[1] * size[1] : layer.y + layer.h * 0.04;
+  const span = valid ? (spec.ankle[1] - spec.hip[1]) * size[1] : layer.h;
+  const lockEnd = valid ? 1 : 0.66;
   return (x, y, out) => {
     torso(x, y, out);
-    const t = (y - y0) / layer.h;
+    const t = (y - y0) / span;
     if (planted) {
-      const lock = sstep(0, 0.66, t);
+      const lock = sstep(0, lockEnd, t);
       out[0] = lerp(out[0], x, lock);
       out[1] = lerp(out[1], y, lock);
     } else if (t > 0) {
@@ -275,8 +286,18 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
   let tipPhi = 0, tipVelocity = 0, opening = 0, openingVelocity = 0;
   let swing = 0, swingVelocity = 0;
-  const supports = layers.filter(l => !l.hidden && isLegLayer(l) && isPlantedLeg(l, layers, BODY_BOTTOM))
-    .sort((a, b) => center(a) - center(b));
+  const rigLegs = model.lowerRig?.version === 1 && Array.isArray(model.lowerRig.legs) ? model.lowerRig.legs : null;
+  const findLayer = name => byName[name] || layers.find(l => l.name === name);
+  const supports = (rigLegs
+    ? rigLegs.filter(s => s?.stance === 'planted').map(s => {
+      const l = findLayer(s.layer), sh = s.shoe && s.shoe !== s.layer ? findLayer(s.shoe) : null;
+      if (!l || l.hidden || (sh && sh.hidden)) return null;
+      const y = sh ? Math.min(l.y, sh.y) : l.y;
+      const b = sh ? Math.max(bottom(l), bottom(sh)) : bottom(l);
+      return { x: l.x, w: l.w, y, h: b - y };
+    }).filter(Boolean)
+    : layers.filter(l => !l.hidden && isLegLayer(l) && isPlantedLeg(l, layers, BODY_BOTTOM))
+  ).sort((a, b) => center(a) - center(b));
   const [left, right] = supports;
   const stance = supports.length === 2
     ? clamp((bottom(right) - bottom(left)) / (0.1 * Math.min(left.h, right.h)), -1, 1)

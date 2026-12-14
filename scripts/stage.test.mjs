@@ -8,7 +8,7 @@ import { mouthIntent, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindC
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
-import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform } from '../stage/k2d/limb_physics_k2d.js';
+import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform, lowerRigLeg } from '../stage/k2d/limb_physics_k2d.js';
 import { clothRole, garmentMotion } from '../stage/k2d/cloth.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
@@ -793,6 +793,134 @@ test('legacy paired feet lose both floor locks at exactly two percent padding', 
     assert.deepEqual(planted, [pad < 18, pad < 18]);
     assert.ok(pad < 18 ? peak < 1e-6 : peak > 3, `padding ${pad}, peak ${peak}`);
   }
+});
+
+test('lowerRig v1 plants padded feet, honors lifted stance and shares ankle motion with separate shoes', () => {
+  for (const pad of [25, 64, 128]) {
+    const curves = {
+      face: { cx: 1024, y0: 170 - pad, R: Array(300).fill(125) },
+      eyeR: { xa: 930, xb: 1000, iris: [970, 340 - pad] },
+      eyeL: { xa: 1048, xb: 1118, iris: [1080, 340 - pad] },
+    };
+    const size = [2048, 2048];
+    const legs = [
+      { name: 'leg_far', path: '下装/脚', x: 814, y: 1148 - pad, w: 120, h: 900 },
+      { name: 'leg_near', path: '下装/脚', x: 1114, y: 1148 - pad, w: 120, h: 900 },
+    ];
+    const shoe = { name: 'boot_far', path: '下装', x: 814, y: 1848 - pad, w: 120, h: 200 };
+    const mkSpec = (frame, layer, shoeName, stance, x) => ({
+      frame, layer, shoe: shoeName, domain: 'fabric', stance,
+      hip: [x / 2048, (1188 - pad) / 2048],
+      knee: [x / 2048, (1560 - pad) / 2048],
+      ankle: [x / 2048, (1910 - pad) / 2048],
+      heel: [(x - 20) / 2048, (2020 - pad) / 2048],
+      toe: [(x + 30) / 2048, (2024 - pad) / 2048],
+    });
+    const lowerRig = {
+      version: 1,
+      legs: [
+        mkSpec('leg_l', 'leg_far', 'boot_far', 'planted', 874),
+        mkSpec('leg_r', 'leg_near', 'leg_near', 'planted', 1174),
+      ],
+    };
+    const model = { size, yMax: 2048, curves, waistY: 1000 - pad, lowerRig };
+    const head = createHead3D(model, [], { depth: 1, bodyMove: 1, yawMax: 27, upMax: 9, downMax: 13, rollMax: 15, headTilt: 0.8 });
+    const all = [...legs, shoe];
+    assert.deepEqual(all.map(l => isPlantedLeg(l, all, head.BODY_BOTTOM, lowerRig)), [true, true, true]);
+    assert.equal(lowerRigLeg(shoe, lowerRig), lowerRig.legs[0]);
+    const legDeform = legs.map((l, i) => legTransform(l, true, head.bodyT, {}, lowerRig.legs[i], size));
+    const shoeDeform = legTransform(legs[0], true, head.bodyT, {}, lowerRig.legs[0], size);
+    let soleDrift = 0, ankleDrift = 0, hipDrift = 0;
+    for (let i = 0; i < 387; i++) {
+      const dt = 1 / 60, ms = i * 1000 / 60, s = Math.sin(2 * Math.PI * i / 63);
+      const F = { yaw: 27 * s, pitch: 0, roll: 15 * s, bodyX: 0.7 * s, bodyZ: 0, mouthOpen: 0, _actingBreath: 0 };
+      head.updateHeadPose(F.yaw, 0, F.roll, false, ms, dt, F, 1);
+      for (let j = 0; j < 2; j++) {
+        const sp = lowerRig.legs[j];
+        for (const pt of [sp.ankle, sp.heel, sp.toe]) {
+          const x = pt[0] * 2048, y = pt[1] * 2048, p = [];
+          legDeform[j](x, y, p);
+          soleDrift = Math.max(soleDrift, Math.hypot(p[0] - x, p[1] - y));
+        }
+        const hx = sp.hip[0] * 2048, hy = legs[j].y, a = [], b = [];
+        head.bodyT(hx, hy, a);
+        legDeform[j](hx, hy, b);
+        hipDrift = Math.max(hipDrift, Math.hypot(a[0] - b[0], a[1] - b[1]));
+      }
+      const ax = lowerRig.legs[0].ankle[0] * 2048, ay = lowerRig.legs[0].ankle[1] * 2048 - 10;
+      const pLeg = [], pShoe = [];
+      legDeform[0](ax, ay, pLeg);
+      shoeDeform(ax, ay, pShoe);
+      ankleDrift = Math.max(ankleDrift, Math.hypot(pLeg[0] - pShoe[0], pLeg[1] - pShoe[1]));
+    }
+    assert.ok(soleDrift < 1e-6, `pad ${pad} soleDrift ${soleDrift}`);
+    assert.ok(ankleDrift < 1e-6, `pad ${pad} ankleDrift ${ankleDrift}`);
+    assert.ok(hipDrift < 1e-6, `pad ${pad} hipDrift ${hipDrift}`);
+  }
+
+  const floorLeg = { name: 'leg_support', path: '下装/脚', x: 814, y: 1148, w: 120, h: 900 };
+  const liftedShoe = { name: 'boot_lifted', path: '下装', x: 814, y: 1848, w: 120, h: 200 };
+  const liftedRig = {
+    version: 1,
+    legs: [{
+      frame: 'leg_l', layer: 'leg_support', shoe: 'boot_lifted', domain: 'fabric', stance: 'lifted',
+      hip: [874 / 2048, 1188 / 2048], knee: [874 / 2048, 1560 / 2048],
+      ankle: [874 / 2048, 1910 / 2048], heel: [854 / 2048, 2020 / 2048], toe: [904 / 2048, 2024 / 2048],
+    }],
+  };
+  assert.equal(isPlantedLeg(floorLeg, [floorLeg], 2048, liftedRig), false);
+  assert.equal(isPlantedLeg(liftedShoe, [floorLeg, liftedShoe], 2048, liftedRig), false);
+  const torso = (x, y, p) => { p[0] = x + 12; p[1] = y - 6; };
+  const state = { theta: 0.03, omega: -0.05 };
+  const legLift = legTransform(floorLeg, false, torso, state, liftedRig.legs[0], [2048, 2048]);
+  const shoeLift = legTransform(floorLeg, false, torso, state, liftedRig.legs[0], [2048, 2048]);
+  const a1 = [], a2 = [], h1 = [], t1 = [];
+  legLift(874, 1910, a1); shoeLift(874, 1910, a2);
+  shoeLift(854, 2020, h1); shoeLift(904, 2024, t1);
+  assert.ok(Math.hypot(a1[0] - a2[0], a1[1] - a2[1]) < 1e-6);
+  const restLen = Math.hypot(50, 4), curLen = Math.hypot(t1[0] - h1[0], t1[1] - h1[1]);
+  assert.ok(Math.abs(curLen / restLen - 1) < 1e-6);
+  assert.ok(Math.hypot(t1[0] - 904, t1[1] - 2024) > 5);
+});
+
+test('lowerRig v1 padded supports drive skirt stance without duplicating separate shoes', () => {
+  const head = rig(1400);
+  const far = { name: 'leg_far', path: '下装/脚', x: 25, y: 500, w: 100, h: 740 };
+  const near = { name: 'leg_near', path: '下装/脚', x: 165, y: 500, w: 130, h: 800 };
+  const shoe = { name: 'boot_near', path: '下装', x: 165, y: 1200, w: 130, h: 120 };
+  const panel = { name: 'skirt_front', path: '下装', x: 10, y: 500, w: 300, h: 350 };
+  const run = (withRig, withShoe, mirror = false) => {
+    const flip = l => mirror ? { ...l, x: 320 - l.x - l.w } : l;
+    const legs = [flip(far), flip(near)];
+    const sh = flip(shoe);
+    const lowerRig = withRig ? {
+      version: 1,
+      legs: [
+        { frame: 'leg_l', layer: 'leg_far', shoe: 'leg_far', domain: 'fabric', stance: 'planted', hip: [0.23, 0.37], knee: [0.23, 0.62], ankle: [0.23, 0.84], heel: [0.21, 0.88], toe: [0.26, 0.88] },
+        { frame: 'leg_r', layer: 'leg_near', shoe: withShoe ? 'boot_near' : 'leg_near', domain: 'fabric', stance: 'planted', hip: [0.72, 0.37], knee: [0.72, 0.65], ankle: [0.72, 0.88], heel: [0.70, 0.93], toe: [0.75, 0.93] },
+      ],
+    } : undefined;
+    const layers = withShoe ? [...legs, sh, panel] : [...legs, panel];
+    const limbs = createLimbPhysics({ size: [320, 1400], waistY: 500, lowerRig }, layers, {}, head, { body: 1 });
+    const director = createActingDirector({ seed: 2026 });
+    const left = [], right = [];
+    for (let i = 0; i < 756; i++) {
+      const dt = 1 / 60, ms = i * 1000 / 60;
+      const { breath, rebound } = director.step(dt, ms, { idle: true });
+      const F = { yaw: 0, pitch: 0, roll: 0, mouthOpen: 0, bodyX: 0, _actingBreath: breath, _actingRebound: rebound };
+      limbs.step(dt, ms, { F, idle: true, dragAccX: 0 });
+      if (i < 252) continue;
+      const l = [], r = [];
+      limbs.lowerLimbDeform(10, 850, l, panel);
+      limbs.lowerLimbDeform(310, 850, r, panel);
+      left.push(l[0]); right.push(r[0]);
+    }
+    const span = a => Math.max(...a) - Math.min(...a);
+    return span(right) - span(left);
+  };
+  assert.ok(Math.abs(run(false, false, false) - run(false, false, true)) < 1e-6);
+  assert.ok(run(true, false, false) > 5 && run(true, false, true) < -5);
+  assert.ok(run(true, true, false) > 5 && run(true, true, true) < -5);
 });
 
 test('a merged garment point can travel after the base deformation damps its motion', () => {
