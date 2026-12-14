@@ -54,7 +54,7 @@ const LAYER_GROUPS = [
 ];
 const SCENE_BY_ID = new Map(SCENES.map((s) => [s.id, s]));
 const SCENE_NONE = 'none';
-const autoSceneId = (charId) => (/^oc_|^r1999_|^obsidian_|^guofeng_/.test(charId || '') ? 'atelier' : 'balcony');
+const autoSceneId = (charId) => (/^oc_|^obsidian_|^guofeng_/.test(charId || '') ? 'atelier' : 'balcony');
 
 const MOODS = {
   off: null,
