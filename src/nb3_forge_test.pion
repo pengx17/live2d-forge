@@ -1040,3 +1040,35 @@ test "sleeve protection bounds the expanded write and its largest patch" {
   } }
   debug_assert(sleeve_consumed(surface,scattered) > 0,"disjoint writes exceed total budget")
 }
+
+test "cuff shadow fades across arm plates without losing exposed paint" {
+  for name in ["forearm_hand_viewer_left", "forearm_hand_viewer_right", "arm_upper_viewer_left", "arm_upper_viewer_right"] {
+    let side = if name.ends_with("_left") { "left" } else { "right" }
+    let arm = codec::Image::new(128, 128)
+    let sleeve = arm.clone()
+    for y in 16..116 {
+      for x in 24..104 { arm.set_rgba(x, y, 204, 170, 145, 255) }
+    }
+    for y in 8..64 {
+      for x in 16..112 { sleeve.set_rgba(x, y, 40, 60, 90, 255) }
+    }
+    let comp = arm.clone()
+    codec::alpha_over_in_place(comp, sleeve)
+    let orig = comp.clone()
+    for y in 64..116 {
+      let cast = 8 + (48 - 6 * (y - 64)).max(0)
+      for x in 24..104 { orig.set_rgba(x, y, 204 - cast, 170 - cast, 145 - cast, 255) }
+    }
+    let _ = nb3_restore_visible_pixels(orig, comp, [
+      Nb3LayerItem::{ name: name, img: arm, visible: true, allow_anchor: true },
+      Nb3LayerItem::{ name: "sleeve_outer_viewer_" + side, img: sleeve, visible: true, allow_anchor: true },
+    ], ["arms_hands", "sleeves_outer"], Map::new())
+    let mut peak = 0
+    for y in 64..76 {
+      peak = peak.max((arm.get_r(64, y) - arm.get_r(64, y - 1)).abs())
+    }
+    debug_assert(peak <= 6 && (arm.get_r(64, 63) - arm.get_r(64, 64)).abs() <= 1, "hard cuff edge")
+    debug_assert(arm.get_r(64, 63) < 204, "missing underlap cast")
+    debug_assert(arm.get_r(64, 100) == 196 && arm.get_g(64, 100) == 162 && arm.get_b(64, 100) == 137, "exposed paint lost")
+  }
+}
