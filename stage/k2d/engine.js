@@ -4,7 +4,7 @@ import { ornamentVolume, bindOrnaments } from './ornament_volume.js?v=10.3.19';
 import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.19';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.3.19';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.19';
-import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.19';
+import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform, lowerRigLeg } from './limb_physics_k2d.js?v=10.3.19';
 import { createActingDirector } from './acting_director.js?v=10.3.19';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js?v=10.3.19';
 import { setupKeyShapes } from './keyshape_k2d.js';
@@ -1514,9 +1514,13 @@ export async function createK2DEngine(canvas, opts = {}) {
   function classify(L) {
     const n = L.name, path = L.path;
     if (path === 'held' && held) return { owner: 'prop', cell: 64, maxDiv: 8, deform: held };
-    if (isLegLayer(L)) {
-      const planted = isPlantedLeg(L, LAYERS, BODY_BOTTOM);
-      const deform = planted || n === 'leg_lifted' ? legTransform(L, planted, bodyT, limbs.legs) : bodyT;
+    const lowerLeg = lowerRigLeg(L, model.lowerRig);
+    if (lowerLeg || isLegLayer(L)) {
+      const planted = isPlantedLeg(L, LAYERS, BODY_BOTTOM, model.lowerRig);
+      const ref = lowerLeg && lowerLeg.layer !== L.name ? byName[lowerLeg.layer] || L : L;
+      const deform = planted || lowerLeg?.stance === 'lifted' || n === 'leg_lifted'
+        ? legTransform(ref, planted, bodyT, limbs.legs, lowerLeg, model.size)
+        : bodyT;
       return { cell: 10, maxDiv: 52, deform };
     }
     if (PHYS_BY_LAYER[n]) return physPart(L, PHYS_BY_LAYER[n], makeFrame, pinFrame, pinGroup);
