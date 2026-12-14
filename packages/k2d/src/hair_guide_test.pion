@@ -1,0 +1,179 @@
+import "codec"
+import "json"
+
+test "occluded hair guides ignore hidden crown and nape depth" (world : World) {
+  for back in [true, false] {
+    let covers = guide_covers(back, false)
+    let high = measured_guides(world, guide_paint(8), covers, back, None)
+    let low = measured_guides(world, guide_paint(92), covers, back, None)
+    let a = guide_metrics(high)
+    let b = guide_metrics(low)
+    debug_assert(a == b, "root y / lever changed: " + a + " vs " + b)
+    debug_assert(high.get_array("strands").unwrap_or([]).length() == 6, "lost guides")
+    debug_assert(guide_field(high,"strands") == guide_field(low,"strands"), "hidden paint moved roots or tips")
+  }
+}
+
+fn guide_paint(top : Int) -> codec::Image {
+  let paint = codec::Image::new(192, 320)
+  for y in top..300 {
+    for x in 24..168 { paint.set_rgba(x,y,30 + x % 12,25,48,255) }
+  }
+  paint
+}
+
+fn guide_covers(back : Bool, trim : Bool) -> Array[codec::Image] {
+  let head = codec::Image::new(192, 320)
+  let neck = codec::Image::new(192, 320)
+  let side = codec::Image::new(192, 320)
+  for y in 0..132 {
+    for x in 16..176 {
+      let im = if !back || y < 98 { head } else if x < 96 { neck } else { side }
+      im.set_rgba(x,y,32,25,48,255)
+    }
+  }
+  if trim {
+    for y in 132..224 { for x in 86..90 { head.set_rgba(x,y,160,130,90,255) } }
+    for x in 48..120 { for y in 142..145 { head.set_rgba(x,y,160,130,90,255) } }
+  }
+  if back { [head, neck, side] } else { [head] }
+}
+
+fn measured_guides(
+  world : World, paint : codec::Image, covers : Array[codec::Image], back : Bool, header : Option[json::Json],
+) -> json::Json {
+  let contact = if covers.length() > 0 { hair_contact(paint,covers[0],32.0) } else { None }
+  let (spec,_,_) = make_nb3_clump_spec(world,"fixture",paint,"hair","shell",6,96.0,56.0,back,[],158,140.0,"",contact,covers,header)
+  match spec { Some(v) => v; None => panic("missing guides") }
+}
+
+fn guide_metrics(spec : json::Json) -> String {
+  let strands = spec.get_array("strands").unwrap_or([])
+  let mut roots = 0.0
+  let mut length = 0.0
+  for strand in strands {
+    let root = strand.get_array("root").unwrap_or([])
+    let tip = strand.get_array("tip").unwrap_or([])
+    let dx = tip[0].as_f64().unwrap_or(0.0) - root[0].as_f64().unwrap_or(0.0)
+    let dy = tip[1].as_f64().unwrap_or(0.0) - root[1].as_f64().unwrap_or(0.0)
+    roots = roots + root[1].as_f64().unwrap_or(0.0)
+    length = length + (dx*dx + dy*dy).sqrt()
+  }
+  let n = strands.length().to_double()
+  round1(roots/n).to_string() + "/" + round1(length/n).to_string()
+}
+
+fn guide_field(spec : json::Json, key : String) -> String {
+  match spec.get(key) { Some(v) => json::stringify(v).unwrap_or(""); None => panic("missing " + key) }
+}
+
+test "occluded hair guides leave PNG, contact and flow on full paint" (world : World) {
+  let paint = guide_paint(8)
+  let original = paint.clone()
+  let covers = guide_covers(true,false)
+  let spec = measured_guides(world,paint,covers,true,None)
+  let contact = match hair_contact(original,covers[0],32.0) { Some(v) => v; None => panic("no contact") }
+  let flow = match extract_hair_flow_field(original,96.0) { Some((v,_,_)) => v; None => panic("no flow") }
+  debug_assert(guide_field(spec,"flow") == json::stringify(flow).unwrap_or(""),"cropped flow")
+  debug_assert(guide_field(spec,"contact") == json::stringify(contact).unwrap_or(""),"cropped contact")
+  let st = LayerEmitState::{ parts_dir: "", w: 192, h: 320, lid: 0, layers: [], pending_pngs: [] }
+  let (l,t,w,h) = match emit_layer(world,st,"hair","hair",paint,1.0,false,0,false) {
+    Some(v) => v
+    None => panic("missing layer")
+  }
+  let png = match codec::encode_png(st.pending_pngs[0].img) { Ok(v) => v; Err(e) => panic(e) }
+  let decoded = match codec::decode_png(png) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(l <= 24 && t <= 8 && l+w >= 168 && t+h >= 300,"trimmed paint")
+  for y in 8..300 {
+    for x in 24..168 {
+      for c in 0..4 {
+        debug_assert(decoded.data[((y-t)*decoded.width+x-l)*4+c] == original.data[(y*192+x)*4+c],"texture changed")
+      }
+    }
+  }
+}
+
+test "occluded hair guides ignore thin trim but retain exposed fibers and authored roots" (world : World) {
+  let paint = guide_paint(8)
+  let covers = guide_covers(false,true)
+  let trim = measured_guides(world,paint,covers,false,None)
+  let plain = measured_guides(world,paint,guide_covers(false,false),false,None)
+  debug_assert(guide_field(trim,"strands") == guide_field(plain,"strands"),"thin trim changed roots")
+  let mut previous = -1.0
+  for strand in trim.get_array("strands").unwrap_or([]) {
+    let y = strand.get_array("root").unwrap_or([])[1].as_f64().unwrap_or(-1.0)
+    debug_assert(y >= 125.0 && (previous < 0.0 || (y-previous).abs() <= 2.0),"stepped roots")
+    previous = y
+  }
+  let raw = measured_guides(world,paint,[],false,None)
+  let anchor = json::Json::arr([json::Json::float(0.5),json::Json::float(0.25)])
+  let attach = json::Json::obj([("anchor",anchor)])
+  for ir in [json::Json::obj([("root",json::Json::float(0.1))]),json::Json::obj([("attach",attach)])] {
+    let pinned = measured_guides(world,paint,covers,false,Some(ir))
+    debug_assert(guide_field(raw,"strands") == guide_field(pinned,"strands"),"moved authored root")
+  }
+  let guide = hair_guide_image(paint,covers,140.0,None)
+  debug_assert(guide.get_a(40,20) == 0 && guide.get_a(40,130) == 255,"guide margin")
+  for y in 72..148 { paint.set_rgba(12,y,23,34,56,255) }
+  let exposed = hair_guide_image(paint,covers,140.0,None)
+  debug_assert(exposed.get_a(12,80) == 255,"lost exposed strand")
+}
+
+fn guide_anchor(y : Double) -> Option[json::Json] {
+  let anchor = json::Json::arr([json::Json::float(0.5), json::Json::float(y)])
+  Some(json::Json::obj([("attach",json::Json::obj([("anchor",anchor)]))]))
+}
+
+test "occluded hair guides distinguish rounded automatic anchors from pinned spans" {
+  let paint = codec::Image::new(96,2048)
+  let cover = codec::Image::new(96,2048)
+  for y in 123..900 {
+    for x in 10..86 {
+      paint.set_rgba(x,y,30,25,48,255)
+      if y < 400 { cover.set_rgba(x,y,32,25,48,255) }
+    }
+  }
+  for y in [0.0601,0.065] {
+    let guide = hair_guide_image(paint,[cover],400.0,guide_anchor(y))
+    debug_assert(guide.get_a(40,160)==0 && guide.get_a(40,410)==255,"automatic anchor bypassed guide extraction")
+  }
+  let pinned = hair_guide_image(paint,[cover],400.0,guide_anchor(0.25))
+  debug_assert(pinned.get_a(40,160)==255,"pinned span lost")
+}
+
+test "occluded hair guides reject narrow crown rims above a covered span" (world : World) {
+  let paint = guide_paint(8)
+  let clean = measured_guides(world,paint,guide_covers(true,false),true,None)
+  for opacity in [255,180] {
+    let covers = guide_covers(true,false)
+    for y in 0..98 {
+      for x in 16..176 {
+        covers[0].set_rgba(x,y,32,25,48,if y < 10 { 0 } else { opacity })
+      }
+    }
+    let rim = measured_guides(world,paint,covers,true,None)
+    debug_assert(guide_field(rim,"strands")==guide_field(clean,"strands"),"crown rim moved root / lever to "+guide_metrics(rim)+" vs "+guide_metrics(clean))
+  }
+}
+
+test "occluded hair guides keep staggered locks on their own side" (world : World) {
+  let cover = codec::Image::new(192,320)
+  for y in 8..300 {
+    for x in 24..168 {
+      if !(x < 60 && y >= 60 && y < 140 || x >= 120 && y >= 172) {
+        cover.set_rgba(x,y,32,25,48,255)
+      }
+    }
+  }
+  let spec = measured_guides(world,guide_paint(8),[cover],true,None)
+  let strands = spec.get_array("strands").unwrap_or([])
+  debug_assert(strands.length() == 6,"lost staggered locks")
+  let mut left = 0
+  for strand in strands {
+    let rx = strand.get_array("root").unwrap_or([])[0].as_f64().unwrap_or(0.0)
+    let tx = strand.get_array("tip").unwrap_or([])[0].as_f64().unwrap_or(0.0)
+    debug_assert((rx < 96.0) == (tx < 96.0),"guide crossed the occluded gap")
+    if rx < 96.0 { left = left + 1 }
+  }
+  debug_assert(left > 0 && left < 6,"missing side")
+}
