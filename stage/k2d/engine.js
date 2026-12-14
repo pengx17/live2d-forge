@@ -1,7 +1,7 @@
 import { runtimeIR } from './layer_ir.js?v=10.3.16';
 import { bindSleeveTrim, garmentMotion, sleeveFreedom } from './cloth.js?v=10.3.16';
 import { ornamentVolume, bindOrnaments } from './ornament_volume.js?v=10.3.17';
-import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.16';
+import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.18';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.17';
 import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.16';
@@ -422,7 +422,9 @@ export async function createK2DEngine(canvas, opts = {}) {
             const pos = bundle.payloadBase + off;
             const blob = new Blob([bundle.bytes.subarray(pos, pos + len)], { type: 'image/webp' });
             const map = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-            if (map.width !== Math.ceil(L.w / scale) || map.height !== Math.ceil(L.h / scale)) {
+            const domain = runtimeIR(L, model.size?.[1] || 2048).domain;
+            const steps = scale === 4 && (domain === 'metal' || domain === 'dielectric') ? [1, 2, 4] : [scale];
+            if (!steps.some(s => map.width === Math.ceil(L.w / s) && map.height === Math.ceil(L.h / s))) {
               map.close();
               throw new Error('K2D surface dimensions do not match layer');
             }

@@ -104,44 +104,23 @@ fn sampleFxaaBase(uv: vec2f, inv: vec2f) -> vec4f {
 fn fs_composite(in: VOut) -> @location(0) vec4f {
   let base = sampleFxaaBase(in.uv, b.texel.xy);
   var bloom = textureSampleLevel(uAdd, bSampler, in.uv, 0.0).rgb * (b.texel.w * 0.82);
-  if (b.texel.w > 0.01) {
-    let zStar = sqrt(clamp(b.extra.x, 0.65, 3.6));
-    let ang = 0.33 + 0.045 * sin(b.extra.y * 0.85);
-    let ca = cos(ang); let sa = sin(ang);
-    let dA = vec2f(ca, sa) * b.texel.xy * zStar;
-    let dB = vec2f(-sa, ca) * b.texel.xy * zStar;
-    let radii = array<f32, 16>(1.4, 3.0, 4.8, 6.6, 8.6, 10.6, 12.8, 15.0, 17.4, 19.8, 22.4, 25.0, 27.8, 30.8, 34.0, 37.4);
-    var star = vec3f(0.0);
-    let s0 = textureSampleLevel(uSpark, bSampler, in.uv, 0.0);
-    let p0 = smoothstep(0.35, 1.30, s0.a);
-    if (p0 > 0.01) {
-      let sc0 = max(s0.rgb, vec3f(0.92, 0.96, 1.0));
-      star += (sc0 / max(max(sc0.r, max(sc0.g, sc0.b)), 0.4)) * p0 * 0.65;
+  if (b.texel.w > 0.01 && any(bloom > vec3f(0.000002))) {
+    let dA = vec2f(0.966, 0.259) * b.texel.xy;
+    let dB = vec2f(-0.259, 0.966) * b.texel.xy;
+    let core = textureSampleLevel(uSpark, bSampler, in.uv, 0.0).a;
+    var star = vec3f(core * 0.55);
+    for (var i = 1; i <= 24; i++) {
+      let radius = f32(i);
+      let fi = radius / 24.0;
+      let fade = (1.0 - smoothstep(0.04, 1.0, fi)) / (1.0 + radius * 0.12);
+      let a = textureSampleLevel(uSpark, bSampler, in.uv + dA * radius, 0.0).a
+            + textureSampleLevel(uSpark, bSampler, in.uv - dA * radius, 0.0).a;
+      let c = textureSampleLevel(uSpark, bSampler, in.uv + dB * radius, 0.0).a
+            + textureSampleLevel(uSpark, bSampler, in.uv - dB * radius, 0.0).a;
+      let dispersion = mix(vec3f(1.0, 0.97, 0.90), vec3f(0.82, 0.96, 1.14), fi);
+      star = max(star, dispersion * max(a, 0.85 * c) * fade);
     }
-    for (var i: i32 = 0; i < 16; i = i + 1) {
-      let rr = radii[i];
-      let fi = f32(i) / 15.0;
-      let w = 0.34 * pow(1.0 - fi * 0.92, 2.35);
-      let specDisp = vec3f(
-        1.0 + 0.36 * cos(fi * 4.8),
-        1.0 + 0.14 * cos(fi * 4.8 - 2.0),
-        1.0 + 0.40 * cos(fi * 4.8 - 3.7),
-      );
-      let a1 = textureSampleLevel(uSpark, bSampler, clamp(in.uv + dA * rr, vec2f(0.0), vec2f(1.0)), 0.0);
-      let a2 = textureSampleLevel(uSpark, bSampler, clamp(in.uv - dA * rr, vec2f(0.0), vec2f(1.0)), 0.0);
-      let b1 = textureSampleLevel(uSpark, bSampler, clamp(in.uv + dB * rr, vec2f(0.0), vec2f(1.0)), 0.0);
-      let b2 = textureSampleLevel(uSpark, bSampler, clamp(in.uv - dB * rr, vec2f(0.0), vec2f(1.0)), 0.0);
-      let pa1 = smoothstep(0.55, 1.55, a1.a);
-      let pa2 = smoothstep(0.55, 1.55, a2.a);
-      let pb1 = smoothstep(0.55, 1.55, b1.a);
-      let pb2 = smoothstep(0.55, 1.55, b2.a);
-      let cA1 = mix(vec3f(1.0, 0.99, 0.96), a1.rgb / max(max(a1.r, max(a1.g, a1.b)), 0.35), 0.56) * pa1;
-      let cA2 = mix(vec3f(1.0, 0.99, 0.96), a2.rgb / max(max(a2.r, max(a2.g, a2.b)), 0.35), 0.56) * pa2;
-      let cB1 = mix(vec3f(1.0, 0.99, 0.96), b1.rgb / max(max(b1.r, max(b1.g, b1.b)), 0.35), 0.56) * pb1;
-      let cB2 = mix(vec3f(1.0, 0.99, 0.96), b2.rgb / max(max(b2.r, max(b2.g, b2.b)), 0.35), 0.56) * pb2;
-      star += (cA1 + cA2 + cB1 + cB2) * specDisp * w;
-    }
-    bloom += star * 0.54 * min(1.0, b.texel.w / 0.42);
+    bloom += star * 0.39;
   }
   let bMax = max(bloom.r, max(bloom.g, bloom.b));
   if (bMax <= 0.0005) {

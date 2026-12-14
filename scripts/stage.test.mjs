@@ -12,6 +12,7 @@ import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { bindOrnaments, ornamentVolume } from '../stage/k2d/ornament_volume.js';
 import { resolveMedium } from '../stage/k2d/webgpu_renderer.js';
+import { BLOOM_WGSL as bloom } from '../stage/k2d/wgsl_bloom.js';
 import { GBUF_WGSL as gbuf } from '../stage/k2d/wgsl_gbuffer.js';
 import { RELIGHT_POST_WGSL as relight } from '../stage/k2d/wgsl_relight.js';
 import { resolveHairShader, STYLES, stageLook, resolveStyle, usesWindowLight } from '../stage/modules/relight_studio.js';
@@ -728,6 +729,21 @@ test('lighting evaluates a single response per material and light', () => {
   assert.doesNotMatch(relight, /max\(baseLin, vec3f\(0\.04, 0\.025, 0\.065\)/);
 });
 
+test('accessory diffraction follows specular alignment with no animated noise', () => {
+  const source = relight.slice(relight.indexOf('fn glint('), relight.indexOf('fn portraitLight('));
+  assert.match(source, /dot\(N, normalize\(V \+ L\)\)/);
+  const peaks = relight.slice(relight.indexOf('var polish ='), relight.lastIndexOf('if (!depthEyes && fxEye'));
+  for (const light of ['L_key', 'Ll_save']) {
+    for (const fn of ['paintedJewel', 'conductorLight'])
+      assert.equal(peaks.split(fn + '(N, V_live, ' + light).length, 2);
+    assert.ok(peaks.includes('glint(N_sharp, V_live, ' + light));
+  }
+  assert.match(peaks, /starEmit = .*polish .*accMask/);
+  assert.match(peaks, /bloomEmit \+= .*starEmit/);
+  assert.match(bloom, /textureSampleLevel\(uSpark, .*\.a/);
+  assert.doesNotMatch(source + peaks + bloom, /vHash|sin\(|tSec|b\.extra\.y/);
+});
+
 test('satin loses direction on flat normals while keeping the GGX footprint for both lights', () => {
   assert.match(relight, /let widthT = mix\(sqrt\(warp \* weft\), warp, weight\)/);
   assert.match(relight, /let widthB = warp \* weft \/ widthT/);
@@ -790,7 +806,11 @@ test('partial hair coverage keeps resolved caster order through the hairline', (
 });
 
 test('skin, backing fabric and exposed hair all sample the current layer UV', () => {
-  assert.equal(gbuf.match(/textureSampleLevel\(uForm,/g)?.length, 1);
+  const detail = gbuf.slice(gbuf.indexOf('if (isAcc > 0.5)'), gbuf.indexOf('let ds = form.b'));
+  assert.match(detail, /if \(any\(formSize > depthSize\)\)/);
+  assert.match(detail, /let depthTexel = round\(in\.uv \* depthSize \* 256\.0\) \/ 256\.0/);
+  assert.match(detail, /form\.b = textureSampleLevel\(uForm, uSampler, depthTexel \/ formSize, 0\.0\)\.b/);
+  assert.equal(gbuf.replace(detail, '').match(/textureSampleLevel\(uForm,/g)?.length, 1);
   assert.match(gbuf, /textureSampleLevel\(uForm, uSampler, in\.uv,/);
   assert.doesNotMatch(gbuf, /uNormMap|uHairSurface|uClothSurface/);
 });

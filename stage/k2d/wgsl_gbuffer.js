@@ -188,6 +188,15 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   var form = vec4f(0.5 + local, 0.5-dot(local,local), 1.0);
   if (u.faceCenter.z > 0.5) {
     form = textureSampleLevel(uForm, uSampler, in.uv, 0.0);
+    if (isAcc > 0.5) {
+      let depthSize = ceil(dim * 0.25);
+      let formSize = vec2f(textureDimensions(uForm));
+      if (any(formSize > depthSize)) {
+        // Preserve the original 8-bit bilinear weights across the UV rescale.
+        let depthTexel = round(in.uv * depthSize * 256.0) / 256.0;
+        form.b = textureSampleLevel(uForm, uSampler, depthTexel / formSize, 0.0).b;
+      }
+    }
   }
   let ds = form.b;
   let aoOut = form.a;
