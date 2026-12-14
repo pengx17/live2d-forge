@@ -164,6 +164,17 @@ fn ir_stage0(world : World, root : String, stem : String, provider : String) -> 
   if orig.as_str().is_none() { return Err("missing Stage 0 reference") }
   let seg = match codec::read_image(world,dir+"part_seg.png") { Ok(v) => v; Err(e) => return Err(e) }
   let masks = nb3_parse_semantic_masks(nb3_resize_nearest_rgba(seg,NB3_W,NB3_H))
+  let belt = masks.get("waist_belt").unwrap_or(cv::Mask::new(NB3_W,NB3_H))
+  let lower = masks.get("lower_garment").unwrap_or(cv::Mask::new(NB3_W,NB3_H))
+  let metal = dir+"metalness.png"
+  let joined = if belt.count() >= 1200 && lower.count() >= 1500 {
+    let image = match nb3_load_rgba_2k(world,dir+"orig_2k.png") { Ok(v) => v; Err(e) => return Err(e) }
+    let map = if fs_exists(world,metal) {
+      match nb3_load_rgba_2k(world,metal) { Ok(v) => Some(v); Err(e) => return Err(e) }
+    } else { None }
+    !nb3_distinct_waist_belt(image,map,belt,lower,masks.get("topwear").unwrap_or(cv::Mask::new(NB3_W,NB3_H)))
+  } else { false }
+  if joined { nb3_merge_waist(masks) }
   let parts : Array[(String,(Int,Int,Int,Int))] = []
   let ids : Array[String] = []
   for color in nb3_palette() {
@@ -197,6 +208,7 @@ fn ir_stage0(world : World, root : String, stem : String, provider : String) -> 
   }
   if layers.length() == 0 { return Err("empty Stage 0 semantic mask") }
   let receipts = json::Json::obj([
+    ("waist_joined",json::Json::bool(joined)), ("metalness_sha256",file_digest(world,metal)),
     ("orig_sha256",orig), ("seg_sha256",file_digest(world,dir+"part_seg.png")),
     ("hints_sha256",file_digest(world,hints)), ("admission_status",json::Json::str("UNRESOLVED")),
   ])
@@ -214,6 +226,7 @@ fn ir_seed(world : World, root : String, stem : String) -> Result[json::Json,Str
   source.get_str("orig_sha256").is_none() || source.get_str("seg_sha256").is_none() ||
   source.get_str("orig_sha256") != file_digest(world,dir+"orig_2k.png").as_str() ||
   source.get_str("seg_sha256") != file_digest(world,dir+"part_seg.png").as_str() ||
+  (source.get("metalness_sha256").is_some() && source.get_str("metalness_sha256") != file_digest(world,dir+"metalness.png").as_str()) ||
   source.get_str("hints_sha256") != file_digest(world,dir+"layer_ir_hints.json").as_str() {
     return Err("stale Stage 0 layer IR; regenerate Stage 0 and plan")
   }
@@ -225,7 +238,10 @@ fn ir_for_plan(world : World, root : String, stem : String, plan : json::Json) -
   (plan.get_str("stage0_ir_sha256").is_none() || plan.get_str("stage0_ir_sha256") != file_digest(world,root+"/stage0/layer_ir.json").as_str()) {
     return Err("Stage 0 IR changed after planning")
   }
-  ir_seed(world,root,stem)
+  let seed = match ir_seed(world,root,stem) { Ok(v) => v; Err(e) => return Err(e) }
+  let joined = seed.get("receipts").unwrap_or(json::Json::null()).get_bool("waist_joined").unwrap_or(false)
+  if plan.get_bool("waist_joined").unwrap_or(false) != joined { return Err("waist ownership differs from Stage 0") }
+  Ok(seed)
 }
 
 fn ir_prior(seed : json::Json, role : String) -> json::Json {

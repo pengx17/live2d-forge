@@ -288,11 +288,11 @@ fn split_review(
         return Err("invalid or duplicate instance")
       }
       let slot = split_source(root, t, i)
-      let mut file = candidates.get(slot).unwrap_or(slot)
+      let mut file = slot
       if id == "closed_eyes" && fs_exists(world,host::parent(root)+"/overrides/closed_eyes.png") {
         file = host::parent(root)+"/overrides/closed_eyes.png"
       }
-      file = split_effective(world,dirs,name,file)
+      file = candidates.get(slot).unwrap_or(split_effective(world,dirs,name,file))
       let replaced = file != candidates.get(slot).unwrap_or(slot)
       let admitted = post.get(name).unwrap_or(file)
       let im = match codec::read_image(world, admitted) {
@@ -521,7 +521,7 @@ fn split_report(
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  let report = match split_review(world, root, stem, tasks, orig, dir, provider, effort, candidates, Map::new()) {
+  let report = match wave_review(world,root,stem,tasks,orig,dir,provider,effort,candidates) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
@@ -602,6 +602,7 @@ fn instance_job(
   }
   let upper = base.tag == "arms_hands" && part.starts_with("arm_upper_viewer_")
   let fore = base.tag == "arms_hands" && part.starts_with("forearm_hand_viewer_")
+  let guide_only = task.get_bool("guide_only").unwrap_or(false)
   let mut rejected = ""
   let mut description = if conflict || upper || fore { "" } else { part }
   for i in 0..specs.length() {
@@ -620,19 +621,18 @@ fn instance_job(
         file = path
       }
     }
-    if i == index {
-      if conflict || upper || fore {
-        if fs_exists(world, file) { rejected = file }
-        let guide = report.get_str("detail_evidence").unwrap_or("")
-        if conflict && guide != "" { inputs.push(("Independent trim evidence only, registered to Image 1:", host::parent(dir) + "/" + guide)) }
-        continue
-      }
+    if i == index && !guide_only {
+      if fs_exists(world, file) { rejected = file }
+      let guide = report.get_str("detail_evidence").unwrap_or("")
+      if conflict && guide != "" { inputs.push(("Independent trim evidence only, registered to Image 1:", host::parent(dir) + "/" + guide)) }
+      if conflict || upper || fore { continue }
       let start = base.prompt.index_of(raw + ":")
       if start >= 0 {
         let line = base.prompt.slice(start, base.prompt.length())
         let end = line.index_of("\n")
         description = if end >= 0 { line.slice(0, end) } else { line }
       }
+      continue
     }
     if fs_exists(world, file) {
       let label = if i == index { "Rejected output: " } else { "Separate reference only: " }
@@ -655,12 +655,14 @@ fn instance_job(
     "Exclude the upper arm and torso. Overlap the adjacent segment only at the elbow cap."
   } else if base.tag == "arms_hands" {
     "Isolate the named hand part and exclude every separate segment."
+  } else if part == "neck_chest_skin" {
+    "Paint one continuous shoulder and chest surface under braids, straps and jewelry. No notches, detached slivers or duplicated upper arms."
   } else if part == "topwear_front_detail" {
     "Keep the overlay transparent wherever the backing already matches the artwork."
   } else {
     "Complete hidden backing while excluding foreground details owned by the separate references."
   }
-  let prompt = if task.get_bool("guide_only").unwrap_or(false) {
+  let prompt = if guide_only {
     base.prompt + "\nKeep the full reference crop. Correct only these observations: " + reason
   } else {
     "Return exactly ONE registered transparent RGBA image for " + part + ". " + description +
@@ -730,7 +732,7 @@ fn admit_wave(
     Err(e) => return Err(stop + ": " + e)
     Ok(_) => ()
   }
-  let checked = match split_review(world, root, stem, tasks, orig, dir, provider, "medium", candidates, Map::new()) {
+  let checked = match wave_review(world,root,stem,tasks,orig,dir,provider,"medium",candidates) {
     Ok(v) => v
     Err(e) => return Err(stop + ": " + e)
   }
@@ -775,29 +777,51 @@ fn split_effective(world : World, dirs : Array[String], name : String, raw : Str
   file
 }
 
-// Only the active generation is read. Never apply a second weave pass to a
-// previous result or overwrite the independent slots used by a future retry.
-fn post_outerwear(world : World, root : String, dirs : Array[String], task : json::Json, post : PostSplit) -> Result[Unit,String] {
-  let sems = task.get_array("layer_sems").unwrap_or([])
-  let specs = task.get_array("layer_specs").unwrap_or([])
-  let mut panel = false
-  for sem in sems { if sem.as_str() == Some("outerwear_front") { panel = true } }
-  if !panel { return Ok(()) }
-  if specs.length() != sems.length() { return Err("incomplete outerwear recipe") }
-  let dir = root + "/post_split"
-  for i in 0..sems.length() {
-    if !split_has(["outerwear_front","outerwear_back","sleeves_outer"],sems[i].as_str().unwrap_or("")) { continue }
-    let pair = specs[i].as_array().unwrap_or([])
-    if pair.length() == 0 { return Err("invalid garment slot") }
-    let name = pair[0].as_str().unwrap_or("")
-    let slot = split_source(root,task,i)
-    let path = dir + "/" + host::stem(slot) + ".png"
-    let source = split_effective(world,dirs,name,slot)
-    let data = match fs_read_bytes(world,source) { Ok(v) => v; Err(e) => return Err(e) }
-    match fs_write_bytes(world,path,data) { Err(e) => return Err(e); Ok(_) => () }
-    post.files.set(name,path)
+fn wave_review(
+  world : World, root : String, stem : String, tasks : Array[json::Json], orig : codec::Image,
+  dir : String, provider : String, effort : String, candidates : Map[String,String],
+) -> Result[json::Json,String] {
+  let stage = dir + if candidates.keys().length() == 0 { "/staged_outerwear" } else { "/retry_outerwear" }
+  let files = match stage_outerwear(world,root,split_override_dirs(root,stem),tasks,candidates,stage,true) {
+    Ok(v) => v
+    Err(e) => return Err(e)
   }
-  nb3_split_outerwear(world,dir,sems)
+  split_review(world,root,stem,tasks,orig,dir,provider,effort,candidates,files)
+}
+
+// Always weave a fresh snapshot. A missing slot must reach split_review so it
+// can request a single replacement instead of failing during the preview.
+fn stage_outerwear(
+  world : World, root : String, dirs : Array[String], tasks : Array[json::Json],
+  candidates : Map[String,String], dir : String, preview : Bool,
+) -> Result[Map[String,String],String] {
+  let files : Map[String,String] = Map::new()
+  for task in tasks {
+    if task.get_str("id") != Some("topwear_sleeves") { continue }
+    let sems = task.get_array("layer_sems").unwrap_or([])
+    let specs = task.get_array("layer_specs").unwrap_or([])
+    let mut panel = false
+    for sem in sems { if sem.as_str() == Some("outerwear_front") { panel = true } }
+    if !panel { continue }
+    if specs.length() != sems.length() { return Err("incomplete outerwear recipe") }
+    let _ = fs_mkdir_p(world,dir)
+    for i in 0..sems.length() {
+      if !split_has(["outerwear_front","outerwear_back","sleeves_outer"],sems[i].as_str().unwrap_or("")) { continue }
+      let pair = specs[i].as_array().unwrap_or([])
+      if pair.length() == 0 { return Err("invalid garment slot") }
+      let name = pair[0].as_str().unwrap_or("")
+      if name == "" || name.contains("/") || name.contains("\\") { return Err("invalid garment name") }
+      let slot = split_source(root,task,i)
+      let path = dir + "/" + host::stem(slot) + ".png"
+      let source = candidates.get(slot).unwrap_or(split_effective(world,dirs,name,slot))
+      if preview && !fs_exists(world,source) { return Ok(Map::new()) }
+      let data = match fs_read_bytes(world,source) { Ok(v) => v; Err(e) => return Err(e) }
+      match fs_write_bytes(world,path,data) { Err(e) => return Err(e); Ok(_) => () }
+      files.set(name,path)
+    }
+    match nb3_split_outerwear(world,dir,sems) { Err(e) => return Err(e); Ok(_) => () }
+  }
+  Ok(files)
 }
 
 fn post_admission(
@@ -818,13 +842,12 @@ fn post_admission(
   let split_hash = file_digest(world,root+"/audit/split_inputs.json")
   sources.push(source_record(world,root,"audit/split_inputs.json"))
   let dirs = split_override_dirs(root,stem)
-  let post = PostSplit::{ files: Map::new(), finish: [], support: cv::Mask::new(orig.width,orig.height) }
   let _ = fs_mkdir_p(world,root+"/post_split")
-  for task in tasks {
-    if task.get_str("id") == Some("topwear_sleeves") {
-      match post_outerwear(world,root,dirs,task,post) { Err(e) => return Err(e); Ok(_) => () }
-    }
+  let files = match stage_outerwear(world,root,dirs,tasks,Map::new(),root+"/post_split",false) {
+    Ok(v) => v
+    Err(e) => return Err(e)
   }
+  let post = PostSplit::{ files: files, finish: [], support: cv::Mask::new(orig.width,orig.height) }
   match post_hair(world,root,dirs,tasks,orig,mode,post) { Err(e) => return Err(e); Ok(_) => () }
   let outputs : Array[json::Json] = []
   // Map iteration varies between processes. Hash outputs in plan order.
