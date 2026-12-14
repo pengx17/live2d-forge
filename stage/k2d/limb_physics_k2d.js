@@ -14,6 +14,16 @@ export const isLegLayer = L => L.path === '下装/脚' || /^leg_(support|lifted|
 const bottom = l => l.y + l.h;
 const center = l => l.x + l.w / 2;
 
+export function hemFreedom(layer, y, waistY, bodyBottom, faceHeight, vertical = false) {
+  const lowerSpan = Math.max(1, bodyBottom - waistY);
+  const root = Math.max(waistY, layer.y);
+  const t = (y - root) / Math.max(1, bottom(layer) - root);
+  const clearance = (bodyBottom - bottom(layer)) / lowerSpan;
+  const fullLength = sstep(2.5, 4, lowerSpan / faceHeight);
+  const contact = fullLength * (1 - sstep(0, 0.16, clearance));
+  return 1 - contact * (vertical ? sstep(0.86, 0.96, t) : sstep(0.15, 1, t));
+}
+
 export function isPlantedLeg(layer, layers, floor) {
   if (layer.name === 'leg_lifted') return false;
   if (layer.name === 'leg_support' || Math.abs(bottom(layer) - floor) < 0.02 * layer.h) return true;
@@ -761,8 +771,6 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   }
 
   const tmpLow = [0, 0];
-  // A portrait crop can end at the canvas edge without reaching the floor.
-  const fullLength = sstep(2.5, 4, lowerSpan / FACE_H);
   function lowerLimbDeform(x, y, out, layer) {
     const root = Math.max(waistY, layer.y);
     const span = Math.max(1, layer.y + layer.h - root);
@@ -778,10 +786,8 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     const drift = 0.011 * Math.min(span, layer.w) * stance * swing;
     out[0] = x + (out[0] - x + tmpLow[0]) * (1 - isolation * free) + (radius * opening + drift) * free;
     out[1] += tmpLow[1];
-    const contact = fullLength * (1 - sstep(0, 0.16, clearance));
-    // Floor friction limits sideways travel before the cloth loses its lift.
-    out[0] = lerp(out[0], x, contact * sstep(0.15, 1, t));
-    out[1] = lerp(out[1], y, contact * sstep(0.86, 0.96, t));
+    out[0] = lerp(x, out[0], hemFreedom(layer, y, waistY, BODY_BOTTOM, FACE_H));
+    out[1] = lerp(y, out[1], hemFreedom(layer, y, waistY, BODY_BOTTOM, FACE_H, true));
     if (byName.leg_support && byName.leg_lifted) {
       const jointY = byName.leg_support.y;
       const weight = sstep(waistY, jointY, y);

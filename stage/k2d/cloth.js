@@ -36,6 +36,71 @@ export function clothFlex(mesh, dst, offset) {
 const saturate = v => Math.max(0, Math.min(1, v));
 const ease = v => { const t = saturate(v); return t*t*(3 - 2*t); };
 
+export function sleeveFreedom(mesh, sleeve, hand, pixels, reach) {
+  const { columns, n } = mesh;
+  const rows = n / columns;
+  const left = Math.max(sleeve.x, hand.x - reach), top = Math.max(sleeve.y, hand.y - reach);
+  const right = Math.min(sleeve.x + sleeve.w, hand.x + hand.w + reach);
+  const bottom = Math.min(sleeve.y + sleeve.h, hand.y + hand.h + reach);
+  if (left >= right || top >= bottom) return;
+  const a = pixels(sleeve), b = pixels(hand);
+  const covered = (x, y) => x >= 0 && x < hand.w && y >= 0 && y < hand.h && b[(y*hand.w + x)*4 + 3] >= 128;
+  const freedom = new Float32Array(n).fill(1);
+  for (let y = top; y < bottom; y++) {
+    for (let x = left; x < right; x++) {
+      if (a[((y-sleeve.y)*sleeve.w + x-sleeve.x)*4 + 3] < 128) continue;
+      const u = x - hand.x, v = y - hand.y;
+      if (!(covered(u,v) || covered(u-reach,v) || covered(u+reach,v) || covered(u,v-reach) || covered(u,v+reach))) continue;
+      const i = Math.floor((x-sleeve.x)*(columns-1)/sleeve.w);
+      const j = Math.floor((y-sleeve.y)*(rows-1)/sleeve.h);
+      const k = i + j*columns;
+      freedom[k] = freedom[k+1] = freedom[k+columns] = freedom[k+columns+1] = 0;
+    }
+  }
+  // Lock the whole contact cell, then release across three mesh intervals.
+  for (let k = 0; k < n; k++) {
+    if (freedom[k] !== 0) continue;
+    const i = k % columns, j = Math.floor(k / columns);
+    for (let y = Math.max(0,j-2); y <= Math.min(rows-1,j+2); y++) {
+      for (let x = Math.max(0,i-2); x <= Math.min(columns-1,i+2); x++) {
+        const t = y*columns + x;
+        freedom[t] = Math.min(freedom[t], ease(Math.hypot(x-i, y-j)/3));
+      }
+    }
+  }
+  return freedom;
+}
+
+export function bindSleeveTrim(mesh, support) {
+  const { L, mesh: base } = support;
+  const nx = base.columns - 1, ny = base.n / base.columns - 1;
+  const indices = new Int32Array(mesh.n * 3);
+  const weights = new Float32Array(mesh.n * 2);
+  for (let i = 0; i < mesh.n; i++) {
+    const u = saturate((mesh.rest[2*i] - L.x)/L.w) * nx;
+    const v = saturate((mesh.rest[2*i+1] - L.y)/L.h) * ny;
+    const x = Math.min(nx-1, Math.floor(u)), y = Math.min(ny-1, Math.floor(v));
+    const lower = u-x + v-y > 1;
+    const k = 2 * (y*base.columns + x + (lower ? base.columns+1 : 0));
+    const step = lower ? -2 : 2;
+    indices[3*i] = k;
+    indices[3*i+1] = k + step;
+    indices[3*i+2] = k + step*base.columns;
+    weights[2*i] = lower ? x+1-u : u-x;
+    weights[2*i+1] = lower ? y+1-v : v-y;
+  }
+  return () => {
+    const { pos, rest } = base;
+    for (let i = 0; i < mesh.n; i++) {
+      const u = weights[2*i], v = weights[2*i+1];
+      for (let axis = 0; axis < 2; axis++) {
+        const a = indices[3*i]+axis, b = indices[3*i+1]+axis, c = indices[3*i+2]+axis;
+        mesh.pos[2*i+axis] = mesh.rest[2*i+axis] + (pos[a]-rest[a])*(1-u-v) + (pos[b]-rest[b])*u + (pos[c]-rest[c])*v;
+      }
+    }
+  };
+}
+
 export function garmentMotion() {
   let joint;
   function step(dt, time, drive, strength, wind) {
@@ -59,13 +124,17 @@ export function garmentMotion() {
     j.wind = wind;
     j.phase = time * 0.00235;
   }
-  function apply(mesh, layer, role, ir) {
+  function apply(mesh, layer, role, ir, freedom) {
     const j = joint;
     if (!j || !j.strength || !mesh.columns || (role !== 1 && role !== 2)) return;
     const { rest, pos } = mesh;
     const skirt = role === 1;
     const sleeve = layer.name.startsWith('sleeve_') || ir?.attach.frame.startsWith('arm_');
-    const bound = ir?.attach.edges?.find(e => e.neighbor === ir.attach.parent);
+    const edges = ir?.attach.edges;
+    let bound;
+    for (let i = 0; i < (edges?.length ?? 0); i++) {
+      if (edges[i].neighbor === ir.attach.parent) { bound = edges[i]; break; }
+    }
     const overlap = bound?.kind === 'sliding' ? Math.min(0.15, bound.underlap_px / Math.max(1,layer.h)) : 0;
     const weight = ir?.weight ?? (skirt ? 0.52 : 0.75);
     const compliance = 1 - (ir?.rigidity ?? (skirt ? 0.18 : 0.31));
@@ -80,16 +149,17 @@ export function garmentMotion() {
       const x = (rest[k]-layer.x)/layer.w - 0.5;
       const t = saturate((v-root)/(1-root));
       const a = ease(t);
+      const mobility = freedom?.[k >> 1] ?? 1;
       if (skirt) {
         const wave = Math.sin(j.phase*1.35 + x*21 - t*2.2);
         const tension = Math.abs(swing) + 0.24*Math.abs(j.lag);
         const travel = j.lag*(1-t) + swing*t;
-        pos[k] += amp*a*(0.114*travel + 0.076*x*tension + 0.022*offset + 0.012*wave*air);
+        pos[k] += amp*a*mobility*(0.114*travel + 0.076*x*tension + 0.022*offset + 0.012*wave*air);
         const lift = 0.021*x*travel - 0.012*tension + 0.006*wave*air;
         pos[k+1] += amp*a*lift*(1-ease((v-0.80)/0.20));
       } else {
         const free = sleeve ? 1-ease((t-0.51)/0.44) : 1;
-        const drape = amp*a*free;
+        const drape = amp*a*free*mobility;
         pos[k] += drape*((sleeve ? 0.058 : 0.033)*swing + 0.009*air*Math.sin(j.phase-2*t+x*4));
         pos[k+1] += drape*(0.009*Math.abs(swing) + 0.009*x*j.lag);
       }
