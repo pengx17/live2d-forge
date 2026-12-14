@@ -1098,3 +1098,60 @@ test "cuff shadow fades across arm plates without losing exposed paint" {
     debug_assert(arm.get_r(64, 100) == 196 && arm.get_g(64, 100) == 162 && arm.get_b(64, 100) == 137, "exposed paint lost")
   }
 }
+
+test "rear clump cleanup preserves only connected bends inside the semantic gate" (world : World) {
+  let raw = codec::Image::new(NB3_W, NB3_H)
+  let front = cv::Mask::new(NB3_W, NB3_H)
+  for cy in [48, 144, 240, 336] {
+    for y in (cy-36)..(cy+37) {
+      for x in 20..133 {
+        let d = (x-76)*(x-76) + (y-cy)*(y-cy)
+        let end = (x < 56 || x >= 97) && (y-cy).abs() <= 18
+        if !end && (d < 29*29 || d >= 35*35) { continue }
+        let gap = (x-76).abs() < 9
+        if gap && cy == 144 { continue }
+        let alpha = if gap && cy == 336 { 48 } else { 192 + x%64 }
+        raw.set_rgba(x, y, x, y%180, 93, alpha)
+      }
+    }
+  }
+  fill_rect_mask(front, 68, 200, 85, 280)
+  for x in 148..156 { raw.set_rgba(x, 48, 90, 70, 40, 255) }
+  for y in 64..76 { for x in 144..156 { raw.set_rgba(x, y, 90, 70, 40, 255) } }
+  let back = cv::Mask::from_alpha_gt(raw, 0).sub_mask(front)
+  let masks : Map[String, cv::Mask] = Map::new()
+  masks.set("front_hair", front)
+  masks.set("back_hair", back)
+  let item = Nb3LayerItem::{name:"back_hair_right_clump",img:raw,visible:true,allow_anchor:true}
+  let unit = Nb3Unit::{id:"back_hair",sem:"back_hair",stratum:0,title:"hair",layers:[item]}
+  let (out, _) = nb3_apply_safe_semantic_gate(world, [unit], cv::Mask::new(NB3_W, NB3_H), [], masks, Map::new(), Map::new(), raw)
+  let hair = out[0].img
+  let cc = cv::connected_components(cv::Mask::from_alpha_gt(hair, 127))
+  for cy in [144, 240, 336, 48] {
+    let l = cc.labels[cy*NB3_W+38]
+    let r = cc.labels[cy*NB3_W+114]
+    debug_assert(l > 0 && r > 0 && (l == r) == (cy == 48), "wrong bend connectivity")
+    debug_assert(hair.get_a(76, cy) == 0, "filled curl")
+    if cy != 48 { debug_assert(hair.get_a(76, cy-32) == 0, "invented crossing") }
+  }
+  debug_assert(hair.get_a(150, 48) == 0 && hair.get_a(150, 70) == 0, "isolated noise")
+  for y in 0..384 {
+    for x in 0..160 {
+      let a = hair.get_a(x,y)
+      debug_assert(a == 0 || back.get(x,y), "outside gated paint")
+      if y < 96 && x < 140 && raw.get_a(x,y) > 0 {
+        debug_assert(a == raw.get_a(x,y) && hair.get_r(x,y) == x && hair.get_g(x,y) == y && hair.get_b(x,y) == 93, "bend paint changed")
+      }
+    }
+  }
+  let tip = hair.crop(76,16,77,17)
+  let accent = codec::Image::new(1,1)
+  accent.set_rgba(0,0,90,70,40,128)
+  let composite = tip.clone()
+  codec::alpha_over_in_place(composite,accent)
+  nb3_limit_exterior(accent,composite,[
+    Nb3LayerItem::{name:item.name,img:tip,visible:true,allow_anchor:true},
+    Nb3LayerItem::{name:"back_hair_accent_strands",img:accent,visible:true,allow_anchor:true},
+  ])
+  debug_assert(tip.get_a(0,0) == 0 && accent.get_a(0,0) == 128, "exterior alpha exceeded")
+}

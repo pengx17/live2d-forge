@@ -541,6 +541,40 @@ fn nb3_solve_stratum_dag(
   (wrap_limb_layers(sorted, reachable), logs, reachable)
 }
 
+fn nb3_keep_clump_bridges(clipped : codec::Image, allowed : cv::Mask, core : cv::Mask, keep : cv::Mask) -> Unit {
+  let solid = cv::Mask::from_alpha_gt(clipped, 127).and_mask(allowed)
+  let ends = cv::connected_components(solid.and_mask(keep))
+  if ends.comps.length() < 2 { return }
+  let anchored = FixedArray::make(ends.comps.length()+1, false)
+  for p in 0..core.data.length() {
+    if core.data[p].to_int() > 0 && ends.labels[p] > 0 { anchored[ends.labels[p]] = true }
+  }
+  let cut = cv::connected_components(solid.sub_mask(keep))
+  let w = solid.width
+  for c in cut.comps {
+    let mut first = 0
+    let mut bridge = false
+    for y in c.y0..c.y1 {
+      for x in c.x0..c.x1 {
+        if cut.labels[y*w+x] != c.label { continue }
+        for v in (y-1).max(0)..(y+2).min(solid.height) {
+          for u in (x-1).max(0)..(x+2).min(w) {
+            let id = ends.labels[v*w+u]
+            if !anchored[id] { continue }
+            if first == 0 { first = id } else if first != id { bridge = true }
+          }
+        }
+      }
+    }
+    if !bridge { continue }
+    for y in c.y0..c.y1 {
+      for x in c.x0..c.x1 {
+        if cut.labels[y*w+x] == c.label { keep.set(x,y,true) }
+      }
+    }
+  }
+}
+
 fn nb3_apply_safe_semantic_gate(
   world : World,
   sorted_units : Array[Nb3Unit],
@@ -823,6 +857,7 @@ fn nb3_apply_safe_semantic_gate(
             let er_core = cv::erode_ellipse(cv::Mask::from_alpha_gt(clipped, 24), 9, 9)
             if er_core.count() >= 400 {
               let keep_core = cv::dilate_ellipse(er_core, 21, 21)
+              nb3_keep_clump_bridges(clipped, allowed_use, er_core, keep_core)
               for q in 0..npix {
                 if keep_core.data[q] == b'\x00' {
                   let sp = q * 4
