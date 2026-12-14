@@ -14,10 +14,10 @@ import { createLimbPhysics, isLegLayer, legTransform } from '../stage/k2d/limb_p
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
-import { accessorySurface, hasPackedMetal, resolveMedium } from '../stage/k2d/webgpu_renderer.js';
+import { hasPackedMetal, resolveMedium } from '../stage/k2d/webgpu_renderer.js';
 import { GBUF_WGSL as gbuf } from '../stage/k2d/wgsl_gbuffer.js';
 import { RELIGHT_POST_WGSL as relight } from '../stage/k2d/wgsl_relight.js';
-import { resolveHairShader, studioMaterials, STYLES, stageLook, resolveStyle, usesWindowLight } from '../stage/modules/relight_studio.js';
+import { resolveHairShader, STYLES, stageLook, resolveStyle, usesWindowLight } from '../stage/modules/relight_studio.js';
 
 test('rear hair follows the upper face silhouette at any model scale', () => {
   const alpha = new Uint8Array(80 * 80 * 4);
@@ -60,21 +60,11 @@ test('rear mesh unfolds without drifting roots, joins or point queries', () => {
   }
 });
 
-test('Celeste defaults to studio materials and can opt back into classic lighting', () => {
-  const off = { jewelShader: 'classic', skinShader: false, clothShader: false };
-  const on = { jewelShader: 'studio', skinShader: true, clothShader: true };
-  assert.deepEqual(studioMaterials('oc_celeste'), on);
-  assert.deepEqual(studioMaterials('oc_celeste', true), on);
-  assert.deepEqual(studioMaterials('oc_celeste', false), off);
-  assert.deepEqual(studioMaterials('guofeng_qinglan_nb3'), off);
-  assert.deepEqual(studioMaterials('guofeng_qinglan_nb3', true), off);
-});
-
-test('only Celeste defaults to matte hair and explicit shader choices take precedence', () => {
+test('all models default to matte hair and explicit shader choices take precedence', () => {
   assert.equal(resolveHairShader('oc_celeste'), 'matte');
   assert.equal(resolveHairShader('oc_celeste', 'unknown'), 'matte');
-  assert.equal(resolveHairShader('guofeng_qinglan_nb3'), 'classic');
-  assert.equal(resolveHairShader('unknown', 'unknown'), 'classic');
+  assert.equal(resolveHairShader('guofeng_qinglan_nb3'), 'matte');
+  assert.equal(resolveHairShader('unknown', 'unknown'), 'matte');
   for (const mode of ['classic', 'matte', 'silk', 'band']) {
     assert.equal(resolveHairShader('oc_celeste', mode), mode);
     assert.equal(resolveHairShader('guofeng_qinglan_nb3', mode), mode);
@@ -579,34 +569,27 @@ test('depth-only exports do not turn light cloth into metal', () => {
   assert.equal(hasPackedMetal(new Uint8Array(16)), false);
 });
 
-test('generic optics uses one material response per light and keeps studio overlays separate', () => {
-  assert.match(relight, /let singlePass = mode == OPTICS && fxOn && r\.studioCfg\.x < 0\.5/);
-  assert.match(relight, /let legacyAcc = select\(jewelry, 0\.0, studio \|\| singlePass\)/);
-  const overlay = relight.slice(relight.indexOf('let lampMix ='), relight.indexOf('let depthFog ='));
-  for (const mask of ['hairMask', 'clothBase', 'jewelry'])
-    assert.ok(overlay.includes('if (!singlePass && ' + mask + ' >'));
+test('lighting evaluates a single response per material and light', () => {
+  assert.doesNotMatch(relight, /studioCfg|singlePass|isRedGem|isCoolGem|warmBareSkin|evalGemLight/);
+  assert.match(relight, /let dielectric = accMask \* \(1\.0 - metalMask\)/);
+  assert.match(relight, /let clothBase = .*1\.0 - accMask/);
   for (const light of ['L_key', 'Ll_save']) {
     assert.ok(relight.includes('paintedJewel(N, V_live, ' + light + ', baseLin'));
     assert.ok(relight.includes('fabricLight(N_use, ' + light + ', V_base, baseLin'));
-    assert.ok(relight.includes('strandLight(T_surf, N_use, V_live, ' + light));
+    assert.ok(relight.includes('strandLight(T_surf,N_use,V_live,' + light));
     assert.ok(relight.includes('conductorLight(N, V_live, ' + light));
   }
-  assert.match(relight, /let dielectric = jewelry \* \(1\.0 - metalPart\)/);
-  assert.match(relight, /let wGold = .*studio \|\| singlePass/);
   assert.match(relight, /base \* light \* echo/);
-  assert.match(relight, /let hairSecCol = baseLin \*/);
   assert.doesNotMatch(relight, /max\(baseLin, vec3f\(0\.04, 0\.025, 0\.065\)/);
 });
 
 test('satin loses direction on flat normals while keeping the GGX footprint for both lights', () => {
-  const block = relight.slice(relight.indexOf('if (silkCloth > 0.05)'), relight.indexOf('let lampMix'));
-  assert.match(block, /let slope = dot\(N_use.xy, N_use.xy\)/);
-  assert.match(block, /inverseSqrt\(max\(slope, 1e-12\)\)/);
-  assert.match(block, /let weight = smoothstep\(0.0, warp \* warp, slope\)/);
-  assert.match(block, /let widthT = mix\(sqrt\(warp \* weft\), warp, weight\)/);
-  assert.match(block, /let widthB = warp \* weft \/ widthT/);
+  assert.match(relight, /let widthT = mix\(sqrt\(warp \* weft\), warp, weight\)/);
+  assert.match(relight, /let widthB = warp \* weft \/ widthT/);
   for (const light of ['L_key','Ll_save'])
-    assert.ok(block.includes('ggxAniso(N_use, V_live, '+light+', silkT, silkB, widthT, widthB)'));
+    assert.ok(relight.includes('textileLight(N_use, yarnNormal, '+light));
+  assert.ok(relight.includes('satinLobe(n, v, l, axis, 0.15, 0.52)'));
+  assert.ok(relight.includes('satinLobe(N, V, L, T, 0.19, 0.45)'));
 });
 
 test('acrylic strokes bake once per sprite revision and retain the height texture', async t => {
@@ -650,9 +633,15 @@ test('print marks stay in the layer pass and reuse the material attachment', () 
 });
 
 test('G-buffer interpolates premultiplied coverage instead of material IDs', () => {
-  assert.match(gbuf, /isSkinOut\s*=\s*select\(0\.0, 1\.0, matType > 1\.5\)/);
+  assert.match(gbuf, /isSkinOut\s*=\s*select\(0\.0, 1\.0, matType > 1\.5 && matType < 4\.5\)/);
   assert.match(gbuf, /out\.depth\s*=\s*vec4f\(dVal \* a, ms \* a, isSkinOut \* a, a\)/);
   assert.match(relight, /matEnc\s*=\s*clamp\(gd\.b \/ gd\.a, 0\.0, 1\.0\)/);
+});
+
+test('partial hair coverage keeps resolved caster order through the hairline', () => {
+  assert.ok(gbuf.includes('u.layer.x * u.info.z * a'));
+  assert.ok(relight.includes('surfaceOrder = clamp(gf.g / gf.a, 0.0, 1.0);'));
+  assert.ok(relight.includes('if (surfaceOrder == 0.0)'));
 });
 
 test('cheek normals return toward the sphere under jewelry occlusion', () => {
@@ -662,14 +651,11 @@ test('cheek normals return toward the sphere under jewelry occlusion', () => {
   assert.match(gbuf, /mix\(aoOut, 1\.0, occMask/);
 });
 
-test('only recognized accessory surfaces change the draw uniform', () => {
-  for (const value of [undefined, null, {}, ['silver'], 'metal', 3, 'constructor']) {
-    assert.equal(accessorySurface(true, value), 1);
-  }
-  for (const [name, id] of [['silver', 2], ['wax', 3], ['matte', 4]]) {
-    assert.equal(accessorySurface(true, name), id);
-    assert.equal(accessorySurface(false, name), 0);
-  }
+test('disoccluded hair resets the atlas before computing its own volume', () => {
+  const rear = gbuf.slice(gbuf.indexOf('if (rearLock)'), gbuf.indexOf('} else if (isHairLayer)'));
+  assert.match(rear, /n = vec3f\(0\.0,0\.0,1\.0\)/);
+  assert.match(rear, /ds = 0\.45/);
+  assert.match(gbuf, /if \(lockVolume\)/);
 });
 
 test('only explicit rigidity disables both ribbon sway and the mounted bow spring', () => {
@@ -1090,7 +1076,7 @@ test('painted expressions opt in via the manifest and match their paired cheek t
   const png = readFileSync(url);
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [guide.cheek.w, guide.cheek.h]);
   for (const id of ['guofeng_qinglan_nb3', 'obsidian_lyra', 'otome_chenzhou']) {
-    assert.equal(entries.find(e => e.id === id).expressionGuide, undefined);
+    assert.equal(entries.find(e => e.id === id), undefined);
   }
 });
 
@@ -1173,7 +1159,8 @@ test('all five idle expressions reuse the original beat timing and motion', () =
 
 test('dark satin cloth scales specular tint and gain by albedo instead of injecting chrome white', () => {
   assert.match(relight, /let baseLuma = dot\(base, vec3f\(0\.299, 0\.587, 0\.114\)\);/);
-  assert.match(relight, /let silkGain = select\(1\.0, 0\.38, fabric\) \* mix\(0\.16, 1\.0, darkCloth\);/);
+  assert.ok(relight.includes("let silkTint = mix(base * 1.45 + vec3f(0.032), mix(base, vec3f(1.0), 0.24), brightW)"));
+  assert.ok(relight.includes("reflectance = 0.082 + 0.59*sqrt(lum)"));
   assert.doesNotMatch(relight, /mix\(base, vec3f\(1\.0\), 0\.26\)/);
 });
 

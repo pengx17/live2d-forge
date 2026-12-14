@@ -13,6 +13,8 @@ struct GbufUniforms {
   extra: vec4f,
   layer: vec4f, // x = ordered surface, y = live draw opacity, z = torso or neck
   look: vec4f, // mode, eye midpoint in canvas UV, face height
+  material: vec4f, // roughness, metalness, sheen, transmission
+  info: vec4f, // authored IR, conductor, casts
 };
 
 @group(0) @binding(0) var<uniform> u: GbufUniforms;
@@ -34,6 +36,7 @@ struct VSOut {
   @location(0) uv: vec2f,
   @location(1) scr: vec2f,
   @location(2) cuv: vec2f,
+  @location(3) flex: vec2f,
 };
 
 struct GbufOut {
@@ -42,14 +45,16 @@ struct GbufOut {
   @location(2) mat: vec4f,
   @location(3) aux: vec4f,
   @location(4) fx: vec4f,
+  @location(5) textile: vec4f,
 };
 
 @vertex
-fn vs_gbuf(@location(0) aPos: vec2f, @location(1) aUV: vec2f) -> VSOut {
+fn vs_gbuf(@location(0) aPos: vec2f, @location(1) aUV: vec2f, @location(2) flex: vec2f) -> VSOut {
   let p = vec2f((aPos.x - u.view.x) * u.view.z, -(aPos.y - u.view.y) * u.view.w);
   var out: VSOut;
   out.pos = vec4f(p, 0.0, 1.0);
   out.uv = aUV;
+  out.flex = flex;
   out.scr = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
   var cuv = u.rect.xy + aUV * u.rect.zw;
   if (abs(u.cuvRoll.w) > 1e-4) {
@@ -184,25 +189,15 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   // Map layout: -1 absent, 0 depth, 1 packed depth, 2 material, 3 completed hair.
   let hasMat = u.faceCenter.z > 1.5;
   var ds = max(dm.r, 0.28);
-  var isSkinOut = select(0.0, 1.0, matType > 1.5);
-  if (matType == 5.0) {
-    // Older bundles bake hands or thighs into a clothing layer.
-    let local = textureSampleLevel(uTex, uSampler, in.uv, 2.3);
-    let rgb = mix(c.rgb / max(0.02, c.a), local.rgb / max(0.02, local.a), 0.52);
-    isSkinOut = smoothstep(0.46, 0.72, rgb.r) * smoothstep(0.015, 0.073, rgb.r - rgb.g)
-              * smoothstep(0.036, 0.094, rgb.r - rgb.b);
-  }
+  let isSkinOut = select(0.0, 1.0, matType > 1.5 && matType < 4.5);
   let isHairLayer = matType > 0.5 && matType < 1.5;
   let isAcc = min(1.0, u.extra.x);
   let frontRelief = u.extra.y;
   let hasFlow = u.extra.z > 0.5;
   let layerAspect = max(0.05, u.extra.w);
   let rawMetal = select(select(dm.g, matS.g, hasMat), 0.0, u.faceCenter.z < 0.5);
-  var ms = select(select(rawMetal * (1.0 - isSkinOut), 0.0, isHairLayer), max(rawMetal, 0.72), isAcc > 0.5);
+  var ms = select(rawMetal * (1.0 - isSkinOut), 0.0, isHairLayer);
   var roughOut = select(select(0.65, matS.r, hasMat), max(select(0.50, matS.r, hasMat), 0.44), isHairLayer);
-  if (isAcc > 0.5) {
-    roughOut = min(roughOut, 0.24);
-  }
   var sheenOut = select(select(0.55, matS.b, hasMat), min(select(0.58, matS.b, hasMat), 0.72), isHairLayer);
   var aoOut = select(1.0, matS.a, hasMat);
   var n = ns * 2.0 - vec3f(1.0);
@@ -222,7 +217,17 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let gy = layerColor(in.uv + dy, 2.2, src) - layerColor(in.uv - dy, 2.2, src);
     n = normalize(vec3f(vec2f(dot(gx, LUMA), dot(gy, LUMA)) * 0.68, 1.0));
   }
-  if (isHairLayer) {
+  let lockVolume = isHairLayer && u.layer.w < -0.5;
+  let rearLock = u.layer.w < -1.5;
+  if (rearLock) {
+    // The composite atlas describes the foreground object at disocclusions.
+    // No atlas channel can identify the hidden hair at that coordinate.
+    n = vec3f(0.0,0.0,1.0);
+    ds = 0.45;
+    roughOut = 0.42;
+    sheenOut = 0.70;
+    aoOut = 0.97;
+  } else if (isHairLayer) {
     if (u.faceCenter.z > 2.5) {
       let surface = textureSampleLevel(uHairSurface, uSampler, cuv, 0.0);
       let response = textureSampleLevel(uHairResponse, uSampler, cuv, 0.0);
@@ -279,7 +284,6 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     }
   }
   let isDetailRelief = frontRelief > 0.5 && !isHairLayer && isAcc < 0.5;
-  var nacre = 0.0;
   if (isAcc > 0.5 || isDetailRelief) {
     let dim = vec2f(textureDimensions(uTex, 0));
     let stp = vec2f(select(1.35, 2.20, isDetailRelief)) / max(dim, vec2f(4.0));
@@ -288,19 +292,6 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let cU = textureSampleLevel(uTex, uSampler, clamp(in.uv - vec2f(0.0, stp.y), vec2f(0.0), vec2f(1.0)), 0.0);
     let cD = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(0.0, stp.y), vec2f(0.0), vec2f(1.0)), 0.0);
     let aGrad = vec2f(cL.a - cR.a, cD.a - cU.a);
-    if (isAcc > 0.5) {
-      // Use neighboring texels of the original layer, before compositing against hair or skin.
-      let neighbors = c + cL + cR + cU + cD;
-      let color = neighbors.rgb / max(0.05, neighbors.a);
-      let warmth = (color.r - color.b) / max(0.08, color.r);
-      let outer = textureSampleLevel(uTex, uSampler, in.uv + vec2f(4.0 * stp.x, 0.0), 0.0)
-                + textureSampleLevel(uTex, uSampler, in.uv - vec2f(4.0 * stp.x, 0.0), 0.0)
-                + textureSampleLevel(uTex, uSampler, in.uv + vec2f(0.0, 4.0 * stp.y), 0.0)
-                + textureSampleLevel(uTex, uSampler, in.uv - vec2f(0.0, 4.0 * stp.y), 0.0);
-      let broadWarmth = (outer.r - outer.b) / max(0.08, outer.r);
-      let support = smoothstep(1.2, 3.0, outer.a);
-      nacre = (1.0 - smoothstep(0.22, 0.46, mix(warmth, broadWarmth, 0.65 * support))) * smoothstep(0.18, 0.42, color.r);
-    }
     let lR = dot(cR.rgb / max(cR.a, 0.05), vec3f(0.299, 0.587, 0.114));
     let lL = dot(cL.rgb / max(cL.a, 0.05), vec3f(0.299, 0.587, 0.114));
     let lU = dot(cU.rgb / max(cU.a, 0.05), vec3f(0.299, 0.587, 0.114));
@@ -406,6 +397,30 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       let tyUp = -tyImg;
       t2 = normalize(vec2f(txImg * cr - tyUp * sr, txImg * sr + tyUp * cr));
     }
+    if (lockVolume) {
+      let width = vec2f(tyImg,-txImg);
+      let crossUV = width / dim;
+      let size = max(6.0, u.look.w * 2048.0 * 0.032);
+      let near = crossUV * size;
+      let a0 = textureSampleLevel(uTex,uSampler,in.uv-near,max(lod,2.3));
+      let a1 = textureSampleLevel(uTex,uSampler,in.uv+near,max(lod,2.3));
+      let b0 = textureSampleLevel(uTex,uSampler,in.uv-near*2.5,max(lod,3.3));
+      let b1 = textureSampleLevel(uTex,uSampler,in.uv+near*2.5,max(lod,3.3));
+      let broad = dot(b0.rgb-b1.rgb,LUMA) + 0.24*(b0.a-b1.a);
+      let fine = dot(a0.rgb-a1.rgb,LUMA) + 0.21*(a0.a-a1.a);
+      let curve = clamp(fine*1.48 + broad*0.86,-0.76,0.76);
+      let cap = (u.rect.xy + in.uv*u.rect.zw - u.look.yz) * vec2f(u.faceCenter.w,-1.0) / max(u.look.w,0.01);
+      let skull = vec2f(cap.x*1.55, (cap.y-0.06)*1.44);
+      let crown = 1.0 - smoothstep(0.06,0.48,-cap.y);
+      let across = vec2f(-t2.y,t2.x);
+      let local = across*curve + skull*crown*select(0.49,0.85,rearLock);
+      let restWidth = vec2f(tyImg,txImg);
+      let rot = vec2f(dot(restWidth,across),restWidth.x*across.y-restWidth.y*across.x);
+      let warped = mat2x2f(rot,vec2f(-rot.y,rot.x))*n.xy;
+      let shape = mix(n.xy,warped,0.75)*0.80 + local;
+      n = normalize(vec3f(shape, max(0.56,n.z)));
+      flowCurv = clamp(flowCurv + 0.32*curve,0.0,1.0);
+    }
     let t3Raw = vec3f(t2.x, t2.y, 0.0);
     let t3Proj = t3Raw - n * dot(t3Raw, n);
     let t3L = length(t3Proj);
@@ -413,7 +428,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       t2 = (t3Proj / t3L).xy;
     }
   } else if (isAcc > 0.5) {
-    flowCurv = nacre;
+    flowCurv = u.material.w;
     let nxyL = length(n.xy);
     if (nxyL > 0.06) {
       t2 = vec2f(-n.y / nxyL, n.x / nxyL);
@@ -430,9 +445,67 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     roughOut = mix(roughOut,0.49,gauze);
     aoOut = mix(aoOut,1.0,gauze);
   }
+  if (u.info.x > 0.5 || isAcc > 0.5) {
+    roughOut = u.material.x;
+    sheenOut = u.material.z;
+    ms = u.material.y * u.info.y;
+  }
   let dVal = clamp(ds + yaw * (cuv.x - 0.5) * 0.14 - pitch * (cuv.y - 0.5) * 0.10, 0.0, 1.0);
   var out: GbufOut;
   let nEnc = n * 0.5 + vec3f(0.5);
+  out.textile = vec4f(0.0);
+  if (u.layer.w > 0.5 && isSkinOut < 0.02 && ms < 0.16 && a > 0.985) {
+    let knit = roughOut >= 0.82 && (u.layer.w == 2.0 || u.info.x > 0.5);
+    let silk = select(0.0, 1.0 - smoothstep(0.50,0.64,roughOut), u.layer.w == 3.0 || u.info.x > 0.5);
+    let pleat = u.layer.w == 1.0 && !knit && silk < 0.5;
+    let texel = 1.0 / dim;
+    let span = select(select(4.0, 6.0, pleat), 1.6, knit);
+    let level = max(lod, select(select(1.65, 2.25, pleat), 0.55, knit));
+    let dx = vec2f(span * texel.x, 0.0);
+    let dy = vec2f(0.0, span * texel.y);
+    let left = textureSampleLevel(uTex,uSampler,in.uv-dx,level);
+    let right = textureSampleLevel(uTex,uSampler,in.uv+dx,level);
+    let top = textureSampleLevel(uTex,uSampler,in.uv-dy,level);
+    let bottom = textureSampleLevel(uTex,uSampler,in.uv+dy,level);
+    let interior = smoothstep(0.86, 0.998, min(min(left.a,right.a),min(top.a,bottom.a)));
+    let grad = vec2f(dot(left.rgb-right.rgb,LUMA),dot(bottom.rgb-top.rgb,LUMA));
+    let yarn = grad / (0.24 + dot(c.rgb,LUMA) + 4.5 * length(grad));
+    let broad = textureSampleLevel(uTex,uSampler,in.uv,max(3.2,lod));
+    let valley = dot(broad.rgb*c.a - c.rgb*broad.a,LUMA);
+    // Follow folds in the painted layer, even if several pleats share a cell.
+    let stepX = vec2f(texel.x * select(12.0, 21.0, pleat), 0.0);
+    let stepY = vec2f(0.0, texel.y * 14.0);
+    let wide = max(lod,3.35);
+    let l = textureSampleLevel(uTex,uSampler,in.uv-stepX,wide);
+    let h = textureSampleLevel(uTex,uSampler,in.uv+stepX,wide);
+    let t = textureSampleLevel(uTex,uSampler,in.uv-stepY,wide);
+    let b = textureSampleLevel(uTex,uSampler,in.uv+stepY,wide);
+    let foldGradient = vec2f(dot(l.rgb*h.a-h.rgb*l.a,LUMA), dot(b.rgb*t.a-t.rgb*b.a,LUMA));
+    let ridge = foldGradient / (0.18 + dot(broad.rgb,LUMA) + 1.55*length(foldGradient));
+    let center = dot(broad.rgb,LUMA);
+    let groove = dot(l.rgb + h.rgb + t.rgb + b.rgb, LUMA) * broad.a - center * (l.a + h.a + t.a + b.a);
+    let cavity = clamp(select(3.0,1.2,pleat)*valley + 1.2*groove,-1.0,1.0);
+    let flex = in.flex * (1.0 + 0.60*cavity) + vec2f(n.y,-n.x)*in.flex.x;
+    var tilt = yarn*1.2 + ridge*0.88 + flex*1.15;
+    var kind = 0.0;
+    if (knit) {
+      kind = 1.0;
+      tilt = yarn*1.35 + ridge*0.78 + flex*1.14;
+    } else if (silk > 0.5) {
+      kind = 2.0;
+      tilt = yarn*0.75 + ridge*1.55 + flex*3.25;
+    } else if (pleat && (hasMat || u.info.x > 0.5)) {
+      kind = 3.0;
+      let turn = flex.x + 0.52*flex.y;
+      let roll = turn * (1.35 + 2.5*cavity + 4.0*ridge.x);
+      tilt = yarn*0.57 + vec2f(ridge.x*2.6 + roll, ridge.y*0.72 + flex.y*1.2);
+    }
+    let slope = tilt / sqrt(1.0 + dot(tilt,tilt));
+    let finish = (kind + 0.5 + cavity*0.46)*0.25;
+    let mattePanel = hasMat && u.info.x < 0.5 && (pleat || u.layer.w == 2.0);
+    let coverage = interior * select(1.0, smoothstep(0.80, 0.90, roughOut), mattePanel);
+    out.textile = vec4f(0.5 + 0.5*slope, finish, coverage);
+  }
   let tEnc = clamp(t2 * 0.5 + vec2f(0.5), vec2f(0.0), vec2f(1.0));
   let hairOut = select(0.0, 1.0, isHairLayer);
   out.norm = vec4f(nEnc * a, a);
@@ -444,22 +517,15 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let dye = media(in.uv, cuv, c.rgb / max(c.a,0.012), i32(u.look.x), isHairLayer, max(footprint.x, footprint.y), lod);
     out.mat = vec4f(clamp(dye,vec3f(0.0),vec3f(1.0))*a, a);
   }
-  out.aux = vec4f(tEnc.x * a, tEnc.y * a, hairOut * a, a);
-  // FX.b holds curvature on hair and nacre on accessories. On the torso
+  // Keep receiver order even when an IR layer cannot cast. Hair has no
+  // metalness and other materials do not need a strand tangent.
+  if (isHairLayer && u.info.z < 0.5) { out.depth.g = u.layer.x * a; }
+  let auxiliary = select(tEnc, vec2f(u.layer.x, 0.5), !isHairLayer && u.info.z < 0.5);
+  out.aux = vec4f(auxiliary * a, hairOut * a, a);
+  // FX.b holds curvature on hair and transmission on accessories. On the torso
   // the same slot marks continuity across the neck / painted chest split.
   let fxB = select(flowCurv, 1.0, u.layer.z > 0.5);
-  out.fx = vec4f(isAcc * a, u.layer.x * a, fxB * a, a);
-  // Keep relief and shadow casting independent of the jewelry response.
-  if (u.extra.x >= 2.0) {
-    out.depth.g = 0.0;
-    if (u.extra.x >= 3.0) {
-      out.fx.r = 0.0;
-      if (i32(u.look.x) < GOLD) {
-        let finish = select(vec2f(0.80, 0.12), vec2f(0.94, 0.04), u.extra.x == 4.0);
-        out.mat = vec4f(finish * a, out.mat.ba);
-      }
-    }
-  }
+  out.fx = vec4f(isAcc * a, u.layer.x * u.info.z * a, fxB * a, a);
   return out;
 }
 `;

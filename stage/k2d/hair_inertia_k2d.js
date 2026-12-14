@@ -492,7 +492,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
   }
 
   const CL_N = 24;
-  function makeStrandCurve(st) {
+  function makeStrandCurve(st, ir) {
     const back = st.g === 'back';
     const rx = st.root[0], ry = st.root[1];
     const tx = st.tip[0], ty = st.tip[1];
@@ -500,10 +500,14 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const len = Math.max(40 * S, Math.hypot(dx0, dy0));
     const ux = dx0 / len, uy = dy0 / len, wx = uy, wy = -ux;
     const grp = SWAY[st.g] ? st.g : 'bangs';
-    const s = st.shared ? SWAY[grp] : swayInst(grp, true, len, st.groupId || null);
+    const group = ir?.fixedGroup ? 'seam:' + ir.fixedGroup : st.groupId || null;
+    const s = st.shared ? SWAY[grp] : swayInst(grp, true, len, group);
     const u = clamp((tx - HX) / (1.15 * R0), -1, 1);
     const longW = s.longW ?? sstep(0.95, 2.35, len / Math.max(FACE_H, 100));
-    const t0 = back ? 0.07 : lerp(0.18, 0.10, longW);
+    const pinned = ir?.attach.occluded ? 0.08 : 0;
+    const t0 = Math.min(0.76, Math.max(ir?.root || 0, back ? 0.07 : lerp(0.18, 0.10, longW)) + pinned);
+    const compliance = (1 - (ir?.rigidity ?? 0.18))/0.82;
+    const delay = ((ir?.weight ?? 0.35)-0.35)*0.032;
     const ph = SWAY_INST.length * 1.3;
     const span = len * 1.35, stepLen = span / CL_N;
     const AMAX_BASE = st.g === 'bangs' ? 0.24 : st.g === 'side' ? lerp(0.32, 0.46, longW) : lerp(0.36, 0.48, longW);
@@ -551,18 +555,18 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const update = (frameT, idle) => {
       const f = tune.fluff;
       const sp = forcedSway !== null ? 1 + swaySpread * (s.vk || 0) : 1;
-      const lag = 0.016 * u * (1 + 0.35 * f);
+      const lag = delay + 0.016 * u * (1 + 0.35 * f);
       const wind = forcedSway !== null ? 0 : f * (idle ? 1 : 0.35) * 0.008 * Math.sin(frameT * 0.00125 + u * 2.2 + ph);
       const q0 = (s.phi - s.w * lag) * sp + wind;
       const q1 = (s.q1 - s.w1 * lag * 1.15) * sp + wind * 1.15;
       const q2 = (s.q2 - s.w2c * lag * 1.30) * sp + wind * 1.30;
       const q3 = (s.q3 - s.w3 * lag * 1.45) * sp + wind * 1.45;
       const bloom = s.by2 * u * 1.05;
-      const vStretch = clamp(s.by * 0.24, -0.042, 0.042);
+      const vStretch = clamp(s.by * 0.24 * compliance, -0.042, 0.042);
       let X = 0, Y = 0, a0 = 0;
       tab[0] = 0; tab[1] = 0; tab[2] = 0; tab[3] = 1; tab[4] = 0;
       for (let i = 1; i <= CL_N; i++) {
-        let a = HAIR_BEND * (bW0[i] * q0 + bW1[i] * q1 + bW2[i] * q2 + bW3[i] * q3 + bloom * ttSq[i]);
+        let a = HAIR_BEND * compliance * (bW0[i] * q0 + bW1[i] * q1 + bW2[i] * q2 + bW3[i] * q3 + bloom * ttSq[i]);
         const amax = aMaxArr[i];
         a = amax * Math.tanh(a / amax);
         if (sgIn && faceGuard[i] > 0.001 && a * sgIn < 0) {
@@ -608,7 +612,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const tmpD = [0, 0];
 
     if (k.field && Array.isArray(k.strands) && k.strands.length) {
-      const strands = k.strands.map((st) => makeStrandCurve(st));
+      const strands = k.strands.map((st) => makeStrandCurve(st, L.runtime));
       swayByLayer[L.name] = strands[Math.floor(strands.length / 2)].s;
       const rxs = strands.map((st) => st.rx).sort((a, b) => a - b);
       let avgSp = Math.max(80 * S, L.w / Math.max(1, strands.length));
@@ -1011,7 +1015,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       return part;
     }
 
-    const sc = makeStrandCurve(k);
+    const sc = makeStrandCurve(k, L.runtime);
     swayByLayer[L.name] = sc.s;
     let stamp = -1;
     clumpResetters.push(() => { stamp = -1; });
@@ -1048,7 +1052,8 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     if (s) swayByLayer[L.name] = s;
     const under = scalpOn && Sh === SHELL.clumpBack && model.hairRigid?.includes(L.name);
     const cxL = (L.x + L.w / 2 - HX) / R0;
-    const lagL = 0.035 * Math.sin(cxL * 2.3 + L.y * 0.004 / S) + 0.02 * cxL;
+    const lagL = ((L.runtime?.weight ?? 0.35)-0.35)*0.032 + 0.035 * Math.sin(cxL * 2.3 + L.y * 0.004 / S) + 0.02 * cxL;
+    amp *= (1 - (L.runtime?.rigidity ?? 0.18))/0.82;
     const ampL = 1 + 0.18 * Math.sin(cxL * 3.1 + 1.3);
     return {
       cell: Math.max(16, Math.round(40 * S)),

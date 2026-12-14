@@ -135,3 +135,19 @@ test "optional surface hints fail closed without losing arm calibration" {
   debug_assert(apply_rig(bad,st,rig_tiles(st),100.0,62,[]).unwrap_or(-1) == 1,"arm unaffected")
   debug_assert(!st.layers[2].get("surface").is_some(),"no partial hints")
 }
+
+test "layer hints bind to known ids and never supply attachment or order" {
+  let doc = json::parse("{\"layers\":[" +
+    "{\"id\":\"s\",\"domain\":\"fabric\",\"material\":\"silk\",\"mat\":[0.3,0,0.8,0],\"weight\":0.2,\"attach\":{},\"occluder\":false}," +
+    "{\"id\":\"s\",\"domain\":\"fabric\",\"material\":\"knit\"}," +
+    "{\"id\":\"w\",\"domain\":\"fabric\",\"material\":\"wax\"}," +
+    "{\"id\":\"k\",\"domain\":\"metal\",\"material\":\"silver\",\"rigidity\":1.1}," +
+    "{\"id\":\"z\",\"domain\":\"metal\",\"material\":\"gold\"}," +
+    "{\"id\":\"a\",\"domain\":\"fabric\",\"material\":\"knit\",\"mat\":[0.2]}]}").unwrap_or(json::Json::null())
+  let rows = layer_advice(doc,["s","w","k","a"])
+  debug_assert(rows.length() == 1,"reject duplicates, conflicts, invalid vectors and unknown ids")
+  let row = rows[0]
+  debug_assert(row.get_str("material").unwrap_or("") == "silk","preserve material")
+  debug_assert(row.get_array("mat").unwrap_or([]).length() == 4 && row.get_f64("weight").unwrap_or(0.0) == 0.2,"retain bounded values")
+  debug_assert(row.get("attach").is_none() && row.get("occluder").is_none(),"structural fields are not semantic hints")
+}
