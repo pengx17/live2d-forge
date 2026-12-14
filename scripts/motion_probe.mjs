@@ -154,9 +154,10 @@ function contactPoint(part, support, hint) {
 }
 
 function anchors(parts) {
-  const panels = parts.filter(p => p.L.rigidity === 'rigid' && p.L.path.startsWith('上半身'));
+  const panels = parts.filter(metrics.rigidPanel);
+  const collars = parts.filter(p => p.owner === 'neck' && p.L.rigidity === 'rigid' && !metrics.rigidPanel(p));
   const result = [];
-  for (const panel of panels) {
+  for (const panel of [...panels, ...collars]) {
     const at = metrics.matte(panel.L);
     for (const p of parts.filter(p => p === panel || (p.L.bustTarget && p.L.path === '上半身'))) {
       const l = p.L,
@@ -168,7 +169,7 @@ function anchors(parts) {
             at(x, y) > 127 &&
             [at(x + 6, y), at(x - 6, y), at(x, y + 6), at(x, y - 6)].some(v => v < 128)
           )
-            result.push({ p, x, y });
+            result.push({ p, x, y, collar: collars.includes(panel) });
         }
       }
     }
@@ -216,11 +217,15 @@ async function motion() {
       if (!metrics.hasPaint(p.L, metrics.matte(p.L))) throw Error('Empty layer: ' + p.L.name);
     }
     const { rigid, result: pins } = anchors(parts);
+    const contacts = metrics.motionContacts(parts, bodyT, k.model.heldGrip);
+    const panelCount = pins.filter(pin => !pin.collar).length;
     const skin = metrics.matte(neck.L);
     const m = {
       faceH: f,
       rigid,
-      anchors: pins.length,
+      anchors: panelCount,
+      contacts: contacts.rows,
+      collarSlip: 0,
       slip: 0,
       samples: 0,
       sweeps: 0,
@@ -301,10 +306,13 @@ async function motion() {
     }
     function panelSlip(frame) {
       let slip = 0;
-      for (const { p, x, y } of pins) {
+      contacts.measure(frame);
+      for (const { p, x, y, collar } of pins) {
         bodyT(x, y, torso);
         p.deform(x, y, out);
-        slip = Math.max(slip, Math.hypot(out[0] - torso[0], out[1] - torso[1]));
+        const delta = Math.hypot(out[0] - torso[0], out[1] - torso[1]);
+        if (collar) m.collarSlip = Math.max(m.collarSlip, delta);
+        else slip = Math.max(slip, delta);
       }
       if (slip > m.slip) {
         m.slip = slip;
@@ -388,7 +396,7 @@ async function motion() {
     });
     sweep(386);
     for (const [key, r] of Object.entries(spans)) m[key] = r.span;
-    if (rigid && pins.length) {
+    if (rigid && panelCount) {
       const count = Math.max(1, (m.slipFrame ?? 260) - 200);
       resetSweep();
       Object.assign(k.VIEW, { cx: HX, cy: k.model.bustCups?.chestCy || CHIN_Y + f, half: canvas.height / 2 });

@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalDelta,
+  motionContacts,
+  rigidPanel,
   lostLayers,
   hasPaint,
   contactGap,
@@ -16,7 +18,7 @@ import {
   squareNotch,
   napeCut,
 } from './motion_metrics.mjs';
-import { topwearMotion } from '../stage/k2d/engine.js';
+import { topwearMotion, resolveMotionPath } from '../stage/k2d/engine.js';
 
 function healthy() {
   return {
@@ -124,6 +126,50 @@ test('local alpha rejects a cut corner and a serrated jaw, preserving loop openi
     assert.equal(jawSteps(l, chin).length, 0);
     assert.ok(jawSteps(l, nick).length > 2);
   }
+});
+
+test('rigidity alone does not define a fitted front and every prop resolves to the grip path', () => {
+  const L = { name: 'trim', rigidity: 'rigid', path: '上半身' };
+  assert.equal(rigidPanel({ L }), false);
+  assert.equal(rigidPanel({ L: { ...L, bustTarget: true } }), true);
+  assert.equal(rigidPanel({ L: { ...L, name: 'topwear_base' } }), true);
+  assert.equal(rigidPanel({ L: { ...L, path: '上半身/リボン' } }), true);
+  assert.equal(resolveMotionPath(L, [2, 3]), L.path);
+  assert.equal(resolveMotionPath({ ...L, runtime: { attach: { frame: 'prop' } } }, [2, 3]), 'held');
+  assert.equal(resolveMotionPath({ ...L, name: 'held_object' }, [2, 3]), 'held');
+  assert.equal(resolveMotionPath({ ...L, name: 'held_object' }, null), L.path);
+});
+
+test('fixed parts track their own moving support and collar contacts remain measurable', () => {
+  const move = dx => (x, y, out) => { out[0] = x + dx; out[1] = y; };
+  const part = (name, owner, dx, extra = {}) => ({
+    L: { name, path: '上半身', x: 0, y: 0, w: 8, h: 8, ...extra }, owner, deform: move(dx),
+  });
+  const arm = part('forearm', 'arm_r', 11, { path: '上半身/腕' });
+  const trim = part('trim', 'arm_r', 11, { rigidity: 'rigid' });
+  const neck = part('pendant', 'neck', 7);
+  const shirt = part('shirt', 'body', 2, { bustTarget: true });
+  const back = part('held_back', 'prop', 0);
+  const front = part('held_object', 'prop', 0);
+  function sample(parts, grip = [2, 3]) {
+    const check = motionContacts(parts, move(0), grip, () => () => 255);
+    check.measure(32);
+    return check.rows;
+  }
+  const contacts = sample([trim, arm, neck, shirt, back, front]);
+  assert.equal(contacts.find(c => c.layer === 'trim').slip, 0);
+  assert.equal(contacts.find(c => c.layer === 'pendant').slip, 5);
+  assert.deepEqual(failures({ ...healthy(), contacts }), []);
+  const errors = (...parts) => failures({ ...healthy(), contacts: sample(parts) });
+  assert.ok(errors(trim).length);
+  const ir = { attach: { frame: 'arm_r', edges: [{ kind: 'fixed' }] } };
+  assert.ok(errors({ ...trim, owner: undefined, L: { ...trim.L, ir } }, arm).length);
+  assert.ok(errors(trim, { ...arm, deform: move(0) }).length);
+  assert.ok(errors({ ...trim, L: { ...trim.L, ir: { attach: { frame: 'arm_l' } } } }, arm).length);
+  front.deform = (x, y, out) => { out[0] = x + (y - 3); out[1] = y; };
+  assert.deepEqual(errors(front, back), ['attachment slip:held_object/held_back']);
+  assert.ok(failures({ ...healthy(), contacts: sample([back], null) }).length);
+  assert.ok(failures({ ...healthy(), contacts, slip: 0.51 }).includes('rigid panel slip'));
 });
 
 test('swapping a rigid seam for a spring trips the same drift gate without freezing the torso', () => {

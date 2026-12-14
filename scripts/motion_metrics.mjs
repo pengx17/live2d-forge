@@ -135,6 +135,74 @@ export function contactGap(black, white, w, h, radius, vertical = false) {
   return { samples, longest, peak, area };
 }
 
+export function rigidPanel({ L }) {
+  if (L.rigidity !== 'rigid') return false;
+  return L.path === '上半身/リボン' ||
+    (L.path === '上半身' && (!!L.bustTarget || /^(topwear_|outerwear_front|上衣|外套前襟)/.test(L.name)));
+}
+
+export function motionContacts(parts, bodyT, grip, alpha = matte) {
+  const jobs = [];
+  const rows = [];
+  const find = name => parts.find(p => p.L.name === name);
+  function pair(part, peer, fixed, points) {
+    const row = { owner: part.owner, layer: part.L.name, parent: peer?.L.name ?? 'body', fixed, samples: points.length, slip: 0 };
+    rows.push(row);
+    jobs.push({ row, a: part.deform, b: peer?.deform ?? bodyT, points });
+  }
+  for (const part of parts) {
+    const { L, owner } = part;
+    const frame = L.ir?.attach?.frame;
+    const prop = owner === 'prop' || frame === 'prop' || L.path === 'held';
+    const bound = frame === 'arm_l' || frame === 'arm_r';
+    const arm = L.path === '上半身' && (
+      ((owner === 'arm_l' || owner === 'arm_r') && L.rigidity === 'rigid') ||
+      (bound && L.ir.attach.edges?.some(e => e.kind === 'fixed'))
+    );
+    if (!prop && !arm && owner !== 'neck') continue;
+    const ink = alpha(L);
+    const overlap = peer => {
+      const at = alpha(peer.L);
+      const pts = [];
+      for (let y = L.y; y < L.y + L.h; y += 2)
+        for (let x = L.x; x < L.x + L.w; x += 2)
+          if (ink(x, y) >= 128 && at(x, y) >= 128) pts.push([x, y]);
+      return pts;
+    };
+    if (prop) {
+      pair(part, null, true, grip && owner === 'prop' ? [grip] : []);
+      const back = find('held_back');
+      if (back && part !== back) {
+        const pts = overlap(back);
+        pair(part, back, true, pts.length ? pts : [[L.x, L.y], [L.x + L.w, L.y + L.h]]);
+      }
+    } else if (arm) {
+      const peers = parts.filter(p => p !== part && p.owner === owner && (p.L.path === '上半身/腕' || p.L.name.startsWith('sleeve_outer')));
+      const targets = bound && L.ir.attach.parent ? peers.filter(p => p.L.name === L.ir.attach.parent) : peers;
+      const options = targets.map(p => [p, overlap(p)]).sort((a, b) => b[1].length - a[1].length);
+      const [peer, pts] = options[0] ?? [null, []];
+      pair(part, peer, true, bound && frame !== owner ? [] : pts);
+    } else {
+      for (const peer of parts.filter(p => p.L.name === '首' || p.L.bustTarget)) {
+        const pts = overlap(peer);
+        if (pts.length) pair(part, peer, false, pts);
+      }
+    }
+  }
+  const u = [0, 0], v = [0, 0];
+  function measure(frame) {
+    for (const { row, a, b, points } of jobs) {
+      for (const [x, y] of points) {
+        a(x, y, u);
+        b(x, y, v);
+        const e = Math.hypot(u[0] - v[0], u[1] - v[1]);
+        if (e > row.slip || !Number.isFinite(e)) Object.assign(row, { slip: e, frame, x, y });
+      }
+    }
+  }
+  return { rows, measure };
+}
+
 export function failures(m) {
   const errors = [];
   for (const key of ['yaw', 'roll', 'brow', 'blink', 'swing', 'pointer', 'face', 'hair']) {
@@ -154,6 +222,10 @@ export function failures(m) {
   if (m.exposedSpur) errors.push('exposed panel spur');
   if (m.jaw.length >= 3) errors.push('jaw discontinuities');
   if (m.rigid && (!(m.anchors > 0) || !(m.slip <= 0.5))) errors.push('rigid panel slip');
+  for (const c of m.contacts ?? []) {
+    if (c.fixed && (!(c.samples > 0) || !Number.isFinite(c.slip) || c.slip > 0.5))
+      errors.push('attachment slip:' + c.layer + '/' + c.parent);
+  }
   for (const band of m.bands) {
     if (!(band.samples > 0) || (band.name !== 'nape' && !(band.contacts > 0))) errors.push('no samples:' + band.name);
     // A cuff that is open at rest is not a newly torn seam.

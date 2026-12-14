@@ -804,6 +804,38 @@ test "prefer the matching assembly sidecar and never fall through stale or malfo
   let _ = host::remove_tree(world,root)
 }
 
+test "arm trim uses painted support and a fitted viewer side with consistent seam metadata" {
+  let trim = codec::Image::new(16,16)
+  let sleeve = codec::Image::new(16,16)
+  for y in 3..10 {
+    for x in 1..7 {
+      trim.set_rgba(x,y,70,20,40,255)
+      if x == 2 { sleeve.set_rgba(x,y,70,20,40,255) }
+    }
+  }
+  let layers : Map[String,codec::Image] = Map::new()
+  layers.set("sleeve_outer_viewer_right",sleeve)
+  debug_assert(arm_trim_parent(trim,layers,0).is_none(),"weak contact")
+  layers.set("forearm_hand_viewer_right",trim)
+  let (parent,side) = match arm_trim_parent(trim,layers,0) { Some(v) => v; None => panic("missing trim") }
+  debug_assert(side == 1 && parent == "forearm_hand_viewer_right","wrong support")
+  layers.set("arm_upper_viewer_left",trim)
+  debug_assert(arm_trim_parent(trim,layers,0).is_none(),"ambiguous crossing")
+  let (left,sign) = match arm_trim_parent(trim,layers,-1) { Some(v) => v; None => panic("fitted side") }
+  debug_assert(sign == -1 && left == "arm_upper_viewer_left","lost fitted side")
+  let raw = ir_sample()
+  let original = match runtime_header(raw) { Some(h) => h; None => panic("input") }
+  let packed = arm_trim_ir(original,side,parent)
+  let from_ir = match runtime_header(arm_trim_ir(raw,side,parent)) { Some(h) => h; None => panic("output") }
+  debug_assert(json::stringify(from_ir).unwrap_or("") == json::stringify(packed).unwrap_or(""),"sidecar and bundle differ")
+  let a = packed.get("attach").unwrap_or(json::Json::null())
+  debug_assert(a.get_str("frame") == Some("arm_r") && a.get_str("parent") == Some(parent),"stale attachment")
+  let edge = a.get_array("edges").unwrap_or([])[0]
+  debug_assert(edge.get_str("neighbor") == Some(parent) && edge.get_str("kind") == Some("fixed"),"stale edge")
+  debug_assert(packed.get_i64("seamGroup") == Some(6L) && packed.get_str("domain") == Some("dielectric"),"seam or material")
+  debug_assert(arm_trim_ir(original,-1,left).get_i64("seamGroup") == Some(5L),"viewer left")
+}
+
 test "IR leg and crossing roles survive unrelated names and reject unsupported roles" {
   let row = fn(id : String,role : String) -> json::Json {
     let r = ir_sample().set_field("id",json::Json::str(id)).unwrap_or(json::Json::null())
