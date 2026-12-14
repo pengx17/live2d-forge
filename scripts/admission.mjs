@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function requireProof(ok, message) {
@@ -15,6 +16,30 @@ function read(file, sha256) {
 
 function reviewed(report) {
   return report?.strict_pass === true && report.vlm_skipped === false && report.inspected?.length > 0;
+}
+
+function checkLayerIR(psd, receipt, sources) {
+  // The directory copy may belong to another PSD.
+  const { dir, name } = path.parse(psd);
+  const ir = JSON.parse(read(path.join(dir, name + '.layer_ir.json'), receipt.layer_ir_sha256));
+  const chain = receipt.receipts;
+  // Verification extends the PSD receipt after the IR bytes have been sealed.
+  requireProof(ir?.schema_version === 1 && chain && isDeepStrictEqual(ir.receipts, { ...chain, verify_sha256: null }),
+    'layer IR receipts mismatch');
+  if (chain.verify_sha256 !== null) {
+    requireProof(typeof chain.verify_sha256 === 'string' && /^[0-9a-f]{64}$/.test(chain.verify_sha256),
+      'invalid verify_sha256');
+    read(psd + '.verify.json', chain.verify_sha256);
+  }
+  const expected = {
+    orig_sha256: sources.get('stage0/orig_2k.png'),
+    stage0_ir_sha256: sources.get('stage0/layer_ir.json'),
+    split_sha256: sources.get('audit/split_inputs.json'),
+    post_split_sha256: sources.get('post_split/manifest.json'),
+    assembly_psd_sha256: receipt.psd,
+  };
+  for (const [key, digest] of Object.entries(expected))
+    requireProof(digest && chain[key] === digest, 'layer IR receipts mismatch at ' + key);
 }
 
 export function admitAssembly(model, psd, work, project, id) {
@@ -34,6 +59,7 @@ export function admitAssembly(model, psd, work, project, id) {
     if (input.file === 'plan.json') plan = JSON.parse(bytes);
     sources.set(input.file, input.sha256);
   }
+  checkLayerIR(psd, receipt, sources);
   const overrides = new Map(receipt.overrides.map(o => [o.instance, o.sha256]));
   const pending = new Set(receipt.required);
   requireProof(pending.has('head_base') && sources.has('plan.json') && sources.has('stage0/orig_2k.png'), 'missing split plan');
@@ -41,6 +67,9 @@ export function admitAssembly(model, psd, work, project, id) {
     const r = JSON.parse(load(entry));
     requireProof(r.status === 'PASS' && r.strict_pass === true && r.vlm_skipped === false && reviewed(r.visual),
       'split review incomplete (' + r.status + ')');
+    requireProof(receipt.receipts.admission_sha256 === entry.sha256 && receipt.receipts.admission_status === r.status &&
+      receipt.receipts.finish_nape_sha256 === r.finish_nape_sha256,
+      'layer IR receipts mismatch at admission');
     requireProof(r.plan === sources.get('plan.json') && r.reference === receipt.reference, 'split reference mismatch');
     for (const task of r.tasks) {
       requireProof(pending.delete(task), 'unexpected split review ' + task);
@@ -64,7 +93,10 @@ export function admitAssembly(model, psd, work, project, id) {
       requireProof(sha256 && actual === sha256, 'mismatched split ' + instance);
       if (override) {
         const dirs = [work, path.dirname(work), path.join(project, 'work', id)];
-        const file = dirs.map(d => path.join(d, 'overrides', instance + '.png')).filter(f => fs.existsSync(f)).at(-1);
+        // The blink guide is a reference edit read only from the work parent.
+        const file = instance === 'closed_eyes_guide'
+          ? path.resolve(work, '..', 'overrides', 'closed_eyes.png')
+          : dirs.map(d => path.join(d, 'overrides', instance + '.png')).filter(f => fs.existsSync(f)).at(-1);
         requireProof(file, 'missing override ' + instance);
         read(file, sha256);
         overrides.delete(instance);
@@ -73,6 +105,8 @@ export function admitAssembly(model, psd, work, project, id) {
   }
   requireProof(!pending.size && !overrides.size, 'unreviewed task or override');
   if (receipt.required.includes('back_hair')) {
+    const rear = sources.get('post_split/back_hair_core.png');
+    requireProof(rear && receipt.receipts.finish_nape_sha256 === rear, 'layer IR receipts mismatch at hair finish');
     const files = new Set(receipt.finish.map(f => path.basename(f.file)));
     requireProof(files.size === 4 && files.has('plate.png') && files.has('portrait.png') && files.has('prompt.txt') &&
       (files.has('paint.png') || files.has('square.png')) && new Set(receipt.finish.map(f => path.dirname(f.file))).size === 1,
