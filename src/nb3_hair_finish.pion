@@ -1,3 +1,4 @@
+import "json"
 import "codec"
 import "cv"
 import "k2d"
@@ -60,6 +61,7 @@ fn hair_finish(
   cli_mode : String,
   neck : Option[codec::Image],
   face_skin : Option[codec::Image],
+  receipt : Array[json::Json],
 ) -> Result[Unit, String] {
   let mode = match resolve_hair_finish_mode(cli_mode, env_get(world, "NB3_HAIR_FINISH")) {
     Ok(v) => v
@@ -74,12 +76,12 @@ fn hair_finish(
   }
   if mode == "off" { return Ok(()) }
   // A plate registered to the old cutout cannot certify the new coverage.
-  finish_plate(world, root, rear, guide, orig, masks, mode)
+  finish_plate(world, root, rear, guide, orig, masks, mode, receipt)
 }
 
 fn finish_plate(
   world : World, root : String, rear : codec::Image, guide : codec::Image,
-  orig : codec::Image, masks : Map[String, cv::Mask], mode : String,
+  orig : codec::Image, masks : Map[String, cv::Mask], mode : String, receipt : Array[json::Json],
 ) -> Result[Unit, String] {
   let (l, t, r, b) = match guide.bbox_alpha(15) { Some(box) => box; None => return Ok(()) }
   let span = (r - l).max(b - t)
@@ -140,6 +142,9 @@ fn finish_plate(
   match finish_nape(fused, guide, target, buried.or_mask(front), x0, y0) {
     Err(e) => return Err(e)
     Ok(_) => ()
+  }
+  for file in ["plate.png", "portrait.png", "prompt.txt", if native { "paint.png" } else { "square.png" }] {
+    receipt.push(source_record(world,root,"hair_finish/v1-" + key + "/" + file))
   }
   for i in 0..rear.data.length() { rear.data[i] = fused.data[i] }
   Ok(())

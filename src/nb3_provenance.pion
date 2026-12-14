@@ -1,0 +1,50 @@
+import "host"
+import "json"
+
+fn file_digest(world : World, file : String) -> json::Json {
+  match fs_read_bytes(world, file) {
+    Ok(data) => json::Json::str(canvas_digest(data))
+    Err(_) => json::Json::null()
+  }
+}
+
+fn source_record(world : World, root : String, file : String) -> json::Json {
+  json::Json::obj([("file", json::Json::str(file)), ("sha256", file_digest(world, root + "/" + file))])
+}
+
+// Record only the review route actually taken. A cached full audit cannot
+// certify a later wave run (or vice versa), even when both produced the same PSD.
+fn assembly_receipt(
+  world : World, root : String, plan : json::Json, waves : Bool, reference : String,
+  finish : Array[json::Json], overrides : Array[json::Json], psd : Bytes, passed : Bool,
+) -> json::Json {
+  let required : Array[json::Json] = []
+  let audits : Array[String] = []
+  let sources : Array[json::Json] = []
+  for f in ["plan.json", "stage0/orig_2k.png", "stage0/part_seg.png", "stage0/depth.png"] {
+    sources.push(source_record(world,root,f))
+  }
+  for task in plan.get_array("tasks").unwrap_or([]) {
+    let id = task.get_str("id").unwrap_or("")
+    for i in 0..task.get_array("layer_specs").unwrap_or([]).length() {
+      let file = split_source(root, task, i)
+      if fs_exists(world,file) {
+        sources.push(source_record(world,root,"split_layers/" + host::stem(file) + ".png"))
+      }
+    }
+    if !split_task(id) { continue }
+    required.push(json::Json::str(id))
+    let wave = task.get_i64("wave").unwrap_or(if task.get_str("depends_on").unwrap_or("") == "" { 1L } else { 2L }).to_int().max(1).min(3)
+    let dir = if waves { "split_wave_" + wave.to_string() } else { "split" }
+    if !split_has(audits, dir) { audits.push(dir) }
+  }
+  let reports : Array[json::Json] = []
+  for dir in audits { reports.push(source_record(world,root,"audit/" + dir + "/report.json")) }
+  let covered = match split_plan_coverage(plan) { Ok(_) => true; Err(_) => false }
+  json::Json::obj([
+    ("version", json::Json::int(1L)), ("psd", json::Json::str(canvas_digest(psd))),
+    ("reference", json::Json::str(reference)), ("passed", json::Json::bool(passed && covered)),
+    ("required", json::Json::arr(required)), ("reports", json::Json::arr(reports)),
+    ("inputs", json::Json::arr(sources)), ("overrides", json::Json::arr(overrides)), ("finish", json::Json::arr(finish)),
+  ])
+}

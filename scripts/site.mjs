@@ -2,6 +2,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { parseK2DBundle } from "../stage/k2d/engine.js";
+import { admitAssembly, admitMotion } from "./admission.mjs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -35,7 +37,7 @@ Usage:
   node scripts/site.mjs deploy [--project <name>] [--branch <name>] [--dry-run] [--root <dir>]
   node scripts/site.mjs status [--chars <id...>] [--root <dir>]
   node scripts/site.mjs qa [--chars <id...>] [--root <dir>]
-  node scripts/site.mjs release-gate --char <id> [--orig <png>] [--out-dir <dir>] [--vlm codex|gemini|auto|off] [--root <dir>]`);
+  node scripts/site.mjs release-gate --char <id> [--work-dir <nb3-cache>] [--orig <png>] [--out-dir <dir>] [--vlm codex|gemini|auto|off] [--root <dir>]`);
 }
 
 function sha256File(p) {
@@ -280,12 +282,34 @@ async function cmdReleaseGate(root, chars, opts) {
   fs.mkdirSync(outDir, { recursive: true });
   const failedStages = [];
 
-  if (cmdSync(root, false) !== 0) failedStages.push("site-sync");
+  const entries = JSON.parse(fs.readFileSync(path.join(root, "stage/manifest.json")));
+  const proofs = new Map();
+  for (const cid of targets) {
+    const entry = entries.find(e => e.id === cid);
+    const rel = stripRel(entry.k2d);
+    const bundle = path.join(root, "stage", rel);
+    const { model } = parseK2DBundle(fs.readFileSync(bundle));
+    if (model.pipeline !== "nb3") continue;
+    const work = opts.workDir || path.join(root, "work", cid, "nb3_work");
+    const orig = opts.orig || path.join(work, "stage0/orig_2k.png");
+    try {
+      const reference = admitAssembly(model, path.join(root, "psd", cid + ".psd"), work, root, cid);
+      if (sha256File(orig) !== reference) throw Error("expected the reviewed stage0 original");
+      if (vlmProv === "off") throw Error("motion review required. Use verify --vlm off for diagnostics");
+    } catch (err) {
+      console.error(`[release-gate] BLOCKED ${cid}: ${err.message}`);
+      return 1;
+    }
+    const guide = entry.expressionGuide && path.join(root, "stage", stripRel(entry.expressionGuide.split("?")[0]));
+    proofs.set(cid, { bundle, rel, orig, guide, sha: sha256File(bundle) });
+  }
+  if (cmdSync(root, false) !== 0) return 1;
 
   for (const cid of targets) {
     const psdPath = path.join(root, "psd", `${cid}.psd`);
     const vArgs = ["verify", psdPath, "--vlm", "off"];
-    if (opts.orig) vArgs.push("--orig", opts.orig);
+    const orig = proofs.get(cid)?.orig || opts.orig;
+    if (orig) vArgs.push("--orig", orig);
     const rcV = await runChildAsync(cliBin, vArgs);
     if (rcV !== 0) failedStages.push(`verify-static:${cid}`);
   }
@@ -304,9 +328,7 @@ async function cmdReleaseGate(root, chars, opts) {
 
       for (const cid of k2dChars) {
         const sArgs = [path.join(root, "scripts", "capture_qa.mjs"), "release-sheet", "--url", `http://127.0.0.1:${port}/stage`, "--out-dir", outDir, "--chars", cid];
-        const autoOrig = opts.orig && fs.existsSync(opts.orig)
-          ? opts.orig
-          : [
+        const autoOrig = proofs.get(cid)?.orig || opts.orig || [
               path.join(root, "work", cid, "nb3_work", "stage0", "orig_2k.png"),
               path.join(root, "work", cid, "orig.png"),
             ].find((p) => fs.existsSync(p));
@@ -325,7 +347,25 @@ async function cmdReleaseGate(root, chars, opts) {
     srv.close();
   }
 
-  if (vlmProv !== "off") {
+  // Fresh directories prevent a previous successful crop set from being reused.
+  for (const [cid, { bundle, sha, rel, guide }] of proofs) {
+    if (failedStages.length) break;
+    const dir = fs.mkdtempSync(path.join(outDir, "motion-"));
+    const report = path.join(dir, sha, "report.json");
+    const verdict = path.join(dir, "review.json");
+    try {
+      if (sha256File(path.join(distRoot, "stage", rel)) !== sha) throw Error("stage drift");
+      const probe = [path.join(root, "scripts/motion_audit.mjs"), "--out", dir, bundle];
+      if (guide) probe.push("--guide", guide);
+      if (await runChildAsync(process.execPath, probe)) throw Error("motion probe failed");
+      const review = ["verify", "--motion-report", report, "--vlm", vlmProv, "--out-json", verdict];
+      if (await runChildAsync(cliBin, review)) throw Error("motion review failed");
+      admitMotion(sha, JSON.parse(fs.readFileSync(report)), JSON.parse(fs.readFileSync(verdict)));
+    } catch (err) {
+      failedStages.push(`motion:${cid} (${err.message})`);
+    }
+  }
+  if (!failedStages.length && vlmProv !== "off") {
     for (const cid of targets) {
       const s1 = path.join(outDir, `${cid}_orig_vs_rest.png`);
       const s2 = path.join(outDir, `${cid}_dynamic_stress.png`);
@@ -347,6 +387,9 @@ async function cmdReleaseGate(root, chars, opts) {
     }
   }
 
+  for (const [cid, { bundle, sha }] of proofs) {
+    if (sha256File(bundle) !== sha) failedStages.push("bundle-changed:" + cid);
+  }
   if (failedStages.length) {
     console.error(`[release-gate] BLOCKED — failed stage(s): ${failedStages.join(", ")}`);
     console.error(`[release-gate] Audit sheets & logs saved in: ${outDir}`);
@@ -391,6 +434,7 @@ async function main() {
   let dryRun = false;
   let orig = "";
   let outDir = "";
+  let workDir = "";
   let vlm = "codex";
   const chars = [];
 
@@ -403,6 +447,7 @@ async function main() {
     else if (a === "--branch" && args[i + 1]) branch = args[++i];
     else if (a === "--dry-run") dryRun = true;
     else if (a === "--orig" && args[i + 1]) orig = args[++i];
+    else if (a === "--work-dir" && args[i + 1]) workDir = args[++i];
     else if (a === "--out-dir" && args[i + 1]) outDir = args[++i];
     else if (a === "--vlm" && args[i + 1]) vlm = args[++i];
     else if (a === "--char" && args[i + 1]) chars.push(args[++i]);
@@ -419,7 +464,7 @@ async function main() {
   if (cmd === "status") process.exit(cmdStatus(root, chars));
   if (cmd === "deploy") process.exit(await cmdDeploy(root, project, branch, dryRun));
   if (cmd === "qa") process.exit(await cmdQa(root, chars));
-  if (cmd === "release-gate") process.exit(await cmdReleaseGate(root, chars, { orig, outDir, vlm }));
+  if (cmd === "release-gate") process.exit(await cmdReleaseGate(root, chars, { orig, outDir, workDir, vlm }));
   if (cmd === "serve") {
     const targetDir = path.resolve(root, dir);
     const srv = await startStaticServer(targetDir, port);
