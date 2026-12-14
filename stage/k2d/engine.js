@@ -234,6 +234,7 @@ export function beltSupportsTrim(trim, belt, arms) {
 }
 
 export function isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) {
+  if (L.runtime?.authored) return L.runtime.attach.frame === 'neck';
   const { path, name: n } = L;
   return path === '上半身'
     && (/accessory|jewel|gem|pendant|necklace|choker|locket|brooch|collar/i.test(n) || /アクセ|首飾|宝石/.test(n))
