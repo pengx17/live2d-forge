@@ -595,12 +595,13 @@ fn nb3_apply_safe_semantic_gate(
   let neck_seg0 = seg_masks.get("neck_chest").unwrap_or(empty_m)
   let flat_layers : Array[Nb3LayerItem] = []
   let flat_sems : Array[String] = []
-  let mut ui = 0
-  while ui < sorted_units.length() {
-    let u = sorted_units[ui]
+  let raw : Array[codec::Image] = []
+  let pending : Array[(Int,cv::Mask,Array[String])] = []
+  for u in sorted_units {
     let present = topo.visible.get(u.sem).unwrap_or(seg_masks.get(u.sem).unwrap_or(empty_m))
     let removed = topo.peeled.get(u.sem).unwrap_or(empty_m)
     let missing = topo.visible.contains(u.sem) && present.count() == 0
+    let check_paint = !missing && removed.count() > 0
     let own = if u.sem == "topwear" || u.sem == "accessories" {
       let adjacent = if u.sem == "topwear" { neck_seg0 } else { seg_masks.get("headwear").unwrap_or(empty_m) }
       let matched = cv::Mask::new(NB3_W, NB3_H)
@@ -627,11 +628,9 @@ fn nb3_apply_safe_semantic_gate(
     let am_m = topo.amodal_masks.get(u.sem).unwrap_or(empty_m)
     let hair = ir_domain(u.sem) == "hair"
     let fronts : Array[String] = []
-    match reachable.get(u.id) {
-      Some(rset) => { for entry in nb3_palette() {
-        if entry.name != u.sem && rset.contains(entry.name) { fronts.push(entry.name) }
-      } }
-      None => ()
+    let rset = reachable.get(u.id).unwrap_or(Map::new())
+    for entry in nb3_palette() {
+      if entry.name != u.sem && rset.contains(entry.name) { fronts.push(entry.name) }
     }
     let occ_m = nb3_cover(seg_masks,fronts,empty_m)
     let own_wide = cv::dilate_ellipse(own, 21, 21)
@@ -645,12 +644,9 @@ fn nb3_apply_safe_semantic_gate(
       Some((_, fy0, _, fy1)) => fy0 + ((fy1 - fy0).to_double() * 0.42).round().to_int()
       None => NB3_H / 4
     }
-    let bh_excl = if u.sem == "front_hair" {
-      let bh_m = bh_seg0
-      if bh_m.count() > 200 { Some((bh_m, cv::edt_to_nonzero(bh_m), cv::edt_to_nonzero(own))) } else { None }
-    } else {
-      None
-    }
+    let bh_excl = if u.sem == "front_hair" && bh_seg0.count() > 200 {
+      Some((bh_seg0, cv::edt_to_nonzero(bh_seg0), cv::edt_to_nonzero(own)))
+    } else { None }
     let bh_sil_fill = if u.sem == "back_hair" {
       cv::erode_ellipse(cv::binary_fill_holes(cv::dilate_ellipse(orig_sil, 9, 9)), 9, 9).or_mask(orig_sil)
     } else {
@@ -658,14 +654,9 @@ fn nb3_apply_safe_semantic_gate(
     }
     let build_gate_soft = fn(is_bh_clump : Bool) -> (cv::Mask, FixedArray[Float]) {
       let allowed = cv::Mask::new(NB3_W, NB3_H)
+      let silhouette = if is_bh_clump { orig_sil } else { bh_sil_fill }
       for p in 0..npix {
-        let in_sil = if u.sem == "back_hair" && !is_bh_clump {
-          bh_sil_fill.data[p] != b'\x00'
-        } else {
-          orig_sil.data[p] != b'\x00'
-        }
-        if in_sil {
-          if removed.data[p].to_int() > 0 || missing { continue }
+        if !missing && silhouette.data[p].to_int() > 0 {
           let is_own = own.data[p] != b'\x00'
           let is_hw = hw_m.data[p] != b'\x00'
           let is_acc = acc_m.data[p] != b'\x00'
@@ -698,12 +689,11 @@ fn nb3_apply_safe_semantic_gate(
     }
     let (allowed_main, gate_soft_main) = build_gate_soft(false)
     let mut gate_clump_opt : Option[(cv::Mask, FixedArray[Float])] = None
-    let mut li = 0
-    while li < u.layers.length() {
-      let item = u.layers[li]
+    for item in u.layers {
+      raw.push(item.img)
+      flat_sems.push(u.sem)
       if !item.visible {
         flat_layers.push(item)
-        flat_sems.push(u.sem)
       } else {
         let is_bh_clump = u.sem == "back_hair" && item.name != "back_hair_core"
         let (allowed_use, gate_soft) = if is_bh_clump {
@@ -718,6 +708,7 @@ fn nb3_apply_safe_semantic_gate(
         } else {
           (allowed_main, gate_soft_main)
         }
+        if check_paint { pending.push((flat_layers.length(),removed,fronts)) }
         let clipped = item.img.clone()
         let mut keep = empty_m
         let mut attached = false
@@ -733,29 +724,14 @@ fn nb3_apply_safe_semantic_gate(
         for p in 0..npix {
           let sp = p * 4
           let a0 = clipped.data[sp + 3].to_int()
-          if a0 > 20 { b_px = b_px + 1 }
-          if !missing && removed.data[p].to_int() == 0 && attached && protected.data[p] != b'\x00' && orig_sil.data[p] != b'\x00' {
-            if a0 > 20 { a_px = a_px + 1 }
-            continue
-          }
-          if a0 > 0 {
-            let g0 = gate_soft[p].to_double()
-            let g = if allowed_use.data[p] != b'\x00' && (own.data[p] != b'\x00' || (!is_bh_clump && am_m.data[p] != b'\x00')) {
-              1.0
-            } else {
-              nb3_clamp_d(g0, 0.0, 1.0)
-            }
-            let a1 = (a0.to_double() * g).to_int()
-            if a1 <= 0 {
-              clipped.data[sp] = b'\x00'
-              clipped.data[sp + 1] = b'\x00'
-              clipped.data[sp + 2] = b'\x00'
-              clipped.data[sp + 3] = b'\x00'
-            } else {
-              clipped.data[sp + 3] = codec::clamp_u8(a1)
-              if a1 > 20 { a_px = a_px + 1 }
-            }
-          }
+          if a0 == 0 { continue }
+          if a0 > 20 { b_px = b_px+1 }
+          let locked = !missing && attached && protected.data[p].to_int() > 0 && orig_sil.data[p].to_int() > 0
+          let retain = allowed_use.data[p].to_int() > 0 && (own.data[p].to_int() > 0 || (!is_bh_clump && am_m.data[p].to_int() > 0))
+          let a1 = if locked || retain { a0 } else { (a0.to_double()*nb3_clamp_d(gate_soft[p].to_double(),0.0,1.0)).to_int() }
+          if a1 == 0 { for k in sp..(sp+4) { clipped.data[k] = b'\x00' } }
+          else { clipped.data[sp+3] = codec::clamp_u8(a1) }
+          if a1 > 20 { a_px = a_px+1 }
         }
         if (u.sem == "front_hair" || is_bh_clump) && a_px > 400 {
           if is_bh_clump {
@@ -774,23 +750,11 @@ fn nb3_apply_safe_semantic_gate(
           let cc_h = cv::connected_components(cv::Mask::from_alpha_gt(clipped, 20))
           if cc_h.comps.length() > 1 {
             let mut max_a = 0
-            let mut ci = 0
-            while ci < cc_h.comps.length() {
-              if cc_h.comps[ci].area > max_a { max_a = cc_h.comps[ci].area }
-              ci = ci + 1
-            }
-            let keep_c : Map[Int, Bool] = Map::new()
-            ci = 0
-            while ci < cc_h.comps.length() {
-              let c = cc_h.comps[ci]
-              if c.area >= 450 || c.area == max_a { keep_c.set(c.label, true) }
-              ci = ci + 1
-            }
+            for c in cc_h.comps { max_a = max_a.max(c.area) }
             for q in 0..npix {
               let lbl = cc_h.labels[q]
-              if lbl > 0 && !keep_c.contains(lbl) {
-                let sp = q * 4
-                clipped.data[sp] = b'\x00'; clipped.data[sp + 1] = b'\x00'; clipped.data[sp + 2] = b'\x00'; clipped.data[sp + 3] = b'\x00'
+              if lbl > 0 && cc_h.comps[lbl-1].area < max_a.min(450) {
+                for k in (4*q)..(4*q+4) { clipped.data[k] = b'\x00' }
               }
             }
             if item.name.starts_with("side_hair_") {
@@ -802,15 +766,36 @@ fn nb3_apply_safe_semantic_gate(
             }
           }
         }
-        if b_px - a_px > 1500 {
+        if missing { raw[flat_layers.length()] = clipped }
+        if !check_paint && b_px - a_px > 1500 {
           io_println(world, "  [safe-gate] " + item.name + " (" + u.sem + "): trimmed " + (b_px - a_px).to_string() + " leak px")
         }
         flat_layers.push(Nb3LayerItem::{ name: item.name, img: clipped, visible: true, allow_anchor: item.allow_anchor })
-        flat_sems.push(u.sem)
       }
-      li = li + 1
     }
-    ui = ui + 1
+  }
+  // Resolve heuristic peels front to back, after clipping and component filtering.
+  for z in 0..pending.length() {
+    let (i,islands,fronts) = pending[pending.length()-1-z]
+    let above : Array[Int] = []
+    for j in (i+1)..flat_layers.length() {
+      if flat_layers[j].visible && split_has(fronts,flat_sems[j]) { above.push(j) }
+    }
+    for p in 0..npix {
+      if islands.data[p].to_int() == 0 || orig_sil.data[p].to_int() == 0 { continue }
+      let sp = 4*p
+      let mut covered = false
+      for t in 0..above.length() {
+        let j = above[above.length()-1-t]
+        let paint = flat_layers[j].img
+        // A mislabeled surface can clip its true owner too. Restore only source-matched paint.
+        if agrees_with_source(raw[j],orig,p) {
+          for k in sp..(sp+4) { paint.data[k] = raw[j].data[k] }
+        }
+        if paint.data[sp+3].to_int() > 20 { covered = true; break }
+      }
+      for k in sp..(sp+4) { flat_layers[i].img.data[k] = if covered { b'\x00' } else { raw[i].data[k] } }
+    }
   }
   (flat_layers, flat_sems)
 }

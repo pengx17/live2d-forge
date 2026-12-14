@@ -1408,3 +1408,65 @@ test "rounded contact stays inside the visible extent and cannot bridge distant 
   debug_assert(!fill.get(376,420),"past the visible tip")
   debug_assert(!nb3_supported(m,cover,"seam",6).get(104,104),"seam grew")
 }
+
+test "enclosed support propagates from both sides without using palette specks" {
+  let own = cv::Mask::new(320,160)
+  let bg = own.clone()
+  fill_rect_mask(own,0,12,42,112)
+  fill_rect_mask(own,294,24,308,76)
+  fill_rect_mask(bg,308,24,320,76)
+  for x in [274,254,234,154] { fill_rect_mask(own,x,32,x+8,48) }
+  for x in [170,184,198,212,226] { own.set(x,40,true) }
+  bg.set(170,41,true)
+  let lost = nb3_detached(own,own.or_mask(bg).invert(),bg,8)
+  debug_assert(lost.count() == 128 && lost.get(156,38),"lost linked windows or relayed noise")
+}
+
+test "only actual visible paint in front can suppress a peeled surface" (world : World) {
+  let empty = cv::Mask::new(NB3_W,NB3_H)
+  let island = empty.clone()
+  fill_rect_mask(island,32,32,128,96)
+  let anchor = empty.clone()
+  fill_rect_mask(anchor,256,32,384,144)
+  let base = codec::Image::new(NB3_W,NB3_H)
+  let paint = base.clone()
+  for y in 32..96 { for x in 32..128 {
+    base.set_rgba(x,y,80,60,40,255)
+    paint.set_rgba(x,y,230,180,160,if x < 80 { 255 } else { 20 })
+  } }
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set("back_hair",anchor.or_mask(island))
+  masks.set("front_hair",island)
+  let visible : Map[String,cv::Mask] = Map::new()
+  visible.set("back_hair",anchor)
+  let peeled : Map[String,cv::Mask] = Map::new()
+  peeled.set("back_hair",island)
+  let topo = Nb3AmodalTopo::{visible,peeled,amodal_masks:Map::new(),occluders:Map::new()}
+  let reach : Map[String,Map[String,Bool]] = Map::new()
+  let front : Map[String,Bool] = Map::new()
+  front.set("front_hair",true)
+  reach.set("rear",front)
+  let core = Nb3LayerItem::{name:"back_hair_core",img:base,visible:true,allow_anchor:true}
+  let trim = Nb3LayerItem::{name:"strand",img:paint,visible:true,allow_anchor:true}
+  let alt = Nb3LayerItem::{name:"alternate",img:base,visible:false,allow_anchor:false}
+  let units = [
+    Nb3Unit::{id:"rear",sem:"back_hair",stratum:0,title:"rear",layers:[core]},
+    Nb3Unit::{id:"front",sem:"front_hair",stratum:1,title:"front",layers:[trim,alt]},
+  ]
+  let run = fn() -> codec::Image {
+    let (out,_) = nb3_apply_safe_semantic_gate(world,units,empty,[],masks,topo,reach,base)
+    out[0].img
+  }
+  let out = run()
+  for y in 32..96 { for x in 32..128 {
+    debug_assert(out.get_a(x,y) == (if x < 80 { 0 } else { 255 }),"hole or duplicate")
+  } }
+  visible.set("front_hair",anchor)
+  paint.set_rgba(40,40,80,60,40,255)
+  let disputed = run()
+  debug_assert(disputed.get_a(40,40) == 0 && disputed.get_a(48,40) == 255,"lost matched paint or trusted clipped paint")
+  visible.set("front_hair",empty)
+  debug_assert(run().get_a(40,40) == 255,"absent cover")
+  visible.set("back_hair",empty)
+  debug_assert(run().bbox_alpha(0).is_none(),"explicit absence overridden")
+}

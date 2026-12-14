@@ -1165,38 +1165,48 @@ fn nb3_build_skull_projection_mask(
   out.or_mask(rear)
 }
 
-// Only a small, isolated interior component surrounded by nearer surfaces can be a stray label.
+// Propagate support across visible windows. Sub-resolution labels must neither seed nor relay it.
 fn nb3_detached(own : cv::Mask, cover : cv::Mask, bg : cv::Mask, reveal : Int) -> cv::Mask {
   let w = own.width
   let peel = cv::Mask::new(w,own.height)
-  let cc = cv::connected_components(own)
+  let cc = cv::connected_components(nb3_support_components(own))
   if cc.comps.length() < 2 { return peel }
-  let main = cv::largest_component_mask(own)
-  let area = main.count()
-  let near = cv::dilate_ellipse(main,2*reveal+1,2*reveal+1)
+  let mut largest = 0
+  for c in cc.comps { largest = largest.max(c.area) }
+  let anchors = FixedArray::make(cc.comps.length()+1,false)
+  let enclosed = FixedArray::make(anchors.length(),false)
   for c in cc.comps {
-    if c.area < (w/32).max(1) || c.area*4 > area || c.x0 == 0 || c.y0 == 0 || c.x1 == w || c.y1 == own.height { continue }
-    let mut exposed = false
+    let k = c.label
+    anchors[k] = c.area*4 > largest || c.x0 == 0 || c.y0 == 0 || c.x1 == w || c.y1 == own.height
+    if anchors[k] { continue }
     let mut boundary = 0
     let mut contact = 0
-    for y in c.y0..c.y1 {
-      for x in c.x0..c.x1 {
-        let p = y*w+x
-        if cc.labels[p] != c.label { continue }
-        if near.get(x,y) { exposed = true; break }
-        for d in [-w,-1,1,w] {
-          if cc.labels[p+d] == c.label { continue }
-          boundary = boundary+1
-          if bg.data[p+d].to_int() > 0 { exposed = true }
-          if cover.data[p+d].to_int() > 0 { contact = contact+1 }
-        }
+    for y in c.y0..c.y1 { for x in c.x0..c.x1 {
+      let p = y*w+x
+      if cc.labels[p] != k { continue }
+      for d in [-w,-1,1,w] {
+        if cc.labels[p+d] == k { continue }
+        boundary = boundary+1
+        if bg.data[p+d].to_int() > 0 { anchors[k] = true }
+        if cover.data[p+d].to_int() > 0 { contact = contact+1 }
       }
-      if exposed { break }
+    } }
+    enclosed[k] = contact*4 >= boundary*3
+  }
+  let margin = (2*reveal).max((62*w+NB3_W/2)/NB3_W)
+  let mut changed = true
+  while changed {
+    changed = false
+    for p in 0..cc.labels.length() { if anchors[cc.labels[p]] { peel.data[p] = b'\xff' } }
+    let near = cv::dilate_ellipse(peel,2*margin+1,2*margin+1)
+    for p in 0..cc.labels.length() {
+      let k = cc.labels[p]
+      if k > 0 && !anchors[k] && near.data[p].to_int() > 0 { anchors[k] = true; changed = true }
     }
-    if exposed || contact*4 < boundary*3 { continue }
-    for y in c.y0..c.y1 {
-      for x in c.x0..c.x1 { if cc.labels[y*w+x] == c.label { peel.set(x,y,true) } }
-    }
+  }
+  for p in 0..cc.labels.length() {
+    let k = cc.labels[p]
+    peel.data[p] = if enclosed[k] && !anchors[k] { b'\xff' } else { b'\x00' }
   }
   peel
 }
