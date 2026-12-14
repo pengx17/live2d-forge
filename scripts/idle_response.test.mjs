@@ -5,13 +5,95 @@ import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { createHairInertiaPhysics } from '../stage/k2d/hair_inertia_k2d.js';
 import * as limb from '../stage/k2d/limb_physics_k2d.js';
 
-function rig() {
+function rig(model = {}) {
   const curves = {
     face: { cx: 160, y0: 60, R: Array(180).fill(80) },
     eyeR: { xa: 105, xb: 140, iris: [123, 150] }, eyeL: { xa: 180, xb: 215, iris: [197, 150] },
   };
-  return createHead3D({ size: [320, 1400], curves }, [], { depth: 1, bodyMove: 1 });
+  return createHead3D({ size: [320, 1400], curves, ...model }, [], {
+    depth: 1, bodyMove: 1, yawMax: 18, upMax: 12, downMax: 15, rollMax: 10, headTilt: 1,
+  });
 }
+
+const rad = Math.PI / 180;
+const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-10, `${a} != ${b}`);
+
+function portrait(roll, shoulder = 329, extra = {}) {
+  return rig({
+    neck: { complete: true }, headRestRoll: roll,
+    bustCups: { canvas: 640, shoulderY: shoulder * 2 }, ...extra,
+  });
+}
+
+function drive(h, ms, { yaw = 0, pitch = 0, roll = 0, idle = true, dt = 1 / 30, body = 1 } = {}) {
+  h.updateHeadPose(yaw, pitch, roll, idle, ms, dt, {
+    roll, bodyX: 0, _actingBreath: Math.cos(ms * 0.002),
+  }, body);
+  return h.pose;
+}
+
+test('a neutral head rolls about the moving clavicle without changing the body drive', () => {
+  const head = portrait(0), base = rig();
+  const P = [], C = [];
+  for (let i = 0; i < 300; i++) {
+    const ms = i * 1000 / 30, input = { roll: 3, yaw: 2 };
+    const p = drive(head, ms, input), q = drive(base, ms, input);
+    assert.deepEqual(head.body, base.body);
+    head.bodyT(...head.PIV, P);
+    head.bodyT(head.PIV[0], 329, C);
+    const a = p.headRollDelta - q.headRollDelta;
+    const dx = P[0] - C[0], dy = P[1] - C[1];
+    close(p.ox - q.ox, (Math.cos(a) - 1) * dx - Math.sin(a) * dy);
+    close(p.oy - q.oy, Math.sin(a) * dx + (Math.cos(a) - 1) * dy);
+    if (i === 60) assert.ok(a > 0.5 * rad);
+  }
+  head.reset();
+  assert.deepEqual(head.pose, portrait(0).pose);
+});
+
+test('opposite sway mirrors the arc and leaves more room to straighten than to deepen a tilt', () => {
+  const a = portrait(-9), b = portrait(9);
+  let sum = 0, min = 0, max = 0;
+  for (let i = 0; i < 300; i++) {
+    const ms = i * 1000 / 30;
+    const p = drive(a, ms), q = drive(b, -ms);
+    close(p.headRollDelta, -q.headRollDelta);
+    close(p.ox, -q.ox);
+    close(p.sinY, -q.sinY);
+    const angle = p.headRollDelta / rad;
+    min = Math.min(min, angle);
+    max = Math.max(max, angle);
+    sum += angle;
+  }
+  assert.ok(min >= -1.5 && min < 0 && max > -min);
+  assert.ok(Math.abs(sum / 300) <= 0.5);
+});
+
+test('short, incomplete, overtilted or uncalibrated necks retain the authored pose', () => {
+  for (const [roll, shoulder, extra] of [
+    [0, 260], [0, NaN], [0, 200], [0, 329, { neck: {} }], [0, 329, { bustCups: {} }],
+    [0, 329, { autoSafeEnvelope: false }], [12], [-12],
+  ]) {
+    const head = portrait(roll, shoulder, extra);
+    const base = rig({ headRestRoll: roll });
+    for (const ms of [1500, 6200]) assert.deepEqual(drive(head, ms), drive(base, ms));
+  }
+});
+
+test('paused, disabled and extreme pointer poses have no residual idle arc', () => {
+  const head = portrait(0), base = rig();
+  const cases = [{ idle: false }, { dt: 0 }, { body: 0 }];
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4;
+    cases.push({ yaw: 45 * Math.cos(a), pitch: 40 * Math.sin(a), roll: 5 });
+  }
+  for (const input of cases) {
+    drive(head, 1000);
+    drive(base, 1000);
+    assert.deepEqual(drive(head, 1800, input), drive(base, 1800, input));
+    assert.deepEqual(head.getLastClamp(), base.getLastClamp());
+  }
+});
 
 const range = samples => Math.max(...samples) - Math.min(...samples);
 const cycles = samples => {
