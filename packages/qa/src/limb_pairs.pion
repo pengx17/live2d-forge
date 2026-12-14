@@ -19,6 +19,38 @@ fn limb_slot(name : String) -> String {
   ""
 }
 
+// A duplicated shaft has a long shared interior with a continuation at
+// opposite ends. A cap, a crossing, or two limbs folding back to the same
+// side of the joint must not be rejected on overlap percentage alone.
+fn repeated_shaft(ink : cv::Mask, distal : cv::Mask, overlap : cv::Mask, shared : cv::Mask) -> Bool {
+  let area = ink.count()
+  let fore = distal.count()
+  if overlap.count()*2 <= area.max(fore) { return false }
+  let shaft = cv::largest_component_mask(overlap)
+  let n = shaft.count()
+  if n*2 <= area.max(fore) || shaft.and_mask(shared).count()*2 <= n { return false }
+  let (x,y,r,b) = match shaft.bbox() { Some(v) => v; None => return false }
+  let vertical = b-y >= r-x
+  let span = (b-y).max(r-x)
+  if span*span < 3*n { return false }
+  let mut before = 0
+  let mut after = 0
+  let mut start = 0
+  let mut end = 0
+  for p in 0..ink.data.length() {
+    let u = ink.data[p].to_int() > 0
+    let f = distal.data[p].to_int() > 0
+    if u == f { continue }
+    let axis = if vertical { p/ink.width } else { p%ink.width }
+    if axis < (if vertical { y } else { x }) {
+      if u { before = before+1 } else { start = start+1 }
+    } else if axis >= (if vertical { b } else { r }) {
+      if u { after = after+1 } else { end = end+1 }
+    }
+  }
+  (before*8 >= area && end*8 >= fore) || (after*8 >= area && start*8 >= fore)
+}
+
 // A folded arm may overlap its forearm. Require repeated paint, not just
 // geometry. A redrawn contour can disagree while the interior is copied.
 pub fn repeated_forearm(upper : codec::Image, fore : codec::Image) -> Int {
@@ -28,7 +60,7 @@ pub fn repeated_forearm(upper : codec::Image, fore : codec::Image) -> Int {
   let area = ink.count()
   if area < 64 || distal.count() > 2*area { return 0 }
   let overlap = ink.and_mask(distal)
-  if overlap.count()*5 < area*4 { return 0 }
+  if overlap.count()*2 <= area { return 0 }
   let shared = cv::Mask::new(ink.width,ink.height)
   for p in 0..ink.data.length() {
     if overlap.data[p].to_int() == 0 { continue }
@@ -37,6 +69,8 @@ pub fn repeated_forearm(upper : codec::Image, fore : codec::Image) -> Int {
     if error < 80 { shared.data[p] = 255.to_byte() }
   }
   let same = shared.count()
+  if repeated_shaft(ink,distal,overlap,shared) { return same }
+  if overlap.count()*5 < area*4 { return 0 }
   let copied = fn(mask : cv::Mask) -> Bool {
     let n = mask.count()
     n >= 64 && n*3 >= area && overlap.and_mask(mask).count()*10 >= n*9 && shared.and_mask(mask).count()*10 >= n*7

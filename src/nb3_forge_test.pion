@@ -841,11 +841,11 @@ test "split rejects duplicate shoulders before assembly and allows a single hand
     }
     layers.set(names[i], im)
   }
-  debug_assert(split_rules(layers, names, orig).length() == 0, "clean split")
+  debug_assert(split_rules(layers, names, orig, None).length() == 0, "clean split")
   layers.set(names[0], layers.get(names[2]).unwrap_or(orig))
-  let failed = split_rules(layers, names, orig)
+  let failed = split_rules(layers, names, orig, None)
   debug_assert(failed.length() == 1 && failed[0].get_str("instance") == Some(names[0]) && failed[0].get_str("category") == Some("duplicate_limb"), "duplicate")
-  debug_assert(split_rules(layers, [names[1]], orig).length() == 0, "single hand")
+  debug_assert(split_rules(layers, [names[1]], orig, None).length() == 0, "single hand")
 }
 
 test "moving highlights stay off backing layers, including late contacts and unknown soft edges" {
@@ -980,4 +980,32 @@ test "a moving lock reveals skin up to a thin strap but not through a broad shir
     debug_assert(skin.get_a(34, 39) == 0 && top.get_r(34, 39) == 253, "strap repainted")
     debug_assert(skin.get_a(12, 39) == 0, "crossed outer sleeve")
   }
+}
+
+test "a panel consuming a sleeve is rejected before repainting, but independent overlapping paint survives" {
+  let cloth = codec::Image::new(100,80)
+  let panel = codec::Image::new(100,80)
+  for y in 0..80 {
+    for x in 0..100 {
+      let v = if y%4 == 0 { 225 } else { 50 }
+      cloth.set_rgba(x,y,v,v,v,255)
+      if x < 62 { panel.set_rgba(x,y,v,v,v,255) }
+    }
+  }
+  let layers : Map[String,codec::Image] = Map::new()
+  layers.set("sleeve_outer_viewer_left",cloth)
+  layers.set("outerwear_front_plackets",panel)
+  let before = canvas_digest(retry_png(cloth))
+  debug_assert(nb3_panel_underlap(cloth,panel,[]) == 0 && canvas_digest(retry_png(cloth)) == before,"repainted the sleeve")
+  let issues = split_panel_rules(layers,cloth,None)
+  debug_assert(issues.length() == 1 && issues[0].get_str("instance") == Some("outerwear_front_plackets") &&
+    issues[0].get_str("category") == Some("baked_cross_layer"),"wrong owner")
+  for y in 0..80 { for x in 0..62 { panel.set_rgba(x,y,60,30,20,255) } }
+  debug_assert(split_panel_rules(layers,cloth,None).length() == 0,"ordinary geometric overlap")
+  let skin = cv::Mask::new(100,80)
+  for y in 10..40 { for x in 25..90 { skin.set(x,y,true) } }
+  let empty = codec::Image::new(100,80)
+  debug_assert(split_panel_rules(layers,empty,Some(skin)).length() == 0,"transparent reference")
+  let shoulder = split_panel_rules(layers,cloth,Some(skin))
+  debug_assert(shoulder.length() == 1 && shoulder[0].get_str("instance") == Some("outerwear_front_plackets"),"covered shoulder")
 }

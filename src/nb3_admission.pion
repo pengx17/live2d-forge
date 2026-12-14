@@ -132,10 +132,43 @@ fn split_upper_arm(
   }
 }
 
-fn split_rules(
-  layers : Map[String, codec::Image], names : Array[String], orig : codec::Image,
+fn split_panel_rules(
+  layers : Map[String, codec::Image], orig : codec::Image, neck : Option[cv::Mask],
 ) -> Array[json::Json] {
+  let id = "outerwear_front_plackets"
+  let panel = match layers.get(id) { Some(im) => im; None => return [] }
   let issues : Array[json::Json] = []
+  let mask = cv::Mask::from_alpha_gt(panel,95)
+  for side in ["left","right"] {
+    let sleeve = match layers.get("sleeve_outer_viewer_"+side) { Some(im) => im; None => continue }
+    let surface = cv::Mask::from_alpha_gt(sleeve,0)
+    if surface.and_mask(mask).count()*2 <= surface.count() { continue }
+    let n = sleeve_consumed(surface,nb3_copied_fabric(sleeve,panel,mask))
+    if n > 0 {
+      issues.push(split_issue(id,"baked_cross_layer",side+" sleeve",
+        n.to_string()+"/"+surface.count().to_string()+" sleeve pixels duplicated in front panel. Isolate only the narrow opening and fasteners."))
+    }
+  }
+  // Ignore antialiasing, segmentation jitter and isolated flecks at the neckline.
+  let skin = match neck { Some(m) => m.and_mask(cv::Mask::from_alpha_gt(orig,190)); None => return issues }
+  let exposed = cv::erode_rect(skin,5,5).and_mask(cv::Mask::from_alpha_gt(panel,190))
+  let patch = cv::largest_component_mask(exposed)
+  let n = patch.count()
+  if n >= 64 && n*100 >= skin.count() {
+    match patch.bbox() {
+      Some((x,y,r,b)) => issues.push(split_issue(id,"baked_cross_layer",
+        json::stringify(nb3_json_box([x,y,r,b])).unwrap_or("shoulder"),
+        n.to_string()+" opaque panel pixels cover visible neck or shoulder skin. Keep the opening below the exposed shoulder."))
+      None => ()
+    }
+  }
+  issues
+}
+
+fn split_rules(
+  layers : Map[String, codec::Image], names : Array[String], orig : codec::Image, neck : Option[cv::Mask],
+) -> Array[json::Json] {
+  let issues = split_panel_rules(layers,orig,neck)
   let limbs = qa::limb_pair_separation(layers, names)
   for entry in [
     ("upper_arm", "arm_upper_viewer_left", "arm_upper_viewer_right"),
@@ -233,7 +266,6 @@ fn split_review(
 ) -> Result[json::Json, String] {
   let layers : Map[String, codec::Image] = Map::new()
   let names : Array[String] = []
-  let images = [dir + "/reference.png"]
   let inputs : Array[json::Json] = []
   let reviewed_tasks : Array[json::Json] = []
   let views : Array[json::Json] = []
@@ -243,6 +275,7 @@ fn split_review(
   let occluded : Array[json::Json] = []
   let mut native_detail = false
   let mut topwear : Option[cv::Mask] = None
+  let mut neck : Option[cv::Mask] = None
   let mut x0 = orig.width
   let mut y0 = orig.height
   let mut x1 = 0
@@ -369,7 +402,6 @@ fn split_review(
         Err(e) => return Err(e)
         Ok(_) => ()
       }
-      images.push(out)
       names.push(name)
       views.push(json::Json::obj([
         ("instance", json::Json::str(name)), ("file", json::Json::str(host::stem(out) + ".png")),
@@ -383,14 +415,15 @@ fn split_review(
           Err(_) => return Err("UNRESOLVED: missing hair coverage reference")
         }
         let masks = nb3_parse_semantic_masks(seg)
-        if !boxed { topwear = masks.get("topwear") }
+        if !boxed { topwear = masks.get("topwear"); neck = masks.get("neck_chest") }
         let empty = cv::Mask::new(im.width, im.height)
         match nb3_hair_check(masks.get("face").unwrap_or(empty), masks.get("back_hair").unwrap_or(empty), cv::Mask::from_alpha_gt(im, 128)) {
           Err(e) => issues.push(split_issue(name, "missing_backing", split_bounds(im), e))
           Ok(_) => ()
         }
       }
-      if (!boxed && (id == "arms_hands" || id == "leg_pair")) || name == "topwear_base" || name == "topwear_front_detail" {
+      if (!boxed && (id == "arms_hands" || id == "leg_pair" || name == "outerwear_front_plackets" ||
+        name.starts_with("sleeve_outer_viewer_"))) || name == "topwear_base" || name == "topwear_front_detail" {
         layers.set(name, im)
       }
     }
@@ -401,14 +434,17 @@ fn split_review(
       issues.push(split_issue(id, "missing_backing", "canvas", "no usable coverage for this task"))
     }
   }
-  if blank.length() > 0 || layers.contains("arm_upper_viewer_left") || layers.contains("arm_upper_viewer_right") {
+  let arms = blank.length() > 0 || layers.contains("arm_upper_viewer_left") || layers.contains("arm_upper_viewer_right")
+  let panel = layers.contains("outerwear_front_plackets") && (provider != "off" || fs_exists(world,root+"/stage0/part_seg.png"))
+  if arms || panel {
     if topwear.is_none() || blank.length() > 0 {
       let seg = match codec::read_image(world, root + "/stage0/part_seg.png") {
         Ok(v) => nb3_resize_nearest_rgba(v, orig.width, orig.height)
-        Err(_) => return Err("UNRESOLVED: missing arm coverage reference")
+        Err(_) => return Err("UNRESOLVED: missing garment or arm coverage reference")
       }
       let masks = nb3_parse_semantic_masks(seg)
       topwear = masks.get("topwear")
+      neck = masks.get("neck_chest")
       for side in blank {
         match hidden_upper(side, masks, orig, layers.get("forearm_hand_viewer_" + side)) {
           Some(proof) => occluded.push(proof)
@@ -443,7 +479,6 @@ fn split_review(
           Ok(_) => ()
         }
         names.push("neck_chest_skin")
-        images.push(dir+"/"+file)
         views.push(json::Json::obj([
           ("instance",json::Json::str("neck_chest_skin")), ("file",json::Json::str(file)),
           ("box",nb3_json_box([l,t,r,b])), ("canvas",nb3_json_box([0,0,skin.width,skin.height])),
@@ -454,7 +489,7 @@ fn split_review(
     }
   }
   let mut guide = ""
-  for issue in split_rules(layers, names, orig) {
+  for issue in split_rules(layers, names, orig, neck) {
     issues.push(issue)
     if native_detail && issue.get_str("instance") == Some("topwear_front_detail") &&
     issue.get_str("category") == Some("baked_cross_layer") {
@@ -472,7 +507,21 @@ fn split_review(
     }
   }
   if tasks.length() == 0 { issues.push(split_issue("plan", "missing_backing", "canvas", "no auditable instances")) }
-  let visual = if names.length() == 0 { qa::skipped_review() } else {
+  // Keep all diagnostic views, but reject known bad instances before visual
+  // review. A failed slot must not prevent its siblings from being inspected.
+  let rejected : Array[String] = []
+  for issue in issues { rejected.push(issue.get_str("instance").unwrap_or("")) }
+  let images = [dir+"/reference.png"]
+  let inspect : Array[String] = []
+  let registered : Array[json::Json] = []
+  for view in views {
+    let name = view.get_str("instance").unwrap_or("")
+    if split_has(rejected,name) { continue }
+    inspect.push(name)
+    images.push(dir+"/"+view.get_str("file").unwrap_or(""))
+    registered.push(view)
+  }
+  let visual = if inspect.length() == 0 { qa::skipped_review() } else {
     match codec::write_png_fast(world, images[0], split_matte(orig.crop(x0, y0, x1, y1))) {
       Err(e) => return Err(e)
       Ok(_) => ()
@@ -480,7 +529,7 @@ fn split_review(
     let registration = "Reference rectangle [left,top,right,bottom] " +
     json::stringify(nb3_json_box([x0, y0, x1, y1])).unwrap_or("") +
     ". Each box is in native pixels, canvas is its full layer extent in reference coordinates: " +
-    json::stringify(json::Json::arr(views)).unwrap_or("")
+    json::stringify(json::Json::arr(registered)).unwrap_or("")
     let guides = if split_has(names,"closed_eyes_guide") || split_has(names,"open_mouth_guide") {
       " Expression guides are full reference edits. Check the edited feature and its registration."
     } else { "" }
@@ -488,7 +537,7 @@ fn split_review(
       " Check the reference for visible upper arms omitted under this sleeve hypothesis. If neck_chest_skin is included, inspect registered shoulder coverage across both layers. If a missing shoulder invalidates the split, use reject_split on the adjacent forearm view. " +
       json::stringify(json::Json::arr(occluded)).unwrap_or("")
     }
-    match qa::audit_split_layers(world, names, images, registration + guides + note, provider, effort) {
+    match qa::audit_split_layers(world, inspect, images, registration + guides + note, provider, effort) {
       Ok(v) => v
       Err(e) => return Err(e)
     }
@@ -655,6 +704,8 @@ fn instance_job(
     "Exclude the upper arm and torso. Overlap the adjacent segment only at the elbow cap."
   } else if base.tag == "arms_hands" {
     "Isolate the named hand part and exclude every separate segment."
+  } else if part == "iris_base" && !description.contains(iris_center_contract()) {
+    iris_center_contract()
   } else if part == "neck_chest_skin" {
     "Paint one continuous shoulder and chest surface under braids, straps and jewelry. No notches, detached slivers or duplicated upper arms."
   } else if part == "topwear_front_detail" {
@@ -671,6 +722,11 @@ fn instance_job(
   }
   // Pending interaction IDs must never transfer across input pixels or recipes.
   let keys = [env_get(world, "NB3_MODEL").unwrap_or(NB3_DEFAULT_MODEL), base.image_size, base.prompt, prompt]
+  // A later attempt may be correcting a quarantined candidate, not the
+  // original file. Bind its digest without adding rejected paint to the input.
+  for row in report.get_array("inputs").unwrap_or([]) {
+    if row.get_str("instance") == Some(part) { keys.push("reviewed:" + row.get_str("sha256").unwrap_or("")) }
+  }
   if rejected != "" {
     match fs_read_bytes(world, rejected) {
       Ok(data) => keys.push("excluded:" + canvas_digest(data))
@@ -692,66 +748,108 @@ fn instance_job(
   })
 }
 
+// Save only reviewed replacements. A successful slot is a cache entry, never
+// a wave verdict. The next review still sees all peers and recomputes the weave.
+fn retain_reviewed(
+  world : World, root : String, report : json::Json, candidates : Map[String,String],
+  offline : Bool,
+) -> Result[Map[String,String],String] {
+  let inspected : Array[String] = []
+  let visual = report.get("visual").unwrap_or(json::Json::null())
+  if !report.get_bool("vlm_skipped").unwrap_or(true) {
+    for name in visual.get_array("inspected").unwrap_or([]) { inspected.push(name.as_str().unwrap_or("")) }
+    for proof in report.get_array("occluded_upper_arms").unwrap_or([]) { inspected.push(proof.get_str("instance").unwrap_or("")) }
+  }
+  let blocked = match retry_reasons(report) { Ok(v) => v; Err(e) => return Err(e) }
+  let pending : Map[String,String] = Map::new()
+  let mut seen = 0
+  for input in report.get_array("inputs").unwrap_or([]) {
+    let slot = root+"/split_layers/"+input.get_str("slot").unwrap_or("")
+    let path = match candidates.get(slot) { Some(v) => v; None => continue }
+    let name = input.get_str("instance").unwrap_or("")
+    seen = seen+1
+    if blocked.contains(name) {
+      pending.set(slot,path)
+      continue
+    }
+    if !offline && !split_has(inspected,name) { return Err("missing visual review for "+name) }
+    let data = match fs_read_bytes(world,path) { Ok(v) => v; Err(e) => return Err(e) }
+    if input.get_str("sha256") != Some(canvas_digest(data)) || input.get_bool("override").unwrap_or(true) {
+      return Err("unbound retry for "+name)
+    }
+    match fs_write_bytes(world,slot,data) { Err(e) => return Err(e); Ok(_) => () }
+    io_println(world,"[split] retained "+name)
+  }
+  if seen != candidates.keys().length() { return Err("missing review input for retry") }
+  Ok(pending)
+}
+
+fn retry_limit(value : String) -> Int {
+  value.trim().to_int().unwrap_or(0).max(0).min(2)
+}
+
 fn admit_wave(
   world : World, root : String, stem : String, tasks : Array[json::Json], orig : codec::Image,
   dir : String, provider : String, eligible : Array[json::Json],
   build : (json::Json) -> Nb3ApiJob, submit : (Array[Nb3ApiJob]) -> Result[Unit, String],
 ) -> Result[Unit, String] {
-  let candidates : Map[String, String] = Map::new()
-  let report = match split_report(world, root, stem, tasks, orig, dir, provider, "medium", "", candidates) {
+  let mut candidates : Map[String,String] = Map::new()
+  let mut report = match split_report(world, root, stem, tasks, orig, dir, provider, "medium", "", candidates) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  if report.get_str("status") != Some("UNRESOLVED") { return Ok(()) }
   let stop = "UNRESOLVED: inspect " + dir + "/report.json"
-  if eligible.length() == 0 { return Err(stop) }
-  let reasons = match retry_reasons(report) { Ok(v) => v; Err(_) => return Err(stop) }
-  let jobs : Array[Nb3ApiJob] = []
-  let attempt = dir + "/retry"
-  let _ = fs_mkdir_p(world, attempt)
-  for task in eligible {
-    let id = task.get_str("id").unwrap_or("")
-    if !split_task(id) { continue }
-    let specs = task.get_array("layer_specs").unwrap_or([])
-    for i in 0..specs.length() {
-      let pair = specs[i].as_array().unwrap_or([])
-      let name = if id == "head_base" && i == 0 { "face_complete" } else { pair[0].as_str().unwrap_or("") }
-      let reason = match reasons.get(name) { Some(v) => v; None => continue }
-      let job = match instance_job(world, root, stem, task, i, name, reason, build(task), attempt, report) {
-        Ok(v) => v
-        Err(e) => return Err(stop + ": " + e)
+  let limit = retry_limit(env_get(world,"NB3_RETRY_LIMIT").unwrap_or("2"))
+  let used : Map[String,Int] = Map::new()
+  let mut round = 0
+  while report.get_str("status") == Some("UNRESOLVED") {
+    let reasons = match retry_reasons(report) { Ok(v) => v; Err(_) => return Err(stop) }
+    let jobs : Array[Nb3ApiJob] = []
+    let attempt = dir + if round == 0 { "/retry" } else { "/retry_"+nb3_pad2(round+1) }
+    let mut matched = 0
+    for task in eligible {
+      let id = task.get_str("id").unwrap_or("")
+      if !split_task(id) { continue }
+      let specs = task.get_array("layer_specs").unwrap_or([])
+      for i in 0..specs.length() {
+        let pair = specs[i].as_array().unwrap_or([])
+        let name = if id == "head_base" && i == 0 { "face_complete" } else { pair[0].as_str().unwrap_or("") }
+        let reason = match reasons.get(name) { Some(v) => v; None => continue }
+        matched = matched+1
+        let count = used.get(name).unwrap_or(0)
+        let slot = split_source(root,task,i)
+        if count >= limit || (count > 0 && !candidates.contains(slot)) { continue }
+        let _ = fs_mkdir_p(world,attempt)
+        let job = match instance_job(world, root, stem, task, i, name, reason, build(task), attempt, report) {
+          Ok(v) => v
+          Err(e) => return Err(stop + ": " + e)
+        }
+        used.set(name,count+1)
+        candidates.set(slot, attempt + "/" + job.tag + ".png")
+        jobs.push(job)
       }
-      candidates.set(split_source(root, task, i), attempt + "/" + job.tag + ".png")
-      jobs.push(job)
     }
-  }
-  if jobs.length() == 0 || jobs.length() != reasons.keys().length() { return Err(stop) }
-  // One round only. Recheck candidates together with the untouched wave before publishing.
-  match submit(jobs) { Err(e) => return Err(stop + ": " + e); Ok(_) => () }
-  match fs_write(world, dir + "/initial.json", json::stringify_pretty(report, 2).unwrap_or("{}")) {
-    Err(e) => return Err(stop + ": " + e)
-    Ok(_) => ()
-  }
-  let checked = match wave_review(world,root,stem,tasks,orig,dir,provider,"medium",candidates) {
-    Ok(v) => v
-    Err(e) => return Err(stop + ": " + e)
-  }
-  let status = checked.get_str("status").unwrap_or("UNRESOLVED")
-  if status != "UNRESOLVED" {
-    for slot in candidates.keys() {
-      let data = match fs_read_bytes(world, candidates.get(slot).unwrap_or("")) {
-        Ok(v) => v
-        Err(e) => return Err(stop + ": " + e)
+    if jobs.length() == 0 || matched != reasons.keys().length() { return Err(stop) }
+    let snapshot = if round == 0 { "/initial.json" } else { "/review_"+nb3_pad2(round)+".json" }
+    match ir_save(world,dir+snapshot,report) { Err(e) => return Err(stop+": "+e); Ok(_) => () }
+    match submit(jobs) { Err(e) => return Err(stop + ": " + e); Ok(_) => () }
+    round = round+1
+    report = match wave_review(world,root,stem,tasks,orig,dir,provider,"medium",candidates) {
+      Ok(v) => v
+      Err(e) => return Err(stop + ": " + e)
+    }
+    let status = report.get_str("status").unwrap_or("UNRESOLVED")
+    candidates = match retain_reviewed(world,root,report,candidates,provider == "off") {
+      Ok(v) => v
+      Err(e) => {
+        // Preserve a critic veto, but never publish PASS after a failed write.
+        if status == "UNRESOLVED" { let _ = ir_save(world,dir+"/report.json",report) }
+        return Err(stop+": "+e)
       }
-      match fs_write_bytes(world, slot, data) { Err(e) => return Err(stop + ": " + e); Ok(_) => () }
     }
+    match ir_save(world,dir+"/report.json",report) { Err(e) => return Err(stop+": "+e); Ok(_) => () }
+    io_println(world,"[split] after retry round "+round.to_string()+": "+status+" "+dir+"/report.json")
   }
-  match fs_write(world, dir + "/report.json", json::stringify_pretty(checked, 2).unwrap_or("{}")) {
-    Err(e) => return Err(stop + ": " + e)
-    Ok(_) => ()
-  }
-  io_println(world, "[split] after one retry: " + status + " " + dir + "/report.json")
-  if status == "UNRESOLVED" { return Err(stop) }
   Ok(())
 }
 

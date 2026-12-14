@@ -265,3 +265,16 @@ test "rest comparison keeps moving paint and ignores adjacent contact shadow onl
   let (bad,_,_) = eval_face_rest_fidelity(orig,base,layers,order)
   debug_assert(!bad.get_bool("ok").unwrap_or(true), "chromatic damage excused")
 }
+
+test "long copied shafts require matching paint and opposite continuations beyond the joint" {
+  let upper = limb_rect(20,4,10,60)
+  let fore = limb_rect(20,24,10,60)
+  debug_assert(repeated_forearm(upper,fore) > 0,"partial forearm duplicate")
+  debug_assert(repeated_forearm(limb_rect(4,20,60,10),limb_rect(24,20,60,10)) > 0,"horizontal duplicate")
+  debug_assert(repeated_forearm(upper,limb_rect(20,56,10,38)) == 0,"elbow cap")
+  let fold = limb_rect(20,24,10,40)
+  qa_fill(fold,26,4,36,24,120,90,50,255)
+  debug_assert(repeated_forearm(upper,fold) == 0,"folded back over same side")
+  qa_fill(fore,20,24,30,84,200,215,240,255)
+  debug_assert(repeated_forearm(upper,fore) == 0,"different paint")
+}

@@ -97,6 +97,13 @@ fn nb3_copied_fabric(cloth : codec::Image, panel : codec::Image, mask : cv::Mask
   copies
 }
 
+// Count only matched panel paint on the sleeve's writable surface. Geometric
+// overlap alone is expected where a sleeve passes behind the opening.
+fn sleeve_consumed(surface : cv::Mask, copies : cv::Mask) -> Int {
+  let n = surface.and_mask(copies).count()
+  if n * 2 > surface.count() { n } else { 0 }
+}
+
 fn nb3_panel_underlap(cloth : codec::Image, panel : codec::Image, sleeves : Array[codec::Image]) -> Int {
   if panel.width != cloth.width || panel.height != cloth.height { return 0 }
   let mut copies = nb3_copied_fabric(cloth, panel, cv::Mask::from_alpha_gt(panel, 95))
@@ -106,8 +113,9 @@ fn nb3_panel_underlap(cloth : codec::Image, panel : codec::Image, sleeves : Arra
     copies = copies.or_mask(nb3_copied_fabric(cloth, arm, shared))
   }
   if copies.count() == 0 { return 0 }
-  let region = cv::dilate_rect(copies, 5, 5)
   let surface = cv::Mask::from_alpha_gt(cloth, 0)
+  if sleeves.length() == 0 && sleeve_consumed(surface,copies) > 0 { return 0 }
+  let region = cv::dilate_rect(copies, 5, 5)
   let repair = region.and_mask(surface)
   let donors = cv::Mask::from_alpha_gt(cloth, 239).sub_mask(region)
   if donors.count() == 0 { return 0 }
