@@ -337,6 +337,22 @@ pub fn build_arm_joint_spec(
   fit_arm_joint_spec(m, side_sign, hx, r0, layer_nm, tw_union_m, arm_behind_m, torso_dil, None, None)
 }
 
+// A hanging hand can meet the sleeve only along the cuff. Require one
+// connected sleeve from the torso to that seam and a hand extending below it.
+fn hanging_sleeve(sleeve : cv::Mask, hand : cv::Mask, torso : cv::Mask, r0 : Double) -> Bool {
+  let cloth = cv::largest_component_mask(sleeve)
+  let distal = cv::largest_component_mask(hand)
+  let cuff = cv::largest_component_mask(cloth.and_mask(distal))
+  let root = cloth.and_mask(torso)
+  if cuff.count() <= 80 || root.count() <= 80 { return false }
+  match (root.bbox(), cloth.bbox(), cuff.bbox(), distal.bbox()) {
+    (Some((_,_,_,base)),Some((_,_,_,hem)),Some((_,start,_,end)),Some((_,top,_,bottom))) =>
+    (start-base).to_double() > r0 && (bottom-hem).to_double() > r0 &&
+    (hem-end).to_double() < r0 && (start-top).to_double() < r0
+    _ => false
+  }
+}
+
 // When the hand is raised above the elbow, the topmost pixels of the arm
 // are fingers. Use the garment for the proximal chain and hand paint for
 // the distal endpoint, otherwise keep the general segment solver.

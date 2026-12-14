@@ -2953,6 +2953,13 @@ pub fn build_k2d_nb3_inner(
                   coupled_sleeve_side.set(nm, side_sgn)
                   if linked {
                     folded_sleeves.set(side_sgn, if covered_arm(side_sgn) { sm } else { cv::largest_component_mask(sm) })
+                  } else if named == side_sgn && covered_arm(side_sgn) {
+                    match distal {
+                      Some(hand) => if hanging_sleeve(sm,hand,arm_support_mask(side_sgn),r0) {
+                        folded_sleeves.set(side_sgn,sm)
+                      }
+                      None => ()
+                    }
                   }
                   include_arm(side_sgn,im,24,oi)
                   if side_sgn < 0 { long_arm_r = true } else { long_arm_l = true }

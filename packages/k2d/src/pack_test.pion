@@ -586,6 +586,38 @@ test "registered strokes survive opaque hair overlap without baking unrelated pa
   debug_assert(core.get_a(1,4) == 0, "background filled")
 }
 
+test "a narrow cuff joins a hanging hand to the torso through one sleeve" {
+  let torso = cv::Mask::new(192,224)
+  let cloth = cv::Mask::new(192,224)
+  let hand = cv::Mask::new(192,224)
+  let empty = cv::Mask::new(192,224)
+  for y in 16..84 { for x in 64..130 { torso.set(x,y,true) } }
+  for y in 32..156 { for x in 120..152 { cloth.set(x,y,true) } }
+  for y in 150..212 { for x in 126..146 { hand.set(x,y,true) } }
+  debug_assert(cloth.and_mask(hand).count()*5 < hand.count(),"fixture must miss folded sleeve threshold")
+  debug_assert(hanging_sleeve(cloth,hand,torso,20.0),"lost narrow cuff")
+  let sleeves : Map[Int,cv::Mask] = Map::new()
+  sleeves.set(1,cloth)
+  match fit_sleeved_arm(sleeves,cloth.or_mask(hand),1,96.0,20.0,"arm",torso,empty,empty,None,Some(hand),true) {
+    Some(spec) => {
+      for key in ["sh","el","wr","tip"] {
+        let xy = spec.get_array(key).unwrap_or([])
+        let mask = if key == "sh" || key == "el" { cloth } else { hand }
+        debug_assert(arm_support(mask,xy[0].as_f64().unwrap_or(0.0),xy[1].as_f64().unwrap_or(0.0),3) > 0.5,key)
+      }
+    }
+    None => panic("missing hanging arm")
+  }
+  let sliver = hand.clone()
+  for y in 150..155 { for x in 126..146 { sliver.set(x,y,false) } }
+  debug_assert(!hanging_sleeve(cloth,sliver,torso,20.0),"one row cannot prove contact")
+  let cut = cloth.clone()
+  for x in 120..152 { cut.set(x,100,false) }
+  debug_assert(!hanging_sleeve(cut,hand,torso,20.0),"detached cuff")
+  debug_assert(!hanging_sleeve(cloth,hand,empty,20.0),"missing shoulder")
+  debug_assert(!hanging_sleeve(cloth,cloth,torso,20.0),"no distal extension")
+}
+
 test "a low cuff locates the distal end while the covered elbow stays behind the torso" {
   let torso = cv::Mask::new(160,160)
   let fore = cv::Mask::new(160,160)
