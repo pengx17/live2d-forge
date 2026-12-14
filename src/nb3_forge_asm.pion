@@ -850,6 +850,13 @@ fn nb3_apply_safe_semantic_gate(
                 clipped.data[sp] = b'\x00'; clipped.data[sp + 1] = b'\x00'; clipped.data[sp + 2] = b'\x00'; clipped.data[sp + 3] = b'\x00'
               }
             }
+            if item.name.starts_with("side_hair_") {
+              for lower in flat_layers {
+                if lower.visible && lower.name == "topwear_base" {
+                  nb3_occluded_tips(clipped, orig, lower.img, seg_masks.get("topwear").unwrap_or(empty_m), protected, cc_h, max_a)
+                }
+              }
+            }
           }
         }
         if b_px - a_px > 1500 {
