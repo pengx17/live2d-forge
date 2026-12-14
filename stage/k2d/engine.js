@@ -411,6 +411,70 @@ export function applyPose(input, target, current, immediate) {
   }
 }
 
+const vowels = ['a', 'i', 'u', 'e', 'o'];
+
+export function mouthIntent(face, params = {}, voice = {}, expression, speech = false) {
+  const p = {};
+  if (params) assignDrive(p, params);
+  const painted = expression?.mouth;
+  const form = clamp(painted?.ParamMouthForm ?? p.ParamMouthForm ?? face.mouthForm ?? 0, -1, 1);
+  const source = Math.max(p.ParamMouthOpenY ?? face.mouthOpen ?? 0, p.ParamJawOpen || 0);
+  const shape = speech || expression?.name === null ? null : painted;
+  const open = clamp(shape?.ParamMouthOpenY ?? source, 0, 1);
+  const funnel = clamp(shape?.ParamMouthFunnel ?? p.ParamMouthFunnel ?? face.mouthRound ?? 0, 0, 1);
+  const widen = clamp(p.ParamMouthPuckerWiden || 0, -1, 1);
+  let total = 0;
+  for (const c of vowels) {
+    const k = 'Param' + c.toUpperCase();
+    p[k] = clamp(p[k] ?? (voice.vol ? voice[c] : 0) ?? 0, 0, 1);
+    total += p[k];
+  }
+  const gate = sstep(0, 0.16, open) / Math.max(1, total);
+  const a = p.ParamA * gate, i = p.ParamI * gate, u = p.ParamU * gate, e = p.ParamE * gate, o = p.ParamO * gate;
+  const round = clamp(u + 0.78 * o + funnel * 0.58, 0, 1);
+  const stretch = clamp(face.mouthWidth ?? 1, 0.8, 1.14);
+  const width = clamp(stretch + 0.055 * form + 0.1 * widen + 0.13 * i + 0.07 * e - 0.29 * round, 0.57, 1.19);
+  const opening = open + 0.32 * Math.sqrt(open) * (1 - open);
+  const aperture = clamp(opening * (1 + 0.1 * a - 0.52 * i - 0.39 * u - 0.27 * e + 0.04 * o), 0, 1);
+  p.ParamMouthOpenY = open;
+  p.ParamMouthForm = form;
+  p.ParamMouthFunnel = funnel;
+  return { p, form, open, width, stretch, round, opening, aperture, total };
+}
+
+function lipCurve(u, values) {
+  const t = clamp(u, 0, 1) * 4, i = Math.min(3, Math.floor(t)), f = t - i;
+  const a = values[i], b = values[i + 1], d = b - a;
+  const slope = v => d * v > 0 ? 2 * d * v / (d + v) : 0;
+  const l = i ? slope(a - values[i - 1]) : d;
+  const r = i < 3 ? slope(values[i + 2] - b) : d;
+  return lerp(a, b, f * f * (3 - 2 * f)) + f * (1 - f) * ((1 - f) * l - f * r);
+}
+
+function sampleLip(row, u) {
+  const t = clamp(u, 0, 1) * (row.length - 1), i = Math.floor(t);
+  return lerp(row[i], row[Math.min(i + 1, row.length - 1)], t - i);
+}
+
+export function mouthBoundary(curve, intent, u, out) {
+  const { xa, xb, C0, U0, L0 } = curve, span = xb - xa;
+  const c = sampleLip(C0, u), top = sampleLip(U0, u), bottom = sampleLip(L0, u);
+  const mid = c + intent.form * span * lipCurve(u, [-0.065, -0.009, 0.018, -0.009, -0.065]);
+  const scale = intent.aperture * (1 - intent.round * lipCurve(u, [0.56, 0.19, 0, 0.19, 0.56]));
+  out.x = xa + span * (0.5 + (u - 0.5) * intent.width);
+  out.u = mid + scale * (top - c);
+  out.l = out.u + scale * Math.max(0, bottom - top);
+  out.top = top; out.bottom = bottom; out.center = c;
+  return out;
+}
+
+export function oralDepth(y, top, bottom, u, depth = 1) {
+  const h = bottom - top;
+  if (h <= 0 || y <= top || y >= bottom || u <= 0 || u >= 1) return 0;
+  const v = (y - top) / h;
+  return h * 0.23 * depth * (4 * v * (1 - v)) * Math.sin(Math.PI * u);
+}
+
 function assignDrive(target, values) {
   for (const k of Object.keys(values)) {
     if (typeof values[k] === 'boolean' || Number.isFinite(values[k])) target[k] = values[k];
@@ -878,75 +942,90 @@ export async function createK2DEngine(canvas, opts = {}) {
     fit: [FIT_Z, FIT_Z], round: MOUTH_ROUND, mouthPitch: mouthHw0,
   });
 
-  const mouthRig = (() => {
-    const mo = model.curves.mouthOpen;
-    if (!mo || !mo.U0 || !mo.L0 || !mo.C0) return null;
-    const N = mo.U0.length;
-    const xa = mo.xa, xb = mo.xb, span = Math.max(4, xb - xa), cx = 0.5 * (xa + xb);
-    const U0 = Float32Array.from(mo.U0);
-    const L0 = Float32Array.from(mo.L0);
-    const C0 = Float32Array.from(mo.C0);
-    const Ut = new Float32Array(N);
-    const Lt = new Float32Array(N);
-    const Ct = new Float32Array(N);
-    let maxH = 8 * S;
-    for (let i = 0; i < N; i++) maxH = Math.max(maxH, L0[i] - U0[i]);
-    const st = { N, xa, xb, span, cx, U0, L0, C0, Ut, Lt, Ct, maxH, sx: 1, open: 0, form: 0, round: 0 };
-    const sample = (arr, u) => {
-      const f = clamp(u, 0, 1) * (N - 1);
-      const i0 = Math.min(Math.floor(f), N - 2);
-      return lerp(arr[i0], arr[i0 + 1], f - i0);
-    };
-    st.sample = sample;
-    st.mapX = (x) => {
-      const dxC = (st.sx - 1) * (0.5 * span);
-      if (x >= xa && x <= xb) return cx + (x - cx) * st.sx;
-      if (x < xa) {
-        const w = 1 - sstep(0, 18 * S, xa - x);
-        return x - dxC * w;
+  let intent, speaking, jawDrop = 0, cornerRise = 0;
+  const edge = {}, local = [0, 0];
+  const neck = byName['首'];
+  const jawLimit = Math.max(0, Math.min((CHIN_Y - mouthYc0) * 0.14,
+    neck ? Math.min(CHIN_Y - neck.y, neck.y + neck.h - CHIN_Y) * 0.18 : FACE_H * 0.012));
+  function measureLips(gap, rise) {
+    jawDrop = Math.min(jawLimit, Math.max(0, gap) * 0.19);
+    cornerRise = clamp(rise / (mouthHw0 * 0.105), 0, 1);
+  }
+  function projectLip(x, y, out, z = 0) {
+    mouthGroup.apply(x - pose.sinY * z, y + pose.sinP * z, out);
+  }
+  function shapeLip(x, y, out) {
+    if (expression) {
+      painted.lipPoint(x, speaking ? mouthYc0 : y, mouthCx, mouthYc0, mouthHw0, expression, out);
+      if (!speaking) return;
+      // Keep the painted corner displacement, never the painted speech compression.
+      out[0] = x;
+      out[1] += y - mouthYc0;
+    } else { out[0] = x; out[1] = y; }
+  }
+  const cavity = byName['口腔'];
+  const mo = model.curves.mouthOpen;
+  const curve = mo?.U0 && mo.L0 && mo.C0?.length > 1 ? mo : {
+    xa: mouthC.xa, xb: mouthC.xb, C0: mouthC.Y, U0: mouthC.Y,
+    L0: mouthC.Y.map((y, i, row) => y + (cavity?.h || 0) * Math.sin(Math.PI * i / Math.max(1, row.length - 1))),
+  };
+  const lipSpan = Math.max(1, curve.xb - curve.xa);
+  function legacyLip(x, y, out, layer) {
+    const u = clamp((x - curve.xa) / lipSpan, 0, 1);
+    const b = mouthBoundary(curve, intent, u, edge);
+    const dx = x - (curve.xa + u * lipSpan);
+    const fade = 1 - sstep(0, lipSpan * 0.32, Math.abs(dx));
+    let yy, z = 0;
+    if (layer === '閉口') yy = y + (b.u - b.center) * fade;
+    else if (layer === '上唇' || layer === '下唇') {
+      const top = layer === '上唇', base = top ? b.top : b.bottom;
+      const shift = (top ? b.u : b.l) - base;
+      const skirt = Math.max(lipSpan * 0.32, Math.abs(shift) * 2);
+      yy = y + shift * fade * (1 - sstep(0, skirt, top ? base - y : y - base));
+    } else {
+      const v = mo ? clamp((y - b.top) / Math.max(0.001, b.bottom - b.top), 0, 1)
+        : clamp((y - cavity.y) / Math.max(1, cavity.h), 0, 1);
+      yy = lerp(b.u, b.l, v);
+      z = oralDepth(yy, b.u, b.l, u, layer === '舌' ? 0.7 : layer === '口腔' ? 1 : 0.38);
+    }
+    shapeLip(x + (b.x + dx - x) * fade, yy, local);
+    projectLip(local[0], local[1], out, z);
+  }
+
+  // Use identical columns and explicit inner rows even when the texture crops differ.
+  function lipMesh(L) {
+    const top = L.name === '上唇', bottom = L.name === '下唇';
+    const pad = top || bottom ? 4 : 0, cols = curve.C0.length + 2 * pad, rows = 9;
+    const rest = new Float32Array(2 * rows * cols), uv = new Float32Array(rest.length), idx = [];
+    for (let c = 0; c < cols; c++) {
+      const u = clamp((c - pad) / (curve.C0.length - 1), 0, 1);
+      const x = c < pad ? lerp(Math.min(L.x, curve.xa), curve.xa, c / pad)
+        : c >= cols - pad ? lerp(Math.max(L.x + L.w, curve.xb), curve.xb, (cols - 1 - c) / pad) : curve.xa + u * lipSpan;
+      const upper = sampleLip(curve.U0, u), lower = sampleLip(curve.L0, u);
+      const a = top ? Math.min(L.y, upper) : bottom ? lower : upper;
+      const b = Math.max(a, bottom ? L.y + L.h : top ? upper : lower);
+      for (let r = 0; r < rows; r++) {
+        const j = r * cols + c, y = lerp(a, b, r / (rows - 1));
+        rest[2 * j] = x; rest[2 * j + 1] = y;
+        uv[2 * j] = (x - L.x) / L.w; uv[2 * j + 1] = (y - L.y) / L.h;
+        if (c && r) idx.push(j - cols - 1, j - cols, j - 1, j - cols, j, j - 1);
       }
-      const w = 1 - sstep(0, 18 * S, x - xb);
-      return x + dxC * w;
-    };
-    st.cornerWeight = (x) => {
-      if (x >= xa && x <= xb) return 1;
-      const dist = x < xa ? xa - x : x - xb;
-      return 1 - sstep(0, 16 * S, dist);
-    };
-    st.update = () => {
-      const O = clamp(F.mouthOpen, 0, 1);
-      const form = clamp(F.mouthForm || 0, -1, 1);
-      const wIn = clamp(F.mouthWidth || 1, 0.78, 1.12);
-      const rnd = clamp(F.mouthRound || 0, 0, 1);
-      st.open = O; st.form = form; st.round = rnd;
-      // Gentle P2L-matched width modulation (NEVER crushes mouth into a sharp bird beak!)
-      st.sx = clamp(wIn * (1 + form * 0.04 - rnd * 0.12), 0.76, 1.12);
-      // Exact P2L linear-staged opening: upper lip stays calm and straight; lower lip drops cleanly.
-      const oU = sstep(0.06, 0.96, O);
-      const oL = Math.pow(O, 0.92);
-      for (let i = 0; i < N; i++) {
-        const u = i / (N - 1);
-        const du = u * 2 - 1;
-        const u2 = du * du;
-        // Subtle smile/frown corner nuance only when opening (rest closed mouth stays 100% true to painting!)
-        const formShift = -form * 2.2 * S * (u2 - 0.35) * sstep(0.08, 0.55, O);
-        Ct[i] = C0[i] + formShift;
-        const hU = Math.max(0, C0[i] - U0[i]);
-        const hL = Math.max(0, L0[i] - C0[i]);
-        Ut[i] = Ct[i] - hU * oU;
-        Lt[i] = Ct[i] + hL * oL;
-      }
-    };
-    st.update();
-    return st;
-  })();
+    }
+    const mesh = gpu.makeMesh(new Float32Array(rest.length), uv, new Uint16Array(idx));
+    return Object.assign(mesh, { rest, columns: cols, n: rest.length / 2 });
+  }
 
   const KS = (model.keyEye || model.keyMouth) ? setupKeyShapes({ gpu, model, byName, eyes, S }) : null;
   if (KS && model.keyEye) for (const k of ['R', 'L']) eyes[k].ke = KS.makeKeyEye(k);
-  const keyMouth = KS && model.keyMouth ? KS.makeKeyMouth(mouthGroup) : null;
+  function keyLip(x, y, out) {
+    const { xa, xb, U, Lo } = keyMouth.cur;
+    const u = (x - xa) / Math.max(1, xb - xa);
+    const z = oralDepth(y, sampleLip(U, u), sampleLip(Lo, u), u);
+    projectLip(x, y, out, z);
+  }
+  const keyMouth = KS && model.keyMouth ? KS.makeKeyMouth({ apply: keyLip }) : null;
   if (keyMouth && model.keyMouthShapes) keyMouth.shapeMod = model.keyMouthShapes;
 
-  const p2lMouthParams = {};
   const p2lMouth = (() => {
     const pm = model.p2lMouth;
     if (!pm || !pm.meshes || !pm.meshes.length) return null;
@@ -1030,30 +1109,22 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
     if (!items.length) return null;
 
-    const getP = (name) => {
-      if (expression && typeof expression.mouth[name] === 'number') return expression.mouth[name];
-      if (typeof p2lMouthParams[name] === 'number') return p2lMouthParams[name];
-      if (name === 'ParamMouthOpenY') return clamp(F.mouthOpen, 0, 1);
-      if (name === 'ParamMouthForm') return clamp(F.mouthForm || 0, -1, 1);
-      if (name === 'ParamA') return kmVow.a || 0;
-      if (name === 'ParamI') return kmVow.i || 0;
-      if (name === 'ParamU') return kmVow.u || 0;
-      if (name === 'ParamE') return kmVow.e || 0;
-      if (name === 'ParamO') return kmVow.o || 0;
-      return 0;
-    };
+    const oral = items.find(it => it.id === 'ArtMeshMouth3');
+    const upper = items.find(it => it.id === 'ArtMeshMouth');
+    const lower = items.find(it => it.id === 'ArtMeshMouth2');
+    const cols = oral?.mesh.idx[5], lipCols = lower?.mesh.idx[5];
+    const pad = (lipCols - cols) / 2;
+    const aligned = upper && lower && oral && cols >= 3 && Number.isInteger(pad) && pad >= 0 &&
+      upper.mesh.idx[4] === lipCols && upper.nv >= lipCols && lower.nv >= lipCols && oral.nv % cols === 0;
+    const getP = name => name === 'ParamMouthOpenY' ? intent.aperture : intent.p[name] ?? 0;
     const outPt = [0, 0];
     const tintTmp = [1, 1, 1];
     return {
-      draw() {
+      update() {
         for (const it of items) {
-          const alpha = it.opCh ? eval1D(it.opCh.k, it.opCh.v, getP(it.opCh.p)) : it.opacity;
-          if (alpha <= 0.003) continue;
-          const n2 = it.nv * 2;
-          const work = it.work;
-          const rest = it.rest;
-          for (let i = 0; i < n2; i++) work[i] = rest[i];
-
+          it.alpha = it.opCh ? eval1D(it.opCh.k, it.opCh.v, getP(it.opCh.p)) : it.opacity;
+          const n2 = it.nv * 2, work = it.work;
+          work.set(it.rest);
           if (it.grid) {
             const axes = it.grid.axes;
             if (axes.length === 2) {
@@ -1084,7 +1155,9 @@ export async function createK2DEngine(canvas, opts = {}) {
           }
 
           for (const b of it.bindings) {
-            const x = getP(b.p);
+            // These deltas are baked at an open reference and would split the closed flaps.
+            const x = getP(b.p) * (aligned && /^Param(?:[AIUEO]|MouthFunnel|MouthPressLipOpen)$/.test(b.p)
+              ? sstep(0, 0.4, intent.aperture) / Math.max(1, intent.total) : 1);
             const [i0, i1, t] = bracket(b.k, x);
             const d0 = b.d[i0], d1 = b.d[i1];
             if (!d0 && !d1) continue;
@@ -1094,13 +1167,38 @@ export async function createK2DEngine(canvas, opts = {}) {
             }
           }
 
+          for (let i = 0; i < n2; i += 2) {
+            const x = mouthCx + (work[i] - mouthCx) * intent.stretch;
+            shapeLip(x, work[i + 1], outPt);
+            work[i] = outPt[0]; work[i + 1] = outPt[1];
+          }
+        }
+        if (!aligned) return;
+        let gap = 0;
+        const rise = c => {
+          const j = (pad + c) * 2 + 1;
+          return upper.rest[j] + lower.rest[j] - upper.work[j] - lower.work[j];
+        };
+        for (let i = 0; i < cols; i++) {
+          const j = (pad + i) * 2 + 1;
+          gap = Math.max(gap, lower.work[j] - upper.work[j]);
+        }
+        // A descending lower lip alone must not turn speech into a smile.
+        measureLips(gap, Math.min(rise(0), rise(cols - 1)) * 0.5);
+      },
+      draw() {
+        for (const it of items) {
+          const { work, alpha } = it;
+          if (alpha <= 0.003) continue;
           const pos = it.mesh.pos;
           for (let k = 0; k < it.nv; k++) {
             const x = work[k * 2], y = work[k * 2 + 1];
-            if (expression) {
-              painted.lipPoint(x, y, mouthCx, mouthYc0, mouthHw0, expression, outPt);
-              mouthGroup.apply(outPt[0], outPt[1], outPt);
-            } else mouthGroup.apply(x, y, outPt);
+            let z = 0;
+            if (aligned && it === oral) {
+              const c = k % cols, j = 2 * (pad + c) + 1;
+              z = oralDepth(y, upper.work[j], lower.work[j], c / (cols - 1));
+            }
+            projectLip(x, y, outPt, z);
             pos[k * 2] = outPt[0];
             pos[k * 2 + 1] = outPt[1];
           }
@@ -1541,7 +1639,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       return {
         cell: Math.max(10, Math.round(20 * S)),
         maxDiv: 24,
-        deform: head.jawUndersideDeform,
+        deform: (x, y, out) => head.jawUndersideDeform(x, y, out, mouthYc0, jawDrop),
         alpha: () => 0.80 * sstep(0.06, 0.24, pose.sinP),
       };
     }
@@ -1565,15 +1663,8 @@ export async function createK2DEngine(canvas, opts = {}) {
       const Sh = n === '頬' ? SHADE : SKIN;
       const isBase = n === '輪郭ベース' || isLine;
       p.deform = (x, y, out) => {
-        let yy = y;
-        const mOpenJaw = mouthRig ? mouthRig.open : clamp(F.mouthOpen, 0, 1);
-        if (isBase && mOpenJaw > 0.005 && y > mouthYc0) {
-          const maxJaw = mouthRig ? Math.min(3.6 * S, mouthRig.maxH * 0.12) : 3.6 * S;
-          const jawDrop = mOpenJaw * maxJaw;
-          const span = Math.max(12 * S, CHIN_Y - mouthYc0);
-          yy += jawDrop * ((y - mouthYc0) / span);
-        }
-        surfMap(Sh, x, expression?.wink ? yy + painted.cheekLift(x, yy) : yy, out);
+        surfMap(Sh, x, expression?.wink ? y + painted.cheekLift(x, y) : y, out);
+        if (isBase) head.dropChin(x, y, mouthYc0, jawDrop, out);
         headPose(out);
       };
       return p;
@@ -1586,103 +1677,18 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (path.startsWith('頭/顔/瞳L')) return eyePart(L, 'L');
     if (path === '頭/顔/眉毛') return browPart(L, n.endsWith('R') ? 'R' : 'L');
     if (path.startsWith('頭/顔/口')) {
-      const mOpenFn = () => clamp(F.mouthOpen, 0, 1);
-      if (mouthRig) {
-        const mr = mouthRig;
-        if (n === '閉口') {
-          return {
-            cell: Math.max(3, Math.round(5 * S)),
-            sel1: FACE,
-            deform: (x, y, out) => {
-              mouthGroup.apply(x, y, out);
-            },
-            alpha: () => 1 - sstep(0.025, 0.06, mOpenFn()),
-          };
-        }
-        if (n === '口腔') {
-          return {
-            cell: Math.max(3, Math.round(5 * S)),
-            sel1: FACE,
-            deform: (x, y, out) => {
-              const u = clamp((x - mr.xa) / mr.span, 0, 1);
-              const u0 = mr.sample(mr.U0, u), l0 = mr.sample(mr.L0, u);
-              const ut = mr.sample(mr.Ut, u), lt = mr.sample(mr.Lt, u);
-              const h0 = Math.max(2, l0 - u0);
-              // Tuck upper-teeth edge gently behind 上唇 at small openings so small speech frames show warm cavity instead of a stark white slit.
-              const topTuck = (1 - sstep(0.18, 0.72, mr.open)) * Math.min(4.5 * S, h0 * 0.24);
-              const utEff = ut - topTuck;
-              let yy;
-              if (y < u0) {
-                yy = utEff + (y - u0) * 0.35;
-              } else if (y > l0) {
-                yy = lt + (y - l0) * 0.35;
-              } else {
-                const v = (y - u0) / h0;
-                yy = lerp(utEff, lt, v);
-              }
-              yy = clamp(yy, utEff - 1.5 * S, lt + 1.5 * S);
-              mouthGroup.apply(mr.mapX(x), yy, out);
-            },
-            alpha: () => sstep(0.025, 0.06, mOpenFn()),
-          };
-        }
-        if (n === '下唇') {
-          const yBot = L.y + L.h;
-          return {
-            cell: Math.max(3, Math.round(5 * S)),
-            sel1: FACE,
-            deform: (x, y, out) => {
-              const u = clamp((x - mr.xa) / mr.span, 0, 1);
-              const l0 = mr.sample(mr.L0, u), lt = mr.sample(mr.Lt, u);
-              const dL = (lt - l0) * mr.cornerWeight(x);
-              const w = 1 - sstep(l0, yBot, y);
-              mouthGroup.apply(x, y + dL * w, out);
-            },
-            alpha: () => sstep(0.025, 0.06, mOpenFn()),
-          };
-        }
-        if (n === '上唇') {
-          const yTop = L.y;
-          return {
-            cell: Math.max(3, Math.round(5 * S)),
-            sel1: FACE,
-            deform: (x, y, out) => {
-              const u = clamp((x - mr.xa) / mr.span, 0, 1);
-              const u0 = mr.sample(mr.U0, u), ut = mr.sample(mr.Ut, u);
-              const dU = (ut - u0) * mr.cornerWeight(x);
-              const w = sstep(yTop, Math.max(yTop + 2, u0), y);
-              mouthGroup.apply(x, y + dU * w, out);
-            },
-            alpha: () => sstep(0.025, 0.06, mOpenFn()),
-          };
-        }
-      }
-      if (n === '閉口') {
-        return {
-          cell: Math.max(4, Math.round(7 * S)),
-          sel1: FACE,
-          deform: (x, y, out) => mouthGroup.apply(x, y, out),
-          alpha: () => 1 - sstep(0.03, 0.14, mOpenFn()),
-        };
-      }
-      if (n === '口腔') {
-        const openCx = L.x + L.w * 0.5;
-        const dxAlign = Math.abs(openCx - mouthCx) > 10 * S ? (mouthCx - openCx) : 0;
-        const openTopY = L.y + L.h * 0.22;
-        const anchorY = mouthYc0 - L.h * 0.12;
-        return {
-          cell: Math.max(4, Math.round(7 * S)),
-          sel1: FACE,
-          deform: (x, y, out) => {
-            const O = clamp(mOpenFn(), 0, 1);
-            const sx = clamp(F.mouthWidth || 1, 0.62, 1.18);
-            const sy = lerp(0.18, 0.98, O);
-            mouthGroup.apply(openCx + dxAlign + (x - openCx) * sx, anchorY + (y - openTopY) * sy, out);
-          },
-          alpha: () => sstep(0.02, 0.14, mOpenFn()),
-        };
-      }
-      if (n === '上唇' || n === '下唇') return null;
+      const closed = n === '閉口';
+      if (!closed && (!cavity || !['口腔', '上唇', '下唇', '歯', '上歯', '下歯', '舌'].includes(n))) return null;
+      return {
+        mesh: !closed && mo ? lipMesh(L) : null,
+        cell: closed && !mo ? Math.max(4, Math.round(7 * S)) : Math.max(3, Math.round(5 * S)),
+        sel1: FACE,
+        deform: (x, y, out) => legacyLip(x, y, out, n),
+        alpha: () => {
+          const a = cavity ? sstep(0, 0.095, intent.aperture) : 0;
+          return closed ? 1 - a : a;
+        },
+      };
     }
     if (path === '頭/中髪') {
       return hairPart(L, 'side', SHELL.midHair || SHELL.side, L.y, L.h);
@@ -1721,7 +1727,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     const p = classify(L);
     if (!p) return null;
     p.L = L;
-    p.mesh = gpu.gridMesh(L, p.cell, p.maxDiv || 0);
+    p.mesh ??= gpu.gridMesh(L, p.cell, p.maxDiv || 0);
     if (projectVolume) {
       const kind = L.path === '頭/耳飾' && p.phys ? 'ear'
         : L.path === '頭/中髪' && L.h > 1.8 * FACE_H ? 'braid' : null;
@@ -1913,7 +1919,6 @@ export async function createK2DEngine(canvas, opts = {}) {
   let kmDirect = null;
 
   function keyMouthStep(dt) {
-    if (!keyMouth) return;
     const km = keyMouth, names = km.names;
     if (kmDirect) { km.step(kmDirect, dt, 60); return; }
     const em = (EXPR[exprName] && EXPR[exprName].mouth) || { closed: 1 };
@@ -1925,27 +1930,53 @@ export async function createK2DEngine(canvas, opts = {}) {
       se += exMouth[nm];
     }
     for (const nm of names) kmT[nm] = exMouth[nm] / (se || 1);
-    const neg = km.has('he') ? sstep(0.25, 0.8, -(cur.mouthForm - P_OF.mouthForm.def)) : 0;
+    const neg = km.has('he') ? sstep(0.25, 0.8, -intent.form) : 0;
     if (neg > 0) { for (const nm of names) kmT[nm] *= 1 - neg; kmT.he = (kmT.he || 0) + neg; }
-    const v = clamp(kmVow.vol * 1.2, 0, 1);
-    const vs = kmVow.a + kmVow.i + kmVow.u + kmVow.e + kmVow.o;
-    if (v > 0.01 && vs > 0.01) {
-      for (const nm of names) kmT[nm] *= 1 - v;
-      for (const c of ['a', 'i', 'u', 'e', 'o']) if (km.has(c)) kmT[c] = (kmT[c] || 0) + v * kmVow[c] / vs;
-    } else if (cur.mouthOpen > 0.01 && !Object.keys(em).some((n) => n !== 'closed' && km.K[n] && km.K[n].open)) {
-      const O = clamp(cur.mouthOpen, 0, 1);
-      const aKey = km.has('small') ? 'small' : 'a';
-      const hl = km.has('laugh');
-      const wS = O < 0.4 ? O / 0.4 : O < 0.75 ? 1 - (O - 0.4) / 0.35 : 0;
-      const wA = O < 0.4 ? 0 : O < 0.75 ? (O - 0.4) / 0.35 : hl ? 1 - (O - 0.75) / 0.25 : 1;
-      const wL = O > 0.75 && hl ? (O - 0.75) / 0.25 : 0;
-      const tot = Math.min(wS + wA + wL, 1);
-      for (const nm of names) kmT[nm] *= 1 - tot;
-      kmT[aKey] = (kmT[aKey] || 0) + wS;
-      if (km.has('a')) kmT.a = (kmT.a || 0) + wA;
-      if (wL) kmT.laugh = (kmT.laugh || 0) + wL;
+    const { open, total, p } = intent;
+    if (open > 0 && (speaking || total || !names.some(n => em[n] && km.K[n].open))) {
+      const v = total ? intent.opening : intent.aperture;
+      for (const n of names) kmT[n] *= 1 - v;
+      const fallback = km.has('a') ? 'a' : names.find(n => km.K[n].open);
+      if (fallback) for (const c of vowels) {
+        const w = total ? p['Param' + c.toUpperCase()] / total : +(c === 'a');
+        kmT[km.has(c) ? c : fallback] += v * w;
+      }
     }
-    km.step(kmT, dt, dt > 1e-5 ? 30 : 1e9);
+    km.step(kmT, dt, 30);
+  }
+
+  function updateMouth(dt, params, speech) {
+    speaking = speech;
+    intent = mouthIntent(F, params, params ? undefined : kmVow, expression, speech);
+    mouthGroup.update();
+    measureLips(0, 0);
+    if (p2lMouth) return p2lMouth.update();
+    if (keyMouth) {
+      keyMouthStep(dt);
+      keyMouth.update();
+      const { cur, K } = keyMouth, rest = K.closed;
+      const cx = (cur.xa + cur.xb) / 2;
+      const sx = clamp(intent.stretch - 0.12 * intent.p.ParamMouthFunnel + 0.1 * (intent.p.ParamMouthPuckerWiden || 0), 0.65, 1.22);
+      cur.xa = cx + (cur.xa - cx) * sx;
+      cur.xb = cx + (cur.xb - cx) * sx;
+      const lift = i => (rest.U[i] + rest.Lo[i] - cur.U[i] - cur.Lo[i]) / 2;
+      let gap = 0;
+      for (let i = 0; i < cur.U.length; i++) {
+        const u = i / (cur.U.length - 1);
+        const dy = intent.form * mouthHw0 * lipCurve(u, [-0.12, -0.02, 0.03, -0.02, -0.12]);
+        cur.U[i] += dy; cur.Lo[i] += dy;
+        gap = Math.max(gap, cur.Lo[i] - cur.U[i]);
+      }
+      measureLips(keyMouth.openAmt ? gap : 0, Math.min(lift(0), lift(cur.U.length - 1)));
+      return;
+    }
+    let gap = 0, rise = Infinity;
+    for (let i = 0; i < curve.C0.length; i++) {
+      const b = mouthBoundary(curve, intent, i / Math.max(1, curve.C0.length - 1), edge);
+      if (!i || i === curve.C0.length - 1) rise = Math.min(rise, b.center - (b.u + b.l) / 2);
+      gap = Math.max(gap, b.l - b.u);
+    }
+    measureLips(cavity ? gap : 0, rise);
   }
 
   let eyeRest = 1;
@@ -2121,6 +2152,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   function stepParams(dt, timeMs) {
     nowT = timeMs;
     if (activeVoice && activeVoice.playing) {
+      kmDirect = null;
       const tSec = activeVoice.audioFailed ? (timeMs - activeVoice.startTimeMs) / 1000 : activeVoice.audio.currentTime;
       if (!sampleVoice(tSec) && activeVoice.audioFailed && tSec > (activeVoice.data.duration || 8)) {
         activeVoice.playing = false;
@@ -2230,7 +2262,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
   }
 
-  function renderFrame(timeMs, dt, skipDraw = false, cue = null) {
+  function renderFrame(timeMs, dt, skipDraw = false, cue = null, params) {
     frameT = timeMs;
     poseRevision++;
     for (const p of PARAMS) F[p.key] = cur[p.key];
@@ -2329,19 +2361,21 @@ export async function createK2DEngine(canvas, opts = {}) {
       // Next frame's pupil springs must see the unmodified gaze and blink.
       const native = key => ({ jig: eyes[key].jig, open: F['eye' + key], gx: F.gazeX, gy: F.gazeY });
       const base = { R: native('R'), L: native('L') };
-      expression = painted.step(dt, cue, act, F, eyeRest, p2lMouthParams);
+      expression = painted.step(dt, cue, act, F, eyeRest, params ?? {});
       physicsEyes = expression ? base : eyes;
       diffW[art.layer.name] = expression?.blush ?? 0;
     }
-    eyes.R.lift = eyes.L.lift = tune.link * (0.03 * clamp(F.mouthForm, 0, 1) + 0.022 * clamp(F.mouthOpen, 0, 1));
+    updateMouth(dt, params, !!cue?.speech || (!params && kmVow.vol > 0));
+    for (const k of ['R', 'L']) {
+      const raised = F.eyeSmile * smileSide[k] * 0.24 + (expression?.weight || 0) * 0.08;
+      eyes[k].lift = tune.link * clamp(0.11 * cornerRise + 0.05 * F.cheek - raised, 0, 0.13)
+        * sstep(0.1, 0.8, F['eye' + k]);
+    }
     eyes.R.update(F.eyeR, F.eyeSmile * smileSide.R, F.gazeX, F.gazeY);
     eyes.L.update(F.eyeL, F.eyeSmile * smileSide.L, F.gazeX, F.gazeY);
     eyes.R.irisPx = irisOffset(eyes.R, eyes.L);
     eyes.L.irisPx = irisOffset(eyes.L, eyes.R);
     brows.R.update(); brows.L.update(); nose.update(); pinGroup.update(); cheeks[0].update(); cheeks[1].update();
-    mouthGroup.update();
-    if (mouthRig) mouthRig.update();
-    if (keyMouth) { keyMouthStep(dt); keyMouth.update(); }
 
     const aspect = Math.max(1, canvas.width) / Math.max(1, canvas.height);
     const view4 = [VIEW.cx, VIEW.cy, 1 / (VIEW.half * aspect), 1 / VIEW.half];
@@ -2594,13 +2628,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (typeof p.idle === 'boolean') idle = p.idle;
     if (typeof p.expr === 'string') setExpr(p.expr, true);
     applyPose(p, target, cur, true);
-    if (p.mouthKey && keyMouth) {
-      kmDirect = typeof p.mouthKey === 'string' ? { [p.mouthKey]: 1 } : p.mouthKey;
-    } else if (p.mouthKey === null) {
-      kmDirect = null;
-    }
+    kmDirect = typeof p.mouthKey === 'string' ? { [p.mouthKey]: 1 } : p.mouthKey ?? null;
     stepExpr(0, true);
-    renderFrame(nowT, 0, false);
+    renderFrame(nowT, 0, false, p.expression, p.p2lMouthParams ?? {});
   }
 
   function simulateSteps(totalSec, fps = 60, fn = null) {
@@ -2622,7 +2652,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     mode = 'manual';
     extActingOn = !!ext.acting;
     if (typeof ext.idle === 'boolean') idle = ext.idle;
-    if (ext.p2lMouthParams) assignDrive(p2lMouthParams, ext.p2lMouthParams);
+    kmDirect = null;
     limbDrive.rebound = undefined;
     if (ext.limbDrive) assignDrive(limbDrive, ext.limbDrive);
     applyPose(ext, target, cur, ext.immediate);
@@ -2640,7 +2670,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       cur.gazeY = target.gazeY;
     }
     stepExpr(dt, !!ext.immediate);
-    renderFrame(timeMs, dt, !doDraw, ext.expression);
+    renderFrame(timeMs, dt, !doDraw, ext.expression, ext.p2lMouthParams ?? {});
   }
 
   function reset() {
@@ -2667,10 +2697,11 @@ export async function createK2DEngine(canvas, opts = {}) {
       bust.lx = bust.ly = bust.lvx = bust.lvy = 0;
       bust.prevBounceY = bust.prevSway = bust.prevBreath = bust.prevYaw = bust.prevPitch = 0;
     }
+    stopVoice();
     kmVow.a = kmVow.i = kmVow.u = kmVow.e = kmVow.o = kmVow.vol = 0;
     kmDirect = null;
     for (const k in exMouth) delete exMouth[k];
-    for (const k in p2lMouthParams) p2lMouthParams[k] = 0;
+    keyMouth?.step({ closed: 1 }, 0, 0);
     for (const p of parts) p.constraint?.reset?.();
     head.reset();
     phys.reset(eyes);

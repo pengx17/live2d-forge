@@ -1073,7 +1073,13 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     body.bounceY = 0; body.bounceV = 0; body.hemPhi = 0; body.hemW = 0;
   }
 
-  function jawUndersideDeform(x, y, out) {
+  function dropChin(x, y, lip, drop, out) {
+    if (!drop) return;
+    out[1] += drop * sstep(lip, CHIN_Y, y) * (1 - sstep(CHIN_Y, CHIN_Y + 0.18 * FACE_H, y))
+      * (1 - sstep(0.25, 0.95, Math.abs(x - HX) / R0));
+  }
+
+  function jawUndersideDeform(x, y, out, lip, drop) {
     const underSpan = Math.max(14 * S, 0.16 * FACE_H);
     const v = clamp((y - (CHIN_Y - 8 * S)) / underSpan, 0, 1);
     const upReveal = clamp(pose.sinP / 0.28, 0, 1);
@@ -1084,10 +1090,8 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       const px = HX + dx * lerp(0.92, 0.68, v);
       const py = Math.min(y, CHIN_Y) + v * underSpan * (0.16 + 0.68 * upReveal);
       project3DPoint(px, py, zUnder, out);
-      headPose(out);
-      return;
-    }
-    surfMap(SKIN, HX + dx * lerp(0.92, 0.68, v), Math.min(y, CHIN_Y) + v * underSpan * upReveal, out);
+    } else surfMap(SKIN, HX + dx * lerp(0.92, 0.68, v), Math.min(y, CHIN_Y) + v * underSpan * upReveal, out);
+    dropChin(x, y, lip, drop, out);
     headPose(out);
   }
 
@@ -1095,7 +1099,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     HX, PY, FACE_TOP, FACE_H, CHIN_Y, R0, S, PIV, BODY_BOTTOM, EDGE_BAND, TILT_Y0, isTrue3D,
     FIT_Z, MOUTH_ROUND, EYE_XZ, MOUTH_LEAD_FIT, fy,
     SKIN, SHADE, SHELL, pose, body, hairShell, projectPin,
-    surfMap, pitchY, rotMap, headPose, bodyT, dressHemT, makeGroup, earDeform, jawUndersideDeform, hairPose, clumpPose, updateHeadPose,
+    surfMap, pitchY, rotMap, headPose, bodyT, dressHemT, makeGroup, earDeform, dropChin, jawUndersideDeform, hairPose, clumpPose, updateHeadPose,
     reset,
     solveSafeEnvelope, clampPoseToSafeEnvelope, evaluatePoseInvariants,
     getSafeEnvelope: () => safeEnvReport,

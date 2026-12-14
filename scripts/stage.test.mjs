@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { lightIsolated, normalDelta } from './motion_metrics.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
-import { parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
+import { mouthIntent, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -1314,6 +1314,75 @@ function projectHair(part, x, y) {
   part.deform(x, y, point);
   return point;
 }
+
+test('mouth overrides are frame-local and speech keeps the full vowel vector under a painted smile', () => {
+  const face = { mouthOpen: 0.13, mouthForm: 0.2, mouthWidth: 1, mouthRound: 0.3 };
+  const smile = { mouth: { ParamMouthOpenY: 0, ParamMouthForm: 0.75 } };
+  const params = Object.freeze({ ParamMouthOpenY: 0.51, ParamU: 0.7, ParamE: 0.2, ParamMouthFunnel: 0.44 });
+  const live = mouthIntent(face, params, {}, smile, true);
+  assert.equal(live.open, 0.51);
+  assert.equal(live.form, 0.75);
+  assert.equal(live.p.ParamU, 0.7);
+  assert.equal(live.p.ParamE, 0.2);
+  assert.equal(live.p.ParamMouthFunnel, 0.44);
+  assert.equal(mouthIntent(face, params, {}, smile).open, 0);
+  const fading = mouthIntent(face, {}, {}, { name: null, mouth: { ...smile.mouth, ParamMouthFunnel: 0 } });
+  assert.equal(fading.open, face.mouthOpen);
+  assert.equal(fading.p.ParamMouthFunnel, face.mouthRound);
+  assert.equal(fading.form, 0.75);
+  assert.equal(mouthIntent(face, { ParamJawOpen: 0.4 }).open, 0.4);
+  const track = mouthIntent(face, {}, { vol: 0.8, i: 0.9 });
+  assert.equal(track.p.ParamI, 0.9);
+  assert.equal(track.p.ParamU, 0);
+  assert.equal(mouthIntent(face, { ParamMouthOpenY: 0 }).open, 0);
+  assert.equal(mouthIntent(face).open, face.mouthOpen);
+  assert.equal(mouthIntent(face, {}, { vol: 0, i: 1 }).total, 0);
+});
+
+test('five-point lip residual preserves authored rest, joins both edges and separates vowels', () => {
+  const curve = { xa: 2, xb: 102, U0: [40, 36, 34, 36, 40], L0: [40, 48, 61, 48, 40], C0: [43, 44, 46, 44, 42] };
+  const boundary = (input, u) => mouthBoundary(curve, mouthIntent(input), u, {});
+  for (let i = 0; i <= 4; i++) {
+    const rest = boundary({}, i / 4);
+    assert.equal(rest.x, 2 + i * 25);
+    assert.equal(rest.u, curve.C0[i]);
+    assert.equal(rest.l, rest.u);
+  }
+  for (const form of [-1, 1]) {
+    const closed = boundary({ mouthForm: form }, 0);
+    assert.equal(closed.u, closed.l);
+    assert.ok((43 - closed.u) * form > 0);
+    for (let i = 0; i <= 100; i++) {
+      const b = boundary({ mouthForm: form, mouthOpen: i / 100 }, 0.5);
+      assert.ok(b.l >= b.u);
+      assert.equal(oralDepth(b.u, b.u, b.l, 0.5), 0);
+      assert.equal(oralDepth(b.l, b.u, b.l, 0.5), 0);
+    }
+  }
+  const [a, i, u, e, o] = [...'AIUEO'].map(c => mouthIntent({ mouthOpen: 0.61 }, { ['Param' + c]: 1 }));
+  assert.ok(i.width > e.width && e.width > a.width && a.width > o.width && o.width > u.width);
+  assert.ok(a.aperture > o.aperture && o.aperture > e.aperture && e.aperture > u.aperture && u.aperture > i.aperture);
+  assert.ok(oralDepth(47, 34, 61, 0.5) > oralDepth(47, 34, 61, 0.5, 0.38));
+  for (const u of [0, 1]) assert.equal(oralDepth(47, 34, 61, u), 0);
+});
+
+test('chin drop follows the shared rim and vanishes at mouth height and on the neck', () => {
+  const { h } = rearRig(0, true);
+  const lip = h.CHIN_Y - 40;
+  const drop = (x, y) => {
+    const point = [0, 0];
+    h.dropChin(x, y, lip, 5, point);
+    return point[1];
+  };
+  assert.equal(drop(h.HX, lip), 0);
+  assert.equal(drop(h.HX, h.CHIN_Y), 5);
+  assert.equal(drop(h.HX, h.CHIN_Y + 0.2 * h.FACE_H), 0);
+  assert.equal(drop(h.HX + h.R0, h.CHIN_Y), 0);
+  const before = [], after = [];
+  h.jawUndersideDeform(h.HX, h.CHIN_Y, before, lip, 0);
+  h.jawUndersideDeform(h.HX, h.CHIN_Y, after, lip, 5);
+  assert.ok(Math.abs(after[1] - before[1] - 5) < 1e-5);
+});
 
 test('rear projection agrees across crops and stays oriented through both yaw extremes', () => {
   for (const yaw of [-24, 24]) {
