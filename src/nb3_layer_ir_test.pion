@@ -316,3 +316,60 @@ test "sewn waistbands merge while different cloth, buckles and loose ties stay i
   for y in 20..36 { for x in 16..112 { image.set_rgba(x,y,111,70,50,255) } }
   debug_assert(nb3_distinct_waist_belt(image,None,belt,lower,upper),"lost contrasting belt")
 }
+
+test "assembled accessories follow opaque contact before height" {
+  let check = fn(top : Int, support : String, frame : String, parent : String, group : Int) -> Unit {
+    let items : Map[String,Nb3LayerItem] = Map::new()
+    let add = fn(id : String, width : Int, alpha : Int, visible : Bool) -> Unit {
+      let img = codec::Image::new(32,NB3_H)
+      for y in top..(top+16) {
+        for x in 0..width { img.set_rgba(x,y,90,80,70,alpha) }
+      }
+      items.set(id,Nb3LayerItem::{ name: id, img: img, visible: visible, allow_anchor: false })
+    }
+    add("accessory_1",20,255,true)
+    add("face_complete",20,127,true)
+    add("neck_chest_skin",if support == "" { 0 } else { 6 },255,true)
+    add("topwear_base",20,255,false)
+    if support == "outerwear_front_plackets" { add("topwear_base",18,255,true) }
+    if support == "forearm_hand_viewer_left" { add("topwear_base",20,255,true) }
+    if support != "" { add(support,18,128,true) }
+    let trim = match items.get("accessory_1") { Some(v) => v; None => panic("missing trim") }
+    let row = ir_final_layer(json::Json::null(),trim,"trim","accessories",items.keys(),Map::new())
+    let rows = [row]
+    ir_bind_accessories(rows,items)
+    let a = rows[0].get("attach").unwrap_or(json::Json::null())
+    let edges = a.get_array("edges").unwrap_or([])
+    debug_assert(a.get_str("frame") == Some(frame) && a.get_str("parent") == Some(parent),"owner " + parent)
+    debug_assert(rows[0].get_i64("seam_group") == Some(group.to_int64()),"group " + parent)
+    debug_assert(edges.length() == 1 && edges[0].get_str("neighbor") == Some(parent),"edge " + parent)
+    let arm = frame == "arm_l"
+    debug_assert(edges[0].get_str("kind") == Some(if arm { "fixed" } else { "sliding" }) &&
+      edges[0].get_i64("underlap_px") == Some(if arm { 0L } else { 2L }),"contact " + parent)
+    debug_assert(a.get_array("anchor").unwrap_or([])[1].as_f64() == Some(nb3_round4(top.to_double()/NB3_H.to_double())),"anchor")
+  }
+  check(655,"topwear_base","body","topwear_base",1)
+  check(717,"outerwear_front_plackets","body","outerwear_front_plackets",1)
+  check(717,"neck_chest_skin","neck","neck_chest_skin",8)
+  check(369,"","head","face_complete",4)
+  check(717,"","neck","neck_chest_skin",8)
+  check(717,"topwear_front_detail","body","topwear_front_detail",1)
+  check(655,"face_complete","head","face_complete",4)
+  check(717,"forearm_hand_viewer_left","arm_l","forearm_hand_viewer_left",5)
+}
+
+test "accessory seeds and held props keep their original frames" {
+  let seed = ir_layer("accessories","","accessories",(0,655,16,671),json::Json::null(),[],false)
+  let prior = seed.get("attach").unwrap_or(json::Json::null())
+  debug_assert(prior.get_str("frame") == Some("neck") && prior.get_str("parent").is_none() &&
+    prior.get_array("edges").unwrap_or([]).length() == 0,"seed attachment")
+  let items : Map[String,Nb3LayerItem] = Map::new()
+  let img = codec::Image::new(16,16)
+  img.set_rgba(0,0,90,80,70,255)
+  let prop = Nb3LayerItem::{ name: "held_item", img: img, visible: true, allow_anchor: false }
+  items.set(prop.name,prop)
+  items.set("topwear_base",Nb3LayerItem::{ name: "topwear_base", img: img, visible: true, allow_anchor: false })
+  let rows = [ir_final_layer(json::Json::null(),prop,"prop","accessories",items.keys(),Map::new())]
+  ir_bind_accessories(rows,items)
+  debug_assert(rows[0].get("attach").unwrap_or(json::Json::null()).get_str("frame") == Some("prop"),"held frame")
+}

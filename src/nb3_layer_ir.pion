@@ -78,6 +78,13 @@ fn ir_leg_side(id : String) -> Option[Bool] {
   else { None }
 }
 
+fn ir_edge(neighbor : String, slide : Bool, height : Int) -> json::Json {
+  json::Json::obj([
+    ("neighbor",json::Json::str(neighbor)), ("kind",json::Json::str(if slide { "sliding" } else { "fixed" })),
+    ("underlap_px",json::Json::int(if slide { (height/32).max(2).min(32).to_int64() } else { 0L })),
+  ])
+}
+
 // Frames use viewer sides. Anchors are normalized canvas positions, not crop UVs.
 fn ir_layer(
   id : String, path : String, role : String, bounds : (Int,Int,Int,Int),
@@ -122,11 +129,7 @@ fn ir_layer(
   let edges : Array[json::Json] = []
   let neighbor = if role == "back_hair" || role == "outerwear_front" { "neck_chest_skin" } else { parent }
   if neighbor != id && split_has(available,neighbor) {
-    let slide = cover || role == "back_hair"
-    edges.push(json::Json::obj([
-      ("neighbor",json::Json::str(neighbor)), ("kind",json::Json::str(if slide { "sliding" } else { "fixed" })),
-      ("underlap_px",json::Json::int(if slide { ((b-t)/32).max(2).min(32).to_int64() } else { 0L })),
-    ]))
+    edges.push(ir_edge(neighbor,cover || role == "back_hair",b-t))
   }
   let rigidity = if rigid { 0.92 } else if domain == "skin" { 0.72 } else if domain == "hair" { 0.18 } else { 0.25 }
   let weight = if domain == "hair" { 0.35 } else if domain == "fabric" { 0.65 } else if rigid { 0.8 } else { 0.55 }
@@ -305,7 +308,42 @@ fn ir_hip_x(img : codec::Image) -> Double {
   if weight > 0.0 { sum/weight } else { (l+r).to_double()/2.0 }
 }
 
-fn ir_bind_arm_trim(layers : Array[json::Json], items : Map[String,Nb3LayerItem]) -> Unit {
+fn ir_accessory_contact(row : json::Json, trim : codec::Image, images : Map[String,codec::Image]) -> json::Json {
+  let (l,t,r,b) = match trim.bbox_alpha(8) { Some(box) => box; None => return row }
+  let mut best = 0
+  let mut parent = ""
+  // A complete backing can tie the front piece covering it.
+  for id in ["outerwear_front_plackets","topwear_front_detail","topwear_base","neck_chest_skin","face_complete"] {
+    let img = match images.get(id) { Some(v) => v; None => continue }
+    let mut area = 0
+    for y in t..b {
+      for x in l..r {
+        if trim.get_a(x,y) >= 128 && img.get_a(x,y) >= 128 { area = area+1 }
+      }
+    }
+    if area > best {
+      best = area
+      parent = id
+    }
+  }
+  let a = row.get("attach").unwrap_or(json::Json::null())
+  if best == 0 {
+    if a.get_str("frame") == Some("neck") { return row.set_field("seam_group",json::Json::int(8L)).unwrap_or(row) }
+    return row
+  }
+  let (frame,group) = match parent {
+    "face_complete" => ("head",4L)
+    "neck_chest_skin" => ("neck",8L)
+    _ => ("body",1L)
+  }
+  let next = a.set_field("frame",json::Json::str(frame)).unwrap_or(a)
+  let linked = next.set_field("parent",json::Json::str(parent)).unwrap_or(next)
+  let attached = linked.set_field("edges",json::Json::arr([ir_edge(parent,true,b-t)])).unwrap_or(linked)
+  let layer = row.set_field("attach",attached).unwrap_or(row)
+  layer.set_field("seam_group",json::Json::int(group)).unwrap_or(layer)
+}
+
+fn ir_bind_accessories(layers : Array[json::Json], items : Map[String,Nb3LayerItem]) -> Unit {
   let images : Map[String,codec::Image] = Map::new()
   for name in items.keys() {
     match items.get(name) { Some(item) => if item.visible { images.set(name,item.img) }; None => () }
@@ -317,7 +355,7 @@ fn ir_bind_arm_trim(layers : Array[json::Json], items : Map[String,Nb3LayerItem]
     let trim = match images.get(id) { Some(v) => v; None => continue }
     match k2d::arm_trim_parent(trim,images,0) {
       Some((name,side)) => layers[i] = k2d::arm_trim_ir(row,side,name)
-      None => ()
+      None => layers[i] = ir_accessory_contact(row,trim,images)
     }
   }
 }
