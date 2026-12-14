@@ -2144,11 +2144,10 @@ fn build_jaw_underside_layer(
 }
 
 fn hair_guide_image(
-  paint : codec::Image, foreground : Array[codec::Image], face_h : Double, header : Option[json::Json],
+  paint : codec::Image, foreground : Array[codec::Image], face_h : Double, is_back : Bool, header : Option[json::Json],
 ) -> codec::Image {
   if foreground.length() == 0 { return paint }
   let ir = header.unwrap_or(json::Json::null())
-  if ir.get_f64("root").unwrap_or(0.0) > 0.0 { return paint }
   let anchor = ir.get("attach").unwrap_or(json::Json::null()).get_array("anchor").unwrap_or([])
   if anchor.length() == 2 {
     let (_,top,_,bottom) = match paint.bbox_alpha(8) { Some(v) => v; None => return paint }
@@ -2164,7 +2163,7 @@ fn hair_guide_image(
   let margin = (0.035 * face_h).round().to_int().max(3)
   let cc = cv::connected_components(visible)
   let keep = FixedArray::make(cc.comps.length() + 1,false)
-  let reach = 0.18 * face_h
+  let reach = (if is_back { 0.18 } else { 0.16 }) * face_h
   for c in cc.comps {
     let span = c.y1 - c.y0
     keep[c.label] = span > 2 * margin && (span.to_double() >= reach || c.area.to_double() > 0.06 * reach * reach)
@@ -2178,7 +2177,7 @@ fn hair_guide_image(
   let distance = cv::edt_to_nonzero(smooth)
   let guide = paint.clone()
   for i in 0..hair.data.length() {
-    if distance.dist[i].to_double() > margin.to_double() { guide.data[4*i+3] = 0.to_byte() }
+    if distance.dist[i].to_double() > reach { guide.data[4*i+3] = 0.to_byte() }
   }
   guide
 }
@@ -2201,7 +2200,7 @@ fn make_nb3_clump_spec(
   foreground : Array[codec::Image],
   header : Option[json::Json],
 ) -> (Option[json::Json], Int, Bool) {
-  let im = hair_guide_image(paint,foreground,face_h,header)
+  let im = hair_guide_image(paint,foreground,face_h,is_back,header)
   let m = cv::Mask::from_alpha_gt(im, 20)
   let (bx0, by0, bx1_ex, by1_ex) = match m.bbox() {
     Some(b) => b
@@ -2212,6 +2211,8 @@ fn make_nb3_clump_spec(
   }
   let guides = fn() -> (Array[HairStrandSpec], Bool) {
     if foreground.length() == 0 || m.count() == cv::Mask::from_alpha_gt(paint,20).count() { return split(im,max_strands) }
+    let max_reach = (bx0.to_double() - hx).abs().max(((bx1_ex - 1).to_double() - hx).abs())
+    if is_back && max_reach > 4.2 * r0 && (by1_ex - by0).to_double() > 5.0 * r0 { return split(im,max_strands) }
     // A seam across disconnected locks can put its root and tip on opposite sides of the face.
     let cc = cv::connected_components(m)
     let locks : Array[cv::Component] = []
@@ -2989,9 +2990,8 @@ pub fn build_k2d_nb3_inner(
   let _ = emit_layer(world, st, inherit("後頭部",back_owner), "後ろ髪", back_under, 1.0, false, 0, false)
   if cv::Mask::from_alpha_gt(back_core_src, 16).count() >= 200 {
     let _ = emit_layer(world, st, inherit("後ろ髪",back_owner), "後ろ髪", back_core_src, 1.0, false, 0, false)
-    let covers = [face_up,front_emit_img]
+    let covers = [front_emit_img]
     if has_mid_hair { covers.push(mid_hair) }
-    match get_up("neck_chest_skin") { Some(neck) => covers.push(neck); None => () }
     let (spec_opt, n_st, is_tt) = make_nb3_clump_spec(world, "後ろ髪", back_core_src, "back", "clumpBack", 6, hx, r0, true,
       clip_anchors, y1_f, face_h, gather_side, if has_mid_hair { hair_contact(back_core_src, mid_hair, 0.28 * face_h) } else { None },
       covers, index.headers.get(back_owner))
