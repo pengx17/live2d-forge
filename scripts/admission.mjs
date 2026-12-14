@@ -23,8 +23,14 @@ function checkLayerIR(psd, receipt, sources) {
   const { dir, name } = path.parse(psd);
   const ir = JSON.parse(read(path.join(dir, name + '.layer_ir.json'), receipt.layer_ir_sha256));
   const chain = receipt.receipts;
-  requireProof(ir?.schema_version === 1 && chain && isDeepStrictEqual(ir.receipts, chain),
+  // Verification extends the PSD receipt after the IR bytes have been sealed.
+  requireProof(ir?.schema_version === 1 && chain && isDeepStrictEqual(ir.receipts, { ...chain, verify_sha256: null }),
     'layer IR receipts mismatch');
+  if (chain.verify_sha256 !== null) {
+    requireProof(typeof chain.verify_sha256 === 'string' && /^[0-9a-f]{64}$/.test(chain.verify_sha256),
+      'invalid verify_sha256');
+    read(psd + '.verify.json', chain.verify_sha256);
+  }
   const expected = {
     orig_sha256: sources.get('stage0/orig_2k.png'),
     stage0_ir_sha256: sources.get('stage0/layer_ir.json'),

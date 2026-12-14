@@ -47,17 +47,18 @@ function assembly(t, blink = false) {
   const required = Object.keys(slots);
   const report = { ...visual, status: 'PASS', visual, tasks: required, reference: 'rgba', plan: inputs[0].sha256,
     finish_nape_sha256: rear.sha256, views: [{ instance: 'ears' }], inputs: parts };
+  const admit = receipt => admitAssembly({ admission: { receipt, psd } }, path.join(root, 'test.psd'), root, project, 'test');
   const bind = (review = {}, changes = {}, chain = {}) => {
     const reports = [write('audit/admission.json', { ...report, ...review })];
     const receipts = { orig_sha256: inputs[1].sha256, stage0_ir_sha256: stage0.sha256,
       split_sha256: split.sha256, post_split_sha256: post.sha256, admission_sha256: reports[0].sha256,
-      admission_status: 'PASS', assembly_psd_sha256: psd, finish_nape_sha256: rear.sha256, ...chain };
+      admission_status: 'PASS', assembly_psd_sha256: psd, finish_nape_sha256: rear.sha256, verify_sha256: null, ...chain };
     const ir = write('test.layer_ir.json', { schema_version: 1, receipts });
     const receipt = write('test.psd.admission.json', { version: 1, psd, passed: true, reference: 'rgba', inputs,
       required, finish, overrides, reports, receipts, layer_ir_sha256: ir.sha256, ...changes }).sha256;
-    return () => admitAssembly({ admission: { receipt, psd } }, path.join(root, 'test.psd'), root, project, 'test');
+    return () => admit(receipt);
   };
-  return { root, write, parts, required, inputs, finish, psd, bind, check: (...args) => bind(...args)() };
+  return { root, write, parts, required, inputs, finish, psd, bind, admit, check: (...args) => bind(...args)() };
 }
 
 test('only a complete split, admitted paint and the exact PSD can certify a release', t => {
@@ -119,6 +120,27 @@ test('a newly bound receipt must agree with the IR and the reviewed files', t =>
     'admission_sha256', 'assembly_psd_sha256', 'admission_status', 'finish_nape_sha256']) {
     assert.throws(() => check({}, {}, { [key]: 'stale' }), /receipts/, key);
   }
+});
+
+test('verification binds the report beside the PSD without rewriting the assembly IR', t => {
+  const { root, write, inputs, check, admit } = assembly(t);
+  check();
+  const file = 'test.psd.admission.json';
+  const receipt = JSON.parse(fs.readFileSync(path.join(root, file)));
+  const verify = digest => {
+    receipt.receipts.verify_sha256 = digest;
+    return admit(write(file, receipt).sha256);
+  };
+  const { sha256 } = write('test.psd.verify.json', { ok: true });
+  assert.equal(verify(sha256), inputs[1].sha256);
+  for (const bad of [undefined, '', 'x'.repeat(64), sha256.slice(1), [sha256]])
+    assert.throws(() => verify(bad), /invalid verify_sha256/);
+  write('test.psd.verify.json', { ok: false });
+  assert.throws(() => verify(sha256), /changed or unbound input test.psd.verify.json/);
+  fs.unlinkSync(path.join(root, 'test.psd.verify.json'));
+  assert.throws(() => verify(sha256), /ENOENT/);
+  write('test.psd.verify.json', { ok: true });
+  assert.throws(() => check({}, {}, { verify_sha256: sha256 }), /receipts/);
 });
 
 test('a green motion review cannot excuse a skipped review, changed model or failed probe', () => {
