@@ -190,6 +190,10 @@ export function paintedScleraY(y, lid, close, u, height) {
   return lerp(y, Math.max(y, lid + inset), sstep(0, 0.20, close));
 }
 
+export function resolveMotionPath(layer, grip) {
+  return grip && (layer.runtime?.attach?.frame === 'prop' || layer.name === 'held_object') ? 'held' : layer.path;
+}
+
 export function heldTransform(grip, body, bodyT) {
   const anchor = [0, 0];
   return (x, y, out) => {
@@ -332,6 +336,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   const LAYERS = model.layers;
   for (const layer of LAYERS) {
     layer.runtime = runtimeIR(layer, model.size?.[1] || 2048);
+    layer.path = resolveMotionPath(layer, model.heldGrip);
     if (layer.runtime.authored) layer.rigidity = layer.runtime.rigidity >= 0.90 ? 'rigid' : undefined;
   }
   const beltSupport = new WeakMap();
@@ -1324,7 +1329,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   const held = model.heldGrip ? heldTransform(model.heldGrip, body, bodyT) : null;
   function classify(L) {
     const n = L.name, path = L.path;
-    if (path === 'held' && held) return { cell: 64, maxDiv: 8, deform: held };
+    if (path === 'held' && held) return { owner: 'prop', cell: 64, maxDiv: 8, deform: held };
     if (isLegLayer(L)) {
       const planted = isPlantedLeg(L, LAYERS, BODY_BOTTOM);
       const deform = planted || n === 'leg_lifted' ? legTransform(L, planted, bodyT, limbs.legs) : bodyT;
@@ -1384,7 +1389,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
     if ((path === '上半身/腕' || typeof L.limbSide === 'number') && limbs.bySide[L.limbSide]) {
       const arm = limbs.bySide[L.limbSide];
-      return { cell: Math.max(12, Math.round(24 * S)), maxDiv: 36, deform: (x, y, out) => armDeform(arm, x, y, out) };
+      return { owner: L.limbSide < 0 ? 'arm_l' : 'arm_r',
+        cell: Math.max(12, Math.round(24 * S)), maxDiv: 36, deform: (x, y, out) => armDeform(arm, x, y, out) };
     }
     if (path.startsWith('カーディガン') || path.startsWith('上半身') || path === '体') {
       if (limbs.looseHands.includes(L)) {
@@ -1468,6 +1474,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const topY = L.y, spanH = Math.max(24 * S, L.h);
         const pendAmp = Math.min(28 * S, Math.max(10 * S, spanH * 0.14));
         return {
+          owner: 'neck',
           cell: Math.max(10, Math.round(20 * S)),
           maxDiv: 24,
           deform: (x, y, out) => {
@@ -1682,7 +1689,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (ornaments) {
       const kind = L.path === '頭/耳飾' && p.phys ? 'ear'
         : flexibleBow(L) ? 'bow'
-        : isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) ? 'chain'
+        : p.owner === 'neck' ? 'chain'
         : L.path === '頭/中髪' && L.h > 1.8 * FACE_H ? 'braid' : null;
       if (kind === 'bow' || kind === 'chain') {
         const support = parts.find(part => !part.L.hidden && part.L.name === (kind === 'bow' ? 'topwear_base' : '首'));

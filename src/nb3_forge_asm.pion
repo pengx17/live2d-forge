@@ -2080,6 +2080,7 @@ fn nb3_assemble_pipeline(
     psd_items.push(codec::PsdWriteItem::{ name: title, kind: 1, visible: true, opacity: 255, clipping: false, image: None })
     ui = ui + 1
   }
+  ir_bind_arm_trim(ir_layers,lmap)
   ir_bind_leg_pair(ir_layers,lmap)
   let psd_bytes = match codec::encode_psd_parallel(world, NB3_W, NB3_H, psd_items) {
     Ok(b) => b

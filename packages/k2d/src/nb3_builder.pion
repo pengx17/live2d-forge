@@ -345,6 +345,55 @@ fn read_assembly_ir(world : World, psd : String) -> Result[Option[json::Json],St
   Ok(None)
 }
 
+pub fn arm_trim_parent(trim : codec::Image, layers : Map[String,codec::Image], side : Int) -> Option[(String,Int)] {
+  let (l,t,r,b) = match trim.bbox_alpha(127) { Some(box) => box; None => return None }
+  let mut area = 0
+  for y in t..b {
+    for x in l..r { if trim.get_a(x,y) >= 128 { area = area+1 } }
+  }
+  let mut best = 0
+  let mut other = 0
+  let mut owner = ""
+  let mut hand = 0
+  for sign in [-1,1] {
+    if side != 0 && side != sign { continue }
+    let suffix = if sign < 0 { "_viewer_left" } else { "_viewer_right" }
+    for stem in ["forearm_hand","arm_upper","sleeve_outer"] {
+      let name = stem+suffix
+      let im = match layers.get(name) { Some(v) => v; None => continue }
+      let mut overlap = 0
+      for y in t..b {
+        for x in l..r {
+          if trim.get_a(x,y) >= 128 && im.get_a(x,y) >= 128 { overlap = overlap+1 }
+        }
+      }
+      if overlap > best {
+        if hand != sign { other = best }
+        hand = sign
+        best = overlap
+        owner = name
+      } else if sign != hand { other = other.max(overlap) }
+    }
+  }
+  if side == 0 && (best*4 < area*3 || other*2 >= best) { return None }
+  if hand == 0 { None } else { Some((owner,hand)) }
+}
+
+pub fn arm_trim_ir(row : json::Json, side : Int, parent : String) -> json::Json {
+  let a = row.get("attach").unwrap_or(json::Json::null())
+  let key = if row.get("seamGroup").is_some() { "seamGroup" } else { "seam_group" }
+  let edges : Array[json::Json] = []
+  if parent != "" {
+    edges.push(json::Json::obj([("neighbor",json::Json::str(parent)),("kind",json::Json::str("fixed")),("underlap_px",json::Json::int(0L))]))
+  }
+  let frame = if side < 0 { "arm_l" } else { "arm_r" }
+  let next = a.set_field("frame",json::Json::str(frame)).unwrap_or(a)
+  let linked = next.set_field("parent",if parent == "" { json::Json::null() } else { json::Json::str(parent) }).unwrap_or(next)
+  let attached = linked.set_field("edges",json::Json::arr(edges)).unwrap_or(linked)
+  let layer = row.set_field("attach",attached).unwrap_or(row)
+  layer.set_field(key,json::Json::int(if side < 0 { 5L } else { 6L })).unwrap_or(layer)
+}
+
 // Synthesized textures inherit the material and attachment of their source.
 fn bind_headers(layers : Array[json::Json], headers : Map[String,json::Json]) -> Result[Unit,String] {
   for i in 0..layers.length() {
@@ -361,6 +410,7 @@ fn bind_headers(layers : Array[json::Json], headers : Map[String,json::Json]) ->
 fn nb3_category(grp : String, nm : String) -> String {
   let gl = ascii_lower(grp)
   let nl = ascii_lower(nm)
+  if nl == "held_object" { return "accessories" }
   if nl == "crossing" { return "crossing" }
   if nl.starts_with("contact_forearm_hand_") { return "contact" }
   if gl.starts_with("back_hair") || nl.starts_with("back_hair") {
@@ -2228,9 +2278,12 @@ pub fn build_k2d_nb3_inner(
       first_front_hair_idx = oi
     }
     if cat == "accessories" {
-      let host = match raw_layers.get(nm) {
-        Some(im) => cv::accessory_host(cv::Mask::from_alpha_gt(im,100),face_mask,ears,contact,belt)
-        None => "torso"
+      let host = if nm == "held_object" && raw_layers.contains("held_grip") { "held" }
+      else {
+        match raw_layers.get(nm) {
+          Some(im) => cv::accessory_host(cv::Mask::from_alpha_gt(im,100),face_mask,ears,contact,belt)
+          None => "torso"
+        }
       }
       hosts.set(nm,host)
       let is_ear = host == "ear"
@@ -3267,7 +3320,7 @@ pub fn build_k2d_nb3_inner(
   }
   let arm_r_full_dil = cv::dilate_ellipse(arm_union_r, 9, 9)
   let arm_l_full_dil = cv::dilate_ellipse(arm_union_l, 9, 9)
-  let chest_acc_names : Array[String] = []
+  let chest_layers : Array[(String,String)] = []
   let waist_acc_names : Array[String] = []
   oi = 0
   while oi < order.length() {
@@ -3276,6 +3329,11 @@ pub fn build_k2d_nb3_inner(
       let host = hosts.get(nm).unwrap_or("torso")
       if host == "behind" || host == "waist" {
         if host == "waist" { waist_acc_names.push(nm) }
+        oi = oi + 1
+        continue
+      }
+      if host == "held" {
+        chest_layers.push((nm,host))
         oi = oi + 1
         continue
       }
@@ -3301,8 +3359,15 @@ pub fn build_k2d_nb3_inner(
       }
       if bound_side != 0 {
         arm_acc_side.set(nm, bound_side)
+        match (index.headers.get(nm),raw_layers.get(nm)) {
+          (Some(header),Some(trim)) => {
+            let parent = match arm_trim_parent(trim,raw_layers,bound_side) { Some((name,_)) => name; None => "" }
+            index.headers.set(nm,arm_trim_ir(header,bound_side,parent))
+          }
+          _ => ()
+        }
       } else {
-        chest_acc_names.push(nm)
+        chest_layers.push((nm,"上半身"))
       }
     }
     oi = oi + 1
@@ -3437,9 +3502,10 @@ pub fn build_k2d_nb3_inner(
       None => ()
     }
     if oi == chest_idx || (chest_idx < 0 && oi+1 == order.length()) {
-      for name in chest_acc_names {
+      for entry in chest_layers {
+        let (name,path) = entry
         match raw_layers.get(name) {
-          Some(aim) => { let _ = emit_layer(world, st, name, "上半身", aim, 1.0, false, 0, false) }
+          Some(aim) => { let _ = emit_layer(world, st, name, path, aim, 1.0, false, 0, false) }
           None => ()
         }
       }

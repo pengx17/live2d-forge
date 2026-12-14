@@ -303,6 +303,23 @@ fn ir_hip_x(img : codec::Image) -> Double {
   if weight > 0.0 { sum/weight } else { (l+r).to_double()/2.0 }
 }
 
+fn ir_bind_arm_trim(layers : Array[json::Json], items : Map[String,Nb3LayerItem]) -> Unit {
+  let images : Map[String,codec::Image] = Map::new()
+  for name in items.keys() {
+    match items.get(name) { Some(item) => if item.visible { images.set(name,item.img) }; None => () }
+  }
+  for i in 0..layers.length() {
+    let row = layers[i]
+    let id = row.get_str("id").unwrap_or("")
+    if row.get_str("role") != Some("accessories") || id.starts_with("held_") { continue }
+    let trim = match images.get(id) { Some(v) => v; None => continue }
+    match k2d::arm_trim_parent(trim,images,0) {
+      Some((name,side)) => layers[i] = k2d::arm_trim_ir(row,side,name)
+      None => ()
+    }
+  }
+}
+
 fn ir_bind_leg_pair(layers : Array[json::Json], items : Map[String,Nb3LayerItem]) -> Unit {
   let legs : Array[Int] = []
   for i in 0..layers.length() {
