@@ -70,9 +70,10 @@ fn ir_find(doc : json::Json, id : String) -> json::Json {
 fn ir_hanging_sides(layer : json::Json) -> Option[Array[String]] {
   let values = match layer.get_array("hanging_sides") { Some(a) => a; None => return None }
   let sides : Array[String] = []
-  for value in values {
-    let side = value.as_str().unwrap_or("")
-    if (side == "left" || side == "right") && !split_has(sides,side) { sides.push(side) }
+  for side in ["left","right"] {
+    for value in values {
+      if value.as_str() == Some(side) { sides.push(side); break }
+    }
   }
   if values.length() > 0 && sides.length() == 0 { None } else { Some(sides) }
 }
@@ -333,6 +334,12 @@ fn ir_hip_x(img : codec::Image) -> Double {
 
 fn ir_accessory_contact(row : json::Json, trim : codec::Image, images : Map[String,codec::Image]) -> json::Json {
   let (l,t,r,b) = match trim.bbox_alpha(8) { Some(box) => box; None => return row }
+  let mut total = 0
+  for y in t..b {
+    for x in l..r {
+      if trim.get_a(x,y) >= 128 { total = total+1 }
+    }
+  }
   let mut best = 0
   let mut parent = ""
   // A complete backing can tie the front piece covering it.
@@ -350,7 +357,7 @@ fn ir_accessory_contact(row : json::Json, trim : codec::Image, images : Map[Stri
     }
   }
   let a = row.get("attach").unwrap_or(json::Json::null())
-  if best == 0 {
+  if total == 0 || best * 4 < total {
     if a.get_str("frame") == Some("neck") { return row.set_field("seam_group",json::Json::int(8L)).unwrap_or(row) }
     return row
   }

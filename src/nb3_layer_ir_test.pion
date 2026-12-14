@@ -386,7 +386,7 @@ test "rear topology distinguishes gathered, hanging and unspecified sides" {
   debug_assert(row(hint([json::Json::str("unknown")])).get("hanging_sides").is_none(),"malformed hint forced a crop")
   let mixed = hint([json::Json::str("right"),json::Json::str("both"),json::Json::str("right"),json::Json::str("left")])
   let sides = row(mixed).get_array("hanging_sides").unwrap_or([])
-  debug_assert(sides.length() == 2 && sides[0].as_str() == Some("right") && sides[1].as_str() == Some("left"),"side order")
+  debug_assert(sides.length() == 2 && sides[0].as_str() == Some("left") && sides[1].as_str() == Some("right"),"side order")
 }
 
 test "registered rear hints route the viewer sides through planning" (world : World) {
@@ -420,4 +420,30 @@ test "registered rear hints route the viewer sides through planning" (world : Wo
   let guide = match codec::read_image(world,root+"/split_layers/_inputs/wave3_amodal_back_hair.png") { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(guide.get_b(256,1700) != 204 && guide.get_b(1700,1700) == 204 && guide.get_b(1024,400) == 204,"guide sides")
   let _ = host::remove_tree(world,root)
+}
+
+test "a hanging trim keeps its height owner until solid contact reaches one quarter" {
+  for pixels in [4,124,125] {
+    let trim = codec::Image::new(8,NB3_H)
+    let neck = codec::Image::new(8,NB3_H)
+    let face = codec::Image::new(8,NB3_H)
+    for i in 0..500 {
+      let x = i%4
+      let y = 480-i/4
+      trim.set_rgba(x,y,90,80,70,128)
+      trim.set_rgba(x+4,y,90,80,70,127)
+      if i < pixels { neck.set_rgba(x,y,90,80,70,255) }
+    }
+    face.set_rgba(0,356,90,80,70,255)
+    let images : Map[String,codec::Image] = Map::new()
+    images.set("face_complete",face)
+    images.set("neck_chest_skin",neck)
+    let item = Nb3LayerItem::{ name: "accessory_1", img: trim, visible: true, allow_anchor: false }
+    let seed = ir_final_layer(json::Json::null(),item,"trim","accessories",images.keys(),Map::new())
+    let row = ir_accessory_contact(seed,trim,images)
+    let a = row.get("attach").unwrap_or(json::Json::null())
+    let (frame,parent,group) = if pixels == 125 { ("neck","neck_chest_skin",8L) } else { ("head","face_complete",4L) }
+    debug_assert(a.get_str("frame") == Some(frame) && a.get_str("parent") == Some(parent) &&
+      row.get_i64("seam_group") == Some(group),"unexpected attachment at " + pixels.to_string() + " solid pixels")
+  }
 }
