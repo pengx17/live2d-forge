@@ -1,0 +1,77 @@
+import "codec"
+import "json"
+import "crypto"
+import "host"
+
+test "rest partition rejects contacts hidden behind a mixed edge" {
+  let base = codec::Image::new(48,32)
+  let trim = base.clone()
+  let top = base.clone()
+  qa_fill(base,0,0,48,32,190,170,150,255)
+  qa_fill(trim,8,0,20,32,20,20,20,255)
+  qa_fill(top,8,0,20,32,80,60,40,96)
+  let layers : Map[String,codec::Image] = Map::new()
+  let order = ["face_complete","trim","veil"]
+  layers.set(order[0],base)
+  layers.set(order[1],trim)
+  layers.set(order[2],top)
+  let orig = base.clone()
+  qa_fill(orig,20,0,24,32,130,110,90,255)
+  debug_assert(!rest_shadow_band(layers,order,orig,base).get(21,8),"hidden contact exempted")
+}
+
+fn rest_node(id : String, frame : String, mode : String, domain : String, kind : String) -> json::Json {
+  let edge = json::Json::obj([("kind",json::Json::str(kind))])
+  let a = json::Json::obj([("frame",json::Json::str(frame)),("mode",json::Json::str(mode)),("edges",json::Json::arr([edge]))])
+  json::Json::obj([("attach",a),("domain",json::Json::str(domain)),("id",json::Json::str(id))])
+}
+
+test "rest partition distinguishes relative motion from shared frames and materials" {
+  let base = rest_node("surface","body","fitted","fabric","fixed")
+  for item in [("head","rigid","fabric","fixed",true),("body","free","fabric","fixed",false),("body","free","hair","fixed",true),("body","hinged","fabric","fixed",true),
+    ("body","hinged","metal","fixed",true),("body","fitted","skin","sliding",true),
+    ("body","fitted","fabric","sliding",false),("body","fitted","skin","fixed",false)] {
+    let (frame,mode,domain,kind,expected) = item
+    let top = rest_node("cover",frame,mode,domain,kind)
+    debug_assert(relative_motion(top,base) == expected,"wrong relative motion")
+    let layers : Map[String,codec::Image] = Map::new()
+    let im = codec::Image::new(48,32)
+    let upper = im.clone()
+    qa_fill(im,0,0,48,32,190,170,150,255)
+    qa_fill(upper,0,0,20,32,40,40,40,255)
+    let orig = im.clone()
+    qa_fill(orig,20,0,48,32,130,110,90,255)
+    layers.set("surface",im)
+    layers.set("cover",upper)
+    layers.set("face_complete",codec::Image::new(48,32))
+    let band = rest_shadow_band(layers,["surface","cover"],orig,im,[base,top])
+    debug_assert(band.get(21,16) == expected && !band.get(19,16) && !band.get(38,16),"visible receiver")
+  }
+}
+
+test "rest partition reads bound sidecars in paint order and rejects stale receipts" (world : World) {
+  let root = host::new_temp_dir(world,"rest_").unwrap_or("")
+  debug_assert(root != "","temporary directory")
+  let path = root+"/input.psd"
+  let order = ["base","trim"]
+  let data = "fixture".to_bytes()
+  let receipts = json::Json::obj([("assembly_psd_sha256",json::Json::str(crypto::sha256_hex(data)))])
+  let rows = [rest_node("trim","head","rigid","metal","fixed"),rest_node("base","body","fitted","fabric","fixed")]
+  let raw = json::stringify(json::Json::obj([("receipts",receipts),("layers",json::Json::arr(rows))])).unwrap_or("")
+  match fs_write_bytes(world,path,data) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(rest_ir(world,path,order).unwrap_or(rows).length() == 0,"legacy fallback")
+  match fs_write(world,root+"/input.layer_ir.json",raw) { Ok(_) => (); Err(e) => panic(e) }
+  let bound = rest_ir(world,path,order).unwrap_or([])
+  debug_assert(bound.length() == 2 && bound[0].get_str("id") == Some("base"),"wrong PSD order")
+  match fs_write(world,path+".admission.json","{}") { Ok(_) => (); Err(e) => panic(e) }
+  match rest_ir(world,path,order) { Err(_) => (); Ok(_) => panic("stale IR") }
+  let _ = host::remove_tree(world,root)
+}
+
+test "rest contact leaves free siblings in the same material unshaded" {
+  let hair = rest_node("surface","head","free","hair","sliding")
+  let top = rest_node("lock","head","free","hair","sliding")
+  debug_assert(!relative_motion(top,hair),"same material siblings")
+  debug_assert(relative_motion(top,rest_node("skin","head","fitted","skin","fixed")),"moving detail")
+  debug_assert(relative_motion(top,rest_node("remote","body","free","hair","sliding")),"different frame")
+}

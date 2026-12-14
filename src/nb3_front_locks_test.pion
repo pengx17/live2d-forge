@@ -81,8 +81,8 @@ test "visible restoration protects the sleeve along a moving lock but still rest
     }
   }
   let layers = [sleeve, lock]
-  let weight = nb3_margin_weights(cv::Mask::from_alpha_gt(lock.img, 7))
-  let _ = nb3_restore_with_locks(orig, sleeve.img.clone(), layers, ["sleeves_outer", "front_hair"], Map::new(), weight)
+  let sems = ["sleeves_outer", "front_hair"]
+  let _ = nb3_restore_visible_pixels(orig,sleeve.img.clone(),layers,sems,Map::new(),rest_rows(layers,sems))
   debug_assert(sleeve.img.get_r(10, 16) == 20 && sleeve.img.get_r(20, 16) == 20, "baked curl")
   debug_assert(sleeve.img.get_r(44, 16) == 55 && sleeve.img.get_a(20, 16) == 255, "exposed fabric")
 }

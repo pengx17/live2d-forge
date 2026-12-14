@@ -800,32 +800,130 @@ fn nb3_apply_safe_semantic_gate(
   (flat_layers, flat_sems)
 }
 
-// Source-over has no unique inverse near a moving edge. Leave both
-// surfaces alone there and feather back to the exposed source color.
-fn nb3_motion_band(
-  layers : Array[Nb3LayerItem], base : Int,
-) -> FixedArray[Float] {
-  let item = layers[base]
-  if !item.visible || !qa::rest_shadow_receiver(item.name) {
-    return FixedArray::make(0, 0.0f)
+// A hidden parent can leave a fitted cover without an attachment edge.
+// Record only direct, solid contact. A sliding neighbor is not a rig parent.
+fn nb3_bind_contacts(layers : Array[Nb3LayerItem], rows : Array[json::Json]) -> Unit {
+  for i in 0..rows.length() {
+    let row = rows[i]
+    let a = row.get("attach").unwrap_or(json::Json::null())
+    if !layers[i].visible || !row.get_bool("occluder").unwrap_or(false) || a.get_str("mode") != Some("fitted") ||
+    a.get_str("parent").is_some() || a.get_array("edges").unwrap_or([]).length() > 0 { continue }
+    let im = layers[i].img
+    let open = cv::Mask::from_alpha_gt(im,229)
+    let (_,t,_,b) = match open.bbox() { Some(box) => box; None => continue }
+    let height = b-t
+    let edges : Array[json::Json] = []
+    for z in 0..i {
+      let j = i-1-z
+      if !layers[j].visible { continue }
+      let b = rows[j].get("attach").unwrap_or(json::Json::null())
+      let peer = a.get_str("frame") == b.get_str("frame") && row.get_str("domain") != rows[j].get_str("domain")
+      let mut hit = false
+      for p in 0..open.data.length() {
+        if open.data[p].to_int() == 0 { continue }
+        let alpha = layers[j].img.data[p*4+3].to_int()
+        if peer && alpha >= 230 { hit = true }
+        if alpha >= 8 { open.data[p] = b'\x00' }
+      }
+      if hit { edges.push(ir_edge(layers[j].name,true,height)) }
+    }
+    let attach = a.set_field("edges",json::Json::arr(edges)).unwrap_or(a)
+    rows[i] = row.set_field("attach",attach).unwrap_or(row)
   }
-  let w = item.img.width
-  let h = item.img.height
-  let above_solid = cv::Mask::new(w,h)
-  for j in (base + 1)..layers.length() {
-    if layers[j].visible { above_solid.include_alpha_gt(layers[j].img, 229) }
+}
+
+// Bridge a gap only between supported surfaces beneath opaque moving paint.
+// The donor stays on its own plate and never samples the foreground.
+fn nb3_underlap(layers : Array[Nb3LayerItem], rows : Array[json::Json], i : Int, orig : codec::Image) -> Unit {
+  let im = layers[i].img
+  let (l,t,r,b) = match im.bbox_alpha(229) { Some(v) => v; None => return }
+  let support = cv::Mask::from_alpha_gt(im,229)
+  let cover = cv::Mask::new(im.width,im.height)
+  let adjacent = cv::Mask::new(im.width,im.height)
+  let opaque = cv::Mask::new(im.width,im.height)
+  let panels : Array[codec::Image] = []
+  for j in (i+1)..rows.length() {
+    if !layers[j].visible { continue }
+    let a = rows[j].get("attach").unwrap_or(json::Json::null())
+    opaque.include_alpha_gt(layers[j].img,254)
+    if a.get_str("mode") == Some("free") && rows[j].get_bool("occluder").unwrap_or(false) {
+      cover.include_alpha_gt(layers[j].img,251)
+    } else if a.get_str("mode") == Some("fitted") && rows[j].get_str("domain") == Some("fabric") {
+      adjacent.include_alpha_gt(layers[j].img,80)
+      if rows[j].get_bool("occluder").unwrap_or(false) { panels.push(layers[j].img) }
+    }
   }
-  nb3_margin_weights(qa::rest_shadow_seeds(above_solid, item.img))
+  let span = (r-l).min(b-t)/2
+  let width = (span/5).max(3) | 1
+  // An isolated protrusion behind the cover cannot anchor a new silhouette.
+  // Retain thin uninterrupted strips along the direction of the joint.
+  let stable = cv::dilate_rect(cv::erode_rect(adjacent,1,width),1,width)
+  let body = cv::morph_open_ellipse(adjacent,width,width)
+  let donors = cv::erode_rect(support,width+width/2,width+width/2)
+  if donors.count() == 0 { return }
+  let anchor = cv::erode_rect(support,width,1)
+  let gaps = cv::Mask::new(im.width,im.height)
+  let envelope = cv::dilate_rect(cover,width,width)
+  for y in t..b {
+    let mut prev = -1
+    for x in 0..im.width {
+      if !anchor.get(x,y) && !body.get(x,y) { continue }
+      if prev >= 0 && x-prev <= span && (anchor.get(prev,y) || anchor.get(x,y)) {
+        let mut sealed = false
+        for u in (prev+1)..x { if opaque.get(u,y) && cover.get(u,y) { sealed = true; break } }
+        if sealed {
+          for u in (prev+1)..x { if envelope.get(u,y) && orig.get_a(u,y) == 255 { gaps.set(u,y,true) } }
+        }
+      }
+      prev = x
+    }
+  }
+  // Close the end of the joint only where the neighboring surface
+  // returns beneath it. Never extend past an open silhouette.
+  for x in 0..im.width {
+    let mut prev = -1
+    for y in t..b {
+      if gaps.get(x,y) { prev = y; continue }
+      if orig.get_a(x,y) != 255 || !envelope.get(x,y) { prev = -1 }
+      if prev >= 0 && body.get(x,y) {
+        if y-prev <= width { for u in (prev+1)..y { gaps.set(x,u,true) } }
+        prev = -1
+      }
+    }
+  }
+  let joint = cv::morph_close_ellipse(gaps.or_mask(support),width,width)
+  let local = cv::dilate_ellipse(gaps,width,width)
+  let backing = cv::dilate_rect(gaps,width,1).and_mask(cover).and_mask(opaque)
+  let fill = cv::morph_open_ellipse(joint.or_mask(backing),5,5).and_mask(gaps.or_mask(opaque.and_mask(local)))
+  if fill.count() == 0 { return }
+  let near = cv::edt_to_nonzero(donors)
+  for p in 0..fill.data.length() {
+    if fill.data[p].to_int() == 0 || near.dist[p].to_int() > span+width/2 || donors.data[p].to_int() > 0 { continue }
+    let d = (near.dist[p].to_int()/3).min(width)
+    let x = p%im.width
+    let y = p/im.width
+    if cover.get(x,y) && !stable.get(x,y) && !body.get(x,y) {
+      for panel in panels { panel.data[4*p+3] = b'\x00' }
+    }
+    for c in 0..3 {
+      let mut sum = 0
+      for step in -4..5 {
+        let offset = d*step/4
+        let u = (y+offset).max(0).min(im.height-1)*im.width+x
+        sum = sum+im.data[4*(near.nn_y[u]*im.width+near.nn_x[u])+c].to_int()
+      }
+      im.data[4*p+c] = (sum/9).to_byte()
+    }
+    im.data[4*p+3] = 255.to_byte()
+  }
 }
 
 fn nb3_margin_weights(mask : cv::Mask) -> FixedArray[Float] {
   if mask.count() == 0 { return FixedArray::make(0, 0.0f) }
-  let w = mask.width
-  let h = mask.height
   let near = cv::edt_to_nonzero(mask)
-  let radius = (w.min(h)/80).max(10).to_double()
-  for p in 0..w*h {
-    let t = nb3_clamp_d((near.dist[p].to_double() / radius - 0.2) / 0.8, 0.0, 1.0)
+  let radius = qa::rest_radius(mask.width,mask.height)
+  for p in 0..mask.data.length() {
+    let t = nb3_clamp_d((near.dist[p].to_double()/radius-0.2)/0.8,0.0,1.0)
     near.dist[p] = (t*t*(3.0-2.0*t)).to_float()
   }
   near.dist
@@ -1047,7 +1145,7 @@ fn nb3_exposed_skin(
     let missing = cv::Mask::new(w,h)
     for p in 0..w*h {
       if region.data[p].to_int() == 0 || orig.data[p*4+3].to_int() != 255 { continue }
-      let j = owner[p]
+      let j = if owner[p] < -1 { -2-owner[p] } else { owner[p] }
       if j < 0 || j >= i || (sems[j] != "back_hair" && layers[j].name != "outerwear_back") { continue }
       if comp.data[p*4+3].to_int() < 245 { continue }
       missing.data[p] = 255.to_byte()
@@ -1077,14 +1175,7 @@ fn nb3_restore_visible_pixels(
   comp : codec::Image,
   layers : Array[Nb3LayerItem],
   sems : Array[String],
-  regions : Map[String, cv::Mask],
-) -> Option[Nb3LayerItem] {
-  nb3_restore_with_locks(orig, comp, layers, sems, regions, FixedArray::make(0, 0.0f))
-}
-
-fn nb3_restore_with_locks(
-  orig : codec::Image, comp : codec::Image, layers : Array[Nb3LayerItem], sems : Array[String],
-  regions : Map[String, cv::Mask], lock_weight : FixedArray[Float],
+  regions : Map[String, cv::Mask], rows : Array[json::Json] = [],
 ) -> Option[Nb3LayerItem] {
   let w = orig.width
   let h = orig.height
@@ -1096,85 +1187,84 @@ fn nb3_restore_with_locks(
       None => true
     }
   }
-  // A mixed pixel cannot identify a single material. Reserve it, but
-  // do not invert the composite or distribute residuals to a neighbour.
+  // Only the first visible plate can take source color. A mixed edge
+  // blocks source detail, but its backing can still use its own color field.
   let owner = FixedArray::make(n, -1)
   let covered = cv::Mask::new(w, h)
   let visibility = FixedArray::make(n, 0.0f)
-  let stride = (w+3)/4
-  let rows = (h+3)/4
-  let mut i = layers.length()
-  while i > 0 {
-    i = i - 1
+  for z in 0..layers.length() {
+    let i = layers.length()-1-z
     if !layers[i].visible { continue }
     let im = layers[i].img
-    let sleeve = layers[i].name.starts_with("sleeve_outer_")
-    let weight = if sleeve { lock_weight } else { nb3_motion_band(layers, i) }
-    let face = layers[i].name == "face_complete"
-    let fringe = if face {
+    let contact = qa::rest_partition(owner,im,i,rows,layers[i].name)
+    let registered = regions.get(sems[i])
+    let row = if rows.length() > 0 { rows[i] } else { json::Json::null() }
+    let rig = row.get("attach").unwrap_or(json::Json::null())
+    let domain = row.get_str("domain").unwrap_or("")
+    let protect = sems[i] == "face" && rig.get_str("parent").is_none() && (rows.length() == 0 || domain == "skin")
+    let weight = nb3_margin_weights(contact)
+    // Fixed features need continuous backing without seeding motion exemptions.
+    let ink = if protect { cv::Mask::new(w,h) } else { cv::Mask::new(0,0) }
+    let fringe = if protect {
       let mixed = cv::Mask::new(w,h)
       for p in 0..n {
-        let j = owner[p]
-        let k = p*4+3
-        if j >= 0 && im.data[k].to_int() >= 230 && layers[j].img.data[k].to_int() < 230 {
-          mixed.data[p] = 255.to_byte()
-        }
+        if im.data[p*4+3].to_int() < 230 { continue }
+        if owner[p] < -1 { mixed.data[p] = 255.to_byte() }
+        if owner[p] >= 0 && owner[p] != i && contact.data[p].to_int() == 0 { ink.data[p] = 255.to_byte() }
       }
       cv::dilate_ellipse(mixed,5,5)
     } else { cv::Mask::new(0,0) }
-    let plate = weight.length() > 0
-    // Preserve the painted underlap of a sleeve. Its exposed cuff and its
-    // shoulder need not share a color field.
-    let size = if plate && !sleeve { stride * rows } else { 0 }
-    let samples = FixedArray::make(size, 0.0f)
-    let bias = [FixedArray::make(size, 0.0f), FixedArray::make(size, 0.0f), FixedArray::make(size, 0.0f)]
+    let detail_weight = if protect { nb3_margin_weights(ink) } else { weight }
+    let surface = domain == "skin" || domain == "eye" || (weight.length() > 0 &&
+      (rows.length() == 0 || domain == "hair" || (domain == "fabric" && rig.get_str("frame") == Some("body"))))
+    let scale = (w.min(h).to_double()/1024.0).max(1.0)
+    let width = 4*scale.to_int()+1
+    let donors = if surface { cv::erode_rect(cv::Mask::from_alpha_gt(im,254),width,width) } else { cv::Mask::new(0,0) }
+    let mass = FixedArray::make(donors.data.length(),0.0f)
     let mut count = 0
+    let attached = rig.get_str("parent").is_some() && (domain == "skin" || domain == "hair")
     for p in 0..n {
-      let a = im.data[p * 4 + 3].to_int()
-      if a < 8 || owner[p] >= 0 { continue }
-      owner[p] = i
-      if a >= 128 { covered.data[p] = 255.to_byte() }
-      if face && fringe.data[p].to_int() > 0 { continue }
-      if a >= 230 && evidence(sems[i], p) {
-        visibility[p] = if plate { weight[p]*weight[p] } else { 1.0f }
-        if size == 0 || weight[p] <= 0.0f || orig.data[p*4+3].to_int() < 240 { continue }
-        if (p%w)%4 != 0 || (p/w)%4 != 0 { continue }
-        let q = (p/w/4)*stride + (p%w)/4
-        let mut error = 0
-        for c in 0..3 { error = error + (orig.data[p*4+c].to_int()-im.data[p*4+c].to_int()).abs() }
-        if error >= 228 { continue }
-        samples[q] = 1.0f
-        count = count+1
-        for c in 0..3 { bias[c][q] = (orig.data[p*4+c].to_int()-im.data[p*4+c].to_int()).to_float() }
-      }
+      if owner[p] != i { continue }
+      covered.data[p] = 255.to_byte()
+      let k = p*4
+      if orig.data[k+3].to_int() != 255 || !evidence(sems[i],p) || (protect && fringe.data[p].to_int() > 0) { continue }
+      let brighter = orig.data[k] > im.data[k] || orig.data[k+1] > im.data[k+1] || orig.data[k+2] > im.data[k+2]
+      let detail = rows.length() > 0 && weight.length() > 0 && !qa::rest_shade(comp,orig,k) &&
+      brighter && (attached || match registered { Some(mask) => mask.data[p].to_int() > 0; None => false })
+      visibility[p] = if weight.length() > 0 && !detail { weight[p]*weight[p] } else { 1.0f }
+      if protect && detail_weight.length() > 0 { visibility[p] = visibility[p].min(detail_weight[p]) }
+      if !surface || donors.data[p].to_int() == 0 || (weight.length() > 0 && weight[p] != 1.0f) { continue }
+      mass[p] = 1.0f
+      count = count+1
     }
-    // Continue only the low frequency colour cast of the same plate under
-    // moving details. No occluded or mixed sample contributes to this field.
+    // Estimate slow illumination from the exposed interior of this plate alone.
     if count < 16 { continue }
-    let scale = (w.min(h).to_double()/320.0).max(2.0)
-    let support = cv::gaussian_blur_f32(samples, stride, rows, scale)
-    let broad = cv::gaussian_blur_f32(samples, stride, rows, scale*4.0)
+    let radius = (w.min(h).to_double()/80.0).max(1.0)
+    let sigma = if protect { (radius/3.0).max(1.0) } else { scale }
+    let blur = fn(src : FixedArray[Float]) -> FixedArray[Float] {
+      let local = cv::gaussian_blur_f32(src,w,h,sigma)
+      let broad = cv::gaussian_blur_f32(src,w,h,if protect { 4.0*radius } else { qa::rest_radius(w,h) })
+      for p in 0..n { local[p] = local[p]+0.1f*broad[p] }
+      local
+    }
+    let support = blur(mass)
     for c in 0..3 {
-      let field = cv::gaussian_blur_f32(bias[c], stride, rows, scale)
-      let diffuse = cv::gaussian_blur_f32(bias[c], stride, rows, scale*4.0)
-      for q in 0..size {
-        let mass = support[q].to_double()+0.1*broad[q].to_double()
-        field[q] = ((field[q].to_double()+0.1*diffuse[q].to_double())/mass.max(0.001)).to_float()
-      }
+      let bias = FixedArray::make(n,0.0f)
       for p in 0..n {
-        let k = p*4
-        if im.data[k+3].to_int() < 230 || (visibility[p] == 1.0f && owner[p] == i) { continue }
-        let x = p%w
-        let y = p/w
-        let x1 = (x/4+1).min(stride-1)
-        let y1 = (y/4+1).min(rows-1)
-        let u = (x%4).to_double()/4.0
-        let v = (y%4).to_double()/4.0
-        let a = field[(y/4)*stride+x/4].to_double()*(1.0-u)+field[(y/4)*stride+x1].to_double()*u
-        let b = field[y1*stride+x/4].to_double()*(1.0-u)+field[y1*stride+x1].to_double()*u
-        let cast = a*(1.0-v)+b*v
-        let blend = if owner[p] == i { 1.0-visibility[p].to_double() } else { 1.0 }
-        im.data[k+c] = codec::clamp_u8(im.data[k+c].to_int()+(cast*blend).round().to_int())
+        if mass[p] > 0.0f { bias[p] = (orig.data[p*4+c].to_int()-im.data[p*4+c].to_int()).max(-64).min(64).to_float() }
+      }
+      let field = blur(bias)
+      for p in 0..n {
+        let hidden = owner[p] != i
+        if im.data[p*4+3].to_int() < 230 || (!hidden && (orig.data[p*4+3].to_int() != 255 || visibility[p] == 1.0f)) { continue }
+        if !protect && hidden && owner[p] >= 0 && contact.data[p].to_int() == 0 { continue }
+        let fade = if hidden { 1.0 } else { 1.0-visibility[p].to_double() }
+        // Fade out the normalized field in the weak tail of the broad kernel.
+        let s = support[p].to_double()
+        if s <= 0.002 { continue }
+        let t = ((s-0.002)/0.004).min(1.0)
+        let cast = field[p].to_double()/s*t*t*(3.0-2.0*t)
+        im.data[p*4+c] = codec::clamp_u8(im.data[p*4+c].to_int()+(cast*fade).round().to_int())
       }
     }
   }
@@ -1191,7 +1281,7 @@ fn nb3_restore_with_locks(
     let a = orig.data[k + 3].to_int()
     let b = comp.data[k + 3].to_int()
     if a <= 20 { continue }
-    if owner[p] < 0 && a >= 240 && nearest.dist[p] <= 4.0f {
+    if owner[p] == -1 && a >= 240 && nearest.dist[p] <= 4.0f {
       // Only a registered interior seam, bracketed by the same opaque
       // surface on both sides, can recover missing coverage.
       let q = nearest.nn_y[p]*w+nearest.nn_x[p]
@@ -1207,13 +1297,13 @@ fn nb3_restore_with_locks(
         if x < 0 || x >= w || y < 0 || y >= h { break }
         let r = y*w+x
         if mask.data[r].to_int() == 0 { break }
-        if owner[r] < 0 { continue }
+        if owner[r] == -1 { continue }
         if owner[r] == j && layers[j].img.data[r*4+3].to_int() >= 240 {
           for c in 0..4 { layers[j].img.data[k+c] = orig.data[k+c] }
         }
         break
       }
-    } else if b < 128 && b < a && nearest.dist[p] > 4.0f {
+    } else if owner[p] == -1 && b < 128 && b < a && nearest.dist[p] > 4.0f {
       for c in 0..3 { support.data[k + c] = orig.data[k + c] }
       support.data[k + 3] = codec::clamp_u8((a - b) * 255 / (255 - b))
       count = count + 1
@@ -1221,7 +1311,7 @@ fn nb3_restore_with_locks(
       let im = layers[owner[p]].img
       let registered = match regions.get(sems[owner[p]]) { Some(m) => m.data[p].to_int() > 0; None => false }
       for c in 0..3 {
-        let d = orig.data[k + c].to_int() - comp.data[k + c].to_int()
+        let d = orig.data[k + c].to_int() - im.data[k + c].to_int()
         let bound = if registered && im.data[k+3].to_int() == 255 { 255 } else { 64 }
         let delta = d.max(-bound).min(bound)
         im.data[k + c] = codec::clamp_u8(im.data[k + c].to_int() + (delta.to_double() * visibility[p].to_double()).round().to_int())
@@ -1723,11 +1813,9 @@ fn nb3_assemble_pipeline(
   let (ordered, dag_logs, reachable) = nb3_solve_stratum_dag(prepared, seg_masks, depth_u8)
   let sorted_units : Array[Nb3Unit] = []
   io_println(world, "=== AUTO-SOLVED Z-ORDER (back -> front) ===")
-  let mut ui = 0
-  while ui < ordered.length() {
+  for ui in 0..ordered.length() {
     let u = ordered[ui]
     io_println(world, "  [" + nb3_pad2(ui) + "] S" + u.stratum.to_string() + " " + u.id + " (" + u.sem + ", " + u.layers.length().to_string() + "L)")
-    ui = ui + 1
   }
 
   let held = match (nb3_held_masks(seg_masks), seg_masks.get("arms_hands")) {
@@ -1766,10 +1854,8 @@ fn nb3_assemble_pipeline(
     if base[i].name == "neck_chest_skin" { neck_idx = i }
   }
   let resolved = face_idx >= 0 && neck_idx >= 0
-  if resolved { nb3_neck_underlap(base[neck_idx].img,base[face_idx].img) }
-  let shoulder_px = nb3_complete_shoulders(base, flat_sems)
-  if shoulder_px > 0 { io_println(world, "[shoulders] completed " + shoulder_px.to_string() + " px beneath front hair") }
   if resolved {
+    nb3_neck_underlap(base[neck_idx].img,base[face_idx].img)
     let cover = cv::Mask::new(orig.width,orig.height)
     for j in (neck_idx+1)..base.length() {
       if base[j].visible && (flat_sems[j] == "arms_hands" || flat_sems[j] == "accessories") {
@@ -1835,9 +1921,37 @@ fn nb3_assemble_pipeline(
     }
     None => ()
   }
+  let nape_resolved = nape_support.count() > 0 || admitted.post.finish.length() > 0
+  let group_title = fn(u : Nb3Unit) -> String {
+    if resolved && u.sem == "neck_chest" { u.title + " [jaw-resolved]" }
+    else if u.sem == "back_hair" && nape_resolved { u.title + " [nape-resolved]" }
+    else { match arm_states.get(u.id) { Some(state) => u.title + " [upper-" + state + "]"; None => u.title } }
+  }
+  let lmap : Map[String,Nb3LayerItem] = Map::new()
+  let images : Map[String,codec::Image] = Map::new()
+  for it in painted { lmap.set(it.name,it); if it.visible { images.set(it.name,it.img) } }
+  let ids = lmap.keys()
+  let rows : Array[json::Json] = []
+  let bound : Map[String,json::Json] = Map::new()
+  for u in sorted_units {
+    for l in u.layers {
+      let it = match lmap.get(l.name) { Some(v) => v; None => continue }
+      rows.push(ir_final_layer(admitted.seed,it,group_title(u),u.sem,ids,arm_states,images))
+    }
+  }
+  match lower { Some(binding) => ir_bind_lower(rows,binding)?; None => ir_bind_leg_pair(rows,lmap) }
+  if rows.length() != painted.length() { return Err("incomplete rest stack") }
+  for i in 0..rows.length() {
+    if rows[i].get_str("id") != Some(painted[i].name) { return Err("rest order differs from PSD") }
+  }
+  if resolved { nb3_underlap(painted,rows,neck_idx+(if prop.is_some() { 1 } else { 0 }),orig) }
+  nb3_bind_contacts(painted,rows)
+  for i in 0..rows.length() {
+    bound.set(painted[i].name,rows[i])
+  }
   let composite = nb3_over_all(painted)
   let recovered_layer = if lower.is_some() { None } else {
-    nb3_restore_with_locks(orig, composite, painted, sems, seg_masks, nb3_margin_weights(locks))
+    nb3_restore_visible_pixels(orig,composite,painted,sems,seg_masks,rows)
   }
   match recovered_layer {
     Some(layer) => {
@@ -1901,92 +2015,14 @@ fn nb3_assemble_pipeline(
     if om || fm { uni = uni + 1 }
     if om {
       m_cnt = m_cnt + 1
-      raw_sum = raw_sum + ((orig.data[sp].to_int() - raw_comp.data[sp].to_int()).abs() +
-        (orig.data[sp + 1].to_int() - raw_comp.data[sp + 1].to_int()).abs() +
-        (orig.data[sp + 2].to_int() - raw_comp.data[sp + 2].to_int()).abs()).to_double() / 3.0
-      fin_sum = fin_sum + ((orig.data[sp].to_int() - final_comp.data[sp].to_int()).abs() +
-        (orig.data[sp + 1].to_int() - final_comp.data[sp + 1].to_int()).abs() +
-        (orig.data[sp + 2].to_int() - final_comp.data[sp + 2].to_int()).abs()).to_double() / 3.0
+      raw_sum = raw_sum + split_rgb_error(orig,raw_comp,sp).to_double()/3.0
+      fin_sum = fin_sum + split_rgb_error(orig,final_comp,sp).to_double()/3.0
     }
     p = p + 1
   }
   let raw_mae = if m_cnt > 0 { raw_sum / m_cnt.to_double() } else { 0.0 }
   let fin_mae = if m_cnt > 0 { fin_sum / m_cnt.to_double() } else { 0.0 }
   let iou = if uni > 0 { inter.to_double() / uni.to_double() } else { 0.0 }
-  let (face_mae, face_ssim) = {
-    let fm_raw = seg_masks.get("face").unwrap_or(cv::Mask::new(NB3_W, NB3_H))
-    let fm = if fm_raw.count() > 200 { nb3_clean_semantic_mask(fm_raw, 80) } else { fm_raw }
-    match fm.bbox() {
-      Some((fx0, fy0, fx1, fy1)) => {
-        let pad_x = ((fx1 - fx0).to_double() * 0.16).round().to_int()
-        let pad_y = ((fy1 - fy0).to_double() * 0.10).round().to_int()
-        let x0 = if fx0 - pad_x < 0 { 0 } else { fx0 - pad_x }
-        let y0 = if fy0 - pad_y < 0 { 0 } else { fy0 - pad_y }
-        let x1 = if fx1 + pad_x > NB3_W { NB3_W } else { fx1 + pad_x }
-        let y1 = if fy1 + pad_y > NB3_H { NB3_H } else { fy1 + pad_y }
-        let mut f_sum = 0.0
-        let mut f_cnt = 0
-        let mut ssim_sum = 0.0
-        let mut ssim_blk = 0
-        let mut by = y0
-        while by + 8 <= y1 {
-          let mut bx = x0
-          while bx + 8 <= x1 {
-            let mut sx = 0.0; let mut sy = 0.0; let mut sxx = 0.0; let mut syy = 0.0; let mut sxy = 0.0
-            let mut bn = 0
-            for dy in 0..8 {
-              for dx in 0..8 {
-                let sp = ((by + dy) * NB3_W + (bx + dx)) * 4
-                if orig.data[sp + 3].to_int() > 180 {
-                  let r0 = orig.data[sp].to_int().to_double()
-                  let g0 = orig.data[sp + 1].to_int().to_double()
-                  let b0 = orig.data[sp + 2].to_int().to_double()
-                  let r1 = final_comp.data[sp].to_int().to_double()
-                  let g1 = final_comp.data[sp + 1].to_int().to_double()
-                  let b1 = final_comp.data[sp + 2].to_int().to_double()
-                  f_sum = f_sum + ((r0 - r1).abs() + (g0 - g1).abs() + (b0 - b1).abs()) / 3.0
-                  f_cnt = f_cnt + 1
-                  let l0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0
-                  let l1 = 0.299 * r1 + 0.587 * g1 + 0.114 * b1
-                  sx = sx + l0; sy = sy + l1; sxx = sxx + l0 * l0; syy = syy + l1 * l1; sxy = sxy + l0 * l1
-                  bn = bn + 1
-                }
-              }
-            }
-            if bn >= 32 {
-              let n_d = bn.to_double()
-              let mx = sx / n_d; let my = sy / n_d
-              let vx = { let v = sxx / n_d - mx * mx; if v > 0.0 { v } else { 0.0 } }
-              let vy = { let v = syy / n_d - my * my; if v > 0.0 { v } else { 0.0 } }
-              let vxy = sxy / n_d - mx * my
-              let c1 = 6.5025
-              let c2 = 58.5225
-              let s = ((2.0 * mx * my + c1) * (2.0 * vxy + c2)) / ((mx * mx + my * my + c1) * (vx + vy + c2))
-              ssim_sum = ssim_sum + s
-              ssim_blk = ssim_blk + 1
-            }
-            bx = bx + 8
-          }
-          by = by + 8
-        }
-        (
-          if f_cnt > 0 { f_sum / f_cnt.to_double() } else { 0.0 },
-          if ssim_blk > 0 { ssim_sum / ssim_blk.to_double() } else { 1.0 },
-        )
-      }
-      None => (0.0, 1.0)
-    }
-  }
-  io_println(
-    world,
-    "[QA] Layers=" + anchored.length().to_string() +
-    " | sil_IoU=" + nb3_round4(iou).to_string() +
-    " | RAW MAE=" + nb3_round2(raw_mae).to_string() +
-    " | FINAL MAE=" + nb3_round2(fin_mae).to_string() +
-    " | Face MAE=" + nb3_round2(face_mae).to_string() +
-    " | Face SSIM=" + nb3_round4(face_ssim).to_string(),
-  )
-
   let char_name = nb3_stem(orig_path)
   let psd_path = if out_psd_override.length() > 0 {
     let pdir = host::parent(out_psd_override)
@@ -1995,39 +2031,26 @@ fn nb3_assemble_pipeline(
   } else {
     out_root + "/" + char_name + "_nb3_pro_" + anchored.length().to_string() + "layers.psd"
   }
-  let lmap : Map[String, Nb3LayerItem] = Map::new()
-  let mut ai = 0
-  while ai < anchored.length() { lmap.set(anchored[ai].name, anchored[ai]); ai = ai + 1 }
-  let nape_resolved = nape_support.count() > 0 || admitted.post.finish.length() > 0
+  for it in anchored { lmap.set(it.name,it) }
   let ir_layers : Array[json::Json] = []
-  let ids = lmap.keys()
-  let images : Map[String,codec::Image] = Map::new()
-  for item in anchored { if item.visible { images.set(item.name,item.img) } }
   let psd_items : Array[codec::PsdWriteItem] = []
-  ui = 0
-  while ui < sorted_units.length() {
-    let u = sorted_units[ui]
-    let title = if resolved && u.sem == "neck_chest" { u.title + " [jaw-resolved]" }
-    else if u.sem == "back_hair" && nape_resolved { u.title + " [nape-resolved]" }
-    else { match arm_states.get(u.id) { Some(state) => u.title + " [upper-" + state + "]"; None => u.title } }
+  for u in sorted_units {
+    let title = group_title(u)
     psd_items.push(codec::PsdWriteItem::{ name: "</Layer group>", kind: 3, visible: true, opacity: 255, clipping: false, image: None })
-    let mut li = 0
-    while li < u.layers.length() {
-      let lnm = u.layers[li].name
-      match lmap.get(lnm) {
-        Some(it) => {
-          let owner = if it.name == "source_underlay" { ir_support_owner(it.img,seg_masks) } else { u.sem }
-          ir_layers.push(ir_final_layer(admitted.seed,it,title,owner,ids,arm_states,images))
-          psd_items.push(codec::PsdWriteItem::{
-            name: lnm, kind: 0, visible: it.visible, opacity: 255, clipping: false, image: Some(nb3_clean_layer(it.img, 8)),
-          })
+    for layer in u.layers {
+      let it = match lmap.get(layer.name) { Some(v) => v; None => continue }
+      ir_layers.push(match bound.get(it.name) {
+        Some(row) => row
+        None => {
+          let role = if it.name == "source_underlay" { ir_support_owner(it.img,seg_masks) } else { u.sem }
+          ir_final_layer(admitted.seed,it,title,role,ids,arm_states,images)
         }
-        None => ()
-      }
-      li = li + 1
+      })
+      psd_items.push(codec::PsdWriteItem::{
+        name: it.name, kind: 0, visible: it.visible, opacity: 255, clipping: false, image: Some(nb3_clean_layer(it.img,8)),
+      })
     }
     psd_items.push(codec::PsdWriteItem::{ name: title, kind: 1, visible: true, opacity: 255, clipping: false, image: None })
-    ui = ui + 1
   }
   match lower {
     Some(binding) => {
@@ -2041,9 +2064,8 @@ fn nb3_assemble_pipeline(
         }
       }
       qa::check_lower_layers(binding, visible, order)?
-      ir_bind_lower(ir_layers, binding)?
     }
-    None => ir_bind_leg_pair(ir_layers,lmap)
+    None => ()
   }
   let resolution = ir_resolved(resolved,nape_resolved,arm_states,nb3_stack_edges(anchored))
   ir_validate_graph(ir_doc(char_name,ir_layers,resolution,admitted.receipts))?
@@ -2129,8 +2151,7 @@ fn nb3_assemble_pipeline(
   let clean_dir = out_root + "/clean_layers"
   let _ = fs_mkdir_p(world, clean_dir)
   let manifest_j : Array[json::Json] = []
-  ai = 0
-  while ai < anchored.length() {
+  for ai in 0..anchored.length() {
     let it = anchored[ai]
     let fn_s = nb3_pad2(ai) + "_" + it.name + ".png"
     let _ = codec::write_png_fast(world, clean_dir + "/" + fn_s, it.img)
@@ -2140,30 +2161,37 @@ fn nb3_assemble_pipeline(
       ("file", json::Json::str(fn_s)),
       ("visible", json::Json::bool(it.visible)),
     ]))
-    ai = ai + 1
   }
 
   let z_arr : Array[json::Json] = []
-  ui = 0
-  while ui < sorted_units.length() {
-    let u = sorted_units[ui]
+  for u in sorted_units {
     z_arr.push(json::Json::obj([
       ("id", json::Json::str(u.id)),
       ("stratum", json::Json::int(u.stratum.to_int64())),
       ("sem", json::Json::str(u.sem)),
       ("layers", json::Json::int(u.layers.length().to_int64())),
     ]))
-    ui = ui + 1
   }
   let dag_j : Array[json::Json] = []
-  let mut di = 0
-  while di < dag_logs.length() { dag_j.push(json::Json::str(dag_logs[di])); di = di + 1 }
+  for line in dag_logs { dag_j.push(json::Json::str(line)) }
   let psd_mb = nb3_round2(psd_bytes.length().to_double() / 1048576.0)
   // Verify against the current sidecars, with admission closed until every check has passed.
   publish_ir(world,out_root,psd_path,admitted,ir_layers,resolution,reference,overrides,psd_bytes,false,lower)?
   let dropped : Array[json::Json] = []
   for id in lost { dropped.push(json::Json::str(id)) }
   let integrity = qa::verify_psd_file(world,psd_path,orig_path,"",false,audit_dir+"/verify",audit_dir+"/integrity.json",false)
+  let report = ir_read(world,audit_dir+"/integrity.json").unwrap_or(json::Json::null())
+  let face = report.get(host::stem(psd_path)).unwrap_or(json::Json::null()).get("face_rest_fidelity").unwrap_or(json::Json::null())
+  io_println(
+    world,
+    "[QA] Layers=" + anchored.length().to_string() +
+    " | sil_IoU=" + nb3_round4(iou).to_string() +
+    " | RAW MAE=" + nb3_round2(raw_mae).to_string() +
+    " | FINAL MAE=" + nb3_round2(fin_mae).to_string() +
+    " | Face MAE=" + face.get_f64("face_mae").unwrap_or(-1.0).to_string() +
+    " | Face SSIM=" + face.get_f64("face_ssim").unwrap_or(-1.0).to_string(),
+  )
+
   let pass_qa = nb3_assembly_pass(iou,fin_mae,lost,integrity)
   if pass_qa {
     let file = psd_path+".admission.json"
@@ -2210,9 +2238,7 @@ fn nb3_assemble_pipeline(
     let sp = p * 4
     let om = orig.data[sp + 3].to_int() > 20
     if om {
-      let em = ((orig.data[sp].to_int() - final_comp.data[sp].to_int()).abs() +
-        (orig.data[sp + 1].to_int() - final_comp.data[sp + 1].to_int()).abs() +
-        (orig.data[sp + 2].to_int() - final_comp.data[sp + 2].to_int()).abs()).to_double() / 3.0
+      let em = split_rgb_error(orig,final_comp,sp).to_double()/3.0
       let e5 = nb3_clamp_d(em * 5.0, 0.0, 255.0)
       hm.data[sp] = codec::clamp_u8(e5.round().to_int())
       hm.data[sp + 1] = codec::clamp_u8(nb3_clamp_d((e5 - 120.0) * 1.5, 0.0, 255.0).round().to_int())

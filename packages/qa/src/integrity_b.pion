@@ -1,5 +1,6 @@
 import "codec"
 import "cv"
+import "crypto"
 import "host"
 import "json"
 
@@ -1108,91 +1109,121 @@ fn qa_is_face_rest_name(nm : String) -> Bool {
   nl == "nose" || nl == "mouth_closed" || nl == "blush"
 }
 
-fn pixel_exceeds_3x3(
-  comp : codec::Image,
-  orig : codec::Image,
-  w : Int,
-  h : Int,
-  x : Int,
-  y : Int,
-  thr_sq : Int,
-) -> Bool {
-  let sp = (y * w + x) * 4
-  let r1 = comp.data[sp].to_int()
-  let g1 = comp.data[sp + 1].to_int()
-  let b1 = comp.data[sp + 2].to_int()
-  let dr0 = r1 - orig.data[sp].to_int()
-  let dg0 = g1 - orig.data[sp + 1].to_int()
-  let db0 = b1 - orig.data[sp + 2].to_int()
-  if orig.data[sp + 3].to_int() > 180 && dr0 * dr0 + dg0 * dg0 + db0 * db0 <= thr_sq {
-    return false
-  }
-  let y0 = if y > 0 { y - 1 } else { 0 }
-  let y1 = if y + 1 < h { y + 1 } else { h - 1 }
-  let x0 = if x > 0 { x - 1 } else { 0 }
-  let x1 = if x + 1 < w { x + 1 } else { w - 1 }
-  let mut ny = y0
-  while ny <= y1 {
-    let row = ny * w
-    let mut nx = x0
-    while nx <= x1 {
-      let osp = (row + nx) * 4
-      if orig.data[osp + 3].to_int() > 180 {
-        let dr = r1 - orig.data[osp].to_int()
-        let dg = g1 - orig.data[osp + 1].to_int()
-        let db = b1 - orig.data[osp + 2].to_int()
-        if dr * dr + dg * dg + db * db <= thr_sq { return false }
-      }
-      nx = nx + 1
+// A match below the smaller cutoff satisfies both face and mouth checks.
+fn rest_error_sq(comp : codec::Image, orig : codec::Image, x : Int, y : Int, rad : Int, cutoff : Int) -> Int {
+  let w = comp.width
+  let k = 4*(y*w+x)
+  let mut best = 3*255*255
+  for ny in (y-rad).max(0)..(y+rad+1).min(comp.height) {
+    for nx in (x-rad).max(0)..(x+rad+1).min(w) {
+      let q = 4*(ny*w+nx)
+      if orig.data[q+3].to_int() <= 180 { continue }
+      let dr = comp.data[k].to_int()-orig.data[q].to_int()
+      let dg = comp.data[k+1].to_int()-orig.data[q+1].to_int()
+      let db = comp.data[k+2].to_int()-orig.data[q+2].to_int()
+      best = best.min(dr*dr+dg*dg+db*db)
+      if best <= cutoff { return best }
     }
-    ny = ny + 1
   }
-  true
+  best
 }
 
-pub fn rest_shadow_receiver(name : String) -> Bool {
-  name == "face_complete" || name == "neck_chest_skin" || name == "topwear_base" ||
-  name == "forearm_hand_viewer_left" || name == "forearm_hand_viewer_right" ||
-  name == "arm_upper_viewer_left" || name == "arm_upper_viewer_right"
+fn rest_largest(mask : cv::Mask) -> Int {
+  let mut size = 0
+  for c in cv::connected_components(mask).comps { size = size.max(c.area) }
+  size
 }
 
-pub fn rest_shadow_seeds(above_solid : cv::Mask, receiver : codec::Image) -> cv::Mask {
-  above_solid.and_mask(cv::Mask::from_alpha_gt(receiver, 229))
+fn rest_ir(world : World, psd : String, order : Array[String]) -> Result[Array[json::Json],String] {
+  let named = host::strip_ext(psd)+".layer_ir.json"
+  let path = if fs_exists(world,named) { named } else { host::parent(psd)+"/layer_ir.json" }
+  if !fs_exists(world,path) { return Ok([]) }
+  let raw = fs_read(world,path)?
+  let doc = match json::parse(raw) { Ok(v) => v; Err(_) => return Err("invalid layer IR") }
+  let hash = doc.get("receipts").unwrap_or(json::Json::null()).get_str("assembly_psd_sha256")
+  if fs_exists(world,psd+".admission.json") {
+    let receipt = match json::parse(fs_read(world,psd+".admission.json")?) { Ok(v) => v; Err(_) => return Err("invalid admission receipt") }
+    if receipt.get_str("layer_ir_sha256") != Some(crypto::sha256_hex(raw.to_bytes())) { return Err("rest IR changed after admission") }
+  }
+  if hash.is_none() { return Ok([]) }
+  if hash != Some(crypto::sha256_hex(fs_read_bytes(world,psd)?)) { return Err("rest IR belongs to another PSD") }
+  let rows : Map[String,json::Json] = Map::new()
+  for row in doc.get_array("layers").unwrap_or([]) { rows.set(row.get_str("id").unwrap_or(""),row) }
+  let visible : Array[json::Json] = []
+  for key in order { visible.push(rows.get(key).unwrap_or(json::Json::null())) }
+  Ok(visible)
 }
 
-// Match the exterior falloff of nb3_motion_band on visible receiving
-// surfaces only. A missing part, hole or chromatic change is still evidence.
+pub fn relative_motion(top : json::Json, bottom : json::Json) -> Bool {
+  let a = top.get("attach").unwrap_or(json::Json::null())
+  let b = bottom.get("attach").unwrap_or(json::Json::null())
+  if a.get_str("frame").is_none() || b.get_str("frame").is_none() { return false }
+  if a.get_str("frame") != b.get_str("frame") || a.get_str("mode") == Some("hinged") { return true }
+  if top.get_str("domain") == bottom.get_str("domain") { return false }
+  if a.get_str("mode") == Some("free") { return true }
+  for edge in a.get_array("edges").unwrap_or([]) { if edge.get_str("kind") == Some("sliding") { return true } }
+  false
+}
+
+// Traverse front to back. -1 is unclaimed. A mixed edge reserves its
+// pixel as -2-index and blocks older surfaces from casting through it.
+pub fn rest_partition(
+  owner : FixedArray[Int], im : codec::Image, i : Int, rows : Array[json::Json], name : String,
+) -> cv::Mask {
+  let seeds = cv::Mask::new(im.width,im.height)
+  // Unbound legacy plates have no attachment graph. Keep their original receiving domains.
+  let legacy = rows.length() == 0 && (name == "face_complete" || name == "neck_chest_skin" ||
+    name == "topwear_base" || name.starts_with("forearm_hand_viewer_") || name.starts_with("arm_upper_viewer_"))
+  let moving = FixedArray::make(rows.length(),false)
+  for j in (i+1)..rows.length() { moving[j] = relative_motion(rows[j],rows[i]) }
+  for p in 0..owner.length() {
+    let a = im.data[4*p+3].to_int()
+    if a < 8 { continue }
+    let j = owner[p]
+    if j == -1 { owner[p] = if a < 230 { -2-i } else { i } }
+    else if j >= 0 && a >= 230 && (legacy || (j < moving.length() && moving[j])) { seeds.data[p] = b'\x01' }
+  }
+  seeds
+}
+
+pub fn rest_radius(w : Int, h : Int) -> Double {
+  (w.min(h)/80).max(10).to_double()
+}
+
+pub fn rest_shade(comp : codec::Image, orig : codec::Image, i : Int) -> Bool {
+  let r = comp.data[i].to_int()-orig.data[i].to_int()
+  let g = comp.data[i+1].to_int()-orig.data[i+1].to_int()
+  let b = comp.data[i+2].to_int()-orig.data[i+2].to_int()
+  let hi = r.max(g).max(b)
+  let lo = r.min(g).min(b)
+  lo >= -8 && hi <= 96 && hi-lo <= 36
+}
+
 fn rest_shadow_band(
   layers : Map[String,codec::Image], order : Array[String], orig : codec::Image, comp : codec::Image,
+  rows : Array[json::Json] = [],
 ) -> cv::Mask {
   let w = comp.width
   let h = comp.height
   let band = cv::Mask::new(w,h)
   if !layers.contains("face_complete") { return band }
-  let above = cv::Mask::new(w,h)
-  let above_solid = cv::Mask::new(w,h)
-  let radius = (w.min(h)/80).max(10).to_double()
+  let owner = FixedArray::make(w*h,-1)
+  let radius = rest_radius(w,h)
   for j in 0..order.length() {
-    let key = order[order.length()-1-j]
+    let index = order.length()-1-j
+    let key = order[index]
     if is_skip_non_rest(key) { continue }
     let im = match layers.get(key) { Some(v) => v; None => continue }
-    let seeds = if rest_shadow_receiver(key) { rest_shadow_seeds(above_solid, im) } else { cv::Mask::new(0, 0) }
+    let seeds = rest_partition(owner,im,index,rows,key)
     if seeds.count() > 0 {
       let near = cv::edt_to_nonzero(seeds)
       for p in 0..w*h {
         let i = p*4
-        if above.data[p] != b'\x00' || near.dist[p].to_double() >= radius ||
+        if owner[p] != index || near.dist[p].to_double() >= radius ||
         im.data[i+3].to_int() < 230 || orig.data[i+3].to_int() < 230 { continue }
-        let r = comp.data[i].to_int()-orig.data[i].to_int()
-        let g = comp.data[i+1].to_int()-orig.data[i+1].to_int()
-        let b = comp.data[i+2].to_int()-orig.data[i+2].to_int()
-        let hi = r.max(g).max(b)
-        let lo = r.min(g).min(b)
-        if lo >= -8 && hi <= 96 && hi-lo <= 36 { band.data[p] = b'\x01' }
+        if rest_shade(comp,orig,i) { band.data[p] = b'\x01' }
       }
     }
-    above.include_alpha_gt(im,7)
-    above_solid.include_alpha_gt(im,229)
   }
   band
 }
@@ -1203,6 +1234,7 @@ pub fn eval_orig_rest_fidelity(
   orig_1k : codec::Image,
   layers : Map[String, codec::Image],
   order : Array[String],
+  rows : Array[json::Json] = [],
 ) -> (json::Json, codec::Image, cv::Mask) {
   let is_nb3 = layers.contains("face_complete")
   let n = 1024 * 1024
@@ -1251,7 +1283,7 @@ pub fn eval_orig_rest_fidelity(
       }
     }
   }
-  let band = rest_shadow_band(scaled,order,orig_1k,comp)
+  let band = rest_shadow_band(scaled,order,orig_1k,comp,rows)
   let orig_solid = match ctx.orig_solid_cache.get(cid) {
     Some(v) => v
     None => {
@@ -1271,7 +1303,7 @@ pub fn eval_orig_rest_fidelity(
       if is_nb3 {
         let px = p % 1024
         let py = p / 1024
-        if band.data[p] == b'\x00' && px >= 4 && px < 1020 && py >= 4 && py < 1020 && pixel_exceeds_3x3(comp, orig_1k, 1024, 1024, px, py, 2500) {
+        if band.data[p] == b'\x00' && px >= 4 && px < 1020 && py >= 4 && py < 1020 && rest_error_sq(comp,orig_1k,px,py,1,2500) > 2500 {
           bad45.data[p] = b'\x01'
         }
       } else {
@@ -1285,13 +1317,7 @@ pub fn eval_orig_rest_fidelity(
     p = p + 1
   }
   let bad_core = if is_nb3 { cv::morph_open_ellipse(bad45, 3, 3) } else { bad45 }
-  let cc45_res = cv::connected_components(bad_core)
-  let mut max_cc45 = 0
-  let mut ci = 0
-  while ci < cc45_res.comps.length() {
-    if cc45_res.comps[ci].area > max_cc45 { max_cc45 = cc45_res.comps[ci].area }
-    ci = ci + 1
-  }
+  let max_cc45 = rest_largest(bad_core)
   let filled = cv::binary_fill_holes(comp_solid)
   let eh = cv::Mask::new(1024, 1024)
   p = 0
@@ -1301,13 +1327,7 @@ pub fn eval_orig_rest_fidelity(
     }
     p = p + 1
   }
-  let cceh = cv::connected_components(eh)
-  let mut max_eh = 0
-  ci = 0
-  while ci < cceh.comps.length() {
-    if cceh.comps[ci].area > max_eh { max_eh = cceh.comps[ci].area }
-    ci = ci + 1
-  }
+  let max_eh = rest_largest(eh)
   let cc45_limit = if is_nb3 { 140 } else { 1050 }
   let hole_limit = if is_nb3 { 160 } else { 750 }
   let ok = max_cc45 <= cc45_limit && max_eh <= hole_limit
@@ -1334,12 +1354,13 @@ pub fn check_orig_rest_fidelity(
   cid : String,
   layers : Map[String, codec::Image],
   order : Array[String],
+  rows : Array[json::Json] = [],
 ) -> json::Json {
   let orig_1k = match load_orig_image(world, ctx, cid, 1024, 1024) {
     Some(v) => v
     None => return json::Json::obj([("cc45", json::Json::int(0L)), ("hole", json::Json::int(0L)), ("ok", json::Json::bool(true))])
   }
-  let (res, comp, bad_union) = eval_orig_rest_fidelity(ctx, cid, orig_1k, layers, order)
+  let (res, comp, bad_union) = eval_orig_rest_fidelity(ctx, cid, orig_1k, layers, order, rows)
   if !res.get_bool("ok").unwrap_or(true) && ctx.audit_dir.length() > 0 {
     save_crop(world, bad_union, comp, ctx.audit_dir + "/" + cid + "_orig_fidelity.png")
   }
@@ -2073,6 +2094,7 @@ pub fn eval_face_rest_fidelity(
   face_im : codec::Image,
   layers : Map[String, codec::Image],
   order : Array[String],
+  rows : Array[json::Json] = [],
 ) -> (json::Json, codec::Image, Option[cv::Mask]) {
   let w = face_im.width
   let h = face_im.height
@@ -2103,7 +2125,7 @@ pub fn eval_face_rest_fidelity(
       }
     }
   }
-  let band = rest_shadow_band(layers,order,orig,comp)
+  let band = rest_shadow_band(layers,order,orig,comp,rows)
   let eye_y0 = fy0 + ((fy1 - fy0).to_double() * 0.22).round().to_int()
   let eye_y1 = fy0 + ((fy1 - fy0).to_double() * 0.64).round().to_int()
   let eye_x0 = fx0 + ((fx1 - fx0).to_double() * 0.06).round().to_int()
@@ -2186,56 +2208,16 @@ pub fn eval_face_rest_fidelity(
         let p = row + gx
         if band.data[p] == b'\x00' && fm_in.data[p] != b'\x00' && orig.data[p * 4 + 3].to_int() > 200 && comp.data[p * 4 + 3].to_int() > 180 {
           let in_mouth = gx >= mouth_x0 && gx <= mouth_x1 && gy >= mouth_y0 && gy <= mouth_y1
-          let sp = p * 4
-          let r1 = comp.data[sp].to_int()
-          let g1 = comp.data[sp + 1].to_int()
-          let b1 = comp.data[sp + 2].to_int()
-          let dr0 = r1 - orig.data[sp].to_int()
-          let dg0 = g1 - orig.data[sp + 1].to_int()
-          let db0 = b1 - orig.data[sp + 2].to_int()
-          let d0_sq = dr0 * dr0 + dg0 * dg0 + db0 * db0
-          if d0_sq > 2025 {
-            let mut min_sq = d0_sq
-            let ny0 = if gy - rad < 0 { 0 } else { gy - rad }
-            let ny1 = if gy + rad >= h { h - 1 } else { gy + rad }
-            let nx0 = if gx - rad < 0 { 0 } else { gx - rad }
-            let nx1 = if gx + rad >= w { w - 1 } else { gx + rad }
-            let mut ny = ny0
-            while ny <= ny1 && min_sq > 2025 {
-              let nrow = ny * w
-              let mut nx = nx0
-              while nx <= nx1 {
-                let osp = (nrow + nx) * 4
-                if orig.data[osp + 3].to_int() > 180 {
-                  let dr = r1 - orig.data[osp].to_int()
-                  let dg = g1 - orig.data[osp + 1].to_int()
-                  let db = b1 - orig.data[osp + 2].to_int()
-                  let dsq = dr * dr + dg * dg + db * db
-                  if dsq < min_sq { min_sq = dsq }
-                  if min_sq <= 2025 { break }
-                }
-                nx = nx + 1
-              }
-              ny = ny + 1
-            }
-            if min_sq > 3025 { fbad.data[lrow + (gx - x0)] = b'\x01' }
-            if in_mouth && min_sq > 2025 { mbad.data[lrow + (gx - x0)] = b'\x01' }
-          }
+          let min_sq = rest_error_sq(comp,orig,gx,gy,rad,2025)
+          if min_sq > 3025 { fbad.data[lrow + (gx - x0)] = b'\x01' }
+          if in_mouth && min_sq > 2025 { mbad.data[lrow + (gx - x0)] = b'\x01' }
         }
       }
     }
     let fbad_core = cv::morph_open_ellipse(fbad, open_d, open_d)
-    let fcc = cv::connected_components(fbad_core)
-    let mut raw_max = 0
-    for fi in 0..fcc.comps.length() {
-      if fcc.comps[fi].area > raw_max { raw_max = fcc.comps[fi].area }
-    }
+    let raw_max = rest_largest(fbad_core)
     let mbad_core = cv::morph_open_ellipse(mbad, 3, 3)
-    let mcc = cv::connected_components(mbad_core)
-    let mut mouth_raw = 0
-    for mi in 0..mcc.comps.length() {
-      if mcc.comps[mi].area > mouth_raw { mouth_raw = mcc.comps[mi].area }
-    }
+    let mouth_raw = rest_largest(mbad_core)
     let norm = if w > 0 && h > 0 { (1024.0 * 1024.0) / (w.to_double() * h.to_double()) } else { 1.0 }
     face_cc45 = (raw_max.to_double() * norm).round().to_int()
     mouth_cc45 = (mouth_raw.to_double() * norm).round().to_int()
@@ -2276,6 +2258,7 @@ pub fn check_face_rest_fidelity(
   cid : String,
   layers : Map[String, codec::Image],
   order : Array[String],
+  rows : Array[json::Json] = [],
 ) -> json::Json {
   let (_, face_im) = match qa_find_face_layer(layers) {
     Some(v) => v
@@ -2285,7 +2268,7 @@ pub fn check_face_rest_fidelity(
     Some(v) => v
     None => return json::Json::obj([("face_mae", json::Json::float(0.0)), ("face_ssim", json::Json::float(1.0)), ("ok", json::Json::bool(true))])
   }
-  let (res, comp, audit_mask) = eval_face_rest_fidelity(orig, face_im, layers, order)
+  let (res, comp, audit_mask) = eval_face_rest_fidelity(orig, face_im, layers, order, rows)
   match audit_mask {
     Some(mask) => if ctx.audit_dir.length() > 0 {
       save_crop(world, mask, comp, ctx.audit_dir + "/" + cid + "_face_fidelity.png")
@@ -2356,8 +2339,9 @@ pub fn run_layer_integrity(
     for pair in extra { checks.push(pair) }
   }
   if !nb3 || load_orig_image(world,run_ctx,cid,1024,1024).is_some() {
-    checks.push(("orig_rest_fidelity", check_orig_rest_fidelity(world,run_ctx,cid,layers,order)))
-    checks.push(("face_rest_fidelity", check_face_rest_fidelity(world,run_ctx,cid,layers,order)))
+    let rows = if nb3 { rest_ir(world,psd_path,order)? } else { [] }
+    checks.push(("orig_rest_fidelity", check_orig_rest_fidelity(world,run_ctx,cid,layers,order,rows)))
+    checks.push(("face_rest_fidelity", check_face_rest_fidelity(world,run_ctx,cid,layers,order,rows)))
   } else {
     io_println(world,"[verify] no reference: excluding rest checks")
   }

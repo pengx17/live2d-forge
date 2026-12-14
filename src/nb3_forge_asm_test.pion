@@ -1,0 +1,180 @@
+import "codec"
+import "json"
+
+fn rest_item(name : String, img : codec::Image) -> Nb3LayerItem {
+  Nb3LayerItem::{ name: name, img: img, visible: true, allow_anchor: true }
+}
+
+test "rest partition reserves mixed coverage without transferring color" {
+  let base = codec::Image::new(32,16)
+  let top = base.clone()
+  for x in 0..32 {
+    base.set_rgba(x,8,90,80,70,255)
+    top.set_rgba(x,8,140,130,120,if x == 0 { 255 } else { 255-x })
+    if top.get_a(x,8) < 230 { for y in [7,9] { top.set_rgba(x,y,140,130,120,96) } }
+  }
+  let comp = base.clone()
+  codec::alpha_over_in_place(comp,top)
+  let orig = comp.clone()
+  for x in 0..32 { orig.set_rgba(x,8,160,150,140,255) }
+  let _ = nb3_restore_visible_pixels(orig,comp,[rest_item("base",base),rest_item("detail",top)],
+    ["topwear","topwear"],Map::new())
+  for x in 0..32 {
+    debug_assert(top.get_r(x,8) == (if 255-x >= 230 { 160 } else { 140 }) && top.get_a(x,8) == 255-x,"mixed edge recolored")
+    debug_assert(base.get_r(x,8) == 90,"hidden receiver recolored")
+  }
+}
+
+fn rest_rows(items : Array[Nb3LayerItem], sems : Array[String]) -> Array[json::Json] {
+  let rows : Array[json::Json] = []
+  for i in 0..items.length() { rows.push(ir_final_layer(json::Json::null(),items[i],"",sems[i],[],Map::new(),Map::new())) }
+  nb3_bind_contacts(items,rows)
+  rows
+}
+
+test "rest partition binds sliding neighbors only at solid contact without inventing a parent" {
+  for alpha in [0,229,230,255] {
+    let base = codec::Image::new(64,48)
+    let top = base.clone()
+    for y in 0..48 { for x in 0..64 {
+      if x >= 16 { base.set_rgba(x,y,200,180,160,255) }
+      if x < 17 { top.set_rgba(x,y,20,20,20,if x == 16 { alpha } else { 255 }) }
+    } }
+    let layers = [rest_item("base_left",base),rest_item("surface_left",top)]
+    let sems = ["arms_hands","sleeves_outer"]
+    let rows = rest_rows(layers,sems)
+    let a = rows[1].get("attach").unwrap_or(json::Json::null())
+    let edges = a.get_array("edges").unwrap_or([])
+    debug_assert(a.get_str("parent").is_none() && edges.length() == (if alpha >= 230 { 1 } else { 0 }),"contact")
+    if alpha >= 230 { debug_assert(edges[0].get_str("neighbor") == Some("base_left") && edges[0].get_str("kind") == Some("sliding"),"edge") }
+    let comp = codec::alpha_over(base,top)
+    let orig = comp.clone()
+    orig.set_rgba(17,24,150,130,110,255)
+    orig.set_rgba(38,24,150,130,110,255)
+    let _ = nb3_restore_visible_pixels(orig,comp,layers,sems,Map::new(),rows)
+    debug_assert(base.get_r(17,24) == (if alpha >= 230 { 200 } else { 150 }) && base.get_r(38,24) == 150,"contact falloff")
+  }
+}
+
+test "rest partition bounds hidden support to opaque cover between two anchors" {
+  let base = codec::Image::new(96,72)
+  let panel = base.clone()
+  let cover = base.clone()
+  for y in 4..68 { for x in 0..96 {
+    if x >= 32 && x < 80 { base.set_rgba(x,y,180,160,140,255) }
+    if x < 16 { panel.set_rgba(x,y,40,30,20,255) }
+    cover.set_rgba(x,y,30,40,50,if y == 32 { 200 } else { 255 })
+  } }
+  let parts = [rest_item("base",base),rest_item("panel",panel),rest_item("moving",cover)]
+  let orig = cover.clone()
+  nb3_underlap(parts,rest_rows(parts,["neck_chest","topwear","front_hair"]),0,orig)
+  debug_assert(base.get_r(24,18) == 180 && base.get_a(24,18) == 255,"missing interior support")
+  debug_assert(base.get_a(24,32) == 0 && base.get_a(84,18) == 0 && base.get_a(12,18) == 0,"paint escaped")
+}
+
+test "rest contact preserves a supported strip and rejects only hidden protrusions" {
+  for hidden in [false,true] {
+    let base = codec::Image::new(160,128)
+    let panel = base.clone()
+    let cover = base.clone()
+    let orig = base.clone()
+    for y in 10..118 { for x in 0..160 {
+      if x >= 62 && x < 142 { base.set_rgba(x,y,190,150,140,255) }
+      if x < 35 || (x >= 53 && x <= 55) || (x < 50 && y >= 55 && y < 59) { panel.set_rgba(x,y,60,50,40,255) }
+      if hidden && x >= 20 && x <= 96 { cover.set_rgba(x,y,30,40,50,255) }
+      orig.set_rgba(x,y,120,100,70,255)
+    } }
+    let parts = [rest_item("base",base),rest_item("panel",panel),rest_item("moving",cover)]
+    nb3_underlap(parts,rest_rows(parts,["neck_chest","outerwear_front","front_hair"]),0,orig)
+    debug_assert(panel.get_a(31,56) == 255 && panel.get_a(54,56) == 255,"supported paint lost")
+    debug_assert(panel.get_a(45,56) == (if hidden { 0 } else { 255 }),"unbacked projection")
+    debug_assert(base.get_a(45,56) == (if hidden { 255 } else { 0 }),"joint not backed")
+  }
+}
+
+test "rest contact calibrates only the backing from exposed samples across fixed ink" {
+  for source in [0,255] {
+    let skin = codec::Image::new(128,64)
+    let ink = skin.clone()
+    let lock = skin.clone()
+    let orig = skin.clone()
+    for y in 0..64 { for x in 0..128 {
+      skin.set_rgba(x,y,180,160,140,255)
+      orig.set_rgba(x,y,if x < 64 { 156 } else { 204 },160,140,255)
+      if x == 24 || x == 104 {
+        ink.set_rgba(x,y,80,60,40,96)
+        orig.set_rgba(x,y,source,source,source,255)
+      }
+      if x == 36 { lock.set_rgba(x,y,80,60,40,96) }
+    } }
+    let parts = [rest_item("face_complete",skin),rest_item("lower_lash",ink),rest_item("moving",lock)]
+    let roles = ["face","face","front_hair"]
+    let comp = codec::alpha_over(codec::alpha_over(skin,ink),lock)
+    orig.set_rgba(37,32,240,230,220,255)
+    orig.set_rgba(25,32,168,160,140,255)
+    let _ = nb3_restore_visible_pixels(orig,comp,parts,roles,Map::new(),rest_rows(parts,roles))
+    debug_assert(ink.get_a(24,32) == 96 && ink.get_r(24,32) == 80,"mixed ink changed")
+    debug_assert((skin.get_r(24,32)-156).abs() <= 3 && skin.get_r(104,32) == 204,"wrong local cast")
+    debug_assert((skin.get_r(25,32)-156).abs() <= 1 && (skin.get_r(37,32)-156).abs() <= 1,"fixed or moving fringe")
+  }
+}
+
+fn rest_cast(base_role : String, top_role : String) -> codec::Image {
+  let base = codec::Image::new(128,96)
+  let cover = base.clone()
+  let orig = base.clone()
+  for y in 0..96 { for x in 0..128 {
+    base.set_rgba(x,y,160,150,140,255)
+    if x < 64 { cover.set_rgba(x,y,20,30,40,255) }
+    let tone = if x < 64 { 20 } else if x < 72 { 112 } else { 192 }
+    orig.set_rgba(x,y,tone,tone-10,tone-20,255)
+  } }
+  let parts = [rest_item("base_left",base),rest_item("cover_left",cover)]
+  let roles = [base_role,top_role]
+  let _ = nb3_restore_visible_pixels(orig,codec::alpha_over(base,cover),parts,roles,Map::new(),rest_rows(parts,roles))
+  base
+}
+
+test "rest contact restores free siblings without a shadow band" {
+  let base = rest_cast("front_hair","front_hair")
+  debug_assert(base.get_r(64,48) == 112 && base.get_r(80,48) == 192,"sibling detail lost")
+}
+
+test "rest contact continues body cloth calibration without crossing arm joints" {
+  let body = rest_cast("topwear","front_hair")
+  let arm = rest_cast("sleeves_outer","front_hair")
+  debug_assert(body.get_r(63,48) == 192 && body.get_r(64,48) == 192,"missing body cast")
+  debug_assert(arm.get_r(63,48) == 160 && arm.get_r(64,48) == 160,"arm cast")
+}
+
+test "rest contact damps unsupported color deep inside an occlusion" {
+  let base = rest_cast("arms_hands","sleeves_outer")
+  debug_assert(base.get_r(63,48) == 192 && base.get_r(64,48) == 192,"cuff step")
+  debug_assert((base.get_r(54,48)-160).abs() < 8 && base.get_r(40,48) == 160,"remote bias")
+}
+
+test "rest contact keeps deep cuff shadows off parented skin" {
+  let upper = codec::Image::new(80,48)
+  let arm = upper.clone()
+  let cuff = upper.clone()
+  for y in 0..48 { for x in 0..80 {
+    if x < 16 { upper.set_rgba(x,y,180,160,140,255) }
+    if x >= 12 { arm.set_rgba(x,y,200,180,160,255) }
+    if x < 32 { cuff.set_rgba(x,y,40,32,24,255) }
+  } }
+  let ids = ["arm_upper_viewer_left","forearm_hand_viewer_left","sleeve_outer_viewer_left"]
+  let parts = [rest_item(ids[0],upper),rest_item(ids[1],arm),rest_item(ids[2],cuff)]
+  let roles = ["arms_hands","arms_hands","sleeves_outer"]
+  let rows : Array[json::Json] = []
+  for i in 0..3 { rows.push(ir_final_layer(json::Json::null(),parts[i],"",roles[i],ids,Map::new(),Map::new())) }
+  debug_assert(rows[1].get("attach").unwrap_or(json::Json::null()).get_str("parent") == Some(ids[0]),"missing parent")
+  debug_assert(qa::relative_motion(rows[2],rows[1]),"missing sliding contact")
+  let comp = codec::alpha_over(codec::alpha_over(upper,arm),cuff)
+  let orig = comp.clone()
+  for y in 0..48 { orig.set_rgba(32,y,80,60,40,255) }
+  let _ = nb3_restore_visible_pixels(orig,comp,parts,roles,Map::new(),rows)
+  for y in 0..48 { for c in 0..3 {
+    let p = 4*(y*80+32)+c
+    debug_assert((arm.data[p].to_int()-arm.data[p-4].to_int()).abs() <= 1 && arm.data[p] == comp.data[p],"deep cuff shadow leaked")
+  } }
+}
