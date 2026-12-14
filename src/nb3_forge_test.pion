@@ -486,7 +486,7 @@ test "attachment ownership requires a visible continuous source regardless of se
 
 test "split reuse follows the recipe and its dependency, not task order or unrelated changes" {
   let base = json::Json::obj([("id",json::Json::str("base")),("prompt",json::Json::str("one"))])
-  let detail = json::Json::obj([("id",json::Json::str("detail")),("depends_on",json::Json::str("base"))])
+  let detail = json::Json::obj([("id",json::Json::str("detail")),("guide_parent",json::Json::str("base"))])
   let changed = base.set_field("prompt",json::Json::str("two")).unwrap_or(base)
   let cropped = base.set_field("crop",json::Json::arr([json::Json::int(2L)])).unwrap_or(base)
   let before = nb3_recipe([base,detail],"detail")
@@ -496,7 +496,7 @@ test "split reuse follows the recipe and its dependency, not task order or unrel
   debug_assert(nb3_recipe([base],"base") == nb3_recipe([base,detail],"base"),"unrelated invalidation")
   debug_assert(nb3_recipe([detail],"detail") == "","missing parent")
   debug_assert(nb3_recipe([base],"detail") == "", "removed pending job")
-  let cycle = base.set_field("depends_on",json::Json::str("detail")).unwrap_or(base)
+  let cycle = base.set_field("guide_parent",json::Json::str("detail")).unwrap_or(base)
   debug_assert(nb3_recipe([cycle,detail],"detail") == "","dependency cycle")
 }
 
@@ -830,11 +830,11 @@ test "split rejects duplicate shoulders before assembly and allows a single hand
     }
     layers.set(names[i], im)
   }
-  debug_assert(split_rules(layers, names, orig, None).length() == 0, "clean split")
+  debug_assert(fixture_edges(layers, names, orig, None).length() == 0, "clean split")
   layers.set(names[0], layers.get(names[2]).unwrap_or(orig))
-  let failed = split_rules(layers, names, orig, None)
+  let failed = fixture_edges(layers, names, orig, None)
   debug_assert(failed.length() == 1 && failed[0].get_str("instance") == Some(names[0]) && failed[0].get_str("category") == Some("duplicate_limb"), "duplicate")
-  debug_assert(split_rules(layers, [names[1]], orig, None).length() == 0, "single hand")
+  debug_assert(fixture_edges(layers, [names[1]], orig, None).length() == 0, "single hand")
 }
 
 test "moving highlights stay off backing layers, including late contacts and unknown soft edges" {
@@ -986,16 +986,16 @@ test "a panel consuming a sleeve is rejected before repainting, but independent 
   layers.set("outerwear_front_plackets",panel)
   let before = canvas_digest(retry_png(cloth))
   debug_assert(nb3_panel_underlap(cloth,panel,[]) == 0 && canvas_digest(retry_png(cloth)) == before,"repainted the sleeve")
-  let issues = split_panel_rules(layers,cloth,None)
+  let issues = fixture_edges(layers,layers.keys(),cloth,None)
   debug_assert(issues.length() == 1 && issues[0].get_str("instance") == Some("outerwear_front_plackets") &&
     issues[0].get_str("category") == Some("baked_cross_layer"),"wrong owner")
   for y in 0..80 { for x in 0..62 { panel.set_rgba(x,y,60,30,20,255) } }
-  debug_assert(split_panel_rules(layers,cloth,None).length() == 0,"ordinary geometric overlap")
+  debug_assert(fixture_edges(layers,layers.keys(),cloth,None).length() == 0,"ordinary geometric overlap")
   let skin = cv::Mask::new(100,80)
   for y in 10..40 { for x in 25..90 { skin.set(x,y,true) } }
   let empty = codec::Image::new(100,80)
-  debug_assert(split_panel_rules(layers,empty,Some(skin)).length() == 0,"transparent reference")
-  let shoulder = split_panel_rules(layers,cloth,Some(skin))
+  debug_assert(fixture_edges(layers,layers.keys(),empty,Some(skin)).length() == 0,"transparent reference")
+  let shoulder = fixture_edges(layers,layers.keys(),cloth,Some(skin))
   debug_assert(shoulder.length() == 1 && shoulder[0].get_str("instance") == Some("outerwear_front_plackets"),"covered shoulder")
 }
 
@@ -1013,7 +1013,7 @@ test "sleeve protection bounds the expanded write and its largest patch" {
     layers.set("outerwear_front_plackets",panel)
     let digest = canvas_digest(cloth.to_bytes())
     let n = nb3_panel_underlap(cloth,panel,[])
-    let issues = split_panel_rules(layers,cloth,None)
+    let issues = fixture_edges(layers,layers.keys(),cloth,None)
     if width <= 28 {
       debug_assert(n > 0 && issues.length() == 0,"small copied opening")
     } else {
@@ -1469,4 +1469,12 @@ test "only actual visible paint in front can suppress a peeled surface" (world :
   debug_assert(run().get_a(40,40) == 255,"absent cover")
   visible.set("back_hair",empty)
   debug_assert(run().bbox_alpha(0).is_none(),"explicit absence overridden")
+}
+
+test "semantic fallback filters isolated specks while preserving thin connected evidence" {
+  let mask = cv::Mask::new(512,128)
+  for i in 0..360 { mask.set(2*(i%180),2*(i/180),true) }
+  debug_assert(nb3_clean_semantic_mask(mask,64).bbox().is_none(),"specks became a required role")
+  for x in 32..128 { mask.set(x,48,true) }
+  debug_assert(nb3_clean_semantic_mask(mask,64).count() == 96,"lost thin support or restored noise")
 }
