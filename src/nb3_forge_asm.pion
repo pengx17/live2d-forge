@@ -601,20 +601,21 @@ fn nb3_apply_safe_semantic_gate(
     let present = topo.visible.get(u.sem).unwrap_or(seg_masks.get(u.sem).unwrap_or(empty_m))
     let removed = topo.peeled.get(u.sem).unwrap_or(empty_m)
     let missing = topo.visible.contains(u.sem) && present.count() == 0
-    let own = if u.sem == "topwear" {
-      // Segmentation often labels a high collar as bare neck. Admit only
-      // fabric supported by the original within that shared contact region.
-      let collar = cv::Mask::new(NB3_W, NB3_H)
+    let own = if u.sem == "topwear" || u.sem == "accessories" {
+      let adjacent = if u.sem == "topwear" { neck_seg0 } else { seg_masks.get("headwear").unwrap_or(empty_m) }
+      let matched = cv::Mask::new(NB3_W, NB3_H)
       for item in u.layers {
         if !item.visible { continue }
         for p in 0..npix {
-          if neck_seg0.data[p] != b'\x00' && agrees_with_source(item.img,orig,p) {
-            collar.data[p] = b'\xff'
+          if adjacent.data[p] != b'\x00' && agrees_with_source(item.img,orig,p) {
+            matched.data[p] = b'\xff'
           }
         }
       }
-      let joined = cv::dilate_rect(cv::morph_open_ellipse(collar,3,3),11,11)
-      present.or_mask(joined.and_mask(neck_seg0))
+      let extra = if u.sem == "topwear" {
+        cv::dilate_rect(cv::morph_open_ellipse(matched,3,3),11,11).and_mask(adjacent)
+      } else { matched }
+      present.or_mask(extra)
     } else if u.sem == "outerwear_front" {
       seg_masks.get("sleeves_outer").unwrap_or(empty_m).or_mask(seg_masks.get("topwear").unwrap_or(empty_m))
     } else if u.sem == "outerwear_back" {
@@ -624,7 +625,7 @@ fn nb3_apply_safe_semantic_gate(
       present.or_mask(seg_masks.get("accessories").unwrap_or(empty_m))
     } else { present }
     let am_m = topo.amodal_masks.get(u.sem).unwrap_or(empty_m)
-    let anatomical = ir_domain(u.sem) == "skin"
+    let hair = ir_domain(u.sem) == "hair"
     let fronts : Array[String] = []
     match reachable.get(u.id) {
       Some(rset) => { for entry in nb3_palette() {
@@ -679,7 +680,7 @@ fn nb3_apply_safe_semantic_gate(
           let is_occ = occ_m.data[p] != b'\x00'
           let is_bg = bg_m.data[p] != b'\x00'
           let behind_other = !is_own && !is_occ && !is_bg
-          let allow_occ = anatomical && occ_pad.data[p].to_int() > 0
+          let allow_occ = !hair && occ_pad.data[p].to_int() > 0
           let blocked_by_bh = match bh_excl {
             Some((bh_m, ed_bh, ed_fh)) =>
             !is_own && !is_hw && (bh_m.data[p] != b'\x00' || (is_acc && ed_bh.dist[p].to_double() + 2.0 < ed_fh.dist[p].to_double()))

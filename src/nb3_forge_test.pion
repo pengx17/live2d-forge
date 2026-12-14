@@ -1296,15 +1296,15 @@ test "visible endpoints bridge a union of foreground surfaces in four directions
     let (dx,dy) = axis
     let masks : Map[String,cv::Mask] = Map::new()
     for id in ["topwear","arms_hands","accessories","sleeves_outer"] { masks.set(id,cv::Mask::new(96,96)) }
-    for i in 0..61 {
-      let id = if i < 6 || i >= 55 { "topwear" } else if i < 22 { "accessories" } else if i < 37 { "arms_hands" } else { "sleeves_outer" }
-      masks.get(id).unwrap_or(cv::Mask::new(1,1)).set(48+(i-30)*dx,48+(i-30)*dy,true)
+    for i in 0..24 {
+      let id = if i < 6 || i >= 18 { "topwear" } else if i < 10 { "accessories" } else if i < 14 { "arms_hands" } else { "sleeves_outer" }
+      masks.get(id).unwrap_or(cv::Mask::new(1,1)).set(48+(i-12)*dx,48+(i-12)*dy,true)
     }
     let edges = [ir_pair("accessories","topwear"),ir_pair("arms_hands","topwear"),ir_pair("sleeves_outer","topwear")]
     let graph = json::Json::obj([("occludes",json::Json::arr(edges))])
     let topo = nb3_compute_amodal_topology(masks,FixedArray::make(96*96,b'\x80'),cv::Mask::new(96,96).invert(),json::Json::obj([("graph",graph)]))
     let fill = topo.amodal_masks.get("topwear").unwrap_or(cv::Mask::new(96,96))
-    for i in 6..55 { debug_assert(fill.get(48+(i-30)*dx,48+(i-30)*dy),"broken crossing") }
+    for i in 6..18 { debug_assert(fill.get(48+(i-12)*dx,48+(i-12)*dy),"broken crossing") }
   }
 }
 
@@ -1317,7 +1317,8 @@ test "one sided contact never projects along a long or widening cover" {
   fill_rect_mask(cover,24,15,90,112)
   for rule in ["","continue","seam"] {
     let fill = nb3_supported(own,cover,rule,3).or_mask(nb3_supported(side,cover,rule,3))
-    for y in 20..110 { for x in 25..86 { debug_assert(!fill.get(x,y),"unsupported projection "+rule) } }
+    let radius = if rule == "seam" { 3 } else { 6 }
+    for y in 20..110 { for x in 25..(90-radius) { debug_assert(!fill.get(x,y),"unsupported projection "+rule) } }
   }
 }
 
@@ -1327,7 +1328,7 @@ test "a small embedded cover retains the inward contact margin" {
   fill_rect_mask(own,140,70,180,155)
   fill_rect_mask(own,175,50,215,80)
   fill_rect_mask(cover,180,80,210,110)
-  let fill = nb3_supported(own,cover,"",2)
+  let fill = cv::Mask::new(512,512)
   nb3_embedded(own,cover,fill)
   debug_assert(fill.get(185,105) && fill.get(208,85),"clipped contact")
 }
@@ -1343,4 +1344,67 @@ test "assembly cannot report success for dropped surfaces or integrity failures"
   debug_assert(lost.length() == 1 && lost[0] == "object" && !nb3_assembly_pass(1.0,0.0,lost,0),"dropped layer")
   debug_assert(!nb3_assembly_pass(1.0,0.0,[],1),"failed integrity")
   debug_assert(!nb3_assembly_pass(0.984,0.0,[],0) && !nb3_assembly_pass(1.0,4.51,[],0),"fidelity")
+}
+
+test "depth breaks ties inside strata without reversing exposed mounts or anatomy" {
+  let masks : Map[String,cv::Mask] = Map::new()
+  let depth = FixedArray::make(512*512,b'\x00')
+  let add = fn(id : String,x : Int,y : Int,r : Int,b : Int,d : Byte) -> Unit {
+    let m = masks.get(id).unwrap_or(cv::Mask::new(512,512))
+    fill_rect_mask(m,x,y,r,b)
+    fill_rect_depth(depth,512,x,y,r,b,d)
+    masks.set(id,m)
+  }
+  add("headwear",180,80,210,110,b'\x01')
+  add("front_hair",140,70,180,155,b'\x70')
+  add("front_hair",175,50,215,80,b'\x70')
+  add("face",140,155,180,179,b'\xf0')
+  add("back_hair",140,179,180,200,b'\xff')
+  add("topwear",100,70,140,155,b'\xc0')
+  add("lower_garment",100,155,140,200,b'\xff')
+  add("accessories",70,155,100,200,b'\x00')
+  let topo = nb3_compute_amodal_topology(masks,depth,cv::Mask::new(512,512).invert(),json::Json::null())
+  for edge in [("headwear","front_hair"),("front_hair","face"),("face","back_hair"),("accessories","lower_garment"),("topwear","front_hair")] {
+    debug_assert(split_has(topo.occluders.get(edge.1).unwrap_or([]),edge.0),"wrong front "+edge.0)
+  }
+  debug_assert(topo.amodal_masks.get("front_hair").unwrap_or(cv::Mask::new(1,1)).get(185,105),"missing embedded margin")
+}
+
+test "source matched trim survives a neighboring label and cloth keeps occluded backing" (world : World) {
+  let empty = cv::Mask::new(NB3_W,NB3_H)
+  let support = empty.clone()
+  fill_rect_mask(support,16,16,112,112)
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set("headwear",support)
+  let raw = codec::Image::new(NB3_W,NB3_H)
+  let original = raw.clone()
+  for y in 16..112 { for x in 16..112 {
+    raw.set_rgba(x,y,50,80,90,255)
+    original.set_rgba(x,y,if x < 64 { 50 } else { 240 },80,90,255)
+  } }
+  let units : Array[Nb3Unit] = []
+  let reach : Map[String,Map[String,Bool]] = Map::new()
+  let above : Map[String,Bool] = Map::new()
+  above.set("headwear",true)
+  for role in ["accessories","topwear","front_hair"] {
+    let layer = Nb3LayerItem::{name:role,img:raw,visible:true,allow_anchor:true}
+    units.push(Nb3Unit::{id:role,sem:role,stratum:0,title:role,layers:[layer]})
+    if role != "accessories" { reach.set(role,above) }
+  }
+  let topo = nb3_compute_amodal_topology(masks,FixedArray::make(NB3_W*NB3_H,b'\x00'),support,json::Json::null())
+  let (out,_) = nb3_apply_safe_semantic_gate(world,units,empty,[],masks,topo,reach,original)
+  debug_assert(out[0].img.get_a(32,48) == 255 && out[0].img.get_a(96,48) == 0,"source match")
+  debug_assert(out[1].img.get_a(96,48) > 240 && out[2].img.get_a(96,48) == 0,"unbounded hair or clipped cloth")
+}
+
+test "rounded contact stays inside the visible extent and cannot bridge distant diagonals" {
+  let m = cv::Mask::new(512,512)
+  fill_rect_mask(m,32,32,96,96)
+  fill_rect_mask(m,352,352,416,416)
+  let cover = m.invert()
+  let fill = nb3_supported(m,cover,"continue",6)
+  debug_assert(!fill.get(224,224),"long diagonal chord")
+  debug_assert(fill.get(104,104) && !fill.get(110,110),"curved contact")
+  debug_assert(!fill.get(376,420),"past the visible tip")
+  debug_assert(!nb3_supported(m,cover,"seam",6).get(104,104),"seam grew")
 }

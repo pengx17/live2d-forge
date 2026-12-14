@@ -26,7 +26,7 @@ fn lower_layout(mask : cv::Mask, frame : String, cover : cv::Mask) -> Result[Low
   for x in 0..mask.width { if mask.get(x,mask.height-1) { return Err("truncated lower silhouette") } }
   let solid = nb3_primary_support(mask,2)
   let joined = cv::Mask::new(mask.width,mask.height)
-  nb3_bridge(solid,cover,joined,1,0)
+  nb3_bridge(solid,cover,joined,1,0,mask.width)
   let layout = lower_measure(solid.or_mask(joined),frame)?
   // Preserve registered sampling points only when still on real support and the topology agrees.
   match lower_measure(mask,frame) {

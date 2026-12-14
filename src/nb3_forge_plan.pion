@@ -1036,7 +1036,7 @@ fn nb3_occlusions(masks : Map[String,cv::Mask], ids : Array[String], depth : Fix
     let raw = match masks.get(id) { Some(v) => v; None => continue }
     let m = nb3_support_components(raw)
     surfaces.set(id,m)
-    rank.set(id,nb3_median_depth_on_mask(m,depth)*16+nb3_sem_priority(id))
+    rank.set(id,nb3_sem_rank(id,nb3_median_depth_on_mask(m,depth)))
   }
   let reach = (w/160).max(2)
   for i in 0..ids.length() {
@@ -1053,31 +1053,30 @@ fn nb3_occlusions(masks : Map[String,cv::Mask], ids : Array[String], depth : Fix
   edges
 }
 
-fn nb3_sem_priority(sem : String) -> Int {
-  if sem == "accessories" { 10 }
-  else if sem == "headwear" { 9 }
-  else if sem == "front_hair" { 8 }
-  else if sem == "face" { 7 }
-  else if sem == "arms_hands" { 6 }
-  else if sem == "sleeves_outer" { 5 }
-  else if sem == "waist_belt" { 4 }
-  else if sem == "topwear" { 3 }
-  else if sem == "lower_garment" { 2 }
-  else if sem == "neck_chest" { 1 }
-  else { 0 }
+// Depth orders peers inside a stratum. The low four bits break ties deterministically.
+fn nb3_sem_rank(sem : String, depth : Int) -> Int {
+  let (stratum,priority) = match sem {
+    "accessories" => (4,10)
+    "headwear" => (4,9)
+    "front_hair" => (3,8)
+    "arms_hands" => (3,6)
+    "sleeves_outer" => (3,5)
+    "waist_belt" => (3,4)
+    "topwear" => (3,3)
+    "lower_garment" => (3,2)
+    "face" => (2,7)
+    "neck_chest" => (2,1)
+    _ => (1,0)
+  }
+  stratum*4096+depth*16+priority
 }
 
 fn nb3_mask_to_gray_img(m : cv::Mask) -> codec::Image {
   let im = codec::Image::new(m.width, m.height)
-  let n = m.width * m.height
-  for p in 0..n {
-    let sp = p * 4
-    let v = if m.data[p] != b'\x00' { b'\xFF' } else { b'\x00' }
-    im.data[sp] = v
-    im.data[sp + 1] = v
-    im.data[sp + 2] = v
-    im.data[sp + 3] = b'\xFF'
-  }
+  for y in 0..m.height { for x in 0..m.width {
+    let value = if m.get(x,y) { 255 } else { 0 }
+    im.set_rgba(x,y,value,value,value,255)
+  } }
   im
 }
 
@@ -1203,14 +1202,14 @@ fn nb3_detached(own : cv::Mask, cover : cv::Mask, bg : cv::Mask, reveal : Int) -
 }
 
 // Trace maximal covered runs only from a visible endpoint. Never cross air.
-fn nb3_bridge(own : cv::Mask, cover : cv::Mask, fill : cv::Mask, dx : Int, dy : Int) -> Unit {
+fn nb3_bridge(own : cv::Mask, cover : cv::Mask, fill : cv::Mask, dx : Int, dy : Int, limit : Int) -> Unit {
   let (l,t,r,b) = match cover.bbox() { Some(v) => v; None => return }
   for y in t..b {
     for x in l..r {
       if !cover.get(x,y) || !own.get(x-dx,y-dy) { continue }
       let mut n = 1
-      while cover.get(x+n*dx,y+n*dy) { n = n+1 }
-      if own.get(x+n*dx,y+n*dy) {
+      while n <= limit && cover.get(x+n*dx,y+n*dy) { n = n+1 }
+      if n*n*(dx*dx+dy*dy) <= limit*limit && own.get(x+n*dx,y+n*dy) {
         for i in 0..n { fill.set(x+i*dx,y+i*dy,true) }
       }
     }
@@ -1218,14 +1217,31 @@ fn nb3_bridge(own : cv::Mask, cover : cv::Mask, fill : cv::Mask, dx : Int, dy : 
 }
 
 fn nb3_supported(visible : cv::Mask, cover : cv::Mask, policy : String, reveal : Int) -> cv::Mask {
-  let fill = cv::dilate_ellipse(visible,2*reveal+1,2*reveal+1).and_mask(cover)
-  if policy == "seam" || fill.count() == 0 { return fill }
-  // Suppress isolated raster rays per direction, before intersections can prop each other up.
+  let w = visible.width
+  if policy == "seam" { return cv::dilate_ellipse(visible,2*reveal+1,2*reveal+1).and_mask(cover) }
+  let fill = cv::Mask::new(w,visible.height)
+  let bottom = match visible.bbox() { Some((_,_,_,b)) => b; None => return fill }
+  let margin = (2*reveal).max((62*w+NB3_W/2)/NB3_W)
+  // Taper to the seam at the last visible row instead of cutting a wide flat shelf.
+  let dist = cv::edt_to_nonzero(visible).dist
+  for y in 0..bottom {
+    let radius = (bottom-y).max(reveal).min(margin).to_double()
+    for x in 0..w { if cover.get(x,y) && dist[y*w+x].to_double() <= radius { fill.set(x,y,true) } }
+  }
+  if fill.count() == 0 { return fill }
+  let limit = (6*reveal).max((180*w+NB3_W/2)/NB3_W)
   let k = (reveal/2) | 1
+  // Charge both contact radii against the span. Only connected margins can anchor a bridge.
+  let cc = cv::connected_components(visible.or_mask(fill))
+  let anchored = FixedArray::make(cc.comps.length()+1,false)
+  for p in 0..cc.labels.length() { if visible.data[p].to_int() > 0 { anchored[cc.labels[p]] = true } }
+  for p in 0..cc.labels.length() { if !anchored[cc.labels[p]] { fill.data[p] = b'\x00' } }
+  let ends = visible.or_mask(fill)
+  let gap = cover.sub_mask(fill)
   let mut result = fill
   for axis in [(1,0),(0,1),(1,1),(-1,1)] {
     let bridge = cv::Mask::new(visible.width,visible.height)
-    nb3_bridge(visible,cover,bridge,axis.0,axis.1)
+    nb3_bridge(ends,gap,bridge,axis.0,axis.1,limit-2*margin)
     result = result.or_mask(cv::morph_open_ellipse(bridge,k,k))
   }
   result
@@ -1257,7 +1273,7 @@ fn nb3_embedded(own : cv::Mask, cover : cv::Mask, fill : cv::Mask) -> Unit {
     let near = match margin { Some(v) => v; None => cv::dilate_ellipse(own,2*reach+1,2*reach+1) }
     margin = Some(near)
     for y in c.y0..c.y1 { for x in c.x0..c.x1 {
-      if near.get(x,y) && cc.labels[y*w+x] == c.label { fill.set(x,y,true) }
+      if y < b && near.get(x,y) && cc.labels[y*w+x] == c.label { fill.set(x,y,true) }
     } }
   }
 }
