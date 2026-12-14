@@ -2,6 +2,7 @@ import "cv"
 import "codec"
 import "json"
 import "webp"
+import "host"
 
 test "separate copied trim and reconstruct a continuous opaque fabric gradient" {
   let cloth = codec::Image::new(80, 48)
@@ -643,6 +644,7 @@ test "skin stays above the rear arm and below lapels regardless of neck order" {
   let groups : Map[String,String] = Map::new()
   groups.set("arm", "arms")
   groups.set("skin", "neck_chest")
+  groups.set("lapel", "topwear")
   debug_assert(neck_slot(["arm", "skin", "lapel"], groups) == 1, "arm over chest")
   debug_assert(neck_slot(["arm", "lapel", "skin"], groups) == 1, "skin over collar")
   debug_assert(neck_slot(["skin", "arm", "lapel"], groups) == 0, "covered front arm")
@@ -651,6 +653,8 @@ test "skin stays above the rear arm and below lapels regardless of neck order" {
 test "hanging arm clears the skirt and the forward hand keeps its original order" {
   let groups : Map[String,String] = Map::new()
   groups.set("skin", "neck_chest")
+  groups.set("lapel", "topwear")
+  groups.set("skirt_base","lower_garment")
   let sides : Map[String,Int] = Map::new()
   for name in ["rear","hand","front"] { groups.set(name, "arms") }
   sides.set("rear", -1)
@@ -716,4 +720,91 @@ test "neck side coverage stays continuous below the jaw overlap" {
     }
     debug_assert(out.get_a(x, 63) == 255, "lost support below seam")
   }
+}
+
+fn ir_sample() -> json::Json {
+  json::parse("{\"id\":\"lapel\",\"role\":\"neck_chest\",\"domain\":\"dielectric\",\"mat\":[0.88,0,0,0.3],\"rigidity\":0.2,\"weight\":0.45,\"attach\":{\"frame\":\"neck\",\"edges\":[{\"neighbor\":\"cloth\",\"kind\":\"sliding\",\"underlap_px\":12}]},\"seam_group\":7,\"occluder\":false}").unwrap_or(json::Json::null())
+}
+
+fn ir_doc(rows : Array[json::Json]) -> json::Json {
+  json::Json::obj([
+    ("schema_version",json::Json::int(1L)),
+    ("resolved",json::Json::obj([("upper_arm_left",json::Json::null())])),
+    ("canvas",json::Json::obj([("width",json::Json::int(4L)),("height",json::Json::int(4L))])),
+    ("layers",json::Json::arr(rows)),
+  ])
+}
+
+test "prefer the matching assembly sidecar and never fall through stale or malformed data" (world : World) {
+  let root = match host::new_temp_dir(world,"compiler_") { Ok(v) => v; Err(e) => panic(e) }
+  let path = root + "/rig.PSD"
+  let primary = root + "/rig.layer_ir.json"
+  match read_assembly_ir(world,path) { Ok(None) => (); _ => panic("phantom IR") }
+  let _ = fs_write(world,root+"/layer_ir.json","{\"n\":1}")
+  let number = fn() -> Int64 {
+    match read_assembly_ir(world,path) { Ok(Some(v)) => v.get_i64("n").unwrap_or(0L); _ => 0L }
+  }
+  debug_assert(number() == 1L,"directory fallback")
+  let _ = fs_write(world,primary,"{\"n\":2}")
+  debug_assert(number() == 2L,"per-file sidecar")
+  let _ = fs_write(world,path,"content")
+  for bad in ["{","{\"receipts\":{\"assembly_psd_sha256\":\"stale\"}}"] {
+    let _ = fs_write(world,primary,bad)
+    match read_assembly_ir(world,path) { Err(_) => (); _ => panic("unsafe fallback") }
+  }
+  let _ = host::remove_tree(world,root)
+}
+
+test "IR role overrides legacy labels and preserves material and attachment through packing" (world : World) {
+  let groups : Map[String,String] = Map::new()
+  groups.set("lapel","topwear")
+  debug_assert(layer_kind("accessories","held_grip") != "accessories","duplicate prop")
+  debug_assert(layer_kind("arms_hands","contact_forearm_hand_viewer_left") == "contact","contact entered arm fit")
+  debug_assert(layer_kind("back_hair","source_underlay") != "back_hair","underlay entered moving hair")
+  let row = ir_sample()
+  match index_layers(None,["lapel"],groups,4,4) {
+    Ok(ix) => debug_assert(ix.roles.get("lapel") == Some("topwear"),"legacy label")
+    Err(e) => panic(e)
+  }
+  let ix = match index_layers(Some(ir_doc([row])),["lapel"],groups,4,4) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ix.roles.get("lapel") == Some("neck_chest"),"role ignored")
+  let layers = [json::Json::obj([("name",json::Json::str("lapel")),("src",json::Json::str("piece"))])]
+  match bind_headers(layers,ix.headers) { Ok(_) => (); Err(e) => panic(e) }
+  let root = match host::new_temp_dir(world,"packed_") { Ok(v) => v; Err(e) => panic(e) }
+  let out = root+"/rig.k2d"
+  let imgs : Map[String,codec::Image] = Map::new()
+  imgs.set("piece",codec::Image::new(4,4))
+  let model = json::Json::obj([("layers",json::Json::arr(layers))])
+  match pack_layers(world,model,imgs,"",out,100,true) { Ok(_) => (); Err(e) => panic(e) }
+  let raw = match fs_read_bytes(world,out) { Ok(v) => v; Err(e) => panic(e) }
+  let _ = host::remove_tree(world,root)
+  let (packed,_) = match parse_k2d_header(raw) { Ok(v) => v; Err(e) => panic(e) }
+  let entry = packed.get_array("layers").unwrap_or([])[0]
+  let ir = entry.get("ir").unwrap_or(json::Json::null())
+  debug_assert(ir.get_i64("seamGroup") == Some(7L) && ir.get("seam_group").is_none(),"runtime seam key")
+  for key in ["domain","mat","rigidity","weight","attach","occluder"] {
+    let value = fn(src : json::Json) -> String { json::stringify(src.get(key).unwrap_or(json::Json::null())).unwrap_or("") }
+    debug_assert(value(ir) == value(row),"lost field " + key)
+  }
+}
+
+test "reject incomplete indexes and invalid materials before compiling" {
+  let row = ir_sample()
+  let change = fn(k : String,v : json::Json) -> json::Json { row.set_field(k,v).unwrap_or(json::Json::null()) }
+  let doc = ir_doc([row])
+  let side = ir_doc([change("role",json::Json::str("side_hair"))])
+  match index_layers(Some(side),["lapel"],Map::new(),4,4) {
+    Ok(ix) => debug_assert(ix.side_locks.contains("lapel"),"IR lock classified by name")
+    Err(e) => panic(e)
+  }
+  for bad in [
+    ir_doc([]),ir_doc([row,row]),doc.set_field("schema_version",json::Json::int(2L)).unwrap_or(doc),
+    ir_doc([change("role",json::Json::str("unknown"))]),ir_doc([change("mat",json::Json::arr([]))]),
+    ir_doc([change("domain",json::Json::str("wax"))]),ir_doc([change("weight",json::Json::float(1.1))]),
+    ir_doc([change("attach",json::Json::null())]),ir_doc([change("occluder",json::Json::int(0L))]),
+  ] {
+    match index_layers(Some(bad),["lapel"],Map::new(),4,4) { Err(_) => (); Ok(_) => panic("accepted bad IR") }
+  }
+  match index_layers(Some(doc),["lapel"],Map::new(),4,5) { Err(_) => (); Ok(_) => panic("wrong canvas") }
+  match bind_headers([row],Map::new()) { Err(_) => (); Ok(_) => panic("missing packed owner") }
 }
