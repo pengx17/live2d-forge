@@ -55,7 +55,6 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     back: { k: 116, c: 8.4, gain: 1.02, grav: 0.32, z: -0.82, turn: 1.32, drag: 0.78 },
     tail: { k: 96, c: 7.4, gain: 1.15, grav: 0.38, z: -0.90, turn: 1.38, drag: 0.86 },
     ahoge: { k: 155, c: 6.4, gain: 1.32, grav: 0.14, z: 0.5, turn: 1.10, drag: 0.55 },
-    ribbon: { k: 124, c: 9.2, gain: 0.74, grav: 0.22, z: -0.6, turn: 1.05, drag: 0.55 },
   };
   const CLUMP_SWAY = {
     bangs: { k: 215, c: 12.6, gain: 0.56, grav: 0.10, z: 0.90, turn: 0.95, drag: 0.34, seed: 1.1 },

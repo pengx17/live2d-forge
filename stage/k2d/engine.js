@@ -1,9 +1,9 @@
 import { runtimeIR } from './layer_ir.js?v=10.3.16';
 import { bindSleeveTrim, garmentMotion, sleeveFreedom } from './cloth.js?v=10.3.16';
-import { ornamentVolume, mountOrnament } from './ornament_volume.js';
+import { ornamentVolume, bindOrnaments } from './ornament_volume.js?v=10.3.17';
 import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.16';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.14';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.17';
 import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.16';
 import { createActingDirector } from './acting_director.js?v=10.3.3';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js';
@@ -268,9 +268,7 @@ export function isFrontDetailLayer(L, hasDedicatedBowLayer) {
     || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
 }
 
-export function flexibleBow(layer) {
-  return layer.path === '上半身/リボン' && layer.rigidity !== 'rigid';
-}
+export { flexibleBow } from './ornament_volume.js?v=10.3.17';
 
 function garmentAlpha(layer) {
   const ctx = new OffscreenCanvas(layer.w, layer.h).getContext('2d');
@@ -296,6 +294,7 @@ export function bindCloth(parts, waistY, bottom, faceHeight, pixels = garmentAlp
       const attach = q.ir?.attach;
       if (q.owner !== owner || attach?.frame !== owner || attach.parent !== L.name) continue;
       if (!attach.edges?.some(edge => edge.neighbor === L.name && edge.kind === 'fixed')) continue;
+      q.trimSupport = p;
       q.deformMesh = bindSleeveTrim(q.mesh, p);
       trims.add(q);
     }
@@ -328,15 +327,22 @@ export function topwearMotion(layer, layers, torso, spring, pixels = garmentAlph
 }
 
 export function rigidPinGroup(layer, layers, pins) {
-  if (layer.rigidity !== 'rigid' || layer.path !== '頭/ピン留め') return false;
+  if (layer.path !== '頭/ピン留め') return false;
   const pin = pins?.[layer.name];
   if (pin?.surf !== 'clumpFront' || !pin.follow || !Array.isArray(pin.anchor) ||
       pin.anchor.length !== 2 || !pin.anchor.every(Number.isFinite)) return false;
-  return layers.every(other => {
+  const hard = l => l.rigidity === 'rigid' || l.runtime?.domain === 'metal' ||
+    (l.runtime?.authored && l.runtime.domain === 'dielectric');
+  let shared = false;
+  for (const other of layers) {
+    if (other === layer) continue;
     const peer = pins[other.name];
-    return peer?.anchor?.[0] !== pin.anchor[0] || peer.anchor[1] !== pin.anchor[1] ||
-      (peer.follow === pin.follow && peer.surf === pin.surf && other.rigidity === 'rigid' && other.path === layer.path);
-  });
+    if (peer?.anchor?.[0] !== pin.anchor[0] || peer.anchor[1] !== pin.anchor[1]) continue;
+    if (peer.follow !== pin.follow || peer.surf !== pin.surf || other.path !== layer.path ||
+        hard(other) !== hard(layer) || (!hard(other) && other.runtime?.authored)) return false;
+    shared = true;
+  }
+  return hard(layer) || (shared && !layer.runtime?.authored);
 }
 
 export function applyPose(input, target, current, immediate) {
@@ -513,61 +519,6 @@ export async function createK2DEngine(canvas, opts = {}) {
   })();
 
   const hasDedicatedBowLayer = model.layers.some(l => l.path === '上半身/リボン');
-  const bowPhys = {
-    phiL: 0, vL: 0,
-    phiR: 0, vR: 0,
-    lift: 0, vLift: 0,
-    prevRoll: 0, prevSway: 0, prevBreath: 0, prevYaw: 0,
-  };
-  const neckPend = { phi: 0, w: 0, prevSway: 0, prevRoll: 0 };
-
-  function stepBow(dt, timeMs) {
-    const totalDt = Math.min(Math.max(dt, 0), 0.12);
-    if (totalDt <= 1e-6) return;
-    const t = timeMs * 0.001;
-    const active = user.body > 0.01 && (idle || limbDrive.active || Boolean(activeVoice && activeVoice.playing));
-    const kOn = active ? user.body : 0;
-    const dRoll = clamp((body.roll - bowPhys.prevRoll) / totalDt, -6, 6);
-    const dSway = clamp((body.sway - bowPhys.prevSway) / totalDt, -160, 160);
-    const dBreath = clamp((body.breath - bowPhys.prevBreath) / totalDt, -8, 8);
-    const dYaw = clamp((F.yaw - bowPhys.prevYaw) / totalDt, -180, 180);
-    bowPhys.prevRoll = body.roll;
-    bowPhys.prevSway = body.sway;
-    bowPhys.prevBreath = body.breath;
-    bowPhys.prevYaw = F.yaw;
-    const wVec = phys.getWind ? phys.getWind() : [0, 0];
-    const wx = wVec[0] || 0;
-    const wy = wVec[1] || 0;
-    const windMag = idle ? clamp(Math.hypot(wx, wy) / 2.2, 0, 1) : 0;
-    const breeze = windMag * kOn;
-    const windL = breeze * (0.20 * Math.sin(t * 1.55 + 0.4) + 0.12 * Math.sin(t * 2.85 + 1.1)) + wx * 0.095 * kOn;
-    const windR = breeze * (0.20 * Math.sin(t * 1.48 + 0.95) + 0.13 * Math.sin(t * 2.72 + 2.0)) + wx * 0.088 * kOn;
-    const driveBase = (body.roll * 2.4 - dRoll * 0.38 - dSway * 0.0085 - dYaw * 0.0042 + (pose.sinY || 0) * 0.34) * kOn;
-    const tgtL = clamp(driveBase + windL, -1.75, 1.75);
-    const tgtR = clamp(driveBase * 0.94 + windR, -1.75, 1.75);
-    const tgtLift = clamp((body.breath * 0.65 + dBreath * 0.24 + Math.abs(dSway) * 0.003 + Math.abs(wx) * 0.055 + Math.abs(windL) * 0.35) * kOn, -1.0, 1.5);
-    const dNeckSway = clamp((body.sway - neckPend.prevSway) / totalDt, -160, 160);
-    const dNeckRoll = clamp((body.roll - neckPend.prevRoll) / totalDt, -6, 6);
-    neckPend.prevSway = body.sway;
-    neckPend.prevRoll = body.roll;
-    const neckTgt = clamp(((body.roll || 0) * 0.65 + (pose.neckSr || 0) * 0.35 - dNeckSway * 0.0038 - dNeckRoll * 0.16) * kOn, -0.85, 0.85);
-    const nS = Math.max(1, Math.ceil(totalDt / 0.008)), hS = totalDt / nS;
-    for (let i = 0; i < nS; i++) {
-      bowPhys.vL += (108 * (tgtL - bowPhys.phiL) - 7.8 * bowPhys.vL) * hS;
-      bowPhys.phiL += bowPhys.vL * hS;
-      bowPhys.vR += (94 * (tgtR - bowPhys.phiR) - 7.2 * bowPhys.vR) * hS;
-      bowPhys.phiR += bowPhys.vR * hS;
-      bowPhys.vLift += (126 * (tgtLift - bowPhys.lift) - 9.4 * bowPhys.vLift) * hS;
-      bowPhys.lift += bowPhys.vLift * hS;
-      neckPend.w += (96 * (neckTgt - neckPend.phi) - 6.8 * neckPend.w) * hS;
-      neckPend.phi += neckPend.w * hS;
-    }
-    bowPhys.phiL = clamp(bowPhys.phiL, -1.9, 1.9);
-    bowPhys.phiR = clamp(bowPhys.phiR, -1.9, 1.9);
-    bowPhys.lift = clamp(bowPhys.lift, -1.2, 1.6);
-    neckPend.phi = clamp(neckPend.phi, -0.95, 0.95);
-  }
-
   function stepBust(dt) {
     if (!bust) return;
     const totalDt = Math.min(Math.max(dt, 0), 0.12);
@@ -1396,7 +1347,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (model.rigidPins && model.rigidPins[n]) {
       if (rigidPinGroup(L, LAYERS, model.rigidPins)) {
         const frame = makeFrame({ ...model.rigidPins[n], stand: true });
-        return { cell: Math.max(14, Math.round(32 * S)), maxDiv: 24, deform: frame.apply };
+        return { cell: Math.max(14, Math.round(32 * S)), maxDiv: 24, deform: frame.apply, pin: model.rigidPins[n] };
       }
       const f = pinFrame(n);
       const petals = n === 'headwear_detail_front';
@@ -1456,53 +1407,12 @@ export async function createK2DEngine(canvas, opts = {}) {
         const ws = limbs.wideSleeveByLayer[n];
         return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: (x, y, out) => wideSleeveDeform(ws, x, y, out) };
       }
-      if (/^リボン[12]/.test(n) || n === 'リボン1 影R' || n === 'リボン1 影L') {
-        const s = SWAY.ribbon, root = head.fy(1500), len = 260 * S, isTail = /リボン2/.test(n);
+      if (path === '上半身/リボン' || /^リボン[12]/.test(n)) {
+        const base = bust && L.bustTarget ? topwearMotion(L, LAYERS, bodyT, topwearDeform) : bodyT;
+        const seam = limbs.topwearSeamMeta[n];
         return {
-          cell: Math.max(16, Math.round(40 * S)),
-          maxDiv: 24,
-          deform: (x, y, out) => {
-            const t = clamp((y - root) / len, 0, 1);
-            bodyT(x + (isTail ? len * s.phi * 0.5 * t * t : 0), y, out);
-          },
-        };
-      }
-      if (path === '上半身/リボン') {
-        const sway = flexibleBow(L);
-        const hasSeam = Boolean(limbs.topwearSeamMeta[n]);
-        const knotX = L.x + L.w * 0.50;
-        const knotY = L.y + L.h * 0.16;
-        const tailStartY = knotY + L.h * 0.10;
-        const tailSpan = Math.max(20 * S, L.y + L.h - tailStartY);
-        const earSpanX = Math.max(16 * S, L.w * 0.50);
-        const tailAmp = Math.min(28 * S, Math.max(12 * S, tailSpan * 0.24));
-        const baseFn = bust && L.bustTarget ? topwearMotion(L, LAYERS, bodyT, topwearDeform) : bodyT;
-        return {
-          cell: Math.max(6, Math.round(12 * S)),
-          maxDiv: 32,
-          deform: (x, y, out) => {
-            baseFn(x, y, out);
-            if (hasSeam) applyTopwearSeamFollow(n, x, y, out);
-            if (!sway) return;
-            const dxK = x - knotX;
-            const earU = clamp(Math.abs(dxK) / earSpanX, 0, 1);
-            const earZone = 1 - sstep(knotY + L.h * 0.14, knotY + L.h * 0.34, y);
-            if (earZone > 0.001 && earU > 0.05) {
-              const earW = earZone * earU * earU;
-              const sideSgn = dxK >= 0 ? 1 : -1;
-              out[0] += sideSgn * bowPhys.lift * earW * L.w * 0.022 - dxK * Math.abs(pose.sinY || 0) * 0.08 * earW;
-              out[1] -= bowPhys.lift * earW * L.h * 0.055;
-            }
-            const tR = clamp((y - tailStartY) / tailSpan, 0, 1);
-            if (tR > 0.001) {
-              const sideMix = sstep(-L.w * 0.08, L.w * 0.08, dxK);
-              const phi = bowPhys.phiL * (1 - sideMix) + bowPhys.phiR * sideMix;
-              const bend = Math.pow(tR, 1.55);
-              const swayX = phi * tailAmp * bend;
-              out[0] += swayX;
-              out[1] += -Math.abs(swayX) * 0.14 - bowPhys.lift * L.h * 0.03 * tR;
-            }
-          },
+          cell: Math.max(3, Math.round(5 * S)), maxDiv: 48,
+          deform: (x, y, out) => { base(x, y, out); if (seam) applyTopwearSeamFollow(n, x, y, out); },
         };
       }
       const hasSeam = Boolean(limbs.topwearSeamMeta[n]);
@@ -1527,12 +1437,10 @@ export async function createK2DEngine(canvas, opts = {}) {
       }
       if (isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust)) {
         const y1060 = head.fy(1060), y1300 = head.fy(1300);
-        const topY = L.y, spanH = Math.max(24 * S, L.h);
-        const pendAmp = Math.min(28 * S, Math.max(10 * S, spanH * 0.14));
         return {
           owner: 'neck',
-          cell: Math.max(10, Math.round(20 * S)),
-          maxDiv: 24,
+          cell: Math.max(6, Math.round(9 * S)),
+          maxDiv: 36,
           deform: (x, y, out) => {
             bodyT(x, y, out);
             const w = (1 - sstep(y1060, y1300, y)) * 0.55;
@@ -1544,12 +1452,6 @@ export async function createK2DEngine(canvas, opts = {}) {
               out[0] = lerp(out[0], tmpNeck[0], w);
               out[1] = lerp(out[1], tmpNeck[1], w);
             }
-            const tP = clamp((y - topY) / spanH, 0, 1);
-            const t2 = tP * tP;
-            const dxPend = (neckPend.phi + (pose.sinY || 0) * 0.16) * pendAmp * t2;
-            const dyPend = -Math.abs(dxPend) * 0.08;
-            out[0] += dxPend;
-            out[1] += dyPend;
           },
         };
       }
@@ -1735,27 +1637,16 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const draws = [];
   const parts = [];
-  const ornaments = head.hairShell && q.get('ornaments') !== '0';
-  const mounts = [];
+  const projectVolume = head.hairShell && q.get('ornaments') !== '0';
   function addPart(L) {
     const p = classify(L);
     if (!p) return null;
     p.L = L;
     p.mesh = gpu.gridMesh(L, p.cell, p.maxDiv || 0);
-    if (ornaments) {
+    if (projectVolume) {
       const kind = L.path === '頭/耳飾' && p.phys ? 'ear'
-        : flexibleBow(L) ? 'bow'
-        : p.owner === 'neck' ? 'chain'
         : L.path === '頭/中髪' && L.h > 1.8 * FACE_H ? 'braid' : null;
-      if (kind === 'bow' || kind === 'chain') {
-        const support = parts.find(part => !part.L.hidden && part.L.name === (kind === 'bow' ? 'topwear_base' : '首'));
-        if (support) {
-          p.mount = mountOrnament(kind, L, p.mesh, support);
-          if (p.mount) {
-            mounts.push(p);
-          }
-        }
-      } else if (kind) p.volume = ornamentVolume(kind, L, p.mesh, head);
+      if (kind) p.volume = ornamentVolume(kind, L, p.mesh, head);
     }
     p.tex = gpu.makeTexture(L.img);
     p.alpha = p.alpha || ONE;
@@ -2218,7 +2109,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     p.clothRole = options.clothRole;
     gbufDraws.push({ d, rect, options, isHeadLayer });
   }
-  const deformationOrder = bindCloth(parts, waistY, BODY_BOTTOM, FACE_H);
+  const clothOrder = bindCloth(parts, waistY, BODY_BOTTOM, FACE_H);
+  const deformationOrder = bindOrnaments(clothOrder, model.size, garmentAlpha);
   const orders = shadowOrders(gbufDraws.map(({ d }) => d.p.L));
   gbufDraws.forEach(({ options }, i) => { options.shadowOrder = orders[i]; });
 
@@ -2327,7 +2219,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     drape.step(dt, timeMs, drive, gpu.garmentStrength() * user.body,
       idle || limbDrive.active ? 1 : 0);
     stepBust(dt);
-    stepBow(dt, timeMs);
+    const wind = phys.getWind();
     dragAccX *= Math.exp(-dt * 18);
     dragAccY *= Math.exp(-dt * 18);
 
@@ -2388,10 +2280,10 @@ export async function createK2DEngine(canvas, opts = {}) {
       if (p !== pFace && p !== pWhiteR && p !== pWhiteL) {
         if ((p.L.hidden && !p.diff) || (p.diff && p.alpha() <= 0.003)) continue;
       }
-      if (p.mount) p.mount(dt, user.body);
-      else deformPart(p, o);
+      deformPart(p, o);
       if (p.volume) p.volume();
       if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
+      p.constraint?.(dt, user.body, wind);
       if (!skipDraw) gpu.uploadPos(p.mesh);
     }
     if (skipDraw) return;
@@ -2510,8 +2402,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       relightConfig.parallaxX = clamp(-(pose.sinY || 0) * 0.024, -0.022, 0.022);
       relightConfig.parallaxY = clamp((pose.sinP || 0) * 0.018, -0.018, 0.018);
       relightConfig.headState = [pose.sinY || 0, pose.sinP || 0, pose.neckSr || 0, 0.5 * (eyes.R.open + eyes.L.open)];
-      const curWind = phys.getWind ? phys.getWind() : [0, 0];
-      relightConfig.wind = [curWind[0] || 0, curWind[1] || 0];
+      relightConfig.wind = wind;
       const eyeUvBox = (part) => {
         if (!part || !part.mesh || !part.mesh.n) return [0, 0, 0.01, 0.01];
         const pos = part.mesh.pos;
@@ -2669,14 +2560,11 @@ export async function createK2DEngine(canvas, opts = {}) {
       bust.lx = bust.ly = bust.lvx = bust.lvy = 0;
       bust.prevBounceY = bust.prevSway = bust.prevBreath = bust.prevYaw = bust.prevPitch = 0;
     }
-    bowPhys.phiL = bowPhys.vL = bowPhys.phiR = bowPhys.vR = bowPhys.lift = bowPhys.vLift = 0;
-    bowPhys.prevRoll = bowPhys.prevSway = bowPhys.prevBreath = bowPhys.prevYaw = 0;
-    neckPend.phi = neckPend.w = neckPend.prevSway = neckPend.prevRoll = 0;
     kmVow.a = kmVow.i = kmVow.u = kmVow.e = kmVow.o = kmVow.vol = 0;
     kmDirect = null;
     for (const k in exMouth) delete exMouth[k];
     for (const k in p2lMouthParams) p2lMouthParams[k] = 0;
-    for (const p of mounts) p.mount.reset();
+    for (const p of parts) p.constraint?.reset?.();
     head.reset();
     phys.reset(eyes);
     acting.reset();

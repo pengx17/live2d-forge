@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
-import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
+import { parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -10,7 +10,7 @@ import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform } from '../st
 import { clothRole, garmentMotion } from '../stage/k2d/cloth.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
-import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
+import { bindOrnaments, ornamentVolume } from '../stage/k2d/ornament_volume.js';
 import { resolveMedium } from '../stage/k2d/webgpu_renderer.js';
 import { GBUF_WGSL as gbuf } from '../stage/k2d/wgsl_gbuffer.js';
 import { RELIGHT_POST_WGSL as relight } from '../stage/k2d/wgsl_relight.js';
@@ -75,44 +75,158 @@ function mockLayerAlpha(t, data) {
   globalThis.document = { createElement: () => ({ getContext: () => ctx }) };
 }
 
-test('ornaments stay on the supporting triangles and loose ends lag, overshoot and settle', (t) => {
+function supportGrid(name) {
+  const rest = [0, 0, 100, 0, 0, 100, 100, 100];
+  return { L: { x: 0, y: 0, w: 100, h: 100, name },
+    mesh: { n: 4, columns: 2, rest, pos: Float32Array.from(rest) } };
+}
+
+function accessory(name, rest, ir = {}) {
+  const L = { x: 0, y: 0, w: 100, h: 100, name, path: '上半身/リボン' };
+  L.runtime = { weight: .32, rigidity: .18, domain: 'fabric', attach: {}, ...ir };
+  return { L, ir: L.runtime, mesh: { rest, n: rest.length / 2, pos: new Float32Array(rest.length) } };
+}
+
+test('bow projects onto current triangles, with separate loop, middle and tip dynamics', () => {
+  const run = (hz, patch = {}) => {
+    const shirt = supportGrid('topwear_base');
+    const bow = accessory('ribbon', [50,16, 8,16, 92,16, 25,55, 25,95, 75,95], patch);
+    const order = bindOrnaments([bow, shirt], [100, 100]);
+    assert.deepEqual(order, [shirt, bow]);
+    function frame(x, wind = 0, dt = 1/hz) {
+      shirt.mesh.pos.set([x,0, x+100,0, x,100, x+100,100]);
+      bow.mesh.pos.fill(0);
+      bow.constraint(dt, 1, [wind, 0]);
+      const d = bow.mesh.pos.map((v,i) => v - bow.mesh.rest[i] - (i%2 ? 0 : x));
+      assert.ok(Math.hypot(d[0], d[1]) < .001);
+      return d;
+    }
+    frame(0);
+    const first = frame(8);
+    assert.ok(first[8] < -1 && first[8] !== first[10]);
+    const track = Array.from({ length: 3*hz }, () => frame(8));
+    assert.ok(Math.max(...track.map(d => d[8])) > .1);
+    assert.ok(Math.abs(track.at(-1)[8]) < .01);
+    frame(-8);
+    bow.constraint.reset();
+    assert.equal(frame(12)[8], 0);
+    shirt.mesh.pos[6] += 10;
+    bow.constraint(0, 1, [0,0]);
+    assert.equal(bow.mesh.pos[0], 62);
+    const data = Array.from({ length: 2*hz }, (_,i) => frame(12, i < hz/2 ? 2 : 0));
+    const peak = k => Math.max(...data.map(d => d[k]));
+    const time = k => data.findIndex(d => d[k] === peak(k))/hz;
+    assert.ok(time(8) > time(6));
+    assert.ok(data.some(d => d[3]*d[5] < 0));
+    assert.ok(data.slice(hz/2).some(d => d[8] < 0));
+    return peak(8);
+  };
+  const ref = run(60);
+  assert.ok(ref > 8);
+  for (const hz of [30,120]) assert.ok(Math.abs(run(hz)-ref) < .25);
+  assert.ok(run(60, { weight: .95 }) < ref);
+  assert.ok(run(60, { rigidity: .6 }) < ref);
+});
+
+test('chain ends stay pinned, a pendant swings as a rigid piece and matching ink locks it', t => {
   const data = new Uint8Array(100 * 100 * 4);
   for (let y = 0; y < 100; y++) {
     const radius = 2 + Math.min(18, Math.abs(72 - y));
     for (let x = 60 - radius; x <= 60 + radius; x++) data[4 * (100 * y + x) + 3] = 255;
   }
   mockLayerAlpha(t, data);
-  const L = { x: 0, y: 0, w: 100, h: 100 };
-  const base = { n: 4, idx: [0, 1, 2, 1, 3, 2], pos: new Float32Array(8) };
-  const support = { L, mesh: base };
-  for (const kind of ['bow', 'chain']) {
-    const bow = kind === 'bow';
-    const rest = bow ? [50, 16, 25, 95, 75, 95] : [60, 72, 60, 94, 10, 10];
-    const pos = new Float32Array(rest.length);
-    const project = mountOrnament(kind, L, { rest, pos }, support);
-    const frame = (x, dt = 1 / 60) => {
-      base.pos.set([x, 0, x + 100, 0, x, 100, x + 100, 100]);
-      project(dt, 1);
-      assert.ok(Math.abs(pos[0] - rest[0] - x) < 0.001);
-      assert.equal(pos[1], rest[1]);
-      if (!bow) assert.equal(pos[4], x + 10);
-      return pos[2] - rest[2] - x;
-    };
-    assert.equal(frame(0), 0);
-    assert.ok(frame(8) < -1);
-    if (bow) assert.notEqual(pos[2] - 25, pos[4] - 75);
-    const motion = Array.from({ length: 180 }, () => frame(8));
-    assert.ok(Math.max(...motion) > 0.1);
-    assert.ok(Math.abs(motion.at(-1)) < 0.01);
-    frame(-8);
-    project.reset();
-    assert.equal(frame(12), 0);
-    base.pos[6] += 10;
-    project(0, 1);
-    assert.ok(Math.abs(pos[0] - (bow ? 62 : 75.2)) < 0.001);
+  const base = supportGrid('首'), panel = supportGrid('inlay');
+  panel.L.bustTarget = true;
+  const full = new Uint8Array(data.length).fill(255);
+  for (const duplicate of [false, true]) {
+    const p = accessory('pendant', [60,72, 60,94, 10,10, 90,10, 66,94]);
+    p.owner = 'neck';
+    p.L.path = '上半身';
+    const order = bindOrnaments([p, panel, base], [100,100], l => l === panel.L && !duplicate ? full : data);
+    assert.equal(order[0], duplicate ? panel : base);
+    const { pos } = p.mesh;
+    p.constraint(1/60, 1, [0,0]);
+    for (let i = 0; i < 24; i++) p.constraint(1/60, 1, [2,0]);
+    assert.equal(pos[4], 10);
+    assert.equal(pos[6], 90);
+    assert.ok(Math.abs(Math.hypot(pos[2]-pos[8], pos[3]-pos[9])-6) < .0001);
+    if (duplicate) assert.deepEqual([...pos], p.mesh.rest);
+    else assert.ok(Math.abs(pos[2] - pos[0]) > .5);
+    base.mesh.pos[6] = 110;
+    p.constraint.reset?.();
+    p.constraint(0, 1, [0,0]);
+    assert.ok(Math.abs(pos[0] - (duplicate ? 60 : 63.2)) < .001);
+    base.mesh.pos[6] = 100;
   }
-  data.fill(255);
-  assert.equal(mountOrnament('chain', L, {}, support), null);
+});
+
+test('fixed chest trim and hard pins cannot inherit free ribbon motion', () => {
+  const shirt = supportGrid('topwear_base');
+  const front = accessory('topwear_front_detail', [60,72, 90,91]);
+  front.L.bustTarget = true;
+  const pin = accessory('brooch', [50,50, 60,50, 60,60], { domain: 'metal' });
+  pin.L.path = '上半身';
+  const a = accessory('left', [50,16], { attach: { parent: 'right' } });
+  const b = accessory('right', [50,16], { attach: { parent: 'left' } });
+  a.mesh.columns = b.mesh.columns = 2;
+  const orphan = accessory('bow', [50,16], { attach: { parent: 'missing' } });
+  bindOrnaments([front, pin, a, b, orphan, shirt], [100,100]);
+  for (const p of [a,b,orphan]) assert.equal(p.constraint, undefined);
+  for (let i = 0; i < 60; i++) {
+    const delta = 4*Math.sin(i/5);
+    shirt.mesh.pos[6] = 100 + delta;
+    for (const p of [front,pin]) p.constraint(1/60, 1, [2,0]);
+    assert.ok(Math.abs(front.mesh.pos[0]-60-.32*delta) < .001);
+    const q = pin.mesh.pos;
+    assert.ok(Math.abs(Math.hypot(q[2]-q[0], q[3]-q[1])-10) < .001);
+  }
+});
+
+test('shared legacy pin pieces sample the same final hair triangle with no scale or shear', () => {
+  const hair = supportGrid('lock');
+  const pins = ['upper','lower'].map(name => accessory(name, [60,72, 60,90, 80,72]));
+  const spec = { anchor: [60,72], surf: 'clumpFront', follow: 'lock' };
+  for (const p of pins) {
+    p.pin = spec;
+    p.L.path = '頭/ピン留め';
+  }
+  const labels = pins.map(p => p.L);
+  assert.ok(labels.every(l => rigidPinGroup(l, labels, { upper: spec, lower: spec })));
+  const order = bindOrnaments([...pins, hair], [100,100]);
+  assert.equal(order[0], hair);
+  for (const shift of [0, 10, -7]) {
+    hair.mesh.pos[6] = 100 + shift;
+    hair.mesh.pos[7] = 100 - shift;
+    for (const p of pins) {
+      p.constraint(1/60, 1, [2,0]);
+      const q = p.mesh.pos;
+      assert.ok(Math.abs(q[0]-60-.32*shift) < .001 && Math.abs(q[1]-72+.32*shift) < .001);
+      assert.ok(Math.abs(Math.hypot(q[4]-q[0], q[5]-q[1])-20) < .001);
+    }
+    assert.deepEqual(pins[0].mesh.pos, pins[1].mesh.pos);
+  }
+});
+
+test('sleeve bow inherits its current trim binding once, a transparent shirt cannot bind a knot', () => {
+  const sleeve = supportGrid('sleeve');
+  sleeve.owner = 'arm_l';
+  sleeve.clothRole = 2;
+  const attach = { parent: 'sleeve', frame: 'arm_l', edges: [{ neighbor: 'sleeve', kind: 'fixed' }] };
+  const bow = accessory('cuff_bow', [50,16, 25,95], { attach });
+  bow.L.path = '上半身/腕';
+  bow.owner = sleeve.owner;
+  const order = bindOrnaments(bindCloth([bow, sleeve], 0, 100, 20), [100,100]);
+  assert.equal(order[0], sleeve);
+  for (const x of [0, 7, -3]) {
+    sleeve.mesh.pos.set([x,0, x+100,0, x,100, x+100,100]);
+    bow.deformMesh();
+    bow.constraint(1/60, 1, [1,0]);
+    assert.equal(bow.mesh.pos[0], 50 + x);
+    assert.equal(bow.mesh.pos[1], 16);
+  }
+  const orphan = accessory('bow', [50,16]);
+  bindOrnaments([orphan, supportGrid('topwear_base')], [100,100], () => new Uint8Array(40000));
+  assert.equal(orphan.constraint, undefined);
 });
 
 test('head volume preserves the stud and braid root', (t) => {
@@ -689,7 +803,7 @@ test('fiber response uses a single lookup and shifts the two lobes independently
   assert.match(relight, /sqrt\(base\)/);
 });
 
-test('only explicit rigidity disables both ribbon sway and the mounted bow spring', () => {
+test('legacy bow paths honor explicit rigidity', () => {
   const panel = { path: '上半身/リボン', bustTarget: true };
   assert.ok(flexibleBow(panel));
   for (const rigidity of [true, 0, 'stiff', ['rigid']]) assert.ok(flexibleBow({ ...panel, rigidity }));
