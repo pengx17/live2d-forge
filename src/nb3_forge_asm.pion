@@ -1320,6 +1320,7 @@ fn nb3_apply_layer_overrides(
   world : World,
   units : Array[Nb3Unit],
   override_dirs : Array[String],
+  overrides : Array[json::Json],
 ) -> Int {
   let mut has_ow_back = false
   let mut applied = 0
@@ -1338,6 +1339,7 @@ fn nb3_apply_layer_overrides(
           Ok(im) => {
             u.layers[li] = Nb3LayerItem::{ name: it.name, img: im, visible: it.visible, allow_anchor: it.allow_anchor }
             io_println(world, "  [override] " + it.name + " <- " + picked)
+            overrides.push(json::Json::obj([("instance",json::Json::str(it.name)),("sha256",file_digest(world,picked))]))
             applied = applied + 1
           }
           Err(e) => io_eprintln(world, "  [override] failed to load " + picked + ": " + e)
@@ -1362,6 +1364,7 @@ fn nb3_apply_layer_overrides(
             layers: [Nb3LayerItem::{ name: "outerwear_back", img: im, visible: true, allow_anchor: false }],
           })
           io_println(world, "  [override+] outerwear_back <- " + picked)
+          overrides.push(json::Json::obj([("instance",json::Json::str("outerwear_back")),("sha256",file_digest(world,picked))]))
           applied = applied + 1
         }
         Err(e) => io_eprintln(world, "  [override+] failed to load " + picked + ": " + e)
@@ -1411,6 +1414,7 @@ fn nb3_assemble_pipeline(
   out_root : String,
   out_psd_override : String,
   hair_finish_mode : String,
+  waves : Bool,
 ) -> Result[Unit, String] {
   let s0 = out_root + "/stage0"
   let sp_dir = out_root + "/split_layers"
@@ -1461,7 +1465,6 @@ fn nb3_assemble_pipeline(
         let tid = t.get_str("id").unwrap_or("")
         let t_sem = t.get_str("sem").unwrap_or("")
         let t_stratum = t.get_i64("stratum").unwrap_or(1L).to_int()
-        let single = t.get_bool("single_output").unwrap_or(false)
         let guide_only = t.get_bool("guide_only").unwrap_or(false)
         let bx_opt = nb3_parse_crop_box(t.get("crop"))
         if guide_only || tid == "open_mouth" || tid == "topwear_peel_base" {
@@ -1473,11 +1476,7 @@ fn nb3_assemble_pipeline(
           continue
         }
         let load_i = fn(idx : Int) -> Option[codec::Image] {
-          let path = if single {
-            sp_dir + "/" + tid + ".png"
-          } else {
-            sp_dir + "/" + tid + "_layer_" + nb3_pad2(idx) + ".png"
-          }
+          let path = split_source(out_root,t,idx)
           if !fs_exists(world, path) { return None }
           match bx_opt {
             Some(bx) => match nb3_paste_crop_to_2k(world, path, bx) { Ok(im) => Some(im); Err(_) => None }
@@ -1734,7 +1733,9 @@ fn nb3_assemble_pipeline(
     })
   }
 
-  let n_ov = nb3_apply_layer_overrides(world, units, ov_dirs)
+  let overrides : Array[json::Json] = []
+  let finish : Array[json::Json] = []
+  let n_ov = nb3_apply_layer_overrides(world, units, ov_dirs, overrides)
   if n_ov > 0 {
     io_println(world, "[overrides] Applied " + n_ov.to_string() + " reproducible layer override(s)")
   }
@@ -1771,7 +1772,7 @@ fn nb3_assemble_pipeline(
           Err(e) => return Err(e)
         }
         let original = cv::Mask::from_alpha_gt(layers[j].img, 128)
-        match hair_finish(world, out_root, layers[j].img, orig, seg_masks, hair_finish_mode, layer_image("neck_chest_skin"), layer_image("face_complete")) {
+        match hair_finish(world, out_root, layers[j].img, orig, seg_masks, hair_finish_mode, layer_image("neck_chest_skin"), layer_image("face_complete"), finish) {
           Ok(_) => {
             // Preserve only newly completed coverage through the semantic gate.
             let extra = cv::Mask::from_alpha_gt(layers[j].img,128).sub_mask(original)
@@ -2249,6 +2250,11 @@ fn nb3_assemble_pipeline(
   ov.blit_at(cv::resize_lanczos(hm, 680, 680), 1360, 0)
   let _ = codec::write_png_fast(world, audit_dir + "/audit_overview_heatmap.png", ov)
 
+  let receipt = assembly_receipt(world,out_root,plan,waves,canvas_digest(orig.to_bytes()),finish,overrides,psd_bytes,pass_qa)
+  match fs_write(world,psd_path + ".admission.json",json::stringify_pretty(receipt,2).unwrap_or("{}")) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
   io_println(world, "[DONE] PSD=" + psd_path + " (" + psd_mb.to_string() + " MB), QA_PASS=" + pass_qa.to_string())
   Ok(())
 }
@@ -2371,7 +2377,7 @@ pub fn run_nb3_decompose(
   } else if stage == "assemble" {
     match audit_cache(world, out_dir, stem, [], out_dir + "/audit/split", provider, "medium", "") {
       Err(e) => Err(e)
-      Ok(_) => nb3_assemble_pipeline(world, input_p, out_dir, out_psd, hair_finish_mode)
+      Ok(_) => nb3_assemble_pipeline(world, input_p, out_dir, out_psd, hair_finish_mode, false)
     }
   } else if stage == "all" || stage == "run" || stage.length() == 0 {
     match nb3_run_stage0(world, input_p, out_dir, []) {
@@ -2380,7 +2386,7 @@ pub fn run_nb3_decompose(
         Err(e) => Err(e)
         Ok(_) => match nb3_run_split_tasks(world, input_p, out_dir, [], stem, provider) {
           Err(e) => Err(e)
-          Ok(_) => nb3_assemble_pipeline(world, input_p, out_dir, out_psd, hair_finish_mode)
+          Ok(_) => nb3_assemble_pipeline(world, input_p, out_dir, out_psd, hair_finish_mode, true)
         }
       }
     }

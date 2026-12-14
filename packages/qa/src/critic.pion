@@ -534,7 +534,8 @@ pub fn audit_motion_report(
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  Ok(motion_verdict(doc, review))
+  let result = motion_verdict(doc, review)
+  Ok(result.set_field("sha256", doc.get("sha256").unwrap_or(json::Json::null())).unwrap_or(result))
 }
 
 // Keep the visual decision blind to the probe, but never clear a failed probe.
@@ -557,7 +558,7 @@ pub fn audit_split_layers(
   "A crossing or intentionally hidden joint is fine. Two copies of one segment leaving the other shoulder empty are duplicate_limb. " +
   "Check overlays against the same location on the base and original for opaque fills that erase a matching garment or bake its pattern into moving trim. " +
   "Check exposed skin for baked facial features, locks for flesh, and backing for hard notches. Allow intentional overlap, completed hidden surfaces and crop boundaries. " +
-  "Check evidenced ears for hair-shaped bites and incomplete rims, shoulder skin for panel-shaped holes, and wrapping chains for unsupported ends on skin. Preserve genuine pointed ears, pendants, open chains and free tips. " +
+  "Check evidenced ears for hair-shaped bites and incomplete rims, shoulder skin for panel-shaped holes, and wrapping chains for unsupported ends on skin. A blank ears layer is valid only without visible ear evidence. Preserve genuine pointed ears, pendants, open chains and free tips. " +
   "Use retry_instance for each identifiable faulty part, including a duplicated segment. Reserve reject_split for a wholly unusable group and none for minor issues."
   audit_views(world, provider, prompt, imgs, names, true, effort)
 }

@@ -250,6 +250,27 @@ test "split admission inspects paired ears, single-image jewelry and shoulder sk
   debug_assert(report.get_str("status") == Some("SKIPPED"), "offline diagnosis only")
   let inputs = report.get_array("inputs").unwrap_or([])
   debug_assert(inputs.length() == 4 && inputs[3].get_str("sha256") == Some(canvas_digest(png)), "wrong source")
-  let _ = fs_write_bytes(world, sp + "/accessories.png", retry_png(codec::Image::new(64,64)))
+  let blank = retry_png(codec::Image::new(64,64))
+  let _ = fs_write_bytes(world, sp + "/head_base_layer_01.png", blank)
+  let hidden = review()
+  debug_assert(hidden.get_str("status") == Some("SKIPPED") && hidden.get_array("views").unwrap_or([]).length() == 4, "blank ear needs visual evidence")
+  let _ = fs_write_bytes(world, sp + "/accessories.png", blank)
   debug_assert(review().get_str("status") == Some("UNRESOLVED"), "missing jewelry")
+}
+
+test "assembly binds only the active split review route" (world : World) {
+  let root = match host::new_temp_dir(world, "waves_") { Ok(v) => v; Err(e) => panic(e) }
+  let plan = json::Json::obj([("tasks", json::Json::arr([
+    json::Json::obj([("id", json::Json::str("head_base")), ("wave", json::Json::int(2L))]),
+    json::Json::obj([("id", json::Json::str("accessories"))]),
+    json::Json::obj([("id", json::Json::str("torso_foundation"))]),
+  ]))])
+  let reports = fn(waves : Bool) -> Array[json::Json] {
+    assembly_receipt(world, root, plan, waves, "image", [], [], "psd".to_bytes(), true).get_array("reports").unwrap_or([])
+  }
+  let full = reports(false)
+  let waves = reports(true)
+  debug_assert(full.length() == 1 && full[0].get_str("file") == Some("audit/split/report.json"), "full cache")
+  debug_assert(waves.length() == 2 && waves[0].get_str("file") == Some("audit/split_wave_2/report.json") &&
+    waves[1].get_str("file") == Some("audit/split_wave_1/report.json"), "distinct active waves")
 }

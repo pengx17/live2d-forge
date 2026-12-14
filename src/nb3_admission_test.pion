@@ -72,9 +72,11 @@ test "an isolated cuff cannot certify crossed, unregistered or exposed shoulders
 
 test "plan coverage rejects a missing required group" {
   let task = json::Json::obj([("id", json::Json::str("head_base"))])
-  let plan = json::Json::obj([
-    ("tasks", json::Json::arr([task])),
-    ("semantic_pixel_counts", json::Json::obj([("arms_hands", json::Json::int(4000L))])),
-  ])
-  match split_plan_coverage(plan) { Ok(_) => panic("missing arms"); Err(_) => () }
+  for sem in ["arms_hands", "neck_chest", "accessories", "lower_garment", "waist_belt"] {
+    let plan = json::Json::obj([
+      ("tasks", json::Json::arr([task])),
+      ("semantic_pixel_counts", json::Json::obj([(sem, json::Json::int(4000L))])),
+    ])
+    match split_plan_coverage(plan) { Ok(_) => panic("missing " + sem); Err(_) => () }
+  }
 }

@@ -222,6 +222,11 @@ fn split_source(root : String, t : json::Json, i : Int) -> String {
   else { split_slot(root, id, i) }
 }
 
+// These grouped sources are separated into named instances only during assembly.
+fn split_overrides(dirs : Array[String], name : String) -> Array[String] {
+  if name == "ears" || name == "accessories_all" { [] } else { dirs }
+}
+
 fn split_review(
   world : World, root : String, stem : String, tasks : Array[json::Json], orig : codec::Image,
   dir : String, provider : String, effort : String, candidates : Map[String, String],
@@ -286,8 +291,7 @@ fn split_review(
       let slot = split_source(root, t, i)
       let mut file = candidates.get(slot).unwrap_or(slot)
       let mut replaced = false
-      for folder in dirs {
-        if name == "ears" || name == "accessories_all" { break }
+      for folder in split_overrides(dirs, name) {
         let path = folder + "/" + name + ".png"
         if fs_exists(world, path) { file = path; replaced = true }
       }
@@ -324,14 +328,19 @@ fn split_review(
           continue
         }
       }
+      // A blank ear slot is valid only when the reference has no exposed ear.
       let (x, y, r, b) = match im.bbox_alpha(32) {
         Some(box) => box
         None => {
-          if candidates.contains(slot) ||
-          split_has(["face_complete", "back_hair_core", "topwear_base", "accessories_all", "neck_chest_skin"], name) {
-            issues.push(split_issue(name, "missing_backing", "canvas", "empty mandatory backing"))
+          if name == "ears" && !candidates.contains(slot) {
+            (0, 0, im.width, im.height)
+          } else {
+            if candidates.contains(slot) ||
+            split_has(["face_complete", "back_hair_core", "topwear_base", "accessories_all", "neck_chest_skin"], name) {
+              issues.push(split_issue(name, "missing_backing", "canvas", "empty mandatory backing"))
+            }
+            continue
           }
-          continue
         }
       }
       let boxed = !replaced && nb3_parse_crop_box(t.get("crop")).is_some()
@@ -570,8 +579,7 @@ fn instance_job(
     let name = if base.tag == "head_base" && i == 0 { "face_complete" } else { raw }
     if name == "" || name.contains("/") || name.contains("\\") { return Err("invalid reference name") }
     let mut file = split_source(root, task, i)
-    for folder in dirs {
-      if name == "ears" || name == "accessories_all" { break }
+    for folder in split_overrides(dirs, name) {
       let path = folder + "/" + name + ".png"
       if fs_exists(world, path) {
         if index == i { return Err("override owns " + part) }

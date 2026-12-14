@@ -1,3 +1,4 @@
+import "crypto"
 import "codec"
 import "cv"
 import "host"
@@ -3912,7 +3913,7 @@ pub fn build_k2d_nb3_inner(
     (None,None) => ()
     _ => io_eprintln(world,"[WARN] only one forearm side present; check for merged hands or retry arms_hands")
   }
-  let model_json = json::Json::obj([
+  let mut model_json = json::Json::obj([
     ("name", json::Json::str(char_name)),
     ("pipeline", json::Json::str("nb3")),
     ("faceInk", json::Json::arr([json::Json::float(round4(ink_r)), json::Json::float(round4(ink_g)), json::Json::float(round4(ink_b))])),
@@ -4000,6 +4001,15 @@ pub fn build_k2d_nb3_inner(
     ])),
     ("layers", json::Json::arr(st.layers)),
   ])
+  if fs_exists(world, psd_path + ".admission.json") {
+    let receipt = match fs_read_bytes(world, psd_path + ".admission.json") { Ok(v) => v; Err(e) => return Err(e) }
+    let source = match fs_read_bytes(world, psd_path) { Ok(v) => v; Err(e) => return Err(e) }
+    let binding = json::Json::obj([
+      ("psd", json::Json::str(crypto::sha256_hex(source))),
+      ("receipt", json::Json::str(crypto::sha256_hex(receipt))),
+    ])
+    model_json = match model_json.set_field("admission", binding) { Ok(v) => v; Err(e) => return Err(e.message) }
+  }
   if write_pngs {
     flush_pending_pngs_parallel(world, st)
     let txt = match json::stringify_pretty(model_json, 2) {
