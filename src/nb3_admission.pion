@@ -201,10 +201,43 @@ fn accessory_carrier(name : String) -> Bool {
   split_has(["neck_chest_skin","topwear_base","topwear_front_detail"],name)
 }
 
+fn split_exposed_skin(
+  layers : Map[String,codec::Image], names : Array[String], orig : codec::Image, neck : cv::Mask, skin : codec::Image,
+) -> Array[json::Json] {
+  if neck.count() < 120 { return [] }
+  let core = cv::erode_rect(neck.and_mask(cv::Mask::from_alpha_gt(orig,190)),5,5)
+  let cover = cv::Mask::new(orig.width,orig.height)
+  for name in names {
+    if name == "topwear_base" || name == "topwear_front_detail" || name == "outerwear_front_plackets" ||
+    name.starts_with("sleeve_outer_viewer_") || name.starts_with("arm_upper_viewer_") ||
+    name.starts_with("forearm_hand_viewer_") || name == "accessories_all" {
+      match layers.get(name) { Some(im) => cover.include_alpha_gt(im,190); None => () }
+    }
+  }
+  let cc = cv::connected_components(core.sub_mask(cover))
+  let painted = FixedArray::make(cc.comps.length()+1,0)
+  for p in 0..cc.labels.length() {
+    let label = cc.labels[p]
+    if label > 0 && skin.data[4*p+3].to_int() > 32 { painted[label] = painted[label]+1 }
+  }
+  let issues : Array[json::Json] = []
+  for c in cc.comps {
+    if c.area < 120 || painted[c.label]*5 >= c.area { continue }
+    let box = json::stringify(nb3_json_box([c.x0,c.y0,c.x1,c.y1])).unwrap_or("shoulder")
+    issues.push(split_issue("neck_chest_skin","missing_backing",box,
+      painted[c.label].to_string()+"/"+c.area.to_string()+" exposed skin pixels covered. Restore this exposed patch and continue skin under any crossing strap or sleeve."))
+  }
+  issues
+}
+
 fn split_rules(
   layers : Map[String, codec::Image], names : Array[String], orig : codec::Image, neck : Option[cv::Mask],
 ) -> Array[json::Json] {
   let issues = split_panel_rules(layers,orig,neck)
+  match (neck,layers.get("neck_chest_skin")) {
+    (Some(mask),Some(skin)) => { for issue in split_exposed_skin(layers,names,orig,mask,skin) { issues.push(issue) } }
+    _ => ()
+  }
   match (layers.get("headwear_base"),layers.get("headwear_detail_front")) {
     (Some(base),Some(detail)) => match headwear_copy(base,detail) { Some(v) => issues.push(v); None => () }
     _ => ()
@@ -555,12 +588,14 @@ fn split_review_with(
     }
   }
   let arms = blank.length() > 0 || layers.contains("arm_upper_viewer_left") || layers.contains("arm_upper_viewer_right")
-  let panel = layers.contains("outerwear_front_plackets") && (provider != "off" || fs_exists(world,root+"/stage0/part_seg.png"))
-  if arms || panel {
-    if topwear.is_none() || blank.length() > 0 {
+  let has_seg = fs_exists(world,root+"/stage0/part_seg.png")
+  let panel = layers.contains("outerwear_front_plackets") && (provider != "off" || has_seg)
+  let need_neck = layers.contains("neck_chest_skin") && has_seg && neck.is_none()
+  if arms || panel || need_neck {
+    if need_neck || topwear.is_none() || blank.length() > 0 {
       let seg = match codec::read_image(world, root + "/stage0/part_seg.png") {
         Ok(v) => nb3_resize_nearest_rgba(v, orig.width, orig.height)
-        Err(_) => return Err("UNRESOLVED: missing garment or arm coverage reference")
+        Err(_) => return Err("UNRESOLVED: missing garment, arm or skin coverage reference")
       }
       let masks = nb3_parse_semantic_masks(seg)
       topwear = masks.get("topwear")

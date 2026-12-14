@@ -89,12 +89,13 @@ pub fn limb_pair_separation(layers : Map[String, codec::Image], order : Array[St
 
 fn check_limb_contract(layers : Map[String, codec::Image], order : Array[String], groups : Map[String, String]) -> json::Json {
   let parts : Map[String, cv::Mask] = Map::new()
+  let visible : Map[String,codec::Image] = Map::new()
   for key in order {
     let slot = limb_slot(key)
     if slot == "" { continue }
     let im = match layers.get(key) { Some(v) => v; None => continue }
     let m = cv::Mask::from_alpha_gt(im, 190)
-    if m.count() >= 64 { parts.set(slot, m) }
+    if m.count() >= 64 { parts.set(slot, m); visible.set(key, im) }
   }
   let results : Array[(String, json::Json)] = []
   let mut ok = true
@@ -102,21 +103,21 @@ fn check_limb_contract(layers : Map[String, codec::Image], order : Array[String]
     let suffix = if side == "l" { "left" } else { "right" }
     let group = groups.get("forearm_hand_viewer_" + suffix).unwrap_or("")
     let covered = group.ends_with("[upper-occluded]")
-    if !covered && !group.ends_with("[upper-present]") { continue }
-    let consistent = parts.contains("forearm_" + side) && parts.contains("upper_arm_" + side) != covered
-    results.push(("occluded_" + side,json::Json::bool(covered)))
-    if consistent && !covered {
-      match (layers.get("arm_upper_viewer_" + suffix),layers.get("forearm_hand_viewer_" + suffix)) {
+    if covered || group.ends_with("[upper-present]") {
+      results.push(("occluded_" + side,json::Json::bool(covered)))
+      if !parts.contains("forearm_" + side) || parts.contains("upper_arm_" + side) == covered {
+        results.push(("invalid_chain_" + side,json::Json::bool(true)))
+        ok = false
+      }
+    }
+    if !covered {
+      match (visible.get("arm_upper_viewer_" + suffix),visible.get("forearm_hand_viewer_" + suffix)) {
         (Some(u),Some(f)) => if repeated_forearm(u,f) > 0 {
           results.push(("duplicate_segment_" + side,json::Json::bool(true)))
           ok = false
         }
         _ => ()
       }
-    }
-    if !consistent {
-      results.push(("invalid_chain_" + side,json::Json::bool(true)))
-      ok = false
     }
   }
   let mut pairs = 0
