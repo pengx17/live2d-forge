@@ -886,11 +886,11 @@ fn nb3_motion_band(
   }
   let w = item.img.width
   let h = item.img.height
-  let mask = cv::Mask::new(w,h)
+  let above_solid = cv::Mask::new(w,h)
   for j in (base + 1)..layers.length() {
-    if layers[j].visible { mask.include_alpha_gt(layers[j].img, 7) }
+    if layers[j].visible { above_solid.include_alpha_gt(layers[j].img, 229) }
   }
-  nb3_margin_weights(qa::rest_shadow_seeds(mask, item.img))
+  nb3_margin_weights(qa::rest_shadow_seeds(above_solid, item.img))
 }
 
 fn nb3_margin_weights(mask : cv::Mask) -> FixedArray[Float] {
@@ -1185,6 +1185,18 @@ fn nb3_restore_with_locks(
     let im = layers[i].img
     let sleeve = layers[i].name.starts_with("sleeve_outer_")
     let weight = if sleeve { lock_weight } else { nb3_motion_band(layers, i) }
+    let face = layers[i].name == "face_complete"
+    let fringe = if face {
+      let mixed = cv::Mask::new(w,h)
+      for p in 0..n {
+        let j = owner[p]
+        let k = p*4+3
+        if j >= 0 && im.data[k].to_int() >= 230 && layers[j].img.data[k].to_int() < 230 {
+          mixed.data[p] = 255.to_byte()
+        }
+      }
+      cv::dilate_ellipse(mixed,5,5)
+    } else { cv::Mask::new(0,0) }
     let plate = weight.length() > 0
     // Preserve the painted underlap of a sleeve. Its exposed cuff and its
     // shoulder need not share a color field.
@@ -1197,6 +1209,7 @@ fn nb3_restore_with_locks(
       if a < 8 || owner[p] >= 0 { continue }
       owner[p] = i
       if a >= 128 { covered.data[p] = 255.to_byte() }
+      if face && fringe.data[p].to_int() > 0 { continue }
       if a >= 230 && evidence(sems[i], p) {
         visibility[p] = if plate { weight[p]*weight[p] } else { 1.0f }
         if size == 0 || weight[p] <= 0.0f || orig.data[p*4+3].to_int() < 240 { continue }

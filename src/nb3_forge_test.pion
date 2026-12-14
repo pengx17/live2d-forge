@@ -1046,15 +1046,28 @@ test "cuff shadow fades across arm plates without losing exposed paint" {
     let side = if name.ends_with("_left") { "left" } else { "right" }
     let arm = codec::Image::new(128, 128)
     let sleeve = arm.clone()
+    let solid = if side == "left" { 230 } else { 255 }
     for y in 16..116 {
-      for x in 24..104 { arm.set_rgba(x, y, 204, 170, 145, 255) }
+      let alpha = if y < 64 { solid } else { 255 }
+      for x in 24..104 { arm.set_rgba(x, y, 204, 170, 145, alpha) }
     }
     for y in 8..64 {
-      for x in 16..112 { sleeve.set_rgba(x, y, 40, 60, 90, 255) }
+      for x in 16..112 { sleeve.set_rgba(x, y, 40, 60, 90, solid) }
     }
     for y in 80..116 {
       let start = if y < 104 { 112 } else { 104 }
       for x in start..124 { sleeve.set_rgba(x, y, 20, 24, 28, 255) }
+    }
+    let mut row = 88
+    for a in [22, 223, 229] {
+      for pair in [(a, 255), (255, a), (a, a)] {
+        let (skin, cloth) = pair
+        for y in row..(row + 3) {
+          arm.set_rgba(104, y, 204, 170, 145, skin)
+          sleeve.set_rgba(104, y, 20, 24, 28, cloth)
+        }
+        row = row + 3
+      }
     }
     let comp = arm.clone()
     codec::alpha_over_in_place(comp, sleeve)
