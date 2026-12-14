@@ -37,7 +37,7 @@ test "a shared root preserves protruding fringe and soft tips independently of p
     debug_assert(front.get_a(40, 72) == 108 && front.get_a(74, 98) == 39, "soft tips changed")
     debug_assert(front.get_r(68, 61) == 45 && front.get_r(68, 95) == 28, "wrong paint at overlap or tip")
     debug_assert(front.get_a(18, 83) == 0 && drape.get_a(18, 83) == 255, "drape transferred or cut")
-    debug_assert(hair_contact(drape, front, 19.2).is_some() == (ink == 45), "wrong contact")
+    debug_assert(hair_contact(drape, front, 19.2,"base").is_some() == (ink == 45), "wrong contact")
   }
 }
 
