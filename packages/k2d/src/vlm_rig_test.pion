@@ -136,9 +136,9 @@ test "optional surface hints fail closed without losing arm calibration" {
   debug_assert(!st.layers[2].get("surface").is_some(),"no partial hints")
 }
 
-test "layer hints bind to known ids and never supply attachment or order" {
+test "layer hints keep bounded materials for known ids and ignore draw order" {
   let doc = json::parse("{\"layers\":[" +
-    "{\"id\":\"s\",\"domain\":\"fabric\",\"material\":\"silk\",\"mat\":[0.3,0,0.8,0],\"weight\":0.2,\"attach\":{},\"occluder\":false}," +
+    "{\"id\":\"s\",\"domain\":\"fabric\",\"material\":\"silk\",\"mat\":[0.3,0,0.8,0],\"weight\":0.2,\"occluder\":false}," +
     "{\"id\":\"s\",\"domain\":\"fabric\",\"material\":\"knit\"}," +
     "{\"id\":\"w\",\"domain\":\"fabric\",\"material\":\"wax\"}," +
     "{\"id\":\"k\",\"domain\":\"metal\",\"material\":\"silver\",\"rigidity\":1.1}," +
@@ -149,40 +149,73 @@ test "layer hints bind to known ids and never supply attachment or order" {
   let row = rows[0]
   debug_assert(row.get_str("material").unwrap_or("") == "silk","preserve material")
   debug_assert(row.get_array("mat").unwrap_or([]).length() == 4 && row.get_f64("weight").unwrap_or(0.0) == 0.2,"retain bounded values")
-  debug_assert(row.get("attach").is_none() && row.get("occluder").is_none(),"structural fields are not semantic hints")
+  debug_assert(row.get("attach").is_none() && row.get("occluder").is_none(),"no inferred attachment or draw order")
 }
 
-test "back hair keeps explicit absence and canonical viewer sides without material fields" {
-  for pair in [("[]","[]"),("[\"left\"]","[\"left\"]"),("[\"right\"]","[\"right\"]"),("[\"right\",\"left\",\"right\"]","[\"left\",\"right\"]")] {
-    let (input,expected) = pair
-    let doc = json::parse("{\"layers\":[{\"id\":\"back_hair\",\"hanging_sides\":" + input +
-      ",\"domain\":\"metal\",\"material\":\"gold\",\"weight\":1},{\"id\":\"back_hair\",\"hanging_sides\":[\"left\"]}]}").unwrap_or(json::Json::null())
-    let rows = layer_advice(doc,["back_hair"])
-    debug_assert(rows.length() == 1,"only the first accepted row")
-    debug_assert(json::stringify(rows[0]).unwrap_or("") == "{\"id\":\"back_hair\",\"hanging_sides\":" + expected + "}","topology only")
-    debug_assert(layer_advice(doc,["topwear"]).length() == 0,"unrequested hair")
+fn advice_rows(rows : String) -> Array[json::Json] {
+  let doc = match json::parse("{\"layers\":[" + rows + "]}") { Ok(v) => v; Err(e) => panic(e.message) }
+  layer_advice(doc,["a","b","c"])
+}
+
+test "layer advice permits amodal or attach alone for any requested id" {
+  for value in ["seam","continue","absent"] {
+    let row = "{\"id\":\"a\",\"amodal\":\"" + value + "\"}"
+    let out = advice_rows(row)
+    debug_assert(out.length() == 1 && json::stringify(out[0]).unwrap_or("") == row,"standalone amodal")
+  }
+  let rows = advice_rows("{\"id\":\"a\",\"attach\":{\"frame\":\"neck\",\"parent\":null}}," +
+    "{\"id\":\"b\",\"attach\":{\"parent\":\"layer_1\"}},{\"id\":\"c\",\"attach\":{\"mode\":\"free\"}}")
+  debug_assert(rows.length() == 3,"each attachment field can stand alone")
+  let a = rows[0].get("attach").unwrap_or(json::Json::null())
+  debug_assert(a.get_str("frame") == Some("neck") && a.get("parent").is_none(),"omit null parent")
+  debug_assert(rows[1].get("attach").unwrap_or(json::Json::null()).get_str("parent") == Some("layer_1"),"parent")
+  debug_assert(rows[2].get("attach").unwrap_or(json::Json::null()).get_str("mode") == Some("free"),"mode")
+}
+
+test "layer advice accepts the complete frame and mode vocabularies" {
+  for frame in ["head","neck","body","arm_l","arm_r","leg_l","leg_r","prop"] {
+    for mode in ["rigid","hinged","fitted","free"] {
+      let rows = advice_rows("{\"id\":\"a\",\"attach\":{\"frame\":\"" + frame + "\",\"mode\":\"" + mode + "\"}}")
+      debug_assert(rows.length() == 1,"valid frame and mode")
+    }
   }
 }
 
-test "invalid back hair sides do not affect material hints" {
-  for field in ["",",\"hanging_sides\":null",",\"hanging_sides\":\"left\"",",\"hanging_sides\":[\"left\",\"center\"]",",\"hanging_sides\":[123,\"right\"]"] {
-    let doc = json::parse("{\"layers\":[{\"id\":\"back_hair\",\"domain\":\"fabric\",\"material\":\"silk\"" + field + "}," +
-      "{\"id\":\"coat\",\"domain\":\"fabric\",\"material\":\"knit\"}," +
-      "{\"id\":\"pin\",\"domain\":\"metal\",\"material\":\"gold\"}," +
-      "{\"id\":\"bead\",\"domain\":\"dielectric\",\"material\":\"pearl\"}]}").unwrap_or(json::Json::null())
-    let rows = layer_advice(doc,["back_hair","coat","pin","bead"])
-    debug_assert(rows.length() == 3,"reject the whole hair row without material fallback")
-    debug_assert(rows[0].get_str("material") == Some("knit") && rows[1].get_str("material") == Some("gold") &&
-      rows[2].get_str("material") == Some("pearl"),"preserve material order and values")
-  }
+test "layer advice combines all groups and preserves material-only rows" {
+  let rows = advice_rows("{\"id\":\"a\",\"domain\":\"fabric\",\"material\":\"knit\",\"weight\":0,\"rigidity\":1," +
+    "\"mat\":[0.7,0,0.2,0],\"amodal\":\"continue\",\"attach\":{\"frame\":\"arm_l\",\"parent\":\"b\",\"mode\":\"hinged\"}}," +
+    "{\"id\":\"b\",\"domain\":\"metal\",\"material\":\"gold\"},{\"id\":\"c\",\"domain\":\"dielectric\",\"material\":\"gem\"}")
+  debug_assert(rows.length() == 3 && rows[0].get_str("amodal") == Some("continue"),"all groups")
+  let a = rows[0].get("attach").unwrap_or(json::Json::null())
+  debug_assert(a.get_str("frame") == Some("arm_l") && a.get_str("parent") == Some("b") && a.get_str("mode") == Some("hinged"),"attachment")
+  debug_assert(rows[0].get_array("mat").unwrap_or([]).length() == 4 && rows[0].get_f64("weight") == Some(0.0) &&
+    rows[0].get_f64("rigidity") == Some(1.0),"optics")
+  debug_assert(rows[1].get_str("material") == Some("gold") && rows[2].get_str("material") == Some("gem"),"material only")
 }
 
-test "back hair prompt is opt-in and accepts a topology-only reply" {
-  let plain = layer_advice_prompt(["coat","pin"])
-  debug_assert(plain.contains("these IDs: coat, pin. Skip mixed layers, anatomy, hair, eyes and uncertain IDs.") &&
-    !plain.contains("hanging_sides") && plain.ends_with("No tools."),"unchanged material request")
-  let prompt = layer_advice_prompt(["coat","back_hair","pin"])
-  debug_assert(prompt.contains("hanging_sides") && prompt.contains("viewer sides") && prompt.contains("[]"),"viewer-side exception")
-  let doc = json::parse("{\"layers\":[{\"id\":\"back_hair\",\"hanging_sides\":[]}]}").unwrap_or(json::Json::null())
-  debug_assert(layer_advice(doc,["back_hair"]).length() == 1,"no material required")
+test "layer advice rejects malformed groups atomically" {
+  for bad in ["null","[]","{}","{\"parent\":null}","{\"frame\":\"jaw\"}","{\"mode\":\"elastic\"}",
+    "{\"frame\":null}","{\"mode\":1}","{\"mode\":\"rigid\",\"anchor\":1}","{\"parent\":\"a\"}",
+    "{\"parent\":\"\"}","{\"parent\":\"two words\"}","{\"parent\":\"a\\tb\"}","{\"parent\":\"a\u{3000}b\"}","{\"parent\":123}"] {
+    let out = advice_rows("{\"id\":\"a\",\"amodal\":\"absent\",\"attach\":" + bad + "},{\"id\":\"b\",\"amodal\":\"seam\"}")
+    debug_assert(out.length() == 1 && out[0].get_str("id") == Some("b"),"invalid attachment " + bad)
+  }
+  for bad in ["\"amodal\":\"auto\"","\"amodal\":null","\"amodal\":1","\"weight\":0.5","\"rigidity\":0","\"mat\":[0,0,0,0]",
+    "\"material\":\"gold\"","\"domain\":\"metal\"","\"domain\":\"fabric\",\"material\":\"silk\",\"weight\":2",
+    "\"domain\":\"metal\",\"material\":\"gem\"","\"domain\":\"metal\",\"material\":\"silver\",\"mat\":[0,1,false,0]"] {
+    let out = advice_rows("{\"id\":\"a\",\"attach\":{\"mode\":\"fitted\"}," + bad + "}")
+    debug_assert(out.length() == 0,"invalid group " + bad)
+  }
+  debug_assert(advice_rows("{\"id\":\"a\"},{\"id\":\"b\",\"hanging_sides\":[]}").length() == 0,"no supported group")
+}
+
+test "layer advice considers only the first occurrence of each requested id" {
+  let rows = advice_rows("{\"id\":\"a\",\"amodal\":\"unknown\"},{\"id\":\"a\",\"amodal\":\"seam\"}," +
+    "{\"id\":\"b\",\"domain\":\"metal\",\"material\":\"gold\",\"attach\":{}},{\"id\":\"c\",\"amodal\":\"absent\"}")
+  debug_assert(rows.length() == 1 && rows[0].get_str("id") == Some("c"),"reject retries and partial rows")
+}
+
+test "layer advice prompt offers the same optional groups to all ids" {
+  let prompt = layer_advice_prompt(["a","b"])
+  debug_assert(prompt.contains("amodal") && prompt.contains("attach") && !prompt.contains("hanging_sides"),"generic prompt")
 }
