@@ -399,7 +399,7 @@ The stage approximates these effects in real time. It uses the original layer co
 
 The default public showcase (`live2d-forge.pages.dev` and default `/stage/` view) displays the original flagship character **Celeste** (`oc_celeste`), created for Live2D Forge with full bilingual Gemini 3.8 Flash TTS acting and Gemini 4 Live voice chat.
 
-The public character picker uses the visible entries in `stage/manifest.json`. Hidden entries can be selected explicitly for QA. Any third-party names and copyrights referenced in historical manifest entries or academic/artistic citations belong to their respective owners, with no affiliation or endorsement implied. If any rightsholder prefers an entry removed, please open a [GitHub Issue](https://github.com/pengx17/live2d-forge/issues) and it will be taken down promptly.
+The stage manifest contains a single character, `oc_celeste`. Any third-party names and copyrights referenced in historical manifest entries or academic/artistic citations belong to their respective owners, with no affiliation or endorsement implied. If any rightsholder prefers an entry removed, please open a [GitHub Issue](https://github.com/pengx17/live2d-forge/issues) and it will be taken down promptly.
 
 ## License
 
