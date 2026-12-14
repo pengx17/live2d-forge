@@ -35,7 +35,8 @@ function size(dir) {
 
 function gateHash() {
   const qa = "packages/qa/src";
-  const files = ["pose_qa", "contact_response", "mesh_strain", "capture_qa"].map(f => "scripts/" + f + ".mjs");
+  const files = ["pose_qa", "capture_qa"].map(f => "scripts/" + f + ".mjs");
+  files.push("src/main.pion", "src/clip_tools.pion", "packages/cv/src/color.pion");
   for (const f of fs.readdirSync(path.join(root, qa)).sort()) if (f.endsWith(".pion")) files.push(qa + "/" + f);
   return sha(JSON.stringify(files.map(f => [f, sha(fs.readFileSync(path.join(root, f)))])));
 }

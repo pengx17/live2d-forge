@@ -23,6 +23,13 @@ rev = "c805894ae6841892e23969a03f6fa413df89697c"
 subdir = "packages/flate"
 
 [[package]]
+name = "fs"
+git = "https://github.com/AFK-surf/pion.git"
+ref = "rev:075b10fa86721fb678843f6823f3f08596abb56f"
+rev = "075b10fa86721fb678843f6823f3f08596abb56f"
+subdir = "std/fs"
+
+[[package]]
 name = "json"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"
@@ -35,6 +42,13 @@ git = "https://github.com/AFK-surf/pion.git"
 ref = "rev:075b10fa86721fb678843f6823f3f08596abb56f"
 rev = "075b10fa86721fb678843f6823f3f08596abb56f"
 subdir = "std/proc"
+
+[[package]]
+name = "toml"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"
+rev = "c805894ae6841892e23969a03f6fa413df89697c"
+subdir = "packages/toml"
 
 [[package]]
 name = "webp"

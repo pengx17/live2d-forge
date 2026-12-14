@@ -68,7 +68,8 @@ function fixture(t) {
     gaps: { sway: { target: "sample" } },
   }));
   write("bench/input.psd", "frozen");
-  for (const name of ["pose_qa", "contact_response", "mesh_strain", "capture_qa"]) write("repo/scripts/" + name + ".mjs");
+  for (const name of ["pose_qa", "capture_qa"]) write("repo/scripts/" + name + ".mjs");
+  for (const file of ["src/main.pion", "src/clip_tools.pion", "packages/cv/src/color.pion"]) write("repo/" + file);
   write("repo/packages/qa/src/gate.pion", "original");
   for (const file of ["bench_loop.mjs", "chromium.mjs"]) {
     fs.copyFileSync(path.join(import.meta.dirname, file), path.join(repo, "scripts", file));
@@ -159,6 +160,7 @@ test("a legacy PR lock and PSD approval require a fresh verification", t => {
 test("gate edits invalidate scores and PSD approvals only on explicit update", t => {
   const { cli, write } = fixture(t);
   cli(0, "READY_FOR_PR", first, score(0));
+  for (const file of ["src/main.pion", "src/clip_tools.pion", "packages/cv/src/color.pion"]) write("repo/" + file);
   write("repo/packages/qa/src/gate.pion", "changed");
   cli(2, "GATE_TAMPERED", first);
   cli(2, "GATE_TAMPERED", second);

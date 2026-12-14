@@ -1,0 +1,179 @@
+import "fs"
+import "host"
+import "toml"
+
+fn lines(text : String) -> Array[String] {
+  let out : Array[String] = []
+  for line in text.split("\n") { if line.trim() != "" { out.push(line.trim()) } }
+  out
+}
+
+fn code_tokens(src : String) -> Array[String] {
+  let tokens : Array[String] = []
+  let mut i = 0
+  while i < src.length() {
+    let start = i
+    let c = src.code_unit_at(i)
+    i = i+1
+    if c <= 32 { continue }
+    if c == 47 && i < src.length() && src.code_unit_at(i) == 47 {
+      while i < src.length() && src.code_unit_at(i) != 10 { i = i+1 }
+      continue
+    }
+    if c == 34 || c == 39 {
+      while i < src.length() {
+        let b = src.code_unit_at(i)
+        i = i+1
+        if b == 92 && i < src.length() { i = i+1 } else if b == c { break }
+      }
+    } else if ident_char(c) {
+      while i < src.length() && ident_char(src.code_unit_at(i)) { i = i+1 }
+    }
+    tokens.push(src.slice(start,i))
+  }
+  tokens
+}
+
+fn ident_char(c : Int) -> Bool {
+  c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95 || c >= 128
+}
+
+fn native_declarations(path : String, src : String, allow : Array[String], seen : Array[String]) -> Result[Unit,String] {
+  if !src.contains("extern") { return Ok(()) }
+  let tokens = code_tokens(src)
+  for i in 0..tokens.length()-3 {
+    if tokens[i] != "extern" || tokens[i+1] != "\"C\"" { continue }
+    if tokens[i+2] != "fn" { return Err("Unexpected extern declaration in "+path) }
+    let alias = tokens[i+3]
+    let mut approved = false
+    for entry in allow {
+      let parts = entry.split(" ")
+      if parts.length() != 3 || parts[0] != path || parts[1] != alias { continue }
+      let mut j = i+4
+      while j < tokens.length()-1 && tokens[j] != "{" && tokens[j] != "fn" && tokens[j] != "=" { j = j+1 }
+      if j < tokens.length()-1 && tokens[j] == "=" && tokens[j+1] == "\""+parts[2]+"\"" {
+        approved = true
+        if seen.contains(entry) { return Err("Duplicate extern: "+entry) }
+        seen.push(entry)
+        let mut called = false
+        for t in 0..tokens.length()-1 {
+          if t != i+3 && tokens[t] == alias && tokens[t+1] == "(" { called = true; break }
+        }
+        if !called { return Err("Unused native bridge: "+entry) }
+      }
+    }
+    if !approved { return Err("Unapproved extern: "+path+" "+alias) }
+  }
+  Ok(())
+}
+
+fn contained(world : World, root : String, dir : String, path : String) -> Result[String,String] {
+  if path == "" || host::rooted(path) || path.starts_with("\\") || (path.length() >= 2 && path.code_unit_at(1) == 58) {
+    return Err("Expected a relative path in "+dir+": "+path)
+  }
+  let real = match fs::canonicalize(world,dir+"/"+path.replace("\\","/")) { Ok(v) => v.replace("\\","/"); Err(e) => return Err(e.to_string()) }
+  if real != root && !real.starts_with(root+"/") { return Err("Path leaves the repository: "+dir+"/"+path) }
+  Ok(real)
+}
+
+fn manifest_paths(world : World, root : String, dir : String, doc : toml::TomlValue, native : Array[String]) -> Result[Unit,String] {
+  for pair in toml::as_table(doc).unwrap_or([]) {
+    let (key,value) = pair
+    if key == "path" {
+      match toml::as_str(value) { Some(path) => { let _ = contained(world,root,dir,path)? }; None => () }
+    }
+    if key == "c_sources" {
+      for item in toml::as_array(value).unwrap_or([]) {
+        let real = contained(world,root,dir,toml::as_str(item).unwrap_or(""))?
+        native.push(real.slice(root.length()+1,real.length()))
+      }
+    }
+    manifest_paths(world,root,dir,value,native)?
+  }
+  Ok(())
+}
+
+fn inline_lines(html : String) -> Result[Int,String] {
+  let bytes = html.to_bytes()
+  for i in 0..bytes.length() {
+    let c = bytes[i].to_int()
+    if c >= 65 && c <= 90 { bytes[i] = (c+32).to_byte() }
+  }
+  let lower = bytes.to_string()
+  let mut start = 0
+  let mut count = 0
+  while start < lower.length() {
+    let rest = lower.slice(start,lower.length())
+    let open = rest.index_of("<script")
+    if open < 0 { break }
+    let tag = rest.slice(open,rest.length())
+    let end = tag.index_of(">")
+    let close = tag.index_of("</script>")
+    if end < 0 || close < end { return Err("Incomplete script element") }
+    let body = tag.slice(end+1,close)
+    let from = if body.starts_with("\r\n") { 2 } else if body.starts_with("\n") { 1 } else { 0 }
+    let to = if body.ends_with("\r\n") { body.length()-2 } else if body.ends_with("\n") { body.length()-1 } else { body.length() }
+    if from < to { count = count + body.slice(from,to).split("\n").length() }
+    start = start+open+close+9
+  }
+  Ok(count)
+}
+
+fn audit(world : World, base : String) -> Result[Unit,String] {
+  let tracked = host::capture(world,["git","ls-files","-z"])?
+  let files = tracked.split("\x00")
+  let root = match fs::canonicalize(world,".") { Ok(v) => v.replace("\\","/"); Err(e) => return Err(e.to_string()) }
+  let modules = lines(fs_read(world,"tools/architecture/modules.txt")?)
+  let native = lines(fs_read(world,"tools/architecture/native.txt")?)
+  let seen : Array[String] = []
+  let sources : Array[String] = []
+  for file in files {
+    if file.ends_with(".mjs") && !modules.contains(file) { return Err("New MJS entry: "+file) }
+    if file.ends_with(".pion") { native_declarations(file,fs_read(world,file)?,native,seen)? }
+    if file == "pion.toml" || file.ends_with("/pion.toml") {
+      let doc = match toml::parse(fs_read(world,file)?) { Ok(v) => v; Err(e) => return Err(file+": "+e.message) }
+      manifest_paths(world,root,host::parent(file),doc,sources)?
+    }
+  }
+  for file in modules { if !files.contains(file) { return Err("Stale MJS allowance: "+file) } }
+  for entry in native { if !seen.contains(entry) { return Err("Stale extern allowance: "+entry) } }
+  for file in files {
+    if (file.ends_with(".c") || file.ends_with(".cc") || file.ends_with(".cpp") || file.ends_with(".m") || file.ends_with(".mm")) && !sources.contains(file) {
+      return Err("Native source is not linked by a manifest: "+file)
+    }
+  }
+  let n = inline_lines(fs_read(world,"stage/index.html")?)?
+  if base != "" {
+    let prior = host::capture(world,["git","ls-tree","-rz","--name-only",base])?
+    let old = prior.split("\x00")
+    for file in modules { if !old.contains(file) { return Err("MJS list grew: "+file) } }
+    let removed : Array[String] = []
+    for entry in old {
+      if entry.ends_with(".mjs") && !modules.contains(entry) { removed.push(entry) }
+    }
+    if removed.length() > 0 {
+      for file in files {
+        if !file.ends_with(".js") && !file.ends_with(".mjs") && !file.ends_with(".pion") && !file.ends_with(".md") &&
+        !file.ends_with(".html") && !file.ends_with(".sh") && !file.ends_with(".yml") { continue }
+        let text = fs_read(world,file)?
+        for entry in removed {
+          let dir = host::parent(entry)
+          let name = if dir == "." { entry } else { entry.slice(dir.length()+1,entry.length()) }
+          if text.contains(entry) || host::parent(file) == dir && text.contains(name) {
+            return Err(file + " still references retired entry " + entry)
+          }
+        }
+      }
+    }
+    let previous = inline_lines(host::capture(world,["git","show",base+":stage/index.html"])?)?
+    if n > previous { return Err("Inline stage JS grew from "+previous.to_string()+" to "+n.to_string()+" lines") }
+  }
+  io_println(world,"Architecture: "+modules.length().to_string()+" MJS files, "+n.to_string()+" inline stage JS lines, "+seen.length().to_string()+" native imports")
+  Ok(())
+}
+
+pub fn main(world : World) -> Int {
+  let args = world_args(world)
+  let base = if args.length() > 1 { args[1] } else { "" }
+  match audit(world,base) { Ok(_) => 0; Err(e) => { io_eprintln(world,e); 1 } }
+}

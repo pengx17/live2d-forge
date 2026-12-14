@@ -6,6 +6,7 @@ version = "0.1.0"
 members = [
   "packages/codec",
   "packages/host",
+  "tools/architecture",
   "packages/cv",
   "packages/k2d",
   "packages/qa",
@@ -13,6 +14,7 @@ members = [
 ]
 
 [workspace.dependencies]
+fs = { git = "https://github.com/AFK-surf/pion.git", rev = "075b10fa86721fb678843f6823f3f08596abb56f", subdir = "std/fs" }
 json = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/json" }
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/flate" }
 webp = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/webp" }
@@ -20,6 +22,7 @@ crypto = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/base64" }
 
 [dependencies]
+fs = { workspace = true }
 host = { path = "packages/host" }
 codec = { path = "packages/codec" }
 cv = { path = "packages/cv" }
