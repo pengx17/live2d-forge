@@ -1,0 +1,8 @@
+import "json"
+
+fn file_digest(world : World, file : String) -> json::Json {
+  match fs_read_bytes(world, file) {
+    Ok(data) => json::Json::str(canvas_digest(data))
+    Err(_) => json::Json::null()
+  }
+}

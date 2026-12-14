@@ -223,3 +223,33 @@ test "single instance retries combine duplicate requests but a wave veto takes p
     match retry_reasons(report(veto)) { Err(_) => (); Ok(_) => panic("ignored wave veto") }
   }
 }
+
+test "split admission inspects paired ears, single-image jewelry and shoulder skin" (world : World) {
+  let root = match host::new_temp_dir(world, "contact_test_") { Ok(v) => v; Err(e) => panic(e) }
+  let sp = root + "/split_layers"
+  let _ = fs_mkdir_p(world, sp)
+  let im = codec::Image::new(64, 64)
+  for y in 10..50 { for x in 12..48 { im.set_rgba(x,y,230,200,180,255) } }
+  let tasks = [
+    json::Json::obj([("id", json::Json::str("head_base")), ("layer_specs", nb3_json_specs([("face_skin_complete",true),("ears",true)]))]),
+    json::Json::obj([("id", json::Json::str("torso_foundation")), ("layer_specs", nb3_json_specs([("neck_chest_skin",true)]))]),
+    json::Json::obj([("id", json::Json::str("accessories")), ("single_output", json::Json::bool(true)), ("layer_specs", nb3_json_specs([("accessories_all",true)]))]),
+  ]
+  let png = retry_png(im)
+  for file in ["head_base_layer_00", "head_base_layer_01", "torso_foundation_layer_00", "accessories"] {
+    let _ = fs_write_bytes(world, sp + "/" + file + ".png", png)
+  }
+  let review = fn() -> json::Json {
+    match split_report(world, root, "", tasks, im, root + "/audit", "off", "medium", "", Map::new()) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+  }
+  let report = review()
+  debug_assert(report.get_array("views").unwrap_or([]).length() == 4, "incomplete contact review")
+  debug_assert(report.get_str("status") == Some("SKIPPED"), "offline diagnosis only")
+  let inputs = report.get_array("inputs").unwrap_or([])
+  debug_assert(inputs.length() == 4 && inputs[3].get_str("sha256") == Some(canvas_digest(png)), "wrong source")
+  let _ = fs_write_bytes(world, sp + "/accessories.png", retry_png(codec::Image::new(64,64)))
+  debug_assert(review().get_str("status") == Some("UNRESOLVED"), "missing jewelry")
+}

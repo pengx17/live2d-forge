@@ -187,7 +187,7 @@ fn split_has(items : Array[String], key : String) -> Bool {
 }
 
 fn split_task(id : String) -> Bool {
-  split_has(["head_base", "front_hair", "back_hair", "topwear_sleeves", "arms_hands", "leg_pair", "skirt_wrap"], id)
+  split_has(["head_base", "front_hair", "back_hair", "topwear_sleeves", "arms_hands", "leg_pair", "skirt_wrap", "accessories", "torso_foundation"], id)
 }
 
 fn split_plan_coverage(plan : json::Json) -> Result[Unit, String] {
@@ -195,6 +195,8 @@ fn split_plan_coverage(plan : json::Json) -> Result[Unit, String] {
   let ids : Array[String] = []
   for t in plan.get_array("tasks").unwrap_or([]) { ids.push(t.get_str("id").unwrap_or("")) }
   for item in [("face", "head_base", 0L), ("arms_hands", "arms_hands", 1200L), ("front_hair", "front_hair", 1200L),
+    ("accessories", "accessories", 350L), ("neck_chest", "torso_foundation", 800L),
+    ("lower_garment", "torso_foundation", 1500L), ("waist_belt", "torso_foundation", 1200L),
     ("back_hair", "back_hair", 1500L), ("topwear", "topwear_sleeves", 1500L), ("sleeves_outer", "topwear_sleeves", 1500L)] {
     let (sem, id, minimum) = item
     if (sem == "face" || counts.get_i64(sem).unwrap_or(0L) >= minimum) && !split_has(ids, id) {
@@ -214,6 +216,12 @@ fn split_slot(root : String, id : String, i : Int) -> String {
   root + "/split_layers/" + id + "_layer_" + nb3_pad2(i) + ".png"
 }
 
+fn split_source(root : String, t : json::Json, i : Int) -> String {
+  let id = t.get_str("id").unwrap_or("")
+  if t.get_bool("single_output").unwrap_or(false) { root + "/split_layers/" + id + ".png" }
+  else { split_slot(root, id, i) }
+}
+
 fn split_review(
   world : World, root : String, stem : String, tasks : Array[json::Json], orig : codec::Image,
   dir : String, provider : String, effort : String, candidates : Map[String, String],
@@ -221,6 +229,7 @@ fn split_review(
   let layers : Map[String, codec::Image] = Map::new()
   let names : Array[String] = []
   let images = [dir + "/reference.png"]
+  let inputs : Array[json::Json] = []
   let reviewed_tasks : Array[json::Json] = []
   let views : Array[json::Json] = []
   let issues : Array[json::Json] = []
@@ -245,6 +254,9 @@ fn split_review(
       if pair.length() == 0 { return Err("empty layer specification") }
       declared.push(pair[0].as_str().unwrap_or(""))
     }
+    if id == "accessories" && (declared.length() != 1 || declared[0] != "accessories_all" || !t.get_bool("single_output").unwrap_or(false)) {
+      return Err("UNRESOLVED: invalid accessories slot")
+    }
     if id == "arms_hands" {
       let required = if specs.length() == 2 { ["hand_wrist_palm", "hand_fingers"] } else {
         ["arm_upper_viewer_left", "forearm_hand_viewer_left", "arm_upper_viewer_right", "forearm_hand_viewer_right"]
@@ -266,15 +278,16 @@ fn split_review(
       }
     }
     for i in 0..declared.length() {
-      if id == "head_base" && i > 0 { continue }
-      let name = if id == "head_base" { "face_complete" } else { declared[i] }
+      if id == "head_base" && i > 1 { continue }
+      let name = if id == "head_base" && i == 0 { "face_complete" } else { declared[i] }
       if name.length() == 0 || name.contains("/") || name.contains("\\") || split_has(names, name) {
         return Err("invalid or duplicate instance")
       }
-      let slot = split_slot(root, id, i)
+      let slot = split_source(root, t, i)
       let mut file = candidates.get(slot).unwrap_or(slot)
       let mut replaced = false
       for folder in dirs {
+        if name == "ears" || name == "accessories_all" { break }
         let path = folder + "/" + name + ".png"
         if fs_exists(world, path) { file = path; replaced = true }
       }
@@ -285,6 +298,10 @@ fn split_review(
           continue
         }
       }
+      inputs.push(json::Json::obj([
+        ("instance", json::Json::str(name)), ("slot", json::Json::str(host::stem(slot) + ".png")),
+        ("override", json::Json::bool(replaced)), ("sha256", file_digest(world, file)),
+      ]))
       let native = if t.get_str("size") == Some("1K") { 1024 } else { NB3_W }
       if candidates.contains(slot) && nb3_parse_crop_box(t.get("crop")).is_some() &&
       (im.width != native || im.height != native) {
@@ -311,7 +328,7 @@ fn split_review(
         Some(box) => box
         None => {
           if candidates.contains(slot) ||
-          split_has(["face_complete", "back_hair_core", "topwear_base"], name) {
+          split_has(["face_complete", "back_hair_core", "topwear_base", "accessories_all", "neck_chest_skin"], name) {
             issues.push(split_issue(name, "missing_backing", "canvas", "empty mandatory backing"))
           }
           continue
@@ -443,6 +460,8 @@ fn split_review(
   Ok(json::Json::obj([
     ("status", json::Json::str(if unresolved { "UNRESOLVED" } else if skipped { "SKIPPED" } else { "PASS" })),
     ("strict_pass", json::Json::bool(!unresolved && !skipped)), ("vlm_skipped", json::Json::bool(skipped)),
+    ("inputs", json::Json::arr(inputs)), ("plan", file_digest(world, root + "/plan.json")),
+    ("reference", json::Json::str(canvas_digest(orig.to_bytes()))),
     ("tasks", json::Json::arr(reviewed_tasks)), ("views", json::Json::arr(views)),
     ("occluded_upper_arms", json::Json::arr(occluded)),
     ("detail_evidence", json::Json::str(guide)),
@@ -550,8 +569,9 @@ fn instance_job(
     let raw = pair[0].as_str().unwrap_or("")
     let name = if base.tag == "head_base" && i == 0 { "face_complete" } else { raw }
     if name == "" || name.contains("/") || name.contains("\\") { return Err("invalid reference name") }
-    let mut file = split_slot(root, base.tag, i)
+    let mut file = split_source(root, task, i)
     for folder in dirs {
+      if name == "ears" || name == "accessories_all" { break }
       let path = folder + "/" + name + ".png"
       if fs_exists(world, path) {
         if index == i { return Err("override owns " + part) }
@@ -646,15 +666,15 @@ fn admit_wave(
     if !split_task(id) { continue }
     let specs = task.get_array("layer_specs").unwrap_or([])
     for i in 0..specs.length() {
-      if id == "head_base" && i > 0 { continue }
+      if id == "head_base" && i > 1 { continue }
       let pair = specs[i].as_array().unwrap_or([])
-      let name = if id == "head_base" { "face_complete" } else { pair[0].as_str().unwrap_or("") }
+      let name = if id == "head_base" && i == 0 { "face_complete" } else { pair[0].as_str().unwrap_or("") }
       let reason = match reasons.get(name) { Some(v) => v; None => continue }
       let job = match instance_job(world, root, stem, task, i, name, reason, build(task), attempt, report) {
         Ok(v) => v
         Err(e) => return Err(stop + ": " + e)
       }
-      candidates.set(split_slot(root, id, i), attempt + "/" + job.tag + ".png")
+      candidates.set(split_source(root, task, i), attempt + "/" + job.tag + ".png")
       jobs.push(job)
     }
   }

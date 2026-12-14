@@ -1938,7 +1938,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       "Cut cleanly along the jawline/chin with ZERO neck or collar below the chin. " +
       "Decompose into 5 separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order (STRICTLY EXCLUDE the eyes themselves — inpaint matching skin where the eyes sit):\n" +
       "(1) face_skin_complete: complete bald head dome and face skin stopping cleanly at the chin/jawline, KEEPING all subtle original shading and blush, with ALL hair, eyes, lashes, eyeliner, lids, eyebrows, nose, mouth, ears removed and inpainted with continuous skin;\n" +
-      "(2) ears: left and/or right visible ears ONLY;\n" +
+      "(2) ears: for each ear evidenced in Image 1, complete the whole rim and lobe behind covering hair up to the head attachment. Do not trace a hair-shaped notch. Keep natural pointed tips, asymmetry and genuine free edges. No earrings, no mirrored or invented ears. Leave empty if neither ear is evidenced;\n" +
       "(3) eyebrows: both eyebrows ONLY (exact original color and brushwork);\n" +
       "(4) nose: exact original nose line, shadow, and highlight ONLY;\n" +
       "(5) mouth_closed: ONLY the original narrow lip stroke and subtle lip shading below the nose. Preserve a slight opening. NO cheek, chin, surrounding skin or jaw outline.")),
@@ -2072,7 +2072,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       ("layer_specs", nb3_json_specs([("accessories_all", true)])),
       ("prompt", json::Json::str(hdr +
         "This zoomed crop directly from Image 1 (ORIGINAL artwork) shows the jewelry/accessories (Pure Red #FF2222 in Image 3: earrings, tassels, necklace, glasses, or brooches). " +
-        "Extract ONLY these Pure Red accessories cleanly on a single transparent RGBA layer preserving Image 1's EXACT pixel coordinates and fine lines (ZERO hair, ear, skin, or clothing pixels!).")),
+        "accessories_all: For a chain wrapping around the neck, continue both strands behind the occluding hair to the neck silhouette or a supported clasp or attachment. Never stop a wrapping strand mid-skin. Preserve pendants, open necklaces and intentionally free ends. Do not add jewelry. Extract ONLY these Pure Red accessories cleanly on a single transparent RGBA layer preserving Image 1's EXACT pixel coordinates and fine lines (ZERO hair, ear, skin, or clothing pixels!).")),
     ]))
   }
 
@@ -2392,7 +2392,7 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
           if retry == "1" && split_task(tid) {
             // A missing first slot must not cause regeneration of its intact siblings.
             for i in 0..t.get_array("layer_specs").unwrap_or([]).length() {
-              if fs_exists(world, split_slot(out_root, tid, i)) { cached = true; break }
+              if fs_exists(world, split_source(out_root, t, i)) { cached = true; break }
             }
           }
           if cached {
