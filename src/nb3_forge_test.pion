@@ -300,6 +300,24 @@ test "nb3 amodal topology detects depth occluders and computes full-skull back_h
   }
 }
 
+test "isolated labels and flat seams cannot promote rear hair above the shoulder" {
+  let front = cv::Mask::new(32, 40)
+  front.set(15, 36, true)
+  for x in 4..25 { front.set(x, 30, true) }
+  for y in 0..22 { front.set(15, y, true) }
+  let corridor = braid_corridor(braid_seeds(front, 20), 20, 116)
+  for y in corridor { debug_assert(y == -1, "unsupported promotion") }
+  debug_assert(front.get(15, 36) && front.get(15, 21), "semantic labels changed")
+}
+
+test "the lowest connected strand anchors the bridge despite a lower speck" {
+  let front = cv::Mask::new(32, 40)
+  for i in 0..6 { front.set(10+i, 21+i, true) }
+  front.set(15, 37, true)
+  let corridor = braid_corridor(braid_seeds(front, 20), 20, 3)
+  debug_assert(corridor[18] == 26 && corridor[19] == -1, "lost the tapered endpoint")
+}
+
 test "front braid corridor matches a clipped neighborhood maximum" {
   let m = cv::Mask::new(29, 37)
   for i in 0..29 { m.set(i, (i * 13 + 2) % 37, true) }
