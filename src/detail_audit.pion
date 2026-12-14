@@ -1,0 +1,131 @@
+import "json"
+
+struct DetailRegion {
+  blocked : Bool
+  size : Int
+  fixed : Int
+  value : json::Json
+}
+
+fn detail_delta(a : Bytes, i : Int, b : Bytes, j : Int) -> Int {
+  (a[i].to_int()-b[j].to_int()).abs() + (a[i+1].to_int()-b[j+1].to_int()).abs() + (a[i+2].to_int()-b[j+2].to_int()).abs()
+}
+
+fn detail_near(a : Bytes, b : Bytes, p : Int, w : Int, h : Int, radius : Int) -> Bool {
+  let i = 4*p
+  if a[i+3].to_int() < 192 || (b[i+3].to_int() > 96 && detail_delta(a,i,b,i) <= 165) { return true }
+  let x = p%w; let y = p/w
+  for py in (y-radius).max(0)..(y+radius+1).min(h) {
+    for px in (x-radius).max(0)..(x+radius+1).min(w) {
+      let j = 4*(py*w+px)
+      if b[j+3].to_int() > 96 && detail_delta(a,i,b,j) <= 165 { return true }
+    }
+  }
+  false
+}
+
+fn compare_details(w : Int, h : Int, a : Bytes, b : Bytes, mask : Bytes) -> Result[json::Json,String] {
+  if w < 1 || h < 1 || w > 536870911/h || a.length() != 4*w*h || b.length() != a.length() ||
+  (mask.length() != 0 && mask.length() != a.length()) { return Err("Invalid rest image dimensions") }
+  let n = w*h; let radius = ((w.max(h)+512)/1024).max(1)
+  let threshold = ((n+9999)/10000).max(12); let compact_threshold = ((n+49999)/50000).max(12)
+  let mut cutout = false
+  for p in 0..n { if a[4*p+3].to_int() < 32 { cutout = true; break } }
+  let flags = Bytes::new(n)
+  for p in 0..n {
+    if !cutout && b[4*p+3].to_int() < 96 { continue }
+    let missing = !detail_near(a,b,p,w,h,radius)
+    let extra = !detail_near(b,a,p,w,h,radius)
+    flags[p] = ((if missing { 1 } else { 0 }) + (if extra { 2 } else { 0 })).to_byte()
+  }
+  let top_regions : Array[DetailRegion] = []
+  let stack : Array[Int] = []
+  let mut rejected = 0
+  let number = fn(v : Int) -> json::Json { json::Json::int(v.to_int64()) }
+  for p in 0..n {
+    if flags[p].to_int() == 0 { continue }
+    let mut left = w; let mut right = 0; let mut top = h; let mut bottom = 0
+    let mut missing = 0; let mut extra = 0; let mut deferred = 0
+    let mut fixed_missing = 0; let mut fixed_extra = 0; let mut contrast = 0
+    let visit = fn(q : Int) -> Unit {
+      let bits = flags[q].to_int()
+      if bits == 0 { return }
+      flags[q] = 0.to_byte()
+      let m = bits & 1; let e = bits >> 1; let i = 4*q
+      missing = missing+m; extra = extra+e
+      if mask.length() != 0 && mask[i+3].to_int() != 0 { deferred = deferred+1 }
+      else {
+        fixed_missing = fixed_missing+m; fixed_extra = fixed_extra+e
+        if m == 1 && a[i+3].to_int() >= 240 && b[i+3].to_int() >= 240 && detail_delta(a,i,b,i) >= 270 { contrast = contrast+1 }
+      }
+      stack.push(q)
+    }
+    visit(p)
+    while stack.length() > 0 {
+      let q = stack.pop().unwrap_or(p); let x = q%w; let y = q/w
+      left = left.min(x); right = right.max(x); top = top.min(y); bottom = bottom.max(y)
+      if x > 0 { visit(q-1) }; if x+1 < w { visit(q+1) }
+      if y > 0 { visit(q-w) }; if y+1 < h { visit(q+w) }
+    }
+    let size = missing.max(extra); let fixed = fixed_missing.max(fixed_extra)
+    if size < 8 { continue }
+    let width = right-left+1; let height = bottom-top+1
+    let compact = fixed_missing >= compact_threshold && contrast.to_double() >= 0.8*fixed.to_double() &&
+    fixed_missing*2 >= width*height && width.min(height) >= 3*radius
+    let reason = if fixed >= threshold { "area" } else if compact { "compact" } else { "" }
+    let blocked = reason != ""
+    if blocked { rejected = rejected+1 }
+    let row = DetailRegion::{ blocked: blocked, fixed: fixed, size: size, value: json::Json::obj([
+      ("size",number(size)),("staticSize",number(fixed)),("deferred",number(deferred)),("missing",number(missing)),("extra",number(extra)),
+      ("highContrast",number(contrast)),("reason",if blocked { json::Json::str(reason) } else { json::Json::null() }),
+      ("left",number(left)),("top",number(top)),("right",number(right)),("bottom",number(bottom))]) }
+    let mut pos = top_regions.length()
+    while pos > 0 {
+      let old = top_regions[pos-1]
+      if old.blocked != blocked { if old.blocked { break } }
+      else if old.fixed > fixed || (old.fixed == fixed && old.size >= size) { break }
+      pos = pos-1
+    }
+    if pos < 20 {
+      if top_regions.length() < 20 { top_regions.push(row) }
+      let mut k = top_regions.length()-1
+      while k > pos { top_regions[k] = top_regions[k-1]; k = k-1 }
+      top_regions[pos] = row
+    }
+  }
+  let rows : Array[json::Json] = []
+  for r in top_regions { rows.push(r.value) }
+  Ok(json::Json::obj([("threshold",number(threshold)),("compactThreshold",number(compact_threshold)),("hasCutout",json::Json::bool(cutout)),("rejected",number(rejected)),("regions",json::Json::arr(rows))]))
+}
+
+fn detail_command(world : World, args : Array[String]) -> Result[Unit,String] {
+  if args.length() != 3 { return Err("usage: detail-audit <capture-directory>") }
+  let dir = args[2]
+  let manifest = ir_read(world,dir+"/capture.json")?
+  let w = manifest.get_i64("width").unwrap_or(0L); let h = manifest.get_i64("height").unwrap_or(0L)
+  if w <= 0L || h <= 0L || w > 536870911L/h { return Err("Invalid rest image dimensions") }
+  let result = compare_details(w.to_int(),h.to_int(),fs_read_bytes(world,dir+"/source.rgba")?,fs_read_bytes(world,dir+"/packed.rgba")?,fs_read_bytes(world,dir+"/mask.rgba")?)?
+  let seen : Map[String,Array[String]] = Map::new()
+  let duplicates : Array[json::Json] = []
+  let layers = proof_array(manifest,"candidates")?
+  for i in 0..layers.length() {
+    let layer = layers[i]
+    let bytes = fs_read_bytes(world,dir+"/layer-"+i.to_string()+".rgba")?
+    let key = layer.get_str("key").unwrap_or("")+":"+canvas_digest(bytes)
+    let name = layer.get_str("name").unwrap_or("")
+    let mut painted = false
+    for p in 0..bytes.length()/4 { if bytes[4*p+3].to_int() > 96 { painted = true; break } }
+    if !painted { continue }
+    let names = seen.get(key).unwrap_or([])
+    for previous in names { duplicates.push(json::Json::arr([json::Json::str(previous),json::Json::str(name)])) }
+    names.push(name); seen.set(key,names)
+  }
+  let mut report = result
+  for field in [("duplicates",json::Json::arr(duplicates)),("width",json::Json::int(w)),("height",json::Json::int(h)),
+    ("ok",json::Json::bool(result.get_i64("rejected") == Some(0L) && duplicates.length() == 0))] {
+    let (key,v) = field
+    report = match report.set_field(key,v) { Ok(r) => r; Err(e) => return Err(e.message) }
+  }
+  io_println(world,json::stringify(report).unwrap_or(""))
+  Ok(())
+}

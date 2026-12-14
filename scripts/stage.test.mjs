@@ -1,9 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { compareDetails } from './detail_audit.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { hairSurface, clothSurface } from '../stage/k2d/hair_surface.js';
 import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
@@ -226,15 +223,6 @@ test('a cuff edge can leave the hand tip outside the sleeve when the entire hand
   assert.match((await check()).join(' '),/wrist/i);
   arm.wr=[120,220];
   assert.deepEqual(await check(),[]);
-});
-
-test('QA and release checks reject missing characters before launching Chrome', () => {
-  const script = fileURLToPath(new URL('./site.mjs', import.meta.url));
-  for (const command of ['qa', 'release-gate']) {
-    const result = spawnSync(process.execPath, [script, command, '--chars', 'missing_bundle', '--vlm', 'off'], { encoding: 'utf8' });
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /Missing stage manifest entry or K2D file: missing_bundle/);
-  }
 });
 
 function bundle(off, len) {
@@ -991,51 +979,6 @@ test('cloth backing behind moving ornaments inherits only surrounding exposed cl
   assert.equal(clothSurface(w, h, n, d, m, new Uint8Array(w * h * 4), cloth), null);
 });
 
-test('rest detail audit catches missing and invented shapes on intact backing and tolerates registration noise', () => {
-  const w = 120, h = 90;
-  function paint(offset) {
-    const pixels = new Uint8ClampedArray(w * h * 4).fill(255);
-    if (offset != null) {
-      for (let y = 37; y < 55; y++) {
-        for (let x = 12; x < 33; x++) pixels.set([23, 42, 71, 255], 4 * (y * w + x + offset));
-      }
-    }
-    return pixels;
-  }
-  const original = paint(0), backing = paint(null);
-  for (const [a, b] of [[original, backing], [backing, original]]) {
-    const result = compareDetails(w, h, a, b);
-    assert.equal(result.rejected, 1);
-    assert.equal(result.regions[0].left, 12);
-  }
-  assert.equal(compareDetails(w, h, original, paint(1)).rejected, 0);
-  const dynamic = new Uint8ClampedArray(original.length);
-  for (let i = 0; i < original.length; i += 4) if (original[i] < 255) dynamic[i + 3] = 255;
-  const reported = compareDetails(w, h, original, backing, dynamic);
-  assert.equal(reported.rejected, 0);
-  assert.ok(reported.regions[0].deferred > 0);
-});
-
-test('rest detail audit separates transparent holes, new silhouettes and normal subpixel edges', () => {
-  const w = 128, h = 96;
-  const src = new Uint8ClampedArray(4 * w * h);
-  const dst = src.slice();
-  function fill(pixels, x0, y0, size) {
-    for (let y = y0; y < y0 + size; y++) {
-      for (let x = x0; x < x0 + size; x++) pixels.set([40, 125, 65, 255], 4 * (w * y + x));
-    }
-  }
-  fill(src, 10, 10, 28);
-  fill(dst, 74, 22, 20);
-  const { rejected, regions } = compareDetails(w, h, src, dst);
-  assert.equal(rejected, 2);
-  assert.equal(regions[0].missing, 28 * 28);
-  assert.equal(regions[0].extra, 0);
-  assert.equal(regions[1].extra, 20 * 20);
-  assert.equal(regions[1].missing, 0);
-  assert.throws(() => compareDetails(w + 1, h, src, dst), /dimensions/);
-});
-
 test('arm trim needs distinct backing even if the duplicate is recompressed',()=>{
   const w=64,h=40;
   const trim=new Uint8Array(w*h*4), liner=new Uint8Array(trim.length);
@@ -1214,31 +1157,6 @@ test('dark satin cloth scales specular tint and gain by albedo instead of inject
   assert.ok(relight.includes("let silkTint = mix(base * 1.45 + vec3f(0.032), mix(base, vec3f(1.0), 0.24), brightW)"));
   assert.ok(relight.includes("reflectance = 0.082 + 0.59*sqrt(lum)"));
   assert.doesNotMatch(relight, /mix\(base, vec3f\(1\.0\), 0\.26\)/);
-});
-
-test('compact opaque omissions block below the area threshold without promoting shadows, thin lines or soft edges', () => {
-  const w = 1024, h = 1024;
-  const packed = new Uint8ClampedArray(w * h * 4).fill(255);
-  function audit(width, height, color = 20, alpha = 255, defer = false) {
-    const source = packed.slice(), dynamic = new Uint8ClampedArray(source.length);
-    for (let y = 30; y < 30 + height; y++) {
-      for (let x = 50; x < 50 + width; x++) {
-        const p = 4 * (w * y + x);
-        source.set([color, color, color, alpha], p);
-        if (defer) dynamic[p + 3] = 255;
-      }
-    }
-    return compareDetails(w, h, source, packed, dynamic);
-  }
-  const result = audit(6, 9);
-  assert.equal(result.threshold, 105);
-  assert.equal(result.compactThreshold, 21);
-  assert.equal(result.rejected, 1);
-  assert.equal(result.regions[0].reason, 'compact');
-  for (const review of [audit(2, 27), audit(6, 9, 185), audit(6, 9, 20, 210), audit(6, 9, 20, 255, true)]) {
-    assert.equal(review.rejected, 0);
-    assert.equal(review.regions[0].reason, null);
-  }
 });
 
 test('hidden cloth ignores both normal and depth changes even without exposed donors', () => {

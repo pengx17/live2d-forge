@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -84,4 +85,49 @@ export async function launchChromium(width, height, flags = []) {
     await close();
     throw err;
   }
+}
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".wasm": "application/wasm",
+  ".k2d": "application/octet-stream",
+  ".p2lrt": "application/octet-stream",
+  ".mp3": "audio/mpeg",
+  ".mp4": "video/mp4",
+  ".wav": "audio/wav",
+  ".woff2": "font/woff2",
+};
+
+export function startStaticServer(dir, port = 0) {
+  const root = fs.realpathSync(dir);
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      try {
+        const url = new URL(req.url, "http://localhost");
+        let file = path.join(root, decodeURIComponent(url.pathname));
+        if (fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
+        file = fs.realpathSync(file);
+        const rel = path.relative(root, file);
+        if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) throw Error("Outside stage");
+        const stream = fs.createReadStream(file);
+        stream.on("error", () => res.destroy());
+        res.writeHead(200, { "Content-Type": MIME[path.extname(file).toLowerCase()] || "application/octet-stream", "Cache-Control": "no-store" });
+        stream.pipe(res);
+      } catch {
+        res.writeHead(404);
+        res.end("Not found");
+      }
+    });
+    server.on("error", reject);
+    server.listen(port, "127.0.0.1", () => resolve(server));
+  });
 }

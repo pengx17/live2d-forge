@@ -48,7 +48,7 @@ curl -fsSL https://github.com/pengx17/live2d-forge/releases/latest/download/live
 
 - **[Pion](https://github.com/AFK-surf/pion)** toolchain (`pionc`, `qbe`, `libpionrt.a` — see `toolchain.toml` for the pinned commit)
 - Optional: `cwebp` on `PATH` for smaller lossy WebP textures inside `.k2d` (falls back automatically to built-in pure-Pion lossless WebP if absent)
-- Optional: **Node.js 22+** for showcase site ops (`scripts/site.mjs`) and headless WebGPU QA (`scripts/capture_qa.mjs`)
+- Optional: **Node.js 22+** for the local preview server and headless WebGPU QA (`scripts/capture_qa.mjs`)
 
 ```bash
 pionc test
@@ -80,9 +80,9 @@ For a local stage, use Node.js 22+ and Chrome or Edge with WebGPU. Set `$env:CHR
 
 ```powershell
 ./live2d-forge fetch-stage-extras --models
-node scripts/site.mjs sync
-node scripts/site.mjs qa
-node scripts/site.mjs serve 8798
+./live2d-forge site sync
+./live2d-forge site qa
+./live2d-forge site serve 8798
 ```
 
 QA runs headless. The preview server serves [the stage](http://127.0.0.1:8798/stage/) until Ctrl+C. The demo bundles contain player data only. Verification fixtures are excluded from Git. For `verify --self-test`, use a registered character with `psd/<id>.psd` and a build or rig manifest containing `bust_cups`. The reference-dependent mutations also need the original RGBA and the matching See-through `handwear.png` at the paths in `characters.json`. Without these, the baseline can pass while mutations go undetected.
@@ -188,8 +188,8 @@ Generative layer decomposition can fail semantically (z-order inversions, chest/
 1. **Entry Artwork Audit** (`prep --vlm auto` or `verify --vlm-art <img>`) evaluates a single illustrated character, including full-body and airborne poses. In the prep report, `art_audit.issues` lists source defects and layer checks. Minor checks such as `held_prop` and `jaw_contact` identify where to separate layers and what to test in motion. Multiple subjects, unreadable facial features, severe blur, unfinished artwork and failed cutouts block entry even if labeled minor. Passing still requires the critic's approval, no major or blocker issues, and minimum scores of 7.5 for art, 6 for pose and 7 for riggability.
 2. **Post-Decomposition & Rig Audit (`verify`)**:
    - **Detail ownership during NB3 assembly**. Before clipping, compare connected regions in the part map with the original artwork and visible split layers. Preserve an attached detail on a neighboring layer only when its nominal group has little matching paint and a single connected candidate wins. Record transfers in `nb3_pack.json` under `qa.attachments`. Assembly stops if a transferred detail loses more than 2% of its original support or appears mostly duplicated on another visible layer. Ambiguous cases keep the normal clipping rules.
-   - **NB3 release evidence**. Keep the generated `<id>.psd.admission.json` next to `psd/<id>.psd` when building and reviewing the model. Use `node scripts/site.mjs release-gate --char <id> --work-dir <directory-containing-plan.json>` (default `work/<id>/nb3_work`, or use the `nb3` subdirectory of a `run` workspace). The gate requires the original reviewed files, complete split or wave reviews, accepted paint for planned rear hair, and fresh motion and live reviews for the staged bundle. Use the cached `stage0/orig_2k.png` as the reference. Only SHA-256 digests of the receipt and PSD enter the bundle. Legacy models still load. Reassemble and rebuild before a new release. Offline `verify --vlm off` and `--no-hair-finish` remain available for diagnosis and cannot certify skipped stages.
-   - **Packed detail audit**. Run `node scripts/site.mjs release-gate --char <id> --orig <aligned.png>` with an aligned source image. For NB3 the release sheet step also compares the decoded rest textures with that image in both directions. It writes `<id>_details.json` and a paired crop sheet when regions are found. Red boxes mark connected color or alpha discrepancies covering at least 0.01% of the canvas (minimum 12 pixels). The gate also blocks compact missing marks as small as 0.002% (minimum 12 pixels) when they cover at least half their bounding box, span at least three registration radii on both axes and show strong contrast on opaque paint across at least 80% of the discrepancy. Red regions and identical visible textures at the same placement fail the gate. Amber boxes flag other differences for review. Lip meshes and the procedural face stroke are assessed on the live pose sheets. Opaque references cannot verify missing outer silhouettes. Locating a difference alone does not identify the responsible layer.
+   - **NB3 release evidence**. Keep the generated `<id>.psd.admission.json` next to `psd/<id>.psd` when building and reviewing the model. Use `./live2d-forge site release-gate --char <id> --work-dir <directory-containing-plan.json>` (default `work/<id>/nb3_work`, or use the `nb3` subdirectory of a `run` workspace). The gate requires the original reviewed files, complete split or wave reviews, accepted paint for planned rear hair, and fresh motion and live reviews for the staged bundle. Use the cached `stage0/orig_2k.png` as the reference. Only SHA-256 digests of the receipt and PSD enter the bundle. Legacy models still load. Reassemble and rebuild before a new release. Offline `verify --vlm off` and `--no-hair-finish` remain available for diagnosis and cannot certify skipped stages.
+   - **Packed detail audit**. Run `./live2d-forge site release-gate --char <id> --orig <aligned.png>` with an aligned source image. For NB3 the release sheet step also compares the decoded rest textures with that image in both directions. It writes `<id>_details.json` and a paired crop sheet when regions are found. Red boxes mark connected color or alpha discrepancies covering at least 0.01% of the canvas (minimum 12 pixels). The gate also blocks compact missing marks as small as 0.002% (minimum 12 pixels) when they cover at least half their bounding box, span at least three registration radii on both axes and show strong contrast on opaque paint across at least 80% of the discrepancy. Red regions and identical visible textures at the same placement fail the gate. Amber boxes flag other differences for review. Lip meshes and the procedural face stroke are assessed on the live pose sheets. Opaque references cannot verify missing outer silhouettes. Locating a difference alone does not identify the responsible layer.
    - **34 deterministic pixel/geometric gates** (`live2d-forge verify avatar.psd --orig clean.png`): catches flush cuts, accessory leaks, back-hair slivers, eyelash bloat, neck flares/bites, jawline skirts, bust-cup drift, NB3 rest-pose body/face/mouth local fidelity (`orig_rest_fidelity`, `face_cc45`, `mouth_cc45`), garment-hair sandwich inversions, moving-foreground under-layer contamination (`motion_imprint`), and duplicate limbs or disconnected elbows (`limb_pair_separation`).
    - **Live WebGPU & 1:1 diff-panel audits**: `scripts/capture_qa.mjs` enforces Laws 8–15, declared expression-guide loading, and sleeve-to-garment duplication (`checkSleeveGarmentDup` in `scripts/pose_qa.mjs`); `./live2d-forge diff-panel --before FILE --after FILE [--orig FILE] --out panel.png` renders 1:1 `[Orig | Before | After | Heatmap]` Top-3 worst local region panels accounting for `headRestRoll`.
    - **PSD composition VLM review** (`--vlm auto`): renders a 3-panel `Original | PSD Rest Composite | 5x Diff Heatmap` sheet and grades z-order, seams, and texture integrity.
@@ -258,12 +258,12 @@ Operations specific to this repository's demo website live cleanly outside `live
 
 ```bash
 # Showcase site status, local preview, headless WebGPU physics + i18n QA, sync, and Cloudflare Pages deploy
-node scripts/site.mjs status
-node scripts/site.mjs serve 8798
-node scripts/site.mjs qa --chars oc_celeste guofeng_qinglan_nb3 obsidian_lyra otome_chenzhou
-node scripts/site.mjs sync
+./live2d-forge site status
+./live2d-forge site serve 8798
+./live2d-forge site qa --chars oc_celeste guofeng_qinglan_nb3 obsidian_lyra otome_chenzhou
+./live2d-forge site sync
 ./live2d-forge fetch-stage-extras
-node scripts/site.mjs deploy --project live2d-forge --branch main
+./live2d-forge site deploy --project live2d-forge --branch main
 
 # Optional CLI helpers (gen-voice requires edge-tts and ffmpeg)
 ./live2d-forge gen-guides --mode open-mouth --input clean.png -o open_mouth.png
@@ -282,7 +282,7 @@ live2d-forge/
 ├── src/                  # Slim 6-command CLI (`main`, `prep`, `run`, `nb3_forge_plan`, `nb3_forge_asm`, `nb3_stream`, `nb3_outerwear`, `nb3_front_locks`, `nb3_contacts`, `nb3_attachment`, `nb3_waist`, `nb3_hair_finish`)
 ├── packages/
 │   ├── host/             # Platform paths, temporary directories and child processes
-│   ├── codec/            # Pure-Pion PNG, JPEG, WebP, and layered PSD reader/writer
+│   ├── codec/            # PNG/JPEG/WebP package adapters and the layered PSD reader/writer
 │   ├── cv/               # Pure-Pion connected components, 2D EDT, morphology, filters, Telea inpaint, Delaunay, attachments, lip isolation
 │   ├── psd_pipeline/     # 6-stage 2K studio PSD assembly, anatomy, overlaps, back-hair, bust landmarks
 │   ├── k2d/              # Pure-Pion `.k2d` builders (See-through + NB3), hair-flow, visible-clump & trim preservation, dual-flap mouth morphs, `--vlm-rig` hints, packer
@@ -291,9 +291,7 @@ live2d-forge/
 ├── scripts/
 │   ├── capture_qa.mjs    # Zero-dependency Node 22 CDP headless WebGPU Laws 8–15 & capture driver
 │   ├── pose_qa.mjs       # Dynamic pose, arm ownership, face geometry, and sleeve-garment duplication checks
-│   ├── detail_audit.mjs  # Packed rest-texture detail & compact high-contrast omission audit
-│   ├── bench_loop.mjs    # Offline Ring 1 / Ring 2 benchmark evaluator & PR gate
-│   └── site.mjs          # Showcase site ops (`sync`, `serve`, `deploy`, `status`, `qa`, `release-gate`)
+│   └── bench_loop.mjs    # Offline Ring 1 / Ring 2 benchmark evaluator & PR gate
 ├── tools/                # Architecture checks and stage setup
 ├── colab/                # Cloud-only PyTorch GPU scripts (See-through + BiRefNet-HR)
 ├── qa_bank/              # QA rubric and regression history

@@ -22,6 +22,8 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "  live2d-forge diff-panel --before FILE --after FILE [--orig FILE] [--out PNG] [--out-json FILE] [--top N] [--fail-on-regression]")
   io_println(world, "  live2d-forge refit-hair <current.k2d> <rebuilt.k2d> <result.k2d>")
   io_println(world, "  live2d-forge pack-relight <stage0> <alias>_depth.webp")
+  io_println(world, "  live2d-forge site sync|serve|status|qa|release-gate|deploy [options]")
+  io_println(world, "  live2d-forge detail-audit <capture-directory>")
   io_println(world, "  live2d-forge fetch-stage-extras [--models] [--root <checkout>]")
   io_println(world, "  live2d-forge gen-guides --mode open-mouth|back-hair|art -o <png> [--input <image>] [--back-hair <cutout>] [--desc <text>] [--ref <image>] [--mood <mood>] [--feedback <text>]")
   io_println(world, "  live2d-forge gen-voice --char-id <id> --label <name> [--mood warm|stoic|cheerful] [--out-dir <dir>] [--zh-text <text>] [--en-text <text>]")
@@ -573,6 +575,8 @@ pub fn main(world : World) -> Int {
     print_usage(world)
     return 0
   }
+  if cmd == "site" { return match site_command(world,args) { Ok(rc) => rc; Err(e) => { io_eprintln(world,e); 1 } } }
+  if cmd == "detail-audit" { return match detail_command(world,args) { Ok(_) => 0; Err(e) => { io_eprintln(world,e); 1 } } }
   if cmd == "prep" {
     return cmd_prep(world, args)
   }

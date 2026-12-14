@@ -37,11 +37,32 @@ rev = "075b10fa86721fb678843f6823f3f08596abb56f"
 subdir = "std/fs"
 
 [[package]]
+name = "http"
+git = "https://github.com/AFK-surf/pion.git"
+ref = "rev:075b10fa86721fb678843f6823f3f08596abb56f"
+rev = "075b10fa86721fb678843f6823f3f08596abb56f"
+subdir = "std/http"
+
+[[package]]
+name = "jpeg"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"
+rev = "c805894ae6841892e23969a03f6fa413df89697c"
+subdir = "packages/jpeg"
+
+[[package]]
 name = "json"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"
 rev = "c805894ae6841892e23969a03f6fa413df89697c"
 subdir = "packages/json"
+
+[[package]]
+name = "png"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"
+rev = "c805894ae6841892e23969a03f6fa413df89697c"
+subdir = "packages/png"
 
 [[package]]
 name = "proc"

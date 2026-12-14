@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { auditBundle, compareDetails } from "./detail_audit.mjs";
+import { gunzipSync } from "node:zlib";
+import { fileURLToPath } from "node:url";
 import { checkFaceGeometry, checkArmOwnership, checkIrisShift, checkSleeveTrim, checkSleeveGarmentDup, copiedTrim, copiedOverlap } from "./pose_qa.mjs";
-import { launchChromium } from "./chromium.mjs";
-import { spawnSync } from "node:child_process";
+import { launchChromium, startStaticServer } from "./chromium.mjs";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -778,6 +779,143 @@ function runFfmpeg(args) {
   }
 }
 
+async function captureDetailPlanes(engine, url) {
+  const { model, head } = engine;
+  if (model.pipeline !== "nb3") return null;
+  const [w, h] = model.size;
+  const original = await createImageBitmap(await (await fetch(url)).blob());
+  const ctx = new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(original, 0, 0, w, h);
+  original.close();
+  const source = ctx.getImageData(0, 0, w, h).data;
+  ctx.clearRect(0, 0, w, h);
+  const [cx, cy] = head.PIV;
+  const seen = new Map(), layers = [];
+  for (const layer of model.layers) {
+    if (layer.hidden || !layer.opacity || /^(閉じ目|笑い目|顎裏|上まぶた肌)/.test(layer.name)) continue;
+    const upright = /^(頭\/|後ろ髪)/.test(layer.path);
+    ctx.save();
+    if (upright) {
+      ctx.translate(cx, cy);
+      ctx.rotate(model.headRestRoll * Math.PI / 180);
+      ctx.translate(-cx, -cy);
+    }
+    ctx.globalAlpha = layer.opacity;
+    ctx.drawImage(layer.img, layer.x, layer.y);
+    ctx.restore();
+    const key = [upright, layer.x, layer.y, layer.w, layer.h].join(",");
+    seen.set(key, (seen.get(key) || 0) + 1);
+    layers.push({key, layer});
+  }
+  // The player draws mesh lips and the face stroke separately. Keep those
+  // differences in the report, but use the live pose sheets to judge them.
+  const mask = new OffscreenCanvas(w, h).getContext("2d");
+  mask.translate(cx, cy);
+  mask.rotate(model.headRestRoll * Math.PI / 180);
+  mask.translate(-cx, -cy);
+  const { mouth, face } = model.curves;
+  mask.lineJoin = mask.lineCap = "round";
+  if (model.p2lMouth?.meshes?.length && mouth?.Y?.length) {
+    mask.lineWidth = Math.max(4, 0.28 * (mouth.xb - mouth.xa));
+    mask.beginPath();
+    mouth.Y.forEach((y, i) => mask.lineTo(mouth.xa + i, y));
+    mask.stroke();
+  }
+  if (model.faceOutlineless && face?.R?.length) {
+    mask.lineWidth = Math.max(4, face.R.length * 0.035);
+    mask.beginPath();
+    for (let side of [-1, 1]) {
+      const radii = (side === -1 ? face.RL : face.RR) || face.R;
+      for (let j = 0; j < radii.length; j++) {
+        const i = side === -1 ? j : radii.length - 1 - j;
+        mask.lineTo(face.cx + side * radii[i], face.y0 + i);
+      }
+    }
+    mask.stroke();
+  }
+  const candidates = layers.filter(({key}) => seen.get(key) > 1);
+  const ref = new OffscreenCanvas(w, h);
+  ref.getContext("2d").putImageData(new ImageData(source, w, h), 0, 0);
+  return {
+    metadata: { width: w, height: h, candidates: candidates.map(({key,layer}) => ({key, name: layer.name})) },
+    async plane(i) {
+      let data;
+      if (i === 0) data = source;
+      else if (i < 3) data = (i === 1 ? ctx : mask).getImageData(0, 0, w, h).data;
+      else {
+        const {layer} = candidates[i-3];
+        const local = new OffscreenCanvas(layer.w, layer.h).getContext("2d");
+        local.drawImage(layer.img, 0, 0);
+        data = local.getImageData(0, 0, layer.w, layer.h).data;
+      }
+      const compressed = new Blob([data]).stream().pipeThrough(new CompressionStream("gzip"));
+      const blob = await new Response(compressed).blob();
+      return await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(",")[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+    },
+    preview(rows) {
+      const sheet = document.createElement("canvas");
+      sheet.width = 640;
+      sheet.height = rows.length * 260;
+      const pen = sheet.getContext("2d");
+      for (const [j, r] of rows.entries()) {
+        const rw = r.right - r.left + 1, rh = r.bottom - r.top + 1;
+        const scale = Math.min(4, 292 / (rw + 32), 200 / (rh + 32));
+        const cx = r.left + rw / 2, cy = r.top + rh / 2;
+        for (const [i, img] of [ref, ctx.canvas].entries()) {
+          const x = i * 320, y = j * 260;
+          pen.fillStyle = "#353541";
+          pen.fillRect(x, y, 320, 260);
+          pen.drawImage(img, cx - 160 / scale, cy - 110 / scale, 320 / scale, 220 / scale, x, y, 320, 220);
+          pen.strokeStyle = r.reason ? "#ff695d" : "#ffdc7a";
+          pen.strokeRect(x + 160 - rw * scale / 2 - 3, y + 110 - rh * scale / 2 - 3, rw * scale + 6, rh * scale + 6);
+          pen.fillStyle = "#fff";
+          pen.font = "15px sans-serif";
+          pen.fillText(i ? "Packed   " + r.size + " px" : "Source   " + r.left + ", " + r.top, x + 14, y + 246);
+        }
+      }
+      return rows.length ? sheet.toDataURL("image/png").split(",")[1] : "";
+    },
+  };
+}
+
+async function auditDetails(cdp, baseUrl, original, tmp) {
+  const origin = JSON.stringify(new URL(baseUrl).origin);
+  const capture = await cdp.send("Runtime.evaluate", {
+    expression: `location.origin === ${origin} && (${captureDetailPlanes})(window.__k2d, "data:application/octet-stream;base64,${original}")`,
+    awaitPromise: true,
+  });
+  if (capture.exceptionDetails) throw Error(capture.exceptionDetails.exception?.description || capture.exceptionDetails.text);
+  if (capture.result.value === false) throw Error("Stage origin changed during the detail audit");
+  const objectId = capture.result.objectId;
+  if (!objectId) return null;
+  const dir = fs.mkdtempSync(path.join(tmp, "detail-"));
+  async function call(functionDeclaration, value) {
+    const res = await cdp.send("Runtime.callFunctionOn", { objectId, functionDeclaration, arguments: [{ value }], awaitPromise: true, returnByValue: true });
+    if (res.exceptionDetails) throw Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
+    return res.result.value;
+  }
+  try {
+    const manifest = await call("function(){return this.metadata}", null);
+    fs.writeFileSync(path.join(dir, "capture.json"), JSON.stringify(manifest));
+    const names = ["source", "packed", "mask", ...manifest.candidates.map((_,i) => "layer-" + i)];
+    for (const [i, name] of names.entries()) {
+      const bytes = await call("function(i){return this.plane(i)}", i);
+      fs.writeFileSync(path.join(dir, name + ".rgba"), gunzipSync(Buffer.from(bytes, "base64")));
+    }
+    const bin = fileURLToPath(new URL(process.platform === "win32" ? "../live2d-forge.exe" : "../live2d-forge", import.meta.url));
+    const result = JSON.parse(execFileSync(bin, ["detail-audit", dir], { encoding: "utf8" }));
+    return { ...result, preview: await call("function(rows){return this.preview(rows)}", result.regions.slice(0,6)) };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    await cdp.send("Runtime.releaseObject", { objectId });
+  }
+}
+
 async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
   fs.mkdirSync(outDir, { recursive: true });
   let detailFailures = 0;
@@ -797,8 +935,7 @@ async function runReleaseSheet(baseUrl, chars, outDir, origPath) {
       const local = ["127.0.0.1", "localhost", "[::1]"].includes(new URL(baseUrl).hostname);
       if (local && origPath && fs.existsSync(origPath)) {
         const image = fs.readFileSync(origPath).toString("base64");
-        const report = await cdp.evalJs(`location.origin === ${JSON.stringify(new URL(baseUrl).origin)} && (${auditBundle})(window.__k2d, "data:application/octet-stream;base64,${image}", ${compareDetails})`);
-        if (report === false) throw Error("Stage origin changed during the detail audit");
+        const report = await auditDetails(cdp, baseUrl, image, tmp);
         if (report) {
           const { preview, ...details } = report;
           if (preview) fs.writeFileSync(target + ".png", Buffer.from(preview, "base64"));
@@ -1005,32 +1142,44 @@ async function main() {
   let url = "http://127.0.0.1:8798";
   let outDir = path.join(os.tmpdir(), "qa_overlay");
   let outJson = "";
-  let origPath = "";
+  let origPath = "", siteDir = "", port = 0;
   const chars = [];
   for (let i = 1; i < args.length; i++) {
     const a = args[i];
     if (a === "--url" && i + 1 < args.length) url = args[++i].replace(/\/$/, "");
     else if (a === "--out-dir" && i + 1 < args.length) outDir = args[++i];
     else if (a === "--out-json" && i + 1 < args.length) outJson = args[++i];
+    else if (a === "--site-dir" && i + 1 < args.length) siteDir = args[++i];
+    else if (a === "--port" && i + 1 < args.length) port = Number(args[++i]);
     else if (a === "--orig" && i + 1 < args.length) origPath = args[++i];
     else if (a === "--chars") {
       while (i + 1 < args.length && !args[i + 1].startsWith("--")) chars.push(args[++i]);
     } else chars.push(a);
   }
+  if (mode === "serve" && siteDir) {
+    const server = await startStaticServer(siteDir, port);
+    console.log(`[site-serve] http://127.0.0.1:${server.address().port}/ -> ${siteDir}`);
+    return;
+  }
   if (!mode || (mode !== "en-audit" && !chars.length)) {
     console.error("Usage: node scripts/capture_qa.mjs <physics|k2d-live|release-sheet|capture|en-audit> --url <url> [--chars <c1> ...] [--orig <png>]");
     process.exit(1);
   }
-  const rc = mode === "physics"
-    ? await runPhysics(url, chars, outJson)
-    : mode === "k2d-live"
-      ? await runK2dLive(url, chars, outJson)
-      : mode === "release-sheet"
-        ? await runReleaseSheet(url, chars, outDir, origPath)
-        : mode === "en-audit"
-          ? await runEnAudit(url, outDir)
-          : await runCapture(url, chars, outDir);
-  process.exit(rc);
+  const server = siteDir ? await startStaticServer(siteDir) : null;
+  if (server) url = `http://127.0.0.1:${server.address().port}` + (mode === "en-audit" ? "" : "/stage");
+  try {
+    process.exitCode = mode === "physics"
+      ? await runPhysics(url, chars, outJson)
+      : mode === "k2d-live"
+        ? await runK2dLive(url, chars, outJson)
+        : mode === "release-sheet"
+          ? await runReleaseSheet(url, chars, outDir, origPath)
+          : mode === "en-audit"
+            ? await runEnAudit(url, outDir)
+            : await runCapture(url, chars, outDir);
+  } finally {
+    server?.close();
+  }
 }
 
 main().catch((e) => {

@@ -1,0 +1,33 @@
+import "base64"
+import "codec"
+
+test "PNG preserves hidden colors, native 16-bit samples and packed transparency keys" {
+  for pair in [
+    ("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAYAAACksqPJAAAAGklEQVR4nGNYfVbI5M9/BgZGpn93LLUa/gEAPt8HeC2KwyUAAAAASUVORK5CYII=", "qxL8AAH+OYA="),
+    ("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABBAAAAAAUuc1XAAAAAnRSTlMABQb5ObcAAAAKSURBVHicY4gCAABcAFvYtFZaAAAAAElFTkSuQmCC", "VVVVAKqqqv8="),
+    ("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABAQMAAADO7O3JAAAABlBMVEVCXpASCUESLz/3AAAAAXRSTlMAQObYZgAAAApJREFUeJxjcAAAAEIAQSk39O8AAAAASUVORK5CYII=", "Ql6QABIJQf8="),
+  ] {
+    let (input,expect) = pair
+    let bytes = base64::decode(input).unwrap_or(Bytes::new(0))
+    let image = codec::decode_image(bytes).unwrap_or(codec::Image::new(0,0))
+    debug_assert(image.width == 2 && image.height == 1 && base64::encode(image.to_bytes()) == expect,"straight RGBA")
+    for encoded in [codec::encode_png(image),codec::encode_png_fast(image),codec::encode_png_rows(2,1,image.to_imm_bytes())] {
+      let decoded = codec::decode_png(encoded.unwrap_or(Bytes::new(0))).unwrap_or(codec::Image::new(0,0))
+      debug_assert(base64::encode(decoded.to_bytes()) == expect,"round trip")
+    }
+    bytes[32] = (bytes[32].to_int() ^ 1).to_byte()
+    debug_assert(codec::decode_image(bytes).is_err(),"corrupted header CRC")
+  }
+}
+
+test "JPEG unpacks grayscale and progressive RGB into opaque RGBA" {
+  for pair in [
+    ("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAABAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8ACd//2Q==", "RUVF/0VFRf8="),
+    ("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wgARCAABAAIDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAAB//EABUBAQEAAAAAAAAAAAAAAAAAAAgJ/9oADAMBAAIQAxAAAAEPM9WP/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAABAf/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPxB//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPxB//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxB//9k=", "3TQh/900If8="),
+  ] {
+    let (input,expected) = pair
+    let encoded = base64::decode(input).unwrap_or(Bytes::new(0))
+    let im = codec::decode_image(encoded).unwrap_or(codec::Image::new(0,0))
+    debug_assert(im.width == 2 && im.height == 1 && base64::encode(im.to_bytes()) == expected,"decoded channels")
+  }
+}

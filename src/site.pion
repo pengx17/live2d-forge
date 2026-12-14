@@ -1,0 +1,207 @@
+import "fetch"
+import "fs"
+import "host"
+import "http"
+import "json"
+import "proc"
+
+struct SiteOptions {
+  root : String
+  chars : Array[String]
+  values : Map[String,String]
+  check : Bool
+  dry_run : Bool
+}
+
+fn site_path(root : String, name : String) -> String {
+  if host::rooted(name) { name } else { root+"/"+name }
+}
+
+fn site_options(world : World, args : Array[String]) -> Result[SiteOptions,String] {
+  let values : Map[String,String] = Map::new(); let chars : Array[String] = []
+  let mut i = 3; let mut check = false; let mut dry = false
+  while i < args.length() {
+    let flag = args[i]
+    i = i+1
+    if flag == "--check" { check = true }
+    else if flag == "--dry-run" { dry = true }
+    else if flag == "--chars" { while i < args.length() && !args[i].starts_with("-") { chars.push(args[i]); i = i+1 } }
+    else if flag.starts_with("-") {
+      if !split_has(["--root","--dir","--project","--branch","--orig","--work-dir","--out-dir","--vlm","--char"],flag) || i >= args.length() {
+        return Err("invalid site option: "+flag)
+      }
+      if flag == "--char" { chars.push(args[i]) } else { values.set(flag,args[i]) }
+      i = i+1
+    } else if args[2] == "serve" { values.set("port",flag) }
+    else { chars.push(flag) }
+  }
+  let root = match fs::canonicalize(world,values.get("--root").unwrap_or(".")) { Ok(p) => p; Err(e) => return Err(e.to_string()) }
+  Ok(SiteOptions::{root:root,chars:chars,values:values,check:check,dry_run:dry})
+}
+
+fn site_rel(name : String) -> Result[String,String] {
+  let rel = if name.starts_with("./") { name.slice(2,name.length()) } else if name.starts_with("/") { name.slice(1,name.length()) } else { name }
+  if rel == "" || rel.contains("\\") || rel.contains(":") || rel.starts_with("/") || split_has(rel.split("/"),"..") { return Err("invalid stage path: "+name) }
+  Ok(rel)
+}
+
+fn stage_entries(world : World, root : String) -> Result[Array[json::Json],String] {
+  match ir_read(world,root+"/stage/manifest.json")?.as_array() { Some(v) => Ok(v); None => Err("stage/manifest.json is not an array") }
+}
+
+fn stage_files(world : World, root : String, prefix : String, files : Array[String]) -> Result[Unit,String] {
+  let entries = match fs::read_dir(world,root+"/"+prefix) { Ok(v) => v; Err(e) => return Err(e.to_string()) }
+  for entry in entries {
+    let name = prefix+entry.name
+    match entry.kind {
+      fs::FileKind::Dir => stage_files(world,root,name+"/",files)?
+      fs::FileKind::File => files.push(name)
+      _ => return Err("unexpected non-regular stage entry: "+name)
+    }
+  }
+  Ok(())
+}
+
+fn site_digest(world : World, path : String) -> Result[String,String] {
+  Ok(canvas_digest(fs_read_bytes(world,path)?))
+}
+
+fn site_atomic(world : World, path : String, bytes : Bytes) -> Result[Unit,String] {
+  match fs::write_atomic(world,path,bytes) { Ok(_) => Ok(()); Err(e) => Err(e.to_string()) }
+}
+
+fn site_sync(world : World, root : String, check : Bool) -> Result[Int,String] {
+  let stage = root+"/stage"; let dist = root+"/pages_dist/stage"; let man = stage+"/manifest.json"
+  let drifts : Array[String] = []
+  if fs_exists(world,man) {
+    let entries = stage_entries(world,root)?
+    let mut changed = false
+    for i in 0..entries.length() {
+      let e = entries[i]; let id = e.get_str("id").unwrap_or(""); let k = e.get_str("k2d").unwrap_or("")
+      if k == "" { continue }
+      let rel = site_rel(k)?
+      if !fs_exists(world,stage+"/"+rel) { drifts.push("missing asset referenced by manifest.json ("+id+":k2d): "+rel); continue }
+      let digest = site_digest(world,stage+"/"+rel)?.slice(0,10)
+      if e.get_str("k2dHash") == Some(digest) { continue }
+      if check { drifts.push("manifest.json:"+id+":k2dHash ("+e.get_str("k2dHash").unwrap_or("none")+" != "+digest+")") }
+      else {
+        entries[i] = match e.set_field("k2dHash",json::Json::str(digest)) { Ok(v) => v; Err(err) => return Err(err.message) }
+        changed = true
+        io_println(world,"[site-sync] Updated manifest.json k2dHash for "+id+": "+digest)
+      }
+    }
+    if changed {
+      let raw = match json::stringify_pretty(json::Json::arr(entries),2) { Ok(s) => s; Err(e) => return Err(e.message) }
+      site_atomic(world,man,(raw+"\n").to_bytes())?
+    }
+  }
+  let src : Array[String] = []; stage_files(world,stage,"",src)?
+  if !check { make_dirs(world,dist)? }
+  if !fs_exists(world,dist) { drifts.push("pages_dist/stage/ does not exist") }
+  else {
+    let dst : Array[String] = []; stage_files(world,dist,"",dst)?
+    let keep : Map[String,Bool] = Map::new()
+    let mut copied = 0; let mut removed = 0
+    for rel in src {
+      keep.set(rel,true)
+      let file = dist+"/"+rel
+      let exists = fs_exists(world,file)
+      let bytes = fs_read_bytes(world,stage+"/"+rel)?
+      if exists && canvas_digest(bytes) == site_digest(world,file)? { continue }
+      if check { drifts.push((if exists { "content drift: " } else { "missing in pages_dist/stage/: " })+rel) }
+      else {
+        make_dirs(world,host::parent(file))?
+        site_atomic(world,file,bytes)?
+        copied = copied+1
+      }
+    }
+    if !check {
+      for rel in dst {
+        if keep.contains(rel) || rel.starts_with("mediapipe/") || rel.starts_with("vts/") { continue }
+        if !fs_remove(world,dist+"/"+rel) { return Err("cannot prune "+rel) }
+        removed = removed+1
+      }
+      for rel in src {
+        if site_digest(world,stage+"/"+rel)? != site_digest(world,dist+"/"+rel)? { drifts.push("content drift: "+rel) }
+      }
+      io_println(world,"[site-sync] Synced "+copied.to_string()+" file(s), pruned "+removed.to_string()+" stale file(s) stage/ -> pages_dist/stage/")
+      for dir in ["mediapipe","vts"] { if !fs_exists(world,dist+"/"+dir) { io_println(world,"[site-sync] NOTE: pages_dist/stage/"+dir+"/ is absent; run ./live2d-forge fetch-stage-extras to self-host it.") } }
+    }
+  }
+  if drifts.length() > 0 {
+    io_eprintln(world,"[site-sync] FAIL ("+drifts.length().to_string()+" drift(s)):")
+    for i in 0..drifts.length().min(20) { io_eprintln(world,"  - "+drifts[i]) }
+    return Ok(1)
+  }
+  io_println(world,"[site-sync] PASS: stage/, manifest.json hashes, and pages_dist/stage/ are byte-identical.")
+  Ok(0)
+}
+
+fn site_status(world : World, opts : SiteOptions) -> Result[Int,String] {
+  let doc = ir_read(world,opts.root+"/characters.json")?
+  let pad = fn(s : String, n : Int) -> String {
+    let mut out = s
+    while out.length() < n { out = out+" " }
+    out
+  }
+  let mark = fn(ok : Bool) -> String { if ok { "OK" } else { "--" } }
+  for c in doc.get_array("characters").unwrap_or([]) {
+    let id = c.get_str("id").unwrap_or("")
+    if opts.chars.length() > 0 && !split_has(opts.chars,id) { continue }
+    let pipe = c.get_str("pipeline").unwrap_or("seethrough")
+    let exists = fn(key : String, suffix : String) -> Bool {
+      let path = c.get_str(key).unwrap_or("")
+      path != "" && fs_exists(world,opts.root+"/"+path+suffix)
+    }
+    io_println(world,pad(id,24)+" pipe="+pad(pipe,10)+" orig="+mark(exists("orig",""))+
+      " seethrough="+mark(pipe == "nb3" || exists("seethrough_dir","/face.png"))+" head2x="+mark(pipe == "nb3" || exists("seethrough_head_dir","/head_crop_meta.json"))+
+      " psd="+mark(fs_exists(world,opts.root+"/psd/"+id+".psd"))+" k2d="+mark(fs_exists(world,opts.root+"/stage/"+id+".k2d")))
+  }
+  Ok(0)
+}
+
+fn site_exec(world : World, args : Array[String]) -> Result[Int,String] {
+  match proc::exec_inherit(world,args,proc::spawn_options()) {
+    Ok(proc::ExitStatus::Exited(code)) => Ok(code)
+    Ok(_) => Ok(1)
+    Err(e) => Err(e.to_string())
+  }
+}
+
+fn site_deploy(world : World, opts : SiteOptions) -> Result[Int,String] {
+  let synced = site_sync(world,opts.root,false)?
+  if synced != 0 { return Ok(synced) }
+  let dist = opts.root+"/pages_dist"
+  if !fs_exists(world,dist+"/index.html") || !fs_exists(world,dist+"/stage/manifest.json") { return Err("[site-deploy] BLOCKED: incomplete pages_dist") }
+  let project = opts.values.get("--project").unwrap_or("live2d-forge"); let branch = opts.values.get("--branch").unwrap_or("main")
+  if opts.dry_run { io_println(world,"[site-deploy] dry-run OK: "+dist+" validated for "+project+" ("+branch+")"); return Ok(0) }
+  let mut argv = ["npx"]
+  if host::windows() {
+    let node = host::capture(world,["node","-p","process.execPath"])?.trim()
+    let npx = host::parent(node)+"/node_modules/npm/bin/npx-cli.js"
+    if fs_exists(world,npx) { argv = [node,npx] }
+  }
+  for v in ["-y","wrangler","pages","deploy",dist,"--project-name",project,"--branch",branch,"--commit-dirty=true"] { argv.push(v) }
+  let rc = site_exec(world,argv)?
+  if rc != 0 { return Ok(rc) }
+  let base = "https://"+(if branch == "main" { "" } else { branch+"." })+project+".pages.dev"
+  let urls = ["/stage/manifest.json"]
+  for e in stage_entries(world,opts.root)? {
+    for key in ["k2d","p2lrt"] { let v = e.get_str(key).unwrap_or(""); if v != "" { urls.push("/stage/"+site_rel(v)?) } }
+  }
+  for name in fs_list_dir(world,opts.root+"/stage/relight_maps") { if name.ends_with(".webp") { urls.push("/stage/relight_maps/"+name) } }
+  let mut failed = false
+  for url in urls {
+    let req = fetch::request("HEAD",base+url)
+    match fetch::send(world,req) {
+      Ok(resp) => {
+        let ct = fetch::header(resp,"Content-Type").unwrap_or("")
+        if resp.status != 200 || http::ascii_lower(ct).contains("text/html") { io_eprintln(world,url+" -> HTTP "+resp.status.to_string()+" ("+ct+")"); failed = true }
+      }
+      Err(e) => { io_eprintln(world,url+" -> "+e.to_string()); failed = true }
+    }
+  }
+  if failed { return Ok(1) }
+  io_println(world,"[deploy-smoke] PASS ("+urls.length().to_string()+" live assets on "+base+")")
+  Ok(0)
+}
