@@ -307,3 +307,28 @@ test "cuff contact allows neutral shadow but not tint, holes or missing hand pai
     debug_assert(bad.get(450, 505) == (mode != "neutral"), mode)
   }
 }
+
+test "cuff shadow requires local overlap even when the same sleeve covers the arm elsewhere" {
+  let order = ["forearm_hand_viewer_right", "sleeve_outer_viewer_right", "face_complete"]
+  let layers : Map[String, codec::Image] = Map::new()
+  let arm = codec::Image::new(128, 128)
+  qa_fill(arm, 24, 16, 104, 116, 204, 170, 145, 255)
+  let sleeve = codec::Image::new(128, 128)
+  qa_fill(sleeve, 16, 8, 112, 64, 40, 60, 90, 255)
+  layers.set(order[0], arm)
+  layers.set(order[1], sleeve)
+  layers.set(order[2], codec::Image::new(128, 128))
+  for item in [(8, 255), (0, 255), (-1, 7), (-1, 8), (-1, 255)] {
+    let (gap, alpha) = item
+    qa_fill(arm, 103, 80, 104, 116, 204, 170, 145, alpha)
+    qa_fill(sleeve, 104 + gap, 80, 124, 116, 20, 24, 28, 255)
+    let comp = arm.clone()
+    codec::alpha_over_in_place(comp, sleeve)
+    let orig = comp.clone()
+    qa_fill(orig, 24, 64, 104, 70, 148, 114, 89, 255)
+    qa_fill(orig, 96, 80, (104 + gap).min(104), 116, 148, 114, 89, 255)
+    let band = rest_shadow_band(layers, order, orig, comp)
+    debug_assert(band.get(64, 64) && !band.get(64, 63), "cuff contact")
+    debug_assert(!band.get(103, 90) && band.get(102, 90) == (gap < 0 && alpha > 7), "parallel edge or one-pixel overlap")
+  }
+}

@@ -1156,6 +1156,10 @@ pub fn rest_shadow_receiver(name : String) -> Bool {
   name == "arm_upper_viewer_left" || name == "arm_upper_viewer_right"
 }
 
+pub fn rest_shadow_seeds(above : cv::Mask, receiver : codec::Image) -> cv::Mask {
+  above.and_mask(cv::Mask::from_alpha_gt(receiver, 7))
+}
+
 // Match the exterior falloff of nb3_motion_band on visible receiving
 // surfaces only. A missing part, hole or chromatic change is still evidence.
 fn rest_shadow_band(
@@ -1171,8 +1175,9 @@ fn rest_shadow_band(
     let key = order[order.length()-1-j]
     if is_skip_non_rest(key) { continue }
     let im = match layers.get(key) { Some(v) => v; None => continue }
-    if rest_shadow_receiver(key) && above.count() > 0 {
-      let near = cv::edt_to_nonzero(above)
+    let seeds = if rest_shadow_receiver(key) { rest_shadow_seeds(above, im) } else { cv::Mask::new(0, 0) }
+    if seeds.count() > 0 {
+      let near = cv::edt_to_nonzero(seeds)
       for p in 0..w*h {
         let i = p*4
         if above.data[p] != b'\x00' || near.dist[p].to_double() >= radius ||

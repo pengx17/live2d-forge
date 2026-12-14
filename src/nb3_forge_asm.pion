@@ -890,7 +890,7 @@ fn nb3_motion_band(
   for j in (base + 1)..layers.length() {
     if layers[j].visible { mask.include_alpha_gt(layers[j].img, 7) }
   }
-  nb3_margin_weights(mask)
+  nb3_margin_weights(qa::rest_shadow_seeds(mask, item.img))
 }
 
 fn nb3_margin_weights(mask : cv::Mask) -> FixedArray[Float] {
