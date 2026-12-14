@@ -881,7 +881,7 @@ fn nb3_motion_band(
   layers : Array[Nb3LayerItem], base : Int,
 ) -> FixedArray[Float] {
   let item = layers[base]
-  if !item.visible || (item.name != "face_complete" && item.name != "topwear_base" && item.name != "neck_chest_skin") {
+  if !item.visible || !qa::rest_shadow_receiver(item.name) {
     return FixedArray::make(0, 0.0f)
   }
   let w = item.img.width

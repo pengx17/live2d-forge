@@ -278,3 +278,32 @@ test "long copied shafts require matching paint and opposite continuations beyon
   qa_fill(fore,20,24,30,84,200,215,240,255)
   debug_assert(repeated_forearm(upper,fore) == 0,"different paint")
 }
+
+test "cuff contact allows neutral shadow but not tint, holes or missing hand paint" {
+  let order = ["outerwear_back", "forearm_hand_viewer_right", "sleeve_outer_viewer_right", "face_complete"]
+  let sleeve = codec::Image::new(1024, 1024)
+  qa_fill(sleeve, 350, 280, 610, 500, 40, 60, 90, 255)
+  let skin = codec::Image::new(1024, 1024)
+  qa_fill(skin, 360, 300, 600, 700, 210, 180, 150, 255)
+  let orig = skin.clone()
+  codec::alpha_over_in_place(orig, sleeve)
+  qa_fill(orig, 360, 500, 600, 510, 150, 120, 90, 255)
+  for mode in ["tint", "hole", "missing", "neutral"] {
+    let arm = skin.clone()
+    let back = codec::Image::new(1024, 1024)
+    if mode == "tint" { qa_fill(arm, 420, 500, 480, 510, 210, 120, 90, 255) }
+    if mode == "hole" { qa_fill(arm, 420, 500, 480, 510, 0, 0, 0, 0) }
+    if mode == "missing" {
+      qa_fill(arm, 360, 500, 600, 700, 0, 0, 0, 0)
+      qa_fill(back, 360, 500, 600, 700, 220, 190, 160, 255)
+    }
+    let layers : Map[String, codec::Image] = Map::new()
+    layers.set(order[0], back)
+    layers.set(order[1], arm)
+    layers.set(order[2], sleeve)
+    layers.set(order[3], codec::Image::new(1024, 1024))
+    let (report, _, bad) = eval_orig_rest_fidelity(qa_test_ctx(), mode, orig, layers, order)
+    debug_assert(report.get_bool("ok") == Some(mode == "neutral"), mode)
+    debug_assert(bad.get(450, 505) == (mode != "neutral"), mode)
+  }
+}
