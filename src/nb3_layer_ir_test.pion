@@ -9,6 +9,42 @@ test "post split review covers head pieces and expression guides" {
   }
 }
 
+test "leg frames follow explicit identity then hip order even with crossed feet" {
+  let check = fn(a : String,b : String,ax : Int,bx : Int,expected : String) -> Unit {
+    let items : Map[String,Nb3LayerItem] = Map::new()
+    let rows : Array[json::Json] = []
+    for pair in [(a,ax),(b,bx)] {
+      let (id,root) = pair
+      let img = codec::Image::new(80,100)
+      for y in 0..100 {
+        let x = if y < 15 { root } else { 80-root }
+        img.set_rgba(x,y,90,80,70,255)
+      }
+      let item = Nb3LayerItem::{ name: id, img: img, visible: true, allow_anchor: false }
+      items.set(id,item)
+      rows.push(ir_final_layer(json::Json::null(),item,"pair","leg_pair",[],Map::new()))
+    }
+    ir_bind_leg_pair(rows,items)
+    let frame = fn(i : Int) -> String {
+      rows[i].get("attach").unwrap_or(json::Json::null()).get_str("frame").unwrap_or("")
+    }
+    debug_assert(frame(0) == expected && frame(1) == (if expected == "leg_l" { "leg_r" } else { "leg_l" }),"leg identity")
+  }
+  check("leg_near","leg_far",48,67,"leg_l")
+  check("leg_far","leg_near",67,48,"leg_r")
+  check("leg_far","leg_near",12,18,"leg_l")
+  check("leg_viewer_right","leg_near",12,18,"leg_r")
+  check("leg_far","leg_l",12,18,"leg_r")
+  check("leg_left","leg_right",67,48,"leg_l")
+}
+
+test "a crossing belongs to the figure independent of the crossed object" {
+  let layer = ir_layer("crossing","",ir_role("crossing","accessories"),(5,9,20,25),json::Json::null(),["topwear_base"],false)
+  let attach = layer.get("attach").unwrap_or(json::Json::null())
+  debug_assert(layer.get_str("role") == Some("crossing") && layer.get_str("domain") == Some("fabric"),"crossing material")
+  debug_assert(attach.get_str("frame") == Some("body") && attach.get_str("parent") == Some("topwear_base"),"crossing owner")
+}
+
 test "IR domains own their material and arm frames remain independent of the opening" {
   let wax = json::Json::obj([("domain",json::Json::str("fabric")),("material",json::Json::str("wax")),
     ("mat",ir_numbers([0.8,0.0,0.5,0.0])),("weight",json::Json::float(5.0))])
