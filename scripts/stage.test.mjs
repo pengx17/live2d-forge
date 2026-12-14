@@ -1349,6 +1349,28 @@ test('rear projection agrees across crops and stays oriented through both yaw ex
   assert.deepEqual(projectHair(add('a'), 360, 170), projectHair(add('b', { shared: true }), 360, 170));
 });
 
+test('rear hair still covers both neck edges during a turn without pinning the free ends', () => {
+  for (const side of [-1, 1]) for (const yaw of [10, 15, 20]) {
+    const { h, add } = rearRig(-side * yaw, true);
+    const sheet = add('rear'), still = add('still');
+    const bend = -side * 0.3;
+    Object.assign(sheet.clump, { phi: bend, q1: bend, q2: bend, q3: bend });
+    const x = h.HX + side * 0.6 * h.R0, rest = [], pos = [], neck = [];
+    for (let y = 250; y <= 282; y += 2) rest.push(x, y);
+    sheet.deformMesh({ rest, pos, n: rest.length / 2 });
+    for (let i = 0; i < rest.length; i += 2) {
+      const y = rest[i + 1];
+      h.bodyT(x, y, neck);
+      assert.ok(side * (pos[i] - neck[0]) >= 0);
+      const [u, v] = projectHair(sheet, x, y);
+      assert.ok(Math.hypot(u - pos[i], v - pos[i + 1]) < 1e-4);
+    }
+    for (const [u, v] of [[h.HX + side * 180, 266], [x, 490]]) {
+      assert.ok(Math.abs(projectHair(sheet, u, v)[0] - projectHair(still, u, v)[0]) > 8);
+    }
+  }
+});
+
 test('full strand width controls normalized influence identically on the mesh and point paths', () => {
   function tip(width) {
     const { add } = rearRig(0);
