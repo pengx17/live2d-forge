@@ -1,7 +1,7 @@
-import { K2DStagePlayer } from "../k2d/k2d_stage_player.js?v=10.3.15";
+import { K2DStagePlayer } from "../k2d/k2d_stage_player.js?v=10.3.16";
 import { CHAR_PERSONAS } from "./char_personas.js?v=10.0.50";
 import { mountDebugOverlay } from "./debug_overlay.js?v=10.0.40";
-import { mountRelightStudio } from "./relight_studio.js?v=10.3.14";
+import { mountRelightStudio } from "./relight_studio.js?v=10.3.16";
 import { createGyroGaze, gyroSupported, gyroNeedsPermission } from "./gyro_gaze.js?v=10.1.0";
 
 import { stageLang, stT, charLabel, EMOTION_LABELS, updateCharCredit, translateStage } from "./stage_i18n.js?v=1";

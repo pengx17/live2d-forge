@@ -1,4 +1,4 @@
-import { clothFlex } from './cloth.js';
+import { clothFlex } from './cloth.js?v=10.3.16';
 import { createPaintCache } from './acrylic.js?v=1';
 import { MEDIUM } from './wgsl_surface.js?v=10.3.13';
 import { SHADER_WGSL, MIP_WGSL } from './wgsl_sprite.js?v=10.3.13';
