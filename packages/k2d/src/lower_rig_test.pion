@@ -53,3 +53,22 @@ test "lower IR round trips canonical evidence and binds source, canvas, regions,
     }
   }
 }
+
+test "packed lower stack rejects hidden, missing, derived and reordered instances" {
+  let band = LowerBand::{ mask: "lining", stack: ["skirt_rear", "skirt_front"] }
+  let profile = LowerProfile::{ framing: "covered", left: "occluded", right: "occluded", bands: [band] }
+  let binding = LowerBinding::{ profile: profile, rig: LowerRig::{ version: 1, legs: [] }, regions: Map::new() }
+  let roles : Map[String, String] = Map::new()
+  let visible : Map[String, Bool] = Map::new()
+  let order = ["skirt_rear", "skirt_front"]
+  for id in order { roles.set(id, "lower_garment"); visible.set(id, true) }
+  let layer = fn(id : String) -> json::Json { json::Json::obj([("name", json::Json::str(id))]) }
+  let a = layer(order[0])
+  let b = layer(order[1])
+  match check_lower_emission(binding, order, roles, visible, [a, b]) { Err(e) => panic(e); Ok(_) => () }
+  for bad in [[b], [b, a], [a, a], [a, b, layer("leg_support")], [layer("source_underlay"), a, b]] {
+    match check_lower_emission(binding, order, roles, visible, bad) { Ok(_) => panic("invalid output"); Err(_) => () }
+  }
+  visible.set(order[0], false)
+  match check_lower_emission(binding, order, roles, visible, [a, b]) { Ok(_) => panic("hidden lining"); Err(_) => () }
+}

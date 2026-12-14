@@ -102,3 +102,86 @@ test "lower admission sorts once then checks the registered lining behind a clos
   images.set("lining", codec::Image::new(8, 8))
   match nb3_admit_lower(binding, ids, images) { Ok(_) => panic("missing backing accepted"); Err(_) => () }
 }
+
+test "registered lower planning separates covered, wrapped and exposed silhouettes without crops" {
+  for style in ["long", "pleats", "slit", "tights", "crossed"] {
+    let mask = cv::Mask::new(128, 128)
+    let wrap = style == "long" || style == "pleats" || style == "slit"
+    for y in 16..112 {
+      if style == "long" || (wrap && y < 65) {
+        for x in 26..102 { mask.set(x, y, true) }
+      } else {
+        let shift = if style == "crossed" { (y - 16) / 2 } else { 0 }
+        for x in 34..46 { mask.set(x + shift, y, true); mask.set(127 - x - shift, y, true) }
+      }
+    }
+    let layout = match lower_layout(mask, "source") { Ok(v) => v; Err(e) => panic(e) }
+    if layout.wrap != wrap || layout.feet.length() != (if style == "long" { 0 } else { 2 }) { panic(style) }
+    let tasks = lower_tasks(layout)
+    let plan = json::Json::obj([("lower_plan", lower_record(layout)), ("tasks", json::Json::arr(tasks))])
+    match validate_lower_plan(plan, layout) { Ok(_) => (); Err(e) => panic(e) }
+    for task in tasks {
+      if task.get_str("size") != Some("2K") || !task.get("crop").unwrap_or(json::Json::bool(true)).is_null() {
+        panic("rescaled lower split")
+      }
+    }
+    let changed = plan.set_field("tasks", json::Json::arr([tasks[0], tasks[0]])).unwrap_or(plan)
+    match validate_lower_plan(changed, layout) { Ok(_) => panic("duplicate task"); Err(_) => () }
+    mask.set(40, 127, true)
+    match lower_layout(mask, "source") { Ok(_) => panic("cut support"); Err(_) => () }
+  }
+}
+
+test "an open slit preserves depth without inventing front coverage" {
+  let bands = [k2d::LowerBand::{ mask: "lining", stack: ["skirt_rear", "skirt_front"] }]
+  let p = k2d::LowerProfile::{ framing: "full", left: "visible", right: "visible", bands: bands }
+  let ids = ["skirt_front", "leg_near", "leg_far", "skirt_rear"]
+  let sorted = match lower_order(p, ids) { Ok(v) => v; Err(e) => panic(e) }
+  if sorted.join("/") != "skirt_rear/leg_far/leg_near/skirt_front" { panic("reversed depth") }
+  bands.push(k2d::LowerBand::{ mask: "contradiction", stack: ["skirt_front", "leg_far"] })
+  match lower_order(p, ids) { Ok(_) => panic("accepted contradictory stack"); Err(_) => () }
+}
+
+test "crossing chains keep their hip owner and sole even when foot order reverses" {
+  let images : Map[String, codec::Image] = Map::new()
+  let union = cv::Mask::new(2048, 2048)
+  for id in ["leg_far", "leg_near"] {
+    let im = codec::Image::new(2048, 2048)
+    for y in 900..1800 {
+      let dx = (y - 1350) / 3
+      let cx = 980 + (if id == "leg_far" { dx } else { -dx })
+      for x in (cx - 40)..(cx + 40) {
+        im.set_rgba(x, y, 60, 80, 100, 255)
+        union.set(x, y, true)
+      }
+    }
+    images.set(id, im)
+  }
+  let intent = match lower_layout(union, "source") { Ok(v) => v; Err(e) => panic(e) }
+  let binding = match lower_bind(intent, images) { Ok(v) => v; Err(e) => panic(e) }
+  if binding.rig.legs.length() != 2 { panic("lost leg") }
+  for leg in binding.rig.legs {
+    if (leg.frame == "leg_l") != (leg.layer == "leg_far") || leg.shoe != leg.layer ||
+    (leg.frame == "leg_l") != (leg.heel.0 > leg.hip.0) { panic("wrong support") }
+  }
+  images.set("leg_near", images.get("leg_far").unwrap_or(codec::Image::new(1, 1)))
+  match lower_bind(intent, images) { Ok(_) => panic("copied limb"); Err(_) => () }
+}
+
+test "registered split jobs keep all three guides at native canvas resolution" (world : World) {
+  let dir = match host::new_temp_dir(world, "guides_") { Ok(v) => v; Err(e) => panic(e) }
+  let intent = LowerIntent::{ frame: "source", wrap: true, feet: [(800, 1700), (1200, 1700)], floor: 1900, lining: (990, 1100) }
+  let im = codec::Image::new(2048, 2048)
+  im.set_rgba(895, 1692, 100, 130, 180, 255)
+  match lower_guides(world, dir, [im, im, im]) { Ok(_) => (); Err(e) => panic(e) }
+  for task in lower_tasks(intent) {
+    let job = nb3_build_split_job(world, task, dir, dir, im, im, im, false)
+    if job.image_size != "2K" || job.img_paths.length() != 3 || job.single_output { panic("bad request") }
+    for pair in job.img_paths {
+      let (_, path) = pair
+      let guide = match codec::read_image(world, path) { Ok(v) => v; Err(e) => panic(e) }
+      if guide.width != 2048 || guide.height != 2048 || guide.get_g(895, 1692) != 130 { panic("resampled guide") }
+    }
+  }
+  let _ = host::remove_tree(world, dir)
+}

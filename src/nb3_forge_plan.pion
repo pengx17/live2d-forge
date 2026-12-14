@@ -848,7 +848,9 @@ fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tas
     } else {
       jobs.push(Nb3ApiJob::{
         img_paths: [("", orig_api_p)],
-        prompt: nb3_stage0_prompt(t),
+        prompt: nb3_stage0_prompt(t) + if t == "part_seg" && fs_exists(world,orig_path+".frame.json") {
+          "\nUse Deep Purple #7722FF for the full lower silhouette including all visible leg skin, socks and shoes through the soles. Keep real background openings black."
+        } else { "" },
         image_size: "2K",
         out_dir: s0,
         tag: t,
@@ -1796,6 +1798,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     Err(e) => return Err(e)
   }
   let orig_fg = cv::Mask::from_alpha_gt(orig_2k, 20)
+  let lower = lower_intent(world, orig_path, orig_2k, masks)?
   let npix_plan = NB3_W * NB3_H
   let depth_u8_plan = FixedArray::make(npix_plan, b'\x80')
   if fs_exists(world, s0 + "/depth.png") {
@@ -1891,7 +1894,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     tf_specs.push(("neck_chest_skin", true))
     tf_sems.push(json::Json::str("neck_chest"))
   }
-  if cnt_of("lower_garment") >= 1500 {
+  if lower.is_none() && cnt_of("lower_garment") >= 1500 {
     let waist = if cnt_of("waist_belt") >= 1200 {
       "Paint continuous plain garment fabric behind the independent belt. Exclude the belt, buckle and fasteners."
     } else { "Include the complete sewn waistband, matching its fabric, stitching and attached closures." }
@@ -1927,6 +1930,16 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     ]))
   }
 
+  match lower {
+    Some(intent) => {
+      if tf_parts.length() == 0 { return Err("missing independent torso foundation for full-body plan") }
+      for t in lower_tasks(intent) {
+        task_ids.push(t.get_str("id").unwrap_or(""))
+        tasks.push(t)
+      }
+    }
+    None => ()
+  }
   let has_top = cnt_of("topwear") >= 1500
   let has_slv = cnt_of("sleeves_outer") >= 1500
   if has_top && occl.triggered_2hop {
@@ -2187,7 +2200,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     tki = tki + 1
   }
   for i in 0..tasks.length() { tasks[i] = ir_prompt(tasks[i],ir) }
-  let plan = json::Json::obj([
+  let mut plan = json::Json::obj([
     ("stage0_ir_sha256",file_digest(world,out_root + "/stage0/layer_ir.json")),
     ("orig", json::Json::str(orig_path)),
     ("waist_joined",json::Json::bool(joined)),
@@ -2203,6 +2216,13 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     ])),
     ("tasks", json::Json::arr(tasks)),
   ])
+  match lower {
+    Some(intent) => {
+      plan = match plan.set_field("lower_plan", lower_record(intent)) { Ok(v) => v; Err(e) => return Err(e.message) }
+      validate_lower_plan(plan, intent)?
+    }
+    None => ()
+  }
   let _ = fs_mkdir_p(world, out_root)
   let txt = match json::stringify_pretty(plan, 2) {
     Ok(s) => s
@@ -2300,7 +2320,9 @@ fn nb3_build_split_job(
         k = k + 1
       }
     }
-    None => {
+    None => if t.get_bool("requires_lower").unwrap_or(false) {
+      for input in lower_inputs(inp_dir) { imgs.push(input) }
+    } else {
       let p_orig = inp_dir + "/full_orig_1k.webp"
       if !fs_exists(world, p_orig) { let _ = nb3_write_api_input_img(world, p_orig, cv::resize_lanczos(orig, 1024, 1024)) }
       imgs.push(("Image 1 (ORIGINAL 2D artwork, full canvas):", p_orig))
@@ -2465,6 +2487,10 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
     for p in 0..belt.data.length() {
       if belt.data[p].to_int() != 0 { seg.set_rgba(p%seg.width,p/seg.width,119,34,255,255) }
     }
+  }
+  let masks = if fs_exists(world, orig_path + ".frame.json") { nb3_parse_semantic_masks(seg) } else { Map::new() }
+  if registered_lower(world, orig_path, orig, masks, plan)?.is_some() {
+    lower_guides(world, inp_dir, [orig, clay, seg])?
   }
   let wave1 : Array[json::Json] = []
   let wave2 : Array[json::Json] = []

@@ -1,5 +1,6 @@
 import "host"
 import "json"
+import "k2d"
 
 fn file_digest(world : World, file : String) -> json::Json {
   match fs_read_bytes(world, file) {
@@ -62,7 +63,7 @@ fn check_admitted(world : World, root : String, admitted : AdmittedSplit) -> Res
 fn publish_ir(
   world : World, root : String, path : String, admitted : AdmittedSplit,
   layers : Array[json::Json], resolved : json::Json, reference : String, overrides : Array[json::Json],
-  psd : Bytes, passed : Bool,
+  psd : Bytes, passed : Bool, lower : Option[k2d::LowerBinding],
 ) -> Result[Unit,String] {
   match check_admitted(world,root,admitted) { Err(e) => return Err(e); Ok(_) => () }
   let hash = json::Json::str(canvas_digest(psd))
@@ -77,7 +78,11 @@ fn publish_ir(
     }
     if !bound { return Err("UNRESOLVED: reviewed override changed or missing") }
   }
-  let ir = ir_doc(host::stem(path),layers,resolved,receipts)
+  let base = ir_doc(host::stem(path),layers,resolved,receipts)
+  let ir = match lower {
+    Some(b) => k2d::bind_lower_ir(base, Some(b.profile), Some(b.rig), b.regions)?
+    None => base
+  }
   let sidecar = host::strip_ext(path)+".layer_ir.json"
   for dest in [sidecar,host::parent(path)+"/layer_ir.json"] {
     match ir_save(world,dest,ir) { Err(e) => return Err(e); Ok(_) => () }
@@ -89,5 +94,9 @@ fn publish_ir(
     ("inputs",json::Json::arr(admitted.sources)), ("overrides",json::Json::arr(overrides)),
     ("finish",json::Json::arr(admitted.post.finish)), ("receipts",receipts), ("layer_ir_sha256",file_digest(world,sidecar)),
   ])
-  ir_save(world,path+".admission.json",receipt)
+  let final_receipt = match ir.get("lower_sha256") {
+    Some(hash) => match receipt.set_field("lower_sha256", hash) { Ok(v) => v; Err(e) => return Err(e.message) }
+    None => receipt
+  }
+  ir_save(world,path+".admission.json",final_receipt)
 }

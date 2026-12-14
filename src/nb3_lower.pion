@@ -46,6 +46,13 @@ fn lower_order(profile : k2d::LowerProfile, ids : Array[String]) -> Result[Array
     if id == "" || deps.contains(id) { return Err("duplicate lower layer") }
     deps.set(id, [])
   }
+  // Depth precedence is independent of coverage. A slit need not overlap a front panel.
+  let mut prior = ""
+  for id in ["skirt_rear", "leg_far", "leg_near", "skirt_front"] {
+    if !deps.contains(id) { continue }
+    if prior != "" { deps.set(id, [prior]) }
+    prior = id
+  }
   for band in profile.bands {
     let mut previous = ""
     for id in band.stack {
