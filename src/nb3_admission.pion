@@ -96,6 +96,50 @@ fn split_detail_guide(orig : codec::Image, base : codec::Image, detail : codec::
   Some(out)
 }
 
+fn split_upper_arm(
+  name : String, upper : codec::Image, fore : Option[codec::Image], orig : codec::Image, cloth : cv::Mask,
+) -> Option[json::Json] {
+  let ink = cv::Mask::from_alpha_gt(upper, 190)
+  let area = ink.count()
+  if area < 64 { return None }
+  // A folded arm can overlap itself. Require matching paint as well as near containment.
+  match fore {
+    Some(lower) => {
+      let distal = cv::Mask::from_alpha_gt(lower, 190)
+      let overlap = ink.and_mask(distal)
+      if overlap.count() * 10 >= area * 9 && distal.count() <= area * 2 {
+        let mut same = 0
+        for p in 0..(orig.width * orig.height) {
+          if overlap.data[p].to_int() > 0 && split_rgb_error(upper, lower, 4*p) < 80 { same = same + 1 }
+        }
+        if same * 10 >= area * 7 {
+          return Some(split_issue(name, "duplicate_limb", split_bounds(upper),
+            same.to_string() + "/" + area.to_string() + " upper arm pixels repeat the same forearm"))
+        }
+      }
+    }
+    None => ()
+  }
+  // A hidden shoulder can extend behind the bodice without copying its visible texture.
+  let copied = ink.and_mask(cloth)
+  for p in 0..(orig.width * orig.height) {
+    if copied.data[p].to_int() == 0 { continue }
+    if orig.data[4*p+3].to_int() <= 190 || split_rgb_error(upper, orig, 4*p) >= 80 {
+      copied.data[p] = b'\x00'
+    }
+  }
+  let n = copied.count()
+  if n * 5 < area || n * 2 <= cloth.count() { return None }
+  let patch = cv::largest_component_mask(copied)
+  if patch.count() < 64 || patch.count() * 10 < area { return None }
+  match patch.bbox() {
+    Some((x, y, r, b)) => Some(split_issue(name, "baked_cross_layer",
+      json::stringify(nb3_json_box([x, y, r, b])).unwrap_or(""),
+      n.to_string() + "/" + area.to_string() + " upper arm pixels reproduce visible torso clothing"))
+    None => None
+  }
+}
+
 fn split_rules(
   layers : Map[String, codec::Image], names : Array[String], orig : codec::Image,
 ) -> Array[json::Json] {
@@ -190,6 +234,7 @@ fn split_review(
   let issues : Array[json::Json] = []
   let dirs = split_override_dirs(root, stem)
   let mut native_detail = false
+  let mut topwear : Option[cv::Mask] = None
   let mut x0 = orig.width
   let mut y0 = orig.height
   let mut x1 = 0
@@ -300,6 +345,7 @@ fn split_review(
           Err(_) => return Err("UNRESOLVED: missing hair coverage reference")
         }
         let masks = nb3_parse_semantic_masks(seg)
+        if !boxed { topwear = masks.get("topwear") }
         let empty = cv::Mask::new(im.width, im.height)
         match nb3_hair_check(masks.get("face").unwrap_or(empty), masks.get("back_hair").unwrap_or(empty), cv::Mask::from_alpha_gt(im, 128)) {
           Err(e) => issues.push(split_issue(name, "missing_backing", split_bounds(im), e))
@@ -315,6 +361,24 @@ fn split_review(
       issues.push(split_issue(id, "missing_backing", "canvas", "no usable forearm"))
     } else if names.length() == before {
       issues.push(split_issue(id, "missing_backing", "canvas", "no usable coverage for this task"))
+    }
+  }
+  if layers.contains("arm_upper_viewer_left") || layers.contains("arm_upper_viewer_right") {
+    if topwear.is_none() {
+      let seg = match codec::read_image(world, root + "/stage0/part_seg.png") {
+        Ok(v) => nb3_resize_nearest_rgba(v, orig.width, orig.height)
+        Err(_) => return Err("UNRESOLVED: missing arm coverage reference")
+      }
+      topwear = nb3_parse_semantic_masks(seg).get("topwear")
+    }
+    let cloth = match topwear { Some(mask) => mask; None => return Err("UNRESOLVED: missing topwear mask") }
+    for side in ["left", "right"] {
+      let name = "arm_upper_viewer_" + side
+      let upper = match layers.get(name) { Some(im) => im; None => continue }
+      match split_upper_arm(name, upper, layers.get("forearm_hand_viewer_" + side), orig, cloth) {
+        Some(issue) => issues.push(issue)
+        None => ()
+      }
     }
   }
   let mut guide = ""
@@ -454,8 +518,10 @@ fn instance_job(
       conflict = true
     }
   }
+  let upper = base.tag == "arms_hands" && part.starts_with("arm_upper_viewer_")
+  let fore = base.tag == "arms_hands" && part.starts_with("forearm_hand_viewer_")
   let mut rejected = ""
-  let mut description = if conflict { "" } else { part }
+  let mut description = if conflict || upper || fore { "" } else { part }
   for i in 0..specs.length() {
     let pair = specs[i].as_array().unwrap_or([])
     let raw = pair[0].as_str().unwrap_or("")
@@ -470,10 +536,10 @@ fn instance_job(
       }
     }
     if i == index {
-      if conflict {
+      if conflict || upper || fore {
         if fs_exists(world, file) { rejected = file }
         let guide = report.get_str("detail_evidence").unwrap_or("")
-        if guide != "" { inputs.push(("Independent trim evidence only, registered to Image 1:", host::parent(dir) + "/" + guide)) }
+        if conflict && guide != "" { inputs.push(("Independent trim evidence only, registered to Image 1:", host::parent(dir) + "/" + guide)) }
         continue
       }
       let start = base.prompt.index_of(raw + ":")
@@ -496,8 +562,14 @@ fn instance_job(
   let constraint = if conflict {
     "Compare Image 1 with topwear_base. Isolate only independent trim visible in Image 1 and absent from that backing. " +
     "Keep the matching fabric, shading and all other regions transparent. Do not redraw the garment or fill between ornaments."
+  } else if upper {
+    "Use the named viewer-side shoulder to elbow only. End at a rounded elbow cap adjoining the same-side forearm reference. " +
+    "Exclude the forearm, hand, bodice, collar and outer sleeve. Keep torso clothing transparent even when the arm crosses the chest."
+  } else if fore {
+    "Start at the elbow of the named shoulder chain. Follow the forearm through the wrist to the fingertips. " +
+    "Exclude the upper arm and torso. Overlap the adjacent segment only at the elbow cap."
   } else if base.tag == "arms_hands" {
-    "Trace the requested shoulder to its elbow and wrist. Never duplicate a neighboring segment."
+    "Isolate the named hand part and exclude every separate segment."
   } else if part == "topwear_front_detail" {
     "Keep the overlay transparent wherever the backing already matches the artwork."
   } else {

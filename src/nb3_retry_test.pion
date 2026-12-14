@@ -27,8 +27,9 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
     arms.push(retry_png(im))
   }
   let id = if limb { "arms_hands" } else { "topwear_sleeves" }
-  let target = if limb { "arm_upper_viewer_left" } else { "topwear_front_detail" }
-  let index = if limb { 0 } else { 1 }
+  let target = if mode == "fore" { "forearm_hand_viewer_left" }
+  else if limb { "arm_upper_viewer_left" } else { "topwear_front_detail" }
+  let index = if limb && mode != "fore" { 0 } else { 1 }
   let specs = if limb {
     nb3_json_specs([("arm_upper_viewer_left", true), ("forearm_hand_viewer_left", true),
       ("arm_upper_viewer_right", true), ("forearm_hand_viewer_right", true)])
@@ -38,6 +39,23 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
     json::Json::obj([("id", json::Json::str("head_base")), ("layer_specs", nb3_json_specs([("face_skin_complete", true)]))]),
   ]
   let clean = retry_png(orig)
+  let wrong = codec::Image::new(96, 64)
+  if limb {
+    let seg = codec::Image::new(96, 64)
+    if mode == "cloth" {
+      for y in 8..32 {
+        for x in 12..30 {
+          orig.set_rgba(x, y, 225, 220, 205, 255)
+          wrong.set_rgba(x, y, 222, 213, 201, 255)
+          seg.set_rgba(x, y, 221, 0, 238, 255)
+        }
+      }
+    } else if mode == "fore" {
+      for y in 40..60 { for x in 32..46 { wrong.set_rgba(x, y, 30, 50, 80, 255) } }
+    }
+    let _ = fs_mkdir_p(world, root + "/stage0")
+    let _ = fs_write_bytes(world, root + "/stage0/part_seg.png", retry_png(seg))
+  }
   if mode == "trim" {
     for y in 8..20 {
       for x in 10..22 {
@@ -46,8 +64,11 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
       }
     }
   }
-  let outputs = if limb { [arms[2], arms[1], arms[2], arms[3]] } else { [clean, retry_png(overlay)] }
-  let fixed = if limb { arms[0] } else { clean }
+  let outputs = if mode == "fore" { [arms[0], retry_png(wrong), arms[2], arms[3]] }
+  else if mode == "cloth" { [retry_png(wrong), arms[1], arms[2], arms[3]] }
+  else if mode == "same" { [arms[1], arms[1], arms[2], arms[3]] }
+  else if limb { [arms[2], arms[1], arms[2], arms[3]] } else { [clean, retry_png(overlay)] }
+  let fixed = if limb { arms[index] } else { clean }
   let calls : Array[String] = []
   let build = fn(t : json::Json) -> Nb3ApiJob {
     Nb3ApiJob::{ img_paths: [], prompt: "(1) " + target + ": isolate this part", image_size: "2K",
@@ -58,9 +79,21 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
       calls.push(job.tag)
       let data = if job.single_output {
         debug_assert(jobs.length() == 1 && job.prompt.contains(target), "retry scope")
-        debug_assert(job.prompt.contains(if limb { "duplicate_limb" } else { "baked_cross_layer" }), "missing evidence")
+        let category = if mode == "fore" { "missing_backing" }
+        else if limb && mode != "cloth" { "duplicate_limb" } else { "baked_cross_layer" }
+        debug_assert(job.prompt.contains(category), "missing evidence")
         if limb {
-          debug_assert(job.img_paths.length() == outputs.length(), "limb references")
+          debug_assert(job.img_paths.length() == outputs.length() - 1, "limb references")
+          for image in job.img_paths {
+            let (label, _) = image
+            debug_assert(!label.contains(target) && !label.contains("trim"), "excluded segment")
+          }
+          debug_assert(!job.prompt.contains("isolate this part"), "legacy segment description")
+          if mode == "fore" {
+            debug_assert(job.prompt.contains("Start at the elbow") && job.prompt.contains("fingertips"), "distal extent")
+          } else {
+            debug_assert(job.prompt.contains("shoulder to elbow only") && !job.prompt.contains("wrist"), "proximal extent")
+          }
         } else {
           debug_assert(!job.prompt.contains("isolate this part") && job.prompt.contains("Compare Image 1"), "difference prompt")
           debug_assert(job.img_paths.length() == (if mode == "trim" { 2 } else { 1 }), "exclude rejected overlay")
@@ -98,7 +131,7 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
     }
     split_wave(world, root, "", orig, "off", 0, [], tasks, "1", build, submit)
   } else { first }
-  let passes = mode == "good" || mode == "cached" || mode == "trim"
+  let passes = split_has(["good", "cached", "trim", "same", "fore", "cloth"], mode)
   match result {
     Ok(_) => debug_assert(passes, "failed retry admitted")
     Err(e) => debug_assert(!passes && e.starts_with("UNRESOLVED"), e)
@@ -126,6 +159,10 @@ test "single instance retries fix duplicate limbs and overlay conflicts without 
 
 test "overlay retry supplies only registered independent evidence when available" (world : World) {
   retry_fixture(world, false, "trim")
+}
+
+test "arm retries isolate the shoulder segment, a copied forearm or a detached distal segment" (world : World) {
+  for mode in ["cloth", "same", "fore"] { retry_fixture(world, true, mode) }
 }
 
 test "fragmented positive evidence cannot silently discard a separate ornament" {
