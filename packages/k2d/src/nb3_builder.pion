@@ -358,36 +358,94 @@ fn read_assembly_ir(world : World, psd : String) -> Result[Option[json::Json],St
 
 pub fn arm_trim_parent(trim : codec::Image, layers : Map[String,codec::Image], side : Int) -> Option[(String,Int)] {
   let (l,t,r,b) = match trim.bbox_alpha(127) { Some(box) => box; None => return None }
+  let stop = (t+((b-t)/6).max(8)).min(b)
+  let band = cv::Mask::new(r-l+10,stop-t+10)
   let mut area = 0
-  for y in t..b {
-    for x in l..r { if trim.get_a(x,y) >= 128 { area = area+1 } }
+  for y in t..b { for x in l..r {
+    if trim.get_a(x,y) < 128 { continue }
+    area = area+1
+    if y < stop { band.set(x-l+5,y-t+5,true) }
+  } }
+  let reach = cv::dilate_ellipse(band,11,11)
+  let solid = fn(im : codec::Image, cover : Option[codec::Image], x : Int, y : Int) -> Bool {
+    im.get_a(x,y) >= 128 && match cover { Some(v) => v.get_a(x,y) < 128; None => true }
   }
-  let mut best = 0
-  let mut other = 0
-  let mut owner = ""
-  let mut hand = 0
-  for sign in [-1,1] {
-    if side != 0 && side != sign { continue }
-    let suffix = if sign < 0 { "_viewer_left" } else { "_viewer_right" }
+  let contact = fn(im : codec::Image, cover : Option[codec::Image]) -> Int {
+    let mut hits = 0
+    for y in (t-5).max(0)..(stop+5).min(im.height) {
+      for x in (l-5).max(0)..(r+5).min(im.width) {
+        if reach.get(x-l+5,y-t+5) && solid(im,cover,x,y) { hits = hits+1 }
+      }
+    }
+    hits
+  }
+  let mounted = fn() -> Bool {
+    for key in ["topwear_base","topwear_front_detail","outerwear_front_plackets","neck_chest_skin","face_complete","waist_belt","ears"] {
+      let im = match layers.get(key) { Some(v) => v; None => continue }
+      for y in t..stop { for x in l..r {
+        if trim.get_a(x,y) >= 128 && im.get_a(x,y) >= 128 { return true }
+      } }
+    }
+    false
+  }
+  let owners = ["",""]
+  let whole = [0,0]
+  let hand = [0,0]
+  let grip = [0,0]
+  let sleeve = [0,0]
+  let suffix = ["_viewer_left","_viewer_right"]
+  for i in 0..2 {
+    if side != 0 && side != i*2-1 { continue }
+    let cover = layers.get("sleeve_outer"+suffix[i])
     for stem in ["forearm_hand","arm_upper","sleeve_outer"] {
-      let name = stem+suffix
+      let occluder = if stem == "forearm_hand" { cover } else { None }
+      let name = stem+suffix[i]
       let im = match layers.get(name) { Some(v) => v; None => continue }
       let mut overlap = 0
-      for y in t..b {
-        for x in l..r {
-          if trim.get_a(x,y) >= 128 && im.get_a(x,y) >= 128 { overlap = overlap+1 }
-        }
-      }
-      if overlap > best {
-        if hand != sign { other = best }
-        hand = sign
-        best = overlap
-        owner = name
-      } else if sign != hand { other = other.max(overlap) }
+      for y in t..b { for x in l..r {
+        if trim.get_a(x,y) >= 128 && solid(im,occluder,x,y) { overlap = overlap+1 }
+      } }
+      if overlap > whole[i] { whole[i] = overlap; owners[i] = name }
+      if stem == "forearm_hand" { hand[i] = overlap; grip[i] = contact(im,occluder) }
+      if stem == "sleeve_outer" { sleeve[i] = contact(im,None) }
     }
   }
-  if side == 0 && (best*4 < area*3 || other*2 >= best) { return None }
-  if hand == 0 { None } else { Some((owner,hand)) }
+  let best = if whole[0] > whole[1] { 0 } else { 1 }
+  let strong = whole[best]*4 >= area*3
+  if strong && whole[1-best]*2 >= whole[best] { return None }
+  let g = if grip[0] > grip[1] { 0 } else { 1 }
+  if grip[g] > 0 {
+    if grip[g] <= grip[1-g]*2 { return None }
+    return Some(("forearm_hand"+suffix[g],g*2-1))
+  }
+  for i in 0..2 {
+    if hand[i] >= 80 && hand[1-i] == 0 && !mounted() { return Some(("forearm_hand"+suffix[i],i*2-1)) }
+  }
+  // A suspended trim needs a distinct free end below its sleeve contact.
+  if stop < b {
+    for i in 0..2 {
+      if sleeve[i] > sleeve[1-i]*2 && !mounted() { return Some(("sleeve_outer"+suffix[i],i*2-1)) }
+    }
+  }
+  if whole[best] == 0 || (side == 0 && !strong) { return None }
+  Some((owners[best],best*2-1))
+}
+
+fn fitted_trim(trim : codec::Image, layers : Map[String,codec::Image], host : String,
+  right : Bool, left : Bool, r : cv::Mask, l : cv::Mask) -> Option[(String,Int)] {
+  match arm_trim_parent(trim,layers,0) {
+    Some((parent,side)) => if (side < 0 && right) || (side > 0 && left) { return Some((parent,side)) }
+    None => ()
+  }
+  if host == "behind" { return None }
+  let m = cv::Mask::from_alpha_gt(trim,24)
+  let area = m.count()
+  if area == 0 { return None }
+  let a = if right { m.and_mask(r).count() } else { 0 }
+  let b = if left { m.and_mask(l).count() } else { 0 }
+  if a.max(b)*100 < area*35 { return None }
+  let side = if a >= b { -1 } else { 1 }
+  Some(arm_trim_parent(trim,layers,side).unwrap_or(("",side)))
 }
 
 pub fn arm_trim_ir(row : json::Json, side : Int, parent : String) -> json::Json {
@@ -3323,8 +3381,8 @@ pub fn build_k2d_nb3_inner(
     let nm = order[oi]
     if roles.get(nm).unwrap_or("") == "accessories" && !is_earring_acc.get(nm).unwrap_or(false) {
       let host = hosts.get(nm).unwrap_or("torso")
-      if host == "behind" || host == "waist" {
-        if host == "waist" { waist_acc_names.push(nm) }
+      if host == "waist" {
+        waist_acc_names.push(nm)
         oi = oi + 1
         continue
       }
@@ -3333,37 +3391,19 @@ pub fn build_k2d_nb3_inner(
         oi = oi + 1
         continue
       }
-      let mut bound_side = 0
-      match raw_layers.get(nm) {
-        Some(aim) => {
-          let am = cv::Mask::from_alpha_gt(aim, 24)
-          let acnt = am.count()
-          if acnt > 0 {
-            let mut ov_r = 0
-            let mut ov_l = 0
-            for q in 0..n_px {
-              if am.data[q] != b'\x00' {
-                if arm_r_rigged && arm_r_full_dil.data[q] != b'\x00' { ov_r = ov_r + 1 }
-                if arm_l_rigged && arm_l_full_dil.data[q] != b'\x00' { ov_l = ov_l + 1 }
-              }
-            }
-            if ov_r * 100 >= acnt * 35 && ov_r >= ov_l { bound_side = -1 }
-            else if ov_l * 100 >= acnt * 35 && ov_l > ov_r { bound_side = 1 }
-          }
-        }
-        None => ()
+      let binding = match raw_layers.get(nm) {
+        Some(trim) => fitted_trim(trim,raw_layers,host,arm_r_rigged,arm_l_rigged,arm_r_full_dil,arm_l_full_dil)
+        None => None
       }
-      if bound_side != 0 {
-        arm_acc_side.set(nm, bound_side)
-        match (index.headers.get(nm),raw_layers.get(nm)) {
-          (Some(header),Some(trim)) => {
-            let parent = match arm_trim_parent(trim,raw_layers,bound_side) { Some((name,_)) => name; None => "" }
-            index.headers.set(nm,arm_trim_ir(header,bound_side,parent))
+      match binding {
+        Some((parent,side)) => {
+          arm_acc_side.set(nm,side)
+          match index.headers.get(nm) {
+            Some(header) => index.headers.set(nm,arm_trim_ir(header,side,parent))
+            None => ()
           }
-          _ => ()
         }
-      } else {
-        chest_layers.push((nm,"上半身"))
+        None => if host != "behind" { chest_layers.push((nm,"上半身")) }
       }
     }
     oi = oi + 1
@@ -3373,7 +3413,7 @@ pub fn build_k2d_nb3_inner(
   while oi < order.length() {
     let nm = order[oi]
     let cat = roles.get(nm).unwrap_or("")
-    if hosts.get(nm).unwrap_or("") == "behind" {
+    if hosts.get(nm).unwrap_or("") == "behind" && !arm_acc_side.contains(nm) {
       match raw_layers.get(nm) {
         Some(im) => {
           let _ = emit_layer(world, st, nm, "上半身/上着後ろ", extend_underlap(im,shoulders,contact_width), 1.0, false, 0, false)

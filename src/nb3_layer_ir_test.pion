@@ -524,3 +524,29 @@ test "mounts use exposed solids across a band rather than the hidden jaw backing
     }
   }
 }
+
+test "mount evidence pins a suspended edge to one sleeve without stealing torso mounts" {
+  let trim = codec::Image::new(64,96)
+  let sleeve = trim.clone()
+  for x in 12..28 {
+    for y in 24..90 { trim.set_rgba(x,y,80,60,40,255) }
+    for y in 8..23 { sleeve.set_rgba(x,y,60,40,20,255) }
+  }
+  let parent = "sleeve_outer_viewer_left"
+  let images : Map[String,codec::Image] = Map::new()
+  images.set(parent,sleeve)
+  let mount = fn() -> json::Json {
+    let row = ir_final_layer(json::Json::null(),rest_item("trim",trim),"","accessories",images.keys(),Map::new(),images)
+    row.get("attach").unwrap_or(row)
+  }
+  debug_assert(mount().get_str("parent") == Some(parent) && mount().get_str("frame") == Some("arm_l"),"lost sleeve mount")
+  for id in ["topwear_base","waist_belt"] {
+    images.set(id,trim)
+    debug_assert(mount().get_str("frame") == Some("body"),"stole body mount")
+    images.remove(id)
+  }
+  let hand = codec::Image::new(64,96)
+  for x in 12..24 { for y in 52..62 { hand.set_rgba(x,y,60,40,20,255) } }
+  images.set("forearm_hand_viewer_left",hand)
+  debug_assert(mount().get_str("parent") == Some("forearm_hand_viewer_left"),"missed a grip below the mounting band")
+}
