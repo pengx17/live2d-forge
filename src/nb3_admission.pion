@@ -442,9 +442,11 @@ fn split_review(
       topwear = masks.get("topwear")
       neck = masks.get("neck_chest")
       for side in blank {
-        match hidden_upper(side, masks, orig, layers.get("forearm_hand_viewer_" + side)) {
-          Some(proof) => occluded.push(proof)
-          None => issues.push(split_issue("arm_upper_viewer_" + side, "missing_backing", "shoulder",
+        let fore = "forearm_hand_viewer_" + side
+        match upper_evidence(side,masks,orig,layers.get(fore)) {
+          Ok(Some(proof)) => occluded.push(proof)
+          Err(e) => issues.push(split_issue(fore,"missing_backing","hand",e))
+          Ok(None) => issues.push(split_issue("arm_upper_viewer_" + side, "missing_backing", "shoulder",
             "empty upper arm without a covered shoulder and registered distal segment"))
         }
       }
@@ -744,6 +746,10 @@ fn instance_job(
   })
 }
 
+fn waits_for_forearm(name : String, blocked : Map[String,String]) -> Bool {
+  name.starts_with("arm_upper_viewer_") && blocked.contains(name.replace("arm_upper_","forearm_hand_"))
+}
+
 // Save only reviewed replacements. A successful slot is a cache entry, never
 // a wave verdict. The next review still sees all peers and recomputes the weave.
 fn retain_reviewed(
@@ -764,7 +770,7 @@ fn retain_reviewed(
     let path = match candidates.get(slot) { Some(v) => v; None => continue }
     let name = input.get_str("instance").unwrap_or("")
     seen = seen+1
-    if blocked.contains(name) {
+    if blocked.contains(name) || waits_for_forearm(name,blocked) {
       pending.set(slot,path)
       continue
     }
@@ -836,7 +842,9 @@ fn restore_retries(
           }
           if !entry.ends_with(".png") { continue }
           used.set(name,used.get(name).unwrap_or(0)+1)
-          if blocked.contains(name) { candidates.set(slot,folder+"/"+entry) }
+          if blocked.contains(name) || waits_for_forearm(name,blocked) {
+            candidates.set(slot,folder+"/"+entry)
+          }
         }
       }
       let active = candidates.get(slot).unwrap_or(file)
@@ -865,6 +873,23 @@ fn retry_ready(world : World, job : Nb3ApiJob, prefix : String) -> Result[Bool,S
     return Err("invalid cached reply for "+prefix)
   }
   Ok(true)
+}
+
+fn reviewed_forearm(world : World, root : String, stem : String, report : json::Json, name : String, offline : Bool) -> Bool {
+  if !offline {
+    let visual = report.get("visual").unwrap_or(json::Json::null())
+    let mut seen = false
+    for entry in visual.get_array("inspected").unwrap_or([]) { if entry.as_str() == Some(name) { seen = true } }
+    if report.get_bool("vlm_skipped").unwrap_or(true) || !seen { return false }
+  }
+  for row in report.get_array("inputs").unwrap_or([]) {
+    if row.get_str("instance") != Some(name) { continue }
+    let slot = root+"/split_layers/"+row.get_str("slot").unwrap_or("")
+    let path = split_effective(world,split_override_dirs(root,stem),name,slot)
+    let hash = file_digest(world,path).as_str()
+    return hash.is_some() && hash == row.get_str("sha256") && hash == row.get_str("admitted_sha256")
+  }
+  false
 }
 
 fn admit_wave(
@@ -905,18 +930,36 @@ fn admit_wave(
         let count = used.get(name).unwrap_or(0)
         let slot = split_source(root,task,i)
         if count >= limit || (count > 0 && !candidates.contains(slot)) { continue }
+        let fore = name.replace("arm_upper_","forearm_hand_")
+        let upper = id == "arms_hands" && name.starts_with("arm_upper_viewer_")
+        let deferred = waits_for_forearm(name,reasons)
+        if deferred && !resume { continue }
+        if upper && !deferred && !reviewed_forearm(world,root,stem,report,fore,provider == "off") {
+          return Err(stop+": missing reviewed reference for "+fore)
+        }
         let _ = fs_mkdir_p(world,attempt)
         let job = match instance_job(world, root, stem, task, i, name, reason, build(task), attempt, report) {
           Ok(v) => v
           Err(e) => return Err(stop + ": " + e)
         }
-        scheduled.push(name)
-        candidates.set(slot,attempt+"/"+job.tag+".png")
-        match retry_ready(world,job,"retry_"+id+"_"+nb3_pad2(i)+"_") {
-          Ok(true) => ()
-          Ok(false) => jobs.push(job)
+        let ready = match retry_ready(world,job,"retry_"+id+"_"+nb3_pad2(i)+"_") {
+          Ok(v) => v
           Err(e) => return Err(stop+": "+e)
         }
+        if !ready {
+          if deferred {
+            if fs_exists(world,attempt+"/"+job.tag+"_pending.txt") { return Err(stop+": pending upper arm has a rejected reference") }
+            continue
+          }
+          if upper {
+            let mut attached = false
+            for ref in job.img_paths { if ref.0 == "Separate reference only: "+fore { attached = true } }
+            if !attached { return Err(stop+": could not attach "+fore) }
+          }
+          jobs.push(job)
+        }
+        scheduled.push(name)
+        candidates.set(slot,attempt+"/"+job.tag+".png")
       }
     }
     if scheduled.length() == 0 || matched != reasons.keys().length() { return Err(stop) }
