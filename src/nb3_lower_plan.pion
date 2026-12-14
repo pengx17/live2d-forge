@@ -22,7 +22,25 @@ fn lower_spans(mask : cv::Mask, y : Int, l : Int, r : Int, minimum : Int) -> Arr
   spans
 }
 
-fn lower_layout(mask : cv::Mask, frame : String) -> Result[LowerIntent, String] {
+fn lower_layout(mask : cv::Mask, frame : String, cover : cv::Mask) -> Result[LowerIntent, String] {
+  for x in 0..mask.width { if mask.get(x,mask.height-1) { return Err("truncated lower silhouette") } }
+  let solid = nb3_primary_support(mask,2)
+  let joined = cv::Mask::new(mask.width,mask.height)
+  nb3_bridge(solid,cover,joined,1,0,mask.width)
+  let layout = lower_measure(solid.or_mask(joined),frame)?
+  // Preserve registered sampling points only when still on real support and the topology agrees.
+  match lower_measure(mask,frame) {
+    Ok(old) => {
+      let mut stable = old.wrap == layout.wrap && old.floor == layout.floor && old.feet.length() == layout.feet.length() && solid.get(old.lining.0,old.lining.1)
+      for pt in old.feet { if !solid.get(pt.0,pt.1) { stable = false } }
+      if stable { return Ok(old) }
+    }
+    Err(_) => ()
+  }
+  Ok(layout)
+}
+
+fn lower_measure(mask : cv::Mask, frame : String) -> Result[LowerIntent,String] {
   let (l, t, r, b) = match mask.bbox() { Some(v) => v; None => return Err("missing lower silhouette") }
   let h = b - t
   if h < mask.height / 6 || b == mask.height { return Err("truncated or unresolved lower silhouette") }
@@ -57,7 +75,16 @@ fn lower_layout(mask : cv::Mask, frame : String) -> Result[LowerIntent, String] 
   Ok(LowerIntent::{ frame: frame, wrap: wrap, feet: feet, floor: b, lining: lining })
 }
 
-fn lower_intent(world : World, path : String, orig : codec::Image, masks : Map[String, cv::Mask]) -> Result[Option[LowerIntent], String] {
+fn lower_cover(seed : json::Json, masks : Map[String,cv::Mask], solid : cv::Mask) -> cv::Mask {
+  let fronts : Array[String] = []
+  for edge in seed.get("graph").unwrap_or(seed).get_array("occludes").unwrap_or([]) {
+    let p = edge.as_array().unwrap_or([])
+    if p.length() == 2 && p[1].as_str() == Some("lower_garment") && p[0].as_str() != Some("bg") { fronts.push(p[0].as_str().unwrap_or("")) }
+  }
+  nb3_cover(masks,fronts,cv::Mask::new(solid.width,solid.height)).and_mask(solid)
+}
+
+fn lower_intent(world : World, path : String, orig : codec::Image, masks : Map[String, cv::Mask], seed : json::Json) -> Result[Option[LowerIntent], String] {
   let file = path + ".frame.json"
   if !fs_exists(world, file) { return Ok(None) }
   let frame = ir_read(world, file)?
@@ -71,7 +98,9 @@ fn lower_intent(world : World, path : String, orig : codec::Image, masks : Map[S
   }
   let lower = match masks.get("lower_garment") { Some(v) => v; None => return Err("missing lower mask") }
   let hash = match file_digest(world, file).as_str() { Some(v) => v; None => return Err("missing registration") }
-  let layout = lower_layout(lower.and_mask(cv::Mask::from_alpha_gt(orig, 190)), hash)?
+  let solid = cv::Mask::from_alpha_gt(orig,190)
+  let cover = lower_cover(seed,masks,solid)
+  let layout = lower_layout(lower.and_mask(solid),hash,cover)?
   Ok(Some(layout))
 }
 
@@ -140,9 +169,9 @@ fn validate_lower_plan(plan : json::Json, intent : LowerIntent) -> Result[Unit, 
 }
 
 fn registered_lower(
-  world : World, path : String, orig : codec::Image, masks : Map[String, cv::Mask], plan : json::Json,
+  world : World, path : String, orig : codec::Image, masks : Map[String, cv::Mask], plan : json::Json, seed : json::Json,
 ) -> Result[Option[LowerIntent], String] {
-  let intent = lower_intent(world, path, orig, masks)?
+  let intent = lower_intent(world, path, orig, masks,seed)?
   match intent {
     Some(v) => validate_lower_plan(plan, v)?
     None => {

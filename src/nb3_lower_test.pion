@@ -115,7 +115,7 @@ test "registered lower planning separates covered, wrapped and exposed silhouett
         for x in 34..46 { mask.set(x + shift, y, true); mask.set(127 - x - shift, y, true) }
       }
     }
-    let layout = match lower_layout(mask, "source") { Ok(v) => v; Err(e) => panic(e) }
+    let layout = match lower_layout(mask, "source",cv::Mask::new(128,128)) { Ok(v) => v; Err(e) => panic(e) }
     if layout.wrap != wrap || layout.feet.length() != (if style == "long" { 0 } else { 2 }) { panic(style) }
     let tasks = lower_tasks(layout)
     let plan = json::Json::obj([("lower_plan", lower_record(layout)), ("tasks", json::Json::arr(tasks))])
@@ -128,7 +128,7 @@ test "registered lower planning separates covered, wrapped and exposed silhouett
     let changed = plan.set_field("tasks", json::Json::arr([tasks[0], tasks[0]])).unwrap_or(plan)
     match validate_lower_plan(changed, layout) { Ok(_) => panic("duplicate task"); Err(_) => () }
     mask.set(40, 127, true)
-    match lower_layout(mask, "source") { Ok(_) => panic("cut support"); Err(_) => () }
+    match lower_layout(mask, "source",cv::Mask::new(128,128)) { Ok(_) => panic("cut support"); Err(_) => () }
   }
 }
 
@@ -157,7 +157,7 @@ test "crossing chains keep their hip owner and sole even when foot order reverse
     }
     images.set(id, im)
   }
-  let intent = match lower_layout(union, "source") { Ok(v) => v; Err(e) => panic(e) }
+  let intent = match lower_layout(union, "source",cv::Mask::new(union.width,union.height)) { Ok(v) => v; Err(e) => panic(e) }
   let binding = match lower_bind(intent, images) { Ok(v) => v; Err(e) => panic(e) }
   if binding.rig.legs.length() != 2 { panic("lost leg") }
   for leg in binding.rig.legs {
@@ -184,4 +184,26 @@ test "registered split jobs keep all three guides at native canvas resolution" (
     }
   }
   let _ = host::remove_tree(world, dir)
+}
+
+test "registered silhouette ignores a speck but only joins foreground interruptions" {
+  let cloth = cv::Mask::new(192,2048)
+  let cover = cv::Mask::new(192,2048)
+  fill_rect_mask(cloth,8,700,88,1996)
+  fill_rect_mask(cloth,104,700,184,1996)
+  fill_rect_mask(cover,88,700,104,1948)
+  cloth.set(122,316,true)
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set("accessories",cover)
+  let edges = fn(a : String, b : String) -> cv::Mask {
+    let graph = json::Json::obj([("occludes",json::Json::arr([ir_pair(a,b)]))])
+    lower_cover(json::Json::obj([("graph",graph)]),masks,cloth.or_mask(cover))
+  }
+  let skirt = match lower_layout(cloth,"source",edges("accessories","lower_garment")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(skirt.wrap && skirt.feet.length() == 2 && lower_tasks(skirt).length() == 2,"lost wrap or ankles")
+  let pants = match lower_layout(cloth,"source",edges("lower_garment","accessories")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(!pants.wrap && pants.feet.length() == 2,"bridged rear surface")
+  for y in 700..1948 { cover.set(93,y,false) }
+  let gap = match lower_layout(cloth,"source",edges("accessories","lower_garment")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(!gap.wrap,"bridged air")
 }

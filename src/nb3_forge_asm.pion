@@ -595,26 +595,28 @@ fn nb3_apply_safe_semantic_gate(
   let neck_seg0 = seg_masks.get("neck_chest").unwrap_or(empty_m)
   let flat_layers : Array[Nb3LayerItem] = []
   let flat_sems : Array[String] = []
-  let mut ui = 0
-  while ui < sorted_units.length() {
-    let u = sorted_units[ui]
+  let raw : Array[codec::Image] = []
+  let pending : Array[(Int,cv::Mask,Array[String])] = []
+  for u in sorted_units {
     let present = topo.visible.get(u.sem).unwrap_or(seg_masks.get(u.sem).unwrap_or(empty_m))
     let removed = topo.peeled.get(u.sem).unwrap_or(empty_m)
     let missing = topo.visible.contains(u.sem) && present.count() == 0
-    let own = if u.sem == "topwear" {
-      // Segmentation often labels a high collar as bare neck. Admit only
-      // fabric supported by the original within that shared contact region.
-      let collar = cv::Mask::new(NB3_W, NB3_H)
+    let check_paint = !missing && removed.count() > 0
+    let own = if u.sem == "topwear" || u.sem == "accessories" {
+      let adjacent = if u.sem == "topwear" { neck_seg0 } else { seg_masks.get("headwear").unwrap_or(empty_m) }
+      let matched = cv::Mask::new(NB3_W, NB3_H)
       for item in u.layers {
         if !item.visible { continue }
         for p in 0..npix {
-          if neck_seg0.data[p] != b'\x00' && agrees_with_source(item.img,orig,p) {
-            collar.data[p] = b'\xff'
+          if adjacent.data[p] != b'\x00' && agrees_with_source(item.img,orig,p) {
+            matched.data[p] = b'\xff'
           }
         }
       }
-      let joined = cv::dilate_rect(cv::morph_open_ellipse(collar,3,3),11,11)
-      present.or_mask(joined.and_mask(neck_seg0))
+      let extra = if u.sem == "topwear" {
+        cv::dilate_rect(cv::morph_open_ellipse(matched,3,3),11,11).and_mask(adjacent)
+      } else { matched }
+      present.or_mask(extra)
     } else if u.sem == "outerwear_front" {
       seg_masks.get("sleeves_outer").unwrap_or(empty_m).or_mask(seg_masks.get("topwear").unwrap_or(empty_m))
     } else if u.sem == "outerwear_back" {
@@ -624,27 +626,13 @@ fn nb3_apply_safe_semantic_gate(
       present.or_mask(seg_masks.get("accessories").unwrap_or(empty_m))
     } else { present }
     let am_m = topo.amodal_masks.get(u.sem).unwrap_or(empty_m)
-    let anatomical = ir_domain(u.sem) == "skin"
-    let occ_m = cv::Mask::new(NB3_W, NB3_H)
-    match reachable.get(u.id) {
-      Some(rset) => {
-        let pal = nb3_palette()
-        for pk in 0..pal.length() {
-          let sn = pal[pk].name
-          if sn != u.sem && rset.contains(sn) {
-            match seg_masks.get(sn) {
-              Some(sm) => {
-                for p in 0..npix {
-                  if sm.data[p] != b'\x00' { occ_m.data[p] = b'\xFF' }
-                }
-              }
-              None => ()
-            }
-          }
-        }
-      }
-      None => ()
+    let hair = ir_domain(u.sem) == "hair"
+    let fronts : Array[String] = []
+    let rset = reachable.get(u.id).unwrap_or(Map::new())
+    for entry in nb3_palette() {
+      if entry.name != u.sem && rset.contains(entry.name) { fronts.push(entry.name) }
     }
+    let occ_m = nb3_cover(seg_masks,fronts,empty_m)
     let own_wide = cv::dilate_ellipse(own, 21, 21)
     let own_tight = if u.sem == "front_hair" { cv::dilate_ellipse(own, 5, 5) } else { cv::dilate_ellipse(own, 9, 9) }
     let occ_pad = cv::dilate_ellipse(occ_m, 17, 17)
@@ -656,12 +644,9 @@ fn nb3_apply_safe_semantic_gate(
       Some((_, fy0, _, fy1)) => fy0 + ((fy1 - fy0).to_double() * 0.42).round().to_int()
       None => NB3_H / 4
     }
-    let bh_excl = if u.sem == "front_hair" {
-      let bh_m = bh_seg0
-      if bh_m.count() > 200 { Some((bh_m, cv::edt_to_nonzero(bh_m), cv::edt_to_nonzero(own))) } else { None }
-    } else {
-      None
-    }
+    let bh_excl = if u.sem == "front_hair" && bh_seg0.count() > 200 {
+      Some((bh_seg0, cv::edt_to_nonzero(bh_seg0), cv::edt_to_nonzero(own)))
+    } else { None }
     let bh_sil_fill = if u.sem == "back_hair" {
       cv::erode_ellipse(cv::binary_fill_holes(cv::dilate_ellipse(orig_sil, 9, 9)), 9, 9).or_mask(orig_sil)
     } else {
@@ -669,14 +654,9 @@ fn nb3_apply_safe_semantic_gate(
     }
     let build_gate_soft = fn(is_bh_clump : Bool) -> (cv::Mask, FixedArray[Float]) {
       let allowed = cv::Mask::new(NB3_W, NB3_H)
+      let silhouette = if is_bh_clump { orig_sil } else { bh_sil_fill }
       for p in 0..npix {
-        let in_sil = if u.sem == "back_hair" && !is_bh_clump {
-          bh_sil_fill.data[p] != b'\x00'
-        } else {
-          orig_sil.data[p] != b'\x00'
-        }
-        if in_sil {
-          if removed.data[p].to_int() > 0 || missing { continue }
+        if !missing && silhouette.data[p].to_int() > 0 {
           let is_own = own.data[p] != b'\x00'
           let is_hw = hw_m.data[p] != b'\x00'
           let is_acc = acc_m.data[p] != b'\x00'
@@ -691,7 +671,7 @@ fn nb3_apply_safe_semantic_gate(
           let is_occ = occ_m.data[p] != b'\x00'
           let is_bg = bg_m.data[p] != b'\x00'
           let behind_other = !is_own && !is_occ && !is_bg
-          let allow_occ = anatomical && occ_pad.data[p].to_int() > 0
+          let allow_occ = !hair && occ_pad.data[p].to_int() > 0
           let blocked_by_bh = match bh_excl {
             Some((bh_m, ed_bh, ed_fh)) =>
             !is_own && !is_hw && (bh_m.data[p] != b'\x00' || (is_acc && ed_bh.dist[p].to_double() + 2.0 < ed_fh.dist[p].to_double()))
@@ -709,12 +689,11 @@ fn nb3_apply_safe_semantic_gate(
     }
     let (allowed_main, gate_soft_main) = build_gate_soft(false)
     let mut gate_clump_opt : Option[(cv::Mask, FixedArray[Float])] = None
-    let mut li = 0
-    while li < u.layers.length() {
-      let item = u.layers[li]
+    for item in u.layers {
+      raw.push(item.img)
+      flat_sems.push(u.sem)
       if !item.visible {
         flat_layers.push(item)
-        flat_sems.push(u.sem)
       } else {
         let is_bh_clump = u.sem == "back_hair" && item.name != "back_hair_core"
         let (allowed_use, gate_soft) = if is_bh_clump {
@@ -729,6 +708,7 @@ fn nb3_apply_safe_semantic_gate(
         } else {
           (allowed_main, gate_soft_main)
         }
+        if check_paint { pending.push((flat_layers.length(),removed,fronts)) }
         let clipped = item.img.clone()
         let mut keep = empty_m
         let mut attached = false
@@ -744,29 +724,14 @@ fn nb3_apply_safe_semantic_gate(
         for p in 0..npix {
           let sp = p * 4
           let a0 = clipped.data[sp + 3].to_int()
-          if a0 > 20 { b_px = b_px + 1 }
-          if !missing && removed.data[p].to_int() == 0 && attached && protected.data[p] != b'\x00' && orig_sil.data[p] != b'\x00' {
-            if a0 > 20 { a_px = a_px + 1 }
-            continue
-          }
-          if a0 > 0 {
-            let g0 = gate_soft[p].to_double()
-            let g = if allowed_use.data[p] != b'\x00' && (own.data[p] != b'\x00' || (!is_bh_clump && am_m.data[p] != b'\x00')) {
-              1.0
-            } else {
-              nb3_clamp_d(g0, 0.0, 1.0)
-            }
-            let a1 = (a0.to_double() * g).to_int()
-            if a1 <= 0 {
-              clipped.data[sp] = b'\x00'
-              clipped.data[sp + 1] = b'\x00'
-              clipped.data[sp + 2] = b'\x00'
-              clipped.data[sp + 3] = b'\x00'
-            } else {
-              clipped.data[sp + 3] = codec::clamp_u8(a1)
-              if a1 > 20 { a_px = a_px + 1 }
-            }
-          }
+          if a0 == 0 { continue }
+          if a0 > 20 { b_px = b_px+1 }
+          let locked = !missing && attached && protected.data[p].to_int() > 0 && orig_sil.data[p].to_int() > 0
+          let retain = allowed_use.data[p].to_int() > 0 && (own.data[p].to_int() > 0 || (!is_bh_clump && am_m.data[p].to_int() > 0))
+          let a1 = if locked || retain { a0 } else { (a0.to_double()*nb3_clamp_d(gate_soft[p].to_double(),0.0,1.0)).to_int() }
+          if a1 == 0 { for k in sp..(sp+4) { clipped.data[k] = b'\x00' } }
+          else { clipped.data[sp+3] = codec::clamp_u8(a1) }
+          if a1 > 20 { a_px = a_px+1 }
         }
         if (u.sem == "front_hair" || is_bh_clump) && a_px > 400 {
           if is_bh_clump {
@@ -785,23 +750,11 @@ fn nb3_apply_safe_semantic_gate(
           let cc_h = cv::connected_components(cv::Mask::from_alpha_gt(clipped, 20))
           if cc_h.comps.length() > 1 {
             let mut max_a = 0
-            let mut ci = 0
-            while ci < cc_h.comps.length() {
-              if cc_h.comps[ci].area > max_a { max_a = cc_h.comps[ci].area }
-              ci = ci + 1
-            }
-            let keep_c : Map[Int, Bool] = Map::new()
-            ci = 0
-            while ci < cc_h.comps.length() {
-              let c = cc_h.comps[ci]
-              if c.area >= 450 || c.area == max_a { keep_c.set(c.label, true) }
-              ci = ci + 1
-            }
+            for c in cc_h.comps { max_a = max_a.max(c.area) }
             for q in 0..npix {
               let lbl = cc_h.labels[q]
-              if lbl > 0 && !keep_c.contains(lbl) {
-                let sp = q * 4
-                clipped.data[sp] = b'\x00'; clipped.data[sp + 1] = b'\x00'; clipped.data[sp + 2] = b'\x00'; clipped.data[sp + 3] = b'\x00'
+              if lbl > 0 && cc_h.comps[lbl-1].area < max_a.min(450) {
+                for k in (4*q)..(4*q+4) { clipped.data[k] = b'\x00' }
               }
             }
             if item.name.starts_with("side_hair_") {
@@ -813,15 +766,36 @@ fn nb3_apply_safe_semantic_gate(
             }
           }
         }
-        if b_px - a_px > 1500 {
+        if missing { raw[flat_layers.length()] = clipped }
+        if !check_paint && b_px - a_px > 1500 {
           io_println(world, "  [safe-gate] " + item.name + " (" + u.sem + "): trimmed " + (b_px - a_px).to_string() + " leak px")
         }
         flat_layers.push(Nb3LayerItem::{ name: item.name, img: clipped, visible: true, allow_anchor: item.allow_anchor })
-        flat_sems.push(u.sem)
       }
-      li = li + 1
     }
-    ui = ui + 1
+  }
+  // Resolve heuristic peels front to back, after clipping and component filtering.
+  for z in 0..pending.length() {
+    let (i,islands,fronts) = pending[pending.length()-1-z]
+    let above : Array[Int] = []
+    for j in (i+1)..flat_layers.length() {
+      if flat_layers[j].visible && split_has(fronts,flat_sems[j]) { above.push(j) }
+    }
+    for p in 0..npix {
+      if islands.data[p].to_int() == 0 || orig_sil.data[p].to_int() == 0 { continue }
+      let sp = 4*p
+      let mut covered = false
+      for t in 0..above.length() {
+        let j = above[above.length()-1-t]
+        let paint = flat_layers[j].img
+        // A mislabeled surface can clip its true owner too. Restore only source-matched paint.
+        if agrees_with_source(raw[j],orig,p) {
+          for k in sp..(sp+4) { paint.data[k] = raw[j].data[k] }
+        }
+        if paint.data[sp+3].to_int() > 20 { covered = true; break }
+      }
+      for k in sp..(sp+4) { flat_layers[i].img.data[k] = if covered { b'\x00' } else { raw[i].data[k] } }
+    }
   }
   (flat_layers, flat_sems)
 }
@@ -1362,6 +1336,22 @@ fn nb3_stack_edges(layers : Array[Nb3LayerItem]) -> Array[json::Json] {
   out
 }
 
+fn nb3_lost_surfaces(units : Array[Nb3Unit], gated : Array[Nb3LayerItem]) -> Array[String] {
+  let lost : Array[String] = []
+  let mut i = 0
+  for unit in units {
+    for item in unit.layers {
+      if item.visible && item.img.bbox_alpha(127).is_some() && gated[i].img.bbox_alpha(127).is_none() { lost.push(item.name) }
+      i = i+1
+    }
+  }
+  lost
+}
+
+fn nb3_assembly_pass(iou : Double, mae : Double, removed : Array[String], integrity : Int) -> Bool {
+  iou >= 0.985 && mae <= 4.5 && removed.length() == 0 && integrity == 0
+}
+
 fn nb3_assemble_pipeline(
   world : World,
   orig_path : String,
@@ -1722,7 +1712,7 @@ fn nb3_assemble_pipeline(
   }
   let topo = nb3_compute_amodal_topology(seg_masks,depth_u8,cv::Mask::from_alpha_gt(orig,20),admitted.seed)
 
-  let intent = registered_lower(world, orig_path, orig, seg_masks, plan)?
+  let intent = registered_lower(world, orig_path, orig, seg_masks, plan,admitted.seed)?
   let (prepared, lower) = match intent {
     Some(layout) => {
       let (grouped, binding) = lower_units(units, layout)?
@@ -1761,6 +1751,7 @@ fn nb3_assemble_pipeline(
     if repaired > 0 { io_println(world, "[guide] restored overlay color on " + repaired.to_string() + " pixels") }
   }
   let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, nape_support, attachments, seg_masks, topo, reachable, orig)
+  let lost = nb3_lost_surfaces(ordered,gated)
   resolve_waist_overlap(gated,orig)
   let raw_comp = nb3_over_all(gated)
   let base : Array[Nb3LayerItem] = []
@@ -2168,7 +2159,18 @@ fn nb3_assemble_pipeline(
   let mut di = 0
   while di < dag_logs.length() { dag_j.push(json::Json::str(dag_logs[di])); di = di + 1 }
   let psd_mb = nb3_round2(psd_bytes.length().to_double() / 1048576.0)
-  let pass_qa = iou >= 0.985 && fin_mae <= 4.5
+  // Verify against the current sidecars, with admission closed until every check has passed.
+  publish_ir(world,out_root,psd_path,admitted,ir_layers,resolution,reference,overrides,psd_bytes,false,lower)?
+  let dropped : Array[json::Json] = []
+  for id in lost { dropped.push(json::Json::str(id)) }
+  let integrity = qa::verify_psd_file(world,psd_path,orig_path,"",false,audit_dir+"/verify",audit_dir+"/integrity.json",false)
+  let pass_qa = nb3_assembly_pass(iou,fin_mae,lost,integrity)
+  if pass_qa {
+    let file = psd_path+".admission.json"
+    let receipt = ir_read(world,file)?
+    let passed = match receipt.set_field("passed",json::Json::bool(true)) { Ok(v) => v; Err(e) => return Err(e.message) }
+    ir_save(world,file,passed)?
+  }
   let transfers : Array[json::Json] = []
   for a in attachments {
     transfers.push(json::Json::obj([
@@ -2190,6 +2192,7 @@ fn nb3_assemble_pipeline(
       ("source_underlay_px", json::Json::int(recovered.to_int64())),
       ("review_attachment", json::Json::bool(review)),
       ("final_mae", json::Json::float(nb3_round2(fin_mae))),
+      ("lost_surfaces", json::Json::arr(dropped)),
       ("pass_qa", json::Json::bool(pass_qa)),
       ("auto_z_order", json::Json::arr(z_arr)),
       ("dag_edges", json::Json::arr(dag_j)),
@@ -2224,10 +2227,6 @@ fn nb3_assemble_pipeline(
   ov.blit_at(cv::resize_lanczos(hm, 680, 680), 1360, 0)
   let _ = codec::write_png_fast(world, audit_dir + "/audit_overview_heatmap.png", ov)
 
-  match publish_ir(world,out_root,psd_path,admitted,ir_layers,resolution,reference,overrides,psd_bytes,pass_qa,lower) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
-  }
   io_println(world, "[DONE] PSD=" + psd_path + " (" + psd_mb.to_string() + " MB), QA_PASS=" + pass_qa.to_string())
   Ok(())
 }

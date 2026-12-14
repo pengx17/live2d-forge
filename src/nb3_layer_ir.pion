@@ -131,23 +131,33 @@ fn ir_carrier(id : String) -> String {
 }
 
 // Prefer support at the mounting edge. An item's free end may sweep across a different surface.
-fn ir_landmark(box : (Int,Int,Int,Int), boxes : Map[String,(Int,Int,Int,Int)], images : Map[String,codec::Image], id : String) -> String {
-  let (l,t,r,_) = box
-  let x = (l+r)/2
+fn ir_landmark(box : (Int,Int,Int,Int), trim : cv::Mask, masks : Map[String,cv::Mask]) -> String {
+  let (l,t,r,b) = box
+  let stop = t+((b-t)/8).max(1)
   let mut closest = ""
-  let mut distance = NB3_W+NB3_H
+  let mut distance = 2147483647
   let mut best = 0
-  for name in ["outerwear_front_plackets","topwear_front_detail","topwear_base","neck_chest_skin","face_complete","face","neck_chest","topwear"] {
-    let (a,b,c,d) = match boxes.get(name) { Some(v) => v; None => continue }
-    let gap = (a-x).max(x-c+1).max(0)+(b-t).max(t-d+1).max(0)
+  let mut claimed = cv::Mask::new(trim.width,trim.height)
+  for name in ["face_complete","face","outerwear_front_plackets","topwear_front_detail","topwear_base","topwear","neck_chest_skin","neck_chest"] {
+    let body = match masks.get(name) { Some(v) => v; None => continue }
+    let solid = body.sub_mask(claimed)
+    claimed = claimed.or_mask(body)
+    let (x0,y0,x1,y1) = match solid.bbox() { Some(v) => v; None => continue }
     let mut hits = 0
-    match (images.get(name),images.get(id)) {
-      (Some(body),Some(trim)) => { for u in l..r {
-        if body.get_a(u,t) >= 128 && trim.get_a(u,t) >= 128 { hits = hits+1 }
-      } }
-      _ => ()
+    for y in t..stop { for x in l..r {
+      if solid.get(x,y) && trim.get(x,y) { hits = hits+1 }
+    } }
+    if hits > best { closest = name; best = hits }
+    if best > 0 { continue }
+    for y in y0..y1 {
+      let dy = (y-t)*(y-t)
+      if dy >= distance { continue }
+      for x in x0..x1 {
+        let dx = x-(l+r)/2
+        let d = dx*dx+dy
+        if d < distance && solid.get(x,y) { closest = name; distance = d }
+      }
     }
-    if hits > best || (hits == best && gap < distance) { closest = name; best = hits; distance = gap }
   }
   closest
 }
@@ -370,7 +380,7 @@ fn ir_stage0(world : World, root : String, stem : String, provider : String) -> 
   for role in ids {
     let box = boxes.get(role).unwrap_or((0,0,0,0))
     let hint = ir_find(advice,role)
-    let mount = if role == "accessories" { ir_landmark(box,boxes,Map::new(),role) } else { "" }
+    let mount = if role == "accessories" { ir_landmark(box,masks.get(role).unwrap_or(lower),masks) } else { "" }
     layers.push(ir_layer(role,"",role,box,hint,ids,false,mount))
     if role == "face" { layers.push(ir_layer("eyes","","eyes",box,ir_find(advice,"eyes"),ids,false,"")) }
   }
@@ -449,7 +459,7 @@ fn ir_prompt(task : json::Json, seed : json::Json) -> json::Json {
     else { domain + if mount == "" { "" } else { ", " + mount } }
     let rule = match ir_policy(prior) {
       "seam" => ", short boundary overlap only"
-      "continue" => ", continue through the occluder"
+      "continue" => ", continue through the occluder only between visible ends"
       "absent" => ", leave transparent"
       _ => ""
     }
@@ -457,7 +467,7 @@ fn ir_prompt(task : json::Json, seed : json::Json) -> json::Json {
   }
   if notes.length() == 0 { return task }
   let prompt = task.get_str("prompt").unwrap_or("") + "\nIndependent moving surfaces, in the same output order: " +
-  notes.join(", ") + ". Unless specified, continue a hidden surface only where connected visible material emerges outside or below the covering part. Otherwise use only a short seam allowance. Keep their colors and shadows separate. Preserve the reference material."
+  notes.join(", ") + ". Bridge hidden material only between visible endpoints across a continuous cover. Otherwise use only a short seam allowance. Keep their colors and shadows separate. Preserve the reference material."
   task.set_field("prompt",json::Json::str(prompt)).unwrap_or(task)
 }
 
@@ -535,12 +545,12 @@ fn ir_final_layer(seed : json::Json, item : Nb3LayerItem, title : String, sem : 
     match k2d::arm_trim_parent(item.img,images,0) {
       Some((owner,_)) => owner
       None => {
-        let boxes : Map[String,(Int,Int,Int,Int)] = Map::new()
+        let solids : Map[String,cv::Mask] = Map::new()
         for key in ["outerwear_front_plackets","topwear_front_detail","topwear_base","neck_chest_skin","face_complete"] {
           let carrier = match images.get(key) { Some(v) => v; None => continue }
-          match carrier.bbox_alpha(127) { Some(b) => boxes.set(key,b); None => () }
+          solids.set(key,cv::Mask::from_alpha_gt(carrier,127))
         }
-        ir_landmark(item.img.bbox_alpha(127).unwrap_or(box),boxes,images,name)
+        ir_landmark(item.img.bbox_alpha(127).unwrap_or(box),cv::Mask::from_alpha_gt(item.img,127),solids)
       }
     }
   } else { "" }
