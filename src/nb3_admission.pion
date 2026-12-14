@@ -29,6 +29,12 @@ fn split_bounds(im : codec::Image) -> String {
   }
 }
 
+fn split_rgb_error(a : codec::Image, b : codec::Image, k : Int) -> Int {
+  let mut diff = 0
+  for c in 0..3 { diff = diff + (a.data[k+c].to_int() - b.data[k+c].to_int()).abs() }
+  diff
+}
+
 // Require a connected, opaque disagreement with a matching substrate.
 // Contrast against the reference, never against a fixed garment color.
 fn split_overlay_conflict(orig : codec::Image, base : codec::Image, detail : codec::Image) -> Option[json::Json] {
@@ -39,13 +45,8 @@ fn split_overlay_conflict(orig : codec::Image, base : codec::Image, detail : cod
     if detail.data[k+3].to_int() <= 230 { continue }
     area = area + 1
     if base.data[k+3].to_int() <= 230 || orig.data[k+3].to_int() <= 230 { continue }
-    let mut back = 0
-    let mut front = 0
-    for c in 0..3 {
-      let v = orig.data[k+c].to_int()
-      back = back + (base.data[k+c].to_int() - v).abs()
-      front = front + (detail.data[k+c].to_int() - v).abs()
-    }
+    let back = split_rgb_error(orig, base, k)
+    let front = split_rgb_error(orig, detail, k)
     if back < 80 && front > 180 { mask.set(p % orig.width, p / orig.width, true) }
   }
   let patch = cv::largest_component_mask(mask)
@@ -56,6 +57,43 @@ fn split_overlay_conflict(orig : codec::Image, base : codec::Image, detail : cod
       patch.count().to_string() + " opaque overlay pixels contradict the reference where the backing matches"))
     None => None
   }
+}
+
+// Positive evidence for a retry, never a replacement for the audited layer.
+fn split_detail_guide(orig : codec::Image, base : codec::Image, detail : codec::Image) -> Option[codec::Image] {
+  let w = orig.width
+  let h = orig.height
+  let support = cv::Mask::new(w, h)
+  let core = cv::Mask::new(w, h)
+  for p in 0..(w * h) {
+    let k = p * 4
+    if detail.data[k+3].to_int() <= 230 || base.data[k+3].to_int() <= 230 || orig.data[k+3].to_int() <= 230 { continue }
+    let back = split_rgb_error(orig, base, k)
+    let front = split_rgb_error(orig, detail, k)
+    if back >= 80 && front < back { support.set(p % w, p / w, true) }
+    if back > 180 && front < 80 { core.set(p % w, p / w, true) }
+  }
+  let total = core.count()
+  if total < 64 { return None }
+  // Exclude registration slivers, retaining the original contours of supported islands.
+  let near = cv::dilate_rect(cv::erode_ellipse(support, 3, 3), 5, 5)
+  let cc = cv::connected_components(support.and_mask(near))
+  let votes = FixedArray::make(cc.comps.length() + 1, 0)
+  for p in 0..(w * h) {
+    if core.data[p].to_int() > 0 { votes[cc.labels[p]] = votes[cc.labels[p]] + 1 }
+  }
+  let mut kept = 0
+  for c in cc.comps {
+    let n = votes[c.label]
+    if n < 64 || n * 2 <= c.area { votes[c.label] = 0 } else { kept = kept + n }
+  }
+  if kept * 100 < total * 99 { return None }
+  let out = codec::Image::new(w, h)
+  for p in 0..(w * h) {
+    if cc.labels[p] == 0 || votes[cc.labels[p]] == 0 { continue }
+    for j in 0..4 { out.data[4*p+j] = detail.data[4*p+j] }
+  }
+  Some(out)
 }
 
 fn split_rules(
@@ -151,6 +189,7 @@ fn split_review(
   let views : Array[json::Json] = []
   let issues : Array[json::Json] = []
   let dirs = split_override_dirs(root, stem)
+  let mut native_detail = false
   let mut x0 = orig.width
   let mut y0 = orig.height
   let mut x1 = 0
@@ -224,6 +263,7 @@ fn split_review(
         }
       }
       let boxed = !replaced && nb3_parse_crop_box(t.get("crop")).is_some()
+      if id == "topwear_sleeves" && name == "topwear_front_detail" && !boxed && !replaced { native_detail = true }
       if boxed && (id == "leg_pair" || (id == "arms_hands" && specs.length() == 4)) {
         issues.push(split_issue(name, "other", "canvas", "paired limbs require a common full canvas"))
         continue
@@ -277,7 +317,24 @@ fn split_review(
       issues.push(split_issue(id, "missing_backing", "canvas", "no usable coverage for this task"))
     }
   }
-  for issue in split_rules(layers, names, orig) { issues.push(issue) }
+  let mut guide = ""
+  for issue in split_rules(layers, names, orig) {
+    issues.push(issue)
+    if native_detail && issue.get_str("instance") == Some("topwear_front_detail") &&
+    issue.get_str("category") == Some("baked_cross_layer") {
+      match (layers.get("topwear_base"), layers.get("topwear_front_detail")) {
+        (Some(base), Some(detail)) => match split_detail_guide(orig, base, detail) {
+          Some(im) => {
+            let png = match codec::encode_png(im) { Ok(data) => data; Err(e) => return Err(e) }
+            guide = "detail_evidence_" + canvas_digest(png).slice(0, 20) + ".png"
+            match fs_write_bytes(world, dir + "/" + guide, png) { Ok(_) => (); Err(e) => return Err(e) }
+          }
+          None => ()
+        }
+        _ => ()
+      }
+    }
+  }
   if tasks.length() == 0 { issues.push(split_issue("plan", "missing_backing", "canvas", "no auditable instances")) }
   let visual = if names.length() == 0 { qa::skipped_review() } else {
     match codec::write_png_fast(world, images[0], split_matte(orig.crop(x0, y0, x1, y1))) {
@@ -301,6 +358,7 @@ fn split_review(
     ("status", json::Json::str(if unresolved { "UNRESOLVED" } else if skipped { "SKIPPED" } else { "PASS" })),
     ("strict_pass", json::Json::bool(!unresolved && !skipped)), ("vlm_skipped", json::Json::bool(skipped)),
     ("tasks", json::Json::arr(reviewed_tasks)), ("views", json::Json::arr(views)),
+    ("detail_evidence", json::Json::str(guide)),
     ("rule_defects", json::Json::int(rules.to_int64())), ("defects", json::Json::arr(issues)), ("visual", visual),
   ]))
 }
@@ -383,13 +441,21 @@ fn retry_reasons(report : json::Json) -> Result[Map[String, String], String] {
 
 fn instance_job(
   world : World, root : String, stem : String, task : json::Json, index : Int,
-  part : String, reason : String, base : Nb3ApiJob, dir : String,
+  part : String, reason : String, base : Nb3ApiJob, dir : String, report : json::Json,
 ) -> Result[Nb3ApiJob, String] {
   let inputs : Array[(String, String)] = []
   for image in base.img_paths { inputs.push(image) }
   let specs = task.get_array("layer_specs").unwrap_or([])
   let dirs = split_override_dirs(root, stem)
-  let mut description = part
+  let mut conflict = false
+  for d in report.get_array("defects").unwrap_or([]) {
+    if part == "topwear_front_detail" && d.get_str("instance") == Some(part) &&
+    d.get_str("category") == Some("baked_cross_layer") && d.get_str("action") == Some("retry_instance") {
+      conflict = true
+    }
+  }
+  let mut rejected = ""
+  let mut description = if conflict { "" } else { part }
   for i in 0..specs.length() {
     let pair = specs[i].as_array().unwrap_or([])
     let raw = pair[0].as_str().unwrap_or("")
@@ -404,6 +470,12 @@ fn instance_job(
       }
     }
     if i == index {
+      if conflict {
+        if fs_exists(world, file) { rejected = file }
+        let guide = report.get_str("detail_evidence").unwrap_or("")
+        if guide != "" { inputs.push(("Independent trim evidence only, registered to Image 1:", host::parent(dir) + "/" + guide)) }
+        continue
+      }
       let start = base.prompt.index_of(raw + ":")
       if start >= 0 {
         let line = base.prompt.slice(start, base.prompt.length())
@@ -421,7 +493,10 @@ fn instance_job(
       inputs.push((label + name, ref))
     }
   }
-  let constraint = if base.tag == "arms_hands" {
+  let constraint = if conflict {
+    "Compare Image 1 with topwear_base. Isolate only independent trim visible in Image 1 and absent from that backing. " +
+    "Keep the matching fabric, shading and all other regions transparent. Do not redraw the garment or fill between ornaments."
+  } else if base.tag == "arms_hands" {
     "Trace the requested shoulder to its elbow and wrist. Never duplicate a neighboring segment."
   } else if part == "topwear_front_detail" {
     "Keep the overlay transparent wherever the backing already matches the artwork."
@@ -433,6 +508,12 @@ fn instance_job(
   " Correct the following observations in this layer only:" + reason
   // Pending interaction IDs must never transfer across input pixels or recipes.
   let keys = [env_get(world, "NB3_MODEL").unwrap_or(NB3_DEFAULT_MODEL), base.image_size, base.prompt, prompt]
+  if rejected != "" {
+    match fs_read_bytes(world, rejected) {
+      Ok(data) => keys.push("excluded:" + canvas_digest(data))
+      Err(e) => return Err(e)
+    }
+  }
   for input in inputs {
     let (label, path) = input
     match fs_read_bytes(world, path) {
@@ -474,7 +555,7 @@ fn admit_wave(
       let pair = specs[i].as_array().unwrap_or([])
       let name = if id == "head_base" { "face_complete" } else { pair[0].as_str().unwrap_or("") }
       let reason = match reasons.get(name) { Some(v) => v; None => continue }
-      let job = match instance_job(world, root, stem, task, i, name, reason, build(task), attempt) {
+      let job = match instance_job(world, root, stem, task, i, name, reason, build(task), attempt, report) {
         Ok(v) => v
         Err(e) => return Err(stop + ": " + e)
       }
