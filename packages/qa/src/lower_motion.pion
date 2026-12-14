@@ -1,0 +1,75 @@
+import "k2d"
+
+// Samples are normalized model-space positions on the final, post-cloth mesh.
+// The two ankle observations refer to the same material point on each side of the seam.
+pub struct LowerFootSample {
+  pub frame : String
+  pub heel : (Double, Double)
+  pub middle : (Double, Double)
+  pub toe : (Double, Double)
+  pub ankle : (Double, Double)
+  pub boot : (Double, Double)
+}
+
+pub struct LowerSample {
+  pub index : Int
+  pub pelvis_x : Double
+  pub feet : Array[LowerFootSample]
+}
+
+fn lower_distance(p : (Double, Double), q : (Double, Double)) -> Double {
+  let (x, y) = p
+  let (u, v) = q
+  ((x - u) * (x - u) + (y - v) * (y - v)).sqrt()
+}
+
+fn lower_contact(leg : k2d::LowerLeg, foot : LowerFootSample) -> Result[Unit, String] {
+  let (hx, hy) = leg.heel
+  let (tx, ty) = leg.toe
+  let length = lower_distance(leg.heel, leg.toe)
+  let observed = lower_distance(foot.heel, foot.toe)
+  if !(observed >= 0.99 * length && observed <= 1.01 * length) { return Err("shoe strain") }
+  if !(lower_distance(foot.ankle, foot.boot) <= 1.0 / 2048.0) { return Err("ankle drift") }
+  if leg.stance == "planted" {
+    let mid = ((hx + tx) * 0.5, (hy + ty) * 0.5)
+    let limit = 0.5 / 2048.0
+    if !(lower_distance(leg.heel, foot.heel) <= limit && lower_distance(leg.toe, foot.toe) <= limit &&
+      lower_distance(mid, foot.middle) <= limit) { return Err("sole drift") }
+  }
+  Ok(())
+}
+
+pub fn verify_lower_sweep(
+  profile : k2d::LowerProfile, rig : k2d::LowerRig, samples : Array[LowerSample],
+) -> Result[Unit, String] {
+  match k2d::lower_contract(Some(profile), Some(rig)) { Err(e) => return Err(e); Ok(_) => () }
+  if rig.legs.length() == 0 { return Err("no observable feet") }
+  if samples.length() != 387 { return Err("incomplete lower sweep") }
+  let mut lo = 1.0
+  let mut hi = 0.0
+  for i in 0..samples.length() {
+    let sample = samples[i]
+    if sample.index != i { return Err("nonconsecutive lower sweep") }
+    let x = sample.pelvis_x
+    if !(x >= 0.0 && x <= 1.0) { return Err("invalid pelvis") }
+    if x < lo { lo = x }
+    if x > hi { hi = x }
+    if sample.feet.length() != rig.legs.length() { return Err("incomplete foot samples") }
+    for leg in rig.legs {
+      let mut found = false
+      for foot in sample.feet {
+        if foot.frame == leg.frame {
+          match lower_contact(leg, foot) { Err(e) => return Err(e + ": " + leg.frame); Ok(_) => () }
+          found = true
+        }
+      }
+      if !found { return Err("missing foot: " + leg.frame) }
+    }
+  }
+  for leg in rig.legs {
+    if hi - lo < 0.005 * (lower_distance(leg.hip, leg.knee) + lower_distance(leg.knee, leg.ankle)) {
+      return Err("inactive pelvis")
+    }
+  }
+  Ok(())
+}

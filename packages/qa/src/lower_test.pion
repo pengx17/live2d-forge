@@ -1,0 +1,202 @@
+import "cv"
+import "k2d"
+
+fn lower_rect(x : Int, y : Int, w : Int, h : Int) -> cv::Mask {
+  let mask = cv::Mask::new(128, 128)
+  for j in y..(y + h) {
+    for i in x..(x + w) { mask.set(i, j, true) }
+  }
+  mask
+}
+
+fn lower_point(x : Int, y : Int) -> (Double, Double) {
+  (x.to_double() / 128.0, y.to_double() / 128.0)
+}
+
+fn lower_chain(frame : String, x : Int, foot : Int, stance : String) -> k2d::LowerLeg {
+  k2d::LowerLeg::{
+    frame: frame, layer: frame, shoe: frame + "_boot", stance: stance, domain: "fabric",
+    hip: lower_point(x, 16), knee: lower_point((x + foot) / 2, 56), ankle: lower_point(foot, 96),
+    heel: lower_point(foot - 3, 106), toe: lower_point(foot + 3, 106),
+  }
+}
+
+fn lower_scene(style : String, fault : String) -> Result[Unit, String] {
+  let layers : Map[String, cv::Mask] = Map::new()
+  let regions : Map[String, cv::Mask] = Map::new()
+  let bands : Array[k2d::LowerBand] = []
+  let order : Array[String] = []
+  let legs : Array[k2d::LowerLeg] = []
+  let covered = style == "long"
+  let crossed = style == "crossed"
+  let wrap = covered || style == "pleats" || style == "slit"
+  let hem = if covered { 106 } else if style == "pleats" { 44 } else { 74 }
+  if wrap {
+    let back = lower_rect(16, 12, 48, hem - 12)
+    if fault == "hole" { back.set(28, 24, false) }
+    layers.set("back", back)
+    order.push("back")
+  }
+  if !covered {
+    // Both hips and both feet lie on the same half of the canvas.
+    for pair in [("leg_l", 28), ("leg_r", 52)] {
+      let (id, x) = pair
+      let foot = if crossed { 80 - x } else { x }
+      let leg = lower_chain(id, x, foot, "planted")
+      legs.push(leg)
+      let m = cv::Mask::new(128, 128)
+      for y in 16..100 {
+        let center = x + (foot - x) * (y - 16) / 80
+        for i in (center - 4)..(center + 5) { m.set(i, y, true) }
+      }
+      if fault == "copy" && id == "leg_r" { layers.set(id, lower_rect(24, 16, 9, 84)) }
+      else { layers.set(id, m) }
+      let shoe = lower_rect(foot - 5, 94, 11, 13)
+      if fault == "cut" && id == "leg_l" {
+        for i in 0..128 { shoe.set(i, 100, false) }
+      }
+      layers.set(leg.shoe, shoe)
+      if fault == "order" && id == "leg_l" { order.push(leg.shoe); order.push(id) }
+      else { order.push(id); order.push(leg.shoe) }
+      regions.set(id, lower_rect(foot - 1, 95, 3, 3))
+      bands.push(k2d::LowerBand::{ mask: id, stack: [id, leg.shoe]})
+    }
+    if crossed {
+      regions.set("crossing", lower_rect(39, 55, 3, 3))
+      bands.push(k2d::LowerBand::{ mask: "crossing", stack: ["leg_l", "leg_r"]})
+    }
+    regions.set("air", lower_rect(38, 86, 4, 4))
+    bands.push(k2d::LowerBand::{ mask: "air", stack: []})
+  }
+  if wrap {
+    let front = lower_rect(16, 12, 48, hem - 12)
+    if style == "slit" {
+      if fault != "sealed" {
+        for y in 40..hem { for x in 24..48 { front.set(x, y, false) } }
+      }
+      regions.set("slit", lower_rect(27, 50, 3, 5))
+      bands.push(k2d::LowerBand::{ mask: "slit", stack: ["back", "leg_l"]})
+    }
+    layers.set("front", front)
+    order.push("front")
+    regions.set("lining", lower_rect(27, 22, 3, 5))
+    let stack = if covered { ["back", "front"] } else { ["back", "leg_l", "front"] }
+    bands.push(k2d::LowerBand::{ mask: "lining", stack: stack })
+  }
+  let framing = if covered { "covered" } else { "full" }
+  let state = if covered { "occluded" } else { "visible" }
+  let p = k2d::LowerProfile::{ framing: framing, left: state, right: state, bands: bands }
+  let rig = k2d::LowerRig::{ version: 1, legs: legs }
+  if fault == "air" { layers.set("stray", lower_rect(39, 88, 1, 1)); order.push("stray") }
+  if fault == "empty" { regions.set("air", cv::Mask::new(128, 128)) }
+  verify_lower_geometry(p, rig, regions, layers, order)
+}
+
+test "lower geometry admits covered hems, pleats, open coats, tights and crossed legs" {
+  for style in ["long", "pleats", "slit", "tights", "crossed"] {
+    match lower_scene(style, "") {
+      Ok(_) => ()
+      Err(e) => panic(style + ": " + e)
+    }
+  }
+}
+
+test "lower geometry rejects copied limbs, missing underlap, closed slits and broken boots" {
+  for item in [("copy", "no exclusive limb pixels"), ("hole", "missing backing: lining"),
+    ("air", "unexpected cover: air"), ("empty", "empty band: air"),
+    ("sealed", "unexpected cover: slit"), ("cut", "broken boot: leg_l"), ("order", "wrong order: leg_l")] {
+    let (fault, expected) = item
+    match lower_scene("slit", fault) {
+      Err(e) => if e != expected { panic(fault + ": " + e) }
+      Ok(_) => panic("accepted " + fault)
+    }
+  }
+}
+
+test "lower profile is opt-in and cannot disappear along with a required chain" {
+  match k2d::lower_contract(None, None) {
+    Ok(active) => if active { panic("legacy enabled") }
+    Err(e) => panic(e)
+  }
+  for framing in ["portrait", "three_quarter"] {
+    let p = k2d::LowerProfile::{ framing: framing, left: "cut", right: "cut", bands: []}
+    match k2d::lower_contract(Some(p), None) {
+      Ok(active) => if active { panic("unexpected legs") }
+      Err(e) => panic(e)
+    }
+  }
+  let b = k2d::LowerBand::{ mask: "hem", stack: ["leg_l", "leg_l_boot", "leg_r", "leg_r_boot"]}
+  let p = k2d::LowerProfile::{ framing: "full", left: "visible", right: "visible", bands: [b]}
+  let leg = lower_chain("leg_l", 28, 28, "planted")
+  let r = k2d::LowerRig::{ version: 1, legs: [leg]}
+  for result in [k2d::lower_contract(Some(p), None), k2d::lower_contract(None, Some(r)), k2d::lower_contract(Some(p), Some(r))] {
+    match result { Ok(_) => panic("missing evidence accepted"); Err(_) => () }
+  }
+}
+
+test "lower profile keeps a single visible support but rejects guessed or invalid chains" {
+  let b = k2d::LowerBand::{ mask: "ankle", stack: ["leg_l", "leg_l_boot"] }
+  let p = k2d::LowerProfile::{ framing: "full", left: "visible", right: "occluded", bands: [b] }
+  let support = lower_chain("leg_l", 28, 28, "planted")
+  let good = k2d::LowerRig::{ version: 1, legs: [support] }
+  match k2d::lower_contract(Some(p), Some(good)) {
+    Ok(active) => if !active { panic("skipped support") }
+    Err(e) => panic(e)
+  }
+  for candidate in [
+    k2d::LowerRig::{ version: 2, legs: [support] },
+    k2d::LowerRig::{ version: 1, legs: [lower_chain("leg_l", 28, 127, "planted")] },
+    k2d::LowerRig::{ version: 1, legs: [lower_chain("leg_l", 28, 28, "unknown")] },
+    k2d::LowerRig::{ version: 1, legs: [lower_chain("leg_l", 28, 28, "lifted")] },
+    k2d::LowerRig::{ version: 1, legs: [support, support] },
+  ] {
+    match k2d::lower_contract(Some(p), Some(candidate)) {
+      Ok(_) => panic("accepted unsupported rig")
+      Err(_) => ()
+    }
+  }
+}
+
+fn lower_trial(fault : String) -> Result[Unit, String] {
+  let b = k2d::LowerBand::{ mask: "hem", stack: ["leg_l", "leg_l_boot", "leg_r", "leg_r_boot"]}
+  let p = k2d::LowerProfile::{ framing: "full", left: "visible", right: "visible", bands: [b]}
+  let left = lower_chain("leg_l", 28, 28, "planted")
+  let right = lower_chain("leg_r", 52, 52, "lifted")
+  let rig = k2d::LowerRig::{ version: 1, legs: [left, right]}
+  let samples : Array[LowerSample] = []
+  for i in 0..387 {
+    if i == 33 && fault == "skip" { continue }
+    let shift = if i < 190 || fault == "freeze" { 0.0 } else { 0.01 }
+    let drift = if fault == "limit" { 0.5 / 2048.0 }
+    else if i == 193 && fault == "slide" { 0.6 / 2048.0 } else { 0.0 }
+    let stretch = if fault == "strain" { 0.001 } else { 0.0 }
+    let boot = if i == 193 && fault == "boot" { lower_point(29, 96) } else { left.ankle }
+    let foot = LowerFootSample::{
+      frame: "leg_l", heel: (25.0 / 128.0 + drift, 106.0 / 128.0), toe: (31.0 / 128.0 + drift + stretch, 106.0 / 128.0),
+      middle: (28.0 / 128.0 + drift, 106.0 / 128.0), ankle: left.ankle, boot: boot,
+    }
+    let raised = LowerFootSample::{
+      frame: "leg_r", heel: (49.0 / 128.0, 106.0 / 128.0 - shift), toe: (55.0 / 128.0, 106.0 / 128.0 - shift),
+      middle: (52.0 / 128.0, 106.0 / 128.0 - shift), ankle: right.ankle, boot: right.ankle,
+    }
+    let second = if fault == "repeat" { foot } else { raised }
+    let index = if i == 100 && fault == "replay" { 99 } else { i }
+    samples.push(LowerSample::{ index: index, pelvis_x: 0.5 + shift, feet: [second, foot]})
+  }
+  verify_lower_sweep(p, rig, samples)
+}
+
+test "lower sweep checks final contacts independently of foot order and lift" {
+  for mode in ["", "limit"] {
+    match lower_trial(mode) { Err(e) => panic(e); Ok(_) => () }
+  }
+  for item in [("slide", "sole drift: leg_l"), ("boot", "ankle drift: leg_l"), ("freeze", "inactive pelvis"),
+    ("replay", "nonconsecutive lower sweep"), ("strain", "shoe strain: leg_l"),
+    ("skip", "incomplete lower sweep"), ("repeat", "missing foot: leg_r")] {
+    let (fault, expected) = item
+    match lower_trial(fault) {
+      Err(e) => if e != expected { panic(fault + ": " + e) }
+      Ok(_) => panic("accepted " + fault)
+    }
+  }
+}
