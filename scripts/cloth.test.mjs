@@ -97,3 +97,24 @@ test('drape anchors the waist, responds to mass and never stretches rigid layers
   motion.reset();
   assert.deepEqual(pose({}), rest);
 });
+
+test('fabric finishes vary independently of skirt motion and the shared anchor', () => {
+  const name = 'lower_garment_base';
+  for (const mat of [[0.76,0,0.24,0], [0.78,0,0.82,0], [0.32,0,0.82,0.06], [0.89,0,0.45,0.02]]) {
+    const ir = runtimeIR({ name, ir: { ...header, mat } }, 100);
+    assert.equal(ir.role, 1);
+    assert.equal(ir.overrideMaterial, true);
+    assert.deepEqual(ir.mat, mat);
+    assert.equal(ir.attach, header.attach);
+  }
+});
+
+test('a mixed accessory retains mapped bevels unless an explicit finish overrides it', () => {
+  const layer = { name: 'accessory_1' };
+  assert.equal(runtimeIR(layer, 100).overrideMaterial, false);
+  for (const surface of ['wax', 'matte', 'silver']) {
+    const ir = runtimeIR({ ...layer, surface }, 100);
+    assert.equal(ir.overrideMaterial, true);
+    assert.equal(ir.mat[1] > 0, surface === 'silver');
+  }
+});

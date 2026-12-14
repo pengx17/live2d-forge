@@ -76,6 +76,14 @@ fn layerColor(uv: vec2f, level: f32, fallback: vec3f) -> vec3f {
   return mix(fallback, s.rgb / max(0.02, s.a), smoothstep(0.35, 0.95, s.a));
 }
 
+fn brushSlope(uv: vec2f, texel: vec2f, level: f32, src: vec3f) -> vec2f {
+  let x = vec2f(texel.x,0.0);
+  let y = vec2f(0.0,texel.y);
+  let gx = layerColor(uv-x,level,src) - layerColor(uv+x,level,src);
+  let gy = layerColor(uv+y,level,src) - layerColor(uv-y,level,src);
+  return vec2f(dot(gx,LUMA),dot(gy,LUMA));
+}
+
 const LUMA = vec3f(0.299, 0.587, 0.114);
 
 // All marks use undeformed layer coordinates. Filter by the projected pixel
@@ -284,7 +292,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     }
   }
   let isDetailRelief = frontRelief > 0.5 && !isHairLayer && isAcc < 0.5;
-  if (isAcc > 0.5 || isDetailRelief) {
+  if (isAcc > 0.5 || isDetailRelief || ms > 0.60) {
     let dim = vec2f(textureDimensions(uTex, 0));
     let stp = vec2f(select(1.35, 2.20, isDetailRelief)) / max(dim, vec2f(4.0));
     let cR = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(stp.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
@@ -298,8 +306,10 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let lD = dot(cD.rgb / max(cD.a, 0.05), vec3f(0.299, 0.587, 0.114));
     let lGrad = clamp(vec2f(lL - lR, lD - lU), vec2f(-0.45), vec2f(0.45));
     let aGain = select(1.15, 1.35, isDetailRelief);
-    let lGain = select(0.65, 0.92, isDetailRelief);
-    let nLocal = normalize(vec3f(aGrad.x * aGain + lGrad.x * lGain, aGrad.y * aGain + lGrad.y * lGain, select(0.88, 0.78, isDetailRelief)));
+    let lGain = select(0.84, 0.92, isDetailRelief);
+    let grad = aGrad * aGain + lGrad * lGain;
+    let bevel = vec2f(dot(grad,vec2f(dux,-dvx)*dim),dot(grad,vec2f(-duy,dvy)*dim)) / max(scale, 0.001);
+    let nLocal = normalize(vec3f(bevel, select(0.88, 0.78, isDetailRelief)));
     n = normalize(mix(n, nLocal, select(0.46, 0.58, isDetailRelief)));
     if (isDetailRelief) {
       ds = clamp(ds + 0.036, 0.0, 1.0);
@@ -348,6 +358,10 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     ds = mix(max(dm.r, 0.35), 0.65, mix(0.28, 0.88, neckOcc));
     aoOut = mix(aoOut, 1.0, neckOcc * 0.85);
   }
+  if (matType == 2.0) {
+    let brush = brushSlope(in.uv, 1.6/dim, max(lod,0.8), c.rgb / max(c.a,0.02));
+    n = normalize(n + vec3f(0.09*brush,0.0));
+  }
   let yaw = u.rotAlpha.x;
   let pitch = u.rotAlpha.y;
   let roll = u.rotAlpha.z;
@@ -363,6 +377,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   }
   var t2 = vec2f(0.0, -1.0);
   var flowCurv = 0.5;
+  var filament = 1.0;
   if (isHairLayer) {
     var txImg = 0.0;
     var tyImg = 1.0;
@@ -400,26 +415,42 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     if (lockVolume) {
       let width = vec2f(tyImg,-txImg);
       let crossUV = width / dim;
-      let size = max(6.0, u.look.w * 2048.0 * 0.032);
-      let near = crossUV * size;
-      let a0 = textureSampleLevel(uTex,uSampler,in.uv-near,max(lod,2.3));
-      let a1 = textureSampleLevel(uTex,uSampler,in.uv+near,max(lod,2.3));
-      let b0 = textureSampleLevel(uTex,uSampler,in.uv-near*2.5,max(lod,3.3));
-      let b1 = textureSampleLevel(uTex,uSampler,in.uv+near*2.5,max(lod,3.3));
-      let broad = dot(b0.rgb-b1.rgb,LUMA) + 0.24*(b0.a-b1.a);
-      let fine = dot(a0.rgb-a1.rgb,LUMA) + 0.21*(a0.a-a1.a);
-      let curve = clamp(fine*1.48 + broad*0.86,-0.76,0.76);
-      let cap = (u.rect.xy + in.uv*u.rect.zw - u.look.yz) * vec2f(u.faceCenter.w,-1.0) / max(u.look.w,0.01);
-      let skull = vec2f(cap.x*1.55, (cap.y-0.06)*1.44);
-      let crown = 1.0 - smoothstep(0.06,0.48,-cap.y);
       let across = vec2f(-t2.y,t2.x);
-      let local = across*curve + skull*crown*select(0.49,0.85,rearLock);
       let restWidth = vec2f(tyImg,txImg);
       let rot = vec2f(dot(restWidth,across),restWidth.x*across.y-restWidth.y*across.x);
       let warped = mat2x2f(rot,vec2f(-rot.y,rot.x))*n.xy;
-      let shape = mix(n.xy,warped,0.75)*0.80 + local;
-      n = normalize(vec3f(shape, max(0.56,n.z)));
-      flowCurv = clamp(flowCurv + 0.32*curve,0.0,1.0);
+      var shape = mix(n.xy, warped, 0.75);
+
+      // Only disocclusions and unmapped strands need a synthetic shell.
+      let src = c.rgb / max(c.a, 0.02);
+      if (rearLock || u.faceCenter.z < -0.5) {
+        let span = crossUV * max(5.0, u.look.w * 2048.0 * 0.024);
+        let left = layerColor(in.uv-span, max(lod,1.8), src);
+        let right = layerColor(in.uv+span, max(lod,1.8), src);
+        let curve = clamp(dot(left-right,LUMA)*1.45,-0.48,0.48);
+        let cap = (u.rect.xy + in.uv*u.rect.zw - u.look.yz) * vec2f(u.faceCenter.w,-1.0) / max(u.look.w,0.01);
+        let crown = 1.0 - smoothstep(0.06,0.48,-cap.y);
+        shape += across*curve + vec2f(cap.x,cap.y-0.06)*crown*0.54;
+        flowCurv += 0.22*curve;
+      }
+
+      // Measure the brush stroke in sprite texels, then rotate its slope
+      // into the deformed strand frame. Fade subpixel detail at distance.
+      let level = lod;
+      let l = dot(layerColor(in.uv - 1.25*crossUV, level, src), LUMA);
+      let r = dot(layerColor(in.uv + 1.25*crossUV, level, src), LUMA);
+      let lo = dot(layerColor(in.uv - 2.8*crossUV, max(0.8,lod), src), LUMA);
+      let hi = dot(layerColor(in.uv + 2.8*crossUV, max(0.8,lod), src), LUMA);
+      let center = dot(layerColor(in.uv, level, src), LUMA);
+      let mean = (l+r)*0.32 + (lo+hi)*0.18;
+      let detail = smoothstep(0.24,0.94,a) * (1.0-smoothstep(0.88,2.35,lod));
+      let ridge = clamp((center-mean)/(0.10+mean),-0.5,0.5)*detail;
+      let slope = tanh((l-r + 0.32*(lo-hi))/(0.13+mean))*detail;
+      let gap = smoothstep(0.01,0.13,-ridge);
+      filament = (1.0-gap) * mix(0.64,1.50,smoothstep(-0.025,0.11,ridge));
+      let strandShift = 0.62*ridge + 0.26*slope;
+      flowCurv = clamp(flowCurv + strandShift,0.0,1.0);
+      n = normalize(vec3f(shape + across*(0.29*slope), max(0.36,n.z)));
     }
     let t3Raw = vec3f(t2.x, t2.y, 0.0);
     let t3Proj = t3Raw - n * dot(t3Raw, n);
@@ -448,16 +479,19 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   if (u.info.x > 0.5 || isAcc > 0.5) {
     roughOut = u.material.x;
     sheenOut = u.material.z;
-    ms = u.material.y * u.info.y;
+    // Only an explicit finish can override the metal in mixed legacy jewelry.
+    if (u.info.x > 0.5 || !hasMat) { ms = u.material.y * u.info.y; }
   }
+  if (isHairLayer) { sheenOut = min(1.0, sheenOut * filament); }
   let dVal = clamp(ds + yaw * (cuv.x - 0.5) * 0.14 - pitch * (cuv.y - 0.5) * 0.10, 0.0, 1.0);
   var out: GbufOut;
   let nEnc = n * 0.5 + vec3f(0.5);
   out.textile = vec4f(0.0);
   if (u.layer.w > 0.5 && isSkinOut < 0.02 && ms < 0.16 && a > 0.985) {
-    let knit = roughOut >= 0.82 && (u.layer.w == 2.0 || u.info.x > 0.5);
-    let silk = select(0.0, 1.0 - smoothstep(0.50,0.64,roughOut), u.layer.w == 3.0 || u.info.x > 0.5);
-    let pleat = u.layer.w == 1.0 && !knit && silk < 0.5;
+    let velvet = u.info.x > 0.5 && roughOut >= 0.72 && sheenOut >= 0.72;
+    let knit = !velvet && roughOut >= 0.82 && (u.layer.w == 2.0 || u.info.x > 0.5);
+    let silk = roughOut < 0.64 && (u.layer.w == 3.0 || u.info.x > 0.5);
+    let pleat = u.layer.w == 1.0 && !knit && !silk;
     let texel = 1.0 / dim;
     let span = select(select(4.0, 6.0, pleat), 1.6, knit);
     let level = max(lod, select(select(1.65, 2.25, pleat), 0.55, knit));
@@ -491,7 +525,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     if (knit) {
       kind = 1.0;
       tilt = yarn*1.35 + ridge*0.78 + flex*1.14;
-    } else if (silk > 0.5) {
+    } else if (silk) {
       kind = 2.0;
       tilt = yarn*0.75 + ridge*1.55 + flex*3.25;
     } else if (pleat && (hasMat || u.info.x > 0.5)) {
@@ -499,6 +533,12 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       let turn = flex.x + 0.52*flex.y;
       let roll = turn * (1.35 + 2.5*cavity + 4.0*ridge.x);
       tilt = yarn*0.57 + vec2f(ridge.x*2.6 + roll, ridge.y*0.72 + flex.y*1.2);
+    }
+    if (!silk) {
+      let pitch = 1.35 * texel;
+      let src = c.rgb / max(c.a, 0.02);
+      let thread = brushSlope(in.uv, pitch, max(lod,0.35), src);
+      tilt += thread * (0.38 / (0.28 + length(thread)));
     }
     let slope = tilt / sqrt(1.0 + dot(tilt,tilt));
     let finish = (kind + 0.5 + cavity*0.46)*0.25;

@@ -458,9 +458,9 @@ fn computePost(uv: vec2f) -> PostResult {
     let adaptWhite = optics && r.materialCfg.x < 0.5;
 
     var N_use = N_sharp;
-    if (hasMaps) {
+    if (hasMaps && hairMask < 0.98 && accMask < 0.98 && metalRaw < 0.60) {
       let bodySkin = skinMask * (1.0 - faceLayer);
-      let filtPx = mix(0.0030, 0.0072, bodySkin) + faceLayer * 0.0012;
+      let filtPx = mix(0.0016, 0.0032, bodySkin) + faceLayer * 0.0026;
       let nr = vec2f(filtPx / max(0.5, aspect), filtPx);
       let nOffs = array<vec2f, 4>(vec2f(nr.x, 0.0), vec2f(-nr.x, 0.0), vec2f(0.0, nr.y), vec2f(0.0, -nr.y));
       let centerW = mix(0.46, 0.24, bodySkin);
@@ -479,10 +479,10 @@ fn computePost(uv: vec2f) -> PostResult {
         }
       }
       let nSmooth = normalize(nSum / max(0.001, wSum));
-      var blendAmt = mix(0.46, 0.66, bodySkin);
+      var blendAmt = mix(0.11, 0.20, bodySkin);
       if (faceLayer > 0.5) { blendAmt = 0.40; }
       if (fxJewel > 0.01) { blendAmt *= (1.0 - accMask * 0.94); }
-      if (fxHairAniso > 0.01) { blendAmt = mix(blendAmt, 0.24, hairMask); }
+      if (fxHairAniso > 0.01) { blendAmt *= 1.0 - hairMask; }
       N_use = normalize(mix(N_sharp, nSmooth, blendAmt));
     }
 
@@ -510,9 +510,6 @@ fn computePost(uv: vec2f) -> PostResult {
 
     let matteW = smoothstep(0.68, 0.90, roughVal);
     let clothBase = (1.0 - skinMask) * (1.0 - eyeLayer) * (1.0 - hairMask) * (1.0 - accMask) * (1.0 - smoothstep(0.55, 0.82, metalRaw)) * solidAlpha;
-    let knitCloth = clothBase * matteW;
-    let silkCloth = clothBase * (1.0 - matteW) * smoothstep(0.18, 0.44, sheenVal);
-
     var weave = vec4f(0.0);
     if (r.cloth.x + r.cloth.y > 0.0 && clothBase > 0.985 && metalRaw < 0.16 &&
         max(max(eyeLayer,skinLayer),max(hairMask,accMask)) < 0.002 && fxImpasto > 0.01) {
@@ -522,48 +519,11 @@ fn computePost(uv: vec2f) -> PostResult {
     let weaveGain = r.cloth.x * weave.a;
     let slope = weave.rg * 2.0 - 1.0;
     let kind = i32(weave.b * 4.0);
+    let satin = select(roughVal < 0.63, kind == 2, woven);
+    let silkCloth = select(0.0, clothBase * smoothstep(0.18, 0.44, sheenVal), satin);
+    let knitCloth = clothBase * matteW;
     let cavity = (fract(weave.b*4.0)-0.5)/0.46;
     let yarnNormal = normalize(vec3f(N_use.xy + slope*1.28, max(0.34, N_use.z)));
-    var metalSlope = vec2f(0.0);
-    let metalRelief = fxJewel > 0.01 && (accMask > 0.01 || metalRaw > 0.60);
-    if ((fxImpasto > 0.01 || metalRelief) && solidAlpha > 0.15) {
-      let dims = vec2f(textureDimensions(uSceneColor, 0));
-      let texel1 = vec2f(1.20) / max(dims, vec2f(64.0));
-      let texel2 = vec2f(2.60) / max(dims, vec2f(64.0));
-      let sR = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(texel1.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-      let sL = textureSampleLevel(uSceneColor, rSampler, clamp(uv - vec2f(texel1.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-      let sU = textureSampleLevel(uSceneColor, rSampler, clamp(uv - vec2f(0.0, texel1.y), vec2f(0.0), vec2f(1.0)), 0.0);
-      let sD = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, texel1.y), vec2f(0.0), vec2f(1.0)), 0.0);
-      let lR = dot(sR.rgb / max(sR.a, 0.05), vec3f(0.299, 0.587, 0.114));
-      let lL = dot(sL.rgb / max(sL.a, 0.05), vec3f(0.299, 0.587, 0.114));
-      let lU = dot(sU.rgb / max(sU.a, 0.05), vec3f(0.299, 0.587, 0.114));
-      let lD = dot(sD.rgb / max(sD.a, 0.05), vec3f(0.299, 0.587, 0.114));
-      let alphaCont = smoothstep(0.65, 0.95, min(min(sR.a, sL.a), min(sU.a, sD.a)));
-      var gRaw = vec2f(lL - lR, lD - lU);
-      if (metalRelief) {
-        metalSlope = tanh(gRaw * 2.4) * (0.078 * alphaCont);
-      }
-      if (knitCloth > 0.15 || silkCloth > 0.15) {
-        let bR = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(texel2.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-        let bL = textureSampleLevel(uSceneColor, rSampler, clamp(uv - vec2f(texel2.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-        let bU = textureSampleLevel(uSceneColor, rSampler, clamp(uv - vec2f(0.0, texel2.y), vec2f(0.0), vec2f(1.0)), 0.0);
-        let bD = textureSampleLevel(uSceneColor, rSampler, clamp(uv + vec2f(0.0, texel2.y), vec2f(0.0), vec2f(1.0)), 0.0);
-        let blR = dot(bR.rgb / max(bR.a, 0.05), vec3f(0.299, 0.587, 0.114));
-        let blL = dot(bL.rgb / max(bL.a, 0.05), vec3f(0.299, 0.587, 0.114));
-        let blU = dot(bU.rgb / max(bU.a, 0.05), vec3f(0.299, 0.587, 0.114));
-        let blD = dot(bD.rgb / max(bD.a, 0.05), vec3f(0.299, 0.587, 0.114));
-        let alphaCont2 = smoothstep(0.65, 0.95, min(min(bR.a, bL.a), min(bU.a, bD.a)));
-        gRaw = gRaw * 0.62 + vec2f(blL - blR, blD - blU) * 0.55 * alphaCont2;
-      }
-      let gMag = length(gRaw);
-      let edgeSoft = smoothstep(0.38, 0.08, gMag);
-      let gx = tanh(gRaw.x * 4.2) * 0.30 * edgeSoft * alphaCont;
-      let gy = tanh(gRaw.y * 4.2) * 0.30 * edgeSoft * alphaCont;
-      let reliefStr = (knitCloth * 0.68 + silkCloth * 0.28 + clothBase * (1.0 - matteW) * 0.16 + hairMask * 0.18) * fxImpasto * lineProtect;
-      if (reliefStr > 0.005) {
-        N_use = normalize(N_use + vec3f(gx, gy, 0.0) * reliefStr);
-      }
-    }
 
     var ao = 1.0;
     if (hasMaps && r.skyAmb.w > 0.01) {
@@ -692,7 +652,10 @@ fn computePost(uv: vec2f) -> PostResult {
     let V_live = normalize(vec3f(r.headState.x * 0.36 - r.volCfg.z * 3.2, -r.headState.y * 0.30 + r.volCfg.w * 2.8, 1.0));
     let V_base = vec3f(0.0, 0.0, 1.0);
 
-    let metalMask = smoothstep(0.60, 0.88, metalRaw) * (1.0 - skinMask) * (1.0 - eyeLayer) * solidAlpha;
+    // Older accessory maps also mark polished gems as metallic. Keep their
+    // transmitted pigment while reflecting a fraction of the local bevel.
+    let transmitted = accMask * smoothstep(0.2, 0.6, flowCurv);
+    let metalMask = (1.0 - 0.79*transmitted) * smoothstep(0.60, 0.88, metalRaw) * (1.0 - skinMask) * (1.0 - eyeLayer) * solidAlpha;
     var T_surf = vec3f(0.0, -1.0, 0.0);
     if (fxHairAniso > 0.01 && hairMask > 0.02) {
       let tRaw = vec3f(tang2.x, tang2.y, -(tang2.x * N_use.x + tang2.y * N_use.y) / max(abs(N_use.z), 0.22));
@@ -829,8 +792,8 @@ fn computePost(uv: vec2f) -> PostResult {
     let dielectric = accMask * (1.0 - metalMask);
     if (conductor > 0.01 && fxJewel > 0.01) {
       let coverage = min(1.0, conductor * fxJewel) * solidAlpha;
-      let cool = accMask;
-      let N = conductorNormal(uv, N_sharp, metalSlope, (0.82 * dpiK) / dimsPost);
+      let cool = accMask - transmitted;
+      let N = N_sharp;
       let axis = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(N.y) > 0.98);
       let T = normalize(axis - N * dot(axis, N));
       let tint = baseLin / max(0.04, max(baseLin.r, max(baseLin.g, baseLin.b)));
@@ -874,22 +837,17 @@ fn computePost(uv: vec2f) -> PostResult {
     if (fxHairAniso > 0.01 && hairMask > 0.02) {
       let edgeWeight = mix(0.54, 1.0, smoothstep(0.26, 0.94, hairMask * solidAlpha));
       let pigment = smoothstep(0.04,0.25,luma) * (1.0-smoothstep(0.52,0.95,luma));
-      let shift = (flowCurv-0.5)*0.23;
+      let shift = (flowCurv-0.5)*0.32;
       let finish = select(1.0, 1.22, r.styleCfg.w > 1.5) * r.matCfg.y / 0.72;
-      let gloss = (0.17+0.14*pigment) * (0.80 + 0.30*sheenVal) * finish;
+      let filament = smoothstep(0.0, 0.59, sheenVal);
+      let gloss = (0.14+0.18*pigment) * (0.64 + 0.60*sheenVal) * finish;
       var sheen = strandLight(T_surf,N_use,V_live,L_key,r.keyCol.rgb,baseLin,shift,gloss)*keyAtt*keyCastCol*selfShad;
       if (lanActive) {
         sheen += strandLight(T_surf,N_use,V_live,Ll_save,r.lanternCol.rgb,baseLin,shift,gloss)*lAtt_save*lCast_save*lShad_save;
       }
-      let halfKey = normalize(L_key + V_live);
-      var roll = pow(max(0.0,dot(N_use,halfKey)),16.0)*keyAtt*keyCastCol*selfShad;
-      if (lanActive) {
-        let halfLamp = normalize(Ll_save+V_live);
-        roll += pow(max(0.0,dot(N_use,halfLamp)),19.0)*lAtt_save*lCast_save*lShad_save;
-      }
       let across = 1.0-clamp(dot(N_use,V_live),0.0,1.0);
       let edge = across*across*max(0.0,dot(N_use,L_rim))*rimColor;
-      specLin += (sheen + edge*0.09 + roll*(0.053+baseLin*0.74))*hairMask*solidAlpha*(1.0-accMask)*fxHairAniso*pigment*edgeWeight;
+      specLin += (sheen + edge*0.09)*hairMask*solidAlpha*(1.0-accMask)*fxHairAniso*pigment*edgeWeight*filament;
     }
     if (fxImpasto > 0.01 && clothBase > 0.01) {
       var shine = fabricLight(N_use, L_key, V_base, baseLin, knitCloth, silkCloth) * r.keyCol.rgb * keyCastCol * keyAtt * selfShad;
@@ -897,12 +855,12 @@ fn computePost(uv: vec2f) -> PostResult {
         shine += fabricLight(N_use, Ll_save, V_base, baseLin, knitCloth, silkCloth) * r.lanternCol.rgb * lCast_save * lAtt_save * lShad_save;
       }
       if (woven) {
-        let direct = textileLight(N_use, yarnNormal, L_key, V_live, kind, cavity, slope);
+        let direct = textileLight(N_use, yarnNormal, L_key, V_live, kind, cavity, slope, roughVal, sheenVal);
         let keyPower = keyCastCol.g * keyAtt * selfShad;
         var response = direct * keyPower;
         var spec = direct.y * keyPower * mix(vec3f(1.0),r.keyCol.rgb,0.36);
         if (lanActive) {
-          let lamp = textileLight(N_use, yarnNormal, Ll_save, V_live, kind, cavity, slope);
+          let lamp = textileLight(N_use, yarnNormal, Ll_save, V_live, kind, cavity, slope, roughVal, sheenVal);
           let power = lCast_save.g * lAtt_save * lShad_save;
           response += lamp * power;
           spec += lamp.y * power * mix(vec3f(1.0),r.lanternCol.rgb,0.48);
@@ -911,14 +869,14 @@ fn computePost(uv: vec2f) -> PostResult {
         let relief = response.x * weight;
         let foldLight = 1.0 + relief / (1.0 + abs(relief)*1.25);
         let lum = dot(baseLin,vec3f(0.2126,0.7152,0.0722));
-        let fiber = mix(vec3f(1.0),baseLin/(lum+0.035),select(0.58,0.84,kind == 1));
-        var reflectance = 0.027 + 0.17*lum;
+        let dyed = baseLin / (lum+0.035);
+        let fiber = select(dyed, mix(vec3f(1.0),dyed,select(0.58,0.84,kind == 1)), kind == 1 || kind == 2);
+        var reflectance = 0.025 + 0.55*lum;
         if (kind == 1) {
           reflectance = 0.11 + 0.42*lum;
           spec *= vec3f(1.06,0.98,0.90);
         }
         if (kind == 2) { reflectance = 0.082 + 0.59*sqrt(lum); }
-        if (kind == 3) { reflectance = 0.021 + 0.44*lum; }
         litLin = litLin * foldLight + fiber * spec * (reflectance * weight);
         shine *= 1.0 - 0.72 * min(1.0,weaveGain);
       }
@@ -933,19 +891,17 @@ fn computePost(uv: vec2f) -> PostResult {
       let nl = dot(N_use,key);
       let nh = clamp(dot(N_use,halfway),0.0,1.0);
       let facing = clamp(dot(N_use,V_live),0.0,1.0);
-      let soft = smoothstep(-0.42,0.60,nl);
       if (skinLayer > 0.02 && eyeLayer < 0.95) {
         let transmission = exp(-abs(nl+0.08)*3.5) + 0.67 * pow(1.0-facing,1.4);
         let warmth = vec3f(0.21,0.074,0.045)*transmission*power*(1.0-0.44*luma);
-        let wrap = mix(vec3f(0.082,0.096,0.129),vec3f(0.040,0.028,0.027),soft);
-        let silk = pow(nh,32.0)*vec3f(0.052,0.036,0.032)*(1.0-0.55*luma);
-        litLin += (baseLin*(warmth+wrap)+silk*power) * visibleLight * skinLayer*(1.0-eyeLayer)*lineProtect;
+        let wrap = mix(vec3f(0.082,0.096,0.129),vec3f(0.040,0.028,0.027),smoothstep(-0.42,0.60,nl));
+        litLin += baseLin*(warmth+wrap) * visibleLight * skinLayer*(1.0-eyeLayer)*lineProtect;
       }
-      if (clothBase > 0.01) {
+      if (silkCloth > 0.01) {
         let darkCloth = smoothstep(0.08, 0.46, luma);
         let fold = smoothstep(0.42, 0.90, nh);
         let silkShade = mix(vec3f(0.63, 0.70, 0.92), vec3f(1.04, 0.995, 0.96), fold);
-        litLin *= mix(vec3f(1.0), silkShade, clothBase * (1.0 - 0.65 * matteW) * mix(0.35, 1.0, darkCloth));
+        litLin *= mix(vec3f(1.0), silkShade, silkCloth * mix(0.35, 1.0, darkCloth));
       }
       if (!depthEyes && eyeLayer > 0.01 && hasEyeDome) {
         let reflection = vec2f(halfway.x*0.73 + 0.19, -0.32 - 0.24 * halfway.y);
@@ -974,7 +930,7 @@ fn computePost(uv: vec2f) -> PostResult {
       let matRimScale = mix(1.0, 0.34, matteW);
       var rimBand = fres * mix(0.85 * matRimScale, 0.38, skinMask) * (1.0 - eyeLayer * 0.90) * solidAlpha;
       let rimTintLin = mix(vec3f(1.0), toLinear(rimColor), 0.60);
-      if (fxHairAniso > 0.01) { rimBand *= 1.0 - 0.65 * hairMask * (1.0 - accMask); }
+      if (fxHairAniso > 0.01) { rimBand *= mix(1.0, 0.35*smoothstep(0.0,0.59,sheenVal), hairMask*(1.0-accMask)); }
       let rimLin = rimTintLin * rimBand * rimAlign * rimStr * lineProtect * mix(0.45, 1.0, volWrap);
       litLin += rimLin * (0.28 + 0.72 * baseLin);
     }
@@ -1008,7 +964,7 @@ fn computePost(uv: vec2f) -> PostResult {
       let textile = lit * mix(room, vec3f(1.72, 1.64, 1.47), openLight)
                     + sun * openLight * (0.052 + 0.144 * luma) * (0.41 + 0.59 * normalLight);
       let sky = 1.0 - smoothstep(0.32, 0.64, x);
-      let hairLight = sky * incident * lineProtect;
+      let hairLight = sky * incident * lineProtect * smoothstep(0.0,0.59,sheenVal);
       let toward = vec2f(-0.006 / aspect, -0.0038) * zoomScale;
       let outer = 1.0 - textureSampleLevel(uSceneColor, rSampler, uv + toward, 0.0).a;
       let outsideHair = 1.0 - textureSampleLevel(uGbufAux, rSampler, uv + toward * 1.8, 0.0).b;

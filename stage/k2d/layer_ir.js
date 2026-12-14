@@ -43,7 +43,7 @@ export function runtimeIR(layer, height) {
   const root = attach.anchor && Number.isFinite(layer.y + layer.h + height) ? Math.max(0, Math.min(1, (attach.anchor[1]*height - layer.y)/Math.max(1,layer.h))) : 0;
   return {
     authored, domain, mat, attach, root,
-    overrideMaterial: authored || layer.surface === 'matte',
+    overrideMaterial: authored || ['matte', 'wax', 'silver'].includes(layer.surface),
     fixedGroup: ir?.seamGroup && attach.edges?.some(e => e.kind === 'fixed') ? ir.seamGroup : 0,
     seamGroup: ir?.seamGroup ?? 0, occluder: ir?.occluder ?? true,
     weight: ir?.weight ?? (role === 1 ? 0.52 : domain === 'hair' ? 0.35 : 0.75),

@@ -1214,3 +1214,27 @@ test('hidden cloth ignores both normal and depth changes even without exposed do
     assert.deepEqual(after.response, before.response);
   }
 });
+
+test('hair relief and filament visibility are local to the moving strand', () => {
+  const locks = gbuf.slice(gbuf.indexOf('if (lockVolume)'), gbuf.indexOf('let t3Raw'));
+  assert.match(locks, /if \(rearLock \|\| u\.faceCenter\.z < -0\.5\)/);
+  assert.match(locks, /layerColor\(in\.uv - .*crossUV/);
+  assert.match(locks, /layerColor\(in\.uv \+ .*crossUV/);
+  assert.doesNotMatch(locks, /uNormMap|uMatMap|uSceneColor/);
+  assert.match(locks, /filament = \(1\.0-gap\)/);
+  assert.match(locks, /flowCurv \+ strandShift/);
+  assert.match(relight, /fxHairAniso\*pigment\*edgeWeight\*filament/);
+  assert.doesNotMatch(relight, /roll\*\(0\.053|pow\(nh,32\.0\)|conductorNormal\(/);
+});
+
+test('a pleated silhouette can carry satin, velvet, knit or matte twill', () => {
+  assert.match(gbuf, /roughOut >= 0\.72 && sheenOut >= 0\.72/);
+  assert.match(gbuf, /let knit = !velvet && roughOut >= 0\.82/);
+  assert.match(gbuf, /let silk = roughOut < 0\.64/);
+  const woven = relight.slice(relight.indexOf('fn textileLight'), relight.indexOf('fn fabricLight'));
+  assert.match(woven, /if \(kind == 2\)[\s\S]*satinLobe\(/);
+  assert.match(woven, /evalCharlieSheen\(rough,nh\)/);
+  assert.match(woven, /if \(kind == 3\)[\s\S]*dot\(n\.xy,l\.xy\)/);
+  assert.doesNotMatch(woven, /pow\(nh/);
+  assert.match(relight, /silkShade, silkCloth/);
+});
