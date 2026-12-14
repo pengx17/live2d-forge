@@ -556,7 +556,10 @@ test "overlapping sleeves follow their named shoulders across the midline" {
   sleeves.set(1,sleeve)
   let empty = cv::Mask::new(160,160)
   let side = shoulder_side("forearm_hand_viewer_right")
-  let arm = fit_sleeved_arm(sleeves,sleeve.or_mask(distal),side,80.0,24.0,"arm",sleeve,empty,empty,None,Some(distal))
+  let absent : Map[Int,cv::Mask] = Map::new()
+  debug_assert(fit_sleeved_arm(absent,distal,side,80.0,24.0,"arm",sleeve,empty,empty,None,Some(distal),true).is_none(),
+    "distal pixels alone cannot create a shoulder")
+  let arm = fit_sleeved_arm(sleeves,sleeve.or_mask(distal),side,80.0,24.0,"arm",sleeve,empty,empty,None,Some(distal),true)
   match arm {
     Some(spec) => {
       debug_assert(spec.get_str("source").unwrap_or("")=="sleeve","missing proximal support")
@@ -580,6 +583,30 @@ test "registered strokes survive opaque hair overlap without baking unrelated pa
   debug_assert(core.get_r(0,4) == 130 && core.get_a(0,4) == 246, "use registered paint, retain alpha")
   for x in 1..5 { debug_assert(core.get_r(x,4) == 30, "unproven stroke") }
   debug_assert(core.get_a(1,4) == 0, "background filled")
+}
+
+test "a low cuff locates the distal end while the covered elbow stays behind the torso" {
+  let torso = cv::Mask::new(160,160)
+  let fore = cv::Mask::new(160,160)
+  let cuff = cv::Mask::new(160,160)
+  for y in 20..140 { for x in 38..106 { torso.set(x,y,true) } }
+  for y in 90..110 {
+    for x in 8..70 { fore.set(x,y,true) }
+    for x in 8..30 { cuff.set(x,y,true) }
+  }
+  let sleeves : Map[Int,cv::Mask] = Map::new()
+  sleeves.set(-1,cuff)
+  let fit = fn(behind : cv::Mask) -> Option[json::Json] {
+    fit_sleeved_arm(sleeves,fore,-1,80.0,20.0,"arm",torso,behind,torso,None,Some(fore),true)
+  }
+  debug_assert(fit(cv::Mask::new(160,160)).is_none(),"unbacked shoulder")
+  match fit(fore) {
+    Some(chain) => {
+      debug_assert(chain.get_array("el").unwrap_or([])[0].as_f64().unwrap_or(0.0) > 38.0,"cuff became elbow")
+      debug_assert(chain.get_array("tip").unwrap_or([])[0].as_f64().unwrap_or(90.0) < 30.0,"tip missed cuff")
+    }
+    None => panic("supported elbow rejected")
+  }
 }
 
 test "a hanging stroke travels with one matching pin and stays on the hair when ownership is uncertain" {

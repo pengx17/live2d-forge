@@ -343,10 +343,11 @@ pub fn build_arm_joint_spec(
 fn fit_sleeved_arm(
   sleeves : Map[Int,cv::Mask], m : cv::Mask, side : Int, hx : Double, r0 : Double,
   name : String, torso : cv::Mask, behind : cv::Mask, dil : cv::Mask,
-  upper : Option[cv::Mask], hand : Option[cv::Mask],
+  upper : Option[cv::Mask], hand : Option[cv::Mask], covered : Bool,
 ) -> Option[json::Json] {
   match (sleeves.get(side),hand,upper,torso.bbox()) {
     (Some(s),Some(f),None,Some((_,top,_,_))) => {
+      let cuff = if covered { cv::largest_component_mask(s.and_mask(f)) } else { s }
       let prox : Array[(Double,Double)] = []
       let distal : Array[(Double,Double)] = []
       let low : Array[Double] = []
@@ -360,16 +361,31 @@ fn fit_sleeved_arm(
         if f.data[p] != b'\x00' { distal.push((x,y)) }
       }
       if prox.length() > 80 && distal.length() > 80 {
-        let (ex,ey) = arm_cap(prox,low,92.0)
-        let (tx,ty) = arm_end(distal,ex,ey)
         let (sx,sy) = arm_cap(prox,high,92.0)
         let dir = side.to_double()
         let hidden = sy > top.to_double()+1.5*r0
-        let shoulder = if hidden {
+        // A low cuff can cover the wrist instead of the elbow. Resolve the
+        // opposite end only when the forearm actually passes behind the torso.
+        let overlap = if covered { behind.and_mask(f).and_mask(torso) } else { behind }
+        let tucked = covered && overlap.count() > 80 && cuff.count() > 80
+        let (ex,ey) = if tucked {
+          let (cx,cy) = mask_centroid(cuff)
+          let (x,y) = arm_end(distal,cx,cy)
+          match supported_arm_point(overlap,x,y,(r0/5.0).to_int().max(2)) {
+            Some(p) => p
+            None => return None
+          }
+        } else { arm_cap(prox,low,92.0) }
+        let (tx,ty) = arm_end(distal,ex,ey)
+        let shoulder = if hidden || tucked {
           supported_arm_point(torso,hx+dir*1.45*r0,top.to_double()+0.85*r0,(0.7*r0).to_int())
         } else { Some((sx,sy)) }
+        let radius = (r0/8.0).to_int().max(2)
+        let reaches = if tucked {
+          (ex-tx)*(ex-tx)+(ey-ty)*(ey-ty) > r0*r0 && arm_support(s,tx,ty,radius) > 0.05
+        } else { ey-ty > r0 }
         match shoulder {
-          Some((ax,ay)) => if (ax-hx)*dir > 0.0 && ey-ay > r0 && ey-ty > r0 && arm_support(f,tx,ty,(r0/8.0).to_int().max(2)) > 0.05 {
+          Some((ax,ay)) => if (ax-hx)*dir > 0.0 && ey-ay > r0 && reaches && arm_support(f,tx,ty,radius) > 0.05 {
             let point = fn(x : Double,y : Double) -> json::Json {
               json::Json::arr([json::Json::float(round1(x)),json::Json::float(round1(y))])
             }
@@ -382,10 +398,16 @@ fn fit_sleeved_arm(
           }
           None => ()
         }
+        if covered {
+          let (_,hand_top,_,_) = match f.bbox() { Some(box) => box; None => return None }
+          if tucked || sy+r0 >= hand_top.to_double() { return None }
+        }
       }
     }
     _ => ()
   }
+  // Without a sleeve anchor the distal mask alone cannot identify a shoulder.
+  if covered && (!sleeves.contains(side) || hand.is_none() || upper.is_some()) { return None }
   fit_arm_joint_spec(m,side,hx,r0,name,torso,behind,dil,upper,hand)
 }
 

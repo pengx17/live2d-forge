@@ -42,7 +42,14 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
   let wrong = codec::Image::new(96, 64)
   if limb {
     let seg = codec::Image::new(96, 64)
-    if mode == "cloth" {
+    if mode == "covered" || mode == "exposed" {
+      for y in 6..48 { for x in 34..58 { seg.set_rgba(x,y,221,0,238,255) } }
+      for y in 24..40 { for x in 12..30 { seg.set_rgba(x,y,0,221,68,255) } }
+      for y in 40..52 { for x in 12..30 { seg.set_rgba(x,y,255,119,0,255) } }
+      if mode == "exposed" {
+        for y in 8..24 { for x in 12..30 { seg.set_rgba(x,y,255,119,0,255) } }
+      }
+    } else if mode == "cloth" {
       for y in 8..32 {
         for x in 12..30 {
           orig.set_rgba(x, y, 225, 220, 205, 255)
@@ -68,7 +75,8 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
   else if mode == "cloth" { [retry_png(wrong), arms[1], arms[2], arms[3]] }
   else if mode == "same" { [arms[1], arms[1], arms[2], arms[3]] }
   else if limb { [arms[2], arms[1], arms[2], arms[3]] } else { [clean, retry_png(overlay)] }
-  let fixed = if limb { arms[index] } else { clean }
+  let fixed = if mode == "covered" || mode == "exposed" { retry_png(codec::Image::new(96,64)) }
+  else if limb { arms[index] } else { clean }
   let calls : Array[String] = []
   let build = fn(t : json::Json) -> Nb3ApiJob {
     Nb3ApiJob::{ img_paths: [], prompt: "(1) " + target + ": isolate this part", image_size: "2K",
@@ -92,7 +100,7 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
           if mode == "fore" {
             debug_assert(job.prompt.contains("Start at the elbow") && job.prompt.contains("fingertips"), "distal extent")
           } else {
-            debug_assert(job.prompt.contains("shoulder to elbow only") && !job.prompt.contains("wrist"), "proximal extent")
+            debug_assert(job.prompt.contains(upper_arm_contract()) && job.prompt.contains("shoulder to elbow only") && !job.prompt.contains("wrist"), "proximal extent")
           }
         } else {
           debug_assert(!job.prompt.contains("isolate this part") && job.prompt.contains("Compare Image 1"), "difference prompt")
@@ -131,7 +139,7 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
     }
     split_wave(world, root, "", orig, "off", 0, [], tasks, "1", build, submit)
   } else { first }
-  let passes = split_has(["good", "cached", "trim", "same", "fore", "cloth"], mode)
+  let passes = split_has(["good", "cached", "trim", "same", "fore", "cloth", "covered"], mode)
   match result {
     Ok(_) => debug_assert(passes, "failed retry admitted")
     Err(e) => debug_assert(!passes && e.starts_with("UNRESOLVED"), e)
@@ -139,6 +147,12 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
   let final_path = root + "/audit/split_wave_1/report.json"
   let final_doc = json::parse(fs_read(world, final_path).unwrap_or("")).unwrap_or(json::Json::null())
   debug_assert(final_doc.get_str("status") == Some(if passes { "SKIPPED" } else { "UNRESOLVED" }), "final verdict")
+  let omissions = final_doc.get_array("occluded_upper_arms").unwrap_or([])
+  debug_assert(omissions.length() == (if mode == "covered" { 1 } else { 0 }), "missing coverage decision")
+  if mode == "covered" {
+    debug_assert(omissions[0].get_str("instance") == Some(target), "wrong shoulder")
+    debug_assert(final_doc.get_bool("strict_pass") == Some(false), "offline visual pass")
+  }
   debug_assert(calls[0] == id && calls[1] == "head_base", "initial jobs")
   if mode == "override" { debug_assert(calls.length() == 2, "retry cannot replace overrides") }
   else { debug_assert(calls.length() == 3 && calls[2].contains(id + "_" + nb3_pad2(index)), "only one retry") }
@@ -163,6 +177,11 @@ test "overlay retry supplies only registered independent evidence when available
 
 test "arm retries isolate the shoulder segment, a copied forearm or a detached distal segment" (world : World) {
   for mode in ["cloth", "same", "fore"] { retry_fixture(world, true, mode) }
+}
+
+test "a transparent proximal retry requires independent evidence of sleeve coverage" (world : World) {
+  retry_fixture(world, true, "covered")
+  retry_fixture(world, true, "exposed")
 }
 
 test "fragmented positive evidence cannot silently discard a separate ornament" {

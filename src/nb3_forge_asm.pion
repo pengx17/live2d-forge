@@ -1443,6 +1443,8 @@ fn nb3_assemble_pipeline(
     p = p + 1
   }
 
+  let char_stem = if out_psd_override.length() > 0 { nb3_stem(out_psd_override) } else { nb3_stem(orig_path) }
+  let ov_dirs = split_override_dirs(out_root, char_stem)
   let units : Array[Nb3Unit] = []
   let head_layers : Array[Nb3LayerItem] = []
   let eye_layers : Array[Nb3LayerItem] = []
@@ -1613,7 +1615,14 @@ fn nb3_assemble_pipeline(
                 json::Json::Array(pair) => if pair.length() >= 2 {
                   let nm = pair[0].as_str().unwrap_or("")
                   let anc = pair[1].as_bool().unwrap_or(true)
-                  match load_i(k) {
+                  let mut arm = load_i(k)
+                  for folder in ov_dirs {
+                    let file = folder + "/" + nm + ".png"
+                    if fs_exists(world,file) {
+                      arm = match nb3_load_rgba_2k(world,file) { Ok(v) => Some(v); Err(e) => return Err(e) }
+                    }
+                  }
+                  match arm {
                     Some(im) => if cv::Mask::from_alpha_gt(im, 20).count() >= 300 {
                       if nm.starts_with("forearm_hand_") { visible_hands = visible_hands + 1 }
                       units.push(Nb3Unit::{
@@ -1725,8 +1734,6 @@ fn nb3_assemble_pipeline(
     })
   }
 
-  let char_stem = if out_psd_override.length() > 0 { nb3_stem(out_psd_override) } else { nb3_stem(orig_path) }
-  let ov_dirs = split_override_dirs(out_root, char_stem)
   let n_ov = nb3_apply_layer_overrides(world, units, ov_dirs)
   if n_ov > 0 {
     io_println(world, "[overrides] Applied " + n_ov.to_string() + " reproducible layer override(s)")
@@ -1739,6 +1746,19 @@ fn nb3_assemble_pipeline(
       }
     }
     None
+  }
+  let arm_tags : Map[String,String] = Map::new()
+  for side in ["left","right"] {
+    let distal = "forearm_hand_viewer_" + side
+    let fore = layer_image(distal)
+    if fore.is_none() { continue }
+    if layer_image("arm_upper_viewer_" + side).is_some() {
+      arm_tags.set(distal, " [upper-present]")
+    } else if hidden_upper(side,seg_masks,orig,fore).is_some() {
+      arm_tags.set(distal, " [upper-occluded]")
+    } else {
+      return Err("UNRESOLVED: missing upper arm for " + distal)
+    }
   }
   for i in 0..units.length() {
     if units[i].sem != "back_hair" { continue }
@@ -2058,7 +2078,7 @@ fn nb3_assemble_pipeline(
     }
     let title = if resolved && u.sem == "neck_chest" { u.title + " [jaw-resolved]" }
     else if u.sem == "back_hair" && nape_support.count() > 0 { u.title + " [nape-resolved]" }
-    else { u.title }
+    else { u.title + arm_tags.get(u.id).unwrap_or("") }
     psd_items.push(codec::PsdWriteItem::{ name: title, kind: 1, visible: true, opacity: 255, clipping: false, image: None })
     ui = ui + 1
   }

@@ -2916,6 +2916,19 @@ pub fn build_k2d_nb3_inner(
   let torso_dil = cv::dilate_ellipse(tw_union_m.or_mask(bw_union_m), 25, 25)
 
   let arm_side_of : Map[String, Int] = Map::new()
+  let covered_arm = fn(side : Int) -> Bool {
+    let suffix = if side < 0 { "left" } else { "right" }
+    group_of.get("forearm_hand_viewer_" + suffix).unwrap_or("").ends_with("[upper-occluded]")
+  }
+  let arm_support_mask = fn(side : Int) -> cv::Mask {
+    if covered_arm(side) {
+      match raw_layers.get("topwear_base") {
+        Some(im) => return cv::largest_component_mask(cv::Mask::from_alpha_gt(im,40))
+        None => ()
+      }
+    }
+    tw_union_m
+  }
   let folded_sleeves : Map[Int,cv::Mask] = Map::new()
   let coupled_sleeve_side : Map[String, Int] = Map::new()
   let arm_acc_side : Map[String, Int] = Map::new()
@@ -3021,7 +3034,9 @@ pub fn build_k2d_nb3_inner(
                 }
                 if ov >= 60 {
                   coupled_sleeve_side.set(nm, side_sgn)
-                  if linked { folded_sleeves.set(side_sgn,cv::largest_component_mask(sm)) }
+                  if linked {
+                    folded_sleeves.set(side_sgn, if covered_arm(side_sgn) { sm } else { cv::largest_component_mask(sm) })
+                  }
                   let behind = last_tw_idx >= 0 && oi < last_tw_idx
                   q = 0
                   while q < n_px {
@@ -3057,21 +3072,20 @@ pub fn build_k2d_nb3_inner(
   }
 
   let limbs_arms : Array[json::Json] = []
-
   let mut arm_r_rigged = false
   let mut arm_l_rigged = false
   if arm_r_cnt > 0 && long_arm_r {
     let distal = if ambiguous.get(-1).unwrap_or(false) { None } else { forearms.get(-1) }
-    match fit_sleeved_arm(folded_sleeves,arm_union_r, -1, hx, r0, "腕R", tw_union_m, arm_behind_r, torso_dil,
-      upper_arms.get(-1), distal) {
+    match fit_sleeved_arm(folded_sleeves,arm_union_r, -1, hx, r0, "腕R", arm_support_mask(-1), arm_behind_r, torso_dil,
+      upper_arms.get(-1), distal, covered_arm(-1)) {
       Some(sp) => { limbs_arms.push(sp); arm_r_rigged = true }
       None => ()
     }
   }
   if arm_l_cnt > 0 && long_arm_l {
     let distal = if ambiguous.get(1).unwrap_or(false) { None } else { forearms.get(1) }
-    match fit_sleeved_arm(folded_sleeves,arm_union_l, 1, hx, r0, "腕L", tw_union_m, arm_behind_l, torso_dil,
-      upper_arms.get(1), distal) {
+    match fit_sleeved_arm(folded_sleeves,arm_union_l, 1, hx, r0, "腕L", arm_support_mask(1), arm_behind_l, torso_dil,
+      upper_arms.get(1), distal, covered_arm(1)) {
       Some(sp) => { limbs_arms.push(sp); arm_l_rigged = true }
       None => ()
     }

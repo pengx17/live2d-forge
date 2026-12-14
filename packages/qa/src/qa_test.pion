@@ -186,6 +186,25 @@ test "limb copies fail on opaque overlap, not hidden alternatives or translucent
   }
 }
 
+test "arm group declarations must agree with visible PSD segments" {
+  let parts : Map[String,codec::Image] = Map::new()
+  let groups : Map[String,String] = Map::new()
+  let fore = "forearm_hand_viewer_left"
+  let upper = "arm_upper_viewer_left"
+  parts.set(fore,limb_rect(10,34,18,40))
+  parts.set(upper,limb_rect(10,10,18,28))
+  groups.set(fore,"Arm [upper-occluded]")
+  debug_assert(check_limb_contract(parts,[fore],groups).get_bool("ok") == Some(true),"covered shoulder")
+  debug_assert(check_limb_contract(parts,[fore,upper],groups).get_bool("ok") == Some(false),"unexpected upper")
+  groups.set(fore,"Arm [upper-present]")
+  debug_assert(check_limb_contract(parts,[fore],groups).get_bool("ok") == Some(false),"missing upper")
+  debug_assert(check_limb_contract(parts,[fore,upper],groups).get_bool("ok") == Some(true),"intact chain")
+  let repeated = limb_rect(10,34,18,40)
+  qa_fill(repeated,10,34,13,74,240,240,240,255)
+  parts.set(upper,repeated)
+  debug_assert(check_limb_contract(parts,[fore,upper],groups).get_bool("ok") == Some(false),"copied segment")
+}
+
 test "crossed hands keep their own elbows, swapped and missing forearms fail" {
   let parts : Map[String, codec::Image] = Map::new()
   let keys = ["upper_arm_l", "upper_arm_r", "forearm_l", "forearm_r"]
