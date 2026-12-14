@@ -481,3 +481,73 @@ test "an interrupted second round resumes only its pending slot without resettin
   debug_assert(!run() && calls.length() == 5,"restart reset the budget")
   let _ = host::remove_tree(world,root)
 }
+
+test "a same-side upper retry waits for the reviewed forearm without spending a turn" (world : World) {
+  for recover in [true,false] {
+    let root = match host::new_temp_dir(world,"arm_order_") { Ok(v) => v; Err(e) => panic(e) }
+    let sp = root+"/split_layers"
+    let _ = fs_mkdir_p(world,sp)
+    let _ = fs_mkdir_p(world,root+"/stage0")
+    let orig = codec::Image::new(128,96)
+    let blank = retry_png(orig)
+    let _ = fs_write_bytes(world,root+"/stage0/part_seg.png",blank)
+    let id = "arms_hands"
+    let tasks = [json::Json::obj([("id",json::Json::str(id)),("layer_specs",nb3_json_specs([
+      ("arm_upper_viewer_left",true),("forearm_hand_viewer_left",true),
+      ("arm_upper_viewer_right",true),("forearm_hand_viewer_right",true)]))])]
+    let parts : Array[Bytes] = []
+    for i in 0..4 {
+      let im = orig.clone()
+      let x = if i < 2 { 20 } else { 90 }
+      let y = if i%2 == 0 { 10 } else { 40 }
+      for u in x..(x+16) { for v in y..(y+34) { im.set_rgba(u,v,150,100,80,255) } }
+      parts.push(retry_png(im))
+      let _ = fs_write_bytes(world,split_slot(root,id,i),if i == 3 { parts[i] } else { blank })
+    }
+    let build = fn(_ : json::Json) -> Nb3ApiJob {
+      Nb3ApiJob::{ tag: id, out_dir: sp, img_paths: [], prompt: "", image_size: "2K", thinking: "medium", single_output: false }
+    }
+    let calls : Array[Int] = []
+    let submit = fn(jobs : Array[Nb3ApiJob]) -> Result[Unit,String] {
+      for job in jobs {
+        let i = if job.tag.starts_with("retry_arms_hands_00_") { 0 } else if job.tag.starts_with("retry_arms_hands_01_") { 1 } else { 2 }
+        if i == 0 {
+          debug_assert(file_digest(world,split_slot(root,id,1)).as_str() == Some(canvas_digest(parts[1])),"stale elbow reference")
+          debug_assert(job.out_dir.ends_with("retry_03"),"deferred budget")
+          let (label,path) = job.img_paths[0]
+          debug_assert(label == "Separate reference only: forearm_hand_viewer_left","wrong forearm")
+          let ref = match codec::read_image(world,path) { Ok(v) => v; Err(e) => panic(e) }
+          debug_assert(ref.get_a(25,50) == 255 && ref.get_a(92,50) == 0,"old or opposite-side elbow")
+        }
+        calls.push(i)
+        let png = if i == 1 && (!recover || calls.length() == 1) { blank } else { parts[i] }
+        let _ = nb3_save_layers(world,job,"200","completed",[png])
+      }
+      Ok(())
+    }
+    let result = split_wave(world,root,"",orig,"off",0,[],tasks,"1",build,submit)
+    debug_assert(result.is_ok() == recover,"unresolved chain")
+    debug_assert(calls.length() == (if recover { 4 } else { 3 }) && calls[0] == 1 && calls[1] == 2 && calls[2] == 1,"blocked opposite side or repeated segment")
+    let _ = host::remove_tree(world,root)
+  }
+}
+
+test "active upper repairs require inspected, unchanged distal pixels" (world : World) {
+  let root = match host::new_temp_dir(world,"elbow_") { Ok(v) => v; Err(e) => panic(e) }
+  let _ = fs_mkdir_p(world,root+"/split_layers")
+  let name = "forearm_hand_viewer_right"
+  let file = split_slot(root,"arms_hands",3)
+  let _ = fs_write(world,file,"reviewed")
+  let hash = file_digest(world,file)
+  let input = json::Json::obj([("instance",json::Json::str(name)),("slot",json::Json::str("arms_hands_layer_03.png")),
+    ("sha256",hash),("admitted_sha256",hash)])
+  let allowed = fn(part : String, skipped : Bool) -> Bool {
+    let visual = json::Json::obj([("inspected",json::Json::arr([json::Json::str(part)]))])
+    let report = json::Json::obj([("inputs",json::Json::arr([input])),("visual",visual),("vlm_skipped",json::Json::bool(skipped))])
+    reviewed_forearm(world,root,"",report,name,false)
+  }
+  debug_assert(allowed(name,false) && !allowed(name,true) && !allowed("forearm_hand_viewer_left",false),"wrong review scope")
+  let _ = fs_write(world,file,"changed")
+  debug_assert(!allowed(name,false),"unreviewed reference")
+  let _ = host::remove_tree(world,root)
+}

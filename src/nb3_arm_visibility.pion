@@ -7,22 +7,50 @@ fn upper_arm_contract() -> String {
   "Keep the separate forearm. Do not copy a cuff, sleeve or torso to fill an empty slot. Preserve every visible upper arm. "
 }
 
-// Only certify a low distal segment emerging from a sleeve. Raised, crossing
-// and unregistered poses need review: the part map has no elbow labels.
+fn distal_edge(orig : codec::Image, fore : codec::Image, hand : cv::Mask, ink : cv::Mask, x : Int, y : Int) -> Bool {
+  let mut boundary = false
+  let mut opaque = false
+  for v in (y-1).max(0)..(y+2).min(orig.height) {
+    for u in (x-1).max(0)..(x+2).min(orig.width) {
+      if !hand.get(u,v) && orig.get_a(u,v) <= 20 { boundary = true }
+      if hand.get(u,v) && orig.get_a(u,v) > 190 { opaque = true }
+    }
+  }
+  if !boundary || !opaque { return false }
+  for v in (y-4).max(0)..(y+5).min(orig.height) {
+    for u in (x-4).max(0)..(x+5).min(orig.width) {
+      if fore.get_a(u,v) > 20 && (ink.get(u-1,v) || ink.get(u+1,v) || ink.get(u,v-1) || ink.get(u,v+1)) {
+        return true
+      }
+    }
+  }
+  false
+}
+
 fn hidden_upper(
   side : String, masks : Map[String, cv::Mask], orig : codec::Image, distal : Option[codec::Image],
 ) -> Option[json::Json] {
-  let fore = match distal { Some(im) => im; None => return None }
-  let cloth = match masks.get("topwear") { Some(m) => m; None => return None }
-  let arms = match masks.get("arms_hands") { Some(m) => m; None => return None }
-  let sleeve = match masks.get("sleeves_outer") { Some(m) => m; None => return None }
-  let (l,t,r,b) = match nb3_clean_semantic_mask(cloth,64).bbox() { Some(box) => box; None => return None }
+  upper_evidence(side,masks,orig,distal).unwrap_or(None)
+}
+
+// Only certify a low distal segment emerging from a sleeve. Raised, crossing
+// and unregistered poses need review: the part map has no elbow labels.
+fn upper_evidence(
+  side : String, masks : Map[String, cv::Mask], orig : codec::Image, distal : Option[codec::Image],
+) -> Result[Option[json::Json],String] {
+  let fore = match distal { Some(im) => im; None => return Ok(None) }
+  let cloth = match masks.get("topwear") { Some(m) => m; None => return Ok(None) }
+  let arms = match masks.get("arms_hands") { Some(m) => m; None => return Ok(None) }
+  let sleeve = match masks.get("sleeves_outer") { Some(m) => m; None => return Ok(None) }
+  let (l,t,r,b) = match nb3_clean_semantic_mask(cloth,64).bbox() { Some(box) => box; None => return Ok(None) }
   let ink = cv::Mask::from_alpha_gt(fore,190)
   let left = side == "left"
   let center = (l+r)/2
   let shoulder = t+(b-t)/3
   let hand = nb3_clean_semantic_mask(arms,64)
   let supported = cv::dilate_rect(ink,9,9)
+  let mut rim = 0
+  let mut missing = false
   let mut seen = 0
   let mut registered = 0
   let mut covered = 0
@@ -39,13 +67,16 @@ fn hidden_upper(
     let same_side = (x < center) == left
     let lateral = if left { x < l+(r-l)/4 } else { x >= r-(r-l)/4 }
     if hand.data[p].to_int() > 0 && same_side {
-      if y >= t && y < shoulder { return None }
-      if lateral && supported.data[p].to_int() == 0 { return None }
+      if y >= t && y < shoulder { return Ok(None) }
+      if lateral && supported.data[p].to_int() == 0 && !missing {
+        if y < shoulder || !distal_edge(orig,fore,hand,ink,x,y) { missing = true }
+        else { rim = rim+1 }
+      }
     }
     if ink.data[p].to_int() == 0 { continue }
     if sleeve.data[p].to_int() > 0 && same_side { covered = covered + 1 }
     if hand.data[p].to_int() == 0 { continue }
-    if !same_side || y < shoulder { return None }
+    if !same_side || y < shoulder { return Ok(None) }
     seen = seen + 1
     if orig.data[p*4+3].to_int() <= 190 { continue }
     if split_rgb_error(orig,fore,p*4) < 80 { registered = registered + 1 }
@@ -67,12 +98,16 @@ fn hidden_upper(
       if a.abs() > 24 && b.abs() > 24 && a*b > 0 { aligned = aligned + 1 }
     }
   }
-  if seen < 64 || covered * 10 < ink.count() { return None }
-  if edges * 10 >= seen && aligned * 4 < edges { return None }
+  if seen < 64 || covered * 10 < ink.count() { return Ok(None) }
+  if missing || rim*1000 > seen { return Err("visible hand extends beyond the registered distal silhouette") }
+  if edges * 10 >= seen && aligned * 4 < edges { return Err("distal interior edges do not register") }
   if registered * 2 < seen {
-    if registered * 4 < seen || tonal * 4 < seen * 3 || aligned * 20 < seen || aligned * 2 < edges { return None }
+    if registered * 4 < seen || tonal * 4 < seen * 3 || aligned * 20 < seen || aligned * 2 < edges {
+      return Err("distal paint does not register to the visible hand")
+    }
   }
-  Some(json::Json::obj([
+  Ok(Some(json::Json::obj([
+    ("distal_rim_px",json::Json::int(rim.to_int64())),
     ("instance",json::Json::str("arm_upper_viewer_" + side)),
     ("distal_px",json::Json::int(seen.to_int64())),
     ("registered_px",json::Json::int(registered.to_int64())),
@@ -80,5 +115,5 @@ fn hidden_upper(
     ("aligned_edges",json::Json::int(aligned.to_int64())),
     ("edges",json::Json::int(edges.to_int64())),
     ("sleeve_overlap_px",json::Json::int(covered.to_int64())),
-  ]))
+  ])))
 }

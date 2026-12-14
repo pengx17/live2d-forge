@@ -118,3 +118,36 @@ test "exposure drift on a covered arm needs registered interior detail" {
   debug_assert(!accepts(shifted),"reversed shading")
   debug_assert(!accepts(flat),"flat impostor")
 }
+
+test "only a tiny supported antialiased rim can bridge a distal silhouette" {
+  let masks : Map[String,cv::Mask] = Map::new()
+  let cloth = cv::Mask::new(320,240)
+  let sleeve = cv::Mask::new(320,240)
+  let hand = cv::Mask::new(320,240)
+  let orig = codec::Image::new(320,240)
+  for y in 10..140 { for x in 120..200 { cloth.set(x,y,true) } }
+  for y in 80..224 { for x in 20..100 {
+    if y < 120 { sleeve.set(x,y,true) } else { hand.set(x,y,true) }
+    orig.set_rgba(x,y,180,120,90,255)
+  } }
+  masks.set("topwear",cloth)
+  masks.set("sleeves_outer",sleeve)
+  masks.set("arms_hands",hand)
+  let full = orig.clone()
+  let check = fn(n : Int, a : Int) -> Bool {
+    let fore = full.clone()
+    for y in 150..(150+n) {
+      for x in 20..24 { fore.set_rgba(x,y,0,0,0,0) }
+      fore.set_rgba(24,y,180,120,90,a)
+    }
+    hidden_upper("left",masks,orig,Some(fore)).is_some()
+  }
+  debug_assert(check(12,48),"short exterior antialias")
+  debug_assert(!check(12,0) && !check(12,1),"missing paint or alpha noise")
+  debug_assert(!check(48,48),"sustained drift")
+  for y in 140..175 { orig.set_rgba(19,y,180,120,90,255) }
+  debug_assert(!check(12,48),"interior gap")
+  let cut = orig.clone()
+  for y in 170..185 { for x in 40..60 { cut.set_rgba(x,y,0,0,0,0) } }
+  debug_assert(hidden_upper("left",masks,orig,Some(cut)).is_none(),"lost finger interior")
+}
