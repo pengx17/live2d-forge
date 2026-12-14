@@ -294,20 +294,23 @@ test('motionMounts tracks deformed meshes on hand grips and sleeve mounts withou
   const rectAlpha = L => (x, y) => (x >= L.x && x < L.x + L.w && y >= L.y && y < L.y + L.h ? 255 : 0);
 
   const torso = box('topwear_base', 40, 0, 80, 120, 'body', 0, { bustTarget: true });
-  const hand = box('forearm_hand_viewer_right', 100, 40, 30, 40, 'arm_r', 12, { path: '上半身/腕', limbSide: 1 });
+  const hand = box('forearm_hand_viewer_right', 100, 40, 50, 40, 'arm_r', 12, { path: '上半身/腕', limbSide: 1 });
   const sleeve = box('sleeve_outer_viewer_right', 100, 20, 40, 100, 'arm_r', 14, { limbSide: 1 });
 
-  const bag = box('accessory_9', 102, 60, 40, 80, 'arm_r', 12, { ir: { domain: 'dielectric', attach: { frame: 'arm_r' } } });
-  bag.mesh = rectMesh(102, 60, 40, 80, 0);
+  const bag = box('accessory_9', 132, 60, 40, 80, 'arm_r', 12, { ir: { domain: 'dielectric', attach: { frame: 'arm_r' } } });
+  bag.mesh = rectMesh(132, 60, 40, 80, 0);
   const fan = box('accessory_1', 124, 0, 36, 100, 'body', 0, { ir: { domain: 'dielectric', attach: { frame: 'head' } } });
   const tassel = box('accessory_5', 124, 116, 16, 40, 'body', 0, { ir: { domain: 'dielectric', attach: { frame: 'body' } } });
   const brooch = box('accessory_6', 84, 30, 24, 30, 'body', 0, { ir: { domain: 'dielectric', attach: { frame: 'body' } } });
-  const bracelet = box('accessory_4', 104, 52, 20, 12, 'arm_r', 12, { ir: { domain: 'dielectric', attach: { frame: 'arm_r' } } });
+  const bracelet = box('accessory_4', 142, 52, 16, 12, 'arm_r', 12, { ir: { domain: 'dielectric', attach: { frame: 'arm_r' } } });
+  const cuffTrim = box('accessory_7', 124, 48, 14, 20, 'arm_r', 14, { ir: { domain: 'dielectric', attach: { frame: 'arm_r' } } });
 
-  const probe = motionMounts([torso, hand, sleeve, bag, fan, tassel, brooch, bracelet], rectAlpha);
+  const probe = motionMounts([fan, torso, hand, sleeve, bag, tassel, brooch, bracelet, cuffTrim], rectAlpha);
   probe.measure(10);
   const byLayer = Object.fromEntries(probe.rows.map(r => [r.layer, r]));
   assert.equal(byLayer.accessory_6, undefined);
+  assert.equal(byLayer.accessory_7.parent, 'sleeve_outer_viewer_right');
+  assert.equal(byLayer.accessory_7.minSlip, 0);
   assert.equal(byLayer.accessory_9.parent, 'forearm_hand_viewer_right');
   assert.ok(byLayer.accessory_9.minSlip >= 11.9);
   assert.equal(byLayer.accessory_1.parent, 'forearm_hand_viewer_right');
@@ -322,9 +325,10 @@ test('motionMounts tracks deformed meshes on hand grips and sleeve mounts withou
   assert.ok(errs.includes('mount slip:accessory_1/forearm_hand_viewer_right'));
   assert.ok(errs.includes('mount slip:accessory_5/sleeve_outer_viewer_right'));
   assert.ok(!errs.includes('mount slip:accessory_4/forearm_hand_viewer_right'));
+  assert.ok(!errs.includes('mount slip:accessory_7/sleeve_outer_viewer_right'));
 
-  bag.mesh = rectMesh(102, 60, 40, 80, 12);
-  const fixed = motionMounts([torso, hand, sleeve, bag, brooch, bracelet], rectAlpha);
+  bag.mesh = rectMesh(132, 60, 40, 80, 12);
+  const fixed = motionMounts([torso, hand, sleeve, bag, brooch, bracelet, cuffTrim], rectAlpha);
   fixed.measure(10);
   assert.deepEqual(failures({ ...healthy(), faceH: 200, mounts: fixed.rows }), []);
 });

@@ -225,8 +225,19 @@ function samplePart(part) {
 
 export function motionMounts(parts, alpha = matte) {
   const alphas = new Map(parts.map(p => [p, alpha(p.L)]));
+  const index = new Map(parts.map((p, i) => [p, i]));
   const hands = parts.filter(p => p.L.name.startsWith('forearm_hand_'));
   const sleeves = parts.filter(p => p.L.name.startsWith('sleeve_outer_'));
+  const handView = (part, h) => {
+    const pi = index.get(part), hi = index.get(h);
+    const lo = Math.min(pi, hi), hi2 = Math.max(pi, hi);
+    const cover = sleeves.filter(s => {
+      const si = index.get(s);
+      return si > lo && si < hi2 && (h.owner ? s.owner === h.owner : s.L.limbSide === h.L.limbSide);
+    });
+    const atH = alphas.get(h);
+    return cover.length ? (x, y) => (atH(x, y) >= 128 && !cover.some(s => alphas.get(s)(x, y) >= 128) ? 255 : 0) : atH;
+  };
   const body = parts.filter(
     p => /^(topwear_|上衣|waist_belt|lower_garment|skirt_front|outerwear_front|cardigan_front|首|輪郭ベース|耳|左耳|右耳|前髪)/.test(p.L.name) ||
       p.L.path === '頭/耳' || p.L.bustTarget,
@@ -244,8 +255,8 @@ export function motionMounts(parts, alpha = matte) {
   };
   const near = (at, x, y, r) =>
     at(x, y) >= 128 || (r > 0 && (at(x + r, y) >= 128 || at(x - r, y) >= 128 || at(x, y + r) >= 128 || at(x, y - r) >= 128));
-  const touch = (a, b, frac, reach) => {
-    const l = a.L, atA = alphas.get(a), atB = alphas.get(b);
+  const touch = (a, atB, frac, reach) => {
+    const l = a.L, atA = alphas.get(a);
     const [y0, y1] = band(a, frac), pts = [];
     for (let y = y0; y < y1; y += 2)
       for (let x = l.x; x < l.x + l.w; x += 2)
@@ -270,7 +281,8 @@ export function motionMounts(parts, alpha = matte) {
     if (!topTotal) continue;
     let bestHand = null;
     for (const h of hands) {
-      const top = touch(part, h, 0.22, 2), all = touch(part, h, null, 0);
+      const atH = handView(part, h);
+      const top = touch(part, atH, 0.22, 2), all = touch(part, atH, null, 0);
       const score = top.length >= 2 ? 1e6 + top.length : all.length;
       if (score > (bestHand?.score ?? 0)) bestHand = { peer: h, top, all, score };
     }
@@ -287,11 +299,11 @@ export function motionMounts(parts, alpha = matte) {
     }
     let bestSleeve = null;
     for (const s of sleeves) {
-      const top = touch(part, s, 0.22, 2);
+      const top = touch(part, alphas.get(s), 0.22, 2);
       if (top.length > (bestSleeve?.top.length ?? 0)) bestSleeve = { peer: s, top };
     }
     if (bestSleeve && bestSleeve.top.length >= 2 && topBody <= 0.1 * topTotal) {
-      const all = touch(part, bestSleeve.peer, null, 0);
+      const all = touch(part, alphas.get(bestSleeve.peer), null, 0);
       const pts = all.length >= 4 ? all : bestSleeve.top;
       const row = { layer: L.name, parent: bestSleeve.peer.L.name, kind: 'sleeve', samples: pts.length, slip: 0, minSlip: 0 };
       rows.push(row);
