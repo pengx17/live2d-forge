@@ -67,6 +67,16 @@ fn ir_find(doc : json::Json, id : String) -> json::Json {
   json::Json::null()
 }
 
+fn ir_hanging_sides(layer : json::Json) -> Option[Array[String]] {
+  let values = match layer.get_array("hanging_sides") { Some(a) => a; None => return None }
+  let sides : Array[String] = []
+  for value in values {
+    let side = value.as_str().unwrap_or("")
+    if (side == "left" || side == "right") && !split_has(sides,side) { sides.push(side) }
+  }
+  if values.length() > 0 && sides.length() == 0 { None } else { Some(sides) }
+}
+
 fn ir_unit(hint : json::Json, key : String, prior : Double) -> Double {
   let n = hint.get_f64(key).unwrap_or(prior)
   if n >= 0.0 && n <= 1.0 { n } else { prior }
@@ -133,7 +143,7 @@ fn ir_layer(
   }
   let rigidity = if rigid { 0.92 } else if domain == "skin" { 0.72 } else if domain == "hair" { 0.18 } else { 0.25 }
   let weight = if domain == "hair" { 0.35 } else if domain == "fabric" { 0.65 } else if rigid { 0.8 } else { 0.55 }
-  json::Json::obj([
+  let row = json::Json::obj([
     ("id",json::Json::str(id)), ("psd_path",json::Json::str(path)), ("role",json::Json::str(if role == "eyes" { "face" } else { role })),
     ("domain",json::Json::str(domain)), ("mat",if valid { json::Json::arr(mat) } else { ir_material(domain,kind) }),
     ("rigidity",json::Json::float(ir_unit(hint,"rigidity",rigidity))),
@@ -144,6 +154,15 @@ fn ir_layer(
     ])),
     ("seam_group",json::Json::int(group.to_int64())), ("occluder",json::Json::bool(cover)),
   ])
+  if role != "back_hair" { return row }
+  match ir_hanging_sides(hint) {
+    None => row
+    Some(sides) => {
+      let values : Array[json::Json] = []
+      for side in sides { values.push(json::Json::str(side)) }
+      row.set_field("hanging_sides",json::Json::arr(values)).unwrap_or(row)
+    }
+  }
 }
 
 fn ir_doc(stem : String, layers : Array[json::Json], resolved : json::Json, receipts : json::Json) -> json::Json {
@@ -193,7 +212,7 @@ fn ir_stage0(world : World, root : String, stem : String, provider : String) -> 
     let mask = match masks.get(role) { Some(m) => m; None => continue }
     let box = match nb3_clean_semantic_mask(mask,64).bbox() { Some(v) => v; None => continue }
     parts.push((role,box))
-    if split_has(["headwear","accessories","sleeves_outer","topwear","waist_belt","lower_garment"],role) {
+    if split_has(["back_hair","headwear","accessories","sleeves_outer","topwear","waist_belt","lower_garment"],role) {
       ids.push(role)
     }
   }
@@ -213,7 +232,11 @@ fn ir_stage0(world : World, root : String, stem : String, provider : String) -> 
   let layers : Array[json::Json] = []
   for item in parts {
     let (role,box) = item
-    layers.push(ir_layer(role,"",role,box,ir_find(advice,role),[],false))
+    let hint = ir_find(advice,role)
+    let prior = if role != "back_hair" { hint }
+    else if provider == "off" { json::Json::null() }
+    else { json::Json::obj([("hanging_sides",hint.get("hanging_sides").unwrap_or(json::Json::null()))]) }
+    layers.push(ir_layer(role,"",role,box,prior,[],false))
     if role == "face" { layers.push(ir_layer("eyes","","eyes",box,ir_find(advice,"eyes"),[],false)) }
   }
   if layers.length() == 0 { return Err("empty Stage 0 semantic mask") }

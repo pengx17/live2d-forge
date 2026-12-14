@@ -373,3 +373,51 @@ test "accessory seeds and held props keep their original frames" {
   ir_bind_accessories(rows,items)
   debug_assert(rows[0].get("attach").unwrap_or(json::Json::null()).get_str("frame") == Some("prop"),"held frame")
 }
+
+test "rear topology distinguishes gathered, hanging and unspecified sides" {
+  let row = fn(hint : json::Json) -> json::Json {
+    ir_layer("back_hair","","back_hair",(10,20,55,80),hint,[],false)
+  }
+  let hint = fn(sides : Array[json::Json]) -> json::Json {
+    json::Json::obj([("hanging_sides",json::Json::arr(sides))])
+  }
+  debug_assert(row(json::Json::null()).get("hanging_sides").is_none(),"invented topology")
+  debug_assert(row(hint([])).get_array("hanging_sides").is_some(),"lost gathered sides")
+  debug_assert(row(hint([json::Json::str("unknown")])).get("hanging_sides").is_none(),"malformed hint forced a crop")
+  let mixed = hint([json::Json::str("right"),json::Json::str("both"),json::Json::str("right"),json::Json::str("left")])
+  let sides = row(mixed).get_array("hanging_sides").unwrap_or([])
+  debug_assert(sides.length() == 2 && sides[0].as_str() == Some("right") && sides[1].as_str() == Some("left"),"side order")
+}
+
+test "registered rear hints route the viewer sides through planning" (world : World) {
+  let root = ir_hint_fixture(world)
+  let dir = root+"/stage0/"
+  let im = codec::Image::new(64,64)
+  for y in 0..64 {
+    for x in 0..64 {
+      if y < 24 && x >= 24 && x < 40 { im.set_rgba(x,y,255,204,153,255) }
+      else if x < 24 || x >= 40 { im.set_rgba(x,y,0,51,204,255) }
+    }
+  }
+  let _ = fs_write_bytes(world,dir+"part_seg.png",retry_png(im))
+  let orig = dir+"orig_2k.png"
+  let hint = json::Json::obj([("id",json::Json::str("back_hair")),("material",json::Json::str("gold")),
+    ("hanging_sides",json::Json::arr([json::Json::str("right")]))])
+  let advice = json::Json::obj([("orig_sha256",file_digest(world,orig)),("layers",json::Json::arr([hint]))])
+  match ir_save(world,dir+"layer_ir_hints.json",advice) { Err(e) => panic(e); Ok(_) => () }
+  let offline = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ir_find(offline,"back_hair").get("hanging_sides").is_none(),"offline topology")
+  let seed = match ir_stage0(world,root,"fixture","auto") { Ok(v) => v; Err(e) => panic(e) }
+  let rear = ir_find(seed,"back_hair")
+  debug_assert(rear.get_str("domain") == Some("hair") && rear.get_array("hanging_sides").unwrap_or([]).length() == 1,"rear hint")
+  let plan = match nb3_build_auto_plan(world,orig,root) { Ok(v) => v; Err(e) => panic(e) }
+  let mut prompt = ""
+  for task in plan.get_array("tasks").unwrap_or([]) {
+    if task.get_str("id") == Some("back_hair") { prompt = task.get_str("prompt").unwrap_or("") }
+  }
+  debug_assert(prompt.contains("back_hair_left_clump: viewer-left has no hanging rear lock. Leave this layer 100% transparent") &&
+    prompt.contains("back_hair_right_clump: viewer-right has independent hanging back hair"),"reversed viewer sides")
+  let guide = match codec::read_image(world,root+"/split_layers/_inputs/wave3_amodal_back_hair.png") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(guide.get_b(256,1700) != 204 && guide.get_b(1700,1700) == 204 && guide.get_b(1024,400) == 204,"guide sides")
+  let _ = host::remove_tree(world,root)
+}

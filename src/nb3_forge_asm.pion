@@ -582,6 +582,7 @@ fn nb3_apply_safe_semantic_gate(
   attachments : Array[Nb3Attachment],
   seg_masks : Map[String, cv::Mask],
   amodal_masks : Map[String, cv::Mask],
+  rear : Nb3RearGuide,
   reachable : Map[String, Map[String, Bool]],
   orig : codec::Image,
 ) -> (Array[Nb3LayerItem], Array[String]) {
@@ -596,7 +597,7 @@ fn nb3_apply_safe_semantic_gate(
   let drape_coverage = cv::Mask::new(NB3_W, NB3_H)
   let fh_bridge_m = cv::Mask::new(NB3_W, NB3_H)
   let fh_seg0 = seg_masks.get("front_hair").unwrap_or(empty_m)
-  let bh_seg0 = seg_masks.get("back_hair").unwrap_or(empty_m)
+  let bh_seg0 = rear.visible
   let face_seg0 = seg_masks.get("face").unwrap_or(empty_m)
   let neck_seg0 = seg_masks.get("neck_chest").unwrap_or(empty_m)
   let face_bot_y = {
@@ -638,13 +639,13 @@ fn nb3_apply_safe_semantic_gate(
       }
     }
   }
-  let hidden_overlap = cv::erode_ellipse(drape_coverage, 9, 9).or_mask(nape_support)
+  let hidden_overlap = cv::erode_ellipse(drape_coverage, 9, 9).sub_mask(rear.excluded).or_mask(nape_support)
   let flat_layers : Array[Nb3LayerItem] = []
   let flat_sems : Array[String] = []
   let mut ui = 0
   while ui < sorted_units.length() {
     let u = sorted_units[ui]
-    let own = if u.sem == "topwear" {
+    let own = if u.sem == "back_hair" { bh_seg0 } else if u.sem == "topwear" {
       // Segmentation often labels a high collar as bare neck. Admit only
       // fabric supported by the original within that shared contact region.
       let collar = cv::Mask::new(NB3_W, NB3_H)
@@ -738,7 +739,7 @@ fn nb3_apply_safe_semantic_gate(
       None => NB3_H / 4
     }
     let bh_excl = if u.sem == "front_hair" {
-      let bh_m = seg_masks.get("back_hair").unwrap_or(empty_m)
+      let bh_m = bh_seg0
       if bh_m.count() > 200 { Some((bh_m, cv::edt_to_nonzero(bh_m), cv::edt_to_nonzero(own))) } else { None }
     } else {
       None
@@ -757,6 +758,7 @@ fn nb3_apply_safe_semantic_gate(
           orig_sil.data[p] != b'\x00'
         }
         if in_sil {
+          if u.sem == "back_hair" && rear.excluded.data[p].to_int() > 0 && (is_bh_clump || nape_support.data[p].to_int() == 0) { continue }
           let is_own = own.data[p] != b'\x00'
           let is_hw = hw_m.data[p] != b'\x00'
           let is_acc = acc_m.data[p] != b'\x00'
@@ -1431,14 +1433,16 @@ fn nb3_load_or_compute_amodal_masks(
   seg_masks : Map[String, cv::Mask],
   depth_u8 : FixedArray[Byte],
   orig : codec::Image,
-) -> Map[String, cv::Mask] {
+  sides : Option[Array[String]],
+) -> Nb3AmodalTopo {
   let orig_fg = cv::Mask::from_alpha_gt(orig, 20)
-  let topo = nb3_compute_amodal_topology(seg_masks, depth_u8, orig_fg)
+  let topo = nb3_compute_amodal_topology(seg_masks, depth_u8, orig_fg, sides)
   let am_dir = out_root + "/stage0/amodal_masks"
   if fs_exists(world, am_dir) {
     let ks = topo.amodal_masks.keys()
     for i in 0..ks.length() {
       let k = ks[i]
+      if k == "back_hair" && (sides.is_some() || topo.rear.peeled.count() > 0) { continue }
       let mp = am_dir + "/amodal_" + k + ".png"
       if fs_exists(world, mp) {
         match codec::read_image(world, mp) {
@@ -1456,7 +1460,7 @@ fn nb3_load_or_compute_amodal_masks(
       }
     }
   }
-  topo.amodal_masks
+  topo
 }
 
 fn nb3_assemble_pipeline(
@@ -1825,7 +1829,8 @@ fn nb3_assemble_pipeline(
       return Err("UNRESOLVED: missing upper arm for " + distal)
     }
   }
-  let amodal_masks = nb3_load_or_compute_amodal_masks(world, out_root, seg_masks, depth_u8, orig)
+  let sides = ir_hanging_sides(ir_find(admitted.seed,"back_hair"))
+  let topo = nb3_load_or_compute_amodal_masks(world, out_root, seg_masks, depth_u8, orig, sides)
 
   let intent = registered_lower(world, orig_path, orig, seg_masks, plan)?
   let (prepared, lower) = match intent {
@@ -1865,7 +1870,7 @@ fn nb3_assemble_pipeline(
     let repaired = repair_garment_guide(orig, u.layers)
     if repaired > 0 { io_println(world, "[guide] restored overlay color on " + repaired.to_string() + " pixels") }
   }
-  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, nape_support, attachments, seg_masks, amodal_masks, reachable, orig)
+  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, nape_support, attachments, seg_masks, topo.amodal_masks, topo.rear, reachable, orig)
   resolve_waist_overlap(gated,orig)
   let raw_comp = nb3_over_all(gated)
   let base : Array[Nb3LayerItem] = []
@@ -2458,7 +2463,14 @@ pub fn run_nb3_decompose(
             Err(_) => ()
           }
         }
-        let topo = nb3_compute_amodal_topology(masks, depth_u8, orig_fg)
+        let seed = if fs_exists(world,s0+"/layer_ir.json") {
+          match ir_for_plan(world,out_dir,stem,plan) {
+            Ok(v) => v
+            Err(e) => { io_eprintln(world,e); return 1 }
+          }
+        } else { json::Json::null() }
+        let sides = ir_hanging_sides(ir_find(seed,"back_hair"))
+        let topo = nb3_compute_amodal_topology(masks, depth_u8, orig_fg, sides)
         nb3_prepare_wave_assets(world, out_dir, orig_2k, masks, topo)
         let ks = topo.occ_graph.keys()
         for ki in 0..ks.length() {
