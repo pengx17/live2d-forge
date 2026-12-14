@@ -1905,9 +1905,9 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
           "Decompose ONLY the arms, inner sleeves/gloves, wrists, palms, and hands corresponding to the Vivid Orange (#FF7700) region in Image 3 (Semantic Part Map). " +
           "CRITICAL MATERIAL-CUFF RULE: Preserve Image 1's EXACT boundaries between bare skin, sleeves, gloves, cuffs, and bracelets at their EXACT pixel coordinates — NEVER raise or lower a glove/sleeve cuff! " +
           "Round/inpaint each elbow joint cap cleanly so rotating the forearm never opens a gap. STRICTLY EXCLUDE outer green sleeves, waist belt, torso cloth, and back hair. " +
-          "If one side has only a hand/forearm visible (no separate upper arm), leave its upper-arm layer minimal/empty rather than inventing a fake limb. " +
+          upper_arm_contract() +
           "Trace each shoulder through elbow, cuff, wrist and fingertips in Image 1. LEFT and RIGHT identify the SHOULDER only. Both hands may be on the same side or touching. Skin may be peach instead of orange. " +
-          "Each visible hand must appear exactly once in its own forearm layer, with hidden fingers and wrist completed behind other fingers. Do not combine two gloves. Keep upper arm layers empty if fully covered. " +
+          "Each visible hand must appear exactly once in its own forearm layer, with hidden fingers and wrist completed behind other fingers. Do not combine two gloves. " +
           "Output 4 DISTINCT full-canvas registered RGBA layers on transparent backgrounds:\n" +
           "(1) arm_upper_viewer_left: viewer-left shoulder chain’s upper arm down to elbow with rounded elbow cap (if visible/present);\n" +
           "(2) forearm_hand_viewer_left: viewer-left shoulder chain’s forearm, wrist, palm, and fingers starting cleanly at elbow/wrist;\n" +

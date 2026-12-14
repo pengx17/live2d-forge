@@ -102,20 +102,12 @@ fn split_upper_arm(
   let ink = cv::Mask::from_alpha_gt(upper, 190)
   let area = ink.count()
   if area < 64 { return None }
-  // A folded arm can overlap itself. Require matching paint as well as near containment.
   match fore {
     Some(lower) => {
-      let distal = cv::Mask::from_alpha_gt(lower, 190)
-      let overlap = ink.and_mask(distal)
-      if overlap.count() * 10 >= area * 9 && distal.count() <= area * 2 {
-        let mut same = 0
-        for p in 0..(orig.width * orig.height) {
-          if overlap.data[p].to_int() > 0 && split_rgb_error(upper, lower, 4*p) < 80 { same = same + 1 }
-        }
-        if same * 10 >= area * 7 {
-          return Some(split_issue(name, "duplicate_limb", split_bounds(upper),
-            same.to_string() + "/" + area.to_string() + " upper arm pixels repeat the same forearm"))
-        }
+      let same = qa::repeated_forearm(upper,lower)
+      if same > 0 {
+        return Some(split_issue(name, "duplicate_limb", split_bounds(upper),
+          same.to_string() + "/" + area.to_string() + " upper arm pixels repeat the same forearm"))
       }
     }
     None => ()
@@ -233,6 +225,8 @@ fn split_review(
   let views : Array[json::Json] = []
   let issues : Array[json::Json] = []
   let dirs = split_override_dirs(root, stem)
+  let blank : Array[String] = []
+  let occluded : Array[json::Json] = []
   let mut native_detail = false
   let mut topwear : Option[cv::Mask] = None
   let mut x0 = orig.width
@@ -297,6 +291,22 @@ fn split_review(
         issues.push(split_issue(name, "other", "canvas", "unregistered crop replacement"))
         continue
       }
+      if id == "arms_hands" && specs.length() == 4 {
+        if im.width != orig.width || im.height != orig.height || nb3_parse_crop_box(t.get("crop")).is_some() {
+          issues.push(split_issue(name, "other", "canvas", "arm slot requires a registered full canvas"))
+          continue
+        }
+        if name.starts_with("arm_upper_viewer_") && im.bbox_alpha(7).is_none() {
+          // The remaining crops may contain only hands far below the shoulders.
+          x0 = 0; y0 = 0; x1 = orig.width; y1 = orig.height
+          blank.push(if name.ends_with("_left") { "left" } else { "right" })
+          continue
+        }
+        if cv::Mask::from_alpha_gt(im,20).count() < 300 || cv::Mask::from_alpha_gt(im,190).count() < 64 {
+          issues.push(split_issue(name, "missing_backing", "canvas", "unusable arm segment"))
+          continue
+        }
+      }
       let (x, y, r, b) = match im.bbox_alpha(32) {
         Some(box) => box
         None => {
@@ -309,7 +319,7 @@ fn split_review(
       }
       let boxed = !replaced && nb3_parse_crop_box(t.get("crop")).is_some()
       if id == "topwear_sleeves" && name == "topwear_front_detail" && !boxed && !replaced { native_detail = true }
-      if boxed && (id == "leg_pair" || (id == "arms_hands" && specs.length() == 4)) {
+      if boxed && id == "leg_pair" {
         issues.push(split_issue(name, "other", "canvas", "paired limbs require a common full canvas"))
         continue
       }
@@ -363,13 +373,21 @@ fn split_review(
       issues.push(split_issue(id, "missing_backing", "canvas", "no usable coverage for this task"))
     }
   }
-  if layers.contains("arm_upper_viewer_left") || layers.contains("arm_upper_viewer_right") {
-    if topwear.is_none() {
+  if blank.length() > 0 || layers.contains("arm_upper_viewer_left") || layers.contains("arm_upper_viewer_right") {
+    if topwear.is_none() || blank.length() > 0 {
       let seg = match codec::read_image(world, root + "/stage0/part_seg.png") {
         Ok(v) => nb3_resize_nearest_rgba(v, orig.width, orig.height)
         Err(_) => return Err("UNRESOLVED: missing arm coverage reference")
       }
-      topwear = nb3_parse_semantic_masks(seg).get("topwear")
+      let masks = nb3_parse_semantic_masks(seg)
+      topwear = masks.get("topwear")
+      for side in blank {
+        match hidden_upper(side, masks, orig, layers.get("forearm_hand_viewer_" + side)) {
+          Some(proof) => occluded.push(proof)
+          None => issues.push(split_issue("arm_upper_viewer_" + side, "missing_backing", "shoulder",
+            "empty upper arm without a covered shoulder and registered distal segment"))
+        }
+      }
     }
     let cloth = match topwear { Some(mask) => mask; None => return Err("UNRESOLVED: missing topwear mask") }
     for side in ["left", "right"] {
@@ -409,7 +427,11 @@ fn split_review(
     json::stringify(nb3_json_box([x0, y0, x1, y1])).unwrap_or("") +
     ". Each box is in native pixels, canvas is its full layer extent in reference coordinates: " +
     json::stringify(json::Json::arr(views)).unwrap_or("")
-    match qa::audit_split_layers(world, names, images, registration, provider, effort) {
+    let note = if occluded.length() == 0 { "" } else {
+      " Check the reference for visible upper arms omitted under this sleeve hypothesis. If a missing shoulder invalidates the split, use reject_split on the adjacent forearm view. " +
+      json::stringify(json::Json::arr(occluded)).unwrap_or("")
+    }
+    match qa::audit_split_layers(world, names, images, registration + note, provider, effort) {
       Ok(v) => v
       Err(e) => return Err(e)
     }
@@ -422,6 +444,7 @@ fn split_review(
     ("status", json::Json::str(if unresolved { "UNRESOLVED" } else if skipped { "SKIPPED" } else { "PASS" })),
     ("strict_pass", json::Json::bool(!unresolved && !skipped)), ("vlm_skipped", json::Json::bool(skipped)),
     ("tasks", json::Json::arr(reviewed_tasks)), ("views", json::Json::arr(views)),
+    ("occluded_upper_arms", json::Json::arr(occluded)),
     ("detail_evidence", json::Json::str(guide)),
     ("rule_defects", json::Json::int(rules.to_int64())), ("defects", json::Json::arr(issues)), ("visual", visual),
   ]))
@@ -563,7 +586,7 @@ fn instance_job(
     "Compare Image 1 with topwear_base. Isolate only independent trim visible in Image 1 and absent from that backing. " +
     "Keep the matching fabric, shading and all other regions transparent. Do not redraw the garment or fill between ornaments."
   } else if upper {
-    "Use the named viewer-side shoulder to elbow only. End at a rounded elbow cap adjoining the same-side forearm reference. " +
+    upper_arm_contract() + "For a visible arm, use the named viewer-side shoulder to elbow only. End at a rounded elbow cap adjoining the same-side forearm reference. " +
     "Exclude the forearm, hand, bodice, collar and outer sleeve. Keep torso clothing transparent even when the arm crosses the chest."
   } else if fore {
     "Start at the elbow of the named shoulder chain. Follow the forearm through the wrist to the fingertips. " +

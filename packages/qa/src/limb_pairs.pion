@@ -19,9 +19,41 @@ fn limb_slot(name : String) -> String {
   ""
 }
 
+// A folded arm may overlap its forearm. Require repeated paint, not just
+// geometry. A redrawn contour can disagree while the interior is copied.
+pub fn repeated_forearm(upper : codec::Image, fore : codec::Image) -> Int {
+  if upper.width != fore.width || upper.height != fore.height { return 0 }
+  let ink = cv::Mask::from_alpha_gt(upper,190)
+  let distal = cv::Mask::from_alpha_gt(fore,190)
+  let area = ink.count()
+  if area < 64 || distal.count() > 2*area { return 0 }
+  let overlap = ink.and_mask(distal)
+  if overlap.count()*5 < area*4 { return 0 }
+  let shared = cv::Mask::new(ink.width,ink.height)
+  for p in 0..ink.data.length() {
+    if overlap.data[p].to_int() == 0 { continue }
+    let mut error = 0
+    for c in 0..3 { error = error + (upper.data[p*4+c].to_int()-fore.data[p*4+c].to_int()).abs() }
+    if error < 80 { shared.data[p] = 255.to_byte() }
+  }
+  let same = shared.count()
+  let copied = fn(mask : cv::Mask) -> Bool {
+    let n = mask.count()
+    n >= 64 && n*3 >= area && overlap.and_mask(mask).count()*10 >= n*9 && shared.and_mask(mask).count()*10 >= n*7
+  }
+  if copied(ink) { return same }
+  if same*2 <= area { return 0 }
+  let size = 2*(area.to_double().sqrt()/10.0).to_int()+1
+  if copied(cv::erode_rect(ink,size,size)) { same } else { 0 }
+}
+
 // Both the split and the PSD supply registered, full-canvas layers.
 // Side identifies a shoulder chain, never the horizontal position of the hand.
 pub fn limb_pair_separation(layers : Map[String, codec::Image], order : Array[String]) -> json::Json {
+  check_limb_contract(layers, order, Map::new())
+}
+
+fn check_limb_contract(layers : Map[String, codec::Image], order : Array[String], groups : Map[String, String]) -> json::Json {
   let parts : Map[String, cv::Mask] = Map::new()
   for key in order {
     let slot = limb_slot(key)
@@ -32,6 +64,27 @@ pub fn limb_pair_separation(layers : Map[String, codec::Image], order : Array[St
   }
   let results : Array[(String, json::Json)] = []
   let mut ok = true
+  for side in ["l","r"] {
+    let suffix = if side == "l" { "left" } else { "right" }
+    let group = groups.get("forearm_hand_viewer_" + suffix).unwrap_or("")
+    let covered = group.ends_with("[upper-occluded]")
+    if !covered && !group.ends_with("[upper-present]") { continue }
+    let consistent = parts.contains("forearm_" + side) && parts.contains("upper_arm_" + side) != covered
+    results.push(("occluded_" + side,json::Json::bool(covered)))
+    if consistent && !covered {
+      match (layers.get("arm_upper_viewer_" + suffix),layers.get("forearm_hand_viewer_" + suffix)) {
+        (Some(u),Some(f)) => if repeated_forearm(u,f) > 0 {
+          results.push(("duplicate_segment_" + side,json::Json::bool(true)))
+          ok = false
+        }
+        _ => ()
+      }
+    }
+    if !consistent {
+      results.push(("invalid_chain_" + side,json::Json::bool(true)))
+      ok = false
+    }
+  }
   let mut pairs = 0
   for kind in ["upper_arm", "forearm", "leg", "depth_leg", "arm", "underarm"] {
     let a = match parts.get(kind + "_l") { Some(v) => v; None => continue }

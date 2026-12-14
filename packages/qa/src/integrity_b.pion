@@ -2257,7 +2257,7 @@ pub fn run_layer_integrity(
   preload_verify_refs(world, ctx, cid, doc.width, doc.height)
   let run_ctx = clone_ctx_cow(ctx, ctx.layers_1k.keys())
   record_psd_layer_bboxes(run_ctx, doc)
-  let (layers, order, _, visibility) = doc.extract_canvas_layers_with_meta()
+  let (layers, order, groups, visibility) = doc.extract_canvas_layers_with_meta()
   let visible_order : Array[String] = []
   for name in order {
     if visibility.get(name).unwrap_or(false) { visible_order.push(name) }
@@ -2296,7 +2296,7 @@ pub fn run_layer_integrity(
     ("hair_dedup_iou", check_hair_dedup_iou(run_ctx, layers, order)),
     ("face_rest_fidelity", check_face_rest_fidelity(world, run_ctx, cid, layers, order)),
     ("motion_imprint", check_motion_imprint(layers, visible_order)),
-    ("limb_pair_separation", limb_pair_separation(layers, visible_order)),
+    ("limb_pair_separation", check_limb_contract(layers, visible_order, groups)),
   ]
   let mut all_ok = true
   for i in 0..checks.length() {
