@@ -74,6 +74,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
   const twL = byName['上衣'] || layers.find((L) => L.bustTarget || (L.path === '上半身' && L.name !== '首'));
   const rawArms = (model.limbs && Array.isArray(model.limbs.arms)) ? model.limbs.arms : [];
+  const gripSide = byName.held_grip?.limbSide;
 
   const arms = rawArms.map((sp) => {
     const shX = sp.sh[0], shY = sp.sh[1];
@@ -142,6 +143,22 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     const elW1 = evalBaseW1(elX, elY);
     const wrW1 = evalBaseW1(wrX, wrY);
     const wrW2 = smoother(clamp((wrProj1 - 0.72) / 0.50, 0, 1));
+    const poseGain = typeof sp.poseGain === 'number' ? sp.poseGain : (handAnchored ? 0.56 : 1.0);
+    const dx = wrX - elX, dy = wrY - elY;
+    const forearm = Math.hypot(dx, dy);
+    const mobile = (!model.heldGrip || gripSide === -side) && Array.isArray(sp.wr) && sp.wr.length >= 2 &&
+      forearm > 20 * S && (tipX - wrX) * dx + (tipY - wrY) * dy >= 0;
+    let wristLift = 0, elbowDrape = 0.028 * poseGain * L2;
+    if (mobile && handAnchored) {
+      const upper = Math.hypot(elX - pivX, elY - pivY);
+      const slack = 1 - Math.hypot(wrX - pivX, wrY - pivY) / (upper + forearm);
+      const limit = 0.022 * Math.min(upper, forearm, FACE_H) * sstep(0, 0.1, slack);
+      elbowDrape = Math.min(elbowDrape, poseGain * limit);
+    } else if (mobile && wrW1 === 1) {
+      // Only the free span beyond the supported span can add lift at the cuff.
+      const compliance = clamp(poseGain, 0, 1) * sstep(0, 1, 1 - 2 * sleeveExitS);
+      wristLift = 0.065 * Math.min(forearm, 1.5 * FACE_H) * Math.abs(dx) / forearm * compliance;
+    }
 
     let minArmLayerIdx = 1e9;
     let armMinX = 1e9, armMaxX = -1e9, armMinY = 1e9, armMaxY = -1e9;
@@ -162,7 +179,9 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       shX, shY, elX, elY, wrX, wrY, tipX, tipY,
       L1, u1x, u1y, L2, u2x, u2y, Ltot, uax, uay,
       elOutX, elOutY,
-      poseGain: typeof sp.poseGain === 'number' ? sp.poseGain : (handAnchored ? 0.56 : 1.0),
+      poseGain, wristLift, elbowDrape,
+      projWrX: wristLift ? dx / (forearm * forearm) : 0,
+      projWrY: wristLift ? dy / (forearm * forearm) : 0,
       handAnchored,
       sleeveExitS, pivX, pivY, remLen,
       lenScale1, lenScale2,
@@ -605,7 +624,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     if (Math.abs(th1) < 1e-5 && Math.abs(th2) < 1e-5 && Math.abs(th3) < 1e-5 && Math.abs(ly) < 1e-4 &&
         !follow.sample(0) && !follow.sample(1)) {
       out[0] = x; out[1] = y;
-      return;
+      return 0;
     }
     const ox = x - a.shX, oy = y - a.shY;
 
@@ -627,7 +646,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       const bellW = rootW * endW;
       if (bellW <= 1e-4) {
         out[0] = x; out[1] = y;
-        return;
+        return 0;
       }
 
       const ang1 = th1 * bellW;
@@ -639,13 +658,13 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       const elbowBell = rootW * (1 - smoother(clamp((sArc - 0.50) / 0.40, 0, 1)));
       if (elbowBell > 1e-4) {
         const bowPx = a.side * (th2 * 0.85 + th1 * 0.28) * a.L1 * 0.38;
-        const drape = 0.028 * a.poseGain * a.L2 * follow.sample(p2);
+        const drape = a.elbowDrape * follow.sample(p2);
         tx += a.elOutX * (bowPx + drape) * elbowBell;
         ty += a.elOutY * bowPx * elbowBell + ly * 0.85 * elbowBell;
       }
       out[0] = tx;
       out[1] = ty;
-      return;
+      return 0;
     }
 
     const proj1 = (ox * a.u1x + oy * a.u1y) / a.L1;
@@ -653,7 +672,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     if (a.sleeveExitS > 0) {
       if (proj1 <= a.sleeveExitS) {
         out[0] = x; out[1] = y;
-        return;
+        return 0;
       }
       const sFromPiv = ((x - a.pivX) * a.u1x + (y - a.pivY) * a.u1y) / a.remLen;
       w1 = smoother(clamp(sFromPiv / 0.28, 0, 1));
@@ -675,7 +694,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
     if (w1 <= 1e-4) {
       out[0] = x; out[1] = y;
-      return;
+      return 0;
     }
 
     const ang1 = th1 * w1;
@@ -713,12 +732,17 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
     out[0] = tx;
     out[1] = ty;
+    if (!a.wristLift) return 0;
+    const wrist = smoother(clamp((x - a.elX) * a.projWrX + (y - a.elY) * a.projWrY, 0, 1));
+    return a.wristLift * w1 * wrist * follow.sample(1 - wrist);
   }
 
   const tmpArm = [0, 0];
   function armDeform(a, x, y, out) {
-    armLocalPoint(a, x, y, tmpArm);
+    const lift = armLocalPoint(a, x, y, tmpArm);
     bodyT(tmpArm[0], tmpArm[1], out);
+    // Keep the vertical component out of body roll and the placket's local follow.
+    out[1] -= lift;
   }
 
   // Wide-sleeve drape deformer: chest lapel stays 100% rigid on bodyT; only outer hanging sleeve cloth drapes.
