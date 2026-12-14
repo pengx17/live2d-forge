@@ -1052,12 +1052,19 @@ test "cuff shadow fades across arm plates without losing exposed paint" {
     for y in 8..64 {
       for x in 16..112 { sleeve.set_rgba(x, y, 40, 60, 90, 255) }
     }
+    for y in 80..116 {
+      let start = if y < 104 { 112 } else { 104 }
+      for x in start..124 { sleeve.set_rgba(x, y, 20, 24, 28, 255) }
+    }
     let comp = arm.clone()
     codec::alpha_over_in_place(comp, sleeve)
     let orig = comp.clone()
     for y in 64..116 {
       let cast = 8 + (48 - 6 * (y - 64)).max(0)
       for x in 24..104 { orig.set_rgba(x, y, 204 - cast, 170 - cast, 145 - cast, 255) }
+    }
+    for y in 80..116 {
+      for x in 101..104 { orig.set_rgba(x, y, 144, 116, 100, 255) }
     }
     let _ = nb3_restore_visible_pixels(orig, comp, [
       Nb3LayerItem::{ name: name, img: arm, visible: true, allow_anchor: true },
@@ -1066,6 +1073,12 @@ test "cuff shadow fades across arm plates without losing exposed paint" {
     let mut peak = 0
     for y in 64..76 {
       peak = peak.max((arm.get_r(64, y) - arm.get_r(64, y - 1)).abs())
+    }
+    for y in 80..116 {
+      for x in 101..104 {
+        debug_assert(arm.get_r(x, y) == orig.get_r(x, y) && arm.get_g(x, y) == orig.get_g(x, y) &&
+          arm.get_b(x, y) == orig.get_b(x, y), "uncovered hand edge changed")
+      }
     }
     debug_assert(peak <= 6 && (arm.get_r(64, 63) - arm.get_r(64, 64)).abs() <= 1, "hard cuff edge")
     debug_assert(arm.get_r(64, 63) < 204, "missing underlap cast")
