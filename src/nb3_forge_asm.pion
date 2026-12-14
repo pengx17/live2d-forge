@@ -576,7 +576,8 @@ fn nb3_apply_safe_semantic_gate(
     best_y1
   }
   if fh_seg0.count() > 200 && bh_seg0.count() > 200 {
-    let corridor_y = braid_corridor(fh_seg0, face_bot_y + 20, 116)
+    let chin = face_bot_y + 20
+    let corridor_y = braid_corridor(braid_seeds(fh_seg0, chin), chin, 116)
     for u_idx in 0..sorted_units.length() {
       let fu = sorted_units[u_idx]
       if fu.sem == "front_hair" {
@@ -588,7 +589,7 @@ fn nb3_apply_safe_semantic_gate(
               let row = yp * NB3_W
               for xp in 0..NB3_W {
                 let cy = corridor_y[xp]
-                if cy > face_bot_y + 20 && yp < cy {
+                if cy > chin && yp < cy {
                   let idx = row + xp
                   if bh_seg0.data[idx] != b'\x00' && orig_sil.data[idx] != b'\x00' && fit.img.data[idx * 4 + 3].to_int() >= 40 {
                     fh_bridge_m.data[idx] = b'\xFF'
@@ -2373,6 +2374,22 @@ pub fn run_nb3_decompose(
       1
     }
   }
+}
+
+// A label at a garment edge can promote an entire column of rear hair.
+// Require depth below the chin without eroding one-pixel diagonal strands.
+fn braid_seeds(mask : cv::Mask, chin : Int) -> cv::Mask {
+  let cc = cv::connected_components(mask)
+  let out = mask.clone()
+  for c in cc.comps {
+    if c.y1 <= chin || c.y1 - c.y0.max(chin) >= 3 { continue }
+    for y in c.y0.max(chin)..c.y1 {
+      for x in c.x0..c.x1 {
+        if cc.labels[y * mask.width + x] == c.label { out.set(x, y, false) }
+      }
+    }
+  }
+  out
 }
 
 fn braid_corridor(mask : cv::Mask, chin : Int, reach : Int) -> FixedArray[Int] {
