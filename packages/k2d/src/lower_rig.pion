@@ -1,3 +1,7 @@
+import "crypto"
+import "cv"
+import "json"
+
 // The source profile is independent of emitted layers. In particular, deleting
 // a leg from the rig must not change the set of required observations.
 pub struct LowerProfile {
@@ -93,4 +97,164 @@ pub fn lower_contract(profile : Option[LowerProfile], rig : Option[LowerRig]) ->
     if r.legs.length() != 0 { return Err("invented covered leg") }
   } else if !planted { return Err("no supporting leg") }
   Ok(true)
+}
+
+pub struct LowerBinding {
+  pub profile : LowerProfile
+  pub rig : LowerRig
+  pub regions : Map[String, cv::Mask]
+}
+
+pub fn has_lower_ir(doc : json::Json) -> Bool {
+  doc.get("bodyProfile").is_some() || doc.get("lowerRig").is_some() || doc.get("lower_sha256").is_some()
+}
+
+fn lower_xy(pt : (Double, Double)) -> json::Json {
+  let (x, y) = pt
+  json::Json::arr([json::Json::float(x), json::Json::float(y)])
+}
+
+fn lower_read_xy(doc : json::Json, key : String) -> (Double, Double) {
+  let a = doc.get_array(key).unwrap_or([])
+  if a.length() != 2 { return (-1.0, -1.0) }
+  (a[0].as_f64().unwrap_or(-1.0), a[1].as_f64().unwrap_or(-1.0))
+}
+
+fn lower_side(doc : json::Json) -> Result[Int, String] {
+  let canvas = doc.get("canvas").unwrap_or(json::Json::null())
+  let side = canvas.get_i64("width").unwrap_or(0L)
+  if side < 1L || side > 2048L || canvas.get_i64("height") != Some(side) {
+    return Err("invalid lower canvas")
+  }
+  Ok(side.to_int())
+}
+
+// Each run is a half-open interval in row-major canvas order.
+fn lower_runs(m : cv::Mask) -> json::Json {
+  let runs : Array[json::Json] = []
+  let mut i = 0
+  while i < m.data.length() {
+    if m.data[i].to_int() == 0 { i = i + 1; continue }
+    runs.push(json::Json::int(i.to_int64()))
+    while i < m.data.length() && m.data[i].to_int() != 0 { i = i + 1 }
+    runs.push(json::Json::int(i.to_int64()))
+  }
+  json::Json::arr(runs)
+}
+
+fn lower_hash(doc : json::Json) -> Result[String, String] {
+  let receipts = doc.get("receipts").unwrap_or(json::Json::null())
+  let fields : Array[(String, json::Json)] = []
+  for key in ["orig_sha256", "assembly_psd_sha256"] {
+    let hash = receipts.get_str(key).unwrap_or("")
+    if hash.length() != 64 { return Err("missing lower binding: " + key) }
+    for i in 0..64 {
+      if !"0123456789abcdef".contains(hash.slice(i, i + 1)) { return Err("invalid lower digest") }
+    }
+    fields.push((key, json::Json::str(hash)))
+  }
+  for key in ["canvas", "bodyProfile", "lowerRig"] {
+    fields.push((key, doc.get(key).unwrap_or(json::Json::null())))
+  }
+  let data = match json::stringify(json::Json::obj(fields)) { Ok(v) => v; Err(e) => return Err(e.message) }
+  Ok(crypto::sha256_hex(data.to_bytes()))
+}
+
+pub fn bind_lower_ir(
+  doc : json::Json, profile : Option[LowerProfile], rig : Option[LowerRig], regions : Map[String, cv::Mask],
+) -> Result[json::Json, String] {
+  match lower_contract(profile, rig) {
+    Err(e) => return Err(e)
+    Ok(active) => if !active {
+      if has_lower_ir(doc) || regions.keys().length() != 0 { return Err("unexpected lower evidence") }
+      return Ok(doc)
+    }
+  }
+  let p = match profile { Some(v) => v; None => return Err("missing lower profile") }
+  let r = match rig { Some(v) => v; None => return Err("missing lower rig") }
+  let side = lower_side(doc)?
+  if p.bands.length() > 64 || regions.keys().length() != p.bands.length() { return Err("invalid lower bands") }
+  let bands : Array[json::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for b in p.bands {
+    let mask = match regions.get(b.mask) { Some(v) => v; None => return Err("missing region") }
+    if b.mask == "" || seen.contains(b.mask) || mask.width != side || mask.height != side || mask.count() == 0 {
+      return Err("invalid lower region")
+    }
+    seen.set(b.mask, true)
+    let stack : Array[json::Json] = []
+    for id in b.stack { stack.push(json::Json::str(id)) }
+    bands.push(json::Json::obj([
+      ("mask", json::Json::str(b.mask)), ("stack", json::Json::arr(stack)), ("runs", lower_runs(mask)),
+    ]))
+  }
+  let body = json::Json::obj([
+    ("framing", json::Json::str(p.framing)), ("left", json::Json::str(p.left)), ("right", json::Json::str(p.right)),
+    ("bands", json::Json::arr(bands)),
+  ])
+  let legs : Array[json::Json] = []
+  for l in r.legs {
+    legs.push(json::Json::obj([
+      ("frame", json::Json::str(l.frame)), ("layer", json::Json::str(l.layer)), ("shoe", json::Json::str(l.shoe)),
+      ("domain", json::Json::str(l.domain)), ("stance", json::Json::str(l.stance)),
+      ("hip", lower_xy(l.hip)), ("knee", lower_xy(l.knee)), ("ankle", lower_xy(l.ankle)),
+      ("heel", lower_xy(l.heel)), ("toe", lower_xy(l.toe)),
+    ]))
+  }
+  let value = json::Json::obj([("version", json::Json::int(1L)), ("legs", json::Json::arr(legs))])
+  let base = match doc.set_field("bodyProfile", body) { Ok(v) => v; Err(e) => return Err(e.message) }
+  let bound = match base.set_field("lowerRig", value) { Ok(v) => v; Err(e) => return Err(e.message) }
+  let digest = lower_hash(bound)?
+  match bound.set_field("lower_sha256", json::Json::str(digest)) { Ok(v) => Ok(v); Err(e) => Err(e.message) }
+}
+
+pub fn decode_lower_ir(doc : json::Json) -> Result[Option[LowerBinding], String] {
+  if !has_lower_ir(doc) { return Ok(None) }
+  let side = lower_side(doc)?
+  let digest = lower_hash(doc)?
+  if doc.get_str("lower_sha256") != Some(digest) { return Err("lower digest mismatch") }
+  let body = doc.get("bodyProfile").unwrap_or(json::Json::null())
+  let raw = doc.get("lowerRig").unwrap_or(json::Json::null())
+  if raw.get_i64("version") != Some(1L) { return Err("unsupported lower rig") }
+  let chains = raw.get_array("legs").unwrap_or([])
+  if chains.length() > 2 { return Err("too many legs") }
+  let legs : Array[LowerLeg] = []
+  for l in chains {
+    legs.push(LowerLeg::{
+      frame: l.get_str("frame").unwrap_or(""), layer: l.get_str("layer").unwrap_or(""), shoe: l.get_str("shoe").unwrap_or(""),
+      domain: l.get_str("domain").unwrap_or(""), stance: l.get_str("stance").unwrap_or(""),
+      hip: lower_read_xy(l, "hip"), knee: lower_read_xy(l, "knee"), ankle: lower_read_xy(l, "ankle"),
+      heel: lower_read_xy(l, "heel"), toe: lower_read_xy(l, "toe"),
+    })
+  }
+  let bands : Array[LowerBand] = []
+  let regions : Map[String, cv::Mask] = Map::new()
+  let entries = body.get_array("bands").unwrap_or([])
+  if entries.length() > 64 { return Err("too many lower bands") }
+  for b in entries {
+    let key = b.get_str("mask").unwrap_or("")
+    let stack : Array[String] = []
+    for id in b.get_array("stack").unwrap_or([]) { stack.push(id.as_str().unwrap_or("")) }
+    let runs = b.get_array("runs").unwrap_or([])
+    if runs.length() == 0 || runs.length() % 2 != 0 { return Err("invalid lower runs") }
+    let m = cv::Mask::new(side, side)
+    let mut last = -1L
+    for i in 0..(runs.length() / 2) {
+      let a = runs[2 * i].as_i64().unwrap_or(-1L)
+      let z = runs[2 * i + 1].as_i64().unwrap_or(-1L)
+      if a <= last || z <= a || z > (side * side).to_int64() { return Err("invalid lower span") }
+      for px in a.to_int()..z.to_int() { m.data[px] = 1.to_byte() }
+      last = z
+    }
+    regions.set(key, m)
+    bands.push(LowerBand::{ mask: key, stack: stack })
+  }
+  let p = LowerProfile::{
+    framing: body.get_str("framing").unwrap_or(""), left: body.get_str("left").unwrap_or(""),
+    right: body.get_str("right").unwrap_or(""), bands: bands,
+  }
+  let r = LowerRig::{ version: 1, legs: legs }
+  let canonical = bind_lower_ir(doc, Some(p), Some(r), regions)?
+  if canonical.get_str("lower_sha256") != Some(digest) { return Err("non-canonical lower binding") }
+  Ok(Some(LowerBinding::{ profile: p, rig: r, regions: regions }))
 }
