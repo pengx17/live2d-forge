@@ -1,9 +1,10 @@
+import { clothFlex } from './cloth.js';
 import { createPaintCache } from './acrylic.js?v=1';
 import { hairSurface, clothSurface } from './hair_surface.js?v=10.3.12';
 import { MEDIUM } from './wgsl_surface.js?v=10.3.13';
 import { SHADER_WGSL, MIP_WGSL } from './wgsl_sprite.js?v=10.3.13';
-import { GBUF_WGSL } from './wgsl_gbuffer.js?v=10.3.13';
-import { RELIGHT_POST_WGSL } from './wgsl_relight.js?v=10.3.13';
+import { GBUF_WGSL } from './wgsl_gbuffer.js?v=10.3.14';
+import { RELIGHT_POST_WGSL } from './wgsl_relight.js?v=10.3.14';
 import { BLOOM_WGSL } from './wgsl_bloom.js?v=10.3.13';
 import { PARTICLES_WGSL, PARTICLES_DRAW_WGSL } from './wgsl_particles.js?v=10.3.13';
 
@@ -33,15 +34,6 @@ export function resolveMedium(fx) {
   }
 }
 
-export function accessorySurface(accessory, surface) {
-  if (!accessory) return 0;
-  switch (surface) {
-    case 'silver': return 2;
-    case 'wax': return 3;
-    case 'matte': return 4;
-    default: return 1;
-  }
-}
 
 const UNIFORM_STRIDE = 256;
 const MAX_DRAWS_PER_FRAME = 4096;
@@ -158,7 +150,7 @@ export async function createWebGPURenderer(canvas) {
 
   const gbufGroup0Layout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 176 } },
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 208 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -175,9 +167,9 @@ export async function createWebGPURenderer(canvas) {
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   });
-  const gbufPipeline = device.createRenderPipeline({
+  const makeGbuf = (cloth, inherit = false) => device.createRenderPipeline({
     layout: device.createPipelineLayout({ bindGroupLayouts: [gbufGroup0Layout, group1Layout, gbufFlowLayout, group1Layout] }),
-    vertex: { module: gbufMod, entryPoint: 'vs_gbuf', buffers: vertexBuffers },
+    vertex: { module: gbufMod, entryPoint: 'vs_gbuf', buffers: [...vertexBuffers, { arrayStride: 8, attributes: [{ shaderLocation: 2, offset: 0, format: 'float32x2' }] }] },
     fragment: {
       module: gbufMod,
       entryPoint: 'fs_gbuf',
@@ -187,15 +179,18 @@ export async function createWebGPURenderer(canvas) {
         { format: 'rgba8unorm', blend: premulBlend },
         { format: 'rgba8unorm', blend: premulBlend },
         { format: 'rgba8unorm', blend: premulBlend },
+        ...(cloth ? [{ format: 'rgba8unorm', writeMask: inherit ? 0 : GPUColorWrite.ALL }] : []),
       ],
     },
     primitive: { topology: 'triangle-list', cullMode: 'none' },
     multisample: { count: MSAA_SAMPLES },
   });
+  const gbufPipeline = makeGbuf(false);
+  let clothPipeline = null, trimPipeline = null;
 
   const relightLayout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 320 } },
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 336 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -204,6 +199,7 @@ export async function createWebGPURenderer(canvas) {
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 10, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', multisampled: true } },
       { binding: 9, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   });
@@ -227,10 +223,10 @@ export async function createWebGPURenderer(canvas) {
     primitive: { topology: 'triangle-list' },
   });
   const relightUniformBuf = device.createBuffer({
-    size: 320,
+    size: 336,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const relightUniformData = new Float32Array(80);
+  const relightUniformData = new Float32Array(84);
 
   const bloomLayout = device.createBindGroupLayout({
     entries: [
@@ -497,7 +493,7 @@ export async function createWebGPURenderer(canvas) {
     return device.createBindGroup({
       layout: gbufGroup0Layout,
       entries: [
-        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 176 } },
+        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 208 } },
         { binding: 1, resource: linearSampler },
         { binding: 2, resource: maskView },
         { binding: 3, resource: (relightNormTex || dummyNormTex).createView() },
@@ -529,6 +525,7 @@ export async function createWebGPURenderer(canvas) {
           { binding: 7, resource: gbufMatView },
           { binding: 8, resource: gbufAuxView },
           { binding: 9, resource: gbufFxView },
+          { binding: 10, resource: sceneColorMsaaView },
         ],
       });
     }
@@ -573,7 +570,7 @@ export async function createWebGPURenderer(canvas) {
     const msaaUsage = GPUTextureUsage.RENDER_ATTACHMENT;
     sceneColorTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
     sceneColorView = sceneColorTex.createView();
-    sceneColorMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
+    sceneColorMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage | GPUTextureUsage.TEXTURE_BINDING });
     sceneColorMsaaView = sceneColorMsaaTex.createView();
     gbufNormTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
     gbufNormView = gbufNormTex.createView();
@@ -935,6 +932,7 @@ export async function createWebGPURenderer(canvas) {
       }
     }
     const m = makeMesh(new Float32Array(n * 2), uv, new Uint16Array(idx));
+    m.columns = nx + 1;
     m.rest = rest;
     m.n = n;
     return m;
@@ -1202,12 +1200,15 @@ export async function createWebGPURenderer(canvas) {
 
   const paintSprite = createPaintCache(device, linearSampler, makeTexBind, generateMipmaps, trackedTextures);
   let medium = MEDIUM.CLASSIC;
-  let hasSilver = false;
+  let clothGain = device.limits.maxColorAttachmentBytesPerSample >= 48 ? 1.30 : 0, clothDebug = false;
   function beginGbufPass(selectedMedium) {
     medium = selectedMedium;
-    hasSilver = false;
     if (!relightActive || (!hasRelightMaps && medium === MEDIUM.CLASSIC)) return false;
     if (mainPass) { mainPass.end(); mainPass = null; }
+    // Scene color has resolved. Reuse its MSAA surface for fabric slopes,
+    // keeping alpha-blended hair tangents independent at garment boundaries.
+    const cloth = (clothGain > 0 || clothDebug) && medium === MEDIUM.OPTICS;
+    if (cloth) clothPipeline ??= makeGbuf(true);
     activePass = encoder.beginRenderPass({
       colorAttachments: [
         { view: gbufNormMsaaView, resolveTarget: gbufNormView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
@@ -1215,10 +1216,11 @@ export async function createWebGPURenderer(canvas) {
         { view: gbufMatMsaaView, resolveTarget: gbufMatView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
         { view: gbufAuxMsaaView, resolveTarget: gbufAuxView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
         { view: gbufFxMsaaView, resolveTarget: gbufFxView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+        ...(cloth ? [{ view: sceneColorMsaaView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] : []),
       ],
     });
-    activePass.setPipeline(gbufPipeline);
-    activePipe = gbufPipeline;
+    activePipe = cloth ? clothPipeline : gbufPipeline;
+    activePass.setPipeline(activePipe);
     return true;
   }
 
@@ -1243,16 +1245,41 @@ export async function createWebGPURenderer(canvas) {
     s[off + 23] = opts.canvasAspect || 1;
     s[off + 24] = cr ? cr[0] : 0; s[off + 25] = cr ? cr[1] : 0; s[off + 26] = cr ? cr[2] : 1; s[off + 27] = cr ? cr[3] : 0;
     s[off + 28] = fm ? fm[0] : 1; s[off + 29] = fm ? fm[1] : 1; s[off + 30] = fm ? fm[2] : 0; s[off + 31] = fm ? fm[3] : 0;
-    s[off + 32] = accessorySurface(opts.isAccessory, opts.surface);
-    if (s[off + 32] === 2) hasSilver = true;
+    s[off + 32] = opts.isAccessory ? 1 : 0;
     s[off + 33] = opts.frontRelief ? 1 : 0;
     s[off + 34] = opts.flowTex ? 1 : 0;
     s[off + 35] = opts.layerAspect || 1;
     s[off + 36] = opts.shadowOrder ?? 0;
     s[off + 37] = opts.opacity ?? 1;
     s[off + 38] = opts.torso ? 1 : 0;
+    const textile = (clothGain || clothDebug) && medium === MEDIUM.OPTICS;
+    if (textile) {
+      // Painted piping follows the cloth below. Its sparse cutout would
+      // otherwise erase the underlying slope along each stroke.
+      if (opts.piping) trimPipeline ??= makeGbuf(true, true);
+      const pipe = opts.piping ? trimPipeline : clothPipeline;
+      if (pipe !== activePipe) {
+        activePass.setPipeline(pipe);
+        activePipe = pipe;
+      }
+    }
+    const cloth = textile && !opts.piping && opts.clothRole &&
+      mesh.columns && dynFloatOffset + mesh.nv * 2 <= dynVBStage.length;
+    s[off + 39] = cloth ? opts.clothRole : 0;
+    if (cloth) {
+      clothFlex(mesh, dynVBStage, dynFloatOffset);
+      activePass.setVertexBuffer(2, dynVB, dynFloatOffset * 4, mesh.nv * 8);
+      dynFloatOffset += mesh.nv * 2;
+    } else {
+      activePass.setVertexBuffer(2, mesh.uvBuf);
+    }
     s[off + 40] = medium;
-    if (medium === MEDIUM.CEL) s.set(opts.portraitFrame, off + 41);
+    if (opts.portraitFrame) s.set(opts.portraitFrame, off + 41);
+    if (opts.ir) s.set(opts.ir.mat, off + 44);
+    s[off + 48] = opts.ir?.overrideMaterial ? 1 : 0;
+    s[off + 49] = opts.ir?.domain === 'metal' ? 1 : 0;
+    s[off + 50] = opts.ir?.occluder === false ? 0 : 1;
+    if (matType === 1) s[off + 39] = opts.frontRelief ? -1 : -2;
     const uOff = drawCount * UNIFORM_STRIDE;
     drawCount++;
     setUniform(clothMaps.get(tex)?.group ?? gbufBG0, uOff);
@@ -1348,10 +1375,9 @@ export async function createWebGPURenderer(canvas) {
       const er = relightCfg.eyeRadii || [0.001, 0.001, 0.001, 0.001];
       u[64] = ec[0] || 0; u[65] = ec[1] || 0; u[66] = ec[2] || 0; u[67] = ec[3] || 0;
       u[68] = er[0] || 0.001; u[69] = er[1] || 0.001; u[70] = er[2] || 0.001; u[71] = er[3] || 0.001;
-      u[72] = mfx?.jewelShader === 'studio' ? 1 : 0;
-      u[73] = mfx?.skinShader ? 1 : 0;
-      u[74] = mfx?.clothShader ? 1 : 0;
-      u[75] = hasSilver ? 1 : 0;
+      u[72] = hasRelightMatMap ? 1 : 0;
+      u[81] = medium === MEDIUM.OPTICS && clothDebug ? 1 : 0;
+      u[80] = medium === MEDIUM.OPTICS ? clothGain : 0;
       if (relightCfg.irisLens) u.set(relightCfg.irisLens, 76);
       device.queue.writeBuffer(relightUniformBuf, 0, u);
 
@@ -1528,6 +1554,12 @@ export async function createWebGPURenderer(canvas) {
     makeLayer,
     beginGbufPass,
     drawGbufMesh,
+    garmentStrength: () => Math.min(1, clothGain),
+    setClothGain(value, debug = false) {
+      const supported = device.limits.maxColorAttachmentBytesPerSample >= 48;
+      clothGain = supported && Number.isFinite(value) ? Math.max(0, Math.min(value, 1.5)) : 0;
+      clothDebug = supported && debug;
+    },
     endGbufPass,
     setRelightMaps,
     setRelightBg,

@@ -15,32 +15,6 @@ fn studioReflection(R: vec3f, rough: f32, L: vec3f, rim: vec3f) -> vec3f {
   return toLinear(env) * r.matCfg.w * 1.9;
 }
 
-fn studioLight(N: vec3f, V: vec3f, L: vec3f, weights: vec3f, base: vec3f) -> vec3f {
-  let nl = max(dot(N, L), 0.0);
-  let ndv = clamp(dot(N, V), 0.04, 1.0);
-  let gold = vec3f(1.0, 0.68, 0.28) * ggxIso(N, V, L, 0.26) * 0.46;
-  let pearl = vec3f(0.98, 0.98, 1.0) * (ggxIso(N, V, L, 0.41) * 0.11 + ggxIso(N, V, L, 0.24) * 0.04);
-  let hue = clamp(base / max(max(base.r, max(base.g, base.b)), 0.04), vec3f(0.04), vec3f(1.0));
-  let beer = exp(-(vec3f(1.0) - hue) * (1.65 - ndv * 0.68));
-  let transR = refract(-L, N, 1.0 / 1.73);
-  let transG = refract(-L, N, 1.0 / 1.77);
-  let transB = refract(-L, N, 1.0 / 1.83);
-  let pavilion = normalize(vec3f(-N.xy * 1.24, 0.62));
-  let fire = vec3f(
-    pow(max(0.0, dot(reflect(transR, pavilion), V)), 6.0),
-    pow(max(0.0, dot(reflect(transG, pavilion), V)), 6.6),
-    pow(max(0.0, dot(reflect(transB, pavilion), V)), 5.0),
-  );
-  let oppRaw = smoothstep(-0.08, 0.82, dot(N.xy, -L.xy) + 0.14);
-  let causticCrescent = oppRaw * oppRaw * (0.35 + 0.65 * pow(1.0 - ndv, 1.35));
-  let causticCol = mix(hue * vec3f(0.42, 0.96, 1.55), beer * vec3f(0.55, 1.18, 1.72), 0.65);
-  let internal = causticCol * (fire * (0.45 + 1.15 * oppRaw) + vec3f(causticCrescent * 0.72));
-  let crown = vec3f(ggxIso(N, V, L, 0.048) * 0.78 + ggxIso(N, V, L, 0.14) * 0.10) * (0.30 + 0.70 * nl);
-  let rimCrystal = pow(1.0 - ndv, 3.0) * beer * 0.54;
-  let stone = crown + internal * 0.95 + rimCrystal;
-  return (weights.x * gold + weights.y * pearl) * nl + weights.z * stone;
-}
-
 fn conductorNormal(uv: vec2f, N: vec3f, slope: vec2f, step: vec2f) -> vec3f {
   // Filter the small normal fluctuations before reflecting the full-contrast plate.
   let a = decodeNorm(textureSampleLevel(uGbufNorm, rSampler, uv + step, 0.0));
@@ -101,120 +75,55 @@ fn portraitLight(nl: f32, shadow: f32, sss: f32) -> vec3f {
   return smoothstep(-wrap, vec3f(0.87), vec3f(nl)) * (0.30 + 0.70 * shadow);
 }
 
+fn satinLobe(n: vec3f, v: vec3f, l: vec3f, axis: vec3f, warp: f32, weft: f32) -> f32 {
+  let weight = smoothstep(0.0, warp * warp, dot(n.xy, n.xy));
+  let widthT = mix(sqrt(warp * weft), warp, weight);
+  let widthB = warp * weft / widthT;
+  return ggxAniso(n, v, l, axis, normalize(cross(n, axis)), widthT, widthB);
+}
+
+// x is the change in diffuse exposure, y is the directional fiber lobe.
+fn textileLight(rest: vec3f, n: vec3f, l: vec3f, v: vec3f, kind: i32, cavity: f32, slope: vec2f) -> vec2f {
+  let h = normalize(v+l);
+  let nl = dot(n,l);
+  let nh = clamp(dot(n,h),0.0,1.0);
+  let grazing = 1.0 - clamp(dot(n,v),0.0,1.0);
+  let facing = smoothstep(-0.39,0.55,nl);
+  let change = nl - dot(rest,l);
+  if (kind == 1) {
+    let wrap = smoothstep(-0.91,0.91,nl);
+    let restWrap = smoothstep(-0.91,0.91,dot(rest,l));
+    let pile = 1.0-smoothstep(-0.36,0.22,cavity);
+    let nap = evalCharlieSheen(0.94,nh)*(0.20+1.10*grazing+0.40*pile);
+    let velvet = smoothstep(-0.78,0.30,nl)*(nap + 0.27*grazing + 0.06*pile);
+    return vec2f(1.23*(wrap-restWrap) - 0.31*cavity - 0.09, velvet);
+  }
+  if (kind == 2) {
+    let warp = vec3f(1.0,-slope.x*0.7,0.0);
+    let axis = normalize(warp - n*dot(n,warp));
+    let silk = satinLobe(n, v, l, axis, 0.15, 0.52);
+    let along = dot(h,axis);
+    let ribbon = exp(-31.0*along*along) * nh*nh;
+    return vec2f(1.68*change - 0.55*cavity - 0.36, facing*(ribbon + 0.46*silk/(0.66+silk)));
+  }
+  if (kind == 3) {
+    let face = dot(n.xy,l.xy);
+    return vec2f(change*1.75 + 1.1*face - 1.2*cavity - 0.1, facing*pow(nh,9.0));
+  }
+  return vec2f(change*1.25 - 0.48*cavity, facing*pow(nh,13.0)*0.24);
+}
+
 fn fabricLight(N: vec3f, L: vec3f, V: vec3f, base: vec3f, knit: f32, satin: f32) -> vec3f {
   let nl = max(dot(N, L), 0.0);
   let nh = clamp(dot(N, normalize(L + V)), 0.0, 1.0);
   let nap = evalCharlieSheen(0.76, nh) * (1.0 - clamp(dot(N, V), 0.0, 1.0));
   let T = normalize(vec3f(max(0.15, N.z), 0.0, -N.x));
-  let B = normalize(cross(N, T));
-  let lobe = ggxAniso(N, V, L, T, B, 0.19, 0.45);
+  let lobe = satinLobe(N, V, L, T, 0.19, 0.45);
   let baseLuma = dot(base, vec3f(0.299, 0.587, 0.114));
   let brightW = smoothstep(0.06, 0.42, baseLuma);
   let silkTint = mix(base * 1.45 + vec3f(0.032), mix(base, vec3f(1.0), 0.24), brightW);
   let silk = silkTint * (lobe / (1.0 + lobe)) * mix(0.22, 0.48, brightW);
   return (knit * base * nap * 0.55 + satin * silk) * nl;
-}
-
-struct JewelOut {
-  addLin: vec3f,
-  bloomLin: vec3f,
-};
-
-fn evalGemLight(baseLin: vec3f, N_sharp: vec3f, N_facet: vec3f, V: vec3f, L: vec3f, Lcol: vec3f, att: f32, shad: f32) -> JewelOut {
-  var res: JewelOut;
-  let ndotv = clamp(dot(N_sharp, V), 0.05, 1.0);
-  let lInR = refract(-L, N_facet, 1.0 / 1.74);
-  let lInG = refract(-L, N_facet, 1.0 / 1.78);
-  let lInB = refract(-L, N_facet, 1.0 / 1.85);
-  let nPav = normalize(vec3f(-N_facet.x * 1.22, -N_facet.y * 1.22, 0.64));
-  let exitR = reflect(lInR, -nPav);
-  let exitG = reflect(lInG, -nPav);
-  let exitB = reflect(lInB, -nPav);
-  let fireR = pow(clamp(dot(exitR, V), 0.0, 1.0), 3.6);
-  let fireG = pow(clamp(dot(exitG, V), 0.0, 1.0), 4.2);
-  let fireB = pow(clamp(dot(exitB, V), 0.0, 1.0), 3.0);
-  let oppBevel = smoothstep(-0.22, 0.72, dot(N_sharp.xy, -L.xy) + 0.28);
-  let dispFire = vec3f(fireR * 0.92, fireG * 1.05, fireB * 1.38) * (0.50 + 0.78 * oppBevel);
-  let basePeak = max(baseLin.r, max(baseLin.g, baseLin.b));
-  let gemHue = clamp(baseLin / max(basePeak, 0.04), vec3f(0.06), vec3f(1.0));
-  let beerAbsorb = exp(-(vec3f(1.0) - gemHue) * (1.15 - ndotv * 0.45));
-  let gemLcol = mix(vec3f(0.84, 0.93, 1.12), Lcol, 0.42);
-  let internalGlow = mix(gemHue * 1.55, beerAbsorb * vec3f(0.60, 0.94, 1.48) + vec3f(0.06, 0.18, 0.52), 0.54);
-  let vis = mix(0.42, 1.0, shad) * att;
-  let internalFire = internalGlow * dispFire * gemLcol * vis * 2.15;
-
-  let prismSpec = vec3f(
-    ggxIso(normalize(N_facet + vec3f(0.075, -0.03, 0.0)), V, L, 0.065),
-    ggxIso(N_facet, V, L, 0.06),
-    ggxIso(normalize(N_facet + vec3f(-0.075, 0.035, 0.0)), V, L, 0.065),
-  ) * 0.42;
-  let crownSpec = ggxIso(N_facet, V, L, 0.05) * 0.68 + ggxIso(N_sharp, V, L, 0.12) * 0.24;
-  let fres = schlickFresnel(vec3f(0.09), ndotv);
-  let rimCrystal = pow(1.0 - ndotv, 2.5) * beerAbsorb * 0.52;
-  let crownLin = (fres * crownSpec + prismSpec + rimCrystal) * mix(vec3f(1.0), Lcol, 0.42) * vis;
-  res.addLin = internalFire * 0.88 + crownLin * 0.76;
-  res.bloomLin = max(crownLin * 0.42 + internalFire * 0.18 - vec3f(0.68), vec3f(0.0)) * 0.42;
-  return res;
-}
-
-fn evalGoldLight(baseLin: vec3f, N_sharp: vec3f, T: vec3f, B: vec3f, V: vec3f, L: vec3f, Lcol: vec3f, att: f32, shad: f32, metalGain: f32) -> JewelOut {
-  var res: JewelOut;
-  let H = normalize(L + V);
-  let hdotv = clamp(dot(H, V), 0.0, 1.0);
-  let f0 = mix(vec3f(1.0, 0.74, 0.22), max(baseLin * 1.32, vec3f(0.38, 0.24, 0.05)), 0.24);
-  let F = schlickFresnel(f0, hdotv);
-  let specAniso = ggxAniso(N_sharp, V, L, T, B, 0.10, 0.30);
-  let specBroad = ggxIso(N_sharp, V, L, 0.28) * 0.28;
-  let ndoth = max(dot(N_sharp, H), 0.0);
-  let ndotv = clamp(dot(N_sharp, V), 0.0, 1.0);
-  let grazeGlint = pow(ndoth, 82.0) * (0.65 + 1.25 * pow(1.0 - ndotv, 1.35)) * 2.25;
-  let vis = mix(0.24, 1.0, shad) * att * metalGain;
-  let specLin = F * (specAniso * 0.84 + specBroad) * Lcol * vis;
-  let sparkLin = mix(f0, vec3f(1.0, 0.94, 0.74), 0.40) * grazeGlint * Lcol * vis;
-  res.addLin = specLin + sparkLin;
-  res.bloomLin = max(sparkLin * 0.58 + specLin * 0.20 - vec3f(0.62), vec3f(0.0)) * 0.54;
-  return res;
-}
-
-fn evalPearlLight(baseLin: vec3f, N_sharp: vec3f, V: vec3f, L: vec3f, Lcol: vec3f, att: f32, shad: f32) -> JewelOut {
-  var res: JewelOut;
-  let ndotl = dot(N_sharp, L);
-  let ndotv = clamp(dot(N_sharp, V), 0.05, 1.0);
-  let H = normalize(L + V);
-  let ndoth = max(dot(N_sharp, H), 0.0);
-  let iridAiry = evalIridescence(ndotv, 465.0 + dot(N_sharp.xy, L.xy) * 105.0 + ndoth * 80.0);
-  let iridNacre = mix(vec3f(0.92, 0.96, 1.05), iridAiry * vec3f(0.88, 1.00, 1.24), 0.62);
-  let orientRing = (0.32 + 0.86 * pow(1.0 - ndotv, 1.35)) * smoothstep(-0.36, 0.52, ndotl) * 0.80;
-  let sssPearl = exp(-pow((ndotl - 0.08) / 0.52, 2.0)) * vec3f(0.18, 0.22, 0.30) * 0.46;
-  let satinSpec = ggxIso(N_sharp, V, L, 0.17) * 0.52 + ggxIso(N_sharp, V, L, 0.07) * 0.46;
-  let pearlLcol = mix(vec3f(0.94, 0.97, 1.08), Lcol, 0.18);
-  let vis = mix(0.50, 1.0, shad) * att;
-  let addCol = (iridNacre * (orientRing + satinSpec) + sssPearl) * pearlLcol * vis;
-  res.addLin = addCol;
-  res.bloomLin = max(iridNacre * satinSpec * pearlLcol * vis - vec3f(0.68), vec3f(0.0)) * 0.36;
-  return res;
-}
-
-// Evaluate both the key and the lantern in the deformed strand frame.
-fn fiberResponse(T: vec3f, N: vec3f, V: vec3f, L: vec3f, mode: f32, shift: f32, strand: f32) -> f32 {
-  let H = normalize(L + V);
-  let h = dot(T, H);
-  let n = clamp(dot(N, H), 0.0, 1.0);
-  let across = sqrt(max(0.0, 1.0 - dot(T, L) * dot(T, L)));
-  let primaryAngle = h - shift * n;
-  if (mode < 1.5) {
-    return 0.12 * across * across * (0.35 + 0.65 * n);
-  }
-  if (mode < 2.5) {
-    let primary = exp(-primaryAngle * primaryAngle * 72.0);
-    let secondaryAngle = h + 0.22 * n;
-    let secondary = exp(-secondaryAngle * secondaryAngle * 15.0);
-    return (1.25 * primary * smoothstep(0.28, 0.88, n) + 0.25 * secondary * across) * strand;
-  }
-  let width = 0.055 + 0.063 * strand;
-  let ribbon = 1.0 - smoothstep(width, width + 0.037, abs(primaryAngle));
-  let echo = 1.0 - smoothstep(0.025, 0.048, abs(primaryAngle + 0.23));
-  return (ribbon + echo * 0.38) * smoothstep(0.34, 0.72, n) * smoothstep(0.23, 0.64, strand);
 }
 
 fn crystalEyeLight(p: vec2f, N: vec3f, V: vec3f, L: vec3f, color: vec3f, pigment: vec3f) -> vec3f {

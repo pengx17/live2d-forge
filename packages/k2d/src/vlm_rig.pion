@@ -1,4 +1,5 @@
 import "base64"
+import "crypto"
 import "codec"
 import "cv"
 import "host"
@@ -114,7 +115,10 @@ fn rig_call_codex(
     argv.push("-m")
     argv.push(model)
   }
-  for tok in ["-i", a, "-i", b, "-o", out, "-"] { argv.push(tok) }
+  argv.push("-i")
+  argv.push(a)
+  if b != "" { argv.push("-i"); argv.push(b) }
+  for tok in ["-o", out, "-"] { argv.push(tok) }
   match host::pipe(world, argv, prompt.to_bytes()) {
     Err(e) => return Err("codex exec failed: " + e)
     Ok(_) => ()
@@ -131,6 +135,7 @@ fn rig_call_openai(
   let model = if model_arg.length() > 0 { model_arg } else { env_get(world, "OPENAI_RIG_MODEL").unwrap_or("gpt-5.4") }
   let content : Array[json::Json] = [json::Json::obj([("type", json::Json::str("text")), ("text", json::Json::str(prompt))])]
   for p in [a, b] {
+    if p == "" { continue }
     let raw = match fs_read_bytes(world, p) { Ok(v) => v; Err(e) => return Err(e) }
     content.push(json::Json::obj([
       ("type", json::Json::str("image_url")),
@@ -173,6 +178,7 @@ fn rig_call_gemini(
   let model = if model_arg.length() > 0 { model_arg } else { env_get(world, "GEMINI_RIG_MODEL").unwrap_or("gemini-3.8-flash") }
   let parts : Array[json::Json] = [json::Json::obj([("text", json::Json::str(prompt))])]
   for p in [a, b] {
+    if p == "" { continue }
     let raw = match fs_read_bytes(world, p) { Ok(v) => v; Err(e) => return Err(e) }
     parts.push(json::Json::obj([
       ("inlineData", json::Json::obj([
@@ -447,4 +453,85 @@ fn calibrate_rig(
     }
     Err(e) => io_eprintln(world,"[vlm-rig] retaining CV: " + e)
   }
+}
+
+fn layer_advice(doc : json::Json, ids : Array[String]) -> Array[json::Json] {
+  let accepted : Array[json::Json] = []
+  let seen : Map[String,Bool] = Map::new()
+  for row in doc.get_array("layers").unwrap_or([]) {
+    let id = row.get_str("id").unwrap_or("")
+    let mut known = false
+    for key in ids { if key == id { known = true } }
+    if !known || id == "" || seen.get(id).is_some() { continue }
+    let kind = row.get_str("material").unwrap_or("")
+    let domain = match kind {
+      "gold" | "brass" | "silver" => "metal"
+      "glass" | "wax" | "gem" | "pearl" => "dielectric"
+      "knit" | "satin" | "silk" | "pleated" | "twill" | "velvet" => "fabric"
+      _ => continue
+    }
+    if domain != row.get_str("domain").unwrap_or("") { continue }
+    let fields = [("id",json::Json::str(id)),("material",json::Json::str(kind)),("domain",json::Json::str(domain))]
+    let mut valid = true
+    for key in ["weight","rigidity"] {
+      if row.get(key).is_none() { continue }
+      let n = row.get_f64(key).unwrap_or(-1.0)
+      if n < 0.0 || n > 1.0 { valid = false }
+      fields.push((key,json::Json::float(n)))
+    }
+    if row.get("mat").is_some() {
+      let mat = row.get_array("mat").unwrap_or([])
+      if mat.length() != 4 { continue }
+      for n in mat {
+        let value = n.as_f64().unwrap_or(-1.0)
+        if value < 0.0 || value > 1.0 { valid = false }
+      }
+      fields.push(("mat",json::Json::arr(mat)))
+    }
+    if valid {
+      seen.set(id,true)
+      accepted.push(json::Json::obj(fields))
+    }
+  }
+  accepted
+}
+
+pub fn enrich_layer_ir(
+  world : World, stage0_dir : String, orig_path : String, ids : Array[String],
+) -> Result[Bool,String] {
+  let path = stage0_dir + "/layer_ir_hints.json"
+  if ids.length() == 0 || env_get(world,"FORGE_VLM_IR").unwrap_or("1") == "0" { return Ok(false) }
+  let bytes = match fs_read_bytes(world,orig_path) { Ok(v) => v; Err(e) => return Err(e) }
+  let hash = crypto::sha256_hex(bytes)
+  if fs_exists(world,path) {
+    let raw = match fs_read(world,path) { Ok(v) => v; Err(e) => return Err(e) }
+    let old = match json::parse(raw) { Ok(v) => v; Err(_) => return Err("invalid Stage 0 layer hints") }
+    if old.get_str("orig_sha256").unwrap_or("") != hash { return Err("stale Stage 0 layer hints") }
+    return Ok(false)
+  }
+  let providers = rig_fallback_list(env_get(world,"FORGE_VLM_RIG_PROVIDERS"),
+    host::has_tool(world,"codex","--version"),env_get(world,"OPENAI_API_KEY").unwrap_or("") != "",
+    env_get(world,"GEMINI_API_KEY").unwrap_or("") != "")
+  let prompt = "Return only JSON {\"layers\":[{\"id\":string,\"domain\":string,\"material\":string," +
+  "\"mat\":[roughness,metalness,sheen,translucency],\"weight\":number,\"rigidity\":number}]}. " +
+  "Use only the reference and these IDs: " + ids.join(", ") +
+  ". Skip mixed layers, anatomy, hair, eyes and uncertain IDs. Use fabric (knit, satin, silk, pleated, twill, velvet), " +
+  "metal (gold, brass, silver) or dielectric (glass, wax, gem, pearl). All numbers in [0,1]. " +
+  "Omit uncertain numeric fields. Do not infer from color alone. No tools."
+  for provider in providers {
+    let dir = match host::new_temp_dir(world,"forge_ir_") { Ok(v) => v; Err(e) => return Err(e) }
+    let image = dir + "/reference.png"
+    let reply = match fs_write_bytes(world,image,bytes) {
+      Ok(_) => rig_request_provider(world,provider,dir,image,"",prompt)
+      Err(e) => Err(e)
+    }
+    if !host::remove_tree(world,dir) { io_eprintln(world,"[layer-ir] cannot clean temporary directory") }
+    let doc = match reply { Ok(v) => v; Err(_) => continue }
+    let hints = layer_advice(doc,ids)
+    if hints.length() == 0 { return Ok(false) }
+    let body = json::Json::obj([("orig_sha256",json::Json::str(hash)),("layers",json::Json::arr(hints))])
+    let raw = match json::stringify(body) { Ok(v) => v; Err(e) => return Err(e.message) }
+    match fs_write(world,path,raw+"\n") { Ok(_) => return Ok(true); Err(e) => return Err(e) }
+  }
+  Ok(false)
 }

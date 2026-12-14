@@ -207,7 +207,8 @@ function validateTargets(root, targets) {
 }
 
 async function cmdQa(root, chars) {
-  const k2dLiveChars = chars.length ? chars : ["oc_celeste", "guofeng_qinglan_nb3", "obsidian_lyra", "otome_chenzhou"];
+  const k2dLiveChars = chars.length ? chars : JSON.parse(fs.readFileSync(path.join(root, "stage", "manifest.json"), "utf8"))
+    .filter(e => !e.hidden && e.k2d).map(e => e.id);
   if (!validateTargets(root, k2dLiveChars)) return 1;
   if (cmdSync(root, false) !== 0) return 1;
   const distRoot = path.join(root, "pages_dist");

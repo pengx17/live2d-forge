@@ -11,7 +11,6 @@ const NB3_MAP_ALIAS = {
 const HAS_MAT_MAP = new Set(['oc_celeste', 'r1999_beryl_official']);
 const HAS_TRIPO_MAP = new Set(['oc_celeste']);
 const HAIR_SHADERS = new Set(['classic', 'matte', 'silk', 'band']);
-const HAIR_DEFAULTS = new Map([['oc_celeste', 'matte']]);
 
 export const STYLES = [
   { id: 'off', zh: '清透', en: 'Clean', sw: '#d9d4cc' },
@@ -42,12 +41,7 @@ export function stageLook(query) {
 
 export function resolveHairShader(charId, requested) {
   if (HAIR_SHADERS.has(requested)) return requested;
-  return HAIR_DEFAULTS.get(charId) ?? 'classic';
-}
-
-export function studioMaterials(charId, enabled = true) {
-  const active = charId === 'oc_celeste' && enabled === true;
-  return { jewelShader: active ? 'studio' : 'classic', skinShader: active, clothShader: active };
+  return 'matte';
 }
 
 const SCENES = [
@@ -182,9 +176,7 @@ export function mountRelightStudio(opts) {
   };
   const matfxDefault = initQs.get('matfx') === '0' ? false : true;
   const requestedHairShader = initQs.get('hairShader');
-  const studio = initQs.get('materials') !== 'classic';
   const matfxState = {
-    ...studioMaterials(currentCharId, studio),
     hairShader: resolveHairShader(currentCharId, requestedHairShader),
     enabled: matfxDefault,
     windowLight: initQs.get('window') !== '0',
@@ -616,7 +608,6 @@ export function mountRelightStudio(opts) {
   function onCharacterLoaded(charId) {
     if (currentCharId !== charId) {
       matfxState.hairShader = resolveHairShader(charId, requestedHairShader);
-      Object.assign(matfxState, studioMaterials(charId, studio));
     }
     currentCharId = charId;
     const pNew = getPlayer();
@@ -699,7 +690,6 @@ export function mountRelightStudio(opts) {
         if (typeof val.irisDepth === 'boolean') matfxState.irisDepth = val.irisDepth;
         if (typeof val.windowLight === 'boolean') matfxState.windowLight = val.windowLight;
         if (HAIR_SHADERS.has(val.hairShader)) matfxState.hairShader = val.hairShader;
-        if (typeof val.studio === 'boolean') Object.assign(matfxState, studioMaterials(currentCharId, val.studio));
         for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles']) {
           if (typeof val[k] === 'number' || typeof val[k] === 'boolean') {
             matfxState[k] = Number(val[k]);
