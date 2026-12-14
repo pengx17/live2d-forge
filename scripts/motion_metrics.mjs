@@ -222,3 +222,17 @@ export function shoulderSpur(panel, skin, hx, chin, f, side) {
   }
   return null;
 }
+
+export function normalDelta(a, b, mask) {
+  let peak = 0,
+    changed = 0,
+    samples = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    if (Math.min(a[i + 3], b[i + 3], mask[i + 3]) < 250) continue;
+    samples++;
+    const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+    if (d > 1) changed++;
+    peak = Math.max(peak, d);
+  }
+  return { peak, changed, samples };
+}

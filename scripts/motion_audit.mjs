@@ -8,24 +8,59 @@ import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { lostLayers, paintIsolated } from './motion_metrics.mjs';
+import { admitAssembly } from './admission.mjs';
 import { launchChromium } from './chromium.mjs';
 import { parseK2DBundle } from '../stage/k2d/engine.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const { positionals: models, values } = parseArgs({
-  allowPositionals: true,
-  options: {
-    out: { type: 'string' },
-    baseline: { type: 'string' },
-    guide: { type: 'string' },
-    'audit-counterfactual': { type: 'boolean' },
-  },
-});
-const counter = values['audit-counterfactual'];
-if (!values.out || (!counter && !models.length))
-  throw Error(
-    'Usage: node scripts/motion_audit.mjs --out DIR [--audit-counterfactual] [--baseline MODEL.k2d] [--guide FILE.json] [MODEL.k2d ...]',
-  );
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const read = file => JSON.parse(fs.readFileSync(file));
+
+export function checkMotionTail(tail, modelHash, receiptHash, previous) {
+  if (!modelHash || !receiptHash || tail.k2d_sha256 !== modelHash || tail.receipt_sha256 !== receiptHash)
+    throw Error('Model or frozen admission changed');
+  if (tail.motion_audit_sha256 === null) return;
+  if (!previous || tail.motion_audit_sha256 !== digest(previous)) throw Error('Motion audit digest mismatch');
+  const motion = JSON.parse(previous);
+  if (
+    motion.sha256 !== modelHash ||
+    motion.ok !== true ||
+    motion.errors?.length !== 0 ||
+    motion.metrics?.relight?.ok !== true ||
+    motion.receipt_sha256 !== receiptHash
+  )
+    throw Error('Invalid prior motion audit');
+}
+
+function releaseEvidence(file, model, hash, values) {
+  const { psd, 'work-dir': work } = values;
+  admitAssembly(model, psd, work, root, path.parse(psd).name);
+  const receipt = read(psd + '.admission.json');
+  const r = receipt.receipts;
+  if (model.pipeline !== 'nb3' || r.admission_status !== 'PASS' || !r.verify_sha256) throw Error('Unverified assembly');
+  const proof = read(psd + '.verify.json');
+  if (
+    proof.visual?.strict_pass !== true ||
+    proof.visual.pass !== true ||
+    proof.visual.vlm_skipped ||
+    proof.visual.status === 'SKIPPED' ||
+    proof.integrity?.ok !== true ||
+    proof.assembly_psd_sha256 !== model.admission.psd ||
+    proof.layer_ir_sha256 !== receipt.layer_ir_sha256 ||
+    proof.admission_sha256 !== r.admission_sha256
+  )
+    throw Error('Invalid verification');
+  if (
+    r.admission_sha256 !== digest(fs.readFileSync(path.join(work, 'audit/admission.json'))) ||
+    (receipt.finish.length &&
+      r.finish_nape_sha256 !== digest(fs.readFileSync(path.join(work, 'post_split/back_hair_core.png'))))
+  )
+    throw Error('Stale finish or post-split admission');
+  const tail = read(file + '.receipts.json');
+  const report = path.resolve(values.out, hash, 'report.json');
+  checkMotionTail(tail, hash, model.admission.receipt, fs.existsSync(report) && fs.readFileSync(report));
+  return tail;
+}
 
 function pigmentation() {
   const output = execFileSync('pionc', ['test', '--filter', 'counterfactual'], { cwd: root, encoding: 'utf8' });
@@ -83,7 +118,7 @@ async function evaluate(url) {
   }
 }
 
-async function audit(file) {
+async function audit(file, values) {
   const assets = new Map();
   const prefix = '/' + randomUUID() + '/';
   const add = (name, type, data) => assets.set(prefix + name, [type, data]);
@@ -92,17 +127,19 @@ async function audit(file) {
   for (const name of ['motion_probe.mjs', 'motion_metrics.mjs', 'motion_light.mjs'])
     add(name, 'text/javascript', fs.readFileSync(root + 'scripts/' + name));
   const bytes = file && fs.readFileSync(file);
-  let guide, model;
+  let guide, model, tail;
+  const hash = bytes && digest(bytes);
   if (bytes) {
     add('model', 'application/octet-stream', bytes);
     model = parseK2DBundle(bytes).model;
+    if (values.release) tail = releaseEvidence(file, model, hash, values);
     const { name } = model;
     const auto = /^[a-zA-Z0-9_-]+$/.test(name) && root + 'stage/expressions/' + name + '.json';
     const map = root + 'stage/relight_maps/' + name;
-    const base = fs.existsSync(map + '_tripo_normals.webp') ? map + '_tripo' : map;
+    const base = values.maps || (auto && fs.existsSync(map + '_tripo_normals.webp') ? map + '_tripo' : map);
     for (const key of ['normal', 'depth', 'material']) {
       const file = base + (key === 'normal' ? '_normals' : '_' + key) + '.webp';
-      add('map-' + key, 'image/webp', auto && fs.existsSync(file) ? fs.readFileSync(file) : null);
+      add('map-' + key, 'image/webp', (auto || values.maps) && fs.existsSync(file) ? fs.readFileSync(file) : null);
     }
     guide = values.guide || (auto && fs.existsSync(auto) && auto);
     if (guide) {
@@ -121,9 +158,18 @@ async function audit(file) {
   await once(server, 'listening');
   try {
     const mode = bytes ? (guide ? 'guide' : 'motion') : 'light';
-    const report = await evaluate('http://127.0.0.1:' + server.address().port + prefix + '?' + mode);
+    const report = await evaluate(
+      'http://127.0.0.1:' + server.address().port + prefix + '?' + mode + (bytes && values.relight ? '&relight' : ''),
+    );
     if (bytes) {
-      report.sha256 = createHash('sha256').update(bytes).digest('hex');
+      report.sha256 = hash;
+      if (tail) report.receipt_sha256 = tail.receipt_sha256;
+      if (values.relight) {
+        report.maps = Object.fromEntries(
+          ['normal', 'depth', 'material'].map(key => [key, digest(assets.get(prefix + 'map-' + key)[1])]),
+        );
+        report.ok &&= report.metrics?.relight?.ok === true;
+      }
       if (values.baseline) {
         const before = parseK2DBundle(fs.readFileSync(values.baseline)).model;
         for (const name of lostLayers(before.layers, model.layers)) report.errors.push('lost layer: ' + name);
@@ -139,7 +185,13 @@ async function audit(file) {
       fs.writeFileSync(path.join(dir, crop.file), Buffer.from(crop.png.split(',')[1], 'base64'));
       delete crop.png;
     }
-    fs.writeFileSync(path.join(dir, 'report.json'), JSON.stringify(report, null, 2));
+    const result = JSON.stringify(report, null, 2);
+    fs.writeFileSync(path.join(dir, 'report.json'), result);
+    if (tail) {
+      if (digest(fs.readFileSync(file)) !== hash) throw Error('Model changed during audit');
+      const next = { ...tail, motion_audit_sha256: report.ok ? digest(result) : null };
+      fs.writeFileSync(file + '.receipts.json', JSON.stringify(next, null, 2) + '\n');
+    }
     console.log(JSON.stringify(report));
     if (!report.ok) process.exitCode = 1;
   } finally {
@@ -147,5 +199,31 @@ async function audit(file) {
   }
 }
 
-if (counter) await audit(null);
-for (const file of models) await audit(file);
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { positionals: models, values } = parseArgs({
+    allowPositionals: true,
+    options: {
+      release: { type: 'boolean' },
+      psd: { type: 'string' },
+      'work-dir': { type: 'string' },
+      maps: { type: 'string' },
+      relight: { type: 'boolean' },
+      out: { type: 'string' },
+      baseline: { type: 'string' },
+      guide: { type: 'string' },
+      'audit-counterfactual': { type: 'boolean' },
+    },
+  });
+  const counter = values['audit-counterfactual'];
+  if (!values.out || (!counter && !models.length))
+    throw Error(
+      'Usage: node scripts/motion_audit.mjs --out DIR [--relight] [--maps PREFIX] [--release --psd FILE --work-dir NB3_DIR] [--audit-counterfactual] [--baseline MODEL.k2d] [--guide FILE.json] [MODEL.k2d ...]',
+    );
+  if (values.release) {
+    if (models.length !== 1 || !values.psd || !values['work-dir'] || counter)
+      throw Error('Release requires one bundle, --psd and --work-dir');
+    values.relight = true;
+  }
+  if (counter) await audit(null, values);
+  for (const file of models) await audit(file, values);
+}

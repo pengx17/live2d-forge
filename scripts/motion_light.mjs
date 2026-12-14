@@ -1,4 +1,4 @@
-import { lightIsolated } from './motion_metrics.mjs';
+import { lightIsolated, normalDelta } from './motion_metrics.mjs';
 import { isFrontDetailLayer, isTorsoLayer, shadowOrders } from './engine.js';
 import { createWebGPURenderer, MEDIUM } from './webgpu_renderer.js';
 
@@ -148,4 +148,83 @@ export async function lightTrial() {
   } finally {
     gpu.dispose();
   }
+}
+
+// Invert only the normals of opaque foreground locks over the actual rear
+// sheet. Hold the registration stack fixed even when exposing the sheet.
+export function rearTrial(k, canvas, parts, maps, pose, crop) {
+  if (maps.some(m => !m)) throw Error('Registered normal, depth and material maps required');
+  const [normal, depth, material] = maps;
+  const { width: w, height: h } = normal;
+  const [cw, ch] = k.model.size;
+  const rear = parts.filter(p => p.L.path === '後ろ髪' && p.L.name !== '後頭部');
+  const front = parts.filter(p => /^頭\/(前髪|中髪)/.test(p.L.path));
+  function mask(group) {
+    const c = tile(w, h, 'transparent');
+    c.scale(w / cw, h / ch);
+    for (const { L } of group) c.drawImage(L.img, L.x, L.y, L.w, L.h);
+    return c.getImageData(0, 0, w, h).data;
+  }
+  const a = mask(front),
+    b = mask(rear);
+  const source = tile(w, h, 'transparent');
+  source.drawImage(normal, 0, 0);
+  const img = source.getImageData(0, 0, w, h);
+  const indices = [];
+  for (let i = 3; i < a.length; i += 4) if (a[i] > 250 && b[i] > 250) indices.push(i - 3);
+  if (!indices.length) throw Error('No opaque front/rear hair overlap');
+  const { HX, CHIN_Y, FACE_H } = k.head;
+  const cy = CHIN_Y - FACE_H * 0.26;
+  const out = tile(canvas.width, canvas.height, 'transparent');
+  const opacity = parts.map(p => p.L.opacity);
+  function render(expose, flip) {
+    k.reset();
+    k.setLayerSolo('hair');
+    Object.assign(k.VIEW, { cx: HX, cy, half: FACE_H * 0.95 });
+    k.setRelightConfig(
+      flip === null
+        ? null
+        : {
+            enabled: true,
+            bgMode: 'darkWarm',
+            matfx: { enabled: true, bloom: 0, particles: 0 },
+            lantern: { x: 0.78, y: 0.39, strength: 0.94, color: [1.4, 1.05, 0.65] },
+          },
+    );
+    for (const p of parts) if (!(expose ? rear : front).includes(p)) p.L.opacity = 0;
+    try {
+      k.stepExternal(1 / 60, 0, pose(0), true);
+      if (expose && flip !== null) crop('rear-stripe-' + flip, 0, HX, cy);
+      out.clearRect(0, 0, canvas.width, canvas.height);
+      out.drawImage(canvas, 0, 0);
+      return out.getImageData(0, 0, canvas.width, canvas.height).data;
+    } finally {
+      parts.forEach((p, i) => (p.L.opacity = opacity[i]));
+    }
+  }
+  const frontMask = render(false, null);
+  const rearMask = render(true, null);
+  const runs = [];
+  // Repeat the first map as a noise control before flipping stripe phase.
+  for (const flip of [0, 0, 1]) {
+    for (const i of indices) {
+      const px = i / 4;
+      img.data[i] = (((px % w) + Math.floor(px / w)) >> 2) % 2 === flip ? 223 : 32;
+      img.data[i + 1] = 128;
+      img.data[i + 2] = 212;
+    }
+    source.putImageData(img, 0, 0);
+    k.setRelightMaps(source.canvas, depth, material);
+    runs.push([render(false, flip), render(true, flip)]);
+  }
+  const control = normalDelta(runs[0][1], runs[1][1], rearMask);
+  const caster = normalDelta(runs[1][0], runs[2][0], frontMask);
+  const exposed = normalDelta(runs[1][1], runs[2][1], rearMask);
+  return {
+    overlap: indices.length,
+    control,
+    caster,
+    exposed,
+    ok: control.peak === 0 && caster.changed > 0 && exposed.samples > 0 && lightIsolated(caster, exposed),
+  };
 }

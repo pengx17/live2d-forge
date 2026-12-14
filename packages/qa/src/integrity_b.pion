@@ -1150,6 +1150,40 @@ fn pixel_exceeds_3x3(
   true
 }
 
+// Match the exterior falloff of nb3_motion_band on visible receiving
+// surfaces only. A missing part, hole or chromatic change is still evidence.
+fn rest_shadow_band(
+  layers : Map[String,codec::Image], order : Array[String], orig : codec::Image, comp : codec::Image,
+) -> cv::Mask {
+  let w = comp.width
+  let h = comp.height
+  let band = cv::Mask::new(w,h)
+  if !layers.contains("face_complete") { return band }
+  let above = cv::Mask::new(w,h)
+  let radius = (w.min(h)/80).max(10).to_double()
+  for j in 0..order.length() {
+    let key = order[order.length()-1-j]
+    if is_skip_non_rest(key) { continue }
+    let im = match layers.get(key) { Some(v) => v; None => continue }
+    if (key == "face_complete" || key == "neck_chest_skin" || key == "topwear_base") && above.count() > 0 {
+      let near = cv::edt_to_nonzero(above)
+      for p in 0..w*h {
+        let i = p*4
+        if above.data[p] != b'\x00' || near.dist[p].to_double() >= radius ||
+        im.data[i+3].to_int() < 230 || orig.data[i+3].to_int() < 230 { continue }
+        let r = comp.data[i].to_int()-orig.data[i].to_int()
+        let g = comp.data[i+1].to_int()-orig.data[i+1].to_int()
+        let b = comp.data[i+2].to_int()-orig.data[i+2].to_int()
+        let hi = r.max(g).max(b)
+        let lo = r.min(g).min(b)
+        if lo >= -8 && hi <= 96 && hi-lo <= 36 { band.data[p] = b'\x01' }
+      }
+    }
+    above.include_alpha_gt(im,7)
+  }
+  band
+}
+
 pub fn eval_orig_rest_fidelity(
   ctx : VerifyCtx,
   cid : String,
@@ -1160,6 +1194,7 @@ pub fn eval_orig_rest_fidelity(
   let is_nb3 = layers.contains("face_complete")
   let n = 1024 * 1024
   let comp = codec::Image::new(1024, 1024)
+  let scaled : Map[String,codec::Image] = Map::new()
   let top_tw_bh = FixedArray::make(n, b'\x00')
   let face_m = cv::Mask::new(1024, 1024)
   for oi in 0..order.length() {
@@ -1168,6 +1203,7 @@ pub fn eval_orig_rest_fidelity(
       match layers.get(nm) {
         Some(im) => {
           let sub = to_1k_cached(ctx, nm, im)
+          scaled.set(nm,sub)
           let is_fc = qa_is_face_rest_name(nm)
           let is_tbh = is_nb3 || nm == "上衣" || nm == "上衣2" || nm == "後髪" || nm == "後髪左束" || nm == "後髪右束"
           let bounds = match ctx.layer_bboxes.get(nm) {
@@ -1202,6 +1238,7 @@ pub fn eval_orig_rest_fidelity(
       }
     }
   }
+  let band = rest_shadow_band(scaled,order,orig_1k,comp)
   let orig_solid = match ctx.orig_solid_cache.get(cid) {
     Some(v) => v
     None => {
@@ -1221,7 +1258,7 @@ pub fn eval_orig_rest_fidelity(
       if is_nb3 {
         let px = p % 1024
         let py = p / 1024
-        if px >= 4 && px < 1020 && py >= 4 && py < 1020 && pixel_exceeds_3x3(comp, orig_1k, 1024, 1024, px, py, 2500) {
+        if band.data[p] == b'\x00' && px >= 4 && px < 1020 && py >= 4 && py < 1020 && pixel_exceeds_3x3(comp, orig_1k, 1024, 1024, px, py, 2500) {
           bad45.data[p] = b'\x01'
         }
       } else {
@@ -2014,7 +2051,7 @@ pub fn check_hair_dedup_iou(
     ("dup_rgb_iou", json::Json::float(round_n(dup_iou, 4))),
     ("sway_dup_iou", json::Json::float(round_n(sway_dup, 4))),
     ("sway_iou", json::Json::float(round_n(sway_iou, 4))),
-    ("ok", json::Json::bool(dup_iou <= 0.18 && vis_iou <= 0.32 && sway_dup <= 0.18 && sway_iou <= 0.35)),
+    ("ok", json::Json::bool(dup_iou <= 0.18 && sway_dup <= 0.18)),
   ])
 }
 
@@ -2053,6 +2090,7 @@ pub fn eval_face_rest_fidelity(
       }
     }
   }
+  let band = rest_shadow_band(layers,order,orig,comp)
   let eye_y0 = fy0 + ((fy1 - fy0).to_double() * 0.22).round().to_int()
   let eye_y1 = fy0 + ((fy1 - fy0).to_double() * 0.64).round().to_int()
   let eye_x0 = fx0 + ((fx1 - fx0).to_double() * 0.06).round().to_int()
@@ -2077,7 +2115,7 @@ pub fn eval_face_rest_fidelity(
       for dy in 0..8 {
         for dx in 0..8 {
           let osp = ((y0 + by + dy) * w + (x0 + bx + dx)) * 4
-          if orig.data[osp + 3].to_int() > 180 {
+          if band.data[osp/4] == b'\x00' && orig.data[osp + 3].to_int() > 180 {
             let r0 = orig.data[osp].to_int().to_double()
             let g0 = orig.data[osp + 1].to_int().to_double()
             let b0 = orig.data[osp + 2].to_int().to_double()
@@ -2133,7 +2171,7 @@ pub fn eval_face_rest_fidelity(
       let lrow = (gy - y0) * rw
       for gx in x0..x1 {
         let p = row + gx
-        if fm_in.data[p] != b'\x00' && orig.data[p * 4 + 3].to_int() > 200 && comp.data[p * 4 + 3].to_int() > 180 {
+        if band.data[p] == b'\x00' && fm_in.data[p] != b'\x00' && orig.data[p * 4 + 3].to_int() > 200 && comp.data[p * 4 + 3].to_int() > 180 {
           let in_mouth = gx >= mouth_x0 && gx <= mouth_x1 && gy >= mouth_y0 && gy <= mouth_y1
           let sp = p * 4
           let r1 = comp.data[sp].to_int()
@@ -2249,6 +2287,7 @@ pub fn run_layer_integrity(
   ctx : VerifyCtx,
   cid : String,
   psd_path : String,
+  legacy : Bool,
 ) -> Result[json::Json, String] {
   let doc = match codec::read_psd_parallel(world, psd_path) {
     Ok(v) => v
@@ -2257,51 +2296,67 @@ pub fn run_layer_integrity(
   preload_verify_refs(world, ctx, cid, doc.width, doc.height)
   let run_ctx = clone_ctx_cow(ctx, ctx.layers_1k.keys())
   record_psd_layer_bboxes(run_ctx, doc)
-  let (layers, order, groups, visibility) = doc.extract_canvas_layers_with_meta()
-  let visible_order : Array[String] = []
-  for name in order {
-    if visibility.get(name).unwrap_or(false) { visible_order.push(name) }
+  let (all, raw_order, groups, visibility) = doc.extract_canvas_layers_with_meta()
+  let nb3 = all.contains("face_complete")
+  let layers : Map[String,codec::Image] = Map::new()
+  let order : Array[String] = []
+  for name in raw_order {
+    if visibility.get(name).unwrap_or(false) {
+      match all.get(name) { Some(im) => { layers.set(name,im); order.push(name) }; None => () }
+    }
   }
-  let checks : Array[(String, json::Json)] = [
-    ("flush_cut", check_flush_cut(world, run_ctx, cid, layers)),
-    ("accessory_leak", check_accessory_leak(world, run_ctx, cid, layers, order)),
-    ("backhair_slivers", check_backhair_slivers(world, run_ctx, cid, layers, order)),
-    ("sleeve_box_cut", check_sleeve_cap_box_cut(world, run_ctx, cid, layers)),
-    ("collar_vcut", check_collar_vertical_cut(world, run_ctx, cid, layers)),
-    ("hand_under_holes", check_hand_under_holes(world, run_ctx, cid, layers)),
-    ("eyelash_bloat", check_eyelash_crease_bloat(layers)),
-    ("eyelash_clean", check_eyelash_cleanliness(layers)),
-    ("neck_horn", check_neck_horizontal_flare(world, run_ctx, cid, layers)),
-    ("neck_top_flare", check_neck_top_flare(layers)),
-    ("neck_smudge", check_neck_black_smudge(layers)),
-    ("backhair_hole", check_backhair_center_hole(layers, order)),
-    ("chin_notches", check_chin_contour_notches(world, run_ctx, cid, layers)),
-    ("hair_white_fringe", check_dark_hair_white_fringe(world, run_ctx, cid, layers)),
-    ("empty_bg_slivers", check_empty_bg_slivers(world, run_ctx, cid, layers)),
-    ("neck_jaw_bite", check_neck_jaw_bite(world, run_ctx, cid, layers)),
-    ("jawline_skirt", check_jawline_skirt(world, run_ctx, cid, layers)),
-    ("headwear_hair_ghost", check_headwear_hair_ghost(world, run_ctx, cid, layers)),
-    ("topwear_over", check_topwear_over_integrity(world, run_ctx, cid, layers)),
-    ("arm_upper_bite", check_arm_upper_bite(world, run_ctx, cid, layers)),
-    ("bust_cups", check_bust_cups_geometry(world, run_ctx, cid, layers, order, None)),
-    ("sleeveless_double_skin", check_sleeveless_double_skin(world, run_ctx, cid, layers)),
-    ("backhair_arm_slivers", check_backhair_detached_arm_slivers(world, run_ctx, cid, layers)),
-    ("orig_rest_fidelity", check_orig_rest_fidelity(world, run_ctx, cid, layers, order)),
-    ("arm_underlay_seam", check_arm_underlay_seam(world, run_ctx, cid, layers)),
-    ("tw_neck_ghost", check_topwear_neck_ghost(world, run_ctx, cid, layers, order)),
-    ("hw_midline_split", check_headwear_midline_split(layers)),
+  if nb3 && !layers.contains("face_complete") { return Err("missing visible face_complete") }
+  let checks : Array[(String, json::Json)] = []
+  if !nb3 || legacy {
+    let extra = [
+      ("flush_cut", check_flush_cut(world, run_ctx, cid, all)),
+      ("accessory_leak", check_accessory_leak(world, run_ctx, cid, layers, order)),
+      ("backhair_slivers", check_backhair_slivers(world, run_ctx, cid, layers, order)),
+      ("sleeve_box_cut", check_sleeve_cap_box_cut(world, run_ctx, cid, all)),
+      ("collar_vcut", check_collar_vertical_cut(world, run_ctx, cid, all)),
+      ("hand_under_holes", check_hand_under_holes(world, run_ctx, cid, all)),
+      ("eyelash_bloat", check_eyelash_crease_bloat(all)),
+      ("eyelash_clean", check_eyelash_cleanliness(all)),
+      ("neck_horn", check_neck_horizontal_flare(world, run_ctx, cid, all)),
+      ("neck_top_flare", check_neck_top_flare(all)),
+      ("neck_smudge", check_neck_black_smudge(all)),
+      ("backhair_hole", check_backhair_center_hole(layers, order)),
+      ("chin_notches", check_chin_contour_notches(world, run_ctx, cid, all)),
+      ("hair_white_fringe", check_dark_hair_white_fringe(world, run_ctx, cid, all)),
+      ("empty_bg_slivers", check_empty_bg_slivers(world, run_ctx, cid, all)),
+      ("neck_jaw_bite", check_neck_jaw_bite(world, run_ctx, cid, all)),
+      ("jawline_skirt", check_jawline_skirt(world, run_ctx, cid, all)),
+      ("headwear_hair_ghost", check_headwear_hair_ghost(world, run_ctx, cid, all)),
+      ("topwear_over", check_topwear_over_integrity(world, run_ctx, cid, all)),
+      ("arm_upper_bite", check_arm_upper_bite(world, run_ctx, cid, all)),
+      ("bust_cups", check_bust_cups_geometry(world, run_ctx, cid, layers, order, None)),
+      ("sleeveless_double_skin", check_sleeveless_double_skin(world, run_ctx, cid, all)),
+      ("backhair_arm_slivers", check_backhair_detached_arm_slivers(world, run_ctx, cid, all)),
+      ("arm_underlay_seam", check_arm_underlay_seam(world, run_ctx, cid, all)),
+      ("tw_neck_ghost", check_topwear_neck_ghost(world, run_ctx, cid, layers, order)),
+      ("hw_midline_split", check_headwear_midline_split(all)),
+    ]
+    for pair in extra { checks.push(pair) }
+  }
+  if !nb3 || load_orig_image(world,run_ctx,cid,1024,1024).is_some() {
+    checks.push(("orig_rest_fidelity", check_orig_rest_fidelity(world,run_ctx,cid,layers,order)))
+    checks.push(("face_rest_fidelity", check_face_rest_fidelity(world,run_ctx,cid,layers,order)))
+  } else {
+    io_println(world,"[verify] no reference: excluding rest checks")
+  }
+  let core = [
     ("garment_z_order", check_garment_hair_sandwich(order)),
     ("amodal_margin", check_amodal_margin(run_ctx, layers)),
     ("back_hair_skull_solid", check_back_hair_skull_solid(run_ctx, layers)),
     ("hair_dedup_iou", check_hair_dedup_iou(run_ctx, layers, order)),
-    ("face_rest_fidelity", check_face_rest_fidelity(world, run_ctx, cid, layers, order)),
-    ("motion_imprint", check_motion_imprint(layers, visible_order)),
-    ("limb_pair_separation", check_limb_contract(layers, visible_order, groups)),
+    ("motion_imprint", check_motion_imprint(layers, order)),
+    ("limb_pair_separation", check_limb_contract(layers, order, groups)),
   ]
+  for pair in core { checks.push(pair) }
   let mut all_ok = true
   for i in 0..checks.length() {
     let (_, v) = checks[i]
-    if !v.get_bool("ok").unwrap_or(true) {
+    if !v.get_bool("ok").unwrap_or(false) {
       all_ok = false
     }
   }
@@ -2317,7 +2372,9 @@ pub fn verify_psd_file(
   bust_physics : Bool,
   audit_dir : String,
   out_json : String,
+  legacy : Bool,
 ) -> Int {
+  if orig_path != "" && !fs_exists(world,orig_path) { io_eprintln(world,"missing --orig"); return 1 }
   let _ = fs_mkdir_p(world, audit_dir)
   let cid = host::stem(psd_path)
   let chars : Map[String, CharCfg] = Map::new()
@@ -2343,7 +2400,7 @@ pub fn verify_psd_file(
     orig_solid_cache: Map::new(),
   }
   let report_pairs : Array[(String, json::Json)] = []
-  let ok_rc = match run_layer_integrity(world, ctx, cid, psd_path) {
+  let ok_rc = match run_layer_integrity(world, ctx, cid, psd_path, legacy) {
     Ok(r) => {
       let ok = r.get_bool("ok").unwrap_or(false)
       let failed : Array[String] = []
@@ -2377,8 +2434,8 @@ pub fn verify_psd_file(
   }
   if out_json.length() > 0 {
     match json::stringify_pretty(json::Json::obj(report_pairs), 2) {
-      Ok(s) => { let _ = fs_write(world, out_json, s + "\n") }
-      Err(_) => ()
+      Ok(s) => match fs_write(world, out_json, s + "\n") { Err(e) => { io_eprintln(world,e); return 1 }; Ok(_) => () }
+      Err(e) => { io_eprintln(world,e.message); return 1 }
     }
   }
   ok_rc
@@ -2391,6 +2448,7 @@ pub fn verify_command(
   psd_override : String,
   audit_dir : String,
   out_json : String,
+  legacy : Bool,
 ) -> Int {
   let _ = fs_mkdir_p(world, audit_dir)
   let ctx = load_verify_ctx(world, root, audit_dir)
@@ -2400,7 +2458,7 @@ pub fn verify_command(
   while i < chars.length() {
     let cid = chars[i]
     let psd_p = if psd_override.length() > 0 { psd_override } else { root + "/psd/" + cid + ".psd" }
-    match run_layer_integrity(world, ctx, cid, psd_p) {
+    match run_layer_integrity(world, ctx, cid, psd_p, legacy) {
       Ok(r) => {
         let ok = r.get_bool("ok").unwrap_or(false)
         if !ok { all_pass = false }

@@ -27,6 +27,7 @@ test "hair overlap follows PSD paint order even with the same map" {
   layers.set("back_hair_clump", blue)
   let a = check_hair_dedup_iou(ctx, layers, ["back_hair_core", "back_hair_clump", "front_hair"])
   let b = check_hair_dedup_iou(ctx, layers, ["back_hair_clump", "back_hair_core", "front_hair"])
+  debug_assert(a.get_bool("ok").unwrap_or(false) && !b.get_bool("ok").unwrap_or(true), "only registered duplicate color should fail")
   if a.get_f64("dup_rgb_iou").unwrap_or(-1.0) != 0.0 || b.get_f64("dup_rgb_iou").unwrap_or(-1.0) != 1.0 {
     panic("noncommuting source-over composites ignored order")
   }
@@ -244,4 +245,23 @@ test "thin bright imprints follow the low-alpha contour, unlike a broad highligh
   }
   qa_fill(skin, 40, 0, 70, 80, 239, 226, 222, 255)
   debug_assert(check_motion_imprint(layers, order).get_bool("ok").unwrap_or(false), "broad highlight")
+}
+
+test "rest comparison keeps moving paint and ignores adjacent contact shadow only" {
+  let base = codec::Image::new(128,128)
+  qa_fill(base,0,0,128,128,230,210,190,255)
+  let hair = codec::Image::new(128,128)
+  qa_fill(hair,40,20,80,50,60,45,30,255)
+  let layers : Map[String,codec::Image] = Map::new()
+  layers.set("face_complete",base)
+  layers.set("front_hair",hair)
+  let orig = base.clone()
+  codec::alpha_over_in_place(orig,hair)
+  qa_fill(orig,40,50,80,58,175,155,135,255)
+  let order = ["face_complete","front_hair"]
+  let (clean,_,_) = eval_face_rest_fidelity(orig,base,layers,order)
+  debug_assert(clean.get_f64("face_mae").unwrap_or(1.0) == 0.0, "contact shadow penalized")
+  qa_fill(orig,40,50,80,58,45,155,135,255)
+  let (bad,_,_) = eval_face_rest_fidelity(orig,base,layers,order)
+  debug_assert(!bad.get_bool("ok").unwrap_or(true), "chromatic damage excused")
 }

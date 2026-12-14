@@ -1,0 +1,81 @@
+import "host"
+import "json"
+
+test "release evidence follows frozen IR through verification and rejects stale stages" (world : World) {
+  let root = match host::new_temp_dir(world,"release_") { Ok(v) => v; Err(e) => panic(e) }
+  for folder in ["stage0","audit","post_split"] { let _ = fs_mkdir_p(world,root+"/"+folder) }
+  let psd = root+"/test.psd"
+  let ir = root+"/test.layer_ir.json"
+  let report = root+"/gates.json"
+  let yes = json::Json::bool(true)
+  let none = json::Json::null()
+  let pass = json::Json::str("PASS")
+  let source = "stage0/orig_2k.png"
+  let seed = "stage0/layer_ir.json"
+  let split = "audit/split_inputs.json"
+  let post = "post_split/manifest.json"
+  let audit = "audit/admission.json"
+  let hash = fn(file : String) -> json::Json { file_digest(world,root+"/"+file) }
+  let _ = fs_write(world,psd,"assembled")
+  for name in [source,seed] { let _ = fs_write(world,root+"/"+name,name) }
+  let _ = ir_save(world,root+"/"+split,json::Json::obj([("stage0_ir_sha256",hash(seed))]))
+  let _ = ir_save(world,root+"/"+post,json::Json::obj([("split_sha256",hash(split))]))
+  let visual = json::Json::obj([
+    ("strict_pass",yes), ("pass",yes), ("vlm_skipped",json::Json::bool(false)),
+    ("inspected",json::Json::arr([json::Json::str("face")])),
+  ])
+  let audit_doc = json::Json::obj([
+    ("reference",hash(source)), ("visual",visual), ("post_split_sha256",hash(post)),
+    ("status",pass), ("strict_pass",yes), ("vlm_skipped",json::Json::bool(false)),
+  ])
+  let _ = ir_save(world,root+"/"+audit,audit_doc)
+  let chain = json::Json::obj([
+    ("orig_sha256",hash(source)), ("stage0_ir_sha256",hash(seed)), ("split_sha256",hash(split)),
+    ("post_split_sha256",hash(post)), ("admission_sha256",hash(audit)), ("admission_status",pass),
+    ("verify_sha256",none), ("k2d_sha256",none), ("motion_audit_sha256",none), ("assembly_psd_sha256",hash("test.psd")),
+  ])
+  let _ = ir_save(world,ir,json::Json::obj([
+    ("schema_version",json::Json::int(1L)), ("receipts",chain), ("layers",json::Json::arr([json::Json::obj([("id",json::Json::str("face_complete"))])])),
+  ]))
+  let receipt = json::Json::obj([
+    ("version",json::Json::int(1L)), ("passed",yes), ("reference",hash(source)), ("psd",hash("test.psd")),
+    ("layer_ir_sha256",file_digest(world,ir)), ("receipts",chain), ("finish",json::Json::arr([])),
+    ("inputs",json::Json::arr([source_record(world,root,source)])), ("reports",json::Json::arr([source_record(world,root,audit)])),
+  ])
+  let _ = ir_save(world,psd+".admission.json",receipt)
+  let blocked = fn() -> Bool { match release_inputs(world,psd,root,"",true) { Ok(_) => false; Err(_) => true } }
+  debug_assert(blocked(),"pack before verification")
+  let skipped_chain = chain.set_field("admission_status",json::Json::str("SKIPPED")).unwrap_or(chain)
+  let _ = ir_save(world,psd+".admission.json",receipt.set_field("receipts",skipped_chain).unwrap_or(receipt))
+  match release_inputs(world,psd,root,"",false) { Ok(_) => panic("skipped admission"); Err(_) => () }
+  let _ = ir_save(world,psd+".admission.json",receipt)
+  let entries = [("ok",yes)]
+  for name in ["orig_rest_fidelity","garment_z_order","amodal_margin","back_hair_skull_solid",
+    "hair_dedup_iou","face_rest_fidelity","motion_imprint","limb_pair_separation"] {
+    entries.push((name,json::Json::obj([("ok",yes),("bad_bbox",json::Json::arr([]))])))
+  }
+  let _ = ir_save(world,report,json::Json::obj([("test",json::Json::obj(entries))]))
+  let skipped = visual.set_field("vlm_skipped",yes).unwrap_or(visual)
+  match record_verification(world,psd,receipt,report,skipped) { Err(_) => (); Ok(_) => panic("skipped review certified") }
+  match record_verification(world,psd,receipt,report,visual) { Err(e) => panic(e); Ok(_) => () }
+  match release_inputs(world,psd,root,"",true) { Ok(_) => (); Err(e) => panic(e) }
+  for name in [source,seed,split,post,audit,"test.layer_ir.json","test.psd","test.psd.verify.json"] {
+    let file = root+"/"+name
+    let before = fs_read(world,file).unwrap_or("")
+    let _ = fs_write(world,file,before+" ")
+    debug_assert(blocked(),"changed "+name)
+    let _ = fs_write(world,file,before)
+  }
+  debug_assert(!blocked(),"restored evidence rejected")
+  let bound = ir_read(world,psd+".admission.json").unwrap_or(none)
+  let altered = bound.set_field("required",json::Json::arr([])).unwrap_or(none)
+  let _ = ir_save(world,psd+".admission.json",altered)
+  debug_assert(blocked(),"receipt fields changed after verification")
+}
+
+test "run refuses bypass and offline release before decomposition" (world : World) {
+  for flag in ["--release","--skip-verify"] {
+    let code = cmd_run(world,["forge","run","input.png","-o","out.k2d","--vlm","off",flag])
+    debug_assert(code != 0,"offline release or verify bypass")
+  }
+}
