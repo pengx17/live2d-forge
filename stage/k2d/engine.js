@@ -1,10 +1,10 @@
 import { runtimeIR } from './layer_ir.js?v=10.3.16';
-import { garmentMotion } from './cloth.js';
+import { bindSleeveTrim, garmentMotion, sleeveFreedom } from './cloth.js';
 import { ornamentVolume, mountOrnament } from './ornament_volume.js';
 import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.16';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.14';
-import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.3';
+import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.3';
 import { createActingDirector } from './acting_director.js?v=10.3.3';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js';
 import { setupKeyShapes } from './keyshape_k2d.js';
@@ -276,6 +276,31 @@ function garmentAlpha(layer) {
   const ctx = new OffscreenCanvas(layer.w, layer.h).getContext('2d');
   ctx.drawImage(layer.img, 0, 0);
   return ctx.getImageData(0, 0, layer.w, layer.h).data;
+}
+
+export function bindCloth(parts, waistY, bottom, faceHeight, pixels = garmentAlpha) {
+  const trims = new Set();
+  for (const p of parts) {
+    const { L, mesh, owner } = p;
+    if (L.hidden || !p.clothRole) continue;
+    if (p.clothRole === 1) {
+      p.freedom = new Float32Array(mesh.n);
+      for (let i = 0; i < mesh.n; i++) {
+        p.freedom[i] = hemFreedom(L, mesh.rest[2*i+1], waistY, bottom, faceHeight);
+      }
+    }
+    if (p.clothRole !== 2 || (owner !== 'arm_l' && owner !== 'arm_r')) continue;
+    const hand = parts.find(q => q.owner === owner && !q.L.hidden && q.L.name.startsWith('forearm_hand_'));
+    if (hand) p.freedom = sleeveFreedom(mesh, L, hand.L, pixels, Math.max(1, Math.round(faceHeight * 0.015)));
+    for (const q of parts) {
+      const attach = q.ir?.attach;
+      if (q.owner !== owner || attach?.frame !== owner || attach.parent !== L.name) continue;
+      if (!attach.edges?.some(edge => edge.neighbor === L.name && edge.kind === 'fixed')) continue;
+      q.deformMesh = bindSleeveTrim(q.mesh, p);
+      trims.add(q);
+    }
+  }
+  return trims.size ? parts.filter(p => !trims.has(p)).concat([...trims]) : parts;
 }
 
 // A fitted front and the cloth directly under it must share the skin's
@@ -2193,6 +2218,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     p.clothRole = options.clothRole;
     gbufDraws.push({ d, rect, options, isHeadLayer });
   }
+  const deformationOrder = bindCloth(parts, waistY, BODY_BOTTOM, FACE_H);
   const orders = shadowOrders(gbufDraws.map(({ d }) => d.p.L));
   gbufDraws.forEach(({ options }, i) => { options.shadowOrder = orders[i]; });
 
@@ -2358,14 +2384,14 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (!skipDraw) gpu.beginFrame(view4, useRelight);
 
     const o = [0, 0];
-    for (const p of parts) {
+    for (const p of deformationOrder) {
       if (p !== pFace && p !== pWhiteR && p !== pWhiteL) {
         if ((p.L.hidden && !p.diff) || (p.diff && p.alpha() <= 0.003)) continue;
       }
       if (p.mount) p.mount(dt, user.body);
       else deformPart(p, o);
       if (p.volume) p.volume();
-      if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir);
+      if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
       if (!skipDraw) gpu.uploadPos(p.mesh);
     }
     if (skipDraw) return;
