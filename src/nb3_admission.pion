@@ -149,6 +149,7 @@ fn split_rules(scene : json::Json, layers : Map[String,codec::Image], names : Ar
   }
   for check in scene.get_array("checks").unwrap_or([]) {
     let edge = check.as_array().unwrap_or([])
+    if edge[2].as_str() == Some("continue") { continue }
     let parent = edge[0].as_str().unwrap_or("")
     let child = edge[1].as_str().unwrap_or("")
     let a = match layers.get(parent) { Some(v) => v; None => continue }
@@ -418,7 +419,7 @@ fn split_review_with(
         ("override", json::Json::bool(replaced)), ("sha256", raw_hash),
       ]))
       let native = if t.get_str("size") == Some("1K") { 1024 } else { NB3_W }
-      if candidates.contains(slot) && nb3_parse_crop_box(t.get("crop")).is_some() &&
+      if candidates.contains(slot) && !post.contains(name) && nb3_parse_crop_box(t.get("crop")).is_some() &&
       (im.width != native || im.height != native) {
         issues.push(split_issue(name, "other", "canvas", "unregistered crop replacement"))
         continue
@@ -724,8 +725,18 @@ fn instance_job(
     description = if end >= 0 { line.slice(0,end) } else { line }
   }
   let parents = graph_inputs(scene,"depends",part)
-  reference_inputs(world,root,stem,report,part,dir,inputs,keys)?
   let node = ir_find(scene,part)
+  for check in scene.get_array("checks").unwrap_or([]) {
+    let edge = check.as_array().unwrap_or([])
+    let front = edge[0].as_str().unwrap_or("")
+    if reason != "" && edge[1].as_str() == Some(part) && edge[2].as_str() == Some("continue") &&
+    !blocked.contains(front) && ir_find(scene,front).get_str("task") == node.get_str("task") &&
+    reference_ready(world,root,stem,report,front,report.get_bool("vlm_skipped").unwrap_or(false)) {
+      parents.push(front)
+    }
+  }
+  parents.sort()
+  let peeled = reference_inputs(world,root,stem,report,part,dir,inputs,keys,parents,base.image_size)?
   let mut constraint = if parents.length() > 0 { "Exclude "+parents.join(", ")+" from your texture. " } else { "" }
   if task.get("guide_parent").is_some() { constraint = constraint+"Use the peeled base as a structural guide. " }
   if inputs.length() >= 3 && inputs[2].0.contains("Amodal") {
@@ -734,7 +745,7 @@ fn instance_job(
   constraint = constraint+match ir_policy(node) {
     "absent" => "Leave this layer transparent."
     "continue" => "Continue connected material behind occluders."
-    _ => "Leave a short seam allowance where moving surfaces meet."
+    _ => if peeled { "" } else { "Leave a short seam allowance where moving surfaces meet." }
   }
   for check in scene.get_array("checks").unwrap_or([]) {
     let edge = check.as_array().unwrap_or([])
@@ -757,10 +768,13 @@ fn instance_job(
     let stop = text.index_of(")")
     if stop > 0 { constraint = constraint+" "+text.slice(0,stop+1) }
   }
-  let prompt = if guide_only { base.prompt+"\nKeep the full reference crop. "+reason } else {
+  let instruction_text = if guide_only { base.prompt+"\nKeep the full reference crop. "+reason } else {
     "Return exactly ONE registered transparent RGBA image for "+part+". "+description+
     "\nMatch Image 1 pose, canvas, colors and visible coordinates. "+constraint+" "+reason
   }
+  let prompt = if peeled {
+    instruction_text+"\nUse the peeled guide to paint continuous underlying texture across the erased foreground inside this surface. Never copy foreground paint or leave transparent holes."
+  } else { instruction_text }
   keys.push(prompt)
   if reason != "" && fs_exists(world,slot) { keys.push(file_digest(world,slot).as_str().unwrap_or("")) }
   for row in report.get_array("inputs").unwrap_or([]) {
@@ -786,7 +800,9 @@ fn reference_ready(world : World, root : String, stem : String, report : json::J
   }
   for row in report.get_array("inputs").unwrap_or([]) {
     if row.get_str("instance") != Some(name) { continue }
-    let path = root+"/split_layers/"+row.get_str("slot").unwrap_or("")
+    let slot = row.get_str("slot").unwrap_or("")
+    if slot == "" || slot.contains("/") || slot.contains("\\") { return false }
+    let path = root+"/split_layers/"+slot
     let raw = split_effective(world,split_override_dirs(root,stem),name,path)
     let hash = file_digest(world,raw).as_str()
     let reviewed = match row.get_str("review_copy") { Some(p) => file_digest(world,p).as_str(); None => hash }
@@ -830,15 +846,17 @@ fn subtract_parent(seg : codec::Image, target : cv::Mask, owner : codec::Image, 
 }
 
 fn reference_inputs(world : World, root : String, stem : String, report : json::Json, id : String, dir : String,
-  inputs : Array[(String,String)], keys : Array[String],
-) -> Result[Unit,String] {
+  inputs : Array[(String,String)], keys : Array[String], parents : Array[String], size : String,
+) -> Result[Bool,String] {
   let scene = report.get("scene").unwrap_or(json::Json::null())
   let node = ir_find(scene,id)
-  let parents = graph_inputs(scene,"depends",id)
   let fronts = graph_inputs(scene,"occludes",id)
+  let dependencies = graph_inputs(scene,"depends",id)
   let guides : Map[String,codec::Image] = Map::new()
   let labels : Map[String,Array[String]] = Map::new()
   let mut solid = codec::Image::new(0,0)
+  let mut peel = cv::Mask::new(0,0)
+  let mut original = codec::Image::new(0,0)
   for parent in parents {
     let row = ir_find(scene,parent)
     for input in report.get_array("inputs").unwrap_or([]) {
@@ -849,16 +867,19 @@ fn reference_inputs(world : World, root : String, stem : String, report : json::
       let im = codec::read_image(world,path)?
       if input.get_str("admitted_sha256") != file_digest(world,path).as_str() { return Err("changed reference") }
       let crop = nb3_parse_crop_box(row.get("crop"))
-      let full = if !input.get_bool("override").unwrap_or(false) && crop.is_some() {
+      let boxed = !input.get_bool("override").unwrap_or(false) && input.get_str("review_copy").is_none() && crop.is_some()
+      let target = nb3_parse_crop_box(node.get("crop"))
+      let native = boxed && row.get_str("task") == node.get_str("task")
+      let full = if boxed && !native {
         let box = crop.unwrap_or([])
         let canvas = codec::Image::new(NB3_W,NB3_H)
         canvas.blit_at(cv::resize_lanczos(im,box[2]-box[0],box[3]-box[1]),box[0],box[1])
         canvas
       } else { im }
-      let registered = match nb3_parse_crop_box(node.get("crop")) {
+      let registered = if native { im } else { match target {
         Some(b) => full.crop(b[0],b[1],b[2],b[3])
         None => full
-      }
+      } }
       let role = row.get_str("role").unwrap_or(parent)
       if !labels.contains(role) {
         labels.set(role,[])
@@ -868,7 +889,22 @@ fn reference_inputs(world : World, root : String, stem : String, report : json::
       let canvas = guides.get(role).unwrap_or(registered)
       if registered.width != canvas.width || registered.height != canvas.height { return Err("unregistered parent "+parent) }
       codec::alpha_over_in_place(canvas,registered)
-      if !split_has(fronts,parent) { continue }
+      let sibling = !split_has(dependencies,parent)
+      if !sibling && !split_has(fronts,parent) { continue }
+      if sibling || row.get_str("role") != node.get_str("role") {
+        if inputs.length() == 0 { continue }
+        if original.width == 0 {
+          original = codec::read_image(world,inputs[0].1)?
+          if size == "2K" && target.is_none() && original.width == 1024 {
+            original = codec::read_image(world,root+"/stage0/orig_2k.png")?
+            if original.width != NB3_W || original.height != NB3_H { return Err("unregistered peel source") }
+          }
+          peel = cv::Mask::new(original.width,original.height)
+        }
+        let alpha = nb3_resize_nearest_rgba(registered,original.width,original.height)
+        peel.include_alpha_gt(alpha,if size == "1K" { 59 } else { 127 })
+        continue
+      }
       if solid.width == 0 { solid = codec::Image::new(registered.width,registered.height) }
       if registered.width != solid.width || registered.height != solid.height { return Err("inconsistent mask coordinates") }
       for p in 0..(solid.width*solid.height) {
@@ -888,18 +924,26 @@ fn reference_inputs(world : World, root : String, stem : String, report : json::
       inputs[2] = (title,out)
     }
   }
+  let peeled = peel.count() > 0
+  if peeled {
+    let k = if size == "1K" { 5 } else { 7 }
+    let image = nb3_clear_mask(original,cv::dilate_ellipse(peel,k,k))
+    let path = dir+"/peeled_"+canvas_digest(image.to_bytes())+".png"
+    codec::write_png_fast(world,path,image)?
+    inputs.push(("Peeled guide: transparent foreground to complete",path))
+  }
   let roles = labels.keys()
   roles.sort()
   for role in roles {
     let full = guides.get(role).unwrap_or(solid)
-    let guide = if full.width > 1024 { cv::resize_lanczos(full,1024,1024) } else { full }
+    let guide = if !peeled && full.width > 1024 { cv::resize_lanczos(full,1024,1024) } else { full }
     let data = codec::encode_webp_lossless(guide,false)?
     let ref = dir+"/ref_"+canvas_digest(data)+".webp"
     if fs_exists(world,ref) && file_digest(world,ref).as_str() != Some(canvas_digest(data)) { return Err("changed reference") }
     fs_write_bytes(world,ref,data)?
     inputs.push(("Separate reference only: "+labels.get(role).unwrap_or([]).join(", "),ref))
   }
-  Ok(())
+  Ok(peeled)
 }
 
 // Save only reviewed replacements. A successful slot is a cache entry, never
@@ -1152,6 +1196,76 @@ fn wave_review(
   split_review(world,root,stem,tasks,orig,dir,provider,effort,candidates,files)
 }
 
+fn prune_siblings(world : World, task : json::Json, paths : Map[String,String], dir : String,
+  files : Map[String,String],
+) -> Result[Unit,String] {
+  let ids = paths.keys()
+  if ids.length() < 2 { return Ok(()) }
+  ids.sort()
+  let components : Map[String,cv::CcResult] = Map::new()
+  let largest : Map[String,cv::Component] = Map::new()
+  for id in ids {
+    let im = codec::read_image(world,paths.get(id).unwrap_or(""))?
+    if task.get_str("size").is_some() && nb3_parse_crop_box(task.get("crop")).is_some() {
+      let side = if task.get_str("size") == Some("1K") { 1024 } else { NB3_W }
+      if im.width != side || im.height != side { continue }
+    }
+    let cc = cv::connected_components(cv::Mask::from_alpha_gt(im,32))
+    if cc.comps.length() == 0 { continue }
+    let mut main = cc.comps[0]
+    for c in cc.comps { if c.area > main.area { main = c } }
+    components.set(id,cc)
+    largest.set(id,main)
+  }
+  for id in ids {
+    let cc = match components.get(id) { Some(v) => v; None => continue }
+    if cc.comps.length() < 2 { continue }
+    let area = largest.get(id).unwrap_or(cc.comps[0]).area
+    let remove = cv::Mask::new(cc.width,cc.height)
+    for c in cc.comps {
+      if 2*c.area >= area { continue }
+      for other in ids {
+        if other == id { continue }
+        let owner = match components.get(other) { Some(v) => v; None => continue }
+        if owner.width != cc.width || owner.height != cc.height { continue }
+        let label = largest.get(other).unwrap_or(owner.comps[0]).label
+        let mut hits = 0
+        for y in c.y0..c.y1 { for x in c.x0..c.x1 {
+          let p = y*cc.width+x
+          if cc.labels[p] == c.label && owner.labels[p] == label { hits = hits+1 }
+        } }
+        if hits*2 < c.area { continue }
+        for y in c.y0..c.y1 { for x in c.x0..c.x1 {
+          if cc.labels[y*cc.width+x] == c.label { remove.set(x,y,true) }
+        } }
+        io_println(world,"[split] pruned "+c.area.to_string()+" px sibling overlap from "+id+" owned by "+other)
+        break
+      }
+    }
+    if remove.count() == 0 { continue }
+    let input = codec::read_image(world,paths.get(id).unwrap_or(""))?
+    // Include soft edges only when the entire nonzero island has no surviving core.
+    let edge = cv::connected_components(cv::Mask::from_alpha_gt(input,0))
+    let flags = FixedArray::make(edge.comps.length()+1,0)
+    for p in 0..cc.labels.length() {
+      if cc.labels[p] == 0 { continue }
+      let k = edge.labels[p]
+      flags[k] = if remove.data[p] == b'\x00' { 2 } else { flags[k].max(1) }
+    }
+    for p in 0..cc.labels.length() { if flags[edge.labels[p]] == 1 { remove.data[p] = b'\x01' } }
+    if id == "" || id.contains("/") || id.contains("\\") { return Err("invalid snapshot name") }
+    let path = dir+"/"+id+".png"
+    let _ = fs_mkdir_p(world,dir)
+    codec::write_png_fast(world,path,nb3_clear_mask(input,remove))?
+    match nb3_parse_crop_box(task.get("crop")) {
+      Some(box) => codec::write_png_fast(world,path,nb3_paste_crop_to_2k(world,path,box)?)?
+      None => ()
+    }
+    files.set(id,path)
+  }
+  Ok(())
+}
+
 fn stage_snapshot(
   world : World, root : String, dirs : Array[String], tasks : Array[json::Json],
   candidates : Map[String,String], dir : String, preview : Bool,
@@ -1159,24 +1273,40 @@ fn stage_snapshot(
   let files : Map[String,String] = Map::new()
   let scene = plan_scene(world,root,tasks)?
   for task in tasks {
+    let specs = task.get_array("layer_specs").unwrap_or([])
+    let paths : Map[String,String] = Map::new()
+    for i in 0..specs.length() {
+      let pair = specs[i].as_array().unwrap_or([])
+      if pair.length() < 2 || pair[1].as_bool().unwrap_or(true) { continue }
+      let name = slot_id(task,i)
+      if !active_slot(scene,task,name) { continue }
+      let slot = split_source(root,task,i)
+      let path = candidates.get(slot).unwrap_or(review_source(world,root,dirs,task.get_str("id").unwrap_or(""),name,slot))
+      if path == slot || candidates.contains(slot) {
+        if fs_exists(world,path) { paths.set(name,path) }
+      }
+    }
+    prune_siblings(world,task,paths,dir,files)?
     let sems = task.get_array("layer_sems").unwrap_or([])
     let group = task.get_str("snapshot_role").unwrap_or("")
     if group == "" { continue }
-    if task.get_array("layer_specs").unwrap_or([]).length() != sems.length() { return Err("incomplete recipe") }
+    if specs.length() != sems.length() { return Err("incomplete recipe") }
     let slots : Array[Int] = []
     for i in 0..sems.length() {
       let name = slot_id(task,i)
       if ir_find(scene,name).get_str("role") != Some(group) { continue }
-      if !active_slot(scene,task,name) { return Ok(files) }
+      if !active_slot(scene,task,name) { slots.clear(); break }
+      let slot = split_source(root,task,i)
+      if preview && !fs_exists(world,candidates.get(slot).unwrap_or(split_effective(world,dirs,name,slot))) { slots.clear(); break }
       slots.push(i)
     }
+    if slots.length() == 0 { continue }
     let _ = fs_mkdir_p(world,dir)
     for i in slots {
       let name = slot_id(task,i)
       let slot = split_source(root,task,i)
       let path = dir+"/"+host::stem(slot)+".png"
-      let source = candidates.get(slot).unwrap_or(split_effective(world,dirs,name,slot))
-      if preview && !fs_exists(world,source) { return Ok(Map::new()) }
+      let source = files.get(name).unwrap_or(candidates.get(slot).unwrap_or(split_effective(world,dirs,name,slot)))
       fs_write_bytes(world,path,fs_read_bytes(world,source)?)?
       files.set(name,path)
     }

@@ -1364,7 +1364,7 @@ test "depth breaks ties inside strata without reversing exposed mounts or anatom
   add("lower_garment",100,155,140,200,b'\xff')
   add("accessories",70,155,100,200,b'\x00')
   let topo = nb3_compute_amodal_topology(masks,depth,cv::Mask::new(512,512).invert(),json::Json::null())
-  for edge in [("headwear","front_hair"),("front_hair","face"),("face","back_hair"),("accessories","lower_garment"),("topwear","front_hair")] {
+  for edge in [("headwear","front_hair"),("front_hair","face"),("face","back_hair"),("accessories","lower_garment"),("front_hair","topwear")] {
     debug_assert(split_has(topo.occluders.get(edge.1).unwrap_or([]),edge.0),"wrong front "+edge.0)
   }
   debug_assert(topo.amodal_masks.get("front_hair").unwrap_or(cv::Mask::new(1,1)).get(185,105),"missing embedded margin")

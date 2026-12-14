@@ -122,22 +122,20 @@ fn lower_tasks(intent : LowerIntent) -> Array[json::Json] {
       ("id", json::Json::str(id)), ("sem", json::Json::str("lower_garment")), ("stratum", json::Json::int(1L)),
       ("size", json::Json::str("2K")), ("crop", json::Json::null()), ("requires_lower", json::Json::bool(true)),
       ("layer_specs", nb3_json_specs([(a, false), (b, false)])),
-      ("prompt", json::Json::str(nb3_common_split_header() + "Output two separate full-canvas registered RGBA layers in order. " + prompt)),
+      ("prompt", json::Json::str(nb3_common_split_header() + "Output two separate full-canvas registered RGBA layers in order.\n" + prompt)),
     ]))
   }
   if intent.feet.length() == 2 {
     let (x0, y0) = intent.feet[0]
     let (x1, y1) = intent.feet[1]
-    add("leg_pair", "leg_far", "leg_near",
-      "1. leg_far behind, 2. leg_near in front. Trace each leg continuously from its own hip through knee, ankle and footwear. " +
-      "Keep socks, fitted trousers and shoes with that leg. Exclude skirts, coats and upper body. Preserve crossings and exact contact positions. " +
-      "One leg must pass through each distinct anchor on the 2048 canvas (" + x0.to_string()+","+y0.to_string()+") and ("+
-      x1.to_string()+","+y1.to_string()+"). Complete hidden upper legs beneath garments without copying the other limb.")
+    let leg = "Trace one leg from hip through knee, ankle, socks, fitted trousers and shoe. Complete hidden thighs without copying garments or the other leg. Preserve crossings and distinct foot contacts at (" +
+    x0.to_string()+","+y0.to_string()+") and ("+x1.to_string()+","+y1.to_string()+") on the 2048 canvas."
+    add("leg_pair", "leg_far", "leg_near","1. leg_far: rear leg. "+leg+"\n2. leg_near: front leg. "+leg)
   }
   if intent.wrap {
     add("skirt_wrap", "skirt_rear", "skirt_front",
-      "1. skirt_rear continuous inner lining behind the legs, 2. skirt_front outer fabric and sewn waistband. " +
-      "Preserve slits and openings. Remove all legs, shoes and their shadows. Never fill an opening on the front panel.")
+      "1. skirt_rear: continuous inner lining behind the legs. Remove legs, shoes and their shadows.\n" +
+      "2. skirt_front: outer fabric and sewn waistband only. Exclude separate waist belts, sashes, bows and hanging accessories. Preserve slits and openings. Remove legs, shoes and their shadows.")
   }
   tasks
 }

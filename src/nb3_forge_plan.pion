@@ -903,16 +903,23 @@ fn project_instances(tasks : Array[json::Json], seed : json::Json, legacy : Bool
       }
     }
   }
-  for role in ["neck_chest","topwear","arms_hands"] {
-    for id in members.get(role).unwrap_or([]) { recipes.push(("accessories_all",id,"texture")) }
+  for row in rows {
+    let id = row.get_str("id").unwrap_or("")
+    let role = row.get_str("role").unwrap_or("")
+    let fabric = role == "topwear" || split_has(["topwear_peel_base","lower_garment_base","skirt_front"],id)
+    if fabric || role == "neck_chest" || role == "arms_hands" {
+      recipes.push(("accessories_all",id,"texture"))
+    }
+    if fabric { recipes.push(("waist_belt",id,"texture")) }
   }
+  recipes.push(("pupil_ring","iris_base","continue"))
   for recipe in recipes {
     let (a,b,kind) = recipe
     if !split_has(ids,a) || !split_has(ids,b) { continue }
-    add(depends,a,b)
+    if kind != "continue" { add(depends,a,b) }
     constraints.push(json::Json::arr([json::Json::str(a),json::Json::str(b),json::Json::str(kind)]))
     if kind == "overlay" || kind == "mount" { add(cover,b,a) }
-    if kind == "fabric" { add(cover,a,b) }
+    if kind == "fabric" || kind == "texture" { add(cover,a,b) }
   }
   for row in seed.get_array("layers").unwrap_or([]) {
     let id = row.get_str("id").unwrap_or("")
@@ -1076,12 +1083,12 @@ fn nb3_occlusions(masks : Map[String,cv::Mask], ids : Array[String], depth : Fix
 // Depth orders peers inside a stratum. The low four bits break ties deterministically.
 fn nb3_sem_rank(sem : String, depth : Int) -> Int {
   let (stratum,priority) = match sem {
-    "accessories" => (4,10)
-    "headwear" => (4,9)
-    "front_hair" => (3,8)
-    "arms_hands" => (3,6)
-    "sleeves_outer" => (3,5)
-    "waist_belt" => (3,4)
+    "accessories" => (6,10)
+    "headwear" => (6,9)
+    "front_hair" => (5,8)
+    "arms_hands" => (5,6)
+    "sleeves_outer" => (5,5)
+    "waist_belt" => (4,4)
     "topwear" => (3,3)
     "lower_garment" => (3,2)
     "face" => (2,7)
@@ -1379,8 +1386,12 @@ fn nb3_compute_amodal_topology(
 }
 
 fn nb3_make_peeled_input(orig : codec::Image, erase_mask : cv::Mask, detached : cv::Mask, keep : cv::Mask) -> codec::Image {
-  let out = orig.clone()
   let er = cv::dilate_ellipse(erase_mask,9,9).sub_mask(keep).or_mask(detached)
+  nb3_clear_mask(orig,er)
+}
+
+fn nb3_clear_mask(orig : codec::Image, er : cv::Mask) -> codec::Image {
+  let out = orig.clone()
   let n = orig.width * orig.height
   for p in 0..n {
     if er.data[p] != b'\x00' {
@@ -1615,6 +1626,10 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   let seed = ir_seed(world,out_root,stem)?
   // Older seeds promoted scattered palette noise when the opened mask was empty.
   let mut rebuild = seed.get("graph").is_none() || seed.get("receipts").unwrap_or(json::Json::null()).get_bool("waist_joined").is_none()
+  for edge in seed.get("graph").unwrap_or(json::Json::null()).get_array("occludes").unwrap_or([]) {
+    let pair = edge.as_array().unwrap_or([])
+    if nb3_sem_rank(pair[0].as_str().unwrap_or(""),255) < nb3_sem_rank(pair[1].as_str().unwrap_or(""),0) { rebuild = true }
+  }
   for row in seed.get_array("layers").unwrap_or([]) {
     if rebuild || row.get_str("existence") != Some("required") { continue }
     let raw = match masks.get(row.get_str("id").unwrap_or("")) { Some(m) => m; None => continue }
@@ -2171,6 +2186,55 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   run_batches(world,out_root,stem,orig,provider,tasks,scene,only_ids,retry,build,submit)
 }
 
+// A prior receipt can save generation, never admission. Keep its original binding.
+fn reviewed_candidates(world : World, root : String, orig : codec::Image) -> Result[json::Json,String] {
+  let dir = root+"/reviewed"
+  if !fs_exists(world,dir) { return Ok(json::Json::null()) }
+  let receipt = ir_read(world,dir+"/report.json")?
+  if receipt.get_str("plan").is_none() || receipt.get_str("plan") != file_digest(world,dir+"/plan.json").as_str() ||
+  receipt.get_str("reference") != Some(canvas_digest(orig.to_bytes())) || receipt.get_bool("vlm_skipped") != Some(false) {
+    return Err("unbound prior review")
+  }
+  let plan = ir_read(world,dir+"/plan.json")?
+  split_plan_coverage(plan)?
+  let old = receipt.get("scene").unwrap_or(json::Json::null())
+  for key in ["graph","layers","checks"] {
+    if plan.get("graph").is_some() && json::stringify(plan.get(key).unwrap_or(json::Json::null())).unwrap_or("") !=
+    json::stringify(old.get(key).unwrap_or(json::Json::null())).unwrap_or("") { return Err("changed review "+key) }
+  }
+  let slots : Map[String,String] = Map::new()
+  for t in plan.get_array("tasks").unwrap_or([]) {
+    for i in 0..t.get_array("layer_specs").unwrap_or([]).length() {
+      slots.set(slot_id(t,i),host::stem(split_source(root,t,i))+".png")
+    }
+  }
+  for input in receipt.get_array("inputs").unwrap_or([]) {
+    if slots.get(input.get_str("instance").unwrap_or("")) != input.get_str("slot") { return Err("changed review slot") }
+  }
+  Ok(receipt)
+}
+
+fn reviewed_slot(world : World, root : String, stem : String, scene : json::Json, prior : json::Json,
+  name : String,
+) -> Result[Bool,String] {
+  if prior.is_null() { return Ok(false) }
+  let blocked = retry_reasons(prior)?
+  let old = prior.get("scene").unwrap_or(json::Json::null())
+  let required = graph_inputs(scene,"depends",name)
+  for parent in graph_inputs(old,"depends",name) { if !split_has(required,parent) { required.push(parent) } }
+  required.push(name)
+  for id in required {
+    if blocked.contains(id) || !reference_ready(world,root,stem,prior,id,false) { return Err("stale candidate "+id) }
+    for key in ["role","crop","task","slot"] {
+      let field = fn(doc : json::Json) -> String {
+        json::stringify(ir_find(doc,id).get(key).unwrap_or(json::Json::null())).unwrap_or("")
+      }
+      if field(old) != field(scene) { return Err("changed registration "+id) }
+    }
+  }
+  Ok(true)
+}
+
 fn run_batches(world : World, out_root : String, stem : String, orig : codec::Image, provider : String,
   tasks : Array[json::Json], scene : json::Json, only_ids : Array[String], retry : String,
   build : (json::Json) -> Nb3ApiJob, submit : (Array[Nb3ApiJob]) -> Result[Unit,String],
@@ -2199,6 +2263,7 @@ fn run_batches(world : World, out_root : String, stem : String, orig : codec::Im
       }
     }
   }
+  let prior = reviewed_candidates(world,out_root,orig)?
   let mut report = json::Json::obj([("scene",scene),("plan",file_digest(world,out_root+"/plan.json"))])
   for level in 0..(last.to_int()+1) {
     let batch = level.to_int64()
@@ -2241,8 +2306,9 @@ fn run_batches(world : World, out_root : String, stem : String, orig : codec::Im
           let job = instance_job(world,out_root,stem,task,i,name,"",base,inp_dir,report)?
           let binding = slot+".binding"
           if only_ids.length() == 0 && fs_exists(world,slot) {
-            if !fs_exists(world,binding) { return Err("unbound cached instance "+name+"; audit or request the recipe explicitly") }
             if fs_read(world,binding).unwrap_or("") == job.tag { continue }
+            if reviewed_slot(world,out_root,stem,scene,prior,name)? { continue }
+            if !fs_exists(world,binding) { return Err("unbound cached instance "+name+"; audit or request the recipe explicitly") }
           }
           if retry_ready(world,job,"retry_"+id+"_"+nb3_pad2(i)+"_")? == false { jobs.push(job) }
           outputs.push((job.tag,slot))
