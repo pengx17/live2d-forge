@@ -278,8 +278,8 @@ test "nb3 amodal topology detects depth occluders and computes full-skull back_h
   masks.set("neck_chest", neck)
   masks.set("accessories", acc)
 
-  let topo = nb3_compute_amodal_topology(masks, depth, fg, None)
-  let fh_occs = topo.occ_graph.get("front_hair").unwrap_or([])
+  let topo = nb3_compute_amodal_topology(masks, depth, fg, json::Json::null())
+  let fh_occs = topo.occluders.get("front_hair").unwrap_or([])
   let mut saw_acc = false
   let mut i = 0
   while i < fh_occs.length() {
@@ -300,39 +300,22 @@ test "nb3 amodal topology detects depth occluders and computes full-skull back_h
   }
 }
 
-test "isolated labels and flat seams cannot promote rear hair above the shoulder" {
-  let front = cv::Mask::new(32, 40)
-  front.set(15, 36, true)
-  for x in 4..25 { front.set(x, 30, true) }
-  for y in 0..22 { front.set(15, y, true) }
-  let corridor = braid_corridor(braid_seeds(front, 20), 20, 116)
-  for y in corridor { debug_assert(y == -1, "unsupported promotion") }
-  debug_assert(front.get(15, 36) && front.get(15, 21), "semantic labels changed")
-}
-
-test "the lowest connected strand anchors the bridge despite a lower speck" {
-  let front = cv::Mask::new(32, 40)
-  for i in 0..6 { front.set(10+i, 21+i, true) }
-  front.set(15, 37, true)
-  let corridor = braid_corridor(braid_seeds(front, 20), 20, 3)
-  debug_assert(corridor[18] == 26 && corridor[19] == -1, "lost the tapered endpoint")
-}
-
-test "front braid corridor matches a clipped neighborhood maximum" {
-  let m = cv::Mask::new(29, 37)
-  for i in 0..29 { m.set(i, (i * 13 + 2) % 37, true) }
-  for reach in [0, 2, 8, 116] {
-    let c = braid_corridor(m, 15, reach)
-    for x in 0..29 {
-      let mut expected = -1
-      for xx in 0..29 {
-        if (xx - x).abs() <= reach {
-          for y in 15..37 { if m.get(xx, y) { expected = expected.max(y) } }
-        }
-      }
-      debug_assert(c[x] == expected, "braid discontinuity")
-    }
-  }
+test "unsupported islands cannot authorize continuation under an obstacle" {
+  let cover = cv::Mask::new(32,40)
+  let own = cv::Mask::new(32,40)
+  fill_rect_mask(own,2,2,22,8)
+  fill_rect_mask(cover,10,8,18,36)
+  fill_rect_mask(own,10,20,18,23)
+  let peel = nb3_detached(own,cover,8,3)
+  let visible = own.sub_mask(peel)
+  let raw = codec::Image::new(32,40)
+  for y in 0..40 { for x in 0..32 { raw.set_rgba(x,y,1,2,3,255) } }
+  let clean = nb3_make_peeled_input(raw,cover,peel,visible)
+  debug_assert(clean.get_a(14,21) == 0 && clean.get_a(14,7) == 255,"peel cut visible edge")
+  debug_assert(peel.count() == 24 && !nb3_supported(visible,cover,"",3).get(14,24),"false continuation")
+  fill_rect_mask(visible,18,8,20,35)
+  debug_assert(nb3_supported(visible,cover,"",3).get(14,24),"connected exterior lost")
+  debug_assert(!nb3_supported(visible,cover,"seam",3).get(14,24),"unbounded reveal")
 }
 
 test "the nape follows hair, not the exposed chest, on both short and long styles" {
@@ -350,7 +333,7 @@ test "the nape follows hair, not the exposed chest, on both short and long style
   masks.set("back_hair", rear)
   masks.set("neck_chest", neck)
   let depth = FixedArray::make(256 * 256, b'\x80')
-  let topo = nb3_compute_amodal_topology(masks, depth, fg, None)
+  let topo = nb3_compute_amodal_topology(masks, depth, fg, json::Json::null())
   let guide = topo.amodal_masks.get("back_hair").unwrap_or(fg)
   debug_assert(guide.get(120, 130) && !guide.get(120, 195), "chest included")
   match nb3_hair_check(face, rear, rear) { Ok(_) => panic("empty skull accepted"); Err(_) => () }
@@ -1125,7 +1108,8 @@ test "rear clump cleanup preserves only connected bends inside the semantic gate
   let item = Nb3LayerItem::{name:"back_hair_right_clump",img:raw,visible:true,allow_anchor:true}
   let unit = Nb3Unit::{id:"back_hair",sem:"back_hair",stratum:0,title:"hair",layers:[item]}
   let empty = cv::Mask::new(NB3_W,NB3_H)
-  let (out, _) = nb3_apply_safe_semantic_gate(world,[unit],empty,[],masks,Map::new(),nb3_rear_guide(masks,empty,None),Map::new(),raw)
+  let topo = Nb3AmodalTopo::{visible:masks,peeled:Map::new(),occluders:Map::new(),amodal_masks:Map::new()}
+  let (out, _) = nb3_apply_safe_semantic_gate(world,[unit],empty,[],masks,topo,Map::new(),raw)
   let hair = out[0].img
   let cc = cv::connected_components(cv::Mask::from_alpha_gt(hair, 127))
   for cy in [144, 240, 336, 48] {
@@ -1173,9 +1157,9 @@ test "a disconnected tie along a front lock cannot seed a rear projection" {
   masks.set("face",face)
   masks.set("front_hair",front)
   masks.set("back_hair",back)
-  let topo = nb3_compute_amodal_topology(masks,FixedArray::make(256*256,b'\x80'),fg,None)
+  let topo = nb3_compute_amodal_topology(masks,FixedArray::make(256*256,b'\x80'),fg,json::Json::null())
   let guide = topo.amodal_masks.get("back_hair").unwrap_or(fg)
-  debug_assert(topo.rear.peeled.count() == 360 && topo.rear.visible.count()+360 == back.count(),"wrong erased component")
+  debug_assert(topo.peeled.get("back_hair").unwrap_or(fg).count() == 360 && topo.visible.get("back_hair").unwrap_or(fg).count()+360 == back.count(),"wrong erased component")
   debug_assert(!guide.get(75,178) && !guide.get(94,179),"tie enlarged the back hair")
   debug_assert(guide.get(128,70) && guide.get(128,113),"missing skull or nape")
 }
@@ -1208,26 +1192,53 @@ test "a gathered side keeps the nape without copying the braid into the rear cor
     Nb3Unit::{id:"back_hair",sem:"back_hair",stratum:0,title:"rear",layers:[core]},
     Nb3Unit::{id:"front_hair",sem:"front_hair",stratum:2,title:"front",layers:[drape]},
   ]
-  let check = fn(sides : Option[Array[String]], left : Bool, right : Bool) -> Unit {
-    let rear = nb3_rear_guide(masks,cv::Mask::new(NB3_W,NB3_H),sides)
-    let (out,_) = nb3_apply_safe_semantic_gate(world,units,nape,[],masks,Map::new(),rear,Map::new(),raw)
+  let check = fn(policy : String, left : Bool, right : Bool) -> Unit {
+    let hint = json::Json::obj([("id",json::Json::str("back_hair")),("amodal",json::Json::str(policy))])
+    let seed = json::Json::obj([("layers",json::Json::arr([hint]))])
+    let topo = nb3_compute_amodal_topology(masks,FixedArray::make(NB3_W*NB3_H,b'\x80'),cv::Mask::from_alpha_gt(raw,0),seed)
+    let (out,_) = nb3_apply_safe_semantic_gate(world,units,nape,[],masks,topo,Map::new(),raw)
     let img = out[0].img
+    if policy == "absent" { debug_assert(img.bbox_alpha(0).is_none(),"absent rear"); return }
     debug_assert(img.get_a(270,110) == 255 && img.get_a(270,322) == 255 && img.get_a(165,250) == 255,"lost skull or root")
     for y in 350..500 {
       for x in 150..180 { debug_assert(img.get_a(x,y) == (if left { 255 } else { 0 }),"left drape") }
       for x in 360..390 { debug_assert(img.get_a(x,y) == (if right { 255 } else { 0 }),"right drape") }
     }
     for y in 230..520 {
-      if left { for x in 120..140 { debug_assert(img.get_a(x,y) == 255,"lost left lock") } }
-      if right { for x in 400..420 { debug_assert(img.get_a(x,y) == 255,"lost right lock") } }
+      if left && policy == "" { for x in 120..140 { debug_assert(img.get_a(x,y) == 255,"lost left lock") } }
+      if right && policy == "" { for x in 400..420 { debug_assert(img.get_a(x,y) == 255,"lost right lock") } }
     }
   }
-  debug_assert(nb3_rear_lock("left",Some([])).contains("100% transparent") &&
-    nb3_rear_core(Some([])).contains("both sides"),"gathered output contract")
-  check(Some([]),false,false)
+  check("",false,false)
+  check("seam",false,false)
+  check("absent",false,false)
+  check("continue",true,true)
   fill_rect_mask(back,400,220,420,520)
-  check(Some(["right"]),false,true)
+  check("",false,true)
   fill_rect_mask(back,120,220,140,520)
-  check(Some(["left","right"]),true,true)
-  check(None,true,true)
+  check("",true,true)
+}
+
+test "cloth continuation requires a connected exterior or lower edge unless authored" {
+  let cloth = cv::Mask::new(64,64)
+  let cover = cv::Mask::new(64,64)
+  let masks : Map[String,cv::Mask] = Map::new()
+  fill_rect_mask(cloth,4,2,60,10)
+  fill_rect_mask(cover,36,10,48,52)
+  masks.set("topwear",cloth)
+  masks.set("arms_hands",cover)
+  let solve = fn(policy : String) -> cv::Mask {
+    let hint = json::Json::obj([("id",json::Json::str("topwear")),("amodal",json::Json::str(policy))])
+    let seed = json::Json::obj([("layers",json::Json::arr([hint]))])
+    let topo = nb3_compute_amodal_topology(masks,FixedArray::make(64*64,b'\x80'),cloth.or_mask(cover),seed)
+    topo.visible.get("topwear").unwrap_or(cloth).or_mask(topo.amodal_masks.get("topwear").unwrap_or(cloth))
+  }
+  debug_assert(!solve("").get(42,30) && solve("continue").get(42,30),"authored continuation")
+  fill_rect_mask(cloth,48,25,50,32)
+  debug_assert(!solve("").get(42,30),"disconnected support")
+  fill_rect_mask(cloth,34,10,36,54)
+  debug_assert(!solve("").get(42,30),"inside edge only")
+  fill_rect_mask(cloth,36,52,48,54)
+  debug_assert(solve("").get(42,30) && !solve("seam").get(42,30),"lower edge")
+  debug_assert(solve("absent").count() == 0,"absent cloth")
 }
