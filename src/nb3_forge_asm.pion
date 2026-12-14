@@ -645,7 +645,16 @@ fn nb3_apply_safe_semantic_gate(
       None => NB3_H / 4
     }
     let bh_excl = if u.sem == "front_hair" && bh_seg0.count() > 200 {
-      Some((bh_seg0, cv::edt_to_nonzero(bh_seg0), cv::edt_to_nonzero(own)))
+      let painted = cv::Mask::new(NB3_W,NB3_H)
+      let mut found = false
+      for rear in sorted_units {
+        if rear.sem != "back_hair" { continue }
+        for layer in rear.layers {
+          if layer.visible { found = true; painted.include_alpha_gt(layer.img,190) }
+        }
+      }
+      let block = if found { bh_seg0.and_mask(painted) } else { bh_seg0 }
+      Some((block, cv::edt_to_nonzero(block), cv::edt_to_nonzero(own)))
     } else { None }
     let bh_sil_fill = if u.sem == "back_hair" {
       cv::erode_ellipse(cv::binary_fill_holes(cv::dilate_ellipse(orig_sil, 9, 9)), 9, 9).or_mask(orig_sil)
@@ -657,7 +666,11 @@ fn nb3_apply_safe_semantic_gate(
       let silhouette = if is_bh_clump { orig_sil } else { bh_sil_fill }
       for p in 0..npix {
         if !missing && silhouette.data[p].to_int() > 0 {
-          let is_own = own.data[p] != b'\x00'
+          // A rear label without rear paint must also clear the ownership gate.
+          let is_own = own.data[p] != b'\x00' || match bh_excl {
+            Some((block,_,_)) => bh_seg0.data[p] != b'\x00' && block.data[p] == b'\x00'
+            None => false
+          }
           let is_hw = hw_m.data[p] != b'\x00'
           let is_acc = acc_m.data[p] != b'\x00'
           let is_am_raw = am_m.data[p] != b'\x00'
@@ -1175,7 +1188,7 @@ fn nb3_restore_visible_pixels(
   comp : codec::Image,
   layers : Array[Nb3LayerItem],
   sems : Array[String],
-  regions : Map[String, cv::Mask], rows : Array[json::Json] = [],
+  regions : Map[String, cv::Mask], rows : Array[json::Json] = [], full_body : Bool = false,
 ) -> Option[Nb3LayerItem] {
   let w = orig.width
   let h = orig.height
@@ -1303,7 +1316,7 @@ fn nb3_restore_visible_pixels(
         }
         break
       }
-    } else if owner[p] == -1 && b < 128 && b < a && nearest.dist[p] > 4.0f {
+    } else if !full_body && owner[p] == -1 && b < 128 && b < a && nearest.dist[p] > 4.0f {
       for c in 0..3 { support.data[k + c] = orig.data[k + c] }
       support.data[k + 3] = codec::clamp_u8((a - b) * 255 / (255 - b))
       count = count + 1
@@ -1950,9 +1963,7 @@ fn nb3_assemble_pipeline(
     bound.set(painted[i].name,rows[i])
   }
   let composite = nb3_over_all(painted)
-  let recovered_layer = if lower.is_some() { None } else {
-    nb3_restore_visible_pixels(orig,composite,painted,sems,seg_masks,rows)
-  }
+  let recovered_layer = nb3_restore_visible_pixels(orig,composite,painted,sems,seg_masks,rows,lower.is_some())
   match recovered_layer {
     Some(layer) => {
       let mask = cv::Mask::from_alpha_gt(layer.img, 0)

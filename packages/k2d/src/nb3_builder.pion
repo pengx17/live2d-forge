@@ -2287,6 +2287,14 @@ fn append_hair_fields(
   clumps.length()
 }
 
+fn covered_arm_torso(layers : Map[String,codec::Image], fallback : cv::Mask) -> cv::Mask {
+  let torso = cv::Mask::new(fallback.width,fallback.height)
+  for key in ["topwear_base","outerwear_front_plackets","outerwear_back","neck_chest_skin"] {
+    match layers.get(key) { Some(im) => torso.include_alpha_gt(im,40); None => () }
+  }
+  if torso.count() > 0 { cv::largest_component_mask(torso) } else { fallback }
+}
+
 pub fn build_k2d_nb3_inner(
   world : World,
   root : String,
@@ -2934,14 +2942,9 @@ pub fn build_k2d_nb3_inner(
       None => group_of.get("forearm_hand_viewer_" + suffix).unwrap_or("").ends_with("[upper-occluded]")
     }
   }
+  let backing = if covered_arm(-1) || covered_arm(1) { covered_arm_torso(raw_layers,tw_union_m) } else { tw_union_m }
   let arm_support_mask = fn(side : Int) -> cv::Mask {
-    if covered_arm(side) {
-      match raw_layers.get("topwear_base") {
-        Some(im) => return cv::largest_component_mask(cv::Mask::from_alpha_gt(im,40))
-        None => ()
-      }
-    }
-    tw_union_m
+    if covered_arm(side) { backing } else { tw_union_m }
   }
   let folded_sleeves : Map[Int,cv::Mask] = Map::new()
   let coupled_sleeve_side : Map[String, Int] = Map::new()

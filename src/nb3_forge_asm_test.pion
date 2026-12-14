@@ -178,3 +178,48 @@ test "rest contact keeps deep cuff shadows off parented skin" {
     debug_assert((arm.data[p].to_int()-arm.data[p-4].to_int()).abs() <= 1 && arm.data[p] == comp.data[p],"deep cuff shadow leaked")
   } }
 }
+
+test "stage three restores full body color without adding an underlay" {
+  for full in [true,false] {
+    let src = codec::Image::new(48,24)
+    let paint = src.clone()
+    for y in 0..24 { for x in 0..48 {
+      src.set_rgba(x,y,160,144,112,255)
+      if x < 20 { paint.set_rgba(x,y,120,124,100,255) }
+    } }
+    let stack = [rest_item("lower_garment_base",paint)]
+    let roles = ["lower_garment"]
+    let extra = nb3_restore_visible_pixels(src,paint.clone(),stack,roles,Map::new(),rest_rows(stack,roles),full)
+    debug_assert(paint.get_r(8,12) == 160 && paint.get_a(36,12) == 0,"skipped restoration")
+    debug_assert(extra.is_none() == full,"wrong underlay policy")
+  }
+}
+
+test "stage three excludes a front strand only where rear paint supports its label" (world : World) {
+  let empty = cv::Mask::new(NB3_W,NB3_H)
+  let rear = empty.clone()
+  let front = empty.clone()
+  fill_rect_mask(rear,32,80,128,112)
+  fill_rect_mask(front,32,24,128,80)
+  fill_rect_mask(front,32,112,128,168)
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set("back_hair",rear)
+  masks.set("front_hair",front)
+  let topo = Nb3AmodalTopo::{visible:masks,peeled:Map::new(),occluders:Map::new(),amodal_masks:Map::new()}
+  let strand = codec::Image::new(NB3_W,NB3_H)
+  let back = strand.clone()
+  for y in 24..168 { for x in 32..128 {
+    strand.set_rgba(x,y,64,44,28,255)
+    if y >= 80 && y < 112 { back.set_rgba(x,y,50,30,20,if x >= 80 { 191 } else { 190 }) }
+  } }
+  let units = [Nb3Unit::{id:"front",sem:"front_hair",stratum:1,title:"front",layers:[rest_item("lock",strand)]}]
+  let run = fn() -> codec::Image {
+    let (out,_) = nb3_apply_safe_semantic_gate(world,units,empty,[],masks,topo,Map::new(),strand)
+    out[out.length()-1].img
+  }
+  debug_assert(run().get_a(48,96) == 0,"missing rear layer must retain the label")
+  units.insert(0,Nb3Unit::{id:"back",sem:"back_hair",stratum:0,title:"back",layers:[rest_item("back_hair_core",back)]})
+  let gated = run()
+  debug_assert(gated.get_a(100,96) == 0,"duplicate rear paint")
+  for y in 32..160 { debug_assert(gated.get_a(48,y) > 190,"cut through a continuous strand") }
+}

@@ -346,11 +346,28 @@ fn hanging_sleeve(sleeve : cv::Mask, hand : cv::Mask, torso : cv::Mask, r0 : Dou
   let root = cloth.and_mask(torso)
   if cuff.count() <= 80 || root.count() <= 80 { return false }
   match (root.bbox(), cloth.bbox(), cuff.bbox(), distal.bbox()) {
-    (Some((_,_,_,base)),Some((_,_,_,hem)),Some((_,start,_,end)),Some((_,top,_,bottom))) =>
+    (Some((_,base,_,_)),Some((_,_,_,hem)),Some((_,start,_,end)),Some((_,top,_,bottom))) =>
     (start-base).to_double() > r0 && (bottom-hem).to_double() > r0 &&
     (hem-end).to_double() < r0 && (start-top).to_double() < r0
     _ => false
   }
+}
+
+fn shoulder_edge(torso : cv::Mask, hx : Double, top : Int, side : Int, r : Double) -> Option[(Double,Double)] {
+  let mid = top.to_double()+0.85*r
+  let mut sh : Option[(Double,Double)] = None
+  let mut best = r
+  for y in (mid-0.5*r).ceil().to_int()..(mid+0.5*r).to_int()+1 {
+    let gap = (y.to_double()-mid).abs()
+    if gap >= best { continue }
+    let mut x = if side < 0 { 0 } else { torso.width-1 }
+    while (x.to_double()-hx)*side.to_double() > 0.0 && !torso.get(x,y) { x = x-side }
+    if (x.to_double()-hx)*side.to_double() <= 0.0 { continue }
+    if torso.get(x-side,y) && ((x-side).to_double()-hx)*side.to_double() > 0.0 { x = x-side }
+    sh = Some((x.to_double(),y.to_double()))
+    best = gap
+  }
+  sh
 }
 
 // When the hand is raised above the elbow, the topmost pixels of the arm
@@ -383,32 +400,68 @@ fn fit_sleeved_arm(
         // A low cuff can cover the wrist instead of the elbow. Resolve the
         // opposite end only when the forearm actually passes behind the torso.
         let overlap = if covered { behind.and_mask(f).and_mask(torso) } else { behind }
-        let tucked = covered && overlap.count() > 80 && cuff.count() > 80
-        let (ex,ey) = if tucked {
-          let (cx,cy) = mask_centroid(cuff)
-          let (x,y) = arm_end(distal,cx,cy)
-          match supported_arm_point(overlap,x,y,(r0/5.0).to_int().max(2)) {
-            Some(p) => p
-            None => return None
-          }
-        } else { arm_cap(prox,low,92.0) }
-        let (tx,ty) = arm_end(distal,ex,ey)
-        let shoulder = if hidden || tucked {
-          supported_arm_point(torso,hx+dir*1.45*r0,top.to_double()+0.85*r0,(0.7*r0).to_int())
+        let joined = covered && cuff.count() > 80
+        // Both point lists are in raster order. A dropped hem cannot locate the elbow.
+        let bottom = distal[distal.length()-1].1
+        let wide = joined && low[low.length()-1] > bottom+r0
+        let tucked = joined && !wide && overlap.count() > 80
+        let shoulder = if hidden || tucked || wide {
+          let sh = supported_arm_point(torso,hx+dir*1.45*r0,top.to_double()+0.85*r0,(0.7*r0).to_int())
+          if covered && sh.is_none() { shoulder_edge(torso,hx,top,side,r0) } else { sh }
         } else { Some((sx,sy)) }
+        let (ex,ey,tx,ty,wx,wy) = if wide {
+          let (ax,ay) = match shoulder { Some(p) => p; None => return None }
+          let (wx,wy) = mask_centroid(cuff)
+          let exposed = f.sub_mask(s)
+          let tips = if exposed.count() > 0 { exposed } else { f }
+          let mut far = -1.0
+          let mut tip = (wx,wy)
+          for point in distal {
+            let (x,y) = point
+            if !tips.get(x.to_int(),y.to_int()) { continue }
+            let d = (x-wx)*(x-wx)+(y-wy)*(y-wy)
+            if d > far { far = d; tip = (x,y) }
+          }
+          let (tx,ty) = tip
+          let (cx,cy) = if ty < wy { (wx,bottom) } else { ((ax+wx)/2.0,(ay+wy)/2.0) }
+          let mut near = (m.width*m.width+m.height*m.height).to_double()
+          let mut elbow = (ax,ay)
+          for points in [prox,distal] {
+            for point in points {
+              let (x,y) = point
+              if y <= ay || (ty < wy && !cuff.get(x.to_int(),y.to_int())) { continue }
+              let d = (x-cx)*(x-cx)+(y-cy)*(y-cy)
+              if d < near { near = d; elbow = (x,y) }
+            }
+          }
+          (elbow.0,elbow.1,tx,ty,wx,wy)
+        } else {
+          let (ex,ey) = if tucked {
+            let (cx,cy) = mask_centroid(cuff)
+            let (x,y) = arm_end(distal,cx,cy)
+            match supported_arm_point(overlap,x,y,(r0/5.0).to_int().max(2)) {
+              Some(p) => p
+              None => return None
+            }
+          } else { arm_cap(prox,low,92.0) }
+          let (tx,ty) = arm_end(distal,ex,ey)
+          (ex,ey,tx,ty,ex+0.72*(tx-ex),ey+0.72*(ty-ey))
+        }
         let radius = (r0/8.0).to_int().max(2)
-        let reaches = if tucked {
+        let reaches = if wide {
+          (ex-tx)*(ex-tx)+(ey-ty)*(ey-ty) > (0.35*r0)*(0.35*r0)
+        } else if tucked {
           (ex-tx)*(ex-tx)+(ey-ty)*(ey-ty) > r0*r0 && arm_support(s,tx,ty,radius) > 0.05
         } else { ey-ty > r0 }
         match shoulder {
-          Some((ax,ay)) => if (ax-hx)*dir > 0.0 && ey-ay > r0 && reaches && arm_support(f,tx,ty,radius) > 0.05 {
+          Some((ax,ay)) => if (ax-hx)*dir > 0.0 && ey-ay > (if wide { 0.0 } else { r0 }) && reaches && arm_support(f,tx,ty,radius) > 0.05 {
             let point = fn(x : Double,y : Double) -> json::Json {
               json::Json::arr([json::Json::float(round1(x)),json::Json::float(round1(y))])
             }
             return Some(json::Json::obj([
               ("side",json::Json::int(side.to_int64())),("layer",json::Json::str(name)),
               ("sh",point(ax,ay)),("el",point(ex,ey)),("tip",point(tx,ty)),
-              ("wr",point(ex+0.72*(tx-ex),ey+0.72*(ty-ey))),
+              ("wr",point(wx,wy)),
               ("source",json::Json::str("sleeve")),("poseGain",json::Json::float(0.58)),
             ]))
           }
