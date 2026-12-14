@@ -617,7 +617,18 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const back = k.g === 'back';
     const Sh = (k.shell && SHELL[k.shell]) || (back ? SHELL.clumpBack : SHELL.clumpFront);
     const wrap = back && !k.shared && !isTrue3D;
-    function project(x, sx, sy, out) {
+    function project(x, y, sx, sy, out) {
+      // Limit free travel in the resting nape ellipse, before projecting head motion.
+      if (back && isTrue3D) {
+        const u = (x - HX) / R0, v = ((y - CHIN_Y) / FACE_H - 0.15) / 0.32;
+        const support = 1 - sstep(0.65, 2, Math.hypot(u, v));
+        if (support > 0) {
+          const span = 0.05 * R0;
+          const hold = support * (1 - span / Math.hypot(span, sx - x, sy - y));
+          sx = lerp(sx, x, hold);
+          sy = lerp(sy, y, hold);
+        }
+      }
       surfMap(Sh, sx, sy, out);
       if (wrap) {
         const dx = x - HX, u = Math.abs(dx) / R0;
@@ -896,7 +907,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
               dy0 += fny * rip * 0.55;
             }
             const sx = x + dx0, sy = y + dy0;
-            project(x, sx, sy, tmpOut);
+            project(x, y, sx, sy, tmpOut);
             applySideTraction(x, y, sx, sy, tmpOut);
             tmpOut[1] -= liftAt(x, y, liftRoot, maxTipY - liftRoot, load);
             if (cache.pins) pin(x, y, cache.pins[vi], tmpOut);
@@ -963,7 +974,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           }
           const sx = x + dx0;
           const sy = y + dy0;
-          project(x, sx, sy, out);
+          project(x, y, sx, sy, out);
           applySideTraction(x, y, sx, sy, out);
           out[1] -= liftAt(x, y, liftRoot, maxTipY - liftRoot, load);
           if (scalpOn && scalpWeight) pin(x, y, scalpWeight(x, y), out);
@@ -989,7 +1000,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
         if (stamp !== st.time) { stamp = st.time; sc.update(st.time, st.idle); }
         sc.disp(x, y, tmpD);
         const sx = x + tmpD[0], sy = y + tmpD[1];
-        project(x, sx, sy, out);
+        project(x, y, sx, sy, out);
         out[1] -= liftAt(x, y, sc.ry, sc.ty - sc.ry);
       },
     };
