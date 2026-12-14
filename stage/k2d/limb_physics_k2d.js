@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.3.18';
+import { clamp, lerp, sstep, smoother, TAU } from './head3d_k2d.js?v=10.3.19';
 import { createBreathFollow } from './breath_follow.js';
 
 // 240Hz fixed-substep 3-tier articulated limb, torso-masked wide-sleeve, and lower-garment physics.
