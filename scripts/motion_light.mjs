@@ -149,6 +149,21 @@ export async function lightTrial() {
 // Invert only the normals of opaque foreground locks over the actual rear
 // sheet. Hold the registration stack fixed even when exposing the sheet.
 export function rearTrial(k, canvas, parts, maps, pose, crop) {
+  const solo = k.getLayerSolo(), hair = k.getShowHair(), config = k.getRelightConfig();
+  const view = { ...k.VIEW };
+  try {
+    k.setShowHair(true);
+    k.setLayerSolo('hair');
+    return measureRear(k, canvas, parts, maps, pose, crop);
+  } finally {
+    k.setLayerSolo(solo);
+    k.setShowHair(hair);
+    k.setRelightConfig(config);
+    Object.assign(k.VIEW, view);
+  }
+}
+
+function measureRear(k, canvas, parts, maps, pose, crop) {
   const [w, h] = k.model.size;
   const baked = k.model.surfaceVersion === 1;
   if (!baked && !maps[0]) throw Error('Baked forms or registered normals required');
@@ -170,7 +185,6 @@ export function rearTrial(k, canvas, parts, maps, pose, crop) {
   const opacity = parts.map(p => p.L.opacity);
   function render(expose, flip) {
     k.reset();
-    k.setLayerSolo('hair');
     Object.assign(k.VIEW, { cx: HX, cy, half: FACE_H * 0.95 });
     k.setRelightConfig(
       flip === null

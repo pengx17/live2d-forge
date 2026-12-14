@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { lightIsolated, normalDelta } from './motion_metrics.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
@@ -413,6 +415,87 @@ test('painted lids contain the sclera at both corners during a partial blink', (
     assert.equal(paintedScleraY(22, 15, 0.55, side, 20), 22);
   }
   assert.equal(paintedScleraY(12, 15, 0.55, 0, 20), 15);
+});
+
+test('mask passes always clear and only draw visible members of the solo group', () => {
+  const src = readFileSync(new URL('../stage/k2d/engine.js', import.meta.url), 'utf8');
+  const pass = src.match(/gpu\.beginMaskPass\(\);[\s\S]*?gpu\.endMaskPass\(\);/)[0];
+  function draw(soloGroup, opacity) {
+    const calls = [];
+    const gpu = {
+      beginMaskPass: () => calls.push('begin'), endMaskPass: () => calls.push('end'),
+      drawMask: (channel, mesh, tex, alpha) => calls.push([channel, alpha]),
+    };
+    const p = { L: { opacity }, alpha: () => 0.5 };
+    runInNewContext(pass, {
+      gpu, soloGroup, drawGroupOf: d => d.p === p ? 'face' : 'body', depthEyes: true,
+      pFace: p, pWhiteR: p, pWhiteL: p, pIrisR: p, pIrisL: p, eyeCovers: [p],
+    });
+    return calls;
+  }
+  assert.deepEqual(draw(null, 0), ['begin', 'end']);
+  assert.deepEqual(draw('hair', 1), ['begin', 'end']);
+  const visible = ['begin', [0, 1], [1, 0.5], [2, 0.5], [3, 0.5], [3, 0.5]];
+  assert.deepEqual(draw('face'), [...visible, [4, 0.5], 'end']);
+  assert.deepEqual(draw(null, 0.001), [...visible, [4, 0.0005], 'end']);
+});
+
+test('turning off iris depth clears only the four lens uniforms', () => {
+  const src = readFileSync(new URL('../stage/k2d/webgpu_renderer.js', import.meta.url), 'utf8');
+  const write = src.slice(src.indexOf('if (relightCfg.irisLens)'), src.indexOf('device.queue.writeBuffer(relightUniformBuf'));
+  const u = new Float32Array(84).fill(7);
+  for (const irisLens of [[0.25, -0.5, 1, 1], null, [0, 0, 1, 0], undefined]) {
+    runInNewContext(write, { u, relightCfg: { irisLens } });
+    assert.deepEqual([...u.slice(75, 81)], [7, ...(irisLens ?? [0, 0, 0, 0]), 7]);
+  }
+});
+
+test('rear trial rejects third-pass drift and requires a positive foreground response', () => {
+  const src = readFileSync(new URL('./motion_light.mjs', import.meta.url), 'utf8');
+  const pixel = r => ({ data: new Uint8ClampedArray([r, 0, 0, 255]) });
+  const canvas = { width: 1, height: 1 };
+  const parts = ['頭/前髪', '後ろ髪'].map(path => ({ L: { path, x: 0, y: 0, w: 1, h: 1, opacity: 1, form: canvas } }));
+  const original = { enabled: true };
+  let solo = 'body', hair = false, config = original, color, stripe;
+  const tile = () => ({
+    canvas, drawImage() {}, clearRect() {}, getImageData: () => pixel(color),
+    putImageData: img => { stripe = img.data[0]; },
+  });
+  const trial = runInNewContext(src.slice(src.indexOf('function rearTrial')) + '\nrearTrial', { tile, normalDelta, lightIsolated });
+  function run(same, drift, crop = () => {}) {
+    let round = 0, front;
+    const k = {
+      VIEW: { cx: 5, cy: 6, half: 7 }, model: { size: [1, 1], surfaceVersion: 1 }, head: { HX: 0, CHIN_Y: 1, FACE_H: 1 },
+      getShowHair: () => hair, setShowHair: v => { hair = v; },
+      getLayerSolo: () => solo, setLayerSolo: v => { solo = v; },
+      getRelightConfig: () => config, setRelightConfig: v => { config = v; },
+      gpu: { setLayerSurface() { round++; front = same ? 223 : stripe; } },
+      reset() {}, stepExternal() {
+        assert.ok(hair && solo === 'hair');
+        color = parts[0].L.opacity ? front : 128 + (round === 3 ? drift : 0);
+      },
+    };
+    try {
+      return trial(k, canvas, parts, [], () => ({}), crop);
+    } finally {
+      assert.equal(config, original);
+      assert.equal(solo, 'body');
+      assert.equal(hair, false);
+      assert.deepEqual(k.VIEW, { cx: 5, cy: 6, half: 7 });
+      assert.deepEqual(parts.map(p => p.L.opacity), [1, 1]);
+    }
+  }
+  for (const same of [true, false]) {
+    const result = run(same, 0);
+    assert.equal(result.exposed.peak, 0);
+    assert.equal(result.caster.changed, same ? 0 : 1);
+    assert.equal(result.ok, !same);
+    const drift = run(same, 1);
+    assert.equal(drift.control.peak, 0);
+    assert.equal(drift.exposed.peak, 1);
+    assert.equal(drift.ok, false);
+  }
+  assert.throws(() => run(false, 0, () => { throw Error('crop failed'); }), /crop failed/);
 });
 
 test('the pupil follows the refracted ray at the painted iris center', () => {

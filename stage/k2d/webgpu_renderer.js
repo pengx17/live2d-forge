@@ -1238,6 +1238,7 @@ export async function createWebGPURenderer(canvas) {
       u[81] = medium === MEDIUM.OPTICS && clothDebug ? 1 : 0;
       u[80] = medium === MEDIUM.OPTICS ? clothGain : 0;
       if (relightCfg.irisLens) u.set(relightCfg.irisLens, 76);
+      else u.fill(0, 76, 80);
       device.queue.writeBuffer(relightUniformBuf, 0, u);
 
       const useParticles = particlesGain > 0.01 && bgM > 0.5;
