@@ -401,15 +401,20 @@ test "registered rear hints route the viewer sides through planning" (world : Wo
   }
   let _ = fs_write_bytes(world,dir+"part_seg.png",retry_png(im))
   let orig = dir+"orig_2k.png"
+  let base = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ir_find(base,"back_hair").get("hanging_sides").is_none(),"invented offline topology")
   let hint = json::Json::obj([("id",json::Json::str("back_hair")),("material",json::Json::str("gold")),
+    ("domain",json::Json::str("metal")),
     ("hanging_sides",json::Json::arr([json::Json::str("right")]))])
   let advice = json::Json::obj([("orig_sha256",file_digest(world,orig)),("layers",json::Json::arr([hint]))])
   match ir_save(world,dir+"layer_ir_hints.json",advice) { Err(e) => panic(e); Ok(_) => () }
+  match ir_stage0(world,root,"fixture","auto") { Ok(_) => (); Err(e) => panic(e) }
+  let hash = file_digest(world,dir+"layer_ir.json").as_str()
   let offline = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(ir_find(offline,"back_hair").get("hanging_sides").is_none(),"offline topology")
-  let seed = match ir_stage0(world,root,"fixture","auto") { Ok(v) => v; Err(e) => panic(e) }
-  let rear = ir_find(seed,"back_hair")
-  debug_assert(rear.get_str("domain") == Some("hair") && rear.get_array("hanging_sides").unwrap_or([]).length() == 1,"rear hint")
+  let rear = ir_find(offline,"back_hair")
+  let sides = rear.get_array("hanging_sides").unwrap_or([])
+  debug_assert(rear.get_str("domain") == Some("hair") && sides.length() == 1 && sides[0].as_str() == Some("right"),"offline rear hint")
+  debug_assert(hash.is_some() && file_digest(world,dir+"layer_ir.json").as_str() == hash,"offline replay changed IR")
   let plan = match nb3_build_auto_plan(world,orig,root) { Ok(v) => v; Err(e) => panic(e) }
   let mut prompt = ""
   for task in plan.get_array("tasks").unwrap_or([]) {

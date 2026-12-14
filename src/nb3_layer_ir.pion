@@ -235,7 +235,6 @@ fn ir_stage0(world : World, root : String, stem : String, provider : String) -> 
     let (role,box) = item
     let hint = ir_find(advice,role)
     let prior = if role != "back_hair" { hint }
-    else if provider == "off" { json::Json::null() }
     else { json::Json::obj([("hanging_sides",hint.get("hanging_sides").unwrap_or(json::Json::null()))]) }
     layers.push(ir_layer(role,"",role,box,prior,[],false))
     if role == "face" { layers.push(ir_layer("eyes","","eyes",box,ir_find(advice,"eyes"),[],false)) }
