@@ -1775,7 +1775,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       ("layer_specs", nb3_json_specs([("topwear_peel_base", true)])),
       ("prompt", json::Json::str(hdr +
         "SELECTIVE 2-HOP ONION-PEEL (HOP 1): Heavy foreground occluders (" + occ_desc + ") hide a large portion of the upper-torso garment (Bright Magenta #DD00EE in Image 3). " +
-        "Peel away ALL foreground occluders (" + occ_desc + "), head, hair, waist belt, and lower garment, and output a SINGLE clean full-canvas 2K RGBA layer of the complete, continuous upper-torso garment with the hidden chest/torso cloth faithfully reconstructed in Image 1's exact art style and lighting.")),
+        "Peel away ALL foreground occluders (" + occ_desc + "), head, hair, neck/chest skin, accessories, waist belt, and lower garment, and output a SINGLE clean full-canvas 2K RGBA layer of the complete, continuous upper-torso garment with the hidden chest/torso cloth faithfully reconstructed in Image 1's exact art style and lighting.")),
     ]))
   }
   if has_top || has_slv {

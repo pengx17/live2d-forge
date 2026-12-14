@@ -483,12 +483,14 @@ fn split_review_with(
       let out = dir + "/view_" + nb3_pad2(names.length()) + ".png"
       codec::write_png_fast(world, out, split_matte(im.crop(l, top, right, bottom)))?
       names.push(name)
-      views.push(json::Json::obj([
+      let fields = [
         ("instance", json::Json::str(name)), ("file", json::Json::str(host::stem(out) + ".png")),
         ("box", nb3_json_box([l, top, right, bottom])),
         ("native_size", json::Json::arr([json::Json::int(im.width.to_int64()), json::Json::int(im.height.to_int64())])),
         ("canvas", if boxed { t.get("crop").unwrap_or(json::Json::null()) } else { nb3_json_box([0, 0, orig.width, orig.height]) }),
-      ]))
+      ]
+      if optional { fields.push(("optional",json::Json::bool(true))) }
+      views.push(json::Json::obj(fields))
       if name == "back_hair_core" {
         let seg = match codec::read_image(world, root + "/stage0/part_seg.png") {
           Ok(v) => nb3_resize_nearest_rgba(v, im.width, im.height)
@@ -603,19 +605,23 @@ fn split_review_with(
   let images = [dir+"/reference.png"]
   let inspect : Array[String] = []
   let registered : Array[json::Json] = []
+  let mut has_optional = false
   for view in views {
     let name = view.get_str("instance").unwrap_or("")
     if split_has(rejected,name) && !split_has(disputed,name) { continue }
     inspect.push(name)
     images.push(dir+"/"+view.get_str("file").unwrap_or(""))
     registered.push(view)
+    if view.get_bool("optional").unwrap_or(false) { has_optional = true }
   }
   let visual = if inspect.length() == 0 { qa::skipped_review() } else {
     codec::write_png_fast(world, images[0], split_matte(orig.crop(x0, y0, x1, y1)))?
     let registration = "Reference rectangle [left,top,right,bottom] " +
     json::stringify(nb3_json_box([x0, y0, x1, y1])).unwrap_or("") +
     ". Each box is in native pixels, canvas is its full layer extent in reference coordinates: " +
-    json::stringify(json::Json::arr(registered)).unwrap_or("")
+    json::stringify(json::Json::arr(registered)).unwrap_or("") + if has_optional {
+      " A blank optional part (optional:true) is valid when the reference lacks that separate feature (for example, no open coat, jacket, cardigan, or cloak for outerwear, or no visible ears); reject a blank optional part only if the reference clearly shows it."
+    } else { "" }
     let guides = if split_has(names,"closed_eyes_guide") || split_has(names,"open_mouth_guide") {
       " Expression guides are full reference edits. Check the edited feature and its registration."
     } else { "" }
@@ -776,7 +782,9 @@ fn instance_job(
     let stop = text.index_of(")")
     if stop > 0 { constraint = constraint+" "+text.slice(0,stop+1) }
   }
-  let instruction_text = if guide_only { base.prompt+"\nKeep the full reference crop. "+reason } else {
+  let cropped_guide = guide_only && nb3_parse_crop_box(task.get("crop")).is_some()
+  let instruction_text = if cropped_guide { base.prompt+"\nKeep the full reference crop. "+reason }
+  else if guide_only { base.prompt+"\n"+constraint+" "+reason } else {
     "Return exactly ONE registered transparent RGBA image for "+part+". "+description+
     "\nMatch Image 1 pose, canvas, colors and visible coordinates. "+constraint+" "+reason
   }

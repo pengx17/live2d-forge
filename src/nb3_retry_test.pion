@@ -1098,3 +1098,83 @@ test "paid candidates require unchanged inspected bytes and new parents and stil
   debug_assert(!run(),"changed parent accepted")
   let _ = host::remove_tree(world,root)
 }
+
+test "split contract registers optional blanks without changing mandatory views" (world : World) {
+  let root = host::new_temp_dir(world,"review_").unwrap_or("")
+  debug_assert(root != "","temp dir")
+  let _ = fs_mkdir_p(world,root+"/split_layers")
+  let im = codec::Image::new(32,32)
+  let blank = retry_png(im)
+  for y in 4..28 { for x in 4..28 { im.set_rgba(x,y,160,120,80,255) } }
+  for optional in [false,true] {
+    let specs = [("face_skin_complete",true)]
+    if optional { specs.push(("ears",true)) }
+    let task = json::Json::obj([("id",json::Json::str("head_base")),("layer_specs",nb3_json_specs(specs)),
+      ("optional",nb3_indices(if optional { [1] } else { [] }))])
+    let _ = fs_write_bytes(world,split_source(root,task,0),retry_png(im))
+    if optional { let _ = fs_write_bytes(world,split_source(root,task,1),blank) }
+    let judge = fn(_w : World, names : Array[String], _imgs : Array[String], text : String, _p : String, _e : String) -> Result[json::Json,String] {
+      debug_assert(names.length() == specs.length(),"missing view")
+      debug_assert(text.contains("valid when the reference lacks") == optional &&
+        text.contains("reject a blank optional part only if the reference clearly shows it") == optional,"optional review policy")
+      Ok(json::Json::obj([("text",json::Json::str(text))]))
+    }
+    let report = match split_review_with(world,root,"",[task],im,root,"off","medium",Map::new(),Map::new(),judge) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    let views = report.get_array("views").unwrap_or([])
+    debug_assert(views[0].get("optional").is_none(),"required view changed")
+    if optional { debug_assert(views[1].get_bool("optional") == Some(true),"optional marker lost") }
+  }
+  let _ = host::remove_tree(world,root)
+}
+
+test "split contract chooses guide retry instructions by crop geometry" (world : World) {
+  let root = host::new_temp_dir(world,"guides_").unwrap_or("")
+  debug_assert(root != "","temp dir")
+  for sample in [("closed_eyes_guide",true),("open_mouth_guide",true),("topwear_peel_base",false),("detail",true),("detail",false)] {
+    let (part,cropped) = sample
+    let task = json::Json::obj([("id",json::Json::str("guide")),("layer_specs",nb3_json_specs([(part,true)])),
+      ("guide_only",json::Json::bool(true)),("crop",if cropped { nb3_json_box([0,0,32,32]) } else { json::Json::null() })])
+    let scene = split_scene([task],json::Json::null()).unwrap_or(json::Json::null())
+    let report = json::Json::obj([("scene",scene),("vlm_skipped",json::Json::bool(true))])
+    let base = Nb3ApiJob::{tag:"guide",out_dir:root,img_paths:[],prompt:"Original instruction",image_size:"2K",thinking:"medium",single_output:true}
+    let prompt = match instance_job(world,root,"",task,0,part,"repair edge",base,root,report) {
+      Ok(job) => job.prompt
+      Err(e) => panic(e)
+    }
+    debug_assert(prompt.starts_with(base.prompt) && prompt.contains("repair edge"),"lost retry context")
+    debug_assert(prompt.contains("Keep the full reference crop.") == cropped && prompt.contains("short seam allowance") != cropped,"wrong guide instruction for "+part)
+  }
+  let _ = host::remove_tree(world,root)
+}
+
+test "split contract strips skin and accessories from the first garment hop" (world : World) {
+  let root = host::new_temp_dir(world,"peel_").unwrap_or("")
+  debug_assert(root != "","temp dir")
+  let stage = root+"/stage0"
+  let _ = fs_mkdir_p(world,stage)
+  let seg = codec::Image::new(48,48)
+  let depth = seg.clone()
+  for c in nb3_palette() {
+    for y in 0..48 {
+      let front = y >= 20 && y < 36
+      let role = if y < 8 { "face" } else if front { "arms_hands" } else { "topwear" }
+      if c.name != role { continue }
+      let d = if front { 192 } else { 96 }
+      for x in 0..48 { seg.set_rgba(x,y,c.r,c.g,c.b,255); depth.set_rgba(x,y,d,d,d,255) }
+    }
+  }
+  let orig = stage+"/orig_2k.png"
+  for file in [orig,stage+"/part_seg.png"] { let _ = fs_write_bytes(world,file,retry_png(seg)) }
+  let _ = fs_write_bytes(world,stage+"/depth.png",retry_png(depth))
+  let plan = match nb3_build_auto_plan(world,orig,root) { Ok(v) => v; Err(e) => panic(e) }
+  let mut prompt = ""
+  for task in plan.get_array("tasks").unwrap_or([]) {
+    if task.get_str("id") == Some("topwear_peel_base") { prompt = task.get_str("prompt").unwrap_or("") }
+  }
+  let _ = host::remove_tree(world,root)
+  debug_assert(prompt.contains("Peel away ALL foreground occluders"),"missing peel task")
+  debug_assert(prompt.contains("neck/chest skin, accessories"),"incomplete peel list")
+}
