@@ -114,8 +114,24 @@ test "split distinct support and raised lower branches but leave a continuous sk
       if y < 145 || (x < 60 || (x > 110 && y < 218)) { im.set_rgba(x, y, 99, 87, 20, 255) }
     }
   }
-  match split_lower_branches(im) {
-    Some((top, planted, raised)) => {
+  let (top,split) = lower_base(im,[])
+  match split {
+    Some((planted, raised)) => {
+      let layers : Map[String,codec::Image] = Map::new()
+      let groups : Map[String,String] = Map::new()
+      layers.set("leg_far",raised)
+      layers.set("leg_near",planted)
+      layers.set("lower_garment_base",im)
+      for order in [["lower_garment_base","leg_far","leg_near"],["leg_near","leg_far","lower_garment_base"]] {
+        let ix = match index_layers(None,order,groups,180,300) { Ok(v) => v; Err(e) => panic(e) }
+        let (base,extra) = lower_base(im,explicit_legs(ix.roles,layers))
+        debug_assert(extra.is_none(),"duplicated explicit legs")
+        for i in 0..base.data.length() { debug_assert(base.data[i] == top.data[i],"baked leg or missing hem") }
+      }
+      for legs in [[raised],[planted,planted],[raised,im]] {
+        let (base,extra) = lower_base(im,legs)
+        debug_assert(extra.is_none() && base.get_a(42,272) == 255 && base.get_a(131,198) == 255,"ambiguous cloth")
+      }
       debug_assert(planted.get_a(42, 272) == 255 && raised.get_a(42, 272) == 0, "long branch")
       debug_assert(raised.get_a(131, 198) == 255 && top.get_a(131, 198) == 0, "short branch")
       codec::alpha_over_in_place(top, planted)
@@ -125,7 +141,8 @@ test "split distinct support and raised lower branches but leave a continuous sk
     None => panic("distinct legs missing")
   }
   for y in 145..285 { for x in 32..144 { im.set_rgba(x, y, 99, 87, 20, 255) } }
-  match split_lower_branches(im) { Some(_) => panic("split continuous garment"); None => () }
+  let (_,split_skirt) = lower_base(im,[])
+  debug_assert(split_skirt.is_none(),"split continuous garment")
 }
 
 test "k2d binary container pack and unpack roundtrip" {
@@ -785,6 +802,23 @@ test "prefer the matching assembly sidecar and never fall through stale or malfo
     match read_assembly_ir(world,path) { Err(_) => (); _ => panic("unsafe fallback") }
   }
   let _ = host::remove_tree(world,root)
+}
+
+test "IR leg and crossing roles survive unrelated names and reject unsupported roles" {
+  let row = fn(id : String,role : String) -> json::Json {
+    let r = ir_sample().set_field("id",json::Json::str(id)).unwrap_or(json::Json::null())
+    r.set_field("role",json::Json::str(role)).unwrap_or(json::Json::null())
+  }
+  let doc = ir_doc([row("strand","crossing"),row("limb","legs")])
+  let ix = match index_layers(Some(doc),["strand","limb"],Map::new(),4,4) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ix.roles.get("strand") == Some("crossing") && nb3_category("","crossing") == "crossing","missing crossing")
+  let images : Map[String,codec::Image] = Map::new()
+  images.set("limb",codec::Image::new(4,4))
+  debug_assert(explicit_legs(ix.roles,images).length() == 1,"missed authored leg")
+  match index_layers(Some(ir_doc([row("crossing","unknown")])),["crossing"],Map::new(),4,4) {
+    Ok(_) => panic("accepted unknown role")
+    Err(_) => ()
+  }
 }
 
 test "IR role overrides legacy labels and preserves material and attachment through packing" (world : World) {

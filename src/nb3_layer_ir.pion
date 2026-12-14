@@ -40,6 +40,7 @@ fn ir_material(domain : String, kind : String) -> json::Json {
 
 fn ir_role(id : String, sem : String) -> String {
   if id.starts_with("contact_forearm_hand_") { "arms_hands" }
+  else if id == "crossing" { "crossing" }
   else if id.starts_with("leg_") { "legs" }
   else if id.starts_with("held_") { "accessories" }
   else if id.starts_with("side_hair_") { "side_hair" }
@@ -71,6 +72,12 @@ fn ir_unit(hint : json::Json, key : String, prior : Double) -> Double {
   if n >= 0.0 && n <= 1.0 { n } else { prior }
 }
 
+fn ir_leg_side(id : String) -> Option[Bool] {
+  if id == "leg_l" || id.ends_with("_left") { Some(true) }
+  else if id == "leg_r" || id.ends_with("_right") { Some(false) }
+  else { None }
+}
+
 // Frames use viewer sides. Anchors are normalized canvas positions, not crop UVs.
 fn ir_layer(
   id : String, path : String, role : String, bounds : (Int,Int,Int,Int),
@@ -92,7 +99,7 @@ fn ir_layer(
     if v < 0.0 || v > 1.0 { valid = false }
   }
   let rigid = domain == "eye" || domain == "metal" || domain == "dielectric"
-  let left = id.ends_with("_left") || (!id.ends_with("_right") && x < 0.5)
+  let left = ir_leg_side(id).unwrap_or(x < 0.5)
   let frame = if id.starts_with("held_") { "prop" }
   else if role == "arms_hands" || role == "sleeves_outer" { if left { "arm_l" } else { "arm_r" } }
   else if role == "legs" { if left { "leg_l" } else { "leg_r" } }
@@ -279,6 +286,51 @@ fn ir_prompt(task : json::Json, seed : json::Json) -> json::Json {
   let prompt = task.get_str("prompt").unwrap_or("") + "\nIndependent moving surfaces, in the same output order: " +
   notes.join(", ") + ". Complete hidden edges under neighboring parts. Keep their colors and shadows separate. Preserve the reference material."
   task.set_field("prompt",json::Json::str(prompt)).unwrap_or(task)
+}
+
+// Feet can cross and both hips can lie on the same side of the canvas.
+fn ir_hip_x(img : codec::Image) -> Double {
+  let (l,t,r,b) = img.bbox_alpha(8).unwrap_or((0,0,0,0))
+  let mut sum = 0.0
+  let mut weight = 0.0
+  for y in t..(t+((b-t)/10).max(1)).min(b) {
+    for x in l..r {
+      let a = img.get_a(x,y).to_double()
+      sum = sum + a * x.to_double()
+      weight = weight + a
+    }
+  }
+  if weight > 0.0 { sum/weight } else { (l+r).to_double()/2.0 }
+}
+
+fn ir_bind_leg_pair(layers : Array[json::Json], items : Map[String,Nb3LayerItem]) -> Unit {
+  let legs : Array[Int] = []
+  for i in 0..layers.length() {
+    if layers[i].get_str("role") == Some("legs") && layers[i].get_str("id") != Some("source_underlay") {
+      legs.push(i)
+    }
+  }
+  if legs.length() != 2 { return }
+  let a = layers[legs[0]].get_str("id").unwrap_or("")
+  let b = layers[legs[1]].get_str("id").unwrap_or("")
+  let first_left = match (ir_leg_side(a),ir_leg_side(b)) {
+    (Some(_),Some(_)) => return
+    (Some(left),None) => left
+    (None,Some(left)) => !left
+    (None,None) => {
+      let ax = match items.get(a) { Some(v) => ir_hip_x(v.img); None => return }
+      let bx = match items.get(b) { Some(v) => ir_hip_x(v.img); None => return }
+      ax < bx || (ax == bx && a < b)
+    }
+  }
+  for j in 0..2 {
+    let i = legs[j]
+    let layer = layers[i]
+    let attach = layer.get("attach").unwrap_or(json::Json::null())
+    let frame = if first_left == (j == 0) { "leg_l" } else { "leg_r" }
+    let next = attach.set_field("frame",json::Json::str(frame)).unwrap_or(attach)
+    layers[i] = layer.set_field("attach",next).unwrap_or(layer)
+  }
 }
 
 fn ir_final_layer(seed : json::Json, item : Nb3LayerItem, title : String, sem : String, ids : Array[String], arms : Map[String,String]) -> json::Json {
