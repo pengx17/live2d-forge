@@ -1,0 +1,61 @@
+import "json"
+import "k2d"
+import "host"
+import "codec"
+import "base64"
+
+fn hair_fixture(hair : String, base : String, id : Int) -> TextureBundle {
+  let layers : Array[json::Json] = []
+  let chunks : Array[Bytes] = []
+  let mut off = 0
+  for entry in [("base",base,0),("lock",hair,id),("tail","tail",3)] {
+    let (name,tex,idx) = entry
+    layers.push(json::Json::obj([("name",json::Json::str(name)),("id",json::Json::int(idx.to_int64())),
+      ("len",json::Json::int(tex.length().to_int64())),("off",json::Json::int(off.to_int64()))]))
+    chunks.push(tex.to_bytes())
+    off = off + tex.length()
+  }
+  let model = json::Json::obj([("hairClumps",json::Json::obj([("lock",json::Json::int(id.to_int64()))])),
+    ("layers",json::Json::arr(layers))])
+  match texture_bundle(k2d::build_k2d_bytes(model,chunks).unwrap_or(Bytes::new(0))) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+test "hair refit keeps nonhair texture bytes, rewrites offsets and rejects an incompatible layer" {
+  let original = hair_fixture("a","base",1)
+  let next = hair_fixture("replacement","other",1)
+  let result = match texture_bundle(refit_hair(original,next).unwrap_or(Bytes::new(0))) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(result.chunk(result.layers[0]).to_string() == "base" && result.chunk(result.layers[1]).to_string() == "replacement","texture selection")
+  debug_assert(result.layers[2].get_i64("off") == Some(15L) && result.chunk(result.layers[2]).to_string() == "tail","rebuilt offset")
+  debug_assert(refit_hair(original,hair_fixture("changed","x",2)).is_err(),"layer identity")
+}
+
+test "diff image input expands grayscale to opaque RGBA" {
+  let raw = base64::decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWPQ+M/QwAAABcoBqLsP0s0AAAAASUVORK5CYII=").unwrap_or(Bytes::new(0))
+  let image = match codec::decode_png(raw) { Ok(v) => v; Err(e) => panic(e) }
+  let values = [40,255,128,0]
+  for i in 0..4 {
+    for c in 0..3 { debug_assert(image.data[4*i+c].to_int() == values[i],"gray channels") }
+    debug_assert(image.data[4*i+3].to_int() == 255,"opaque")
+  }
+}
+
+test "hair refit publishes once and preserves an existing output" (world : World) {
+  let dir = match host::new_temp_dir(world,"refit") { Ok(v) => v; Err(e) => panic(e) }
+  let input = dir+"/base.k2d"
+  let output = dir+"/out.k2d"
+  let args = ["forge","refit-hair",input,input,output]
+  debug_assert(fs_write_bytes(world,input,hair_fixture("a","base",1).bytes).is_ok(),"fixture")
+  debug_assert(refit_hair_file(world,args).is_ok(),"first publish")
+  debug_assert(fs_write(world,output,"keep").is_ok(),"sentinel")
+  debug_assert(refit_hair_file(world,args).is_err() && fs_read(world,output).unwrap_or("") == "keep","exclusive output")
+  debug_assert(host::remove_tree(world,dir),"cleanup")
+}
+
+test "rotated rest texture interpolates premultiplied color and layer opacity" {
+  let out = codec::Image::new(4,4)
+  let layer = codec::Image::new(4,4)
+  for y in 0..4 { for x in 0..4 { layer.set_rgba(x,y,x*65,y*62,0,40+20*x+10*y) } }
+  draw_rest_layer(out,layer,0,0,0.75,0.2,1.5,1.5)
+  debug_assert(out.get_r(2,2) == 137 && out.get_g(2,2) == 118 && out.get_a(2,2) == 76,"subpixel rotation")
+  debug_assert(out.get_a(0,0) == 0,"clipped sample")
+}

@@ -1,0 +1,29 @@
+import "codec"
+
+test "local diff tolerates registration and ranks the two new opaque omissions" {
+  let w = 160
+  let orig = codec::Image::new(w,w)
+  let rect = fn(img : codec::Image,x0 : Int,y0 : Int,x1 : Int,y1 : Int,r : Int,g : Int,b : Int) -> Unit {
+    for y in y0..y1 { for x in x0..x1 { img.set_rgba(x,y,r,g,b,255) } }
+  }
+  rect(orig,0,0,w,w,70,118,152)
+  rect(orig,60,40,96,62,198,36,36)
+  rect(orig,20,70,44,96,235,195,175)
+  let before = orig.clone()
+  rect(before,105,95,130,120,145,145,150)
+  let shifted = orig.clone()
+  rect(shifted,60,40,61,62,70,118,152)
+  rect(shifted,96,40,97,62,198,36,36)
+  let clean = match local_diff(before,shifted,Some(orig),3) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(clean.regressions.is_empty() && clean.fidelity.is_empty(),"one pixel registration")
+  let bad = orig.clone()
+  rect(bad,80,40,96,62,70,118,152)
+  rect(bad,24,74,42,92,18,16,20)
+  let report = match local_diff(before,bad,Some(orig),3) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(report.regressions.length() == 2 && report.top_regions.length() == 2,"two regressions")
+  let panel = match report.panel(before,bad,Some(orig)) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(panel.width > 120 && panel.height > 60 && panel.get_r(0,0) == 36 && panel.get_a(0,0) == 255,"panel geometry")
+  let omitted = match local_diff(before,bad,None,0) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(omitted.regressions.length() > 0 && omitted.top_regions.is_empty(),"top zero preserves verdict")
+  debug_assert(local_diff(bad,codec::Image::new(10,10),None,3).is_err(),"canvas mismatch")
+}

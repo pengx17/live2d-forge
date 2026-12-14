@@ -1,0 +1,6 @@
+packages/host/src/unix.pion mkdir_posix mkdir
+packages/host/src/unix.pion rmdir_posix rmdir
+packages/host/src/windows.pion utf16 MultiByteToWideChar
+packages/host/src/windows.pion mkdir_w _wmkdir
+packages/host/src/windows.pion rmdir_w _wrmdir
+src/digest_apple.pion cc_sha256 CC_SHA256

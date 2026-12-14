@@ -17,6 +17,10 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "  live2d-forge run <img> -o <out.k2d> [--backend nb3|seethrough] [--work-dir <dir>] [--vlm auto|off] [--vlm-rig] [--no-hair-finish]")
   io_println(world, "  run --release requires NB3 visual review. Standalone verify/build --release --work-dir <nb3-dir> checks frozen evidence.")
   io_println(world, "  verify --legacy-seethrough includes old checks on NB3. --vlm off is diagnostic only.")
+  io_println(world, "  live2d-forge contact-response <control.json> <repeat.json> <driven.json>")
+  io_println(world, "  live2d-forge mesh-strain <layer.json> <control.json> <repeat.json> <driven.json>")
+  io_println(world, "  live2d-forge diff-panel --before FILE --after FILE [--orig FILE] [--out PNG] [--out-json FILE] [--top N] [--fail-on-regression]")
+  io_println(world, "  live2d-forge refit-hair <current.k2d> <rebuilt.k2d> <result.k2d>")
   io_println(world, "  live2d-forge pack-relight <stage0> <alias>_depth.webp")
   io_println(world, "  live2d-forge probe <png|jpg|webp|psd|k2d>")
   io_println(world, "  build/run --vlm-rig calibrates arms and suggests layer surfaces and rigidity: Astra 6.3 -> Codex default -> OpenAI -> Gemini -> CV (default off).")
@@ -578,6 +582,10 @@ pub fn main(world : World) -> Int {
   }
   if cmd == "run" {
     return cmd_run(world, args)
+  }
+  if cmd == "contact-response" || cmd == "mesh-strain" || cmd == "refit-hair" || cmd == "diff-panel" {
+    let result = if cmd == "refit-hair" { refit_hair_file(world,args) } else if cmd == "diff-panel" { diff_command(world,args) } else { clip_command(world,args) }
+    return match result { Ok(code) => code; Err(e) => { io_eprintln(world,e); 1 } }
   }
   if cmd == "pack-relight" {
     return match pack_relight(world, args) {

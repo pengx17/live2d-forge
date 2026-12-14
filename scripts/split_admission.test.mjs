@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { decodePng, encodePng } from './diff_panel.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -25,7 +24,9 @@ test('offline admission and visual review CLI', async t => {
     });
     assert.equal(result.status, status, result.stderr + result.stdout);
   };
-  const png = encodePng(24, 16, Buffer.alloc(24 * 16 * 4, 255));
+  const images = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures", "split-images.json"), "utf8"));
+  const fixture = name => Buffer.from(images[name], "base64");
+  const png = fixture("opaque");
   const input = 'stage0/orig_2k.png';
   const layer = 'split_layers/head_base_layer_00.png';
   const audit = ['verify', '--split-dir', '.', '--audit-dir', 'views'];
@@ -42,15 +43,15 @@ test('offline admission and visual review CLI', async t => {
     assert.equal(report.vlm_skipped, true);
     assert.equal(report.strict_pass, false);
     assert.equal(report.views[0].instance, 'face_complete');
-    const { w, h } = decodePng(fs.readFileSync(path.join(dir, 'views', report.views[0].file)));
-    assert.deepEqual([w, h], [24, 16]);
+    const view = execFileSync(exe, ['probe', path.join(dir, 'views', report.views[0].file)], { encoding: 'utf8' });
+    assert.match(view, /^IMG 24x16 /);
     run(1, ...audit, '--tasks', 'absent');
   });
 
   await t.test('missing and empty required layers name the instance to resplit', () => {
     fs.unlinkSync(path.join(dir, layer));
     for (const blank of [false, true]) {
-      if (blank) write(layer, encodePng(24, 16, Buffer.alloc(24 * 16 * 4)));
+      if (blank) write(layer, fixture("empty"));
       run(2, ...audit);
       const report = read('views/report.json');
       assert.equal(report.status, 'UNRESOLVED');
@@ -81,7 +82,7 @@ test('offline admission and visual review CLI', async t => {
   });
 
   await t.test('direct assembly cannot bypass a blank face in cache', () => {
-    write(input, encodePng(2048, 2048, Buffer.alloc(2048 * 2048 * 4, 255)));
+    write(input, fixture("opaque-2k"));
     run(1, 'decompose', input, '--backend', 'nb3', '--stage', 'assemble', '--work-dir', '.', '-o', 'result.psd');
     assert.equal(read('audit/split/report.json').status, 'UNRESOLVED');
     assert.equal(fs.existsSync(path.join(dir, 'result.psd')), false);

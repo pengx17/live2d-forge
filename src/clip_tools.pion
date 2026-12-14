@@ -1,0 +1,22 @@
+import "json"
+import "qa"
+
+fn clip_command(world : World, args : Array[String]) -> Result[Int,String] {
+  let contact = args[1] == "contact-response"
+  if contact && args.length() != 5 { return Err("Supply control, repeated control and driven JSON clips") }
+  if !contact && args.length() != 6 { return Err("Supply layer with base64 alpha, control, repeated control and driven JSON") }
+  let docs : Array[json::Json] = []
+  for i in 2..args.length() {
+    let bytes = fs_read_bytes(world,args[i])?
+    match json::parse_bytes(bytes) {
+      Ok(v) => docs.push(v)
+      Err(e) => return Err("Invalid JSON in "+args[i]+": "+e.message)
+    }
+  }
+  let report = if contact { qa::contact_response(docs[0],docs[1],docs[2])? }
+  else { qa::mesh_strain(docs[0],docs[1],docs[2],docs[3])? }
+  let text = match json::stringify_pretty(report,2) { Ok(v) => v; Err(e) => return Err(e.message) }
+  io_println(world,text)
+  let source = report.get_str("source").unwrap_or("")
+  Ok(if source == "cloth" || source == "unresolved" || report.get_i64("flips").unwrap_or(0L) > 0L { 2 } else { 0 })
+}

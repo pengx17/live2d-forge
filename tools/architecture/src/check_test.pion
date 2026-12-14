@@ -1,0 +1,32 @@
+import "host"
+import "fs"
+import "toml"
+
+test "native allowances bind both names and require a call" {
+  let allow = ["example.pion wrap c_wrap"]
+  let decl = "extern \"C\" fn wrap() -> Int = \"c_wrap\""
+  let caller = "\nfn main() -> Int { wrap() }"
+  debug_assert(native_declarations("example.pion",decl+caller,allow,[]).is_ok(),"approved")
+  debug_assert(native_declarations("example.pion",decl,allow,[]).is_err(),"zombie")
+  debug_assert(native_declarations("example.pion",decl.replace("c_wrap","other")+caller,allow,[]).is_err(),"different native symbol")
+  debug_assert(native_declarations("other.pion",decl+caller,allow,[]).is_err(),"different file")
+  debug_assert(native_declarations("other.pion","// "+decl+"\nlet s = \"extern\"",[],[]).is_ok(),"comments and strings")
+}
+
+test "inline stage accounting includes multiple and single-line script bodies" {
+  let html = "<script src='x'></script>\n<SCRIPT type='module'>\r\none\r\ntwo\r\n</SCRIPT>\n<script>three</script>"
+  debug_assert(inline_lines(html).unwrap_or(-1) == 3,"physical JS lines")
+}
+
+test "manifest dependency paths resolve against their declaring package and stay in the checkout" (world : World) {
+  let dir = match host::new_temp_dir(world,"manifest_test") { Ok(v) => v; Err(e) => panic(e) }
+  let root = match fs::canonicalize(world,dir+"/.") { Ok(v) => v.replace("\\","/"); Err(e) => panic(e.to_string()) }
+  let _ = fs_mkdir_p(world,dir+"/a")
+  let _ = fs_mkdir_p(world,dir+"/b")
+  let check = fn(path : String) -> Bool {
+    let doc = match toml::parse("[dependencies.b]\npath = '"+path+"'") { Ok(v) => v; Err(e) => panic(e.message) }
+    manifest_paths(world,root,dir+"/a",doc,[]).is_ok()
+  }
+  debug_assert(check("../b") && !check("../.."),"allow siblings and reject escape")
+  debug_assert(host::remove_tree(world,dir),"cleanup")
+}

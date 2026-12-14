@@ -1,0 +1,87 @@
+import "json"
+import "base64"
+
+fn report_json(s : String) -> json::Json {
+  match json::parse(s) { Ok(v) => v; Err(e) => panic(e.message) }
+}
+
+fn test_model() -> String {
+  let s = StringBuilder::with_capacity(64)
+  for i in 0..64 { s.write_string("a") }
+  s.to_string()
+}
+
+fn contact_clip(hand : String, cloth : String, time : String) -> json::Json {
+  let row = fn(t : String, h : String, c : String) -> String {
+    "{\"time\":"+t+",\"hand\":"+h+",\"cloth\":"+c+"}"
+  }
+  let neutral = "[[0,0],[0,0],[0,0]]"
+  report_json("{\"model\":\""+test_model()+"\",\"coordinateFrame\":\"fixed\",\"frames\":["+
+    row("0",neutral,neutral)+","+row(time,hand,cloth)+"]}")
+}
+
+test "contact uses paired medians at the same instant and requires a deterministic control" {
+  let still = "[[0,0],[0,0],[0,0]]"
+  let moved = "[[3,4],[3,4],[3,4]]"
+  let reverse = "[[0,-2],[0,-2],[0,-2]]"
+  let base = contact_clip(still,still,"1")
+  for pair in [(moved,still,"hand"),(still,moved,"cloth"),(moved,reverse,"both"),(moved,moved,"unresolved"),("[[9,0],[0,0],[0,0]]",still,"unresolved")] {
+    let (hand,cloth,source) = pair
+    let value = match contact_response(base,base,contact_clip(hand,cloth,"1")) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(value.get_str("source") == Some(source),"source")
+    if source == "hand" { debug_assert(value.get_f64("relative") == Some(5.0) && value.get_i64("frame") == Some(1L),"paired peak") }
+    if source == "unresolved" { debug_assert(value.get_i64("frame") == Some(0L),"first tied peak") }
+  }
+  for bad in [contact_clip("[]",still,"1"),contact_clip("[[0,null],[0,0],[0,0]]",still,"1"),contact_clip(still,still,"0"),
+    contact_clip(still,still,"2"),contact_clip(moved,still,"1"),base.set_field("coordinateFrame",json::Json::str("other")).unwrap_or(base),
+    base.set_field("model",json::Json::str("bad")).unwrap_or(base)] {
+    debug_assert(contact_response(base,bad,base).is_err(),"unreliable control")
+  }
+}
+
+fn grid_fixture(mask : Bytes) -> json::Json {
+  json::Json::obj([("name",json::Json::str("panel")),("model",json::Json::str(test_model())),
+    ("x",json::Json::int(20L)),("y",json::Json::int(10L)),("w",json::Json::int(12L)),("h",json::Json::int(12L)),
+    ("cols",json::Json::int(2L)),("n",json::Json::int(4L)),("alpha",json::Json::str(base64::encode(mask)))])
+}
+
+fn grid_clip(layer : json::Json, second : String) -> json::Json {
+  let frames : Array[json::Json] = []
+  for pos in ["[0,0,12,0,0,12,12,12]",second] {
+    let part = layer.set_field("pos",report_json(pos)).unwrap_or(layer)
+    let geometry = json::Json::obj([("parts",json::Json::arr([part]))])
+    frames.push(json::Json::obj([("i",json::Json::int(frames.length().to_int64())),("geometry",geometry)]))
+  }
+  json::Json::obj([("model",json::Json::str(test_model())),("fps",json::Json::int(60L)),("frames",json::Json::arr(frames))])
+}
+
+test "triangle strain distinguishes rest stretch, rigid motion, shear and orientation" {
+  let mask = Bytes::new(144)
+  for i in 0..144 { mask[i] = 255.to_byte() }
+  let layer = grid_fixture(mask)
+  let still = grid_clip(layer,"[0,0,12,0,0,12,12,12]")
+  let idle = grid_clip(layer,"[0,0,18,0,0,12,18,12]")
+  let turned = grid_clip(layer,"[10,10,10,28,-2,10,-2,28]")
+  let result = match mesh_strain(layer,idle,idle,turned) { Ok(v) => v; Err(e) => panic(e) }
+  let peak = fn(doc : json::Json,key : String) -> json::Json { doc.get(key).unwrap_or(doc).get("peak").unwrap_or(doc) }
+  debug_assert(peak(result,"fromRest").get_f64("max") == Some(1.5) && peak(result,"fromControl").get_f64("error") == Some(0.0),"rigid motion")
+  for step in [("[0,0,12,0,0,6,12,6]",0.5),("[0,0,12,0,12,12,24,12]",(5.0.sqrt()-1.0)/2.0)] {
+    let (pos,error) = step
+    let doc = mesh_strain(layer,still,still,grid_clip(layer,pos)).unwrap_or(json::Json::null())
+    debug_assert((peak(doc,"fromControl").get_f64("error").unwrap_or(-1.0)-error).abs()<1.0e-10,"compress or shear")
+  }
+  let flipped = mesh_strain(layer,still,still,grid_clip(layer,"[0,0,12,0,0,-12,12,-12]")).unwrap_or(json::Json::null())
+  debug_assert(flipped.get_i64("flips") == Some(2L) && flipped.get_i64("paintedFlips") == Some(2L),"both reflected")
+  let sparse = Bytes::new(144)
+  sparse[52] = 255.to_byte()
+  let only = mesh_strain(grid_fixture(sparse),still,still,grid_clip(layer,"[0,0,12,0,0,12,0,0]")).unwrap_or(json::Json::null())
+  debug_assert(only.get_i64("painted") == Some(1L) && only.get_i64("flips") == Some(1L) && only.get_i64("paintedFlips") == Some(0L),"transparent padding")
+  for bad in [idle,grid_clip(layer,"[1,null]"),still.set_field("fps",json::Json::int(30L)).unwrap_or(still),
+    still.set_field("model",json::Json::str("bad")).unwrap_or(still),still.set_field("frames",json::Json::arr([])).unwrap_or(still),
+    grid_clip(layer.set_field("cols",json::Json::int(3L)).unwrap_or(layer),"[]")] {
+    debug_assert(mesh_strain(layer,still,bad,still).is_err(),"reject incompatible samples")
+  }
+  let flat = grid_clip(layer,"[1,1,1,1,1,1,1,1]")
+  debug_assert(mesh_strain(layer,flat,flat,still).is_err(),"degenerate control")
+  debug_assert(mesh_strain(grid_fixture(Bytes::new(144)),still,still,still).is_err(),"no painted samples")
+}

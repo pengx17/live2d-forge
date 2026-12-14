@@ -29,6 +29,8 @@ jobs:
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-node@v4
         with:
@@ -177,6 +179,8 @@ jobs:
             pionc build --release -o live2d-forge.exe
             ./live2d-forge.exe --help
           fi
+          BASE=$(git rev-parse HEAD^1)
+          pionc run --locked -p forge_architecture -- "$BASE"
           node --test scripts/*.test.mjs
           OUT="$(pionc test --json)"
           printf '%s\n' "$OUT"

@@ -1,0 +1,8 @@
+[package]
+name = "forge_architecture"
+version = "0.1.0"
+
+[dependencies]
+fs = { workspace = true }
+host = { path = "../../packages/host" }
+toml = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/toml" }
