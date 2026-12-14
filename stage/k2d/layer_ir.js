@@ -10,6 +10,8 @@ const edge = e => e && typeof e.neighbor === 'string' && e.neighbor && ['sliding
 export function validIR(ir) {
   const a = ir?.attach;
   return !!a && frames.has(a.frame) && domains.includes(ir.domain) && vector(ir.mat, 4)
+    && (ir.amodal === undefined || ['seam', 'continue', 'absent'].includes(ir.amodal))
+    && (a.mode === undefined || ['rigid', 'hinged', 'fitted', 'free'].includes(a.mode))
     && unit(ir.rigidity) && unit(ir.weight) && Number.isInteger(ir.seamGroup) && ir.seamGroup >= 0 && ir.seamGroup <= 255
     && typeof ir.occluder === 'boolean' && (a.anchor === undefined || vector(a.anchor, 2))
     && (a.occluded === undefined || typeof a.occluded === 'boolean')
@@ -49,7 +51,7 @@ export function runtimeIR(layer, height) {
   const attach = ir?.attach ?? { frame: domain === 'hair' ? 'head' : 'body' };
   const root = attach.anchor && Number.isFinite(layer.y + layer.h + height) ? Math.max(0, Math.min(1, (attach.anchor[1]*height - layer.y)/Math.max(1,layer.h))) : 0;
   return {
-    authored, domain, mat, attach, root, finish,
+    authored, domain, mat, attach, root, finish, amodal: ir?.amodal ?? null,
     overrideMaterial: authored || silk || finish === 'matte',
     fixedGroup: ir?.seamGroup && attach.edges?.some(e => e.kind === 'fixed') ? ir.seamGroup : 0,
     seamGroup: ir?.seamGroup ?? 0, occluder: ir?.occluder ?? true,

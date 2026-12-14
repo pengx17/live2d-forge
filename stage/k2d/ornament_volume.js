@@ -154,6 +154,8 @@ export function flexibleBow(layer) {
     layer.runtime?.domain !== 'metal' && layer.runtime?.rigidity !== 1;
 }
 
+const motionKind = { rigid: 'rigid', fitted: 'fixed', hinged: 'chain', free: 'bow' };
+
 export function bindOrnaments(parts, size, pixels) {
   const visible = parts.filter(p => !p.L.hidden && !p.diff);
   const byName = new Map();
@@ -163,7 +165,9 @@ export function bindOrnaments(parts, size, pixels) {
   const links = new Map();
   for (const p of visible) {
     const { L, ir } = p;
-    if (p.pin) {
+    const attach = ir?.attach;
+    const mode = attach?.mode;
+    if (p.pin && !mode) {
       const parent = find(p.pin.follow);
       const [x, y] = p.pin.anchor;
       if (parent?.mesh.columns && x >= parent.L.x && x < parent.L.x + parent.L.w &&
@@ -172,34 +176,46 @@ export function bindOrnaments(parts, size, pixels) {
       }
       continue;
     }
-    const neck = p.owner === 'neck';
-    const bow = flexibleBow(L) || (p.trimSupport && /(?:^|_)(?:bow|ribbon|tassel)(?:_|$)/i.test(L.name));
-    const panel = L.bustTarget && L.name === 'topwear_front_detail';
-    const hard = ir?.domain === 'metal' || ir?.rigidity === 1 || L.rigidity === 'rigid';
-    const brooch = /brooch|胸針|button/i.test(L.name);
-    if (!neck && !bow && !panel && !brooch && !p.trimSupport) continue;
-    const attach = ir.attach;
-    if (attach.frame?.startsWith('arm_') && !p.trimSupport) continue;
-    if (attach.frame === 'head' && !attach.parent) continue;
-    const owner = attach.parent === 'neck_chest_skin' ? '首' : attach.parent;
+    if (!attach) continue;
+    const neck = ir.authored || mode ? attach.frame === 'neck' : p.owner === 'neck';
+    let kind = motionKind[mode];
+    let bow = kind === 'bow';
+    if (mode) {
+      // Hair, skin and eyes already have dedicated deformation paths.
+      if (ir.domain === 'hair' || ir.domain === 'skin' || ir.domain === 'eye') continue;
+      if (!attach.parent && !neck && attach.frame !== 'body' && !p.trimSupport) continue;
+    } else {
+      bow = flexibleBow(L) || (p.trimSupport && /(?:^|_)(?:bow|ribbon|tassel)(?:_|$)/i.test(L.name));
+      const panel = L.bustTarget && L.name === 'topwear_front_detail';
+      const hard = ir.domain === 'metal' || ir.rigidity === 1 || L.rigidity === 'rigid';
+      const brooch = /brooch|胸針|button/i.test(L.name);
+      if (!neck && !bow && !panel && !brooch && !p.trimSupport) continue;
+      if (attach.frame?.startsWith('arm_') && !p.trimSupport) continue;
+      if (attach.frame === 'head' && !attach.parent) continue;
+      if (brooch || (hard && (neck || p.trimSupport))) kind = 'rigid';
+      else if (neck) kind = 'chain';
+      else kind = bow && !hard ? 'bow' : 'fixed';
+    }
+    const owner = attach.parent === 'neck_chest_skin' ? '首'
+      : attach.parent === 'face_complete' ? '輪郭ベース' : attach.parent;
     const parent = p.trimSupport || (owner ? find(owner) : neck ? find('首') : cloth);
     if (!parent || parent === p || !parent.mesh.columns) continue;
+    if ((neck || mode) && pixels) {
+      const copy = visible.find(q => q !== p && q.L.bustTarget && duplicate(L, q.L, pixels));
+      if (copy) { links.set(p, { parent: copy, kind: 'duplicate' }); continue; }
+    }
     let root = [L.x + .5*L.w, L.y + (bow ? .16 : .5)*L.h];
     if (attach.anchor) {
       const [u,v] = attach.anchor.map((a,i) => a * size[i]);
       // Generated IR may put the anchor on the crop's empty top edge.
       if (u >= L.x && u < L.x+L.w && v >= L.y && v < L.y+L.h &&
-          pixels(L)[4*(Math.floor(v-L.y)*L.w + Math.floor(u-L.x))+3] >= 128) root = [u,v];
+          (!pixels || pixels(L)[4*(Math.floor(v-L.y)*L.w + Math.floor(u-L.x))+3] >= 128)) root = [u,v];
     }
-    let kind = 'fixed';
-    if (neck) {
-      const copy = visible.find(q => q !== p && q.L.bustTarget && duplicate(L, q.L, pixels));
-      if (copy) { links.set(p, { parent: copy, kind: 'duplicate' }); continue; }
+    if (!mode && kind === 'chain') {
       const pivot = pendant(L);
-      if (pivot && !hard && !brooch) { root = pivot; kind = 'chain'; }
-      else if (hard || brooch) kind = 'rigid';
-    } else if (brooch || (hard && p.trimSupport)) kind = 'rigid';
-    else if (bow && !hard) kind = 'bow';
+      if (pivot) root = pivot;
+      else kind = 'fixed';
+    }
     if (p.trimSupport && kind === 'fixed') continue;
     const base = parent.L;
     if (root[0] < base.x || root[0] >= base.x+base.w || root[1] < base.y || root[1] >= base.y+base.h) continue;

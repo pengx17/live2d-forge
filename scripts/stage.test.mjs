@@ -11,6 +11,7 @@ import { clothRole, garmentMotion } from '../stage/k2d/cloth.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { bindOrnaments, ornamentVolume } from '../stage/k2d/ornament_volume.js';
+import { runtimeIR, validIR } from '../stage/k2d/layer_ir.js';
 import { resolveMedium } from '../stage/k2d/webgpu_renderer.js';
 import { BLOOM_WGSL as bloom } from '../stage/k2d/wgsl_bloom.js';
 import { GBUF_WGSL as gbuf } from '../stage/k2d/wgsl_gbuffer.js';
@@ -485,7 +486,86 @@ test('hair strata sandwich the face and long bangs stop at the jaw limit', () =>
   assert.deepEqual(reasons([{ ...front, h: 79 }]), ['front_hair_below_chin_missing_mid_stratum']);
 });
 
-test('collar jewelry follows the neck only inside the chest region', () => {
+const ornamentIR = {
+  domain: 'dielectric', mat: [.2, 0, .15, .65], rigidity: .2, weight: .4,
+  seamGroup: 1, occluder: true, attach: { frame: 'body', parent: 'topwear_base' },
+};
+
+test('layer IR validates optional coverage and motion independently', () => {
+  const read = ir => runtimeIR({ name: 'detail', ir }, 100);
+  const old = read(ornamentIR);
+  assert.ok(old.authored);
+  assert.equal(old.amodal, null);
+  assert.equal(old.attach.mode, undefined);
+  for (const amodal of ['seam', 'continue', 'absent']) {
+    assert.equal(read({ ...ornamentIR, amodal }).amodal, amodal);
+  }
+  for (const value of ['unknown', '', null, 0, [], false]) {
+    assert.equal(validIR({ ...ornamentIR, amodal: value }), false);
+    assert.equal(validIR({ ...ornamentIR, attach: { ...ornamentIR.attach, mode: value } }), false);
+  }
+});
+
+test('authored collar ownership ignores names, paths and crop bounds', () => {
+  const layer = { name: 'necklace', path: '上半身', x: 75, y: 95, w: 10, h: 15 };
+  for (const frame of ['body', 'head', 'arm_l', 'arm_r', 'neck']) {
+    const attach = { ...ornamentIR.attach, frame };
+    const runtime = runtimeIR({ ...layer, ir: { ...ornamentIR, attach } }, 200);
+    assert.equal(isCollarAccessory({ ...layer, runtime }, 80, 40, 100, 100), frame === 'neck');
+    assert.equal(isCollarAccessory({ runtime, get path() { assert.fail('read legacy path'); } }), frame === 'neck');
+  }
+});
+
+test('explicit supports distinguish rigid, fitted, single hinge and elastic motion', () => {
+  const run = (mode, frame, parent, name) => {
+    const support = supportGrid(name);
+    const attach = { frame, parent, mode, anchor: [.5,.16] };
+    const ir = runtimeIR({ name: 'detail', ir: { ...ornamentIR, attach } }, 100);
+    assert.equal(ir.attach.mode, mode);
+    const p = accessory('detail', [50,16, 25,95, 75,95], ir);
+    p.L.path = '上半身';
+    const ink = new Uint8Array(40000).fill(255);
+    assert.equal(bindOrnaments([p, support], [100,100], () => ink)[0], support);
+    p.constraint(1/60, 1, [0,0]);
+    support.mesh.pos[6] += 10;
+    for (let i = 0; i < 24; i++) p.constraint(1/60, 1, [2,1]);
+    return p.mesh.pos;
+  };
+  const rigid = run('rigid', 'head', 'face_complete', '輪郭ベース');
+  assert.deepEqual([...rigid], [50,16, 25,95, 75,95]);
+  const fitted = run('fitted', 'body', 'topwear_base', 'topwear_base');
+  assert.deepEqual([...fitted], [50,16, 27,95, 82,95]);
+  const hinge = run('hinged', 'neck', 'neck_chest_skin', '首');
+  assert.ok(Math.abs(hinge[2]-25) > .1);
+  assert.ok(Math.abs(Math.hypot(hinge[4]-hinge[2], hinge[5]-hinge[3])-50) < .001);
+  const free = run('free', 'arm_l', 'sleeve', 'sleeve');
+  assert.ok(Math.abs(free[2]-27) > .1 && Math.abs(free[4]-82) > .1);
+  assert.ok(Math.abs(Math.hypot(free[4]-free[2], free[5]-free[3])-50) > 1);
+});
+
+test('attachment metadata leaves hair, skin and eye deformation intact', () => {
+  const face = supportGrid('輪郭ベース');
+  for (const domain of ['hair', 'skin', 'eye']) {
+    const attach = { frame: 'head', parent: 'face_complete', mode: 'fitted' };
+    const p = accessory('detail', [50,16], { domain, attach });
+    bindOrnaments([p, face], [100,100]);
+    assert.equal(p.constraint, undefined);
+  }
+});
+
+test('matching panel ink locks even an explicitly free ornament', () => {
+  const panel = supportGrid('inlay'), neck = supportGrid('首');
+  panel.L.bustTarget = true;
+  const p = accessory('detail', [50,16, 25,95], { attach: { frame: 'neck', mode: 'free' } });
+  p.owner = 'neck';
+  const ink = new Uint8Array(40000).fill(255);
+  assert.equal(bindOrnaments([p, neck, panel], [100,100], () => ink)[0], panel);
+  panel.mesh.pos[6] += 10;
+  for (let i = 0; i < 24; i++) p.constraint(1/60, 1, [2,1]);
+  assert.deepEqual([...p.mesh.pos], [50,16, 27,95]);
+});
+
+test('legacy collar jewelry follows the neck only inside the chest region', () => {
   const follows = (name, x, y) => isCollarAccessory({ name, x, y, w: 10, h: 15, path: '上半身' },
     80, 40, 100, 100, { chestCy: 170 });
   for (const name of ['necklace', 'Choker', '首飾']) {
