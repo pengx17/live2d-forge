@@ -93,7 +93,7 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
       calls.push(job.tag)
       let data = if job.single_output {
         debug_assert(jobs.length() == 1 && job.prompt.contains(target), "retry scope")
-        let category = if mode == "fore" { "missing_backing" }
+        let category = if mode == "fore" || (calls.length() == 4 && (mode == "blank" || mode == "exposed")) { "missing_backing" }
         else if limb && mode != "cloth" { "duplicate_limb" } else { "baked_cross_layer" }
         debug_assert(job.prompt.contains(category), "missing evidence")
         if limb {
@@ -109,7 +109,9 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
             debug_assert(job.prompt.contains(upper_arm_contract()) && job.prompt.contains("shoulder to elbow only") && !job.prompt.contains("wrist"), "proximal extent")
           }
         } else {
-          debug_assert(!job.prompt.contains("isolate this part") && job.prompt.contains("Compare Image 1"), "difference prompt")
+          if category == "baked_cross_layer" {
+            debug_assert(!job.prompt.contains("isolate this part") && job.prompt.contains("Compare Image 1"), "difference prompt")
+          }
           debug_assert(job.img_paths.length() == (if mode == "trim" { 2 } else { 1 }), "exclude rejected overlay")
           let (label, _) = job.img_paths[0]
           debug_assert(label.contains("topwear_base"), "missing backing")
@@ -122,7 +124,7 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
             debug_assert(guide.data[(8*96 + 10)*4].to_int() == 175, "preserve detail, never copy reference")
           }
         }
-        if mode == "bad" { [outputs[index]] }
+        if mode == "bad" || (mode == "second" && calls.length() == 3) { [outputs[index]] }
         else if mode == "multiple" { [fixed, clean] }
         else if mode == "blank" { [retry_png(codec::Image::new(96, 64))] }
         else { [fixed] }
@@ -145,7 +147,7 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
     }
     split_wave(world, root, "", orig, "off", 0, [], tasks, "1", build, submit)
   } else { first }
-  let passes = split_has(["good", "cached", "trim", "same", "fore", "cloth", "covered"], mode)
+  let passes = split_has(["good", "second", "cached", "trim", "same", "fore", "cloth", "covered"], mode)
   match result {
     Ok(_) => debug_assert(passes, "failed retry admitted")
     Err(e) => debug_assert(!passes && e.starts_with("UNRESOLVED"), e)
@@ -167,6 +169,7 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
   }
   debug_assert(calls[0] == id && calls[1] == "head_base", "initial jobs")
   if mode == "override" { debug_assert(calls.length() == 2, "retry cannot replace overrides") }
+  else if split_has(["bad","blank","exposed","second"],mode) { debug_assert(calls.length() == 4,"retry limit") }
   else { debug_assert(calls.length() == 3 && calls[2].contains(id + "_" + nb3_pad2(index)), "only one retry") }
   for i in 0..outputs.length() {
     let expected = if passes && i == index { fixed } else { outputs[i] }
@@ -212,8 +215,9 @@ test "fragmented positive evidence cannot silently discard a separate ornament" 
   debug_assert(split_detail_guide(orig, base, detail).is_none(), "incomplete guide")
 }
 
-test "single instance retries stop after one failed attempt and never accept an empty replacement" (world : World) {
+test "single instance retries stop at the per-slot limit and never accept an empty replacement" (world : World) {
   retry_fixture(world, true, "bad")
+  retry_fixture(world, true, "second")
   retry_fixture(world, false, "blank")
   retry_fixture(world, false, "multiple")
 }
@@ -331,6 +335,9 @@ test "every transparent plan slot has a named instruction and retries without th
         let (label,_) = job.img_paths[j]
         debug_assert(label.starts_with("Separate reference only: ") && !label.ends_with(": "+part),"rejected input "+raw)
       }
+      if raw == "iris_base" {
+        debug_assert(prompt.contains(iris_center_contract()) && job.prompt.contains(iris_center_contract()),"missing pupil ownership")
+      }
       if raw == "neck_chest_skin" {
         debug_assert(job.prompt.contains("A braid is an occluder") && job.prompt.contains("continuous shoulder"),"lost shoulder contract")
         let _ = fs_write_bytes(world,split_source(root,task,i),retry_png(codec::Image::new(13,12)))
@@ -338,5 +345,73 @@ test "every transparent plan slot has a named instruction and retries without th
       }
     }
   }
+  let _ = host::remove_tree(world,root)
+}
+
+test "one verified repair survives a sibling exhausting its independent budget" (world : World) {
+  debug_assert(retry_limit("0") == 0 && retry_limit("1") == 1 && retry_limit("99") == 2,"bounded policy")
+  let root = match host::new_temp_dir(world,"budget_") { Ok(v) => v; Err(e) => panic(e) }
+  let sp = root+"/split_layers"
+  let _ = fs_mkdir_p(world,sp)
+  let orig = codec::Image::new(64,64)
+  let empty = retry_png(orig)
+  for y in 10..50 { for x in 10..50 { orig.set_rgba(x,y,120,80,40,255) } }
+  let clean = retry_png(orig)
+  let tasks : Array[json::Json] = []
+  for item in [("torso_foundation","neck_chest_skin","lower_garment_base"),("head_base","face_skin_complete","ears")] {
+    let (id,part,sibling) = item
+    tasks.push(json::Json::obj([("id",json::Json::str(id)),("layer_specs",nb3_json_specs([(part,true),(sibling,true)]))]))
+    let _ = fs_write_bytes(world,split_slot(root,id,0),empty)
+    let _ = fs_write_bytes(world,split_slot(root,id,1),clean)
+  }
+  let build = fn(t : json::Json) -> Nb3ApiJob {
+    Nb3ApiJob::{ tag: t.get_str("id").unwrap_or(""), out_dir: sp, img_paths: [], prompt: "",
+      image_size: "2K", thinking: "medium", single_output: false }
+  }
+  let calls : Array[String] = []
+  let submit = fn(jobs : Array[Nb3ApiJob]) -> Result[Unit,String] {
+    for job in jobs {
+      let neck = job.tag.starts_with("retry_torso_foundation_00")
+      if !neck && calls.length() == 2 {
+        debug_assert(file_digest(world,split_slot(root,"torso_foundation",0)).as_str() == Some(canvas_digest(clean)),"late publication")
+      }
+      calls.push(job.tag)
+      let _ = fs_write_bytes(world,job.out_dir+"/"+job.tag+".png",if neck { clean } else { empty })
+    }
+    Ok(())
+  }
+  match split_wave(world,root,"",orig,"off",0,[],tasks,"1",build,submit) {
+    Ok(_) => panic("unresolved wave passed")
+    Err(e) => debug_assert(e.starts_with("UNRESOLVED"),e)
+  }
+  debug_assert(calls.length() == 3 && calls[0].contains("torso_foundation_00") &&
+    calls[1].contains("head_base_00") && calls[2].contains("head_base_00"),"repeated a repaired sibling")
+  debug_assert(file_digest(world,split_slot(root,"torso_foundation",0)).as_str() == Some(canvas_digest(clean)),"lost repair")
+  let _ = host::remove_tree(world,root)
+}
+
+test "partial publication requires a bound, inspected candidate and no wave veto" (world : World) {
+  let root = match host::new_temp_dir(world,"hold_") { Ok(v) => v; Err(e) => panic(e) }
+  let _ = fs_mkdir_p(world,root+"/split_layers")
+  let slot = root+"/split_layers/part.png"
+  let candidates : Map[String,String] = Map::new()
+  candidates.set(slot,root+"/candidate")
+  let _ = fs_write(world,slot,"original")
+  let _ = fs_write(world,root+"/candidate","replacement")
+  let issue = split_issue("other","duplicate_limb","elbow","duplicate")
+  let input = json::Json::obj([("instance",json::Json::str("part")),("slot",json::Json::str("part.png")),
+    ("override",json::Json::bool(false)),("sha256",file_digest(world,root+"/candidate"))])
+  let retain = fn(d : json::Json, name : String) -> Bool {
+    let report = json::Json::obj([
+      ("inputs",json::Json::arr([input])),("defects",json::Json::arr([d])),("vlm_skipped",json::Json::bool(false)),
+      ("visual",json::Json::obj([("inspected",json::Json::arr([json::Json::str(name)]))]))])
+    match retain_reviewed(world,root,report,candidates,false) { Ok(v) => v.keys().length() == 0; Err(_) => false }
+  }
+  let veto = issue.set_field("action",json::Json::str("reject_split")).unwrap_or(issue)
+  debug_assert(!retain(veto,"part") && !retain(issue,"other"),"unreviewed or vetoed replacement")
+  let _ = fs_write(world,root+"/candidate","changed")
+  debug_assert(!retain(issue,"part") && fs_read(world,slot).unwrap_or("") == "original","unbound candidate")
+  let _ = fs_write(world,root+"/candidate","replacement")
+  debug_assert(retain(issue,"part") && fs_read(world,slot).unwrap_or("") == "replacement","clean sibling discarded")
   let _ = host::remove_tree(world,root)
 }

@@ -1762,6 +1762,10 @@ fn nb3_merge_waist(masks : Map[String,cv::Mask]) -> Unit {
   masks.set("waist_belt",cv::Mask::new(belt.width,belt.height))
 }
 
+fn iris_center_contract() -> String {
+  "When pupil_ring is separate, continue radial iris brushwork through the center beneath the pupil. No solid dark pupil disc or baked pupil outline."
+}
+
 fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> Result[json::Json, String] {
   let s0 = out_root + "/stage0"
   let seg_raw = match codec::read_image(world, s0 + "/part_seg.png") {
@@ -2046,7 +2050,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       "Extract ONLY eye components on transparent backgrounds (ZERO face skin, eyebrows, or hair bangs!). " +
       "Output 6 separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
       "(1) sclera: exact original eye whites with upper-lid cast shadow matching Image 1's exact half-lidded aperture height;\n" +
-      "(2) iris_base: exact original painterly iris colors, radial brushwork, and subtle shading (complete slightly under the upper lid only where occluded);\n" +
+      "(2) iris_base: exact original painterly iris colors and shading. " + iris_center_contract() + ";\n" +
       "(3) pupil_ring: delicate dark central pupil and limbal contour ONLY (keep translucent so iris brushwork shines through);\n" +
       "(4) eye_highlights: exact original specular catchlight dots and gleams;\n" +
       "(5) lower_eyelashes: exact original fine lower lash line and subtle under-eye lashes;\n" +
