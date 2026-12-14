@@ -151,3 +151,38 @@ test "layer hints bind to known ids and never supply attachment or order" {
   debug_assert(row.get_array("mat").unwrap_or([]).length() == 4 && row.get_f64("weight").unwrap_or(0.0) == 0.2,"retain bounded values")
   debug_assert(row.get("attach").is_none() && row.get("occluder").is_none(),"structural fields are not semantic hints")
 }
+
+test "back hair keeps explicit absence and canonical viewer sides without material fields" {
+  for pair in [("[]","[]"),("[\"left\"]","[\"left\"]"),("[\"right\"]","[\"right\"]"),("[\"right\",\"left\",\"right\"]","[\"left\",\"right\"]")] {
+    let (input,expected) = pair
+    let doc = json::parse("{\"layers\":[{\"id\":\"back_hair\",\"hanging_sides\":" + input +
+      ",\"domain\":\"metal\",\"material\":\"gold\",\"weight\":1},{\"id\":\"back_hair\",\"hanging_sides\":[\"left\"]}]}").unwrap_or(json::Json::null())
+    let rows = layer_advice(doc,["back_hair"])
+    debug_assert(rows.length() == 1,"only the first accepted row")
+    debug_assert(json::stringify(rows[0]).unwrap_or("") == "{\"id\":\"back_hair\",\"hanging_sides\":" + expected + "}","topology only")
+    debug_assert(layer_advice(doc,["topwear"]).length() == 0,"unrequested hair")
+  }
+}
+
+test "invalid back hair sides do not affect material hints" {
+  for field in ["",",\"hanging_sides\":null",",\"hanging_sides\":\"left\"",",\"hanging_sides\":[\"left\",\"center\"]",",\"hanging_sides\":[123,\"right\"]"] {
+    let doc = json::parse("{\"layers\":[{\"id\":\"back_hair\",\"domain\":\"fabric\",\"material\":\"silk\"" + field + "}," +
+      "{\"id\":\"coat\",\"domain\":\"fabric\",\"material\":\"knit\"}," +
+      "{\"id\":\"pin\",\"domain\":\"metal\",\"material\":\"gold\"}," +
+      "{\"id\":\"bead\",\"domain\":\"dielectric\",\"material\":\"pearl\"}]}").unwrap_or(json::Json::null())
+    let rows = layer_advice(doc,["back_hair","coat","pin","bead"])
+    debug_assert(rows.length() == 3,"reject the whole hair row without material fallback")
+    debug_assert(rows[0].get_str("material") == Some("knit") && rows[1].get_str("material") == Some("gold") &&
+      rows[2].get_str("material") == Some("pearl"),"preserve material order and values")
+  }
+}
+
+test "back hair prompt is opt-in and accepts a topology-only reply" {
+  let plain = layer_advice_prompt(["coat","pin"])
+  debug_assert(plain.contains("these IDs: coat, pin. Skip mixed layers, anatomy, hair, eyes and uncertain IDs.") &&
+    !plain.contains("hanging_sides") && plain.ends_with("No tools."),"unchanged material request")
+  let prompt = layer_advice_prompt(["coat","back_hair","pin"])
+  debug_assert(prompt.contains("hanging_sides") && prompt.contains("viewer sides") && prompt.contains("[]"),"viewer-side exception")
+  let doc = json::parse("{\"layers\":[{\"id\":\"back_hair\",\"hanging_sides\":[]}]}").unwrap_or(json::Json::null())
+  debug_assert(layer_advice(doc,["back_hair"]).length() == 1,"no material required")
+}
