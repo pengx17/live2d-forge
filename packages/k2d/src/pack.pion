@@ -222,14 +222,7 @@ fn pack_layers(
     layers_out.push(e3)
     offset = offset + raw.length()
   }
-  let model_out = match model.set_field("layers", json::Json::arr(layers_out)) {
-    Ok(v) => v
-    Err(e) => return Err(e.message)
-  }
-  let payload = match build_k2d_bytes(model_out, chunks) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let payload = bake_chunks(model,layers_out,chunks)?
   let pdir = host::parent(out_path)
   if pdir != "." {
     let _ = fs_mkdir_p(world, pdir)

@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
-import { hairSurface, clothSurface } from '../stage/k2d/hair_surface.js';
 import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
@@ -12,7 +11,7 @@ import { clothRole, garmentMotion } from '../stage/k2d/cloth.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
-import { hasPackedMetal, resolveMedium } from '../stage/k2d/webgpu_renderer.js';
+import { resolveMedium } from '../stage/k2d/webgpu_renderer.js';
 import { GBUF_WGSL as gbuf } from '../stage/k2d/wgsl_gbuffer.js';
 import { RELIGHT_POST_WGSL as relight } from '../stage/k2d/wgsl_relight.js';
 import { resolveHairShader, STYLES, stageLook, resolveStyle, usesWindowLight } from '../stage/modules/relight_studio.js';
@@ -596,17 +595,9 @@ test('switching artwork keeps the clean comparison setting', () => {
   }
 });
 
-test('depth-only exports do not turn light cloth into metal', () => {
-  const depth = new Uint8ClampedArray(256 * 4);
-  for (let i = 0; i < 256; i++) depth.set([i, i, i, 255], 4 * i);
-  assert.equal(hasPackedMetal(depth), false);
-  for (let i = 0; i < 256; i++) depth[4 * i + 1] += i % 9 - 4;
-  depth.set([200, 0, 0, 255], 0);
-  for (let i = 128; i < 256; i++) depth.set([180, 0, 0, 0], 4 * i);
-  assert.equal(hasPackedMetal(depth), false);
-  for (let i = 64; i < 128; i++) depth.set([i, 240, 0, 255], 4 * i);
-  assert.equal(hasPackedMetal(depth), true);
-  assert.equal(hasPackedMetal(new Uint8Array(16)), false);
+test('only the conductor domain can supply metallic response', () => {
+  assert.match(gbuf, /let ms = u\.material\.y \* u\.info\.y;/);
+  assert.doesNotMatch(gbuf, /uMatMap|uDepthMap|rawMetal/);
 });
 
 test('lighting evaluates a single response per material and light', () => {
@@ -615,7 +606,7 @@ test('lighting evaluates a single response per material and light', () => {
   assert.match(relight, /let clothBase = .*1\.0 - accMask/);
   for (const light of ['L_key', 'Ll_save']) {
     assert.ok(relight.includes('paintedJewel(N, V_live, ' + light + ', baseLin'));
-    assert.ok(relight.includes('fabricLight(N_use, ' + light + ', V_base, baseLin'));
+    assert.ok(relight.includes('textileLight(N_use, yarnNormal, ' + light));
     assert.ok(relight.includes('strandLight(T_surf,N_use,V_live,' + light));
     assert.ok(relight.includes('conductorLight(N, V_live, ' + light));
   }
@@ -629,7 +620,7 @@ test('satin loses direction on flat normals while keeping the GGX footprint for 
   for (const light of ['L_key','Ll_save'])
     assert.ok(relight.includes('textileLight(N_use, yarnNormal, '+light));
   assert.ok(relight.includes('satinLobe(n, v, l, axis, 0.15, 0.52)'));
-  assert.ok(relight.includes('satinLobe(N, V, L, T, 0.19, 0.45)'));
+  assert.doesNotMatch(relight, /fn fabricLight/);
 });
 
 test('acrylic strokes bake once per sprite revision and retain the height texture', async t => {
@@ -684,18 +675,18 @@ test('partial hair coverage keeps resolved caster order through the hairline', (
   assert.ok(relight.includes('if (surfaceOrder == 0.0)'));
 });
 
-test('cheek normals return toward the sphere under jewelry occlusion', () => {
-  assert.match(gbuf, /occMask\s*=\s*clamp\(max\(matOcc, nDev\)/);
-  const weights = gbuf.match(/mix\(n, nSphere, mix\(([\d.]+), ([\d.]+), occMask\)\)/);
-  assert.ok(weights && +weights[1] < 0.5 && +weights[2] > 0.9 && +weights[2] <= 1);
-  assert.match(gbuf, /mix\(aoOut, 1\.0, occMask/);
+test('skin, backing fabric and exposed hair all sample the current layer UV', () => {
+  assert.equal(gbuf.match(/textureSampleLevel\(uForm,/g)?.length, 1);
+  assert.match(gbuf, /textureSampleLevel\(uForm, uSampler, in\.uv,/);
+  assert.doesNotMatch(gbuf, /uNormMap|uHairSurface|uClothSurface/);
 });
 
-test('disoccluded hair resets the atlas before computing its own volume', () => {
-  const rear = gbuf.slice(gbuf.indexOf('if (rearLock)'), gbuf.indexOf('} else if (isHairLayer)'));
-  assert.match(rear, /n = vec3f\(0\.0,0\.0,1\.0\)/);
-  assert.match(rear, /ds = 0\.45/);
-  assert.match(gbuf, /if \(lockVolume\)/);
+test('fiber response uses a single lookup and shifts the two lobes independently', () => {
+  assert.equal(gbuf.match(/textureSampleLevel\(uStrand,/g)?.length, 1);
+  assert.match(gbuf, /textureSampleLevel\(uStrand, uSampler, in\.uv,/);
+  assert.doesNotMatch(gbuf, /brushAxis|fiberMean/);
+  assert.equal(relight.match(/normalize\(T \+ N \*/g)?.length, 2);
+  assert.match(relight, /sqrt\(base\)/);
 });
 
 test('only explicit rigidity disables both ribbon sway and the mounted bow spring', () => {
@@ -842,14 +833,13 @@ test('limbs hang with gravity under body roll and engine never references undefi
   assert.doesNotMatch(engSrc, /\bpose\.sinR\b/);
 });
 
-test('externalDirector suppresses duplicate look-away saccades and hair G-buffer guards skin occlusion', () => {
+test('externalDirector suppresses duplicate look-away saccades', () => {
   const act = createActingDirector({ seed: 1337 });
   for (let i = 0; i < 1800; i++) {
     const out = act.step(1 / 60, i * 1000 / 60, { idle: true, pointerActive: false, speaking: false, externalDirector: true });
     assert.notEqual(out.activeBeat, 'glance_return');
     assert.ok(Math.abs(out.gazeY) < 1e-6, `unexpected externalDirector gazeY=${out.gazeY}`);
   }
-  assert.match(gbuf, /let hairOcc = clamp\(max\(smoothstep\(/);
 });
 
 function pinnedRig(query = '', paired = true) {
@@ -921,62 +911,31 @@ test('hair contact interpolates in rest space and leaves free ends alone', () =>
   assert.equal(contactWeight(map, 10, 80), 0);
 });
 
-test('hidden hair inherits adjacent brush relief independently of the occluder', () => {
-  const w = 73, h = 61;
-  function build(material, hidden, exposed) {
-    const n = new Uint8Array(w * h * 4), d = n.slice(), m = n.slice();
-    for (let p = 0; p < w * h; p++) {
-      const hole = Math.abs((p % w) - 36) < 7 && Math.abs(Math.floor(p / w) - 30) < 9;
-      n.set(hole ? [hidden, 50, 40, 255] : [exposed, 128, 240, 255], p * 4);
-      d.set([hole ? hidden : 167, 0, 0, 255], p * 4);
-      m.set(hole ? material : [82, 0, 224, 235], p * 4);
-    }
-    return hairSurface(w, h, n, d, m);
+function surfaceFixture(surface, version = 1, name = '前髪') {
+  const layers = [{ name, off: 0, len: 2, surface }];
+  const meta = Buffer.from(JSON.stringify({ surfaceVersion: version, layers }));
+  const buf = Buffer.concat([Buffer.from('K2D10000'), meta, Buffer.alloc(6)]);
+  buf.writeUInt32LE(meta.length, 4);
+  return buf;
+}
+
+test('surface blocks cannot overlap the drawing or each other', () => {
+  const form = { off: 2, len: 2 }, strand = { off: 4, len: 2 };
+  const b = surfaceFixture({ form, strand });
+  assert.deepEqual(parseK2DBundle(b).model.layers[0].surface, { form, strand });
+  assert.throws(() => parseK2DBundle(b.subarray(0,-1)), /surface range/);
+  for (const off of [0, 1, 3, 4]) {
+    const overlap = surfaceFixture({ form: { ...form, off }, strand });
+    assert.throws(() => parseK2DBundle(overlap), /Overlapping/);
   }
-  const gold = build([40, 202, 221, 150], 250, 165);
-  const skin = build([155, 1, 0, 224], 3, 165);
-  assert.deepEqual(gold, skin);
-  const other = build([155, 1, 0, 224], 3, 103);
-  for (let x = 12; x < w - 12; x++) {
-    const i = 4 * (30 * w + x);
-    assert.equal(gold.surface[i], 165);
-    assert.equal(other.surface[i], 103);
-    assert.deepEqual([...gold.response.slice(i, i + 4)], [167, 82, 224, 235]);
-  }
-  assert.equal(gold.surface[4 * (30 * w + 36) + 3], 255);
-  assert.equal(gold.surface[4 * (30 * w + 12) + 3], 0);
 });
 
-test('insufficient hair evidence preserves the standard renderer fallback', () => {
-  const data = new Uint8Array(20 * 17 * 4);
-  assert.equal(hairSurface(20, 17, data, data, data), null);
-});
-
-test('cloth backing behind moving ornaments inherits only surrounding exposed cloth', () => {
-  const w = 72, h = 64;
-  const n = new Uint8Array(w * h * 4), d = n.slice(), m = n.slice();
-  const occ = new Uint8Array(w * h * 4), cloth = new Uint8Array(w * h * 4);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const p = y * w + x;
-      const inSkin = y < 14;
-      const inBow = x >= 29 && x < 43 && y >= 22 && y < 38;
-      if (!inSkin) cloth.set([255, 255, 255, 255], p * 4);
-      if (inBow) occ.set([255, 255, 255, 255], p * 4);
-      n.set(inSkin ? [20, 20, 240, 255] : inBow ? [245, 30, 60, 255] : [132, 126, 242, 255], p * 4);
-      d.set([inSkin ? 210 : inBow ? 240 : 152, 0, 0, 255], p * 4);
-      m.set(inSkin ? [210, 0, 12, 240] : inBow ? [70, 0, 190, 95] : [148, 0, 118, 224], p * 4);
-    }
-  }
-  const out = clothSurface(w, h, n, d, m, occ, cloth);
-  assert.ok(out);
-  const center = 4 * (30 * w + 36);
-  assert.equal(out.surface[center + 3], 255);
-  assert.equal(out.surface[center], 132);
-  assert.equal(out.surface[center + 1], 126);
-  assert.deepEqual([...out.response.slice(center, center + 4)], [152, 148, 118, 224]);
-  assert.equal(out.surface[4 * (56 * w + 8) + 3], 0);
-  assert.equal(clothSurface(w, h, n, d, m, new Uint8Array(w * h * 4), cloth), null);
+test('surface version and strand presence must match the layer domain', () => {
+  const form = { off: 2, len: 2 }, strand = { off: 4, len: 2 };
+  assert.throws(() => parseK2DBundle(surfaceFixture({ form }, 2)), /version/);
+  for (const [s, name] of [[{ form }, '前髪'], [{ form, strand }, '首'], [{}, '首']])
+    assert.throws(() => parseK2DBundle(surfaceFixture(s, 1, name)), /mismatched/);
+  assert.doesNotThrow(() => parseK2DBundle(surfaceFixture({ form }, 1, '首')));
 });
 
 test('arm trim needs distinct backing even if the duplicate is recompressed',()=>{
@@ -1153,34 +1112,8 @@ test('all five idle expressions reuse the original beat timing and motion', () =
 });
 
 test('dark satin cloth scales specular tint and gain by albedo instead of injecting chrome white', () => {
-  assert.match(relight, /let baseLuma = dot\(base, vec3f\(0\.299, 0\.587, 0\.114\)\);/);
-  assert.ok(relight.includes("let silkTint = mix(base * 1.45 + vec3f(0.032), mix(base, vec3f(1.0), 0.24), brightW)"));
+  assert.ok(relight.includes('let dyed = baseLin / (lum+0.035)'));
+  assert.ok(relight.includes('let fiber = select(dyed, mix(vec3f(1.0),dyed,'));
   assert.ok(relight.includes("reflectance = 0.082 + 0.59*sqrt(lum)"));
   assert.doesNotMatch(relight, /mix\(base, vec3f\(1\.0\), 0\.26\)/);
-});
-
-test('hidden cloth ignores both normal and depth changes even without exposed donors', () => {
-  const w = 48, h = 48;
-  const plane = rgba => {
-    const data = new Uint8ClampedArray(w * h * 4);
-    for (let i = 0; i < data.length; i += 4) data.set(rgba, i);
-    return data;
-  };
-  const cloth = plane([255, 255, 255, 255]);
-  for (const width of [8, w]) {
-    const occ = plane([0, 0, 0, 0]);
-    const n = plane([135, 128, 254, 255]);
-    const d = plane([115, 0, 0, 255]);
-    for (let p = 0; p < w*h; p++) if (p % w < width) occ[p*4+3] = 255;
-    const before = clothSurface(w, h, n, d, null, occ, cloth);
-    for (let p = 0; p < w*h; p++) {
-      if (!occ[p*4+3]) continue;
-      n[p*4] = 0;
-      d[p*4] = 255;
-    }
-    const after = clothSurface(w, h, n, d, null, occ, cloth);
-    assert.equal(after.surface[3], 255);
-    assert.deepEqual(after.surface, before.surface);
-    assert.deepEqual(after.response, before.response);
-  }
 });

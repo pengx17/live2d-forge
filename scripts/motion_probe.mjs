@@ -433,14 +433,14 @@ async function motion() {
       }
       k.setShowHair(true);
     }
-    const maps = await Promise.all(
+    const baked = k.model.surfaceVersion === 1;
+    const maps = baked ? [] : await Promise.all(
       ['normal', 'depth', 'material'].map(async (key) => {
         const res = await fetch('map-' + key);
         return res.status === 204 ? null : createImageBitmap(await res.blob());
       }),
     );
-    if (maps[0] && maps[1]) k.setRelightMaps(...maps);
-    m.lightSource = k.hasRelightMaps() ? 'registered' : 'sprite';
+    m.lightSource = baked ? 'embedded' : 'sprite';
     const y = CHIN_Y + f * 0.14;
     const lamps = [];
     const light = surface(canvas.width, canvas.height);

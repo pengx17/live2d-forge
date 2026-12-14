@@ -1,4 +1,4 @@
-import { createK2DEngine } from './engine.js?v=10.3.15';
+import { createK2DEngine } from './engine.js?v=10.3.16';
 import { clamp } from './head3d_k2d.js?v=10.0.50';
 
 export class K2DStagePlayer {
@@ -149,10 +149,6 @@ export class K2DStagePlayer {
       return Object.assign({ side: a.side }, clampRect(sx, sy, rScr * 1.35, rScr * 1.55));
     });
     return { cssW: this._cssW, cssH: this._cssH, face, eyes, mouth, neckShoulder, wrists };
-  }
-
-  setRelightMaps(normSource, depthSource, matSource = null) {
-    if (!this._disposed && this.k2d.setRelightMaps) this.k2d.setRelightMaps(normSource, depthSource, matSource);
   }
 
   setLayerSolo(group) {

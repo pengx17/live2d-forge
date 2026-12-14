@@ -1,0 +1,7 @@
+import "k2d"
+
+fn bake_surface(world : World, args : Array[String]) -> Result[Unit,String] {
+  if args.length() != 4 { return Err("Usage: live2d-forge bake-surface IN.k2d OUT.k2d") }
+  let baked = k2d::bake_surface(fs_read_bytes(world,args[2])?)?
+  fs_write_bytes(world,args[3],baked)
+}
