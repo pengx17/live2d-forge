@@ -142,11 +142,11 @@ fn split_panel_rules(
   for side in ["left","right"] {
     let sleeve = match layers.get("sleeve_outer_viewer_"+side) { Some(im) => im; None => continue }
     let surface = cv::Mask::from_alpha_gt(sleeve,0)
-    if surface.and_mask(mask).count()*2 <= surface.count() { continue }
-    let n = sleeve_consumed(surface,nb3_copied_fabric(sleeve,panel,mask))
+    let repair = panel_region(nb3_copied_fabric(sleeve,panel,mask)).and_mask(surface)
+    let n = sleeve_consumed(surface,repair)
     if n > 0 {
       issues.push(split_issue(id,"baked_cross_layer",side+" sleeve",
-        n.to_string()+"/"+surface.count().to_string()+" sleeve pixels duplicated in front panel. Isolate only the narrow opening and fasteners."))
+        n.to_string()+"/"+surface.count().to_string()+" sleeve pixels would be repainted under the copied front panel. Isolate only the narrow opening and fasteners."))
     }
   }
   // Ignore antialiasing, segmentation jitter and isolated flecks at the neckline.
@@ -321,11 +321,7 @@ fn split_review(
         return Err("invalid or duplicate instance")
       }
       let slot = split_source(root, t, i)
-      let mut file = slot
-      if id == "closed_eyes" && fs_exists(world,host::parent(root)+"/overrides/closed_eyes.png") {
-        file = host::parent(root)+"/overrides/closed_eyes.png"
-      }
-      file = candidates.get(slot).unwrap_or(split_effective(world,dirs,name,file))
+      let file = candidates.get(slot).unwrap_or(review_source(world,root,dirs,id,name,slot))
       let replaced = file != candidates.get(slot).unwrap_or(slot)
       let admitted = post.get(name).unwrap_or(file)
       let im = match codec::read_image(world, admitted) {
@@ -788,24 +784,114 @@ fn retry_limit(value : String) -> Int {
   value.trim().to_int().unwrap_or(0).max(0).min(2)
 }
 
+fn review_source(world : World, root : String, dirs : Array[String], id : String, name : String, slot : String) -> String {
+  let blink = host::parent(root)+"/overrides/closed_eyes.png"
+  let source = if id == "closed_eyes" && fs_exists(world,blink) { blink } else { slot }
+  split_effective(world,dirs,name,source)
+}
+
+fn retry_dir(dir : String, round : Int) -> String {
+  dir + if round == 0 { "/retry" } else { "/retry_"+nb3_pad2(round+1) }
+}
+
+fn retry_review(dir : String, round : Int) -> String {
+  dir + if round == 0 { "/initial.json" } else { "/review_"+nb3_pad2(round)+".json" }
+}
+
+// Snapshots precede submission. Only replies from earlier, reviewed rounds
+// count here. Files in the interrupted batch still require a joint review.
+fn restore_retries(
+  world : World, root : String, stem : String, dir : String, orig : codec::Image, tasks : Array[json::Json],
+  used : Map[String,Int], candidates : Map[String,String],
+) -> Result[(Int,json::Json),String] {
+  let mut round = 0
+  while fs_exists(world,retry_review(dir,round+1)) { round = round+1 }
+  let report = ir_read(world,retry_review(dir,round))?
+  if report.get_str("status") != Some("UNRESOLVED") { return Err("invalid retry snapshot") }
+  let expected = report.get_array("tasks").unwrap_or([])
+  if report.get_str("plan") != file_digest(world,root+"/plan.json").as_str() ||
+  report.get_str("reference") != Some(canvas_digest(orig.to_bytes())) || expected.length() != tasks.length() {
+    return Err("changed retry plan or reference")
+  }
+  let blocked = retry_reasons(report)?
+  let dirs = split_override_dirs(root,stem)
+  let rows : Map[String,json::Json] = Map::new()
+  for row in report.get_array("inputs").unwrap_or([]) { rows.set(row.get_str("slot").unwrap_or(""),row) }
+  for t in 0..tasks.length() {
+    let task = tasks[t]
+    let id = task.get_str("id").unwrap_or("")
+    if expected[t].as_str() != Some(id) { return Err("changed retry scope") }
+    for i in 0..task.get_array("layer_specs").unwrap_or([]).length() {
+      let slot = split_source(root,task,i)
+      let row = match rows.get(host::stem(slot)+".png") { Some(v) => v; None => return Err("incomplete retry inputs") }
+      let name = row.get_str("instance").unwrap_or("")
+      let file = review_source(world,root,dirs,id,name,slot)
+      let prefix = "retry_"+id+"_"+nb3_pad2(i)+"_"
+      for prior in 0..round {
+        let folder = retry_dir(dir,prior)
+        for entry in fs_list_dir(world,folder) {
+          if !entry.starts_with(prefix) { continue }
+          if entry.ends_with("_meta.json") && !fs_exists(world,folder+"/"+entry.slice(0,entry.length()-10)+".png") {
+            return Err("missing reviewed reply: "+name)
+          }
+          if !entry.ends_with(".png") { continue }
+          used.set(name,used.get(name).unwrap_or(0)+1)
+          if blocked.contains(name) { candidates.set(slot,folder+"/"+entry) }
+        }
+      }
+      let active = candidates.get(slot).unwrap_or(file)
+      if (file != slot) != row.get_bool("override").unwrap_or(false) ||
+      row.get_str("sha256").is_none() || row.get_str("sha256") != file_digest(world,active).as_str() {
+        return Err("changed retry input: "+name)
+      }
+    }
+  }
+  Ok((round,report))
+}
+
+fn retry_ready(world : World, job : Nb3ApiJob, prefix : String) -> Result[Bool,String] {
+  for entry in fs_list_dir(world,job.out_dir) {
+    if entry.starts_with(prefix) && !entry.starts_with(job.tag) { return Err("changed retry recipe for "+prefix) }
+  }
+  let path = job.out_dir+"/"+job.tag
+  if !fs_exists(world,path+"_meta.json") {
+    if fs_exists(world,path+".png") { return Err("incomplete cached reply for "+prefix) }
+    return Ok(false)
+  }
+  let meta = ir_read(world,path+"_meta.json")?
+  let hash = file_digest(world,path+".png").as_str()
+  if meta.get_str("tag") != Some(job.tag) || meta.get_str("status") != Some("completed") ||
+  hash.is_none() || (meta.get_str("sha256").is_some() && meta.get_str("sha256") != hash) {
+    return Err("invalid cached reply for "+prefix)
+  }
+  Ok(true)
+}
+
 fn admit_wave(
   world : World, root : String, stem : String, tasks : Array[json::Json], orig : codec::Image,
   dir : String, provider : String, eligible : Array[json::Json],
   build : (json::Json) -> Nb3ApiJob, submit : (Array[Nb3ApiJob]) -> Result[Unit, String],
 ) -> Result[Unit, String] {
   let mut candidates : Map[String,String] = Map::new()
-  let mut report = match split_report(world, root, stem, tasks, orig, dir, provider, "medium", "", candidates) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
   let stop = "UNRESOLVED: inspect " + dir + "/report.json"
   let limit = retry_limit(env_get(world,"NB3_RETRY_LIMIT").unwrap_or("2"))
   let used : Map[String,Int] = Map::new()
   let mut round = 0
+  let resume = eligible.length() > 0 && limit > 0 && fs_exists(world,retry_review(dir,0)) &&
+  ir_read(world,dir+"/report.json")?.get_str("status") == Some("UNRESOLVED")
+  let mut report = if resume {
+    match restore_retries(world,root,stem,dir,orig,tasks,used,candidates) {
+      Ok((index,v)) => { round = index; v }
+      Err(e) => return Err(stop+": "+e)
+    }
+  } else {
+    split_report(world,root,stem,tasks,orig,dir,provider,"medium","",candidates)?
+  }
   while report.get_str("status") == Some("UNRESOLVED") {
     let reasons = match retry_reasons(report) { Ok(v) => v; Err(_) => return Err(stop) }
     let jobs : Array[Nb3ApiJob] = []
-    let attempt = dir + if round == 0 { "/retry" } else { "/retry_"+nb3_pad2(round+1) }
+    let attempt = retry_dir(dir,round)
+    let scheduled : Array[String] = []
     let mut matched = 0
     for task in eligible {
       let id = task.get_str("id").unwrap_or("")
@@ -824,15 +910,21 @@ fn admit_wave(
           Ok(v) => v
           Err(e) => return Err(stop + ": " + e)
         }
-        used.set(name,count+1)
-        candidates.set(slot, attempt + "/" + job.tag + ".png")
-        jobs.push(job)
+        scheduled.push(name)
+        candidates.set(slot,attempt+"/"+job.tag+".png")
+        match retry_ready(world,job,"retry_"+id+"_"+nb3_pad2(i)+"_") {
+          Ok(true) => ()
+          Ok(false) => jobs.push(job)
+          Err(e) => return Err(stop+": "+e)
+        }
       }
     }
-    if jobs.length() == 0 || matched != reasons.keys().length() { return Err(stop) }
-    let snapshot = if round == 0 { "/initial.json" } else { "/review_"+nb3_pad2(round)+".json" }
-    match ir_save(world,dir+snapshot,report) { Err(e) => return Err(stop+": "+e); Ok(_) => () }
-    match submit(jobs) { Err(e) => return Err(stop + ": " + e); Ok(_) => () }
+    if scheduled.length() == 0 || matched != reasons.keys().length() { return Err(stop) }
+    if round == 0 && !resume { ir_save(world,retry_review(dir,round),report)? }
+    if jobs.length() > 0 {
+      match submit(jobs) { Err(e) => return Err(stop + ": " + e); Ok(_) => () }
+    }
+    for name in scheduled { used.set(name,used.get(name).unwrap_or(0)+1) }
     round = round+1
     report = match wave_review(world,root,stem,tasks,orig,dir,provider,"medium",candidates) {
       Ok(v) => v
@@ -848,6 +940,7 @@ fn admit_wave(
       }
     }
     match ir_save(world,dir+"/report.json",report) { Err(e) => return Err(stop+": "+e); Ok(_) => () }
+    if status == "UNRESOLVED" { ir_save(world,retry_review(dir,round),report)? }
     io_println(world,"[split] after retry round "+round.to_string()+": "+status+" "+dir+"/report.json")
   }
   Ok(())

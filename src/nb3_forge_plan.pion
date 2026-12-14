@@ -583,7 +583,7 @@ fn nb3_save_layers(
     saved.push(lp)
     saved_j.push(json::Json::str(lp))
   }
-  let meta = json::Json::obj([
+  let mut meta = json::Json::obj([
     ("tag", json::Json::str(job.tag)),
     ("image_size", json::Json::str(job.image_size)),
     ("thinking", json::Json::str(job.thinking)),
@@ -591,6 +591,9 @@ fn nb3_save_layers(
     ("status", json::Json::str(status_s)),
     ("layers", json::Json::arr(saved_j)),
   ])
+  if job.tag.starts_with("retry_") {
+    meta = meta.set_field("sha256",json::Json::str(canvas_digest(layers[0]))).unwrap_or(meta)
+  }
   match fs_write(world, job.out_dir + "/" + job.tag + "_meta.json", json::stringify_pretty(meta, 2).unwrap_or("{}") + "\n") {
     Ok(_) => ()
     Err(e) => return Err("write " + job.tag + " metadata: " + e)
@@ -670,7 +673,7 @@ fn nb3_submit_one_job(
             }
           } else if iid.length() > 0 && st != "failed" && st != "cancelled" {
             let _ = fs_remove(world, rp)
-            let _ = fs_write(world, pend_p, iid + "\n")
+            fs_write(world, pend_p, iid + "\n")?
             io_println(world, "[" + j.tag + "] submitted id=" + iid + " (" + st + ")")
             return Ok((false, iid))
           } else {
@@ -729,6 +732,9 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
       let j = jobs[k]
       let pend_p = j.out_dir + "/" + j.tag + "_pending.txt"
       let existing_id = fs_read(world, pend_p).unwrap_or("").trim()
+      if fs_exists(world,pend_p) && existing_id.length() <= 8 {
+        return Err("[" + j.tag + "] invalid pending interaction; refusing resubmission")
+      }
       if existing_id.length() > 8 {
         io_println(world, "[" + j.tag + "] resuming pending id=" + existing_id)
         pending_jobs.push(j)

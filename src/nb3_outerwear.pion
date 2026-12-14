@@ -97,11 +97,16 @@ fn nb3_copied_fabric(cloth : codec::Image, panel : codec::Image, mask : cv::Mask
   copies
 }
 
-// Count only matched panel paint on the sleeve's writable surface. Geometric
-// overlap alone is expected where a sleeve passes behind the opening.
-fn sleeve_consumed(surface : cv::Mask, copies : cv::Mask) -> Int {
-  let n = surface.and_mask(copies).count()
-  if n * 2 > surface.count() { n } else { 0 }
+fn sleeve_consumed(surface : cv::Mask, repair : cv::Mask) -> Int {
+  let area = surface.count()
+  let n = repair.count()
+  if n * 2 > area { return n }
+  if n * 3 > area && cv::largest_component_mask(repair).count() * 3 > area { return n }
+  0
+}
+
+fn panel_region(copies : cv::Mask) -> cv::Mask {
+  cv::dilate_rect(copies,5,5)
 }
 
 fn nb3_panel_underlap(cloth : codec::Image, panel : codec::Image, sleeves : Array[codec::Image]) -> Int {
@@ -114,9 +119,9 @@ fn nb3_panel_underlap(cloth : codec::Image, panel : codec::Image, sleeves : Arra
   }
   if copies.count() == 0 { return 0 }
   let surface = cv::Mask::from_alpha_gt(cloth, 0)
-  if sleeves.length() == 0 && sleeve_consumed(surface,copies) > 0 { return 0 }
-  let region = cv::dilate_rect(copies, 5, 5)
+  let region = panel_region(copies)
   let repair = region.and_mask(surface)
+  if sleeves.length() == 0 && sleeve_consumed(surface,repair) > 0 { return 0 }
   let donors = cv::Mask::from_alpha_gt(cloth, 239).sub_mask(region)
   if donors.count() == 0 { return 0 }
   nb3_extend_fabric(cloth, repair, donors, sleeves.length() == 0)
