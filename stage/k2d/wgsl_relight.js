@@ -23,8 +23,8 @@ struct RelightUniforms {
   styleCfg: vec4f,   // x=medium, y=window light, z=iris depth, w=hair response
   eyeCenters: vec4f, // xy=rightEyeUV, zw=leftEyeUV
   eyeRadii: vec4f,   // xy=rightEyeRadUV, zw=leftEyeRadUV
-  materialCfg: vec4f, // x = authored material map
-  irisLens: vec4f,   // xy = view slope, zw = right and left aperture gates
+  materialCfg: vec4f, // x = authored material map, yz = left slope, w = layered eye bits
+  irisLens: vec4f,   // xy = right slope, zw = right and left aperture gates
   cloth: vec4f,
 };
 
@@ -401,7 +401,9 @@ fn computePost(uv: vec2f) -> PostResult {
     let eyeLayer = clamp(max(maskVal.g, maskVal.b), 0.0, 1.0) * smoothstep(0.35, 0.85, skinLayer);
     let irisMask = clamp(maskVal.a, 0.0, 1.0) * eyeLayer;
 
-    let depthEyes = r.styleCfg.z > 0.5 && mode == OPTICS;
+    let useR = maskVal.g >= maskVal.b;
+    let layered = (u32(r.materialCfg.w) & select(2u, 1u, useR)) != 0u;
+    let depthEyes = layered && r.styleCfg.z > 0.5 && mode == OPTICS;
     var eyeGate = 0.0;
     var eyeLocal = vec2f(0.0);
     var hasEyeDome = false;
@@ -411,7 +413,6 @@ fn computePost(uv: vec2f) -> PostResult {
       let zEye = clamp(zoomScale, 0.65, 3.5);
       let dR = (uv - r.eyeCenters.xy) / max(r.eyeRadii.xy, vec2f(0.002));
       let dL = (uv - r.eyeCenters.zw) / max(r.eyeRadii.zw, vec2f(0.002));
-      let useR = dot(dR, dR) <= dot(dL, dL);
       let eRad = select(r.eyeRadii.zw, r.eyeRadii.xy, useR);
       let pRaw = select(dL, dR, useR);
       if (eRad.x > 0.0035 && length(pRaw) < 2.2) {
@@ -420,7 +421,7 @@ fn computePost(uv: vec2f) -> PostResult {
       }
 
       eyeGate = select(r.irisLens.w, r.irisLens.z, useR);
-      if (!depthEyes && hasEyeDome && irisMask > 0.25) {
+      if (!layered && hasEyeDome && irisMask > 0.25) {
         let r2 = clamp(dot(eyeLocal, eyeLocal), 0.0, 1.0);
         let depthK = (1.0 - r2 * 0.78);
         let refractShift = (vec2f(r.headState.x * 0.16 - r.volCfg.z * 2.8, -r.headState.y * 0.14 + r.volCfg.w * 2.4) - eyeLocal * 0.08) * eRad * depthK;
@@ -459,28 +460,6 @@ fn computePost(uv: vec2f) -> PostResult {
     let adaptWhite = optics;
 
     var N_use = N_sharp;
-    var eyeSocketFlatten = 0.0;
-    if (hasMaps && faceLayer > 0.05 && eyeLayer < 0.95) {
-      let dRo = (uv - r.eyeCenters.xy) / max(r.eyeRadii.xy, vec2f(0.002));
-      let dLo = (uv - r.eyeCenters.zw) / max(r.eyeRadii.zw, vec2f(0.002));
-      let useRo = dot(dRo, dRo) <= dot(dLo, dLo);
-      let pOrb = select(dLo, dRo, useRo);
-      let eRadO = select(r.eyeRadii.zw, r.eyeRadii.xy, useRo);
-      if (eRadO.x > 0.0035) {
-        let sideSign = select(1.0, -1.0, useRo);
-        let xScale = select(1.85, 1.32, pOrb.x * sideSign < 0.0);
-        let yOff = pOrb.y - 0.22;
-        let rOrb = length(vec2f(pOrb.x / xScale, yOff / 1.65));
-        eyeSocketFlatten = (1.0 - smoothstep(0.65, 1.42, rOrb)) * faceLayer * (1.0 - eyeLayer);
-        if (eyeSocketFlatten > 0.005) {
-          let nCheek = normalize(vec3f(N_use.x * 0.52, max(N_use.y, 0.08), max(N_use.z, 0.88)));
-          N_use = normalize(mix(N_use, nCheek, eyeSocketFlatten * 0.92));
-          N_sharp = normalize(mix(N_sharp, nCheek, eyeSocketFlatten * 0.92));
-          bakedAO = mix(bakedAO, 1.0, eyeSocketFlatten * 0.90);
-        }
-      }
-    }
-
     let matteW = smoothstep(0.68, 0.90, roughVal);
     let clothBase = (1.0 - skinMask) * (1.0 - eyeLayer) * (1.0 - hairMask) * (1.0 - accMask) * (1.0 - smoothstep(0.55, 0.82, metalRaw)) * solidAlpha;
     var weave = vec4f(0.0);
@@ -513,7 +492,7 @@ fn computePost(uv: vec2f) -> PostResult {
           aoOcc += smoothstep(0.048, 0.145, dz) * smoothstep(0.30, 0.16, dz);
         }
       }
-      let aoScale = (1.0 - eyeLayer * 0.90) * (1.0 - eyeSocketFlatten * 0.82) * (1.0 - skinMask * 0.28) * solidAlpha;
+      let aoScale = (1.0 - eyeLayer * 0.90) * (1.0 - skinMask * 0.28) * solidAlpha;
       ao = 1.0 - clamp((aoOcc * 0.125) * r.skyAmb.w * aoScale, 0.0, 0.30);
     }
     ao *= mix(1.0, bakedAO, 0.75 * solidAlpha * (1.0 - eyeLayer));
@@ -539,7 +518,7 @@ fn computePost(uv: vec2f) -> PostResult {
     var selfShad = 1.0;
     if (hasMaps && r.keyDir.w > 0.01) {
       let rawShad = marchSelfShadow(uv, D, L_key, aspect);
-      let faceSoftShad = mix(1.0, 0.56, faceLayer) * (1.0 - eyeSocketFlatten * 0.70);
+      let faceSoftShad = mix(1.0, 0.56, faceLayer);
       let shadGain = r.keyDir.w * mix(mix(0.90, 0.74, matteW), 0.62 * faceSoftShad, skinMask) * solidAlpha;
       selfShad = mix(1.0, rawShad, shadGain);
     }
@@ -696,22 +675,23 @@ fn computePost(uv: vec2f) -> PostResult {
       litLin *= mix(vec3f(1.0), lidTint, min(0.84, occlusion));
     }
     if (depthEyes && hasEyeDome && irisMask > 0.02 && eyeGate > 0.0) {
-      let V = normalize(vec3f(r.irisLens.xy * vec2f(1.0, -1.0), 1.0));
+      let slope = select(r.materialCfg.yz, r.irisLens.xy, useR);
+      let V = normalize(vec3f(slope * vec2f(1.0, -1.0), 1.0));
       let p = eyeLocal * vec2f(1.0, -1.0);
       let N = normalize(vec3f(p * vec2f(0.95, 1.16), sqrt(max(0.14, 1.0 - dot(p, p)))));
       let pigment = baseLin / max(0.075, max(baseLin.r, max(baseLin.g, baseLin.b)));
       let coverage = smoothstep(0.12, 0.94, irisMask) * eyeGate * (1.0 - lidOcc) * min(1.0, fxEye);
       let wall = p + V.xy * (0.20 * eyeGate);
-      var shine = crystalEyeLight(wall, N, V, L_key, r.keyCol.rgb, pigment) * keyAtt;
+      var shine = crystalEyeLight(wall, N, L_key, r.keyCol.rgb, pigment) * keyAtt;
       if (lanActive) {
-        shine += crystalEyeLight(wall, N, V, Ll_save, r.lanternCol.rgb, pigment) * lAtt_save;
+        shine += crystalEyeLight(wall, N, Ll_save, r.lanternCol.rgb, pigment) * lAtt_save;
       }
       let env = studioReflection(reflect(-V, N), 0.14, L_key, rimColor);
       let NoV = clamp(dot(N, V), 0.0, 1.0);
       let F = schlickFresnel(vec3f(0.0255), NoV) * smoothstep(0.23, 0.58, NoV) * (1.0 - smoothstep(0.42, 0.64, dot(p, p)));
       litLin += (shine + F * env - 0.12 * litLin) * coverage;
     }
-    if (!depthEyes && fxEye > 0.01 && eyeLayer > 0.05) {
+    if (!layered && fxEye > 0.01 && eyeLayer > 0.05) {
       let pE = select(vec2f(0.0, 0.45), eyeLocal, hasEyeDome);
       let rE = length(pE);
       let outDir = select(vec2f(0.0, 1.0), pE / max(rE, 0.001), rE > 0.05);
@@ -825,15 +805,6 @@ fn computePost(uv: vec2f) -> PostResult {
       starEmit = 5.6 * polish * lineProtect * pin * smoothstep(0.65, 0.96, accMask);
       bloomEmit += vec3f(0.30 * starEmit);
     }
-    if (!depthEyes && fxEye > 0.01 && eyeLayer > 0.05 && hasEyeDome) {
-      let rE2 = min(dot(eyeLocal, eyeLocal), 0.92);
-      let nCorneaIbl = normalize(vec3f(eyeLocal.x * 0.78, -eyeLocal.y * 0.78, sqrt(max(0.28, 1.0 - rE2 * 0.58))));
-      let R_eye = reflect(-V_live, nCorneaIbl);
-      let envEye = sampleEnvIBL(R_eye, 0.04, bgMode, L_key, r.keyCol.rgb, rimColor);
-      let fEye = schlickFresnel(vec3f(0.05), clamp(dot(nCorneaIbl, V_live), 0.05, 1.0));
-      let openGateIbl = smoothstep(0.18, 0.52, r.headState.w) * (1.0 - lidOcc * 0.72);
-      specLin += envEye * fEye * irisMask * openGateIbl * 0.78 * fxEye;
-    }
 
     if (fxHairAniso > 0.01 && hairMask > 0.02) {
       let edgeWeight = mix(0.54, 1.0, smoothstep(0.26, 0.94, hairMask * solidAlpha));
@@ -895,17 +866,6 @@ fn computePost(uv: vec2f) -> PostResult {
         let fold = smoothstep(0.42, 0.90, nh);
         let silkShade = mix(vec3f(0.63, 0.70, 0.92), vec3f(1.04, 0.995, 0.96), fold);
         litLin *= mix(vec3f(1.0), silkShade, silkCloth * mix(0.35, 1.0, darkCloth));
-      }
-      if (!depthEyes && eyeLayer > 0.01 && hasEyeDome) {
-        let reflection = vec2f(halfway.x*0.73 + 0.19, -0.32 - 0.24 * halfway.y);
-        let offset = (eyeLocal-reflection)*vec2f(1.0,1.32);
-        let glint = exp(-dot(offset,offset)*116.0);
-        let pool = exp(-abs(length(eyeLocal)-0.68)*8.0)*smoothstep(0.18,0.60,eyeLocal.y);
-        let visibleEye = irisMask*smoothstep(0.24,0.68,r.headState.w)*(1.0-lidOcc);
-        litLin *= 1.0 - (0.28+0.22*lidOcc)*irisMask;
-        let irisTint = baseRgb / max(0.18, max(baseRgb.r, max(baseRgb.g, baseRgb.b)));
-        let caustic = mix(vec3f(0.10,0.24,0.37), irisTint*irisTint*0.44, 0.72);
-        litLin += (caustic*pool + vec3f(1.56,1.54,1.50)*glint)*visibleEye*fxEye;
       }
     }
 
@@ -969,7 +929,7 @@ fn computePost(uv: vec2f) -> PostResult {
                 - vec3f(0.18, 0.17, 0.124) * cheek - vec3f(0.34, 0.38, 0.38) * occlusion);
       var targetColor = mix(textile, locks, hairMask);
       targetColor = mix(targetColor, skin, skinMask);
-      let protect = max(max(eyeLayer, faceLayer * maskVal.a), max(accMask, eyeSocketFlatten));
+      let protect = max(max(eyeLayer, faceLayer * maskVal.a), accMask);
       let coverage = (1.0 - protect) * solidAlpha * lineProtect * (1.0 - lampMix);
       litLin = mix(lit, targetColor, coverage);
     }

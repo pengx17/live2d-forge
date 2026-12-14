@@ -271,7 +271,7 @@ The stage loads `modules/stage_app.js` from HTML and serves its ES module import
 
 Useful stage URL parameters on `/stage/` include the following.
 
-- `?iris=depth` — opt into experimental per-eye corneal reflections and recessed iris parallax in Clean optics with relighting and separate iris and white layers.
+- `?iris=off` disables eye depth. Each eye with separate sclera and iris layers uses it by default. Existing `?iris=depth` links still work.
 - `?char=<id>` — select character
 - `?fps=60|120|0` — frame rate cap (default `60`; `0` unlocks native display refresh)
 - `?hairFlow=0|1|1.5` — toggle or scale brushstroke hair-flow elasticity
@@ -348,6 +348,8 @@ These projects, papers and creator tutorials informed the compiler and stage.
 | **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (`--backend seethrough`, LayerDiff 3D + pseudo-depth) |
 | **[Live2D multi-key editing](https://docs.live2d.com/en/cubism-editor-manual/multi-key/), [Haru expressions](https://github.com/Live2D/CubismWebSamples/tree/develop/Samples/Resources/Haru/expressions) & [Palkaloid](https://palkaloid.com/431/set-smile-eyes/)** | Animation reference | Combining eye openness with a smiling lash arc and independent mouth shaping in the WebGPU player |
 | **[cillia · Head Angle Example](https://cillia.itch.io/live2d-head-angle-workflow-example)** | Creator reference | Independent eyelid skin and eye-layer hierarchy. Forge also credits cillia’s cloth physics examples for separating clothing and accessory motion. |
+| **[Sreda (@vv_sredu)](https://x.com/vv_sredu)** | Visual reference | Three layers of parallax on a spherical eye. The corneal reflection, iris and pupil move at different depths. 球面嵌套的三层眼球视差参考。 |
+| **[@yurancoco](https://x.com/yurancoco/status/2132141975239610373)** | Visual reference | Eye shape during a head turn and the eyelid arc at full closure. 侧转时的眼形与闭眼时的睑弧参考。 |
 | **[乾物ひもの (@himono_vtuber)](https://www.youtube.com/watch?v=QGvthdaR3aU)** | Creator tutorial | Lash compression during a blink: the lashes shorten and gather as the lid closes. |
 | **[雨瀬おるこ](https://www.youtube.com/watch?v=KyGq43NexxI)** | Creator tutorial | Vowel mouth shapes and jaw movement during mouth opening. |
 | **[PSD2Live](https://github.com/tsunehimatoi/psd2live)** | GPL-3.0, runtime MIT | The early prototype used its rigging and export tools. Its 21-cell mouth grid informed `p2lMouth`. Forge now generates the meshes in Pion without a Java runtime. |
@@ -370,7 +372,7 @@ Live2D Forge is an independent open-source project and is not affiliated with or
 
 Clean (`?style=off`) uses single-pass albedo-preserving optics by default (preserving painted hair, cloth, and glass hues under directional lighting and pointer-following lanterns, and distinguishing grayscale depth maps from packed metal channels). Bundles built with `--vlm-rig` can also tag isolated accessories (`silver`, `wax`, `matte`) and rigid head pins / fitted garment panels (`rigid`). Open `?optics=classic` to compare the previous lighting on the same character. Acrylic (`?style=acrylic`) uses a WebGPU compute pass to cache two scales of flat brush marks and pigment height in sprite space. Holo Foil, Cel, Watercolor, Gold Leaf and Comic use the same layer coordinates for thin-film highlights, ink contours, pigment pooling, leaf patterns and halftones. Select them with `?style=holo`, `?style=cel`, `?style=wash`, `?style=gold` or `?style=comic`. The lantern and camera change the lighting while marks follow each deformed sprite. Retired style links fall back to Clean.
 
-Try the experimental cornea and recessed iris in Clean with `?iris=depth`. Head turns and gaze separate the surface catchlight from the deeper pupil. The lantern moves the reflection and the transmitted arc. This requires both sclera and iris layers for each eye. A painted pupil can move within the iris texture, but highlights baked into the same texture cannot move independently. Omit the parameter to use the default eyes.
+Each eye with separate sclera and iris layers gets depth in the base sprite pass, even with lighting off or a transparent background. A separate catchlight lags the iris during a glance and moves forward relative to the pupil on head turns. A pupil painted into the iris shares its refraction. A highlight painted into the same texture cannot move independently. Clean lighting adds a transmitted arc and lid shadow.
 
 Clean reflects the stage backdrop and moving lights in metal hardware. For an NB3 alias with matching normals and no separate material map, run `./live2d-forge pack-relight <work-dir>/stage0 <alias>_depth.webp` with `cwebp` installed. This optional offline step combines aligned 8-bit `depth.png` and `metalness.png` into a lossless WebP. Put it beside `<alias>_normals.webp` in `stage/relight_maps/`. Red holds depth and green holds the hardware mask. The mask follows connected bevels from bright regions and can miss small or dim details. Without a metalness source, keep the original grayscale depth. An explicit material map takes precedence.
 
