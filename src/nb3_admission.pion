@@ -196,6 +196,11 @@ fn split_panel_rules(
   issues
 }
 
+fn accessory_carrier(name : String) -> Bool {
+  name.starts_with("forearm_hand_viewer_") || name.starts_with("arm_upper_viewer_") ||
+  split_has(["neck_chest_skin","topwear_base","topwear_front_detail"],name)
+}
+
 fn split_rules(
   layers : Map[String, codec::Image], names : Array[String], orig : codec::Image, neck : Option[cv::Mask],
 ) -> Array[json::Json] {
@@ -203,6 +208,28 @@ fn split_rules(
   match (layers.get("headwear_base"),layers.get("headwear_detail_front")) {
     (Some(base),Some(detail)) => match headwear_copy(base,detail) { Some(v) => issues.push(v); None => () }
     _ => ()
+  }
+  match layers.get("accessories_all") {
+    Some(trim) => {
+      let cc = cv::connected_components(cv::Mask::from_alpha_gt(trim,95))
+      for name in names {
+        if !accessory_carrier(name) { continue }
+        let carrier = match layers.get(name) { Some(im) => im; None => continue }
+        if carrier.width != trim.width || carrier.height != trim.height {
+          issues.push(split_issue(name,"other","canvas","unregistered accessory pair"))
+          continue
+        }
+        for c in cc.comps {
+          if k2d::copied_piece(carrier,trim,cc,c,false) {
+            let box = json::stringify(nb3_json_box([c.x0,c.y0,c.x1,c.y1])).unwrap_or("ornament")
+            let d = split_issue(name,"baked_cross_layer",box,c.area.to_string()+" px accessory component repeats accessories_all texture.")
+            issues.push(d.set_field("copied_from",json::Json::str("accessories_all")).unwrap_or(d))
+            break
+          }
+        }
+      }
+    }
+    None => ()
   }
   let limbs = qa::limb_pair_separation(layers, names)
   for entry in [
@@ -316,8 +343,16 @@ fn retry_available(report : json::Json, name : String, count : Int, limit : Int,
   if count >= limit { return false }
   if count == 0 || pending { return true }
   let visual = report.get("visual").unwrap_or(json::Json::null())
-  for pair in report.get_array("panel_conflicts").unwrap_or([]) {
-    if split_has(panel_owners(pair,visual),name) { return true }
+  let defects = report.get_array("defects").unwrap_or([])
+  let rules = report.get_i64("rule_defects").unwrap_or(0L).to_int()
+  for i in 0..defects.length() {
+    let d = defects[i]
+    if d.get_str("instance") != Some(name) || d.get_str("action") != Some("retry_instance") ||
+    d.get_str("stage") != Some("split") || !split_has(["major","blocker"],d.get_str("severity").unwrap_or("")) { continue }
+    if i < rules { return true }
+    if d.get_str("category") == Some("baked_cross_layer") && !visual.get_bool("vlm_skipped").unwrap_or(true) {
+      for seen in visual.get_array("inspected").unwrap_or([]) { if seen.as_str() == Some(name) { return true } }
+    }
   }
   false
 }
@@ -343,6 +378,7 @@ fn split_review_with(
   let dirs = split_override_dirs(root, stem)
   let blank : Array[String] = []
   let occluded : Array[json::Json] = []
+  let mut accessory_hash = ""
   let mut native_detail = false
   let mut topwear : Option[cv::Mask] = None
   let mut neck : Option[cv::Mask] = None
@@ -488,8 +524,26 @@ fn split_review_with(
           Ok(_) => ()
         }
       }
-      if id == "headwear" || (!boxed && (id == "arms_hands" || id == "leg_pair" || name == "outerwear_front_plackets" ||
-        name.starts_with("sleeve_outer_viewer_"))) || name == "topwear_base" || name == "topwear_front_detail" {
+      if name == "accessories_all" {
+        let crop = t.get("crop").unwrap_or(json::Json::null())
+        let registered = if !crop.is_null() && !replaced && !post.contains(name) {
+          let (u,v,r,b) = lower_crop(crop)?
+          if im.width != native || im.height != native || r > orig.width || b > orig.height {
+            issues.push(split_issue(name,"other","canvas","unregistered accessory crop"))
+            continue
+          }
+          let full = codec::Image::new(orig.width,orig.height)
+          full.blit_at(cv::resize_lanczos(im,r-u,b-v),u,v)
+          full
+        } else { im }
+        layers.set(name,registered)
+        let guide = if registered.width > 1024 { cv::resize_lanczos(registered,1024,1024) } else { registered }
+        let data = codec::encode_webp_lossless(guide,false)?
+        accessory_hash = canvas_digest(data)
+        fs_write_bytes(world,dir+"/accessories_"+accessory_hash+".webp",data)?
+      } else if id == "headwear" || name == "topwear_base" || name == "topwear_front_detail" ||
+      (!boxed && (name == "neck_chest_skin" || id == "arms_hands" || id == "leg_pair" ||
+        name == "outerwear_front_plackets" || name.starts_with("sleeve_outer_viewer_"))) {
         layers.set(name, im)
       }
     }
@@ -560,7 +614,13 @@ fn split_review_with(
   let conflicts : Array[json::Json] = []
   let disputed : Array[String] = []
   let vetoes : Array[json::Json] = []
-  for issue in split_rules(layers, names, orig, neck) {
+  let checks = split_rules(layers,names,orig,neck)
+  for issue in checks {
+    if issue.get_str("instance") == Some("topwear_front_detail") && issue.get_str("copied_from") == Some("accessories_all") {
+      native_detail = false
+    }
+  }
+  for issue in checks {
     if issue.get_str("sleeve").is_some() {
       let panel = issue.get_str("instance").unwrap_or("")
       let sleeve = issue.get_str("sleeve").unwrap_or("")
@@ -647,7 +707,7 @@ fn split_review_with(
     ("reference", json::Json::str(canvas_digest(orig.to_bytes()))),
     ("tasks", json::Json::arr(reviewed_tasks)), ("views", json::Json::arr(views)),
     ("occluded_upper_arms", json::Json::arr(occluded)), ("panel_conflicts",json::Json::arr(conflicts)),
-    ("detail_evidence", json::Json::str(guide)),
+    ("detail_evidence", json::Json::str(guide)), ("accessory_reference_sha256",json::Json::str(accessory_hash)),
     ("rule_defects", json::Json::int(rules.to_int64())), ("defects", json::Json::arr(issues)), ("visual", visual),
   ]))
 }
@@ -746,11 +806,14 @@ fn instance_job(
   let upper = base.tag == "arms_hands" && part.starts_with("arm_upper_viewer_")
   let fore = base.tag == "arms_hands" && part.starts_with("forearm_hand_viewer_")
   let guide_only = task.get_bool("guide_only").unwrap_or(false)
+  let sleeve = part.starts_with("sleeve_outer_viewer_")
+  let mut needs_panel = false
   let mut rejected = ""
   let mut description = if conflict || upper || fore { "" } else { part }
   for i in 0..specs.length() {
     let pair = specs[i].as_array().unwrap_or([])
     let raw = pair[0].as_str().unwrap_or("")
+    if sleeve && raw == "outerwear_front_plackets" { needs_panel = true }
     let name = if base.tag == "head_base" && i == 0 { "face_complete" } else { raw }
     if name == "" || name.contains("/") || name.contains("\\") { return Err("invalid reference name") }
     if base.tag == "closed_eyes" && fs_exists(world,host::parent(root)+"/overrides/closed_eyes.png") {
@@ -787,13 +850,26 @@ fn instance_job(
       inputs.push((label + name, ref))
     }
   }
-  if part == "headwear_detail_front" {
+  if part == "headwear_detail_front" || needs_panel {
+    let required = if needs_panel { "outerwear_front_plackets" } else { "headwear_base" }
     let mut attached = false
-    for input in inputs { if input.0 == "Separate reference only: headwear_base" { attached = true } }
-    if !attached { return Err("missing headwear_base reference") }
+    for input in inputs { if input.0 == "Separate reference only: "+required { attached = true } }
+    if !attached { return Err("missing "+required+" reference") }
   }
+  let hash = report.get_str("accessory_reference_sha256").unwrap_or("")
+  let exclusion = if accessory_carrier(part) && hash != "" {
+    let path = host::parent(dir)+"/accessories_"+hash+".webp"
+    if file_digest(world,path).as_str() != Some(hash) { return Err("changed accessories_all reference") }
+    inputs.push(("Separate reference only: accessories_all",path))
+    " Exclude accessories_all. " + if part == "topwear_front_detail" {
+      "Keep only independent trim, never duplicate separate jewelry."
+    } else { "Continue clean skin or fabric underneath the separate jewelry." }
+  } else { "" }
   let constraint = if base.tag == "headwear" {
     headwear_contract()
+  } else if sleeve {
+    let boundary = if description.contains(sleeve_contract()) { "" } else { sleeve_contract()+" " }
+    boundary + "Keep only moving sleeve fabric. Exclude the separate front opening from shoulder to hem."
   } else if conflict {
     "Compare Image 1 with topwear_base. Isolate only independent trim visible in Image 1 and absent from that backing. " +
     "Keep the matching fabric, shading and all other regions transparent. Do not redraw the garment or fill between ornaments."
@@ -818,7 +894,7 @@ fn instance_job(
     base.prompt + "\nKeep the full reference crop. Correct only these observations: " + reason
   } else {
     "Return exactly ONE registered transparent RGBA image for " + part + ". " + description +
-    "\nMatch Image 1 pose, canvas, colors and visible coordinates. " + constraint +
+    "\nMatch Image 1 pose, canvas, colors and visible coordinates. " + constraint + exclusion +
     " Correct the following observations in this layer only:" + reason
   }
   // Pending interaction IDs must never transfer across input pixels or recipes.
@@ -1032,7 +1108,7 @@ fn admit_wave(
         matched = matched+1
         let count = used.get(name).unwrap_or(0)
         let slot = split_source(root,task,i)
-        if !retry_available(report,name,count,limit,candidates.contains(slot)) { continue }
+        if !retry_available(report,name,count,limit,candidates.contains(slot)) { return Err(stop) }
         let fore = name.replace("arm_upper_","forearm_hand_")
         let upper = id == "arms_hands" && name.starts_with("arm_upper_viewer_")
         let deferred = waits_for_forearm(name,reasons)
