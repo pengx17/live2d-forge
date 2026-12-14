@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep } from './head3d_k2d.js?v=10.0.50';
+import { clamp, lerp, sstep } from './head3d_k2d.js?v=10.3.18';
 
 const poses = ['smile', 'curious', 'shy', 'wink', 'sigh'];
 const aliases = new Map(Object.entries({
