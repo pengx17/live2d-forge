@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep } from './head3d_k2d.js?v=10.0.50';
+import { clamp, lerp, sstep } from './head3d_k2d.js?v=10.3.18';
 
 // Fit the cranium above the jaw. The lower face contour narrows towards
 // the chin, which is not the shape of the back of the skull.

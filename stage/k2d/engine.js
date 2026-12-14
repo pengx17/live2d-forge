@@ -1,10 +1,10 @@
 import { runtimeIR } from './layer_ir.js?v=10.3.16';
 import { bindSleeveTrim, garmentMotion, sleeveFreedom } from './cloth.js?v=10.3.16';
-import { ornamentVolume, bindOrnaments } from './ornament_volume.js?v=10.3.17';
+import { ornamentVolume, bindOrnaments } from './ornament_volume.js?v=10.3.18';
 import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.18';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.17';
-import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.16';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.3.18';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.18';
+import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.18';
 import { createActingDirector } from './acting_director.js?v=10.3.3';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js';
 import { setupKeyShapes } from './keyshape_k2d.js';
@@ -268,7 +268,7 @@ export function isFrontDetailLayer(L, hasDedicatedBowLayer) {
     || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
 }
 
-export { flexibleBow } from './ornament_volume.js?v=10.3.17';
+export { flexibleBow } from './ornament_volume.js?v=10.3.18';
 
 function garmentAlpha(layer) {
   const ctx = new OffscreenCanvas(layer.w, layer.h).getContext('2d');
