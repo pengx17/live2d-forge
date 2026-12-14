@@ -153,10 +153,10 @@ fn nb3_parse_semantic_masks(seg : codec::Image) -> Map[String, cv::Mask] {
   let masks : Array[cv::Mask] = []
   let mut k = 0
   while k < n_pal {
-    masks.push(cv::Mask::new(NB3_W, NB3_H))
+    masks.push(cv::Mask::new(seg.width, seg.height))
     k = k + 1
   }
-  let npix = NB3_W * NB3_H
+  let npix = seg.width * seg.height
   for p in 0..npix {
     let sp = p * 4
     let r = seg.data[sp].to_int()

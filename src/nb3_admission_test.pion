@@ -1,4 +1,5 @@
 import "codec"
+import "cv"
 import "json"
 
 test "split matte preserves native pixels on a solid background" {
@@ -25,6 +26,26 @@ test "only a connected overlay over a matching substrate contradicts the referen
   debug_assert(split_overlay_conflict(base, base, detail).is_some(), "opaque replacement")
   debug_assert(split_overlay_conflict(detail, base, detail).is_none(), "actual trim")
   debug_assert(split_overlay_conflict(base, detail, detail).is_none(), "ambiguous ownership")
+}
+
+test "a folded arm, a crossing and a small clothing contact are not copies" {
+  let upper = codec::Image::new(64, 64)
+  let folded = codec::Image::new(64, 64)
+  let crossing = codec::Image::new(64, 64)
+  let cloth = cv::Mask::new(64, 64)
+  for x in 0..64 {
+    for y in 0..64 {
+      if x >= 24 && x < 40 {
+        upper.set_rgba(x, y, 220, 175, 150, 255)
+        folded.set_rgba(x, y, 35, 55, 60, 255)
+      }
+      if y >= 24 && y < 40 { crossing.set_rgba(x, y, 220, 175, 150, 255) }
+      if y < 8 { cloth.set(x, y, true) }
+    }
+  }
+  for lower in [folded, crossing] {
+    debug_assert(split_upper_arm("upper", upper, Some(lower), upper, cloth).is_none(), "overlap without duplication")
+  }
 }
 
 test "plan coverage rejects a missing required group" {
