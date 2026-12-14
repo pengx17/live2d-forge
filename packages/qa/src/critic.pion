@@ -519,13 +519,16 @@ pub fn audit_motion_report(
     let id = "crop_" + i.to_string()
     names.push(id)
     images.push(img)
-    positions.push(id + " frame=" + json::stringify(frame).unwrap_or("") +
+    let view = if file.starts_with("lamp") { " hair under side light" } else if file.starts_with("uncovered") {
+      " hair hidden"
+    } else if file == "rear.png" { " rear hair alone" } else { "" }
+    positions.push(id + view + " frame=" + json::stringify(frame).unwrap_or("") +
       " x=" + c.get_f64("x").unwrap_or(0.0).to_string() + " y=" + c.get_f64("y").unwrap_or(0.0).to_string())
   }
   if provider == "off" { return Ok(skipped_review()) }
   let prompt = defect_brief(names) +
-  "Blind worst-frame review. Unlit native crops, no reference scores. Look for hard cutouts, exposed holes, skin in hair, neck seams, duplicate moving texture, lash or mouth artifacts. " +
-  "Do not infer lighting errors from unlit crops. Name the part and begin each location with its crop ID followed by the region. Use block_release for major or blocker, none for minor. " +
+  "Blind worst-frame review. Native crops, unlit unless labelled. No reference scores. Look for hard cutouts, exposed holes, skin in hair, neck seams, duplicate moving texture, lash or mouth artifacts. " +
+  "Check shoulder points, cut ear rims, necklace attachment and hair pigment continuity. Judge lighting seams only on lit crops. Name the part and begin each location with its crop ID followed by the region. Use block_release for major or blocker, none for minor. " +
   positions.join("; ")
   let review = match audit_views(world, provider, prompt, images, names, false, effort) {
     Ok(v) => v

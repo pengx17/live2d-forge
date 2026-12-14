@@ -98,6 +98,12 @@ async function audit(file) {
     model = parseK2DBundle(bytes).model;
     const { name } = model;
     const auto = /^[a-zA-Z0-9_-]+$/.test(name) && root + 'stage/expressions/' + name + '.json';
+    const map = root + 'stage/relight_maps/' + name;
+    const base = fs.existsSync(map + '_tripo_normals.webp') ? map + '_tripo' : map;
+    for (const key of ['normal', 'depth', 'material']) {
+      const file = base + (key === 'normal' ? '_normals' : '_' + key) + '.webp';
+      add('map-' + key, 'image/webp', auto && fs.existsSync(file) ? fs.readFileSync(file) : null);
+    }
     guide = values.guide || (auto && fs.existsSync(auto) && auto);
     if (guide) {
       add('guide.json', 'application/json', fs.readFileSync(guide));
@@ -108,6 +114,7 @@ async function audit(file) {
   const server = http.createServer((req, res) => {
     const asset = assets.get(req.url.split('?')[0]);
     if (!asset) return res.writeHead(404).end();
+    if (!asset[1]) return res.writeHead(204).end();
     res.writeHead(200, { 'content-type': asset[0], 'cache-control': 'no-store' }).end(asset[1]);
   });
   server.listen(0, '127.0.0.1');

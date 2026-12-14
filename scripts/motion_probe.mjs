@@ -74,6 +74,57 @@ function ownerBand(k, canvas, name, a, b, x, y, w, h, covers = []) {
   };
 }
 
+// Measure actual uncovered area on the moving meshes, including drag
+// inertia. Red = suspect tip, green = shoulder, blue = overlying lock.
+function shoulderExposure(k, canvas, parts, neck, panel, spurs) {
+  const { HX, CHIN_Y, FACE_H: f } = k.head;
+  const owners = [];
+  for (const p of parts) {
+    const l = p.L;
+    if (p !== panel && p !== neck && !/^頭\/(前髪|中髪)/.test(l.path)) continue;
+    const ctx = surface(l.w, l.h);
+    ctx.drawImage(l.img, 0, 0);
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.fillStyle = p === neck ? '#0f0' : '#00f';
+    ctx.fillRect(0, 0, l.w, l.h);
+    if (p === panel) {
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.fillStyle = '#f00';
+      for (const { x, y, r } of spurs) ctx.fillRect(x - l.x - r, y - l.y - r, 2 * r, 2 * r);
+    }
+    owners.push({ p, tex: k.gpu.makeTexture(ctx.canvas) });
+  }
+  const w = Math.min(canvas.width, 2 * Math.round(f * 0.65));
+  const h = Math.min(canvas.height, 2 * Math.round(f * 0.29));
+  const ctx = surface(w, h);
+  const pos = [];
+  const best = [-1, 1].map((side) => ({ side, area: -1, tip: 0 }));
+  function sample(frame) {
+    k.head.bodyT(HX, CHIN_Y + f * 0.26, pos);
+    k.gpu.beginFrame([...pos, 2 / canvas.width, 2 / canvas.height]);
+    for (const { p, tex } of owners) {
+      k.gpu.uploadPos(p.mesh);
+      k.gpu.drawMesh(p.mesh, tex, 1);
+    }
+    k.gpu.endFrame();
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(canvas, (w - canvas.width) / 2, (h - canvas.height) / 2);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    for (const row of best) {
+      let area = 0,
+        tip = 0;
+      for (let y = 0; y < h; y++)
+        for (let d = Math.floor(w / 8); d < w / 2; d++) {
+          const i = 4 * (y * w + (row.side < 0 ? w / 2 - 1 - d : w / 2 + d));
+          if (data[i] > 180) tip++;
+          if (data[i + 1] > 180) area++;
+        }
+      if (tip > row.tip || (tip === row.tip && area > row.area)) Object.assign(row, { area, tip, frame });
+    }
+  }
+  return { sample, best };
+}
+
 function contactPoint(part, support, hint) {
   const l = part.L,
     front = metrics.matte(l),
@@ -344,10 +395,76 @@ async function motion() {
       k.simulateSteps(count / 60, 60, (_, i) => pointer(i));
       crop('panel', count + 200, HX, k.model.bustCups?.chestCy || CHIN_Y + f);
     }
-    if (m.notch || m.napeCut) {
-      const { x, y } = m.notch || m.napeCut;
-      const ctx = surface(256, 256);
-      for (const { L } of hair) ctx.drawImage(L.img, L.x - x + 128, L.y - y + 128);
+    const panel = find('outerwear_front_plackets');
+    const front = panel && metrics.matte(panel.L);
+    const spurs = front ? [-1, 1].map((s) => metrics.shoulderSpur(front, skin, HX, CHIN_Y, f, s)).filter(Boolean) : [];
+    m.shoulderSamples = 0;
+    const exposure = shoulderExposure(k, canvas, parts, neck, panel, spurs);
+    function drag(i, draw) {
+      const side = i < 32 ? 1 : -1;
+      if (i % 32 >= 14 && i % 32 < 24) k.applyDragDelta(side * 30, 0);
+      k.stepExternal(1 / 60, (i * 1000) / 60, pose(0), draw);
+    }
+    k.reset();
+    for (let i = 0; i < 64; i++) {
+      drag(i, false);
+      exposure.sample(i);
+      m.shoulderSamples++;
+    }
+    m.shoulders = exposure.best;
+    for (const { frame, side, tip } of exposure.best) {
+      if (tip > Math.max(4, f * 0.02)) m.exposedSpur = { side, frame, tip };
+      const x = HX + side * f * 0.31,
+        y = CHIN_Y + f * 0.23;
+      for (const show of [true, false]) {
+        k.reset();
+        k.setShowHair(show);
+        Object.assign(k.VIEW, { cx: x, cy: y, half: canvas.height / 2 });
+        for (let i = 0; i <= frame; i++) drag(i, i === frame);
+        crop((show ? 'shoulder' : 'uncovered') + side, 'drag-' + frame, x, y);
+      }
+      k.setShowHair(true);
+    }
+    const maps = await Promise.all(
+      ['normal', 'depth', 'material'].map(async (key) => {
+        const res = await fetch('map-' + key);
+        return res.status === 204 ? null : createImageBitmap(await res.blob());
+      }),
+    );
+    if (maps[0] && maps[1]) k.setRelightMaps(...maps);
+    m.lightSource = k.hasRelightMaps() ? 'registered' : 'sprite';
+    const y = CHIN_Y + f * 0.14;
+    const lamps = [];
+    const light = surface(canvas.width, canvas.height);
+    for (const side of [0, -1, 1]) {
+      k.reset();
+      k.setLayerSolo('hair');
+      Object.assign(k.VIEW, { cx: HX, cy: y, half: canvas.height / 2 });
+      if (side)
+        k.setRelightConfig({
+          enabled: true,
+          bgMode: 'darkWarm',
+          lantern: {
+            x: 0.5 + side * 0.28,
+            y: 0.39,
+            strength: 0.94,
+            color: [1.4, 1.05, 0.65],
+          },
+        });
+      k.stepExternal(1 / 60, 0, pose(0), true);
+      if (side) crop('lamp' + side, 0, HX, y);
+      light.clearRect(0, 0, canvas.width, canvas.height);
+      light.drawImage(canvas, 0, 0);
+      lamps.push(light.getImageData(0, 0, canvas.width, canvas.height).data);
+    }
+    m.lampDelta = 0;
+    for (let i = 0; i < lamps[0].length; i += 4) {
+      if (lamps[0][i + 3] > 240 && Math.abs(lamps[1][i] - lamps[2][i]) > 4) m.lampDelta++;
+    }
+    {
+      const { x, y } = m.notch || m.napeCut || { x: HX, y: CHIN_Y };
+      const ctx = surface(640, 640);
+      for (const { L } of hair) ctx.drawImage(L.img, L.x - x + 320, L.y - y + 320);
       crops.set('rear', { file: 'rear.png', x, y, png: ctx.canvas.toDataURL() });
     }
     m.bands = bands.map(b => b.stats);
