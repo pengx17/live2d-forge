@@ -2322,13 +2322,14 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (skipDraw) return;
 
     gpu.beginMaskPass();
-    if (pFace) gpu.drawMask(0, pFace.mesh, pFace.tex, 1);
-    if (pWhiteR) gpu.drawMask(1, pWhiteR.mesh, pWhiteR.tex, pWhiteR.alpha());
-    if (pWhiteL) gpu.drawMask(2, pWhiteL.mesh, pWhiteL.tex, pWhiteL.alpha());
-    if (pIrisR) gpu.drawMask(3, pIrisR.mesh, pIrisR.tex, pIrisR.alpha());
-    if (pIrisL) gpu.drawMask(3, pIrisL.mesh, pIrisL.tex, pIrisL.alpha());
+    const maskVisible = p => p && (p.L.opacity ?? 1) > 0 && (!soloGroup || drawGroupOf({ p }) === soloGroup);
+    if (maskVisible(pFace)) gpu.drawMask(0, pFace.mesh, pFace.tex, 1);
+    if (maskVisible(pWhiteR)) gpu.drawMask(1, pWhiteR.mesh, pWhiteR.tex, pWhiteR.alpha());
+    if (maskVisible(pWhiteL)) gpu.drawMask(2, pWhiteL.mesh, pWhiteL.tex, pWhiteL.alpha());
+    if (maskVisible(pIrisR)) gpu.drawMask(3, pIrisR.mesh, pIrisR.tex, pIrisR.alpha());
+    if (maskVisible(pIrisL)) gpu.drawMask(3, pIrisL.mesh, pIrisL.tex, pIrisL.alpha());
     if (depthEyes) {
-      for (const p of eyeCovers) gpu.drawMask(4, p.mesh, p.tex, p.alpha() * (p.L.opacity ?? 1));
+      for (const p of eyeCovers) if (maskVisible(p)) gpu.drawMask(4, p.mesh, p.tex, p.alpha() * (p.L.opacity ?? 1));
     }
     gpu.endMaskPass();
 
@@ -2820,6 +2821,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     getMode: () => mode,
     setIdle: (v) => { idle = !!v; },
     setShowHair: (v) => { showHair = !!v; },
+    getShowHair: () => showHair,
     setLayerSolo: (g) => { soloGroup = ['hair', 'face', 'body', 'acc'].includes(g) ? g : null; },
     getLayerSolo: () => soloGroup,
     setExpr,
@@ -2848,6 +2850,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     stopVoice,
     dispose,
     setRelightConfig: (cfg) => { relightConfig = cfg || null; },
+    getRelightConfig: () => relightConfig,
     getRelightLantern: () => {
       const l = relightConfig && relightConfig.enabled && relightConfig.lantern;
       return l && l.strength > 0.05 ? { active: true, x: l.x, y: l.y, strength: l.strength } : null;
