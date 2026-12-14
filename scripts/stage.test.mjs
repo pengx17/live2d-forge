@@ -10,7 +10,8 @@ import { parseK2DBundle, applyPose, checkHairOrder, isCollarAccessory, flexibleB
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
-import { createLimbPhysics, isLegLayer, legTransform } from '../stage/k2d/limb_physics_k2d.js';
+import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform } from '../stage/k2d/limb_physics_k2d.js';
+import { clothRole, garmentMotion } from '../stage/k2d/cloth.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { mountOrnament, ornamentVolume } from '../stage/k2d/ornament_volume.js';
@@ -398,6 +399,57 @@ function rig(height = 640) {
   model.curves.eyeL = { xa: 180, xb: 215, iris: [197, 150] };
   return createHead3D(model, [], { depth: 1, bodyMove: 1, yawMax: 14, upMax: 9, downMax: 13, rollMax: 10, headTilt: 0.8 });
 }
+
+// Characterize legacy routing before introducing explicit sole anchors.
+function legacyFootSweep(pad) {
+  const curves = {
+    face: { cx: 1024, y0: 170 - pad, R: Array(300).fill(125) },
+    eyeR: { xa: 930, xb: 1000, iris: [970, 340 - pad] },
+    eyeL: { xa: 1048, xb: 1118, iris: [1080, 340 - pad] },
+  };
+  const model = { size: [2048, 2048], yMax: 2048, curves, waistY: 1000 - pad };
+  const head = createHead3D(model, [], { depth: 1, bodyMove: 1, yawMax: 27, upMax: 9, downMax: 13, rollMax: 15, headTilt: 0.8 });
+  const legs = ['leg_far', 'leg_near'].map((name, i) =>
+    ({ name, x: 814 + 300 * i, y: 1148 - pad, w: 120, h: 900 }));
+  const planted = legs.map(l => isPlantedLeg(l, legs, head.BODY_BOTTOM));
+  const deform = legs.map((l, i) => planted[i] ? legTransform(l, true, head.bodyT, {}) : head.bodyT);
+  const panel = { name: 'lower_garment_base', path: '下装', x: 784, y: model.waistY, w: 480, h: 1048 };
+  const limbs = createLimbPhysics(model, [panel], {}, head, { body: 1 });
+  const drape = garmentMotion(), mesh = { pos: [], rest: [1174, 2048 - pad], columns: 1 };
+  const [x, y] = mesh.rest;
+  let peak = 0, before = 0, after = 0;
+  for (let i = 0; i < 387; i++) {
+    const dt = 1 / 60, ms = i * 1000 / 60, s = Math.sin(2 * Math.PI * i / 63);
+    const F = { yaw: 27 * s, pitch: 0, roll: 15 * s, bodyX: 0.7 * s, bodyZ: 0, mouthOpen: 0, _actingBreath: 0 };
+    head.updateHeadPose(F.yaw, 0, F.roll, false, ms, dt, F, 1);
+    limbs.step(dt, ms, { F, idle: false, dragAccX: 0 });
+    drape.step(dt, ms, F.bodyX + F.yaw / 110, 1, 0);
+    for (const [j, leg] of legs.entries()) {
+      const u = leg.x + leg.w / 2, p = [];
+      deform[j](u, y, p);
+      peak = Math.max(peak, Math.hypot(p[0] - u, p[1] - y));
+    }
+    limbs.lowerLimbDeform(x, y, mesh.pos, panel);
+    before = Math.max(before, Math.hypot(mesh.pos[0] - x, mesh.pos[1] - y));
+    drape.apply(mesh, panel, clothRole(panel));
+    after = Math.max(after, Math.hypot(mesh.pos[0] - x, mesh.pos[1] - y));
+  }
+  return { planted, peak, before, after };
+}
+
+test('legacy paired feet lose both floor locks at exactly two percent padding', () => {
+  for (const pad of [0, 17, 18, 64, 128]) {
+    const { planted, peak } = legacyFootSweep(pad);
+    assert.deepEqual(planted, [pad < 18, pad < 18]);
+    assert.ok(pad < 18 ? peak < 1e-6 : peak > 3, `padding ${pad}, peak ${peak}`);
+  }
+});
+
+test('a merged garment point can travel after the base deformation damps its motion', () => {
+  const { before, after } = legacyFootSweep(0);
+  assert.ok(before > 0 && before < 1);
+  assert.ok(after > 90 && after < 110);
+});
 
 function idlePanel(length) {
   const head = rig(1400), waistY = 500;

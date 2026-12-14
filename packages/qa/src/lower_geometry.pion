@@ -1,0 +1,96 @@
+import "cv"
+import "k2d"
+
+fn connected_anchors(m : cv::Mask, points : Array[(Double, Double)]) -> Bool {
+  let cc = cv::connected_components(m)
+  let mut component = 0
+  for p in points {
+    let (u, v) = p
+    let x = (u * m.width.to_double()).to_int()
+    let y = (v * m.height.to_double()).to_int()
+    if !m.get(x, y) { return false }
+    let label = cc.labels[y * m.width + x]
+    if component != 0 && component != label { return false }
+    component = label
+  }
+  component != 0
+}
+
+// Regions come from the reference, not from the candidate layer alpha.
+// Relative order is local: a slit may expose a leg in front of the lining.
+fn lower_bands(
+  bands : Array[k2d::LowerBand], regions : Map[String, cv::Mask],
+  layers : Map[String, cv::Mask], order : Array[String],
+) -> Result[Unit, String] {
+  let ranks : Map[String, Int] = Map::new()
+  let masks : Array[cv::Mask] = []
+  let mut w = 0
+  let mut h = 0
+  for id in order {
+    if id == "" || ranks.contains(id) { return Err("duplicate layer id") }
+    let m = match layers.get(id) { None => return Err("missing layer: " + id); Some(v) => v }
+    if masks.length() == 0 { w = m.width; h = m.height }
+    if m.width != w || m.height != h { return Err("unregistered layer: " + id) }
+    ranks.set(id, masks.length())
+    masks.push(m)
+  }
+  if order.length() != layers.keys().length() { return Err("incomplete lower order") }
+  let seen : Map[String, Bool] = Map::new()
+  for band in bands {
+    let key = band.mask
+    if key == "" || seen.contains(key) { return Err("duplicate lower band") }
+    seen.set(key, true)
+    let region = match regions.get(key) { None => return Err("missing band: " + key); Some(v) => v }
+    if region.width != w || region.height != h { return Err("unregistered band: " + key) }
+    let (x0, y0, x1, y1) = match region.bbox() { None => return Err("empty band: " + key); Some(v) => v }
+    let required : Array[Int] = []
+    let mut top = -1
+    for id in band.stack {
+      let rank = match ranks.get(id) { None => return Err("missing owner: " + id); Some(v) => v }
+      if rank <= top { return Err("wrong order: " + key) }
+      required.push(rank)
+      top = rank
+    }
+    for y in y0..y1 {
+      for x in x0..x1 {
+        if !region.get(x, y) { continue }
+        for i in required {
+          if !masks[i].get(x, y) { return Err("missing backing: " + key) }
+        }
+        for i in (top + 1)..masks.length() {
+          if masks[i].get(x, y) { return Err("unexpected cover: " + key) }
+        }
+      }
+    }
+  }
+  if seen.keys().length() != regions.keys().length() { return Err("incomplete lower bands") }
+  Ok(())
+}
+
+pub fn verify_lower_geometry(
+  p : k2d::LowerProfile, r : k2d::LowerRig,
+  regions : Map[String, cv::Mask], layers : Map[String, cv::Mask], order : Array[String],
+) -> Result[Unit, String] {
+  match k2d::lower_contract(Some(p), Some(r)) { Err(e) => return Err(e); Ok(_) => () }
+  if r.legs.length() == 2 {
+    let a = match layers.get(r.legs[0].layer) { None => return Err("missing leg"); Some(v) => v }
+    let b = match layers.get(r.legs[1].layer) { None => return Err("missing leg"); Some(v) => v }
+    if a.width != b.width || a.height != b.height { return Err("unregistered legs") }
+    let shared = a.and_mask(b).count()
+    if shared == a.count() || shared == b.count() { return Err("no exclusive limb pixels") }
+  }
+  match lower_bands(p.bands, regions, layers, order) { Err(e) => return Err(e); Ok(_) => () }
+  for leg in r.legs {
+    let limb = match layers.get(leg.layer) { None => return Err("missing leg"); Some(v) => v }
+    let shoe = match layers.get(leg.shoe) { None => return Err("missing shoe"); Some(v) => v }
+    if !connected_anchors(limb, [leg.hip, leg.knee, leg.ankle]) { return Err("broken leg: " + leg.frame) }
+    if !connected_anchors(shoe, [leg.ankle, leg.heel, leg.toe]) { return Err("broken boot: " + leg.frame) }
+    for pt in [leg.heel, leg.toe] {
+      let (x, y) = pt
+      if shoe.get((x * shoe.width.to_double()).to_int(), (y * shoe.height.to_double()).to_int() + 1) {
+        return Err("interior sole: " + leg.frame)
+      }
+    }
+  }
+  Ok(())
+}

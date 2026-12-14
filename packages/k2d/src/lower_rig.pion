@@ -1,0 +1,96 @@
+// The source profile is independent of emitted layers. In particular, deleting
+// a leg from the rig must not change the set of required observations.
+pub struct LowerProfile {
+  pub framing : String
+  pub left : String
+  pub right : String
+  pub bands : Array[LowerBand]
+}
+
+// A registered interior mask and its required stack, back to front.
+// An empty stack explicitly permits only background in that region.
+pub struct LowerBand {
+  pub mask : String
+  pub stack : Array[String]
+}
+
+// Normalized canvas coordinates. Identity follows the hip in the rest pose,
+// never the horizontal order of the feet, paint order or weight bearing.
+pub struct LowerLeg {
+  pub frame : String
+  pub layer : String
+  pub shoe : String
+  pub domain : String
+  pub stance : String
+  pub hip : (Double, Double)
+  pub knee : (Double, Double)
+  pub ankle : (Double, Double)
+  pub heel : (Double, Double)
+  pub toe : (Double, Double)
+}
+
+pub struct LowerRig {
+  pub version : Int
+  pub legs : Array[LowerLeg]
+}
+
+fn lower_leg_valid(leg : LowerLeg) -> Bool {
+  for p in [leg.hip, leg.knee, leg.ankle, leg.heel, leg.toe] {
+    let (x, y) = p
+    if !(x >= 0.0 && x < 1.0 && y >= 0.0 && y < 1.0) { return false }
+  }
+  let (_, h) = leg.hip
+  let (_, k) = leg.knee
+  let (_, a) = leg.ankle
+  let (hx, hy) = leg.heel
+  let (tx, ty) = leg.toe
+  h < k && k < a && a < hy && a < ty && (hx != tx || hy != ty) &&
+  (leg.stance == "planted" || leg.stance == "lifted") &&
+  (leg.domain == "skin" || leg.domain == "fabric") &&
+  leg.layer != "" && leg.shoe != ""
+}
+
+// Ok(false) is the unchanged legacy path, not a full-body certificate.
+pub fn lower_contract(profile : Option[LowerProfile], rig : Option[LowerRig]) -> Result[Bool, String] {
+  let p = match profile {
+    None => return match rig { None => Ok(false); Some(_) => Err("missing lower profile") }
+    Some(v) => v
+  }
+  if p.framing == "portrait" || p.framing == "three_quarter" {
+    match rig { None => return Ok(false); Some(_) => return Err("unexpected lower rig") }
+  }
+  let r = match rig { None => return Err("missing lower rig"); Some(v) => v }
+  if r.version != 1 || (p.framing != "full" && p.framing != "covered") { return Err("unsupported lower profile") }
+  let declared : Map[String, Bool] = Map::new()
+  for band in p.bands {
+    for layer in band.stack { declared.set(layer, true) }
+  }
+  if declared.keys().length() == 0 { return Err("missing lower bands") }
+  let mut planted = false
+  let mut left = -1.0
+  let mut right = 1.0
+  let owners : Map[String, Bool] = Map::new()
+  for leg in r.legs {
+    if !lower_leg_valid(leg) { return Err("invalid leg geometry") }
+    if leg.frame != "leg_l" && leg.frame != "leg_r" { return Err("invalid leg frame") }
+    let (root, _) = leg.hip
+    if leg.frame == "leg_l" { left = root } else { right = root }
+    if !declared.contains(leg.layer) || !declared.contains(leg.shoe) { return Err("unobserved leg owner") }
+    if owners.contains(leg.layer) || owners.contains(leg.shoe) { return Err("shared leg owner") }
+    owners.set(leg.layer, true)
+    owners.set(leg.shoe, true)
+    if leg.stance == "planted" { planted = true }
+  }
+  if left >= right { return Err("duplicate or reversed hip roots") }
+  for pair in [("leg_l", p.left), ("leg_r", p.right)] {
+    let (frame, state) = pair
+    if state != "visible" && state != "occluded" { return Err("unresolved leg visibility") }
+    let mut count = 0
+    for leg in r.legs { if leg.frame == frame { count = count + 1 } }
+    if count != (if state == "visible" { 1 } else { 0 }) { return Err("leg count: " + frame) }
+  }
+  if p.framing == "covered" {
+    if r.legs.length() != 0 { return Err("invented covered leg") }
+  } else if !planted { return Err("no supporting leg") }
+  Ok(true)
+}
