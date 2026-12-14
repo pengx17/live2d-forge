@@ -356,6 +356,7 @@ pub struct HairStrandSpec {
   pub root_y : Double
   pub tip_x : Double
   pub tip_y : Double
+  pub width : Double
   pub group_id : String
   pub is_twintail : Bool
 }
@@ -589,6 +590,7 @@ pub fn split_hair_lobe(
         root_y: ry_f,
         tip_x: tip_x,
         tip_y: tip_y,
+        width: round1(c_cnt[cid].to_double()/((tip_x-rx_f)*(tip_x-rx_f)+(tip_y-ry_f)*(tip_y-ry_f)).sqrt().max(c_span)).max(0.1),
         group_id: gid,
         is_twintail: is_twintail,
       })

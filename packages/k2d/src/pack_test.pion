@@ -278,12 +278,12 @@ test "hair joints retain the full braid behind the crown" {
   }
   let mid = side
   debug_assert(mid.get_a(76, 99) == 255 && mid.get_a(76, 190) == 255, "visible or hidden braid missing")
-  match hair_contact(mid, crown, 40.0) {
+  match hair_contact(mid, crown, 40.0,"base") {
     None => panic("missing joint")
     Some(_) => ()
   }
   debug_assert(mid.get_a(24, 60) == 255, "lost hidden backing")
-  match hair_contact(mid, codec::Image::new(160, 240), 40.0) {
+  match hair_contact(mid, codec::Image::new(160, 240), 40.0,"base") {
     Some(_) => panic("unrelated layers attached")
     None => ()
   }
