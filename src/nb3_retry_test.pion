@@ -347,6 +347,10 @@ test "every transparent plan slot has a named instruction and retries without th
         }
         debug_assert(included && job.prompt.contains("rounded elbow cap adjoining the same-side forearm reference"),"missing elbow reference")
       }
+      if raw == "headwear_detail_front" {
+        debug_assert(job.img_paths[1].0 == "Separate reference only: headwear_base" &&
+          !job.prompt.contains("Complete hidden backing") && prompt.contains(headwear_contract()) && job.prompt.contains(headwear_contract()),"wrong overlay contract")
+      }
       if raw == "iris_base" {
         debug_assert(prompt.contains(iris_center_contract()) && job.prompt.contains(iris_center_contract()),"missing pupil ownership")
       }
@@ -549,5 +553,95 @@ test "active upper repairs require inspected, unchanged distal pixels" (world : 
   debug_assert(allowed(name,false) && !allowed(name,true) && !allowed("forearm_hand_viewer_left",false),"wrong review scope")
   let _ = fs_write(world,file,"changed")
   debug_assert(!allowed(name,false),"unreviewed reference")
+  let _ = host::remove_tree(world,root)
+}
+
+test "a transparent headwear overlay retry remains inspectable with a mandatory base" (world : World) {
+  let root = host::new_temp_dir(world,"ornament_").unwrap_or("")
+  debug_assert(root != "","temp dir")
+  let _ = fs_mkdir_p(world,root+"/split_layers")
+  let base = codec::Image::new(1024,1024)
+  let empty = retry_png(base)
+  for x in 80..100 { for y in 50..65 { base.set_rgba(x,y,190,170,66,255) } }
+  let task = json::Json::obj([("id",json::Json::str("headwear")),("size",json::Json::str("1K")),
+    ("crop",nb3_json_box([10,10,110,110])),
+    ("layer_specs",nb3_json_specs([("headwear_base",true),("headwear_detail_front",true)]))])
+  let candidates : Map[String,String] = Map::new()
+  candidates.set(split_slot(root,"headwear",1),root+"/overlay.png")
+  let _ = fs_write_bytes(world,root+"/overlay.png",empty)
+  let file = split_slot(root,"headwear",0)
+  let _ = fs_write_bytes(world,file,retry_png(base))
+  let review = fn() -> json::Json {
+    match split_review(world,root,"",[task],codec::Image::new(128,128),root,"off","medium",candidates,Map::new()) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+  }
+  let ok = review()
+  debug_assert(ok.get_i64("rule_defects") == Some(0L) && ok.get_array("views").unwrap_or([]).length() == 2,"empty overlay rejected")
+  let _ = fs_write_bytes(world,file,empty)
+  debug_assert(review().get_str("status") == Some("UNRESOLVED"),"missing base")
+  let _ = host::remove_tree(world,root)
+}
+
+test "registered cloth conflicts require a visual owner per pair within each slot budget" (world : World) {
+  let root = host::new_temp_dir(world,"paired_").unwrap_or("")
+  debug_assert(root != "","temp dir")
+  let _ = fs_mkdir_p(world,root+"/split_layers")
+  let _ = fs_mkdir_p(world,root+"/stage0")
+  let id = "topwear_sleeves"
+  let sleeve = "sleeve_outer_viewer_left"
+  let panel = "outerwear_front_plackets"
+  let other = "sleeve_outer_viewer_right"
+  let cloth = codec::Image::new(80,64)
+  let _ = fs_write_bytes(world,root+"/stage0/part_seg.png",retry_png(cloth))
+  for x in 0..80 { for y in 0..64 {
+    let v = if y%3 == 0 { 210 } else { 60 }
+    cloth.set_rgba(x,y,v,v,v,255)
+  } }
+  for i in 0..3 { let _ = fs_write_bytes(world,split_slot(root,id,i),retry_png(cloth)) }
+  let audit = fn(provider : String,owners : Array[String],both : Bool,level : String) -> json::Json {
+    let specs = [(sleeve,true),(panel,true)]
+    if both { specs.push((other,true)) }
+    let task = json::Json::obj([("id",json::Json::str(id)),("layer_specs",nb3_json_specs(specs))])
+    let judge = fn(_w : World, names : Array[String], imgs : Array[String], text : String, _p : String, _e : String) -> Result[json::Json,String] {
+      debug_assert(names.length() == specs.length() && imgs.length() == names.length()+1 &&
+        split_has(names,sleeve) && split_has(names,panel) && text.contains("repair_px") && text.contains("5120"),"missing paired views")
+      let inspected : Array[json::Json] = []
+      let defects : Array[json::Json] = []
+      for name in names { inspected.push(json::Json::str(name)) }
+      for name in owners {
+        let d = split_issue(name,"baked_cross_layer","opening","copied ribbing")
+        defects.push(d.set_field("severity",json::Json::str(level)).unwrap_or(d))
+      }
+      Ok(json::Json::obj([("vlm_skipped",json::Json::bool(false)),("strict_pass",json::Json::bool(owners.length() == 0)),
+        ("inspected",json::Json::arr(inspected)),("defects",json::Json::arr(defects))]))
+    }
+    let result = if provider == "off" {
+      split_review(world,root,"",[task],cloth,root,provider,"medium",Map::new(),Map::new())
+    } else {
+      split_review_with(world,root,"",[task],cloth,root,provider,"medium",Map::new(),Map::new(),judge)
+    }
+    let report = match result {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    debug_assert(report.get_str("status") == Some("UNRESOLVED") && report.get_bool("strict_pass") == Some(false),"silent pass")
+    report
+  }
+  for owners in [[sleeve],[panel],[sleeve,panel]] {
+    let report = audit("mock",owners,false,"major")
+    let queue = match retry_reasons(report) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(queue.keys().length() == owners.length(),"wrong retry count")
+    for name in owners {
+      debug_assert(queue.contains(name) && retry_available(report,name,1,2,false),"retained owner cannot retry")
+      debug_assert(!retry_available(report,name,2,2,false) && !retry_available(report,name,2,2,true),"budget reset")
+    }
+    debug_assert(!retry_available(report,other,1,2,false),"unrelated slot reopened")
+  }
+  for veto in [audit("off",[],false,"major"),audit("mock",[],false,"major"),
+    audit("mock",[sleeve],false,"minor"),audit("mock",[sleeve],true,"blocker")] {
+    debug_assert(!retry_reasons(veto).is_ok(),"unassigned conflict scheduled a blind retry")
+  }
   let _ = host::remove_tree(world,root)
 }
