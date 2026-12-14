@@ -1,0 +1,23 @@
+import "host"
+import "json"
+
+test "site sync updates manifest and mirror, prunes stale files and preserves external stage assets" (world : World) {
+  let root = match host::new_temp_dir(world,"site-") { Ok(v) => v; Err(e) => panic(e) }
+  let stage = root+"/stage"; let dist = root+"/pages_dist/stage"
+  for dir in [stage,dist+"/vts",dist+"/mediapipe"] { debug_assert(make_dirs(world,dir).is_ok(),"directory") }
+  let _ = fs_write(world,stage+"/manifest.json","[{\"id\":\"sample\",\"k2d\":\"./sample.k2d\"}]")
+  let _ = fs_write(world,stage+"/sample.k2d","content")
+  for f in ["vts/keep.zip","mediapipe/keep.wasm","retired.js"] { let _ = fs_write(world,dist+"/"+f,"asset") }
+  debug_assert(site_sync(world,root,true).unwrap_or(0) != 0 && !fs_exists(world,dist+"/sample.k2d"),"read-only drift")
+  debug_assert(site_sync(world,root,false).unwrap_or(1) == 0 && site_sync(world,root,true).unwrap_or(1) == 0,"sync")
+  let entries = stage_entries(world,root).unwrap_or([])
+  debug_assert(entries[0].get_str("k2dHash") == Some(canvas_digest("content".to_bytes()).slice(0,10)),"manifest digest")
+  debug_assert(!fs_exists(world,dist+"/retired.js") && fs_exists(world,dist+"/vts/keep.zip") && fs_exists(world,dist+"/mediapipe/keep.wasm"),"prune boundary")
+  let _ = fs_write(world,dist+"/sample.k2d","changed")
+  debug_assert(site_sync(world,root,true).unwrap_or(0) != 0,"mirror digest")
+  for cmd in ["qa","release-gate"] {
+    let ret = site_command(world,["forge","site",cmd,"--root",root,"--char","missing","--vlm","off"])
+    match ret { Err(e) => debug_assert(e.contains("Missing stage manifest entry or K2D file: missing"),"missing target"); Ok(_) => panic("accepted missing model") }
+  }
+  debug_assert(host::remove_tree(world,root),"cleanup")
+}

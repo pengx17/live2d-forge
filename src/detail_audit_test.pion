@@ -1,0 +1,46 @@
+import "codec"
+import "json"
+
+fn audit_rect(im : codec::Image, x0 : Int, y0 : Int, w : Int, h : Int, gray : Int, alpha : Int) -> Unit {
+  for y in y0..y0+h { for x in x0..x0+w { im.set_rgba(x,y,gray,gray,gray,alpha) } }
+}
+
+test "rest detail handles missing shapes, invented silhouettes, deferred paint and registration noise" {
+  let w = 128; let h = 96
+  let source = codec::Image::new(w,h); let packed = codec::Image::new(w,h)
+  audit_rect(source,10,10,28,28,56,255); audit_rect(packed,74,22,20,20,56,255)
+  let audit = fn(a : codec::Image, b : codec::Image, mask : Bytes) -> json::Json {
+    compare_details(w,h,a.to_bytes(),b.to_bytes(),mask).unwrap_or(json::Json::null())
+  }
+  let empty = Bytes::new(0)
+  let holes = audit(source,packed,empty); let rows = holes.get_array("regions").unwrap_or([])
+  debug_assert(holes.get_i64("rejected") == Some(2L) && rows.length() == 2,"silhouettes")
+  debug_assert(rows[0].get_i64("missing") == Some(784L) && rows[0].get_i64("extra") == Some(0L),"missing")
+  debug_assert(rows[1].get_i64("extra") == Some(400L) && rows[1].get_i64("missing") == Some(0L),"invented")
+  let base = codec::Image::new(w,h); audit_rect(base,0,0,w,h,255,255)
+  let marked = base.clone(); let shifted = base.clone()
+  audit_rect(marked,12,37,21,18,32,255); audit_rect(shifted,13,37,21,18,32,255)
+  debug_assert(audit(marked,shifted,empty).get_i64("rejected") == Some(0L),"registration")
+  for item in [(base,marked),(marked,base)] {
+    let (a,b) = item; let report = audit(a,b,empty)
+    debug_assert(report.get_i64("rejected") == Some(1L) && report.get_array("regions").unwrap_or([])[0].get_i64("left") == Some(12L),"backing")
+  }
+  let mask = codec::Image::new(w,h); audit_rect(mask,12,37,21,18,0,255)
+  let deferred = audit(marked,base,mask.to_bytes())
+  debug_assert(deferred.get_i64("rejected") == Some(0L) && deferred.get_array("regions").unwrap_or([])[0].get_i64("deferred").unwrap_or(0L) > 0L,"dynamic")
+  debug_assert(compare_details(w+1,h,source.to_bytes(),packed.to_bytes(),empty).is_err(),"dimensions")
+}
+
+test "compact opaque omissions block while thin low contrast soft or deferred marks stay advisory" {
+  let w = 1024; let base = codec::Image::new(w,w); audit_rect(base,0,0,w,w,255,255)
+  for i in 0..5 {
+    let src = base.clone(); let mask = codec::Image::new(w,w)
+    audit_rect(src,50,30,if i == 1 { 2 } else { 6 },if i == 1 { 27 } else { 9 },if i == 2 { 185 } else { 20 },if i == 3 { 210 } else { 255 })
+    if i == 4 { audit_rect(mask,50,30,6,9,0,255) }
+    let result = compare_details(w,w,src.to_bytes(),base.to_bytes(),mask.to_bytes()).unwrap_or(json::Json::null())
+    debug_assert(result.get_i64("threshold") == Some(105L) && result.get_i64("compactThreshold") == Some(21L),"thresholds")
+    let row = result.get_array("regions").unwrap_or([])[0]
+    if i == 0 { debug_assert(result.get_i64("rejected") == Some(1L) && row.get_str("reason") == Some("compact"),"compact") }
+    else { debug_assert(result.get_i64("rejected") == Some(0L) && row.get("reason").unwrap_or(json::Json::bool(false)).is_null(),"advisory") }
+  }
+}

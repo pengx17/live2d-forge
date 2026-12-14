@@ -5,7 +5,6 @@ scripts/capture_material_lab.mjs
 scripts/capture_qa.mjs
 scripts/chromium.mjs
 scripts/cloth.test.mjs
-scripts/detail_audit.mjs
 scripts/idle_response.test.mjs
 scripts/motion_audit.mjs
 scripts/motion_audit.test.mjs
@@ -14,6 +13,5 @@ scripts/motion_metrics.mjs
 scripts/motion_probe.mjs
 scripts/pose_qa.mjs
 scripts/pose_qa.test.mjs
-scripts/site.mjs
 scripts/split_admission.test.mjs
 scripts/stage.test.mjs

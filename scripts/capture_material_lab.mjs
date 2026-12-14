@@ -1,23 +1,9 @@
 #!/usr/bin/env node
-import { launchChromium } from "./chromium.mjs";
+import { launchChromium, startStaticServer } from "./chromium.mjs";
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png',
-  '.webp': 'image/webp',
-  '.k2d': 'application/octet-stream',
-  '.mp3': 'audio/mpeg',
-  '.woff2': 'font/woff2',
-};
 
 class Cdp {
   constructor(ws) {
@@ -92,21 +78,6 @@ async function launchBrowser(w, h, dpr = 2) {
       await browser.close();
     },
   };
-}
-
-function startServer(rootDir) {
-  return new Promise((resolve) => {
-    const s = http.createServer((req, res) => {
-      const u = new URL(req.url, 'http://127.0.0.1').pathname;
-      let fp = path.join(rootDir, decodeURIComponent(u));
-      if (fs.existsSync(fp) && fs.statSync(fp).isDirectory()) fp = path.join(fp, 'index.html');
-      if (!fs.existsSync(fp)) { res.writeHead(404); res.end('404'); return; }
-      const ext = path.extname(fp).toLowerCase();
-      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-      fs.createReadStream(fp).pipe(res);
-    });
-    s.listen(0, '127.0.0.1', () => resolve(s));
-  });
 }
 
 async function makeGrid(cdp, items, cols, rows, cellW, cellH, outPath, headerText = '') {
@@ -331,10 +302,10 @@ async function main() {
   const framesDir = path.join(outDir, 'frames');
   fs.mkdirSync(framesDir, { recursive: true });
 
-  const syncR = spawnSync(process.execPath, [path.join(root, 'scripts', 'site.mjs'), 'sync', '--root', root], { stdio: 'inherit', windowsHide: true });
+  const syncR = spawnSync(path.join(root, process.platform === 'win32' ? 'live2d-forge.exe' : 'live2d-forge'), ['site', 'sync', '--root', root], { stdio: 'inherit', windowsHide: true });
   if (syncR.status !== 0) throw new Error('site sync failed');
 
-  const srv = await startServer(path.join(root, 'pages_dist'));
+  const srv = await startStaticServer(path.join(root, 'pages_dist'));
   const port = srv.address().port;
   const br = await launchBrowser(480, 480, 2);
   const { cdp } = br;
