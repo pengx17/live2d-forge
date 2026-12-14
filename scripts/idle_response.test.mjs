@@ -95,6 +95,96 @@ test('paused, disabled and extreme pointer poses have no residual idle arc', () 
   }
 });
 
+const shoulders = { canvas: 640, shoulderY: 658, l: [200], r: [440] };
+const shoulderRig = (cups = shoulders, waistY = 650) => portrait(0, 329, { bustCups: cups, waistY });
+function at(head, x, y) {
+  const out = [];
+  head.bodyT(x, y, out);
+  return out;
+}
+
+test('the outer shoulder follows either breath source with a stable physical delay', () => {
+  for (const directed of [true, false]) {
+    const omega = directed ? 2 * Math.PI / 4.2 : 1.8;
+    const runs = [30, 60, 120].map(hz => {
+      const head = shoulderRig(), base = portrait(0);
+      const samples = [];
+      let bx = 0, by = 0, sx = 0, sy = 0;
+      for (let i = 0; i < 24 * hz; i++) {
+        const t = i / hz, a = t * omega;
+        const frame = { roll: 0, bodyX: 0 };
+        if (directed) frame._actingBreath = Math.sin(a);
+        for (const h of [head, base]) h.updateHeadPose(0, 0, 0, true, t * 1000, 1 / hz, frame, 1);
+        const dy = at(head, 280, 329)[1] - at(base, 280, 329)[1];
+        if (i % (hz / 30) === 0) samples.push(dy);
+        if (a < 2 * Math.PI || a >= 10 * Math.PI) continue;
+        const input = head.body.breath - 0.625;
+        const follower = input - dy / (0.08 * 60);
+        bx += input * Math.cos(a); by += input * Math.sin(a);
+        sx += follower * Math.cos(a); sy += follower * Math.sin(a);
+      }
+      const delay = (Math.atan2(sy, sx) - Math.atan2(by, bx)) / omega;
+      assert.ok(delay > 0.23 && delay < 0.27, String(delay));
+      return samples;
+    });
+    for (const run of runs.slice(1)) run.forEach((v, i) => assert.ok(Math.abs(v - runs[0][i]) < 0.002));
+  }
+});
+
+test('shoulder travel mirrors across the neck, preserving both head pivots and the waist at full yaw', () => {
+  const head = shoulderRig(), base = portrait(0);
+  let peak = 0;
+  for (let i = 0; i < 300; i++) {
+    const yaw = i < 150 ? -30 : 30;
+    for (const h of [head, base]) drive(h, i * 1000 / 30, { yaw });
+    assert.deepEqual(head.pose, base.pose);
+    for (const [x, y] of [head.PIV, [160, 329], [190, 329], [280, head.CHIN_Y], [280, 650], [280, 1300]]) {
+      assert.deepEqual(at(head, x, y), at(base, x, y));
+    }
+    const delta = x => {
+      const [u, v] = at(head, x, 329), [p, q] = at(base, x, 329);
+      assert.equal(u, p);
+      return v - q;
+    };
+    close(delta(40), delta(280));
+    peak = Math.max(peak, Math.abs(delta(280)));
+  }
+  assert.ok(peak > 0.1 && peak < 0.04 * head.FACE_H);
+});
+
+test('incomplete shoulder geometry cannot move the outer shoulder', () => {
+  for (const head of [rig(), shoulderRig({}), shoulderRig({ ...shoulders, l: [] }),
+    shoulderRig({ ...shoulders, r: shoulders.l }), shoulderRig(shoulders, null),
+    shoulderRig(shoulders, 329), shoulderRig({ ...shoulders, shoulderY: 320 })]) {
+    const base = rig();
+    for (const t of [0, 500, 1100]) {
+      for (const h of [head, base]) drive(h, t);
+      assert.deepEqual(at(head, 280, 329), at(base, 280, 329));
+    }
+  }
+});
+
+test('pause freezes the shoulder follower and disabling or resetting clears its history', () => {
+  const head = shoulderRig(), base = portrait(0);
+  const diff = (t, opts) => {
+    for (const h of [head, base]) drive(h, t, opts);
+    return at(head, 280, 329)[1] - at(base, 280, 329)[1];
+  };
+  for (const opts of [{ idle: false }, { body: 0 }]) {
+    assert.equal(diff(0), 0);
+    const before = diff(700);
+    assert.notEqual(before, 0);
+    close(diff(700, { dt: 0 }), before);
+    assert.equal(diff(900, opts), 0);
+  }
+  diff(0);
+  diff(700);
+  head.reset();
+  base.reset();
+  assert.deepEqual(at(head, 280, 329), at(base, 280, 329));
+  assert.equal(diff(1300), 0);
+});
+
 const range = samples => Math.max(...samples) - Math.min(...samples);
 const cycles = samples => {
   const mid = (Math.max(...samples) + Math.min(...samples)) / 2;

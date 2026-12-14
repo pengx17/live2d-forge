@@ -25,8 +25,8 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   const CHIN_X = typeof FACE_ROWS.chinX === 'number' ? FACE_ROWS.chinX : HX;
   const PIV = [CHIN_X, CHIN_Y - 0.025 * FACE_H];
   const cups = model.bustCups;
-  const clavicleY = Number.isFinite(cups?.shoulderY) && model.size
-    ? cups.shoulderY * (model.size[0] / Math.max(256, cups.canvas || 2048)) : NaN;
+  const cupScale = model.size?.[0] / Math.max(256, cups?.canvas || 2048);
+  const clavicleY = Number.isFinite(cups?.shoulderY) ? cups.shoulderY * cupScale : NaN;
   const neckLength = (clavicleY - CHIN_Y) / FACE_H;
   const neckWeight = model.neck?.complete && neckLength > 0 && neckLength < 1 && clavicleY < model.size[1]
     ? sstep(0.18, 0.5, neckLength) : 0;
@@ -423,6 +423,11 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   }
 
   const waistY = model.waistY || (CHIN_Y + 0.45 * BODY_SPAN);
+  const cupSpan = Number.isFinite(cups?.l?.[0]) && Number.isFinite(cups?.r?.[0])
+    ? Math.abs(cups.l[0] - cups.r[0]) * cupScale : 0;
+  const shoulderTravel = CHIN_Y < clavicleY && clavicleY < model.waistY && waistY < BODY_BOTTOM
+    ? 0.08 * Math.min(clavicleY - CHIN_Y, waistY - clavicleY, cupSpan / 2) : 0;
+  let previousBreath = null, shoulderLag = 0;
   function bodyT(x, y, out) {
     const k = clamp((BODY_BOTTOM - y) / Math.max(1, BODY_SPAN), 0, 1.3);
     const k1 = Math.min(k, 1);
@@ -434,6 +439,12 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const breathLift = body.breath * 6 * S * k;
     out[0] = HX + dx * cr - dy * sr + sx + dx * 0.003 * body.breath * k;
     out[1] = BODY_BOTTOM + dx * sr + dy * cr - breathLift - body.act * S * k1 - bounceLift - body.sh * S * Math.min(Math.abs(dx) / (600 * S), 1.0) * k1 * 0.5;
+    if (shoulderLag && y > CHIN_Y && y < waistY) {
+      const r = Math.abs(x - PIV[0]) / cupSpan;
+      const outer = sstep(0.45, 1, r) * (1 - sstep(1.4, 2.2, r));
+      const band = sstep(CHIN_Y, clavicleY, y) * (1 - sstep(clavicleY, waistY, y));
+      out[1] += shoulderLag * shoulderTravel * outer * band;
+    }
   }
 
   function dressHemT(x, y, out, root = waistY, span = Math.max(1, BODY_BOTTOM - root), phi = body.hemPhi) {
@@ -941,6 +952,16 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const leanT = clamp(F.bodyLean || 0, -1, 1);
     const twT = Math.sin((safeYawDeg / 30) * tune.yawMax * DEG) * 0.1 * bm;
 
+    if (!idle || bm <= 0 || !shoulderTravel) {
+      previousBreath = null;
+      shoulderLag = 0;
+    } else if (dt > 1e-5) {
+      // Exact input-minus-follower for a linear breath ramp over this step.
+      const h = dt / 0.265, blend = -Math.expm1(-h);
+      const change = body.breath - (previousBreath ?? body.breath);
+      shoulderLag += blend * (change / h - shoulderLag);
+      previousBreath = body.breath;
+    }
     if (body.sx === null || bm <= 0) {
       body.sx = swayT; body.rx = rollT; body.tw = twT;
       body.liftY = liftT; body.lean = leanT;
@@ -1039,6 +1060,8 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   }
 
   function reset() {
+    previousBreath = null;
+    shoulderLag = 0;
     pose.sinY = 0; pose.cosY = 1;
     pose.sinP = 0; pose.cosP = 1;
     pose.sr = Math.sin(pose.restRoll); pose.cr = Math.cos(pose.restRoll);
