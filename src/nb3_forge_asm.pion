@@ -2350,7 +2350,7 @@ pub fn run_nb3_decompose(
     }
   }
   let res : Result[Unit, String] = if stage == "stage0" {
-    nb3_run_stage0(world, input_p, out_dir, only, stem)
+    nb3_run_stage0(world, input_p, out_dir, only, stem, provider)
   } else if stage == "plan" {
     match nb3_build_auto_plan(world, input_p, out_dir) { Ok(_) => Ok(()); Err(e) => Err(e) }
   } else if stage == "prep-waves" {
@@ -2399,7 +2399,7 @@ pub fn run_nb3_decompose(
       Ok(_) => assemble(false)
     }
   } else if stage == "all" || stage == "run" || stage.length() == 0 {
-    match nb3_run_stage0(world, input_p, out_dir, [], stem) {
+    match nb3_run_stage0(world, input_p, out_dir, [], stem, provider) {
       Err(e) => Err(e)
       Ok(_) => match nb3_build_auto_plan(world, input_p, out_dir) {
         Err(e) => Err(e)

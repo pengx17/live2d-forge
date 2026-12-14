@@ -2,6 +2,7 @@ import "codec"
 import "cv"
 import "host"
 import "json"
+import "k2d"
 
 fn ir_save(world : World, path : String, value : json::Json) -> Result[Unit,String] {
   match json::stringify_pretty(value,2) {
@@ -157,24 +158,40 @@ fn ir_resolved(jaw : Bool, nape : Bool, arms : Map[String,String]) -> json::Json
 }
 
 // One optional, image-bound advisory response. No model call is needed to replay it.
-fn ir_stage0(world : World, root : String, stem : String) -> Result[json::Json,String] {
+fn ir_stage0(world : World, root : String, stem : String, provider : String) -> Result[json::Json,String] {
   let dir = root + "/stage0/"
   let orig = file_digest(world,dir+"orig_2k.png")
   if orig.as_str().is_none() { return Err("missing Stage 0 reference") }
   let seg = match codec::read_image(world,dir+"part_seg.png") { Ok(v) => v; Err(e) => return Err(e) }
   let masks = nb3_parse_semantic_masks(nb3_resize_nearest_rgba(seg,NB3_W,NB3_H))
+  let parts : Array[(String,(Int,Int,Int,Int))] = []
+  let ids : Array[String] = []
+  for color in nb3_palette() {
+    let role = color.name
+    if role == "bg" { continue }
+    let mask = match masks.get(role) { Some(m) => m; None => continue }
+    let box = match nb3_clean_semantic_mask(mask,64).bbox() { Some(v) => v; None => continue }
+    parts.push((role,box))
+    if split_has(["headwear","accessories","sleeves_outer","topwear","waist_belt","lower_garment"],role) {
+      ids.push(role)
+    }
+  }
   let hints = dir + "layer_ir_hints.json"
+  if provider != "" && provider != "off" && ids.length() > 0 &&
+  !fs_exists(world,hints) && env_get(world,"FORGE_VLM_IR").unwrap_or("1") != "0" {
+    match k2d::enrich_layer_ir(world,root+"/stage0",dir+"orig_2k.png",ids) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
+  }
   let advice = if fs_exists(world,hints) {
     let h = match ir_read(world,hints) { Ok(v) => v; Err(e) => return Err(e) }
     if h.get_str("orig_sha256") != orig.as_str() { return Err("stale Stage 0 layer hints") }
     h
   } else { json::Json::null() }
   let layers : Array[json::Json] = []
-  for color in nb3_palette() {
-    let role = color.name
-    if role == "bg" { continue }
-    let mask = match masks.get(role) { Some(m) => m; None => continue }
-    let box = match nb3_clean_semantic_mask(mask,64).bbox() { Some(v) => v; None => continue }
+  for item in parts {
+    let (role,box) = item
     layers.push(ir_layer(role,"",role,box,ir_find(advice,role),[],false))
     if role == "face" { layers.push(ir_layer("eyes","","eyes",box,ir_find(advice,"eyes"),[],false)) }
   }
@@ -190,7 +207,7 @@ fn ir_stage0(world : World, root : String, stem : String) -> Result[json::Json,S
 fn ir_seed(world : World, root : String, stem : String) -> Result[json::Json,String] {
   let dir = root + "/stage0/"
   let path = dir+"layer_ir.json"
-  if !fs_exists(world,path) { return ir_stage0(world,root,stem) }
+  if !fs_exists(world,path) { return ir_stage0(world,root,stem,"off") }
   let doc = match ir_read(world,path) { Ok(v) => v; Err(e) => return Err(e) }
   let source = doc.get("receipts").unwrap_or(json::Json::null())
   if doc.get_i64("schema_version") != Some(1L) || doc.get_array("layers").unwrap_or([]).length() == 0 ||
