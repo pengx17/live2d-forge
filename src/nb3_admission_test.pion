@@ -520,3 +520,38 @@ test "graphless plans project the complete cached recipe without rewriting it" (
   debug_assert(!plan_scene(world,root,[gear]).is_ok(),"malformed graph downgraded")
   let _ = host::remove_tree(world,root)
 }
+
+test "registration places a native mount crop against a full canvas override" {
+  let task = ownership_task("headwear",[("headwear_base",true),("headwear_detail_front",true)])
+  let crop = task.set_field("crop",nb3_json_box([16,8,48,40])).unwrap_or(task)
+  let scene = split_scene([crop],json::Json::null()).unwrap_or(json::Json::null())
+  let art = codec::Image::new(64,64)
+  let patch = codec::Image::new(32,32)
+  for y in 0..32 { for x in 0..32 { patch.set_rgba(x,y,if x%4 == 0 { 210 } else { 30 },40,50,255) } }
+  let layers : Map[String,codec::Image] = Map::new()
+  layers.set("headwear_base",art)
+  layers.set("headwear_detail_front",patch)
+  let check = fn() -> Array[json::Json] { split_rules(scene,layers,layers.keys(),art,Map::new()) }
+  debug_assert(check().length() == 0,"transparent override rejected")
+  art.blit_at(patch,16,8)
+  let issues = check()
+  debug_assert(issues.length() == 1 && issues[0].get_str("category") == Some("baked_cross_layer"),"missed registered copy")
+}
+
+test "registration permits a raised forearm only while the shoulder stays covered" {
+  let cloth = cv::Mask::new(120,96)
+  let sleeve = cv::Mask::new(120,96)
+  let hand = cv::Mask::new(120,96)
+  let fore = codec::Image::new(120,96)
+  for y in 8..80 { for x in 40..92 { cloth.set(x,y,true) } }
+  for y in 48..60 { for x in 4..16 { cloth.set(x,y,true) } }
+  for y in 16..56 { for x in 46..60 {
+    fore.set_rgba(x,y,190,140,110,255)
+    if y < 44 { hand.set(x,y,true) } else { sleeve.set(x,y,true) }
+  } }
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set("topwear",cloth); masks.set("sleeves_outer",sleeve); masks.set("arms_hands",hand)
+  debug_assert(hidden_upper("left",masks,fore,Some(fore)).is_some(),"registered raised arm")
+  for y in 8..16 { for x in 52..64 { hand.set(x,y,true) } }
+  debug_assert(hidden_upper("left",masks,fore,Some(fore)).is_none(),"exposed shoulder")
+}

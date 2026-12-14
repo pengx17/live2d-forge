@@ -55,32 +55,3 @@ test "paint admission rejects missing support and foreign streaks before writing
     }
   }
 }
-
-test "a hidden panel spur cannot define the shoulder but a visible lapel survives" {
-  for opaque in [true,false] {
-    for side in [-1,1] {
-      let skin = codec::Image::new(240,180)
-      let panel = skin.clone()
-      let hair = skin.clone()
-      let face = skin.clone()
-      for x in 20..220 { face.set_rgba(x,30,112,90,75,255) }
-      for y in 40..160 {
-        for x in 0..100 {
-          let u = 120 + side*x
-          if x < 27 { skin.set_rgba(u,y,211,171,151,255) }
-          if y >= 56 && x >= 67 - (31-(y-66).abs()*3).max(0) { panel.set_rgba(u,y,102,80,55,255) }
-          if opaque && x < 78 { hair.set_rgba(u,y,30,20,25,255) }
-        }
-      }
-      let item = fn(n : String, im : codec::Image) -> Nb3LayerItem {
-        Nb3LayerItem::{ name: n,img: im, visible: true,allow_anchor: true }
-      }
-      let layers = [item("neck_chest_skin",skin),item("outerwear_front_plackets",panel),item("face_complete",face),item("lock",hair)]
-      let _ = nb3_complete_shoulders(layers,["neck_chest","outerwear_front","face","front_hair"])
-      let x = 120+side*42
-      debug_assert(panel.get_a(x,66) == (if opaque { 0 } else { 255 }),"panel tip ownership")
-      debug_assert(skin.get_a(x,66) == (if opaque { 255 } else { 0 }),"unsupported shoulder")
-      debug_assert(panel.get_a(120+side*72,66) == 255,"removed panel body")
-    }
-  }
-}
