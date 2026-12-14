@@ -87,13 +87,9 @@ fn nb3_stage0_prompt(task : String) -> String {
 }
 
 fn nb3_common_split_header() -> String {
-  "You are a master Live2D character rigger performing SINGLE-HOP high-fidelity multi-layer decomposition directly from " +
-  "Image 1 (ORIGINAL 2D artwork). Use Image 2 (3D White Clay Sculpture showing exact 3D volume and overlap creases) " +
-  "and Image 3 (Color-Coded Universal Semantic Part Map) strictly as spatial and occlusion guides.\n" +
-  "CRITICAL FIDELITY RULES:\n" +
-  "1. Preserve 100% of Image 1's EXACT original pixel coordinates, scale, silhouette, art style, lineart weight, shading, material transitions (bare skin vs sleeve/glove cuffs vs trims), and color palette on every visible pixel (do NOT brighten, flatten, oversharpen, shift cuffs, or invent details).\n" +
-  "2. You MUST output the exact number of SEPARATE full-canvas registered RGBA layer images listed below on transparent backgrounds, strictly back-to-front in z-order.\n" +
-  "3. Cleanly inpaint ONLY hidden areas occluded behind front parts so joint rotation and physics sway never open gaps.\n"
+  "Match Image 1 exactly in framing, visible linework, lighting, material boundaries and palette. " +
+  "Use Images 2 and 3 only as geometry guides. Inpaint hidden material without copying occluders. " +
+  "Return separate registered transparent RGBA layers in the listed order.\n"
 }
 
 fn nb3_pad2(n : Int) -> String {
@@ -128,20 +124,10 @@ fn nb3_load_rgba_2k(world : World, path : String) -> Result[codec::Image, String
 fn nb3_resize_nearest_rgba(im : codec::Image, dst_w : Int, dst_h : Int) -> codec::Image {
   if im.width == dst_w && im.height == dst_h { return im }
   let out = codec::Image::new(dst_w, dst_h)
-  let sw = im.width
-  let sh = im.height
   for y in 0..dst_h {
-    let sy = (y * sh) / dst_h
-    let srow = sy * sw * 4
-    let drow = y * dst_w * 4
     for x in 0..dst_w {
-      let sx = (x * sw) / dst_w
-      let sp = srow + sx * 4
-      let dp = drow + x * 4
-      out.data[dp] = im.data[sp]
-      out.data[dp + 1] = im.data[sp + 1]
-      out.data[dp + 2] = im.data[sp + 2]
-      out.data[dp + 3] = im.data[sp + 3]
+      let p = ((y*im.height/dst_h)*im.width+x*im.width/dst_w)*4
+      for c in 0..4 { out.data[(y*dst_w+x)*4+c] = im.data[p+c] }
     }
   }
   out
@@ -149,41 +135,24 @@ fn nb3_resize_nearest_rgba(im : codec::Image, dst_w : Int, dst_h : Int) -> codec
 
 fn nb3_parse_semantic_masks(seg : codec::Image) -> Map[String, cv::Mask] {
   let pal = nb3_palette()
-  let n_pal = pal.length()
   let masks : Array[cv::Mask] = []
-  let mut k = 0
-  while k < n_pal {
-    masks.push(cv::Mask::new(seg.width, seg.height))
-    k = k + 1
+  let out : Map[String,cv::Mask] = Map::new()
+  for color in pal {
+    let mask = cv::Mask::new(seg.width,seg.height)
+    masks.push(mask)
+    out.set(color.name,mask)
   }
-  let npix = seg.width * seg.height
-  for p in 0..npix {
-    let sp = p * 4
-    let r = seg.data[sp].to_int()
-    let g = seg.data[sp + 1].to_int()
-    let b = seg.data[sp + 2].to_int()
-    let mut best_k = 0
-    let mut best_d = 1000000000
-    k = 0
-    while k < n_pal {
-      let c = pal[k]
-      let dr = r - c.r
-      let dg = g - c.g
-      let db = b - c.b
-      let d = dr * dr + dg * dg + db * db
-      if d < best_d {
-        best_d = d
-        best_k = k
-      }
-      k = k + 1
+  for p in 0..(seg.width*seg.height) {
+    let mut index = 0
+    let mut best = 3*256*256
+    for i in 0..pal.length() {
+      let r = seg.data[4*p].to_int()-pal[i].r
+      let g = seg.data[4*p+1].to_int()-pal[i].g
+      let b = seg.data[4*p+2].to_int()-pal[i].b
+      let d = r*r+g*g+b*b
+      if d < best { best = d; index = i }
     }
-    masks[best_k].data[p] = b'\xFF'
-  }
-  let out : Map[String, cv::Mask] = Map::new()
-  k = 0
-  while k < n_pal {
-    out.set(pal[k].name, masks[k])
-    k = k + 1
+    masks[index].set(p%seg.width,p/seg.width,true)
   }
   out
 }
@@ -230,7 +199,7 @@ fn nb3_locate_face(masks : Map[String,cv::Mask]) -> Unit {
 fn nb3_clean_semantic_mask(mask : cv::Mask, min_comp_px : Int) -> cv::Mask {
   let opened = cv::morph_open_ellipse(mask, 3, 3)
   let kept = nb3_primary_support(opened,min_comp_px)
-  if kept.count() == 0 { mask } else { kept }
+  if kept.count() == 0 { nb3_support_components(mask) } else { kept }
 }
 
 fn nb3_primary_support(mask : cv::Mask, minimum : Int) -> cv::Mask {
@@ -269,23 +238,17 @@ fn nb3_square_bbox_from_mask(
   }
 }
 
-fn nb3_json_box(box_arr : Array[Int]) -> json::Json {
-  json::Json::arr([
-    json::Json::int(box_arr[0].to_int64()),
-    json::Json::int(box_arr[1].to_int64()),
-    json::Json::int(box_arr[2].to_int64()),
-    json::Json::int(box_arr[3].to_int64()),
-  ])
+fn nb3_indices(values : Array[Int]) -> json::Json {
+  let items : Array[json::Json] = []
+  for v in values { items.push(json::Json::int(v.to_int64())) }
+  json::Json::arr(items)
 }
+
+fn nb3_json_box(box_arr : Array[Int]) -> json::Json { nb3_indices(box_arr) }
 
 fn nb3_json_specs(specs : Array[(String, Bool)]) -> json::Json {
   let arr : Array[json::Json] = []
-  let mut i = 0
-  while i < specs.length() {
-    let (nm, anc) = specs[i]
-    arr.push(json::Json::arr([json::Json::str(nm), json::Json::bool(anc)]))
-    i = i + 1
-  }
+  for spec in specs { arr.push(json::Json::arr([json::Json::str(spec.0),json::Json::bool(spec.1)])) }
   json::Json::arr(arr)
 }
 
@@ -849,6 +812,134 @@ fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tas
   match ir_stage0(world,out_root,stem,provider) { Ok(_) => Ok(()); Err(e) => Err(e) }
 }
 
+fn slot_id(task : json::Json, i : Int) -> String {
+  let raw = task.get_array("layer_specs").unwrap_or([])[i].as_array().unwrap_or([])
+  if raw.length() == 0 { return "" }
+  if task.get_str("id") == Some("head_base") && i == 0 { "face_complete" } else { raw[0].as_str().unwrap_or("") }
+}
+
+fn graph_inputs(scene : json::Json, key : String, child : String) -> Array[String] {
+  let ids : Array[String] = []
+  for edge in scene.get("graph").unwrap_or(json::Json::null()).get_array(key).unwrap_or([]) {
+    let p = edge.as_array().unwrap_or([])
+    if p.length() == 2 && p[1].as_str() == Some(child) { ids.push(p[0].as_str().unwrap_or("")) }
+  }
+  ids.sort()
+  ids
+}
+
+fn split_scene(tasks : Array[json::Json], seed : json::Json) -> Result[json::Json,String] {
+  project_instances(tasks,seed,false)
+}
+
+fn project_instances(tasks : Array[json::Json], seed : json::Json, legacy : Bool) -> Result[json::Json,String] {
+  if !seed.is_null() { ir_validate_graph(seed)? }
+  let rows : Array[json::Json] = []
+  let members : Map[String,Array[String]] = Map::new()
+  let ids : Array[String] = []
+  let constraints : Array[json::Json] = []
+  let depends : Array[json::Json] = []
+  let cover : Array[json::Json] = []
+  let links : Array[json::Json] = []
+  let add = fn(edges : Array[json::Json], a : String, b : String) -> Unit {
+    for edge in edges {
+      let p = edge.as_array().unwrap_or([])
+      if p[0].as_str() == Some(a) && p[1].as_str() == Some(b) { return }
+    }
+    edges.push(ir_pair(a,b))
+  }
+  let recipes = [("topwear_base","topwear_front_detail","overlay"),("headwear_base","headwear_detail_front","mount")]
+  for side in ["left","right"] {
+    recipes.push(("forearm_hand_viewer_"+side,"arm_upper_viewer_"+side,"joint"))
+    recipes.push(("outerwear_front_plackets","sleeve_outer_viewer_"+side,"fabric"))
+  }
+  for task in tasks {
+    let group = task.get_str("id").unwrap_or("")
+    let specs = task.get_array("layer_specs").unwrap_or([])
+    let sems = task.get_array("layer_sems").unwrap_or([])
+    for i in 0..specs.length() {
+      let id = slot_id(task,i)
+      let sem = if i < sems.length() { sems[i].as_str().unwrap_or("") } else { task.get_str("sem").unwrap_or(group) }
+      let role = if sem.starts_with("outerwear_") || id.starts_with("sleeve_outer_") { "sleeves_outer" }
+      else if id.starts_with("arm_upper_") || id.starts_with("forearm_hand_") { "arms_hands" }
+      else if group == "eyes" { "eyes" } else if ir_carrier(id) != id { ir_carrier(id) } else { sem }
+      let prior = ir_find(seed,role)
+      let policy = ir_policy(prior)
+      let guide = task.get_bool("guide_only").unwrap_or(false)
+      let mut existence = prior.get_str("existence").unwrap_or("required")
+      for field in ["optional","occluded_with_evidence"] {
+        for slot in task.get_array(field).unwrap_or([]) { if slot.as_i64() == Some(i.to_int64()) { existence = field } }
+      }
+      for recipe in recipes {
+        if id != recipe.1 { continue }
+        if recipe.2 == "mount" && task.get("optional").is_none() { existence = "optional" }
+        if legacy && recipe.2 == "joint" && task.get("occluded_with_evidence").is_none() { existence = "occluded_with_evidence" }
+      }
+      if policy == "absent" || sem.starts_with("outerwear_") { existence = "optional" }
+      if !guide {
+        if !members.contains(role) { members.set(role,[]) }
+        members.get(role).unwrap_or([]).push(id)
+      }
+      let attach = prior.get("attach").unwrap_or(json::Json::null())
+      let mut reach = task.get_i64("underlap_px").unwrap_or(0L)
+      for edge in attach.get_array("edges").unwrap_or([]) { reach = reach.max(edge.get_i64("underlap_px").unwrap_or(0L)) }
+      ids.push(id)
+      rows.push(json::Json::obj([("id",json::Json::str(id)),("role",json::Json::str(role)),("task",json::Json::str(group)),
+        ("support",json::Json::bool(!guide && ir_domain(role) != "hair" && ir_carrier(id) == role && !id.ends_with("_detail"))),
+        ("protect",json::Json::str(if sem == "outerwear_front" { "neck_chest" } else { "" })),
+        ("slot",json::Json::int(i.to_int64())),("existence",json::Json::str(existence)),
+        ("amodal",json::Json::str(if policy == "" { "seam" } else { policy })),
+        ("reveal",json::Json::int(reach)),("attach",attach),("crop",task.get("crop").unwrap_or(json::Json::null()))]))
+      match task.get_str("guide_parent") { Some(parent) => add(depends,parent,id); None => () }
+    }
+  }
+  for item in [("depends",depends),("attaches",links),("occludes",cover)] {
+    let (kind,edges) = item
+    for edge in seed.get("graph").unwrap_or(json::Json::null()).get_array(kind).unwrap_or([]) {
+      let p = edge.as_array().unwrap_or([])
+      for a in members.get(p[0].as_str().unwrap_or("")).unwrap_or([]) {
+        if kind == "occludes" && a == "outerwear_back" { continue }
+        for b in members.get(p[1].as_str().unwrap_or("")).unwrap_or([]) { add(edges,a,b) }
+      }
+    }
+  }
+  for role in ["neck_chest","topwear","arms_hands"] {
+    for id in members.get(role).unwrap_or([]) { recipes.push(("accessories_all",id,"texture")) }
+  }
+  for recipe in recipes {
+    let (a,b,kind) = recipe
+    if !split_has(ids,a) || !split_has(ids,b) { continue }
+    add(depends,a,b)
+    constraints.push(json::Json::arr([json::Json::str(a),json::Json::str(b),json::Json::str(kind)]))
+    if kind == "overlay" || kind == "mount" { add(cover,b,a) }
+    if kind == "fabric" { add(cover,a,b) }
+  }
+  for row in seed.get_array("layers").unwrap_or([]) {
+    let id = row.get_str("id").unwrap_or("")
+    if !legacy && row.get_str("existence") == Some("required") && ir_policy(row) != "absent" && !members.contains(id) {
+      return Err("missing required role "+id)
+    }
+  }
+  let graph = json::Json::obj([("depends",json::Json::arr(depends)),("occludes",json::Json::arr(cover)),("attaches",json::Json::arr(links))])
+  let doc = json::Json::obj([("layers",json::Json::arr(rows)),("graph",graph),("checks",json::Json::arr(constraints))])
+  ir_validate_graph(doc)?
+  let rank : Map[String,Int] = Map::new()
+  for _i in 0..rows.length() {
+    let mut changed = false
+    for edge in depends {
+      let p = edge.as_array().unwrap_or([])
+      let child = p[1].as_str().unwrap_or("")
+      let level = 1+rank.get(p[0].as_str().unwrap_or("")).unwrap_or(0)
+      if level > rank.get(child).unwrap_or(0) { rank.set(child,level); changed = true }
+    }
+    if !changed { break }
+  }
+  for i in 0..rows.length() {
+    rows[i] = rows[i].set_field("batch",json::Json::int(rank.get(ids[i]).unwrap_or(0).to_int64())).unwrap_or(rows[i])
+  }
+  Ok(doc.set_field("layers",json::Json::arr(rows)).unwrap_or(doc))
+}
+
 struct Nb3OcclusionReport {
   topwear_px : Int
   occl_px : Int
@@ -889,113 +980,42 @@ fn nb3_analyze_topwear_occlusion(
   let empty_m = cv::Mask::new(w, h)
   let tw_raw = masks.get("topwear").unwrap_or(empty_m)
   let scale = (w.to_double() * h.to_double()) / (NB3_W.to_double() * NB3_H.to_double())
-  let min_tw_px = (1500.0 * scale).round().to_int()
-  let min_tw_eff = if min_tw_px < 16 { 16 } else { min_tw_px }
-  let tw_area_raw = tw_raw.count()
-  if tw_area_raw < min_tw_eff {
-    return Nb3OcclusionReport::{
-      topwear_px: tw_area_raw,
-      occl_px: 0,
-      occl_ratio: 0.0,
-      n_major_comps: 0,
-      occluders: [],
-      triggered_2hop: false,
-    }
+  let threshold = fn(n : Double, floor : Int) -> Int { (n*scale).round().to_int().max(floor) }
+  let empty = fn(area : Int) -> Nb3OcclusionReport {
+    Nb3OcclusionReport::{topwear_px:area,occl_px:0,occl_ratio:0.0,n_major_comps:0,occluders:[],triggered_2hop:false}
   }
-  let tw_clean = if w >= 512 { nb3_clean_semantic_mask(tw_raw, 150) } else { tw_raw }
-  let tw_area = tw_clean.count()
-  let cc = cv::connected_components(tw_clean)
-  let min_comp_abs = (1200.0 * scale).round().to_int()
-  let min_comp_rel = (tw_area.to_double() * 0.08).to_int()
-  let comp_thr = if min_comp_abs > min_comp_rel {
-    if min_comp_abs < 8 { 8 } else { min_comp_abs }
-  } else {
-    if min_comp_rel < 8 { 8 } else { min_comp_rel }
-  }
-  let mut n_major = 0
-  for ci in 0..cc.comps.length() {
-    if cc.comps[ci].area >= comp_thr { n_major = n_major + 1 }
-  }
-  let (tx0, ty0, tx1, ty1) = match tw_clean.bbox() {
-    Some(b) => b
-    None => return Nb3OcclusionReport::{
-      topwear_px: 0,
-      occl_px: 0,
-      occl_ratio: 0.0,
-      n_major_comps: 0,
-      occluders: [],
-      triggered_2hop: false,
-    }
-  }
-  let tw_w = tx1 - tx0
-  let tw_h = ty1 - ty0
-  let bx0 = tx0 + (tw_w.to_double() * 0.06).to_int()
-  let bx1 = tx1 - (tw_w.to_double() * 0.06).to_int()
-  let by0 = ty0 + (tw_h.to_double() * 0.04).to_int()
-  let by1 = ty1 - (tw_h.to_double() * 0.04).to_int()
-  let d_tw = nb3_median_depth_on_mask(tw_clean, depth_u8)
-
-  let occ_names = ["arms_hands", "sleeves_outer", "front_hair", "accessories"]
-  let occ_masks : Array[cv::Mask] = []
-  let occ_counts = FixedArray::make(4, 0)
-  let mut oi = 0
-  while oi < occ_names.length() {
-    occ_masks.push(masks.get(occ_names[oi]).unwrap_or(empty_m))
-    oi = oi + 1
-  }
-
-  let mut tw_in_box = 0
-  let mut occl_total = 0
-  for y in by0..by1 {
-    let row = y * w
-    for x in bx0..bx1 {
-      let idx = row + x
-      if orig_fg.data[idx] != b'\x00' {
-        if tw_clean.data[idx] != b'\x00' {
-          tw_in_box = tw_in_box + 1
-        } else if depth_u8[idx].to_int() >= d_tw + 8 {
-          oi = 0
-          while oi < occ_masks.length() {
-            if occ_masks[oi].data[idx] != b'\x00' {
-              occl_total = occl_total + 1
-              occ_counts[oi] = occ_counts[oi] + 1
-              break
-            }
-            oi = oi + 1
-          }
-        }
+  if tw_raw.count() < threshold(1500.0,16) { return empty(tw_raw.count()) }
+  let tw = if w >= 512 { nb3_clean_semantic_mask(tw_raw,150) } else { tw_raw }
+  let (l,t,r,b) = match tw.bbox() { Some(v) => v; None => return empty(0) }
+  let area = tw.count()
+  let min_area = threshold(1200.0,8).max((area.to_double()*0.08).to_int())
+  let mut major = 0
+  for c in cv::connected_components(tw).comps { if c.area >= min_area { major = major+1 } }
+  let dx = ((r-l).to_double()*0.06).to_int()
+  let dy = ((b-t).to_double()*0.04).to_int()
+  let depth = nb3_median_depth_on_mask(tw,depth_u8)
+  let roles = ["arms_hands","sleeves_outer","front_hair","accessories"]
+  let covers : Array[cv::Mask] = []
+  for role in roles { covers.push(masks.get(role).unwrap_or(empty_m)) }
+  let counts = FixedArray::make(roles.length(),0)
+  let mut visible = 0
+  let mut hidden = 0
+  for y in (t+dy)..(b-dy) {
+    for x in (l+dx)..(r-dx) {
+      if !orig_fg.get(x,y) { continue }
+      if tw.get(x,y) { visible = visible+1; continue }
+      if depth_u8[y*w+x].to_int() < depth+8 { continue }
+      for i in 0..covers.length() {
+        if covers[i].get(x,y) { counts[i] = counts[i]+1; hidden = hidden+1; break }
       }
     }
   }
-
-  let denom = tw_in_box + occl_total
-  let ratio = if denom > 0 { occl_total.to_double() / denom.to_double() } else { 0.0 }
-  let min_occ_single = (18000.0 * scale).round().to_int()
-  let min_occ_split = (12000.0 * scale).round().to_int()
-  let min_occ_tag = (3000.0 * scale).round().to_int()
-  let occ_single_eff = if min_occ_single < 40 { 40 } else { min_occ_single }
-  let occ_split_eff = if min_occ_split < 24 { 24 } else { min_occ_split }
-  let occ_tag_eff = if min_occ_tag < 8 { 8 } else { min_occ_tag }
-
+  let ratio = hidden.to_double()/(visible+hidden).max(1).to_double()
   let occluders : Array[String] = []
-  oi = 0
-  while oi < occ_names.length() {
-    if occ_counts[oi] >= occ_tag_eff {
-      occluders.push(occ_names[oi])
-    }
-    oi = oi + 1
-  }
-  let triggered = (ratio >= 0.36 && occl_total >= occ_single_eff) ||
-  (n_major >= 2 && ratio >= 0.24 && occl_total >= occ_split_eff)
-
-  Nb3OcclusionReport::{
-    topwear_px: tw_area,
-    occl_px: occl_total,
-    occl_ratio: nb3_round4(ratio),
-    n_major_comps: n_major,
-    occluders: occluders,
-    triggered_2hop: triggered,
-  }
+  for i in 0..roles.length() { if counts[i] >= threshold(3000.0,8) { occluders.push(roles[i]) } }
+  Nb3OcclusionReport::{topwear_px:area,occl_px:hidden,occl_ratio:nb3_round4(ratio),n_major_comps:major,occluders,
+    triggered_2hop:(ratio >= 0.36 && hidden >= threshold(18000.0,40)) ||
+    (major >= 2 && ratio >= 0.24 && hidden >= threshold(12000.0,24))}
 }
 
 struct Nb3AmodalTopo {
@@ -1378,33 +1398,15 @@ fn nb3_make_amodal_guide_img(
 ) -> codec::Image {
   let out = codec::Image::new(orig.width, orig.height)
   let evidence = nb3_support_components(own_mask)
-  let (or_, og, ob) = own_rgb
-  let n = orig.width * orig.height
-  for p in 0..n {
-    let sp = p * 4
-    let is_own = evidence.data[p] != b'\x00'
-    let is_am = amodal_mask.data[p] != b'\x00'
-    if is_own {
-      out.data[sp] = codec::clamp_u8(or_)
-      out.data[sp + 1] = codec::clamp_u8(og)
-      out.data[sp + 2] = codec::clamp_u8(ob)
-      out.data[sp + 3] = b'\xFF'
-    } else if is_am {
-      out.data[sp] = b'\xFF'
-      out.data[sp + 1] = b'\x00'
-      out.data[sp + 2] = b'\xFF'
-      out.data[sp + 3] = b'\xFF'
-    } else {
-      let a = orig.data[sp + 3].to_int().to_double() / 255.0
-      let r = (orig.data[sp].to_int().to_double() * 0.25 * a).round().to_int()
-      let g = (orig.data[sp + 1].to_int().to_double() * 0.25 * a).round().to_int()
-      let b = (orig.data[sp + 2].to_int().to_double() * 0.25 * a).round().to_int()
-      out.data[sp] = codec::clamp_u8(r)
-      out.data[sp + 1] = codec::clamp_u8(g)
-      out.data[sp + 2] = codec::clamp_u8(b)
-      out.data[sp + 3] = b'\xFF'
+  for y in 0..orig.height { for x in 0..orig.width {
+    if evidence.get(x,y) { out.set_rgba(x,y,own_rgb.0,own_rgb.1,own_rgb.2,255) }
+    else if amodal_mask.get(x,y) { out.set_rgba(x,y,255,0,255,255) }
+    else {
+      let a = orig.get_a(x,y).to_double()/255.0
+      let dim = fn(v : Int) -> Int { (v.to_double()*0.25*a).round().to_int() }
+      out.set_rgba(x,y,dim(orig.get_r(x,y)),dim(orig.get_g(x,y)),dim(orig.get_b(x,y)),255)
     }
-  }
+  } }
   out
 }
 
@@ -1422,63 +1424,20 @@ fn nb3_prepare_wave_assets(
   let empty_m = cv::Mask::new(orig.width, orig.height)
   for sem in topo.amodal_masks.keys() {
     let m = topo.amodal_masks.get(sem).unwrap_or(empty_m)
-    let _ = codec::write_png_fast(world, am_dir + "/amodal_" + sem + ".png", nb3_mask_to_gray_img(m))
+    let _ = codec::write_png_fast(world,am_dir+"/amodal_"+sem+".png",nb3_mask_to_gray_img(m))
   }
-  let hw_m = topo.visible.get("headwear").unwrap_or(empty_m)
-  let acc_m = topo.visible.get("accessories").unwrap_or(empty_m)
-  let face_raw = masks.get("face").unwrap_or(empty_m)
-  let face_m = if orig.width >= 512 && face_raw.count() > 200 {
-    nb3_clean_semantic_mask(face_raw, 80)
-  } else {
-    face_raw
+  for role in ["front_hair","back_hair"] {
+    let own = topo.visible.get(role).unwrap_or(empty_m)
+    let detached = topo.peeled.get(role).unwrap_or(empty_m)
+    let mut erase = cv::morph_open_ellipse(detached,3,3)
+    for front in topo.occluders.get(role).unwrap_or([]) { erase = erase.or_mask(masks.get(front).unwrap_or(empty_m)) }
+    let hidden = topo.amodal_masks.get(role).unwrap_or(empty_m)
+    let peeled = nb3_make_peeled_input(orig,erase.or_mask(hidden),detached,own)
+    let guide = if role == "front_hair" { nb3_make_amodal_guide_img(orig,own,hidden,(0,238,255)) }
+    else { nb3_make_amodal_guide_img(orig,own.or_mask(hidden),empty_m,(0,51,204)) }
+    let _ = codec::write_png_fast(world,inp_dir+"/"+role+"_peeled.png",peeled)
+    let _ = codec::write_png_fast(world,inp_dir+"/"+role+"_amodal.png",guide)
   }
-  let neck_m = masks.get("neck_chest").unwrap_or(empty_m)
-  let fh_m = topo.visible.get("front_hair").unwrap_or(empty_m)
-  let bh_m = topo.visible.get("back_hair").unwrap_or(empty_m)
-  let head_y_lim = match face_m.bbox() {
-    Some((_, fy0, _, fy1)) => fy1 + ((fy1 - fy0).to_double() * 0.16).round().to_int()
-    None => orig.height / 2
-  }
-  let filter_head_parts = fn(m : cv::Mask) -> cv::Mask {
-    let cc = cv::connected_components(m)
-    let out = cv::Mask::new(m.width,m.height)
-    for c in cc.comps {
-      if (c.y0+c.y1)/2 > head_y_lim { continue }
-      for y in c.y0..c.y1 { for x in c.x0..c.x1 {
-        if cc.labels[y*m.width+x] == c.label { out.set(x,y,true) }
-      } }
-    }
-    out
-  }
-  let hw_head = filter_head_parts(hw_m)
-  let acc_head = filter_head_parts(acc_m)
-
-  let w2_erase = hw_head.or_mask(acc_head)
-  let w2_peeled = nb3_make_peeled_input(orig,w2_erase,topo.peeled.get("front_hair").unwrap_or(empty_m),fh_m)
-  let _ = codec::write_png_fast(world, inp_dir + "/wave2_orig_peeled.png", w2_peeled)
-  let fh_am = topo.amodal_masks.get("front_hair").unwrap_or(empty_m).and_mask(w2_erase)
-  let w2_guide = nb3_make_amodal_guide_img(orig, fh_m, fh_am, (0, 238, 255))
-  let _ = codec::write_png_fast(world, inp_dir + "/wave2_amodal_side_hair.png", w2_guide)
-
-  let chin_cut_y = match face_m.bbox() {
-    Some((_, _, _, fy1)) => fy1
-    None => orig.height / 3
-  }
-  let detached = topo.peeled.get("back_hair").unwrap_or(empty_m)
-  let w3_erase = face_m.or_mask(hw_head).or_mask(acc_m).or_mask(neck_m).or_mask(cv::morph_open_ellipse(detached,3,3))
-  let n_all = orig.width * orig.height
-  let mut p3 = chin_cut_y * orig.width
-  while p3 < n_all {
-    if (fh_m.data[p3] != b'\x00' || hw_m.data[p3] != b'\x00') && bh_m.data[p3] == b'\x00' {
-      w3_erase.data[p3] = b'\xFF'
-    }
-    p3 = p3 + 1
-  }
-  let w3_peeled = nb3_make_peeled_input(orig,w3_erase,detached,bh_m)
-  let _ = codec::write_png_fast(world, inp_dir + "/wave3_orig_peeled.png", w3_peeled)
-  let bh_am = topo.amodal_masks.get("back_hair").unwrap_or(empty_m)
-  let bh_solid_guide = nb3_make_amodal_guide_img(orig, bh_m.or_mask(bh_am), empty_m, (0, 51, 204))
-  let _ = codec::write_png_fast(world, inp_dir + "/wave3_amodal_back_hair.png", bh_solid_guide)
 }
 
 fn nb3_garment_task(has_top : Bool, has_slv : Bool, two_hop : Bool) -> json::Json {
@@ -1500,12 +1459,13 @@ fn nb3_garment_task(has_top : Bool, has_slv : Bool, two_hop : Bool) -> json::Jso
     tw_sems.push(json::Json::str("topwear"))
   }
   if has_slv {
-    tw_parts.push("sleeve_outer_viewer_left: ONLY the viewer-left sleeve fabric that moves with the arm. " + sleeve_contract() + " Continue the sleeve behind any crossing hair (trace from the viewer-left SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly inpaint behind any crossing part with ZERO hair strands, ZERO ghost ribbon outlines, and ZERO back hair curls!")
-    tw_specs.push(("sleeve_outer_viewer_left", true))
-    tw_sems.push(json::Json::str("sleeves_outer"))
-    tw_parts.push("sleeve_outer_viewer_right: ONLY the viewer-right sleeve fabric that moves with the arm. " + sleeve_contract() + " Continue the sleeve behind any crossing hair (trace from the viewer-right SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly tucked with continuous knit/fabric texture and ZERO smeared vertical borders or back hair curls!")
-    tw_specs.push(("sleeve_outer_viewer_right", true))
-    tw_sems.push(json::Json::str("sleeves_outer"))
+    for side in ["left","right"] {
+      let id = "sleeve_outer_viewer_"+side
+      tw_parts.push(id+": Only the moving viewer-"+side+" sleeve. "+sleeve_contract()+
+        " Trace the shoulder through elbow to cuff even across the midline. Continue under hair and hands without copying them.")
+      tw_specs.push((id,true))
+      tw_sems.push(json::Json::str("sleeves_outer"))
+    }
   }
   if has_top && has_slv {
     tw_parts.push("outerwear_front_plackets: ONLY the torso-mounted front panels of an OPEN outer garment. Include BOTH opening edges from collar to hem, lapels, button bands, fasteners and attached inner shadow folds, even where Image 3 groups them with green sleeves. Continue the panels behind hair, NEVER include moving sleeves. Leave this layer fully transparent when no open outer garment exists.")
@@ -1528,6 +1488,7 @@ fn nb3_garment_task(has_top : Bool, has_slv : Bool, two_hop : Bool) -> json::Jso
     ("stratum", json::Json::int(1L)),
     ("size", json::Json::str("2K")),
     ("crop", json::Json::null()),
+    ("snapshot_role",json::Json::str("sleeves_outer")),
     ("layer_specs", nb3_json_specs(tw_specs)),
     ("layer_sems", json::Json::arr(tw_sems)),
     ("prompt", json::Json::str(hdr +
@@ -1537,7 +1498,7 @@ fn nb3_garment_task(has_top : Bool, has_slv : Bool, two_hop : Bool) -> json::Jso
       sb.to_string() + ".")),
   ]
   if has_top && two_hop {
-    tw_fields.push(("depends_on", json::Json::str("topwear_peel_base")))
+    tw_fields.push(("guide_parent", json::Json::str("topwear_peel_base")))
   }
   json::Json::obj(tw_fields)
 }
@@ -1651,19 +1612,20 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
   let masks = nb3_parse_semantic_masks(seg_2k)
   let stem = nb3_stem(orig_path)
-  let seed = match ir_seed(world,out_root,stem) { Ok(v) => v; Err(e) => return Err(e) }
-  // Upgrade validated pre-ownership seeds only during an explicit replan.
-  let ir = if seed.get("graph").is_none() || seed.get("receipts").unwrap_or(json::Json::null()).get_bool("waist_joined").is_none() {
-    match ir_stage0(world,out_root,stem,"off") { Ok(v) => v; Err(e) => return Err(e) }
-  } else { seed }
+  let seed = ir_seed(world,out_root,stem)?
+  // Older seeds promoted scattered palette noise when the opened mask was empty.
+  let mut rebuild = seed.get("graph").is_none() || seed.get("receipts").unwrap_or(json::Json::null()).get_bool("waist_joined").is_none()
+  for row in seed.get_array("layers").unwrap_or([]) {
+    if rebuild || row.get_str("existence") != Some("required") { continue }
+    let raw = match masks.get(row.get_str("id").unwrap_or("")) { Some(m) => m; None => continue }
+    if raw.count() > 0 && nb3_support_components(raw).count() == 0 { rebuild = true }
+  }
+  let ir = if rebuild { ir_stage0(world,out_root,stem,"off")? } else { seed }
   let joined = ir.get("receipts").unwrap_or(json::Json::null()).get_bool("waist_joined").unwrap_or(false)
   if joined { nb3_merge_waist(masks) }
   let empty = cv::Mask::new(NB3_W, NB3_H)
   nb3_locate_face(masks)
-  let orig_2k = match nb3_load_rgba_2k(world, orig_path) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let orig_2k = nb3_load_rgba_2k(world,orig_path)?
   let orig_fg = cv::Mask::from_alpha_gt(orig_2k, 20)
   let lower = lower_intent(world, orig_path, orig_2k, masks,ir)?
   let depth_u8_plan = nb3_plan_depth(world,s0+"/depth.png")
@@ -1671,18 +1633,17 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   let topo = nb3_compute_amodal_topology(masks,depth_u8_plan,orig_fg,ir)
   nb3_prepare_wave_assets(world, out_root, orig_2k, masks, topo)
   let pal = nb3_palette()
-  let counts : Map[String, Int] = Map::new()
   let counts_entries : Array[(String, json::Json)] = []
-  let mut pi = 0
-  while pi < pal.length() {
-    let nm = pal[pi].name
+  for entry in pal {
+    let nm = entry.name
     let cnt = topo.visible.get(nm).unwrap_or(masks.get(nm).unwrap_or(empty)).count()
-    counts.set(nm, cnt)
     counts_entries.push((nm, json::Json::int(cnt.to_int64())))
-    pi = pi + 1
   }
-  let cnt_of = fn(k : String) -> Int { counts.get(k).unwrap_or(0) }
-  let mask_of = fn(k : String) -> cv::Mask { masks.get(k).unwrap_or(cv::Mask::new(NB3_W, NB3_H)) }
+  let present = fn(role : String) -> Bool {
+    let layer = ir_find(ir,role)
+    layer.get_str("existence").is_some() && ir_policy(layer) != "absent"
+  }
+  let mask_of = fn(k : String) -> cv::Mask { masks.get(k).unwrap_or(empty) }
 
   let face_m = mask_of("face")
   let head_box = nb3_square_bbox_from_mask(face_m, 2.15, 520, -0.12)
@@ -1706,15 +1667,12 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   let eyes_box = nb3_square_bbox_from_mask(eye_band, 1.40, 340, 0.0)
   let hdr = nb3_common_split_header()
   let tasks : Array[json::Json] = []
-  let task_ids : Array[String] = []
 
-  if cnt_of("back_hair") >= 1500 {
-    task_ids.push("back_hair")
+  if present("back_hair") {
     tasks.push(json::Json::obj([
-      ("id", json::Json::str("back_hair")),
+      ("id", json::Json::str("back_hair")), ("optional",nb3_indices([1,2,3])),
       ("sem", json::Json::str("back_hair")),
-      ("wave", json::Json::int(3L)),
-      ("input_mode", json::Json::str("wave3_back_hair")),
+      ("input_mode", json::Json::str("back_hair")),
       ("stratum", json::Json::int(0L)),
       ("size", json::Json::str("2K")),
       ("crop", json::Json::null()),
@@ -1725,7 +1683,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
         ("back_hair_accent_strands", false),
       ])),
       ("prompt", json::Json::str(hdr +
-        "WAVE-3 SOLID FULL-SKULL BACK HAIR COMPLETION: Image 2 has face/neck/headwear/accessories peeled away, and Image 3 marks the 100% SOLID Dark Blue (#0033CC) full-skull + behind-face + behind-neck target silhouette (NO face cutout hole!). " +
+        "SOLID FULL-SKULL BACK HAIR COMPLETION: Image 2 has face/neck/headwear/accessories peeled away, and Image 3 marks the 100% SOLID Dark Blue (#0033CC) full-skull + behind-face + behind-neck target silhouette (NO face cutout hole!). " +
         "CRITICAL SOLID-SKULL RULE: back_hair_core MUST be a 100% SOLID, unbroken hand-painted back-hair sheet filling the ENTIRE cranium, behind-face, behind-ears, and behind-neck silhouette — NEVER leave a transparent face hole or V-notch! " +
         "Match Image 1's exact hair color, painterly brushwork, and real natural hair length (do NOT invent waist-length hair if the character's hair ends at the nape/shoulders!). " +
         "Output 4 separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
@@ -1739,20 +1697,20 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   let tf_parts : Array[String] = []
   let tf_specs : Array[(String, Bool)] = []
   let tf_sems : Array[json::Json] = []
-  if cnt_of("neck_chest") >= 800 {
-    tf_parts.push("neck_chest_skin: ONLY the continuous bare neck cylinder and exposed collarbone/chest/shoulder skin (Hot Pink #FF44AA in Image 3), extending smoothly 40px upward BEHIND the jawline using shaded neck-shadow tone (NEVER draw a bright white face/chin outline on top of the neck!), and cleanly removing/inpainting behind any necklace, collar overlap, or draping hair. Continue the shoulder surface under every lock up to and slightly behind the garment edges. A braid is an occluder, never a notch in the shoulder. Paint continuous skin under braids, straps and necklaces without detached slivers. Where an exposed upper arm is separate, do not duplicate its outer contour or armpit")
+  if present("neck_chest") {
+    tf_parts.push("neck_chest_skin: ONLY the continuous bare neck cylinder and exposed collarbone/chest/shoulder skin (Hot Pink #FF44AA in Image 3), extending smoothly 40px upward BEHIND the jawline using shaded neck-shadow tone (NEVER draw a bright white face/chin outline on top of the neck!), and cleanly removing/inpainting behind any necklace, collar overlap, or draping hair. Paint a continuous shoulder surface under every lock up to and slightly behind the garment edges. A braid is an occluder, never a notch in the shoulder. Paint continuous skin under braids, straps and necklaces without detached slivers. Where an exposed upper arm is separate, do not duplicate its outer contour or armpit")
     tf_specs.push(("neck_chest_skin", true))
     tf_sems.push(json::Json::str("neck_chest"))
   }
-  if lower.is_none() && cnt_of("lower_garment") >= 1500 {
-    let waist = if cnt_of("waist_belt") >= 1200 {
+  if lower.is_none() && present("lower_garment") {
+    let waist = if present("waist_belt") {
       "Paint continuous plain garment fabric behind the independent belt. Exclude the belt, buckle and fasteners."
     } else { "Include the complete sewn waistband, matching its fabric, stitching and attached closures." }
     tf_parts.push("lower_garment_base: ONLY the lower garment (Deep Purple #7722FF in Image 3). " + waist)
     tf_specs.push(("lower_garment_base", true))
     tf_sems.push(json::Json::str("lower_garment"))
   }
-  if cnt_of("waist_belt") >= 1200 {
+  if present("waist_belt") {
     tf_parts.push("waist_belt: ONLY the separate belt, sash, obi, or corset and its buckle (Light Gray #DDDDDD in Image 3), cleanly REMOVING and inpainting behind any Vivid Orange hand/fingers or ribbons resting in front of it")
     tf_specs.push(("waist_belt", true))
     tf_sems.push(json::Json::str("waist_belt"))
@@ -1763,7 +1721,6 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       if k > 0 { sb.write_string(";\n") }
       sb.write_string("(" + (k + 1).to_string() + ") " + tf_parts[k])
     }
-    task_ids.push("torso_foundation")
     tasks.push(json::Json::obj([
       ("id", json::Json::str("torso_foundation")),
       ("sem", json::Json::str("multi")),
@@ -1784,17 +1741,15 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     Some(intent) => {
       if tf_parts.length() == 0 { return Err("missing independent torso foundation for full-body plan") }
       for t in lower_tasks(intent) {
-        task_ids.push(t.get_str("id").unwrap_or(""))
         tasks.push(t)
       }
     }
     None => ()
   }
-  let has_top = cnt_of("topwear") >= 1500
-  let has_slv = cnt_of("sleeves_outer") >= 1500
+  let has_top = present("topwear")
+  let has_slv = present("sleeves_outer")
   if has_top && occl.triggered_2hop {
     let occ_desc = if occl.occluders.length() > 0 { occl.occluders.join(", ") } else { "arms_hands, sleeves_outer, front_hair" }
-    task_ids.push("topwear_peel_base")
     tasks.push(json::Json::obj([
       ("id", json::Json::str("topwear_peel_base")),
       ("sem", json::Json::str("topwear")),
@@ -1810,14 +1765,14 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     ]))
   }
   if has_top || has_slv {
-    task_ids.push("topwear_sleeves")
-    tasks.push(nb3_garment_task(has_top, has_slv, occl.triggered_2hop))
+    let garments = nb3_garment_task(has_top,has_slv,occl.triggered_2hop)
+    let edge = ir_edge("",has_top && has_slv,mask_of("sleeves_outer").count().to_double().sqrt().to_int())
+    tasks.push(garments.set_field("underlap_px",edge.get("underlap_px").unwrap_or(json::Json::int(0L))).unwrap_or(garments))
   }
 
-  if cnt_of("arms_hands") >= 1200 {
+  if present("arms_hands") {
     let ah_box = nb3_square_bbox_from_mask(mask_of("arms_hands"), 1.45, 360, 0.0)
     let ah_side = ah_box[2] - ah_box[0]
-    task_ids.push("arms_hands")
     let hands = mask_of("arms_hands")
     let large = (hands.count()/7).max(300)
     let mut visible = 0
@@ -1846,6 +1801,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
         ("stratum", json::Json::int(1L)),
         ("size", json::Json::str("2K")),
         ("crop", json::Json::null()),
+        ("occluded_with_evidence",nb3_indices([0,2])),
         ("layer_specs", nb3_json_specs([
           ("arm_upper_viewer_left", true),
           ("forearm_hand_viewer_left", true),
@@ -1868,11 +1824,9 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     }
   }
 
-  task_ids.push("head_base")
   tasks.push(json::Json::obj([
-    ("id", json::Json::str("head_base")),
+    ("id", json::Json::str("head_base")), ("optional",nb3_indices([1])),
     ("sem", json::Json::str("face")),
-    ("wave", json::Json::int(2L)),
     ("stratum", json::Json::int(2L)),
     ("size", json::Json::str("1K")),
     ("crop", nb3_json_box(head_box)),
@@ -1895,11 +1849,9 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       "(5) mouth_closed: ONLY the original narrow lip stroke and subtle lip shading below the nose. Preserve a slight opening. NO cheek, chin, surrounding skin or jaw outline.")),
   ]))
 
-  task_ids.push("eyes")
   tasks.push(json::Json::obj([
     ("id", json::Json::str("eyes")),
     ("sem", json::Json::str("face")),
-    ("wave", json::Json::int(1L)),
     ("input_mode", json::Json::str("orig_only")),
     ("stratum", json::Json::int(2L)),
     ("size", json::Json::str("1K")),
@@ -1926,10 +1878,8 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       "(6) upper_eyelashes_crease: exact original upper eyelashes, warm lash-line shadow, and delicate double-eyelid crease.")),
   ]))
 
-  task_ids.push("closed_eyes")
   tasks.push(nb3_closed_eyes_task(eyes_box))
 
-  task_ids.push("open_mouth")
   tasks.push(json::Json::obj([
     ("id", json::Json::str("open_mouth")),
     ("sem", json::Json::str("face")),
@@ -1949,21 +1899,19 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       "Output ONLY this single edited full-frame image matching Image 1's exact framing.")),
   ]))
 
-  if cnt_of("front_hair") >= 1200 {
+  if present("front_hair") {
     let fh_clean = nb3_clean_semantic_mask(mask_of("front_hair"), 80)
-    let fh_union = if cnt_of("headwear") >= 1200 {
+    let fh_union = if present("headwear") {
       fh_clean.or_mask(nb3_clean_semantic_mask(mask_of("headwear"), 80))
     } else {
       fh_clean
     }
     let fh_box = nb3_square_bbox_from_mask(fh_union, 1.35, 520, 0.0)
     let use_crop = (fh_box[2] - fh_box[0]) <= 1180
-    task_ids.push("front_hair")
     tasks.push(json::Json::obj([
-      ("id", json::Json::str("front_hair")),
+      ("id", json::Json::str("front_hair")), ("optional",nb3_indices([1,2])),
       ("sem", json::Json::str("front_hair")),
-      ("wave", json::Json::int(2L)),
-      ("input_mode", json::Json::str("wave2_side_hair")),
+      ("input_mode", json::Json::str("front_hair")),
       ("stratum", json::Json::int(2L)),
       ("size", json::Json::str(if use_crop { "1K" } else { "2K" })),
       ("crop", if use_crop { nb3_json_box(fh_box) } else { json::Json::null() }),
@@ -1975,7 +1923,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
         ("bangs_center", true),
       ])),
       ("prompt", json::Json::str(hdr +
-        "WAVE-2 PEELED FRONT & SIDE HAIR AMODAL COMPLETION: Image 2 has Wave-1 occluders (headwear/hairpins and hanging earrings) cleanly erased; Image 3 marks visible front hair in Bright Cyan (#00EEFF) and mandatory Amodal must-complete zones in Bright Magenta (#FF00FF). " +
+        "PEELED FRONT & SIDE HAIR AMODAL COMPLETION: Image 2 has occluders (headwear/hairpins and hanging earrings) cleanly erased; Image 3 marks visible front hair in Bright Cyan (#00EEFF) and mandatory Amodal must-complete zones in Bright Magenta (#FF00FF). " +
         "CRITICAL AMODAL & DEDUP RULES: (a) Continuously paint hair straight across every erased earring, hairpin/flower, and 45–65px behind the jawline/ear edge inside the Magenta zones so turning the head NEVER opens a diagonal notch or cookie-cutter slit! " +
         "(b) STRICTLY EXCLUDE ALL Dark Blue (#0033CC) back hair behind the neck/ears/shoulders/torso. " +
         "(c) Keep the crown above the face and place continuous lower locks behind the jaw, in front of the chest. " +
@@ -1988,13 +1936,11 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     ]))
   }
 
-  if cnt_of("headwear") >= 1200 {
+  if present("headwear") {
     let hw_box = nb3_square_bbox_from_mask(mask_of("headwear"), 1.45, 320, 0.0)
-    task_ids.push("headwear")
     tasks.push(json::Json::obj([
-      ("id", json::Json::str("headwear")),
+      ("id", json::Json::str("headwear")), ("optional",nb3_indices([1])),
       ("sem", json::Json::str("headwear")),
-      ("wave", json::Json::int(1L)),
       ("stratum", json::Json::int(2L)),
       ("size", json::Json::str("1K")),
       ("crop", nb3_json_box(hw_box)),
@@ -2008,14 +1954,12 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     ]))
   }
 
-  if cnt_of("accessories") >= 350 {
+  if present("accessories") {
     let acc_box = nb3_square_bbox_from_mask(mask_of("accessories"), 1.45, 320, 0.0)
     let acc_side = acc_box[2] - acc_box[0]
-    task_ids.push("accessories")
     tasks.push(json::Json::obj([
       ("id", json::Json::str("accessories")),
       ("sem", json::Json::str("accessories")),
-      ("wave", json::Json::int(1L)),
       ("stratum", json::Json::int(2L)),
       ("size", json::Json::str(if acc_side > 1100 { "2K" } else { "1K" })),
       ("crop", nb3_json_box(acc_box)),
@@ -2028,11 +1972,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   }
 
   let occ_arr : Array[json::Json] = []
-  let mut oai = 0
-  while oai < occl.occluders.length() {
-    occ_arr.push(json::Json::str(occl.occluders[oai]))
-    oai = oai + 1
-  }
+  for role in occl.occluders { occ_arr.push(json::Json::str(role)) }
   let topo_entries : Array[(String, json::Json)] = []
   for color in pal {
     let k = color.name
@@ -2045,7 +1985,10 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     ])))
   }
   for i in 0..tasks.length() { tasks[i] = ir_prompt(tasks[i],ir) }
+  let scene = split_scene(tasks,ir)?
   let mut plan = json::Json::obj([
+    ("graph",scene.get("graph").unwrap_or(json::Json::null())),("layers",scene.get("layers").unwrap_or(json::Json::null())),
+    ("checks",scene.get("checks").unwrap_or(json::Json::null())),
     ("stage0_ir_sha256",file_digest(world,out_root + "/stage0/layer_ir.json")),
     ("orig", json::Json::str(orig_path)),
     ("waist_joined",json::Json::bool(joined)),
@@ -2069,53 +2012,22 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     None => ()
   }
   let _ = fs_mkdir_p(world, out_root)
-  let txt = match json::stringify_pretty(plan, 2) {
-    Ok(s) => s
-    Err(e) => return Err("stringify plan: " + e.message)
-  }
-  match nb3_guard_pending(world, out_root, tasks, joined) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
-  }
-  match fs_write(world, out_root + "/plan.json", txt + "\n") {
-    Ok(_) => ()
-    Err(e) => return Err("write plan.json: " + e)
-  }
-  io_println(
-    world,
-    "[plan] Scheduled " + task_ids.length().to_string() + " tasks (2hop=" + occl.triggered_2hop.to_string() +
-    ", topwear_occl=" + nb3_round2(occl.occl_ratio * 100.0).to_string() + "%): " + task_ids.join(", "),
-  )
+  nb3_guard_pending(world,out_root,tasks,joined)?
+  ir_save(world,out_root+"/plan.json",plan)?
+  io_println(world,"[plan] Scheduled "+tasks.length().to_string()+" recipes")
   Ok(plan)
 }
 
 fn nb3_parse_crop_box(v : Option[json::Json]) -> Option[Array[Int]] {
-  match v {
-    Some(json::Json::Array(arr)) => {
-      if arr.length() == 4 {
-        Some([
-          arr[0].as_i64().unwrap_or(0L).to_int(),
-          arr[1].as_i64().unwrap_or(0L).to_int(),
-          arr[2].as_i64().unwrap_or(NB3_W.to_int64()).to_int(),
-          arr[3].as_i64().unwrap_or(NB3_H.to_int64()).to_int(),
-        ])
-      } else {
-        None
-      }
-    }
-    _ => None
-  }
+  let a = v.unwrap_or(json::Json::null()).as_array().unwrap_or([])
+  if a.length() != 4 { return None }
+  Some([a[0].as_i64().unwrap_or(0L).to_int(),a[1].as_i64().unwrap_or(0L).to_int(),
+    a[2].as_i64().unwrap_or(NB3_W.to_int64()).to_int(),a[3].as_i64().unwrap_or(NB3_H.to_int64()).to_int()])
 }
 
 fn nb3_write_api_input_img(world : World, path : String, im : codec::Image) -> Result[Unit, String] {
-  if path.ends_with(".webp") {
-    match codec::encode_webp_lossless(im, false) {
-      Ok(b) => fs_write_bytes(world, path, b)
-      Err(e) => Err(e)
-    }
-  } else {
-    codec::write_png(world, path, im)
-  }
+  if path.ends_with(".webp") { fs_write_bytes(world,path,codec::encode_webp_lossless(im,false)?) }
+  else { codec::write_png(world,path,im) }
 }
 
 fn nb3_build_split_job(
@@ -2132,106 +2044,30 @@ fn nb3_build_split_job(
   let single = t.get_bool("single_output").unwrap_or(false)
   let input_mode = t.get_str("input_mode").unwrap_or("standard")
   let imgs : Array[(String, String)] = []
-  match nb3_parse_crop_box(t.get("crop")) {
-    Some(bx) => {
-      let x0 = bx[0]; let y0 = bx[1]; let x1 = bx[2]; let y1 = bx[3]
-      let tri : Array[(String, String, codec::Image)] = if input_mode == "orig_only" {
-        [("Image 1 (ORIGINAL 2D artwork, cropped):", "orig", orig)]
-      } else if input_mode == "wave2_side_hair" {
-        let w2_im = match codec::read_image(world, inp_dir + "/wave2_orig_peeled.png") { Ok(v) => v; Err(_) => clay }
-        let am_im = match codec::read_image(world, inp_dir + "/wave2_amodal_side_hair.png") { Ok(v) => v; Err(_) => seg }
-        [
-          ("Image 1 (ORIGINAL 2D artwork, cropped):", "orig", orig),
-          ("Image 2 (Wave-1 Occluders Peeled — earrings & headwear erased, cropped):", "w2peel", w2_im),
-          ("Image 3 (Amodal Must-Complete Guide — Cyan=visible, Magenta=mandatory amodal fill, cropped):", "w2amodal", am_im),
-        ]
-      } else {
-        [
-          ("Image 1 (ORIGINAL 2D artwork, cropped):", "orig", orig),
-          ("Image 2 (3D White Clay Sculpture, aligned):", "clay", clay),
-          ("Image 3 (Color-Coded Semantic Part Map, aligned):", "seg", seg),
-        ]
+  let crop = nb3_parse_crop_box(t.get("crop"))
+  if t.get_bool("requires_lower").unwrap_or(false) {
+    for input in lower_inputs(inp_dir) { imgs.push(input) }
+  } else {
+    let assets = [("Image 1 (ORIGINAL 2D artwork):","orig",orig)]
+    if input_mode == "front_hair" || input_mode == "back_hair" {
+      for item in [("Image 2 (Occluders Peeled):","peeled"),("Image 3 (Amodal Must-Complete Guide):","amodal")] {
+        let (label,key) = item
+        let path = inp_dir+"/"+input_mode+"_"+key+".png"
+        assets.push((label,key,codec::read_image(world,path).unwrap_or(codec::Image::new(0,0))))
       }
-      let mut k = 0
-      while k < tri.length() {
-        let (lbl, key, src_im) = tri[k]
-        let suffix = if joined && key == "seg" { "joined_seg" } else { key }
-        let p = inp_dir + "/" + tid + "_in_" + suffix + ".webp"
-        if !fs_exists(world, p) {
-          let cropped = cv::resize_lanczos(src_im.crop(x0, y0, x1, y1), 1024, 1024)
-          let _ = nb3_write_api_input_img(world, p, cropped)
-        }
-        imgs.push((lbl, p))
-        k = k + 1
-      }
+    } else if input_mode != "orig_only" {
+      assets.push(("Image 2 (3D White Clay Sculpture):","clay",clay))
+      assets.push(("Image 3 (Color-Coded Semantic Part Map):",if joined { "joined_seg" } else { "seg" },seg))
     }
-    None => if t.get_bool("requires_lower").unwrap_or(false) {
-      for input in lower_inputs(inp_dir) { imgs.push(input) }
-    } else {
-      let p_orig = inp_dir + "/full_orig_1k.webp"
-      if !fs_exists(world, p_orig) { let _ = nb3_write_api_input_img(world, p_orig, cv::resize_lanczos(orig, 1024, 1024)) }
-      imgs.push(("Image 1 (ORIGINAL 2D artwork, full canvas):", p_orig))
-      if input_mode == "wave2_side_hair" {
-        let p_w2 = inp_dir + "/wave2_orig_peeled_1k.webp"
-        let w2_src = inp_dir + "/wave2_orig_peeled.png"
-        if !fs_exists(world, p_w2) && fs_exists(world, w2_src) {
-          match codec::read_image(world, w2_src) {
-            Ok(im) => { let _ = nb3_write_api_input_img(world, p_w2, cv::resize_lanczos(im, 1024, 1024)) }
-            Err(_) => ()
-          }
-        }
-        if fs_exists(world, p_w2) {
-          imgs.push(("Image 2 (Wave-1 Occluders Peeled — earrings & headwear erased):", p_w2))
-        }
-        let p_am = inp_dir + "/wave2_amodal_side_hair_1k.webp"
-        let am_src = inp_dir + "/wave2_amodal_side_hair.png"
-        if !fs_exists(world, p_am) && fs_exists(world, am_src) {
-          match codec::read_image(world, am_src) {
-            Ok(im) => { let _ = nb3_write_api_input_img(world, p_am, cv::resize_lanczos(im, 1024, 1024)) }
-            Err(_) => ()
-          }
-        }
-        if fs_exists(world, p_am) {
-          imgs.push(("Image 3 (Amodal Must-Complete Guide — Cyan=visible, Magenta=mandatory amodal fill):", p_am))
-        }
-      } else if input_mode == "wave3_back_hair" {
-        let p_w3 = inp_dir + "/wave3_orig_peeled_1k.webp"
-        let w3_src = inp_dir + "/wave3_orig_peeled.png"
-        if fs_exists(world, w3_src) {
-          match codec::read_image(world, w3_src) {
-            Ok(im) => { let _ = nb3_write_api_input_img(world, p_w3, cv::resize_lanczos(im, 1024, 1024)) }
-            Err(_) => ()
-          }
-        }
-        if fs_exists(world, p_w3) {
-          imgs.push(("Image 2 (Wave-1/2 Head & Accessories Peeled):", p_w3))
-        }
-        let p_bh = inp_dir + "/wave3_amodal_back_hair_1k.webp"
-        let bh_src = inp_dir + "/wave3_amodal_back_hair.png"
-        if fs_exists(world, bh_src) {
-          match codec::read_image(world, bh_src) {
-            Ok(im) => { let _ = nb3_write_api_input_img(world, p_bh, cv::resize_lanczos(im, 1024, 1024)) }
-            Err(_) => ()
-          }
-        }
-        if fs_exists(world, p_bh) {
-          imgs.push(("Image 3 (100% Solid Full-Skull Back-Hair Target Guide — NO face hole):", p_bh))
-        }
-      } else if input_mode != "orig_only" {
-        let p_clay = inp_dir + "/full_clay_1k.webp"
-        if !fs_exists(world, p_clay) { let _ = nb3_write_api_input_img(world, p_clay, cv::resize_lanczos(clay, 1024, 1024)) }
-        imgs.push(("Image 2 (3D White Clay Sculpture, aligned full canvas):", p_clay))
-        let p_seg = inp_dir + if joined { "/joined_seg_1k.webp" } else { "/full_seg_1k.webp" }
-        if !fs_exists(world, p_seg) { let _ = nb3_write_api_input_img(world, p_seg, cv::resize_lanczos(seg, 1024, 1024)) }
-        imgs.push(("Image 3 (Color-Coded Semantic Part Map, aligned full canvas):", p_seg))
-      }
-    }
-  }
-  let dep_id = t.get_str("depends_on").unwrap_or("")
-  if dep_id.length() > 0 {
-    let dep_p = sp_dir + "/" + dep_id + ".png"
-    if fs_exists(world, dep_p) {
-      imgs.push(("Image 4 (Hop-1 Peeled Unoccluded Under-Layer Reference):", dep_p))
+    for asset in assets {
+      let (label,key,src) = asset
+      if src.width == 0 { imgs.push((label,"")); continue }
+      let discrete = key.ends_with("seg") || key == "amodal"
+      let area = match crop { Some(b) => src.crop(b[0],b[1],b[2],b[3]); None => src }
+      let path = inp_dir+"/"+key+"_"+canvas_digest(area.to_bytes()).slice(0,20)+if discrete { ".png" } else { ".webp" }
+      let im = if discrete { nb3_resize_nearest_rgba(area,1024,1024) } else { cv::resize_lanczos(area,1024,1024) }
+      if !nb3_write_api_input_img(world,path,im).is_ok() { imgs.push((label,"")); continue }
+      imgs.push((label,path))
     }
   }
   Nb3ApiJob::{
@@ -2253,10 +2089,8 @@ fn nb3_recipe(tasks : Array[json::Json], id : String) -> String {
     for task in tasks {
       if task.get_str("id").unwrap_or("") != key { continue }
       found = true
-      for field in ["prompt","input_mode","size","crop","single_output","layer_specs","depends_on"] {
-        parts.push(json::stringify(task.get(field).unwrap_or(json::Json::null())).unwrap_or(""))
-      }
-      key = task.get_str("depends_on").unwrap_or("")
+      parts.push(json::stringify(task).unwrap_or(""))
+      key = task.get_str("guide_parent").unwrap_or("")
       break
     }
     if !found { return "" }
@@ -2306,23 +2140,16 @@ fn nb3_guard_pending(world : World, root : String, tasks : Array[json::Json], jo
 fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, only_ids : Array[String],
   stem : String, provider : String,
 ) -> Result[Unit, String] {
-  let raw = match fs_read(world, out_root + "/plan.json") {
-    Ok(s) => s
-    Err(e) => return Err("read plan.json: " + e)
-  }
-  let plan = match json::parse(raw) {
-    Ok(v) => v
-    Err(_) => return Err("invalid plan.json")
-  }
+  let plan = ir_read(world,out_root+"/plan.json")?
   let s0 = out_root + "/stage0"
   let sp_dir = out_root + "/split_layers"
   let seed = if plan.get("stage0_ir_sha256").is_some() { ir_for_plan(world,out_root,stem,plan)? } else { json::Json::null() }
   let inp_dir = sp_dir + "/_inputs"
   let _ = fs_mkdir_p(world, inp_dir)
 
-  let orig = match nb3_load_rgba_2k(world, orig_path) { Ok(v) => v; Err(e) => return Err(e) }
-  let clay = match nb3_load_rgba_2k(world, s0 + "/clay.png") { Ok(v) => v; Err(e) => return Err(e) }
-  let seg = match nb3_load_rgba_2k(world, s0 + "/part_seg.png") { Ok(v) => v; Err(e) => return Err(e) }
+  let orig = nb3_load_rgba_2k(world, orig_path)?
+  let clay = nb3_load_rgba_2k(world, s0 + "/clay.png")?
+  let seg = nb3_resize_nearest_rgba(codec::read_image(world,s0+"/part_seg.png")?,NB3_W,NB3_H)
 
   let joined = plan.get_bool("waist_joined").unwrap_or(false)
   if joined {
@@ -2335,80 +2162,104 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   if registered_lower(world, orig_path, orig, masks, plan,seed)?.is_some() {
     lower_guides(world, inp_dir, [orig, clay, seg])?
   }
-  let wave1 : Array[json::Json] = []
-  let wave2 : Array[json::Json] = []
-  let wave3 : Array[json::Json] = []
-  let reviews : Array[Array[json::Json]] = [[], [], []]
-  let retry = env_get(world, "NB3_RETRY_INSTANCE").unwrap_or("fresh")
-  if only_ids.length() == 0 {
-    match split_plan_coverage(plan) { Err(e) => return Err(e); Ok(_) => () }
-  }
-  match plan.get("tasks") {
-    Some(json::Json::Array(tasks)) => {
-      let mut ti = 0
-      while ti < tasks.length() {
-        let t = tasks[ti]
-        let tid = t.get_str("id").unwrap_or("")
-        let mut run_it = only_ids.length() == 0
-        if !run_it {
-          for j in 0..only_ids.length() {
-            if only_ids[j] == tid { run_it = true; break }
-          }
-        }
-        if run_it {
-          let single = t.get_bool("single_output").unwrap_or(false)
-          let out_probe = if single { sp_dir + "/" + tid + ".png" } else { sp_dir + "/" + tid + "_layer_00.png" }
-          let wv = t.get_i64("wave").unwrap_or(if t.get_str("depends_on").unwrap_or("").length() > 0 { 2L } else { 1L }).to_int()
-          if split_task(tid) { reviews[wv.max(1).min(3)-1].push(t) }
-          let mut cached = only_ids.length() == 0 && (fs_exists(world, out_probe) ||
-            (tid == "closed_eyes" && fs_exists(world, host::parent(out_root) + "/overrides/closed_eyes.png")))
-          if retry == "1" && split_task(tid) {
-            // A missing first slot must not cause regeneration of its intact siblings.
-            for i in 0..t.get_array("layer_specs").unwrap_or([]).length() {
-              if fs_exists(world, split_source(out_root, t, i)) { cached = true; break }
-            }
-          }
-          if cached {
-            io_println(world, "[split] " + tid + " already exists, skipping.")
-          } else {
-            if wv >= 3 { wave3.push(t) }
-            else if wv == 2 { wave2.push(t) }
-            else { wave1.push(t) }
-          }
-        }
-        ti = ti + 1
-      }
-    }
-    _ => return Err("plan.json missing tasks array")
-  }
-
-  let build = fn(t : json::Json) -> Nb3ApiJob {
-    nb3_build_split_job(world, t, sp_dir, inp_dir, orig, clay, seg, joined)
-  }
-  let submit = fn(jobs : Array[Nb3ApiJob]) -> Result[Unit, String] { nb3_run_api_jobs(world, jobs) }
-  let waves = [wave1, wave2, wave3]
-  for i in 0..3 {
-    match split_wave(world, out_root, stem, orig, provider, i, waves[i], reviews[i], retry, build, submit) {
-      Err(e) => return Err(e)
-      Ok(_) => ()
-    }
-  }
-  Ok(())
+  let retry = env_get(world,"NB3_RETRY_INSTANCE").unwrap_or("fresh")
+  split_plan_coverage(plan)?
+  let tasks = plan.get_array("tasks").unwrap_or([])
+  let scene = plan_scene(world,out_root,tasks)?
+  let build = fn(t : json::Json) -> Nb3ApiJob { nb3_build_split_job(world,t,sp_dir,inp_dir,orig,clay,seg,joined) }
+  let submit = fn(jobs : Array[Nb3ApiJob]) -> Result[Unit,String] { nb3_run_api_jobs(world,jobs) }
+  run_batches(world,out_root,stem,orig,provider,tasks,scene,only_ids,retry,build,submit)
 }
 
-fn split_wave(
-  world : World, out_root : String, stem : String, orig : codec::Image, provider : String, wave : Int,
-  fresh : Array[json::Json], review : Array[json::Json], retry : String,
-  build : (json::Json) -> Nb3ApiJob, submit : (Array[Nb3ApiJob]) -> Result[Unit, String],
-) -> Result[Unit, String] {
-  if fresh.length() > 0 {
-    let jobs : Array[Nb3ApiJob] = []
-    for task in fresh { jobs.push(build(task)) }
-    match submit(jobs) { Err(e) => return Err(e); Ok(_) => () }
+fn run_batches(world : World, out_root : String, stem : String, orig : codec::Image, provider : String,
+  tasks : Array[json::Json], scene : json::Json, only_ids : Array[String], retry : String,
+  build : (json::Json) -> Nb3ApiJob, submit : (Array[Nb3ApiJob]) -> Result[Unit,String],
+) -> Result[Unit,String] {
+  let inp_dir = out_root+"/split_layers/_inputs"
+  let rows = scene.get_array("layers").unwrap_or([])
+  let mut last = 0L
+  for id in only_ids {
+    let mut found = false
+    for task in tasks { if task.get_str("id") == Some(id) { found = true } }
+    if !found { return Err("unknown split task "+id) }
   }
-  if review.length() == 0 { return Ok(()) }
-  // Cache reads do not authorize new generation. Opt in explicitly to repair a cached split.
-  let eligible = if retry == "1" { review } else if retry == "fresh" { fresh } else { [] }
-  let dir = out_root + "/audit/split_wave_" + (wave+1).to_string()
-  admit_wave(world, out_root, stem, review, orig, dir, provider, eligible, build, submit)
+  let wanted : Map[String,Bool] = Map::new()
+  for row in rows {
+    if only_ids.length() == 0 || split_has(only_ids,row.get_str("task").unwrap_or("")) {
+      wanted.set(row.get_str("id").unwrap_or(""),true)
+      last = last.max(row.get_i64("batch").unwrap_or(0L))
+    }
+  }
+  if wanted.keys().length() == 0 { return Err("empty split selection") }
+  for n in 0..last.to_int() {
+    for row in rows {
+      let id = row.get_str("id").unwrap_or("")
+      if row.get_i64("batch") == Some(last-n.to_int64()) && wanted.contains(id) {
+        for parent in graph_inputs(scene,"depends",id) { wanted.set(parent,true) }
+      }
+    }
+  }
+  let mut report = json::Json::obj([("scene",scene),("plan",file_digest(world,out_root+"/plan.json"))])
+  for level in 0..(last.to_int()+1) {
+    let batch = level.to_int64()
+    let dir = out_root+"/audit/"+if batch == last { "split_wave_1" } else { "batch_"+level.to_string() }
+    let _ = fs_mkdir_p(world,dir)
+    let jobs : Array[Nb3ApiJob] = []
+    let review : Array[json::Json] = []
+    let eligible : Array[json::Json] = []
+    let outputs : Array[(String,String)] = []
+    for task in tasks {
+      let id = task.get_str("id").unwrap_or("")
+      let specs = task.get_array("layer_specs").unwrap_or([])
+      let selected : Array[Int] = []
+      let mut fresh = false
+      let mut whole = true
+      let current : Array[Int] = []
+      for i in 0..specs.length() {
+        let name = slot_id(task,i)
+        let rank = ir_find(scene,name).get_i64("batch").unwrap_or(0L)
+        if !wanted.contains(name) { whole = false; continue }
+        if rank <= batch { selected.push(i) }
+        if rank != batch || graph_inputs(scene,"depends",name).length() > 0 { whole = false }
+        if rank == batch { current.push(i) }
+      }
+      if selected.length() == 0 { continue }
+      let bounded = task.set_field("active",nb3_indices(selected)).unwrap_or(task)
+      review.push(bounded)
+      if current.length() == 0 || (only_ids.length() > 0 && !split_has(only_ids,id)) { continue }
+      let base = build(task)
+      for input in base.img_paths { if input.1 == "" { return Err("failed to prepare "+input.0) } }
+      if whole {
+        let cached = fs_exists(world,split_source(out_root,task,0)) ||
+        (id == "closed_eyes" && fs_exists(world,host::parent(out_root)+"/overrides/closed_eyes.png"))
+        if !cached || only_ids.length() > 0 { jobs.push(base); fresh = true }
+      } else {
+        for i in current {
+          let name = slot_id(task,i)
+          let slot = split_source(out_root,task,i)
+          if review_source(world,out_root,split_override_dirs(out_root,stem),id,name,slot) != slot { continue }
+          let job = instance_job(world,out_root,stem,task,i,name,"",base,inp_dir,report)?
+          let binding = slot+".binding"
+          if only_ids.length() == 0 && fs_exists(world,slot) {
+            if !fs_exists(world,binding) { return Err("unbound cached instance "+name+"; audit or request the recipe explicitly") }
+            if fs_read(world,binding).unwrap_or("") == job.tag { continue }
+          }
+          if retry_ready(world,job,"retry_"+id+"_"+nb3_pad2(i)+"_")? == false { jobs.push(job) }
+          outputs.push((job.tag,slot))
+          fresh = true
+        }
+      }
+      if retry == "1" || (fresh && retry == "fresh") { eligible.push(bounded) }
+    }
+    if jobs.length() > 0 { submit(jobs)? }
+    for item in outputs {
+      let (tag,slot) = item
+      let bytes = fs_read_bytes(world,inp_dir+"/"+tag+".png")?
+      fs_write_bytes(world,slot,bytes)?
+      fs_write(world,slot+".binding",tag)?
+    }
+    admit_wave(world,out_root,stem,review,orig,dir,provider,eligible,build,submit)?
+    report = ir_read(world,dir+"/report.json")?
+  }
+  Ok(())
 }

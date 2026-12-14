@@ -25,9 +25,9 @@ test "only a connected overlay over a matching substrate contradicts the referen
       detail.set_rgba(x, y, 230, 230, 230, 255)
     }
   }
-  debug_assert(split_overlay_conflict(base, base, detail).is_some(), "opaque replacement")
-  debug_assert(split_overlay_conflict(detail, base, detail).is_none(), "actual trim")
-  debug_assert(split_overlay_conflict(base, detail, detail).is_none(), "ambiguous ownership")
+  debug_assert(edge_evidence(base, base, detail,"base","detail","overlay",Map::new()).is_some(), "opaque replacement")
+  debug_assert(edge_evidence(detail, base, detail,"base","detail","overlay",Map::new()).is_none(), "actual trim")
+  debug_assert(edge_evidence(base, detail, detail,"base","detail","overlay",Map::new()).is_none(), "ambiguous ownership")
 }
 
 test "a folded arm, a crossing and a small clothing contact are not copies" {
@@ -45,8 +45,10 @@ test "a folded arm, a crossing and a small clothing contact are not copies" {
       if y < 8 { cloth.set(x, y, true) }
     }
   }
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set("topwear",cloth)
   for lower in [folded, crossing] {
-    debug_assert(split_upper_arm("upper", upper, Some(lower), upper, cloth).is_none(), "overlap without duplication")
+    debug_assert(edge_evidence(upper,lower,upper,"lower","upper","joint",masks).is_none(), "overlap without duplication")
   }
 }
 
@@ -161,7 +163,7 @@ test "headwear rejects a fixed branch in a moving overlay but allows gems and se
   let names = ["headwear_base","headwear_detail_front"]
   layers.set(names[0],base)
   layers.set(names[1],front)
-  let check = fn() -> Array[json::Json] { split_rules(layers,names,codec::Image::new(180,144),None) }
+  let check = fn() -> Array[json::Json] { fixture_edges(layers,names,codec::Image::new(180,144),None) }
   for x in 8..80 {
     for y in 0..6 {
       let v = if y == 2 || x%5 == 0 { 185 } else { 105 }
@@ -176,8 +178,14 @@ test "headwear rejects a fixed branch in a moving overlay but allows gems and se
     front.set_rgba(x,14+x/4+y,v+6,v-33,36,255)
   } }
   let issues = check()
+  for x in 48..74 { for y in 0..6 {
+    let v = base.get_r(x,14+x/4+y)
+    front.set_rgba(x,14+x/4+y,v+6,v-33,36,255)
+  } }
   debug_assert(issues.length() == 1 && issues[0].get_str("instance") == Some(names[1]) &&
     issues[0].get_str("category") == Some("baked_cross_layer"),"repeated branch escaped")
+  debug_assert(json::stringify(json::Json::arr(issues)).unwrap_or("") ==
+    json::stringify(json::Json::arr(check())).unwrap_or(""),"mounts merged")
 }
 
 test "unattributed large cloth copies cannot authorize a panel-only retry" {
@@ -191,8 +199,8 @@ test "unattributed large cloth copies cannot authorize a panel-only retry" {
   let sleeve = "sleeve_outer_viewer_right"
   layers.set(panel,cloth)
   layers.set(sleeve,cloth)
-  let issues = split_panel_rules(layers,cloth,None)
-  debug_assert(issues.length() == 1 && issues[0].get_str("sleeve") == Some(sleeve) &&
+  let issues = fixture_edges(layers,layers.keys(),cloth,None)
+  debug_assert(issues.length() == 1 && issues[0].get_str("peer") == Some(sleeve) &&
     issues[0].get_str("instance") == Some(panel) && issues[0].get_i64("repair_px") == Some(5120L) &&
     issues[0].get_str("action") == Some("reject_split"),"unilateral retry")
 }
@@ -253,7 +261,7 @@ test "only opaque foreground excludes an exposed skin component" {
   layers.set("outerwear_back",orig)
   layers.set("topwear_base",cover)
   let check = fn() -> Int {
-    split_rules(layers,layers.keys(),orig,Some(neck)).length()
+    fixture_edges(layers,layers.keys(),orig,Some(neck)).length()
   }
   debug_assert(check() == 1,"strap must separate the uncovered patch from the main plate")
   let cuff = codec::Image::new(96,64)
@@ -267,7 +275,7 @@ test "only opaque foreground excludes an exposed skin component" {
   layers.set("sleeve_outer_viewer_left",codec::Image::new(96,64))
   for id in ["topwear_front_detail","accessories_all","arm_upper_viewer_left","forearm_hand_viewer_left","outerwear_front_plackets"] {
     layers.set(id,cuff)
-    for issue in split_rules(layers,layers.keys(),orig,Some(neck)) {
+    for issue in fixture_edges(layers,layers.keys(),orig,Some(neck)) {
       debug_assert(issue.get_str("instance") != Some(name),"covered by "+id)
     }
     layers.set(id,codec::Image::new(96,64))
@@ -303,4 +311,212 @@ test "registered color restoration reveals a repeated shaft on the same arm" {
   let report = check()
   debug_assert(report.get_bool("duplicate_segment_r") == Some(true) && report.get_bool("ok") == Some(false),"shaft escaped")
   debug_assert(qa::limb_pair_separation(layers,[order[0]]).get_bool("ok") == Some(true),"hidden upper arm")
+}
+
+fn fixture_edges(layers : Map[String,codec::Image], names : Array[String], orig : codec::Image, neck : Option[cv::Mask]) -> Array[json::Json] {
+  let specs : Array[(String,Bool)] = []
+  for name in names { specs.push((name,true)) }
+  let sems : Array[json::Json] = []
+  let covers : Array[json::Json] = []
+  for name in names {
+    sems.push(json::Json::str(if name == "outerwear_front_plackets" { "outerwear_front" } else { ir_carrier(name) }))
+    if name != "neck_chest_skin" && name != "outerwear_back" && split_has(names,"neck_chest_skin") { covers.push(ir_pair(name,"neck_chest_skin")) }
+  }
+  let task = json::Json::obj([("id",json::Json::str("fixture")),("layer_sems",json::Json::arr(sems)),("layer_specs",nb3_json_specs(specs))])
+  let mut scene = match split_scene([task],json::Json::null()) { Ok(v) => v; Err(e) => panic(e) }
+  let masks : Map[String,cv::Mask] = Map::new()
+  match neck {
+    Some(m) => {
+      masks.set("neck_chest",m)
+      let graph = scene.get("graph").unwrap_or(json::Json::null())
+      scene = scene.set_field("graph",graph.set_field("occludes",json::Json::arr(covers)).unwrap_or(graph)).unwrap_or(scene)
+    }
+    None => ()
+  }
+  split_rules(scene,layers,names,orig,masks)
+}
+
+test "seam continuation and absent policy use only registered overlap" {
+  let seg = codec::Image::new(80,80)
+  let parent = seg.clone()
+  let target = cv::Mask::new(80,80)
+  for y in 0..80 { for x in 0..80 {
+    seg.set_rgba(x,y,0,221,68,255)
+    if y >= 24 && y < 40 { parent.set_rgba(x,y,20,30,40,255) }
+    target.set(x,y,true)
+  } }
+  let render = fn(policy : String) -> codec::Image { subtract_parent(seg,target,parent,policy,3) }
+  let seam = render("seam")
+  debug_assert(seam.get_g(40,26) == 221 && seam.get_g(40,27) == 0,"wrong allowance")
+  debug_assert(render("absent").get_g(40,24) == 0 && render("continue").get_g(40,32) == 221,"lost supported bridge")
+  for y in 40..80 { for x in 0..80 { target.set(x,y,false) } }
+  debug_assert(render("continue").get_g(40,32) == 0,"continued without downstream support")
+  let empty = codec::Image::new(80,80)
+  debug_assert(canvas_digest(subtract_parent(seg,target,empty,"seam",3).to_bytes()) == canvas_digest(seg.to_bytes()),"empty parent changed reference")
+}
+
+test "declared texture checks detect copied strokes and tolerate flat overlap" {
+  let art = codec::Image::new(64,64)
+  let cover = art.clone()
+  let trim = json::Json::obj([("id",json::Json::str("accessories")),("layer_specs",nb3_json_specs([("accessories_all",true)]))])
+  let panel = json::Json::obj([("id",json::Json::str("topwear")),("layer_specs",nb3_json_specs([("fabric",true)]))])
+  let scene = split_scene([trim,panel],json::Json::null()).unwrap_or(json::Json::null())
+  let layers : Map[String,codec::Image] = Map::new()
+  layers.set("fabric",art)
+  layers.set("accessories_all",cover)
+  for stripes in [false,true] {
+    for y in 0..64 { for x in 0..64 {
+      let value = if stripes && x%4 == 0 { 210 } else { 30 }
+      art.set_rgba(x,y,value,40,50,255)
+      if x < 20 { cover.set_rgba(x,y,value,40,50,255) }
+    } }
+    let issues = split_rules(scene,layers,layers.keys(),art,Map::new())
+    debug_assert(issues.length() == (if stripes { 1 } else { 0 }),"texture and geometry disagree")
+  }
+}
+
+test "only declared optional slots accept transparent paint" (world : World) {
+  let root = host::new_temp_dir(world,"blank_").unwrap_or("")
+  debug_assert(root != "","temporary directory")
+  let _ = fs_mkdir_p(world,root+"/split_layers")
+  let image = codec::Image::new(48,48)
+  let recipe = json::Json::obj([("id",json::Json::str("front_hair")),("layer_specs",nb3_json_specs([("hair_crown",true)]))])
+  let _ = fs_write_bytes(world,split_source(root,recipe,0),retry_png(image))
+  for optional in [false,true] {
+    let task = if optional { recipe.set_field("optional",nb3_indices([0])).unwrap_or(recipe) } else { recipe }
+    let report = match split_report(world,root,"",[task],image,root+"/audit","off","medium","",Map::new()) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    debug_assert((report.get_str("status") == Some("SKIPPED")) == optional,"transparent layer policy")
+    if !optional {
+      let defects = report.get_array("defects").unwrap_or([])
+      debug_assert(defects.length() > 0 && defects[0].get_str("instance") == Some("hair_crown") &&
+        defects[0].get_str("evidence") == Some("empty mandatory backing"),"empty crown escaped")
+    }
+  }
+  let _ = host::remove_tree(world,root)
+}
+
+fn projection_seed(front : String, back : String) -> json::Json {
+  let nodes : Array[json::Json] = []
+  for role in [front,back] {
+    nodes.push(json::Json::obj([("id",json::Json::str(role)),("existence",json::Json::str("required"))]))
+  }
+  let edge = json::Json::arr([ir_pair(front,back)])
+  return json::Json::obj([("layers",json::Json::arr(nodes)),("graph",json::Json::obj([
+    ("occludes",edge),("attaches",json::Json::arr([])),("depends",edge)]))])
+}
+
+test "rear lining cannot hide missing exposed skin" {
+  let skin = json::Json::obj([("id",json::Json::str("torso_foundation")),("layer_specs",nb3_json_specs([("neck_chest_skin",true)]))])
+  let scene = split_scene([skin,nb3_garment_task(true,true,false)],projection_seed("sleeves_outer","neck_chest")).unwrap_or(json::Json::null())
+  let art = codec::Image::new(64,64)
+  let layers : Map[String,codec::Image] = Map::new()
+  let masks : Map[String,cv::Mask] = Map::new()
+  for y in 8..56 { for x in 12..52 { art.set_rgba(x,y,180,130,90,255) } }
+  layers.set("neck_chest_skin",codec::Image::new(64,64))
+  layers.set("outerwear_back",art)
+  masks.set("neck_chest",cv::Mask::from_alpha_gt(art,0))
+  let check = fn() -> Array[json::Json] { split_rules(scene,layers,layers.keys(),art,masks) }
+  let issues = check()
+  debug_assert(issues.length() == 1 && issues[0].get_str("instance") == Some("neck_chest_skin") &&
+    issues[0].get_str("category") == Some("missing_backing"),"lining hid skin loss")
+  let fronts = graph_inputs(scene,"occludes","neck_chest_skin")
+  debug_assert(!split_has(fronts,"outerwear_back") && split_has(fronts,"sleeve_outer_viewer_left"),"foreground projection")
+  layers.set("sleeve_outer_viewer_left",art)
+  debug_assert(check().length() == 0,"actual foreground ignored")
+}
+
+test "hair scheduling does not imply texture exclusion" {
+  let front = json::Json::obj([("id",json::Json::str("front_hair")),("layer_specs",nb3_json_specs([("hair_crown",true),("bangs",true)]))])
+  let back = json::Json::obj([("id",json::Json::str("back_hair")),("layer_specs",nb3_json_specs([("back_hair_core",true)]))])
+  let scene = split_scene([front,back],projection_seed("front_hair","back_hair")).unwrap_or(json::Json::null())
+  let art = codec::Image::new(64,64)
+  let crown = art.clone()
+  let bangs = art.clone()
+  for y in 0..64 { for x in 0..64 {
+    let v = if x%4 == 0 { 190 } else { 35 }
+    art.set_rgba(x,y,v,50,40,255)
+    let layer = if x < 24 { crown } else { bangs }
+    layer.set_rgba(x,y,v,50,40,255)
+  } }
+  let layers : Map[String,codec::Image] = Map::new()
+  layers.set("hair_crown",crown)
+  layers.set("bangs",bangs)
+  layers.set("back_hair_core",art)
+  debug_assert(graph_inputs(scene,"depends","back_hair_core").length() == 2,"lost dependencies")
+  debug_assert(scene.get_array("checks").unwrap_or([]).length() == 0,"ordered references became texture vetoes")
+  debug_assert(split_rules(scene,layers,layers.keys(),art,Map::new()).length() == 0,"matching hair rejected")
+}
+
+test "rear hair can own a front hair island but exposed skin still needs support" {
+  let art = codec::Image::new(64,64)
+  let left = art.clone()
+  let right = art.clone()
+  for y in 8..56 { for x in 4..60 {
+    if x >= 28 && x < 36 { continue }
+    art.set_rgba(x,y,90,80,70,255)
+    let part = if x < 28 { left } else { right }
+    part.set_rgba(x,y,90,80,70,255)
+  } }
+  for entry in [("front_hair","hair_crown"),("neck_chest","neck_chest_skin")] {
+    let (role,id) = entry
+    let task = json::Json::obj([("id",json::Json::str(role)),("layer_specs",nb3_json_specs([(id,true),("peer",true)]))])
+    let back = json::Json::obj([("id",json::Json::str("back_hair")),("layer_specs",nb3_json_specs([("back_hair_core",true)]))])
+    let scene = split_scene([task,back],projection_seed(role,"back_hair")).unwrap_or(json::Json::null())
+    let masks : Map[String,cv::Mask] = Map::new()
+    masks.set(role,cv::Mask::from_alpha_gt(art,0))
+    let layers : Map[String,codec::Image] = Map::new()
+    layers.set(id,left)
+    layers.set("back_hair_core",right)
+    let issues = split_rules(scene,layers,layers.keys(),art,masks)
+    if role == "front_hair" {
+      debug_assert(issues.length() == 0,"rear lock mistaken for missing crown")
+    } else {
+      debug_assert(issues.length() == 1 && issues[0].get_str("instance") == Some(id) &&
+        issues[0].get_str("category") == Some("missing_backing"),"exposed skin escaped")
+      layers.set("peer",right)
+      debug_assert(split_rules(scene,layers,layers.keys(),art,masks).length() == 0,"sibling coverage ignored")
+    }
+  }
+}
+
+test "graphless plans project the complete cached recipe without rewriting it" (world : World) {
+  let root = host::new_temp_dir(world,"projection_").unwrap_or("")
+  debug_assert(root != "","temporary directory")
+  let _ = fs_mkdir_p(world,root+"/stage0")
+  let _ = fs_mkdir_p(world,root+"/split_layers")
+  let gear = json::Json::obj([("id",json::Json::str("headwear")),("layer_specs",nb3_json_specs([("headwear_base",true),("headwear_detail_front",true)]))])
+  let hair = json::Json::obj([("id",json::Json::str("front_hair")),("layer_specs",nb3_json_specs([("hair_crown",true)]))])
+  let arms = json::Json::obj([("id",json::Json::str("arms_hands")),("layer_specs",nb3_json_specs([
+    ("arm_upper_viewer_left",true),("forearm_hand_viewer_left",true),("arm_upper_viewer_right",true),("forearm_hand_viewer_right",true)]))])
+  let plan = json::Json::obj([("tasks",json::Json::arr([gear,hair,arms])),("semantic_pixel_counts",json::Json::obj([]))])
+  let file = root+"/plan.json"
+  let seed = root+"/stage0/layer_ir.json"
+  let _ = ir_save(world,file,plan)
+  let _ = ir_save(world,seed,projection_seed("headwear","front_hair"))
+  let digest = file_digest(world,file)
+  let scene = match plan_scene(world,root,[gear]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(graph_inputs(scene,"depends","hair_crown").length() == 2,"lost cached edges")
+  debug_assert(ir_find(scene,"headwear_detail_front").get_str("existence") == Some("optional"),"legacy overlay")
+  debug_assert(ir_find(scene,"arm_upper_viewer_left").get_str("existence") == Some("occluded_with_evidence") &&
+    ir_find(scene,"forearm_hand_viewer_left").get_str("existence") == Some("required"),"legacy joint lost evidence requirement")
+  let image = codec::Image::new(64,64)
+  let _ = fs_write_bytes(world,split_source(root,gear,1),retry_png(image))
+  for y in 4..48 { for x in 2..60 { image.set_rgba(x,y,80,90,100,255) } }
+  let _ = fs_write_bytes(world,split_source(root,gear,0),retry_png(image))
+  let report = split_report(world,root,"",[gear],image,root+"/audit","off","medium","",Map::new()).unwrap_or(json::Json::null())
+  debug_assert(report.get_str("status") == Some("SKIPPED"),"empty detail blocked")
+  debug_assert(file_digest(world,file).as_str() == digest.as_str(),"legacy plan rewritten")
+  let stale = plan.set_field("stage0_ir_sha256",json::Json::str("stale")).unwrap_or(plan)
+  let _ = ir_save(world,file,stale)
+  debug_assert(!plan_scene(world,root,[gear]).is_ok(),"stale binding accepted")
+  let incomplete = plan.set_field("graph",scene.get("graph").unwrap_or(json::Json::null())).unwrap_or(plan)
+  let _ = fs_write(world,file,json::stringify(incomplete).unwrap_or(""))
+  debug_assert(!plan_scene(world,root,[gear]).is_ok(),"missing instance rows accepted")
+  let bad = plan.set_field("graph",json::Json::obj([])).unwrap_or(plan)
+  let _ = fs_write(world,file,json::stringify(bad).unwrap_or(""))
+  debug_assert(!plan_scene(world,root,[gear]).is_ok(),"malformed graph downgraded")
+  let _ = host::remove_tree(world,root)
 }

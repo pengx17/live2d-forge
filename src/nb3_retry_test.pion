@@ -35,7 +35,7 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
       ("arm_upper_viewer_right", true), ("forearm_hand_viewer_right", true)])
   } else { nb3_json_specs([("topwear_base", true), ("topwear_front_detail", true)]) }
   let tasks = [
-    json::Json::obj([("id", json::Json::str(id)), ("layer_specs", specs)]),
+    json::Json::obj([("id", json::Json::str(id)), ("occluded_with_evidence",nb3_indices(if limb { [0,2] } else { [] })), ("layer_specs", specs)]),
     json::Json::obj([("id", json::Json::str("head_base")), ("layer_specs", nb3_json_specs([("face_skin_complete", true)]))]),
   ]
   let clean = retry_png(orig)
@@ -97,7 +97,7 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
         else if limb && mode != "cloth" { "duplicate_limb" } else { "baked_cross_layer" }
         debug_assert(job.prompt.contains(category), "missing evidence")
         if limb {
-          debug_assert(job.img_paths.length() == outputs.length() - 1, "limb references")
+          debug_assert(job.img_paths.length() == (if mode == "fore" { 0 } else { 1 }), "limb references")
           for image in job.img_paths {
             let (label, _) = image
             debug_assert(!label.contains(target) && !label.contains("trim"), "excluded segment")
@@ -214,7 +214,7 @@ test "fragmented positive evidence cannot silently discard a separate ornament" 
       else { orig.set_rgba(x, y, 210, 220, 230, 255) }
     }
   }
-  debug_assert(split_overlay_conflict(orig, base, detail).is_some(), "backing confirmed")
+  debug_assert(edge_evidence(orig, base, detail,"base","detail","overlay",Map::new()).is_some(), "backing confirmed")
   debug_assert(split_detail_guide(orig, base, detail).is_none(), "incomplete guide")
 }
 
@@ -250,7 +250,7 @@ test "split admission inspects paired ears, single-image jewelry and shoulder sk
   let im = codec::Image::new(64, 64)
   for y in 10..50 { for x in 12..48 { im.set_rgba(x,y,230,200,180,255) } }
   let tasks = [
-    json::Json::obj([("id", json::Json::str("head_base")), ("layer_specs", nb3_json_specs([("face_skin_complete",true),("ears",true)]))]),
+    json::Json::obj([("id", json::Json::str("head_base")), ("optional",nb3_indices([1])), ("layer_specs", nb3_json_specs([("face_skin_complete",true),("ears",true)]))]),
     json::Json::obj([("id", json::Json::str("torso_foundation")), ("layer_specs", nb3_json_specs([("neck_chest_skin",true)]))]),
     json::Json::obj([("id", json::Json::str("accessories")), ("single_output", json::Json::bool(true)), ("layer_specs", nb3_json_specs([("accessories_all",true)]))]),
   ]
@@ -313,7 +313,17 @@ test "every transparent plan slot has a named instruction and retries without th
   match split_plan_coverage(plan) { Ok(_) => (); Err(e) => panic(e) }
   let tasks = plan.get_array("tasks").unwrap_or([])
   debug_assert(tasks.length() >= 11,"missing plan tasks")
-  let data = retry_png(codec::Image::new(12,12))
+  let data = retry_png(codec::Image::new(144,144))
+  let inputs : Array[json::Json] = []
+  for t in tasks {
+    for i in 0..t.get_array("layer_specs").unwrap_or([]).length() {
+      let file = split_source(root,t,i)
+      let _ = fs_write_bytes(world,file,data)
+      inputs.push(json::Json::obj([("instance",json::Json::str(slot_id(t,i))),("slot",json::Json::str(host::stem(file)+".png")),
+        ("sha256",file_digest(world,file)),("admitted_sha256",file_digest(world,file))]))
+    }
+  }
+  let report = json::Json::obj([("scene",plan),("vlm_skipped",json::Json::bool(true)),("inputs",json::Json::arr(inputs))])
   for task in tasks {
     if task.get_bool("guide_only").unwrap_or(false) { continue }
     let specs = task.get_array("layer_specs").unwrap_or([])
@@ -327,16 +337,24 @@ test "every transparent plan slot has a named instruction and retries without th
       debug_assert(prompt.contains(raw+":"),"missing instruction for "+raw)
       let part = if id == "head_base" && i == 0 { "face_complete" } else { raw }
       let build = fn() -> Nb3ApiJob {
-        match instance_job(world,root,"",task,i,part,"repair",base,root+"/retry",json::Json::null()) {
+        match instance_job(world,root,"",task,i,part,"repair",base,root+"/retry",report) {
           Ok(v) => v
           Err(e) => panic(e)
         }
       }
       let job = build()
-      debug_assert(job.img_paths.length() == specs.length(),"wrong reference count for "+raw)
+      let labels : Map[String,Array[String]] = Map::new()
+      for parent in graph_inputs(plan,"depends",part) {
+        let role = ir_find(plan,parent).get_str("role").unwrap_or("")
+        if !labels.contains(role) { labels.set(role,[]) }
+        labels.get(role).unwrap_or([]).push(parent)
+      }
+      let ordered = labels.keys()
+      ordered.sort()
+      debug_assert(job.img_paths.length() == 1+ordered.length(),"wrong reference count for "+raw)
       for j in 1..job.img_paths.length() {
         let (label,_) = job.img_paths[j]
-        debug_assert(label.starts_with("Separate reference only: ") && !label.ends_with(": "+part),"rejected input "+raw)
+        debug_assert(label == "Separate reference only: "+labels.get(ordered[j-1]).unwrap_or([]).join(", ") && !label.ends_with(": "+part),"rejected input "+raw)
       }
       if raw.starts_with("arm_upper_viewer_") {
         let peer = raw.replace("arm_upper_","forearm_hand_")
@@ -364,6 +382,7 @@ test "every transparent plan slot has a named instruction and retries without th
         debug_assert(job.prompt.contains("A braid is an occluder") && job.prompt.contains("continuous shoulder"),"lost shoulder contract")
         let _ = fs_write_bytes(world,split_source(root,task,i),retry_png(codec::Image::new(13,12)))
         debug_assert(job.tag != build().tag,"excluded pixels must invalidate pending retries")
+        let _ = fs_write_bytes(world,split_source(root,task,i),data)
       }
     }
   }
@@ -427,7 +446,7 @@ test "partial publication requires a bound, inspected candidate and no wave veto
     let report = json::Json::obj([
       ("inputs",json::Json::arr([input])),("defects",json::Json::arr([d])),("vlm_skipped",json::Json::bool(false)),
       ("visual",json::Json::obj([("inspected",json::Json::arr([json::Json::str(name)]))]))])
-    match retain_reviewed(world,root,report,candidates,false) { Ok(v) => v.keys().length() == 0; Err(_) => false }
+    match retain_reviewed(world,root,"",report,candidates,false) { Ok(v) => v.keys().length() == 0; Err(_) => false }
   }
   let veto = issue.set_field("action",json::Json::str("reject_split")).unwrap_or(issue)
   debug_assert(!retain(veto,"part") && !retain(issue,"other"),"unreviewed or vetoed replacement")
@@ -554,7 +573,7 @@ test "active upper repairs require inspected, unchanged distal pixels" (world : 
   let allowed = fn(part : String, skipped : Bool) -> Bool {
     let visual = json::Json::obj([("inspected",json::Json::arr([json::Json::str(part)]))])
     let report = json::Json::obj([("inputs",json::Json::arr([input])),("visual",visual),("vlm_skipped",json::Json::bool(skipped))])
-    reviewed_forearm(world,root,"",report,name,false)
+    reference_ready(world,root,"",report,name,false)
   }
   debug_assert(allowed(name,false) && !allowed(name,true) && !allowed("forearm_hand_viewer_left",false),"wrong review scope")
   let _ = fs_write(world,file,"changed")
@@ -569,7 +588,7 @@ test "a transparent headwear overlay retry remains inspectable with a mandatory 
   let base = codec::Image::new(1024,1024)
   let empty = retry_png(base)
   for x in 80..100 { for y in 50..65 { base.set_rgba(x,y,190,170,66,255) } }
-  let task = json::Json::obj([("id",json::Json::str("headwear")),("size",json::Json::str("1K")),
+  let task = json::Json::obj([("id",json::Json::str("headwear")),("optional",nb3_indices([1])),("size",json::Json::str("1K")),
     ("crop",nb3_json_box([10,10,110,110])),
     ("layer_specs",nb3_json_specs([("headwear_base",true),("headwear_detail_front",true)]))])
   let candidates : Map[String,String] = Map::new()
@@ -717,7 +736,7 @@ test "ownership compares registered texture on carriers and not silhouette alone
     for item in [(other,false),(rotated,false),(piece,true)] {
       let (image,copied) = item
       layers.set(name,image)
-      let defects = split_rules(layers,[name,"accessories_all"],piece,None)
+      let defects = fixture_edges(layers,[name,"accessories_all"],piece,None)
       let reasons = retry_reasons(json::Json::obj([("defects",json::Json::arr(defects))])).unwrap_or(Map::new())
       debug_assert(reasons.get(name).unwrap_or("").contains("baked_cross_layer") == copied && !reasons.contains("accessories_all"),"wrong owner "+name)
     }
@@ -769,4 +788,133 @@ test "ownership never submits a partial batch after another slot exhausts its bu
   }
   debug_assert(!split_wave(world,root,"",orig,"off",0,[],tasks,"1",build,submit).is_ok() && calls.length() == 4,"partial third batch")
   let _ = host::remove_tree(world,root)
+}
+
+test "instance graph rejects unreviewed siblings as retry references" (world : World) {
+  let root = host::new_temp_dir(world,"parent_").unwrap_or("")
+  let dir = root+"/split_layers"
+  let _ = fs_mkdir_p(world,dir)
+  let t = nb3_garment_task(true,true,false)
+  let base = Nb3ApiJob::{tag:"topwear_sleeves",out_dir:dir,img_paths:[],prompt:t.get_str("prompt").unwrap_or(""),image_size:"2K",thinking:"medium",single_output:false}
+  let specs = t.get_array("layer_specs").unwrap_or([])
+  let defects : Array[json::Json] = []
+  for i in 0..specs.length() {
+    let name = specs[i].as_array().unwrap_or([])[0].as_str().unwrap_or("")
+    defects.push(split_issue(name,"baked_cross_layer","canvas","unresolved"))
+    let _ = fs_write_bytes(world,split_source(root,t,i),retry_png(codec::Image::new(32,32)))
+  }
+  let report = json::Json::obj([("scene",split_scene([t],json::Json::null()).unwrap_or(json::Json::null())),("defects",json::Json::arr(defects))])
+  let result = instance_job(world,root,"",t,5,"outerwear_front_plackets","repair",base,dir,report)
+  for i in 3..5 {
+    debug_assert(!instance_job(world,root,"",t,i,slot_id(t,i),"repair",base,dir,report).is_ok(),"blocked parent was read")
+  }
+  let _ = host::remove_tree(world,root)
+  match result { Ok(job) => debug_assert(job.img_paths.length() == 0,"rejected siblings were attached"); Err(e) => panic(e) }
+}
+
+test "instance graph refuses a missing required instance" {
+  let plan = json::Json::obj([("tasks",json::Json::arr([json::Json::obj([("id",json::Json::str("head_base"))])])),
+    ("layers",json::Json::arr([json::Json::obj([("id",json::Json::str("body")),("existence",json::Json::str("required"))])])),
+    ("graph",json::Json::obj([("occludes",json::Json::arr([])),("attaches",json::Json::arr([])),("depends",json::Json::arr([]))]))])
+  debug_assert(!split_plan_coverage(plan).is_ok(),"missing instance admitted")
+}
+
+fn split_wave(
+  world : World, out_root : String, stem : String, orig : codec::Image, provider : String, wave : Int,
+  fresh : Array[json::Json], review : Array[json::Json], retry : String,
+  build : (json::Json) -> Nb3ApiJob, submit : (Array[Nb3ApiJob]) -> Result[Unit, String],
+) -> Result[Unit, String] {
+  if fresh.length() > 0 {
+    let jobs : Array[Nb3ApiJob] = []
+    for task in fresh { jobs.push(build(task)) }
+    match submit(jobs) { Err(e) => return Err(e); Ok(_) => () }
+  }
+  if review.length() == 0 { return Ok(()) }
+  // Cache reads do not authorize new generation. Opt in explicitly to repair a cached split.
+  let eligible = if retry == "1" { review } else if retry == "fresh" { fresh } else { [] }
+  let dir = out_root + "/audit/split_wave_" + (wave+1).to_string()
+  admit_wave(world, out_root, stem, review, orig, dir, provider, eligible, build, submit)
+}
+
+test "a graph batch binds only reviewed parents and regenerates children after parent edits" (world : World) {
+  let root = host::new_temp_dir(world,"graph_").unwrap_or("")
+  debug_assert(root != "","temp dir")
+  let dir = root+"/split_layers"
+  let _ = fs_mkdir_p(world,dir+"/_inputs")
+  let task = json::Json::obj([("id",json::Json::str("cloth")),("underlap_px",json::Json::int(3L)),
+    ("layer_specs",nb3_json_specs([("sleeve_outer_viewer_left",true),("outerwear_front_plackets",true),("sleeve_outer_viewer_right",true)])),
+    ("layer_sems",json::Json::arr([json::Json::str("sleeves_outer"),json::Json::str("outerwear_front"),json::Json::str("sleeves_outer")]))])
+  let scene = split_scene([task],json::Json::null()).unwrap_or(json::Json::null())
+  let seg = codec::Image::new(96,96)
+  let panel = seg.clone()
+  let sleeve = seg.clone()
+  for y in 0..96 { for x in 0..96 {
+    seg.set_rgba(x,y,1,220,69,255)
+    if x >= 30 && x < 66 { panel.set_rgba(x,y,30,20,10,if y == 30 { 127 } else { 128 }) }
+    if x < 33 || x >= 63 { sleeve.set_rgba(x,y,30,20,10,255) }
+  } }
+  seg.set_rgba(50,44,221,0,238,255)
+  let map = root+"/guide.png"
+  let _ = fs_write_bytes(world,map,retry_png(seg))
+  let build = fn(_t : json::Json) -> Nb3ApiJob {
+    Nb3ApiJob::{tag:"cloth",out_dir:dir,img_paths:[("art",map),("shape",map),("Semantic Part Map",map)],
+      prompt:"",image_size:"2K",thinking:"medium",single_output:false}
+  }
+  let batches : Array[String] = []
+  let submit = fn(jobs : Array[Nb3ApiJob]) -> Result[Unit,String] {
+    let first = batches.length() == 0
+    debug_assert(jobs.length() == (if first { 1 } else { 2 }),"dependent submitted too early")
+    for job in jobs {
+      debug_assert(job.single_output && job.img_paths.length() == (if first { 3 } else { 4 }),"dirty peer reference")
+      if first { debug_assert(job.tag.starts_with("retry_cloth_01_"),"parent first") }
+      else {
+        let path = job.img_paths[2].1
+        debug_assert(path.ends_with(".png") && path != map && job.img_paths[3].0.ends_with("outerwear_front_plackets"),"unregistered mask")
+        let mask = codec::read_image(world,path)?
+        debug_assert(mask.get_a(44,42) == 255 && mask.get_r(44,42)+mask.get_g(44,42)+mask.get_b(44,42) == 0,"parent core")
+        debug_assert(mask.get_g(32,42) == 220 && mask.get_g(33,42) == 0 && mask.get_g(40,30) == 220,"boundary or alpha")
+        debug_assert(mask.get_r(50,44) == 221 && mask.get_g(18,44) == 220,"foreign color changed")
+      }
+      let _ = nb3_save_layers(world,job,"200","completed",[retry_png(if first { panel } else { sleeve })])?
+    }
+    batches.push(jobs[0].tag)
+    Ok(())
+  }
+  let run = fn() -> Unit {
+    match run_batches(world,root,"",seg,"off",[task],scene,[],"0",build,submit) { Ok(_) => (); Err(e) => panic(e) }
+  }
+  run()
+  run()
+  debug_assert(batches.length() == 2,"valid bound cache was not reused")
+  let old = ir_read(world,root+"/audit/split_wave_1/report.json").unwrap_or(json::Json::null())
+  panel.set_rgba(34,20,150,100,30,255)
+  let update = root+"/revised.png"
+  let _ = fs_write_bytes(world,update,retry_png(panel))
+  let revised : Map[String,String] = Map::new()
+  revised.set(split_source(root,task,1),update)
+  let report = split_review(world,root,"",[task],seg,root,"off","medium",revised,Map::new()).unwrap_or(json::Json::null())
+  debug_assert(retry_reasons(report).unwrap_or(Map::new()).keys().length() == 2,"late edit left stale descendants")
+  let _ = fs_write_bytes(world,split_source(root,task,1),retry_png(panel))
+  debug_assert(!parents_ready(world,root,"",old,slot_id(task,0),Map::new(),true).is_ok(),"obsolete parent passed review")
+  run()
+  debug_assert(batches.length() == 3 && batches[1] != batches[2],"child retained a stale dependency")
+  let _ = host::remove_tree(world,root)
+}
+
+test "instance projection keeps edge directions and rejects recipe cycles" {
+  let rows : Array[json::Json] = []
+  let tasks : Array[json::Json] = []
+  for role in ["a","b","c"] {
+    rows.push(json::Json::obj([("id",json::Json::str(role)),("existence",json::Json::str("required"))]))
+    tasks.push(json::Json::obj([("id",json::Json::str(role)),("layer_specs",nb3_json_specs([(role+"1",true),(role+"2",true)]))]))
+  }
+  let seed = json::Json::obj([("layers",json::Json::arr(rows)),("graph",json::Json::obj([
+    ("depends",json::Json::arr([ir_pair("b","c"),ir_pair("a","b")])),
+    ("occludes",json::Json::arr([ir_pair("a","c")])),("attaches",json::Json::arr([ir_pair("c","a")]))]))])
+  let doc = split_scene(tasks,seed).unwrap_or(json::Json::null())
+  debug_assert(graph_inputs(doc,"depends","c1").join(",") == "b1,b2" && ir_find(doc,"c2").get_i64("batch") == Some(2L),"wrong rank")
+  debug_assert(graph_inputs(doc,"attaches","a1").join(",") == "c1,c2" && graph_inputs(doc,"occludes","c1").join(",") == "a1,a2","wrong graph direction")
+  debug_assert(!split_scene([tasks[0],tasks[2]],seed).is_ok(),"required group dropped")
+  tasks[0] = tasks[0].set_field("guide_parent",json::Json::str("c2")).unwrap_or(tasks[0])
+  debug_assert(!split_scene(tasks,seed).is_ok(),"projected cycle")
 }

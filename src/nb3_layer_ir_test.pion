@@ -96,7 +96,7 @@ test "a single-slot retry reaches the weave pass and the final review sees its o
   let task = json::Json::obj([
     ("id",json::Json::str("topwear_sleeves")),
     ("layer_specs",nb3_json_specs([("sleeve_outer_viewer_left",true),("outerwear_front_plackets",true)])),
-    ("layer_sems",json::Json::arr([json::Json::str("sleeves_outer"),json::Json::str("outerwear_front")])),
+    ("snapshot_role",json::Json::str("sleeves_outer")),("layer_sems",json::Json::arr([json::Json::str("sleeves_outer"),json::Json::str("outerwear_front")])),
   ])
   let build = fn(_t : json::Json) -> Nb3ApiJob {
     Nb3ApiJob::{ tag: "topwear_sleeves", out_dir: sp, img_paths: [], prompt: "outerwear_front_plackets: front panel",
@@ -112,12 +112,12 @@ test "a single-slot retry reaches the weave pass and the final review sees its o
   }
   match split_wave(world,root,"",cloth,"off",0,[task],[task],"fresh",build,submit) { Err(e) => panic(e); Ok(_) => () }
   debug_assert(calls.length() == 2 && calls[1].contains("retry_topwear_sleeves_01"),"missing panel retry")
-  let files = match stage_outerwear(world,root,[],[task],Map::new(),root+"/post_split",false) {
+  let files = match stage_snapshot(world,root,[],[task],Map::new(),root+"/post_split",false) {
     Err(e) => panic(e)
     Ok(v) => v
   }
   let final = files.get("sleeve_outer_viewer_left").unwrap_or("")
-  let preview = root+"/audit/split_wave_1/retry_outerwear/topwear_sleeves_layer_00.png"
+  let preview = root+"/audit/split_wave_1/snapshot/topwear_sleeves_layer_00.png"
   debug_assert(file_digest(world,preview).as_str() == file_digest(world,final).as_str(),"retry preview differs from final")
   debug_assert(file_digest(world,split_slot(root,"topwear_sleeves",0)).as_str() == Some(canvas_digest(raw)),"rewrote sleeve")
   let cloth2 = match codec::read_image(world,final) { Ok(im) => im; Err(e) => panic(e) }
@@ -278,7 +278,8 @@ test "expression retries retain the full edit and contact layers attach to their
   let guide = nb3_closed_eyes_task([0,0,64,64])
   let base = Nb3ApiJob::{ tag: "closed_eyes", out_dir: root, img_paths: [], prompt: "edit eyelids only",
     image_size: "1K", thinking: "medium", single_output: true }
-  match instance_job(world,root,"",guide,0,"closed_eyes_guide","blink",base,root,json::Json::null()) {
+  let scene = split_scene([guide],json::Json::null()).unwrap_or(json::Json::null())
+  match instance_job(world,root,"",guide,0,"closed_eyes_guide","blink",base,root,json::Json::obj([("scene",scene)])) {
     Ok(job) => debug_assert(job.prompt.starts_with(base.prompt) && job.prompt.contains("full reference crop"),"lost guide edit")
     Err(e) => panic(e)
   }
