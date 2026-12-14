@@ -223,3 +223,62 @@ test "stage three excludes a front strand only where rear paint supports its lab
   debug_assert(gated.get_a(100,96) == 0,"duplicate rear paint")
   for y in 32..160 { debug_assert(gated.get_a(48,y) > 190,"cut through a continuous strand") }
 }
+
+test "underlap confines backing to fully opaque foreground even on solid source" {
+  let base = codec::Image::new(96,72)
+  let panel = base.clone()
+  let cover = base.clone()
+  let orig = base.clone()
+  for y in 4..68 { for x in 0..96 {
+    if x >= 32 && x < 80 { base.set_rgba(x,y,180,160,140,255) }
+    if x < 16 { panel.set_rgba(x,y,40,30,20,255) }
+    cover.set_rgba(x,y,30,40,50,if x == 24 { 0 } else if y == 32 { 254 } else { 255 })
+    orig.set_rgba(x,y,30,40,50,255)
+  } }
+  let parts = [rest_item("base",base),rest_item("panel",panel),rest_item("moving",cover)]
+  nb3_underlap(parts,rest_rows(parts,["neck_chest","topwear","front_hair"]),0,orig)
+  debug_assert(base.get_a(20,18) == 255,"lost sealed support")
+  for y in 4..68 { for x in 16..32 {
+    if cover.get_a(x,y) < 255 { debug_assert(base.get_a(x,y) == 0,"paint escaped the cover") }
+  } }
+}
+
+test "rest calibration keeps a large interior color correction on the face backing" {
+  let base = codec::Image::new(96,64)
+  let orig = base.clone()
+  let ink = base.clone()
+  for y in 0..64 { for x in 0..96 {
+    base.set_rgba(x,y,160,96,100,255)
+    orig.set_rgba(x,y,80,128,180,255)
+    if x == 48 { ink.set_rgba(x,y,30,20,40,96) }
+  } }
+  let parts = [rest_item("face_complete",base),rest_item("lower_lash",ink)]
+  let roles = ["face","face"]
+  let _ = nb3_restore_visible_pixels(orig,codec::alpha_over(base,ink),parts,roles,Map::new(),rest_rows(parts,roles))
+  debug_assert(base.get_b(48,32) == 180 && base.get_r(48,32) == 80 && ink.get_b(48,32) == 40,"clipped local cast")
+}
+
+test "sparse cheek donors calibrate a covered forehead only on protected skin" {
+  let size = 400
+  let mid = size/2
+  for role in ["neck_chest","face"] {
+    let skin = codec::Image::new(size,size)
+    let hair = skin.clone()
+    let orig = skin.clone()
+    for y in (mid-20)..(mid+17) { for x in (mid-5)..(mid+5) {
+      skin.set_rgba(x,y,170,120,100,255)
+      if y < mid { hair.set_rgba(x,y,32,40,48,255) }
+      else { orig.set_rgba(x,y,90,120,180,255) }
+    } }
+    codec::alpha_over_in_place(orig,hair)
+    let face = role == "face"
+    let parts = [rest_item(if face { "face_complete" } else { "neck_chest_skin" },skin),rest_item("hair_crown",hair)]
+    let roles = [role,"front_hair"]
+    let regions : Map[String,cv::Mask] = Map::new()
+    regions.set(role,cv::Mask::from_alpha_gt(skin,254))
+    let _ = nb3_restore_visible_pixels(orig,codec::alpha_over(skin,hair),parts,roles,regions,rest_rows(parts,roles))
+    debug_assert(skin.get_b(mid,mid+12) == 180,"missing cheek correction")
+    let forehead = skin.get_b(mid,mid-14)
+    debug_assert(forehead == (if face { 180 } else { 100 }),role+" backing: "+forehead.to_string())
+  }
+}

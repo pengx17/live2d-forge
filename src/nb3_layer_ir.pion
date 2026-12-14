@@ -131,15 +131,27 @@ fn ir_carrier(id : String) -> String {
 }
 
 // Prefer support at the mounting edge. An item's free end may sweep across a different surface.
-fn ir_landmark(box : (Int,Int,Int,Int), trim : cv::Mask, masks : Map[String,cv::Mask]) -> String {
+fn ir_landmark(box : (Int,Int,Int,Int), trim : cv::Mask, masks : Map[String,cv::Mask],
+  fitted : Option[(codec::Image,Map[String,codec::Image])] = None) -> String {
+  // Resolve hand and sleeve candidates with the packer's side ambiguity checks.
+  match fitted {
+    Some((image,layers)) => match k2d::arm_trim_parent(image,layers,0) {
+      Some((parent,_)) => return parent
+      None => ()
+    }
+    None => ()
+  }
   let (l,t,r,b) = box
   let stop = t+((b-t)/8).max(1)
   let mut closest = ""
   let mut distance = 2147483647
   let mut best = 0
   let mut claimed = cv::Mask::new(trim.width,trim.height)
-  for name in ["face_complete","face","outerwear_front_plackets","topwear_front_detail","topwear_base","topwear","neck_chest_skin","neck_chest"] {
-    let body = match masks.get(name) { Some(v) => v; None => continue }
+  for name in ["face_complete","face","waist_belt","outerwear_front_plackets","topwear_front_detail","topwear_base","topwear","neck_chest_skin","neck_chest"] {
+    let body = match fitted {
+      Some((_,layers)) => match layers.get(name) { Some(v) => cv::Mask::from_alpha_gt(v,127); None => continue }
+      None => if name == "waist_belt" { continue } else { match masks.get(name) { Some(v) => v; None => continue } }
+    }
     let solid = body.sub_mask(claimed)
     claimed = claimed.or_mask(body)
     let (x0,y0,x1,y1) = match solid.bbox() { Some(v) => v; None => continue }
@@ -169,7 +181,7 @@ fn ir_mount_frame(parent : String, fallback : String) -> String {
     match ir_carrier(parent) {
       "face" | "headwear" | "front_hair" | "back_hair" => "head"
       "neck_chest" => "neck"
-      "topwear" | "lower_garment" | "sleeves_outer" => "body"
+      "topwear" | "lower_garment" | "sleeves_outer" | "waist_belt" => "body"
       _ => fallback
     }
   }
@@ -542,17 +554,7 @@ fn ir_final_layer(seed : json::Json, item : Nb3LayerItem, title : String, sem : 
   let box = item.img.bbox_alpha(8).unwrap_or((0,0,0,0))
   let hidden = arms.get(name).unwrap_or("") == "occluded"
   let mount = if role == "accessories" && !name.starts_with("held_") {
-    match k2d::arm_trim_parent(item.img,images,0) {
-      Some((owner,_)) => owner
-      None => {
-        let solids : Map[String,cv::Mask] = Map::new()
-        for key in ["outerwear_front_plackets","topwear_front_detail","topwear_base","neck_chest_skin","face_complete"] {
-          let carrier = match images.get(key) { Some(v) => v; None => continue }
-          solids.set(key,cv::Mask::from_alpha_gt(carrier,127))
-        }
-        ir_landmark(item.img.bbox_alpha(127).unwrap_or(box),cv::Mask::from_alpha_gt(item.img,127),solids)
-      }
-    }
+    ir_landmark(item.img.bbox_alpha(127).unwrap_or(box),cv::Mask::from_alpha_gt(item.img,127),Map::new(),Some((item.img,images)))
   } else { "" }
   let prior = if name.starts_with("held_") { ir_find(seed,name) } else { ir_prior(seed,role) }
   ir_layer(name,title+"/"+name,role,box,prior,ids,hidden,mount)
