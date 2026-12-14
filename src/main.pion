@@ -22,6 +22,11 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "  live2d-forge diff-panel --before FILE --after FILE [--orig FILE] [--out PNG] [--out-json FILE] [--top N] [--fail-on-regression]")
   io_println(world, "  live2d-forge refit-hair <current.k2d> <rebuilt.k2d> <result.k2d>")
   io_println(world, "  live2d-forge pack-relight <stage0> <alias>_depth.webp")
+  io_println(world, "  live2d-forge fetch-stage-extras [--models] [--root <checkout>]")
+  io_println(world, "  live2d-forge gen-guides --mode open-mouth|back-hair|art -o <png> [--input <image>] [--back-hair <cutout>] [--desc <text>] [--ref <image>] [--mood <mood>] [--feedback <text>]")
+  io_println(world, "  live2d-forge gen-voice --char-id <id> --label <name> [--mood warm|stoic|cheerful] [--out-dir <dir>] [--zh-text <text>] [--en-text <text>]")
+  io_println(world, "  live2d-forge admit-assembly <psd> <work> <project> <id> <receipt-hash> <psd-hash>")
+  io_println(world, "  live2d-forge admit-motion <bundle-hash> <report> <review>")
   io_println(world, "  live2d-forge probe <png|jpg|webp|psd|k2d>")
   io_println(world, "  build/run --vlm-rig calibrates arms and suggests layer surfaces and rigidity: Astra 6.3 -> Codex default -> OpenAI -> Gemini -> CV (default off).")
   io_println(world, "")
@@ -586,6 +591,20 @@ pub fn main(world : World) -> Int {
   if cmd == "contact-response" || cmd == "mesh-strain" || cmd == "refit-hair" || cmd == "diff-panel" {
     let result = if cmd == "refit-hair" { refit_hair_file(world,args) } else if cmd == "diff-panel" { diff_command(world,args) } else { clip_command(world,args) }
     return match result { Ok(code) => code; Err(e) => { io_eprintln(world,e); 1 } }
+  }
+  if cmd == "fetch-stage-extras" || cmd == "gen-guides" || cmd == "gen-voice" || cmd == "admit-motion" || cmd == "admit-assembly" {
+    if args.length() == 3 && (args[2] == "-h" || args[2] == "--help") { print_usage(world); return 0 }
+    if cmd == "gen-guides" || cmd == "gen-voice" {
+      if args.length() == 2 { print_usage(world); return 0 }
+      for arg in args { if arg == "-h" || arg == "--help" { print_usage(world); return 0 } }
+    }
+    let result = match cmd {
+      "fetch-stage-extras" => fetch_stage_extras(world,args)
+      "gen-guides" => gen_guides(world,args)
+      "gen-voice" => gen_voice(world,args)
+      _ => stage_admission(world,args)
+    }
+    return match result { Ok(_) => 0; Err(e) => { io_eprintln(world,e); 1 } }
   }
   if cmd == "pack-relight" {
     return match pack_relight(world, args) {

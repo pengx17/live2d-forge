@@ -16,6 +16,13 @@ rev = "c805894ae6841892e23969a03f6fa413df89697c"
 subdir = "packages/crypto"
 
 [[package]]
+name = "fetch"
+git = "https://github.com/AFK-surf/pion.git"
+ref = "rev:075b10fa86721fb678843f6823f3f08596abb56f"
+rev = "075b10fa86721fb678843f6823f3f08596abb56f"
+subdir = "std/fetch"
+
+[[package]]
 name = "flate"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"

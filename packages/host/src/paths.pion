@@ -1,3 +1,5 @@
+import "fs"
+
 fn separator(c : Int) -> Bool {
   c == 47 || (windows() && c == 92)
 }
@@ -47,8 +49,12 @@ pub fn strip_ext(path : String) -> String {
   path
 }
 
+pub fn basename(path : String) -> String {
+  path.slice(last_separator(path) + 1, path.length())
+}
+
 pub fn stem(path : String) -> String {
-  strip_ext(path.slice(last_separator(path) + 1, path.length()))
+  strip_ext(basename(path))
 }
 
 fn choose_temp(temp : String, tmp : String, tmpdir : String, win : Bool) -> String {
@@ -64,26 +70,12 @@ pub fn temp_root(world : World) -> String {
 }
 
 pub fn new_temp_dir(world : World, prefix : String) -> Result[String, String] {
-  let base = temp_root(world) + "/" + prefix + clock_now_ms(world).to_string()
-  for i in 0..32 {
-    let path = base + "_" + i.to_string()
-    if directory_op(path, true) { return Ok(path) }
-    if !fs_exists(world, path) { break }
+  match fs::create_temp_dir(world, temp_root(world), prefix + "*") {
+    Ok(path) => Ok(path)
+    Err(e) => Err(e.to_string())
   }
-  Err("cannot create temporary directory: " + base)
 }
 
 pub fn remove_tree(world : World, path : String) -> Bool {
-  let info = match fs_lstat(world, path) {
-    Ok(v) => v
-    Err(_) => return !fs_exists(world, path)
-  }
-  if !info.starts_with("dir|") {
-    return fs_remove(world, path) || (info.starts_with("link|") && directory_op(path, false))
-  }
-  let entries = fs_list_dir(world, path)
-  for i in 0..entries.length() {
-    if !remove_tree(world, path + "/" + entries[i]) { return false }
-  }
-  directory_op(path, false)
+  fs::remove_all(world, path).is_ok()
 }

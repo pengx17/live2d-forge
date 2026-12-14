@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { parseK2DBundle } from "../stage/k2d/engine.js";
-import { admitAssembly, admitMotion } from "./admission.mjs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -119,7 +118,6 @@ function cmdSync(root, checkOnly) {
       }
     }
     for (const rel of walkFiles(distDir)) {
-      // mediapipe/ and vts/ are fetched by tools/fetch_stage_extras.mjs, not tracked in stage/.
       if (EXTERNAL_STAGE_DIRS.some((d) => rel.startsWith(`${d}/`))) continue;
       if (!srcSet.has(rel)) {
         fs.unlinkSync(path.join(distDir, rel));
@@ -129,7 +127,7 @@ function cmdSync(root, checkOnly) {
     console.log(`[site-sync] Synced ${copied} file(s), pruned ${removed} stale file(s) stage/ -> pages_dist/stage/`);
     for (const d of EXTERNAL_STAGE_DIRS) {
       if (!externalPresent.includes(d)) {
-        console.log(`[site-sync] NOTE: pages_dist/stage/${d}/ is absent; run node tools/fetch_stage_extras.mjs to self-host it.`);
+        console.log(`[site-sync] NOTE: pages_dist/stage/${d}/ is absent; run ./live2d-forge fetch-stage-extras to self-host it.`);
       }
     }
   }
@@ -289,12 +287,14 @@ async function cmdReleaseGate(root, chars, opts) {
     const entry = entries.find(e => e.id === cid);
     const rel = stripRel(entry.k2d);
     const bundle = path.join(root, "stage", rel);
-    const { model } = parseK2DBundle(fs.readFileSync(bundle));
+    const bytes = fs.readFileSync(bundle);
+    const { model } = parseK2DBundle(bytes);
     if (model.pipeline !== "nb3") continue;
     const work = opts.workDir || path.join(root, "work", cid, "nb3_work");
     const orig = opts.orig || path.join(work, "stage0/orig_2k.png");
     try {
-      const reference = admitAssembly(model, path.join(root, "psd", cid + ".psd"), work, root, cid);
+      const reference = execFileSync(cliBin, ["admit-assembly", path.join(root, "psd", cid + ".psd"), work, root, cid,
+        model.admission?.receipt ?? "", model.admission?.psd ?? ""], { encoding: "utf8" }).trim();
       if (sha256File(orig) !== reference) throw Error("expected the reviewed stage0 original");
       if (vlmProv === "off") throw Error("motion review required. Use verify --vlm off for diagnostics");
     } catch (err) {
@@ -302,7 +302,7 @@ async function cmdReleaseGate(root, chars, opts) {
       return 1;
     }
     const guide = entry.expressionGuide && path.join(root, "stage", stripRel(entry.expressionGuide.split("?")[0]));
-    proofs.set(cid, { bundle, rel, orig, guide, sha: sha256File(bundle) });
+    proofs.set(cid, { bundle, rel, orig, guide, sha: crypto.createHash("sha256").update(bytes).digest("hex") });
   }
   if (cmdSync(root, false) !== 0) return 1;
 
@@ -361,7 +361,7 @@ async function cmdReleaseGate(root, chars, opts) {
       if (await runChildAsync(process.execPath, probe)) throw Error("motion probe failed");
       const review = ["verify", "--motion-report", report, "--vlm", vlmProv, "--out-json", verdict];
       if (await runChildAsync(cliBin, review)) throw Error("motion review failed");
-      admitMotion(sha, JSON.parse(fs.readFileSync(report)), JSON.parse(fs.readFileSync(verdict)));
+      execFileSync(cliBin, ["admit-motion", sha, report, verdict]);
     } catch (err) {
       failedStages.push(`motion:${cid} (${err.message})`);
     }
