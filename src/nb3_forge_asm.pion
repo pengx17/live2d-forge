@@ -581,8 +581,7 @@ fn nb3_apply_safe_semantic_gate(
   nape_support : cv::Mask,
   attachments : Array[Nb3Attachment],
   seg_masks : Map[String, cv::Mask],
-  amodal_masks : Map[String, cv::Mask],
-  rear : Nb3RearGuide,
+  topo : Nb3AmodalTopo,
   reachable : Map[String, Map[String, Bool]],
   orig : codec::Image,
 ) -> (Array[Nb3LayerItem], Array[String]) {
@@ -591,61 +590,18 @@ fn nb3_apply_safe_semantic_gate(
   let orig_exact = cv::Mask::from_alpha_gt(orig, 6)
   let orig_sil = cv::dilate_ellipse(orig_exact, 9, 9)
   let bg_m = seg_masks.get("bg").unwrap_or(orig_exact.invert())
-  // Reclaim front braids / shoulder locks misclassified as back_hair in coarse Stage-0 part_seg:
-  // any painted front_hair pixel inside back_hair that lies directly above a below-chin front_hair column
-  // belongs continuously to the front braid (and non-core back clumps yield there).
-  let drape_coverage = cv::Mask::new(NB3_W, NB3_H)
-  let fh_bridge_m = cv::Mask::new(NB3_W, NB3_H)
-  let fh_seg0 = seg_masks.get("front_hair").unwrap_or(empty_m)
-  let bh_seg0 = rear.visible
-  let face_seg0 = seg_masks.get("face").unwrap_or(empty_m)
+  let bh_seg0 = topo.visible.get("back_hair").unwrap_or(empty_m)
+  let has_back = bh_seg0.count() > 0
   let neck_seg0 = seg_masks.get("neck_chest").unwrap_or(empty_m)
-  let face_bot_y = {
-    let cc_f = cv::connected_components(face_seg0)
-    let mut best_a = 0
-    let mut best_y1 = NB3_H / 3
-    for ci in 0..cc_f.comps.length() {
-      if cc_f.comps[ci].area > best_a {
-        best_a = cc_f.comps[ci].area
-        best_y1 = cc_f.comps[ci].y1
-      }
-    }
-    best_y1
-  }
-  if fh_seg0.count() > 200 && bh_seg0.count() > 200 {
-    let chin = face_bot_y + 20
-    let corridor_y = braid_corridor(braid_seeds(fh_seg0, chin), chin, 116)
-    for u_idx in 0..sorted_units.length() {
-      let fu = sorted_units[u_idx]
-      if fu.sem == "front_hair" {
-        for fli in 0..fu.layers.length() {
-          let fit = fu.layers[fli]
-          if fit.visible {
-            if fit.name.starts_with("side_hair") { drape_coverage.include_alpha_gt(fit.img, 220) }
-            for yp in 0..NB3_H {
-              let row = yp * NB3_W
-              for xp in 0..NB3_W {
-                let cy = corridor_y[xp]
-                if cy > chin && yp < cy {
-                  let idx = row + xp
-                  if bh_seg0.data[idx] != b'\x00' && orig_sil.data[idx] != b'\x00' && fit.img.data[idx * 4 + 3].to_int() >= 40 {
-                    fh_bridge_m.data[idx] = b'\xFF'
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  let hidden_overlap = cv::erode_ellipse(drape_coverage, 9, 9).sub_mask(rear.excluded).or_mask(nape_support)
   let flat_layers : Array[Nb3LayerItem] = []
   let flat_sems : Array[String] = []
   let mut ui = 0
   while ui < sorted_units.length() {
     let u = sorted_units[ui]
-    let own = if u.sem == "back_hair" { bh_seg0 } else if u.sem == "topwear" {
+    let present = topo.visible.get(u.sem).unwrap_or(seg_masks.get(u.sem).unwrap_or(empty_m))
+    let removed = topo.peeled.get(u.sem).unwrap_or(empty_m)
+    let missing = topo.visible.contains(u.sem) && present.count() == 0
+    let own = if u.sem == "topwear" {
       // Segmentation often labels a high collar as bare neck. Admit only
       // fabric supported by the original within that shared contact region.
       let collar = cv::Mask::new(NB3_W, NB3_H)
@@ -658,55 +614,17 @@ fn nb3_apply_safe_semantic_gate(
         }
       }
       let joined = cv::dilate_rect(cv::morph_open_ellipse(collar,3,3),11,11)
-      seg_masks.get(u.sem).unwrap_or(empty_m).or_mask(joined.and_mask(neck_seg0))
+      present.or_mask(joined.and_mask(neck_seg0))
     } else if u.sem == "outerwear_front" {
       seg_masks.get("sleeves_outer").unwrap_or(empty_m).or_mask(seg_masks.get("topwear").unwrap_or(empty_m))
     } else if u.sem == "outerwear_back" {
-      let slv_m = seg_masks.get("sleeves_outer").unwrap_or(empty_m)
-      let top_m = seg_masks.get("topwear").unwrap_or(empty_m)
-      let nck_m = seg_masks.get("neck_chest").unwrap_or(empty_m)
-      let low_m = seg_masks.get("lower_garment").unwrap_or(empty_m)
-      let merged = cv::Mask::new(NB3_W, NB3_H)
-      for mq in 0..npix {
-        if slv_m.data[mq] != b'\x00' || top_m.data[mq] != b'\x00' || nck_m.data[mq] != b'\x00' || low_m.data[mq] != b'\x00' {
-          merged.data[mq] = b'\xFF'
-        }
-      }
-      merged
-    } else if u.sem == "sleeves_outer" {
-      let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
-      let arm_m = seg_masks.get("arms_hands").unwrap_or(empty_m)
-      let acc_m = seg_masks.get("accessories").unwrap_or(empty_m)
-      let merged = cv::Mask::new(NB3_W, NB3_H)
-      for mq in 0..npix {
-        if base_own.data[mq] != b'\x00' || arm_m.data[mq] != b'\x00' || acc_m.data[mq] != b'\x00' {
-          merged.data[mq] = b'\xFF'
-        }
-      }
-      merged
+      seg_masks.get("sleeves_outer").unwrap_or(empty_m).or_mask(seg_masks.get("topwear").unwrap_or(empty_m))
+      .or_mask(neck_seg0).or_mask(seg_masks.get("lower_garment").unwrap_or(empty_m))
     } else if u.sem == "arms_hands" {
-      let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
-      let acc_m = seg_masks.get("accessories").unwrap_or(empty_m)
-      let merged = cv::Mask::new(NB3_W, NB3_H)
-      for mq in 0..npix {
-        if base_own.data[mq] != b'\x00' || acc_m.data[mq] != b'\x00' {
-          merged.data[mq] = b'\xFF'
-        }
-      }
-      merged
-    } else if u.sem == "front_hair" {
-      let base_own = seg_masks.get(u.sem).unwrap_or(empty_m)
-      let merged = cv::Mask::new(NB3_W, NB3_H)
-      for mq in 0..npix {
-        if base_own.data[mq] != b'\x00' || fh_bridge_m.data[mq] != b'\x00' {
-          merged.data[mq] = b'\xFF'
-        }
-      }
-      merged
-    } else {
-      seg_masks.get(u.sem).unwrap_or(empty_m)
-    }
-    let am_m = amodal_masks.get(u.sem).unwrap_or(empty_m)
+      present.or_mask(seg_masks.get("accessories").unwrap_or(empty_m))
+    } else { present }
+    let am_m = topo.amodal_masks.get(u.sem).unwrap_or(empty_m)
+    let anatomical = ir_domain(u.sem) == "skin"
     let occ_m = cv::Mask::new(NB3_W, NB3_H)
     match reachable.get(u.id) {
       Some(rset) => {
@@ -758,7 +676,7 @@ fn nb3_apply_safe_semantic_gate(
           orig_sil.data[p] != b'\x00'
         }
         if in_sil {
-          if u.sem == "back_hair" && rear.excluded.data[p].to_int() > 0 && (is_bh_clump || nape_support.data[p].to_int() == 0) { continue }
+          if removed.data[p].to_int() > 0 || missing { continue }
           let is_own = own.data[p] != b'\x00'
           let is_hw = hw_m.data[p] != b'\x00'
           let is_acc = acc_m.data[p] != b'\x00'
@@ -773,18 +691,14 @@ fn nb3_apply_safe_semantic_gate(
           let is_occ = occ_m.data[p] != b'\x00'
           let is_bg = bg_m.data[p] != b'\x00'
           let behind_other = !is_own && !is_occ && !is_bg
-          let allow_occ = if u.sem == "back_hair" || u.sem == "front_hair" {
-            is_am
-          } else {
-            occ_pad.data[p] != b'\x00' || is_am
-          }
+          let allow_occ = anatomical && occ_pad.data[p].to_int() > 0
           let blocked_by_bh = match bh_excl {
             Some((bh_m, ed_bh, ed_fh)) =>
             !is_own && !is_hw && (bh_m.data[p] != b'\x00' || (is_acc && ed_bh.dist[p].to_double() + 2.0 < ed_fh.dist[p].to_double()))
             None => false
           }
-          let blocked_clump_fh = is_bh_clump && ((!is_own && fh_m_all.data[p] != b'\x00') || fh_bridge_m.data[p] != b'\x00')
-          let buried = u.sem == "back_hair" && !is_bh_clump && hidden_overlap.data[p].to_int() > 0
+          let blocked_clump_fh = is_bh_clump && !is_own && fh_m_all.data[p].to_int() > 0
+          let buried = u.sem == "back_hair" && !is_bh_clump && has_back && nape_support.data[p].to_int() > 0
           if buried || (!blocked_by_bh && !blocked_clump_fh && (is_own || is_am || (own_wide.data[p].to_int() > 0 && !behind_other) || own_tight.data[p].to_int() > 0 || allow_occ)) {
             allowed.data[p] = b'\xFF'
           }
@@ -831,7 +745,7 @@ fn nb3_apply_safe_semantic_gate(
           let sp = p * 4
           let a0 = clipped.data[sp + 3].to_int()
           if a0 > 20 { b_px = b_px + 1 }
-          if attached && protected.data[p] != b'\x00' && orig_sil.data[p] != b'\x00' {
+          if !missing && removed.data[p].to_int() == 0 && attached && protected.data[p] != b'\x00' && orig_sil.data[p] != b'\x00' {
             if a0 > 20 { a_px = a_px + 1 }
             continue
           }
@@ -1427,40 +1341,25 @@ fn nb3_apply_layer_overrides(
   applied
 }
 
-fn nb3_load_or_compute_amodal_masks(
-  world : World,
-  out_root : String,
-  seg_masks : Map[String, cv::Mask],
-  depth_u8 : FixedArray[Byte],
-  orig : codec::Image,
-  sides : Option[Array[String]],
-) -> Nb3AmodalTopo {
-  let orig_fg = cv::Mask::from_alpha_gt(orig, 20)
-  let topo = nb3_compute_amodal_topology(seg_masks, depth_u8, orig_fg, sides)
-  let am_dir = out_root + "/stage0/amodal_masks"
-  if fs_exists(world, am_dir) {
-    let ks = topo.amodal_masks.keys()
-    for i in 0..ks.length() {
-      let k = ks[i]
-      if k == "back_hair" && (sides.is_some() || topo.rear.peeled.count() > 0) { continue }
-      let mp = am_dir + "/amodal_" + k + ".png"
-      if fs_exists(world, mp) {
-        match codec::read_image(world, mp) {
-          Ok(im) => {
-            let im2 = nb3_resize_nearest_rgba(im, NB3_W, NB3_H)
-            let m = cv::Mask::new(NB3_W, NB3_H)
-            let npix = NB3_W * NB3_H
-            for p in 0..npix {
-              if im2.data[p * 4].to_int() > 127 { m.data[p] = b'\xFF' }
-            }
-            topo.amodal_masks.set(k, m)
-          }
-          Err(_) => ()
-        }
+// Traverse the actual PSD stack. Consecutive owners at each pixel give a local, acyclic order.
+fn nb3_stack_edges(layers : Array[Nb3LayerItem]) -> Array[json::Json] {
+  let out : Array[json::Json] = []
+  let last = FixedArray::make(NB3_W*NB3_H,-1)
+  for i in 0..layers.length() {
+    if !layers[i].visible { continue }
+    let img = layers[i].img
+    let seen = FixedArray::make(i,false)
+    for p in 0..img.width*img.height {
+      if img.data[p*4+3].to_int() < 128 { continue }
+      let j = last[p]
+      if j >= 0 && !seen[j] {
+        out.push(ir_pair(layers[i].name,layers[j].name))
+        seen[j] = true
       }
+      last[p] = i
     }
   }
-  topo
+  out
 }
 
 fn nb3_assemble_pipeline(
@@ -1491,20 +1390,12 @@ fn nb3_assemble_pipeline(
   let seg_raw = match codec::read_image(world, s0 + "/part_seg.png") { Ok(v) => v; Err(e) => return Err(e) }
   let dep_raw = match codec::read_image(world, s0 + "/depth.png") { Ok(v) => v; Err(e) => return Err(e) }
   let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
-  let dep_2k = nb3_resize_nearest_rgba(dep_raw, NB3_W, NB3_H)
   let seg_masks = nb3_parse_semantic_masks(seg_2k)
+  nb3_locate_face(seg_masks)
   if plan.get_bool("waist_joined").unwrap_or(false) { nb3_merge_waist(seg_masks) }
   let npix = NB3_W * NB3_H
-  let depth_u8 = FixedArray::make(npix, b'\x00')
+  let depth_u8 = nb3_depth_samples(dep_raw)
   let mut p = 0
-  while p < npix {
-    let sp = p * 4
-    let lum = (0.299 * dep_2k.data[sp].to_int().to_double() +
-      0.587 * dep_2k.data[sp + 1].to_int().to_double() +
-      0.114 * dep_2k.data[sp + 2].to_int().to_double()).round().to_int()
-    depth_u8[p] = codec::clamp_u8(lum)
-    p = p + 1
-  }
 
   let char_stem = if out_psd_override.length() > 0 { nb3_stem(out_psd_override) } else { nb3_stem(orig_path) }
   let ov_dirs = split_override_dirs(out_root, char_stem)
@@ -1829,8 +1720,7 @@ fn nb3_assemble_pipeline(
       return Err("UNRESOLVED: missing upper arm for " + distal)
     }
   }
-  let sides = ir_hanging_sides(ir_find(admitted.seed,"back_hair"))
-  let topo = nb3_load_or_compute_amodal_masks(world, out_root, seg_masks, depth_u8, orig, sides)
+  let topo = nb3_compute_amodal_topology(seg_masks,depth_u8,cv::Mask::from_alpha_gt(orig,20),admitted.seed)
 
   let intent = registered_lower(world, orig_path, orig, seg_masks, plan)?
   let (prepared, lower) = match intent {
@@ -1870,7 +1760,7 @@ fn nb3_assemble_pipeline(
     let repaired = repair_garment_guide(orig, u.layers)
     if repaired > 0 { io_println(world, "[guide] restored overlay color on " + repaired.to_string() + " pixels") }
   }
-  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, nape_support, attachments, seg_masks, topo.amodal_masks, topo.rear, reachable, orig)
+  let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, nape_support, attachments, seg_masks, topo, reachable, orig)
   resolve_waist_overlap(gated,orig)
   let raw_comp = nb3_over_all(gated)
   let base : Array[Nb3LayerItem] = []
@@ -1946,7 +1836,7 @@ fn nb3_assemble_pipeline(
     Some(front) => {
       for u in ordered {
         for l in u.layers {
-          if !l.visible || l.name != "back_hair_core" { continue }
+          if !l.visible || l.name != "back_hair_core" || topo.visible.get("back_hair").unwrap_or(locks).count() == 0 { continue }
           let retained = nb3_front_locks(orig, l.img, front, painted, sems, locks)
           if retained > 0 { io_println(world, "[safe-gate] foreground lock paint: " + retained.to_string()) }
         }
@@ -2120,6 +2010,8 @@ fn nb3_assemble_pipeline(
   let nape_resolved = nape_support.count() > 0 || admitted.post.finish.length() > 0
   let ir_layers : Array[json::Json] = []
   let ids = lmap.keys()
+  let images : Map[String,codec::Image] = Map::new()
+  for item in anchored { if item.visible { images.set(item.name,item.img) } }
   let psd_items : Array[codec::PsdWriteItem] = []
   ui = 0
   while ui < sorted_units.length() {
@@ -2134,7 +2026,7 @@ fn nb3_assemble_pipeline(
       match lmap.get(lnm) {
         Some(it) => {
           let owner = if it.name == "source_underlay" { ir_support_owner(it.img,seg_masks) } else { u.sem }
-          ir_layers.push(ir_final_layer(admitted.seed,it,title,owner,ids,arm_states))
+          ir_layers.push(ir_final_layer(admitted.seed,it,title,owner,ids,arm_states,images))
           psd_items.push(codec::PsdWriteItem::{
             name: lnm, kind: 0, visible: it.visible, opacity: 255, clipping: false, image: Some(nb3_clean_layer(it.img, 8)),
           })
@@ -2146,7 +2038,6 @@ fn nb3_assemble_pipeline(
     psd_items.push(codec::PsdWriteItem::{ name: title, kind: 1, visible: true, opacity: 255, clipping: false, image: None })
     ui = ui + 1
   }
-  ir_bind_accessories(ir_layers,lmap)
   match lower {
     Some(binding) => {
       let visible : Map[String,codec::Image] = Map::new()
@@ -2163,6 +2054,8 @@ fn nb3_assemble_pipeline(
     }
     None => ir_bind_leg_pair(ir_layers,lmap)
   }
+  let resolution = ir_resolved(resolved,nape_resolved,arm_states,nb3_stack_edges(anchored))
+  ir_validate_graph(ir_doc(char_name,ir_layers,resolution,admitted.receipts))?
   let psd_bytes = match codec::encode_psd_parallel(world, NB3_W, NB3_H, psd_items) {
     Ok(b) => b
     Err(e) => return Err("encode_psd: " + e)
@@ -2331,7 +2224,6 @@ fn nb3_assemble_pipeline(
   ov.blit_at(cv::resize_lanczos(hm, 680, 680), 1360, 0)
   let _ = codec::write_png_fast(world, audit_dir + "/audit_overview_heatmap.png", ov)
 
-  let resolution = ir_resolved(resolved,nape_resolved,arm_states)
   match publish_ir(world,out_root,psd_path,admitted,ir_layers,resolution,reference,overrides,psd_bytes,pass_qa,lower) {
     Err(e) => return Err(e)
     Ok(_) => ()
@@ -2443,40 +2335,22 @@ pub fn run_nb3_decompose(
       (Ok(orig_2k), Ok(seg_raw)) => {
         let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
         let masks = nb3_parse_semantic_masks(seg_2k)
+        nb3_locate_face(masks)
         let plan = ir_read(world,out_dir+"/plan.json").unwrap_or(json::Json::null())
         if plan.get_bool("waist_joined").unwrap_or(false) { nb3_merge_waist(masks) }
         let orig_fg = cv::Mask::from_alpha_gt(orig_2k, 20)
-        let npix = NB3_W * NB3_H
-        let depth_u8 = FixedArray::make(npix, b'\x80')
-        if fs_exists(world, s0 + "/depth.png") {
-          match codec::read_image(world, s0 + "/depth.png") {
-            Ok(dep_raw) => {
-              let dep_2k = nb3_resize_nearest_rgba(dep_raw, NB3_W, NB3_H)
-              for dp in 0..npix {
-                let sp = dp * 4
-                let lum = (0.299 * dep_2k.data[sp].to_int().to_double() +
-                  0.587 * dep_2k.data[sp + 1].to_int().to_double() +
-                  0.114 * dep_2k.data[sp + 2].to_int().to_double()).round().to_int()
-                depth_u8[dp] = codec::clamp_u8(lum)
-              }
-            }
-            Err(_) => ()
-          }
+        let depth_u8 = nb3_plan_depth(world,s0+"/depth.png")
+        let seed = match ir_for_plan(world,out_dir,stem,plan) {
+          Ok(v) => v
+          Err(e) => { io_eprintln(world,e); return 1 }
         }
-        let seed = if fs_exists(world,s0+"/layer_ir.json") {
-          match ir_for_plan(world,out_dir,stem,plan) {
-            Ok(v) => v
-            Err(e) => { io_eprintln(world,e); return 1 }
-          }
-        } else { json::Json::null() }
-        let sides = ir_hanging_sides(ir_find(seed,"back_hair"))
-        let topo = nb3_compute_amodal_topology(masks, depth_u8, orig_fg, sides)
+        let topo = nb3_compute_amodal_topology(masks,depth_u8,orig_fg,seed)
         nb3_prepare_wave_assets(world, out_dir, orig_2k, masks, topo)
-        let ks = topo.occ_graph.keys()
+        let ks = topo.occluders.keys()
         for ki in 0..ks.length() {
           let k = ks[ki]
-          let occs = topo.occ_graph.get(k).unwrap_or([])
-          let apx = topo.amodal_px.get(k).unwrap_or(0)
+          let occs = topo.occluders.get(k).unwrap_or([])
+          let apx = topo.amodal_masks.get(k).unwrap_or(orig_fg).count()
           io_println(world, "  [amodal-topo] " + k + " occ=[" + occs.join(",") + "] amodal_px=" + apx.to_string())
         }
         Ok(())
@@ -2512,48 +2386,4 @@ pub fn run_nb3_decompose(
       1
     }
   }
-}
-
-// A label at a garment edge can promote an entire column of rear hair.
-// Require depth below the chin without eroding one-pixel diagonal strands.
-fn braid_seeds(mask : cv::Mask, chin : Int) -> cv::Mask {
-  let cc = cv::connected_components(mask)
-  let out = mask.clone()
-  for c in cc.comps {
-    if c.y1 <= chin || c.y1 - c.y0.max(chin) >= 3 { continue }
-    for y in c.y0.max(chin)..c.y1 {
-      for x in c.x0..c.x1 {
-        if cc.labels[y * mask.width + x] == c.label { out.set(x, y, false) }
-      }
-    }
-  }
-  out
-}
-
-fn braid_corridor(mask : cv::Mask, chin : Int, reach : Int) -> FixedArray[Int] {
-  let w = mask.width
-  let maxima = FixedArray::make(w, -1)
-  for x in 0..w {
-    let mut y = mask.height - 1
-    while y >= chin {
-      if mask.data[y * w + x] != b'\x00' { maxima[x] = y; break }
-      y = y - 1
-    }
-  }
-  let out = FixedArray::make(w, -1)
-  let queue = FixedArray::make(w, 0)
-  let mut start = 0
-  let mut end = 0
-  let mut next = 0
-  for x in 0..w {
-    while start < end && queue[start] < x - reach { start = start + 1 }
-    while next < w && next <= x + reach {
-      while end > start && maxima[queue[end - 1]] <= maxima[next] { end = end - 1 }
-      queue[end] = next
-      end = end + 1
-      next = next + 1
-    }
-    out[x] = maxima[queue[start]]
-  }
-  out
 }

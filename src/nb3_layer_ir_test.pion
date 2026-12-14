@@ -22,7 +22,7 @@ test "leg frames follow explicit identity then hip order even with crossed feet"
       }
       let item = Nb3LayerItem::{ name: id, img: img, visible: true, allow_anchor: false }
       items.set(id,item)
-      rows.push(ir_final_layer(json::Json::null(),item,"pair","leg_pair",[],Map::new()))
+      rows.push(ir_final_layer(json::Json::null(),item,"pair","leg_pair",[],Map::new(),ir_images(items)))
     }
     ir_bind_leg_pair(rows,items)
     let frame = fn(i : Int) -> String {
@@ -39,7 +39,7 @@ test "leg frames follow explicit identity then hip order even with crossed feet"
 }
 
 test "a crossing belongs to the figure independent of the crossed object" {
-  let layer = ir_layer("crossing","",ir_role("crossing","accessories"),(5,9,20,25),json::Json::null(),["topwear_base"],false)
+  let layer = ir_layer("crossing","",ir_role("crossing","accessories"),(5,9,20,25),json::Json::null(),["topwear_base"],false,"")
   let attach = layer.get("attach").unwrap_or(json::Json::null())
   debug_assert(layer.get_str("role") == Some("crossing") && layer.get_str("domain") == Some("fabric"),"crossing material")
   debug_assert(attach.get_str("frame") == Some("body") && attach.get_str("parent") == Some("topwear_base"),"crossing owner")
@@ -47,7 +47,7 @@ test "a crossing belongs to the figure independent of the crossed object" {
 
 test "accessory IR defaults to dielectric and preserves explicit material and domain hints" {
   let check = fn(hint : json::Json, expected : String, metalness : Double) -> Unit {
-    let layer = ir_layer("accessory_1","","accessories",(30,100,100,600),hint,[],false)
+    let layer = ir_layer("accessory_1","","accessories",(30,100,100,600),hint,[],false,"")
     debug_assert(layer.get_str("domain") == Some(expected),"expected accessory domain " + expected)
     let mat = layer.get_array("mat").unwrap_or([])
     debug_assert(mat.length() == 4 && mat[1].as_f64() == Some(metalness),"accessory metalness")
@@ -66,11 +66,11 @@ test "IR domains own their material and arm frames remain independent of the ope
   let wax = json::Json::obj([("domain",json::Json::str("fabric")),("material",json::Json::str("wax")),
     ("mat",ir_numbers([0.8,0.0,0.5,0.0])),("weight",json::Json::float(5.0))])
   let box = (30,100,100,600)
-  let bead = ir_layer("accessory_1","","accessories",box,wax,[],false)
+  let bead = ir_layer("accessory_1","","accessories",box,wax,[],false,"")
   debug_assert(bead.get_str("domain") == Some("dielectric") && bead.get_f64("weight").unwrap_or(0.0) <= 1.0,"wax classification")
   debug_assert(bead.get_array("mat").unwrap_or([])[3].as_f64() == Some(0.25),"stale cloth prior")
   for role in ["outerwear_front","sleeves_outer"] {
-    let layer = ir_layer("part_viewer_right","",role,box,json::Json::null(),["neck_chest_skin","topwear_base"],false)
+    let layer = ir_layer("part_viewer_right","",role,box,json::Json::null(),["neck_chest_skin","topwear_base"],false,"")
     let attach = layer.get("attach").unwrap_or(json::Json::null())
     debug_assert(attach.get_str("frame") == Some(if role == "outerwear_front" { "body" } else { "arm_r" }),"wrong owner")
     debug_assert(layer.get_array("mat").unwrap_or([]).length() == 4,"missing BRDF")
@@ -283,7 +283,7 @@ test "expression retries retain the full edit and contact layers attach to their
     Err(e) => panic(e)
   }
   let name = "contact_forearm_hand_viewer_left"
-  let layer = ir_layer(name,"",ir_role(name,name),(10,10,25,25),json::Json::null(),["forearm_hand_viewer_left"],false)
+  let layer = ir_layer(name,"",ir_role(name,name),(10,10,25,25),json::Json::null(),["forearm_hand_viewer_left"],false,"")
   let attach = layer.get("attach").unwrap_or(json::Json::null())
   debug_assert(layer.get_str("domain") == Some("skin") && attach.get_str("parent") == Some("forearm_hand_viewer_left"),"lost contact owner")
   let _ = host::remove_tree(world,root)
@@ -317,7 +317,7 @@ test "sewn waistbands merge while different cloth, buckles and loose ties stay i
   debug_assert(nb3_distinct_waist_belt(image,None,belt,lower,upper),"lost contrasting belt")
 }
 
-test "assembled accessories follow opaque contact before height" {
+test "assembled accessories use the mounting edge and visible landmarks" {
   let check = fn(top : Int, support : String, frame : String, parent : String, group : Int) -> Unit {
     let items : Map[String,Nb3LayerItem] = Map::new()
     let add = fn(id : String, width : Int, alpha : Int, visible : Bool) -> Unit {
@@ -335,9 +335,8 @@ test "assembled accessories follow opaque contact before height" {
     if support == "forearm_hand_viewer_left" { add("topwear_base",20,255,true) }
     if support != "" { add(support,18,128,true) }
     let trim = match items.get("accessory_1") { Some(v) => v; None => panic("missing trim") }
-    let row = ir_final_layer(json::Json::null(),trim,"trim","accessories",items.keys(),Map::new())
+    let row = ir_final_layer(json::Json::null(),trim,"trim","accessories",items.keys(),Map::new(),ir_images(items))
     let rows = [row]
-    ir_bind_accessories(rows,items)
     let a = rows[0].get("attach").unwrap_or(json::Json::null())
     let edges = a.get_array("edges").unwrap_or([])
     debug_assert(a.get_str("frame") == Some(frame) && a.get_str("parent") == Some(parent),"owner " + parent)
@@ -351,17 +350,15 @@ test "assembled accessories follow opaque contact before height" {
   check(655,"topwear_base","body","topwear_base",1)
   check(717,"outerwear_front_plackets","body","outerwear_front_plackets",1)
   check(717,"neck_chest_skin","neck","neck_chest_skin",8)
-  check(369,"","head","face_complete",4)
-  check(717,"","neck","neck_chest_skin",8)
   check(717,"topwear_front_detail","body","topwear_front_detail",1)
   check(655,"face_complete","head","face_complete",4)
   check(717,"forearm_hand_viewer_left","arm_l","forearm_hand_viewer_left",5)
 }
 
 test "accessory seeds and held props keep their original frames" {
-  let seed = ir_layer("accessories","","accessories",(0,655,16,671),json::Json::null(),[],false)
+  let seed = ir_layer("accessories","","accessories",(0,655,16,671),json::Json::null(),[],false,"")
   let prior = seed.get("attach").unwrap_or(json::Json::null())
-  debug_assert(prior.get_str("frame") == Some("neck") && prior.get_str("parent").is_none() &&
+  debug_assert(prior.get_str("frame") == Some("body") && prior.get_str("parent").is_none() &&
     prior.get_array("edges").unwrap_or([]).length() == 0,"seed attachment")
   let items : Map[String,Nb3LayerItem] = Map::new()
   let img = codec::Image::new(16,16)
@@ -369,86 +366,138 @@ test "accessory seeds and held props keep their original frames" {
   let prop = Nb3LayerItem::{ name: "held_item", img: img, visible: true, allow_anchor: false }
   items.set(prop.name,prop)
   items.set("topwear_base",Nb3LayerItem::{ name: "topwear_base", img: img, visible: true, allow_anchor: false })
-  let rows = [ir_final_layer(json::Json::null(),prop,"prop","accessories",items.keys(),Map::new())]
-  ir_bind_accessories(rows,items)
+  let rows = [ir_final_layer(json::Json::null(),prop,"prop","accessories",items.keys(),Map::new(),ir_images(items))]
   debug_assert(rows[0].get("attach").unwrap_or(json::Json::null()).get_str("frame") == Some("prop"),"held frame")
 }
 
-test "rear topology distinguishes gathered, hanging and unspecified sides" {
-  let row = fn(hint : json::Json) -> json::Json {
-    ir_layer("back_hair","","back_hair",(10,20,55,80),hint,[],false)
-  }
-  let hint = fn(sides : Array[json::Json]) -> json::Json {
-    json::Json::obj([("hanging_sides",json::Json::arr(sides))])
-  }
-  debug_assert(row(json::Json::null()).get("hanging_sides").is_none(),"invented topology")
-  debug_assert(row(hint([])).get_array("hanging_sides").is_some(),"lost gathered sides")
-  debug_assert(row(hint([json::Json::str("unknown")])).get("hanging_sides").is_none(),"malformed hint forced a crop")
-  let mixed = hint([json::Json::str("right"),json::Json::str("both"),json::Json::str("right"),json::Json::str("left")])
-  let sides = row(mixed).get_array("hanging_sides").unwrap_or([])
-  debug_assert(sides.length() == 2 && sides[0].as_str() == Some("left") && sides[1].as_str() == Some("right"),"side order")
-}
-
-test "registered rear hints route the viewer sides through planning" (world : World) {
+test "registered scene policy replays offline on every surface" (world : World) {
   let root = ir_hint_fixture(world)
   let dir = root+"/stage0/"
-  let im = codec::Image::new(64,64)
-  for y in 0..64 {
-    for x in 0..64 {
-      if y < 24 && x >= 24 && x < 40 { im.set_rgba(x,y,255,204,153,255) }
-      else if x < 24 || x >= 40 { im.set_rgba(x,y,0,51,204,255) }
-    }
-  }
-  let _ = fs_write_bytes(world,dir+"part_seg.png",retry_png(im))
-  let orig = dir+"orig_2k.png"
-  let base = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(ir_find(base,"back_hair").get("hanging_sides").is_none(),"invented offline topology")
-  let hint = json::Json::obj([("id",json::Json::str("back_hair")),("material",json::Json::str("gold")),
-    ("domain",json::Json::str("metal")),
-    ("hanging_sides",json::Json::arr([json::Json::str("right")]))])
-  let advice = json::Json::obj([("orig_sha256",file_digest(world,orig)),("layers",json::Json::arr([hint]))])
-  match ir_save(world,dir+"layer_ir_hints.json",advice) { Err(e) => panic(e); Ok(_) => () }
+  let attachment = json::Json::obj([("frame",json::Json::str("head")),("mode",json::Json::str("hinged"))])
+  let item = json::Json::obj([("id",json::Json::str("accessories")),("amodal",json::Json::str("seam")),("attach",attachment)])
+  let hints = json::Json::obj([("orig_sha256",file_digest(world,dir+"orig_2k.png")),("layers",json::Json::arr([item]))])
+  match ir_save(world,dir+"layer_ir_hints.json",hints) { Err(e) => panic(e); Ok(_) => () }
   match ir_stage0(world,root,"fixture","auto") { Ok(_) => (); Err(e) => panic(e) }
   let hash = file_digest(world,dir+"layer_ir.json").as_str()
-  let offline = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
-  let rear = ir_find(offline,"back_hair")
-  let sides = rear.get_array("hanging_sides").unwrap_or([])
-  debug_assert(rear.get_str("domain") == Some("hair") && sides.length() == 1 && sides[0].as_str() == Some("right"),"offline rear hint")
+  let seed = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
+  let row = ir_find(seed,"accessories")
+  let a = row.get("attach").unwrap_or(json::Json::null())
   debug_assert(hash.is_some() && file_digest(world,dir+"layer_ir.json").as_str() == hash,"offline replay changed IR")
-  let plan = match nb3_build_auto_plan(world,orig,root) { Ok(v) => v; Err(e) => panic(e) }
-  let mut prompt = ""
-  for task in plan.get_array("tasks").unwrap_or([]) {
-    if task.get_str("id") == Some("back_hair") { prompt = task.get_str("prompt").unwrap_or("") }
-  }
-  debug_assert(prompt.contains("back_hair_left_clump: viewer-left has no hanging rear lock. Leave this layer 100% transparent") &&
-    prompt.contains("back_hair_right_clump: viewer-right has independent hanging back hair"),"reversed viewer sides")
-  let guide = match codec::read_image(world,root+"/split_layers/_inputs/wave3_amodal_back_hair.png") { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(guide.get_b(256,1700) != 204 && guide.get_b(1700,1700) == 204 && guide.get_b(1024,400) == 204,"guide sides")
+  debug_assert(row.get_str("amodal") == Some("seam") && row.get_str("existence") == Some("required"),"lost policy")
+  debug_assert(a.get_str("frame") == Some("head") && a.get_str("mode") == Some("hinged"),"lost attachment")
   let _ = host::remove_tree(world,root)
 }
 
-test "a hanging trim keeps its height owner until solid contact reaches one quarter" {
-  for pixels in [4,124,125] {
-    let trim = codec::Image::new(8,NB3_H)
-    let neck = codec::Image::new(8,NB3_H)
-    let face = codec::Image::new(8,NB3_H)
-    for i in 0..500 {
-      let x = i%4
-      let y = 480-i/4
-      trim.set_rgba(x,y,90,80,70,128)
-      trim.set_rgba(x+4,y,90,80,70,127)
-      if i < pixels { neck.set_rgba(x,y,90,80,70,255) }
+test "scene graphs reject reverse edges, longer cycles and missing endpoints on cache read" (world : World) {
+  let root = ir_hint_fixture(world)
+  let path = root+"/stage0/layer_ir.json"
+  let seed = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
+  let rows : Array[json::Json] = []
+  for id in ["a","b","c"] { rows.push(ir_layer(id,"","face",(0,0,1,1),json::Json::null(),[],false,"")) }
+  let scene = seed.set_field("layers",json::Json::arr(rows)).unwrap_or(seed)
+  for key in ["occludes","attaches","depends"] {
+    for tail in ["","b","c","d"] {
+      let edges = [json::Json::arr([json::Json::str("a"),json::Json::str("b")]),json::Json::arr([json::Json::str("b"),json::Json::str("c")])]
+      if tail != "" { edges.push(json::Json::arr([json::Json::str(tail),json::Json::str("a")])) }
+      let empty = json::Json::arr([])
+      let graph = json::Json::obj([("occludes",empty),("attaches",empty),("depends",empty)])
+      let data = scene.set_field("graph",graph.set_field(key,json::Json::arr(edges)).unwrap_or(graph)).unwrap_or(scene)
+      let _ = fs_write(world,path,json::stringify(data).unwrap_or(""))
+      match ir_seed(world,root,"fixture") {
+        Ok(_) => debug_assert(tail == "","accepted invalid "+key+" "+tail)
+        Err(e) => debug_assert((tail == "d" && e.contains("unknown "+key)) || ((tail == "b" || tail == "c") && e.contains("cycle in graph."+key)),e)
+      }
     }
-    face.set_rgba(0,356,90,80,70,255)
-    let images : Map[String,codec::Image] = Map::new()
-    images.set("face_complete",face)
-    images.set("neck_chest_skin",neck)
-    let item = Nb3LayerItem::{ name: "accessory_1", img: trim, visible: true, allow_anchor: false }
-    let seed = ir_final_layer(json::Json::null(),item,"trim","accessories",images.keys(),Map::new())
-    let row = ir_accessory_contact(seed,trim,images)
+  }
+  let _ = host::remove_tree(world,root)
+}
+
+test "a pendant follows its root even when the tip touches another carrier" {
+  for top in [80,900] {
+    let items : Map[String,Nb3LayerItem] = Map::new()
+    for id in ["accessory_1","face_complete","neck_chest_skin"] {
+      let img = codec::Image::new(16,NB3_H)
+      for y in top..(top+128) {
+        if (id == "face_complete" && y > top) || (id == "neck_chest_skin" && y < top+127) { continue }
+        img.set_rgba(8,y,90,80,70,255)
+      }
+      items.set(id,Nb3LayerItem::{ name:id, img, visible:true, allow_anchor:false })
+    }
+    let item = match items.get("accessory_1") { Some(v) => v; None => panic("no trim") }
+    let rows = [ir_final_layer(json::Json::null(),item,"trim","accessories",items.keys(),Map::new(),ir_images(items))]
+    let a = rows[0].get("attach").unwrap_or(json::Json::null())
+    debug_assert(a.get_str("frame") == Some("head") && a.get_str("parent") == Some("face_complete"),"tip took ownership")
+  }
+}
+
+fn ir_images(items : Map[String,Nb3LayerItem]) -> Map[String,codec::Image] {
+  let images : Map[String,codec::Image] = Map::new()
+  for id in items.keys() {
+    match items.get(id) { Some(item) => if item.visible { images.set(id,item.img) }; None => () }
+  }
+  images
+}
+
+test "scene edges point front to back, child to parent, and prerequisite to dependent" {
+  let ids = ["headwear","front_hair","back_hair"]
+  let rows : Array[json::Json] = []
+  let layers : Array[Nb3LayerItem] = []
+  for i in 0..3 {
+    let id = ids[i]
+    let parent = if i > 0 { ids[i-1] } else { "" }
+    let hint = json::Json::obj([("attach",json::Json::obj([("parent",json::Json::str(parent))]))])
+    rows.push(ir_layer(id,"",id,(0,0,2,2),hint,ids,false,""))
+    let img = codec::Image::new(2,2)
+    img.set_rgba(0,0,1,1,1,255)
+    layers.push(Nb3LayerItem::{name:ids[2-i],img,visible:true,allow_anchor:true})
+  }
+  let doc = ir_doc("scene",rows,ir_resolved(false,false,Map::new(),nb3_stack_edges(layers)),json::Json::null())
+  match ir_validate_graph(doc) { Ok(_) => (); Err(e) => panic(e) }
+  let graph = doc.get("graph").unwrap_or(json::Json::null())
+  for key in ["depends","attaches","occludes"] {
+    let has = fn(a : String, b : String) -> Bool {
+      for edge in graph.get_array(key).unwrap_or([]) {
+        let pair = edge.as_array().unwrap_or([])
+        if pair[0].as_str() == Some(a) && pair[1].as_str() == Some(b) { return true }
+      }
+      false
+    }
+    if key == "attaches" {
+      debug_assert(has("back_hair","front_hair") && has("front_hair","headwear"),"reversed child links")
+    } else {
+      debug_assert(has("headwear","front_hair") && has("front_hair","back_hair") && !has("back_hair","front_hair"),"reversed "+key)
+    }
+  }
+}
+
+test "partial authored attachments survive expansion without inheriting inferred fields" {
+  let box = (0,0,4,4)
+  let attach = json::Json::obj([("mode",json::Json::str("rigid")),("frame",json::Json::str("invalid")),("parent",json::Json::str("topwear"))])
+  let hint = json::Json::obj([("attach",attach),("amodal",json::Json::str("invalid"))])
+  let seed = ir_layer("accessories","","accessories",box,hint,["face","topwear"],false,"face")
+  debug_assert(seed.get("amodal").is_none(),"unknown amodal")
+  for ids in [["face_complete","topwear_front_detail","topwear_base"],["topwear_base","topwear_front_detail","face_complete"]] {
+    let row = ir_layer("detail","item/detail","accessories",box,seed,ids,false,"face_complete")
     let a = row.get("attach").unwrap_or(json::Json::null())
-    let (frame,parent,group) = if pixels == 125 { ("neck","neck_chest_skin",8L) } else { ("head","face_complete",4L) }
-    debug_assert(a.get_str("frame") == Some(frame) && a.get_str("parent") == Some(parent) &&
-      row.get_i64("seam_group") == Some(group),"unexpected attachment at " + pixels.to_string() + " solid pixels")
+    debug_assert(a.get_str("frame") == Some("body") && a.get_str("mode") == Some("rigid") && a.get_str("parent") == Some("topwear_base"),"lost parent")
+  }
+  let bad = json::Json::obj([("mode",json::Json::str("invalid")),("parent",json::Json::str("missing"))])
+  let other = ir_layer("accessories","","accessories",box,hint.set_field("attach",bad).unwrap_or(hint),["face"],false,"face")
+  let row = ir_layer("detail","item/detail","accessories",box,other,["neck_chest_skin","face_complete"],false,"neck_chest_skin")
+  let a = row.get("attach").unwrap_or(json::Json::null())
+  debug_assert(a.get_str("frame") == Some("neck") && a.get_str("mode") == Some("hinged") && a.get_str("parent") == Some("neck_chest_skin"),"stale inferred frame")
+  let arm = ir_layer("forearm_hand_viewer_left","","arms_hands",box,json::Json::null(),[],true,"")
+  debug_assert(arm.get_str("existence") == Some("occluded_with_evidence") && arm.get("attach").unwrap_or(arm).get_bool("occluded") == Some(true),"lost occlusion")
+}
+
+test "a single-role prompt uses the same policy as mixed layer tasks" {
+  let task = json::Json::obj([("sem",json::Json::str("topwear")),("layer_specs",nb3_json_specs([("topwear_base",true)]))])
+  for entry in [("absent","leave transparent"),("continue","continue through"),("seam","short boundary overlap")] {
+    let (rule,words) = entry
+    let hint = json::Json::obj([("amodal",json::Json::str(rule))])
+    let row = ir_layer("topwear","","topwear",(0,0,4,4),hint,[],false,"")
+    let seed = json::Json::obj([("layers",json::Json::arr([row]))])
+    debug_assert(ir_prompt(task,seed).get_str("prompt").unwrap_or("").contains(words),"lost "+rule)
+    debug_assert(row.get_str("existence") == Some(if rule == "absent" { "optional" } else { "required" }),"existence")
   }
 }
