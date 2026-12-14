@@ -151,3 +151,46 @@ test "only a tiny supported antialiased rim can bridge a distal silhouette" {
   for y in 170..185 { for x in 40..60 { cut.set_rgba(x,y,0,0,0,0) } }
   debug_assert(hidden_upper("left",masks,orig,Some(cut)).is_none(),"lost finger interior")
 }
+
+test "headwear rejects a fixed branch in a moving overlay but allows gems and separate drops" {
+  let base = codec::Image::new(96,72)
+  let front = codec::Image::new(96,72)
+  let layers : Map[String,codec::Image] = Map::new()
+  let names = ["headwear_base","headwear_detail_front"]
+  layers.set(names[0],base)
+  layers.set(names[1],front)
+  let check = fn() -> Array[json::Json] { split_rules(layers,names,codec::Image::new(180,144),None) }
+  for x in 8..80 {
+    for y in 0..6 {
+      let v = if y == 2 || x%5 == 0 { 185 } else { 105 }
+      base.set_rgba(x,14+x/4+y,v,v-40,35,255)
+      if x >= 30 && x < 60 { front.set_rgba(x,14+x/4+y,230,219,191,255) }
+      front.set_rgba(x,55+y,v,v-40,35,255)
+    }
+  }
+  debug_assert(check().length() == 0,"a pearl or free leaf is not a copied mounting")
+  for x in 8..30 { for y in 0..6 {
+    let v = base.get_r(x,14+x/4+y)
+    front.set_rgba(x,14+x/4+y,v+6,v-33,36,255)
+  } }
+  let issues = check()
+  debug_assert(issues.length() == 1 && issues[0].get_str("instance") == Some(names[1]) &&
+    issues[0].get_str("category") == Some("baked_cross_layer"),"repeated branch escaped")
+}
+
+test "unattributed large cloth copies cannot authorize a panel-only retry" {
+  let cloth = codec::Image::new(80,64)
+  for x in 0..80 { for y in 0..64 {
+    let v = if y%3 == 0 { 210 } else { 60 }
+    cloth.set_rgba(x,y,v,v,v,255)
+  } }
+  let layers : Map[String,codec::Image] = Map::new()
+  let panel = "outerwear_front_plackets"
+  let sleeve = "sleeve_outer_viewer_right"
+  layers.set(panel,cloth)
+  layers.set(sleeve,cloth)
+  let issues = split_panel_rules(layers,cloth,None)
+  debug_assert(issues.length() == 1 && issues[0].get_str("sleeve") == Some(sleeve) &&
+    issues[0].get_str("instance") == Some(panel) && issues[0].get_i64("repair_px") == Some(5120L) &&
+    issues[0].get_str("action") == Some("reject_split"),"unilateral retry")
+}
