@@ -1,0 +1,294 @@
+import "codec"
+import "json"
+
+fn surface_finish(layer : json::Json) -> String {
+  let surface = layer.get("surface").unwrap_or(json::Json::null())
+  layer.get_str("surface").unwrap_or(surface.get_str("finish").unwrap_or(""))
+}
+
+fn baked_domain(l : json::Json) -> String {
+  let ir = l.get("ir").unwrap_or(json::Json::null())
+  if ir.get("seamGroup").is_some() {
+    let src = ir.set_field("seam_group",ir.get("seamGroup").unwrap_or(json::Json::null())).unwrap_or(ir)
+    let attach = ir.get("attach").unwrap_or(json::Json::null())
+    let parent = attach.get("parent").unwrap_or(json::Json::null())
+    let mut valid = parent.is_null() || attach.get_str("parent").is_some()
+    for e in attach.get_array("edges").unwrap_or([]) {
+      if e.get_i64("underlap_px").unwrap_or(0L) > 9007199254740991L { valid = false }
+    }
+    if valid && runtime_header(src).is_some() { return ir.get_str("domain").unwrap_or("") }
+  }
+  let name = l.get_str("name").unwrap_or("")
+  let path = l.get_str("path").unwrap_or("")
+  for prefix in ["後ろ髪","結び髪","頭/中髪","頭/前髪"] {
+    if path.starts_with(prefix) { return "hair" }
+  }
+  for prefix in ["前髪","中髪","後ろ髪","結び髪","後頭部","頭頂発冠","左横髪","右横髪","横前髪","中央前髪","後髪"] {
+    if name.starts_with(prefix) { return "hair" }
+  }
+  if path == "頭/耳" { return "skin" }
+  for prefix in ["輪郭ベース","顎裏","首","forearm_hand_","hand_","arm_upper_","leg_","上まぶた肌","頬","鼻","眉","口","上まつ毛","下まつ毛","閉じ目"] {
+    if name.starts_with(prefix) { return "skin" }
+  }
+  for prefix in ["瞳","白目","ハイライト"] {
+    if name.starts_with(prefix) { return "eye" }
+  }
+  match surface_finish(l) {
+    "wax" | "pearl" | "glass" | "gem" => return "dielectric"
+    "silver" | "gold" => return "metal"
+    "matte" | "silk" | "satin" => return "fabric"
+    _ => ()
+  }
+  if name.starts_with("sleeve_outer_") || name.starts_with("outerwear_") { return "fabric" }
+  match name {
+    "lower_garment_base" | "下装" | "topwear_base" | "topwear_front_detail" | "topwear_front_detail_bow" => return "fabric"
+    _ => ()
+  }
+  let label = ascii_lower(path+name)
+  for word in ["headwear","accessory","jewel","gem","pendant","earring","hairpin","necklace","bracelet","brooch","crown","tiara","ring","choker","buckle","耳飾","ピン留め","アクセ","首飾","腕輪","宝石"] {
+    if label.contains(word) { return "dielectric" }
+  }
+  "fabric"
+}
+
+fn strand_byte(v : Double) -> Int {
+  let q = (surface_byte(v)*63+127)/255
+  (q*255+31)/63
+}
+
+fn surface_byte(v : Double) -> Int {
+  (clamp_flow(v,0.0,1.0)*255.0).round().to_int()
+}
+
+fn surface_box(src : FixedArray[Double], w : Int, h : Int, r : Int) -> FixedArray[Double] {
+  let tmp = FixedArray::make(w*h,0.0)
+  let out = FixedArray::make(w*h,0.0)
+  let scale = 1.0 / (2*r+1).to_double()
+  for y in 0..h {
+    let mut sum = 0.0
+    for x in 0..(w+r) {
+      if x < w { sum = sum + src[y*w+x] }
+      if x > 2*r { sum = sum - src[y*w+x-2*r-1] }
+      if x >= r { tmp[y*w+x-r] = sum * scale }
+    }
+  }
+  for x in 0..w {
+    let mut sum = 0.0
+    for y in 0..(h+r) {
+      if y < h { sum = sum + tmp[y*w+x] }
+      if y > 2*r { sum = sum - tmp[(y-2*r-1)*w+x] }
+      if y >= r { out[(y-r)*w+x] = sum * scale }
+    }
+  }
+  out
+}
+
+fn surface_luma(img : codec::Image, i : Int) -> Double {
+  (54*img.data[i].to_int()+183*img.data[i+1].to_int()+19*img.data[i+2].to_int()).to_double()/65280.0
+}
+
+fn bake_form(img : codec::Image, domain : String) -> codec::Image {
+  let w = (img.width+3)/4
+  let h = (img.height+3)/4
+  let out = codec::Image::new(w,h)
+  let alpha = FixedArray::make(w*h,0.0)
+  let ink = FixedArray::make(w*h,0.0)
+  let fabric = domain == "fabric"
+  for y in 0..img.height {
+    for x in 0..img.width {
+      let i = (y*img.width+x)*4
+      let p = (y/4)*w+x/4
+      let a = img.data[i+3].to_int().to_double()/4080.0
+      alpha[p] = alpha[p]+a
+      if fabric { ink[p] = ink[p]+surface_luma(img,i)*a }
+    }
+  }
+  let hair = domain == "hair"
+  let soft = hair || domain == "skin"
+  let r = (w.min(h)/(if soft { 10 } else { 32 })).max(1).min(20)
+  let envelope = surface_box(surface_box(alpha,w,h,r),w,h,r)
+  if fabric {
+    let weight = surface_box(alpha,w,h,1)
+    let tone = surface_box(ink,w,h,1)
+    for i in 0..w*h { ink[i] = tone[i]/(weight[i]+0.02) }
+  }
+  for y in 0..h {
+    for x in 0..w {
+      let p = y*w+x
+      let l = y*w+(x-1).max(0)
+      let u = (y-1).max(0)*w+x
+      let b = (y+1).min(h-1)*w+x
+      let right = y*w+(x+1).min(w-1)
+      let sx = (x.to_double()+0.5)/w.to_double()-0.5
+      let sy = 0.5-(y.to_double()+0.5)/h.to_double()
+      let curve = if soft { 0.96 } else { 0.40 }
+      let bend = if soft { 0.45 } else { 0.68 }
+      let dx = sx*curve + (envelope[l]-envelope[right])*r.to_double()*bend + (ink[l]-ink[right])*1.65
+      let dy = sy*curve + (envelope[b]-envelope[u])*r.to_double()*bend + (ink[b]-ink[u])*1.65
+      let len = (1.0 + dx*dx + dy*dy).sqrt()
+      let height = 0.34 + 0.24*envelope[p] + 0.11*ink[p] - 0.28*(sx*sx+sy*sy)
+      let valley = clamp_flow((ink[l]+ink[right]+ink[u]+ink[b])*0.25-ink[p],0.0,0.14)
+      out.set_rgba(x,y,surface_byte(0.5+0.5*dx/len),surface_byte(0.5+0.5*dy/len),surface_byte(height),surface_byte(1.0-valley))
+    }
+  }
+  out
+}
+
+fn strand_sample(a : FixedArray[Double], w : Int, h : Int, x : Double, y : Double) -> Double {
+  let xx = clamp_flow(x,0.0,(w-1).to_double())
+  let yy = clamp_flow(y,0.0,(h-1).to_double())
+  let l = xx.to_int()
+  let t = yy.to_int()
+  let r = (l+1).min(w-1)
+  let b = (t+1).min(h-1)
+  let fx = xx-l.to_double()
+  let fy = yy-t.to_double()
+  (a[t*w+l]*(1.0-fx)+a[t*w+r]*fx)*(1.0-fy)+(a[b*w+l]*(1.0-fx)+a[b*w+r]*fx)*fy
+}
+
+fn strand_mean(a : FixedArray[Double], w : Int, h : Int, x : Double, y : Double, tx : Double, ty : Double) -> Double {
+  let mut total = 0.0
+  for j in 0..7 {
+    let d = j-3
+    let weight = match d.abs() { 0 => 0.22; 1 => 0.19; 2 => 0.13; _ => 0.07 }
+    let step = d.to_double()*1.95
+    total = total+weight*strand_sample(a,w,h,x+step*tx,y+step*ty)
+  }
+  total
+}
+
+fn bake_strand(img : codec::Image, layer : json::Json, flow : json::Json) -> codec::Image {
+  let w = img.width
+  let h = img.height
+  let out = codec::Image::new(w,h)
+  let a = FixedArray::make(w*h,0.0)
+  for i in 0..w*h { a[i] = surface_luma(img,i*4)*img.data[i*4+3].to_int().to_double()/255.0 }
+  let blur = surface_box(a,w,h,2)
+  let ax = FixedArray::make(w*h,0.0)
+  let ay = FixedArray::make(w*h,0.0)
+  let energy = FixedArray::make(w*h,0.0)
+  for y in 0..h {
+    for x in 0..w {
+      let p = y*w+x
+      let dx = blur[y*w+(x+2).min(w-1)]-blur[y*w+(x-2).max(0)]
+      let dy = blur[(y+2).min(h-1)*w+x]-blur[(y-2).max(0)*w+x]
+      ax[p] = dy*dy-dx*dx
+      ay[p] = -2.0*dx*dy
+      energy[p] = dx*dx+dy*dy
+    }
+  }
+  let xx = surface_box(ax,w,h,5)
+  let yy = surface_box(ay,w,h,5)
+  let power = surface_box(energy,w,h,5)
+  let fw = flow.get_i64("w").unwrap_or(0L).to_int()
+  let fh = flow.get_i64("h").unwrap_or(0L).to_int()
+  let bw = flow.get_i64("bw").unwrap_or(0L).to_int()
+  let bh = flow.get_i64("bh").unwrap_or(0L).to_int()
+  let ox = layer.get_i64("x").unwrap_or(0L).to_int() - flow.get_i64("x").unwrap_or(0L).to_int()
+  let oy = layer.get_i64("y").unwrap_or(0L).to_int() - flow.get_i64("y").unwrap_or(0L).to_int()
+  let vx = flow.get_array("tx").unwrap_or([])
+  let vy = flow.get_array("ty").unwrap_or([])
+  let guided = fw > 0 && fh > 0 && fw <= 1024 && fh <= 1024 && bw > 0 && bh > 0 && vx.length() == fw*fh && vy.length() == fw*fh
+  for y in 0..h {
+    for x in 0..w {
+      let p = y*w+x
+      if img.data[p*4+3] == b'\x00' { continue }
+      let mut gx = 0.0
+      let mut gy = 1.0
+      if guided {
+        let i = (((y+oy)*fh/bh).max(0).min(fh-1))*fw+((x+ox)*fw/bw).max(0).min(fw-1)
+        gx = vx[i].as_f64().unwrap_or(0.0)*0.01
+        gy = vy[i].as_f64().unwrap_or(100.0)*0.01
+      }
+      // Doubled angles keep both sides of a stroke on the same axis.
+      let theta = 0.5*yy[p].atan2(xx[p])
+      let ux = theta.cos()
+      let uy = theta.sin()
+      let sign = if gx*ux+gy*uy < 0.0 { -1.0 } else { 1.0 }
+      let k = clamp_flow(((xx[p]*xx[p]+yy[p]*yy[p]).sqrt()/(power[p]+0.0002)-0.18)*1.28,0.0,0.86)
+      let dx = gx*(1.0-k)+sign*ux*k
+      let dy = gy*(1.0-k)+sign*uy*k
+      let norm = (dx*dx+dy*dy).sqrt()
+      let tx = if norm > 0.01 { dx/norm } else { 0.0 }
+      let ty = if norm > 0.01 { dy/norm } else { 1.0 }
+      let px = x.to_double()
+      let py = y.to_double()
+      let center = strand_mean(a,w,h,px,py,tx,ty)
+      let left = strand_mean(a,w,h,px-ty*1.6,py+tx*1.6,tx,ty)
+      let right = strand_mean(a,w,h,px+ty*1.6,py-tx*1.6,tx,ty)
+      let mid = (left+right)*0.5
+      let ridge = (center-mid)/(0.08+mid)
+      let shift = 1.86*ridge+0.13*clamp_flow((left-right)/(0.11+mid),-1.0,1.0)
+      let gap = clamp_flow((-ridge-0.015)/0.155,0.0,1.0)
+      let vis = (1.0-gap)*(0.27+0.73*clamp_flow((ridge+0.02)/0.103,0.0,1.0))
+      out.set_rgba(x,y,strand_byte(0.5+0.5*tx),strand_byte(0.5+0.5*ty),strand_byte(0.5+shift),strand_byte(vis))
+    }
+  }
+  out
+}
+
+fn surface_field(doc : json::Json, key : String, value : json::Json) -> Result[json::Json,String] {
+  match doc.set_field(key,value) { Ok(v) => Ok(v); Err(e) => Err(e.message) }
+}
+
+fn surface_ref(off : Int, len : Int) -> json::Json {
+  json::Json::obj([("off",json::Json::int(off.to_int64())),("len",json::Json::int(len.to_int64()))])
+}
+
+fn bake_chunks(model : json::Json, layers : Array[json::Json], chunks : Array[Bytes]) -> Result[Bytes,String] {
+  let clumps = model.get("hairClumps").unwrap_or(json::Json::null())
+  let mut off = 0
+  for raw in chunks { off = off+raw.length() }
+  let baked : Array[json::Json] = []
+  for i in 0..layers.length() {
+    let mut l = layers[i]
+    let img = codec::decode_image(chunks[i])?
+    if l.get("w").is_none() { l = surface_field(l,"w",json::Json::int(img.width.to_int64()))? }
+    if l.get("h").is_none() { l = surface_field(l,"h",json::Json::int(img.height.to_int64()))? }
+    if l.get_i64("w") != Some(img.width.to_int64()) || l.get_i64("h") != Some(img.height.to_int64()) {
+      return Err("Layer size mismatch at index " + i.to_string())
+    }
+    let domain = baked_domain(l)
+    let form = codec::encode_webp_lossless(bake_form(img,domain),true)?
+    let fields = [("form",surface_ref(off,form.length()))]
+    off = off + form.length()
+    chunks.push(form)
+    if domain == "hair" {
+      let group = clumps.get(l.get_str("name").unwrap_or("")).unwrap_or(json::Json::null())
+      let data = bake_strand(img,l,group.get("flow").unwrap_or(json::Json::null()))
+      let strand = codec::encode_webp_lossless(data,true)?
+      fields.push(("strand",surface_ref(off,strand.length())))
+      chunks.push(strand)
+      off = off + strand.length()
+    }
+    let finish = surface_finish(l)
+    if finish != "" { fields.push(("finish",json::Json::str(finish))) }
+    baked.push(surface_field(l,"surface",json::Json::obj(fields))?)
+  }
+  let header = surface_field(model,"layers",json::Json::arr(baked))?
+  build_k2d_bytes(surface_field(header,"surfaceVersion",json::Json::int(1L))?,chunks)
+}
+
+pub fn bake_surface(data : Bytes) -> Result[Bytes,String] {
+  let (model,base) = parse_k2d_header(data)?
+  if model.get("surfaceVersion").is_some() && model.get_i64("surfaceVersion") != Some(1L) {
+    return Err("Unsupported surface version")
+  }
+  let layers = model.get_array("layers").unwrap_or([])
+  if layers.length() == 0 { return Err("Missing K2D layers") }
+  let textures : Array[Bytes] = []
+  let normalized : Array[json::Json] = []
+  let mut offset = 0
+  for layer in layers {
+    let off = layer.get_i64("off").unwrap_or(-1L)
+    let len = layer.get_i64("len").unwrap_or(-1L)
+    if off < 0L || len <= 0L || off > (data.length()-base).to_int64()-len || len > (2147483647-offset).to_int64() {
+      return Err("Invalid K2D layer range")
+    }
+    let start = base+off.to_int()
+    textures.push(data.slice(start,start+len.to_int()))
+    normalized.push(surface_field(layer,"off",json::Json::int(offset.to_int64()))?)
+    offset = offset+len.to_int()
+  }
+  bake_chunks(model,normalized,textures)
+}

@@ -1,7 +1,7 @@
-import { runtimeIR } from './layer_ir.js';
+import { runtimeIR } from './layer_ir.js?v=10.3.16';
 import { garmentMotion } from './cloth.js';
 import { ornamentVolume, mountOrnament } from './ornament_volume.js';
-import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.14';
+import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.16';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.0.50';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.14';
 import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform } from './limb_physics_k2d.js?v=10.3.3';
@@ -121,6 +121,22 @@ export function parseK2DBundle(rawBytes) {
     if (!Number.isSafeInteger(off) || !Number.isSafeInteger(len) || off < 0 || len <= 0 || len > payloadSize - off) {
       throw new Error('Invalid K2D1 texture range');
     }
+  }
+  if (model.surfaceVersion !== undefined) {
+    if (model.surfaceVersion !== 1) throw new Error('Unsupported K2D surface version');
+    const ranges = [];
+    for (const layer of model.layers) {
+      const { form, strand } = layer.surface ?? {};
+      const hair = runtimeIR(layer, model.size?.[1] || 2048).domain === 'hair';
+      if (!form || hair !== !!strand) throw new Error('Missing or mismatched K2D surface');
+      for (const { off, len } of strand ? [layer, form, strand] : [layer, form]) {
+        if (!Number.isSafeInteger(off) || !Number.isSafeInteger(len) || off < 0 || len <= 0 || len > payloadSize - off)
+          throw new Error('Invalid K2D surface range');
+        ranges.push([off, off + len]);
+      }
+    }
+    ranges.sort((a,b) => a[0] - b[0]);
+    if (ranges.some(([off], i) => i && off < ranges[i-1][1])) throw new Error('Overlapping K2D surface blocks');
   }
   return { model, bytes, payloadBase };
 }
@@ -370,6 +386,21 @@ export async function createK2DEngine(canvas, opts = {}) {
         const slice = bundle.bytes.subarray(start, start + L.len);
         L.img = await createImageBitmap(new Blob([slice], { type: L.mime || 'image/webp' }));
         bitmaps.push(L.img);
+        if (model.surfaceVersion === 1) {
+          const decode = async ({ off, len }, scale) => {
+            const pos = bundle.payloadBase + off;
+            const blob = new Blob([bundle.bytes.subarray(pos, pos + len)], { type: 'image/webp' });
+            const map = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+            if (map.width !== Math.ceil(L.w / scale) || map.height !== Math.ceil(L.h / scale)) {
+              map.close();
+              throw new Error('K2D surface dimensions do not match layer');
+            }
+            bitmaps.push(map);
+            return map;
+          };
+          L.form = await decode(L.surface.form, 4);
+          if (L.surface.strand) L.strand = await decode(L.surface.strand, 1);
+        }
       } else {
         L.img = await loadImage(bundle.modelDir + '/parts/' + L.src);
       }
@@ -1851,22 +1882,6 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const eyeCovers = parts.filter(p => /^(上まぶた肌|[上下]まつ[毛げ]|閉じ目|笑い目)[RL]$/.test(p.L.name) && !p.L.hidden);
 
-  const flowTexByLayer = {};
-  if (CLUMPS && gpu.makeFlowTexture) {
-    for (const [nm, info] of Object.entries(CLUMPS)) {
-      const fl = info && info.flow;
-      const L = byName[nm];
-      if (!fl || !L || !fl.bw || !fl.bh) continue;
-      const ft = gpu.makeFlowTexture(fl);
-      if (ft) {
-        flowTexByLayer[nm] = {
-          tex: ft,
-          map: [L.w / fl.bw, L.h / fl.bh, (L.x - fl.x) / fl.bw, (L.y - fl.y) / fl.bh],
-        };
-      }
-    }
-  }
-
   const MV = model.view || {};
   const VIEW = {
     cx: +(q.get('cx') || MV.cx || HX),
@@ -2146,7 +2161,6 @@ export async function createK2DEngine(canvas, opts = {}) {
   const drape = garmentMotion();
   const gbufDraws = [];
   const splitTorso = model.layers.some(l => /^上衣2?$/.test(l.name));
-  const surfaces = [];
   for (const d of draws) {
     if (!d.p) continue;
     const p = d.p, L = p.L;
@@ -2163,21 +2177,17 @@ export async function createK2DEngine(canvas, opts = {}) {
     const isFrontHair = L.path === '頭/前髪' || L.path === '頭/中髪' || /^(前髪|中髪|横髪|横前髪|中央前髪)/.test(L.name || '');
     const isFrontDetail = isFrontDetailLayer(L, hasDedicatedBowLayer);
     const frontRelief = isFrontHair || isAccessory || isFrontDetail;
-    const flowRec = flowTexByLayer[L.name] || null;
     const matType = isFaceBase ? 3 : isNeckSkin ? 2 : isHairMat ? 1 : ir.domain === 'skin' || ir.domain === 'eye' ? 4 : 0;
-    if (L.img) {
-      surfaces.push({ img: L.img, tex: p.tex, x: L.x, y: L.y, w: L.w, h: L.h,
-        backing: !isHeadLayer && matType === 0 && !frontRelief });
-    }
+    if (L.form) gpu.setLayerSurface(p.tex, L.form, L.strand);
     const rect = [L.x * invCanvasW, L.y * invCanvasH, L.w * invCanvasW, L.h * invCanvasH];
     const options = {
       sel2: p.sel2, excludeFace: L.path === '頭/耳飾', matType,
-      piping: !ir.authored && L.name === 'topwear_front_detail' && !L.surface && L.rigidity !== 'rigid',
+      piping: !ir.authored && L.name === 'topwear_front_detail' && !ir.finish && L.rigidity !== 'rigid',
       ir, clothRole: ir.role,
       torso: splitTorso && isTorsoLayer(L),
       faceCenter: isFaceBase ? faceCenterUV : null,
       portraitFrame, cuvRoll: isHeadLayer ? headCuvRoll : null, canvasAspect, isAccessory, frontRelief,
-      flowTex: flowRec?.tex, flowMap: flowRec?.map, layerAspect: L.w / Math.max(1, L.h),
+      layerAspect: L.w / Math.max(1, L.h),
     };
     p.ir = ir;
     p.clothRole = options.clothRole;
@@ -2896,9 +2906,6 @@ export async function createK2DEngine(canvas, opts = {}) {
       return l && l.strength > 0.05 ? { active: true, x: l.x, y: l.y, strength: l.strength } : null;
     },
     getEyeModelCenter: () => [0.5 * (eyes.R.cx + eyes.L.cx), 0.5 * (eyes.R.cy + eyes.L.cy)],
-    setRelightMaps: (n, d, m = null) => {
-      gpu.setRelightMaps(n, d, m, { cw: model.size[0], ch: model.size[1], surfaces });
-    },
     setRelightBg: (bg) => { gpu.setRelightBg(bg); },
     hasRelightMaps: () => gpu.hasRelightMaps(),
     resetRelightParticles: () => { if (gpu.resetParticles) gpu.resetParticles(); },

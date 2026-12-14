@@ -9,7 +9,7 @@ struct GbufUniforms {
   rotAlpha: vec4f,
   faceCenter: vec4f,
   cuvRoll: vec4f,
-  flowMap: vec4f,
+  reserved: vec4f,
   extra: vec4f,
   layer: vec4f, // x = ordered surface, y = live draw opacity, z = torso or neck
   look: vec4f, // mode, eye midpoint in canvas UV, face height
@@ -20,15 +20,9 @@ struct GbufUniforms {
 @group(0) @binding(0) var<uniform> u: GbufUniforms;
 @group(0) @binding(1) var uSampler: sampler;
 @group(0) @binding(2) var uMaskTex: texture_2d<f32>;
-@group(0) @binding(3) var uNormMap: texture_2d<f32>;
-@group(0) @binding(4) var uDepthMap: texture_2d<f32>;
-@group(0) @binding(5) var uMatMap: texture_2d<f32>;
-@group(0) @binding(6) var uHairSurface: texture_2d<f32>;
-@group(0) @binding(7) var uHairResponse: texture_2d<f32>;
-@group(0) @binding(8) var uClothSurface: texture_2d<f32>;
-@group(0) @binding(9) var uClothResponse: texture_2d<f32>;
+@group(0) @binding(3) var uForm: texture_2d<f32>;
 @group(1) @binding(0) var uTex: texture_2d<f32>;
-@group(2) @binding(0) var uFlowTex: texture_2d<f32>;
+@group(2) @binding(0) var uStrand: texture_2d<f32>;
 @group(3) @binding(0) var uPigment: texture_2d<f32>;
 
 struct VSOut {
@@ -183,171 +177,22 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     discard;
   }
   let cuv = clamp(in.cuv, vec2f(0.001), vec2f(0.999));
-  let ns = textureSampleLevel(uNormMap, uSampler, cuv, 0.0).rgb;
-  let dm = textureSampleLevel(uDepthMap, uSampler, cuv, 0.0);
-  let matS = textureSampleLevel(uMatMap, uSampler, cuv, 0.0);
-  // Map layout: -1 absent, 0 depth, 1 packed depth, 2 material, 3 completed hair.
-  let hasMat = u.faceCenter.z > 1.5;
-  var ds = max(dm.r, 0.28);
   let isSkinOut = select(0.0, 1.0, matType > 1.5 && matType < 4.5);
   let isHairLayer = matType > 0.5 && matType < 1.5;
   let isAcc = min(1.0, u.extra.x);
-  let frontRelief = u.extra.y;
-  let hasFlow = u.extra.z > 0.5;
   let layerAspect = max(0.05, u.extra.w);
-  let rawMetal = select(select(dm.g, matS.g, hasMat), 0.0, u.faceCenter.z < 0.5);
-  var ms = select(rawMetal * (1.0 - isSkinOut), 0.0, isHairLayer);
-  var roughOut = select(select(0.65, matS.r, hasMat), max(select(0.50, matS.r, hasMat), 0.44), isHairLayer);
-  var sheenOut = select(select(0.55, matS.b, hasMat), min(select(0.58, matS.b, hasMat), 0.72), isHairLayer);
-  var aoOut = select(1.0, matS.a, hasMat);
-  var n = ns * 2.0 - vec3f(1.0);
-  let nlen = length(n);
-  if (nlen < 0.1) {
-    n = vec3f(0.0, 0.0, 1.0);
-  } else {
-    n = n / nlen;
+  let ms = u.material.y * u.info.y;
+  let roughOut = u.material.x;
+  var sheenOut = u.material.z;
+  let local = (in.uv - 0.5)*vec2f(0.42,-0.42);
+  var form = vec4f(0.5 + local, 0.5-dot(local,local), 1.0);
+  if (u.faceCenter.z > 0.5) {
+    form = textureSampleLevel(uForm, uSampler, in.uv, 0.0);
   }
-  if (u.faceCenter.z < -0.5 && isSkinOut < 0.5 && isAcc < 0.5) {
-    // Bundles without normal maps use the same sprite's mip-filtered folds.
-    let step = 5.0 / vec2f(textureDimensions(uTex));
-    let src = c.rgb / max(0.02, c.a);
-    let dx = vec2f(step.x, 0.0);
-    let dy = vec2f(0.0, step.y);
-    let gx = layerColor(in.uv - dx, 2.2, src) - layerColor(in.uv + dx, 2.2, src);
-    let gy = layerColor(in.uv + dy, 2.2, src) - layerColor(in.uv - dy, 2.2, src);
-    n = normalize(vec3f(vec2f(dot(gx, LUMA), dot(gy, LUMA)) * 0.68, 1.0));
-  }
-  let lockVolume = isHairLayer && u.layer.w < -0.5;
-  let rearLock = u.layer.w < -1.5;
-  if (rearLock) {
-    // The composite atlas describes the foreground object at disocclusions.
-    // No atlas channel can identify the hidden hair at that coordinate.
-    n = vec3f(0.0,0.0,1.0);
-    ds = 0.45;
-    roughOut = 0.42;
-    sheenOut = 0.70;
-    aoOut = 0.97;
-  } else if (isHairLayer) {
-    if (u.faceCenter.z > 2.5) {
-      let surface = textureSampleLevel(uHairSurface, uSampler, cuv, 0.0);
-      let response = textureSampleLevel(uHairResponse, uSampler, cuv, 0.0);
-      let blend = max(surface.a, max(1.0 - smoothstep(0.36, 0.62, matS.b), smoothstep(0.14, 0.32, rawMetal)));
-      let step = 1.5 / vec2f(textureDimensions(uTex, 0));
-      let luma = vec3f(0.299, 0.587, 0.114);
-      let dx = vec2f(step.x, 0.0);
-      let dy = vec2f(0.0, step.y);
-      let gx = dot(luma, textureSampleLevel(uTex, uSampler, in.uv - dx, 0.0).rgb - textureSampleLevel(uTex, uSampler, in.uv + dx, 0.0).rgb);
-      let gy = dot(luma, textureSampleLevel(uTex, uSampler, in.uv + dy, 0.0).rgb - textureSampleLevel(uTex, uSampler, in.uv - dy, 0.0).rgb);
-      let relief = clamp(vec2f(gx, gy) * 0.8, vec2f(-0.10), vec2f(0.10));
-      let filled = normalize(mix(surface.xyz * 2.0 - vec3f(1.0), vec3f(0.0, 0.0, 1.0), 0.48) + vec3f(relief, 0.0));
-      n = normalize(mix(n, filled, blend) + vec3f(0.0, 0.0, 0.001));
-      ds = mix(ds, max(response.r, 0.28), blend);
-      roughOut = mix(roughOut, max(response.g, 0.44), blend);
-      sheenOut = mix(sheenOut, min(response.b, 0.72), blend);
-      aoOut = mix(aoOut, response.a, blend);
-    } else if (hasMat) {
-      let mStep = vec2f(0.0040, 0.0040);
-      let mR = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-      let mL = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-      let mU = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(0.0, mStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
-      let mD = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(0.0, mStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
-      let minSheen = min(matS.b, min(min(mR.b, mL.b), min(mU.b, mD.b)));
-      let maxMetal = max(rawMetal, max(max(mR.g, mL.g), max(mU.g, mD.g)));
-      let hairOcc = clamp(max(smoothstep(0.58, 0.24, minSheen), smoothstep(0.24, 0.44, maxMetal)), 0.0, 1.0);
-      if (hairOcc > 0.005) {
-        let nHairClean = normalize(vec3f(clamp((in.uv.x - 0.5) * 0.45, -0.32, 0.32), 0.06, 0.94));
-        let dHairClean = 0.56;
-        let aoHairClean = 0.92;
-        n = normalize(mix(n, nHairClean, hairOcc * 0.94));
-        ds = mix(ds, dHairClean, hairOcc * 0.94);
-        roughOut = mix(roughOut, 0.48, hairOcc);
-        sheenOut = mix(sheenOut, 0.66, hairOcc);
-        aoOut = mix(aoOut, aoHairClean, hairOcc);
-      }
-    } else if (rawMetal > 0.28) {
-      n = normalize(mix(n, vec3f(0.0, 0.08, 0.996), clamp((rawMetal - 0.28) * 2.2, 0.0, 0.92)));
-    }
-  }
-  if (!isHairLayer && matType == 0.0 && frontRelief < 0.5 && isAcc < 0.5 && u.faceCenter.z > -0.5) {
-    let surface = textureSampleLevel(uClothSurface, uSampler, cuv, 0.0);
-    if (surface.a > 0.005) {
-      let response = textureSampleLevel(uClothResponse, uSampler, cuv, 0.0);
-      let filled = normalize(surface.xyz * 2.0 - vec3f(1.0) + vec3f(0.0, 0.0, 0.001));
-      ms *= 1.0 - surface.a;
-      n = normalize(mix(n, filled, surface.a));
-      ds = mix(ds, max(response.r, 0.28), surface.a);
-      if (hasMat) {
-        roughOut = mix(roughOut, response.g, surface.a);
-        sheenOut = mix(sheenOut, response.b, surface.a);
-        aoOut = mix(aoOut, response.a, surface.a);
-      }
-    }
-  }
-  let isDetailRelief = frontRelief > 0.5 && !isHairLayer && isAcc < 0.5;
-  if (isAcc > 0.5 || isDetailRelief) {
-    let dim = vec2f(textureDimensions(uTex, 0));
-    let stp = vec2f(select(1.35, 2.20, isDetailRelief)) / max(dim, vec2f(4.0));
-    let cR = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(stp.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-    let cL = textureSampleLevel(uTex, uSampler, clamp(in.uv - vec2f(stp.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-    let cU = textureSampleLevel(uTex, uSampler, clamp(in.uv - vec2f(0.0, stp.y), vec2f(0.0), vec2f(1.0)), 0.0);
-    let cD = textureSampleLevel(uTex, uSampler, clamp(in.uv + vec2f(0.0, stp.y), vec2f(0.0), vec2f(1.0)), 0.0);
-    let aGrad = vec2f(cL.a - cR.a, cD.a - cU.a);
-    let lR = dot(cR.rgb / max(cR.a, 0.05), vec3f(0.299, 0.587, 0.114));
-    let lL = dot(cL.rgb / max(cL.a, 0.05), vec3f(0.299, 0.587, 0.114));
-    let lU = dot(cU.rgb / max(cU.a, 0.05), vec3f(0.299, 0.587, 0.114));
-    let lD = dot(cD.rgb / max(cD.a, 0.05), vec3f(0.299, 0.587, 0.114));
-    let lGrad = clamp(vec2f(lL - lR, lD - lU), vec2f(-0.45), vec2f(0.45));
-    let aGain = select(1.15, 1.35, isDetailRelief);
-    let lGain = select(0.65, 0.92, isDetailRelief);
-    let nLocal = normalize(vec3f(aGrad.x * aGain + lGrad.x * lGain, aGrad.y * aGain + lGrad.y * lGain, select(0.88, 0.78, isDetailRelief)));
-    n = normalize(mix(n, nLocal, select(0.46, 0.58, isDetailRelief)));
-    if (isDetailRelief) {
-      ds = clamp(ds + 0.036, 0.0, 1.0);
-      roughOut = min(roughOut, 0.42);
-      sheenOut = max(sheenOut, 0.52);
-    }
-  }
-  if (matType == 3.0) {
-    let fcx = select(0.50, u.faceCenter.x, u.faceCenter.x > 0.05);
-    let fcy = select(0.65, u.faceCenter.y, u.faceCenter.y > 0.05);
-    let fx = clamp((in.uv.x - fcx) * 1.48, -0.76, 0.76);
-    let fy = clamp((fcy - in.uv.y) * 0.58 + 0.05, -0.18, 0.42);
-    let fz = sqrt(max(0.36, 1.0 - fx * fx * 0.62 - fy * fy * 0.42));
-    let nSphere = normalize(vec3f(fx, fy, fz));
-    var matOcc = 0.0;
-    if (hasMat) {
-      let mStep = vec2f(0.0068, 0.0068);
-      let mR = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-      let mL = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-      let mU = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(0.0, mStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
-      let mD = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(0.0, mStep.y), vec2f(0.0), vec2f(1.0)), 0.0);
-      let maxSheen = max(matS.b, max(max(mR.b, mL.b), max(mU.b, mD.b)));
-      let minRough = min(matS.r, min(min(mR.r, mL.r), min(mU.r, mD.r)));
-      let maxMetal = max(rawMetal, max(max(mR.g, mL.g), max(mU.g, mD.g)));
-      matOcc = clamp(max(smoothstep(0.14, 0.34, maxSheen), max(smoothstep(0.54, 0.40, minRough), smoothstep(0.14, 0.36, maxMetal))), 0.0, 1.0);
-    }
-    let centerSculpt = exp(-pow((in.uv.x - fcx) / 0.22, 2.0) - pow((in.uv.y - fcy) / 0.26, 2.0));
-    let nDev = smoothstep(0.24, 0.54, length(n - nSphere)) * (1.0 - centerSculpt * 0.72);
-    let occMask = clamp(max(matOcc, nDev), 0.0, 1.0);
-    n = normalize(mix(n, nSphere, mix(0.26, 0.96, occMask)));
-    ds = mix(max(dm.r, 0.35), 0.64 + 0.08 * fz, mix(0.28, 0.96, occMask));
-    aoOut = mix(aoOut, 1.0, occMask);
-  } else if (matType == 2.0) {
-    let nNeckSoft = normalize(vec3f(n.x * 0.78, clamp(n.y, -0.06, 0.38), max(n.z, 0.76)));
-    var neckOcc = 0.0;
-    if (hasMat) {
-      let mStep = vec2f(0.0040, 0.0040);
-      let mR = textureSampleLevel(uMatMap, uSampler, clamp(cuv + vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-      let mL = textureSampleLevel(uMatMap, uSampler, clamp(cuv - vec2f(mStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
-      let maxSheen = max(matS.b, max(mR.b, mL.b));
-      let maxMetal = max(rawMetal, max(mR.g, mL.g));
-      let minRough = min(matS.r, min(mR.r, mL.r));
-      neckOcc = clamp(max(smoothstep(0.18, 0.42, maxSheen), max(smoothstep(0.16, 0.40, maxMetal), smoothstep(0.50, 0.38, minRough))), 0.0, 1.0);
-    }
-    n = normalize(mix(n, nNeckSoft, mix(0.38, 0.94, neckOcc)));
-    ds = mix(max(dm.r, 0.35), 0.65, mix(0.28, 0.88, neckOcc));
-    aoOut = mix(aoOut, 1.0, neckOcc * 0.85);
-  }
+  let ds = form.b;
+  let aoOut = form.a;
+  let xy = form.rg*2.0-1.0;
+  var n = normalize(vec3f(xy, sqrt(max(0.025,1.0-dot(xy,xy)))));
   let yaw = u.rotAlpha.x;
   let pitch = u.rotAlpha.y;
   let roll = u.rotAlpha.z;
@@ -364,25 +209,16 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   var t2 = vec2f(0.0, -1.0);
   var flowCurv = 0.5;
   if (isHairLayer) {
-    var txImg = 0.0;
-    var tyImg = 1.0;
-    if (hasFlow) {
-      let fuv = clamp(in.uv * u.flowMap.xy + u.flowMap.zw, vec2f(0.01), vec2f(0.99));
-      let fs = textureSampleLevel(uFlowTex, uSampler, fuv, 0.0);
-      let rawT = fs.rg * 2.0 - vec2f(1.0);
-      let rl = length(rawT);
-      if (rl > 0.08) {
-        txImg = rawT.x / rl;
-        tyImg = rawT.y / rl;
-      }
-      flowCurv = fs.b;
-    } else {
-      let rx = (in.uv.x - 0.5) * 0.85;
-      let ry = max(0.35, in.uv.y);
-      let rl = max(0.05, length(vec2f(rx, ry)));
-      txImg = rx / rl;
-      tyImg = ry / rl;
+    var axis = normalize(vec2f((in.uv.x - 0.5)*0.85, max(0.35,in.uv.y)));
+    if (u.extra.z > 0.5) {
+      let strand = textureSampleLevel(uStrand, uSampler, in.uv, 0.0);
+      let tangent = strand.rg*2.0-1.0;
+      if (dot(tangent,tangent) > 0.01) { axis = normalize(tangent); }
+      flowCurv = strand.b;
+      sheenOut *= strand.a;
     }
+    let txImg = axis.x;
+    let tyImg = axis.y;
     let dUV = vec2f(txImg / layerAspect, tyImg);
     let det = dux * dvy - duy * dvx;
     if (abs(det) > 1e-9) {
@@ -397,30 +233,9 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       let tyUp = -tyImg;
       t2 = normalize(vec2f(txImg * cr - tyUp * sr, txImg * sr + tyUp * cr));
     }
-    if (lockVolume) {
-      let width = vec2f(tyImg,-txImg);
-      let crossUV = width / dim;
-      let size = max(6.0, u.look.w * 2048.0 * 0.032);
-      let near = crossUV * size;
-      let a0 = textureSampleLevel(uTex,uSampler,in.uv-near,max(lod,2.3));
-      let a1 = textureSampleLevel(uTex,uSampler,in.uv+near,max(lod,2.3));
-      let b0 = textureSampleLevel(uTex,uSampler,in.uv-near*2.5,max(lod,3.3));
-      let b1 = textureSampleLevel(uTex,uSampler,in.uv+near*2.5,max(lod,3.3));
-      let broad = dot(b0.rgb-b1.rgb,LUMA) + 0.24*(b0.a-b1.a);
-      let fine = dot(a0.rgb-a1.rgb,LUMA) + 0.21*(a0.a-a1.a);
-      let curve = clamp(fine*1.48 + broad*0.86,-0.76,0.76);
-      let cap = (u.rect.xy + in.uv*u.rect.zw - u.look.yz) * vec2f(u.faceCenter.w,-1.0) / max(u.look.w,0.01);
-      let skull = vec2f(cap.x*1.55, (cap.y-0.06)*1.44);
-      let crown = 1.0 - smoothstep(0.06,0.48,-cap.y);
-      let across = vec2f(-t2.y,t2.x);
-      let local = across*curve + skull*crown*select(0.49,0.85,rearLock);
-      let restWidth = vec2f(tyImg,txImg);
-      let rot = vec2f(dot(restWidth,across),restWidth.x*across.y-restWidth.y*across.x);
-      let warped = mat2x2f(rot,vec2f(-rot.y,rot.x))*n.xy;
-      let shape = mix(n.xy,warped,0.75)*0.80 + local;
-      n = normalize(vec3f(shape, max(0.56,n.z)));
-      flowCurv = clamp(flowCurv + 0.32*curve,0.0,1.0);
-    }
+    let rest = vec2f(txImg,-tyImg);
+    let rot = vec2f(dot(rest,t2),rest.x*t2.y-rest.y*t2.x);
+    n = vec3f(mat2x2f(rot,vec2f(-rot.y,rot.x))*n.xy,n.z);
     let t3Raw = vec3f(t2.x, t2.y, 0.0);
     let t3Proj = t3Raw - n * dot(t3Raw, n);
     let t3L = length(t3Proj);
@@ -436,75 +251,26 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       t2 = vec2f(0.866, 0.5);
     }
   }
-  if (i32(u.look.x) == OPTICS && matType == 0.0 && isAcc < 0.5) {
-    let thread = textureSampleLevel(uTex, uSampler, in.uv, 1.4);
-    let broad = textureSampleLevel(uTex, uSampler, in.uv, 3.7);
-    let weave = smoothstep(0.20,0.48,broad.a)*(1.0-smoothstep(0.77,0.98,broad.a));
-    let gauze = weave * smoothstep(0.28,0.74,thread.a);
-    sheenOut = mix(sheenOut,0.91,gauze);
-    roughOut = mix(roughOut,0.49,gauze);
-    aoOut = mix(aoOut,1.0,gauze);
-  }
-  if (u.info.x > 0.5 || isAcc > 0.5) {
-    roughOut = u.material.x;
-    sheenOut = u.material.z;
-    ms = u.material.y * u.info.y;
-  }
   let dVal = clamp(ds + yaw * (cuv.x - 0.5) * 0.14 - pitch * (cuv.y - 0.5) * 0.10, 0.0, 1.0);
   var out: GbufOut;
   let nEnc = n * 0.5 + vec3f(0.5);
   out.textile = vec4f(0.0);
   if (u.layer.w > 0.5 && isSkinOut < 0.02 && ms < 0.16 && a > 0.985) {
-    let knit = roughOut >= 0.82 && (u.layer.w == 2.0 || u.info.x > 0.5);
-    let silk = select(0.0, 1.0 - smoothstep(0.50,0.64,roughOut), u.layer.w == 3.0 || u.info.x > 0.5);
-    let pleat = u.layer.w == 1.0 && !knit && silk < 0.5;
-    let texel = 1.0 / dim;
-    let span = select(select(4.0, 6.0, pleat), 1.6, knit);
-    let level = max(lod, select(select(1.65, 2.25, pleat), 0.55, knit));
-    let dx = vec2f(span * texel.x, 0.0);
-    let dy = vec2f(0.0, span * texel.y);
-    let left = textureSampleLevel(uTex,uSampler,in.uv-dx,level);
-    let right = textureSampleLevel(uTex,uSampler,in.uv+dx,level);
-    let top = textureSampleLevel(uTex,uSampler,in.uv-dy,level);
-    let bottom = textureSampleLevel(uTex,uSampler,in.uv+dy,level);
-    let interior = smoothstep(0.86, 0.998, min(min(left.a,right.a),min(top.a,bottom.a)));
-    let grad = vec2f(dot(left.rgb-right.rgb,LUMA),dot(bottom.rgb-top.rgb,LUMA));
-    let yarn = grad / (0.24 + dot(c.rgb,LUMA) + 4.5 * length(grad));
-    let broad = textureSampleLevel(uTex,uSampler,in.uv,max(3.2,lod));
-    let valley = dot(broad.rgb*c.a - c.rgb*broad.a,LUMA);
-    // Follow folds in the painted layer, even if several pleats share a cell.
-    let stepX = vec2f(texel.x * select(12.0, 21.0, pleat), 0.0);
-    let stepY = vec2f(0.0, texel.y * 14.0);
-    let wide = max(lod,3.35);
-    let l = textureSampleLevel(uTex,uSampler,in.uv-stepX,wide);
-    let h = textureSampleLevel(uTex,uSampler,in.uv+stepX,wide);
-    let t = textureSampleLevel(uTex,uSampler,in.uv-stepY,wide);
-    let b = textureSampleLevel(uTex,uSampler,in.uv+stepY,wide);
-    let foldGradient = vec2f(dot(l.rgb*h.a-h.rgb*l.a,LUMA), dot(b.rgb*t.a-t.rgb*b.a,LUMA));
-    let ridge = foldGradient / (0.18 + dot(broad.rgb,LUMA) + 1.55*length(foldGradient));
-    let center = dot(broad.rgb,LUMA);
-    let groove = dot(l.rgb + h.rgb + t.rgb + b.rgb, LUMA) * broad.a - center * (l.a + h.a + t.a + b.a);
-    let cavity = clamp(select(3.0,1.2,pleat)*valley + 1.2*groove,-1.0,1.0);
+    let velvet = roughOut >= 0.72 && sheenOut >= 0.72;
+    let knit = !velvet && roughOut >= 0.82;
+    let satin = roughOut < 0.64;
+    let pleat = u.layer.w == 1.0 && !knit && !satin;
+    let kind = select(select(select(0.0,3.0,pleat),1.0,knit),2.0,satin);
+    let cavity = clamp(5.0*(1.0-aoOut),0.0,1.0);
     let flex = in.flex * (1.0 + 0.60*cavity) + vec2f(n.y,-n.x)*in.flex.x;
-    var tilt = yarn*1.2 + ridge*0.88 + flex*1.15;
-    var kind = 0.0;
-    if (knit) {
-      kind = 1.0;
-      tilt = yarn*1.35 + ridge*0.78 + flex*1.14;
-    } else if (silk > 0.5) {
-      kind = 2.0;
-      tilt = yarn*0.75 + ridge*1.55 + flex*3.25;
-    } else if (pleat && (hasMat || u.info.x > 0.5)) {
-      kind = 3.0;
+    var tilt = xy*0.72 + flex*select(1.14,3.25,satin);
+    if (pleat) {
       let turn = flex.x + 0.52*flex.y;
-      let roll = turn * (1.35 + 2.5*cavity + 4.0*ridge.x);
-      tilt = yarn*0.57 + vec2f(ridge.x*2.6 + roll, ridge.y*0.72 + flex.y*1.2);
+      tilt = vec2f(xy.x*1.3 + turn*(1.35+2.5*cavity+2.0*xy.x), xy.y*0.72 + flex.y*1.2);
     }
     let slope = tilt / sqrt(1.0 + dot(tilt,tilt));
     let finish = (kind + 0.5 + cavity*0.46)*0.25;
-    let mattePanel = hasMat && u.info.x < 0.5 && (pleat || u.layer.w == 2.0);
-    let coverage = interior * select(1.0, smoothstep(0.80, 0.90, roughOut), mattePanel);
-    out.textile = vec4f(0.5 + 0.5*slope, finish, coverage);
+    out.textile = vec4f(0.5 + 0.5*slope, finish, 1.0);
   }
   let tEnc = clamp(t2 * 0.5 + vec2f(0.5), vec2f(0.0), vec2f(1.0));
   let hairOut = select(0.0, 1.0, isHairLayer);
@@ -522,7 +288,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   if (isHairLayer && u.info.z < 0.5) { out.depth.g = u.layer.x * a; }
   let auxiliary = select(tEnc, vec2f(u.layer.x, 0.5), !isHairLayer && u.info.z < 0.5);
   out.aux = vec4f(auxiliary * a, hairOut * a, a);
-  // FX.b holds curvature on hair and transmission on accessories. On the torso
+  // FX.b holds tangent shift on hair and transmission on accessories. On the torso
   // the same slot marks continuity across the neck / painted chest split.
   let fxB = select(flowCurv, 1.0, u.layer.z > 0.5);
   out.fx = vec4f(isAcc * a, u.layer.x * u.info.z * a, fxB * a, a);

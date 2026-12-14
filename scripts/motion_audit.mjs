@@ -135,11 +135,13 @@ async function audit(file, values) {
     if (values.release) tail = releaseEvidence(file, model, hash, values);
     const { name } = model;
     const auto = /^[a-zA-Z0-9_-]+$/.test(name) && root + 'stage/expressions/' + name + '.json';
-    const map = root + 'stage/relight_maps/' + name;
-    const base = values.maps || (auto && fs.existsSync(map + '_tripo_normals.webp') ? map + '_tripo' : map);
-    for (const key of ['normal', 'depth', 'material']) {
-      const file = base + (key === 'normal' ? '_normals' : '_' + key) + '.webp';
-      add('map-' + key, 'image/webp', (auto || values.maps) && fs.existsSync(file) ? fs.readFileSync(file) : null);
+    if (model.surfaceVersion !== 1) {
+      const map = root + 'stage/relight_maps/' + name;
+      const base = values.maps || (auto && fs.existsSync(map + '_tripo_normals.webp') ? map + '_tripo' : map);
+      for (const key of ['normal', 'depth', 'material']) {
+        const file = base + (key === 'normal' ? '_normals' : '_' + key) + '.webp';
+        add('map-' + key, 'image/webp', (auto || values.maps) && fs.existsSync(file) ? fs.readFileSync(file) : null);
+      }
     }
     guide = values.guide || (auto && fs.existsSync(auto) && auto);
     if (guide) {
@@ -165,8 +167,19 @@ async function audit(file, values) {
       report.sha256 = hash;
       if (tail) report.receipt_sha256 = tail.receipt_sha256;
       if (values.relight) {
-        report.maps = Object.fromEntries(
-          ['normal', 'depth', 'material'].map(key => [key, digest(assets.get(prefix + 'map-' + key)[1])]),
+        if (model.surfaceVersion === 1) {
+          const start = 8 + bytes.readUInt32LE(4);
+          const surface = createHash('sha256');
+          for (const { surface: { form, strand } } of model.layers) {
+            for (const { off, len } of strand ? [form, strand] : [form])
+              surface.update(bytes.subarray(start + off, start + off + len));
+          }
+          report.maps = { surface: surface.digest('hex') };
+        } else report.maps = Object.fromEntries(
+          ['normal', 'depth', 'material'].map(key => {
+            const bytes = assets.get(prefix + 'map-' + key)[1];
+            return [key, bytes ? digest(bytes) : null];
+          }),
         );
         report.ok &&= report.metrics?.relight?.ok === true;
       }

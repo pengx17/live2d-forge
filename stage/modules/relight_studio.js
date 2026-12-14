@@ -1,15 +1,3 @@
-const NB3_MAP_ALIAS = {
-  oc_celeste: 'oc_celeste',
-  r1999_beryl_official: 'r1999_beryl_official',
-  r1999_malachite_nb3: 'r1999_malachite_nb3',
-  r1999_malachite: 'r1999_malachite_nb3',
-  guofeng_qinglan_nb3: 'guofeng_qinglan_nb3',
-  guofeng_qinglan: 'guofeng_qinglan_nb3',
-  vocaloid_miku_nb3: 'vocaloid_miku_nb3',
-  vocaloid_miku: 'vocaloid_miku_nb3',
-};
-const HAS_MAT_MAP = new Set(['oc_celeste', 'r1999_beryl_official']);
-const HAS_TRIPO_MAP = new Set(['oc_celeste']);
 const HAIR_SHADERS = new Set(['classic', 'matte', 'silk', 'band']);
 
 export const STYLES = [
@@ -155,10 +143,8 @@ function norm3(x, y, z) {
 
 export function mountRelightStudio(opts) {
   const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed, onBarOpen, getBreeze, toggleBreeze, onLayerSolo, getBackdrop, setBackdrop } = opts;
-  const mapCache = new Map();
   const bgCache = new Map();
   let currentCharId = null;
-  let mapSeq = 0;
   let bgSeq = 0;
   let loadedScene = null;
 
@@ -167,8 +153,6 @@ export function mountRelightStudio(opts) {
   let sceneSel = 'auto';
   let layerSolo = 'all';
   const initQs = new URLSearchParams(location.search);
-  const reqSrc = initQs.get('relightSrc');
-  let mapSource = reqSrc === 'nb3' ? 'nb3' : (reqSrc === 'tripo' ? 'tripo' : 'auto');
   const parseFxNum = (key, defVal) => {
     if (!initQs.has(key)) return defVal;
     const v = Number(initQs.get(key));
@@ -349,42 +333,6 @@ export function mountRelightStudio(opts) {
     }
     if (toggleBtn) toggleBtn.classList.toggle('active', mood !== 'off');
     document.body.classList.toggle('relit', liveCfg.enabled && liveCfg.bgMode !== 'trans');
-  }
-
-  function resolveMapSource(baseAlias) {
-    if (mapSource === 'nb3') return 'nb3';
-    if (mapSource === 'tripo') return HAS_TRIPO_MAP.has(baseAlias) ? 'tripo' : 'nb3';
-    return HAS_TRIPO_MAP.has(baseAlias) ? 'tripo' : 'nb3';
-  }
-
-  async function ensureCharMaps(charId) {
-    currentCharId = charId;
-    const p = getPlayer();
-    if (!p || !p.isK2D || !p.setRelightMaps) return;
-    const baseAlias = NB3_MAP_ALIAS[charId];
-    if (!baseAlias) { p.setRelightMaps(null, null, null); return; }
-    const effSrc = resolveMapSource(baseAlias);
-    const alias = effSrc === 'tripo' ? `${baseAlias}_tripo` : baseAlias;
-    const seq = ++mapSeq;
-    if (mapCache.has(alias)) {
-      const { n, d, m } = mapCache.get(alias);
-      p.setRelightMaps(n, d, m);
-      return;
-    }
-    try {
-      const hasMat = effSrc === 'tripo' || HAS_MAT_MAP.has(baseAlias);
-      const [n, d, m] = await Promise.all([
-        loadImg(`./relight_maps/${alias}_normals.webp?v=10.0.50`),
-        loadImg(`./relight_maps/${alias}_depth.webp?v=10.0.50`),
-        hasMat ? loadImg(`./relight_maps/${alias}_material.webp?v=10.0.50`).catch(() => null) : Promise.resolve(null),
-      ]);
-      mapCache.set(alias, { n, d, m });
-      if (seq !== mapSeq) return;
-      const pNow = getPlayer();
-      if (pNow && pNow.isK2D && pNow.setRelightMaps) pNow.setRelightMaps(n, d, m);
-    } catch (_) {
-      if (seq === mapSeq) p.setRelightMaps(null, null, null);
-    }
   }
 
   function effSceneId() {
@@ -577,7 +525,6 @@ export function mountRelightStudio(opts) {
     if (mood === 'off') lanternOn = false;
     applyMoodPreset();
     if (mood !== 'off' && currentCharId) {
-      ensureCharMaps(currentCharId);
       ensureCharBg(currentCharId);
     }
     renderBar();
@@ -614,7 +561,6 @@ export function mountRelightStudio(opts) {
     if (pNew && pNew.setLayerSolo) pNew.setLayerSolo(layerSolo === 'all' ? null : layerSolo);
     applyMoodPreset();
     if (mood !== 'off') {
-      ensureCharMaps(charId);
       ensureCharBg(charId);
     }
     renderBar();
@@ -673,14 +619,7 @@ export function mountRelightStudio(opts) {
     getBgMode: () => (liveCfg.enabled ? liveCfg.bgMode : 'off'),
     listScenes: () => SCENES.map((sc) => sc.id),
     listLayerGroups: () => LAYER_GROUPS.map((g) => ({ id: g.id, zh: g.zh, en: g.en })),
-    setMapSource: async (src) => {
-      mapSource = src === 'nb3' ? 'nb3' : (src === 'tripo' ? 'tripo' : 'auto');
-      if (currentCharId) await ensureCharMaps(currentCharId);
-    },
-    getMapSource: () => {
-      const baseAlias = NB3_MAP_ALIAS[currentCharId];
-      return baseAlias ? resolveMapSource(baseAlias) : (mapSource === 'auto' ? 'nb3' : mapSource);
-    },
+    getMapSource: () => getPlayer()?.hasRelightMaps?.() ? 'embedded' : 'geometry',
     setMatFx: (val) => {
       if (typeof val === 'boolean' || typeof val === 'number') {
         matfxState.enabled = Boolean(val);

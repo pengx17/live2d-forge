@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { clothFlex, clothRole, garmentMotion } from '../stage/k2d/cloth.js';
@@ -96,4 +97,23 @@ test('drape anchors the waist, responds to mass and never stretches rigid layers
   assert.deepEqual(pose({ rigidity: 1 }), rest);
   motion.reset();
   assert.deepEqual(pose({}), rest);
+});
+
+test('embedded form descriptors retain legacy cloth motion and explicit finishes', () => {
+  const form = { off: 192, len: 88 };
+  const layer = { name: 'lower_garment_base' };
+  assert.deepEqual(runtimeIR({ ...layer, surface: { form } }, 100), runtimeIR(layer, 100));
+  for (const finish of ['silver', 'matte', 'wax']) {
+    assert.deepEqual(runtimeIR({ ...layer, surface: { form, finish } }, 100),
+      runtimeIR({ ...layer, surface: finish }, 100));
+  }
+});
+
+test('runtime and packer use the same domains before and after wrapping finishes', () => {
+  const data = readFileSync(new URL('../packages/k2d/surface_cases.json', import.meta.url), 'utf8');
+  for (const { expect, ...layer } of JSON.parse(data).cases) {
+    const ir = runtimeIR(layer, 100);
+    assert.equal(ir.domain, expect, JSON.stringify(layer));
+    assert.deepEqual(runtimeIR({ ...layer, surface: { finish: layer.surface } }, 100), ir);
+  }
 });

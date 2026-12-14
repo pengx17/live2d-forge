@@ -21,6 +21,7 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "  live2d-forge mesh-strain <layer.json> <control.json> <repeat.json> <driven.json>")
   io_println(world, "  live2d-forge diff-panel --before FILE --after FILE [--orig FILE] [--out PNG] [--out-json FILE] [--top N] [--fail-on-regression]")
   io_println(world, "  live2d-forge refit-hair <current.k2d> <rebuilt.k2d> <result.k2d>")
+  io_println(world, "  live2d-forge bake-surface IN.k2d OUT.k2d")
   io_println(world, "  live2d-forge pack-relight <stage0> <alias>_depth.webp")
   io_println(world, "  live2d-forge site sync|serve|status|qa|release-gate|deploy [options]")
   io_println(world, "  live2d-forge detail-audit <capture-directory>")
@@ -609,6 +610,12 @@ pub fn main(world : World) -> Int {
       _ => stage_admission(world,args)
     }
     return match result { Ok(_) => 0; Err(e) => { io_eprintln(world,e); 1 } }
+  }
+  if cmd == "bake-surface" {
+    return match bake_surface(world, args) {
+      Ok(_) => 0
+      Err(e) => { io_eprintln(world, e); 1 }
+    }
   }
   if cmd == "pack-relight" {
     return match pack_relight(world, args) {

@@ -26,7 +26,6 @@ export async function lightTrial() {
     l.rect = [l.x, l.y, l.w, l.h].map(v => v / size);
   }
   const ctx = tile(size, size, '#000');
-  const depth = tile(size, size, '#808080').canvas;
   const cfg = {
     skyAmb: [0, 0, 0],
     gndAmb: [0, 0, 0],
@@ -79,12 +78,9 @@ export async function lightTrial() {
           normal.fillStyle = (y / 8 + flip) % 2 ? '#df80d4' : '#2080d4';
           normal.fillRect(panel.x, y, panel.w, 8);
         }
-        // Keep the cloth completion pass live in both trials. The small
-        // accessory at the far corner does not overlap the measurement.
-        const occluders = [{ x: 0, y: 0, w: 8, h: 8, img: panel.img }];
-        const backings = [backing];
-        (detail ? occluders : backings).push(panel);
-        gpu.setRelightMaps(normal.canvas, depth, null, { cw: size, ch: size, occluders, backings });
+        const local = tile(panel.w, panel.h, 'transparent');
+        local.drawImage(normal.canvas, -panel.x, -panel.y);
+        gpu.setLayerSurface(panel.tex, local.canvas);
         runs.push([draw(false, detail), draw(true, detail)]);
       }
       const delta = j => {
@@ -153,23 +149,18 @@ export async function lightTrial() {
 // Invert only the normals of opaque foreground locks over the actual rear
 // sheet. Hold the registration stack fixed even when exposing the sheet.
 export function rearTrial(k, canvas, parts, maps, pose, crop) {
-  if (maps.some(m => !m)) throw Error('Registered normal, depth and material maps required');
-  const [normal, depth, material] = maps;
-  const { width: w, height: h } = normal;
-  const [cw, ch] = k.model.size;
+  const [w, h] = k.model.size;
+  const baked = k.model.surfaceVersion === 1;
+  if (!baked && !maps[0]) throw Error('Baked forms or registered normals required');
   const rear = parts.filter(p => p.L.path === '後ろ髪' && p.L.name !== '後頭部');
   const front = parts.filter(p => /^頭\/(前髪|中髪)/.test(p.L.path));
   function mask(group) {
     const c = tile(w, h, 'transparent');
-    c.scale(w / cw, h / ch);
     for (const { L } of group) c.drawImage(L.img, L.x, L.y, L.w, L.h);
     return c.getImageData(0, 0, w, h).data;
   }
   const a = mask(front),
     b = mask(rear);
-  const source = tile(w, h, 'transparent');
-  source.drawImage(normal, 0, 0);
-  const img = source.getImageData(0, 0, w, h);
   const indices = [];
   for (let i = 3; i < a.length; i += 4) if (a[i] > 250 && b[i] > 250) indices.push(i - 3);
   if (!indices.length) throw Error('No opaque front/rear hair overlap');
@@ -207,14 +198,24 @@ export function rearTrial(k, canvas, parts, maps, pose, crop) {
   const runs = [];
   // Repeat the first map as a noise control before flipping stripe phase.
   for (const flip of [0, 0, 1]) {
-    for (const i of indices) {
-      const px = i / 4;
-      img.data[i] = (((px % w) + Math.floor(px / w)) >> 2) % 2 === flip ? 223 : 32;
-      img.data[i + 1] = 128;
-      img.data[i + 2] = 212;
+    for (const { L, tex } of front) {
+      const fw = baked ? L.form.width : L.w, fh = baked ? L.form.height : L.h;
+      const local = tile(fw, fh, 'transparent');
+      if (baked) local.drawImage(L.form, 0, 0);
+      else local.drawImage(maps[0], -L.x, -L.y, w, h);
+      const img = local.getImageData(0, 0, fw, fh);
+      for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
+        const px = Math.floor(L.x + (x + 0.5) * L.w / fw), py = Math.floor(L.y + (y + 0.5) * L.h / fh);
+        if (px < 0 || py < 0 || px >= w || py >= h) continue;
+        const i = (py * w + px) * 4 + 3;
+        if (a[i] <= 250 || b[i] <= 250) continue;
+        const j = (y * fw + x) * 4;
+        img.data[j] = ((px + py) >> 3) % 2 === flip ? 223 : 32;
+        img.data[j+1] = 128;
+      }
+      local.putImageData(img, 0, 0);
+      k.gpu.setLayerSurface(tex, local.canvas);
     }
-    source.putImageData(img, 0, 0);
-    k.setRelightMaps(source.canvas, depth, material);
     runs.push([render(false, flip), render(true, flip)]);
   }
   const control = normalDelta(runs[0][1], runs[1][1], rearMask);

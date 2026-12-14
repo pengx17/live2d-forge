@@ -1,0 +1,72 @@
+import "codec"
+import "json"
+
+fn baked_fixture(img : codec::Image, name : String, hint : String) -> Bytes {
+  let raw = match codec::encode_webp_lossless(img,true) { Ok(v) => v; Err(e) => panic(e) }
+  let l = json::Json::obj([
+    ("name",json::Json::str(name)), ("w",json::Json::int(img.width.to_int64())),
+    ("h",json::Json::int(img.height.to_int64())), ("surface",json::Json::str(hint)),
+    ("off",json::Json::int(0L)), ("len",json::Json::int(raw.length().to_int64())),
+  ])
+  let m = json::Json::obj([("layers",json::Json::arr([l]))])
+  match build_k2d_bytes(m,[raw]) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+test "baking keeps original image bytes and finish, with no repeated tail" {
+  let src = baked_fixture(codec::Image::new(13,9),"accessory_1","silver")
+  let (_,start) = match parse_k2d_header(src) { Ok(v) => v; Err(e) => panic(e) }
+  let baked = match bake_surface(src) { Ok(v) => v; Err(e) => panic(e) }
+  let (model,base) = match parse_k2d_header(baked) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(model.get_i64("surfaceVersion") == Some(1L),"version")
+  let layer = model.get_array("layers").unwrap_or([])[0]
+  let s = layer.get("surface").unwrap_or(json::Json::null())
+  debug_assert(s.get_str("finish") == Some("silver") && s.get("strand").is_none(),"finish")
+  let form = s.get("form").unwrap_or(json::Json::null())
+  let off = form.get_i64("off").unwrap_or(0L).to_int()
+  debug_assert(off == src.length()-start,"offset")
+  for i in 0..off { debug_assert(src[start+i] == baked[base+i],"changed drawing") }
+  let im = match codec::decode_image(baked.slice(base+off,baked.length())) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(im.width == 4 && im.height == 3,"ceil quarter form")
+  let twice = match bake_surface(baked) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(twice.length() == baked.length(),"duplicate tail")
+  for i in 0..baked.length() { debug_assert(baked[i] == twice[i],"unstable bake") }
+  debug_assert(bake_surface(src.slice(0,src.length()-1)).is_err(),"truncated image")
+}
+
+test "vertical ink changes shift and visibility without embossing hair volume" {
+  let img = codec::Image::new(64,48)
+  let flat = codec::Image::new(64,48)
+  for y in 0..48 {
+    for x in 0..64 {
+      let v = if x%6 < 3 { 25 } else { 130 }
+      img.set_rgba(x,y,v,v,v,255)
+      flat.set_rgba(x,y,80,80,80,255)
+    }
+  }
+  let n = bake_form(img,"hair")
+  let ref = bake_form(flat,"hair")
+  for i in 0..n.data.length() { debug_assert(n.data[i] == ref.data[i],"brush in diffuse normal") }
+  let bytes = match bake_surface(baked_fixture(img,"前髪","")) { Ok(v) => v; Err(e) => panic(e) }
+  let (m,base) = match parse_k2d_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let s = m.get_array("layers").unwrap_or([])[0].get("surface").unwrap_or(json::Json::null())
+  let off = s.get("strand").unwrap_or(json::Json::null()).get_i64("off").unwrap_or(0L).to_int()
+  let map = match codec::decode_webp(bytes.slice(base+off,bytes.length())) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(map.width == 64 && map.height == 48,"fiber resolution")
+  debug_assert(map.get_g(25,24) > 244 && map.get_g(28,24) > 244,"wrong flow")
+  debug_assert(map.get_b(25,24) < 128 && map.get_b(28,24) > 128,"signed shift")
+  debug_assert(map.get_a(25,24) < 32 && map.get_a(28,24) > 200,"gap")
+  for ch in 0..4 { debug_assert(map.data[(20*64+28)*4+ch] == map.data[(24*64+28)*4+ch],"strand discontinuity") }
+}
+
+test "offline domains agree with runtime IR before and after wrapping finishes" (world : World) {
+  let raw = fs_read(world,"packages/k2d/surface_cases.json").unwrap_or("")
+  let cases = json::parse(raw).unwrap_or(json::Json::null()).get_array("cases").unwrap_or([])
+  debug_assert(cases.length()>0,"missing domain fixtures")
+  for layer in cases {
+    let expected = layer.get_str("expect").unwrap_or("")
+    debug_assert(baked_domain(layer) == expected,"legacy domain mismatch")
+    let surface = json::Json::obj([("finish",json::Json::str(surface_finish(layer)))])
+    let wrapped = surface_field(layer,"surface",surface).unwrap_or(layer)
+    debug_assert(baked_domain(wrapped) == expected,"baked domain mismatch")
+  }
+}
