@@ -1,0 +1,44 @@
+import "codec"
+
+test "hardware seeds require a bright opaque neighborhood" {
+  let depth = codec::Image::new(512, 512)
+  let metal = codec::Image::new(512, 512)
+  for p in 0..512 * 512 {
+    depth.set_rgba(p % 512, p / 512, 222, 93, 11, p % 256)
+    metal.set_rgba(p % 512, p / 512, 192, 192, 192, 255)
+  }
+  metal.set_rgba(50, 50, 255, 255, 255, 255)
+  for x in 0..80 { metal.set_rgba(x, 0, 255, 255, 255, 0) }
+  let packed = pack_depth_metal(depth, metal).unwrap_or(codec::Image::new(0, 0))
+  for p in 0..512 * 512 {
+    let i = 4 * p
+    debug_assert(packed.data[i] == depth.data[i] && packed.data[i + 3] == depth.data[i + 3], "depth and alpha")
+    debug_assert(packed.data[i + 1].to_int() == 0 && packed.data[i + 2].to_int() == 0, "no hardware")
+  }
+  debug_assert(pack_depth_metal(depth, codec::Image::new(511, 512)).is_err(), "canvas mismatch")
+}
+
+test "mask propagation has a finite radius and stops at dark gaps and row ends" {
+  let depth = codec::Image::new(512, 512)
+  let metal = codec::Image::new(512, 512)
+  for y in 2..6 {
+    for x in 508..512 { metal.set_rgba(x, y, 255, 255, 255, 255) }
+  }
+  for x in 450..508 { metal.set_rgba(x, 3, 140, 140, 140, 255) }
+  metal.set_rgba(0, 4, 155, 155, 155, 255)
+  metal.set_rgba(507, 4, 255, 255, 158, 128)
+  metal.set_rgba(506, 5, 255, 255, 160, 128)
+  let out = pack_depth_metal(depth, metal).unwrap_or(codec::Image::new(0, 0))
+  debug_assert(out.get_g(509, 3) == 255 && out.get_g(500, 3) == 255, "connected hardware")
+  debug_assert(out.get_g(455, 3) == 0 && out.get_g(0, 4) == 0, "bounded on the grid")
+  debug_assert(out.get_g(507, 4) == 0 && out.get_g(506, 5) == 0, "weak or isolated")
+}
+
+test "single pixel seed preserves transparent depth RGB" {
+  let metal = codec::Image::new(1, 1)
+  metal.set_rgba(0, 0, 240, 230, 250, 255)
+  let depth = codec::Image::new(1, 1)
+  depth.set_rgba(0, 0, 19, 90, 10, 0)
+  let out = pack_depth_metal(depth, metal).unwrap_or(codec::Image::new(0, 0))
+  debug_assert(out.get_r(0, 0) == 19 && out.get_g(0, 0) == 255 && out.get_a(0, 0) == 0, "packed channels")
+}

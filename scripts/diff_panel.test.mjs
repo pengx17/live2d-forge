@@ -59,3 +59,8 @@ test("PNG codec roundtrips RGBA buffers accurately", () => {
   assert.equal(round.h, h);
   assert.deepEqual(round.data, img);
 });
+
+test('single-channel PNG preserves the four gray values', () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWPQ+M/QwAAABcoBqLsP0s0AAAAASUVORK5CYII=', 'base64');
+  assert.deepEqual([...decodePng(png).data], [40,40,40,255, 255,255,255,255, 128,128,128,255, 0,0,0,255]);
+});
