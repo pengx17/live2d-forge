@@ -803,7 +803,7 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
   Ok(())
 }
 
-fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tasks : Array[String], stem : String) -> Result[Unit, String] {
+fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tasks : Array[String], stem : String, provider : String) -> Result[Unit, String] {
   let s0 = out_root + "/stage0"
   let _ = fs_mkdir_p(world, s0)
   let orig_2k_p = s0 + "/orig_2k.png"
@@ -854,7 +854,7 @@ fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tas
   }
   match nb3_run_api_jobs(world, jobs) { Err(e) => return Err(e); Ok(_) => () }
   if !fs_exists(world,s0 + "/part_seg.png") { return Ok(()) }
-  match ir_stage0(world,out_root,stem) { Ok(_) => Ok(()); Err(e) => Err(e) }
+  match ir_stage0(world,out_root,stem,provider) { Ok(_) => Ok(()); Err(e) => Err(e) }
 }
 
 struct Nb3OcclusionReport {

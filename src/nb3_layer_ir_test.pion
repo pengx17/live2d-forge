@@ -140,25 +140,55 @@ test "admission consumes only the registered cached finish and binds its paint" 
   let _ = host::remove_tree(world,root)
 }
 
-test "plan binds deterministic priors and rejects a different Stage 0 or advisory image" (world : World) {
+fn ir_hint_fixture(world : World) -> String {
   let root = match host::new_temp_dir(world,"ir_") { Ok(v) => v; Err(e) => panic(e) }
   let dir = root+"/stage0/"
   let _ = fs_mkdir_p(world,dir)
   let im = codec::Image::new(32,32)
   for y in 4..28 { for x in 4..28 { im.set_rgba(x,y,255,34,34,255) } }
   for name in ["orig_2k","part_seg"] { let _ = fs_write_bytes(world,dir+name+".png",retry_png(im)) }
+  root
+}
+
+fn ir_write_advice(world : World, dir : String) -> Unit {
   let advice = json::Json::obj([("orig_sha256",file_digest(world,dir+"orig_2k.png")),
     ("layers",json::Json::arr([json::Json::obj([("id",json::Json::str("accessories")),("material",json::Json::str("wax"))])]))])
-  let _ = ir_save(world,dir+"layer_ir_hints.json",advice)
-  let a = match ir_stage0(world,root,"fixture") { Ok(v) => v; Err(e) => panic(e) }
+  match ir_save(world,dir+"layer_ir_hints.json",advice) { Err(e) => panic(e); Ok(_) => () }
+}
+
+test "Stage 0 skips offline enrichment and binds cached hints to the reference" (world : World) {
+  let root = ir_hint_fixture(world)
+  let dir = root+"/stage0/"
+  let hints = dir+"layer_ir_hints.json"
+  let base = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(!fs_exists(world,hints) && ir_prior(base,"accessories").get_str("domain") == Some("metal"),"offline prior")
+  ir_write_advice(world,dir)
+  let hash = file_digest(world,hints).as_str()
+  let doc = match ir_stage0(world,root,"fixture","auto") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ir_prior(doc,"accessories").get_str("domain") == Some("dielectric"),"cached material")
+  debug_assert(doc.get("receipts").unwrap_or(json::Json::null()).get_str("hints_sha256") == hash,"hint digest")
+  let _ = fs_write(world,dir+"orig_2k.png","changed")
+  match ir_stage0(world,root,"fixture","auto") {
+    Err(e) => debug_assert(e == "stale Stage 0 layer hints","unexpected error")
+    Ok(_) => panic("stale hint")
+  }
+  debug_assert(file_digest(world,hints).as_str() == hash,"rewrote hints")
+  let _ = host::remove_tree(world,root)
+}
+
+test "plan binds deterministic priors and rejects a different Stage 0 or advisory image" (world : World) {
+  let root = ir_hint_fixture(world)
+  let dir = root+"/stage0/"
+  ir_write_advice(world,dir)
+  let a = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(ir_prior(a,"accessories").get_str("domain") == Some("dielectric"),"unapplied advice")
   let plan = json::Json::obj([("stage0_ir_sha256",file_digest(world,dir+"layer_ir.json"))])
-  let _ = ir_stage0(world,root,"fixture")
+  let _ = ir_stage0(world,root,"fixture","off")
   match ir_for_plan(world,root,"fixture",plan) { Err(e) => panic(e); Ok(_) => () }
   let _ = fs_write(world,dir+"layer_ir.json","{}")
   match ir_for_plan(world,root,"fixture",plan) { Err(_) => (); Ok(_) => panic("stale plan") }
   let _ = fs_write(world,dir+"orig_2k.png","changed")
-  match ir_stage0(world,root,"fixture") { Err(_) => (); Ok(_) => panic("stale hint") }
+  match ir_stage0(world,root,"fixture","off") { Err(_) => (); Ok(_) => panic("stale hint") }
   let _ = host::remove_tree(world,root)
 }
 
