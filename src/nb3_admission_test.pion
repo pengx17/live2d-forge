@@ -80,3 +80,34 @@ test "plan coverage rejects a missing required group" {
     match split_plan_coverage(plan) { Ok(_) => panic("missing " + sem); Err(_) => () }
   }
 }
+
+test "exposure drift on a covered arm needs registered interior detail" {
+  let masks : Map[String,cv::Mask] = Map::new()
+  let cloth = cv::Mask::new(120,100)
+  let sleeve = cv::Mask::new(120,100)
+  let hand = cv::Mask::new(120,100)
+  let fore = codec::Image::new(120,100)
+  let orig = fore.clone()
+  let shifted = fore.clone()
+  let flat = fore.clone()
+  let tinted = fore.clone()
+  for y in 8..68 { for x in 42..78 { cloth.set(x,y,true) } }
+  for y in 50..90 { for x in 84..114 {
+    if y < 68 { sleeve.set(x,y,true) } else { hand.set(x,y,true) }
+    let v = if x%6 < 3 { 95 } else { 165 }
+    let d = if y < 75 { 10 } else { 34 }
+    orig.set_rgba(x,y,v,v,v,255)
+    fore.set_rgba(x,y,v+d,v+d,v+d,255)
+    shifted.set_rgba(x,y,260-v+d,260-v+d,260-v+d,255)
+    flat.set_rgba(x,y,165,165,165,255)
+    tinted.set_rgba(x,y,v+d*2,v+d,v,255)
+  } }
+  masks.set("topwear",cloth)
+  masks.set("arms_hands",hand)
+  masks.set("sleeves_outer",sleeve)
+  let accepts = fn(im : codec::Image) -> Bool { hidden_upper("right",masks,orig,Some(im)).is_some() }
+  debug_assert(accepts(fore),"registered shading")
+  debug_assert(!accepts(tinted),"different pigment")
+  debug_assert(!accepts(shifted),"reversed shading")
+  debug_assert(!accepts(flat),"flat impostor")
+}

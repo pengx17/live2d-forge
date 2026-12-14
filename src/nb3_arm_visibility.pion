@@ -26,6 +26,13 @@ fn hidden_upper(
   let mut seen = 0
   let mut registered = 0
   let mut covered = 0
+  let mut tonal = 0
+  let mut edges = 0
+  let mut aligned = 0
+  let light = fn(im : codec::Image, p : Int) -> Int {
+    let k = 4*p
+    (im.data[k].to_int() + im.data[k+1].to_int() + im.data[k+2].to_int())/3
+  }
   for p in 0..ink.data.length() {
     let x = p % orig.width
     let y = p / orig.width
@@ -40,13 +47,38 @@ fn hidden_upper(
     if hand.data[p].to_int() == 0 { continue }
     if !same_side || y < shoulder { return None }
     seen = seen + 1
-    if orig.data[p*4+3].to_int() > 190 && split_rgb_error(orig,fore,p*4) < 80 { registered = registered + 1 }
+    if orig.data[p*4+3].to_int() <= 190 { continue }
+    if split_rgb_error(orig,fore,p*4) < 80 { registered = registered + 1 }
+    let delta = light(fore,p) - light(orig,p)
+    let mut chroma = 0
+    for c in 0..3 {
+      let k = 4*p+c
+      chroma = chroma.max((fore.data[k].to_int()-orig.data[k].to_int()-delta).abs())
+    }
+    if delta.abs() <= 52 && chroma <= 18 { tonal = tonal + 1 }
+    // Compare signed local contrast only inside the visible hand. Neither a
+    // shared silhouette nor a uniform exposure shift establishes registration.
+    for q in [p-3,p-3*orig.width] {
+      if q < 0 || (q == p-3 && x < 3) || hand.data[q].to_int() == 0 ||
+      ink.data[q].to_int() == 0 || orig.data[q*4+3].to_int() <= 190 { continue }
+      let a = light(orig,p) - light(orig,q)
+      let b = light(fore,p) - light(fore,q)
+      if a.abs() > 24 || b.abs() > 24 { edges = edges + 1 }
+      if a.abs() > 24 && b.abs() > 24 && a*b > 0 { aligned = aligned + 1 }
+    }
   }
-  if seen < 64 || registered * 3 < seen || covered * 10 < ink.count() { return None }
+  if seen < 64 || covered * 10 < ink.count() { return None }
+  if edges * 10 >= seen && aligned * 4 < edges { return None }
+  if registered * 2 < seen {
+    if registered * 4 < seen || tonal * 4 < seen * 3 || aligned * 20 < seen || aligned * 2 < edges { return None }
+  }
   Some(json::Json::obj([
     ("instance",json::Json::str("arm_upper_viewer_" + side)),
     ("distal_px",json::Json::int(seen.to_int64())),
     ("registered_px",json::Json::int(registered.to_int64())),
+    ("tonal_px",json::Json::int(tonal.to_int64())),
+    ("aligned_edges",json::Json::int(aligned.to_int64())),
+    ("edges",json::Json::int(edges.to_int64())),
     ("sleeve_overlap_px",json::Json::int(covered.to_int64())),
   ]))
 }
