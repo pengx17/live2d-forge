@@ -39,6 +39,12 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
     json::Json::obj([("id", json::Json::str("head_base")), ("layer_specs", nb3_json_specs([("face_skin_complete", true)]))]),
   ]
   let clean = retry_png(orig)
+  if mode == "covered" {
+    let torso = json::Json::obj([("id",json::Json::str("torso_foundation")),
+      ("layer_specs",nb3_json_specs([("neck_chest_skin",true)]))])
+    let _ = ir_save(world,root+"/plan.json",json::Json::obj([("tasks",json::Json::arr([torso]))]))
+    let _ = fs_write_bytes(world,sp+"/torso_foundation_layer_00.png",clean)
+  }
   let wrong = codec::Image::new(96, 64)
   if limb {
     let seg = codec::Image::new(96, 64)
@@ -150,6 +156,12 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
   let omissions = final_doc.get_array("occluded_upper_arms").unwrap_or([])
   debug_assert(omissions.length() == (if mode == "covered" { 1 } else { 0 }), "missing coverage decision")
   if mode == "covered" {
+    let views = final_doc.get_array("views").unwrap_or([])
+    let shoulder = views[views.length()-1]
+    debug_assert(shoulder.get_str("instance") == Some("neck_chest_skin") &&
+      shoulder.get_bool("context_only") == Some(true) && shoulder.get_str("sha256").is_some() &&
+      shoulder.get_str("sha256") == file_digest(world,root+"/audit/split_wave_1/shoulder.png").as_str(),"missing shoulder evidence")
+    debug_assert(final_doc.get_array("tasks").unwrap_or([]).length() == 2,"context changed retry scope")
     debug_assert(omissions[0].get_str("instance") == Some(target), "wrong shoulder")
     debug_assert(final_doc.get_bool("strict_pass") == Some(false), "offline visual pass")
   }
@@ -266,7 +278,7 @@ test "assembly binds only the active split review route" (world : World) {
     json::Json::obj([("id", json::Json::str("torso_foundation"))]),
   ]))])
   let reports = fn(waves : Bool) -> Array[json::Json] {
-    assembly_receipt(world, root, plan, waves, "image", [], [], "psd".to_bytes(), true).get_array("reports").unwrap_or([])
+    split_snapshot(world, root, plan, waves).get_array("reports").unwrap_or([])
   }
   let full = reports(false)
   let waves = reports(true)

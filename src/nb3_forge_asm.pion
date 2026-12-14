@@ -1321,6 +1321,7 @@ fn nb3_apply_layer_overrides(
   units : Array[Nb3Unit],
   override_dirs : Array[String],
   overrides : Array[json::Json],
+  post : Map[String,String],
 ) -> Int {
   let mut has_ow_back = false
   let mut applied = 0
@@ -1335,7 +1336,7 @@ fn nb3_apply_layer_overrides(
         if fs_exists(world, cand) { picked = cand }
       }
       if picked.length() > 0 {
-        match nb3_load_rgba_2k(world, picked) {
+        match nb3_load_rgba_2k(world, post.get(it.name).unwrap_or(picked)) {
           Ok(im) => {
             u.layers[li] = Nb3LayerItem::{ name: it.name, img: im, visible: it.visible, allow_anchor: it.allow_anchor }
             io_println(world, "  [override] " + it.name + " <- " + picked)
@@ -1413,9 +1414,9 @@ fn nb3_assemble_pipeline(
   orig_path : String,
   out_root : String,
   out_psd_override : String,
-  hair_finish_mode : String,
-  waves : Bool,
+  admitted : AdmittedSplit,
 ) -> Result[Unit, String] {
+  match check_admitted(world,out_root,admitted) { Err(e) => return Err(e); Ok(_) => () }
   let s0 = out_root + "/stage0"
   let sp_dir = out_root + "/split_layers"
   let audit_dir = out_root + "/audit"
@@ -1430,6 +1431,9 @@ fn nb3_assemble_pipeline(
   }
 
   let orig = match nb3_load_rgba_2k(world, orig_path) { Ok(v) => v; Err(e) => return Err(e) }
+  let audit = match ir_read(world,audit_dir+"/admission.json") { Ok(v) => v; Err(e) => return Err(e) }
+  let reference = canvas_digest(orig.to_bytes())
+  if audit.get_str("reference") != Some(reference) { return Err("UNRESOLVED: assembly reference differs from admission") }
   let seg_raw = match codec::read_image(world, s0 + "/part_seg.png") { Ok(v) => v; Err(e) => return Err(e) }
   let dep_raw = match codec::read_image(world, s0 + "/depth.png") { Ok(v) => v; Err(e) => return Err(e) }
   let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
@@ -1476,6 +1480,16 @@ fn nb3_assemble_pipeline(
           continue
         }
         let load_i = fn(idx : Int) -> Option[codec::Image] {
+          let specs = t.get_array("layer_specs").unwrap_or([])
+          if idx < specs.length() {
+            let pair = specs[idx].as_array().unwrap_or([])
+            if pair.length() > 0 {
+              match admitted.post.files.get(pair[0].as_str().unwrap_or("")) {
+                Some(file) => return match nb3_load_rgba_2k(world,file) { Ok(v) => Some(v); Err(_) => None }
+                None => ()
+              }
+            }
+          }
           let path = split_source(out_root,t,idx)
           if !fs_exists(world, path) { return None }
           match bx_opt {
@@ -1734,12 +1748,11 @@ fn nb3_assemble_pipeline(
   }
 
   let overrides : Array[json::Json] = []
-  let finish : Array[json::Json] = []
-  let n_ov = nb3_apply_layer_overrides(world, units, ov_dirs, overrides)
+  let n_ov = nb3_apply_layer_overrides(world, units, ov_dirs, overrides, admitted.post.files)
   if n_ov > 0 {
     io_println(world, "[overrides] Applied " + n_ov.to_string() + " reproducible layer override(s)")
   }
-  let mut nape_support = cv::Mask::new(NB3_W, NB3_H)
+  let nape_support = admitted.post.support
   let layer_image = fn(name : String) -> Option[codec::Image] {
     for u in units {
       for l in u.layers {
@@ -1748,41 +1761,17 @@ fn nb3_assemble_pipeline(
     }
     None
   }
-  let arm_tags : Map[String,String] = Map::new()
+  let arm_states : Map[String,String] = Map::new()
   for side in ["left","right"] {
     let distal = "forearm_hand_viewer_" + side
     let fore = layer_image(distal)
     if fore.is_none() { continue }
     if layer_image("arm_upper_viewer_" + side).is_some() {
-      arm_tags.set(distal, " [upper-present]")
+      arm_states.set(distal, "present")
     } else if hidden_upper(side,seg_masks,orig,fore).is_some() {
-      arm_tags.set(distal, " [upper-occluded]")
+      arm_states.set(distal, "occluded")
     } else {
       return Err("UNRESOLVED: missing upper arm for " + distal)
-    }
-  }
-  for i in 0..units.length() {
-    if units[i].sem != "back_hair" { continue }
-    let layers = units[i].layers
-    for j in 0..layers.length() {
-      if layers[j].name == "back_hair_core" {
-        let empty = cv::Mask::new(NB3_W, NB3_H)
-        match nb3_hair_check(seg_masks.get("face").unwrap_or(empty), seg_masks.get("back_hair").unwrap_or(empty), cv::Mask::from_alpha_gt(layers[j].img, 128)) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        let original = cv::Mask::from_alpha_gt(layers[j].img, 128)
-        match hair_finish(world, out_root, layers[j].img, orig, seg_masks, hair_finish_mode, layer_image("neck_chest_skin"), layer_image("face_complete"), finish) {
-          Ok(_) => {
-            // Preserve only newly completed coverage through the semantic gate.
-            let extra = cv::Mask::from_alpha_gt(layers[j].img,128).sub_mask(original)
-            if extra.count() > 0 {
-              nape_support = cv::dilate_ellipse(extra,11,11)
-            }
-          }
-          Err(e) => return Err(e)
-        }
-      }
     }
   }
   let amodal_masks = nb3_load_or_compute_amodal_masks(world, out_root, seg_masks, depth_u8, orig)
@@ -2061,25 +2050,32 @@ fn nb3_assemble_pipeline(
   let lmap : Map[String, Nb3LayerItem] = Map::new()
   let mut ai = 0
   while ai < anchored.length() { lmap.set(anchored[ai].name, anchored[ai]); ai = ai + 1 }
+  let nape_resolved = nape_support.count() > 0 || admitted.post.finish.length() > 0
+  let ir_layers : Array[json::Json] = []
+  let ids = lmap.keys()
   let psd_items : Array[codec::PsdWriteItem] = []
   ui = 0
   while ui < sorted_units.length() {
     let u = sorted_units[ui]
+    let title = if resolved && u.sem == "neck_chest" { u.title + " [jaw-resolved]" }
+    else if u.sem == "back_hair" && nape_resolved { u.title + " [nape-resolved]" }
+    else { match arm_states.get(u.id) { Some(state) => u.title + " [upper-" + state + "]"; None => u.title } }
     psd_items.push(codec::PsdWriteItem::{ name: "</Layer group>", kind: 3, visible: true, opacity: 255, clipping: false, image: None })
     let mut li = 0
     while li < u.layers.length() {
       let lnm = u.layers[li].name
       match lmap.get(lnm) {
-        Some(it) => psd_items.push(codec::PsdWriteItem::{
-          name: lnm, kind: 0, visible: it.visible, opacity: 255, clipping: false, image: Some(nb3_clean_layer(it.img, 8)),
-        })
+        Some(it) => {
+          let owner = if it.name == "source_underlay" { ir_support_owner(it.img,seg_masks) } else { u.sem }
+          ir_layers.push(ir_final_layer(admitted.seed,it,title,owner,ids,arm_states))
+          psd_items.push(codec::PsdWriteItem::{
+            name: lnm, kind: 0, visible: it.visible, opacity: 255, clipping: false, image: Some(nb3_clean_layer(it.img, 8)),
+          })
+        }
         None => ()
       }
       li = li + 1
     }
-    let title = if resolved && u.sem == "neck_chest" { u.title + " [jaw-resolved]" }
-    else if u.sem == "back_hair" && nape_support.count() > 0 { u.title + " [nape-resolved]" }
-    else { u.title + arm_tags.get(u.id).unwrap_or("") }
     psd_items.push(codec::PsdWriteItem::{ name: title, kind: 1, visible: true, opacity: 255, clipping: false, image: None })
     ui = ui + 1
   }
@@ -2119,6 +2115,7 @@ fn nb3_assemble_pipeline(
   let ce_ovr_path = host::parent(out_root) + "/overrides/closed_eyes.png"
   let ce_sp_path = sp_dir + "/closed_eyes.png"
   let ce_src_path = if fs_exists(world, ce_ovr_path) {
+    overrides.push(json::Json::obj([("instance",json::Json::str("closed_eyes_guide")),("sha256",file_digest(world,ce_ovr_path))]))
     ce_ovr_path
   } else if fs_exists(world, ce_sp_path) {
     ce_sp_path
@@ -2250,8 +2247,8 @@ fn nb3_assemble_pipeline(
   ov.blit_at(cv::resize_lanczos(hm, 680, 680), 1360, 0)
   let _ = codec::write_png_fast(world, audit_dir + "/audit_overview_heatmap.png", ov)
 
-  let receipt = assembly_receipt(world,out_root,plan,waves,canvas_digest(orig.to_bytes()),finish,overrides,psd_bytes,pass_qa)
-  match fs_write(world,psd_path + ".admission.json",json::stringify_pretty(receipt,2).unwrap_or("{}")) {
+  let resolution = ir_resolved(resolved,nape_resolved,arm_states)
+  match publish_ir(world,out_root,psd_path,admitted,ir_layers,resolution,reference,overrides,psd_bytes,pass_qa) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }
@@ -2330,8 +2327,30 @@ pub fn run_nb3_decompose(
   }
   let only = nb3_split_csv(tasks_csv)
   let stem = nb3_stem(if out_psd != "" { out_psd } else { input_p })
+  let audit = out_dir + "/audit/admission.json"
+  if stage != "prep-waves" {
+    let _ = fs_mkdir_p(world,out_dir+"/audit")
+    match fs_write(world,audit,"{\"status\":\"UNRESOLVED\",\"strict_pass\":false}") {
+      Err(e) => { io_eprintln(world,e); return 1 }
+      Ok(_) => ()
+    }
+  }
+  let assemble = fn(waves : Bool) -> Result[Unit,String] {
+    match post_admission(world,out_dir,stem,provider,hair_finish_mode,waves) {
+      Err(e) => {
+        let current = ir_read(world,audit).unwrap_or(json::Json::null())
+        if current.get("defects").is_none() {
+          let _ = ir_save(world,audit,json::Json::obj([
+            ("status",json::Json::str("UNRESOLVED")), ("strict_pass",json::Json::bool(false)), ("error",json::Json::str(e)),
+          ]))
+        }
+        Err(e)
+      }
+      Ok(admitted) => nb3_assemble_pipeline(world,input_p,out_dir,out_psd,admitted)
+    }
+  }
   let res : Result[Unit, String] = if stage == "stage0" {
-    nb3_run_stage0(world, input_p, out_dir, only)
+    nb3_run_stage0(world, input_p, out_dir, only, stem)
   } else if stage == "plan" {
     match nb3_build_auto_plan(world, input_p, out_dir) { Ok(_) => Ok(()); Err(e) => Err(e) }
   } else if stage == "prep-waves" {
@@ -2375,18 +2394,18 @@ pub fn run_nb3_decompose(
   } else if stage == "split" {
     nb3_run_split_tasks(world, input_p, out_dir, only, stem, provider)
   } else if stage == "assemble" {
-    match audit_cache(world, out_dir, stem, [], out_dir + "/audit/split", provider, "medium", "") {
+    match audit_cache(world, out_dir, stem, [], out_dir + "/audit/split", "off", "medium", "") {
       Err(e) => Err(e)
-      Ok(_) => nb3_assemble_pipeline(world, input_p, out_dir, out_psd, hair_finish_mode, false)
+      Ok(_) => assemble(false)
     }
   } else if stage == "all" || stage == "run" || stage.length() == 0 {
-    match nb3_run_stage0(world, input_p, out_dir, []) {
+    match nb3_run_stage0(world, input_p, out_dir, [], stem) {
       Err(e) => Err(e)
       Ok(_) => match nb3_build_auto_plan(world, input_p, out_dir) {
         Err(e) => Err(e)
         Ok(_) => match nb3_run_split_tasks(world, input_p, out_dir, [], stem, provider) {
           Err(e) => Err(e)
-          Ok(_) => nb3_assemble_pipeline(world, input_p, out_dir, out_psd, hair_finish_mode, true)
+          Ok(_) => assemble(true)
         }
       }
     }

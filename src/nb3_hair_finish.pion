@@ -383,3 +383,65 @@ fn blend_hair_finish(
   }
   Ok(())
 }
+
+// Read the same registered backing plates that will reach assembly, including
+// full-canvas overrides. A split crop is projected exactly once.
+fn registered_input(
+  world : World, root : String, dirs : Array[String], tasks : Array[json::Json], part : String,
+) -> Result[Option[codec::Image],String] {
+  for task in tasks {
+    let specs = task.get_array("layer_specs").unwrap_or([])
+    for i in 0..specs.length() {
+      let pair = specs[i].as_array().unwrap_or([])
+      if pair.length() == 0 { continue }
+      let name = pair[0].as_str().unwrap_or("")
+      if name != part && !(part == "face_complete" && name == "face_skin_complete") { continue }
+      let raw = split_source(root,task,i)
+      let file = split_effective(world,dirs,part,raw)
+      let crop = nb3_parse_crop_box(task.get("crop"))
+      let img = if raw == file && crop.is_some() {
+        nb3_paste_crop_to_2k(world,file,crop.unwrap_or([]))
+      } else { codec::read_image(world,file) }
+      match img {
+        Err(e) => return Err(e)
+        Ok(v) => return Ok(Some(v))
+      }
+    }
+  }
+  Ok(None)
+}
+
+fn post_hair(
+  world : World, root : String, dirs : Array[String], tasks : Array[json::Json],
+  orig : codec::Image, mode : String, post : PostSplit,
+) -> Result[Unit,String] {
+  let rear = match registered_input(world,root,dirs,tasks,"back_hair_core") {
+    Ok(Some(v)) => v
+    Ok(None) => return Ok(())
+    Err(e) => return Err(e)
+  }
+  let face = match registered_input(world,root,dirs,tasks,"face_complete") { Ok(v) => v; Err(e) => return Err(e) }
+  let neck = match registered_input(world,root,dirs,tasks,"neck_chest_skin") { Ok(v) => v; Err(e) => return Err(e) }
+  let seg = match codec::read_image(world,root+"/stage0/part_seg.png") { Ok(v) => v; Err(e) => return Err(e) }
+  if rear.width != orig.width || rear.height != orig.height { return Err("unregistered rear hair") }
+  let masks = nb3_parse_semantic_masks(nb3_resize_nearest_rgba(seg,orig.width,orig.height))
+  let empty = cv::Mask::new(orig.width,orig.height)
+  let before = cv::Mask::from_alpha_gt(rear,128)
+  match nb3_hair_check(masks.get("face").unwrap_or(empty),masks.get("back_hair").unwrap_or(empty),before) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  match hair_finish(world,root,rear,orig,masks,mode,neck,face,post.finish) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  let extra = cv::Mask::from_alpha_gt(rear,128).sub_mask(before)
+  if extra.count() > 0 {
+    let expanded = cv::dilate_ellipse(extra,11,11)
+    for i in 0..expanded.data.length() { post.support.data[i] = expanded.data[i] }
+  }
+  let file = root + "/post_split/back_hair_core.png"
+  match codec::write_png_fast(world,file,rear) { Err(e) => return Err(e); Ok(_) => () }
+  post.files.set("back_hair_core",file)
+  Ok(())
+}

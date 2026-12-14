@@ -1,0 +1,272 @@
+import "codec"
+import "cv"
+import "host"
+import "json"
+
+fn ir_save(world : World, path : String, value : json::Json) -> Result[Unit,String] {
+  match json::stringify_pretty(value,2) {
+    Ok(s) => fs_write(world,path,s + "\n")
+    Err(e) => Err(e.message)
+  }
+}
+
+fn ir_read(world : World, path : String) -> Result[json::Json,String] {
+  match fs_read(world,path) {
+    Ok(raw) => match json::parse(raw) { Ok(v) => Ok(v); Err(_) => Err("invalid JSON: " + path) }
+    Err(e) => Err(e)
+  }
+}
+
+fn ir_numbers(values : Array[Double]) -> json::Json {
+  let out : Array[json::Json] = []
+  for v in values { out.push(json::Json::float(nb3_round4(v))) }
+  json::Json::arr(out)
+}
+
+fn ir_material(domain : String, kind : String) -> json::Json {
+  let values = if domain == "skin" { [0.55,0.0,0.0,0.45] }
+  else if domain == "hair" { [0.38,0.0,0.70,0.0] }
+  else if domain == "eye" { [0.10,0.0,0.0,0.20] }
+  else if domain == "metal" { [0.20,0.92,0.0,0.0] }
+  else if domain == "dielectric" {
+    if kind == "wax" { [0.76,0.0,0.05,0.25] } else { [0.12,0.0,0.15,0.65] }
+  } else if kind == "satin" || kind == "silk" { [0.30,0.0,0.85,0.0] }
+  else if kind == "pleated" || kind == "twill" { [0.64,0.0,0.48,0.0] }
+  else if kind == "velvet" { [0.78,0.0,0.82,0.0] }
+  else { [0.88,0.0,0.65,0.0] }
+  ir_numbers(values)
+}
+
+fn ir_role(id : String, sem : String) -> String {
+  if id.starts_with("contact_forearm_hand_") { "arms_hands" }
+  else if id.starts_with("leg_") { "legs" }
+  else if id.starts_with("held_") { "accessories" }
+  else if id.starts_with("side_hair_") { "side_hair" }
+  else if id.starts_with("ear") { "ears" }
+  else if sem == "leg_pair" { "legs" }
+  else if sem == "face" {
+    if id.starts_with("brow") || id.starts_with("mouth") ||
+    split_has(["head_nape","face_complete","face","nose"],id) { "face" } else { "eyes" }
+  } else { sem }
+}
+
+fn ir_domain(role : String) -> String {
+  if role == "eyes" { "eye" }
+  else if role == "back_hair" || role == "front_hair" || role == "side_hair" { "hair" }
+  else if split_has(["face","ears","arms_hands","neck_chest","legs"], role) { "skin" }
+  else if role == "accessories" { "metal" }
+  else { "fabric" }
+}
+
+fn ir_find(doc : json::Json, id : String) -> json::Json {
+  for layer in doc.get_array("layers").unwrap_or([]) {
+    if layer.get_str("id") == Some(id) { return layer }
+  }
+  json::Json::null()
+}
+
+fn ir_unit(hint : json::Json, key : String, prior : Double) -> Double {
+  let n = hint.get_f64(key).unwrap_or(prior)
+  if n >= 0.0 && n <= 1.0 { n } else { prior }
+}
+
+// Frames use viewer sides. Anchors are normalized canvas positions, not crop UVs.
+fn ir_layer(
+  id : String, path : String, role : String, bounds : (Int,Int,Int,Int),
+  hint : json::Json, available : Array[String], hidden : Bool,
+) -> json::Json {
+  let (l,t,r,b) = bounds
+  let x = (l+r).to_double() / (2.0*NB3_W.to_double())
+  let y = t.to_double() / NB3_H.to_double()
+  let kind = hint.get_str("material").unwrap_or("")
+  let suggested = hint.get_str("domain").unwrap_or("")
+  let domain = if split_has(["wax","glass","gem","pearl"],kind) { "dielectric" }
+  else if split_has(["gold","brass","silver"],kind) { "metal" }
+  else if split_has(["skin","hair","eye","fabric","metal","dielectric"],suggested) { suggested }
+  else { ir_domain(role) }
+  let mat = hint.get_array("mat").unwrap_or([])
+  let mut valid = mat.length() == 4 && suggested == domain
+  for n in mat {
+    let v = n.as_f64().unwrap_or(-1.0)
+    if v < 0.0 || v > 1.0 { valid = false }
+  }
+  let rigid = domain == "eye" || domain == "metal" || domain == "dielectric"
+  let left = id.ends_with("_left") || (!id.ends_with("_right") && x < 0.5)
+  let frame = if id.starts_with("held_") { "prop" }
+  else if role == "arms_hands" || role == "sleeves_outer" { if left { "arm_l" } else { "arm_r" } }
+  else if role == "legs" { if left { "leg_l" } else { "leg_r" } }
+  else if role == "neck_chest" { "neck" }
+  else if role == "accessories" { if y < 0.24 { "head" } else if y < 0.4 { "neck" } else { "body" } }
+  else if split_has(["face","ears","front_hair","side_hair","back_hair","eyes","headwear"],role) { "head" }
+  else { "body" }
+  let parent = if id.starts_with("contact_forearm_hand_") { id.slice(8,id.length()) }
+  else if frame == "prop" { "held_grip" }
+  else if frame == "head" { "face_complete" }
+  else if frame == "neck" { "neck_chest_skin" }
+  else if id.starts_with("forearm_hand") || role == "sleeves_outer" {
+    "arm_upper_viewer_" + if left { "left" } else { "right" }
+  } else { "topwear_base" }
+  let linked = parent != id && split_has(available,parent)
+  let group = if role == "back_hair" { 2 } else if role == "front_hair" || role == "side_hair" { 3 }
+  else if frame == "head" { 4 } else if frame == "arm_l" { 5 } else if frame == "arm_r" { 6 }
+  else if role == "lower_garment" { 7 } else if role == "neck_chest" { 8 } else { 1 }
+  let cover = split_has(["front_hair","side_hair","headwear","accessories","outerwear_front","sleeves_outer","arms_hands"],role) || id == "topwear_front_detail"
+  let edges : Array[json::Json] = []
+  let neighbor = if role == "back_hair" || role == "outerwear_front" { "neck_chest_skin" } else { parent }
+  if neighbor != id && split_has(available,neighbor) {
+    let slide = cover || role == "back_hair"
+    edges.push(json::Json::obj([
+      ("neighbor",json::Json::str(neighbor)), ("kind",json::Json::str(if slide { "sliding" } else { "fixed" })),
+      ("underlap_px",json::Json::int(if slide { ((b-t)/32).max(2).min(32).to_int64() } else { 0L })),
+    ]))
+  }
+  let rigidity = if rigid { 0.92 } else if domain == "skin" { 0.72 } else if domain == "hair" { 0.18 } else { 0.25 }
+  let weight = if domain == "hair" { 0.35 } else if domain == "fabric" { 0.65 } else if rigid { 0.8 } else { 0.55 }
+  json::Json::obj([
+    ("id",json::Json::str(id)), ("psd_path",json::Json::str(path)), ("role",json::Json::str(if role == "eyes" { "face" } else { role })),
+    ("domain",json::Json::str(domain)), ("mat",if valid { json::Json::arr(mat) } else { ir_material(domain,kind) }),
+    ("rigidity",json::Json::float(ir_unit(hint,"rigidity",rigidity))),
+    ("weight",json::Json::float(ir_unit(hint,"weight",weight))),
+    ("attach",json::Json::obj([
+      ("frame",json::Json::str(frame)), ("parent",if linked { json::Json::str(parent) } else { json::Json::null() }),
+      ("anchor",ir_numbers([x,y])), ("occluded",json::Json::bool(hidden)), ("edges",json::Json::arr(edges)),
+    ])),
+    ("seam_group",json::Json::int(group.to_int64())), ("occluder",json::Json::bool(cover)),
+  ])
+}
+
+fn ir_doc(stem : String, layers : Array[json::Json], resolved : json::Json, receipts : json::Json) -> json::Json {
+  json::Json::obj([
+    ("schema_version",json::Json::int(1L)), ("character_id",json::Json::str(stem)),
+    ("canvas",json::Json::obj([("width",json::Json::int(NB3_W.to_int64())), ("height",json::Json::int(NB3_H.to_int64()))])),
+    ("resolved",resolved), ("receipts",receipts), ("layers",json::Json::arr(layers)),
+  ])
+}
+
+fn ir_resolved(jaw : Bool, nape : Bool, arms : Map[String,String]) -> json::Json {
+  let state = fn(side : String) -> json::Json {
+    match arms.get("forearm_hand_viewer_" + side) {
+      Some(state) => json::Json::str(state)
+      None => json::Json::null()
+    }
+  }
+  json::Json::obj([
+    ("jaw",json::Json::bool(jaw)), ("nape",json::Json::bool(nape)),
+    ("upper_arm_left",state("left")), ("upper_arm_right",state("right")),
+  ])
+}
+
+// One optional, image-bound advisory response. No model call is needed to replay it.
+fn ir_stage0(world : World, root : String, stem : String) -> Result[json::Json,String] {
+  let dir = root + "/stage0/"
+  let orig = file_digest(world,dir+"orig_2k.png")
+  if orig.as_str().is_none() { return Err("missing Stage 0 reference") }
+  let seg = match codec::read_image(world,dir+"part_seg.png") { Ok(v) => v; Err(e) => return Err(e) }
+  let masks = nb3_parse_semantic_masks(nb3_resize_nearest_rgba(seg,NB3_W,NB3_H))
+  let hints = dir + "layer_ir_hints.json"
+  let advice = if fs_exists(world,hints) {
+    let h = match ir_read(world,hints) { Ok(v) => v; Err(e) => return Err(e) }
+    if h.get_str("orig_sha256") != orig.as_str() { return Err("stale Stage 0 layer hints") }
+    h
+  } else { json::Json::null() }
+  let layers : Array[json::Json] = []
+  for color in nb3_palette() {
+    let role = color.name
+    if role == "bg" { continue }
+    let mask = match masks.get(role) { Some(m) => m; None => continue }
+    let box = match nb3_clean_semantic_mask(mask,64).bbox() { Some(v) => v; None => continue }
+    layers.push(ir_layer(role,"",role,box,ir_find(advice,role),[],false))
+    if role == "face" { layers.push(ir_layer("eyes","","eyes",box,ir_find(advice,"eyes"),[],false)) }
+  }
+  if layers.length() == 0 { return Err("empty Stage 0 semantic mask") }
+  let receipts = json::Json::obj([
+    ("orig_sha256",orig), ("seg_sha256",file_digest(world,dir+"part_seg.png")),
+    ("hints_sha256",file_digest(world,hints)), ("admission_status",json::Json::str("UNRESOLVED")),
+  ])
+  let doc = ir_doc(stem,layers,ir_resolved(false,false,Map::new()),receipts)
+  match ir_save(world,dir+"layer_ir.json",doc) { Err(e) => Err(e); Ok(_) => Ok(doc) }
+}
+
+fn ir_seed(world : World, root : String, stem : String) -> Result[json::Json,String] {
+  let dir = root + "/stage0/"
+  let path = dir+"layer_ir.json"
+  if !fs_exists(world,path) { return ir_stage0(world,root,stem) }
+  let doc = match ir_read(world,path) { Ok(v) => v; Err(e) => return Err(e) }
+  let source = doc.get("receipts").unwrap_or(json::Json::null())
+  if doc.get_i64("schema_version") != Some(1L) || doc.get_array("layers").unwrap_or([]).length() == 0 ||
+  source.get_str("orig_sha256").is_none() || source.get_str("seg_sha256").is_none() ||
+  source.get_str("orig_sha256") != file_digest(world,dir+"orig_2k.png").as_str() ||
+  source.get_str("seg_sha256") != file_digest(world,dir+"part_seg.png").as_str() ||
+  source.get_str("hints_sha256") != file_digest(world,dir+"layer_ir_hints.json").as_str() {
+    return Err("stale Stage 0 layer IR; regenerate Stage 0 and plan")
+  }
+  Ok(doc)
+}
+
+fn ir_for_plan(world : World, root : String, stem : String, plan : json::Json) -> Result[json::Json,String] {
+  if plan.get("stage0_ir_sha256").is_some() &&
+  (plan.get_str("stage0_ir_sha256").is_none() || plan.get_str("stage0_ir_sha256") != file_digest(world,root+"/stage0/layer_ir.json").as_str()) {
+    return Err("Stage 0 IR changed after planning")
+  }
+  ir_seed(world,root,stem)
+}
+
+fn ir_prior(seed : json::Json, role : String) -> json::Json {
+  let layer = ir_find(seed,role)
+  if layer.get_str("domain").is_some() { return layer }
+  if role == "side_hair" { ir_find(seed,"front_hair") }
+  else if role == "ears" { ir_find(seed,"face") }
+  else if role == "outerwear_front" || role == "outerwear_back" { ir_find(seed,"sleeves_outer") }
+  else { layer }
+}
+
+fn ir_prompt(task : json::Json, seed : json::Json) -> json::Json {
+  let task_id = task.get_str("id").unwrap_or("")
+  if task.get_bool("guide_only").unwrap_or(false) { return task }
+  let specs = task.get_array("layer_specs").unwrap_or([])
+  let sems = task.get_array("layer_sems").unwrap_or([])
+  let notes : Array[String] = []
+  for i in 0..specs.length() {
+    let pair = specs[i].as_array().unwrap_or([])
+    if pair.length() == 0 { continue }
+    let id = pair[0].as_str().unwrap_or("")
+    let sem = if i < sems.length() { sems[i].as_str().unwrap_or("") } else { task.get_str("sem").unwrap_or("") }
+    let role = if task_id == "head_base" { if id == "ears" { "ears" } else { "face" } } else { ir_role(id,sem) }
+    let prior = ir_prior(seed,role)
+    let domain = prior.get_str("domain").unwrap_or(ir_domain(role))
+    let frame = prior.get("attach").unwrap_or(json::Json::null()).get_str("frame").unwrap_or("")
+    let mount = if sem == "arms_hands" || sem == "sleeves_outer" { "same-side arm" } else if role == "outerwear_front" || role == "outerwear_back" { "body" } else { frame }
+    if role == "accessories" {
+      notes.push(id + " (keep each item's own material and attachment)")
+    } else {
+      notes.push(id + " (" + domain + if mount == "" { ")" } else { ", " + mount + ")" })
+    }
+  }
+  if notes.length() == 0 { return task }
+  let prompt = task.get_str("prompt").unwrap_or("") + "\nIndependent moving surfaces, in the same output order: " +
+  notes.join(", ") + ". Complete hidden edges under neighboring parts. Keep their colors and shadows separate. Preserve the reference material."
+  task.set_field("prompt",json::Json::str(prompt)).unwrap_or(task)
+}
+
+fn ir_final_layer(seed : json::Json, item : Nb3LayerItem, title : String, sem : String, ids : Array[String], arms : Map[String,String]) -> json::Json {
+  let name = item.name
+  let role = ir_role(name,sem)
+  let box = item.img.bbox_alpha(8).unwrap_or((0,0,0,0))
+  let hidden = arms.get(name).unwrap_or("") == "occluded"
+  ir_layer(name,title+"/"+name,role,box,ir_prior(seed,role),ids,hidden)
+}
+
+// Residual support can belong to any surface. Use the registered semantic
+// evidence rather than assigning fabric to every recovered patch.
+fn ir_support_owner(img : codec::Image, masks : Map[String,cv::Mask]) -> String {
+  let support = cv::Mask::from_alpha_gt(img,8)
+  let mut owner = "topwear"
+  let mut best = 0
+  for entry in nb3_palette() {
+    if entry.name == "bg" { continue }
+    let mask = match masks.get(entry.name) { Some(v) => v; None => continue }
+    let n = support.and_mask(mask).count()
+    if n > best { owner = entry.name; best = n }
+  }
+  owner
+}
