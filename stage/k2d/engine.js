@@ -206,6 +206,36 @@ export function paintedScleraY(y, lid, close, u, height) {
   return lerp(y, Math.max(y, lid + inset), sstep(0, 0.20, close));
 }
 
+export function lashHalfWidth(e, layer, pixels = garmentAlpha) {
+  if (e.paintedLid || e.ke || e.hasClosed || e.hasFrames || !(e.H > 0)) return 0;
+  const rgba = pixels(layer), widths = [];
+  const margin = Math.floor(e.U.length / 4), end = e.U.length - margin;
+  for (let j = margin; j < end; j++) {
+    const x = Math.round(e.xa + j - layer.x);
+    if (x < 0 || x >= layer.w) continue;
+    const opaque = y => y >= 0 && y < layer.h && rgba[4 * (y * layer.w + x) + 3] >= 128;
+    const ref = e.U[j] - layer.y;
+    let y = Math.floor(ref);
+    if (!opaque(y)) y = opaque(y - 1) ? y - 1 : y + 1;
+    if (!opaque(y)) continue;
+    let top = y, bottom = y;
+    while (opaque(top - 1)) top--;
+    while (opaque(bottom + 1)) bottom++;
+    widths.push(bottom - top + 1);
+  }
+  if (widths.length < Math.max(3, (end - margin) / 2)) return 0;
+  widths.sort((a, b) => a - b);
+  const mid = widths.length >> 1;
+  return Math.min(e.H / 6, (widths[mid] + widths[(widths.length - 1) >> 1]) / 4);
+}
+
+export function lashOffset(d, close, width) {
+  const comp = 1 - (d > 0 ? 0.84 : 0.62) * close;
+  if (!width || close <= 0.5) return d * comp;
+  // Preserve the slope at the lid without unfolding the distant tips.
+  return d * comp + (1 - comp) * sstep(0.5, 1, close) * d / (1 + Math.abs(d) / width);
+}
+
 export function resolveMotionPath(layer, grip) {
   return grip && (layer.runtime?.attach?.frame === 'prop' || layer.name === 'held_object') ? 'held' : layer.path;
 }
@@ -1255,14 +1285,14 @@ export async function createK2DEngine(canvas, opts = {}) {
         p.alpha = () => 1 - sstep(0.06, 0.24, e.close);
       } else {
         const sideSgn = key === 'R' ? -1 : 1;
+        const width = lashHalfWidth(e, L);
         const eyeMidX = 0.5 * (e.xa + e.xb);
         const eyeHalfW = Math.max(8 * S, 0.5 * (e.xb - e.xa));
         p.deform = (x, y, out) => {
           const xf = clamp(x - e.xa, 0, e.n - 1);
           const j0 = Math.floor(xf), j1 = Math.min(e.n - 1, j0 + 1), jf = xf - j0;
           const yRef = lerp(e.U[j0], e.U[j1], jf);
-          const comp = y > yRef ? (1 - 0.84 * e.close) : (1 - 0.62 * e.close);
-          const yFlat = yRef + (y - yRef) * comp;
+          const yFlat = yRef + lashOffset(y - yRef, e.close, width);
           const gatherX = eyeMidX + (x - eyeMidX) * (1 - 0.07 * e.close);
           const outerT = sstep(0.55, 1.05, ((x - eyeMidX) * sideSgn) / eyeHalfW);
           const cornerLift = -2.2 * S * outerT * e.close - 1.8 * S * outerT * e.smile;

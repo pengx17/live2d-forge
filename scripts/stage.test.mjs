@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
-import { parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, paintedScleraY, heldTransform } from '../stage/k2d/engine.js';
+import { parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -345,6 +345,65 @@ function bundle(off, len) {
   buf.writeUInt32LE(meta.length, 4);
   return buf;
 }
+
+test('lash width follows only the opaque run at the lid, independent of folds, tips and scale', () => {
+  for (const scale of [1, 2, 4]) for (const mirror of [false, true]) {
+    const layer = { x: 10, y: 20, w: 24 * scale, h: 32 * scale };
+    const eye = { H: 18 * scale, xa: layer.x + 2 * scale, U: [] };
+    const data = new Uint8Array(4 * layer.w * layer.h);
+    for (let i = 0; i < 20 * scale; i++) {
+      const x = eye.xa - layer.x + i, j = mirror ? 20 * scale - 1 - i : i;
+      const y = 16 * scale + Math.floor(j / 6);
+      eye.U.push(layer.y + y + 0.25);
+      for (let dy = -10 * scale; dy < 2 * scale; dy++) {
+        const fold = dy < -7 * scale, tip = j < 6 * scale;
+        data[4 * ((y + dy) * layer.w + x) + 3] = fold || tip || dy >= -2 * scale ? 255 : 24;
+      }
+    }
+    assert.equal(lashHalfWidth(eye, layer, () => data), 2 * scale);
+    assert.equal(lashHalfWidth({ ...eye, H: 6 * scale }, layer, () => data), scale);
+    const adjacent = eye.U.map(y => y + 2 * scale);
+    assert.equal(lashHalfWidth({ ...eye, U: adjacent }, layer, () => data), 2 * scale);
+  }
+});
+
+test('alternate eye paths skip sampling and unreliable lash coverage keeps the original mapping', () => {
+  const eye = { H: 12, xa: 0, U: Array(16).fill(6) };
+  const layer = { x: 0, y: 0, w: 16, h: 12 };
+  for (const flag of ['paintedLid', 'ke', 'hasClosed', 'hasFrames']) {
+    assert.equal(lashHalfWidth({ ...eye, [flag]: true }, layer, assert.fail), 0);
+  }
+  const data = new Uint8Array(4 * layer.w * layer.h);
+  data.fill(255, 0, 4 * layer.w * 3);
+  data.fill(255, 4 * (6 * layer.w + 6), 4 * (6 * layer.w + 8));
+  assert.equal(lashHalfWidth(eye, layer, () => data), 0);
+  for (const d of [-12, -1, 0, 2, 14]) for (const close of [0, 0.4, 0.5, 0.8, 1]) {
+    const original = d * (1 - (d > 0 ? 0.84 : 0.62) * close);
+    assert.equal(lashOffset(d, close, 0), original);
+    if (close <= 0.5) assert.equal(lashOffset(d, close, 2), original);
+  }
+});
+
+test('lash core retains its slope while distant tips gather monotonically through closure', () => {
+  for (const sign of [-1, 1]) {
+    const offset = (r, close) => sign * lashOffset(sign * r, close, 2);
+    for (let i = 0; i <= 100; i++) {
+      const close = i / 100, floor = 1 - (sign > 0 ? 0.84 : 0.62) * close;
+      for (let r = 0; r < 30; r += 0.125) {
+        const y = offset(r, close);
+        assert.ok(offset(r + 0.125, close) - y >= 0.125 * floor - 1e-12);
+        assert.ok(y >= r * floor && y <= r && y - r * floor < 2);
+        assert.equal(lashOffset(sign * r * 2, close, 4), sign * y * 2);
+      }
+    }
+    const h = 1e-6;
+    assert.ok(offset(h, 1) / h > 0.99999);
+    for (const t of [0.5, 1]) {
+      const slope = u => (offset(1, u + h) - offset(1, u)) / h;
+      assert.ok(Math.abs(slope(t) - slope(t - h)) < 1e-4);
+    }
+  }
+});
 
 test('painted lids contain the sclera at both corners during a partial blink', () => {
   for (const side of [-1, 1]) {
