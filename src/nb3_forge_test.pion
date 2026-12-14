@@ -657,47 +657,6 @@ test "a painted blink uses the eye crop and never enters the PSD stack" {
   }
 }
 
-test "a copied opening gets clean fabric beneath it without alpha cuts" {
-  let cloth = codec::Image::new(128, 80)
-  let panel = codec::Image::new(128, 80)
-  for y in 0..80 {
-    for x in 0..108 {
-      let v = if y % 4 == 0 { 215 } else { 32 }
-      if x >= 80 {
-        panel.set_rgba(x, y, v, v, v, 255)
-        cloth.set_rgba(x, y, v, v, v, 255)
-      } else {
-        cloth.set_rgba(x, y, 117, 105, 87, 255)
-      }
-    }
-  }
-  debug_assert(nb3_panel_underlap(cloth, panel, []) > 0, "missed duplicate opening")
-  debug_assert(cloth.get_r(92, 40) >= 70 && cloth.get_r(92, 40) <= 117 && panel.get_r(92, 40) == 215, "paint ownership")
-  debug_assert(cloth.get_a(107, 40) == 255 && cloth.get_a(108, 40) == 0, "changed silhouette")
-  debug_assert(nb3_panel_underlap(cloth, panel, []) == 0, "altered clean overlapping cloth")
-}
-
-test "shoulder fill requires a hidden interior span and excludes the back lining" {
-  let face = codec::Image::new(80, 64)
-  let skin = codec::Image::new(80, 64)
-  let sleeve = codec::Image::new(80, 64)
-  let hair = codec::Image::new(80, 64)
-  for x in 10..70 { face.set_rgba(x, 15, 110, 90, 80, 255) }
-  for y in 10..60 {
-    for x in 28..48 { skin.set_rgba(x, y, 234, 203, 170, 255) }
-    for x in 1..12 { sleeve.set_rgba(x, y, 10, 60, 90, 255) }
-    for x in 10..72 { hair.set_rgba(x, y, 60, 40, 20, if y == 32 { 180 } else { 255 }) }
-  }
-  let item = fn(n : String, im : codec::Image) -> Nb3LayerItem {
-    Nb3LayerItem::{ name: n, img: im, visible: true, allow_anchor: true }
-  }
-  let layers = [item("neck_chest_skin", skin), item("cloth", sleeve), item("face_complete", face), item("lock", hair)]
-  debug_assert(nb3_complete_shoulders(layers, ["neck_chest", "outerwear_back", "face", "front_hair"]) == 0, "lining counted")
-  let n = nb3_complete_shoulders(layers, ["neck_chest", "sleeves_outer", "face", "front_hair"])
-  debug_assert(n > 0 && skin.get_r(21, 31) == 234 && skin.get_a(21, 31) == 255, "missing shoulder")
-  debug_assert(skin.get_a(21, 32) == 0 && skin.get_a(21, 11) == 0 && skin.get_a(49, 31) == 0, "exposed skin added")
-}
-
 test "a closed wrap exposes both legs and the lining between them when opened" {
   let rect = fn(name : String, x0 : Int, x1 : Int, y0 : Int, y1 : Int, r : Int) -> Nb3LayerItem {
     let im = codec::Image::new(48, 48)
@@ -945,33 +904,7 @@ test "a thin opening between moving locks cannot stamp a sharp shadow on skin" {
   debug_assert(skin.get_r(60,30) == 160,"exposed detail lost")
 }
 
-test "a moving lock reveals skin up to a thin strap but not through a broad shirt" {
-  for width in [4, 14] {
-    let skin = codec::Image::new(96, 72)
-    let sleeve = skin.clone()
-    let top = skin.clone()
-    let face = skin.clone()
-    let hair = skin.clone()
-    for x in 8..88 { face.set_rgba(x, 12, 180, 150, 110, 255) }
-    for y in 17..65 {
-      for x in 36..78 { skin.set_rgba(x, y, 215, 170, 138, 255) }
-      for x in 1..14 { sleeve.set_rgba(x, y, 55, 60, 90, 255) }
-      for x in (36-width)..38 { top.set_rgba(x, y, 253, 241, 223, 255) }
-      for x in 8..39 { hair.set_rgba(x, y, 38, 27, 29, 255) }
-    }
-    let item = fn(n : String, im : codec::Image) -> Nb3LayerItem {
-      Nb3LayerItem::{ name: n, img: im, visible: true, allow_anchor: true }
-    }
-    let layers = [item("neck_chest_skin", skin), item("shirt", top), item("sleeve", sleeve),
-      item("face_complete", face), item("lock", hair)]
-    let _ = nb3_complete_shoulders(layers, ["neck_chest", "topwear", "sleeves_outer", "face", "front_hair"])
-    debug_assert(skin.get_a(18, 39) == (if width == 4 { 255 } else { 0 }), "incorrect shoulder extent")
-    debug_assert(skin.get_a(34, 39) == 0 && top.get_r(34, 39) == 253, "strap repainted")
-    debug_assert(skin.get_a(12, 39) == 0, "crossed outer sleeve")
-  }
-}
-
-test "a panel consuming a sleeve is rejected before repainting, but independent overlapping paint survives" {
+test "a panel consuming a sleeve is rejected, but independent overlapping paint survives" {
   let cloth = codec::Image::new(100,80)
   let panel = codec::Image::new(100,80)
   for y in 0..80 {
@@ -984,8 +917,6 @@ test "a panel consuming a sleeve is rejected before repainting, but independent 
   let layers : Map[String,codec::Image] = Map::new()
   layers.set("sleeve_outer_viewer_left",cloth)
   layers.set("outerwear_front_plackets",panel)
-  let before = canvas_digest(retry_png(cloth))
-  debug_assert(nb3_panel_underlap(cloth,panel,[]) == 0 && canvas_digest(retry_png(cloth)) == before,"repainted the sleeve")
   let issues = fixture_edges(layers,layers.keys(),cloth,None)
   debug_assert(issues.length() == 1 && issues[0].get_str("instance") == Some("outerwear_front_plackets") &&
     issues[0].get_str("category") == Some("baked_cross_layer"),"wrong owner")
@@ -1011,13 +942,10 @@ test "sleeve protection bounds the expanded write and its largest patch" {
     let layers : Map[String,codec::Image] = Map::new()
     layers.set("sleeve_outer_viewer_right",cloth)
     layers.set("outerwear_front_plackets",panel)
-    let digest = canvas_digest(cloth.to_bytes())
-    let n = nb3_panel_underlap(cloth,panel,[])
     let issues = fixture_edges(layers,layers.keys(),cloth,None)
     if width <= 28 {
-      debug_assert(n > 0 && issues.length() == 0,"small copied opening")
+      debug_assert(issues.length() == 0,"small copied opening")
     } else {
-      debug_assert(n == 0 && canvas_digest(cloth.to_bytes()) == digest,"unsafe write")
       debug_assert(issues.length() == 1 && issues[0].get_str("instance") == Some("outerwear_front_plackets"),"missing panel veto")
     }
   }

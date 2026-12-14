@@ -73,6 +73,14 @@ fn split_detail_guide(orig : codec::Image, base : codec::Image, detail : codec::
   Some(out)
 }
 
+fn sleeve_consumed(surface : cv::Mask, repair : cv::Mask) -> Int {
+  let area = surface.count()
+  let n = repair.count()
+  if n * 2 > area { return n }
+  if n * 10 > area * 3 && cv::largest_component_mask(repair).count() * 10 > area * 3 { return n }
+  0
+}
+
 fn edge_evidence(orig : codec::Image, a : codec::Image, b : codec::Image, owner : String, child : String,
   kind : String, masks : Map[String,cv::Mask],
 ) -> Option[json::Json] {
@@ -120,7 +128,7 @@ fn edge_evidence(orig : codec::Image, a : codec::Image, b : codec::Image, owner 
   let box = json::stringify(nb3_json_box([x,y,r,t])).unwrap_or("canvas")
   if fabric {
     let surface = cv::Mask::from_alpha_gt(b,0)
-    let n = sleeve_consumed(surface,panel_region(patch).and_mask(surface))
+    let n = sleeve_consumed(surface,cv::dilate_rect(patch,5,5).and_mask(surface))
     if n == 0 { return None }
     let issue = split_issue(owner,"baked_cross_layer",box,"unresolved shared texture with "+child)
     let pair = issue.set_field("action",json::Json::str("reject_split")).unwrap_or(issue)
@@ -155,7 +163,7 @@ fn split_rules(scene : json::Json, layers : Map[String,codec::Image], names : Ar
     let a = match layers.get(parent) { Some(v) => v; None => continue }
     let b = match layers.get(child) { Some(v) => v; None => continue }
     let kind = edge[2].as_str().unwrap_or("")
-    let (front,back) = if kind == "mount" { (a,b) } else { (canvas(parent,a),canvas(child,b)) }
+    let (front,back) = if kind == "mount" && a.width == b.width && a.height == b.height { (a,b) } else { (canvas(parent,a),canvas(child,b)) }
     match edge_evidence(orig,front,back,parent,child,kind,masks) {
       Some(issue) => issues.push(issue)
       None => ()
@@ -928,8 +936,9 @@ fn reference_inputs(world : World, root : String, stem : String, report : json::
   if peeled {
     let k = if size == "1K" { 5 } else { 7 }
     let image = nb3_clear_mask(original,cv::dilate_ellipse(peel,k,k))
-    let path = dir+"/peeled_"+canvas_digest(image.to_bytes())+".png"
-    codec::write_png_fast(world,path,image)?
+    let data = codec::encode_webp_lossless(image,false)?
+    let path = dir+"/peeled_"+canvas_digest(data)+".webp"
+    fs_write_bytes(world,path,data)?
     inputs.push(("Peeled guide: transparent foreground to complete",path))
   }
   let roles = labels.keys()
@@ -1287,30 +1296,6 @@ fn stage_snapshot(
       }
     }
     prune_siblings(world,task,paths,dir,files)?
-    let sems = task.get_array("layer_sems").unwrap_or([])
-    let group = task.get_str("snapshot_role").unwrap_or("")
-    if group == "" { continue }
-    if specs.length() != sems.length() { return Err("incomplete recipe") }
-    let slots : Array[Int] = []
-    for i in 0..sems.length() {
-      let name = slot_id(task,i)
-      if ir_find(scene,name).get_str("role") != Some(group) { continue }
-      if !active_slot(scene,task,name) { slots.clear(); break }
-      let slot = split_source(root,task,i)
-      if preview && !fs_exists(world,candidates.get(slot).unwrap_or(split_effective(world,dirs,name,slot))) { slots.clear(); break }
-      slots.push(i)
-    }
-    if slots.length() == 0 { continue }
-    let _ = fs_mkdir_p(world,dir)
-    for i in slots {
-      let name = slot_id(task,i)
-      let slot = split_source(root,task,i)
-      let path = dir+"/"+host::stem(slot)+".png"
-      let source = files.get(name).unwrap_or(candidates.get(slot).unwrap_or(split_effective(world,dirs,name,slot)))
-      fs_write_bytes(world,path,fs_read_bytes(world,source)?)?
-      files.set(name,path)
-    }
-    nb3_split_outerwear(world,dir,sems)?
   }
   Ok(files)
 }

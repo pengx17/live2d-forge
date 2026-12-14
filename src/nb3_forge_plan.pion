@@ -1479,7 +1479,7 @@ fn nb3_garment_task(has_top : Bool, has_slv : Bool, two_hop : Bool) -> json::Jso
     }
   }
   if has_top && has_slv {
-    tw_parts.push("outerwear_front_plackets: ONLY the torso-mounted front panels of an OPEN outer garment. Include BOTH opening edges from collar to hem, lapels, button bands, fasteners and attached inner shadow folds, even where Image 3 groups them with green sleeves. Continue the panels behind hair, NEVER include moving sleeves. Leave this layer fully transparent when no open outer garment exists.")
+    tw_parts.push("outerwear_front_plackets: ONLY the torso-mounted front panels of an OPEN outer garment. Include BOTH opening edges from collar to hem, lapels, button bands, fasteners and attached inner shadow folds, even where Image 3 groups them with green sleeves. Continue the panels behind hair. Leave this layer fully transparent when no open outer garment exists. NEVER include moving sleeves, sleeve shoulder caps, or sleeve cuffs.")
     tw_specs.push(("outerwear_front_plackets", true))
     tw_sems.push(json::Json::str("outerwear_front"))
   }
@@ -1499,7 +1499,6 @@ fn nb3_garment_task(has_top : Bool, has_slv : Bool, two_hop : Bool) -> json::Jso
     ("stratum", json::Json::int(1L)),
     ("size", json::Json::str("2K")),
     ("crop", json::Json::null()),
-    ("snapshot_role",json::Json::str("sleeves_outer")),
     ("layer_specs", nb3_json_specs(tw_specs)),
     ("layer_sems", json::Json::arr(tw_sems)),
     ("prompt", json::Json::str(hdr +

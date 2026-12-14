@@ -33,8 +33,8 @@ fn hidden_upper(
   upper_evidence(side,masks,orig,distal).unwrap_or(None)
 }
 
-// Only certify a low distal segment emerging from a sleeve. Raised, crossing
-// and unregistered poses need review: the part map has no elbow labels.
+// A raised forearm must account for all visible arm pixels at shoulder height.
+// The main torso defines that band even when cloth fragments flank the wrist.
 fn upper_evidence(
   side : String, masks : Map[String, cv::Mask], orig : codec::Image, distal : Option[codec::Image],
 ) -> Result[Option[json::Json],String] {
@@ -42,7 +42,7 @@ fn upper_evidence(
   let cloth = match masks.get("topwear") { Some(m) => m; None => return Ok(None) }
   let arms = match masks.get("arms_hands") { Some(m) => m; None => return Ok(None) }
   let sleeve = match masks.get("sleeves_outer") { Some(m) => m; None => return Ok(None) }
-  let (l,t,r,b) = match nb3_clean_semantic_mask(cloth,64).bbox() { Some(box) => box; None => return Ok(None) }
+  let (l,t,r,b) = match cv::largest_component_mask(nb3_clean_semantic_mask(cloth,64)).bbox() { Some(box) => box; None => return Ok(None) }
   let ink = cv::Mask::from_alpha_gt(fore,190)
   let left = side == "left"
   let center = (l+r)/2
@@ -67,7 +67,7 @@ fn upper_evidence(
     let same_side = (x < center) == left
     let lateral = if left { x < l+(r-l)/4 } else { x >= r-(r-l)/4 }
     if hand.data[p].to_int() > 0 && same_side {
-      if y >= t && y < shoulder { return Ok(None) }
+      if supported.data[p].to_int() == 0 && y >= t && y < shoulder { return Ok(None) }
       if lateral && supported.data[p].to_int() == 0 && !missing {
         if y < shoulder || !distal_edge(orig,fore,hand,ink,x,y) { missing = true }
         else { rim = rim+1 }
@@ -76,7 +76,7 @@ fn upper_evidence(
     if ink.data[p].to_int() == 0 { continue }
     if sleeve.data[p].to_int() > 0 && same_side { covered = covered + 1 }
     if hand.data[p].to_int() == 0 { continue }
-    if !same_side || y < shoulder { return Ok(None) }
+    if !same_side || y < t { return Ok(None) }
     seen = seen + 1
     if orig.data[p*4+3].to_int() <= 190 { continue }
     if split_rgb_error(orig,fore,p*4) < 80 { registered = registered + 1 }

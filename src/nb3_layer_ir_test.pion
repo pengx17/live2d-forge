@@ -77,8 +77,8 @@ test "IR domains own their material and arm frames remain independent of the ope
   }
 }
 
-test "a single-slot retry reaches the weave pass and the final review sees its output" (world : World) {
-  let root = match host::new_temp_dir(world,"weave_") { Ok(v) => v; Err(e) => panic(e) }
+test "a single-slot retry preserves raw sleeve paint and review ownership" (world : World) {
+  let root = match host::new_temp_dir(world,"review_") { Ok(v) => v; Err(e) => panic(e) }
   let sp = root + "/split_layers"
   let _ = fs_mkdir_p(world,sp)
   let _ = fs_mkdir_p(world,root+"/post_split")
@@ -96,7 +96,7 @@ test "a single-slot retry reaches the weave pass and the final review sees its o
   let task = json::Json::obj([
     ("id",json::Json::str("topwear_sleeves")),
     ("layer_specs",nb3_json_specs([("sleeve_outer_viewer_left",true),("outerwear_front_plackets",true)])),
-    ("snapshot_role",json::Json::str("sleeves_outer")),("layer_sems",json::Json::arr([json::Json::str("sleeves_outer"),json::Json::str("outerwear_front")])),
+    ("layer_sems",json::Json::arr([json::Json::str("sleeves_outer"),json::Json::str("outerwear_front")])),
   ])
   let build = fn(_t : json::Json) -> Nb3ApiJob {
     Nb3ApiJob::{ tag: "topwear_sleeves", out_dir: sp, img_paths: [], prompt: "outerwear_front_plackets: front panel",
@@ -116,19 +116,14 @@ test "a single-slot retry reaches the weave pass and the final review sees its o
     Err(e) => panic(e)
     Ok(v) => v
   }
-  let final = files.get("sleeve_outer_viewer_left").unwrap_or("")
-  let preview = root+"/audit/split_wave_1/snapshot/topwear_sleeves_layer_00.png"
-  debug_assert(file_digest(world,preview).as_str() == file_digest(world,final).as_str(),"retry preview differs from final")
-  debug_assert(file_digest(world,split_slot(root,"topwear_sleeves",0)).as_str() == Some(canvas_digest(raw)),"rewrote sleeve")
-  let cloth2 = match codec::read_image(world,final) { Ok(im) => im; Err(e) => panic(e) }
-  debug_assert(cloth2.get_r(92,40) <= 117 && cloth2.get_a(92,40) == 255,"duplicate opening")
+  debug_assert(!files.contains("sleeve_outer_viewer_left"),"unexpected sleeve rewrite")
   let audit = match split_review(world,root,"",[task],cloth,root,"off","medium",Map::new(),files) {
     Err(e) => panic(e)
     Ok(v) => v
   }
   let reviewed = audit.get_array("inputs").unwrap_or([])[0]
   debug_assert(reviewed.get_str("sha256") == Some(canvas_digest(raw)) &&
-    reviewed.get_str("admitted_sha256") == file_digest(world,final).as_str(),"wrong review image")
+    reviewed.get_str("admitted_sha256") == Some(canvas_digest(raw)),"wrong review image")
   let wave = root+"/audit/split_wave_1"
   let override_dir = root+"/overrides"
   let _ = fs_mkdir_p(world,override_dir)
@@ -144,7 +139,7 @@ test "a single-slot retry reaches the weave pass and the final review sees its o
       Err(e) => panic(e)
     }
     let input = doc.get_array("inputs").unwrap_or([])[0]
-    let expected = if retry { file_digest(world,final).as_str() } else { Some(canvas_digest(alternate)) }
+    let expected = if retry { Some(canvas_digest(raw)) } else { Some(canvas_digest(alternate)) }
     debug_assert(input.get_bool("override") == Some(!retry) && input.get_str("admitted_sha256") == expected,"wrong staged owner")
   }
   debug_assert(file_digest(world,candidate).as_str() == Some(canvas_digest(raw)),"rewrote retry source")
