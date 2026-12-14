@@ -318,10 +318,18 @@ test "cuff shadow requires local overlap even when the same sleeve covers the ar
   layers.set(order[0], arm)
   layers.set(order[1], sleeve)
   layers.set(order[2], codec::Image::new(128, 128))
-  for item in [(8, 255), (0, 255), (-1, 7), (-1, 8), (-1, 255)] {
-    let (gap, alpha) = item
-    qa_fill(arm, 103, 80, 104, 116, 204, 170, 145, alpha)
-    qa_fill(sleeve, 104 + gap, 80, 124, 116, 20, 24, 28, 255)
+  sleeve.set_rgba(65, 64, 40, 60, 90, 7)
+  sleeve.set_rgba(66, 64, 40, 60, 90, 8)
+  for item in [
+    (8, 255, 255), (0, 255, 255), (-1, 7, 255), (-1, 8, 255),
+    (-1, 22, 255), (-1, 255, 22), (-1, 22, 22),
+    (-1, 223, 255), (-1, 255, 223), (-1, 223, 223),
+    (-1, 229, 255), (-1, 255, 229), (-1, 229, 229),
+    (-1, 230, 230), (-1, 255, 255),
+  ] {
+    let (gap, skin, cloth) = item
+    qa_fill(arm, 103, 80, 104, 116, 204, 170, 145, skin)
+    qa_fill(sleeve, 104 + gap, 80, 124, 116, 20, 24, 28, cloth)
     let comp = arm.clone()
     codec::alpha_over_in_place(comp, sleeve)
     let orig = comp.clone()
@@ -329,6 +337,11 @@ test "cuff shadow requires local overlap even when the same sleeve covers the ar
     qa_fill(orig, 96, 80, (104 + gap).min(104), 116, 148, 114, 89, 255)
     let band = rest_shadow_band(layers, order, orig, comp)
     debug_assert(band.get(64, 64) && !band.get(64, 63), "cuff contact")
-    debug_assert(!band.get(103, 90) && band.get(102, 90) == (gap < 0 && alpha > 7), "parallel edge or one-pixel overlap")
+    debug_assert(band.get(65, 64) && !band.get(66, 64), "thin cover must still hide the receiver")
+    let solid = gap < 0 && skin >= 230 && cloth >= 230
+    for y in 80..116 {
+      for x in 96..103 { debug_assert(band.get(x, y) == solid, "parallel edge or one-pixel overlap") }
+      debug_assert(!band.get(103, y), "occluded edge")
+    }
   }
 }
