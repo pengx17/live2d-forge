@@ -1,7 +1,7 @@
 import { SURFACE_WGSL } from './wgsl_surface.js?v=10.3.13';
 import { BRDF_WGSL } from './wgsl_brdf.js?v=10.3.13';
 import { SHADOWS_WGSL } from './wgsl_shadows.js?v=10.3.14';
-import { MATERIALS_WGSL } from './wgsl_materials.js?v=10.3.16';
+import { MATERIALS_WGSL } from './wgsl_materials.js?v=10.3.18';
 
 export const RELIGHT_POST_WGSL = `
 struct RelightUniforms {
@@ -350,6 +350,7 @@ fn computePost(uv: vec2f) -> PostResult {
   let zoomScale = max(0.5, r.lanVel.w);
 
   let invPost = (vec2f(1.0) / max(dimsPost, vec2f(64.0))) * clamp(dpiK * 0.9, 0.85, 1.6);
+  let footprint = length(fwidth(N_sharp.xy));
   var charRgb = vec3f(0.0);
   var edgeDeHaloAlpha = a;
   if (a > 0.002) {
@@ -758,6 +759,8 @@ fn computePost(uv: vec2f) -> PostResult {
 
     let conductor = metalMask * (1.0 - hairMask);
     let dielectric = accMask * (1.0 - metalMask);
+    var polish = 0.0;
+    var tolerance = 0.0014;
     if (conductor > 0.01 && fxJewel > 0.01) {
       let coverage = min(1.0, conductor * fxJewel) * solidAlpha;
       let cool = 1.0 - smoothstep(0.0,0.08,flowCurv);
@@ -776,21 +779,51 @@ fn computePost(uv: vec2f) -> PostResult {
       litLin = mix(litLin, diffuse * 0.29, coverage);
       let shine = (env + direct * r.matCfg.x) * coverage * level;
       specLin += shine;
-      bloomEmit += max(shine - vec3f(0.90), vec3f(0.0)) * 0.08;
+      polish = coverage * level * smoothstep(0.14, 0.46, length(N.xy));
     }
     if (dielectric > 0.01 && fxJewel > 0.01) {
       let gem = smoothstep(0.28,0.65,flowCurv) * (1.0 - smoothstep(0.32,0.70,roughVal));
       let N = N_sharp;
       let cosV = clamp(dot(N, V_live), 0.0, 1.0);
+      let cMax = max(baseLin.r, max(baseLin.g, baseLin.b));
+      let chroma = cMax - min(baseLin.r, min(baseLin.g, baseLin.b));
+      let purity = chroma / max(0.02, cMax);
+      let clarity = gem * smoothstep(0.64, 0.92, purity) * smoothstep(0.022, 0.12, chroma);
+      let curvature = smoothstep(0.07, 0.24, footprint);
       let rough = max(0.12, roughVal);
       let env = studioReflection(reflect(-V_live, N), rough, L_key, rimColor);
-      let f0 = vec3f(0.043);
+      let f0 = vec3f(mix(0.041, 0.078, clarity));
       let reflection = env * schlickFresnel(f0, cosV) * smoothstep(0.08, 0.68, luma);
-      var direct = paintedJewel(N, V_live, L_key, baseLin, f0, rough, gem) * r.keyCol.rgb * keyCastCol * keyAtt * selfShad;
+      var direct = paintedJewel(N, V_live, L_key, baseLin, f0, rough, clarity, curvature) * r.keyCol.rgb * keyCastCol * keyAtt * selfShad;
       if (lanActive) {
-        direct += paintedJewel(N, V_live, Ll_save, baseLin, f0, rough, gem) * r.lanternCol.rgb * lCast_save * lAtt_save * lShad_save;
+        direct += paintedJewel(N, V_live, Ll_save, baseLin, f0, rough, clarity, curvature) * r.lanternCol.rgb * lCast_save * lAtt_save * lShad_save;
       }
-      specLin += (reflection + direct) * dielectric * solidAlpha * fxJewel * mix(0.06, 1.0, gem);
+      let coverage = dielectric * solidAlpha * fxJewel * mix(0.06, 1.0, gem);
+      litLin *= 1.0 - 0.69 * clarity * min(1.0, coverage) * cosV;
+      specLin += (reflection + direct) * coverage;
+      if (fxBloom > 0.01 && gem > 0.0) {
+        // A painted white glint inherits the surrounding stone's transmission.
+        let radius = max(1.5, zoomScale * dimsPost.y * 0.0019) / dimsPost;
+        let diagonal = radius * vec2f(1.0, -1.0);
+        let bodyColor = 0.25 * (textureSampleLevel(uSceneColor, rSampler, uv + radius, 0.0).rgb
+                              + textureSampleLevel(uSceneColor, rSampler, uv - radius, 0.0).rgb
+                              + textureSampleLevel(uSceneColor, rSampler, uv + diagonal, 0.0).rgb
+                              + textureSampleLevel(uSceneColor, rSampler, uv - diagonal, 0.0).rgb);
+        let value = max(bodyColor.r, max(bodyColor.g, bodyColor.b));
+        let saturation = 1.0 - min(bodyColor.r, min(bodyColor.g, bodyColor.b)) / max(value, 0.01);
+        let vivid = smoothstep(0.22, 0.38, saturation * value);
+        let crystal = vivid * smoothstep(0.41, 0.62, saturation);
+        polish += coverage * gem * mix(0.035 * curvature, 1.0, crystal);
+        tolerance += min(0.009, 0.023 * footprint) * crystal;
+      }
+    }
+    if (polish > 0.0 && fxBloom > 0.01) {
+      var pin = glint(N_sharp, V_live, L_key, r.keyCol.rgb * keyCastCol * keyAtt * selfShad, tolerance);
+      if (lanActive) {
+        pin = max(pin, glint(N_sharp, V_live, Ll_save, r.lanternCol.rgb * lCast_save * lAtt_save * lShad_save, tolerance));
+      }
+      starEmit = 5.6 * polish * lineProtect * pin * smoothstep(0.65, 0.96, accMask);
+      bloomEmit += vec3f(0.30 * starEmit);
     }
     if (!depthEyes && fxEye > 0.01 && eyeLayer > 0.05 && hasEyeDome) {
       let rE2 = min(dot(eyeLocal, eyeLocal), 0.92);

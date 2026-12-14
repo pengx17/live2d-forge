@@ -26,11 +26,43 @@ test "baking keeps original image bytes and finish, with no repeated tail" {
   debug_assert(off == src.length()-start,"offset")
   for i in 0..off { debug_assert(src[start+i] == baked[base+i],"changed drawing") }
   let im = match codec::decode_image(baked.slice(base+off,baked.length())) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(im.width == 4 && im.height == 3,"ceil quarter form")
+  debug_assert(im.width == 13 && im.height == 9,"full resolution metal form")
   let twice = match bake_surface(baked) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(twice.length() == baked.length(),"duplicate tail")
   for i in 0..baked.length() { debug_assert(baked[i] == twice[i],"unstable bake") }
   debug_assert(bake_surface(src.slice(0,src.length()-1)).is_err(),"truncated image")
+}
+
+test "accessory form keeps the exact shadow grid under the polished dome" {
+  let img = codec::Image::new(39,41)
+  for y in 0..41 {
+    for x in 0..39 {
+      if (x-19)*(x-19)+(y-20)*(y-20) <= 17*17 { img.set_rgba(x,y,96,96,96,255) }
+    }
+  }
+  let form = bake_form(img,"dielectric")
+  let volume = bake_volume(img,"dielectric")
+  debug_assert(form.width == 39 && form.height == 41,"small stone")
+  debug_assert(form.get_r(7,20) < 74 && form.get_r(31,20) > 181,"outward arc")
+  debug_assert(form.get_g(19,8) > 181 && form.get_g(19,32) < 74,"vertical arc")
+  debug_assert((form.get_r(19,20)-128).abs() < 4,"center slope")
+  for y in 0..volume.height {
+    for x in 0..volume.width {
+      debug_assert(form.get_b(x,y) == volume.get_b(x,y) && form.get_a(x,y) == 255,"shadow field drift")
+    }
+  }
+  for domain in ["hair","skin","fabric","eye"] {
+    let plain = bake_form(img,domain)
+    debug_assert(plain.width == 10 && plain.height == 11,"non-accessory resolution")
+  }
+  for side in [256,257,512,513] {
+    let panel = codec::Image::new(side,39)
+    let size = if side <= 256 { 1 } else if side <= 512 { 2 } else { 4 }
+    for domain in ["metal","dielectric"] {
+      let m = bake_form(panel,domain)
+      debug_assert(m.width == (side+size-1)/size && m.height == (39+size-1)/size,"accessory resolution")
+    }
+  }
 }
 
 test "vertical ink changes shift and visibility without embossing hair volume" {

@@ -47,18 +47,37 @@ fn strandLight(T: vec3f, N: vec3f, V: vec3f, L: vec3f, light: vec3f, base: vec3f
   return (gloss * dye * band * 0.86 + base * light * echo * 0.66) * visible;
 }
 
-fn paintedJewel(N: vec3f, V: vec3f, L: vec3f, base: vec3f, f0: vec3f, rough: f32, gem: f32) -> vec3f {
-  let spec = ggxIso(N, V, L, rough);
-  let surface = f0 * spec / (1.0 + spec);
-  if (gem <= 0.0) { return surface; }
-  let through = refract(-L, N, 1.0 / 1.52);
-  let back = normalize(vec3f(-N.xy, 0.72));
-  let focus = pow(max(0.0, dot(reflect(through, back), V)), 8.0);
-  let fresnel = schlickFresnel(vec3f(0.043), clamp(dot(N, V), 0.0, 1.0));
+fn pavilion(N: vec3f, V: vec3f, L: vec3f, back: vec3f, ior: f32) -> f32 {
+  let incoming = refract(-L, N, 1.0/ior);
+  let outgoing = -refract(-V, N, 1.0/ior);
+  let focus = dot(reflect(incoming, back), outgoing);
+  return exp(46.0 * (min(1.0, focus) - 1.0));
+}
 
-  // Internal light crosses the painted medium. Only the surface glint is colorless.
-  let glass = base * focus * 0.56 + fresnel * spec / (1.0 + 0.10 * spec);
-  return mix(surface, glass, gem);
+fn paintedJewel(N: vec3f, V: vec3f, L: vec3f, base: vec3f, f0: vec3f, rough: f32, clarity: f32, curvature: f32) -> vec3f {
+  let spec = ggxIso(N, V, L, rough);
+  let H = normalize(V + L);
+  let align = clamp(dot(N, H), 0.0, 1.0);
+  let peak = exp(520.0 * (align - 1.0)) * max(dot(N, L), 0.0);
+  let shell = f0 * (spec / (1.0 + 0.76 * spec) + (1.4 + 4.0 * curvature) * peak);
+  if (clarity <= 0.0) { return shell; }
+  let back = normalize(vec3f(-N.xy, 0.92));
+  let bounce = vec3f(pavilion(N,V,L,back,1.74), pavilion(N,V,L,back,1.77), pavilion(N,V,L,back,1.82));
+  let nv = clamp(dot(N, V), 0.0, 1.0);
+  let farSide = smoothstep(0.02, 0.34, -dot(N.xy, L.xy));
+  let offset = nv - (0.84 + 0.08 * L.z);
+  let arc = farSide * exp(-190.0 * offset * offset);
+  let hue = base / max(0.02, max(base.r, max(base.g, base.b)));
+  let absorption = -log(max(hue, vec3f(0.014)));
+  let transmission = exp(-absorption * (0.24 + 0.55 * nv - 0.44 * arc));
+  let internal = transmission * (0.068 + 1.02 * bounce + 2.22 * arc);
+  let fresnel = schlickFresnel(f0, nv);
+  return mix(shell, internal * (1.0 - fresnel) + fresnel * (peak * 17.0 + spec * 0.34), clarity);
+}
+
+fn glint(N: vec3f, V: vec3f, L: vec3f, energy: vec3f, width: f32) -> f32 {
+  let align = dot(N, normalize(V + L));
+  return smoothstep(1.0 - width, 0.99995, align) * max(0.0, dot(N, L)) * dot(energy, vec3f(0.213, 0.715, 0.072));
 }
 
 fn portraitLight(nl: f32, shadow: f32, sss: f32) -> vec3f {
