@@ -229,36 +229,13 @@ fn nb3_locate_face(masks : Map[String,cv::Mask]) -> Unit {
 
 fn nb3_clean_semantic_mask(mask : cv::Mask, min_comp_px : Int) -> cv::Mask {
   let opened = cv::morph_open_ellipse(mask, 3, 3)
-  let cc = cv::connected_components(opened)
-  if cc.comps.length() == 0 { return mask }
-  let mut max_a = 0
-  let mut i = 0
-  while i < cc.comps.length() {
-    if cc.comps[i].area > max_a { max_a = cc.comps[i].area }
-    i = i + 1
-  }
-  let rel_thr = (max_a.to_double() * 0.015).to_int()
-  let thr = if min_comp_px > rel_thr { min_comp_px } else { rel_thr }
-  let keep_lbl : Map[Int, Bool] = Map::new()
-  let mut kept = 0
-  i = 0
-  while i < cc.comps.length() {
-    if cc.comps[i].area >= thr {
-      keep_lbl.set(cc.comps[i].label, true)
-      kept = kept + 1
-    }
-    i = i + 1
-  }
-  if kept == 0 { return mask }
-  let out = cv::Mask::new(mask.width, mask.height)
-  let n = mask.width * mask.height
-  for p in 0..n {
-    let lbl = cc.labels[p]
-    if lbl > 0 && keep_lbl.contains(lbl) {
-      out.data[p] = b'\xFF'
-    }
-  }
-  out
+  let kept = nb3_primary_support(opened,min_comp_px)
+  if kept.count() == 0 { mask } else { kept }
+}
+
+fn nb3_primary_support(mask : cv::Mask, minimum : Int) -> cv::Mask {
+  let largest = cv::largest_component_mask(mask).count()
+  cv::keep_components_min_area(mask,minimum.max((largest.to_double()*0.015).to_int()))
 }
 
 fn nb3_square_bbox_from_mask(
@@ -1139,187 +1116,156 @@ fn nb3_build_skull_projection_mask(
 ) -> cv::Mask {
   let w = orig_fg.width
   let h = orig_fg.height
-  let npix = w * h
-  let empty_m = cv::Mask::new(w, h)
-  let face_m = masks.get("face").unwrap_or(empty_m)
-  let neck_m = masks.get("neck_chest").unwrap_or(empty_m)
-  let fh_m = masks.get("front_hair").unwrap_or(empty_m)
-  let bh_m = masks.get("back_hair").unwrap_or(empty_m)
-  let hw_m = masks.get("headwear").unwrap_or(empty_m)
-  let acc_m = masks.get("accessories").unwrap_or(empty_m)
-  let out = cv::Mask::new(w, h)
-
-  let (fx0, fy0, fx1, fy1) = match face_m.bbox() {
-    Some(b) => b
-    None => return bh_m.clone()
+  let empty = cv::Mask::new(w,h)
+  let face = masks.get("face").unwrap_or(empty)
+  let rear = masks.get("back_hair").unwrap_or(empty)
+  let (l,t,r,b) = match face.bbox() { Some(v) => v; None => return rear.clone() }
+  let front = masks.get("front_hair").unwrap_or(empty)
+  let neck = masks.get("neck_chest").unwrap_or(empty)
+  let gear = masks.get("headwear").unwrap_or(empty)
+  let height = (b-t).to_double()
+  let width = (r-l).to_double()
+  let mut top = t-(0.55*height).round().to_int()
+  for part in [front,rear] {
+    match part.bbox() { Some((_,y,_,_)) => top = top.min(y); None => () }
   }
-  let face_h = if fy1 - fy0 > 1 { (fy1 - fy0).to_double() } else { 1.0 }
-  let face_w = if fx1 - fx0 > 1 { (fx1 - fx0).to_double() } else { 1.0 }
-  let crown_top = {
-    let mut ty = fy0 - (0.55 * face_h).round().to_int()
-    match fh_m.bbox() {
-      Some((_, fhy0, _, _)) => if fhy0 < ty { ty = fhy0 }
-      None => ()
-    }
-    match bh_m.bbox() {
-      Some((_, bhy0, _, _)) => if bhy0 < ty { ty = bhy0 }
-      None => ()
-    }
-    if ty < 0 { 0 } else { ty }
-  }
-  let bh_y1_lim = nb3_hair_extent(face_m,bh_m).min(fy1+((fy1-fy0).min(fx1-fx0)/2).max(1))
-  let mut bh_min_x = fx0 - (0.35 * face_w).round().to_int()
-  let mut bh_max_x = fx1 + (0.35 * face_w).round().to_int()
-  let bh_clean = if w >= 512 { nb3_clean_semantic_mask(bh_m, 250) } else { bh_m }
-  match bh_clean.bbox() {
-    Some((bx0, _, bx1, _)) => {
-      if bx0 - (48.0 * scale).round().to_int() < bh_min_x { bh_min_x = bx0 - (48.0 * scale).round().to_int() }
-      if bx1 + (48.0 * scale).round().to_int() > bh_max_x { bh_max_x = bx1 + (48.0 * scale).round().to_int() }
-    }
-    None => ()
-  }
-  if bh_min_x < 0 { bh_min_x = 0 }
-  if bh_max_x > w { bh_max_x = w }
-
-  let head_union = cv::Mask::new(w, h)
-  let mut p = 0
-  while p < npix {
-    let py = p / w
-    let px = p % w
-    if face_m.data[p] != b'\x00' || bh_m.data[p] != b'\x00' {
-      head_union.data[p] = b'\xFF'
-    } else if py >= crown_top && py < fy1 + (0.18 * face_h).round().to_int() &&
-    (fh_m.data[p] != b'\x00' || acc_m.data[p] != b'\x00') {
-      head_union.data[p] = b'\xFF'
-    } else if py >= fy0 && py < fy1 && px >= fx0 - (0.25 * face_w).round().to_int() && px < fx1 + (0.25 * face_w).round().to_int() && neck_m.data[p] != b'\x00' {
-      head_union.data[p] = b'\xFF'
-    }
-    p = p + 1
-  }
-  // Smoothly cover headwear only where it sits inside the head-hair bounding envelope (never sprout protruding hairpin petals).
-  let hu_dil = cv::dilate_ellipse(head_union, { let k = (24.0 * scale).round().to_int() * 2 + 1; if k < 3 { 3 } else { k } }, { let k = (24.0 * scale).round().to_int() * 2 + 1; if k < 3 { 3 } else { k } })
-  p = 0
-  while p < npix {
-    if hw_m.data[p] != b'\x00' && hu_dil.data[p] != b'\x00' && (p / w) < fy1 {
-      head_union.data[p] = b'\xFF'
-    }
-    p = p + 1
-  }
-
-  // Row-wise horizontal span fill across the cranium, face, ears, and upper neck guarantees 100% solid skull coverage.
-  for y in crown_top..bh_y1_lim {
-    let row = y * w
-    let mut xl = w
-    let mut xr = -1
-    for x in bh_min_x..bh_max_x {
-      let idx = row + x
-      let hit = if y < fy1 {
-        head_union.data[idx] != b'\x00'
-      } else {
-        bh_clean.data[idx] != b'\x00'
-      }
-      if hit {
-        if x < xl { xl = x }
-        if x > xr { xr = x }
-      }
-    }
-    if xr > xl {
-      let mut fx = xl
-      while fx <= xr {
-        out.data[row + fx] = b'\xFF'
-        fx = fx + 1
+  let bottom = nb3_hair_extent(face,rear).min(b+((b-t).min(r-l)/2).max(1))
+  let span = (0.35*width).round().to_int()
+  let margin = (48.0*scale).round().to_int()
+  let clean = if w >= 512 { nb3_clean_semantic_mask(rear,250) } else { rear }
+  let (x0,_,x1,_) = clean.bbox().unwrap_or((w,0,0,0))
+  let left = (l-span).min(x0-margin).max(0)
+  let right = (r+span).max(x1+margin).min(w)
+  let head = face.or_mask(rear)
+  let inset = (0.25*width).round().to_int()
+  for y in top.max(0)..(b+(0.18*height).round().to_int()).min(h) {
+    for x in 0..w {
+      if front.get(x,y) || (y >= t && y < b && x >= l-inset && x < r+inset && neck.get(x,y)) {
+        head.set(x,y,true)
       }
     }
   }
-
-  let pad_r = { let v = (14.0 * scale).round().to_int(); if v < 1 { 1 } else { v } }
-  let fg_edt = cv::edt_to_nonzero(orig_fg)
-  let out_edt = cv::edt_to_nonzero(out)
-  let res = cv::Mask::new(w, h)
-  p = 0
-  while p < npix {
-    if out.data[p] != b'\x00' || (out_edt.dist[p].to_double() <= pad_r.to_double() && fg_edt.dist[p].to_double() <= pad_r.to_double()) {
-      res.data[p] = b'\xFF'
-    }
-    p = p + 1
+  let k = ((24.0*scale).round().to_int()*2+1).max(3)
+  let crown = head.or_mask(cv::dilate_ellipse(head,k,k).and_mask(gear))
+  // Span the cranium, then restrict nape rows to the measured rear silhouette.
+  let out = cv::Mask::new(w,h)
+  for y in top.max(0)..bottom {
+    let row = if y < b { crown } else { clean }
+    let mut start = left
+    let mut end = right-1
+    while start < end && !row.get(start,y) { start = start+1 }
+    while end > start && !row.get(end,y) { end = end-1 }
+    if start < end { for x in start..(end+1) { out.set(x,y,true) } }
   }
-  res.or_mask(bh_m)
+  let pad = (14.0*scale).round().to_int().max(1).to_double()
+  let fg = cv::edt_to_nonzero(orig_fg)
+  let skull = cv::edt_to_nonzero(out)
+  for p in 0..(w*h) {
+    if skull.dist[p].to_double() <= pad && fg.dist[p].to_double() <= pad { out.data[p] = b'\xFF' }
+  }
+  out.or_mask(rear)
 }
 
-// A detached island enclosed along a foreground run cannot establish the extent of the surface behind it.
-fn nb3_detached(own : cv::Mask, cover : cv::Mask, root : Int, reveal : Int) -> cv::Mask {
+// Only a small, isolated interior component surrounded by nearer surfaces can be a stray label.
+fn nb3_detached(own : cv::Mask, cover : cv::Mask, bg : cv::Mask, reveal : Int) -> cv::Mask {
   let w = own.width
-  let h = own.height
-  let peel = cv::Mask::new(w,h)
+  let peel = cv::Mask::new(w,own.height)
   let cc = cv::connected_components(own)
   if cc.comps.length() < 2 { return peel }
-  let pad = (reveal/8).max(1)
-  let near = cv::dilate_rect(cover,2*pad+1,2*pad+1)
-  let first = FixedArray::make(w,h)
-  let last = FixedArray::make(w,-1)
-  for y in root..h {
-    for x in 0..w {
-      if near.get(x,y) { first[x] = first[x].min(y); last[x] = y }
-    }
-  }
-  let mut main = 0
-  for c in cc.comps { main = main.max(c.area) }
+  let main = cv::largest_component_mask(own)
+  let area = main.count()
+  let near = cv::dilate_ellipse(main,2*reveal+1,2*reveal+1)
   for c in cc.comps {
-    if c.y0 < root || c.area == main { continue }
-    let mid = (c.x0+c.x1)/2
-    if first[mid] > c.y0 || last[mid]+reveal < c.y1 { continue }
-    let mut touching = false
+    if c.area < (w/32).max(1) || c.area*4 > area || c.x0 == 0 || c.y0 == 0 || c.x1 == w || c.y1 == own.height { continue }
+    let mut exposed = false
+    let mut boundary = 0
+    let mut contact = 0
     for y in c.y0..c.y1 {
       for x in c.x0..c.x1 {
-        if cc.labels[y*w+x] != c.label { continue }
-        if near.get(x,y) { touching = true }
+        let p = y*w+x
+        if cc.labels[p] != c.label { continue }
+        if near.get(x,y) { exposed = true; break }
+        for d in [-w,-1,1,w] {
+          if cc.labels[p+d] == c.label { continue }
+          boundary = boundary+1
+          if bg.data[p+d].to_int() > 0 { exposed = true }
+          if cover.data[p+d].to_int() > 0 { contact = contact+1 }
+        }
       }
+      if exposed { break }
     }
-    if !touching { continue }
+    if exposed || contact*4 < boundary*3 { continue }
     for y in c.y0..c.y1 {
-      for x in c.x0..c.x1 {
-        if cc.labels[y*w+x] == c.label { peel.set(x,y,true) }
-      }
+      for x in c.x0..c.x1 { if cc.labels[y*w+x] == c.label { peel.set(x,y,true) } }
     }
   }
   peel
 }
 
+// Trace maximal covered runs only from a visible endpoint. Never cross air.
+fn nb3_bridge(own : cv::Mask, cover : cv::Mask, fill : cv::Mask, dx : Int, dy : Int) -> Unit {
+  let (l,t,r,b) = match cover.bbox() { Some(v) => v; None => return }
+  for y in t..b {
+    for x in l..r {
+      if !cover.get(x,y) || !own.get(x-dx,y-dy) { continue }
+      let mut n = 1
+      while cover.get(x+n*dx,y+n*dy) { n = n+1 }
+      if own.get(x+n*dx,y+n*dy) {
+        for i in 0..n { fill.set(x+i*dx,y+i*dy,true) }
+      }
+    }
+  }
+}
+
 fn nb3_supported(visible : cv::Mask, cover : cv::Mask, policy : String, reveal : Int) -> cv::Mask {
-  let w = visible.width
-  let h = visible.height
-  let seam = cv::dilate_ellipse(visible,2*reveal+1,2*reveal+1).and_mask(cover)
-  if policy == "seam" || seam.count() == 0 { return seam }
-  // Explicit continuation follows the columns that enter the occluder. A shared
-  // connected component can widen into an unrelated surface farther down.
-  if policy == "continue" {
-    let entering = FixedArray::make(w,false)
-    for y in 0..h {
-      for x in 0..w {
-        if !cover.get(x,y) { entering[x] = visible.get(x,y) }
-        else if entering[x] { seam.set(x,y,true) }
-      }
-    }
+  let fill = cv::dilate_ellipse(visible,2*reveal+1,2*reveal+1).and_mask(cover)
+  if policy == "seam" || fill.count() == 0 { return fill }
+  // Suppress isolated raster rays per direction, before intersections can prop each other up.
+  let k = (reveal/2) | 1
+  let mut result = fill
+  for axis in [(1,0),(0,1),(1,1),(-1,1)] {
+    let bridge = cv::Mask::new(visible.width,visible.height)
+    nb3_bridge(visible,cover,bridge,axis.0,axis.1)
+    result = result.or_mask(cv::morph_open_ellipse(bridge,k,k))
   }
-  let root = cv::largest_component_mask(visible)
-  let (l,_,r,_) = root.bbox().unwrap_or((0,0,0,0))
-  let support = cv::dilate_rect(root,3,3)
-  // A run may continue inward from an exterior edge, or upward from material emerging below it.
-  let below = FixedArray::make(w,false)
-  for dy in 0..h {
-    let y = h-1-dy
-    let mut x = 0
-    while x < w {
-      if !cover.get(x,y) { below[x] = root.get(x,y); x = x+1; continue }
-      let start = x
-      while x < w && cover.get(x,y) { x = x+1 }
-      let exterior = if start+x < l+r { support.get(start,y) } else { support.get(x-1,y) }
-      for u in start..x {
-        if below[u] || (exterior && u >= l && u < r) { seam.set(u,y,true) }
-      }
-    }
+  result
+}
+
+// Use the same exterior contact ring and interior reach as the registration check.
+fn nb3_embedded(own : cv::Mask, cover : cv::Mask, fill : cv::Mask) -> Unit {
+  let w = own.width
+  let ring = (12*w/NB3_W).max(1)
+  let reach = (28*w/NB3_W).max(1)
+  let (l,t,r,b) = match own.bbox() { Some(v) => v; None => return }
+  let cc = cv::connected_components(cover)
+  let mut margin : Option[cv::Mask] = None
+  for c in cc.comps {
+    if c.area < (w/32).max(1) || c.x1 < l || c.y1 < t || c.x0 > r || c.y0 > b { continue }
+    if c.area > (r-l)*(b-t)/4 && (c.x0 < l || c.y0 < t || c.x1 > r || c.y1 > b) { continue }
+    let x0 = (c.x0-ring).max(0)
+    let y0 = (c.y0-ring).max(0)
+    let m = cv::Mask::new((c.x1+ring).min(w)-x0,(c.y1+ring).min(own.height)-y0)
+    for y in c.y0..c.y1 { for x in c.x0..c.x1 {
+      if cc.labels[y*w+x] == c.label { m.set(x-x0,y-y0,true) }
+    } }
+    let rim = cv::dilate_ellipse(m,2*ring+1,2*ring+1).sub_mask(m)
+    let mut hit = 0
+    for y in 0..m.height { for x in 0..m.width {
+      if rim.get(x,y) && own.get(x+x0,y+y0) { hit = hit+1 }
+    } }
+    if hit == 0 || hit*100 < 35*rim.count() { continue }
+    let near = match margin { Some(v) => v; None => cv::dilate_ellipse(own,2*reach+1,2*reach+1) }
+    margin = Some(near)
+    for y in c.y0..c.y1 { for x in c.x0..c.x1 {
+      if near.get(x,y) && cc.labels[y*w+x] == c.label { fill.set(x,y,true) }
+    } }
   }
-  seam
+}
+
+fn nb3_cover(masks : Map[String,cv::Mask], names : Array[String], empty : cv::Mask) -> cv::Mask {
+  let mut all = empty
+  for name in names { all = all.or_mask(masks.get(name).unwrap_or(empty)) }
+  all
 }
 
 fn nb3_compute_amodal_topology(
@@ -1352,29 +1298,28 @@ fn nb3_compute_amodal_topology(
     let front = pair[0].as_str().unwrap_or("")
     if occluders.contains(front) { occluders.get(pair[1].as_str().unwrap_or("")).unwrap_or([]).push(front) }
   }
-  let (chin,reveal) = match cv::largest_component_mask(masks.get("face").unwrap_or(empty)).bbox() {
-    Some((l,t,r,b)) => (b,((r-l).min(b-t)/8).max(1))
-    None => (0,(w.min(h)/32).max(1))
+  let reveal = match cv::largest_component_mask(masks.get("face").unwrap_or(empty)).bbox() {
+    Some((l,t,r,b)) => ((r-l).min(b-t)/8).max(1)
+    None => (w.min(h)/32).max(1)
   }
+  let bg = masks.get("bg").unwrap_or(fg.invert())
   for id in ids {
     let raw = masks.get(id).unwrap_or(empty)
-    let mut own = raw
-    if ir_domain(id) != "skin" {
-      for name in occluders.get(id).unwrap_or([]) {
-        own = own.sub_mask(nb3_detached(own,masks.get(name).unwrap_or(empty),chin,reveal))
-      }
-    }
-    visible.set(id,own)
-    peeled.set(id,raw.sub_mask(own))
+    let continuous = ir_domain(id) == "hair" || id == "topwear"
+    let remove = if continuous { nb3_detached(raw,nb3_cover(masks,occluders.get(id).unwrap_or([]),empty),bg,reveal) } else { empty }
+    visible.set(id,raw.sub_mask(remove))
+    peeled.set(id,remove)
   }
   for id in ids {
     let rule = ir_policy(ir_find(seed,id))
-    let own = visible.get(id).unwrap_or(empty)
-    let support = nb3_support_components(own)
-    let mut fill = cv::Mask::new(w,h)
-    for name in occluders.get(id).unwrap_or([]) {
-      let cover = visible.get(name).unwrap_or(empty)
-      fill = fill.or_mask(nb3_supported(support,cover,rule,reveal))
+    let support = nb3_support_components(visible.get(id).unwrap_or(empty))
+    let names = occluders.get(id).unwrap_or([])
+    let cover = nb3_cover(visible,names,empty)
+    // Ignore enclosed sub-resolution label noise during tracing. Never paint it or cross air.
+    let trace = nb3_support_components(cover.invert()).invert().sub_mask(bg).sub_mask(support)
+    let fill = nb3_supported(support,trace,rule,reveal).and_mask(cover)
+    if rule != "seam" {
+      for name in names { nb3_embedded(support,visible.get(name).unwrap_or(empty),fill) }
     }
     hidden.set(id,fill.sub_mask(peeled.get(id).unwrap_or(empty)))
   }
@@ -1393,11 +1338,7 @@ fn nb3_make_peeled_input(orig : codec::Image, erase_mask : cv::Mask, detached : 
   let n = orig.width * orig.height
   for p in 0..n {
     if er.data[p] != b'\x00' {
-      let sp = p * 4
-      out.data[sp] = b'\x00'
-      out.data[sp + 1] = b'\x00'
-      out.data[sp + 2] = b'\x00'
-      out.data[sp + 3] = b'\x00'
+      out.set_rgba(p%orig.width,p/orig.width,0,0,0,0)
     }
   }
   out
@@ -1453,17 +1394,10 @@ fn nb3_prepare_wave_assets(
   let _ = fs_mkdir_p(world, am_dir)
   let _ = fs_mkdir_p(world, inp_dir)
   let empty_m = cv::Mask::new(orig.width, orig.height)
-  let ks = topo.amodal_masks.keys()
-  for ki in 0..ks.length() {
-    let sem = ks[ki]
-    match topo.amodal_masks.get(sem) {
-      Some(m) => {
-        let _ = codec::write_png_fast(world, am_dir + "/amodal_" + sem + ".png", nb3_mask_to_gray_img(m))
-      }
-      None => ()
-    }
+  for sem in topo.amodal_masks.keys() {
+    let m = topo.amodal_masks.get(sem).unwrap_or(empty_m)
+    let _ = codec::write_png_fast(world, am_dir + "/amodal_" + sem + ".png", nb3_mask_to_gray_img(m))
   }
-
   let hw_m = topo.visible.get("headwear").unwrap_or(empty_m)
   let acc_m = topo.visible.get("accessories").unwrap_or(empty_m)
   let face_raw = masks.get("face").unwrap_or(empty_m)
@@ -1481,16 +1415,12 @@ fn nb3_prepare_wave_assets(
   }
   let filter_head_parts = fn(m : cv::Mask) -> cv::Mask {
     let cc = cv::connected_components(m)
-    let keep : Map[Int, Bool] = Map::new()
-    for ci in 0..cc.comps.length() {
-      let c = cc.comps[ci]
-      if (c.y0 + c.y1) / 2 <= head_y_lim { keep.set(c.label, true) }
-    }
-    let out = cv::Mask::new(m.width, m.height)
-    let n = m.width * m.height
-    for p in 0..n {
-      let lbl = cc.labels[p]
-      if lbl > 0 && keep.contains(lbl) { out.data[p] = b'\xFF' }
+    let out = cv::Mask::new(m.width,m.height)
+    for c in cc.comps {
+      if (c.y0+c.y1)/2 > head_y_lim { continue }
+      for y in c.y0..c.y1 { for x in c.x0..c.x1 {
+        if cc.labels[y*m.width+x] == c.label { out.set(x,y,true) }
+      } }
     }
     out
   }
@@ -1709,7 +1639,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     Err(e) => return Err(e)
   }
   let orig_fg = cv::Mask::from_alpha_gt(orig_2k, 20)
-  let lower = lower_intent(world, orig_path, orig_2k, masks)?
+  let lower = lower_intent(world, orig_path, orig_2k, masks,ir)?
   let depth_u8_plan = nb3_plan_depth(world,s0+"/depth.png")
   let occl = nb3_analyze_topwear_occlusion(masks, depth_u8_plan, orig_fg)
   let topo = nb3_compute_amodal_topology(masks,depth_u8_plan,orig_fg,ir)
@@ -2360,9 +2290,7 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   }
   let s0 = out_root + "/stage0"
   let sp_dir = out_root + "/split_layers"
-  if plan.get("stage0_ir_sha256").is_some() {
-    match ir_for_plan(world,out_root,stem,plan) { Err(e) => return Err(e); Ok(_) => () }
-  }
+  let seed = if plan.get("stage0_ir_sha256").is_some() { ir_for_plan(world,out_root,stem,plan)? } else { json::Json::null() }
   let inp_dir = sp_dir + "/_inputs"
   let _ = fs_mkdir_p(world, inp_dir)
 
@@ -2378,7 +2306,7 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
     }
   }
   let masks = if fs_exists(world, orig_path + ".frame.json") { nb3_parse_semantic_masks(seg) } else { Map::new() }
-  if registered_lower(world, orig_path, orig, masks, plan)?.is_some() {
+  if registered_lower(world, orig_path, orig, masks, plan,seed)?.is_some() {
     lower_guides(world, inp_dir, [orig, clay, seg])?
   }
   let wave1 : Array[json::Json] = []

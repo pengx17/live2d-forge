@@ -625,26 +625,14 @@ fn nb3_apply_safe_semantic_gate(
     } else { present }
     let am_m = topo.amodal_masks.get(u.sem).unwrap_or(empty_m)
     let anatomical = ir_domain(u.sem) == "skin"
-    let occ_m = cv::Mask::new(NB3_W, NB3_H)
+    let fronts : Array[String] = []
     match reachable.get(u.id) {
-      Some(rset) => {
-        let pal = nb3_palette()
-        for pk in 0..pal.length() {
-          let sn = pal[pk].name
-          if sn != u.sem && rset.contains(sn) {
-            match seg_masks.get(sn) {
-              Some(sm) => {
-                for p in 0..npix {
-                  if sm.data[p] != b'\x00' { occ_m.data[p] = b'\xFF' }
-                }
-              }
-              None => ()
-            }
-          }
-        }
-      }
+      Some(rset) => { for entry in nb3_palette() {
+        if entry.name != u.sem && rset.contains(entry.name) { fronts.push(entry.name) }
+      } }
       None => ()
     }
+    let occ_m = nb3_cover(seg_masks,fronts,empty_m)
     let own_wide = cv::dilate_ellipse(own, 21, 21)
     let own_tight = if u.sem == "front_hair" { cv::dilate_ellipse(own, 5, 5) } else { cv::dilate_ellipse(own, 9, 9) }
     let occ_pad = cv::dilate_ellipse(occ_m, 17, 17)
@@ -1362,6 +1350,22 @@ fn nb3_stack_edges(layers : Array[Nb3LayerItem]) -> Array[json::Json] {
   out
 }
 
+fn nb3_lost_surfaces(units : Array[Nb3Unit], gated : Array[Nb3LayerItem]) -> Array[String] {
+  let lost : Array[String] = []
+  let mut i = 0
+  for unit in units {
+    for item in unit.layers {
+      if item.visible && item.img.bbox_alpha(127).is_some() && gated[i].img.bbox_alpha(127).is_none() { lost.push(item.name) }
+      i = i+1
+    }
+  }
+  lost
+}
+
+fn nb3_assembly_pass(iou : Double, mae : Double, removed : Array[String], integrity : Int) -> Bool {
+  iou >= 0.985 && mae <= 4.5 && removed.length() == 0 && integrity == 0
+}
+
 fn nb3_assemble_pipeline(
   world : World,
   orig_path : String,
@@ -1722,7 +1726,7 @@ fn nb3_assemble_pipeline(
   }
   let topo = nb3_compute_amodal_topology(seg_masks,depth_u8,cv::Mask::from_alpha_gt(orig,20),admitted.seed)
 
-  let intent = registered_lower(world, orig_path, orig, seg_masks, plan)?
+  let intent = registered_lower(world, orig_path, orig, seg_masks, plan,admitted.seed)?
   let (prepared, lower) = match intent {
     Some(layout) => {
       let (grouped, binding) = lower_units(units, layout)?
@@ -1761,6 +1765,7 @@ fn nb3_assemble_pipeline(
     if repaired > 0 { io_println(world, "[guide] restored overlay color on " + repaired.to_string() + " pixels") }
   }
   let (gated, flat_sems) = nb3_apply_safe_semantic_gate(world, ordered, nape_support, attachments, seg_masks, topo, reachable, orig)
+  let lost = nb3_lost_surfaces(ordered,gated)
   resolve_waist_overlap(gated,orig)
   let raw_comp = nb3_over_all(gated)
   let base : Array[Nb3LayerItem] = []
@@ -2168,7 +2173,18 @@ fn nb3_assemble_pipeline(
   let mut di = 0
   while di < dag_logs.length() { dag_j.push(json::Json::str(dag_logs[di])); di = di + 1 }
   let psd_mb = nb3_round2(psd_bytes.length().to_double() / 1048576.0)
-  let pass_qa = iou >= 0.985 && fin_mae <= 4.5
+  // Verify against the current sidecars, with admission closed until every check has passed.
+  publish_ir(world,out_root,psd_path,admitted,ir_layers,resolution,reference,overrides,psd_bytes,false,lower)?
+  let dropped : Array[json::Json] = []
+  for id in lost { dropped.push(json::Json::str(id)) }
+  let integrity = qa::verify_psd_file(world,psd_path,orig_path,"",false,audit_dir+"/verify",audit_dir+"/integrity.json",false)
+  let pass_qa = nb3_assembly_pass(iou,fin_mae,lost,integrity)
+  if pass_qa {
+    let file = psd_path+".admission.json"
+    let receipt = ir_read(world,file)?
+    let passed = match receipt.set_field("passed",json::Json::bool(true)) { Ok(v) => v; Err(e) => return Err(e.message) }
+    ir_save(world,file,passed)?
+  }
   let transfers : Array[json::Json] = []
   for a in attachments {
     transfers.push(json::Json::obj([
@@ -2190,6 +2206,7 @@ fn nb3_assemble_pipeline(
       ("source_underlay_px", json::Json::int(recovered.to_int64())),
       ("review_attachment", json::Json::bool(review)),
       ("final_mae", json::Json::float(nb3_round2(fin_mae))),
+      ("lost_surfaces", json::Json::arr(dropped)),
       ("pass_qa", json::Json::bool(pass_qa)),
       ("auto_z_order", json::Json::arr(z_arr)),
       ("dag_edges", json::Json::arr(dag_j)),
@@ -2224,10 +2241,6 @@ fn nb3_assemble_pipeline(
   ov.blit_at(cv::resize_lanczos(hm, 680, 680), 1360, 0)
   let _ = codec::write_png_fast(world, audit_dir + "/audit_overview_heatmap.png", ov)
 
-  match publish_ir(world,out_root,psd_path,admitted,ir_layers,resolution,reference,overrides,psd_bytes,pass_qa,lower) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
-  }
   io_println(world, "[DONE] PSD=" + psd_path + " (" + psd_mb.to_string() + " MB), QA_PASS=" + pass_qa.to_string())
   Ok(())
 }

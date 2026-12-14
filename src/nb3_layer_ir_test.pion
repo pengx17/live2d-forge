@@ -501,3 +501,30 @@ test "a single-role prompt uses the same policy as mixed layer tasks" {
     debug_assert(row.get_str("existence") == Some(if rule == "absent" { "optional" } else { "required" }),"existence")
   }
 }
+
+test "mounts use exposed solids across a band rather than the hidden jaw backing" {
+  for gap in [0,3] {
+    let items : Map[String,Nb3LayerItem] = Map::new()
+    for id in ["face_complete","neck_chest_skin","hanging","pin"] {
+      let img = codec::Image::new(64,128)
+      for y in 0..128 { for x in 0..64 {
+        let paint = match id {
+          "face_complete" => y < 48 && (x < 32-gap || x > 32+gap)
+          "neck_chest_skin" => y >= 48 || x < 24 || x > 40
+          "hanging" => y >= 24 && y < 96 && (x == 32 || (y > 24 && x == 31))
+          _ => y >= 72 && y < 83 && x == 32
+        }
+        if paint { img.set_rgba(x,y,80,90,75,255) }
+      } }
+      items.set(id,Nb3LayerItem::{name:id,img,visible:true,allow_anchor:false})
+    }
+    for id in ["hanging","pin"] {
+      let item = match items.get(id) { Some(v) => v; None => panic(id) }
+      let row = ir_final_layer(json::Json::null(),item,"detail","accessories",items.keys(),Map::new(),ir_images(items))
+      let a = row.get("attach").unwrap_or(row)
+      let high = id == "hanging"
+      debug_assert(a.get_str("parent") == Some(if high { "face_complete" } else { "neck_chest_skin" }) &&
+        a.get_str("frame") == Some(if high { "head" } else { "neck" }) && row.get_i64("seam_group") == Some(if high { 4L } else { 8L }),"wrong mount "+id)
+    }
+  }
+}
