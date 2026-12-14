@@ -1,3 +1,7 @@
+import "codec"
+import "crypto"
+import "host"
+import "json"
 import "cv"
 import "k2d"
 
@@ -93,4 +97,52 @@ pub fn verify_lower_geometry(
     }
   }
   Ok(())
+}
+
+pub fn check_lower_layers(
+  binding : k2d::LowerBinding, images : Map[String, codec::Image], order : Array[String],
+) -> Result[Unit, String] {
+  let masks : Map[String, cv::Mask] = Map::new()
+  for id in images.keys() {
+    let im = match images.get(id) { Some(v) => v; None => return Err("missing layer: " + id) }
+    masks.set(id, cv::Mask::from_alpha_gt(im, 190))
+  }
+  verify_lower_geometry(binding.profile, binding.rig, binding.regions, masks, order)
+}
+
+fn lower_sidecar(
+  world : World, psd : String, layers : Map[String, codec::Image], order : Array[String],
+) -> Result[Option[json::Json], String] {
+  let named = host::strip_ext(psd) + ".layer_ir.json"
+  let path = if fs_exists(world, named) { named } else { host::parent(psd) + "/layer_ir.json" }
+  let receipt_path = psd + ".admission.json"
+  let receipt = if fs_exists(world, receipt_path) {
+    let txt = fs_read(world, receipt_path)?
+    match json::parse(txt) { Ok(v) => v; Err(_) => return Err("invalid admission receipt") }
+  } else { json::Json::null() }
+  let required = receipt.get("lower_sha256").is_some()
+  if !fs_exists(world, path) {
+    if required { return Err("missing required lower IR") }
+    return Ok(None)
+  }
+  let raw = fs_read(world, path)?
+  let doc = match json::parse(raw) { Ok(v) => v; Err(_) => return Err("invalid layer IR") }
+  if required && (receipt.get_str("lower_sha256").is_none() ||
+    receipt.get_str("lower_sha256") != doc.get_str("lower_sha256")) { return Err("lower receipt mismatch") }
+  let binding = match k2d::decode_lower_ir(doc)? { Some(v) => v; None => return Ok(None) }
+  let receipts = doc.get("receipts").unwrap_or(json::Json::null())
+  let frozen = receipt.get("receipts").unwrap_or(receipts)
+  for key in ["orig_sha256", "assembly_psd_sha256"] {
+    if frozen.get_str(key) != receipts.get_str(key) { return Err("lower receipt mismatch: " + key) }
+  }
+  let bytes = fs_read_bytes(world, psd)?
+  if receipts.get_str("assembly_psd_sha256") != Some(crypto::sha256_hex(bytes)) { return Err("lower IR belongs to another PSD") }
+  if !receipt.is_null() && receipt.get_str("layer_ir_sha256") != Some(crypto::sha256_hex(raw.to_bytes())) {
+    return Err("lower IR changed after admission")
+  }
+  let check = match check_lower_layers(binding, layers, order) {
+    Ok(_) => json::Json::obj([("ok", json::Json::bool(true)), ("lower_sha256", doc.get("lower_sha256").unwrap_or(json::Json::null()))])
+    Err(e) => json::Json::obj([("ok", json::Json::bool(false)), ("reason", json::Json::str(e))])
+  }
+  Ok(Some(check))
 }

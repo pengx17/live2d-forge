@@ -2307,6 +2307,10 @@ pub fn run_layer_integrity(
   }
   if nb3 && !layers.contains("face_complete") { return Err("missing visible face_complete") }
   let checks : Array[(String, json::Json)] = []
+  match lower_sidecar(world, psd_path, layers, order)? {
+    Some(check) => checks.push(("lower_geometry", check))
+    None => ()
+  }
   if !nb3 || legacy {
     let extra = [
       ("flush_cut", check_flush_cut(world, run_ctx, cid, all)),

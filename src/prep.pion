@@ -286,10 +286,51 @@ fn estimate_stage_framing(rgba : codec::Image) -> (Double, Int) {
   }
 }
 
+fn prep_full_body(
+  world : World, src : codec::Image, matte_path : String, out : String,
+) -> Result[(codec::Image, json::Json), String] {
+  let w = src.width
+  let h = src.height
+  let fit = lower_fit(w, h)?
+  let mut alpha = false
+  for i in 0..(w * h) {
+    if src.data[4 * i + 3].to_int() < 255 { alpha = true; break }
+  }
+  let native = if matte_path != "" {
+    let mat = codec::read_image(world, matte_path)?
+    if mat.width != w || mat.height != h { return Err("matte dimensions do not match input") }
+    let img = src.clone()
+    for i in 0..(w * h) { img.data[4 * i + 3] = mat.data[4 * i] }
+    img
+  } else if alpha { src } else {
+    let (img, _, _, _) = cutout_and_punch_white(src)
+    img
+  }
+  let (l, t, r, b) = match native.bbox_alpha(0) { Some(v) => v; None => return Err("empty full-body matte") }
+  let (tx, ty) = fit.model(0.0, 0.0)
+  let clean = cv::warp_affine_premul(native, fit.scale, 0.0, tx, 0.0, fit.scale, ty, NB3_W, NB3_H)
+  if clean.bbox_alpha(0).is_none() { return Err("empty registered full-body matte") }
+  let _ = fs_mkdir_p(world, host::parent(out))
+  let path = out + ".native.png"
+  codec::write_png(world, path, native)?
+  let hash = file_digest(world, path)
+  if hash.is_null() { return Err("cannot bind native full-body source") }
+  let frame = json::Json::obj([
+    ("width", json::Json::int(w.to_int64())), ("height", json::Json::int(h.to_int64())),
+    ("source_bounds", json::Json::arr([json::Json::int(l.to_int64()), json::Json::int(t.to_int64()),
+      json::Json::int(r.to_int64()), json::Json::int(b.to_int64())])),
+    ("scale", json::Json::float(fit.scale)), ("tx", json::Json::float(tx)), ("ty", json::Json::float(ty)),
+    ("native_sha256", hash), ("rgba_sha256", json::Json::str(canvas_digest(clean.to_bytes()))),
+  ])
+  ir_save(world, out + ".frame.json", frame)?
+  Ok((clean, frame))
+}
+
 pub fn cmd_prep(world : World, args : Array[String]) -> Int {
   let mut input_p = ""
   let mut out_rgba = ""
   let mut prev_p = ""
+  let mut full_body = false
   let mut audit_art = "auto"
   let mut out_json = ""
   let mut matte_p = ""
@@ -298,6 +339,7 @@ pub fn cmd_prep(world : World, args : Array[String]) -> Int {
     let a = args[i]
     if (a == "--input" || a == "-i") && i + 1 < args.length() { input_p = args[i + 1]; i = i + 2 }
     else if (a == "-o" || a == "--out" || a == "--out-rgba") && i + 1 < args.length() { out_rgba = args[i + 1]; i = i + 2 }
+    else if a == "--full-body" { full_body = true; i = i + 1 }
     else if a == "--preview-dark" && i + 1 < args.length() { prev_p = args[i + 1]; i = i + 2 }
     else if (a == "--vlm" || a == "--audit-art") && i + 1 < args.length() { audit_art = args[i + 1]; i = i + 2 }
     else if a == "--out-json" && i + 1 < args.length() { out_json = args[i + 1]; i = i + 2 }
@@ -306,14 +348,19 @@ pub fn cmd_prep(world : World, args : Array[String]) -> Int {
     else { i = i + 1 }
   }
   if input_p.length() == 0 || out_rgba.length() == 0 {
-    io_eprintln(world, "usage: live2d-forge prep <input_img> -o <out_rgba.png> [--matte <png>] [--vlm auto|off|gemini|openai|codex] [--out-json <path>]")
+    io_eprintln(world, "usage: live2d-forge prep <input_img> -o <out_rgba.png> [--full-body] [--matte <png>] [--vlm auto|off|gemini|openai|codex] [--out-json <path>]")
     return 1
   }
   let src = match codec::read_image(world, input_p) {
     Ok(v) => v
     Err(e) => { io_eprintln(world, "prep-rgba read error: " + e); return 1 }
   }
-  let (clean, stats_j) = if matte_p.length() > 0 {
+  let (clean, stats_j) = if full_body {
+    match prep_full_body(world, src, matte_p, out_rgba) {
+      Ok(v) => v
+      Err(e) => { io_eprintln(world, "prep-rgba: " + e); return 1 }
+    }
+  } else if matte_p.length() > 0 {
     let mat = match codec::read_image(world, matte_p) {
       Ok(v) => v
       Err(e) => { io_eprintln(world, "prep-rgba matte read error: " + e); return 1 }
@@ -379,9 +426,9 @@ pub fn cmd_prep(world : World, args : Array[String]) -> Int {
     Err(e) => { io_eprintln(world, "prep-rgba write failed: " + e); return 1 }
   }
   if prev_p.length() == 0 { prev_p = host::temp_root(world) + "/prep_rgba_" + host::stem(out_rgba) + "_dark.png" }
-  let prev = codec::Image::new(1024, 1024)
+  let prev = codec::Image::new(clean.width, clean.height)
   let mut p = 0
-  while p < 1024 * 1024 {
+  while p < clean.width * clean.height {
     let sp = p * 4
     let sa = clean.data[sp + 3].to_int().to_double() / 255.0
     prev.data[sp] = codec::clamp_u8((clean.data[sp].to_int().to_double() * sa + 24.0 * (1.0 - sa)).to_int())
@@ -394,7 +441,7 @@ pub fn cmd_prep(world : World, args : Array[String]) -> Int {
     Ok(_) => ()
     Err(e) => { io_eprintln(world, "preview write failed: " + e); return 1 }
   }
-  let (zoom, offset_y) = estimate_stage_framing(clean)
+  let (zoom, offset_y) = if full_body { (1.0, 0) } else { estimate_stage_framing(clean) }
   let audit_j = if audit_art != "off" {
     match qa::audit_input_artwork(world, prev_p, audit_art, "medium") {
       Ok(v) => v

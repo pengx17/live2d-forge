@@ -1,0 +1,55 @@
+import "crypto"
+import "cv"
+import "json"
+
+test "lower IR leaves absent and cropped profiles byte identical" {
+  let doc = json::Json::obj([("schema_version", json::Json::int(1L)), ("layers", json::Json::arr([]))])
+  let before = json::stringify(doc).unwrap_or("")
+  for framing in ["", "portrait", "three_quarter"] {
+    let p = LowerProfile::{ framing: framing, left: "cut", right: "cut", bands: [] }
+    let profile = if framing == "" { None } else { Some(p) }
+    let bound = match bind_lower_ir(doc, profile, None, Map::new()) { Ok(v) => v; Err(e) => panic(e) }
+    if before == "" || before != json::stringify(bound).unwrap_or("") { panic("changed legacy bytes") }
+    match decode_lower_ir(bound) { Ok(None) => (); _ => panic("unexpected contract") }
+  }
+}
+
+test "lower IR round trips canonical evidence and binds source, canvas, regions, chain and PSD" {
+  let size = json::Json::int(8L)
+  let canvas = json::Json::obj([("width", size), ("height", size)])
+  let source = json::Json::str(crypto::sha256_hex("source".to_bytes()))
+  let psd = json::Json::str(crypto::sha256_hex("layers".to_bytes()))
+  let receipts = json::Json::obj([("orig_sha256", source), ("assembly_psd_sha256", psd)])
+  let ir = json::Json::obj([("canvas", canvas), ("receipts", receipts)])
+  let band = LowerBand::{ mask: "sole", stack: ["leg"] }
+  let profile = LowerProfile::{ framing: "full", left: "occluded", right: "visible", bands: [band] }
+  let leg = LowerLeg::{
+    frame: "leg_r", layer: "leg", shoe: "leg", domain: "skin", stance: "planted",
+    hip: (0.3, 0.3125), knee: (0.4, 0.52), ankle: (0.4, 0.75), heel: (0.41, 0.8125), toe: (0.72, 0.875),
+  }
+  let rig = LowerRig::{ version: 1, legs: [leg] }
+  let m = cv::Mask::new(8, 8)
+  for i in [0, 7, 8, 63] { m.set(i % 8, i / 8, true) }
+  let regions : Map[String, cv::Mask] = Map::new()
+  regions.set("sole", m)
+  let bound = match bind_lower_ir(ir, Some(profile), Some(rig), regions) { Ok(v) => v; Err(e) => panic(e) }
+  let wire = json::stringify_pretty(bound, 2).unwrap_or("")
+  let read = json::parse(wire).unwrap_or(json::Json::null())
+  let data = match decode_lower_ir(read) { Ok(Some(v)) => v; _ => panic("invalid lower binding") }
+  let decoded = data.regions.get("sole").unwrap_or(cv::Mask::new(8, 8))
+  if decoded.count() != 4 || decoded.and_mask(m).count() != 4 { panic("lost mask endpoints") }
+  let again = match bind_lower_ir(ir, Some(data.profile), Some(data.rig), data.regions) { Ok(v) => v; Err(e) => panic(e) }
+  if json::stringify_pretty(again, 2).unwrap_or("") != wire { panic("noncanonical lower IR") }
+  for key in ["bodyProfile", "lowerRig", "lower_sha256", "canvas", "receipts"] {
+    let changed = read.set_field(key, json::Json::null()).unwrap_or(read)
+    match decode_lower_ir(changed) { Err(_) => (); Ok(_) => panic("accepted changed " + key) }
+  }
+  for item in [("orig_sha256", psd), ("assembly_psd_sha256", source)] {
+    let (key, hash) = item
+    let changed = receipts.set_field(key, hash).unwrap_or(receipts)
+    match decode_lower_ir(read.set_field("receipts", changed).unwrap_or(read)) {
+      Err(_) => ()
+      Ok(_) => panic("detached " + key)
+    }
+  }
+}

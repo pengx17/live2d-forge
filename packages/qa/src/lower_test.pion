@@ -1,3 +1,7 @@
+import "codec"
+import "crypto"
+import "host"
+import "json"
 import "cv"
 import "k2d"
 
@@ -21,7 +25,13 @@ fn lower_chain(frame : String, x : Int, foot : Int, stance : String) -> k2d::Low
   }
 }
 
-fn lower_scene(style : String, fault : String) -> Result[Unit, String] {
+struct LowerFixture {
+  binding : k2d::LowerBinding
+  layers : Map[String, cv::Mask]
+  order : Array[String]
+}
+
+fn lower_fixture(style : String, fault : String) -> LowerFixture {
   let layers : Map[String, cv::Mask] = Map::new()
   let regions : Map[String, cv::Mask] = Map::new()
   let bands : Array[k2d::LowerBand] = []
@@ -89,7 +99,13 @@ fn lower_scene(style : String, fault : String) -> Result[Unit, String] {
   let rig = k2d::LowerRig::{ version: 1, legs: legs }
   if fault == "air" { layers.set("stray", lower_rect(39, 88, 1, 1)); order.push("stray") }
   if fault == "empty" { regions.set("air", cv::Mask::new(128, 128)) }
-  verify_lower_geometry(p, rig, regions, layers, order)
+  LowerFixture::{ binding: k2d::LowerBinding::{ profile: p, rig: rig, regions: regions }, layers: layers, order: order }
+}
+
+fn lower_scene(style : String, fault : String) -> Result[Unit, String] {
+  let scene = lower_fixture(style, fault)
+  let b = scene.binding
+  verify_lower_geometry(b.profile, b.rig, b.regions, scene.layers, scene.order)
 }
 
 test "lower geometry admits covered hems, pleats, open coats, tights and crossed legs" {
@@ -199,4 +215,63 @@ test "lower sweep checks final contacts independently of foot order and lift" {
       Ok(_) => panic("accepted " + fault)
     }
   }
+}
+
+fn lower_psd_test(world : World, root : String, style : String, fault : String) -> Result[json::Json, String] {
+  let scene = lower_fixture(style, fault)
+  let b = scene.binding
+  let items : Array[codec::PsdWriteItem] = []
+  scene.order.push("face_complete")
+  scene.layers.set("face_complete", lower_rect(35, 1, 8, 8))
+  for id in scene.order {
+    let mask = scene.layers.get(id).unwrap_or(cv::Mask::new(1, 1))
+    let img = codec::Image::new(128, 128)
+    for y in 0..128 {
+      for x in 0..128 { if mask.get(x, y) { img.set_rgba(x, y, 110, 90, 75, 255) } }
+    }
+    items.push(codec::PsdWriteItem::{ name: id, kind: 0, visible: true, opacity: 255, clipping: false, image: Some(img) })
+  }
+  let bytes = codec::encode_psd(128, 128, items)?
+  let stem = root + "/" + style + fault
+  let psd = stem + ".psd"
+  fs_write_bytes(world, psd, bytes)?
+  let hash = if fault == "stale" { crypto::sha256_hex("wrong".to_bytes()) } else { crypto::sha256_hex(bytes) }
+  let ir = json::Json::obj([
+    ("canvas", json::Json::obj([("width", json::Json::int(128L)), ("height", json::Json::int(128L))])),
+    ("receipts", json::Json::obj([
+      ("orig_sha256", json::Json::str(crypto::sha256_hex(style.to_bytes()))), ("assembly_psd_sha256", json::Json::str(hash)),
+    ])),
+  ])
+  let bound = k2d::bind_lower_ir(ir, Some(b.profile), Some(b.rig), b.regions)?
+  let raw = json::stringify_pretty(bound, 2).unwrap_or("")
+  let receipt = json::Json::obj([
+    ("receipts", if fault == "detached" { json::Json::null() } else { ir.get("receipts").unwrap_or(json::Json::null()) }),
+    ("layer_ir_sha256", json::Json::str(crypto::sha256_hex(raw.to_bytes()))),
+    ("lower_sha256", bound.get("lower_sha256").unwrap_or(json::Json::null())),
+  ])
+  fs_write(world, psd + ".admission.json", json::stringify(receipt).unwrap_or(""))?
+  if fault != "missing" {
+    fs_write(world, stem + ".layer_ir.json", if fault == "changed" { raw + " " } else { raw })?
+  }
+  run_layer_integrity(world, qa_test_ctx(), style, psd, false)
+}
+
+test "offline lower geometry verifies five registered PSD layouts and rejects damaged evidence" (world : World) {
+  let root = match host::new_temp_dir(world, "lower_") { Ok(v) => v; Err(e) => panic(e) }
+  for style in ["long", "pleats", "slit", "tights", "crossed"] {
+    let report = match lower_psd_test(world, root, style, "") { Ok(v) => v; Err(e) => panic(style + ": " + e) }
+    if !report.get_bool("ok").unwrap_or(false) { panic(json::stringify(report).unwrap_or("invalid report")) }
+    let check = report.get("lower_geometry").unwrap_or(json::Json::null())
+    if !check.get_bool("ok").unwrap_or(false) { panic(json::stringify(check).unwrap_or("missing lower check")) }
+  }
+  for fault in ["order", "hole", "copy", "cut"] {
+    let report = match lower_psd_test(world, root, "slit", fault) { Ok(v) => v; Err(e) => panic(e) }
+    if report.get_bool("ok").unwrap_or(true) || report.get("lower_geometry").unwrap_or(json::Json::null()).get_bool("ok").unwrap_or(true) {
+      panic("accepted " + fault)
+    }
+  }
+  for fault in ["stale", "changed", "missing", "detached"] {
+    match lower_psd_test(world, root, "slit", fault) { Err(_) => (); Ok(_) => panic("accepted " + fault) }
+  }
+  let _ = host::remove_tree(world, root)
 }
