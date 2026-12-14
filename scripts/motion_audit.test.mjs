@@ -3,8 +3,11 @@ import { checkMotionTail } from './motion_audit.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  armBridgeGap,
+  enclosedHole,
   normalDelta,
   motionContacts,
+  motionMounts,
   rigidPanel,
   lostLayers,
   hasPaint,
@@ -270,4 +273,82 @@ test('motion evidence binds the exact model, frozen assembly and passing relight
   assert.throws(() => checkMotionTail(tail, 'model', 'proof', '{}'));
   for (const mutation of [{ ok: false }, { sha256: 'other' }, { metrics: {} }, { errors: ['gap'] }])
     assert.throws(() => check(mutation));
+});
+
+test('motionMounts tracks deformed meshes on hand grips and sleeve mounts without flagging torso trims', () => {
+  const move = (dx, dy = 0) => (x, y, out) => {
+    out[0] = x + dx;
+    out[1] = y + dy;
+  };
+  const rectMesh = (x, y, w, h, dx = 0, dy = 0) => {
+    const rest = new Float32Array([x, y, x + w, y, x, y + h, x + w, y + h]);
+    const pos = new Float32Array([x + dx, y + dy, x + w + dx, y + dy, x + dx, y + h + dy, x + w + dx, y + h + dy]);
+    return { columns: 2, n: 4, rest, pos };
+  };
+  const box = (name, x, y, w, h, owner, dx = 0, extra = {}) => ({
+    L: { name, path: '上半身', x, y, w, h, ...extra },
+    owner,
+    deform: move(dx),
+    mesh: rectMesh(x, y, w, h, dx),
+  });
+  const rectAlpha = L => (x, y) => (x >= L.x && x < L.x + L.w && y >= L.y && y < L.y + L.h ? 255 : 0);
+
+  const torso = box('topwear_base', 40, 0, 80, 120, 'body', 0, { bustTarget: true });
+  const hand = box('forearm_hand_viewer_right', 100, 40, 30, 40, 'arm_r', 12, { path: '上半身/腕', limbSide: 1 });
+  const sleeve = box('sleeve_outer_viewer_right', 100, 20, 40, 100, 'arm_r', 14, { limbSide: 1 });
+
+  const bag = box('accessory_9', 102, 60, 40, 80, 'arm_r', 12, { ir: { domain: 'dielectric', attach: { frame: 'arm_r' } } });
+  bag.mesh = rectMesh(102, 60, 40, 80, 0);
+  const fan = box('accessory_1', 124, 0, 36, 100, 'body', 0, { ir: { domain: 'dielectric', attach: { frame: 'head' } } });
+  const tassel = box('accessory_5', 124, 116, 16, 40, 'body', 0, { ir: { domain: 'dielectric', attach: { frame: 'body' } } });
+  const brooch = box('accessory_6', 84, 30, 24, 30, 'body', 0, { ir: { domain: 'dielectric', attach: { frame: 'body' } } });
+  const bracelet = box('accessory_4', 104, 52, 20, 12, 'arm_r', 12, { ir: { domain: 'dielectric', attach: { frame: 'arm_r' } } });
+
+  const probe = motionMounts([torso, hand, sleeve, bag, fan, tassel, brooch, bracelet], rectAlpha);
+  probe.measure(10);
+  const byLayer = Object.fromEntries(probe.rows.map(r => [r.layer, r]));
+  assert.equal(byLayer.accessory_6, undefined);
+  assert.equal(byLayer.accessory_9.parent, 'forearm_hand_viewer_right');
+  assert.ok(byLayer.accessory_9.minSlip >= 11.9);
+  assert.equal(byLayer.accessory_1.parent, 'forearm_hand_viewer_right');
+  assert.ok(byLayer.accessory_1.minSlip >= 11.9);
+  assert.equal(byLayer.accessory_5.parent, 'sleeve_outer_viewer_right');
+  assert.ok(byLayer.accessory_5.minSlip >= 13.9);
+  assert.equal(byLayer.accessory_4.parent, 'forearm_hand_viewer_right');
+  assert.equal(byLayer.accessory_4.minSlip, 0);
+
+  const errs = failures({ ...healthy(), faceH: 200, mounts: probe.rows });
+  assert.ok(errs.includes('mount slip:accessory_9/forearm_hand_viewer_right'));
+  assert.ok(errs.includes('mount slip:accessory_1/forearm_hand_viewer_right'));
+  assert.ok(errs.includes('mount slip:accessory_5/sleeve_outer_viewer_right'));
+  assert.ok(!errs.includes('mount slip:accessory_4/forearm_hand_viewer_right'));
+
+  bag.mesh = rectMesh(102, 60, 40, 80, 12);
+  const fixed = motionMounts([torso, hand, sleeve, bag, brooch, bracelet], rectAlpha);
+  fixed.measure(10);
+  assert.deepEqual(failures({ ...healthy(), faceH: 200, mounts: fixed.rows }), []);
+});
+
+test('enclosedHole and armBridgeGap catch interior slits and severed upper arms without exterior false positives', () => {
+  const w = 64,
+    h = 64;
+  const rgba = new Uint8Array(w * h * 4);
+  for (let y = 8; y < 56; y++)
+    for (let x = 8; x < 56; x++) rgba[(y * w + x) * 4 + 3] = 255;
+  assert.equal(enclosedHole(rgba, w, h), null);
+  for (let y = 24; y < 30; y++)
+    for (let x = 20; x < 30; x++) rgba[(y * w + x) * 4 + 3] = 0;
+  const hole = enclosedHole(rgba, w, h, 100, 100);
+  assert.equal(hole.area, 60);
+  assert.deepEqual(failures({ ...healthy(), faceH: 200, foundationHole: hole }), ['foundation hole']);
+  assert.deepEqual(failures({ ...healthy(), faceH: 200, foundationHole: { area: 12, box: [0, 0, 3, 2] } }), []);
+
+  const solid = () => 255;
+  assert.equal(armBridgeGap(solid, [0, 0], [0, 100], 8), null);
+  const severed = (x, y) => (y >= 40 && y < 65 ? 0 : 255);
+  const gap = armBridgeGap(severed, [0, 0], [0, 100], 8);
+  assert.equal(gap.gap, 25);
+  assert.deepEqual(failures({ ...healthy(), faceH: 200, armBridges: [{ side: 1, ...gap }] }), ['arm bridge gap:1']);
+  const openTail = (x, y) => (y < 60 ? 255 : 0);
+  assert.equal(armBridgeGap(openTail, [0, 0], [0, 100], 8), null);
 });
