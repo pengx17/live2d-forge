@@ -24,6 +24,13 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   const PY = eyeMidY + 0.04 * FACE_H;
   const CHIN_X = typeof FACE_ROWS.chinX === 'number' ? FACE_ROWS.chinX : HX;
   const PIV = [CHIN_X, CHIN_Y - 0.025 * FACE_H];
+  const cups = model.bustCups;
+  const clavicleY = Number.isFinite(cups?.shoulderY) && model.size
+    ? cups.shoulderY * (model.size[0] / Math.max(256, cups.canvas || 2048)) : NaN;
+  const neckLength = (clavicleY - CHIN_Y) / FACE_H;
+  const neckWeight = model.neck?.complete && neckLength > 0 && neckLength < 1 && clavicleY < model.size[1]
+    ? sstep(0.18, 0.5, neckLength) : 0;
+  const clavicle = [0, 0];
   const BODY_BOTTOM = model.yMax || (model.size ? model.size[1] : CHIN_Y + 1.2 * FACE_H);
   const BODY_SPAN = Math.max(200 * S, BODY_BOTTOM - CHIN_Y);
   const EDGE_BAND = 44 * S;
@@ -862,11 +869,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       const e = raw[(i + 2) % SAFE_N];
       safeEnv[i] = Math.min(c, 0.12 * a + 0.22 * b + 0.32 * c + 0.22 * d + 0.12 * e);
     }
-    const at = (angDeg) => {
-      const f = (((angDeg % 360) + 360) % 360) / 360 * SAFE_N;
-      const i0 = Math.floor(f) % SAFE_N, i1 = (i0 + 1) % SAFE_N;
-      return lerp(safeEnv[i0], safeEnv[i1], f - Math.floor(f));
-    };
+    const at = deg => safeRadius(Math.cos(deg * DEG), Math.sin(deg * DEG));
     const diagR = Math.SQRT1_2;
     const probe0 = evaluatePoseInvariants(0, 0);
     safeEnvReport = {
@@ -889,16 +892,21 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     };
   }
 
+  function safeRadius(nx, ny) {
+    const ang = ((Math.atan2(ny, nx) % TAU) + TAU) % TAU;
+    const f = (ang / TAU) * SAFE_N;
+    const i0 = Math.floor(f) % SAFE_N, i1 = (i0 + 1) % SAFE_N;
+    return lerp(safeEnv[i0], safeEnv[i1], f - Math.floor(f));
+  }
+
+  const kneeRatio = 0.78;
   function clampPoseToSafeEnvelope(yawDeg, pitchDeg) {
     if (model.autoSafeEnvelope === false) return [yawDeg, pitchDeg];
     const nx = yawDeg / 30, ny = pitchDeg / 25;
     const r = Math.hypot(nx, ny);
     if (r < 1e-4) return [yawDeg, pitchDeg];
-    const ang = ((Math.atan2(ny, nx) % TAU) + TAU) % TAU;
-    const f = (ang / TAU) * SAFE_N;
-    const i0 = Math.floor(f) % SAFE_N, i1 = (i0 + 1) % SAFE_N;
-    const rMax = lerp(safeEnv[i0], safeEnv[i1], f - Math.floor(f));
-    const knee = rMax * 0.78;
+    const rMax = safeRadius(nx, ny);
+    const knee = rMax * kneeRatio;
     const rSafe = r <= knee ? r : knee + (rMax - knee) * Math.tanh((r - knee) / Math.max(0.05, rMax - knee));
     const sc = rSafe / r;
     return [yawDeg * sc, pitchDeg * sc];
@@ -906,8 +914,16 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
 
   solveSafeEnvelope();
 
+  function neckSway(yaw, pitch, margin, slow, breath) {
+    const nx = yaw / 30, ny = pitch / 25;
+    const rho = Math.hypot(nx, ny) / safeRadius(nx, ny);
+    const freedom = sstep(0, 2 * DEG, margin) * (1 - sstep(0.4, kneeRatio, rho));
+    return neckWeight * freedom * slow * (1 + 0.15 * breath);
+  }
+
   function updateHeadPose(yawDeg, pitchDeg, rollDeg, idle, timeMs, dt, F, userBody) {
-    const [safeYawDeg, safePitchDeg] = clampPoseToSafeEnvelope(yawDeg, pitchDeg);
+    let [safeYawDeg, safePitchDeg] = clampPoseToSafeEnvelope(yawDeg, pitchDeg);
+    const yawScale = Math.abs(yawDeg) > 1e-3 ? Math.abs(safeYawDeg / yawDeg) : 1;
     const bm = tune.bodyMove * userBody;
     const bm1 = Math.min(bm, 1);
     const bp = timeMs * 0.0018;
@@ -918,7 +934,8 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     body.sh = idle ? (breath * 0.5 + 0.5) * 3.2 * bm : 0;
     body.hb = idle ? Math.sin(bp - 0.5 * bm1 + 0.45 * bm1 * Math.sin(bp - 0.5 * bm1)) * userBody : 0;
 
-    const swayT = F.bodyX * 20 + safeYawDeg * 0.32 + (idle ? Math.sin(timeMs * 0.0007) * 2.0 * userBody : 0);
+    const slow = idle ? Math.sin(timeMs * 0.0007) : 0;
+    const swayT = F.bodyX * 20 + safeYawDeg * 0.32 + slow * 2.0 * userBody;
     const rollT = F.roll * DEG * 0.055 + F.bodyX * 0.008 + (F.bodyZ || 0) * 0.018;
     const liftT = (F.bodyY || 0) * 12 * S;
     const leanT = clamp(F.bodyLean || 0, -1, 1);
@@ -949,6 +966,15 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     body.cr = Math.cos(body.roll);
     body.sr = Math.sin(body.roll);
 
+    // Keep torso and limb drivers on the original input, even when the head turns farther.
+    const rollLimit = 10.5 * DEG;
+    const margin = rollLimit - Math.abs(pose.restRoll);
+    const swing = idle && dt > 0 && bm > 0 && neckWeight > 0 && margin > 0 && model.autoSafeEnvelope !== false
+      ? bm1 * neckSway(yawDeg, pitchDeg, margin, slow, breath) : 0;
+    if (swing !== 0) {
+      yawDeg += 1.65 * swing;
+      [safeYawDeg, safePitchDeg] = clampPoseToSafeEnvelope(yawDeg, pitchDeg);
+    }
     const yawMaxSide = safeYawDeg < 0
       ? (typeof tune.yawLeftMax === 'number' ? tune.yawLeftMax : tune.yawMax)
       : (typeof tune.yawRightMax === 'number' ? tune.yawRightMax : tune.yawMax);
@@ -961,13 +987,19 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     lastClamp.effYawDeg = +(yaw / DEG).toFixed(1);
     lastClamp.effPitchDeg = +(pitch / DEG).toFixed(1);
     lastClamp.clamped = Math.hypot(yawDeg - safeYawDeg, pitchDeg - safePitchDeg) > 0.6;
-    const yawScale = Math.abs(yawDeg) > 1e-3 ? Math.abs(safeYawDeg / yawDeg) : 1;
     let headRollDelta = (rollDeg * clamp(yawScale, 0.45, 1) / 25) * tune.rollMax * DEG;
     // Prevent compounding roll on portraits that already carry a natural rest head tilt.
     if (Math.abs(pose.restRoll) > 0.02 && headRollDelta * pose.restRoll > 0) {
-      const maxSameRoll = Math.max(0.02, 10.5 * DEG - Math.abs(pose.restRoll));
+      const maxSameRoll = Math.max(0.02, margin);
       const sgn = headRollDelta < 0 ? -1 : 1;
       headRollDelta = sgn * maxSameRoll * Math.tanh(Math.abs(headRollDelta) / Math.max(0.03, maxSameRoll));
+    }
+    let arc = swing * 0.115 * tune.rollMax * DEG;
+    if (arc !== 0) {
+      const direction = Math.sign(arc);
+      const room = rollLimit - direction * pose.restRoll - Math.max(0, direction * (headRollDelta + body.roll));
+      arc = room > 0 ? room * Math.tanh(arc / room) : 0;
+      headRollDelta += arc;
     }
     const roll = pose.restRoll + headRollDelta + body.roll;
     pose.headRollDelta = headRollDelta;
@@ -996,6 +1028,14 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     bodyT(PIV[0], PIV[1], tmpPose);
     pose.ox = tmpPose[0] - PIV[0];
     pose.oy = tmpPose[1] - PIV[1] + (idle ? body.hb * 1.5 * S : 0);
+    if (arc !== 0) {
+      // Shift the chin pivot by the same rotation about the moving collar.
+      bodyT(PIV[0], clavicleY, clavicle);
+      const dx = tmpPose[0] - clavicle[0], dy = tmpPose[1] - clavicle[1];
+      const c = Math.cos(arc) - 1, s = Math.sin(arc);
+      pose.ox += c * dx - s * dy;
+      pose.oy += s * dx + c * dy;
+    }
   }
 
   function reset() {
