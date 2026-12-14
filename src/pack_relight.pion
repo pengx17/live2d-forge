@@ -1,0 +1,81 @@
+import "codec"
+import "host"
+
+fn pack_depth_metal(depth : codec::Image, metal : codec::Image) -> Result[codec::Image, String] {
+  let w = depth.width
+  let h = depth.height
+  if w != metal.width || h != metal.height { return Err("Depth and metalness must share the same canvas") }
+  let out = codec::Image::new(w, h)
+  let strength = Bytes::new(w * h)
+  let queue : Array[Int] = []
+  for p in 0..w * h {
+    let i = 4 * p
+    let value = metal.data[i].to_int().min(metal.data[i + 1].to_int()).min(metal.data[i + 2].to_int())
+    strength[p] = ((value * metal.data[i + 3].to_int() + 127) / 255).to_byte()
+    out.data[i] = depth.data[i]
+    out.data[i + 3] = depth.data[i + 3]
+  }
+  let r = (w.min(h) + 256) / 512
+  let threshold = 230 * (2 * r + 1) * (2 * r + 1)
+  for p in 0..w * h {
+    if strength[p].to_int() < 230 { continue }
+    let x = p % w
+    let y = p / w
+    let mut sum = 0
+    for j in (y - r).max(0)..(y + r + 1).min(h) {
+      for i in (x - r).max(0)..(x + r + 1).min(w) { sum = sum + strength[j * w + i].to_int() }
+    }
+    if sum >= threshold {
+      out.data[4 * p + 1] = 255.to_byte()
+      queue.push(p)
+    }
+  }
+  let radius = (w.min(h) + 19) / 20
+  let mut head = 0
+  for distance in 1..radius + 1 {
+    let limit = queue.length()
+    if head == limit { break }
+    let falloff = (4 * (radius + 1 - distance)).to_double() / radius.to_double()
+    while head < limit {
+      let p = queue[head]
+      head = head + 1
+      for dir in 0..4 {
+        let q = match dir {
+          0 => if p % w > 0 { p - 1 } else { -1 }
+          1 => if p % w < w - 1 { p + 1 } else { -1 }
+          2 => p - w
+          _ => p + w
+        }
+        if q < 0 || q >= w * h || out.data[4 * q + 1].to_int() != 0 { continue }
+        let v = strength[q].to_int()
+        if v < 80 { continue }
+        let edge = (v - 79).min(45).to_double() / 45.0
+        out.data[4 * q + 1] = (255.0 * edge * falloff.min(1.0) + 0.5).to_int().max(1).to_byte()
+        queue.push(q)
+      }
+    }
+  }
+  Ok(out)
+}
+
+fn relight_png(world : World, path : String) -> Result[codec::Image, String] {
+  match fs_read_bytes(world, path) {
+    Ok(bytes) => codec::decode_png(bytes)
+    Err(e) => Err(path + ": " + e)
+  }
+}
+
+fn pack_relight(world : World, args : Array[String]) -> Result[Unit, String] {
+  if args.length() < 4 || args[2] == "" || !args[3].ends_with("_depth.webp") {
+    return Err("Usage: live2d-forge pack-relight <stage0> <alias>_depth.webp")
+  }
+  let depth = relight_png(world, args[2] + "/depth.png")?
+  let metal = relight_png(world, args[2] + "/metalness.png")?
+  let packed = pack_depth_metal(depth, metal)?
+  let png = codec::encode_png(packed)?
+  let argv = ["cwebp", "-quiet", "-lossless", "-exact", "-o", "-", "--", "-"]
+  match host::pipe(world, argv, png) {
+    Ok(bytes) => fs_write_bytes(world, args[3], bytes)
+    Err(e) => Err("cwebp: " + e)
+  }
+}
