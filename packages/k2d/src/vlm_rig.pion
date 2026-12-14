@@ -463,6 +463,26 @@ fn layer_advice(doc : json::Json, ids : Array[String]) -> Array[json::Json] {
     let mut known = false
     for key in ids { if key == id { known = true } }
     if !known || id == "" || seen.get(id).is_some() { continue }
+    if id == "back_hair" {
+      let values = match row.get_array("hanging_sides") { Some(v) => v; None => continue }
+      let mut left = false
+      let mut right = false
+      let mut valid = true
+      for value in values {
+        match value.as_str() {
+          Some("left") => left = true
+          Some("right") => right = true
+          _ => { valid = false; break }
+        }
+      }
+      if !valid { continue }
+      let sides : Array[json::Json] = []
+      if left { sides.push(json::Json::str("left")) }
+      if right { sides.push(json::Json::str("right")) }
+      seen.set(id,true)
+      accepted.push(json::Json::obj([("id",json::Json::str(id)),("hanging_sides",json::Json::arr(sides))]))
+      continue
+    }
     let kind = row.get_str("material").unwrap_or("")
     let domain = match kind {
       "gold" | "brass" | "silver" => "metal"
@@ -496,6 +516,23 @@ fn layer_advice(doc : json::Json, ids : Array[String]) -> Array[json::Json] {
   accepted
 }
 
+fn layer_advice_prompt(ids : Array[String]) -> String {
+  let prompt = "Return only JSON {\"layers\":[{\"id\":string,\"domain\":string,\"material\":string," +
+  "\"mat\":[roughness,metalness,sheen,translucency],\"weight\":number,\"rigidity\":number}]}. " +
+  "Use only the reference and these IDs: " + ids.join(", ") +
+  ". Skip mixed layers, anatomy, hair, eyes and uncertain IDs. Use fabric (knit, satin, silk, pleated, twill, velvet), " +
+  "metal (gold, brass, silver) or dielectric (glass, wax, gem, pearl). All numbers in [0,1]. " +
+  "Omit uncertain numeric fields. Do not infer from color alone. No tools."
+  for id in ids {
+    if id == "back_hair" {
+      return prompt + " The only hair exception is {\"id\":\"back_hair\",\"hanging_sides\":[\"left\",\"right\"]} " +
+      "with just the viewer sides where independent loose back hair hangs below the jaw. Exclude front braids, buns and wisps behind the ears. " +
+      "Use [] for neither side and omit the row if uncertain."
+    }
+  }
+  prompt
+}
+
 pub fn enrich_layer_ir(
   world : World, stage0_dir : String, orig_path : String, ids : Array[String],
 ) -> Result[Bool,String] {
@@ -512,12 +549,7 @@ pub fn enrich_layer_ir(
   let providers = rig_fallback_list(env_get(world,"FORGE_VLM_RIG_PROVIDERS"),
     host::has_tool(world,"codex","--version"),env_get(world,"OPENAI_API_KEY").unwrap_or("") != "",
     env_get(world,"GEMINI_API_KEY").unwrap_or("") != "")
-  let prompt = "Return only JSON {\"layers\":[{\"id\":string,\"domain\":string,\"material\":string," +
-  "\"mat\":[roughness,metalness,sheen,translucency],\"weight\":number,\"rigidity\":number}]}. " +
-  "Use only the reference and these IDs: " + ids.join(", ") +
-  ". Skip mixed layers, anatomy, hair, eyes and uncertain IDs. Use fabric (knit, satin, silk, pleated, twill, velvet), " +
-  "metal (gold, brass, silver) or dielectric (glass, wax, gem, pearl). All numbers in [0,1]. " +
-  "Omit uncertain numeric fields. Do not infer from color alone. No tools."
+  let prompt = layer_advice_prompt(ids)
   for provider in providers {
     let dir = match host::new_temp_dir(world,"forge_ir_") { Ok(v) => v; Err(e) => return Err(e) }
     let image = dir + "/reference.png"
