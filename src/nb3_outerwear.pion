@@ -101,7 +101,7 @@ fn sleeve_consumed(surface : cv::Mask, repair : cv::Mask) -> Int {
   let area = surface.count()
   let n = repair.count()
   if n * 2 > area { return n }
-  if n * 3 > area && cv::largest_component_mask(repair).count() * 3 > area { return n }
+  if n * 10 > area * 3 && cv::largest_component_mask(repair).count() * 10 > area * 3 { return n }
   0
 }
 

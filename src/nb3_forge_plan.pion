@@ -1644,10 +1644,10 @@ fn nb3_garment_task(has_top : Bool, has_slv : Bool, two_hop : Bool) -> json::Jso
     tw_sems.push(json::Json::str("topwear"))
   }
   if has_slv {
-    tw_parts.push("sleeve_outer_viewer_left: ONLY the viewer-left sleeve fabric that moves with the arm. Stop at the armhole seam; exclude the torso panel, inner waist shadow, front opening bands, buttons and lapels. Continue the sleeve behind any crossing hair (trace from the viewer-left SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly inpaint behind any front hair/braid/ribbon with ZERO hair strands, ZERO ghost ribbon outlines, and ZERO back hair curls!")
+    tw_parts.push("sleeve_outer_viewer_left: ONLY the viewer-left sleeve fabric that moves with the arm. " + sleeve_contract() + " Continue the sleeve behind any crossing hair (trace from the viewer-left SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly inpaint behind any front hair/braid/ribbon with ZERO hair strands, ZERO ghost ribbon outlines, and ZERO back hair curls!")
     tw_specs.push(("sleeve_outer_viewer_left", true))
     tw_sems.push(json::Json::str("sleeves_outer"))
-    tw_parts.push("sleeve_outer_viewer_right: ONLY the viewer-right sleeve fabric that moves with the arm. Stop at the armhole seam; exclude the torso panel, inner waist shadow, front opening bands, buttons and lapels. Continue the sleeve behind any crossing hair (trace from the viewer-right SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly tucked with continuous knit/fabric texture and ZERO smeared vertical borders or back hair curls!")
+    tw_parts.push("sleeve_outer_viewer_right: ONLY the viewer-right sleeve fabric that moves with the arm. " + sleeve_contract() + " Continue the sleeve behind any crossing hair (trace from the viewer-right SHOULDER via elbow to cuff even if it crosses the midline, never duplicate the other sleeve) — cleanly tucked with continuous knit/fabric texture and ZERO smeared vertical borders or back hair curls!")
     tw_specs.push(("sleeve_outer_viewer_right", true))
     tw_sems.push(json::Json::str("sleeves_outer"))
   }
@@ -1768,6 +1768,10 @@ fn nb3_merge_waist(masks : Map[String,cv::Mask]) -> Unit {
   let belt = masks.get("waist_belt").unwrap_or(cv::Mask::new(NB3_W,NB3_H))
   masks.set("lower_garment",masks.get("lower_garment").unwrap_or(cv::Mask::new(NB3_W,NB3_H)).or_mask(belt))
   masks.set("waist_belt",cv::Mask::new(belt.width,belt.height))
+}
+
+fn sleeve_contract() -> String {
+  "Stop at the armhole seam. Leave the torso panel, inner waist shadow, opening ribs, button bands, lapels and lower placket tips transparent, even where Image 3 groups them with the sleeve."
 }
 
 fn headwear_contract() -> String {

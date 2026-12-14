@@ -1011,7 +1011,7 @@ test "a panel consuming a sleeve is rejected before repainting, but independent 
 }
 
 test "sleeve protection bounds the expanded write and its largest patch" {
-  for width in [49,38,24] {
+  for width in [49,38,31,29,28,24] {
     let cloth = codec::Image::new(100,80)
     let panel = codec::Image::new(100,80)
     for y in 0..80 { for x in 0..100 {
@@ -1025,7 +1025,7 @@ test "sleeve protection bounds the expanded write and its largest patch" {
     let digest = canvas_digest(cloth.to_bytes())
     let n = nb3_panel_underlap(cloth,panel,[])
     let issues = split_panel_rules(layers,cloth,None)
-    if width == 24 {
+    if width <= 28 {
       debug_assert(n > 0 && issues.length() == 0,"small copied opening")
     } else {
       debug_assert(n == 0 && canvas_digest(cloth.to_bytes()) == digest,"unsafe write")
