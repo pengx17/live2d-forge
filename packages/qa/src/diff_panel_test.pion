@@ -27,3 +27,7 @@ test "local diff tolerates registration and ranks the two new opaque omissions" 
   debug_assert(omitted.regressions.length() > 0 && omitted.top_regions.is_empty(),"top zero preserves verdict")
   debug_assert(local_diff(bad,codec::Image::new(10,10),None,3).is_err(),"canvas mismatch")
 }
+
+test "region scores use the exact binary value at decimal rounding ties" {
+  debug_assert(diff_tenths(100.05) == 1000L && diff_tenths(240.05) == 2401L && diff_tenths(110.25) == 1103L,"nearest decimal tenth")
+}

@@ -158,8 +158,8 @@ fn audit(world : World, base : String) -> Result[Unit,String] {
         let text = fs_read(world,file)?
         for entry in removed {
           let dir = host::parent(entry)
-          let relative = "./" + entry.slice(dir.length()+1,entry.length())
-          if text.contains(entry) || host::parent(file) == dir && text.contains(relative) {
+          let name = if dir == "." { entry } else { entry.slice(dir.length()+1,entry.length()) }
+          if text.contains(entry) || host::parent(file) == dir && text.contains(name) {
             return Err(file + " still references retired entry " + entry)
           }
         }

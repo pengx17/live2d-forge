@@ -35,6 +35,15 @@ fn nearest_rgb(src : codec::Image, ref : codec::Image, x : Int, y : Int, radius 
   if best == 195076 { 255.0 } else { best.to_double().sqrt() }
 }
 
+fn diff_tenths(value : Double) -> Int64 {
+  let scaled = value * 10.0
+  let whole = scaled.floor()
+  let fraction = scaled - whole
+  // Recover the discarded product bits when the rounded product lands on a half.
+  let residual = (8.0 * value - scaled) + 2.0 * value
+  if fraction > 0.5 || fraction == 0.5 && residual >= 0.0 { whole.to_int64() + 1L } else { whole.to_int64() }
+}
+
 fn diff_regions(field : FixedArray[Float], w : Int, h : Int, min_area : Int, kind : String) -> Array[DiffRegion] {
   let eroded = Bytes::new(w*h)
   let open = Bytes::new(w*h)
@@ -73,10 +82,10 @@ fn diff_regions(field : FixedArray[Float], w : Int, h : Int, min_area : Int, kin
     }
     let area = queue.length()
     if area < min_area { continue }
-    let tenths = (10.0*sum/area.to_double()+0.5).floor().to_int64()
+    let tenths = diff_tenths(sum/area.to_double())
     let rank = tenths*area.to_int64()
     let region = DiffRegion::{kind:kind,area:area,left:left,top:top,right:right,bottom:bottom,
-      mean:tenths.to_double()/10.0,maximum:(maximum*10.0+0.5).floor()/10.0,score:rank.to_double()/10.0}
+      mean:tenths.to_double()/10.0,maximum:diff_tenths(maximum).to_double()/10.0,score:rank.to_double()/10.0}
     match groups.get(rank) {
       Some(list) => list.push(region)
       None => { groups.set(rank,[region]); scores.push(rank) }
