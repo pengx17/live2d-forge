@@ -455,82 +455,103 @@ fn calibrate_rig(
   }
 }
 
-fn layer_advice(doc : json::Json, ids : Array[String]) -> Array[json::Json] {
-  let accepted : Array[json::Json] = []
-  let seen : Map[String,Bool] = Map::new()
-  for row in doc.get_array("layers").unwrap_or([]) {
-    let id = row.get_str("id").unwrap_or("")
-    let mut known = false
-    for key in ids { if key == id { known = true } }
-    if !known || id == "" || seen.get(id).is_some() { continue }
-    if id == "back_hair" {
-      let values = match row.get_array("hanging_sides") { Some(v) => v; None => continue }
-      let mut left = false
-      let mut right = false
-      let mut valid = true
-      for value in values {
-        match value.as_str() {
-          Some("left") => left = true
-          Some("right") => right = true
-          _ => { valid = false; break }
+fn add_material_advice(row : json::Json, fields : Array[(String,json::Json)]) -> Bool {
+  if row.get("material").is_none() && row.get("domain").is_none() && row.get("mat").is_none() &&
+  row.get("weight").is_none() && row.get("rigidity").is_none() { return true }
+  let kind = row.get_str("material").unwrap_or("")
+  let domain = match kind {
+    "gold" | "brass" | "silver" => "metal"
+    "glass" | "wax" | "gem" | "pearl" => "dielectric"
+    "knit" | "satin" | "silk" | "pleated" | "twill" | "velvet" => "fabric"
+    _ => return false
+  }
+  if domain != row.get_str("domain").unwrap_or("") { return false }
+  fields.push(("material",json::Json::str(kind)))
+  fields.push(("domain",json::Json::str(domain)))
+  for key in ["weight","rigidity"] {
+    if row.get(key).is_none() { continue }
+    let n = row.get_f64(key).unwrap_or(-1.0)
+    if n < 0.0 || n > 1.0 { return false }
+    fields.push((key,json::Json::float(n)))
+  }
+  if row.get("mat").is_some() {
+    let mat = row.get_array("mat").unwrap_or([])
+    if mat.length() != 4 { return false }
+    for n in mat {
+      let value = n.as_f64().unwrap_or(-1.0)
+      if value < 0.0 || value > 1.0 { return false }
+    }
+    fields.push(("mat",json::Json::arr(mat)))
+  }
+  true
+}
+
+fn advice_attach(row : json::Json, id : String) -> Option[json::Json] {
+  let obj = match row.get_obj("attach") { Some(v) => v; None => return None }
+  let fields : Array[(String,json::Json)] = []
+  for entry in obj.entries() {
+    let (key,value) = entry
+    if key == "parent" && value.is_null() { continue }
+    let name = value.as_str().unwrap_or("")
+    match key {
+      "frame" => match name {
+        "head" | "neck" | "body" | "arm_l" | "arm_r" | "leg_l" | "leg_r" | "prop" => ()
+        _ => return None
+      }
+      "mode" => match name {
+        "rigid" | "hinged" | "fitted" | "free" => ()
+        _ => return None
+      }
+      "parent" => {
+        if name == "" || name == id { return None }
+        for i in 0..name.length() { if name.code_unit_at(i) <= 32 { return None } }
+        for space in ["\u{85}","\u{a0}","\u{1680}","\u{2000}","\u{2001}","\u{2002}","\u{2003}","\u{2004}",
+          "\u{2005}","\u{2006}","\u{2007}","\u{2008}","\u{2009}","\u{200a}","\u{2028}","\u{2029}","\u{202f}","\u{205f}","\u{3000}"] {
+          if name.contains(space) { return None }
         }
       }
-      if !valid { continue }
-      let sides : Array[json::Json] = []
-      if left { sides.push(json::Json::str("left")) }
-      if right { sides.push(json::Json::str("right")) }
-      seen.set(id,true)
-      accepted.push(json::Json::obj([("id",json::Json::str(id)),("hanging_sides",json::Json::arr(sides))]))
-      continue
+      _ => return None
     }
-    let kind = row.get_str("material").unwrap_or("")
-    let domain = match kind {
-      "gold" | "brass" | "silver" => "metal"
-      "glass" | "wax" | "gem" | "pearl" => "dielectric"
-      "knit" | "satin" | "silk" | "pleated" | "twill" | "velvet" => "fabric"
-      _ => continue
-    }
-    if domain != row.get_str("domain").unwrap_or("") { continue }
-    let fields = [("id",json::Json::str(id)),("material",json::Json::str(kind)),("domain",json::Json::str(domain))]
-    let mut valid = true
-    for key in ["weight","rigidity"] {
-      if row.get(key).is_none() { continue }
-      let n = row.get_f64(key).unwrap_or(-1.0)
-      if n < 0.0 || n > 1.0 { valid = false }
-      fields.push((key,json::Json::float(n)))
-    }
-    if row.get("mat").is_some() {
-      let mat = row.get_array("mat").unwrap_or([])
-      if mat.length() != 4 { continue }
-      for n in mat {
-        let value = n.as_f64().unwrap_or(-1.0)
-        if value < 0.0 || value > 1.0 { valid = false }
+    fields.push((key,value))
+  }
+  if fields.length() == 0 { None } else { Some(json::Json::obj(fields)) }
+}
+
+fn layer_advice(doc : json::Json, ids : Array[String]) -> Array[json::Json] {
+  let accepted : Array[json::Json] = []
+  let pending : Map[String,Bool] = Map::new()
+  for id in ids { pending.set(id,true) }
+  for row in doc.get_array("layers").unwrap_or([]) {
+    let id = row.get_str("id").unwrap_or("")
+    if id == "" || !pending.get(id).unwrap_or(false) { continue }
+    pending.set(id,false)
+    let fields = [("id",json::Json::str(id))]
+    if !add_material_advice(row,fields) { continue }
+    if row.get("amodal").is_some() {
+      let mode = row.get_str("amodal").unwrap_or("")
+      match mode {
+        "seam" | "continue" | "absent" => fields.push(("amodal",json::Json::str(mode)))
+        _ => continue
       }
-      fields.push(("mat",json::Json::arr(mat)))
     }
-    if valid {
-      seen.set(id,true)
-      accepted.push(json::Json::obj(fields))
+    if row.get("attach").is_some() {
+      let attach = match advice_attach(row,id) { Some(v) => v; None => continue }
+      fields.push(("attach",attach))
     }
+    if fields.length() > 1 { accepted.push(json::Json::obj(fields)) }
   }
   accepted
 }
 
 fn layer_advice_prompt(ids : Array[String]) -> String {
-  let prompt = "Return only JSON {\"layers\":[{\"id\":string,\"domain\":string,\"material\":string," +
-  "\"mat\":[roughness,metalness,sheen,translucency],\"weight\":number,\"rigidity\":number}]}. " +
-  "Use only the reference and these IDs: " + ids.join(", ") +
-  ". Skip mixed layers, anatomy, hair, eyes and uncertain IDs. Use fabric (knit, satin, silk, pleated, twill, velvet), " +
-  "metal (gold, brass, silver) or dielectric (glass, wax, gem, pearl). All numbers in [0,1]. " +
-  "Omit uncertain numeric fields. Do not infer from color alone. No tools."
-  for id in ids {
-    if id == "back_hair" {
-      return prompt + " The only hair exception is {\"id\":\"back_hair\",\"hanging_sides\":[\"left\",\"right\"]} " +
-      "with just the viewer sides where independent loose back hair hangs below the jaw. Exclude front braids, buns and wisps behind the ears. " +
-      "Use [] for neither side and omit the row if uncertain."
-    }
-  }
-  prompt
+  "Return only JSON with a \"layers\" array of objects. Each needs an \"id\" from this list: " + ids.join(", ") +
+  ". Use only the reference, no tools. Omit duplicates, uncertain fields and empty rows. Any ID may give amodal or attach alone. " +
+  "Only for clear single materials, pair domain and material: fabric (knit, satin, silk, pleated, twill, velvet), " +
+  "metal (gold, brass, silver), dielectric (glass, wax, gem, pearl). Optional mat [roughness,metalness,sheen,translucency], " +
+  "weight and rigidity must use numbers in [0,1]. Do not infer from color alone. " +
+  "For amodal use \"seam\" for a bounded margin at the occlusion edge, \"continue\" for visible continuation beyond the occluder, " +
+  "\"absent\" for no independent layer. Only when 2D overlap makes attachment ambiguous, give an attach object with any of " +
+  "frame (head, neck, body, arm_l, arm_r, leg_l, leg_r, prop), parent (another layer ID), mode (rigid, hinged, fitted, free). Use viewer sides."
 }
 
 pub fn enrich_layer_ir(
