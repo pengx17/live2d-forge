@@ -2141,7 +2141,7 @@ fn nb3_assemble_pipeline(
     psd_items.push(codec::PsdWriteItem::{ name: title, kind: 1, visible: true, opacity: 255, clipping: false, image: None })
     ui = ui + 1
   }
-  ir_bind_arm_trim(ir_layers,lmap)
+  ir_bind_accessories(ir_layers,lmap)
   match lower {
     Some(binding) => {
       let visible : Map[String,codec::Image] = Map::new()
