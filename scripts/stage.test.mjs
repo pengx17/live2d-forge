@@ -1267,6 +1267,97 @@ test('hair contact interpolates in rest space and leaves free ends alone', () =>
   assert.equal(contactWeight(map, 10, 80), 0);
 });
 
+function rearRig(yaw = 24, true3d = false) {
+  const model = { size: [640, 680], curves: { face: { cx: 320, y0: 60, R: Array(180).fill(80) } },
+    autoSafeEnvelope: false, head3dMode: true3d ? 'true3d' : undefined };
+  const tune = { depth: 1, bodyMove: 1, yawMax: 30, upMax: 9, downMax: 13, rollMax: 10, headTilt: 0.8, fluff: 0 };
+  const h = createHead3D(model, [], tune);
+  h.updateHeadPose(yaw, 0, 0, false, 0, 1 / 60, { bodyX: 0, roll: 0 }, 0);
+  const physics = createHairInertiaPhysics(model, {}, h, tune, {}, { sway: 1 });
+  const add = (name, props = {}, x = 80) => physics.clumpPart({ name, x, y: 60, w: 480, h: 480 },
+    { g: 'back', field: true, strands: [rearGuide(320)], ...props }, () => ({ time: 0, idle: false }));
+  return { h, add };
+}
+
+function rearGuide(x, width) {
+  return { g: 'back', root: [x, 60], tip: [x, 540], width };
+}
+
+function projectHair(part, x, y) {
+  const point = [];
+  part.deform(x, y, point);
+  return point;
+}
+
+test('rear projection agrees across crops and stays oriented through both yaw extremes', () => {
+  for (const yaw of [-24, 24]) {
+    const { h, add } = rearRig(yaw);
+    const part = add('sheet'), other = add('crop', {}, 40);
+    const single = add('one', { field: false, ...rearGuide(320) });
+    const shared = add('shared', { shared: true });
+    assert.notDeepEqual(projectHair(part, 400, 160), projectHair(shared, 400, 160));
+    const rest = [], pos = [], n = 61;
+    for (let y = 60; y <= 540; y += 8) for (let x = 80; x <= 560; x += 8) rest.push(x, y);
+    part.deformMesh({ rest, pos, n: n * n });
+    for (let i = 0; i < pos.length; i += 2) {
+      if (i / 2 % n === n - 1 || i / 2 >= n * (n - 1)) continue;
+      for (const d of [1, -1]) {
+        const a = d === 1 ? i : i + 2 * (n + 1), b = a + 2 * d, c = a + 2 * n * d;
+        const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1];
+        const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1];
+        assert.ok(ux * vy - uy * vx > 0.7 * 64);
+        assert.ok(Math.abs(ux * vx + uy * vy) < 0.055 * Math.hypot(ux, uy) * Math.hypot(vx, vy));
+      }
+    }
+    for (const x of [120, 240, 320, 416, 520]) {
+      const j = 2 * (n * 25 + (x - 80) / 8);
+      for (const p of [other, single]) {
+        const [u, v] = projectHair(p, x, 260);
+        assert.ok(Math.hypot(u - pos[j], v - pos[j + 1]) < 1e-4);
+      }
+    }
+    h.reset();
+    assert.equal('tw' in h.body || 'tv' in h.body, false);
+  }
+  const { add } = rearRig(24, true);
+  assert.deepEqual(projectHair(add('a'), 360, 170), projectHair(add('b', { shared: true }), 360, 170));
+});
+
+test('full strand width controls normalized influence identically on the mesh and point paths', () => {
+  function tip(width) {
+    const { add } = rearRig(0);
+    const part = add('sheet', { strands: [rearGuide(280, width), rearGuide(360)] });
+    part.clump.q3 = 0.3;
+    const mesh = { rest: [358, 500], pos: [], n: 1 };
+    part.deformMesh(mesh);
+    const [x, y] = projectHair(part, ...mesh.rest);
+    assert.ok(Math.hypot(x - mesh.pos[0], y - mesh.pos[1]) < 1e-4);
+    return Math.abs(x - 358);
+  }
+  const legacy = tip();
+  for (const width of [80, 0, -1, NaN, Infinity]) assert.equal(tip(width), legacy);
+  assert.ok(tip(20) < legacy && legacy < tip(320));
+});
+
+test('contact resolves forward references, rejects dead ends and cycles, and defaults only when absent', () => {
+  const map = { x: 200, y: 60, step: 240, w: 2, h: 2, weights: [255, 255, 255, 255] };
+  const { add } = rearRig();
+  const rear = add('rear'), old = add('old', { contact: map });
+  const targeted = add('selected', { contact: { ...map, target: 'other' } });
+  const invalid = [null, '', 'missing', 'self', 'constructor'].map((target, i) =>
+    add(target === 'self' ? target : 'invalid' + i, { contact: { ...map, target } }));
+  invalid.push(add('bad weights', { contact: { ...map, weights: [255, 0, 256, 0] } }));
+  const cycle = ['a', 'b', 'c'].map((name, i) => add(name, { contact: { ...map, target: 'bca'[i] } }));
+  const mid = add('中髪', { g: 'side', shell: 'midHair', contact: map });
+  const front = add('前髪', { g: 'bangs' }), other = add('other', { g: 'side', shell: 'sideL' });
+  const sample = part => projectHair(part, 300, 180);
+  assert.notDeepEqual(sample(front), sample(other));
+  assert.notDeepEqual(sample(rear), sample(front));
+  for (const p of [old, mid]) assert.deepEqual(sample(p), sample(front));
+  assert.deepEqual(sample(targeted), sample(other));
+  for (const p of [...invalid, ...cycle]) assert.deepEqual(sample(p), sample(rear));
+});
+
 function surfaceFixture(surface, version = 1, name = '前髪') {
   const layers = [{ name, off: 0, len: 2, surface }];
   const meta = Buffer.from(JSON.stringify({ surfaceVersion: version, layers }));

@@ -72,7 +72,19 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
 
   const SWAY_INST = [];
   const swayByLayer = {};
-  const CLUMP_DEF = {};
+  const CLUMP_DEF = Object.create(null);
+  const targets = new Map();
+  // Clumps register in paint order. Resolve edges only after every part exists.
+  function validTarget(name) {
+    const seen = new Set();
+    while (targets.has(name)) {
+      if (seen.has(name)) return false;
+      seen.add(name);
+      name = targets.get(name);
+      if (!CLUMP_DEF[name]) return false;
+    }
+    return true;
+  }
   const clumpResetters = [];
   const lift = createBreathFollow();
   function liftAt(x, y, root, length, load = 0) {
@@ -155,7 +167,6 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
   const forcedPhysBy = q.has('physBy') ? +q.get('physBy') : 0;
   const forcedPuru = q.has('puruT') ? +q.get('puruT') : null;
   const HAIR_BEND = q.has('hairBend') ? +q.get('hairBend') : 1;
-  const HAIR_WRAP = clamp(q.has('hairWrap') ? +q.get('hairWrap') : (typeof model.hairWrap === 'number' ? model.hairWrap : 0), 0, 1);
   const HAIR_FLOW = clamp(q.has('hairFlow') ? +q.get('hairFlow') : 1, 0, 2);
 
   function sampleFlow(flow, x, y, outF) {
@@ -605,9 +616,18 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
   function clumpPart(L, k, getFrameT) {
     const back = k.g === 'back';
     const Sh = (k.shell && SHELL[k.shell]) || (back ? SHELL.clumpBack : SHELL.clumpFront);
-    const wcx = L.x + L.w / 2 - HX;
-    const wz = -0.5 * R0 * Math.sqrt(Math.max(0, 1 - (wcx / (1.75 * R0)) ** 2));
-    const wrap = back && !k.shared && !isTrue3D ? HAIR_WRAP : 0;
+    const wrap = back && !k.shared && !isTrue3D;
+    function project(x, sx, sy, out) {
+      surfMap(Sh, sx, sy, out);
+      if (wrap) {
+        const dx = x - HX, u = Math.abs(dx) / R0;
+        const weight = lerp(0.55, 0.28, sstep(1, 2.5, u));
+        const z = -0.5 * R0 * (tune.depth ?? 1) * (1 - sstep(0, 1.75, u));
+        out[0] = lerp(out[0], sx + dx * (pose.cosY - 1) + z * pose.sinY + pose.tiltT * (sy - TILT_Y0), weight);
+        out[1] = lerp(out[1], pitchY(sy, z * pose.cosY), weight);
+      }
+      clumpPose(sx, sy, out);
+    }
     const tmpD = [0, 0];
 
     if (k.field && Array.isArray(k.strands) && k.strands.length) {
@@ -622,6 +642,17 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       }
       const sigmaX = Math.max(88 * S, avgSp * 1.48);
       const sigmaY = 180 * S;
+      for (const [i, st] of strands.entries()) {
+        const width = k.strands[i].width;
+        const w = Number.isFinite(width) && width > 0 ? width : avgSp;
+        st.sigma = sigmaX * (0.75 + 0.5 * w / (w + avgSp));
+      }
+      function guideWeight(st, x, y) {
+        const t = clamp((y - st.ry) / Math.max(1, st.ty - st.ry), 0, 1);
+        const dx = (x - lerp(st.rx, st.tx, t)) / st.sigma;
+        const overY = Math.max(0, y - (st.ty + 48 * S)) / sigmaY;
+        return Math.exp(-(dx * dx + overY * overY)) + 1e-6;
+      }
       const flow = k.flow && k.flow.w > 1 && Array.isArray(k.flow.tx) ? k.flow : null;
       const topRootY = Math.min(...strands.map((st) => st.ry));
       const maxTipY = Math.max(...strands.map((st) => st.ty));
@@ -631,17 +662,24 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const load = back ? 0.46 * sstep(0.5, 1.5, L.w / (strands.length * FACE_H)) : 0;
       const isLongSideDrape = !back && (k.g === 'side' || k.shell === 'sideL' || k.shell === 'sideR' || k.shell === 'midHair') && maxTipY > CHIN_Y + 0.20 * FACE_H;
       const isMid = Sh === SHELL.midHair;
-      const target = back ? '中髪' : isMid ? '前髪' : null;
-      const contact = target && k.contact?.step > 0 && Array.isArray(k.contact.weights)
-        && k.contact.weights.length === k.contact.w * k.contact.h ? k.contact : null;
+      const map = k.contact;
+      const target = map && Object.hasOwn(map, 'target') ? map.target : back ? '中髪' : isMid ? '前髪' : null;
+      if (map && typeof target === 'string' && target && map.step > 0 && map.w > 1 && map.h > 1 &&
+          [map.x, map.y, map.step, map.w, map.h].every(Number.isInteger) &&
+          Array.isArray(map.weights) && map.weights.length === map.w * map.h &&
+          map.weights.every(w => Number.isInteger(w) && w >= 0 && w <= 255)) {
+        targets.set(L.name, target);
+      }
+      let active;
+      const connected = () => active ??= targets.has(L.name) && validTarget(L.name);
       const scalpWeight = back && scalp ? (x, y) => {
-        const held = contact ? contactWeight(contact, x, y) : 0;
+        const held = connected() ? contactWeight(map, x, y) : 0;
         return scalp.weight(x, y) * (1 - held);
       } : null;
       const attached = [0, 0];
       const attach = (x, y, out) => {
-        const weight = contactWeight(contact, x, y);
-        if (weight <= 0 || !CLUMP_DEF[target]) return;
+        const weight = contactWeight(map, x, y);
+        if (weight <= 0) return;
         CLUMP_DEF[target](x, y, attached);
         out[0] = lerp(out[0], attached[0], weight);
         out[1] = lerp(out[1], attached[1], weight);
@@ -654,19 +692,6 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       const anchorXL = meanRx(leftSts, anchorXAll);
       const anchorXR = meanRx(rightSts, anchorXAll);
       const bilateralTraction = leftSts.length > 0 && rightSts.length > 0;
-      let gatherSide = back ? (k.gatherSide || '') : '';
-      if (back && !gatherSide && model.hairClumps && model.hairClumps['中髪'] && Array.isArray(model.hairClumps['中髪'].strands) && model.hairClumps['中髪'].strands.length) {
-        const ms = model.hairClumps['中髪'].strands;
-        const mL = ms.filter((st) => st.root[0] < HX).length;
-        const mR = ms.length - mL;
-        if (mL > 0 && mR === 0) gatherSide = 'left';
-        else if (mR > 0 && mL === 0) gatherSide = 'right';
-      }
-      const oppSign = gatherSide === 'left' ? 1 : (gatherSide === 'right' ? -1 : 0);
-      const hasNapeGather = back && oppSign !== 0;
-      const gatherAnchorX = hasNapeGather
-        ? (Array.isArray(k.gatherPt) ? k.gatherPt[0] : HX - oppSign * 0.46 * R0)
-        : HX;
       const anchorY = Math.max(topRootY + 0.16 * FACE_H, CHIN_Y - 0.26 * FACE_H);
       const restCr = Math.cos(pose.restRoll), restSr = Math.sin(pose.restRoll);
       const pivX = head.PIV[0], pivY = head.PIV[1];
@@ -676,17 +701,10 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       ];
       const restL = mkRestPt(anchorXL);
       const restR = mkRestPt(anchorXR);
-      const restGather = mkRestPt(gatherAnchorX);
       const rootWorld = [0, 0];
       const bodyRef = [0, 0];
-      let rootDxL = 0, rootDyL = 0, rootDxR = 0, rootDyR = 0, gatherDx = 0, gatherDy = 0;
+      let rootDxL = 0, rootDyL = 0, rootDxR = 0, rootDyR = 0;
       const updateRootTraction = () => {
-        if (hasNapeGather) {
-          surfMap(Sh, gatherAnchorX, anchorY, rootWorld);
-          headPose(rootWorld);
-          gatherDx = rootWorld[0] - restGather[0];
-          gatherDy = rootWorld[1] - restGather[1];
-        }
         if (!isLongSideDrape) return;
         surfMap(Sh, anchorXL, anchorY, rootWorld);
         headPose(rootWorld);
@@ -701,23 +719,6 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           rootDxR = rootDxL;
           rootDyR = rootDyL;
         }
-      };
-      const applyNapeGather = (x, y, sx, sy, outPt) => {
-        if (!hasNapeGather) return;
-        const oppW = sstep(-0.12 * R0, 0.52 * R0, (x - HX) * oppSign);
-        if (oppW <= 0.001) return;
-        const napeT = sstep(CHIN_Y - 0.34 * FACE_H, CHIN_Y + 0.30 * FACE_H, y);
-        const wG = oppW * napeT;
-        if (wG <= 0.001) return;
-        const rxS = sx - pivX, ryS = sy - pivY;
-        const wx0 = pivX + rxS * restCr - ryS * restSr;
-        const wy0 = pivY + rxS * restSr + ryS * restCr;
-        bodyT(wx0, wy0, bodyRef);
-        const pullIn = -oppSign * 14 * S * Math.max(0, oppSign * pose.sinY);
-        const targetX = bodyRef[0] + gatherDx * 0.62 + 0.14 * R0 * pose.sinY + pullIn;
-        const targetY = bodyRef[1] + gatherDy * 0.45;
-        outPt[0] = lerp(outPt[0], targetX, wG * 0.58);
-        outPt[1] = lerp(outPt[1], targetY, wG * 0.52);
       };
       const applySideTraction = (x, y, sx, sy, outPt) => {
         if (isMid) {
@@ -766,8 +767,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
         if (meshCache && meshCache.rest === mesh.rest && meshCache.n === mesh.n) return meshCache;
         const nv = mesh.n, M = strands.length, rest = mesh.rest;
         const pins = scalpOn && scalpWeight ? new Float32Array(nv) : null;
-        const joins = pins && contact ? new Float32Array(nv) : null;
-        const damp = hasNapeGather ? new Float64Array(nv) : null;
+        const joins = pins && connected() ? new Float32Array(nv) : null;
         const vW = new Float32Array(nv * M);
         const vJ = new Int32Array(nv * M);
         const vFr = new Float32Array(nv * M);
@@ -780,21 +780,12 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
         for (let vi = 0; vi < nv; vi++) {
           const x = rest[vi * 2], y = rest[vi * 2 + 1];
           if (pins) pins[vi] = scalpWeight(x, y);
-          if (joins) joins[vi] = contactWeight(contact, x, y);
-          if (damp) {
-            const oppW = sstep(-0.12 * R0, 0.52 * R0, (x - HX) * oppSign);
-            const napeT = sstep(CHIN_Y - 0.34 * FACE_H, CHIN_Y + 0.30 * FACE_H, y);
-            damp[vi] = 1 - 0.72 * oppW * napeT;
-          }
+          if (joins) joins[vi] = contactWeight(map, x, y);
           let sumW = 0;
           const base = vi * M;
           for (let i = 0; i < M; i++) {
             const st = strands[i];
-            const fracY = clamp((y - st.ry) / Math.max(1, st.ty - st.ry), 0, 1);
-            const cx = lerp(st.rx, st.tx, fracY);
-            const dx = (x - cx) / sigmaX;
-            const overY = Math.max(0, y - (st.ty + 48 * S)) / sigmaY;
-            const w = Math.exp(-(dx * dx + overY * overY)) + 1e-6;
+            const w = guideWeight(st, x, y);
             vW[base + i] = w;
             sumW += w;
             const a = (x - st.rx) * st.ux + (y - st.ry) * st.uy;
@@ -830,7 +821,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           }
         }
         const area = pins && mesh.idx ? constrainRearMesh(mesh, pins, joins) : null;
-        meshCache = { n: nv, rest, pins, area, damp, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow };
+        meshCache = { n: nv, rest, pins, area, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow };
         return meshCache;
       };
       const part = {
@@ -847,12 +838,10 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           }
           updateRootTraction();
           const cache = ensureCache(mesh);
-          const { n: nv, damp, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow } = cache;
+          const { n: nv, M, vW, vJ, vFr, vEx, vN, vNS58, vFlow } = cache;
           const rest = mesh.rest, dst = mesh.pos;
           const useFlow = vFlow !== null && HAIR_FLOW > 0.001;
           const flowBlendBase = 0.36 * Math.min(HAIR_FLOW, 1.4);
-          const zWrap = wrap > 0 ? wz * tune.depth : 0;
-          const wrapCosY = pose.cosY, wrapSinY = pose.sinY, wrapTilt = pose.tiltT;
           for (let vi = 0; vi < nv; vi++) {
             const x = rest[vi * 2], y = rest[vi * 2 + 1];
             const base = vi * M;
@@ -906,22 +895,12 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
               dx0 += fnx * rip;
               dy0 += fny * rip * 0.55;
             }
-            if (damp) {
-              dx0 *= damp[vi];
-              dy0 *= damp[vi];
-            }
             const sx = x + dx0, sy = y + dy0;
-            surfMap(Sh, sx, sy, tmpOut);
-            if (wrap > 0) {
-              tmpOut[0] = lerp(tmpOut[0], sx + wcx * (wrapCosY - 1) + zWrap * wrapSinY + wrapTilt * (sy - TILT_Y0), wrap);
-              tmpOut[1] = lerp(tmpOut[1], pitchY(sy, zWrap * wrapCosY), wrap);
-            }
-            clumpPose(sx, sy, tmpOut);
+            project(x, sx, sy, tmpOut);
             applySideTraction(x, y, sx, sy, tmpOut);
-            applyNapeGather(x, y, sx, sy, tmpOut);
             tmpOut[1] -= liftAt(x, y, liftRoot, maxTipY - liftRoot, load);
             if (cache.pins) pin(x, y, cache.pins[vi], tmpOut);
-            if (contact) attach(x, y, tmpOut);
+            if (connected()) attach(x, y, tmpOut);
             dst[vi * 2] = tmpOut[0];
             dst[vi * 2 + 1] = tmpOut[1];
           }
@@ -937,11 +916,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
           let sumW = 0, accX = 0, accY = 0, accPhi = 0, accQ1 = 0, accQ2 = 0, accPhi2 = 0, accW = 0;
           for (let i = 0; i < strands.length; i++) {
             const st = strands[i];
-            const fracY = clamp((y - st.ry) / Math.max(1, st.ty - st.ry), 0, 1);
-            const cx = lerp(st.rx, st.tx, fracY);
-            const dx = (x - cx) / sigmaX;
-            const overY = Math.max(0, y - (st.ty + 48 * S)) / sigmaY;
-            const w = Math.exp(-(dx * dx + overY * overY)) + 1e-6;
+            const w = guideWeight(st, x, y);
             st.disp(x, y, tmpD);
             sumW += w;
             accX += w * tmpD[0];
@@ -986,27 +961,13 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
               dy0 += fny * rip * 0.55;
             }
           }
-          if (hasNapeGather) {
-            const oppW = sstep(-0.12 * R0, 0.52 * R0, (x - HX) * oppSign);
-            const napeT = sstep(CHIN_Y - 0.34 * FACE_H, CHIN_Y + 0.30 * FACE_H, y);
-            const dNape = 1 - 0.72 * oppW * napeT;
-            dx0 *= dNape;
-            dy0 *= dNape;
-          }
           const sx = x + dx0;
           const sy = y + dy0;
-          surfMap(Sh, sx, sy, out);
-          if (wrap > 0) {
-            const z = wz * tune.depth;
-            out[0] = lerp(out[0], sx + wcx * (pose.cosY - 1) + z * pose.sinY + pose.tiltT * (sy - TILT_Y0), wrap);
-            out[1] = lerp(out[1], pitchY(sy, z * pose.cosY), wrap);
-          }
-          clumpPose(sx, sy, out);
+          project(x, sx, sy, out);
           applySideTraction(x, y, sx, sy, out);
-          applyNapeGather(x, y, sx, sy, out);
           out[1] -= liftAt(x, y, liftRoot, maxTipY - liftRoot, load);
           if (scalpOn && scalpWeight) pin(x, y, scalpWeight(x, y), out);
-          if (contact) attach(x, y, out);
+          if (connected()) attach(x, y, out);
           if (meshCache?.frame === stamp) meshCache.area?.correctPoint(x, y, out);
         },
       };
@@ -1028,13 +989,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
         if (stamp !== st.time) { stamp = st.time; sc.update(st.time, st.idle); }
         sc.disp(x, y, tmpD);
         const sx = x + tmpD[0], sy = y + tmpD[1];
-        surfMap(Sh, sx, sy, out);
-        if (wrap > 0) {
-          const z = wz * tune.depth;
-          out[0] = lerp(out[0], sx + wcx * (pose.cosY - 1) + z * pose.sinY + pose.tiltT * (sy - TILT_Y0), wrap);
-          out[1] = lerp(out[1], pitchY(sy, z * pose.cosY), wrap);
-        }
-        clumpPose(sx, sy, out);
+        project(x, sx, sy, out);
         out[1] -= liftAt(x, y, sc.ry, sc.ty - sc.ry);
       },
     };

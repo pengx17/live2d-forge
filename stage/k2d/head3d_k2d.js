@@ -43,8 +43,8 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     ox: 0, oy: 0, down: 0, tiltT: 0, restRoll: (model.headRestRoll || 0) * DEG, headRollDelta: 0, anchorDx: 0, anchorDy: 0,
   };
   const body = {
-    breath: 0, sway: 0, roll: 0, cr: 1, sr: 0, act: 0, tw: 0, sh: 0,
-    sv: 0, sx: null, rv: 0, rx: null, tv: 0, hb: 0,
+    breath: 0, sway: 0, roll: 0, cr: 1, sr: 0, act: 0, sh: 0,
+    sv: 0, sx: null, rv: 0, rx: null, hb: 0,
     liftY: 0, liftV: 0, lean: 0, leanV: 0,
     bounceY: 0, bounceV: 0, hemPhi: 0, hemW: 0,
   };
@@ -950,7 +950,6 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const rollT = F.roll * DEG * 0.055 + F.bodyX * 0.008 + (F.bodyZ || 0) * 0.018;
     const liftT = (F.bodyY || 0) * 12 * S;
     const leanT = clamp(F.bodyLean || 0, -1, 1);
-    const twT = Math.sin((safeYawDeg / 30) * tune.yawMax * DEG) * 0.1 * bm;
 
     if (!idle || bm <= 0 || !shoulderTravel) {
       previousBreath = null;
@@ -963,9 +962,9 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       previousBreath = body.breath;
     }
     if (body.sx === null || bm <= 0) {
-      body.sx = swayT; body.rx = rollT; body.tw = twT;
+      body.sx = swayT; body.rx = rollT;
       body.liftY = liftT; body.lean = leanT;
-      body.sv = body.rv = body.tv = body.liftV = body.leanV = 0;
+      body.sv = body.rv = body.liftV = body.leanV = 0;
     } else if (dt > 1e-5) {
       const om = TAU * 1.65, d = 0.62;
       const nS = Math.max(1, Math.ceil(dt / (1 / 240))), hS = dt / nS;
@@ -974,8 +973,6 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
         body.sx += body.sv * hS;
         body.rv += (om * om * (rollT - body.rx) - 2 * d * om * body.rv) * hS;
         body.rx += body.rv * hS;
-        body.tv += (om * om * (twT - body.tw) - 2 * d * om * body.tv) * hS;
-        body.tw += body.tv * hS;
         body.liftV += (om * om * (liftT - body.liftY) - 2 * 0.58 * om * body.liftV) * hS;
         body.liftY += body.liftV * hS;
         body.leanV += (om * om * (leanT - body.lean) - 2 * 0.72 * om * body.leanV) * hS;
@@ -1070,8 +1067,8 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     pose.neckCr = 1; pose.neckSr = 0;
     pose.ox = 0; pose.oy = 0; pose.down = 0; pose.tiltT = 0;
     pose.headRollDelta = 0; pose.anchorDx = 0; pose.anchorDy = 0;
-    body.breath = 0; body.sway = 0; body.roll = 0; body.cr = 1; body.sr = 0; body.act = 0; body.tw = 0; body.sh = 0;
-    body.sv = 0; body.sx = null; body.rv = 0; body.rx = null; body.tv = 0; body.hb = 0;
+    body.breath = 0; body.sway = 0; body.roll = 0; body.cr = 1; body.sr = 0; body.act = 0; body.sh = 0;
+    body.sv = 0; body.sx = null; body.rv = 0; body.rx = null; body.hb = 0;
     body.liftY = 0; body.liftV = 0; body.lean = 0; body.leanV = 0;
     body.bounceY = 0; body.bounceV = 0; body.hemPhi = 0; body.hemW = 0;
   }
