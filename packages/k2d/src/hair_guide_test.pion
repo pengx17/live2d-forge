@@ -22,36 +22,49 @@ test "strand endpoints and widths come from individual painted spans" {
   }
 }
 
-test "rest field emits real widths and only earlier painted contact targets" {
-  let paint = codec::Image::new(256,320)
-  let registry = HairFields::{ entries: [], previous: None }
-  let add = fn(key : String, im : codec::Image) -> Unit {
-    register_clump(registry,key,im,"side","midHair",40.0)
+fn hair_fixture(back : codec::Image, mid : codec::Image, front : codec::Image) -> json::Json {
+  let model : Array[(String,json::Json)] = []
+  let _ = append_hair_fields(model,[
+    ("後ろ髪",back,"back","clumpBack"), ("中髪",mid,"side","midHair"), ("前髪",front,"bangs","clumpFront"),
+  ],40.0)
+  json::Json::obj(model)
+}
+
+test "missing or strandless middle layers break contact across the gap" {
+  let paint = guide_paint(8)
+  let empty = codec::Image::new(192,320)
+  let line = empty.clone()
+  for x in 24..168 { line.set_rgba(x,60,30,25,48,255) }
+  for mid in [empty,line] {
+    let fields = hair_fixture(paint,mid,paint).get("hairClumps").unwrap_or(json::Json::null())
+    debug_assert(fields.get("中髪").is_none(),"empty field")
+    for key in ["後ろ髪","前髪"] {
+      debug_assert(fields.get(key).is_some() && fields.get(key).unwrap_or(json::Json::null()).get("contact").is_none(),"contact crossed a gap")
+    }
   }
-  add("empty",paint)
-  debug_assert(registry.entries.length() == 0,"empty field")
+}
+
+test "hair contacts resolve forward in paint order and retain the rigid scalp" {
+  let paint = codec::Image::new(256,320)
   for y in 32..144 { for x in 64..224 { paint.set_rgba(x,y,40,18,21,255) } }
-  add("base",paint)
   let second = paint.clone()
   for y in 144..304 { for x in 64..112 { second.set_rgba(x,y,40,18,21,255) } }
-  add("next",second)
-  add("last",second)
-  add("missing",codec::Image::new(256,320))
-  add("free",second)
-  let fields = json::Json::obj(registry.entries)
-  debug_assert(fields.get("missing").is_none() && fields.get("free").unwrap_or(json::Json::null()).get("contact").is_none(),"contact crossed a missing layer")
-  let base = fields.get("base").unwrap_or(json::Json::null())
-  debug_assert(base.get("contact").is_none() && base.get_bool("field") == Some(true),"invalid first contact")
-  debug_assert(base.get_str("g") == Some("side") && base.get_str("shell") == Some("midHair"),"missing shell or group")
+  let model = hair_fixture(paint,second,second)
+  let rigid = model.get("hairRigid").unwrap_or(json::Json::null())
+  debug_assert(json::stringify(rigid).unwrap_or("") == "[\"後頭部\"]","missing scalp pin")
+  let fields = model.get("hairClumps").unwrap_or(json::Json::null())
+  let base = fields.get("後ろ髪").unwrap_or(json::Json::null())
+  debug_assert(fields.get("前髪").unwrap_or(json::Json::null()).get("contact").is_none(),"front follows a lower layer")
+  debug_assert(base.get_bool("field") == Some(true) && base.get_str("g") == Some("back") && base.get_str("shell") == Some("clumpBack"),"missing field or group")
   let strands = base.get_array("strands").unwrap_or([])
   debug_assert(strands.length() > 1,"wide support collapsed")
   let mut width = 0.0
   for strand in strands { width = width + strand.get_f64("width").unwrap_or(0.0) }
   debug_assert((width-160.0).abs() < 0.01,"measured widths do not partition the sheet")
-  for pair in [("next","base"),("last","next")] {
+  for pair in [("後ろ髪","中髪"),("中髪","前髪")] {
     let (key,parent) = pair
     let c = fields.get(key).unwrap_or(json::Json::null()).get("contact").unwrap_or(json::Json::null())
-    debug_assert(c.get_str("target") == Some(parent),"dangling contact")
+    debug_assert(c.get_str("target") == Some(parent),"contact must point to the next painted layer")
     let w = c.get_i64("w").unwrap_or(0L).to_int()
     let h = c.get_i64("h").unwrap_or(0L).to_int()
     let weights = c.get_array("weights").unwrap_or([])
@@ -64,7 +77,7 @@ test "rest field emits real widths and only earlier painted contact targets" {
       let x = c.get_i64("x").unwrap_or(0L).to_int() + i%w*step
       let y = c.get_i64("y").unwrap_or(0L).to_int() + i/w*step
       if x >= 64 && x < 224 && y >= 32 && y < 144 { debug_assert(v == 255L,"misregistered contact") }
-      if key == "next" && y >= 184 { debug_assert(v == 0L,"held a free end") }
+      if key == "後ろ髪" && y >= 184 { debug_assert(v == 0L,"held a free end") }
     }
   }
 }

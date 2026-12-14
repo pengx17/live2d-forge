@@ -2177,30 +2177,34 @@ fn rest_strands(paint : codec::Image, group : String, pitch : Int) -> Array[json
   strands
 }
 
-struct HairFields {
-  entries : Array[(String,json::Json)]
-  mut previous : Option[(String,codec::Image)]
-}
-
-fn register_clump(
-  fields : HairFields, id : String, paint : codec::Image, group : String, shell : String, reach : Double,
-) -> Unit {
-  let strands = rest_strands(paint,group,reach.round().to_int().max(1))
-  if strands.length() == 0 { fields.previous = None; return }
-  let spec = [
-    ("g",json::Json::str(group)), ("shell",json::Json::str(shell)),
-    ("field",json::Json::bool(true)), ("strands",json::Json::arr(strands)),
-  ]
-  // Only a previously registered field can supply a contact transform.
-  match fields.previous {
-    Some((target,im)) => match hair_contact(paint,im,reach,target) {
-      Some(grid) => spec.push(("contact",grid))
+fn append_hair_fields(
+  model : Array[(String,json::Json)], layers : Array[(String,codec::Image,String,String)], reach : Double,
+) -> Int {
+  let clumps : Array[(String,json::Json)] = []
+  let mut next : Option[(String,codec::Image)] = None
+  // Paint back to front, but resolve motion from the front down. Empty
+  // layers break the chain even when the layers on either side overlap.
+  for i in 0..layers.length() {
+    let (id,paint,group,shell) = layers[layers.length()-1-i]
+    let strands = rest_strands(paint,group,reach.round().to_int().max(1))
+    if strands.length() == 0 { next = None; continue }
+    let spec = [
+      ("g",json::Json::str(group)), ("shell",json::Json::str(shell)),
+      ("field",json::Json::bool(true)), ("strands",json::Json::arr(strands)),
+    ]
+    match next {
+      Some((target,im)) => match hair_contact(paint,im,reach,target) {
+        Some(grid) => spec.push(("contact",grid))
+        None => ()
+      }
       None => ()
     }
-    None => ()
+    clumps.push((id,json::Json::obj(spec)))
+    next = Some((id,paint))
   }
-  fields.entries.push((id,json::Json::obj(spec)))
-  fields.previous = Some((id,paint))
+  model.push(("hairRigid",json::Json::arr([json::Json::str("後頭部")])))
+  model.push(("hairClumps",json::Json::obj(clumps)))
+  clumps.length()
 }
 
 pub fn build_k2d_nb3_inner(
@@ -2685,7 +2689,6 @@ pub fn build_k2d_nb3_inner(
   }
 
   let st = LayerEmitState::{ parts_dir: parts_dir, w: w, h: h, lid: 0, layers: [], pending_pngs: [] }
-  let hair = HairFields::{ entries: [], previous: None }
   let physics_specs : Array[json::Json] = []
   let rigid_pins : Array[(String, json::Json)] = []
 
@@ -2781,11 +2784,10 @@ pub fn build_k2d_nb3_inner(
     None => ()
   }
   let _ = emit_layer(world, st, inherit("後頭部",back_owner), "後ろ髪", back_under, 1.0, false, 0, false)
+  let hair : Array[(String,codec::Image,String,String)] = []
   let emit_hair = fn(id : String, path : String, im : codec::Image, group : String, shell : String) -> Unit {
-    match emit_layer(world,st,id,path,im,1.0,false,0,false) {
-      Some(_) => register_clump(hair,id,im,group,shell,face_h*0.24)
-      None => hair.previous = None
-    }
+    let _ = emit_layer(world,st,id,path,im,1.0,false,0,false)
+    hair.push((id,im,group,shell))
   }
   emit_hair(inherit("後ろ髪",back_owner),"後ろ髪",back_core_src,"back","clumpBack")
 
@@ -3757,7 +3759,7 @@ pub fn build_k2d_nb3_inner(
     (None,None) => ()
     _ => io_eprintln(world,"[WARN] only one forearm side present; check for merged hands or retry arms_hands")
   }
-  let mut model_json = json::Json::obj([
+  let model_fields = [
     ("name", json::Json::str(char_name)),
     ("pipeline", json::Json::str("nb3")),
     ("faceInk", json::Json::arr([json::Json::float(round4(ink_r)), json::Json::float(round4(ink_g)), json::Json::float(round4(ink_b))])),
@@ -3819,7 +3821,6 @@ pub fn build_k2d_nb3_inner(
       ("shimmer", json::Json::float(0.45)), ("gazeBounce", json::Json::float(0.75)),
     ])),
     ("browAmp", json::Json::int(15L)),
-    ("hairClumps", json::Json::obj(hair.entries)),
     ("rigidPins", json::Json::obj(rigid_pins)),
     ("heldGrip", grip_pos),
     ("physics", json::Json::arr(physics_specs)),
@@ -3842,7 +3843,9 @@ pub fn build_k2d_nb3_inner(
       ("mouthOpen", mouth_open_curve),
     ])),
     ("layers", json::Json::arr(st.layers)),
-  ])
+  ]
+  let field_count = append_hair_fields(model_fields,hair,face_h*0.24)
+  let mut model_json = json::Json::obj(model_fields)
   match lower {
     Some(binding) => {
       check_lower_emission(binding, order, roles, visible_of, st.layers)?
@@ -3876,7 +3879,7 @@ pub fn build_k2d_nb3_inner(
   io_println(
     world,
     "Built [NB3] " + char_name + ": " + st.layers.length().to_string() + " layers, " +
-    hair.entries.length().to_string() + " hair fields, arms=" + limbs_arms.length().to_string() +
+    field_count.to_string() + " hair fields, arms=" + limbs_arms.length().to_string() +
     ", bust=" + has_bust_cups.to_string() +
     ", pins=" + rigid_pins.length().to_string() +
     ", phys=" + physics_specs.length().to_string() +
