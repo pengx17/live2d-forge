@@ -344,7 +344,9 @@ test "every transparent plan slot has a named instruction and retries without th
       }
       let job = build()
       let labels : Map[String,Array[String]] = Map::new()
-      for parent in graph_inputs(plan,"depends",part) {
+      let expected = graph_inputs(plan,"depends",part)
+      if raw == "iris_base" { expected.push("pupil_ring") }
+      for parent in expected {
         let role = ir_find(plan,parent).get_str("role").unwrap_or("")
         if !labels.contains(role) { labels.set(role,[]) }
         labels.get(role).unwrap_or([]).push(parent)
@@ -708,6 +710,15 @@ test "ownership registers a cropped ornament and binds its independent retry gui
     job.prompt.contains("Exclude accessories_all"),"missing independent guide")
   let guide = match codec::read_image(world,job.img_paths[0].1) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(guide.width == 1024 && guide.get_a(315,420) > 200 && guide.get_a(15,20) == 0,"native crop used as canvas")
+  let _ = fs_mkdir_p(world,root+"/stage0")
+  let _ = fs_write_bytes(world,root+"/stage0/orig_2k.png",retry_png(full))
+  let request = Nb3ApiJob::{ tag:base.tag,out_dir:root,img_paths:[("art",job.img_paths[0].1)],prompt:"",image_size:"2K",thinking:"medium",single_output:false }
+  let guided = instance_job(world,root,"",carrier,0,name,"",request,root+"/retry",report).unwrap_or(base)
+  debug_assert(guided.img_paths.length() == 3,"missing registered peel")
+  let cleared = codec::read_image(world,guided.img_paths[1].1).unwrap_or(crop)
+  let ref = codec::read_image(world,guided.img_paths[2].1).unwrap_or(crop)
+  debug_assert(cleared.width == 2048 && cleared.get_a(630,840) == 0 &&
+    ref.width == 2048 && ref.get_a(630,840) == 255,"reduced registered foreground")
   let _ = fs_write_bytes(world,job.img_paths[0].1,retry_png(crop))
   debug_assert(!instance_job(world,root,"",carrier,0,name,"",base,root+"/retry",report).is_ok(),"stale guide")
   let bad = accessory.set_field("size",json::Json::str("2K")).unwrap_or(accessory)
@@ -917,4 +928,173 @@ test "instance projection keeps edge directions and rejects recipe cycles" {
   debug_assert(!split_scene([tasks[0],tasks[2]],seed).is_ok(),"required group dropped")
   tasks[0] = tasks[0].set_field("guide_parent",json::Json::str("c2")).unwrap_or(tasks[0])
   debug_assert(!split_scene(tasks,seed).is_ok(),"projected cycle")
+}
+
+fn ownership_task(id : String, slots : Array[(String,Bool)]) -> json::Json {
+  json::Json::obj([("id",json::Json::str(id)),("layer_specs",nb3_json_specs(slots))])
+}
+
+test "foreground strata dominate reversed median depth" {
+  for front in ["front_hair","arms_hands","sleeves_outer"] {
+    debug_assert(nb3_sem_rank(front,0) > nb3_sem_rank("waist_belt",255),"foreground buried by median")
+  }
+  debug_assert(nb3_sem_rank("waist_belt",0) > nb3_sem_rank("lower_garment",255),"buried belt")
+}
+
+test "lower slots retain independent descriptions" {
+  let tasks = lower_tasks(LowerIntent::{frame:"",wrap:true,feet:[(10,80),(40,80)],floor:80,lining:(0,0)})
+  for task in tasks {
+    let prompt = task.get_str("prompt").unwrap_or("")
+    for i in 0..2 {
+      debug_assert(prompt.contains("\n"+(i+1).to_string()+". "+slot_id(task,i)+":"),"lost independent description")
+    }
+  }
+}
+
+test "owner edges schedule exposed fabric only and leave eye siblings together" {
+  let tasks = lower_tasks(LowerIntent::{frame:"",wrap:true,feet:[(10,80),(40,80)],floor:80,lining:(0,0)})
+  tasks.push(ownership_task("accessories",[("accessories_all",true)]))
+  tasks.push(ownership_task("torso",[("waist_belt",true),("lower_garment_base",true)]))
+  tasks.push(ownership_task("topwear",[("topwear_base",true)]))
+  tasks.push(ownership_task("guide",[("topwear_peel_base",true)]).set_field("guide_only",json::Json::bool(true)).unwrap_or(json::Json::null()))
+  tasks.push(ownership_task("eyes",[("iris_base",true),("pupil_ring",false)]))
+  let scene = split_scene(tasks,json::Json::null()).unwrap_or(json::Json::null())
+  for id in ["topwear_base","topwear_peel_base","skirt_front","lower_garment_base"] {
+    for key in ["depends","occludes"] {
+      debug_assert(graph_inputs(scene,key,id).join(",") == "accessories_all,waist_belt","missing front owners "+id)
+    }
+  }
+  for id in ["iris_base","pupil_ring","leg_far","leg_near","skirt_rear"] {
+    debug_assert(ir_find(scene,id).get_i64("batch") == Some(0L),"unnecessary split "+id)
+  }
+}
+
+test "a visible sibling can guide continuation only after review" (world : World) {
+  let root = host::new_temp_dir(world,"peel_").unwrap_or("")
+  debug_assert(root != "","temp")
+  let _ = fs_mkdir_p(world,root+"/split_layers")
+  let src = codec::Image::new(64,64)
+  let mask = src.clone()
+  for y in 0..64 { for x in 0..64 { src.set_rgba(x,y,80,70,90,255) } }
+  for same in [true,false] {
+    let id = if same { "iris_base" } else { "skirt_front" }
+    let parent = if same { "pupil_ring" } else { "waist_belt" }
+    let task = if same { ownership_task("eyes",[(id,true),(parent,false)]) }
+    else { ownership_task("lower_garment",[(id,false)]) }
+    let owner = if same { task } else { ownership_task("torso",[(parent,true)]) }
+    let tasks = if same { [task] } else { [owner,task] }
+    let p = split_source(root,owner,if same { 1 } else { 0 })
+    let path = split_source(root,task,0)
+    mask.set_rgba(16,16,80,60,90,if same { 60 } else { 128 })
+    mask.set_rgba(40,40,80,60,90,if same { 59 } else { 127 })
+    let _ = fs_write_bytes(world,p,retry_png(mask))
+    let _ = fs_write_bytes(world,path,retry_png(src))
+    let report = split_report(world,root,"",tasks,src,root,"off","medium","",Map::new()).unwrap_or(json::Json::null())
+    let inputs = [("art",path)]
+    if !same { inputs.push(("clay",path)); inputs.push(("Semantic Part Map",path)) }
+    let base = Nb3ApiJob::{tag:task.get_str("id").unwrap_or(""),out_dir:root,img_paths:inputs,
+      prompt:"",image_size:if same { "1K" } else { "2K" },thinking:"medium",single_output:false}
+    let job = fn(doc : json::Json, reason : String) -> Nb3ApiJob {
+      match instance_job(world,root,"",task,0,id,reason,base,root,doc) { Ok(v) => v; Err(e) => panic(e) }
+    }
+    if same {
+      debug_assert(job(report,"").img_paths.length() == 1,"sibling fed into first request")
+      let blocked = report.set_field("defects",json::Json::arr([split_issue(parent,"other","canvas","missing")])).unwrap_or(report)
+      debug_assert(job(blocked,"repair").img_paths.length() == 1,"rejected sibling reused")
+    }
+    let guided = job(report,if same { "repair" } else { "" })
+    let n = inputs.length()
+    debug_assert(guided.img_paths.length() == n+2 && guided.prompt.contains("continuous"),"missing continuation")
+    if !same { debug_assert(guided.img_paths[2].1 == path,"punched semantic guide") }
+    let peeled = codec::read_image(world,guided.img_paths[n].1).unwrap_or(src)
+    let m = if same { 2 } else { 3 }
+    debug_assert(peeled.get_a(16+m,16) == 0 && peeled.get_r(16,16) == 0 && peeled.get_a(17+m,16) == 255 &&
+      peeled.get_a(40,40) == 255 && guided.img_paths[n+1].0.contains(parent),"peel extent or lost reference")
+  }
+  let _ = host::remove_tree(world,root)
+}
+
+test "snapshot removes only detached minority paint owned by another non-amodal surface" (world : World) {
+  let root = host::new_temp_dir(world,"island_").unwrap_or("")
+  debug_assert(root != "","temp")
+  let _ = fs_mkdir_p(world,root+"/split_layers")
+  let cloth = nb3_garment_task(true,true,false)
+  let partial = cloth.set_field("active",nb3_indices([0])).unwrap_or(cloth)
+  let task = ownership_task("marks",[("small",false),("wide",false),("under",true)])
+  let crop = task.set_field("crop",nb3_json_box([80,80,144,144])).unwrap_or(task)
+  let a = codec::Image::new(64,64)
+  let b = a.clone()
+  for y in 0..16 { for x in 0..16 {
+    a.set_rgba(x,y,90,40,10,255)
+    b.set_rgba(x+32,y,60,70,80,255)
+    if y < 4 { a.set_rgba(x+24,y,30,40,50,255) }
+    if y < 8 { a.set_rgba(x+32,y+8,50,60,70,255) }
+  } }
+  a.set_rgba(34,4,80,60,30,18)
+  a.set_rgba(1,16,80,60,30,18)
+  for i in 0..3 { let _ = fs_write_bytes(world,split_source(root,crop,i),retry_png(if i == 1 { b } else { a })) }
+  for preview in [true,false] {
+    let files = stage_snapshot(world,root,[],[partial,crop],Map::new(),root+"/post",preview).unwrap_or(Map::new())
+    debug_assert(files.keys().length() == 1 && files.contains("small"),"ownership snapshot missing")
+    let out = codec::read_image(world,files.get("small").unwrap_or("")).unwrap_or(a)
+    debug_assert(out.width == NB3_W && out.get_a(116,82) == 0 && out.get_r(116,82) == 0 &&
+      out.get_a(116,92) == 255 && out.get_a(82,82) == 255,"wrong component or registration")
+    debug_assert(out.get_a(114,84) == 0 && out.get_a(81,96) == 18,"wrong soft edge ownership")
+  }
+  debug_assert(codec::read_image(world,split_source(root,crop,0)).unwrap_or(b).get_a(36,2) == 255,"changed source")
+  let _ = host::remove_tree(world,root)
+}
+
+test "paid candidates require unchanged inspected bytes and new parents and still get reviewed" (world : World) {
+  let root = host::new_temp_dir(world,"receipts_").unwrap_or("")
+  debug_assert(root != "","temp")
+  let _ = fs_mkdir_p(world,root+"/split_layers/_inputs")
+  let _ = fs_mkdir_p(world,root+"/reviewed")
+  let task = ownership_task("cloth",[("waist_belt",true),("skirt_front",false)])
+  let tasks = [task]
+  let orig = codec::Image::new(48,48)
+  let belt = orig.clone()
+  for y in 0..48 { for x in 0..48 {
+    orig.set_rgba(x,y,100,80,70,255)
+    if y < 4 { belt.set_rgba(x,y,20,20,80,255) }
+  } }
+  let file = split_source(root,task,0)
+  let child = split_source(root,task,1)
+  let _ = fs_write_bytes(world,file,retry_png(belt))
+  let _ = fs_write_bytes(world,child,retry_png(orig))
+  let plan = json::Json::obj([("tasks",json::Json::arr(tasks))])
+  for path in [root+"/plan.json",root+"/reviewed/plan.json"] { let _ = ir_save(world,path,plan) }
+  let judge = fn(_w : World, ids : Array[String], _p : Array[String], _a : String, _b : String, _c : String) -> Result[json::Json,String] {
+    let inspected : Array[json::Json] = []
+    for name in ids { inspected.push(json::Json::str(name)) }
+    Ok(json::Json::obj([("inspected",json::Json::arr(inspected)),("vlm_skipped",json::Json::bool(false)),("strict_pass",json::Json::bool(true))]))
+  }
+  let old = split_review_with(world,root,"",tasks,orig,root,"off","medium",Map::new(),Map::new(),judge).unwrap_or(json::Json::null())
+  let receipt = root+"/reviewed/report.json"
+  let _ = ir_save(world,receipt,old)
+  let _ = ir_save(world,root+"/plan.json",plan.set_field("revision",json::Json::int(2L)).unwrap_or(plan))
+  let scene = split_scene(tasks,json::Json::null()).unwrap_or(json::Json::null())
+  let build = fn(_t : json::Json) -> Nb3ApiJob {
+    Nb3ApiJob::{tag:"cloth",out_dir:root,img_paths:[("art",child)],prompt:"",image_size:"2K",thinking:"medium",single_output:false}
+  }
+  let submit = fn(_jobs : Array[Nb3ApiJob]) -> Result[Unit,String] { panic("resubmitted cached paint") }
+  let run = fn() -> Bool { run_batches(world,root,"",orig,"off",tasks,scene,[],"0",build,submit).is_ok() }
+  debug_assert(run(),"unchanged reviewed bytes were rejected")
+  let audit = ir_read(world,root+"/audit/split_wave_1/report.json").unwrap_or(json::Json::null())
+  debug_assert(audit.get_str("status") == Some("SKIPPED") && !fs_exists(world,child+".binding"),"receipt became approval")
+  let _ = ir_save(world,receipt,old.set_field("defects",json::Json::arr([split_issue("skirt_front","other","canvas","bad")])).unwrap_or(old))
+  debug_assert(!run(),"rejected child reused")
+  for field in ["plan","reference"] {
+    let _ = ir_save(world,receipt,old.set_field(field,json::Json::str("changed")).unwrap_or(old))
+    debug_assert(!run(),"unbound "+field)
+  }
+  let _ = ir_save(world,receipt,old.set_field("vlm_skipped",json::Json::bool(true)).unwrap_or(old))
+  debug_assert(!run(),"skipped receipt accepted")
+  let _ = ir_save(world,receipt,old)
+  let _ = fs_write(world,child+".binding","changed")
+  debug_assert(!run(),"changed binding accepted")
+  let _ = fs_write(world,child+".binding","")
+  let _ = fs_write_bytes(world,file,retry_png(orig))
+  debug_assert(!run(),"changed parent accepted")
+  let _ = host::remove_tree(world,root)
 }
