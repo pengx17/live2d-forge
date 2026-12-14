@@ -880,7 +880,13 @@ fn nb3_motion_band(
   for j in (base + 1)..layers.length() {
     if layers[j].visible { mask.include_alpha_gt(layers[j].img, 7) }
   }
+  nb3_margin_weights(mask)
+}
+
+fn nb3_margin_weights(mask : cv::Mask) -> FixedArray[Float] {
   if mask.count() == 0 { return FixedArray::make(0, 0.0f) }
+  let w = mask.width
+  let h = mask.height
   let near = cv::edt_to_nonzero(mask)
   let radius = (w.min(h)/80).max(10).to_double()
   for p in 0..w*h {
@@ -1138,6 +1144,13 @@ fn nb3_restore_visible_pixels(
   sems : Array[String],
   regions : Map[String, cv::Mask],
 ) -> Option[Nb3LayerItem] {
+  nb3_restore_with_locks(orig, comp, layers, sems, regions, FixedArray::make(0, 0.0f))
+}
+
+fn nb3_restore_with_locks(
+  orig : codec::Image, comp : codec::Image, layers : Array[Nb3LayerItem], sems : Array[String],
+  regions : Map[String, cv::Mask], lock_weight : FixedArray[Float],
+) -> Option[Nb3LayerItem] {
   let w = orig.width
   let h = orig.height
   let n = w * h
@@ -1160,9 +1173,12 @@ fn nb3_restore_visible_pixels(
     i = i - 1
     if !layers[i].visible { continue }
     let im = layers[i].img
-    let weight = nb3_motion_band(layers, i)
+    let sleeve = layers[i].name.starts_with("sleeve_outer_")
+    let weight = if sleeve { lock_weight } else { nb3_motion_band(layers, i) }
     let plate = weight.length() > 0
-    let size = if plate { stride * rows } else { 0 }
+    // Preserve the painted underlap of a sleeve. Its exposed cuff and its
+    // shoulder need not share a color field.
+    let size = if plate && !sleeve { stride * rows } else { 0 }
     let samples = FixedArray::make(size, 0.0f)
     let bias = [FixedArray::make(size, 0.0f), FixedArray::make(size, 0.0f), FixedArray::make(size, 0.0f)]
     let mut count = 0
@@ -1173,7 +1189,7 @@ fn nb3_restore_visible_pixels(
       if a >= 128 { covered.data[p] = 255.to_byte() }
       if a >= 230 && evidence(sems[i], p) {
         visibility[p] = if plate { weight[p]*weight[p] } else { 1.0f }
-        if !plate || weight[p] <= 0.0f || orig.data[p*4+3].to_int() < 240 { continue }
+        if size == 0 || weight[p] <= 0.0f || orig.data[p*4+3].to_int() < 240 { continue }
         if (p%w)%4 != 0 || (p/w)%4 != 0 { continue }
         let q = (p/w/4)*stride + (p%w)/4
         let mut error = 0
@@ -1842,8 +1858,22 @@ fn nb3_assemble_pipeline(
   let anchored : Array[Nb3LayerItem] = []
   let mut recovered = 0
   let mut review = false
+  // Resolve visible locks before residual paint can reach the moving cloth beneath them.
+  let locks = cv::Mask::new(orig.width, orig.height)
+  match seg_masks.get("front_hair") {
+    Some(front) => {
+      for u in ordered {
+        for l in u.layers {
+          if !l.visible || l.name != "back_hair_core" { continue }
+          let retained = nb3_front_locks(orig, l.img, front, painted, sems, locks)
+          if retained > 0 { io_println(world, "[safe-gate] foreground lock paint: " + retained.to_string()) }
+        }
+      }
+    }
+    None => ()
+  }
   let composite = nb3_over_all(painted)
-  match nb3_restore_visible_pixels(orig, composite, painted, sems, seg_masks) {
+  match nb3_restore_with_locks(orig, composite, painted, sems, seg_masks, nb3_margin_weights(locks)) {
     Some(layer) => {
       let mask = cv::Mask::from_alpha_gt(layer.img, 0)
       recovered = mask.count()
@@ -1886,20 +1916,6 @@ fn nb3_assemble_pipeline(
         break
       }
     }
-  }
-  // Finish anchoring and exterior coverage first so the recovered lock cannot
-  // change the color or alpha of the clothing that moves underneath it.
-  match seg_masks.get("front_hair") {
-    Some(front) => {
-      for u in ordered {
-        for l in u.layers {
-          if !l.visible || l.name != "back_hair_core" { continue }
-          let retained = nb3_front_locks(orig, l.img, front, painted, sems)
-          if retained > 0 { io_println(world, "[safe-gate] foreground lock paint: " + retained.to_string()) }
-        }
-      }
-    }
-    None => ()
   }
   for i in 0..painted.length() { anchored.push(painted[i]) }
   match check_attached_details(attachments, anchored, orig) { Ok(_) => (); Err(e) => return Err(e) }
