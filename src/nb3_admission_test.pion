@@ -66,6 +66,13 @@ test "an isolated cuff cannot certify crossed, unregistered or exposed shoulders
   debug_assert(hidden_upper("left",masks,fore,Some(fore)).is_some(),"registered distal")
   debug_assert(hidden_upper("left",masks,codec::Image::new(120,100),Some(fore)).is_none(),"no reference paint")
   debug_assert(hidden_upper("right",masks,fore,Some(fore)).is_none(),"crossed distal")
+  for y in 74..80 { for x in 29..33 { hand.set(x,y,true) } }
+  debug_assert(hidden_upper("left",masks,fore,Some(fore)).is_some(),"distal boundary within registration tolerance")
+  hand.set(33,76,true)
+  hand.set(33,77,true)
+  hand.set(33,78,true)
+  debug_assert(hidden_upper("left",masks,fore,Some(fore)).is_none(),"unsupported distal edge")
+  for y in 74..80 { for x in 29..34 { hand.set(x,y,false) } }
   for y in 10..24 { for x in 18..29 { hand.set(x,y,true) } }
   debug_assert(hidden_upper("left",masks,fore,Some(fore)).is_none(),"visible shoulder")
 }

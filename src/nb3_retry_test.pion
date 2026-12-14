@@ -152,6 +152,9 @@ fn retry_fixture(world : World, limb : Bool, mode : String) -> Unit {
     Ok(_) => debug_assert(passes, "failed retry admitted")
     Err(e) => debug_assert(!passes && e.starts_with("UNRESOLVED"), e)
   }
+  if mode == "second" {
+    debug_assert(split_wave(world,root,"",orig,"off",0,[],tasks,"1",build,submit).is_ok(),"reopened a resolved wave")
+  }
   let final_path = root + "/audit/split_wave_1/report.json"
   let final_doc = json::parse(fs_read(world, final_path).unwrap_or("")).unwrap_or(json::Json::null())
   debug_assert(final_doc.get_str("status") == Some(if passes { "SKIPPED" } else { "UNRESOLVED" }), "final verdict")
@@ -335,6 +338,15 @@ test "every transparent plan slot has a named instruction and retries without th
         let (label,_) = job.img_paths[j]
         debug_assert(label.starts_with("Separate reference only: ") && !label.ends_with(": "+part),"rejected input "+raw)
       }
+      if raw.starts_with("arm_upper_viewer_") {
+        let peer = raw.replace("arm_upper_","forearm_hand_")
+        let mut included = false
+        for image in job.img_paths {
+          let (label,_) = image
+          if label == "Separate reference only: "+peer { included = true }
+        }
+        debug_assert(included && job.prompt.contains("rounded elbow cap adjoining the same-side forearm reference"),"missing elbow reference")
+      }
       if raw == "iris_base" {
         debug_assert(prompt.contains(iris_center_contract()) && job.prompt.contains(iris_center_contract()),"missing pupil ownership")
       }
@@ -413,5 +425,59 @@ test "partial publication requires a bound, inspected candidate and no wave veto
   debug_assert(!retain(issue,"part") && fs_read(world,slot).unwrap_or("") == "original","unbound candidate")
   let _ = fs_write(world,root+"/candidate","replacement")
   debug_assert(retain(issue,"part") && fs_read(world,slot).unwrap_or("") == "replacement","clean sibling discarded")
+  let _ = host::remove_tree(world,root)
+}
+
+test "an interrupted second round resumes only its pending slot without resetting the budget" (world : World) {
+  let root = host::new_temp_dir(world,"resume_").unwrap_or("")
+  debug_assert(root != "","temporary directory")
+  let sp = root+"/split_layers"
+  let _ = fs_mkdir_p(world,sp)
+  let orig = codec::Image::new(64,64)
+  let empty = retry_png(orig)
+  for y in 10..50 { for x in 10..50 { orig.set_rgba(x,y,100,90,60,255) } }
+  let clean = retry_png(orig)
+  let tasks : Array[json::Json] = []
+  for item in [("torso_foundation","neck_chest_skin","lower_garment_base"),("head_base","face_skin_complete","ears")] {
+    let (id,part,sibling) = item
+    tasks.push(json::Json::obj([("id",json::Json::str(id)),("layer_specs",nb3_json_specs([(part,true),(sibling,true)]))]))
+    let _ = fs_write_bytes(world,split_slot(root,id,0),empty)
+    let _ = fs_write_bytes(world,split_slot(root,id,1),clean)
+  }
+  let build = fn(t : json::Json) -> Nb3ApiJob {
+    Nb3ApiJob::{ tag: t.get_str("id").unwrap_or(""), out_dir: sp, img_paths: [], prompt: "",
+      image_size: "2K", thinking: "medium", single_output: false }
+  }
+  let neck = split_slot(root,"torso_foundation",0)
+  let face = split_slot(root,"head_base",0)
+  let calls : Array[String] = []
+  let submit = fn(jobs : Array[Nb3ApiJob]) -> Result[Unit,String] {
+    for job in jobs {
+      let path = job.out_dir+"/"+job.tag
+      calls.push(path)
+      if calls.length() == 4 {
+        let _ = fs_write(world,path+"_pending.txt","test_pending_id")
+        return Err("interaction failed")
+      }
+      if calls.length() > 4 {
+        debug_assert(calls.length() == 5 && calls[3] == path && jobs.length() == 1,"reposted completed sibling")
+        debug_assert(fs_exists(world,path+"_pending.txt"),"lost interaction")
+      }
+      let _ = nb3_save_layers(world,job,"200","completed",[if calls.length() == 3 { clean } else { empty }])
+    }
+    Ok(())
+  }
+  let run = fn() -> Bool { split_wave(world,root,"",orig,"off",0,[],tasks,"1",build,submit).is_ok() }
+  debug_assert(!run() && calls.length() == 4,"expected interrupted second round")
+  debug_assert(file_digest(world,neck).as_str() == Some(canvas_digest(empty)),"unreviewed sibling published")
+  let _ = fs_write_bytes(world,calls[2]+".png",empty)
+  debug_assert(!run() && calls.length() == 4,"changed cached reply")
+  let _ = fs_write_bytes(world,calls[2]+".png",clean)
+  let _ = fs_write_bytes(world,face,clean)
+  debug_assert(!run() && calls.length() == 4,"changed inputs reused pending job")
+  let _ = fs_write_bytes(world,face,empty)
+  debug_assert(!run() && calls.length() == 5,"wrong resume scope")
+  debug_assert(file_digest(world,neck).as_str() == Some(canvas_digest(clean)),"lost completed sibling")
+  debug_assert(!run() && calls.length() == 5,"restart reset the budget")
   let _ = host::remove_tree(world,root)
 }

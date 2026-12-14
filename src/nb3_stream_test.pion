@@ -93,3 +93,22 @@ test "nb3 stream timeout stays on plain GET and empty completion fails without r
   }
   if calls.length() != 3 || calls[2] != url { panic("unexpected retry") }
 }
+
+test "failed snapshots can recover by polling the same interaction" {
+  let png = stream_test_png(8)
+  let calls : Array[String] = []
+  let get = fn(path : String) -> (String,String) {
+    debug_assert(path == NB3_ENDPOINT+"/existing","changed interaction")
+    calls.push(path)
+    if calls.length() == 1 { return ("200","{\"id\":\"existing\",\"status\":\"failed\"}") }
+    ("200","{\"id\":\"existing\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"image\",\"data\":\""+png+"\"}]}]}")
+  }
+  match nb3_poll_pending("existing",false,get) {
+    Nb3Poll::Retry(_) => ()
+    _ => panic("discarded pending interaction")
+  }
+  match nb3_poll_pending("existing",false,get) {
+    Nb3Poll::Ready(layers) => debug_assert(layers.length() == 1,"missing result")
+    _ => panic("did not recover")
+  }
+}

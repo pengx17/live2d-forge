@@ -1009,3 +1009,34 @@ test "a panel consuming a sleeve is rejected before repainting, but independent 
   let shoulder = split_panel_rules(layers,cloth,Some(skin))
   debug_assert(shoulder.length() == 1 && shoulder[0].get_str("instance") == Some("outerwear_front_plackets"),"covered shoulder")
 }
+
+test "sleeve protection bounds the expanded write and its largest patch" {
+  for width in [49,38,24] {
+    let cloth = codec::Image::new(100,80)
+    let panel = codec::Image::new(100,80)
+    for y in 0..80 { for x in 0..100 {
+      let v = if y%4 == 0 { 225 } else { 50 }
+      cloth.set_rgba(x,y,v,v,v,255)
+      if x < width { panel.set_rgba(x,y,v,v,v,255) }
+    } }
+    let layers : Map[String,codec::Image] = Map::new()
+    layers.set("sleeve_outer_viewer_right",cloth)
+    layers.set("outerwear_front_plackets",panel)
+    let digest = canvas_digest(cloth.to_bytes())
+    let n = nb3_panel_underlap(cloth,panel,[])
+    let issues = split_panel_rules(layers,cloth,None)
+    if width == 24 {
+      debug_assert(n > 0 && issues.length() == 0,"small copied opening")
+    } else {
+      debug_assert(n == 0 && canvas_digest(cloth.to_bytes()) == digest,"unsafe write")
+      debug_assert(issues.length() == 1 && issues[0].get_str("instance") == Some("outerwear_front_plackets"),"missing panel veto")
+    }
+  }
+  let surface = cv::Mask::new(100,80)
+  let scattered = cv::Mask::new(100,80)
+  for y in 0..80 { for x in 0..100 {
+    surface.set(x,y,true)
+    if x < 26 || x >= 74 { scattered.set(x,y,true) }
+  } }
+  debug_assert(sleeve_consumed(surface,scattered) > 0,"disjoint writes exceed total budget")
+}

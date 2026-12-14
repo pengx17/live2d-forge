@@ -113,6 +113,7 @@ fn nb3_poll_pending(iid : String, first : Bool, get : (String) -> (String, Strin
     Ok((id, status, images)) => {
       if id != iid { return Nb3Poll::Retry("wrong interaction") }
       if status == "in_progress" { return Nb3Poll::Waiting }
+      if status == "failed" { return Nb3Poll::Retry("interaction failed") }
       if status != "completed" { return Nb3Poll::Failed("interaction " + status) }
       match nb3_decode_layers(images) {
         Ok(layers) => Nb3Poll::Ready(layers)
