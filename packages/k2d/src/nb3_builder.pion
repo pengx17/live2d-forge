@@ -2117,90 +2117,170 @@ fn build_jaw_underside_layer(
   out
 }
 
-// Allocate the mesh guide budget by painted area. Never connect separate
-// components or place an endpoint in the empty space between them.
-fn rest_strands(paint : codec::Image, group : String, pitch : Int) -> Array[json::Json] {
-  let cc = cv::connected_components(cv::Mask::from_alpha_gt(paint,16))
-  let counts = FixedArray::make(cc.comps.length()+1,0)
-  for _ in 0..8 {
-    let mut best = 0
-    let mut load = 0
-    for c in cc.comps {
-      let n = counts[c.label]
-      let height = c.y1-c.y0
-      if height < 2 || c.area < pitch || c.area <= n*height*pitch { continue }
-      if c.area/(n+1) > load { best = c.label; load = c.area/(n+1) }
-    }
-    if best == 0 { break }
-    counts[best] = counts[best]+1
+fn hair_guide_image(
+  paint : codec::Image, foreground : Array[codec::Image], face_h : Double, is_back : Bool, header : Option[json::Json],
+) -> codec::Image {
+  if foreground.length() == 0 { return paint }
+  let ir = header.unwrap_or(json::Json::null())
+  let anchor = ir.get("attach").unwrap_or(json::Json::null()).get_array("anchor").unwrap_or([])
+  if anchor.length() == 2 {
+    let (_,top,_,bottom) = match paint.bbox_alpha(8) { Some(v) => v; None => return paint }
+    let depth = anchor[1].as_f64().unwrap_or(0.0)*paint.height.to_double() - top.to_double()
+    if depth > 2.0 && depth > 0.05*(bottom-top).max(1).to_double() { return paint }
   }
-  let strands : Array[json::Json] = []
-  let point = fn(p : Int) -> json::Json {
-    json::Json::arr([json::Json::int((p%paint.width).to_int64()),json::Json::int((p/paint.width).to_int64())])
-  }
+  let cover = cv::Mask::new(paint.width,paint.height)
+  for layer in foreground { cover.include_alpha_gt(layer,145) }
+  let hair = cv::Mask::from_alpha_gt(paint,16)
+  let visible = hair.sub_mask(cover)
+  let count = visible.count()
+  if count == 0 || count == hair.count() { return paint }
+  let margin = (0.035 * face_h).round().to_int().max(3)
+  let cc = cv::connected_components(visible)
+  let keep = FixedArray::make(cc.comps.length() + 1,false)
+  let reach = (if is_back { 0.18 } else { 0.16 }) * face_h
   for c in cc.comps {
-    let n = counts[c.label]
-    for i in 0..n {
-      let left = c.x0 + i*(c.x1-c.x0)/n
-      let right = c.x0 + (i+1)*(c.x1-c.x0)/n
-      let pixels : Array[Int] = []
+    let span = c.y1 - c.y0
+    keep[c.label] = span > 2 * margin && (span.to_double() >= reach || c.area.to_double() > 0.06 * reach * reach)
+  }
+  for i in 0..visible.data.length() {
+    if !keep[cc.labels[i]] { visible.data[i] = 0.to_byte() }
+  }
+  if visible.count() == 0 { return paint }
+  let width = 2 * margin + 1
+  let smooth = cv::erode_rect(cv::dilate_rect(visible,width,width),width,width)
+  let distance = cv::edt_to_nonzero(smooth)
+  let guide = paint.clone()
+  for i in 0..hair.data.length() {
+    if distance.dist[i].to_double() > reach { guide.data[4*i+3] = 0.to_byte() }
+  }
+  guide
+}
+
+fn make_nb3_clump_spec(
+  paint : codec::Image,
+  grp : String,
+  shell_name : String,
+  max_strands : Int,
+  hx : Double,
+  r0 : Double,
+  is_back : Bool,
+  y1_f : Int,
+  face_h : Double,
+  contact : Option[json::Json],
+  foreground : Array[codec::Image],
+  header : Option[json::Json],
+) -> Option[json::Json] {
+  let im = hair_guide_image(paint,foreground,face_h,is_back,header)
+  let m = cv::Mask::from_alpha_gt(im, 20)
+  let (bx0, by0, bx1_ex, by1_ex) = match m.bbox() {
+    Some(b) => b
+    None => return None
+  }
+  if by1_ex-by0 < 2 { return None }
+  let split = fn(img : codec::Image, n : Int) -> (Array[HairStrandSpec], Bool) {
+    split_hair_lobe(img, n, hx, r0, is_back, if is_back { 2 } else { 1 }, if is_back { 0.36 } else { 0.34 }, [], y1_f)
+  }
+  let guides = fn() -> (Array[HairStrandSpec], Bool) {
+    if foreground.length() == 0 || m.count() == cv::Mask::from_alpha_gt(paint,20).count() { return split(im,max_strands) }
+    let max_reach = (bx0.to_double() - hx).abs().max(((bx1_ex - 1).to_double() - hx).abs())
+    if is_back && max_reach > 4.2 * r0 && (by1_ex - by0).to_double() > 5.0 * r0 { return split(im,max_strands) }
+    // A seam across disconnected locks can put its root and tip on opposite sides of the face.
+    let cc = cv::connected_components(m)
+    let locks : Array[cv::Component] = []
+    for c in cc.comps {
+      if c.area >= 200 { locks.push(c) }
+    }
+    if locks.length() < 2 || locks.length() > max_strands { return split(im,max_strands) }
+    let counts = FixedArray::make(locks.length(),1)
+    for _ in locks.length()..max_strands {
+      let mut best = 0
+      for i in 1..locks.length() {
+        if locks[i].area * counts[best] > locks[best].area * counts[i] { best = i }
+      }
+      counts[best] = counts[best] + 1
+    }
+    let result : Array[HairStrandSpec] = []
+    for i in 0..locks.length() {
+      let c = locks[i]
+      let part = codec::Image::new(im.width,im.height)
       for y in c.y0..c.y1 {
-        for x in left..right {
-          let p = y*paint.width+x
-          if cc.labels[p] == c.label { pixels.push(p) }
+        for x in c.x0..c.x1 {
+          let p = y*im.width+x
+          if cc.labels[p] == c.label { for j in 0..4 { part.data[4*p+j] = im.data[4*p+j] } }
         }
       }
-      let area = pixels.length()
-      if area == 0 { continue }
-      let span = pixels[area-1]/paint.width - pixels[0]/paint.width + 1
-      if span < 2 { continue }
-      // Use interior quantiles so a single antialiased tip cannot set the lever.
-      let inset = area/16
-      let center = fn(index : Int) -> Int {
-        let row = pixels[index]/paint.width
-        let mut a = index
-        let mut b = index
-        while a > 0 && pixels[a-1]/paint.width == row { a = a-1 }
-        while b+1 < area && pixels[b+1]/paint.width == row { b = b+1 }
-        pixels[(a+b)/2]
-      }
-      let root = center(inset)
-      let tip = center(area-1-inset)
-      let flat = root == tip
-      strands.push(json::Json::obj([
-        ("g",json::Json::str(group)), ("root",point(if flat { center(0) } else { root })),
-        ("tip",point(if flat { center(area-1) } else { tip })),
-        ("width",json::Json::float(area.to_double()/span.to_double())),
-      ]))
+      let (items,tied) = split(part,counts[i])
+      if tied || items.length() == 0 { return split(im,max_strands) }
+      for s in items { result.push(s) }
     }
+    (result,false)
   }
-  strands
+  let (subs,_) = guides()
+  let strands_j : Array[json::Json] = []
+  let max_root_y = y1_f.to_double() + 0.35 * face_h
+  let clamp_root_y = y1_f.to_double() + 0.20 * face_h
+  for s in subs {
+    let (srx, sry) = if is_back && s.root_y > max_root_y {
+      (round1(clamp_d(s.root_x, hx - 1.65 * r0, hx + 1.65 * r0)), round1(clamp_root_y))
+    } else {
+      (s.root_x, s.root_y)
+    }
+    let sty = if s.tip_y < sry + 36.0 { round1(sry + 36.0) } else { s.tip_y }
+    let sf : Array[(String, json::Json)] = [
+      ("g", json::Json::str(grp)),
+      ("root", json::Json::arr([json::Json::float(srx), json::Json::float(sry)])),
+      ("width", json::Json::float(s.width)),
+      ("tip", json::Json::arr([json::Json::float(s.tip_x), json::Json::float(sty)])),
+    ]
+    if s.group_id.length() > 0 { sf.push(("groupId", json::Json::str(s.group_id))) }
+    strands_j.push(json::Json::obj(sf))
+  }
+  if strands_j.length() == 0 {
+    let (cx, _) = mask_centroid(m)
+    let r_y = by0.to_double() + (by1_ex - by0).to_double() * 0.10
+    let t_y = if by1_ex.to_double() > r_y + 36.0 { by1_ex.to_double() - 2.0 } else { r_y + 36.0 }
+    let r_x = clamp_d(cx, bx0.to_double(), (bx1_ex - 1).to_double())
+    strands_j.push(json::Json::obj([
+      ("g", json::Json::str(grp)),
+      ("root", json::Json::arr([json::Json::float(round1(r_x)), json::Json::float(round1(r_y))])),
+      ("width", json::Json::float(m.count().to_double()/(by1_ex-by0).to_double())),
+      ("tip", json::Json::arr([json::Json::float(round1(r_x)), json::Json::float(round1(t_y))])),
+    ]))
+  }
+  let fields : Array[(String, json::Json)] = [
+    ("g", json::Json::str(grp)),
+    ("shell", json::Json::str(shell_name)),
+    ("field", json::Json::bool(true)),
+    ("strands", json::Json::arr(strands_j)),
+  ]
+  match contact { Some(weights) => fields.push(("contact", weights)); None => () }
+  match extract_hair_flow_field(paint,hx) {
+    Some((flow,_,_)) => fields.push(("flow",flow))
+    None => ()
+  }
+  Some(json::Json::obj(fields))
 }
 
 fn append_hair_fields(
-  model : Array[(String,json::Json)], layers : Array[(String,codec::Image,String,String)], reach : Double,
+  model : Array[(String,json::Json)], layers : Array[(String,codec::Image,String,String)],
+  hx : Double, r0 : Double, chin : Int, face_h : Double, front_budget : Int, headers : Map[String,json::Json],
 ) -> Int {
   let clumps : Array[(String,json::Json)] = []
+  let foreground : Array[codec::Image] = []
   let mut next : Option[(String,codec::Image)] = None
-  // Paint back to front, but resolve motion from the front down. Empty
-  // layers break the chain even when the layers on either side overlap.
+  // Contact needs an adjacent live target. Guide extraction sees all foreground paint.
   for i in 0..layers.length() {
     let (id,paint,group,shell) = layers[layers.length()-1-i]
-    let strands = rest_strands(paint,group,reach.round().to_int().max(1))
-    if strands.length() == 0 { next = None; continue }
-    let spec = [
-      ("g",json::Json::str(group)), ("shell",json::Json::str(shell)),
-      ("field",json::Json::bool(true)), ("strands",json::Json::arr(strands)),
-    ]
-    match next {
-      Some((target,im)) => match hair_contact(paint,im,reach,target) {
-        Some(grid) => spec.push(("contact",grid))
-        None => ()
-      }
-      None => ()
+    let back = group == "back"
+    let contact = match next {
+      Some((target,im)) => hair_contact(paint,im,(if back { 0.28 } else { 0.24 })*face_h,target)
+      None => None
     }
-    clumps.push((id,json::Json::obj(spec)))
-    next = Some((id,paint))
+    let budget = if group == "bangs" { front_budget } else { 6 }
+    match make_nb3_clump_spec(paint,group,shell,budget,hx,r0,back,chin,face_h,contact,foreground,headers.get(id)) {
+      Some(spec) => { clumps.push((id,spec)); next = Some((id,paint)); foreground.push(paint) }
+      None => next = None
+    }
   }
   model.push(("hairRigid",json::Json::arr([json::Json::str("後頭部")])))
   model.push(("hairClumps",json::Json::obj(clumps)))
@@ -2745,11 +2825,39 @@ pub fn build_k2d_nb3_inner(
       codec::alpha_over_in_place(short, im)
     }
   }
-  let (mid_hair, front_emit_img) = match nested_front(crown,drape,short,y1_f,face_h,front_full,reference,pins) {
-    Some(front) => (drape,front)
+  let split_x = hx.round().to_int()
+  let jaw_start = (y1_f.to_double()-0.06*face_h).round().to_int().max(0).min(h)
+  let mut left = 0
+  let mut right = 0
+  for y in jaw_start..h {
+    for x in 0..w {
+      if front_full.get_a(x,y) <= 40 { continue }
+      if x < split_x { left = left+1 } else { right = right+1 }
+    }
+    if left >= 600 || right >= 600 { break }
+  }
+  let has_mid_hair = left >= 600 || right >= 600
+  let joined = if has_mid_hair {
+    nested_front(crown, drape, short, y1_f, face_h, front_full, reference, pins)
+  } else { None }
+  let (mid_hair, front_emit_img) = match joined {
+    Some(front) => (drape, front)
     None => {
       let mid = codec::Image::new(w,h)
-      transfer_detached_tips(front_full,mid,eye_mid_y.round().to_int(),y1_f)
+      if has_mid_hair {
+        let mut eye_bottom = eye_mid_y + 0.06 * face_h
+        for eye in [eye_r.sclera,eye_l.sclera] {
+          match eye.bbox_alpha(40) {
+            Some((_,_,_,y)) => eye_bottom = eye_bottom.max(y.to_double())
+            None => ()
+          }
+        }
+        let jaw = (eye_bottom + 0.07 * face_h).round().to_int()
+        let cap = y1_f - (0.16 * face_h).round().to_int()
+        let cheek = (eye_mid_y + 0.02 * face_h).round().to_int() + 12
+        let cut = if cap > cheek { jaw.min(cap) } else { jaw }
+        transfer_detached_tips(front_full, mid, cut.max(cheek), y1_f)
+      }
       (mid,front_full)
     }
   }
@@ -2786,8 +2894,10 @@ pub fn build_k2d_nb3_inner(
   let _ = emit_layer(world, st, inherit("後頭部",back_owner), "後ろ髪", back_under, 1.0, false, 0, false)
   let hair : Array[(String,codec::Image,String,String)] = []
   let emit_hair = fn(id : String, path : String, im : codec::Image, group : String, shell : String) -> Unit {
-    let _ = emit_layer(world,st,id,path,im,1.0,false,0,false)
-    hair.push((id,im,group,shell))
+    let min_area = if group == "back" { 200 } else { 150 }
+    let emit = (group != "side" || has_mid_hair) && cv::Mask::from_alpha_gt(im,16).count() >= min_area
+    if emit { let _ = emit_layer(world,st,id,path,im,1.0,false,0,false) }
+    hair.push((id,if emit { im } else { empty_im },group,shell))
   }
   emit_hair(inherit("後ろ髪",back_owner),"後ろ髪",back_core_src,"back","clumpBack")
 
@@ -3844,7 +3954,8 @@ pub fn build_k2d_nb3_inner(
     ])),
     ("layers", json::Json::arr(st.layers)),
   ]
-  let field_count = append_hair_fields(model_fields,hair,face_h*0.24)
+  let front_budget = if has_mid_hair { 6 } else if front_names.length() >= 3 { 8 } else { 7 }
+  let field_count = append_hair_fields(model_fields,hair,hx,r0,y1_f,face_h,front_budget,index.headers)
   let mut model_json = json::Json::obj(model_fields)
   match lower {
     Some(binding) => {
