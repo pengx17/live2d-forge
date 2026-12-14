@@ -218,6 +218,7 @@ async function motion() {
     }
     const { rigid, result: pins } = anchors(parts);
     const contacts = metrics.motionContacts(parts, bodyT, k.model.heldGrip);
+    const mounts = metrics.motionMounts(parts);
     const panelCount = pins.filter(pin => !pin.collar).length;
     const skin = metrics.matte(neck.L);
     const m = {
@@ -225,6 +226,9 @@ async function motion() {
       rigid,
       anchors: panelCount,
       contacts: contacts.rows,
+      mounts: mounts.rows,
+      foundationHole: null,
+      armBridges: [],
       collarSlip: 0,
       slip: 0,
       samples: 0,
@@ -235,6 +239,69 @@ async function motion() {
       notch: hair.map(p => metrics.squareNotch(p.L, metrics.matte(p.L), f)).find(Boolean) || null,
     };
     const cloth = parts.filter(p => /^(topwear|上衣|accessory_|outerwear_front|cardigan_front)/.test(p.L.name));
+    const foundationParts = [
+      face,
+      neck,
+      ...parts.filter(p => /^(topwear|上衣|outerwear_|cardigan_)/.test(p.L.name) || p.L.bustTarget),
+      ...sleeves,
+    ].filter((p, i, a) => p && a.indexOf(p) === i);
+    const nonHairParts = parts.filter(
+      p => !/^(後ろ髪|結び髪|頭\/(前髪|中髪|耳飾|ピン留め))/.test(p.L.path || '') && p.L.name !== '後頭部',
+    );
+    const whiteMask = list =>
+      list.map(part => {
+        const l = part.L;
+        const ctx = surface(l.w, l.h);
+        ctx.drawImage(l.img, 0, 0);
+        ctx.globalCompositeOperation = 'source-in';
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, l.w, l.h);
+        return { part, tex: k.gpu.makeTexture(ctx.canvas) };
+      });
+    const foundationMasks = whiteMask(foundationParts);
+    const nonHairMasks = whiteMask(nonHairParts);
+    const fw = Math.min(canvas.width, 2 * Math.round(f * 0.85));
+    const fh = Math.min(canvas.height, 2 * Math.round(f * 0.55));
+    const fctx = surface(fw, fh);
+    const bridgeCtx = surface(canvas.width, canvas.height);
+    function sampleFoundation(frame) {
+      const pos = [];
+      bodyT(HX, CHIN_Y + f * 0.45, pos);
+      k.gpu.beginFrame([...pos, 2 / canvas.width, 2 / canvas.height]);
+      for (const { part, tex } of foundationMasks) {
+        k.gpu.uploadPos(part.mesh);
+        k.gpu.drawMesh(part.mesh, tex, 1);
+      }
+      k.gpu.endFrame();
+      fctx.clearRect(0, 0, fw, fh);
+      fctx.drawImage(canvas, (fw - canvas.width) / 2, (fh - canvas.height) / 2);
+      const hole = metrics.enclosedHole(fctx.getImageData(0, 0, fw, fh).data, fw, fh, pos[0], pos[1]);
+      if (hole && (!m.foundationHole || hole.area > m.foundationHole.area)) m.foundationHole = { frame, ...hole };
+    }
+    function sampleBridges() {
+      const halfBand = Math.max(8, Math.round(f * 0.04));
+      for (const arm of k.model.limbs.arms) {
+        if (!arm.sh || !arm.el) continue;
+        const cx = (arm.sh[0] + arm.el[0]) / 2,
+          cy = (arm.sh[1] + arm.el[1]) / 2;
+        k.gpu.beginFrame([cx, cy, 2 / canvas.width, 2 / canvas.height]);
+        for (const { part, tex } of nonHairMasks) {
+          k.gpu.uploadPos(part.mesh);
+          k.gpu.drawMesh(part.mesh, tex, 1);
+        }
+        k.gpu.endFrame();
+        bridgeCtx.clearRect(0, 0, canvas.width, canvas.height);
+        bridgeCtx.drawImage(canvas, 0, 0);
+        const data = bridgeCtx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const at = (x, y) => {
+          const px = Math.round(x - cx + canvas.width / 2),
+            py = Math.round(y - cy + canvas.height / 2);
+          return px < 0 || py < 0 || px >= canvas.width || py >= canvas.height ? 0 : data[(py * canvas.width + px) * 4 + 3];
+        };
+        const gap = metrics.armBridgeGap(at, arm.sh, arm.el, halfBand);
+        if (gap) m.armBridges.push({ side: arm.side, ...gap });
+      }
+    }
     const longHair = hair.some(p => p.L.y + p.L.h > CHIN_Y + 0.07 * f);
     const bands = [
       ownerBand(k, canvas, 'jaw', [face], [neck], HX, CHIN_Y, 2 * Math.round(0.18 * f), 2 * Math.round(0.12 * f)),
@@ -307,6 +374,7 @@ async function motion() {
     function panelSlip(frame) {
       let slip = 0;
       contacts.measure(frame);
+      mounts.measure(frame);
       for (const { p, x, y, collar } of pins) {
         bodyT(x, y, torso);
         p.deform(x, y, out);
@@ -352,6 +420,9 @@ async function motion() {
     for (let i = 0; i <= 200; i++) {
       k.stepExternal(1 / 60, (i * 1000) / 60, pose(i), false);
       record(i);
+      mounts.measure(i);
+      if (i === 0) sampleBridges();
+      if (i === 0 || i === 110 || i === 170) sampleFoundation(i);
       if (i === 40) {
         m.expression = k.getExpressionState()?.name;
         m.browY = brows[0].mesh.pos[center(brows[0]) + 1];
