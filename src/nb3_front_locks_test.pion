@@ -86,3 +86,47 @@ test "visible restoration protects the sleeve along a moving lock but still rest
   debug_assert(sleeve.img.get_r(10, 16) == 20 && sleeve.img.get_r(20, 16) == 20, "baked curl")
   debug_assert(sleeve.img.get_r(44, 16) == 55 && sleeve.img.get_a(20, 16) == 255, "exposed fabric")
 }
+
+fn detached_lock(variant : String) -> Unit {
+  let hair = codec::Image::new(72, 40)
+  let orig = codec::Image::new(72, 40)
+  let base = codec::Image::new(72, 40)
+  let cloth = cv::Mask::new(72, 40)
+  let protected = cv::Mask::new(72, 40)
+  for y in 0..40 {
+    for x in 0..72 {
+      if x < 24 || (x >= 32 && x < 52 && y >= 4 && y < 34) {
+        hair.set_rgba(x, y, 210, 90, 40, 255)
+      }
+      if y >= 12 {
+        if variant != "unlabelled" { cloth.set(x, y, true) }
+        orig.set_rgba(x, y, 30, 90, 140, 255)
+        base.set_rgba(x, y, 30, 90, 140, if variant == "sheer" { 180 } else { 255 })
+        if variant == "ambiguous" { base.set_rgba(x, y, 210, 90, 40, 255) }
+        if variant == "visible" && x < 38 { orig.set_rgba(x, y, 210, 90, 40, 255) }
+      }
+    }
+  }
+  hair.set_rgba(52, 26, 210, 90, 40, 12)
+  hair.set_rgba(54, 26, 210, 90, 40, 12)
+  protected.set(35, 18, true)
+  base.set_rgba(35, 19, 30, 90, 140, 0)
+  orig.set_rgba(35, 20, 210, 90, 40, 255)
+  let cc = cv::connected_components(cv::Mask::from_alpha_gt(hair, 20))
+  nb3_occluded_tips(hair, orig, base, cloth, protected, cc, 960)
+  let cut = variant == "occluded"
+  debug_assert(hair.get_a(45, 26) == (if cut { 0 } else { 255 }), "overlap classification")
+  debug_assert(hair.get_a(52, 26) == (if cut { 0 } else { 12 }), "antialiased outline")
+  debug_assert(hair.get_a(54, 26) == 12 && hair.get_a(4, 26) == 255, "unrelated strand")
+  debug_assert(hair.get_a(45, 10) == 255 && hair.get_a(35, 18) == 255, "exposed or attached hair")
+  debug_assert(hair.get_a(35, 19) == 255 && hair.get_a(35, 20) == 255, "missing backing or matching hair")
+  debug_assert(base.get_r(45, 26) == (if variant == "ambiguous" { 210 } else { 30 }), "cloth repainted")
+}
+
+test "detached side hair yields only its contradicted extension to opaque cloth" {
+  detached_lock("occluded")
+}
+
+test "side hair stays intact without corroborating segmentation and registered backing" {
+  for kind in ["unlabelled", "sheer", "ambiguous", "visible"] { detached_lock(kind) }
+}

@@ -1,6 +1,58 @@
 import "codec"
 import "cv"
 
+// Amodal hair can pass behind clothing. After a depth cut, do not draw a
+// detached extension in front of a source-confirmed opaque garment.
+fn nb3_occluded_tips(
+  hair : codec::Image, orig : codec::Image, backing : codec::Image, cloth : cv::Mask,
+  protected : cv::Mask, cc : cv::CcResult, main_area : Int,
+) -> Unit {
+  for part in cc.comps {
+    if part.area < 450 || part.area >= main_area { continue }
+    let mut solid = 0
+    let mut overlap = 0
+    let mut contrary = 0
+    let mut supported = 0
+    for y in part.y0..part.y1 {
+      for x in part.x0..part.x1 {
+        let p = y * hair.width + x
+        if cc.labels[p] != part.label || hair.data[4*p+3].to_int() <= 190 { continue }
+        solid = solid + 1
+        if cloth.data[p].to_int() == 0 { continue }
+        overlap = overlap + 1
+        let k = 4*p
+        if protected.data[p].to_int() > 0 || orig.data[k+3].to_int() <= 230 { continue }
+        let error = split_rgb_error(orig, hair, k)
+        if error < 80 { supported = supported + 1 }
+        if error > 135 && backing.data[k+3].to_int() > 230 && split_rgb_error(orig, backing, k) < 80 {
+          contrary = contrary + 1
+        }
+      }
+    }
+    if overlap < 64 || overlap * 2 <= solid || contrary * 10 < overlap * 9 || supported * 100 > overlap { continue }
+    // Include the antialiased rim. Even a faint pixel reserves the surface
+    // during color recovery and leaves pinholes in the newly exposed cloth.
+    let w = hair.width
+    for y in (part.y0-1).max(0)..(part.y1+1).min(hair.height) {
+      for x in (part.x0-1).max(0)..(part.x1+1).min(w) {
+        let p = y * w + x
+        let k = p * 4
+        if cloth.data[p].to_int() == 0 || protected.data[p].to_int() > 0 { continue }
+        if backing.data[k+3].to_int() <= 230 || orig.data[k+3].to_int() <= 230 { continue }
+        if cc.labels[p] != part.label {
+          if cc.labels[p] != 0 || hair.data[k+3].to_int() == 0 { continue }
+          let mut rim = false
+          for q in [p-1, p+1, p-w, p+w] {
+            if q >= 0 && q < cc.labels.length() && (q % w - x).abs() <= 1 && cc.labels[q] == part.label { rim = true }
+          }
+          if !rim { continue }
+        } else if split_rgb_error(orig, hair, k) < 80 { continue }
+        for c in 0..4 { hair.data[4*p+c] = 0.to_byte() }
+      }
+    }
+  }
+}
+
 fn nb3_front_locks(orig : codec::Image, art : codec::Image, front : cv::Mask, layers : Array[Nb3LayerItem], sems : Array[String], recovered : cv::Mask) -> Int {
   let w = orig.width
   let h = orig.height
