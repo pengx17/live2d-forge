@@ -15,6 +15,8 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "  live2d-forge build <in.psd> -o <out.k2d> [--orig <rgba.png>] [--vlm-rig] [--no-pack] [--quality <n>] [--lossless]")
   io_println(world, "  live2d-forge verify <in.psd> [--orig <rgba.png>] [--vlm auto|off] [--self-test] [options]")
   io_println(world, "  live2d-forge run <img> -o <out.k2d> [--backend nb3|seethrough] [--work-dir <dir>] [--vlm auto|off] [--vlm-rig] [--no-hair-finish]")
+  io_println(world, "  run --release requires NB3 visual review. Standalone verify/build --release --work-dir <nb3-dir> checks frozen evidence.")
+  io_println(world, "  verify --legacy-seethrough includes old checks on NB3. --vlm off is diagnostic only.")
   io_println(world, "  live2d-forge probe <png|jpg|webp|psd|k2d>")
   io_println(world, "  build/run --vlm-rig calibrates arms and suggests layer surfaces and rigidity: Astra 6.3 -> Codex default -> OpenAI -> Gemini -> CV (default off).")
   io_println(world, "")
@@ -259,6 +261,8 @@ fn cmd_decompose(world : World, args : Array[String]) -> Int {
 }
 
 fn cmd_build(world : World, args : Array[String]) -> Int {
+  let mut release = false
+  let mut work = ""
   let mut psd_path = ""
   let mut out_path = ""
   let mut orig_path = ""
@@ -274,7 +278,9 @@ fn cmd_build(world : World, args : Array[String]) -> Int {
   let mut i = 2
   while i < args.length() {
     let a = args[i]
-    if (a == "-o" || a == "--out") && i + 1 < args.length() { out_path = args[i + 1]; i = i + 2 }
+    if a == "--release" { release = true; i = i + 1 }
+    else if a == "--work-dir" && i + 1 < args.length() { work = args[i+1]; i = i+2 }
+    else if (a == "-o" || a == "--out") && i + 1 < args.length() { out_path = args[i + 1]; i = i + 2 }
     else if a == "--orig" && i + 1 < args.length() { orig_path = args[i + 1]; i = i + 2 }
     else if (a == "--open-mouth" || a == "--open-mouth-png") && i + 1 < args.length() { open_mouth = args[i + 1]; i = i + 2 }
     else if a == "--build-manifest" && i + 1 < args.length() { build_manifest = args[i + 1]; i = i + 2 }
@@ -300,6 +306,10 @@ fn cmd_build(world : World, args : Array[String]) -> Int {
       i = i + 1
     }
   }
+  if release && (manifest_p != "" || unpacked || work == "" || psd_path == "") {
+    io_eprintln(world,"release requires a single PSD and --work-dir <nb3-dir>")
+    return 1
+  }
   if manifest_p.length() > 0 {
     return cmd_build_manifest(world, manifest_p, chars, force, !unpacked, quality, lossless, rig)
   }
@@ -315,8 +325,27 @@ fn cmd_build(world : World, args : Array[String]) -> Int {
     let base = if psd_path.ends_with(".psd") { psd_path.slice(0, psd_path.length() - 4) } else { psd_path }
     out_path = if unpacked { base + "_k2d" } else { base + ".k2d" }
   }
+  let mut frozen = json::Json::null()
+  if release {
+    match release_inputs(world,psd_path,work,orig_path,true) {
+      Err(e) => { io_eprintln(world,"[release] "+e); return 1 }
+      Ok(_) => frozen = file_digest(world,psd_path+".admission.json")
+    }
+  }
   match k2d::build_k2d_from_psd(world, psd_path, out_path, orig_path, open_mouth, build_manifest, unpacked, quality, lossless, rig) {
     Ok((h10, sz, nlayers)) => {
+      if release {
+        let packed = file_digest(world,out_path)
+        if packed.as_str().is_none() || frozen.as_str().is_none() ||
+        frozen.as_str() != file_digest(world,psd_path+".admission.json").as_str() {
+          io_eprintln(world,"[release] changed assembly evidence or missing model")
+          return 1
+        }
+        let tail = json::Json::obj([
+          ("receipt_sha256",frozen), ("k2d_sha256",packed), ("motion_audit_sha256",json::Json::null()),
+        ])
+        match ir_save(world,out_path+".receipts.json",tail) { Err(e) => { io_eprintln(world,e); return 1 }; Ok(_) => () }
+      }
       if unpacked {
         io_println(world, "Built unpacked model -> " + out_path + " (" + nlayers.to_string() + " layers)")
       } else {
@@ -357,6 +386,8 @@ fn emit_vlm_result(world : World, res : Result[json::Json, String], out_json : S
 }
 
 fn cmd_verify(world : World, args : Array[String]) -> Int {
+  let mut release = false
+  let mut work = ""
   let mut psd_path = ""
   let mut orig_path = ""
   let mut seethrough_dir = ""
@@ -365,6 +396,7 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
   let mut root = "."
   let mut audit_dir = host::temp_root(world) + "/live2d_forge_audit"
   let mut out_json = ""
+  let mut legacy = false
   let mut self_test = false
   let mut vlm_mode = ""
   let mut split_dir = ""
@@ -385,7 +417,10 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
   let mut i = 2
   while i < args.length() {
     let a = args[i]
-    if a == "--self-test" { self_test = true; i = i + 1 }
+    if a == "--legacy-seethrough" { legacy = true; i = i+1 }
+    else if a == "--release" { release = true; i = i+1 }
+    else if a == "--work-dir" && i + 1 < args.length() { work = args[i+1]; i = i+2 }
+    else if a == "--self-test" { self_test = true; i = i + 1 }
     else if a == "--orig" && i + 1 < args.length() { orig_path = args[i + 1]; i = i + 2 }
     else if a == "--seethrough-dir" && i + 1 < args.length() { seethrough_dir = args[i + 1]; i = i + 2 }
     else if a == "--no-bust-physics" { bust_phys = false; i = i + 1 }
@@ -422,6 +457,11 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
     } else {
       i = i + 1
     }
+  }
+  if release && (work == "" || psd_path == "" || orig_path == "" || vlm_mode == "" || vlm_mode == "off" ||
+    self_test || manifest_p != "" || motion_report != "" || split_dir != "" || vlm_art != "" || vlm_rig != "" || vlm_overlay != "") {
+    io_eprintln(world,"release requires a single PSD, --work-dir <nb3-dir>, --orig and active --vlm")
+    return 1
   }
   if self_test {
     let st_root = if manifest_p.length() > 0 { host::parent(manifest_p) } else { root }
@@ -473,7 +513,7 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
         Err(e) => { io_eprintln(world, e); return 1 }
       }
     }
-    return qa::verify_command(world, mroot, target_chars, psd_path, audit_dir, out_json)
+    return qa::verify_command(world, mroot, target_chars, psd_path, audit_dir, out_json,legacy)
   }
   if psd_path.length() == 0 {
     io_eprintln(
@@ -484,13 +524,32 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
     )
     return 1
   }
-  let rc = qa::verify_psd_file(world, psd_path, orig_path, seethrough_dir, bust_phys, audit_dir, out_json)
-  if vlm_mode != "" && vlm_mode != "off" {
-    let vlm_rc = emit_vlm_result(world, qa::audit_psd_composition(world, psd_path, orig_path, audit_dir, vlm_mode, effort), "")
-    if rc != 0 { return rc }
-    return vlm_rc
+  let admission = psd_path+".admission.json"
+  let report = if release && out_json == "" { audit_dir+"/integrity.json" } else { out_json }
+  let mut receipt = json::Json::null()
+  let mut frozen = json::Json::null()
+  if release {
+    frozen = file_digest(world,admission)
+    match release_inputs(world,psd_path,work,orig_path,false) {
+      Err(e) => { io_eprintln(world,"[release] "+e); return 1 }
+      Ok(v) => receipt = v
+    }
   }
-  rc
+  let rc = qa::verify_psd_file(world, psd_path, orig_path, seethrough_dir, bust_phys, audit_dir, report,legacy)
+  if rc != 0 { return rc }
+  if vlm_mode == "" || vlm_mode == "off" {
+    io_println(world,"[verify] diagnostic only: visual review SKIPPED")
+    return 0
+  }
+  let review = qa::audit_psd_composition(world, psd_path, orig_path, audit_dir, vlm_mode, effort)
+  let status = emit_vlm_result(world,review,audit_dir+"/vlm_review.json")
+  if status != 0 || !release { return status }
+  let visual = match review { Ok(v) => v; Err(_) => return 1 }
+  if frozen.as_str() != file_digest(world,admission).as_str() { io_eprintln(world,"admission changed during review"); return 1 }
+  match record_verification(world,psd_path,receipt,report,visual) {
+    Ok(_) => 0
+    Err(e) => { io_eprintln(world,e); 1 }
+  }
 }
 
 pub fn main(world : World) -> Int {

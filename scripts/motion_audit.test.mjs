@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
+import { checkMotionTail } from './motion_audit.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  normalDelta,
   lostLayers,
   hasPaint,
   contactGap,
@@ -192,4 +195,33 @@ test('only an exposed garment point seated in a matching skin notch fails', () =
     );
     assert.ok(failures({ ...healthy(), exposedSpur: spur }).includes('exposed panel spur'));
   }
+});
+
+test('real-map comparison excludes clear background and counts channel deltas above quantization', () => {
+  const a = [10, 20, 30, 255, 40, 50, 60, 255, 0, 0, 0, 255];
+  const b = [10, 13, 30, 255, 41, 50, 60, 255, 90, 0, 0, 255];
+  assert.deepEqual(normalDelta(a, b, [...a.slice(0, 8), 0, 0, 0, 0]), { peak: 7, changed: 1, samples: 2 });
+});
+
+test('motion evidence binds the exact model, frozen assembly and passing relight report', () => {
+  const tail = { k2d_sha256: 'model', receipt_sha256: 'proof', motion_audit_sha256: null };
+  checkMotionTail(tail, 'model', 'proof');
+  assert.throws(() => checkMotionTail(tail, 'other', 'proof'));
+  assert.throws(() => checkMotionTail(tail, 'model', 'other'));
+  const check = changes => {
+    const raw = JSON.stringify({
+      sha256: 'model',
+      receipt_sha256: 'proof',
+      ok: true,
+      errors: [],
+      metrics: { relight: { ok: true } },
+      ...changes,
+    });
+    tail.motion_audit_sha256 = createHash('sha256').update(raw).digest('hex');
+    checkMotionTail(tail, 'model', 'proof', raw);
+  };
+  check({});
+  assert.throws(() => checkMotionTail(tail, 'model', 'proof', '{}'));
+  for (const mutation of [{ ok: false }, { sha256: 'other' }, { metrics: {} }, { errors: ['gap'] }])
+    assert.throws(() => check(mutation));
 });

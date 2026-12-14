@@ -195,7 +195,7 @@ async function motion() {
   Math.random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 640;
-  const guide = location.search === '?guide';
+  const guide = new URLSearchParams(location.search).has('guide');
   const k = await createK2DEngine(canvas, { bundleUrl: 'model', expressionGuide: guide ? 'guide.json' : null });
   try {
     k.stop();
@@ -467,8 +467,11 @@ async function motion() {
       for (const { L } of hair) ctx.drawImage(L.img, L.x - x + 320, L.y - y + 320);
       crops.set('rear', { file: 'rear.png', x, y, png: ctx.canvas.toDataURL() });
     }
+    if (new URLSearchParams(location.search).has('relight'))
+      m.relight = (await import('./motion_light.mjs')).rearTrial(k, canvas, parts, maps, pose, crop);
     m.bands = bands.map(b => b.stats);
     const errors = metrics.failures(m);
+    if (m.relight && !m.relight.ok) errors.push('relight:rear');
     if (guide && m.expression !== 'curious') errors.push('inactive:curious');
     return { ok: !errors.length, errors, metrics: m, crops: [...crops.values()] };
   } finally {

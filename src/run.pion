@@ -1,9 +1,7 @@
-import "crypto"
 import "host"
 import "json"
 import "k2d"
 import "psd_pipeline"
-import "qa"
 
 fn run_join(root : String, rel : String) -> String {
   if rel.length() == 0 || host::rooted(rel) || root == "." || root.length() == 0 {
@@ -147,7 +145,8 @@ pub fn cmd_run(world : World, args : Array[String]) -> Int {
   let mut quality = 94
   let mut lossless = false
   let mut skip_prep = false
-  let mut skip_verify = false
+  let mut release = false
+  let mut legacy = false
   let mut rig = false
   let mut hair_finish_mode = ""
   let mut i = 2
@@ -173,7 +172,9 @@ pub fn cmd_run(world : World, args : Array[String]) -> Int {
     else if a == "--lossless" { lossless = true; i = i + 1 }
     else if a == "--skip-prep" { skip_prep = true; i = i + 1 }
     else if a == "--vlm-rig" { rig = true; i = i + 1 }
-    else if a == "--skip-verify" { skip_verify = true; i = i + 1 }
+    else if a == "--skip-verify" { io_eprintln(world,"run requires verify before packing"); return 1 }
+    else if a == "--release" { release = true; i = i+1 }
+    else if a == "--legacy-seethrough" { legacy = true; i = i+1 }
     else if a == "--hair-finish" { hair_finish_mode = "generate"; i = i + 1 }
     else if a == "--no-hair-finish" { hair_finish_mode = "off"; i = i + 1 }
     else if !a.starts_with("-") && input_p.length() == 0 { input_p = a; i = i + 1 }
@@ -188,6 +189,10 @@ pub fn cmd_run(world : World, args : Array[String]) -> Int {
   }
   if backend != "nb3" && backend != "seethrough" {
     io_eprintln(world, "unknown backend: " + backend + " (expected nb3 or seethrough)")
+    return 1
+  }
+  if release && (backend != "nb3" || vlm_mode == "off" || vlm_mode == "") {
+    io_eprintln(world,"release requires NB3 and active visual review")
     return 1
   }
   let stem = host::stem(out_k2d)
@@ -249,40 +254,165 @@ pub fn cmd_run(world : World, args : Array[String]) -> Int {
     }
   }
 
-  // 3. Build & pack .k2d
-  io_println(world, "[run 3/4] build -> " + out_k2d)
-  match k2d::build_k2d_from_psd(world, psd_path, out_k2d, clean_rgba, open_mouth, "", false, quality, lossless, rig) {
-    Ok((h10, sz, nlayers)) => {
-      let mb = (sz.to_double() / 1048576.0 * 100.0).round() / 100.0
-      io_println(
-        world,
-        "[build] Packed " + out_k2d + " (" + mb.to_string() + " MB, " +
-        nlayers.to_string() + " layers, sha=" + h10 + ")",
-      )
-    }
-    Err(e) => { io_eprintln(world, "[build] error: " + e); return 1 }
+  let audit = wdir+"/audit"
+  let verify = ["live2d-forge","verify",psd_path,"--orig",clean_rgba,"--vlm",vlm_mode,"--effort",effort,
+    "--audit-dir",audit,"--out-json",audit+"/integrity.json"]
+  let build = ["live2d-forge","build",psd_path,"--orig",clean_rgba,"-o",out_k2d,"--quality",quality.to_string()]
+  if backend == "seethrough" { verify.push("--seethrough-dir"); verify.push(seethrough_dir) }
+  if !bust_phys { verify.push("--no-bust-physics") }
+  if legacy { verify.push("--legacy-seethrough") }
+  if rig { build.push("--vlm-rig") }
+  if lossless { build.push("--lossless") }
+  if open_mouth != "" { build.push("--open-mouth"); build.push(open_mouth) }
+  if release {
+    for argv in [verify,build] { argv.push("--release"); argv.push("--work-dir"); argv.push(wdir+"/nb3") }
   }
+  io_println(world,"[run 3/4] verify -> "+psd_path)
+  let rc3 = cmd_verify(world,verify)
+  if rc3 != 0 { return rc3 }
+  io_println(world,"[run 4/4] build -> "+out_k2d)
+  let rc4 = cmd_build(world,build)
+  if rc4 != 0 { return rc4 }
+  io_println(world, "[run] DONE: " + out_k2d)
+  0
+}
 
-  // 4. Verify (28-gate pixel integrity + optional VLM composition audit)
-  if !skip_verify {
-    io_println(world, "[run 4/4] verify -> " + psd_path)
-    let audit_dir = wdir + "/audit"
-    let refs = if backend == "seethrough" { seethrough_dir } else { "" }
-    let rc4 = qa::verify_psd_file(world, psd_path, clean_rgba, refs, bust_phys, audit_dir, audit_dir + "/integrity.json")
-    if rc4 != 0 { return rc4 }
-    if vlm_mode != "off" {
-      match qa::audit_psd_composition(world, psd_path, clean_rgba, audit_dir, vlm_mode, effort) {
-        Ok(doc) => {
-          let txt = json::stringify_pretty(doc, 2).unwrap_or("{}")
-          let _ = fs_write(world, audit_dir + "/vlm_review.json", txt + "\n")
-          let pass = doc.get_bool("strict_pass").unwrap_or(false)
-          io_println(world, "[vlm-verify] strict_pass=" + pass.to_string() + " | " + doc.get_str("summary").unwrap_or(""))
-          if !pass { return 2 }
-        }
-        Err(e) => { io_eprintln(world, "[vlm-verify] error: " + e); return 1 }
+fn assembly_hash(receipt : json::Json) -> String {
+  let chain = receipt.get("receipts").unwrap_or(json::Json::null())
+  let before = chain.set_field("verify_sha256",json::Json::null()).unwrap_or(chain)
+  let source = receipt.set_field("receipts",before).unwrap_or(receipt)
+  canvas_digest(json::stringify(source).unwrap_or("").to_bytes())
+}
+
+fn verification_ok(doc : json::Json, receipt : json::Json) -> Bool {
+  let gates = doc.get("integrity").unwrap_or(json::Json::null())
+  let visual = doc.get("visual").unwrap_or(json::Json::null())
+  let chain = receipt.get("receipts").unwrap_or(json::Json::null())
+  if doc.get_str("assembly_receipt_sha256") != Some(assembly_hash(receipt)) ||
+  doc.get_str("assembly_psd_sha256") != receipt.get_str("psd") ||
+  doc.get_str("layer_ir_sha256") != receipt.get_str("layer_ir_sha256") ||
+  doc.get_str("admission_sha256") != chain.get_str("admission_sha256") ||
+  visual.get_bool("strict_pass") != Some(true) || visual.get_bool("pass") != Some(true) ||
+  visual.get_bool("vlm_skipped").unwrap_or(false) || visual.get_str("status") == Some("SKIPPED") ||
+  gates.get_bool("ok") != Some(true) ||
+  gates.get("orig_rest_fidelity").unwrap_or(json::Json::null()).get_array("bad_bbox").is_none() { return false }
+  for name in ["orig_rest_fidelity","garment_z_order","amodal_margin","back_hair_skull_solid",
+    "hair_dedup_iou","face_rest_fidelity","motion_imprint","limb_pair_separation"] {
+    if gates.get(name).unwrap_or(json::Json::null()).get_bool("ok") != Some(true) { return false }
+  }
+  true
+}
+
+fn release_inputs(
+  world : World, psd : String, work : String, orig : String, packing : Bool,
+) -> Result[json::Json,String] {
+  let receipt = match ir_read(world,psd+".admission.json") { Ok(v) => v; Err(e) => return Err(e) }
+  let chain = receipt.get("receipts").unwrap_or(json::Json::null())
+  if receipt.get_i64("version") != Some(1L) || receipt.get_bool("passed") != Some(true) ||
+  chain.get_str("admission_status") != Some("PASS") { return Err("missing, failed or SKIPPED admission") }
+  let file = host::strip_ext(psd)+".layer_ir.json"
+  if receipt.get_str("layer_ir_sha256").is_none() || receipt.get_str("layer_ir_sha256") != file_digest(world,file).as_str() {
+    return Err("missing or changed final layer IR")
+  }
+  let ir = match ir_read(world,file) { Ok(v) => v; Err(e) => return Err(e) }
+  let prior = ir.get("receipts").unwrap_or(json::Json::null())
+  if ir.get_i64("schema_version") != Some(1L) || ir.get_array("layers").unwrap_or([]).length() == 0 ||
+  prior.get_str("admission_status") != Some("PASS") || chain.get_str("assembly_psd_sha256") != receipt.get_str("psd") {
+    return Err("invalid assembly or IR")
+  }
+  let snapshot = match chain.set_field("verify_sha256",json::Json::null()) { Ok(v) => v; Err(e) => return Err(e.message) }
+  if json::stringify(snapshot).unwrap_or("") != json::stringify(prior).unwrap_or("") ||
+  !chain.get("k2d_sha256").unwrap_or(json::Json::bool(false)).is_null() ||
+  !chain.get("motion_audit_sha256").unwrap_or(json::Json::bool(false)).is_null() {
+    return Err("inconsistent frozen receipts")
+  }
+  let paths = [
+    ("orig_sha256",work+"/stage0/orig_2k.png"), ("stage0_ir_sha256",work+"/stage0/layer_ir.json"),
+    ("split_sha256",work+"/audit/split_inputs.json"), ("post_split_sha256",work+"/post_split/manifest.json"),
+    ("admission_sha256",work+"/audit/admission.json"), ("assembly_psd_sha256",psd),
+  ]
+  if receipt.get_array("finish").unwrap_or([]).length() > 0 || prior.get_str("finish_nape_sha256").is_some() {
+    paths.push(("finish_nape_sha256",work+"/post_split/back_hair_core.png"))
+  }
+  for pair in paths {
+    let (key,path) = pair
+    let hash = chain.get_str(key)
+    if hash.is_none() || hash != file_digest(world,path).as_str() {
+      return Err("missing or mismatched "+key)
+    }
+  }
+  let split = match ir_read(world,work+"/audit/split_inputs.json") { Ok(v) => v; Err(e) => return Err(e) }
+  let post = match ir_read(world,work+"/post_split/manifest.json") { Ok(v) => v; Err(e) => return Err(e) }
+  if split.get_str("stage0_ir_sha256") != chain.get_str("stage0_ir_sha256") ||
+  post.get_str("split_sha256") != chain.get_str("split_sha256") { return Err("disconnected split receipts") }
+  let audit = match ir_read(world,work+"/audit/admission.json") { Ok(v) => v; Err(e) => return Err(e) }
+  let visual = audit.get("visual").unwrap_or(json::Json::null())
+  if audit.get_str("status") != Some("PASS") || audit.get_bool("strict_pass") != Some(true) ||
+  audit.get_bool("vlm_skipped") != Some(false) || visual.get_bool("vlm_skipped") != Some(false) ||
+  visual.get_bool("strict_pass") != Some(true) || visual.get_array("inspected").unwrap_or([]).length() == 0 ||
+  audit.get_str("reference").is_none() || audit.get_str("reference") != receipt.get_str("reference") ||
+  audit.get_str("post_split_sha256") != chain.get_str("post_split_sha256") ||
+  audit.get_str("finish_nape_sha256") != chain.get_str("finish_nape_sha256") { return Err("incomplete final review") }
+  if orig != "" {
+    let img = match nb3_load_rgba_2k(world,orig) { Ok(v) => v; Err(e) => return Err(e) }
+    if Some(canvas_digest(img.to_bytes())) != receipt.get_str("reference") { return Err("wrong original") }
+  }
+  let dirs = split_override_dirs(work,host::stem(psd))
+  for entry in receipt.get_array("overrides").unwrap_or([]) {
+    let name = entry.get_str("instance").unwrap_or("")
+    if name == "" || name.contains("/") || name.contains("\\") { return Err("invalid override") }
+    let path = if name == "closed_eyes_guide" { host::parent(work)+"/overrides/closed_eyes.png" }
+    else { split_effective(world,dirs,name,"") }
+    if entry.get_str("sha256").is_none() || file_digest(world,path).as_str() != entry.get_str("sha256") {
+      return Err("changed override "+name)
+    }
+  }
+  for key in ["inputs","finish","reports"] {
+    let entries = match receipt.get_array(key) { Some(v) => v; None => return Err("missing "+key) }
+    if key != "finish" && entries.length() == 0 { return Err("empty "+key) }
+    for record in entries {
+      let f = record.get_str("file").unwrap_or("")
+      if key == "reports" && f != "audit/admission.json" { return Err("wrong admission report") }
+      if f == "" || f.contains("..") || host::rooted(f) || record.get_str("sha256").is_none() ||
+      record.get_str("sha256") != file_digest(world,work+"/"+f).as_str() { return Err("changed evidence: "+f) }
+      if f.starts_with("audit/split") && f.ends_with("/report.json") {
+        let review = match ir_read(world,work+"/"+f) { Ok(v) => v; Err(e) => return Err(e) }
+        if review.get_str("status") != Some("PASS") || review.get_bool("vlm_skipped") != Some(false) ||
+        review.get_bool("strict_pass") != Some(true) { return Err("incomplete split review "+f) }
       }
     }
   }
-  io_println(world, "[run] DONE: " + out_k2d)
-  0
+  if packing || !chain.get("verify_sha256").unwrap_or(json::Json::bool(false)).is_null() {
+    let path = psd+".verify.json"
+    if chain.get_str("verify_sha256").is_none() || chain.get_str("verify_sha256") != file_digest(world,path).as_str() {
+      return Err("missing or changed verify_sha256")
+    }
+    let proof = match ir_read(world,path) { Ok(v) => v; Err(e) => return Err(e) }
+    if !verification_ok(proof,receipt) { return Err("invalid verification") }
+  }
+  Ok(receipt)
+}
+
+// The bundle embeds the hash of the entire admission file. Freeze it here;
+// downstream hashes live beside the bundle to avoid a circular dependency.
+fn record_verification(world : World, psd : String, receipt : json::Json, report : String, visual : json::Json) -> Result[Unit,String] {
+  let integrity = match ir_read(world,report) { Ok(v) => v; Err(e) => return Err(e) }
+  let chain = receipt.get("receipts").unwrap_or(json::Json::null())
+  let proof = json::Json::obj([
+    ("assembly_receipt_sha256",json::Json::str(assembly_hash(receipt))),
+    ("assembly_psd_sha256",file_digest(world,psd)),
+    ("layer_ir_sha256",receipt.get("layer_ir_sha256").unwrap_or(json::Json::null())),
+    ("admission_sha256",chain.get("admission_sha256").unwrap_or(json::Json::null())),
+    ("integrity",integrity.get(host::stem(psd)).unwrap_or(json::Json::null())), ("visual",visual),
+  ])
+  if !verification_ok(proof,receipt) { return Err("cannot certify incomplete verification") }
+  let path = psd+".verify.json"
+  match ir_save(world,path,proof) { Err(e) => return Err(e); Ok(_) => () }
+  let digest = file_digest(world,path)
+  if digest.as_str().is_none() { return Err("missing verification") }
+  let next = match chain.set_field("verify_sha256",digest) { Ok(v) => v; Err(e) => return Err(e.message) }
+  match receipt.set_field("receipts",next) {
+    Ok(v) => ir_save(world,psd+".admission.json",v)
+    Err(e) => Err(e.message)
+  }
 }

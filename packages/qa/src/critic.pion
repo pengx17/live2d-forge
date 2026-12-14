@@ -696,14 +696,12 @@ pub fn audit_psd_composition(
     Err(e) => return Err("decode PSD failed (" + psd_path + "): " + e)
   }
   let (layers, order, _, visible_of) = doc.extract_canvas_layers_with_meta()
+  let visible : Array[String] = []
   let comp = codec::Image::new(doc.width, doc.height)
   for i in 0..order.length() {
     let nm = order[i]
-    if visible_of.get(nm).unwrap_or(true) &&
-    nm != "口腔" &&
-    nm != "上唇" &&
-    nm != "下唇" &&
-    !nm.starts_with("mouth_open_") {
+    if visible_of.get(nm).unwrap_or(false) && !is_skip_non_rest(nm) {
+      visible.push(nm)
       match layers.get(nm) {
         Some(im) => codec::alpha_over_in_place(comp, im)
         None => ()
@@ -723,11 +721,12 @@ pub fn audit_psd_composition(
           orig_im
         }
         let o_flat = flat_on_dark(orig_sz)
+        let band = rest_shadow_band(layers,visible,orig_sz,comp)
         let hm = codec::Image::new(doc.width, doc.height)
         let n = doc.width * doc.height
         for p in 0..n {
           let sp = p * 4
-          if orig_sz.data[sp + 3].to_int() > 20 {
+          if band.data[p] == b'\x00' && orig_sz.data[sp + 3].to_int() > 20 {
             let em = ((orig_sz.data[sp].to_int() - comp.data[sp].to_int()).abs() +
               (orig_sz.data[sp + 1].to_int() - comp.data[sp + 1].to_int()).abs() +
               (orig_sz.data[sp + 2].to_int() - comp.data[sp + 2].to_int()).abs()).to_double() / 3.0

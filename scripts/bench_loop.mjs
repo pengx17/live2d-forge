@@ -90,6 +90,18 @@ async function regress(ctx, full = false) {
 const green = checks => Object.values(checks).every(ok => ok === true);
 const verdict = (code, verdict, extra) => ({ code, verdict, ...extra });
 
+function verificationStatus(verification) {
+  const { ok, ...gates } = verification?.report ?? {};
+  const names = Object.keys(gates);
+  const failed = names.filter(name => gates[name]?.ok !== true);
+  // The verifier returns a passing placeholder without bad_bbox if the original could not be decoded.
+  const complete = ["orig_rest_fidelity", "garment_z_order", "amodal_margin", "back_hair_skull_solid",
+    "hair_dedup_iou", "face_rest_fidelity", "motion_imprint", "limb_pair_separation"].every(k => names.includes(k)) &&
+    Array.isArray(gates.orig_rest_fidelity?.bad_bbox);
+  const passed = verification?.ok === true && ok === true && complete && !failed.length;
+  return { complete, passed, total: names.length, failed };
+}
+
 function grade(state, ctx, measurement, psdHash) {
   const { ring, target, item } = ctx;
   state.ring = ring;
@@ -97,17 +109,17 @@ function grade(state, ctx, measurement, psdHash) {
   if (ring === 2) return state.scores[key] = verdict(0, "NEED_HUMAN_EYE", { ring, target, psdHash, ...measurement });
   const { verification, ...data } = measurement;
   if (psdHash) {
-    const { ok, ...gates } = verification?.report ?? {};
-    const names = Object.keys(gates);
-    const failed = names.filter(name => gates[name]?.ok !== true);
-    // The verifier returns a passing placeholder without bad_bbox if the original could not be decoded.
-    const complete = names.length >= 34 && names.includes("limb_pair_separation") && names.includes("motion_imprint") &&
-      Array.isArray(gates.orig_rest_fidelity?.bad_bbox);
-    data.checks.verify = verification?.ok === true && ok === true && complete && !failed.length;
-    data.verify = { total: names.length, failed };
+    const { passed, total, failed, complete } = verificationStatus(verification);
+    data.checks.verify = passed;
+    data.verify = { total, failed };
     if (!data.checks.verify) {
       const reason = failed.length ? failed.join(", ") : complete ? "command failed" : "incomplete report or missing original";
       data.errors = [...(data.errors ?? []), "verify: " + reason];
+      if (!data.metrics) {
+        delete state.ring1_passed[target];
+        return state.scores[key] = verdict(1, "VERIFY_FAILED",
+          { ring, target, green: false, passed: false, streak: 0, psdHash, ...data });
+      }
     }
   }
   const metric = item.metric ?? "copiedTrim";
@@ -313,13 +325,14 @@ async function verify(ctx) {
   const out = path.join(scratch, "verify.json");
   const { ok } = await command(exe, ["verify", psd, "--orig", orig, "--vlm", "off", "--out-json", out,
     "--audit-dir", path.join(scratch, "audit")], ctx, true);
-  return { ok, report: read(out)[path.parse(psd).name] };
+  return { ok, report: fs.existsSync(out) ? read(out)[path.parse(psd).name] : null };
 }
 
 async function evaluate(ctx) {
   const { config, flags, scratch, exe, psd, ring, work } = ctx;
   if (!fs.existsSync(exe)) await command("pionc", ["build", "--release", "-o", exe], ctx);
   const verification = ring === 1 ? await verify(ctx) : undefined;
+  if (ring === 1 && !verificationStatus(verification).passed) return { checks: {}, live: false, verification };
   const args = ["build", psd, "-o", path.join(scratch, "candidate.k2d")];
   if (ctx.orig) args.push("--orig", ctx.orig);
   const mouth = path.join(scratch, "model_open_mouth.png");

@@ -101,7 +101,7 @@ const second = "eval --ring 2 --target sway";
 function score(copiedTrim, ok = true) {
   const report = { ok: true, orig_rest_fidelity: { ok: true, bad_bbox: [] },
     motion_imprint: { ok: true }, limb_pair_separation: { ok: true } };
-  for (let i = 0; i < 31; i++) report["gate" + i] = { ok: true };
+  for (const name of ["garment_z_order", "amodal_margin", "back_hair_skull_solid", "hair_dedup_iou", "face_rest_fidelity"]) report[name] = { ok: true };
   return { metrics: { copiedTrim }, checks: { tests: ok }, live: true, verification: { ok: true, report } };
 }
 
@@ -109,7 +109,7 @@ for (const name of ["limb_pair_separation", "motion_imprint", "orig_rest_fidelit
   test("Ring 1 blocks a green objective and revokes approval on " + name, t => {
     const { cli } = fixture(t);
     const pass = cli(0, "READY_FOR_PR", first, score(0));
-    assert.deepEqual(pass.verify, { total: 34, failed: [] });
+    assert.deepEqual(pass.verify, { total: 8, failed: [] });
     const data = score(0);
     data.verification.ok = data.verification.report.ok = data.verification.report[name].ok = false;
     const fail = cli(0, "FLAT", first + " --ack-pr", data);
@@ -125,7 +125,7 @@ test("Ring 1 fails closed on missing, partial, skipped or inconsistent verificat
   const { cli } = fixture(t);
   const cases = [
     data => delete data.verification,
-    data => delete data.verification.report.gate0,
+    data => delete data.verification.report.garment_z_order,
     data => delete data.verification.report.orig_rest_fidelity.bad_bbox,
     data => data.verification.report.motion_imprint.ok = false,
     data => data.verification.ok = false,
@@ -136,6 +136,14 @@ test("Ring 1 fails closed on missing, partial, skipped or inconsistent verificat
     const result = cli(0, "BASELINE", first + " --state ../case" + i + ".json", data);
     assert.equal(result.green, false);
   }
+});
+
+test("Ring 1 revokes approval without requiring metrics from a rejected build", t => {
+  const { cli } = fixture(t);
+  cli(0, "READY_FOR_PR", first, score(0));
+  const result = cli(1, "VERIFY_FAILED", first + " --ack-pr", { checks: {}, live: false, verification: { ok: false } });
+  assert.equal(result.green, false);
+  cli(5, "RING1_REQUIRED", second);
 });
 
 test("a legacy PR lock and PSD approval require a fresh verification", t => {
