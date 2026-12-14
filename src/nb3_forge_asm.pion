@@ -2,6 +2,8 @@ import "codec"
 import "cv"
 import "host"
 import "json"
+import "k2d"
+import "qa"
 
 struct Nb3LayerItem {
   name : String
@@ -1777,7 +1779,15 @@ fn nb3_assemble_pipeline(
   }
   let amodal_masks = nb3_load_or_compute_amodal_masks(world, out_root, seg_masks, depth_u8, orig)
 
-  let (ordered, dag_logs, reachable) = nb3_solve_stratum_dag(units, seg_masks, depth_u8)
+  let intent = registered_lower(world, orig_path, orig, seg_masks, plan)?
+  let (prepared, lower) = match intent {
+    Some(layout) => {
+      let (grouped, binding) = lower_units(units, layout)?
+      (grouped, Some(binding))
+    }
+    None => (units, None)
+  }
+  let (ordered, dag_logs, reachable) = nb3_solve_stratum_dag(prepared, seg_masks, depth_u8)
   let sorted_units : Array[Nb3Unit] = []
   io_println(world, "=== AUTO-SOLVED Z-ORDER (back -> front) ===")
   let mut ui = 0
@@ -1892,7 +1902,10 @@ fn nb3_assemble_pipeline(
     None => ()
   }
   let composite = nb3_over_all(painted)
-  match nb3_restore_with_locks(orig, composite, painted, sems, seg_masks, nb3_margin_weights(locks)) {
+  let recovered_layer = if lower.is_some() { None } else {
+    nb3_restore_with_locks(orig, composite, painted, sems, seg_masks, nb3_margin_weights(locks))
+  }
+  match recovered_layer {
     Some(layer) => {
       let mask = cv::Mask::from_alpha_gt(layer.img, 0)
       recovered = mask.count()
@@ -2081,7 +2094,22 @@ fn nb3_assemble_pipeline(
     ui = ui + 1
   }
   ir_bind_arm_trim(ir_layers,lmap)
-  ir_bind_leg_pair(ir_layers,lmap)
+  match lower {
+    Some(binding) => {
+      let visible : Map[String,codec::Image] = Map::new()
+      let order : Array[String] = []
+      for item in psd_items {
+        if item.kind == 0 && item.visible {
+          let im = match item.image { Some(v) => v; None => return Err("missing PSD image") }
+          visible.set(item.name, im)
+          order.push(item.name)
+        }
+      }
+      qa::check_lower_layers(binding, visible, order)?
+      ir_bind_lower(ir_layers, binding)?
+    }
+    None => ir_bind_leg_pair(ir_layers,lmap)
+  }
   let psd_bytes = match codec::encode_psd_parallel(world, NB3_W, NB3_H, psd_items) {
     Ok(b) => b
     Err(e) => return Err("encode_psd: " + e)
@@ -2251,7 +2279,7 @@ fn nb3_assemble_pipeline(
   let _ = codec::write_png_fast(world, audit_dir + "/audit_overview_heatmap.png", ov)
 
   let resolution = ir_resolved(resolved,nape_resolved,arm_states)
-  match publish_ir(world,out_root,psd_path,admitted,ir_layers,resolution,reference,overrides,psd_bytes,pass_qa) {
+  match publish_ir(world,out_root,psd_path,admitted,ir_layers,resolution,reference,overrides,psd_bytes,pass_qa,lower) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }

@@ -273,7 +273,9 @@ fn ir_prompt(task : json::Json, seed : json::Json) -> json::Json {
     let sem = if i < sems.length() { sems[i].as_str().unwrap_or("") } else { task.get_str("sem").unwrap_or("") }
     let role = if task_id == "head_base" { if id == "ears" { "ears" } else { "face" } } else { ir_role(id,sem) }
     let prior = ir_prior(seed,role)
-    let domain = prior.get_str("domain").unwrap_or(ir_domain(role))
+    let domain = if task.get_bool("requires_lower").unwrap_or(false) && role == "legs" {
+      "preserve skin, fabric and footwear"
+    } else { prior.get_str("domain").unwrap_or(ir_domain(role)) }
     let frame = prior.get("attach").unwrap_or(json::Json::null()).get_str("frame").unwrap_or("")
     let mount = if sem == "arms_hands" || sem == "sleeves_outer" { "same-side arm" } else if role == "outerwear_front" || role == "outerwear_back" { "body" } else { frame }
     if role == "accessories" {
@@ -318,6 +320,26 @@ fn ir_bind_arm_trim(layers : Array[json::Json], items : Map[String,Nb3LayerItem]
       None => ()
     }
   }
+}
+
+fn ir_bind_lower(layers : Array[json::Json], binding : k2d::LowerBinding) -> Result[Unit,String] {
+  for leg in binding.rig.legs {
+    let mut found = false
+    for i in 0..layers.length() {
+      let row = layers[i]
+      if row.get_str("id") != Some(leg.layer) { continue }
+      if found || row.get_str("role") != Some("legs") { return Err("invalid leg owner") }
+      let attach = row.get("attach").unwrap_or(json::Json::null())
+      let owner = attach.set_field("frame",json::Json::str(leg.frame)).unwrap_or(attach)
+      let pinned = owner.set_field("anchor",ir_numbers([leg.hip.0,leg.hip.1])).unwrap_or(owner)
+      let material = row.set_field("domain",json::Json::str(leg.domain)).unwrap_or(row)
+      let base = material.set_field("mat",ir_material(leg.domain,"")).unwrap_or(material)
+      layers[i] = base.set_field("attach",pinned).unwrap_or(base)
+      found = true
+    }
+    if !found { return Err("missing leg in assembly IR") }
+  }
+  Ok(())
 }
 
 fn ir_bind_leg_pair(layers : Array[json::Json], items : Map[String,Nb3LayerItem]) -> Unit {

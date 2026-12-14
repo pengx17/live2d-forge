@@ -329,10 +329,20 @@ fn index_layers(
 
 fn read_assembly_ir(world : World, psd : String) -> Result[Option[json::Json],String] {
   let stem = host::strip_ext(psd)
+  let receipt = if fs_exists(world,psd+".admission.json") {
+    let data = fs_read(world,psd+".admission.json")?
+    match json::parse(data) { Ok(v) => v; Err(_) => return Err("invalid admission receipt") }
+  } else { json::Json::null() }
   for path in [stem + ".layer_ir.json",host::parent(psd) + "/layer_ir.json"] {
     if !fs_exists(world,path) { continue }
     let raw = match fs_read(world,path) { Ok(s) => s; Err(e) => return Err(e) }
     let doc = match json::parse(raw) { Ok(j) => j; Err(_) => return Err("invalid layer IR JSON") }
+    if receipt.get("lower_sha256").is_some() || has_lower_ir(doc) {
+      if receipt.get_str("lower_sha256").is_none() || receipt.get_str("lower_sha256") != doc.get_str("lower_sha256") ||
+      receipt.get_str("layer_ir_sha256") != Some(crypto::sha256_hex(raw.to_bytes())) {
+        return Err("missing or changed lower binding")
+      }
+    }
     let receipts = doc.get("receipts").unwrap_or(json::Json::null())
     if receipts.get("assembly_psd_sha256").is_some() {
       let hash = receipts.get_str("assembly_psd_sha256").unwrap_or("")
@@ -342,6 +352,7 @@ fn read_assembly_ir(world : World, psd : String) -> Result[Option[json::Json],St
     }
     return Ok(Some(doc))
   }
+  if receipt.get("lower_sha256").is_some() { return Err("missing lower IR") }
   Ok(None)
 }
 
@@ -2226,6 +2237,8 @@ pub fn build_k2d_nb3_inner(
   let psd_dir = host::parent(psd_path)
   let (raw_layers, order, group_of, visible_of) = doc.extract_canvas_layers_with_meta()
   let ir = match read_assembly_ir(world,psd_path) { Ok(v) => v; Err(e) => return Err(e) }
+  let assembly = ir.unwrap_or(json::Json::null())
+  let lower = decode_lower_ir(assembly)?
   let index = match index_layers(ir,order,group_of,w,h) { Ok(v) => v; Err(e) => return Err(e) }
   let roles = index.roles
   let inherit = fn(output : String, owner : String) -> String {
@@ -3430,6 +3443,12 @@ pub fn build_k2d_nb3_inner(
         } else if cat == "neck_chest" {
           ()
         } else if cat == "leg" {
+          if lower.is_some() && !has_lower_limb {
+            match im.bbox_alpha(24) {
+              Some((_, top, _, _)) => { waist_y = top; has_lower_limb = true }
+              None => return Err("empty lower limb")
+            }
+          }
           if emit_layer(world, st, nm, "下装/脚", im, 1.0, false, 0, false).is_some() {
             has_leg = true
           }
@@ -3440,7 +3459,7 @@ pub fn build_k2d_nb3_inner(
               None => ()
             }
           }
-          let (top,split) = if nm == "lower_garment_base" { lower_base(im,explicit_legs(roles,raw_layers)) } else { (im,None) }
+          let (top,split) = if nm == "lower_garment_base" && lower.is_none() { lower_base(im,explicit_legs(roles,raw_layers)) } else { (im,None) }
           match split {
             Some((planted,lifted)) => {
               let _ = emit_layer(world, st, inherit("leg_support",nm), "下装", planted, 1.0, false, 0, false)
@@ -3983,6 +4002,16 @@ pub fn build_k2d_nb3_inner(
     ])),
     ("layers", json::Json::arr(st.layers)),
   ])
+  match lower {
+    Some(binding) => {
+      check_lower_emission(binding, order, roles, visible_of, st.layers)?
+      for key in ["canvas","receipts","bodyProfile","lowerRig","lower_sha256"] {
+        let value = assembly.get(key).unwrap_or(json::Json::null())
+        model_json = match model_json.set_field(key,value) { Ok(v) => v; Err(e) => return Err(e.message) }
+      }
+    }
+    None => ()
+  }
   if fs_exists(world, psd_path + ".admission.json") {
     let receipt = match fs_read_bytes(world, psd_path + ".admission.json") { Ok(v) => v; Err(e) => return Err(e) }
     let source = match fs_read_bytes(world, psd_path) { Ok(v) => v; Err(e) => return Err(e) }

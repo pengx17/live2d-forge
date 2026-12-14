@@ -258,3 +258,53 @@ pub fn decode_lower_ir(doc : json::Json) -> Result[Option[LowerBinding], String]
   if canonical.get_str("lower_sha256") != Some(digest) { return Err("non-canonical lower binding") }
   Ok(Some(LowerBinding::{ profile: p, rig: r, regions: regions }))
 }
+
+fn check_lower_emission(
+  binding : LowerBinding, order : Array[String], roles : Map[String,String],
+  visible : Map[String,Bool], layers : Array[json::Json],
+) -> Result[Unit,String] {
+  let expected : Array[String] = []
+  for name in order {
+    let role = roles.get(name).unwrap_or("")
+    if name == "source_underlay" || name == "lower_garment_base" { return Err("ambiguous lower backing") }
+    if role == "leg" || role == "lower_garment" {
+      if !visible.get(name).unwrap_or(false) { return Err("hidden lower instance") }
+      expected.push(name)
+    }
+  }
+  let indices : Map[String,Int] = Map::new()
+  for layer in layers {
+    let name = layer.get_str("name").unwrap_or("")
+    if name == "source_underlay" || name == "lower_garment_base" || name == "leg_support" || name == "leg_lifted" {
+      return Err("unexpected derived layer: " + name)
+    }
+    let role = roles.get(name).unwrap_or("")
+    if role != "leg" && role != "lower_garment" { continue }
+    let i = indices.keys().length()
+    if i >= expected.length() || expected[i] != name || indices.contains(name) { return Err("changed lower order") }
+    indices.set(name,i)
+    if role == "leg" {
+      let attach = layer.get("ir").unwrap_or(json::Json::null()).get("attach").unwrap_or(json::Json::null())
+      let mut matched = false
+      for leg in binding.rig.legs {
+        if leg.layer == name && attach.get_str("frame") == Some(leg.frame) { matched = true }
+      }
+      if !matched { return Err("unbound leg: "+name) }
+    }
+  }
+  if indices.keys().length() != expected.length() { return Err("missing packed lower layer") }
+  for leg in binding.rig.legs {
+    if roles.get(leg.layer) != Some("leg") || !indices.contains(leg.layer) || !indices.contains(leg.shoe) {
+      return Err("missing packed leg")
+    }
+  }
+  for band in binding.profile.bands {
+    let mut last = -1
+    for id in band.stack {
+      let index = indices.get(id).unwrap_or(-1)
+      if index <= last { return Err("invalid packed lower stack") }
+      last = index
+    }
+  }
+  Ok(())
+}

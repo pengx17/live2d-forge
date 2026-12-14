@@ -1,0 +1,126 @@
+import "codec"
+import "cv"
+import "json"
+import "k2d"
+
+fn lower_point(x : Int, y : Int) -> (Double, Double) {
+  ((x.to_double() + 0.5) / NB3_W.to_double(), (y.to_double() + 0.5) / NB3_H.to_double())
+}
+
+fn lower_joint(mask : cv::Mask, y : Int) -> Result[(Double, Double), String] {
+  let mut width = 0
+  let mut x = 0
+  for span in lower_spans(mask, y, 0, mask.width, 2) {
+    let (a, b) = span
+    if b - a > width { x = (a + b) / 2; width = b - a }
+  }
+  if width == 0 { return Err("disconnected lower joint") }
+  Ok(lower_point(x, y))
+}
+
+fn lower_chain(id : String, frame : String, mask : cv::Mask, floor : Int) -> Result[k2d::LowerLeg, String] {
+  let (_, t, _, b) = match mask.bbox() { Some(v) => v; None => return Err("empty leg") }
+  let h = b - t
+  if b >= mask.height || (b - floor).abs() > h / 8 { return Err("unresolved support: "+id) }
+  let hip = lower_joint(mask, t + h / 12)?
+  let knee = lower_joint(mask, t + h / 2)?
+  let ankle = lower_joint(mask, b - h / 9)?
+  let mut best = 0
+  let mut left = (0, 0)
+  let mut right = (0, 0)
+  for y in (b - (h / 30).max(1))..b {
+    for span in lower_spans(mask, y, 0, mask.width, 4) {
+      let (a, z) = span
+      let x0 = a + (z - a) / 5
+      let x1 = z - 1 - (z - a) / 5
+      let mut y0 = y
+      let mut y1 = y
+      while mask.get(x0, y0 + 1) { y0 = y0 + 1 }
+      while mask.get(x1, y1 + 1) { y1 = y1 + 1 }
+      if x1 - x0 > best && (y0 - y1).abs() <= (h / 100).max(1) {
+        best = x1 - x0
+        left = (x0, y0)
+        right = (x1, y1)
+      }
+    }
+  }
+  if best == 0 { return Err("unresolved sole: "+id) }
+  let (ax, _) = ankle
+  let (x0, y0) = left
+  let (x1, y1) = right
+  let a = lower_point(x0, y0)
+  let bpt = lower_point(x1, y1)
+  let heel_left = ax < (a.0 + bpt.0) * 0.5
+  Ok(k2d::LowerLeg::{
+    frame: frame, layer: id, shoe: id, domain: "fabric", stance: "planted",
+    hip: hip, knee: knee, ankle: ankle, heel: if heel_left { a } else { bpt }, toe: if heel_left { bpt } else { a },
+  })
+}
+
+fn lower_bind(intent : LowerIntent, images : Map[String, codec::Image]) -> Result[k2d::LowerBinding, String] {
+  let bands : Array[k2d::LowerBand] = []
+  let regions : Map[String, cv::Mask] = Map::new()
+  let band = fn(name : String, point : (Int, Int), stack : Array[String]) -> Unit {
+    let (x, y) = point
+    let m = cv::Mask::new(NB3_W, NB3_H)
+    for row in (y - 1)..(y + 2) { for col in (x - 1)..(x + 2) { m.set(col, row, true) } }
+    regions.set(name, m)
+    bands.push(k2d::LowerBand::{ mask: name, stack: stack })
+  }
+  let legs : Array[k2d::LowerLeg] = []
+  if intent.wrap { band("lining", intent.lining, ["skirt_rear", "skirt_front"]) }
+  if intent.feet.length() == 2 {
+    let far = match images.get("leg_far") { Some(v) => v; None => return Err("missing leg_far") }
+    let near = match images.get("leg_near") { Some(v) => v; None => return Err("missing leg_near") }
+    let first_left = ir_hip_x(far) < ir_hip_x(near)
+    let masks = [cv::Mask::from_alpha_gt(far, 190), cv::Mask::from_alpha_gt(near, 190)]
+    let names = ["leg_far", "leg_near"]
+    let mut assigned = -1
+    for pt in intent.feet {
+      let (x, y) = pt
+      if masks[0].get(x, y) == masks[1].get(x, y) { return Err("ambiguous lower owner") }
+      let i = if masks[0].get(x, y) { 0 } else { 1 }
+      if i == assigned { return Err("one chain owns both legs") }
+      assigned = i
+      let frame = if first_left == (i == 0) { "leg_l" } else { "leg_r" }
+      let leg = lower_chain(names[i], frame, masks[i], intent.floor)?
+      legs.push(leg)
+      band(frame, pt, [names[i]])
+    }
+  }
+  let covered = legs.length() == 0
+  let state = if covered { "occluded" } else { "visible" }
+  let profile = k2d::LowerProfile::{
+    framing: if covered { "covered" } else { "full" }, left: state, right: state, bands: bands,
+  }
+  Ok(k2d::LowerBinding::{ profile: profile, rig: k2d::LowerRig::{ version: 1, legs: legs }, regions: regions })
+}
+
+fn lower_units(
+  units : Array[Nb3Unit], intent : LowerIntent,
+) -> Result[(Array[Nb3Unit], k2d::LowerBinding), String] {
+  let images : Map[String, codec::Image] = Map::new()
+  let items : Map[String, Nb3LayerItem] = Map::new()
+  let ids : Array[String] = []
+  let rest : Array[Nb3Unit] = []
+  for unit in units {
+    if unit.sem != "lower_garment" { rest.push(unit); continue }
+    for item in unit.layers {
+      if !item.visible || images.contains(item.name) { return Err("invalid lower layer: "+item.name) }
+      images.set(item.name, item.img)
+      ids.push(item.name)
+      items.set(item.name, item)
+    }
+  }
+  let binding = lower_bind(intent, images)?
+  let expected = intent.feet.length() + (if intent.wrap { 2 } else { 0 })
+  if ids.length() != expected { return Err("lower instance count changed") }
+  let order = nb3_admit_lower(binding, ids, images)?
+  let layers : Array[Nb3LayerItem] = []
+  for id in order {
+    let item = match items.get(id) { Some(v) => v; None => return Err("missing lower layer: "+id) }
+    layers.push(item)
+  }
+  rest.push(Nb3Unit::{ id: "lower_body", sem: "lower_garment", stratum: 1, title: "lower_garment", layers: layers })
+  Ok((rest, binding))
+}
