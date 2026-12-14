@@ -41,3 +41,9 @@ base64 = { workspace = true }
 [targets]
 "src/digest_apple.pion" = ["macos"]
 "src/digest.pion" = ["windows", "linux"]
+
+[dev-dependencies]
+cmdtest = { git = "https://github.com/AFK-surf/pion.git", rev = "075b10fa86721fb678843f6823f3f08596abb56f", subdir = "std/cmdtest" }
+
+[test]
+build_bin = true

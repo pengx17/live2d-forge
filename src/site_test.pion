@@ -21,3 +21,18 @@ test "site sync updates manifest and mirror, prunes stale files and preserves ex
   }
   debug_assert(host::remove_tree(world,root),"cleanup")
 }
+
+test "site sync ignores workstation files and scratch directories" (world : World) {
+  let root = match host::new_temp_dir(world,"site-junk-") { Ok(v) => v; Err(e) => panic(e) }
+  let stage = root+"/stage"
+  debug_assert(make_dirs(world,stage+"/__pycache__").is_ok(),"stage")
+  for name in [".DS_Store","_scratch","__pycache__/cache"] {
+    debug_assert(fs_write(world,stage+"/"+name,"unused").is_ok(),name)
+  }
+  let synced = site_sync(world,root,false).unwrap_or(1)
+  let dest = root+"/pages_dist/stage"
+  let clean = !fs_exists(world,dest+"/.DS_Store") && !fs_exists(world,dest+"/_scratch") && !fs_exists(world,dest+"/__pycache__")
+  let checked = site_sync(world,root,true).unwrap_or(1)
+  debug_assert(host::remove_tree(world,root),"cleanup")
+  debug_assert(synced == 0 && checked == 0 && clean,"scratch files reached the mirror")
+}
