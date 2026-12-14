@@ -1,6 +1,8 @@
 import "codec"
 import "cv"
+import "host"
 import "json"
+import "qa"
 
 test "split matte preserves native pixels on a solid background" {
   let im = codec::Image::new(401, 3)
@@ -193,4 +195,112 @@ test "unattributed large cloth copies cannot authorize a panel-only retry" {
   debug_assert(issues.length() == 1 && issues[0].get_str("sleeve") == Some(sleeve) &&
     issues[0].get_str("instance") == Some(panel) && issues[0].get_i64("repair_px") == Some(5120L) &&
     issues[0].get_str("action") == Some("reject_split"),"unilateral retry")
+}
+
+test "split admission sees missing skin islands in a torso-only review" (world : World) {
+  let root = host::new_temp_dir(world, "islands_").unwrap_or("")
+  debug_assert(root != "", "temporary directory")
+  let _ = fs_mkdir_p(world, root + "/split_layers")
+  let _ = fs_mkdir_p(world, root + "/stage0")
+  let name = "neck_chest_skin"
+  let task = json::Json::obj([("id",json::Json::str("torso_foundation")),("layer_specs",nb3_json_specs([(name,true)]))])
+  let orig = codec::Image::new(96,64)
+  let seg = orig.clone()
+  let skin = orig.clone()
+  for y in 8..52 { for x in 8..80 {
+    orig.set_rgba(x,y,208,166,144,255)
+    if x < 48 || (x >= 64 && y < 22) { seg.set_rgba(x,y,255,68,170,255) }
+    if x < 48 { skin.set_rgba(x,y,208,166,144,255) }
+  } }
+  let review = fn() -> json::Json {
+    let _ = fs_write_bytes(world,split_source(root,task,0),retry_png(skin))
+    match split_report(world,root,"",[task],orig,root+"/audit","off","medium","",Map::new()) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+  }
+  debug_assert(review().get_str("status") == Some("SKIPPED"),"absent segmentation")
+  let _ = fs_write_bytes(world,root+"/stage0/part_seg.png",retry_png(seg))
+  let report = review()
+  let defects = report.get_array("defects").unwrap_or([])
+  debug_assert(report.get_str("status") == Some("UNRESOLVED") && defects.length() == 1,"missing island escaped")
+  debug_assert(defects[0].get_str("instance") == Some(name) && defects[0].get_str("category") == Some("missing_backing") &&
+    defects[0].get_str("action") == Some("retry_instance") && defects[0].get_str("location") == Some("[66,10,78,20]"),"wrong island retry")
+  for y in 8..22 { for x in 64..80 { orig.set_rgba(x,y,208,166,144,190) } }
+  debug_assert(review().get_i64("rule_defects") == Some(0L),"non-solid source")
+  for y in 8..22 { for x in 64..80 {
+    orig.set_rgba(x,y,208,166,144,255)
+    skin.set_rgba(x,y,208,166,144,255)
+  } }
+  debug_assert(review().get_i64("rule_defects") == Some(0L),"painted island")
+  let _ = host::remove_tree(world,root)
+}
+
+test "only opaque foreground excludes an exposed skin component" {
+  let name = "neck_chest_skin"
+  let orig = codec::Image::new(96,64)
+  let skin = orig.clone()
+  let cover = orig.clone()
+  let neck = cv::Mask::new(96,64)
+  fill_rect_mask(neck,8,8,80,22)
+  for y in 8..22 { for x in 8..80 {
+    orig.set_rgba(x,y,210,170,150,255)
+    if x < 50 { skin.set_rgba(x,y,210,170,150,255) }
+    if x >= 50 && x < 66 { cover.set_rgba(x,y,40,60,80,255) }
+  } }
+  let layers : Map[String,codec::Image] = Map::new()
+  layers.set(name,skin)
+  layers.set("outerwear_back",orig)
+  layers.set("topwear_base",cover)
+  let check = fn() -> Int {
+    split_rules(layers,layers.keys(),orig,Some(neck)).length()
+  }
+  debug_assert(check() == 1,"strap must separate the uncovered patch from the main plate")
+  let cuff = codec::Image::new(96,64)
+  layers.set("sleeve_outer_viewer_left",cuff)
+  cuff.set_rgba(66,10,40,60,80,255)
+  debug_assert(check() == 0,"subthreshold exposed area")
+  for alpha in [190,191] {
+    for y in 8..22 { for x in 66..80 { cuff.set_rgba(x,y,40,60,80,alpha) } }
+    debug_assert(check() == (if alpha == 190 { 1 } else { 0 }),"sleeve coverage")
+  }
+  layers.set("sleeve_outer_viewer_left",codec::Image::new(96,64))
+  for id in ["topwear_front_detail","accessories_all","arm_upper_viewer_left","forearm_hand_viewer_left","outerwear_front_plackets"] {
+    layers.set(id,cuff)
+    for issue in split_rules(layers,layers.keys(),orig,Some(neck)) {
+      debug_assert(issue.get_str("instance") != Some(name),"covered by "+id)
+    }
+    layers.set(id,codec::Image::new(96,64))
+  }
+  for y in 10..20 { for x in 66..78 { skin.set_rgba(x,y,210,170,150,32) } }
+  debug_assert(check() == 1,"alpha fringe counted as skin")
+  for y in 10..12 { for x in 66..78 { skin.set_rgba(x,y,210,170,150,33) } }
+  debug_assert(check() == 0,"one fifth coverage")
+}
+
+test "registered color restoration reveals a repeated shaft on the same arm" {
+  let order = ["forearm_hand_viewer_right","arm_upper_viewer_right"]
+  let upper = codec::Image::new(128,128)
+  let fore = upper.clone()
+  let orig = upper.clone()
+  for y in 8..104 { for x in 40..52 {
+    if y < 80 { upper.set_rgba(x,y,150,110,90,255) }
+    if y >= 32 { fore.set_rgba(x,y,190,150,130,255) }
+    orig.set_rgba(x,y,190,150,130,255)
+  } }
+  let layers : Map[String,codec::Image] = Map::new()
+  layers.set(order[0],fore)
+  layers.set(order[1],upper)
+  let check = fn() -> json::Json { qa::limb_pair_separation(layers,order) }
+  debug_assert(qa::repeated_forearm(upper,fore) == 0 && check().get_bool("ok") == Some(true),"geometry alone")
+  let comp = fore.clone()
+  codec::alpha_over_in_place(comp,upper)
+  let _ = nb3_restore_visible_pixels(orig,comp,[
+    Nb3LayerItem::{name:order[0],img:fore,visible:true,allow_anchor:true},
+    Nb3LayerItem::{name:order[1],img:upper,visible:true,allow_anchor:true},
+  ],["arms_hands","arms_hands"],Map::new())
+  debug_assert(qa::repeated_forearm(upper,fore) == 576,"restored overlap")
+  let report = check()
+  debug_assert(report.get_bool("duplicate_segment_r") == Some(true) && report.get_bool("ok") == Some(false),"shaft escaped")
+  debug_assert(qa::limb_pair_separation(layers,[order[0]]).get_bool("ok") == Some(true),"hidden upper arm")
 }
