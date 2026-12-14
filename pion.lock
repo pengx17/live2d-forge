@@ -9,6 +9,13 @@ rev = "c805894ae6841892e23969a03f6fa413df89697c"
 subdir = "packages/base64"
 
 [[package]]
+name = "cmdtest"
+git = "https://github.com/AFK-surf/pion.git"
+ref = "rev:075b10fa86721fb678843f6823f3f08596abb56f"
+rev = "075b10fa86721fb678843f6823f3f08596abb56f"
+subdir = "std/cmdtest"
+
+[[package]]
 name = "crypto"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "rev:c805894ae6841892e23969a03f6fa413df89697c"

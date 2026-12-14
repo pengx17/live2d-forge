@@ -13,5 +13,4 @@ scripts/motion_metrics.mjs
 scripts/motion_probe.mjs
 scripts/pose_qa.mjs
 scripts/pose_qa.test.mjs
-scripts/split_admission.test.mjs
 scripts/stage.test.mjs

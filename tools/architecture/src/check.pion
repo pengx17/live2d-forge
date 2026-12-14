@@ -143,6 +143,7 @@ fn audit(world : World, base : String) -> Result[Unit,String] {
     }
   }
   let n = inline_lines(fs_read(world,"stage/index.html")?)?
+  if n != 0 { return Err("Inline stage JS must remain empty") }
   if base != "" {
     let prior = host::capture(world,["git","ls-tree","-rz","--name-only",base])?
     let old = prior.split("\x00")
@@ -165,8 +166,6 @@ fn audit(world : World, base : String) -> Result[Unit,String] {
         }
       }
     }
-    let previous = inline_lines(host::capture(world,["git","show",base+":stage/index.html"])?)?
-    if n > previous { return Err("Inline stage JS grew from "+previous.to_string()+" to "+n.to_string()+" lines") }
   }
   io_println(world,"Architecture: "+modules.length().to_string()+" MJS files, "+n.to_string()+" inline stage JS lines, "+seen.length().to_string()+" native imports")
   Ok(())

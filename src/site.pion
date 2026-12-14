@@ -52,10 +52,11 @@ fn stage_entries(world : World, root : String) -> Result[Array[json::Json],Strin
 fn stage_files(world : World, root : String, prefix : String, files : Array[String]) -> Result[Unit,String] {
   let entries = match fs::read_dir(world,root+"/"+prefix) { Ok(v) => v; Err(e) => return Err(e.to_string()) }
   for entry in entries {
+    let ignored = entry.name.starts_with("_") || entry.name == ".DS_Store"
     let name = prefix+entry.name
     match entry.kind {
-      fs::FileKind::Dir => stage_files(world,root,name+"/",files)?
-      fs::FileKind::File => files.push(name)
+      fs::FileKind::Dir => if !ignored { stage_files(world,root,name+"/",files)? }
+      fs::FileKind::File => if !ignored { files.push(name) }
       _ => return Err("unexpected non-regular stage entry: "+name)
     }
   }
