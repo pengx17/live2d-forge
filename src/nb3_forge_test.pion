@@ -1242,3 +1242,22 @@ test "cloth continuation requires a connected exterior or lower edge unless auth
   debug_assert(solve("").get(42,30) && !solve("seam").get(42,30),"lower edge")
   debug_assert(solve("absent").count() == 0,"absent cloth")
 }
+
+test "explicit continuation stays inside the entry projection of a widening obstacle" {
+  let own = cv::Mask::new(64,64)
+  let cover = cv::Mask::new(64,64)
+  fill_rect_mask(own,20,2,40,12)
+  fill_rect_mask(cover,24,12,34,50)
+  fill_rect_mask(cover,6,30,60,50)
+  let fill = nb3_supported(own,cover,"continue",3)
+  debug_assert(fill.get(28,45) && !fill.get(10,40) && !fill.get(37,40),"continued into an unrelated branch")
+}
+
+test "guide evidence keeps single pixel bridges but ignores isolated palette noise" {
+  let own = cv::Mask::new(128,64)
+  fill_rect_mask(own,2,2,16,16)
+  fill_rect_mask(own,8,16,9,60)
+  own.set(82,52,true)
+  let guide = nb3_make_amodal_guide_img(codec::Image::new(128,64),own,cv::Mask::new(128,64),(0,51,204))
+  debug_assert(guide.get_b(8,59) == 204 && guide.get_b(82,52) == 0,"unrelated evidence")
+}

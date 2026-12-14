@@ -1045,6 +1045,11 @@ fn nb3_depth_samples(raw : codec::Image) -> FixedArray[Byte] {
   depth
 }
 
+// Suppress disconnected palette noise without eroding thin connected strokes.
+fn nb3_support_components(mask : cv::Mask) -> cv::Mask {
+  cv::keep_components_min_area(mask,(mask.width/32).max(1))
+}
+
 // Contact is local. Resolve its direction with one stable depth order, never two independent votes.
 fn nb3_occlusions(masks : Map[String,cv::Mask], ids : Array[String], depth : FixedArray[Byte], w : Int) -> Array[json::Json] {
   let edges : Array[json::Json] = []
@@ -1052,7 +1057,7 @@ fn nb3_occlusions(masks : Map[String,cv::Mask], ids : Array[String], depth : Fix
   let surfaces : Map[String,cv::Mask] = Map::new()
   for id in ids {
     let raw = match masks.get(id) { Some(v) => v; None => continue }
-    let m = cv::keep_components_min_area(raw,(w/32).max(1))
+    let m = nb3_support_components(raw)
     surfaces.set(id,m)
     rank.set(id,nb3_median_depth_on_mask(m,depth)*16+nb3_sem_priority(id))
   }
@@ -1285,27 +1290,32 @@ fn nb3_supported(visible : cv::Mask, cover : cv::Mask, policy : String, reveal :
   let h = visible.height
   let seam = cv::dilate_ellipse(visible,2*reveal+1,2*reveal+1).and_mask(cover)
   if policy == "seam" || seam.count() == 0 { return seam }
-  let cc = cv::connected_components(cover)
-  let linked = FixedArray::make(cc.comps.length()+1,false)
+  // Explicit continuation follows the columns that enter the occluder. A shared
+  // connected component can widen into an unrelated surface farther down.
+  if policy == "continue" {
+    let entering = FixedArray::make(w,false)
+    for y in 0..h {
+      for x in 0..w {
+        if !cover.get(x,y) { entering[x] = visible.get(x,y) }
+        else if entering[x] { seam.set(x,y,true) }
+      }
+    }
+  }
   let root = cv::largest_component_mask(visible)
   let (l,_,r,_) = root.bbox().unwrap_or((0,0,0,0))
   let support = cv::dilate_rect(root,3,3)
-  for p in 0..seam.data.length() {
-    if seam.data[p].to_int() > 0 { linked[cc.labels[p]] = true }
-  }
   // A run may continue inward from an exterior edge, or upward from material emerging below it.
   let below = FixedArray::make(w,false)
   for dy in 0..h {
     let y = h-1-dy
     let mut x = 0
     while x < w {
-      let label = cc.labels[y*w+x]
-      if label == 0 || !linked[label] { below[x] = root.get(x,y); x = x+1; continue }
+      if !cover.get(x,y) { below[x] = root.get(x,y); x = x+1; continue }
       let start = x
-      while x < w && cc.labels[y*w+x] == label { x = x+1 }
+      while x < w && cover.get(x,y) { x = x+1 }
       let exterior = if start+x < l+r { support.get(start,y) } else { support.get(x-1,y) }
       for u in start..x {
-        if policy == "continue" || below[u] || (exterior && u >= l && u < r) { seam.set(u,y,true) }
+        if below[u] || (exterior && u >= l && u < r) { seam.set(u,y,true) }
       }
     }
   }
@@ -1360,7 +1370,7 @@ fn nb3_compute_amodal_topology(
   for id in ids {
     let rule = ir_policy(ir_find(seed,id))
     let own = visible.get(id).unwrap_or(empty)
-    let support = cv::keep_components_min_area(own,(w/32).max(1))
+    let support = nb3_support_components(own)
     let mut fill = cv::Mask::new(w,h)
     for name in occluders.get(id).unwrap_or([]) {
       let cover = visible.get(name).unwrap_or(empty)
@@ -1400,11 +1410,12 @@ fn nb3_make_amodal_guide_img(
   own_rgb : (Int, Int, Int),
 ) -> codec::Image {
   let out = codec::Image::new(orig.width, orig.height)
+  let evidence = nb3_support_components(own_mask)
   let (or_, og, ob) = own_rgb
   let n = orig.width * orig.height
   for p in 0..n {
     let sp = p * 4
-    let is_own = own_mask.data[p] != b'\x00'
+    let is_own = evidence.data[p] != b'\x00'
     let is_am = amodal_mask.data[p] != b'\x00'
     if is_own {
       out.data[sp] = codec::clamp_u8(or_)
