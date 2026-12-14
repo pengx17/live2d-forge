@@ -187,7 +187,7 @@ fn split_has(items : Array[String], key : String) -> Bool {
 }
 
 fn split_task(id : String) -> Bool {
-  split_has(["head_base", "front_hair", "back_hair", "topwear_sleeves", "arms_hands", "leg_pair", "skirt_wrap", "accessories", "torso_foundation"], id)
+  split_has(["head_base", "headwear", "eyes", "closed_eyes", "open_mouth", "front_hair", "back_hair", "topwear_sleeves", "arms_hands", "leg_pair", "skirt_wrap", "accessories", "torso_foundation"], id)
 }
 
 fn split_plan_coverage(plan : json::Json) -> Result[Unit, String] {
@@ -195,7 +195,7 @@ fn split_plan_coverage(plan : json::Json) -> Result[Unit, String] {
   let ids : Array[String] = []
   for t in plan.get_array("tasks").unwrap_or([]) { ids.push(t.get_str("id").unwrap_or("")) }
   for item in [("face", "head_base", 0L), ("arms_hands", "arms_hands", 1200L), ("front_hair", "front_hair", 1200L),
-    ("accessories", "accessories", 350L), ("neck_chest", "torso_foundation", 800L),
+    ("headwear", "headwear", 1200L), ("accessories", "accessories", 350L), ("neck_chest", "torso_foundation", 800L),
     ("lower_garment", "torso_foundation", 1500L), ("waist_belt", "torso_foundation", 1200L),
     ("back_hair", "back_hair", 1500L), ("topwear", "topwear_sleeves", 1500L), ("sleeves_outer", "topwear_sleeves", 1500L)] {
     let (sem, id, minimum) = item
@@ -224,12 +224,12 @@ fn split_source(root : String, t : json::Json, i : Int) -> String {
 
 // These grouped sources are separated into named instances only during assembly.
 fn split_overrides(dirs : Array[String], name : String) -> Array[String] {
-  if name == "ears" || name == "accessories_all" { [] } else { dirs }
+  if split_has(["ears","accessories_all","closed_eyes_guide","open_mouth_guide","eyebrows"],name) { [] } else { dirs }
 }
 
 fn split_review(
   world : World, root : String, stem : String, tasks : Array[json::Json], orig : codec::Image,
-  dir : String, provider : String, effort : String, candidates : Map[String, String],
+  dir : String, provider : String, effort : String, candidates : Map[String, String], post : Map[String,String],
 ) -> Result[json::Json, String] {
   let layers : Map[String, codec::Image] = Map::new()
   let names : Array[String] = []
@@ -283,28 +283,30 @@ fn split_review(
       }
     }
     for i in 0..declared.length() {
-      if id == "head_base" && i > 1 { continue }
       let name = if id == "head_base" && i == 0 { "face_complete" } else { declared[i] }
       if name.length() == 0 || name.contains("/") || name.contains("\\") || split_has(names, name) {
         return Err("invalid or duplicate instance")
       }
       let slot = split_source(root, t, i)
       let mut file = candidates.get(slot).unwrap_or(slot)
-      let mut replaced = false
-      for folder in split_overrides(dirs, name) {
-        let path = folder + "/" + name + ".png"
-        if fs_exists(world, path) { file = path; replaced = true }
+      if id == "closed_eyes" && fs_exists(world,host::parent(root)+"/overrides/closed_eyes.png") {
+        file = host::parent(root)+"/overrides/closed_eyes.png"
       }
-      let im = match codec::read_image(world, file) {
+      file = split_effective(world,dirs,name,file)
+      let replaced = file != candidates.get(slot).unwrap_or(slot)
+      let admitted = post.get(name).unwrap_or(file)
+      let im = match codec::read_image(world, admitted) {
         Ok(im) => im
         Err(_) => {
           issues.push(split_issue(name, "missing_backing", "canvas", "missing or unreadable planned layer"))
           continue
         }
       }
+      let raw_hash = file_digest(world,file)
       inputs.push(json::Json::obj([
         ("instance", json::Json::str(name)), ("slot", json::Json::str(host::stem(slot) + ".png")),
-        ("override", json::Json::bool(replaced)), ("sha256", file_digest(world, file)),
+        ("admitted_sha256", if file == admitted { raw_hash } else { file_digest(world,admitted) }),
+        ("override", json::Json::bool(replaced)), ("sha256", raw_hash),
       ]))
       let native = if t.get_str("size") == Some("1K") { 1024 } else { NB3_W }
       if candidates.contains(slot) && nb3_parse_crop_box(t.get("crop")).is_some() &&
@@ -343,7 +345,7 @@ fn split_review(
           }
         }
       }
-      let boxed = !replaced && nb3_parse_crop_box(t.get("crop")).is_some()
+      let boxed = !post.contains(name) && (!replaced || id == "closed_eyes") && nb3_parse_crop_box(t.get("crop")).is_some()
       if id == "topwear_sleeves" && name == "topwear_front_detail" && !boxed && !replaced { native_detail = true }
       if boxed && id == "leg_pair" {
         issues.push(split_issue(name, "other", "canvas", "paired limbs require a common full canvas"))
@@ -425,6 +427,32 @@ fn split_review(
       }
     }
   }
+  // Arm-only reviews still need the independently painted shoulder. Do not
+  // enlarge the retry scope or append a duplicate to a full-wave audit.
+  if occluded.length() > 0 && !split_has(names,"neck_chest_skin") && fs_exists(world,root+"/plan.json") {
+    let plan = match ir_read(world,root+"/plan.json") { Ok(v) => v; Err(e) => return Err(e) }
+    let all = plan.get_array("tasks").unwrap_or([])
+    match registered_input(world,root,dirs,all,"neck_chest_skin") {
+      Err(e) => return Err("UNRESOLVED: shoulder context: "+e)
+      Ok(None) => ()
+      Ok(Some(skin)) => {
+        let (l,t,r,b) = match skin.bbox_alpha(32) { Some(v) => v; None => return Err("UNRESOLVED: blank shoulder context") }
+        let file = "shoulder.png"
+        match codec::write_png_fast(world,dir+"/"+file,split_matte(skin.crop(l,t,r,b))) {
+          Err(e) => return Err(e)
+          Ok(_) => ()
+        }
+        names.push("neck_chest_skin")
+        images.push(dir+"/"+file)
+        views.push(json::Json::obj([
+          ("instance",json::Json::str("neck_chest_skin")), ("file",json::Json::str(file)),
+          ("box",nb3_json_box([l,t,r,b])), ("canvas",nb3_json_box([0,0,skin.width,skin.height])),
+          ("native_size",json::Json::arr([json::Json::int(skin.width.to_int64()),json::Json::int(skin.height.to_int64())])),
+          ("context_only",json::Json::bool(true)), ("sha256",file_digest(world,dir+"/"+file)),
+        ]))
+      }
+    }
+  }
   let mut guide = ""
   for issue in split_rules(layers, names, orig) {
     issues.push(issue)
@@ -453,11 +481,14 @@ fn split_review(
     json::stringify(nb3_json_box([x0, y0, x1, y1])).unwrap_or("") +
     ". Each box is in native pixels, canvas is its full layer extent in reference coordinates: " +
     json::stringify(json::Json::arr(views)).unwrap_or("")
+    let guides = if split_has(names,"closed_eyes_guide") || split_has(names,"open_mouth_guide") {
+      " Expression guides are full reference edits. Check the edited feature and its registration."
+    } else { "" }
     let note = if occluded.length() == 0 { "" } else {
-      " Check the reference for visible upper arms omitted under this sleeve hypothesis. If a missing shoulder invalidates the split, use reject_split on the adjacent forearm view. " +
+      " Check the reference for visible upper arms omitted under this sleeve hypothesis. If neck_chest_skin is included, inspect registered shoulder coverage across both layers. If a missing shoulder invalidates the split, use reject_split on the adjacent forearm view. " +
       json::stringify(json::Json::arr(occluded)).unwrap_or("")
     }
-    match qa::audit_split_layers(world, names, images, registration + note, provider, effort) {
+    match qa::audit_split_layers(world, names, images, registration + guides + note, provider, effort) {
       Ok(v) => v
       Err(e) => return Err(e)
     }
@@ -490,7 +521,7 @@ fn split_report(
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  let report = match split_review(world, root, stem, tasks, orig, dir, provider, effort, candidates) {
+  let report = match split_review(world, root, stem, tasks, orig, dir, provider, effort, candidates, Map::new()) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
@@ -578,6 +609,9 @@ fn instance_job(
     let raw = pair[0].as_str().unwrap_or("")
     let name = if base.tag == "head_base" && i == 0 { "face_complete" } else { raw }
     if name == "" || name.contains("/") || name.contains("\\") { return Err("invalid reference name") }
+    if base.tag == "closed_eyes" && fs_exists(world,host::parent(root)+"/overrides/closed_eyes.png") {
+      return Err("override owns " + part)
+    }
     let mut file = split_source(root, task, i)
     for folder in split_overrides(dirs, name) {
       let path = folder + "/" + name + ".png"
@@ -626,9 +660,13 @@ fn instance_job(
   } else {
     "Complete hidden backing while excluding foreground details owned by the separate references."
   }
-  let prompt = "Return exactly ONE registered transparent RGBA image for " + part + ". " + description +
-  "\nMatch Image 1 pose, canvas, colors and visible coordinates. " + constraint +
-  " Correct the following observations in this layer only:" + reason
+  let prompt = if task.get_bool("guide_only").unwrap_or(false) {
+    base.prompt + "\nKeep the full reference crop. Correct only these observations: " + reason
+  } else {
+    "Return exactly ONE registered transparent RGBA image for " + part + ". " + description +
+    "\nMatch Image 1 pose, canvas, colors and visible coordinates. " + constraint +
+    " Correct the following observations in this layer only:" + reason
+  }
   // Pending interaction IDs must never transfer across input pixels or recipes.
   let keys = [env_get(world, "NB3_MODEL").unwrap_or(NB3_DEFAULT_MODEL), base.image_size, base.prompt, prompt]
   if rejected != "" {
@@ -674,7 +712,6 @@ fn admit_wave(
     if !split_task(id) { continue }
     let specs = task.get_array("layer_specs").unwrap_or([])
     for i in 0..specs.length() {
-      if id == "head_base" && i > 1 { continue }
       let pair = specs[i].as_array().unwrap_or([])
       let name = if id == "head_base" && i == 0 { "face_complete" } else { pair[0].as_str().unwrap_or("") }
       let reason = match reasons.get(name) { Some(v) => v; None => continue }
@@ -693,7 +730,7 @@ fn admit_wave(
     Err(e) => return Err(stop + ": " + e)
     Ok(_) => ()
   }
-  let checked = match split_review(world, root, stem, tasks, orig, dir, provider, "medium", candidates) {
+  let checked = match split_review(world, root, stem, tasks, orig, dir, provider, "medium", candidates, Map::new()) {
     Ok(v) => v
     Err(e) => return Err(stop + ": " + e)
   }
@@ -714,4 +751,133 @@ fn admit_wave(
   io_println(world, "[split] after one retry: " + status + " " + dir + "/report.json")
   if status == "UNRESOLVED" { return Err(stop) }
   Ok(())
+}
+
+struct PostSplit {
+  files : Map[String,String]
+  finish : Array[json::Json]
+  support : cv::Mask
+}
+
+struct AdmittedSplit {
+  post : PostSplit
+  seed : json::Json
+  receipts : json::Json
+  sources : Array[json::Json]
+}
+
+fn split_effective(world : World, dirs : Array[String], name : String, raw : String) -> String {
+  let mut file = raw
+  for folder in split_overrides(dirs,name) {
+    let path = folder + "/" + name + ".png"
+    if fs_exists(world,path) { file = path }
+  }
+  file
+}
+
+// Only the active generation is read. Never apply a second weave pass to a
+// previous result or overwrite the independent slots used by a future retry.
+fn post_outerwear(world : World, root : String, dirs : Array[String], task : json::Json, post : PostSplit) -> Result[Unit,String] {
+  let sems = task.get_array("layer_sems").unwrap_or([])
+  let specs = task.get_array("layer_specs").unwrap_or([])
+  let mut panel = false
+  for sem in sems { if sem.as_str() == Some("outerwear_front") { panel = true } }
+  if !panel { return Ok(()) }
+  if specs.length() != sems.length() { return Err("incomplete outerwear recipe") }
+  let dir = root + "/post_split"
+  for i in 0..sems.length() {
+    if !split_has(["outerwear_front","outerwear_back","sleeves_outer"],sems[i].as_str().unwrap_or("")) { continue }
+    let pair = specs[i].as_array().unwrap_or([])
+    if pair.length() == 0 { return Err("invalid garment slot") }
+    let name = pair[0].as_str().unwrap_or("")
+    let slot = split_source(root,task,i)
+    let path = dir + "/" + host::stem(slot) + ".png"
+    let source = split_effective(world,dirs,name,slot)
+    let data = match fs_read_bytes(world,source) { Ok(v) => v; Err(e) => return Err(e) }
+    match fs_write_bytes(world,path,data) { Err(e) => return Err(e); Ok(_) => () }
+    post.files.set(name,path)
+  }
+  nb3_split_outerwear(world,dir,sems)
+}
+
+fn post_admission(
+  world : World, root : String, stem : String, provider : String, mode : String, waves : Bool,
+) -> Result[AdmittedSplit,String] {
+  let plan = match ir_read(world,root+"/plan.json") { Ok(v) => v; Err(e) => return Err(e) }
+  match split_plan_coverage(plan) { Err(e) => return Err(e); Ok(_) => () }
+  let tasks = plan.get_array("tasks").unwrap_or([])
+  let seed = match ir_for_plan(world,root,stem,plan) { Ok(v) => v; Err(e) => return Err(e) }
+  let seed_hash = file_digest(world,root+"/stage0/layer_ir.json")
+  let orig = match codec::read_image(world,root+"/stage0/orig_2k.png") { Ok(v) => v; Err(e) => return Err(e) }
+  let inputs = split_snapshot(world,root,plan,waves)
+  let sources = inputs.get_array("inputs").unwrap_or([])
+  for report in inputs.get_array("reports").unwrap_or([]) { sources.push(report) }
+  sources.push(source_record(world,root,"stage0/layer_ir.json"))
+  let split = json::Json::obj([("stage0_ir_sha256",seed_hash),("inputs",json::Json::arr(sources))])
+  match ir_save(world,root+"/audit/split_inputs.json",split) { Err(e) => return Err(e); Ok(_) => () }
+  let split_hash = file_digest(world,root+"/audit/split_inputs.json")
+  sources.push(source_record(world,root,"audit/split_inputs.json"))
+  let dirs = split_override_dirs(root,stem)
+  let post = PostSplit::{ files: Map::new(), finish: [], support: cv::Mask::new(orig.width,orig.height) }
+  let _ = fs_mkdir_p(world,root+"/post_split")
+  for task in tasks {
+    if task.get_str("id") == Some("topwear_sleeves") {
+      match post_outerwear(world,root,dirs,task,post) { Err(e) => return Err(e); Ok(_) => () }
+    }
+  }
+  match post_hair(world,root,dirs,tasks,orig,mode,post) { Err(e) => return Err(e); Ok(_) => () }
+  let outputs : Array[json::Json] = []
+  // Map iteration varies between processes. Hash outputs in plan order.
+  for task in tasks {
+    for spec in task.get_array("layer_specs").unwrap_or([]) {
+      let pair = spec.as_array().unwrap_or([])
+      if pair.length() == 0 { return Err("empty slot") }
+      let path = match post.files.get(pair[0].as_str().unwrap_or("")) { Some(v) => v; None => continue }
+      let record = source_record(world,root,"post_split/"+host::stem(path)+".png")
+      outputs.push(record)
+      sources.push(record)
+    }
+  }
+  let manifest = json::Json::obj([
+    ("split_sha256",split_hash), ("outputs",json::Json::arr(outputs)), ("finish",json::Json::arr(post.finish)),
+  ])
+  match ir_save(world,root+"/post_split/manifest.json",manifest) { Err(e) => return Err(e); Ok(_) => () }
+  let post_hash = file_digest(world,root+"/post_split/manifest.json")
+  sources.push(source_record(world,root,"post_split/manifest.json"))
+  let audit = root+"/audit/admission"
+  let _ = fs_mkdir_p(world,audit)
+  let mut report = match split_review(world,root,stem,tasks,orig,audit,provider,"medium",Map::new(),post.files) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let views = report.get_array("views").unwrap_or([])
+  for i in 0..views.length() {
+    let path = "admission/"+views[i].get_str("file").unwrap_or("")
+    views[i] = views[i].set_field("file",json::Json::str(path)).unwrap_or(views[i])
+  }
+  report = report.set_field("views",json::Json::arr(views)).unwrap_or(report)
+  report = report.set_field("post_split_sha256",post_hash).unwrap_or(report)
+  report = report.set_field("finish",json::Json::arr(post.finish)).unwrap_or(report)
+  let finish_hash = if post.finish.length() > 0 {
+    file_digest(world,post.files.get("back_hair_core").unwrap_or(""))
+  } else { json::Json::null() }
+  report = report.set_field("finish_nape_sha256",finish_hash).unwrap_or(report)
+  let incomplete = post.files.contains("back_hair_core") && post.finish.length() == 0
+  if incomplete && report.get_str("status") != Some("UNRESOLVED") {
+    report = report.set_field("strict_pass",json::Json::bool(false)).unwrap_or(report)
+    report = report.set_field("status",json::Json::str("SKIPPED")).unwrap_or(report)
+  }
+  let status = report.get_str("status").unwrap_or("UNRESOLVED")
+  let file = root+"/audit/admission.json"
+  match ir_save(world,file,report) { Err(e) => return Err(e); Ok(_) => () }
+  io_println(world,"[admission] "+status+" "+file)
+  if status == "UNRESOLVED" { return Err("UNRESOLVED: inspect "+file) }
+  sources.push(source_record(world,root,"audit/admission.json"))
+  let receipts = json::Json::obj([
+    ("orig_sha256",file_digest(world,root+"/stage0/orig_2k.png")), ("stage0_ir_sha256",seed_hash),
+    ("split_sha256",split_hash), ("post_split_sha256",post_hash), ("finish_nape_sha256",finish_hash),
+    ("admission_sha256",file_digest(world,file)), ("admission_status",json::Json::str(status)),
+    ("verify_sha256",json::Json::null()), ("k2d_sha256",json::Json::null()), ("motion_audit_sha256",json::Json::null()),
+  ])
+  Ok(AdmittedSplit::{ post, seed, receipts, sources })
 }

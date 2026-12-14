@@ -1,0 +1,179 @@
+import "codec"
+import "cv"
+import "host"
+import "json"
+
+test "post split review covers head pieces and expression guides" {
+  for id in ["head_base","eyes","headwear","closed_eyes","open_mouth","accessories","torso_foundation"] {
+    debug_assert(split_task(id), "unreviewed split " + id)
+  }
+}
+
+test "IR domains own their material and arm frames remain independent of the opening" {
+  let wax = json::Json::obj([("domain",json::Json::str("fabric")),("material",json::Json::str("wax")),
+    ("mat",ir_numbers([0.8,0.0,0.5,0.0])),("weight",json::Json::float(5.0))])
+  let box = (30,100,100,600)
+  let bead = ir_layer("accessory_1","","accessories",box,wax,[],false)
+  debug_assert(bead.get_str("domain") == Some("dielectric") && bead.get_f64("weight").unwrap_or(0.0) <= 1.0,"wax classification")
+  debug_assert(bead.get_array("mat").unwrap_or([])[3].as_f64() == Some(0.25),"stale cloth prior")
+  for role in ["outerwear_front","sleeves_outer"] {
+    let layer = ir_layer("part_viewer_right","",role,box,json::Json::null(),["neck_chest_skin","topwear_base"],false)
+    let attach = layer.get("attach").unwrap_or(json::Json::null())
+    debug_assert(attach.get_str("frame") == Some(if role == "outerwear_front" { "body" } else { "arm_r" }),"wrong owner")
+    debug_assert(layer.get_array("mat").unwrap_or([]).length() == 4,"missing BRDF")
+  }
+}
+
+test "a single-slot retry reaches the weave pass and the final review sees its output" (world : World) {
+  let root = match host::new_temp_dir(world,"weave_") { Ok(v) => v; Err(e) => panic(e) }
+  let sp = root + "/split_layers"
+  let _ = fs_mkdir_p(world,sp)
+  let _ = fs_mkdir_p(world,root+"/post_split")
+  let cloth = codec::Image::new(128,80)
+  let panel = codec::Image::new(128,80)
+  for y in 0..80 {
+    for x in 0..108 {
+      let v = if y % 4 == 0 { 215 } else { 32 }
+      if x >= 80 {
+        panel.set_rgba(x,y,v,v,v,255)
+        cloth.set_rgba(x,y,v,v,v,255)
+      } else { cloth.set_rgba(x,y,117,105,87,255) }
+    }
+  }
+  let task = json::Json::obj([
+    ("id",json::Json::str("topwear_sleeves")),
+    ("layer_specs",nb3_json_specs([("sleeve_outer_viewer_left",true),("outerwear_front_plackets",true)])),
+    ("layer_sems",json::Json::arr([json::Json::str("sleeves_outer"),json::Json::str("outerwear_front")])),
+  ])
+  let build = fn(_t : json::Json) -> Nb3ApiJob {
+    Nb3ApiJob::{ tag: "topwear_sleeves", out_dir: sp, img_paths: [], prompt: "outerwear_front_plackets: front panel",
+      image_size: "2K", thinking: "medium", single_output: false }
+  }
+  let raw = retry_png(cloth)
+  let calls : Array[String] = []
+  let submit = fn(jobs : Array[Nb3ApiJob]) -> Result[Unit,String] {
+    let job = jobs[0]
+    calls.push(job.tag)
+    let images = if job.single_output { [retry_png(panel)] } else { [raw] }
+    match nb3_save_layers(world,job,"200","completed",images) { Ok(_) => Ok(()); Err(e) => Err(e) }
+  }
+  match split_wave(world,root,"",cloth,"off",0,[task],[task],"fresh",build,submit) { Err(e) => panic(e); Ok(_) => () }
+  debug_assert(calls.length() == 2 && calls[1].contains("retry_topwear_sleeves_01"),"missing panel retry")
+  let post = PostSplit::{ files: Map::new(), finish: [], support: cv::Mask::new(128,80) }
+  match post_outerwear(world,root,[],task,post) { Err(e) => panic(e); Ok(_) => () }
+  let final = post.files.get("sleeve_outer_viewer_left").unwrap_or("")
+  let cloth2 = match codec::read_image(world,final) { Ok(im) => im; Err(e) => panic(e) }
+  debug_assert(cloth2.get_r(92,40) <= 117 && cloth2.get_a(92,40) == 255,"duplicate opening")
+  let audit = match split_review(world,root,"",[task],cloth,root,"off","medium",Map::new(),post.files) {
+    Err(e) => panic(e)
+    Ok(v) => v
+  }
+  let reviewed = audit.get_array("inputs").unwrap_or([])[0]
+  debug_assert(reviewed.get_str("sha256") == Some(canvas_digest(raw)) &&
+    reviewed.get_str("admitted_sha256") == file_digest(world,final).as_str(),"wrong review image")
+}
+
+test "post split evidence fails closed on changed source, reviewed paint or finish input" (world : World) {
+  let root = match host::new_temp_dir(world,"evidence_") { Ok(v) => v; Err(e) => panic(e) }
+  for name in ["raw","reviewed","paint"] { let _ = fs_write(world,root+"/"+name,name) }
+  let post = PostSplit::{ files: Map::new(), finish: [source_record(world,root,"paint")], support: cv::Mask::new(1,1) }
+  let admitted = AdmittedSplit::{ post, seed: json::Json::null(), receipts: json::Json::null(),
+    sources: [source_record(world,root,"raw"),source_record(world,root,"reviewed")] }
+  for name in ["raw","reviewed","paint"] {
+    match check_admitted(world,root,admitted) { Err(e) => panic(e); Ok(_) => () }
+    let _ = fs_write(world,root+"/"+name,"changed")
+    match check_admitted(world,root,admitted) { Err(_) => (); Ok(_) => panic("accepted changed " + name) }
+    let _ = fs_write(world,root+"/"+name,name)
+  }
+}
+
+test "admission consumes only the registered cached finish and binds its paint" (world : World) {
+  let root = match host::new_temp_dir(world,"hair_post_") { Ok(v) => v; Err(e) => panic(e) }
+  for dir in ["stage0","split_layers","post_split","audit/split"] { let _ = fs_mkdir_p(world,root+"/"+dir) }
+  let rear = codec::Image::new(128,128)
+  let face = codec::Image::new(128,128)
+  let seg = codec::Image::new(128,128)
+  for y in 28..98 { for x in 24..104 {
+    rear.set_rgba(x,y,32,12,58,255)
+    seg.set_rgba(x,y,0,51,204,255)
+    if x >= 42 && x < 88 && y >= 44 && y < 90 {
+      face.set_rgba(x,y,235,197,168,255)
+      seg.set_rgba(x,y,255,204,153,255)
+    }
+  } }
+  let tasks = [
+    json::Json::obj([("id",json::Json::str("head_base")),("layer_specs",nb3_json_specs([("face_skin_complete",true)]))]),
+    json::Json::obj([("id",json::Json::str("back_hair")),("layer_specs",nb3_json_specs([("back_hair_core",true)]))]),
+  ]
+  let _ = ir_save(world,root+"/plan.json",json::Json::obj([("tasks",json::Json::arr(tasks))]))
+  let _ = fs_write_bytes(world,root+"/split_layers/head_base_layer_00.png",retry_png(face))
+  let _ = fs_write_bytes(world,root+"/split_layers/back_hair_layer_00.png",retry_png(rear))
+  let _ = fs_write_bytes(world,root+"/stage0/orig_2k.png",retry_png(face))
+  let _ = fs_write_bytes(world,root+"/stage0/part_seg.png",retry_png(seg))
+  let _ = fs_write_bytes(world,root+"/stage0/depth.png",retry_png(seg))
+  match split_report(world,root,"",tasks,face,root+"/audit/split","off","medium","",Map::new()) {
+    Err(e) => panic(e)
+    Ok(_) => ()
+  }
+  let first = match post_admission(world,root,"sample","off","prepare",false) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  debug_assert(first.receipts.get_str("finish_nape_sha256").is_none(),"preparation claimed a finish")
+  let dir = root+"/hair_finish/"+fs_list_dir(world,root+"/hair_finish")[0]
+  let paint = match codec::read_image(world,dir+"/plate.png") { Ok(im) => im; Err(e) => panic(e) }
+  for y in 28..50 { for x in 32..56 { paint.set_rgba(x,y,84,40,94,255) } }
+  let _ = fs_write_bytes(world,dir+"/paint.png",retry_png(paint))
+  let admitted = match post_admission(world,root,"sample","off","cache",false) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let report = ir_read(world,root+"/audit/admission.json").unwrap_or(json::Json::null())
+  let slot = report.get_array("inputs").unwrap_or([])[1]
+  debug_assert(slot.get_str("sha256") != slot.get_str("admitted_sha256") &&
+    slot.get_str("admitted_sha256") == admitted.receipts.get_str("finish_nape_sha256") &&
+    report.get_str("status") == Some("SKIPPED") && admitted.post.finish.length() == 4,"unreviewed finish")
+  match check_admitted(world,root,admitted) { Err(e) => panic(e); Ok(_) => () }
+  let _ = fs_write_bytes(world,dir+"/paint.png",retry_png(codec::Image::new(128,128)))
+  match check_admitted(world,root,admitted) { Ok(_) => panic("changed paint"); Err(_) => () }
+  match post_admission(world,root,"sample","off","cache",false) { Ok(_) => panic("unpainted hole"); Err(_) => () }
+  let _ = host::remove_tree(world,root)
+}
+
+test "plan binds deterministic priors and rejects a different Stage 0 or advisory image" (world : World) {
+  let root = match host::new_temp_dir(world,"ir_") { Ok(v) => v; Err(e) => panic(e) }
+  let dir = root+"/stage0/"
+  let _ = fs_mkdir_p(world,dir)
+  let im = codec::Image::new(32,32)
+  for y in 4..28 { for x in 4..28 { im.set_rgba(x,y,255,34,34,255) } }
+  for name in ["orig_2k","part_seg"] { let _ = fs_write_bytes(world,dir+name+".png",retry_png(im)) }
+  let advice = json::Json::obj([("orig_sha256",file_digest(world,dir+"orig_2k.png")),
+    ("layers",json::Json::arr([json::Json::obj([("id",json::Json::str("accessories")),("material",json::Json::str("wax"))])]))])
+  let _ = ir_save(world,dir+"layer_ir_hints.json",advice)
+  let a = match ir_stage0(world,root,"fixture") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ir_prior(a,"accessories").get_str("domain") == Some("dielectric"),"unapplied advice")
+  let plan = json::Json::obj([("stage0_ir_sha256",file_digest(world,dir+"layer_ir.json"))])
+  let _ = ir_stage0(world,root,"fixture")
+  match ir_for_plan(world,root,"fixture",plan) { Err(e) => panic(e); Ok(_) => () }
+  let _ = fs_write(world,dir+"layer_ir.json","{}")
+  match ir_for_plan(world,root,"fixture",plan) { Err(_) => (); Ok(_) => panic("stale plan") }
+  let _ = fs_write(world,dir+"orig_2k.png","changed")
+  match ir_stage0(world,root,"fixture") { Err(_) => (); Ok(_) => panic("stale hint") }
+  let _ = host::remove_tree(world,root)
+}
+
+test "expression retries retain the full edit and contact layers attach to their forearm" (world : World) {
+  let root = match host::new_temp_dir(world,"guide_") { Ok(v) => v; Err(e) => panic(e) }
+  let guide = nb3_closed_eyes_task([0,0,64,64])
+  let base = Nb3ApiJob::{ tag: "closed_eyes", out_dir: root, img_paths: [], prompt: "edit eyelids only",
+    image_size: "1K", thinking: "medium", single_output: true }
+  match instance_job(world,root,"",guide,0,"closed_eyes_guide","blink",base,root,json::Json::null()) {
+    Ok(job) => debug_assert(job.prompt.starts_with(base.prompt) && job.prompt.contains("full reference crop"),"lost guide edit")
+    Err(e) => panic(e)
+  }
+  let name = "contact_forearm_hand_viewer_left"
+  let layer = ir_layer(name,"",ir_role(name,name),(10,10,25,25),json::Json::null(),["forearm_hand_viewer_left"],false)
+  let attach = layer.get("attach").unwrap_or(json::Json::null())
+  debug_assert(layer.get_str("domain") == Some("skin") && attach.get_str("parent") == Some("forearm_hand_viewer_left"),"lost contact owner")
+  let _ = host::remove_tree(world,root)
+}

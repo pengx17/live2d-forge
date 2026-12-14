@@ -803,7 +803,7 @@ fn nb3_run_api_jobs(world : World, jobs : Array[Nb3ApiJob]) -> Result[Unit, Stri
   Ok(())
 }
 
-fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tasks : Array[String]) -> Result[Unit, String] {
+fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tasks : Array[String], stem : String) -> Result[Unit, String] {
   let s0 = out_root + "/stage0"
   let _ = fs_mkdir_p(world, s0)
   let orig_2k_p = s0 + "/orig_2k.png"
@@ -852,7 +852,9 @@ fn nb3_run_stage0(world : World, orig_path : String, out_root : String, only_tas
     }
     i = i + 1
   }
-  nb3_run_api_jobs(world, jobs)
+  match nb3_run_api_jobs(world, jobs) { Err(e) => return Err(e); Ok(_) => () }
+  if !fs_exists(world,s0 + "/part_seg.png") { return Ok(()) }
+  match ir_stage0(world,out_root,stem) { Ok(_) => Ok(()); Err(e) => Err(e) }
 }
 
 struct Nb3OcclusionReport {
@@ -2083,7 +2085,8 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     oai = oai + 1
   }
   let topo_entries : Array[(String, json::Json)] = []
-  let tks = topo.occ_graph.keys()
+  let tks : Array[String] = []
+  for color in pal { if topo.occ_graph.contains(color.name) { tks.push(color.name) } }
   let mut tki = 0
   while tki < tks.length() {
     let k = tks[tki]
@@ -2097,7 +2100,10 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     ])))
     tki = tki + 1
   }
+  let ir = match ir_seed(world,out_root,nb3_stem(orig_path)) { Ok(v) => v; Err(e) => return Err(e) }
+  for i in 0..tasks.length() { tasks[i] = ir_prompt(tasks[i],ir) }
   let plan = json::Json::obj([
+    ("stage0_ir_sha256",file_digest(world,out_root + "/stage0/layer_ir.json")),
     ("orig", json::Json::str(orig_path)),
     ("semantic_pixel_counts", json::Json::obj(counts_entries)),
     ("occlusion_topology", json::Json::obj(topo_entries)),
@@ -2355,6 +2361,9 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   }
   let s0 = out_root + "/stage0"
   let sp_dir = out_root + "/split_layers"
+  if plan.get("stage0_ir_sha256").is_some() {
+    match ir_for_plan(world,out_root,stem,plan) { Err(e) => return Err(e); Ok(_) => () }
+  }
   let inp_dir = sp_dir + "/_inputs"
   let _ = fs_mkdir_p(world, inp_dir)
 
@@ -2434,14 +2443,6 @@ fn split_wave(
     match submit(jobs) { Err(e) => return Err(e); Ok(_) => () }
   }
   if review.length() == 0 { return Ok(()) }
-  for t in fresh {
-    if t.get_str("id") == Some("topwear_sleeves") {
-      match nb3_split_outerwear(world, out_root + "/split_layers", t.get_array("layer_sems").unwrap_or([])) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
-  }
   // Cache reads do not authorize new generation. Opt in explicitly to repair a cached split.
   let eligible = if retry == "1" { review } else if retry == "fresh" { fresh } else { [] }
   let dir = out_root + "/audit/split_wave_" + (wave+1).to_string()
