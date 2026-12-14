@@ -1382,6 +1382,30 @@ test('chin drop follows the shared rim and vanishes at mouth height and on the n
   h.jawUndersideDeform(h.HX, h.CHIN_Y, before, lip, 0);
   h.jawUndersideDeform(h.HX, h.CHIN_Y, after, lip, 5);
   assert.ok(Math.abs(after[1] - before[1] - 5) < 1e-5);
+  for (const true3d of [true, false]) {
+    for (const yaw of [-24, 0, 24]) {
+      const { h: rig } = rearRig(yaw, true3d);
+      const lipY = rig.CHIN_Y - 40, x0 = rig.HX - 0.6 * rig.R0, w = 1.2 * rig.R0;
+      const y0 = rig.CHIN_Y - 40, y1 = rig.CHIN_Y + 0.2 * rig.FACE_H, cols = 13, rows = 13;
+      const pts = [];
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+        const pt = [0, 0];
+        rig.jawUndersideDeform(x0 + (w * c) / (cols - 1), y0 + ((y1 - y0) * r) / (rows - 1), pt, lipY, 10);
+        pts.push(pt);
+      }
+      for (let r = 0; r < rows - 1; r++) for (let c = 0; c < cols - 1; c++) {
+        const i = r * cols + c;
+        for (const [a, b, d] of [[i, i + 1, i + cols], [i + 1, i + cols + 1, i + cols]]) {
+          const area = (pts[b][0] - pts[a][0]) * (pts[d][1] - pts[a][1]) - (pts[b][1] - pts[a][1]) * (pts[d][0] - pts[a][0]);
+          assert.ok(area >= -1e-6);
+        }
+      }
+      const center0 = [], center1 = [];
+      rig.jawUndersideDeform(rig.HX, rig.CHIN_Y, center0, lipY, 0);
+      rig.jawUndersideDeform(rig.HX, rig.CHIN_Y, center1, lipY, 10);
+      assert.ok(center1[1] - center0[1] > 9.5);
+    }
+  }
 });
 
 test('rear projection agrees across crops and stays oriented through both yaw extremes', () => {

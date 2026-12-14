@@ -1079,19 +1079,24 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       * (1 - sstep(0.25, 0.95, Math.abs(x - HX) / R0));
   }
 
+  const chinRef = [0, 0];
   function jawUndersideDeform(x, y, out, lip, drop) {
     const underSpan = Math.max(14 * S, 0.16 * FACE_H);
     const v = clamp((y - (CHIN_Y - 8 * S)) / underSpan, 0, 1);
     const upReveal = clamp(pose.sinP / 0.28, 0, 1);
-    const dx = x - HX;
+    const rim = Math.min(y, CHIN_Y);
+    const px = HX + (x - HX) * lerp(0.92, 0.68, v);
     if (isTrue3D) {
-      const zRim = faceDepth3D(x, Math.min(y, CHIN_Y));
+      const zRim = faceDepth3D(x, rim);
       const zUnder = zRim - 0.56 * R0 * tune.depth * v;
-      const px = HX + dx * lerp(0.92, 0.68, v);
-      const py = Math.min(y, CHIN_Y) + v * underSpan * (0.16 + 0.68 * upReveal);
+      const py = rim + v * underSpan * (0.16 + 0.68 * upReveal);
       project3DPoint(px, py, zUnder, out);
-    } else surfMap(SKIN, HX + dx * lerp(0.92, 0.68, v), Math.min(y, CHIN_Y) + v * underSpan * upReveal, out);
-    dropChin(x, y, lip, drop, out);
+      if (drop) project3DPoint(HX, CHIN_Y, faceDepth3D(HX, CHIN_Y), chinRef);
+    } else {
+      surfMap(SKIN, px, rim + v * underSpan * (0.16 + 0.84 * upReveal), out);
+      if (drop) surfMap(SKIN, HX, CHIN_Y, chinRef);
+    }
+    if (drop) dropChin(out[0] - chinRef[0] + HX, rim, lip, drop, out);
     headPose(out);
   }
 
