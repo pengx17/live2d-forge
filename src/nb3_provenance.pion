@@ -20,7 +20,7 @@ fn split_snapshot(world : World, root : String, plan : json::Json, waves : Bool)
   for f in ["plan.json", "stage0/orig_2k.png", "stage0/part_seg.png", "stage0/depth.png"] {
     sources.push(source_record(world,root,f))
   }
-  for f in ["stage0/layer_ir_hints.json", "stage0/clay.png"] {
+  for f in ["stage0/layer_ir_hints.json", "stage0/clay.png", "stage0/metalness.png"] {
     if fs_exists(world,root+"/"+f) { sources.push(source_record(world,root,f)) }
   }
   for entry in nb3_palette() {

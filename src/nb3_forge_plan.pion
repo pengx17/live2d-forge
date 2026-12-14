@@ -66,8 +66,8 @@ fn nb3_stage0_prompt(task : String) -> String {
     "- Bright Green (#00DD44): outer sleeves, wide sleeves, off-shoulder wraps, jackets, coats, outer robes draped over the shoulders and arms;\n" +
     "- Vivid Orange (#FF7700): bare arms, fitted inner sleeves/gloves, wrists, palms, hands, and fingers (especially any hand resting in front of the waist or chest!);\n" +
     "- Bright Magenta (#DD00EE): main upper-torso garment / inner robe / shirt / blouse / bodice / collar;\n" +
-    "- Pure Light Gray (#DDDDDD): waist belt, waist sash, obi, corset, or waist tie;\n" +
-    "- Deep Purple (#7722FF): lower garment below the waist (skirt, lower robe, pants, shorts, legs).\n" +
+    "- Pure Light Gray (#DDDDDD): ONLY separate belts, sashes, obi, tied ribbons or corsets worn over clothing. Exclude sewn waistbands;\n" +
+    "- Deep Purple (#7722FF): lower garment (skirt, lower robe, pants, shorts, legs), INCLUDING any integral waistband sewn from the same fabric.\n" +
     "Output ONLY this single flat color-coded segmentation map image."
   } else if task == "metalness" {
     "Predict a dense, pixel-aligned PBR metalness and specular reflectance map of this 2D character on a pure solid black (#000000) background. " +
@@ -1697,6 +1697,71 @@ fn nb3_closed_eyes_task(box : Array[Int]) -> json::Json {
   ])
 }
 
+// A sewn band follows the top of the lower garment. Compare adjacent
+// interiors column by column so a dark seam or one button cannot own it.
+fn nb3_distinct_waist_belt(
+  orig : codec::Image, metal : Option[codec::Image], belt : cv::Mask, lower : cv::Mask, upper : cv::Mask,
+) -> Bool {
+  let band = nb3_clean_semantic_mask(belt,64)
+  let (x0,y0,x1,y1) = match band.bbox() { Some(b) => b; None => return true }
+  let area = band.count()
+  let span = x1-x0
+  let typical = (area / span).max(1)
+  if span < 3*typical { return true }
+  let mut hardware = 0
+  let mut contact = 0
+  let mut similar = 0
+  for x in x0..x1 {
+    let mut top = y1
+    let mut end = y0
+    let mut n = 0
+    for y in y0..y1 {
+      if !band.get(x,y) { continue }
+      top = top.min(y)
+      end = y+1
+      n = n+1
+      match metal {
+        Some(m) => if m.get_r(x,y)+m.get_g(x,y)+m.get_b(x,y) >= 3*128 { hardware = hardware+1 }
+        None => ()
+      }
+    }
+    if n == 0 { continue }
+    // Protruding ties and knots must survive even when cut from matching cloth.
+    if n > 2*typical { return true }
+    if n < 4 || end-top > n+2 { continue }
+    let mut start = end
+    while start < orig.height && start-end <= (n/8).max(1) && !lower.get(x,start) && !upper.get(x,start) {
+      start = start+1
+    }
+    if start >= orig.height || !lower.get(x,start) { continue }
+    contact = contact+n
+    let delta = [0,0,0]
+    let mut samples = 0
+    for offset in (n/4)..(n-n/4) {
+      let y = start+offset
+      if y >= orig.height || !lower.get(x,y) || !band.get(x,top+offset) { continue }
+      let a = ((top+offset)*orig.width+x)*4
+      let b = (y*orig.width+x)*4
+      if orig.data[a+3].to_int() < 200 || orig.data[b+3].to_int() < 200 { continue }
+      for c in 0..3 { delta[c] = delta[c]+orig.data[a+c].to_int()-orig.data[b+c].to_int() }
+      samples = samples+1
+    }
+    if samples*3 < n { continue }
+    let rgb = delta[0].abs()+delta[1].abs()+delta[2].abs()
+    let chroma = delta[0].max(delta[1]).max(delta[2])-delta[0].min(delta[1]).min(delta[2])
+    if rgb <= 3*22*samples && chroma <= 24*samples { similar = similar+n }
+  }
+  // Keep ambiguous cases separate. Require near-continuous contact and a
+  // matching majority, with less than five percent metallic surface.
+  hardware*20 >= area || contact*20 < area*19 || similar*3 < area*2
+}
+
+fn nb3_merge_waist(masks : Map[String,cv::Mask]) -> Unit {
+  let belt = masks.get("waist_belt").unwrap_or(cv::Mask::new(NB3_W,NB3_H))
+  masks.set("lower_garment",masks.get("lower_garment").unwrap_or(cv::Mask::new(NB3_W,NB3_H)).or_mask(belt))
+  masks.set("waist_belt",cv::Mask::new(belt.width,belt.height))
+}
+
 fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> Result[json::Json, String] {
   let s0 = out_root + "/stage0"
   let seg_raw = match codec::read_image(world, s0 + "/part_seg.png") {
@@ -1705,6 +1770,14 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   }
   let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
   let masks = nb3_parse_semantic_masks(seg_2k)
+  let stem = nb3_stem(orig_path)
+  let seed = match ir_seed(world,out_root,stem) { Ok(v) => v; Err(e) => return Err(e) }
+  // Upgrade validated pre-ownership seeds only during an explicit replan.
+  let ir = if seed.get("receipts").unwrap_or(json::Json::null()).get_bool("waist_joined").is_none() {
+    match ir_stage0(world,out_root,stem,"off") { Ok(v) => v; Err(e) => return Err(e) }
+  } else { seed }
+  let joined = ir.get("receipts").unwrap_or(json::Json::null()).get_bool("waist_joined").unwrap_or(false)
+  if joined { nb3_merge_waist(masks) }
   let empty = cv::Mask::new(NB3_W, NB3_H)
   let hair = masks.get("front_hair").unwrap_or(empty).or_mask(masks.get("back_hair").unwrap_or(empty))
   masks.set("face", nb3_face_region(nb3_clean_semantic_mask(masks.get("face").unwrap_or(empty), 80), hair))
@@ -1804,17 +1877,20 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
   let tf_specs : Array[(String, Bool)] = []
   let tf_sems : Array[json::Json] = []
   if cnt_of("neck_chest") >= 800 {
-    tf_parts.push("neck_and_chest_skin: ONLY the continuous bare neck cylinder and exposed collarbone/chest/shoulder skin (Hot Pink #FF44AA in Image 3), extending smoothly 40px upward BEHIND the jawline using shaded neck-shadow tone (NEVER draw a bright white face/chin outline on top of the neck!), and cleanly removing/inpainting behind any necklace, collar overlap, or draping hair. Continue the shoulder surface under every lock up to and slightly behind the garment edges. A braid is an occluder, never a notch in the shoulder")
+    tf_parts.push("neck_chest_skin: ONLY the continuous bare neck cylinder and exposed collarbone/chest/shoulder skin (Hot Pink #FF44AA in Image 3), extending smoothly 40px upward BEHIND the jawline using shaded neck-shadow tone (NEVER draw a bright white face/chin outline on top of the neck!), and cleanly removing/inpainting behind any necklace, collar overlap, or draping hair. Continue the shoulder surface under every lock up to and slightly behind the garment edges. A braid is an occluder, never a notch in the shoulder. Paint continuous skin under braids, straps and necklaces without detached slivers. Where an exposed upper arm is separate, do not duplicate its outer contour or armpit")
     tf_specs.push(("neck_chest_skin", true))
     tf_sems.push(json::Json::str("neck_chest"))
   }
   if cnt_of("lower_garment") >= 1500 {
-    tf_parts.push("lower_garment_base: ONLY the lower garment below the waist (Deep Purple #7722FF in Image 3), cleanly extending slightly upward behind the waist belt/sash")
+    let waist = if cnt_of("waist_belt") >= 1200 {
+      "Paint continuous plain garment fabric behind the independent belt. Exclude the belt, buckle and fasteners."
+    } else { "Include the complete sewn waistband, matching its fabric, stitching and attached closures." }
+    tf_parts.push("lower_garment_base: ONLY the lower garment (Deep Purple #7722FF in Image 3). " + waist)
     tf_specs.push(("lower_garment_base", true))
     tf_sems.push(json::Json::str("lower_garment"))
   }
   if cnt_of("waist_belt") >= 1200 {
-    tf_parts.push("waist_belt: ONLY the waist belt, sash, obi, or corset (Light Gray #DDDDDD in Image 3), cleanly REMOVING and inpainting behind any Vivid Orange hand/fingers or ribbons resting in front of it")
+    tf_parts.push("waist_belt: ONLY the separate belt, sash, obi, or corset and its buckle (Light Gray #DDDDDD in Image 3), cleanly REMOVING and inpainting behind any Vivid Orange hand/fingers or ribbons resting in front of it")
     tf_specs.push(("waist_belt", true))
     tf_sems.push(json::Json::str("waist_belt"))
   }
@@ -2100,11 +2176,11 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     ])))
     tki = tki + 1
   }
-  let ir = match ir_seed(world,out_root,nb3_stem(orig_path)) { Ok(v) => v; Err(e) => return Err(e) }
   for i in 0..tasks.length() { tasks[i] = ir_prompt(tasks[i],ir) }
   let plan = json::Json::obj([
     ("stage0_ir_sha256",file_digest(world,out_root + "/stage0/layer_ir.json")),
     ("orig", json::Json::str(orig_path)),
+    ("waist_joined",json::Json::bool(joined)),
     ("semantic_pixel_counts", json::Json::obj(counts_entries)),
     ("occlusion_topology", json::Json::obj(topo_entries)),
     ("occlusion_analysis", json::Json::obj([
@@ -2122,7 +2198,7 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     Ok(s) => s
     Err(e) => return Err("stringify plan: " + e.message)
   }
-  match nb3_guard_pending(world, out_root, tasks) {
+  match nb3_guard_pending(world, out_root, tasks, joined) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }
@@ -2175,6 +2251,7 @@ fn nb3_build_split_job(
   orig : codec::Image,
   clay : codec::Image,
   seg : codec::Image,
+  joined : Bool,
 ) -> Nb3ApiJob {
   let tid = t.get_str("id").unwrap_or("")
   let single = t.get_bool("single_output").unwrap_or(false)
@@ -2203,7 +2280,8 @@ fn nb3_build_split_job(
       let mut k = 0
       while k < tri.length() {
         let (lbl, key, src_im) = tri[k]
-        let p = inp_dir + "/" + tid + "_in_" + key + ".webp"
+        let suffix = if joined && key == "seg" { "joined_seg" } else { key }
+        let p = inp_dir + "/" + tid + "_in_" + suffix + ".webp"
         if !fs_exists(world, p) {
           let cropped = cv::resize_lanczos(src_im.crop(x0, y0, x1, y1), 1024, 1024)
           let _ = nb3_write_api_input_img(world, p, cropped)
@@ -2266,7 +2344,7 @@ fn nb3_build_split_job(
         let p_clay = inp_dir + "/full_clay_1k.webp"
         if !fs_exists(world, p_clay) { let _ = nb3_write_api_input_img(world, p_clay, cv::resize_lanczos(clay, 1024, 1024)) }
         imgs.push(("Image 2 (3D White Clay Sculpture, aligned full canvas):", p_clay))
-        let p_seg = inp_dir + "/full_seg_1k.webp"
+        let p_seg = inp_dir + if joined { "/joined_seg_1k.webp" } else { "/full_seg_1k.webp" }
         if !fs_exists(world, p_seg) { let _ = nb3_write_api_input_img(world, p_seg, cv::resize_lanczos(seg, 1024, 1024)) }
         imgs.push(("Image 3 (Color-Coded Semantic Part Map, aligned full canvas):", p_seg))
       }
@@ -2312,13 +2390,13 @@ fn nb3_recipe(tasks : Array[json::Json], id : String) -> String {
 
 // A pending ID belongs to its whole input recipe, including the upstream job.
 // Walk the previous plan because a removed job cannot be resumed via the new one.
-fn nb3_guard_pending(world : World, root : String, tasks : Array[json::Json]) -> Result[Unit, String] {
+fn nb3_guard_pending(world : World, root : String, tasks : Array[json::Json], joined : Bool) -> Result[Unit, String] {
   let file = root + "/plan.json"
   if !fs_exists(world, file) { return Ok(()) }
   let raw = match fs_read(world, file) { Ok(s) => s; Err(e) => return Err(e) }
-  let previous = match json::parse(raw) {
+  let (previous, prior_joined) = match json::parse(raw) {
     Ok(plan) => match plan.get_array("tasks") {
-      Some(items) => items
+      Some(items) => (items,plan.get_bool("waist_joined").unwrap_or(false))
       None => return Err("prior plan.json missing tasks array")
     }
     Err(_) => return Err("invalid prior plan.json; restore it or use a new --work-dir")
@@ -2341,7 +2419,7 @@ fn nb3_guard_pending(world : World, root : String, tasks : Array[json::Json]) ->
       continue
     }
     let before = nb3_recipe(previous, id)
-    if before == "" || before != nb3_recipe(tasks, id) {
+    if prior_joined != joined || before == "" || before != nb3_recipe(tasks, id) {
       return Err("changed or removed task " + id + " has a pending request; finish the prior plan or use a new --work-dir")
     }
   }
@@ -2371,6 +2449,13 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   let clay = match nb3_load_rgba_2k(world, s0 + "/clay.png") { Ok(v) => v; Err(e) => return Err(e) }
   let seg = match nb3_load_rgba_2k(world, s0 + "/part_seg.png") { Ok(v) => v; Err(e) => return Err(e) }
 
+  let joined = plan.get_bool("waist_joined").unwrap_or(false)
+  if joined {
+    let belt = nb3_parse_semantic_masks(seg).get("waist_belt").unwrap_or(cv::Mask::new(NB3_W,NB3_H))
+    for p in 0..belt.data.length() {
+      if belt.data[p].to_int() != 0 { seg.set_rgba(p%seg.width,p/seg.width,119,34,255,255) }
+    }
+  }
   let wave1 : Array[json::Json] = []
   let wave2 : Array[json::Json] = []
   let wave3 : Array[json::Json] = []
@@ -2419,7 +2504,7 @@ fn nb3_run_split_tasks(world : World, orig_path : String, out_root : String, onl
   }
 
   let build = fn(t : json::Json) -> Nb3ApiJob {
-    nb3_build_split_job(world, t, sp_dir, inp_dir, orig, clay, seg)
+    nb3_build_split_job(world, t, sp_dir, inp_dir, orig, clay, seg, joined)
   }
   let submit = fn(jobs : Array[Nb3ApiJob]) -> Result[Unit, String] { nb3_run_api_jobs(world, jobs) }
   let waves = [wave1, wave2, wave3]

@@ -286,3 +286,57 @@ test "assembly binds only the active split review route" (world : World) {
   debug_assert(waves.length() == 2 && waves[0].get_str("file") == Some("audit/split_wave_2/report.json") &&
     waves[1].get_str("file") == Some("audit/split_wave_1/report.json"), "distinct active waves")
 }
+
+test "every transparent plan slot has a named instruction and retries without the rejected image" (world : World) {
+  let root = match host::new_temp_dir(world,"slots_") { Ok(v) => v; Err(e) => panic(e) }
+  let stage = root+"/stage0"
+  let dir = root+"/split_layers"
+  for folder in [stage,dir,root+"/retry"] { let _ = fs_mkdir_p(world,folder) }
+  let seg = codec::Image::new(144,144)
+  let palette = nb3_palette()
+  for y in 0..144 {
+    for x in 0..144 {
+      let c = palette[x*palette.length()/144]
+      seg.set_rgba(x,y,c.r,c.g,c.b,255)
+    }
+  }
+  let orig = stage+"/orig_2k.png"
+  for path in [orig,stage+"/part_seg.png"] { let _ = fs_write_bytes(world,path,retry_png(seg)) }
+  let plan = match nb3_build_auto_plan(world,orig,root) { Ok(v) => v; Err(e) => panic(e) }
+  match split_plan_coverage(plan) { Ok(_) => (); Err(e) => panic(e) }
+  let tasks = plan.get_array("tasks").unwrap_or([])
+  debug_assert(tasks.length() >= 11,"missing plan tasks")
+  let data = retry_png(codec::Image::new(12,12))
+  for task in tasks {
+    if task.get_bool("guide_only").unwrap_or(false) { continue }
+    let specs = task.get_array("layer_specs").unwrap_or([])
+    let id = task.get_str("id").unwrap_or("")
+    let prompt = task.get_str("prompt").unwrap_or("")
+    let base = Nb3ApiJob::{ tag: id, out_dir: dir, img_paths: [("Image 1",orig)], prompt: prompt,
+      image_size: "2K", thinking: "medium", single_output: false }
+    for i in 0..specs.length() { let _ = fs_write_bytes(world,split_source(root,task,i),data) }
+    for i in 0..specs.length() {
+      let raw = specs[i].as_array().unwrap_or([])[0].as_str().unwrap_or("")
+      debug_assert(prompt.contains(raw+":"),"missing instruction for "+raw)
+      let part = if id == "head_base" && i == 0 { "face_complete" } else { raw }
+      let build = fn() -> Nb3ApiJob {
+        match instance_job(world,root,"",task,i,part,"repair",base,root+"/retry",json::Json::null()) {
+          Ok(v) => v
+          Err(e) => panic(e)
+        }
+      }
+      let job = build()
+      debug_assert(job.img_paths.length() == specs.length(),"wrong reference count for "+raw)
+      for j in 1..job.img_paths.length() {
+        let (label,_) = job.img_paths[j]
+        debug_assert(label.starts_with("Separate reference only: ") && !label.ends_with(": "+part),"rejected input "+raw)
+      }
+      if raw == "neck_chest_skin" {
+        debug_assert(job.prompt.contains("A braid is an occluder") && job.prompt.contains("continuous shoulder"),"lost shoulder contract")
+        let _ = fs_write_bytes(world,split_source(root,task,i),retry_png(codec::Image::new(13,12)))
+        debug_assert(job.tag != build().tag,"excluded pixels must invalidate pending retries")
+      }
+    }
+  }
+  let _ = host::remove_tree(world,root)
+}

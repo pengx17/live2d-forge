@@ -1439,6 +1439,7 @@ fn nb3_assemble_pipeline(
   let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
   let dep_2k = nb3_resize_nearest_rgba(dep_raw, NB3_W, NB3_H)
   let seg_masks = nb3_parse_semantic_masks(seg_2k)
+  if plan.get_bool("waist_joined").unwrap_or(false) { nb3_merge_waist(seg_masks) }
   let npix = NB3_W * NB3_H
   let depth_u8 = FixedArray::make(npix, b'\x00')
   let mut p = 0
@@ -2359,6 +2360,8 @@ pub fn run_nb3_decompose(
       (Ok(orig_2k), Ok(seg_raw)) => {
         let seg_2k = nb3_resize_nearest_rgba(seg_raw, NB3_W, NB3_H)
         let masks = nb3_parse_semantic_masks(seg_2k)
+        let plan = ir_read(world,out_dir+"/plan.json").unwrap_or(json::Json::null())
+        if plan.get_bool("waist_joined").unwrap_or(false) { nb3_merge_waist(masks) }
         let orig_fg = cv::Mask::from_alpha_gt(orig_2k, 20)
         let npix = NB3_W * NB3_H
         let depth_u8 = FixedArray::make(npix, b'\x80')

@@ -59,18 +59,43 @@ test "a single-slot retry reaches the weave pass and the final review sees its o
   }
   match split_wave(world,root,"",cloth,"off",0,[task],[task],"fresh",build,submit) { Err(e) => panic(e); Ok(_) => () }
   debug_assert(calls.length() == 2 && calls[1].contains("retry_topwear_sleeves_01"),"missing panel retry")
-  let post = PostSplit::{ files: Map::new(), finish: [], support: cv::Mask::new(128,80) }
-  match post_outerwear(world,root,[],task,post) { Err(e) => panic(e); Ok(_) => () }
-  let final = post.files.get("sleeve_outer_viewer_left").unwrap_or("")
+  let files = match stage_outerwear(world,root,[],[task],Map::new(),root+"/post_split",false) {
+    Err(e) => panic(e)
+    Ok(v) => v
+  }
+  let final = files.get("sleeve_outer_viewer_left").unwrap_or("")
+  let preview = root+"/audit/split_wave_1/retry_outerwear/topwear_sleeves_layer_00.png"
+  debug_assert(file_digest(world,preview).as_str() == file_digest(world,final).as_str(),"retry preview differs from final")
+  debug_assert(file_digest(world,split_slot(root,"topwear_sleeves",0)).as_str() == Some(canvas_digest(raw)),"rewrote sleeve")
   let cloth2 = match codec::read_image(world,final) { Ok(im) => im; Err(e) => panic(e) }
   debug_assert(cloth2.get_r(92,40) <= 117 && cloth2.get_a(92,40) == 255,"duplicate opening")
-  let audit = match split_review(world,root,"",[task],cloth,root,"off","medium",Map::new(),post.files) {
+  let audit = match split_review(world,root,"",[task],cloth,root,"off","medium",Map::new(),files) {
     Err(e) => panic(e)
     Ok(v) => v
   }
   let reviewed = audit.get_array("inputs").unwrap_or([])[0]
   debug_assert(reviewed.get_str("sha256") == Some(canvas_digest(raw)) &&
     reviewed.get_str("admitted_sha256") == file_digest(world,final).as_str(),"wrong review image")
+  let wave = root+"/audit/split_wave_1"
+  let override_dir = root+"/overrides"
+  let _ = fs_mkdir_p(world,override_dir)
+  let alternate = retry_png(codec::Image::new(128,80))
+  let _ = fs_write_bytes(world,override_dir+"/sleeve_outer_viewer_left.png",alternate)
+  let candidate = wave+"/retry/sleeve.png"
+  let _ = fs_write_bytes(world,candidate,raw)
+  let candidates : Map[String,String] = Map::new()
+  for retry in [false,true] {
+    if retry { candidates.set(split_slot(root,"topwear_sleeves",0),candidate) }
+    let doc = match wave_review(world,root,"",[task],cloth,wave,"off","medium",candidates) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    let input = doc.get_array("inputs").unwrap_or([])[0]
+    let expected = if retry { file_digest(world,final).as_str() } else { Some(canvas_digest(alternate)) }
+    debug_assert(input.get_bool("override") == Some(!retry) && input.get_str("admitted_sha256") == expected,"wrong staged owner")
+  }
+  debug_assert(file_digest(world,candidate).as_str() == Some(canvas_digest(raw)),"rewrote retry source")
+  let _ = host::remove_tree(world,root)
 }
 
 test "post split evidence fails closed on changed source, reviewed paint or finish input" (world : World) {
@@ -206,4 +231,32 @@ test "expression retries retain the full edit and contact layers attach to their
   let attach = layer.get("attach").unwrap_or(json::Json::null())
   debug_assert(layer.get_str("domain") == Some("skin") && attach.get_str("parent") == Some("forearm_hand_viewer_left"),"lost contact owner")
   let _ = host::remove_tree(world,root)
+}
+
+test "sewn waistbands merge while different cloth, buckles and loose ties stay independent" {
+  let image = codec::Image::new(128,80)
+  let belt = cv::Mask::new(128,80)
+  let lower = cv::Mask::new(128,80)
+  let upper = cv::Mask::new(128,80)
+  let metal = codec::Image::new(128,80)
+  for y in 0..80 {
+    for x in 0..128 {
+      image.set_rgba(x,y,64,73,90,255)
+      if x >= 16 && x < 112 {
+        if y < 20 { upper.set(x,y,true) }
+        else if y < 36 { belt.set(x,y,true) }
+        else { lower.set(x,y,true) }
+      }
+    }
+  }
+  for y in 24..28 { for x in 50..54 { metal.set_rgba(x,y,255,255,255,255) } }
+  debug_assert(!nb3_distinct_waist_belt(image,Some(metal),belt,lower,upper),"one button on matching fabric")
+  debug_assert(!nb3_distinct_waist_belt(image,None,belt,lower,upper),"no metal map")
+  for y in 23..33 { for x in 54..74 { metal.set_rgba(x,y,240,240,240,255) } }
+  debug_assert(nb3_distinct_waist_belt(image,Some(metal),belt,lower,upper),"lost metallic buckle")
+  let tie = belt.clone()
+  for y in 28..60 { for x in 8..16 { tie.set(x,y,true) } }
+  debug_assert(nb3_distinct_waist_belt(image,None,tie,lower,upper),"lost projecting sash")
+  for y in 20..36 { for x in 16..112 { image.set_rgba(x,y,111,70,50,255) } }
+  debug_assert(nb3_distinct_waist_belt(image,None,belt,lower,upper),"lost contrasting belt")
 }
