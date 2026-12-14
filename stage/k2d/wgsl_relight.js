@@ -197,7 +197,10 @@ fn computePost(uv: vec2f) -> PostResult {
     }
     if (gf.a > 0.01) {
       accMask = clamp(gf.r / gf.a, 0.0, 1.0);
-      surfaceOrder = clamp(select(ga.r / max(ga.a, 0.01), metalRaw, hairMask > 0.5), 0.0, 1.0);
+      surfaceOrder = clamp(gf.g / gf.a, 0.0, 1.0);
+      if (surfaceOrder == 0.0) {
+        surfaceOrder = select(ga.r / max(ga.a, 0.01), metalRaw, hairMask > 0.5);
+      }
       if (hairMask > 0.5) { metalRaw = 0.0; }
       flowCurv = clamp(gf.b / gf.a, 0.0, 1.0);
     }

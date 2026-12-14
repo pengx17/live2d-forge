@@ -519,8 +519,9 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   }
   // Keep receiver order even when an IR layer cannot cast. Hair has no
   // metalness and other materials do not need a strand tangent.
-  if (isHairLayer) { out.depth.g = u.layer.x * a; }
-  out.aux = vec4f(select(u.layer.x, tEnc.x, isHairLayer) * a, tEnc.y * a, hairOut * a, a);
+  if (isHairLayer && u.info.z < 0.5) { out.depth.g = u.layer.x * a; }
+  let auxiliary = select(tEnc, vec2f(u.layer.x, 0.5), !isHairLayer && u.info.z < 0.5);
+  out.aux = vec4f(auxiliary * a, hairOut * a, a);
   // FX.b holds curvature on hair and transmission on accessories. On the torso
   // the same slot marks continuity across the neck / painted chest split.
   let fxB = select(flowCurv, 1.0, u.layer.z > 0.5);

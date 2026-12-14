@@ -638,6 +638,12 @@ test('G-buffer interpolates premultiplied coverage instead of material IDs', () 
   assert.match(relight, /matEnc\s*=\s*clamp\(gd\.b \/ gd\.a, 0\.0, 1\.0\)/);
 });
 
+test('partial hair coverage keeps resolved caster order through the hairline', () => {
+  assert.ok(gbuf.includes('u.layer.x * u.info.z * a'));
+  assert.ok(relight.includes('surfaceOrder = clamp(gf.g / gf.a, 0.0, 1.0);'));
+  assert.ok(relight.includes('if (surfaceOrder == 0.0)'));
+});
+
 test('cheek normals return toward the sphere under jewelry occlusion', () => {
   assert.match(gbuf, /occMask\s*=\s*clamp\(max\(matOcc, nDev\)/);
   const weights = gbuf.match(/mix\(n, nSphere, mix\(([\d.]+), ([\d.]+), occMask\)\)/);
