@@ -132,10 +132,7 @@ fn textileLight(rest: vec3f, n: vec3f, l: vec3f, v: vec3f, kind: i32, cavity: f3
   return vec2f(change*1.25 - 0.48*cavity - 0.32*pile, fiber);
 }
 
-fn crystalEyeLight(p: vec2f, N: vec3f, V: vec3f, L: vec3f, color: vec3f, pigment: vec3f) -> vec3f {
-  let H = normalize(L + V);
-  let align = clamp(dot(N, H), 0.0, 1.0);
-  let glint = pow(align, 260.0) + 0.12 * pow(align, 56.0);
+fn crystalEyeLight(p: vec2f, N: vec3f, L: vec3f, color: vec3f, pigment: vec3f) -> vec3f {
   // The transmitted ray reaches the far wall of the iris bowl.
   let ray = refract(-L, N, 1.0 / 1.38);
   let radius = length(p);
@@ -143,6 +140,6 @@ fn crystalEyeLight(p: vec2f, N: vec3f, V: vec3f, L: vec3f, color: vec3f, pigment
   let arc = exp(-180.0 * pow(abs(radius - 0.53), 2.0)) * smoothstep(0.18, 0.96, facing);
   let core = exp(-240.0 * pow(abs(radius - 0.34), 2.0)) * smoothstep(0.58, 1.0, facing);
   let transmission = pigment * (0.68 * arc + 0.20 * core) * smoothstep(0.05, 0.48, length(ray.xy));
-  return (vec3f(glint * 1.28) + transmission) * mix(vec3f(1.0), color, 0.28);
+  return transmission * mix(vec3f(1.0), color, 0.28);
 }
 `;

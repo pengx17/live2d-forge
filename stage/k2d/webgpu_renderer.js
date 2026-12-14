@@ -70,7 +70,7 @@ export async function createWebGPURenderer(canvas) {
 
   const group0Layout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 80 } },
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 96 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
@@ -405,7 +405,7 @@ export async function createWebGPURenderer(canvas) {
   const dummyMaskBG0 = device.createBindGroup({
     layout: group0Layout,
     entries: [
-      { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 80 } },
+      { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 96 } },
       { binding: 1, resource: linearSampler },
       { binding: 2, resource: dummyMaskTex.createView() },
     ],
@@ -858,6 +858,7 @@ export async function createWebGPURenderer(canvas) {
     s[off + 8] = sel2[0]; s[off + 9] = sel2[1]; s[off + 10] = sel2[2]; s[off + 11] = sel2[3];
     s[off + 12] = tint[0]; s[off + 13] = tint[1]; s[off + 14] = tint[2]; s[off + 15] = alpha;
     s[off + 16] = mode; s[off + 17] = invFace; s[off + 18] = 0; s[off + 19] = 0;
+    s[off + 20] = 0;
     const byteOff = drawCount * UNIFORM_STRIDE;
     drawCount++;
     return byteOff;
@@ -991,6 +992,14 @@ export async function createWebGPURenderer(canvas) {
     if (uOff < 0) return;
     // params.zw holds the iris view slope, or the out-of-range tag for a
     // separate pupil / catchlight that must stay inside the visible iris.
+    const eye = opts.eyeSurface;
+    if (eye?.lens) {
+      const i = uOff / 4 + 20;
+      uniformStage[i] = opts.irisRay ? 1 : -1;
+      uniformStage[i + 1] = eye.lens.detail;
+      uniformStage[i + 2] = eye.lens.far;
+      uniformStage[i + 3] = eye.side;
+    }
     if (opts.irisRay) {
       uniformStage[uOff / 4 + 18] = opts.irisRay.x;
       uniformStage[uOff / 4 + 19] = opts.irisRay.y;
@@ -1237,8 +1246,15 @@ export async function createWebGPURenderer(canvas) {
       u[72] = 0;
       u[81] = medium === MEDIUM.OPTICS && clothDebug ? 1 : 0;
       u[80] = medium === MEDIUM.OPTICS ? clothGain : 0;
-      if (relightCfg.irisLens) u.set(relightCfg.irisLens, 76);
-      else u.fill(0, 76, 80);
+      u[75] = relightCfg.layeredEyes ?? 0;
+      if (relightCfg.irisLens) {
+        u[73] = relightCfg.leftSlope?.[0] ?? 0;
+        u[74] = relightCfg.leftSlope?.[1] ?? 0;
+        u.set(relightCfg.irisLens, 76);
+      } else {
+        u[73] = u[74] = 0;
+        u.fill(0, 76, 80);
+      }
       device.queue.writeBuffer(relightUniformBuf, 0, u);
 
       const useParticles = particlesGain > 0.01 && bgM > 0.5;

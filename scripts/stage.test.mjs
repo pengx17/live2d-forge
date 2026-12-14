@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { lightIsolated, normalDelta } from './motion_metrics.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
-import { parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
+import { parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -429,7 +429,7 @@ test('mask passes always clear and only draw visible members of the solo group',
     const p = { L: { opacity }, alpha: () => 0.5 };
     runInNewContext(pass, {
       gpu, soloGroup, drawGroupOf: d => d.p === p ? 'face' : 'body', depthEyes: true,
-      pFace: p, pWhiteR: p, pWhiteL: p, pIrisR: p, pIrisL: p, eyeCovers: [p],
+      pFace: p, pWhiteR: p, pWhiteL: p, pIrisR: p, pIrisL: p, eyeCovers: [p], sockets: [],
     });
     return calls;
   }
@@ -440,12 +440,14 @@ test('mask passes always clear and only draw visible members of the solo group',
   assert.deepEqual(draw(null, 0.001), [...visible, [4, 0.0005], 'end']);
 });
 
-test('turning off iris depth clears only the four lens uniforms', () => {
+test('iris slopes are independent and both clear when depth lighting stops', () => {
   const src = readFileSync(new URL('../stage/k2d/webgpu_renderer.js', import.meta.url), 'utf8');
   const write = src.slice(src.indexOf('if (relightCfg.irisLens)'), src.indexOf('device.queue.writeBuffer(relightUniformBuf'));
   const u = new Float32Array(84).fill(7);
   for (const irisLens of [[0.25, -0.5, 1, 1], null, [0, 0, 1, 0], undefined]) {
-    runInNewContext(write, { u, relightCfg: { irisLens } });
+    const leftSlope = [-0.25, 0.5];
+    runInNewContext(write, { u, relightCfg: { irisLens, leftSlope } });
+    assert.deepEqual([...u.slice(72, 75)], [7, ...(irisLens ? leftSlope : [0, 0])]);
     assert.deepEqual([...u.slice(75, 81)], [7, ...(irisLens ?? [0, 0, 0, 0]), 7]);
   }
 });
@@ -496,6 +498,30 @@ test('rear trial rejects third-pass drift and requires a positive foreground res
     assert.equal(drift.ok, false);
   }
   assert.throws(() => run(false, 0, () => { throw Error('crop failed'); }), /crop failed/);
+});
+
+test('iris projection preserves the frontal pose and separates surface and pupil through a turn', () => {
+  const eye = { irisPx: [0, 0], lrx: 24, lry: 26, visW: 80, H: 35, group: { sx: 1, sy: 1 }, side: 1, open: 1 };
+  const front = eyeProjection(eye, { sinY: 0, sinP: 0 }, 1);
+  assert.equal(front.xx, 1);
+  assert.equal(front.yy, 1);
+  assert.equal(Math.hypot(front.xy, front.pupilX, front.pupilY, front.glintX, front.glintY), 0);
+  for (const irisPx of [[12, 0], [-12, 0], [0, -4], [0, 7]]) {
+    const lens = eyeProjection({ ...eye, irisPx }, { sinY: 0, sinP: 0 }, 1);
+    assert.ok(irisPx[0] * lens.glintX + irisPx[1] * lens.glintY < 0);
+  }
+  const pose = { sinY: 0.18, sinP: -0.1 };
+  const near = eyeProjection({ ...eye, side: -1 }, pose, 1);
+  const far = eyeProjection({ ...eye, group: { sx: 0.84, sy: 1 } }, pose, 1);
+  assert.ok(far.x > near.x && far.far > near.far);
+  for (const lens of [near, far, eyeProjection({ ...eye, irisPx: [12, 4] }, pose, 1)]) {
+    assert.ok(lens.pupilX < 0 && lens.glintX > 0 && lens.pupilY < 0 && lens.glintY > 0);
+    assert.ok(lens.xx < 1 && lens.yy < 1 && lens.xx * lens.yy > lens.xy ** 2);
+  }
+  const tiny = eyeProjection(eye, pose, 0.18);
+  assert.ok(tiny.detail > 0 && tiny.detail < 1 && tiny.glintX < near.glintX);
+  const closed = eyeProjection({ ...eye, ke: { apert: 0 } }, pose, 1);
+  assert.equal(Math.hypot(closed.detail, closed.far, closed.glintX, closed.pupilY), 0);
 });
 
 test('the pupil follows the refracted ray at the painted iris center', () => {
@@ -954,7 +980,7 @@ test('lighting evaluates a single response per material and light', () => {
 test('accessory diffraction follows specular alignment with no animated noise', () => {
   const source = relight.slice(relight.indexOf('fn glint('), relight.indexOf('fn portraitLight('));
   assert.match(source, /dot\(N, normalize\(V \+ L\)\)/);
-  const peaks = relight.slice(relight.indexOf('var polish ='), relight.lastIndexOf('if (!depthEyes && fxEye'));
+  const peaks = relight.slice(relight.indexOf('var polish ='), relight.indexOf('if (fxHairAniso', relight.indexOf('var polish =')));
   for (const light of ['L_key', 'Ll_save']) {
     for (const fn of ['paintedJewel', 'conductorLight'])
       assert.equal(peaks.split(fn + '(N, V_live, ' + light).length, 2);

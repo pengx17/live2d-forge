@@ -168,7 +168,6 @@ export function mountRelightStudio(opts) {
     hairShadow: parseFxNum('matfxHairShadow', 1),
     hairAniso: parseFxNum('matfxHairAniso', 1),
     eye: parseFxNum('matfxEye', 1),
-    irisDepth: initQs.get('iris') === 'depth',
     impasto: parseFxNum('matfxImpasto', 1),
     bloom: parseFxNum('matfxBloom', 1),
     particles: initQs.has('particles') ? parseFxNum('particles', 1) : (matfxDefault ? 1 : 0),
@@ -626,7 +625,8 @@ export function mountRelightStudio(opts) {
         matfxState.particles = matfxState.enabled ? 1 : 0;
       } else if (val && typeof val === 'object') {
         if (typeof val.enabled === 'boolean') matfxState.enabled = val.enabled;
-        if (typeof val.irisDepth === 'boolean') matfxState.irisDepth = val.irisDepth;
+        const eyes = getPlayer()?.eyeTune;
+        if (eyes && typeof val.irisDepth === 'boolean') eyes.irisDepth = val.irisDepth;
         if (typeof val.windowLight === 'boolean') matfxState.windowLight = val.windowLight;
         if (HAIR_SHADERS.has(val.hairShader)) matfxState.hairShader = val.hairShader;
         for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles']) {
@@ -639,7 +639,7 @@ export function mountRelightStudio(opts) {
     },
     setStyle: (mode) => selectStyle(mode),
     getStyle: () => matfxState.style,
-    getMatFx: () => Object.assign({}, matfxState),
+    getMatFx: () => ({ ...matfxState, irisDepth: getPlayer()?.eyeTune?.irisDepth }),
     resetParticles: () => {
       const p = getPlayer();
       if (p && p.resetRelightParticles) p.resetRelightParticles();

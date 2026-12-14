@@ -5,6 +5,7 @@ struct Uniforms {
   sel2: vec4f,
   tintAlpha: vec4f,
   params: vec4f,
+  eye: vec4f, // iris (+1) or sclera (-1), detail, far-eye occlusion, side
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -137,6 +138,21 @@ fn fs_main(in: VSOut) -> @location(0) vec4f {
     if (s2 > 0.5) { f *= dot(m, u.sel2); }
     if (invFace > 0.5) { f *= (1.0 - m.r); }
     if (u.params.z > 1.0) { f *= m.a; }
+    if (u.eye.x != 0.0 && u.eye.y > 0.0) {
+      let p = 2.0 * in.uv - 1.0;
+      let inner = smoothstep(0.24, 0.92, -p.x * u.eye.w);
+      var shade = 1.0 - 0.20 * inner * u.eye.z;
+      if (u.eye.x > 0.0) {
+        let up = vec2f(0.0, 0.085 * fwidth(in.scr.y) / max(fwidth(in.uv.y), 0.0001));
+        let open = dot(textureSampleLevel(uMaskTex, uSampler, in.scr - up, 0.0), u.sel2);
+        let r = length(p);
+        let arc = smoothstep(0.10, 0.67, p.y) * (1.0 - smoothstep(0.06, 0.27, abs(r - 0.64)));
+        shade += 0.31 * arc - 0.18 * (1.0 - open) - 0.10 * smoothstep(0.63, 0.94, r);
+      } else {
+        shade -= 0.16 * min(dot(p, p), 1.0);
+      }
+      c = vec4f(min(vec3f(c.a), c.rgb * mix(1.0, shade, u.eye.y)), c.a);
+    }
   }
   c *= alpha * f;
   if (mode > 0.5) {
