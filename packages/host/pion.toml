@@ -3,6 +3,7 @@ name = "host"
 version = "0.1.0"
 
 [dependencies]
+fs = { workspace = true }
 proc = { git = "https://github.com/AFK-surf/pion.git", rev = "075b10fa86721fb678843f6823f3f08596abb56f", subdir = "std/proc" }
 
 [targets]

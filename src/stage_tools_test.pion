@@ -1,0 +1,55 @@
+import "base64"
+import "host"
+import "json"
+
+test "model downloads check the manifest hash and preserve an existing file" (world : World) {
+  let root = match host::new_temp_dir(world,"models-") { Ok(v) => v; Err(e) => panic(e) }
+  let path = root+"/test.k2d"; let bytes = "model".to_bytes()
+  let hash = canvas_digest(bytes).slice(0,10)
+  debug_assert(store_model(world,path,bytes,"stale").is_err() && !fs_exists(world,path),"checksum")
+  debug_assert(store_model(world,path,bytes,hash).is_ok(),"first write")
+  let other = "other".to_bytes()
+  debug_assert(store_model(world,path,other,canvas_digest(other).slice(0,10)).is_err(),"exclusive")
+  debug_assert(fs_read(world,path).unwrap_or("") == "model","preserved")
+  debug_assert(url_segment("a b/é") == "a%20b%2F%C3%A9","UTF-8 segment")
+  debug_assert(host::remove_tree(world,root),"cleanup")
+}
+
+test "guide generation orders reference images and accepts both inline payload spellings" (world : World) {
+  let root = match host::new_temp_dir(world,"guides-") { Ok(v) => v; Err(e) => panic(e) }
+  let first = root+"/cut.JpG"; let second = root+"/art.webp"
+  let _ = fs_write(world,first,"back"); let _ = fs_write(world,second,"portrait")
+  for mode in ["back-hair","art","open-mouth"] {
+    let opts = auxiliary_options(["forge","gen-guides","--mode",mode,"--input",second,"--back-hair",first,"--desc","test portrait","--feedback","fix","--ref",first,"--ref",second])
+    let parts = guide_parts(world,opts).unwrap_or([])
+    let single = mode == "open-mouth"
+    debug_assert(parts.length() == (if single { 2 } else { 3 }),mode)
+    debug_assert(parts[0].get_str("text").unwrap_or("").ends_with("\nFIX THESE DEFECTS: fix"),"feedback")
+    for i in 1..parts.length() {
+      let data = parts[i].get("inlineData").unwrap_or(json::Json::null())
+      let back = !single && i == 1
+      debug_assert(data.get_str("mimeType") == Some(if back { "image/jpeg" } else { "image/webp" }),"mime")
+      debug_assert(data.get_str("data") == Some(base64::encode((if back { "back" } else { "portrait" }).to_bytes())),"reference order")
+    }
+  }
+  for key in ["inlineData","inline_data"] {
+    let doc = json::parse("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"caption\"},{\""+key+"\":{\"data\":\"YWJj\"}}]}}]}").unwrap_or(json::Json::null())
+    debug_assert(guide_image(doc).unwrap_or(Bytes::new(0)).to_string() == "abc","payload")
+  }
+  debug_assert(guide_image(json::Json::null()).is_err(),"missing image")
+  debug_assert(host::remove_tree(world,root),"cleanup")
+}
+
+test "voice envelopes handle empty PCM, signed peaks and a partial final frame" {
+  let empty = voice_envelope(Bytes::new(0))
+  let quiet = empty.get_array("open").unwrap_or([])
+  debug_assert(quiet.length() == 1 && quiet[0].as_f64() == Some(0.0),"one silent frame")
+  let samples = Bytes::new(534*2)
+  samples[1067] = 128.to_byte()
+  let track = voice_envelope(samples)
+  let open = track.get_array("open").unwrap_or([])
+  let a = track.get_array("A").unwrap_or([])
+  debug_assert(open.length() == 2 && open[0].as_f64() == Some(0.0) && open[1].as_f64() == Some(0.55),"signed partial frame")
+  debug_assert(a[1].as_f64() == Some(0.303),"scaled rounded mouth")
+  debug_assert(voice_millis(1.2345) == 1.234 && voice_millis(1.0625) == 1.063,"binary half steps")
+}

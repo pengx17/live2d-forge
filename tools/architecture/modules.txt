@@ -1,5 +1,3 @@
-scripts/admission.mjs
-scripts/admission.test.mjs
 scripts/bench_loop.mjs
 scripts/bench_loop.test.mjs
 scripts/breath_follow.test.mjs
@@ -19,6 +17,3 @@ scripts/pose_qa.test.mjs
 scripts/site.mjs
 scripts/split_admission.test.mjs
 scripts/stage.test.mjs
-tools/fetch_stage_extras.mjs
-tools/gen_guides.mjs
-tools/voice/gen_voice.mjs

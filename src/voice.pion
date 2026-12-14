@@ -1,0 +1,83 @@
+import "host"
+import "json"
+
+struct VoicePreset {
+  voice : String
+  rate : String
+  pitch : String
+  text : String
+}
+
+fn voice_preset(mood : String, en : Bool) -> VoicePreset {
+  if mood == "stoic" && !en { return VoicePreset::{ voice: "zh-CN-XiaoyiNeural", rate: "-10%", pitch: "-4Hz", text: "风起之时，不必急着落子。先把眼前的局势看清，再决定下一步落在何处……既然你来了，就随我一起静观片刻吧。" } }
+  if mood == "stoic" { return VoicePreset::{ voice: "en-GB-SoniaNeural", rate: "-10%", pitch: "-4Hz", text: "When the wind rises, there is no need to rush your move. Read the board with a calm eye first... Since you are here, stay beside me and watch how the night unfolds." } }
+  if mood == "cheerful" && !en { return VoicePreset::{ voice: "zh-CN-XiaoxiaoNeural", rate: "+0%", pitch: "+4Hz", text: "嘿，你终于来啦！我刚才一直在等你呢。今天天气这么好，别光站在那儿发呆啦，快过来跟我一起开启新的冒险吧！" } }
+  if mood == "cheerful" { return VoicePreset::{ voice: "en-US-AnaNeural", rate: "+0%", pitch: "+2Hz", text: "Hey, you're finally here! I was just waiting for you. The weather is way too good to just stand around—come on, let's dive right into today's adventure together!" } }
+  if !en { return VoicePreset::{ voice: "zh-CN-XiaoxiaoNeural", rate: "-8%", pitch: "-2Hz", text: "晚安，外面的雨声刚好衬得灯火更暖。别急着离开……如果今天让你有些疲惫，就留在这里歇一会儿，把剩下的故事听完吧。" } }
+  VoicePreset::{ voice: "en-GB-LibbyNeural", rate: "-8%", pitch: "-2Hz", text: "Good evening. The rain outside makes the lamplight feel all the warmer. Don't rush away just yet... stay a while, catch your breath, and let me finish the rest of tonight's story." }
+}
+
+fn voice_millis(value : Double) -> Double {
+  if value < 0.00049 { return 0.0 }
+  // Scale the binary significand before rounding so decimal half steps match toFixed(3).
+  let bits = value.to_bits()
+  let scaled = ((bits & 4503599627370495L)+4503599627370496L)*125L
+  let shift = 1072 - (bits >> 52).to_int()
+  ((scaled + (1L << (shift-1))) >> shift).to_double()/1000.0
+}
+
+fn voice_envelope(pcm : Bytes) -> json::Json {
+  let samples = pcm.length()/2
+  let rms : Array[Double] = []
+  let mut peak = 0.0001
+  for frame in 0..((samples+532)/533).max(1) {
+    let begin = frame*533; let end = (begin+533).min(samples)
+    let mut sum = 0.0
+    for i in begin..end {
+      let raw = pcm[i*2].to_int()+pcm[i*2+1].to_int()*256
+      let value = (if raw >= 32768 { raw-65536 } else { raw }).to_double()/32768.0
+      sum = sum+value*value
+    }
+    let energy = (sum/(end-begin).max(1).to_double()).sqrt()
+    rms.push(energy)
+    peak = peak.max(energy)
+  }
+  let open : Array[json::Json] = []; let a : Array[json::Json] = []; let form : Array[json::Json] = []
+  let mut sm = 0.0
+  for energy in rms {
+    let target = ((energy/peak).pow(0.72)*1.15).min(1.0)
+    sm = sm*0.45+target*0.55
+    let value = if sm < 0.04 { 0.0 } else { voice_millis(sm) }
+    open.push(json::Json::float(value))
+    a.push(json::Json::float(voice_millis(value*0.55)))
+    form.push(json::Json::float(0.05))
+  }
+  json::Json::obj([("open",json::Json::arr(open)),("A",json::Json::arr(a)),("form",json::Json::arr(form))])
+}
+
+fn gen_voice(world : World, args : Array[String]) -> Result[Unit,String] {
+  let opts = auxiliary_options(args).values
+  let id = opts.get("--char-id").unwrap_or("")
+  let label = opts.get("--label").unwrap_or("")
+  if id == "" || label == "" { return Err("--char-id and --label are required") }
+  let dir = opts.get("--out-dir").unwrap_or("stage")
+  make_dirs(world,dir)?
+  for lang in ["zh","en"] {
+    let en = lang == "en"
+    let preset = voice_preset(opts.get("--mood").unwrap_or("warm"),en)
+    let custom = opts.get("--"+lang+"-text").unwrap_or("")
+    let line = if custom == "" { preset.text } else { custom }
+    let stem = "voice_"+id+if en { "_en" } else { "" }
+    let mp3 = dir+"/"+stem+".mp3"
+    let _ = host::capture(world,["edge-tts","--voice",preset.voice,"--rate="+preset.rate,"--pitch="+preset.pitch,"--text",line,"--write-media",mp3])?
+    let pcm = host::pipe(world,["ffmpeg","-loglevel","error","-i",mp3,"-ac","1","-ar","16000","-f","s16le","pipe:1"],Bytes::new(0))?
+    let duration = voice_millis((pcm.length()/2).to_double()/16000.0)
+    let doc = json::Json::obj([("character",json::Json::str(id)),("lang",json::Json::str(lang)),
+      ("label",json::Json::str(label+if en { " · EN" } else { " · 中文配音" })),("text",json::Json::str(line)),
+      ("fps",json::Json::int(30L)),("duration",json::Json::float(duration)),("tracks",voice_envelope(pcm))])
+    let raw = match json::stringify(doc) { Ok(s) => s; Err(e) => return Err(e.message) }
+    fs_write(world,dir+"/"+stem+".json",raw)?
+    io_println(world,"[voice] Built "+stem+".mp3 + "+stem+".json ("+duration.to_string()+"s)")
+  }
+  Ok(())
+}

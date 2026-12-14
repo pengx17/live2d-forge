@@ -297,7 +297,7 @@ async function withStage(ctx, callback) {
   }
   entries.push({ id: "candidate", label: "Candidate", k2d: "./candidate.k2d" });
   const mime = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
-    ".json": "application/json", ".webp": "image/webp", ".png": "image/png" };
+    ".wasm": "application/wasm", ".json": "application/json", ".webp": "image/webp", ".png": "image/png" };
   const server = http.createServer((req, res) => {
     const name = req.url.split("?")[0].slice(1) || "index.html";
     if (name === "manifest.json") return res.end(JSON.stringify(entries));

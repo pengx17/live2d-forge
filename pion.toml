@@ -22,6 +22,8 @@ crypto = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/base64" }
 
 [dependencies]
+fetch = { git = "https://github.com/AFK-surf/pion.git", rev = "075b10fa86721fb678843f6823f3f08596abb56f", subdir = "std/fetch" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "075b10fa86721fb678843f6823f3f08596abb56f", subdir = "std/proc" }
 fs = { workspace = true }
 host = { path = "packages/host" }
 codec = { path = "packages/codec" }

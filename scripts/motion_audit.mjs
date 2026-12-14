@@ -8,7 +8,6 @@ import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { lostLayers, paintIsolated } from './motion_metrics.mjs';
-import { admitAssembly } from './admission.mjs';
 import { launchChromium } from './chromium.mjs';
 import { parseK2DBundle } from '../stage/k2d/engine.js';
 
@@ -34,7 +33,8 @@ export function checkMotionTail(tail, modelHash, receiptHash, previous) {
 
 function releaseEvidence(file, model, hash, values) {
   const { psd, 'work-dir': work } = values;
-  admitAssembly(model, psd, work, root, path.parse(psd).name);
+  const bin = path.join(root, process.platform === 'win32' ? 'live2d-forge.exe' : 'live2d-forge');
+  execFileSync(bin, ['admit-assembly', psd, work, root, path.parse(psd).name, model.admission?.receipt ?? '', model.admission?.psd ?? '']);
   const receipt = read(psd + '.admission.json');
   const r = receipt.receipts;
   if (model.pipeline !== 'nb3' || r.admission_status !== 'PASS' || !r.verify_sha256) throw Error('Unverified assembly');
@@ -122,8 +122,8 @@ async function audit(file, values) {
   const assets = new Map();
   const prefix = '/' + randomUUID() + '/';
   const add = (name, type, data) => assets.set(prefix + name, [type, data]);
-  for (const name of fs.readdirSync(root + 'stage/k2d').filter(n => n.endsWith('.js')))
-    add(name, 'text/javascript', fs.readFileSync(root + 'stage/k2d/' + name));
+  for (const name of fs.readdirSync(root + 'stage/k2d').filter(n => n.endsWith('.js') || n.endsWith('.wasm')))
+    add(name, name.endsWith('.wasm') ? 'application/wasm' : 'text/javascript', fs.readFileSync(root + 'stage/k2d/' + name));
   for (const name of ['motion_probe.mjs', 'motion_metrics.mjs', 'motion_light.mjs'])
     add(name, 'text/javascript', fs.readFileSync(root + 'scripts/' + name));
   const bytes = file && fs.readFileSync(file);

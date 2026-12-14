@@ -1,3 +1,5 @@
+import "fs"
+
 test "parent and stem respect roots and dotted directories" {
   debug_assert(parent("/a.png") == "/", "root")
   debug_assert(parent("a.png") == ".", "relative")
@@ -30,4 +32,16 @@ test "Windows drive roots require a letter and an absolute separator" {
     debug_assert(drive_root(p.to_string()) == letter, "drive prefix")
   }
   debug_assert(drive_root("z:\\图") && !drive_root("C:dir") && !drive_root(":"), "absolute only")
+}
+
+test "temporary trees are unique and cleanup preserves external symlink targets" (world : World) {
+  let tree = match new_temp_dir(world,"host-") { Ok(p) => p; Err(e) => panic(e) }
+  let kept = match new_temp_dir(world,"host-") { Ok(p) => p; Err(e) => panic(e) }
+  debug_assert(tree != kept,"unique directories")
+  debug_assert(fs::create_dir_all(world,tree+"/nested/dir").is_ok(),"nested directory")
+  let linked = fs::symlink(world,kept,tree+"/nested/link").is_ok()
+  debug_assert(linked || windows(),"symlink creation")
+  debug_assert(remove_tree(world,tree) && !fs_exists(world,tree),"recursive cleanup")
+  debug_assert(remove_tree(world,tree) && fs_exists(world,kept),"idempotent cleanup")
+  debug_assert(remove_tree(world,kept),"remove target")
 }

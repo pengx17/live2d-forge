@@ -1,0 +1,216 @@
+import "host"
+import "json"
+import "k2d"
+
+fn proof_array(doc : json::Json, field : String) -> Result[Array[json::Json],String] {
+  match doc.get_array(field) { Some(v) => Ok(v); None => Err("missing "+field) }
+}
+
+fn bound_bytes(world : World, path : String, hash : String) -> Result[Bytes,String] {
+  let bytes = match fs_read_bytes(world,path) {
+    Ok(v) => v
+    Err(e) => return Err(if fs_exists(world,path) { e } else { "ENOENT: "+host::basename(path) })
+  }
+  if hash == "" || canvas_digest(bytes) != hash { return Err("changed or unbound input "+host::basename(path)) }
+  Ok(bytes)
+}
+
+fn proof_json(bytes : Bytes) -> Result[json::Json,String] {
+  match json::parse_bytes(bytes) { Ok(v) => Ok(v); Err(e) => Err(e.message) }
+}
+
+fn evidence_path(file : String) -> Bool {
+  if file == "" || file.starts_with("/") || file.contains("..") { return false }
+  for i in 0..file.length() {
+    let c = file.code_unit_at(i)
+    if !((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) ||
+      c == 95 || c == 46 || c == 47 || c == 45) { return false }
+  }
+  true
+}
+
+fn bound_record(world : World, work : String, record : json::Json) -> Result[Bytes,String] {
+  let file = record.get_str("file").unwrap_or("")
+  if !evidence_path(file) { return Err("invalid evidence path") }
+  bound_bytes(world,work+"/"+file,record.get_str("sha256").unwrap_or(""))
+}
+
+fn visual_reviewed(doc : json::Json) -> Bool {
+  doc.get_bool("strict_pass") == Some(true) && doc.get_bool("vlm_skipped") == Some(false) &&
+  doc.get_array("inspected").unwrap_or([]).length() > 0
+}
+
+fn valid_digest(s : String) -> Bool {
+  if s.length() != 64 { return false }
+  for i in 0..64 {
+    let c = s.code_unit_at(i)
+    if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
+  }
+  true
+}
+
+fn frozen_proof(world : World, psd : String, receipt : json::Json, sources : Map[String,String]) -> Result[json::Json,String] {
+  let ir = proof_json(bound_bytes(world,host::strip_ext(psd)+".layer_ir.json",receipt.get_str("layer_ir_sha256").unwrap_or(""))?)?
+  let chain = receipt.get("receipts").unwrap_or(json::Json::null())
+  let prior = match chain.set_field("verify_sha256",json::Json::null()) { Ok(v) => v; Err(_) => return Err("layer IR receipts mismatch") }
+  if ir.get_i64("schema_version") != Some(1L) || json::stringify_canonical(prior).unwrap_or("") != json::stringify_canonical(ir.get("receipts").unwrap_or(json::Json::null())).unwrap_or("invalid") {
+    return Err("layer IR receipts mismatch")
+  }
+  if !chain.get("verify_sha256").unwrap_or(json::Json::bool(false)).is_null() {
+    let hash = chain.get_str("verify_sha256").unwrap_or("")
+    if !valid_digest(hash) { return Err("invalid verify_sha256") }
+    let _ = bound_bytes(world,psd+".verify.json",hash)?
+  }
+  if receipt.get("lower_sha256").is_some() && (receipt.get_str("lower_sha256").is_none() ||
+    receipt.get_str("lower_sha256") != ir.get_str("lower_sha256")) { return Err("lower receipt mismatch") }
+  let _ = k2d::decode_lower_ir(ir)?
+  for pair in [("orig_sha256","stage0/orig_2k.png"),("stage0_ir_sha256","stage0/layer_ir.json"),
+    ("split_sha256","audit/split_inputs.json"),("post_split_sha256","post_split/manifest.json")] {
+    let (key,path) = pair
+    if !sources.contains(path) || sources.get(path) != chain.get_str(key) { return Err("layer IR receipts mismatch at "+key) }
+  }
+  if receipt.get_str("psd") != chain.get_str("assembly_psd_sha256") { return Err("layer IR receipts mismatch at assembly_psd_sha256") }
+  Ok(chain)
+}
+
+fn audited_slots(plan : json::Json, task : String, inputs : Array[json::Json]) -> Result[Unit,String] {
+  for recipe in proof_array(plan,"tasks")? {
+    if recipe.get_str("id") != Some(task) { continue }
+    let mut parts : Array[String] = []
+    for slot in proof_array(recipe,"layer_specs")? {
+      let id = slot.at(0).unwrap_or(json::Json::null()).as_str().unwrap_or("")
+      if id == "" { return Err("invalid layer slot") }
+      parts.push(id)
+    }
+    if task == "head_base" {
+      if parts.length() < 2 || parts[1] != "ears" { return Err("missing ear slot") }
+      parts = ["face_complete","ears"]
+    }
+    if task == "torso_foundation" && plan.get("semantic_pixel_counts").unwrap_or(json::Json::null()).get_i64("neck_chest").unwrap_or(0L) >= 800L &&
+    !split_has(parts,"neck_chest_skin") { return Err("missing shoulder slot") }
+    for name in parts {
+      let mut found = false
+      for input in inputs { if input.get_str("instance") == Some(name) { found = true; break } }
+      if !found { return Err("missing split input "+name) }
+    }
+    return Ok(())
+  }
+  Err("missing task in split plan: "+task)
+}
+
+fn admitted_finish(world : World, work : String, receipt : json::Json) -> Result[Unit,String] {
+  let files : Map[String,Bool] = Map::new()
+  let mut dir = ""
+  for item in proof_array(receipt,"finish")? {
+    let file = item.get_str("file").unwrap_or("")
+    let parent = host::parent(file)
+    if dir != "" && dir != parent { return Err("missing admitted hair finish") }
+    dir = parent
+    files.set(host::basename(file),true)
+    let _ = bound_record(world,work,item)?
+  }
+  if files.keys().length() != 4 || !files.contains("plate.png") || !files.contains("portrait.png") ||
+  !files.contains("prompt.txt") || !(files.contains("paint.png") || files.contains("square.png")) { return Err("missing admitted hair finish") }
+  Ok(())
+}
+
+fn admit_assembly(world : World, psd : String, work : String, project : String, id : String, receipt_hash : String, psd_hash : String) -> Result[String,String] {
+  if receipt_hash == "" { return Err("missing NB3 assembly evidence. Reassemble and rebuild") }
+  let receipt = proof_json(bound_bytes(world,psd+".admission.json",receipt_hash)?)?
+  let _ = bound_bytes(world,psd,psd_hash)?
+  if receipt.get_i64("version") != Some(1L) || receipt.get_str("psd") != Some(psd_hash) || receipt.get_bool("passed") != Some(true) {
+    return Err("unapproved PSD")
+  }
+  let sources : Map[String,String] = Map::new()
+  let mut plan = json::Json::null()
+  for item in proof_array(receipt,"inputs")? {
+    let file = item.get_str("file").unwrap_or("")
+    let bytes = bound_record(world,work,item)?
+    if file == "plan.json" { plan = proof_json(bytes)? }
+    sources.set(file,item.get_str("sha256").unwrap_or(""))
+  }
+  let chain = frozen_proof(world,psd,receipt,sources)?
+  let required : Map[String,Bool] = Map::new()
+  for item in proof_array(receipt,"required")? { required.set(item.as_str().unwrap_or(""),true) }
+  if !required.contains("head_base") || plan.is_null() { return Err("missing split plan") }
+  let overrides : Map[String,String] = Map::new()
+  for item in proof_array(receipt,"overrides")? {
+    overrides.set(item.get_str("instance").unwrap_or(""),item.get_str("sha256").unwrap_or(""))
+  }
+  let done : Map[String,Bool] = Map::new()
+  let used : Map[String,Bool] = Map::new()
+  for entry in proof_array(receipt,"reports")? {
+    let r = proof_json(bound_record(world,work,entry)?)?
+    let visual = r.get("visual").unwrap_or(json::Json::null())
+    if r.get_str("status") != Some("PASS") || r.get_bool("strict_pass") != Some(true) ||
+    r.get_bool("vlm_skipped") != Some(false) || !visual_reviewed(visual) { return Err("split review incomplete") }
+    if chain.get_str("admission_sha256") != entry.get_str("sha256") || chain.get_str("admission_status") != Some("PASS") ||
+    chain.get("finish_nape_sha256").is_some() != r.get("finish_nape_sha256").is_some() ||
+    json::stringify(chain.get("finish_nape_sha256").unwrap_or(json::Json::null())).unwrap_or("") !=
+    json::stringify(r.get("finish_nape_sha256").unwrap_or(json::Json::null())).unwrap_or("invalid") { return Err("layer IR receipts mismatch at admission") }
+    if r.get_str("plan") != sources.get("plan.json") || r.get_str("reference") != receipt.get_str("reference") { return Err("split reference mismatch") }
+    let inputs = proof_array(r,"inputs")?
+    if inputs.length() == 0 { return Err("missing split inputs") }
+    for item in proof_array(r,"tasks")? {
+      let task = item.as_str().unwrap_or("")
+      if !required.contains(task) || done.contains(task) { return Err("unexpected split review "+task) }
+      audited_slots(plan,task,inputs)?
+      done.set(task,true)
+    }
+    for view in proof_array(r,"views")? {
+      let instance = view.get_str("instance").unwrap_or("")
+      let mut found = false
+      for item in proof_array(visual,"inspected")? { if item.as_str() == Some(instance) { found = true; break } }
+      if !found { return Err("unreviewed view "+instance) }
+    }
+    for input in inputs {
+      let name = input.get_str("instance").unwrap_or("")
+      let hash = input.get_str("sha256").unwrap_or("")
+      let override = input.get_bool("override") == Some(true)
+      let expected = if override { overrides.get(name) } else { sources.get("split_layers/"+input.get_str("slot").unwrap_or("")) }
+      if hash == "" || expected != Some(hash) || (override && used.contains(name)) { return Err("mismatched split "+name) }
+      if override {
+        if !evidence_path(name) || name.contains("/") { return Err("invalid override") }
+        let mut file = ""
+        if name == "closed_eyes_guide" { file = host::parent(work)+"/overrides/closed_eyes.png" }
+        else {
+          for dir in [work,host::parent(work),project+"/work/"+id] {
+            let path = dir+"/overrides/"+name+".png"
+            if fs_exists(world,path) { file = path }
+          }
+        }
+        if file == "" { return Err("missing override "+name) }
+        let _ = bound_bytes(world,file,hash)?
+        used.set(name,true)
+      }
+    }
+  }
+  if done.keys().length() != required.keys().length() || used.keys().length() != overrides.keys().length() { return Err("unreviewed task or override") }
+  if required.contains("back_hair") {
+    let rear = sources.get("post_split/back_hair_core.png")
+    if rear.is_none() || chain.get_str("finish_nape_sha256") != rear { return Err("layer IR receipts mismatch at hair finish") }
+    admitted_finish(world,work,receipt)?
+  }
+  Ok(sources.get("stage0/orig_2k.png").unwrap_or(""))
+}
+
+fn admit_motion(hash : String, report : json::Json, visual : json::Json) -> Result[Unit,String] {
+  if report.get_str("sha256") != Some(hash) || report.get_bool("ok") != Some(true) || proof_array(report,"errors")?.length() != 0 {
+    return Err("wrong bundle or failed motion probe")
+  }
+  if !visual_reviewed(visual) || visual.get_bool("motion_ok") != Some(true) || visual.get_str("sha256") != Some(hash) {
+    return Err("missing or failed motion review")
+  }
+  Ok(())
+}
+
+fn stage_admission(world : World, args : Array[String]) -> Result[Unit,String] {
+  if args[1] == "admit-motion" {
+    if args.length() != 5 { return Err("usage: admit-motion <bundle-hash> <report> <review>") }
+    return admit_motion(args[2],ir_read(world,args[3])?,ir_read(world,args[4])?)
+  }
+  if args.length() != 8 { return Err("usage: admit-assembly <psd> <work> <project> <id> <receipt-hash> <psd-hash>") }
+  let reference = admit_assembly(world,args[2],args[3],args[4],args[5],args[6],args[7])?
+  io_println(world,reference)
+  Ok(())
+}

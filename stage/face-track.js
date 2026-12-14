@@ -2,8 +2,6 @@
 // Google's CDN. Reports head angles in degrees and eye/mouth openness, mirrored like a mirror (the avatar turns
 // to the screen side the user turns to).
 const BASE = new URL("./mediapipe/", import.meta.url).href;
-// Self-hosted first, as the README promises; a site that was published without running
-// tools/fetch_stage_extras.mjs still gets a working tracker instead of a broken button.
 const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/";
 const CDN_MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
 

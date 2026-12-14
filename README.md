@@ -48,7 +48,7 @@ curl -fsSL https://github.com/pengx17/live2d-forge/releases/latest/download/live
 
 - **[Pion](https://github.com/AFK-surf/pion)** toolchain (`pionc`, `qbe`, `libpionrt.a` — see `toolchain.toml` for the pinned commit)
 - Optional: `cwebp` on `PATH` for smaller lossy WebP textures inside `.k2d` (falls back automatically to built-in pure-Pion lossless WebP if absent)
-- Optional: **Node.js 22+** for showcase site ops (`scripts/site.mjs`), headless WebGPU QA (`scripts/capture_qa.mjs`), and auxiliary tools (`tools/`)
+- Optional: **Node.js 22+** for showcase site ops (`scripts/site.mjs`) and headless WebGPU QA (`scripts/capture_qa.mjs`)
 
 ```bash
 pionc test
@@ -79,7 +79,7 @@ If a proxy uses a private CA, set `CURL_CA_BUNDLE` to its trusted PEM bundle. Fo
 For a local stage, use Node.js 22+ and Chrome or Edge with WebGPU. Set `$env:CHROME_PATH` to override browser detection. The first command downloads missing demo bundles and checks them against `stage/manifest.json`. Skip it if you already have those assets.
 
 ```powershell
-node tools/fetch_stage_extras.mjs --models
+./live2d-forge fetch-stage-extras --models
 node scripts/site.mjs sync
 node scripts/site.mjs qa
 node scripts/site.mjs serve 8798
@@ -200,7 +200,7 @@ Generative layer decomposition can fail semantically (z-order inversions, chest/
 
 | Variable | Used By | Default |
 |---|---|---|
-| `GEMINI_API_KEY` | `--backend nb3`, `--vlm auto\|gemini`, `tools/gen_guides.mjs` | — |
+| `GEMINI_API_KEY` | `--backend nb3`, `--vlm auto\|gemini`, `gen-guides` | — |
 | `NB3_MODEL` | `--backend nb3` | `gemini-nano-banana-3` |
 | `GEMINI_CRITIC_MODEL` | `verify --vlm gemini` / `prep --vlm gemini` | `gemini-3.5-flash` |
 | `OPENAI_API_KEY` | `verify --vlm auto\|openai` / `prep --vlm auto\|openai` | — |
@@ -262,14 +262,14 @@ node scripts/site.mjs status
 node scripts/site.mjs serve 8798
 node scripts/site.mjs qa --chars oc_celeste guofeng_qinglan_nb3 obsidian_lyra otome_chenzhou
 node scripts/site.mjs sync
-node tools/fetch_stage_extras.mjs
+./live2d-forge fetch-stage-extras
 node scripts/site.mjs deploy --project live2d-forge --branch main
 
-# Optional auxiliary helpers (outside core compiler)
-node tools/gen_guides.mjs --mode open-mouth --input clean.png -o open_mouth.png
-node tools/gen_guides.mjs --mode back-hair --input clean.png --back-hair raw_backhair.png -o backhair_clean.png
-node tools/gen_guides.mjs --mode art --desc "anime portrait..." -o portrait.png
-node tools/voice/gen_voice.mjs --char-id my_char --label "My Char" --out-dir stage
+# Optional CLI helpers (gen-voice requires edge-tts and ffmpeg)
+./live2d-forge gen-guides --mode open-mouth --input clean.png -o open_mouth.png
+./live2d-forge gen-guides --mode back-hair --input clean.png --back-hair raw_backhair.png -o backhair_clean.png
+./live2d-forge gen-guides --mode art --desc "anime portrait..." -o portrait.png
+./live2d-forge gen-voice --char-id my_char --label "My Char" --out-dir stage
 ```
 
 ## Repository Layout
@@ -294,7 +294,7 @@ live2d-forge/
 │   ├── detail_audit.mjs  # Packed rest-texture detail & compact high-contrast omission audit
 │   ├── bench_loop.mjs    # Offline Ring 1 / Ring 2 benchmark evaluator & PR gate
 │   └── site.mjs          # Showcase site ops (`sync`, `serve`, `deploy`, `status`, `qa`, `release-gate`)
-├── tools/                # Optional auxiliary scripts (`gen_guides.mjs`, `voice/gen_voice.mjs`, `fetch_stage_extras.mjs`)
+├── tools/                # Architecture checks and stage setup
 ├── colab/                # Cloud-only PyTorch GPU scripts (See-through + BiRefNet-HR)
 ├── qa_bank/              # QA rubric and regression history
 ├── pages_dist/           # Workflow explainer page shell (`pages_dist/stage/` synced at deploy time)
