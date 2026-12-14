@@ -373,3 +373,82 @@ test "accessory seeds and held props keep their original frames" {
   ir_bind_accessories(rows,items)
   debug_assert(rows[0].get("attach").unwrap_or(json::Json::null()).get_str("frame") == Some("prop"),"held frame")
 }
+
+test "rear topology distinguishes gathered, hanging and unspecified sides" {
+  let row = fn(hint : json::Json) -> json::Json {
+    ir_layer("back_hair","","back_hair",(10,20,55,80),hint,[],false)
+  }
+  let hint = fn(sides : Array[json::Json]) -> json::Json {
+    json::Json::obj([("hanging_sides",json::Json::arr(sides))])
+  }
+  debug_assert(row(json::Json::null()).get("hanging_sides").is_none(),"invented topology")
+  debug_assert(row(hint([])).get_array("hanging_sides").is_some(),"lost gathered sides")
+  debug_assert(row(hint([json::Json::str("unknown")])).get("hanging_sides").is_none(),"malformed hint forced a crop")
+  let mixed = hint([json::Json::str("right"),json::Json::str("both"),json::Json::str("right"),json::Json::str("left")])
+  let sides = row(mixed).get_array("hanging_sides").unwrap_or([])
+  debug_assert(sides.length() == 2 && sides[0].as_str() == Some("left") && sides[1].as_str() == Some("right"),"side order")
+}
+
+test "registered rear hints route the viewer sides through planning" (world : World) {
+  let root = ir_hint_fixture(world)
+  let dir = root+"/stage0/"
+  let im = codec::Image::new(64,64)
+  for y in 0..64 {
+    for x in 0..64 {
+      if y < 24 && x >= 24 && x < 40 { im.set_rgba(x,y,255,204,153,255) }
+      else if x < 24 || x >= 40 { im.set_rgba(x,y,0,51,204,255) }
+    }
+  }
+  let _ = fs_write_bytes(world,dir+"part_seg.png",retry_png(im))
+  let orig = dir+"orig_2k.png"
+  let base = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ir_find(base,"back_hair").get("hanging_sides").is_none(),"invented offline topology")
+  let hint = json::Json::obj([("id",json::Json::str("back_hair")),("material",json::Json::str("gold")),
+    ("domain",json::Json::str("metal")),
+    ("hanging_sides",json::Json::arr([json::Json::str("right")]))])
+  let advice = json::Json::obj([("orig_sha256",file_digest(world,orig)),("layers",json::Json::arr([hint]))])
+  match ir_save(world,dir+"layer_ir_hints.json",advice) { Err(e) => panic(e); Ok(_) => () }
+  match ir_stage0(world,root,"fixture","auto") { Ok(_) => (); Err(e) => panic(e) }
+  let hash = file_digest(world,dir+"layer_ir.json").as_str()
+  let offline = match ir_stage0(world,root,"fixture","off") { Ok(v) => v; Err(e) => panic(e) }
+  let rear = ir_find(offline,"back_hair")
+  let sides = rear.get_array("hanging_sides").unwrap_or([])
+  debug_assert(rear.get_str("domain") == Some("hair") && sides.length() == 1 && sides[0].as_str() == Some("right"),"offline rear hint")
+  debug_assert(hash.is_some() && file_digest(world,dir+"layer_ir.json").as_str() == hash,"offline replay changed IR")
+  let plan = match nb3_build_auto_plan(world,orig,root) { Ok(v) => v; Err(e) => panic(e) }
+  let mut prompt = ""
+  for task in plan.get_array("tasks").unwrap_or([]) {
+    if task.get_str("id") == Some("back_hair") { prompt = task.get_str("prompt").unwrap_or("") }
+  }
+  debug_assert(prompt.contains("back_hair_left_clump: viewer-left has no hanging rear lock. Leave this layer 100% transparent") &&
+    prompt.contains("back_hair_right_clump: viewer-right has independent hanging back hair"),"reversed viewer sides")
+  let guide = match codec::read_image(world,root+"/split_layers/_inputs/wave3_amodal_back_hair.png") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(guide.get_b(256,1700) != 204 && guide.get_b(1700,1700) == 204 && guide.get_b(1024,400) == 204,"guide sides")
+  let _ = host::remove_tree(world,root)
+}
+
+test "a hanging trim keeps its height owner until solid contact reaches one quarter" {
+  for pixels in [4,124,125] {
+    let trim = codec::Image::new(8,NB3_H)
+    let neck = codec::Image::new(8,NB3_H)
+    let face = codec::Image::new(8,NB3_H)
+    for i in 0..500 {
+      let x = i%4
+      let y = 480-i/4
+      trim.set_rgba(x,y,90,80,70,128)
+      trim.set_rgba(x+4,y,90,80,70,127)
+      if i < pixels { neck.set_rgba(x,y,90,80,70,255) }
+    }
+    face.set_rgba(0,356,90,80,70,255)
+    let images : Map[String,codec::Image] = Map::new()
+    images.set("face_complete",face)
+    images.set("neck_chest_skin",neck)
+    let item = Nb3LayerItem::{ name: "accessory_1", img: trim, visible: true, allow_anchor: false }
+    let seed = ir_final_layer(json::Json::null(),item,"trim","accessories",images.keys(),Map::new())
+    let row = ir_accessory_contact(seed,trim,images)
+    let a = row.get("attach").unwrap_or(json::Json::null())
+    let (frame,parent,group) = if pixels == 125 { ("neck","neck_chest_skin",8L) } else { ("head","face_complete",4L) }
+    debug_assert(a.get_str("frame") == Some(frame) && a.get_str("parent") == Some(parent) &&
+      row.get_i64("seam_group") == Some(group),"unexpected attachment at " + pixels.to_string() + " solid pixels")
+  }
+}

@@ -1014,7 +1014,75 @@ fn nb3_analyze_topwear_occlusion(
   }
 }
 
+struct Nb3RearGuide {
+  visible : cv::Mask
+  excluded : cv::Mask
+  peeled : cv::Mask
+}
+
+fn nb3_rear_guide(masks : Map[String,cv::Mask], empty : cv::Mask, sides : Option[Array[String]]) -> Nb3RearGuide {
+  let face = masks.get("face").unwrap_or(empty)
+  let front = masks.get("front_hair").unwrap_or(empty)
+  let back = masks.get("back_hair").unwrap_or(empty)
+  let (l,t,r,chin) = match cv::largest_component_mask(face).bbox() {
+    Some(box) => box
+    None => return Nb3RearGuide::{ visible: back, excluded: empty, peeled: empty }
+  }
+  let w = back.width
+  let h = back.height
+  let span = (r-l).min(chin-t)
+  let excluded = cv::Mask::new(w,h)
+  match sides {
+    Some(locks) => {
+      let left = !split_has(locks,"left")
+      let right = !split_has(locks,"right")
+      // Match the half-span nape reach, tapering toward the ears.
+      for x in 0..w {
+        let gathered = if x*2 < l+r { left } else { right }
+        if !gathered { continue }
+        let dx = (x*2-l-r).to_double() / (2*(r-l)).to_double()
+        let reach = (0.5*span.to_double()*nb3_clamp_d(1.0-dx*dx,0.0,1.0).sqrt()).round().to_int()
+        for y in (chin+reach).min(h)..h { excluded.set(x,y,true) }
+      }
+    }
+    None => ()
+  }
+  let peeled = cv::Mask::new(w,h)
+  let drape = braid_seeds(front,chin)
+  for p in 0..(chin*w) { drape.data[p] = b'\x00' }
+  let pad = (span/32).max(1)
+  let near = cv::dilate_rect(drape,2*pad+1,2*pad+1)
+  let first = FixedArray::make(w,h)
+  let last = FixedArray::make(w,-1)
+  for y in chin..h {
+    for x in 0..w {
+      if near.get(x,y) { first[x] = first[x].min(y); last[x] = y }
+    }
+  }
+  let cc = cv::connected_components(back)
+  for c in cc.comps {
+    if c.y0 < chin { continue }
+    let mut inside = 0
+    let mut touching = false
+    for y in c.y0..c.y1 {
+      for x in c.x0..c.x1 {
+        if cc.labels[y*w+x] != c.label { continue }
+        if near.get(x,y) { touching = true }
+        if y >= first[x] && y <= last[x]+span/2 { inside = inside+1 }
+      }
+    }
+    if !touching || inside*2 < c.area { continue }
+    for y in c.y0..c.y1 {
+      for x in c.x0..c.x1 {
+        if cc.labels[y*w+x] == c.label { peeled.set(x,y,true) }
+      }
+    }
+  }
+  Nb3RearGuide::{ visible: back.sub_mask(peeled).sub_mask(excluded), excluded, peeled }
+}
+
 struct Nb3AmodalTopo {
+  rear : Nb3RearGuide
   occ_graph : Map[String, Array[String]]
   amodal_masks : Map[String, cv::Mask]
   amodal_px : Map[String, Int]
@@ -1225,6 +1293,7 @@ fn nb3_compute_amodal_topology(
   masks : Map[String, cv::Mask],
   depth_u8 : FixedArray[Byte],
   orig_fg : cv::Mask,
+  sides : Option[Array[String]],
 ) -> Nb3AmodalTopo {
   let w = orig_fg.width
   let h = orig_fg.height
@@ -1237,13 +1306,14 @@ fn nb3_compute_amodal_topology(
     "neck_chest", "sleeves_outer", "arms_hands", "topwear", "waist_belt", "lower_garment",
   ]
   let empty_m = cv::Mask::new(w, h)
+  let rear = nb3_rear_guide(masks,empty_m,sides)
   let clean_m : Map[String, cv::Mask] = Map::new()
   let edts : Map[String, cv::EdtResult] = Map::new()
   let active : Array[String] = []
   let mut i = 0
   while i < sem_names.length() {
     let nm = sem_names[i]
-    let raw = masks.get(nm).unwrap_or(empty_m)
+    let raw = if nm == "back_hair" { rear.visible } else { masks.get(nm).unwrap_or(empty_m) }
     let cm = if w >= 512 && nm != "accessories" && nm != "headwear" && raw.count() > 200 {
       nb3_clean_semantic_mask(raw, 80)
     } else {
@@ -1474,6 +1544,7 @@ fn nb3_compute_amodal_topology(
       for q in 0..npix {
         if q / w >= extent && ma.data[q] == b'\x00' { amod.data[q] = b'\x00' }
         if skull.data[q] != b'\x00' { amod.data[q] = b'\xFF' }
+        if rear.excluded.data[q] != b'\x00' { amod.data[q] = b'\x00' }
       }
     }
 
@@ -1483,7 +1554,7 @@ fn nb3_compute_amodal_topology(
     ai = ai + 1
   }
 
-  Nb3AmodalTopo::{ occ_graph, amodal_masks, amodal_px }
+  Nb3AmodalTopo::{ rear, occ_graph, amodal_masks, amodal_px }
 }
 
 fn nb3_make_peeled_input(orig : codec::Image, erase_mask : cv::Mask, dil_px : Int) -> codec::Image {
@@ -1573,7 +1644,7 @@ fn nb3_prepare_wave_assets(
   }
   let neck_m = masks.get("neck_chest").unwrap_or(empty_m)
   let fh_m = masks.get("front_hair").unwrap_or(empty_m)
-  let bh_m = masks.get("back_hair").unwrap_or(empty_m)
+  let bh_m = topo.rear.visible
   let head_y_lim = match face_m.bbox() {
     Some((_, fy0, _, fy1)) => fy1 + ((fy1 - fy0).to_double() * 0.16).round().to_int()
     None => orig.height / 2
@@ -1609,7 +1680,8 @@ fn nb3_prepare_wave_assets(
     Some((_, _, _, fy1)) => fy1
     None => orig.height / 3
   }
-  let w3_erase = face_m.or_mask(hw_head).or_mask(acc_m).or_mask(neck_m)
+  let ties = cv::morph_open_ellipse(topo.rear.peeled,3,3)
+  let w3_erase = face_m.or_mask(hw_head).or_mask(acc_m).or_mask(neck_m).or_mask(ties)
   let n_all = orig.width * orig.height
   let mut p3 = chin_cut_y * orig.width
   while p3 < n_all {
@@ -1786,6 +1858,31 @@ fn iris_center_contract() -> String {
   "When pupil_ring is separate, continue radial iris brushwork through the center beneath the pupil. No solid dark pupil disc or baked pupil outline."
 }
 
+fn nb3_rear_core(sides : Option[Array[String]]) -> String {
+  let rule = " Sweep into the nape with short overlap and leave open space below on "
+  match sides {
+    Some(locks) => {
+      if locks.length() == 0 { return rule + "both sides." }
+      if locks.length() == 1 { return rule + if locks[0] == "right" { "viewer-left." } else { "viewer-right." } }
+    }
+    None => ()
+  }
+  " Extend below the nape only for independently visible rear hair."
+}
+
+fn nb3_rear_lock(side : String, sides : Option[Array[String]]) -> String {
+  let target = "back_hair_" + side + "_clump: viewer-" + side
+  match sides {
+    Some(locks) => if split_has(locks,side) {
+      return target + " has independent hanging back hair. Preserve its visible length and continuous loose locks behind any front braid. Exclude the braid itself."
+    } else {
+      return target + " has no hanging rear lock. Leave this layer 100% transparent."
+    }
+    None => ()
+  }
+  target + " ONLY independently visible hanging rear locks from Image 1. Preserve loose hair continuing behind any front braid. Leave completely transparent if all hair on this side gathers into a braid, bun or tied lock."
+}
+
 fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> Result[json::Json, String] {
   let s0 = out_root + "/stage0"
   let seg_raw = match codec::read_image(world, s0 + "/part_seg.png") {
@@ -1829,7 +1926,8 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
     }
   }
   let occl = nb3_analyze_topwear_occlusion(masks, depth_u8_plan, orig_fg)
-  let topo = nb3_compute_amodal_topology(masks, depth_u8_plan, orig_fg)
+  let sides = ir_hanging_sides(ir_find(ir,"back_hair"))
+  let topo = nb3_compute_amodal_topology(masks, depth_u8_plan, orig_fg, sides)
   nb3_prepare_wave_assets(world, out_root, orig_2k, masks, topo)
   let pal = nb3_palette()
   let counts : Map[String, Int] = Map::new()
@@ -1888,12 +1986,12 @@ fn nb3_build_auto_plan(world : World, orig_path : String, out_root : String) -> 
       ("prompt", json::Json::str(hdr +
         "WAVE-3 SOLID FULL-SKULL BACK HAIR COMPLETION: Image 2 has face/neck/headwear/accessories peeled away, and Image 3 marks the 100% SOLID Dark Blue (#0033CC) full-skull + behind-face + behind-neck target silhouette (NO face cutout hole!). " +
         "CRITICAL SOLID-SKULL RULE: back_hair_core MUST be a 100% SOLID, unbroken hand-painted back-hair sheet filling the ENTIRE cranium, behind-face, behind-ears, and behind-neck silhouette — NEVER leave a transparent face hole or V-notch! " +
-        "Read the whole hairstyle in Image 1 before completing it. Trace each bundle to its real endpoint. If the hair is gathered into a braid or bun, paint the nape sweeping into its root with a short concealed overlap. Leave open space below it. Only paint hanging back locks if separately visible in Image 1. STRICTLY EXCLUDE front forehead bangs and any front-draping cheek locks or front side braids (those belong to Wave-2 front_hair; NEVER duplicate them into back hair!). " +
+        "Read the whole hairstyle in Image 1 before completing it. Trace each bundle to its real endpoint. Where all the hair on one side is gathered into a braid or bun, paint the nape sweeping into its root with a short concealed overlap. Leave open space below it. Only paint hanging back locks if separately visible in Image 1. STRICTLY EXCLUDE front forehead bangs and any front-draping cheek locks or front side braids (those belong to Wave-2 front_hair; NEVER duplicate them into back hair!). " +
         "Match Image 1's exact hair color, painterly brushwork, and real natural hair length (do NOT invent waist-length hair if the character's hair ends at the nape/shoulders!). " +
         "Output 4 separate full-canvas registered RGBA layers on transparent backgrounds, strictly back-to-front in z-order:\n" +
-        "(1) back_hair_core: 100% solid continuous full-skull back hair dome and behind-neck hair mass with ZERO face/head hole;\n" +
-        "(2) back_hair_left_clump: viewer-left outer back-hair locks hanging behind the left ear/jaw/neck, extending smoothly 55px inward behind erased earrings and jawline;\n" +
-        "(3) back_hair_right_clump: viewer-right outer back-hair locks hanging behind the right ear/jaw/neck, extending smoothly 55px inward behind erased earrings and jawline;\n" +
+        "(1) back_hair_core: 100% solid continuous full-skull back hair dome and behind-neck hair mass with ZERO face/head hole." + nb3_rear_core(sides) + "\n" +
+        "(2) " + nb3_rear_lock("left",sides) + "\n" +
+        "(3) " + nb3_rear_lock("right",sides) + "\n" +
         "(4) back_hair_accent_strands: outermost delicate floating back-hair wisps.")),
     ]))
   }
