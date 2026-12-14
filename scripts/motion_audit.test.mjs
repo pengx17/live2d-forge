@@ -9,6 +9,7 @@ import {
   lightIsolated,
   paintIsolated,
   requiredLayers,
+  shoulderSpur,
   squareNotch,
   napeCut,
 } from './motion_metrics.mjs';
@@ -30,6 +31,8 @@ function healthy() {
     anchors: 4,
     slip: 0,
     sweeps: 387,
+    shoulderSamples: 64,
+    lampDelta: 80,
     samples: 122,
     drawError: 0,
     bands: ['jaw', 'sleeve-1', 'sleeve1'].map(name => ({ name, samples: 122, contacts: 80, longest: 0, rest: 0 })),
@@ -50,6 +53,8 @@ test('motion cannot pass on a frozen axis, invisible owner, stale mesh or absent
     'samples',
     'anchors',
     'sweeps',
+    'shoulderSamples',
+    'lampDelta',
   ]) {
     for (const value of [0, NaN]) assert.ok(failures({ ...healthy(), [key]: value }).length, key);
   }
@@ -169,4 +174,22 @@ test('the isolated nape rejects flat ledges and oblique cuts but permits curved 
   }
   assert.equal(edge(x => 119 - ((x - 80) ** 2) / 120), null);
   assert.equal(edge(() => 99, x => (x >= 60 && x < 75 ? 255 : 0)), null);
+});
+
+test('only an exposed garment point seated in a matching skin notch fails', () => {
+  for (const dir of [-1, 1]) {
+    const panel = (x, y) => (x * dir > 60 - Math.max(0, 30 - 2 * Math.abs(y - 50)) ? 255 : 0);
+    const skin = (x, y) => 255 - panel(x, y);
+    const spur = shoulderSpur(panel, skin, 0, 0, 200, dir);
+    assert.ok(spur);
+    assert.equal(
+      shoulderSpur(panel, () => 255, 0, 0, 200, dir),
+      null,
+    );
+    assert.equal(
+      shoulderSpur((x, y) => (x * dir > 55 ? 255 : 0), skin, 0, 0, 200, dir),
+      null,
+    );
+    assert.ok(failures({ ...healthy(), exposedSpur: spur }).includes('exposed panel spur'));
+  }
 });

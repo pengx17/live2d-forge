@@ -142,6 +142,8 @@ export function failures(m) {
   }
   if (!(m.drawError <= 0.1)) errors.push('offscreen brow mismatch');
   if (
+    m.shoulderSamples !== 64 ||
+    !(m.lampDelta > 0) ||
     m.sweeps !== 387 ||
     m.samples !== 122 ||
     !['jaw', 'sleeve-1', 'sleeve1'].every(n => m.bands.some(b => b.name === n))
@@ -149,6 +151,7 @@ export function failures(m) {
     errors.push('incomplete sampling');
   if (m.notch) errors.push('rear hair notch');
   if (m.napeCut) errors.push('straight nape cut');
+  if (m.exposedSpur) errors.push('exposed panel spur');
   if (m.jaw.length >= 3) errors.push('jaw discontinuities');
   if (m.rigid && (!(m.anchors > 0) || !(m.slip <= 0.5))) errors.push('rigid panel slip');
   for (const band of m.bands) {
@@ -196,4 +199,26 @@ export function lostLayers(before, after) {
     else inventory.splice(index, 1);
   }
   return missing;
+}
+
+// A lapel alone is not a defect. Look for a narrow inward point with
+// skin immediately above and below it but no skin behind the point.
+export function shoulderSpur(panel, skin, hx, chin, f, side) {
+  const r = Math.max(4, Math.round(f * 0.04));
+  for (let y = Math.round(chin); y < chin + f * 0.52; y++) {
+    for (let d = r; d < f * 0.65; d++) {
+      const x = Math.round(hx) + side * d;
+      if (panel(x, y) < 192) continue;
+      const u = x + side * r;
+      if (
+        skin(x - side * 3, y) > 180 &&
+        skin(u, y) < 64 &&
+        panel(u, y) > 192 &&
+        [-r, r].every((dy) => skin(u, y + dy) > 180 && panel(u, y + dy) < 64)
+      )
+        return { x, y, r, side };
+      break;
+    }
+  }
+  return null;
 }
