@@ -1,0 +1,21 @@
+import "codec"
+
+test "cut multiplies coverage and expands only through the original image" {
+  let src = codec::Image::new(5,5)
+  let mask = codec::Image::new(5,5)
+  for i in 0..25 { src.data[4*i+3] = 128.to_byte() }
+  mask.set_rgba(2,2,0,0,0,128)
+  let result = cut_mask(src,mask,1,0).unwrap_or(src)
+  debug_assert(result.get_a(2,2) == 64 && result.get_a(3,2) == 128 && result.get_a(0,0) == 0,"coverage")
+  debug_assert(src.get_a(0,0) == 128 && cut_mask(src,mask,-1,0).is_err(),"source")
+}
+
+test "cut accepts grayscale and rejects empty masks" {
+  let src = codec::Image::new(4,4)
+  src.set_rgba(1,2,50,60,70,255)
+  let mask = codec::Image::new(4,4)
+  for i in 0..16 { mask.data[4*i+3] = 255.to_byte() }
+  debug_assert(cut_mask(src,mask,0,0).is_err(),"empty")
+  mask.set_rgba(1,2,90,90,90,255)
+  debug_assert(cut_mask(src,mask,0,1).unwrap_or(src).get_a(1,2) == 90,"gray")
+}

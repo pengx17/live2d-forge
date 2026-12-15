@@ -1,0 +1,82 @@
+import "fs"
+import "json"
+
+fn make_dirs(world : World, path : String) -> Result[Unit,String] {
+  match fs::create_dir_all(world,path) { Ok(_) => Ok(()); Err(e) => Err(e.to_string()) }
+}
+
+fn file_digest(world : World, file : String) -> json::Json {
+  match fs_read_bytes(world, file) {
+    Ok(data) => json::Json::str(canvas_digest(data))
+    Err(_) => json::Json::null()
+  }
+}
+
+fn split_has(items : Array[String], key : String) -> Bool {
+  for it in items { if key == it { return true } }
+  false
+}
+
+fn ir_read(world : World, path : String) -> Result[json::Json,String] {
+  let limits = json::JsonLimits::{ ..json::JsonLimits::default(), duplicate_keys:json::DuplicateKeyPolicy::Reject }
+  match json::parse_bytes_with_limits(fs_read_bytes(world,path)?,limits) {
+    Ok(v) => Ok(v)
+    Err(_) => Err("invalid JSON: " + path)
+  }
+}
+
+fn ir_save(world : World, path : String, value : json::Json) -> Result[Unit,String] {
+  match json::stringify_pretty(value,2) {
+    Ok(s) => fs_write(world,path,s + "\n")
+    Err(e) => Err(e.message)
+  }
+}
+
+struct AuxiliaryOptions {
+  values : Map[String,String]
+}
+
+fn auxiliary_options(args : Array[String]) -> AuxiliaryOptions {
+  let values : Map[String,String] = Map::new()
+  let mut i = 2
+  while i+1 < args.length() {
+    values.set(args[i],args[i+1])
+    i = i+2
+  }
+  AuxiliaryOptions::{ values: values }
+}
+
+fn options(args : Array[String], start : Int, keys : Array[String], flags : Array[String] = []) -> Result[Map[String,String],String] {
+  let values : Map[String,String] = Map::new()
+  let mut i = start
+  while i < args.length() {
+    let k = args[i]
+    i = i+1
+    if values.contains(k) { return Err("duplicate option: "+k) }
+    if flags.contains(k) { values.set(k,"true"); continue }
+    if !keys.contains(k) || i == args.length() || args[i] == "" { return Err("invalid option: "+k) }
+    values.set(k,args[i])
+    i = i+1
+  }
+  Ok(values)
+}
+
+fn canonical(world : World, path : String) -> Result[String,String] {
+  match fs::canonicalize(world,path) { Ok(value) => Ok(value); Err(e) => Err(e.to_string()) }
+}
+
+fn distinct_output(world : World, output : String, inputs : Array[String]) -> Result[Unit,String] {
+  if output == "" { return Err("missing output path") }
+  if !fs_exists(world,output) { return Ok(()) }
+  let path = canonical(world,output)?
+  for src in inputs {
+    if src != "" && canonical(world,src)? == path { return Err("refusing to replace input") }
+  }
+  Ok(())
+}
+
+fn ir_numbers(values : Array[Double]) -> json::Json {
+  let out : Array[json::Json] = []
+  for v in values { out.push(json::Json::float((v*10000.0).round()/10000.0)) }
+  json::Json::arr(out)
+}

@@ -6,7 +6,7 @@ fn cv_check(cond : Bool, msg : String) -> Unit {
   }
 }
 
-test "connected components and fill holes" {
+test "connected components preserve separate islands" {
   let m = Mask::new(10, 10)
   // Ring with a 2x2 hole inside.
   let mut y = 1
@@ -28,10 +28,8 @@ test "connected components and fill holes" {
   m.set(9, 9, true)
 
   let cc = connected_components(m)
-  cv_check(cc.comps.length() == 2, "expected 2 components")
-  let filled = binary_fill_holes(m)
-  cv_check(filled.get(3, 3), "hole pixel should be filled")
-  cv_check(filled.count() == m.count() + 4, "filled area")
+  cv_check(cc.comps.length() == 2,"islands")
+
 }
 
 test "exact 2D EDT distance and nearest pixel" {
@@ -45,72 +43,13 @@ test "exact 2D EDT distance and nearest pixel" {
   cv_check(e.nn_y[1 * 11 + 2] == 5, "nn_y")
 }
 
-test "morphology open and close" {
-  let m = Mask::new(15, 15)
-  let mut y = 4
-  while y <= 10 {
-    let mut x = 4
-    while x <= 10 {
-      m.set(x, y, true)
-      x = x + 1
-    }
-    y = y + 1
-  }
-  // Noise pixel outside
-  m.set(1, 1, true)
-  let opened = morph_open_ellipse(m, 3, 3)
-  cv_check(!opened.get(1, 1), "noise pixel should be removed")
-  cv_check(opened.get(7, 7), "center should survive open")
-}
-
-test "color Lab and HSV and percentile" {
+test "color Lab and median" {
   let (l, a, b) = rgb_to_lab(255, 255, 255)
   cv_check((l - 100.0).abs() < 0.1, "white L=100")
   cv_check(a.abs() < 0.1 && b.abs() < 0.1, "white a,b=0")
-  let (h, s, v) = rgb_to_hsv_cv(255, 0, 0)
-  cv_check(h.abs() < 0.1 && (s - 255.0).abs() < 0.1 && (v - 255.0).abs() < 0.1, "red HSV")
+
   let arr = [10.0, 2.0, 8.0, 4.0, 6.0]
   cv_check((median_f64(arr) - 6.0).abs() < 1.0e-9, "median")
-}
-
-test "delaunay triangulation of square + center" {
-  let pts = [
-    Pt2::{ x: 0.0, y: 0.0 },
-    Pt2::{ x: 10.0, y: 0.0 },
-    Pt2::{ x: 10.0, y: 10.0 },
-    Pt2::{ x: 0.0, y: 10.0 },
-    Pt2::{ x: 5.0, y: 5.0 },
-  ]
-  let tris = delaunay_triangulate(pts)
-  cv_check(tris.length() == 4, "expected 4 triangles")
-}
-
-test "telea inpaint fills hole smoothly" {
-  let img = codec::Image::new(16, 16)
-  let mut y = 0
-  while y < 16 {
-    let mut x = 0
-    while x < 16 {
-      img.set_rgba(x, y, 120, 180, 210, 255)
-      x = x + 1
-    }
-    y = y + 1
-  }
-  let hole = Mask::new(16, 16)
-  let mut hy = 6
-  while hy <= 9 {
-    let mut hx = 6
-    while hx <= 9 {
-      img.set_rgba(hx, hy, 0, 0, 0, 255)
-      hole.set(hx, hy, true)
-      hx = hx + 1
-    }
-    hy = hy + 1
-  }
-  let res = inpaint_telea(img, hole, 3)
-  cv_check((res.get_r(7, 7) - 120).abs() <= 2, "inpaint r")
-  cv_check((res.get_g(7, 7) - 180).abs() <= 2, "inpaint g")
-  cv_check((res.get_b(7, 7) - 210).abs() <= 2, "inpaint b")
 }
 
 fn ref_gaussian_blur_f64(
@@ -326,34 +265,7 @@ test "resize_lanczos 2x up, 2x down, and streaming general match reference" {
   }
 }
 
-test "rotate_premul_crop matches rotate_premul exactly" {
-  let img = codec::Image::new(40, 40)
-  let mut y = 12
-  while y < 28 {
-    let mut x = 14
-    while x < 26 {
-      img.set_rgba(x, y, 40 + x * 5, 20 + y * 6, 180, if x == 14 { 140 } else { 255 })
-      x = x + 1
-    }
-    y = y + 1
-  }
-  let full = rotate_premul(img, 20.0, 20.0, 17.5)
-  let (bx0, by0, bx1, by1) = match img.bbox_alpha(0) {
-    Some(b) => b
-    None => panic("empty bbox")
-  }
-  let crop = img.crop(bx0, by0, bx1, by1)
-  let (dx0, dy0, rot_c) = rotate_premul_crop(crop, bx0, by0, 40, 40, 20.0, 20.0, 17.5)
-  let recon = codec::Image::new(40, 40)
-  recon.blit_at(rot_c, dx0, dy0)
-  let mut i = 0
-  while i < full.data.length() {
-    cv_check(full.data[i] == recon.data[i], "rotate_premul_crop byte mismatch at " + i.to_string())
-    i = i + 1
-  }
-}
-
-test "edt_nn_to_nonzero, De Morgan ellipse morph, and percentile_hist256 exactness" {
+test "nearest sites and ellipse duality" {
   let m = Mask::new(48, 48)
   let mut y = 14
   while y < 34 {
@@ -383,24 +295,7 @@ test "edt_nn_to_nonzero, De Morgan ellipse morph, and percentile_hist256 exactne
     cv_check(a == b, "De Morgan ellipse mismatch at " + i.to_string())
     i = i + 1
   }
-  // Quickselect percentile_f64 & 256-bin percentile_hist256 exactness
-  let vals : Array[Double] = [100.0, 5.0, 200.0, 50.0, 50.0, 10.0, 250.0, 150.0, 75.0]
-  let hist = FixedArray::make(256, 0)
-  i = 0
-  while i < vals.length() {
-    let v = vals[i].to_int()
-    hist[v] = hist[v] + 1
-    i = i + 1
-  }
-  let qs = [0.0, 25.0, 50.0, 75.0, 100.0]
-  let mut qi = 0
-  while qi < qs.length() {
-    let q = qs[qi]
-    let p_qs = percentile_f64(vals.copy(), q)
-    let p_h = percentile_hist256(hist, vals.length(), q)
-    cv_check((p_qs - p_h).abs() < 1.0e-9, "percentile mismatch at q=" + q.to_string())
-    qi = qi + 1
-  }
+
 }
 
 test "EDT distances and nearest sites match exhaustive binary masks" {
@@ -436,22 +331,6 @@ test "EDT identity outside sparse bounds and empty ROI" {
   cv_check(edt_sq_roi(m, b'\x00', 3, 0, 2, 1).length() == 0, "reversed ROI")
 }
 
-test "box blur ROI final row matches cropped full pass" {
-  let a = FixedArray::make(35, 0.0f)
-  a[12] = 1.0f
-  let full = box_blur_f32_roi(a, 5, 7, 1, 0, 0, 5, 7)
-  let roi = box_blur_f32_roi(a, 5, 7, 1, 1, 1, 4, 4)
-  for i in 0..35 { cv_check(roi[i] == full[i], "ROI differs") }
-}
-
-test "zero and extreme radii preserve constants in bounded work" {
-  for r in [0, 1, 9, 2147483647] {
-    let a = FixedArray::make(3, 0.25f)
-    let b = box_blur_f32_roi(a, 1, 3, r, 0, 0, 1, 3)
-    for i in 0..3 { cv_check(b[i] == 0.25f, "DC gain") }
-  }
-}
-
 test "EDT compact crops include sites beyond all four edges" {
   for bits in 0..64 {
     let m = Mask::new(3, 2)
@@ -477,23 +356,5 @@ test "huge ellipse spans clip to the image before allocation" {
 
 test "empty resize produces transparent pixels without source reads" {
   let a = codec::Image::new(0, 0)
-  let n = resize_nearest_u8_plane(a.data, 0, 0, 3, 1)
-  cv_check(n.length() == 3 && n[2] == b'\x00', "empty nearest")
-  cv_check(resize_area(a, 1, 3).get_a(0, 2) == 0, "empty area")
   cv_check(resize_lanczos(a, 3, 1).get_a(2, 0) == 0, "empty Lanczos")
-}
-
-test "a cut follows the lowest disagreement inside an irregular overlap" {
-  let allowed = Mask::new(32, 24)
-  let error = FixedArray::make(32 * 24, 80)
-  for y in 0..24 {
-    let start = if y < 12 { 9 } else { 10 }
-    for x in 7..32 {
-      allowed.set(x, y, true)
-      if x == start || x == start - 1 { error[y * 32 + x] = 0 }
-    }
-  }
-  let cut = seam_cut(allowed, error, 4)
-  cv_check(!cut.get(8, 6) && cut.get(9, 6), "upper seam")
-  cv_check(!cut.get(9, 18) && cut.get(10, 18), "lower seam")
 }

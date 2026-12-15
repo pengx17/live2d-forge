@@ -1,8 +1,5 @@
-import "codec"
 import "crypto"
-import "host"
 import "json"
-import "webp"
 
 fn write_u32_le(sb : StringBuilder, v : Int) -> Unit {
   sb.write_byte((v & 0xFF).to_byte())
@@ -51,39 +48,6 @@ fn encode_bundle(magic : String, model : json::Json, layer_chunks : Array[Bytes]
   Ok(out.take_bytes())
 }
 
-pub fn parse_k2d_header(data : Bytes) -> Result[(json::Json, Int), String] {
-  if data.length() < 8 ||
-  data[0] != b'K' ||
-  data[1] != b'2' ||
-  data[2] != b'D' ||
-  data[3] != b'1' {
-    return Err("invalid K2D1 magic")
-  }
-  let jlen = read_u32_le(data, 4)
-  if jlen <= 0 || jlen > data.length() - 8 {
-    return Err("invalid K2D1 header length")
-  }
-  let jbytes = data.slice(8, 8 + jlen)
-  let doc = match json::parse_bytes(jbytes) {
-    Ok(v) => v
-    Err(e) => return Err("invalid K2D1 JSON: " + e.message)
-  }
-  if doc.get("skeleton").is_some() { return Err("K2D1 cannot carry a skeleton") }
-  Ok((doc, 8 + jlen))
-}
-
-pub struct K2d2Header {
-  pub projection : SkeletonProjection
-  pub layers : Option[Array[json::Json]]
-  pub surface_version : Option[Int]
-  pub stage : Option[json::Json]
-}
-
-pub enum K2dHeader {
-  V1(json::Json, Int)
-  V2(K2d2Header, Int)
-}
-
 pub fn skeleton_slice_alias(index : Int) -> String {
   "s" + index.to_string()
 }
@@ -105,14 +69,14 @@ fn header_keys_ok(value : json::Json) -> Bool {
   true
 }
 
-fn check_k2d2_json(raw : Bytes) -> Result[json::Json, String] {
+fn parse_header_json(raw : Bytes) -> Result[json::Json, String] {
   let limits = json::JsonLimits::{
     max_bytes: 4194304, max_depth: 64, max_string_bytes: 1048576,
     max_elements: 200000, duplicate_keys: json::DuplicateKeyPolicy::Reject,
   }
   match json::parse_bytes_with_limits(raw, limits) {
-    Err(e) => Err("invalid K2D2 JSON: " + e.message)
-    Ok(doc) => if header_keys_ok(doc) { Ok(doc) } else { Err("too many K2D2 object keys") }
+    Err(_) => Err("invalid header JSON")
+    Ok(doc) => if header_keys_ok(doc) { Ok(doc) } else { Err("too many header object keys") }
   }
 }
 
@@ -134,16 +98,11 @@ fn check_metadata(value : json::Json, stage : Bool) -> Result[Unit, String] {
   Ok(())
 }
 
-fn validate_stage(stage : json::Json) -> Result[Unit, String] {
-  if stage.get("axes").is_some() { return Err("stage") }
-  check_metadata(stage, true)
-}
-
 fn layer_images(
   row : json::Json, surface : Bool, images : Array[json::Json], rows : Map[String, json::Json],
 ) -> Result[Unit, String] {
-  let fields = sk_object(row, ["slice","id","name","x","y","w","h","mime","off","len","sha256"],
-    ["path","opacity","blend","clip","hidden","ir","surface","bustTarget","dressHem"])?
+  let fields = sk_object(row, ["slice","id","name","x","y","w","h","mime","off","len"],
+    ["sha256","path","opacity","blend","clip","hidden","ir","surface","bustTarget","dressHem"])?
   let key = sk_id(row.get_str("slice").unwrap_or(""))?
   if rows.contains(key) { return Err("slice") }
   let max = 9007199254740991L
@@ -175,315 +134,155 @@ fn layer_images(
     for k in ["form","strand"] {
       match maps.get(k) {
         Some(block) => {
-          let _ = sk_object(block, ["off","len","sha256"])?
+          let _ = sk_object(block, ["off","len"],["sha256"])?
           images.push(block)
         }
         None => ()
       }
     }
   }
-  check_metadata(ir, false)?
   rows.set(key, row)
   Ok(())
 }
 
-fn read_k2d2(doc : json::Json, payload : Bytes) -> Result[K2d2Header, String] {
-  if doc.get_str("magic") != Some("K2D2") { return Err("magic") }
-  let stage = doc.get("stage")
-  let layered = doc.get("layers").is_some()
-  match stage {
-    Some(v) => {
-      if v.as_obj().is_none() { return Err("object") }
-      if !layered { validate_stage(v)? }
-    }
-    None => ()
-  }
-  let version = if doc.get("surfaceVersion").is_some() {
-    Some(sk_int(doc, "surfaceVersion", 1L, 1L)?.to_int())
-  } else { None }
-  if (!layered && version.is_some()) || (layered && doc.get("surface").is_some()) { return Err("surface") }
-  let images : Array[json::Json] = []
-  let rows : Map[String, json::Json] = Map::new()
-  if layered {
-    let layers = match doc.get_array("layers") { Some(v) => v; None => return Err("array") }
-    for row in layers { layer_images(row, version.is_some(), images, rows)? }
-  }
-  let core = match doc.without_keys(["layers","surfaceVersion","stage"]) { Ok(v) => v; Err(_) => return Err("object") }
-  let (projection, order) = sk_project_doc(core, Map::new(), Some(payload), images)?
-  let layers = if layered {
-    if rows.length() != order.length() { return Err("slice") }
-    let sorted : Array[json::Json] = []
-    for id in order {
-      match rows.get(id) { Some(v) => sorted.push(v); None => return Err("slice") }
-    }
-    match stage { Some(v) => validate_stage(v)?; None => () }
-    Some(sorted)
-  } else { None }
-  Ok(K2d2Header::{ projection: projection, layers: layers, surface_version: version, stage: stage })
-}
-
-pub fn parse_k2d_any_header(data : Bytes) -> Result[K2dHeader, String] {
-  if data.length() < 8 { return Err("truncated K2D header") }
-  if data[3] == b'1' {
-    let (doc, base) = parse_k2d_header(data)?
-    return Ok(K2dHeader::V1(doc, base))
-  }
-  if data[0] != b'K' || data[1] != b'2' || data[2] != b'D' || data[3] != b'2' {
-    return Err("invalid K2D magic")
-  }
-  let jlen = read_u32_le(data, 4)
-  if jlen <= 0 || jlen > 4194304 || jlen > data.length() - 8 {
-    return Err("invalid K2D2 header length")
-  }
-  let base = 8 + jlen
-  let doc = check_k2d2_json(data.slice(8, base))?
-  Ok(K2dHeader::V2(read_k2d2(doc, data.slice(base, data.length()))?, base))
-}
-
-pub fn pack_char(
-  world : World,
-  root : String,
-  char_name : String,
-  quality : Int,
-  force_lossless : Bool,
-) -> Result[(String, Int, Int), String] {
-  let src_dir = root + "/models_k2d/" + char_name
-  let man_path = src_dir + "/model.json"
-  let man_txt = match fs_read(world, man_path) {
-    Ok(v) => v
-    Err(e) => return Err("missing " + man_path + ": " + e)
-  }
-  let model = match json::parse(man_txt) {
-    Ok(v) => v
-    Err(e) => return Err("parse " + man_path + " failed: " + e.message)
-  }
-  pack_layers(world, model, Map::new(), src_dir + "/parts", root + "/stage/" + char_name + ".k2d", quality, force_lossless)
-}
-
-pub fn pack_to_k2d_file(
-  world : World,
-  char_name : String,
-  model : json::Json,
-  pending : Array[PendingPng],
-  out_path : String,
-  quality : Int,
-  force_lossless : Bool,
-) -> Result[(String, Int, Int), String] {
-  let img_map : Map[String, codec::Image] = Map::new()
-  for pi in 0..pending.length() {
-    img_map.set(pending[pi].src_name, pending[pi].img)
-  }
-  pack_layers(world, model, img_map, "", out_path, quality, force_lossless)
-}
-
-let WEBP_BATCH_SIZE : Int = 12
-
-fn encode_part(
-  world : World, pixels : ImmBytes, w : Int, h : Int,
-  path : String, lossy : Bool, quality : Int,
-) -> Result[Bytes, String] {
-  let data = if path.length() == 0 { Bytes::new(0) } else {
-    match fs_read_bytes(world, path) { Ok(b) => b; Err(e) => return Err(e) }
-  }
-  if lossy {
-    // WIC on Windows accepts PNG but rejects PAM.
-    let input = if path.length() > 0 { data } else {
-      codec::encode_png_rows(w, h, pixels).unwrap_or(Bytes::new(0))
-    }
-    if input.length() > 0 {
-      let argv = ["cwebp", "-quiet", "-exact", "-m", "0", "-q", quality.to_string(), "-o", "-", "--", "-"]
-      match host::pipe(world, argv, input) {
-        Ok(b) => if b.length() >= 12 && b.slice(0, 4).to_string() == "RIFF" && b.slice(8, 12).to_string() == "WEBP" { return Ok(b) }
-        Err(_) => ()
+fn sk_weights(data : Bytes, palette : Array[String]) -> Result[Unit,String] {
+  for i in 0..(data.length()/8) {
+    let mut total = 0
+    let mut prev = 256
+    let mut last = ""
+    for j in 0..4 {
+      let index = data[8*i+j].to_int()
+      let w = data[8*i+j+4].to_int()
+      if w == 0 && index != 0 { return Err("padding") }
+      if index >= palette.length() { return Err("index") }
+      if w > prev || (w > 0 && w == prev && palette[index] <= last) { return Err("weight_order") }
+      if w > 0 {
+        for k in 0..j { if data[8*i+k] == data[8*i+j] { return Err("weight_duplicate") } }
       }
+      prev = w
+      last = palette[index]
+      total = total+w
     }
+    if total != 255 { return Err("weight_sum") }
   }
-  if path.length() > 0 {
-    return match codec::decode_image(data) {
-      Ok(im) => codec::encode_webp_lossless(im, true)
-      Err(e) => Err(e)
-    }
-  }
-  match webp::encode_lossless_rgba_with_options(pixels.to_bytes(), w, h, webp::EncodeOptions::exact()) {
-    Ok(b) => Ok(b)
-    Err(e) => Err("pure-Pion WebP encode failed: " + e.to_string())
-  }
-}
-
-fn encode_parts(
-  world : World, layers : Array[json::Json], imgs : Map[String, codec::Image],
-  parts_dir : String, quality : Int, use_cwebp : Bool,
-) -> Result[Array[Bytes], String] {
-  let n = layers.length()
-  let chunks = Array::make(n, Bytes::new(0))
-  let mut start = 0
-  while start < n {
-    let end = (start + WEBP_BATCH_SIZE).min(n)
-    let results : Channel[(Int, ImmBytes, String)] = Channel::new(end - start)
-    scope(world, fn(s : Scope) -> Unit {
-      for idx in start..end {
-        let layer = layers[idx]
-        let name = layer.get_str("src").unwrap_or("")
-        let path = if parts_dir.length() > 0 { parts_dir + "/" + name } else { "" }
-        let lossy = use_cwebp && layer.get_str("path").unwrap_or("") != "頭/顔/口P2L"
-        let (w, h, pixels) = match imgs.get(name) {
-          Some(im) => (im.width, im.height, im.to_imm_bytes())
-          None => (0, 0, ImmBytes::new())
-        }
-        spawn(s, fn() -> Unit {
-          let res = if name.length() == 0 || (path.length() == 0 && w == 0) {
-            Err("missing layer image")
-          } else { encode_part(world, pixels, w, h, path, lossy, quality) }
-          match res {
-            Ok(b) => { let _ = results.send((idx, b.take_imm(), "")) }
-            Err(e) => { let _ = results.send((idx, ImmBytes::new(), "layer " + name + ": " + e)) }
-          }
-        })
-      }
-    })
-    results.close()
-    while true {
-      match results.recv() {
-        Some((idx, b, err)) => {
-          if err.length() > 0 { return Err(err) }
-          chunks[idx] = b.to_bytes()
-        }
-        None => break
-      }
-    }
-    start = end
-  }
-  Ok(chunks)
-}
-
-fn pack_layers(
-  world : World,
-  model : json::Json,
-  imgs : Map[String, codec::Image],
-  parts_dir : String,
-  out_path : String,
-  quality : Int,
-  force_lossless : Bool,
-) -> Result[(String, Int, Int), String] {
-  let layers = match model.get_array("layers") {
-    Some(v) => v
-    None => return Err("missing layers array in model")
-  }
-  let use_cwebp = !force_lossless && quality < 100 && host::has_tool(world, "cwebp", "-version")
-  let chunks = match encode_parts(world, layers, imgs, parts_dir, quality, use_cwebp) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let layers_out : Array[json::Json] = []
-  let mut offset = 0
-  for i in 0..layers.length() {
-    let lyr = layers[i]
-    let raw = chunks[i]
-    let stripped = match lyr.without_keys(["src"]) {
-      Ok(v) => v
-      Err(e) => return Err(e.message)
-    }
-    let e1 = match stripped.set_field("off", json::Json::int(offset.to_int64())) {
-      Ok(v) => v
-      Err(e) => return Err(e.message)
-    }
-    let e2 = match e1.set_field("len", json::Json::int(raw.length().to_int64())) {
-      Ok(v) => v
-      Err(e) => return Err(e.message)
-    }
-    let e3 = match e2.set_field("mime", json::Json::str("image/webp")) {
-      Ok(v) => v
-      Err(e) => return Err(e.message)
-    }
-    layers_out.push(e3)
-    offset = offset + raw.length()
-  }
-  let payload = bake_chunks(model,layers_out,chunks)?
-  let pdir = host::parent(out_path)
-  if pdir != "." {
-    let _ = fs_mkdir_p(world, pdir)
-  }
-  if fs_exists(world, out_path) {
-    let old = fs_read_bytes(world, out_path)?
-    if old.length() >= 4 && old.slice(0, 4).to_string() == "K2D2" { return Err("cannot overwrite K2D2") }
-  }
-  match fs_write_bytes(world, out_path, payload) {
-    Ok(_) => ()
-    Err(e) => return Err("write " + out_path + " failed: " + e)
-  }
-  let h10 = crypto::sha256_hex(payload).slice(0, 10)
-  Ok((h10, payload.length(), layers_out.length()))
-}
-
-pub fn pack_char_from_memory(
-  world : World,
-  root : String,
-  char_name : String,
-  model : json::Json,
-  pending : Array[PendingPng],
-  quality : Int,
-  force_lossless : Bool,
-) -> Result[(String, Int, Int), String] {
-  pack_to_k2d_file(world, char_name, model, pending, root + "/stage/" + char_name + ".k2d", quality, force_lossless)
-}
-
-pub fn update_stage_manifest_hashes(
-  world : World,
-  root : String,
-  hashes : Map[String, String],
-  total_bytes : Int,
-) -> Result[Unit, String] {
-  let man_path = root + "/stage/manifest.json"
-  let man_txt = match fs_read(world, man_path) {
-    Ok(v) => v
-    Err(e) => return Err("read " + man_path + " failed: " + e)
-  }
-  let man_doc = match json::parse(man_txt) {
-    Ok(v) => v
-    Err(e) => return Err("parse " + man_path + " failed: " + e.message)
-  }
-  let entries = match man_doc.as_array() {
-    Some(v) => v
-    None => return Err("stage/manifest.json is not an array")
-  }
-  let updated : Array[json::Json] = []
-  let mut ei = 0
-  while ei < entries.length() {
-    let mut e = entries[ei]
-    match e.get_str("id") {
-      Some(id) => {
-        match hashes.get(id) {
-          Some(h10) => {
-            e = match e.set_field("k2d", json::Json::str("./" + id + ".k2d")) {
-              Ok(v) => v
-              Err(err) => return Err(err.message)
-            }
-            e = match e.set_field("k2dHash", json::Json::str(h10)) {
-              Ok(v) => v
-              Err(err) => return Err(err.message)
-            }
-          }
-          None => ()
-        }
-      }
-      None => ()
-    }
-    updated.push(e)
-    ei = ei + 1
-  }
-  let out_json = match json::stringify_pretty(json::Json::arr(updated), 2) {
-    Ok(v) => v + "\n"
-    Err(e) => return Err(e.message)
-  }
-  match fs_write(world, man_path, out_json) {
-    Ok(_) => ()
-    Err(e) => return Err("write " + man_path + " failed: " + e)
-  }
-  let total_mb = (total_bytes.to_double() / 1048576.0 * 100.0).round() / 100.0
-  io_println(
-    world,
-    "Total packed: " + hashes.length().to_string() + " chars, " +
-    total_mb.to_string() + " MB; updated stage/manifest.json",
-  )
   Ok(())
+}
+
+fn validate_blocks(doc : json::Json, payload : Bytes, images : Array[json::Json], v2 : Bool) -> Result[Unit,String] {
+  let size = payload.length().to_int64()
+  if v2 || doc.get("payloadSize").is_some() {
+    let _ = sk_int(doc,"payloadSize",size,size)?
+  }
+  let ids : Map[String,Bool] = Map::new()
+  let named = images.length()
+  let taken : Map[String,Bool] = Map::new()
+  let rig = sk_get(doc,"skeleton")
+  if v2 {
+    if doc.get("surface").is_some() && doc.get_array("surface").is_none() { return Err("surface") }
+    images.extend(doc.get_array("surface").unwrap_or([]))
+    let slots = sk_ids(sk_get(rig,"slices"))?
+    for row in rig.get_array("bindings").unwrap_or([]) {
+      let key = row.get_str("slice").unwrap_or("")
+      if taken.contains(key) || !slots.contains(key) { return Err("slice") }
+      taken.set(key,true)
+      let grid = sk_get(row,"grid")
+      let _ = sk_object(grid,["nx","ny"])?
+      let n = (sk_int(grid,"nx",1L,65535L)?+1L)*(sk_int(grid,"ny",1L,65535L)?+1L)
+      if n > 65536L { return Err("grid") }
+      let weights = sk_get(row,"weights")
+      if weights.get_i64("len") != Some(8L*n) { return Err("length") }
+      images.push(weights)
+      match row.get("mask") { Some(v) => images.push(v); None => () }
+    }
+  }
+  let starts : Array[Int] = []
+  let ranges : Map[Int,Int] = Map::new()
+  for i in 0..images.length() {
+    let entry = images[i]
+    if i >= named {
+      let _ = sk_object(entry,["id","off","len"],["sha256"])?
+      let id = sk_id(entry.get_str("id").unwrap_or(""))?
+      if ids.contains(id) { return Err("duplicate") }
+      ids.set(id,true)
+    }
+    let len = sk_int(entry,"len",1L,size)?
+    let off = sk_int(entry,"off",0L,size-len)?.to_int()
+    if ranges.contains(off) { return Err("range") }
+    ranges.set(off,off+len.to_int())
+    starts.push(off)
+  }
+  starts.sort()
+  let mut end = 0
+  for off in starts {
+    if off < end || (v2 && off != end) { return Err("range") }
+    end = ranges.get(off).unwrap_or(off)
+  }
+  if v2 && end != payload.length() { return Err("range") }
+  let bytes = fn(row : json::Json) -> Bytes {
+    let off = row.get_i64("off").unwrap_or(0L).to_int()
+    payload.slice(off,ranges.get(off).unwrap_or(off))
+  }
+  for row in images {
+    if row.get("sha256").is_some() && row.get_str("sha256") != Some(crypto::sha256_hex(bytes(row))) { return Err("digest") }
+  }
+  for row in rig.get_array("bindings").unwrap_or([]) {
+    sk_weights(bytes(sk_get(row,"weights")),sk_ids(sk_get(row,"palette"))?)?
+  }
+  Ok(())
+}
+
+pub fn parse_k2d_any_header(data : Bytes) -> Result[(json::Json,Int),String] {
+  if data.length() < 8 { return Err("truncated header") }
+  let magic = data.slice(0,4).to_string()
+  let v2 = magic == "K2D2"
+  if !v2 && magic != "K2D1" { return Err("magic") }
+  let len = read_u32_le(data,4)
+  if len <= 0 || len > data.length()-8 { return Err("header length") }
+  let base = 8+len
+  let doc = parse_header_json(data.slice(8,base))?
+  if doc.as_obj().is_none() || (doc.get("magic").is_some() && doc.get_str("magic") != Some(magic)) { return Err("magic") }
+  check_metadata(doc,false)?
+  let images : Array[json::Json] = []
+  let surface = doc.get("surfaceVersion").is_some()
+  if surface { let _ = sk_int(doc,"surfaceVersion",1L,1L)? }
+  if v2 {
+    let _ = sk_object(doc,["magic","payloadSize","skeleton"],["stage","layers","receipts","surfaceVersion","surface"])?
+    let order = check_skeleton(sk_get(doc,"skeleton"))?
+    if doc.get("stage").is_some() {
+      let stage = sk_get(doc,"stage")
+      if stage.as_obj().is_none() || stage.get("axes").is_some() { return Err("stage") }
+      check_metadata(stage,true)?
+    }
+    if doc.get("layers").is_some() {
+      if doc.get("surface").is_some() { return Err("surface") }
+      let rows : Map[String,json::Json] = Map::new()
+      let ids : Map[Int64,Bool] = Map::new()
+      for row in match doc.get_array("layers") { Some(v) => v; None => return Err("layers") } {
+        layer_images(row,surface,images,rows)?
+        let id = row.get_i64("id").unwrap_or(-1L)
+        if ids.contains(id) { return Err("duplicate layer") }
+        ids.set(id,true)
+      }
+      if rows.length() != order.length() { return Err("slice") }
+      for id in order { if !rows.contains(id) { return Err("slice") } }
+    } else if surface { return Err("surface") }
+  } else {
+    if doc.get("skeleton").is_some() { return Err("K2D1 cannot carry a skeleton") }
+    let layers = match doc.get_array("layers") { Some(v) => v; None => return Err("layers") }
+    for row in layers {
+      images.push(row)
+      if surface {
+        let maps = sk_get(row,"surface")
+        images.push(sk_get(maps,"form"))
+        match maps.get("strand") { Some(v) => images.push(v); None => () }
+      }
+    }
+  }
+  validate_blocks(doc,data.slice(base,data.length()),images,v2)?
+  Ok((doc,base))
+}
+
+pub fn parse_k2d_header(data : Bytes) -> Result[(json::Json,Int),String] {
+  if data.length() < 8 || data.slice(0,4).to_string() != "K2D1" { return Err("invalid K2D1 magic") }
+  parse_k2d_any_header(data)
 }

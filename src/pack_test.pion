@@ -1,0 +1,88 @@
+import "codec"
+import "host"
+import "json"
+import "k2d"
+import "qa"
+
+fn material_equal(a : json::Json,b : json::Json) -> Bool {
+  let x = a.as_array().unwrap_or([])
+  let y = b.as_array().unwrap_or([])
+  if x.length() != 4 || y.length() != 4 { return false }
+  for i in 0..4 { if x[i].as_f64() != y[i].as_f64() { return false } }
+  true
+}
+
+test "every stage material and finish agrees with the standalone packer" (world : World) {
+  let doc = ir_read(world,"stage/k2d/materials.json").unwrap_or(json::Json::null())
+  let table = match doc.as_obj() { Some(v) => v; None => panic("materials") }
+  let mut count = 0
+  for item in table.entries() {
+    let (domain,v) = item
+    match v.as_obj() {
+      Some(kinds) => { for entry in kinds.entries() {
+        let (kind,mat) = entry
+        debug_assert(material_equal(mat,k2d::ir_material(domain,kind)),domain+"/"+kind)
+        count = count+1
+      } }
+      None => {
+        debug_assert(material_equal(v,k2d::ir_material(domain,"")),domain)
+        count = count+1
+      }
+    }
+  }
+  debug_assert(table.len() == 6 && count == 13,"complete material table")
+}
+
+fn synthetic_layer(w : Int, h : Int) -> Bytes {
+  let im = codec::Image::new(w,h)
+  for y in 0..h {
+    for x in 0..w { im.set_rgba(x,y,x%256,y%256,120,255) }
+  }
+  match codec::encode_png(im) { Ok(b) => b; Err(e) => panic(e) }
+}
+
+test "pack reads layers in order, rebases parents, bakes surfaces and protects inputs" (world : World) {
+  let root = match host::new_temp_dir(world,"layers-") { Ok(p) => p; Err(e) => panic(e) }
+  let source = root+"/ir.json"
+  let out = root+"/output.k2d"
+  let raw = "{'canvas':{'width':96,'height':128},'stage':{'waistY':80,'name':'demo','tune':{'gain':2}},"+
+  "'layers':[{'id':'face_complete','name':'face','domain':'skin','x':16,'y':8},"+
+  "{'id':'lock','domain':'hair','attach':{'frame':'head','parent':'face_complete'}}]}"
+  let _ = fs_write(world,source,raw.replace("'","\""))
+  let _ = fs_write_bytes(world,root+"/face_complete.png",synthetic_layer(64,48))
+  let _ = fs_write_bytes(world,root+"/lock.png",synthetic_layer(40,40))
+  let args = ["forge","pack",source,"--layers",root,"-o",out,"--bake-surface"]
+  debug_assert(cmd_pack(world,args) == Ok(0),"from layers")
+  let bytes = fs_read_bytes(world,out).unwrap_or(Bytes::new(0))
+  let (doc,_) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let stage = doc.get("stage").unwrap_or(doc)
+  let face = stage.get("curves").unwrap_or(doc).get("face").unwrap_or(doc)
+  let hair = doc.get_array("layers").unwrap_or([])[1]
+  debug_assert(face.get_f64("cx") == Some(47.5) && face.get_array("R").unwrap_or([]).length() == 48,"registered trace")
+  debug_assert(stage.get("tune").unwrap_or(doc).get_i64("gain") == Some(2L),"stage")
+  debug_assert(hair.get("ir").unwrap_or(doc).get("attach").unwrap_or(doc).get_str("parent") == Some("s0"),"parent")
+  debug_assert(hair.get("surface").unwrap_or(doc).get("strand").is_some(),"strand")
+  debug_assert(qa::verify_bundle(bytes).get_bool("ok") == Some(true),"verify")
+  debug_assert(cmd_pack(world,args).is_err(),"no overwrite")
+  args.push("--force")
+  debug_assert(cmd_pack(world,args) == Ok(0) && canvas_digest(fs_read_bytes(world,out).unwrap_or(Bytes::new(0))) == canvas_digest(bytes),"repeatable")
+  args[6] = source
+  debug_assert(cmd_pack(world,args).is_err(),"same path")
+  debug_assert(host::remove_tree(world,root),"cleanup")
+}
+
+test "legacy overlays set material basis without replacing the domain" {
+  let raw = "{'size':[64,96],'curves':{'face':{'cx':32,'y0':3,'R':[2,3,2]}},'waistY':64,"+
+  "'layers':[{'id':1,'name':'cloth','x':0,'y':0,'w':32,'h':48,'off':0,'len':1,'ir':{'domain':'fabric','rigidity':0.5}}]}"
+  let doc = json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null())
+  let input = k2d::build_k2d_bytes(doc,["x".to_bytes()]).unwrap_or(Bytes::new(0))
+  let overlay : Map[String,json::Json] = Map::new()
+  let fields = "{'kind':'matte','role':'topwear','seamGroup':3,'attach':{'frame':'body','edges':[{'kind':'fixed'}]}}"
+  overlay.set("cloth",json::parse(fields.replace("'","\"")).unwrap_or(doc))
+  let bytes = match k2d::build_k2d2_from_k2d1(input,overlay) { Ok(v) => v; Err(e) => panic(e) }
+  let (header,_) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let ir = header.get_array("layers").unwrap_or([])[0].get("ir").unwrap_or(doc)
+  debug_assert(ir.get_i64("role") == Some(3L) && ir.get_i64("fixedGroup") == Some(3L),"cloth")
+  debug_assert(material_equal(ir.get("mat").unwrap_or(doc),k2d::ir_material("fabric","matte")),"finish")
+  debug_assert(k2d::build_k2d2_from_k2d1(bytes).is_err(),"no recursive conversion")
+}
