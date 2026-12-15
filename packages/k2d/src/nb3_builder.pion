@@ -182,28 +182,9 @@ fn lower_base(im : codec::Image, legs : Array[codec::Image]) -> (codec::Image, O
   (top,Some((planted,lifted)))
 }
 
-// A small disconnected lock below the jaw may not activate the full
-// side partition. It still belongs on the middle hair mesh.
-fn transfer_detached_tips(front : codec::Image, mid : codec::Image, jaw : Int, chin : Int) -> Unit {
-  let w = front.width
-  let tips = cv::connected_components(cv::Mask::from_alpha_gt(front, 0))
-  for region in tips.comps {
-    if region.y0 < jaw || region.y1 <= chin { continue }
-    for y in region.y0..region.y1 {
-      for x in region.x0..region.x1 {
-        let p = y * w + x
-        if tips.labels[p] != region.label { continue }
-        for c in 0..4 { mid.data[4 * p + c] = front.data[4 * p + c] }
-        front.data[4 * p + 3] = 0.to_byte()
-      }
-    }
-  }
-}
-
 struct LayerIndex {
   roles : Map[String,String]
   headers : Map[String,json::Json]
-  side_locks : Map[String,Bool]
   resolved : json::Json
 }
 
@@ -224,9 +205,8 @@ fn layer_kind(role : String, id : String) -> String {
     "face" | "ears" | "eyes" | "mouth" => "head_face"
     "arms_hands" => if id.starts_with("contact_forearm_hand_") { "contact" } else { "arms" }
     "legs" => "leg"
-    "side_hair" => "front_hair"
     "outerwear_front" => "topwear"
-    "front_hair" | "back_hair" | "neck_chest" | "topwear" | "outerwear_back" |
+    "front_hair" | "side_hair" | "back_hair" | "neck_chest" | "topwear" | "outerwear_back" |
     "sleeves_outer" | "lower_garment" | "waist_belt" | "accessories" | "headwear" | "crossing" => role
     _ => ""
   }
@@ -277,14 +257,12 @@ fn index_layers(
 ) -> Result[LayerIndex,String] {
   let roles : Map[String,String] = Map::new()
   let headers : Map[String,json::Json] = Map::new()
-  let side_locks : Map[String,Bool] = Map::new()
   let doc = match ir {
     None => {
       for name in order {
         roles.set(name,nb3_category(groups.get(name).unwrap_or(""),name))
-        if ascii_lower(name).starts_with("side_hair") { side_locks.set(name,true) }
       }
-      return Ok(LayerIndex::{ roles: roles, headers: headers, side_locks: side_locks, resolved: json::Json::null() })
+      return Ok(LayerIndex::{ roles: roles, headers: headers, resolved: json::Json::null() })
     }
     Some(v) => v
   }
@@ -315,14 +293,13 @@ fn index_layers(
     let role = layer.get_str("role").unwrap_or("")
     let kind = layer_kind(role,name)
     if kind == "" { return Err("unsupported layer IR role: " + name + " (" + role + ")") }
-    if role == "side_hair" && kind == "front_hair" { side_locks.set(name,true) }
     roles.set(name,kind)
     match runtime_header(layer) {
       Some(header) => headers.set(name,header)
       None => return Err("invalid layer IR: " + name)
     }
   }
-  Ok(LayerIndex::{ roles: roles, headers: headers, side_locks: side_locks, resolved: resolved })
+  Ok(LayerIndex::{ roles: roles, headers: headers, resolved: resolved })
 }
 
 fn read_assembly_ir(world : World, psd : String) -> Result[Option[json::Json],String] {
@@ -483,9 +460,9 @@ fn nb3_category(grp : String, nm : String) -> String {
   if gl.starts_with("back_hair") || nl.starts_with("back_hair") {
     return "back_hair"
   }
+  if nl.starts_with("side_hair") { return "side_hair" }
   if gl.starts_with("front_hair") ||
   nl.starts_with("hair_crown") ||
-  nl.starts_with("side_hair") ||
   nl.starts_with("bangs") {
     return "front_hair"
   }
@@ -1828,24 +1805,26 @@ fn clean_nb3_neck_chin_seam(
   out
 }
 
-// A stray dot below the jaw must not turn a short lock into a drape.
-fn drapes_below_chin(im : codec::Image, chin : Int, face_h : Double) -> Bool {
-  let (left, top, right, bottom) = match im.bbox_alpha(64) { Some(b) => b; None => return false }
-  let span = (0.12 * face_h).round().to_int().max(2)
-  if bottom < chin + span { return false }
-  let mut run = 0
-  for y in chin.max(top)..bottom {
-    let mut x = left
-    while x < right && im.get_a(x,y) <= 64 { x = x + 1 }
-    run = if x < right { run + 1 } else { 0 }
-    if run >= span { return true }
+fn paint_behind_core(core : codec::Image, layer : codec::Image) -> Unit {
+  // Composite behind the core, retaining its registered paint and rounding.
+  for p in 0..core.width*core.height {
+    let i = p*4
+    let a = core.data[i+3].to_int()
+    let b = layer.data[i+3].to_int()
+    if b == 0 || a == 255 { continue }
+    let front = a.to_double()/255.0
+    let behind = (1.0-front)*(b.to_double()/255.0)
+    let alpha = front+behind
+    for j in i..(i+3) {
+      let color = core.data[j].to_int().to_double()*front + layer.data[j].to_int().to_double()*behind
+      core.data[j] = codec::clamp_u8((color/alpha).round().to_int())
+    }
+    core.data[i+3] = codec::clamp_u8((alpha*255.0).round().to_int())
   }
-  false
 }
 
-fn hair_mesh_ready(im : codec::Image, group : String) -> Bool {
-  let min_area = if group == "back" { 200 } else { 150 }
-  cv::Mask::from_alpha_gt(im,16).count() >= min_area
+fn hair_mesh_ready(area : Int, group : String) -> Bool {
+  area >= (if group == "back" { 200 } else { 150 })
 }
 
 // A shared root establishes separate silhouettes even when the painted
@@ -1855,20 +1834,6 @@ fn hair_overlap(lo : codec::Image, hi : codec::Image, reach : Double) -> Option[
   let high = cv::Mask::from_alpha_gt(hi, 140)
   let contact = low.and_mask(high)
   if contact.count().to_double() < reach * reach * 0.10 { None } else { Some(contact) }
-}
-
-fn nested_front(
-  crown : codec::Image, drape : codec::Image, fringe : codec::Image,
-  chin : Int, face_h : Double, full : codec::Image, reference : codec::Image, pins : Array[codec::Image],
-  declared : Bool = false,
-) -> Option[codec::Image] {
-  if drapes_below_chin(crown, chin, face_h) || !hair_mesh_ready(drape,"side") { return None }
-  if hair_overlap(drape, crown, 0.24 * face_h).is_some() {
-    prefer_visible_clump(crown, full, reference, pins, Some(drape))
-  } else if !declared { return None }
-  // Composite the crown exactly once, retaining short tips and their soft edges.
-  codec::alpha_over_in_place(fringe, crown)
-  Some(fringe)
 }
 
 fn hair_contact(lo : codec::Image, hi : codec::Image, reach : Double, target : String) -> Option[json::Json] {
@@ -2020,15 +1985,6 @@ fn neck_slot(order : Array[String], roles : Map[String,String]) -> Int {
   order.length()
 }
 
-fn clean_hair_fringe(hair : codec::Image) -> Unit {
-  let strong = cv::Mask::from_alpha_gt(hair,104)
-  if strong.count() == 0 { return }
-  let edge = cv::dilate_rect(strong,7,7)
-  for p in 0..hair.width*hair.height {
-    if edge.data[p] == b'\x00' { hair.data[p*4+3] = b'\x00' }
-  }
-}
-
 fn shoulder_side(name : String) -> Int {
   if name.ends_with("_viewer_left") { return -1 }
   if name.ends_with("_viewer_right") { return 1 }
@@ -2063,24 +2019,6 @@ fn extend_underlap(im : codec::Image, host : cv::Mask, width : Int) -> codec::Im
     }
   }
   out
-}
-
-fn prune_tiny_hair_islands(im : codec::Image, min_area : Int) -> codec::Image {
-  let cc = cv::connected_components(cv::Mask::from_alpha_gt(im,16))
-  let mut largest = 0
-  for c in cc.comps { largest = largest.max(c.area) }
-  let mut copy : Option[codec::Image] = None
-  for c in cc.comps {
-    if c.area >= min_area || c.area == largest { continue }
-    let out = match copy { Some(v) => v; None => { let v = im.clone(); copy = Some(v); v } }
-    for y in c.y0..c.y1 {
-      for x in c.x0..c.x1 {
-        let p = y*im.width+x
-        if cc.labels[p] == c.label { for j in 0..4 { out.data[p*4+j] = 0.to_byte() } }
-      }
-    }
-  }
-  copy.unwrap_or(im)
 }
 
 fn build_jaw_underside_layer(
@@ -2323,30 +2261,94 @@ fn make_nb3_clump_spec(
   Some(json::Json::obj(fields))
 }
 
+fn ear_above_front(order : Array[String], fronts : Array[String], ear : String) -> Result[Bool,String] {
+  let mut before = false
+  let mut after = false
+  let mut seen = false
+  for name in order {
+    if name == ear { seen = true }
+    for front in fronts {
+      if name != front { continue }
+      if seen { after = true } else { before = true }
+    }
+  }
+  if before && after { return Err("earring between merged front layers: "+ear) }
+  Ok(before)
+}
+
+fn emit_scalp(world : World, st : LayerEmitState, id : String, im : codec::Image) -> Array[json::Json] {
+  match emit_layer(world,st,id,"後ろ髪",im,1.0,false,0,false) {
+    Some(_) => [json::Json::str(id)]
+    None => []
+  }
+}
+
+fn emit_hair(
+  world : World, st : LayerEmitState, id : String, path : String, im : codec::Image, group : String, shell : String,
+) -> Result[Option[(Int,codec::Image,String,String)],String] {
+  let area = cv::Mask::from_alpha_gt(im,16).count()
+  if area == 0 { return Ok(None) }
+  if !hair_mesh_ready(area,group) { return Err("insufficient hair mesh: "+id) }
+  let slot = st.layers.length()
+  match emit_layer(world,st,id,path,im,1.0,false,0,false) {
+    Some(_) => Ok(Some((slot,im,group,shell)))
+    None => Err("missing hair mesh: "+id)
+  }
+}
+
 fn append_hair_fields(
-  model : Array[(String,json::Json)], layers : Array[(String,codec::Image,String,String)],
-  hx : Double, r0 : Double, chin : Int, face_h : Double, front_budget : Int, headers : Map[String,json::Json],
-) -> Int {
+  model : Array[(String,json::Json)], meshes : Array[json::Json], rigid : Array[json::Json],
+  layers : Array[Option[(Int,codec::Image,String,String)]],
+  hx : Double, r0 : Double, chin : Int, face_h : Double, headers : Map[String,json::Json],
+) -> Result[Int,String] {
   let clumps : Array[(String,json::Json)] = []
   let foreground : Array[codec::Image] = []
+  let live : Map[String,Bool] = Map::new()
   let mut next : Option[(String,codec::Image)] = None
   // Contact needs an adjacent live target. Guide extraction sees all foreground paint.
   for i in 0..layers.length() {
-    let (id,paint,group,shell) = layers[layers.length()-1-i]
+    let (slot,paint,group,shell) = match layers[layers.length()-1-i] {
+      Some(item) => item
+      None => { next = None; continue }
+    }
+    if slot < 0 || slot >= meshes.length() { return Err("missing hair mesh") }
+    let mesh = meshes[slot]
+    let id = mesh.get_str("name").unwrap_or("")
+    if id == "" || live.contains(id) || mesh.get_i64("id") != Some(slot.to_int64()) ||
+    mesh.get_i64("w").unwrap_or(0L) <= 0L || mesh.get_i64("h").unwrap_or(0L) <= 0L { return Err("invalid hair mesh: "+id) }
     let back = group == "back"
     let contact = match next {
       Some((target,im)) => hair_contact(paint,im,(if back { 0.28 } else { 0.24 })*face_h,target)
       None => None
     }
-    let budget = if group == "bangs" { front_budget } else { 6 }
-    match make_nb3_clump_spec(paint,group,shell,budget,hx,r0,back,chin,face_h,contact,foreground,headers.get(id)) {
-      Some(spec) => { clumps.push((id,spec)); next = Some((id,paint)); foreground.push(paint) }
-      None => next = None
+    let spec = match make_nb3_clump_spec(paint,group,shell,6,hx,r0,back,chin,face_h,contact,foreground,headers.get(id)) {
+      Some(v) => v
+      None => return Err("missing hair guide: "+id)
     }
+    if spec.get_bool("field") != Some(true) || spec.get_array("strands").unwrap_or([]).length() == 0 ||
+    spec.get("flow").is_none() { return Err("incomplete hair field: "+id) }
+    match spec.get("contact") {
+      Some(link) => {
+        if !live.contains(link.get_str("target").unwrap_or("")) { return Err("missing hair contact target: "+id) }
+      }
+      None => ()
+    }
+    live.set(id,true)
+    clumps.push((id,spec))
+    next = Some((id,paint))
+    foreground.push(paint)
   }
-  model.push(("hairRigid",json::Json::arr([json::Json::str("後頭部")])))
+  model.push(("hairRigid",json::Json::arr(rigid)))
   model.push(("hairClumps",json::Json::obj(clumps)))
-  clumps.length()
+  Ok(clumps.length())
+}
+
+fn check_pin_field(model : json::Json) -> Result[Unit,String] {
+  let fields = model.get("hairClumps").unwrap_or(json::Json::null())
+  if fields.get("前髪").unwrap_or(json::Json::null()).get_str("shell") != Some("clumpFront") {
+    return Err("missing front hair field for pin")
+  }
+  Ok(())
 }
 
 fn covered_arm_torso(layers : Map[String,codec::Image], fallback : cv::Mask) -> cv::Mask {
@@ -2419,14 +2421,10 @@ pub fn build_k2d_nb3_inner(
   let hosts : Map[String,String] = Map::new()
   let is_earring_acc : Map[String, Bool] = Map::new()
   let head_rot_keys : Array[String] = []
-  let mut first_front_hair_idx = order.length()
   let mut oi = 0
   while oi < order.length() {
     let nm = order[oi]
     let cat = roles.get(nm).unwrap_or("")
-    if cat == "front_hair" && oi < first_front_hair_idx {
-      first_front_hair_idx = oi
-    }
     if cat == "accessories" {
       let host = if nm == "held_object" && raw_layers.contains("held_grip") { "held" }
       else {
@@ -2439,16 +2437,16 @@ pub fn build_k2d_nb3_inner(
       let is_ear = host == "ear"
       is_earring_acc.set(nm, is_ear)
       if is_ear { head_rot_keys.push(nm) }
-    } else if cat == "back_hair" || cat == "head_face" || cat == "front_hair" || cat == "headwear" {
+    } else if cat == "back_hair" || cat == "head_face" || cat == "front_hair" || cat == "side_hair" || cat == "headwear" {
       head_rot_keys.push(nm)
     }
     oi = oi + 1
   }
 
   let up_cache : Map[String, Option[codec::Image]] = Map::new()
-  let reference = if up_deg.abs() >= 1.0e-4 {
-    rotate_layers(world, doc, head_rot_keys, raw_layers, up_cache, piv_x, piv_y, up_deg, Some(orig_raw)).unwrap_or(orig_raw)
-  } else { orig_raw }
+  if up_deg.abs() >= 1.0e-4 {
+    let _ = rotate_layers(world,doc,head_rot_keys,raw_layers,up_cache,piv_x,piv_y,up_deg,None)
+  }
   let get_up = fn(nm : String) -> Option[codec::Image] {
     match up_cache.get(nm) {
       Some(cached) => return cached
@@ -2479,12 +2477,27 @@ pub fn build_k2d_nb3_inner(
   let front_occ = codec::Image::new(w,h)
   let front_names : Array[String] = []
   let back_names : Array[String] = []
-  let pins : Array[codec::Image] = []
+  let mid_hair = codec::Image::new(w,h)
+  let front_emit_img = codec::Image::new(w,h)
+  let mut drape_owner = ""
+  let mut drape_area = 0
   for nm in order {
+    if !visible_of.get(nm).unwrap_or(true) { continue }
     match roles.get(nm).unwrap_or("") {
       "back_hair" => back_names.push(nm)
-      "front_hair" => { front_names.push(nm); codec::alpha_over_in_place(front_occ,get_up_or(nm)) }
-      "headwear" if visible_of.get(nm).unwrap_or(true) => pins.push(get_up_or(nm))
+      "front_hair" | "side_hair" => {
+        let im = get_up_or(nm)
+        if im.bbox_alpha(16).is_none() { continue }
+        codec::alpha_over_in_place(front_occ,im)
+        if roles.get(nm) == Some("side_hair") {
+          codec::alpha_over_in_place(mid_hair,im)
+          let area = cv::Mask::from_alpha_gt(im,16).count()
+          if area > drape_area { drape_owner = nm; drape_area = area }
+        } else {
+          front_names.push(nm)
+          codec::alpha_over_in_place(front_emit_img,im)
+        }
+      }
       _ => ()
     }
   }
@@ -2842,95 +2855,18 @@ pub fn build_k2d_nb3_inner(
   let physics_specs : Array[json::Json] = []
   let rigid_pins : Array[(String, json::Json)] = []
 
-  let has_back_core = roles.get("back_hair_core") == Some("back_hair")
+  let has_back_core = roles.get("back_hair_core") == Some("back_hair") && visible_of.get("back_hair_core").unwrap_or(true)
   let back_owner = if has_back_core { "back_hair_core" } else if back_names.length() > 0 { back_names[0] } else { "" }
-  let back_full = if has_back_core { get_up_or(back_owner).clone() } else { codec::Image::new(w,h) }
+  let back_core_src = if has_back_core { get_up_or(back_owner).clone() } else { codec::Image::new(w,h) }
   let nape_resolved = index.resolved.get_bool("nape").unwrap_or(group_of.get("back_hair_core").unwrap_or("").contains("[nape-resolved]"))
-  let rear_reference = if nape_resolved {
-    match get_up("neck_chest_skin") {
-      Some(neck) => rear_paint_reference(reference,neck,ex-fx)
-      None => reference
-    }
-  } else { reference }
   for nm in back_names {
     if has_back_core && nm == back_owner { continue }
-    let layer = prune_tiny_hair_islands(get_up_or(nm),280)
-    if !has_back_core { codec::alpha_over_in_place(back_full,layer); continue }
-    prefer_visible_clump(back_full,layer,rear_reference,[],None)
-    // Composite behind the core, retaining its registered paint and rounding.
-    for p in 0..w*h {
-      let i = p*4
-      let a = back_full.data[i+3].to_int()
-      let b = layer.data[i+3].to_int()
-      if b == 0 || a == 255 { continue }
-      let front = a.to_double()/255.0
-      let behind = (1.0-front)*(b.to_double()/255.0)
-      let alpha = front+behind
-      for j in i..(i+3) {
-        let color = back_full.data[j].to_int().to_double()*front + layer.data[j].to_int().to_double()*behind
-        back_full.data[j] = codec::clamp_u8((color/alpha).round().to_int())
-      }
-      back_full.data[i+3] = codec::clamp_u8((alpha*255.0).round().to_int())
-    }
+    let layer = get_up_or(nm)
+    if !has_back_core { codec::alpha_over_in_place(back_core_src,layer); continue }
+    paint_behind_core(back_core_src,layer)
   }
-  clean_hair_fringe(back_full)
-  let back_core_src = prune_tiny_hair_islands(back_full, (r0*r0*0.025).to_int())
-  let front_full = codec::Image::new(w,h)
-  let crown = get_up_or("hair_crown")
-  let front_owner = if roles.get("hair_crown") == Some("front_hair") { "hair_crown" }
+  let front_owner = if roles.get("hair_crown") == Some("front_hair") && visible_of.get("hair_crown").unwrap_or(true) { "hair_crown" }
   else if front_names.length() > 0 { front_names[0] } else { "" }
-  let mut drape_owner = front_owner
-  let mut drape_area = 0
-  let drape = codec::Image::new(w, h)
-  let short = codec::Image::new(w, h)
-  for nm in front_names {
-    let im = get_up_or(nm)
-    codec::alpha_over_in_place(front_full,prune_tiny_hair_islands(im,280))
-    if nm == "hair_crown" { continue }
-    if index.side_locks.contains(nm) && drapes_below_chin(im, y1_f, face_h) {
-      let area = cv::Mask::from_alpha_gt(im,24).count()
-      if area > drape_area { drape_owner = nm; drape_area = area }
-      codec::alpha_over_in_place(drape, im)
-    } else {
-      codec::alpha_over_in_place(short, im)
-    }
-  }
-  let split_x = hx.round().to_int()
-  let jaw_start = (y1_f.to_double()-0.06*face_h).round().to_int().max(0).min(h)
-  let mut left = 0
-  let mut right = 0
-  for y in jaw_start..h {
-    for x in 0..w {
-      if front_full.get_a(x,y) <= 40 { continue }
-      if x < split_x { left = left+1 } else { right = right+1 }
-    }
-    if left >= 600 || right >= 600 { break }
-  }
-  let has_mid_hair = left >= 600 || right >= 600
-  let joined = if has_mid_hair {
-    nested_front(crown, drape, short, y1_f, face_h, front_full, reference, pins, drape_area > 0 && index.headers.contains(drape_owner))
-  } else { None }
-  let (mid_hair, front_emit_img) = match joined {
-    Some(front) => (drape, front)
-    None => {
-      let mid = codec::Image::new(w,h)
-      if has_mid_hair && (drape_area == 0 || hair_mesh_ready(drape,"side")) {
-        let mut eye_bottom = eye_mid_y + 0.06 * face_h
-        for eye in [eye_r.sclera,eye_l.sclera] {
-          match eye.bbox_alpha(40) {
-            Some((_,_,_,y)) => eye_bottom = eye_bottom.max(y.to_double())
-            None => ()
-          }
-        }
-        let jaw = (eye_bottom + 0.07 * face_h).round().to_int()
-        let cap = y1_f - (0.16 * face_h).round().to_int()
-        let cheek = (eye_mid_y + 0.02 * face_h).round().to_int() + 12
-        let cut = if cap > cheek { jaw.min(cap) } else { jaw }
-        transfer_detached_tips(front_full, mid, cut.max(cheek), y1_f)
-      }
-      (mid,front_full)
-    }
-  }
   if !nape_resolved {
     match get_up("neck_chest_skin") {
       Some(neck) => nape_underlap(back_core_src,neck,face_up)
@@ -2961,14 +2897,8 @@ pub fn build_k2d_nb3_inner(
     Some(im) => { let _ = emit_layer(world, st, "held_back", "held", im, 1.0, false, 0, false) }
     None => ()
   }
-  let _ = emit_layer(world, st, inherit("後頭部",back_owner), "後ろ髪", back_under, 1.0, false, 0, false)
-  let hair : Array[(String,codec::Image,String,String)] = []
-  let emit_hair = fn(id : String, path : String, im : codec::Image, group : String, shell : String) -> Unit {
-    let emit = (group != "side" || has_mid_hair) && hair_mesh_ready(im,group)
-    if emit { let _ = emit_layer(world,st,id,path,im,1.0,false,0,false) }
-    hair.push((id,if emit { im } else { empty_im },group,shell))
-  }
-  emit_hair(inherit("後ろ髪",back_owner),"後ろ髪",back_core_src,"back","clumpBack")
+  let rigid_hair = emit_scalp(world,st,inherit("後頭部",back_owner),back_under)
+  let hair = [emit_hair(world,st,inherit("後ろ髪",back_owner),"後ろ髪",back_core_src,"back","clumpBack")?]
 
   // 2. Body, Lower Garment, Neck, Sleeves, Waist, Topwear, Bust Cups, Chest Accessories & Articulated Arms (exact DAG Z-order).
   let n_px = w * h
@@ -3572,7 +3502,7 @@ pub fn build_k2d_nb3_inner(
   }
 
   // 2.5. Emit 頭/中髪 (above 上半身 torso/cardigan, behind 頭/耳 & 輪郭ベース).
-  emit_hair(inherit("中髪",drape_owner),"頭/中髪",mid_hair,"side","midHair")
+  hair.push(emit_hair(world,st,inherit("中髪",drape_owner),"頭/中髪",mid_hair,"side","midHair")?)
 
   // 3. Ears & Behind-Front-Hair Earrings.
   let emit_earring_nb3 = fn(anm : String, idx_n : Int) -> Unit {
@@ -3628,7 +3558,7 @@ pub fn build_k2d_nb3_inner(
   while oi < order.length() {
     let nm = order[oi]
     if is_earring_acc.get(nm).unwrap_or(false) {
-      if oi > first_front_hair_idx {
+      if ear_above_front(order,front_names,nm)? {
         fg_earrings.push(nm)
       } else {
         emit_earring_nb3(nm, ear_idx)
@@ -3773,7 +3703,7 @@ pub fn build_k2d_nb3_inner(
   let _ = emit_layer(world, st, inherit("眉L","brow_L"), "頭/顔/眉毛", brow_l_up, 1.0, false, 0, false)
 
   // 5. Crown & Forehead/Temple Bangs (頭/前髪, above 輪郭ベース).
-  emit_hair(inherit("前髪",front_owner),"頭/前髪",front_emit_img,"bangs","clumpFront")
+  hair.push(emit_hair(world,st,inherit("前髪",front_owner),"頭/前髪",front_emit_img,"bangs","clumpFront")?)
 
   for host in order {
     if !host.starts_with("forearm_hand_") { continue }
@@ -4000,9 +3930,9 @@ pub fn build_k2d_nb3_inner(
     ])),
     ("layers", json::Json::arr(st.layers)),
   ]
-  let front_budget = if has_mid_hair { 6 } else if front_names.length() >= 3 { 8 } else { 7 }
-  let field_count = append_hair_fields(model_fields,hair,hx,r0,y1_f,face_h,front_budget,index.headers)
+  let field_count = append_hair_fields(model_fields,st.layers,rigid_hair,hair,hx,r0,y1_f,face_h,index.headers)?
   let mut model_json = json::Json::obj(model_fields)
+  if rigid_pins.length() > 0 { check_pin_field(model_json)? }
   match lower {
     Some(binding) => {
       check_lower_emission(binding, order, roles, visible_of, st.layers)?
