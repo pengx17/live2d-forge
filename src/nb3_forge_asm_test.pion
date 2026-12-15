@@ -282,3 +282,155 @@ test "sparse cheek donors calibrate a covered forehead only on protected skin" {
     debug_assert(forehead == (if face { 180 } else { 100 }),role+" backing: "+forehead.to_string())
   }
 }
+
+fn gate_lock(world : World, label : String, linked : Bool, tee : Bool, looped : Bool, enclosed : Bool = false, stencil : Option[codec::Image] = None) -> codec::Image {
+  let blank = cv::Mask::new(NB3_W,NB3_H)
+  let own = blank.clone()
+  let raw = codec::Image::new(NB3_W,NB3_H)
+  let rear = raw.clone()
+  for y in 16..144 {
+    let cut = y >= 56 && y < 104
+    for x in 24..160 {
+      let limb = tee && y >= 72 && y < 88
+      if enclosed && tee && y >= 58 && y < 102 && x >= 40 && !limb { continue }
+      if x >= 56 && (enclosed || !limb) { continue }
+      if looped && y >= 68 && y < 92 && (if enclosed { x >= 44 && x < 50 } else { x >= 36 && x < 44 }) { continue }
+      raw.set_rgba(x,y,40,60,70,if x == 24 { 18 } else { 255 })
+      if !cut || (linked && x < 32) { own.set(x,y,true) }
+      else { rear.set_rgba(x,y,80,50,60,255) }
+    }
+  }
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set(label,cv::Mask::from_alpha_gt(rear,20))
+  masks.set("front_hair",own)
+  let topo = Nb3AmodalTopo::{visible:masks,peeled:Map::new(),occluders:Map::new(),amodal_masks:Map::new()}
+  let units = [
+    Nb3Unit::{id:"rear",sem:label,stratum:0,title:"rear",layers:[rest_item("back_hair_core",rear)]},
+    Nb3Unit::{id:"front",sem:"front_hair",stratum:1,title:"front",layers:[rest_item("lock",raw)]},
+  ]
+  let retain : Map[String,cv::Mask] = Map::new()
+  match stencil {
+    Some(im) => {
+      retain.set("lock",cv::Mask::from_alpha_gt(im,127))
+      let bg = blank.clone()
+      bg.set(32,80,true)
+      masks.set("bg",bg)
+    }
+    None => ()
+  }
+  let (out,_) = nb3_apply_safe_semantic_gate(world,units,blank,[],masks,topo,Map::new(),raw,retain)
+  out[1].img
+}
+
+test "strand repair restores native sections and their soft edges across an actual break" (world : World) {
+  for label in ["back_hair","waist_belt"] {
+    let im = gate_lock(world,label,false,false,false)
+    for y in 16..144 {
+      for x in 24..56 {
+        debug_assert(im.get_a(x,y) == (if x == 24 { 18 } else { 255 }) && im.get_r(x,y) == 40,"lost native section")
+      }
+    }
+  }
+}
+
+test "strand repair excludes the unmarked arm of a junction" (world : World) {
+  let im = gate_lock(world,"back_hair",false,true,false)
+  for y in 72..88 {
+    for x in 56..160 { debug_assert(im.get_a(x,y) == 0,"included side branch") }
+    debug_assert(im.get_a(55,y) == 255 && im.get_a(24,y) == 18,"missing trunk")
+  }
+}
+
+test "strand repair abstains on a connected base or parallel routes" (world : World) {
+  let joined = gate_lock(world,"back_hair",true,true,false)
+  let ring = gate_lock(world,"back_hair",false,false,true)
+  for y in 72..88 {
+    for x in 36..160 { debug_assert(joined.get_a(x,y) == 0,"extended an intact lock") }
+    debug_assert(ring.get_a(30,y) == 0 && ring.get_a(50,y) == 0,"ambiguous fork")
+  }
+}
+
+test "strand repair gives no color authority to a rear label" {
+  let raw = codec::Image::new(32,32)
+  let orig = raw.clone()
+  for y in 0..32 { for x in 0..32 {
+    raw.set_rgba(x,y,40,60,70,255)
+    orig.set_rgba(x,y,240,240,240,255)
+  } }
+  let regions : Map[String,cv::Mask] = Map::new()
+  regions.set("front_hair",cv::Mask::new(32,32))
+  regions.set("back_hair",cv::Mask::from_alpha_gt(orig,20))
+  let _ = nb3_restore_visible_pixels(orig,raw.clone(),[rest_item("strand",raw)],["front_hair"],regions)
+  debug_assert(raw.get_r(16,16) == 40,"rear label transferred color")
+}
+
+test "strand repair preserves weak export coverage and stable ownership" {
+  for a in [14,128,129] {
+    let top = codec::Image::new(1,1)
+    let bottom = top.clone()
+    let orig = top.clone()
+    let goal = a.min(128)
+    top.set_rgba(0,0,40,60,70,if a == 14 { 255 } else { a })
+    bottom.set_rgba(0,0,40,60,70,255)
+    orig.set_rgba(0,0,40,60,70,goal)
+    let items = [rest_item("lower",bottom),rest_item("upper",top)]
+    nb3_limit_exterior(orig,codec::alpha_over(bottom,top),items)
+    debug_assert(nb3_clean_layer(top,8).get_a(0,0) == goal && bottom.get_a(0,0) == 0,"edge reassigned")
+  }
+}
+
+test "strand repair leaves a matching cloth island surrounded by limb colors intact" {
+  let leg = codec::Image::new(48,48)
+  let cloth = leg.clone()
+  let orig = leg.clone()
+  for y in 0..48 { for x in 0..48 {
+    leg.set_rgba(x,y,220,180,160,255)
+    if y < 40 { cloth.set_rgba(x,y,40,60,70,255) }
+    if x >= 16 && x < 32 && y >= 16 && y < 32 { orig.set_rgba(x,y,40,60,70,255) }
+    else { orig.set_rgba(x,y,220,180,160,255) }
+  } }
+  let items = [rest_item("leg_near",leg),rest_item("skirt_front",cloth)]
+  let _ = nb3_restore_visible_pixels(orig,codec::alpha_over(leg,cloth),items,["lower_garment","lower_garment"],Map::new(),[],true)
+  for y in 16..32 { for x in 16..32 {
+    debug_assert(cloth.get_a(x,y) == 255 && cloth.get_r(x,y) == 40,"lost cloth")
+  } }
+}
+
+test "strand repair requires two supported pieces and a complete source path" (world : World) {
+  for gap in [0,1,2] {
+    let raw = codec::Image::new(144,64)
+    let base = raw.clone()
+    let own = cv::Mask::new(144,64)
+    let cuts = own.clone()
+    for x in 8..136 { for y in 16..48 {
+      if gap == 0 && x == 72 { continue }
+      raw.set_rgba(x,y,50,60,80,255)
+      if x < 48 || x >= 96 {
+        base.set_rgba(x,y,50,60,80,255)
+        if gap != 1 || x < 48 || y == 24 { own.set(x,y,true) }
+      } else if gap != 2 || x != 72 { cuts.set(x,y,true) }
+    } }
+    debug_assert(nb3_retain_strand(world,raw,base,cuts,own) == 0 && base.get_a(64,24) == 0,"unproven route")
+  }
+}
+
+test "probe unequal ring" (world : World) {
+  let im = gate_lock(world,"back_hair",false,false,true,true)
+  debug_assert(im.get_a(52,80)==0,"20/6 ring thin route restored alpha="+im.get_a(52,80).to_string())
+}
+test "probe enclosed tee" (world : World) {
+  let im = gate_lock(world,"back_hair",false,true,false,true)
+  debug_assert(im.get_a(52,80)==0,"in-envelope T branch alpha="+im.get_a(52,80).to_string())
+}
+
+test "a local retain mask preserves native cuts and approved soft edges" (world : World) {
+  let mask = codec::Image::new(NB3_W,NB3_H)
+  for y in 56..104 { for x in 24..44 {
+    mask.set_rgba(x,y,180,10,90,if x == 43 { 127 } else { 128 })
+  } }
+  let im = gate_lock(world,"back_hair",false,false,true,true,Some(mask))
+  debug_assert(im.get_a(24,80) == 18 && im.get_a(25,80) == 255 && im.get_r(25,80) == 40,"lost original paint")
+  let edge = gate_lock(world,"waist_belt",false,false,true,true,Some(mask))
+  debug_assert(edge.get_a(25,57) == 255,"approved edge faded to "+edge.get_a(25,57).to_string())
+  debug_assert(im.get_a(32,80) == 0 && im.get_a(43,80) == 0 && im.get_a(52,80) == 0,"exceeded authorization")
+}

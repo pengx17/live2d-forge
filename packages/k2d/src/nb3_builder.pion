@@ -1845,6 +1845,11 @@ fn drapes_below_chin(im : codec::Image, chin : Int, face_h : Double) -> Bool {
   false
 }
 
+fn hair_mesh_ready(im : codec::Image, group : String) -> Bool {
+  let min_area = if group == "back" { 200 } else { 150 }
+  cv::Mask::from_alpha_gt(im,16).count() >= min_area
+}
+
 // A shared root establishes separate silhouettes even when the painted
 // strands differ. Only matching strokes also need a motion constraint.
 fn hair_overlap(lo : codec::Image, hi : codec::Image, reach : Double) -> Option[cv::Mask] {
@@ -1857,11 +1862,12 @@ fn hair_overlap(lo : codec::Image, hi : codec::Image, reach : Double) -> Option[
 fn nested_front(
   crown : codec::Image, drape : codec::Image, fringe : codec::Image,
   chin : Int, face_h : Double, full : codec::Image, reference : codec::Image, pins : Array[codec::Image],
+  declared : Bool = false,
 ) -> Option[codec::Image] {
-  if drapes_below_chin(crown, chin, face_h) || hair_overlap(drape, crown, 0.24 * face_h).is_none() {
-    return None
-  }
-  prefer_visible_clump(crown, full, reference, pins, Some(drape))
+  if drapes_below_chin(crown, chin, face_h) || !hair_mesh_ready(drape,"side") { return None }
+  if hair_overlap(drape, crown, 0.24 * face_h).is_some() {
+    prefer_visible_clump(crown, full, reference, pins, Some(drape))
+  } else if !declared { return None }
   // Composite the crown exactly once, retaining short tips and their soft edges.
   codec::alpha_over_in_place(fringe, crown)
   Some(fringe)
@@ -2904,13 +2910,13 @@ pub fn build_k2d_nb3_inner(
   }
   let has_mid_hair = left >= 600 || right >= 600
   let joined = if has_mid_hair {
-    nested_front(crown, drape, short, y1_f, face_h, front_full, reference, pins)
+    nested_front(crown, drape, short, y1_f, face_h, front_full, reference, pins, drape_area > 0 && index.headers.contains(drape_owner))
   } else { None }
   let (mid_hair, front_emit_img) = match joined {
     Some(front) => (drape, front)
     None => {
       let mid = codec::Image::new(w,h)
-      if has_mid_hair {
+      if has_mid_hair && (drape_area == 0 || hair_mesh_ready(drape,"side")) {
         let mut eye_bottom = eye_mid_y + 0.06 * face_h
         for eye in [eye_r.sclera,eye_l.sclera] {
           match eye.bbox_alpha(40) {
@@ -2960,8 +2966,7 @@ pub fn build_k2d_nb3_inner(
   let _ = emit_layer(world, st, inherit("後頭部",back_owner), "後ろ髪", back_under, 1.0, false, 0, false)
   let hair : Array[(String,codec::Image,String,String)] = []
   let emit_hair = fn(id : String, path : String, im : codec::Image, group : String, shell : String) -> Unit {
-    let min_area = if group == "back" { 200 } else { 150 }
-    let emit = (group != "side" || has_mid_hair) && cv::Mask::from_alpha_gt(im,16).count() >= min_area
+    let emit = (group != "side" || has_mid_hair) && hair_mesh_ready(im,group)
     if emit { let _ = emit_layer(world,st,id,path,im,1.0,false,0,false) }
     hair.push((id,if emit { im } else { empty_im },group,shell))
   }
