@@ -4,7 +4,7 @@ import { ornamentVolume, bindOrnaments } from './ornament_volume.js?v=10.3.20';
 import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.20';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.3.20';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.20';
-import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform, lowerRigLeg } from './limb_physics_k2d.js?v=10.3.20';
+import { createLimbPhysics, hemFreedom } from './limb_physics_k2d.js?v=10.3.20';
 import { createActingDirector } from './acting_director.js?v=10.3.20';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js?v=10.3.20';
 import { setupKeyShapes } from './keyshape_k2d.js?v=10.3.20';
@@ -848,6 +848,21 @@ export function skeletonStage(bundle, options = {}) {
   reset();
   return { model, solver, bindings, scale:Math.sqrt(Math.abs(det)), step, bind, finish, world, local, adapt, reset, ordered,
     get state() { return state; }, get inverted() { return inverted; } };
+}
+
+export function initialView(model, stage, q, { HX, FACE_TOP, FACE_H, S }) {
+  const MV = model.view || {}, rest = stage?.solver.rig.rest;
+  const pelvis = rest?.get('pelvis'), knees = ['knee_L','knee_R'].map(id => rest?.get(id)).filter(Boolean);
+  const half = pelvis && knees.length && (pelvis.pos[1]+Math.max(...knees.map(b => b.pos[1])))/4;
+  const requested = Number(q.get('half'));
+  const viewHalf = half && requested > 0 && Number.isFinite(requested) ? requested : MV.half || 1060 * S;
+  const portrait = half > 0 && MV.half > half && FACE_H > 2 &&
+    !['cx','cy','half','zoom'].some(k => q.has(k));
+  return {
+    cx: +(q.get('cx') || MV.cx || HX),
+    cy: portrait ? half : +(q.get('cy') || MV.cy || (FACE_TOP + FACE_H * 0.85)),
+    half: portrait ? half : viewHalf / +(q.get('zoom') || MV.zoom || 1),
+  };
 }
 
 export async function createK2DEngine(canvas, opts = {}) {
@@ -1962,15 +1977,6 @@ export async function createK2DEngine(canvas, opts = {}) {
   function classify(L) {
     const n = L.name, path = L.path;
     if (path === 'held' && held) return { owner: 'prop', cell: 64, maxDiv: 8, deform: held };
-    const lowerLeg = !stage && lowerRigLeg(L, model.lowerRig);
-    if (!stage && (lowerLeg || isLegLayer(L))) {
-      const planted = isPlantedLeg(L, LAYERS, BODY_BOTTOM, model.lowerRig);
-      const ref = lowerLeg && lowerLeg.layer !== L.name ? byName[lowerLeg.layer] || L : L;
-      const deform = planted || lowerLeg?.stance === 'lifted' || n === 'leg_lifted'
-        ? legTransform(ref, planted, bodyT, limbs.legs, lowerLeg, model.size)
-        : bodyT;
-      return { cell: 10, maxDiv: 52, deform };
-    }
     if (stage && PHYS_BY_LAYER[n]) {
       for (const s of PHYS) delete s.frameObj;
       return physPart(L,PHYS_BY_LAYER[n],makeFrame,key => {
@@ -2368,12 +2374,7 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const eyeCovers = parts.filter(p => /^(上まぶた肌|[上下]まつ[毛げ]|閉じ目|笑い目)[RL]$/.test(p.L.name) && !p.L.hidden);
 
-  const MV = model.view || {};
-  const VIEW = {
-    cx: +(q.get('cx') || MV.cx || HX),
-    cy: +(q.get('cy') || MV.cy || (FACE_TOP + FACE_H * 0.85)),
-    half: (MV.half || 1060 * S) / +(q.get('zoom') || MV.zoom || 1),
-  };
+  const VIEW = initialView(model,stage,q,head);
   const VIEW0 = Object.assign({}, VIEW);
 
   const kmT = {}, exMouth = {};
@@ -2803,7 +2804,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     F.mouthWidth = F.mouthWidth * ex.mouthWidth;
 
     const root = stage?.step(dt, { ...input, breath, user,
-      w:input.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)*FACE_H*4.45/stage.solver.rig.L });
+      w:input.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)/2 });
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body, root);
     const inhale = stage ? Number(breath)*user.body : limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
     const rebound = stage ? 0 : limbDrive.active ? limbDrive.rebound : F._actingRebound;
@@ -3594,14 +3595,6 @@ export async function createK2DEngine(canvas, opts = {}) {
         const dist = Math.hypot(a.x - b.x, a.y - b.y - b.h);
         motion.spanError = Math.abs(Math.hypot(top[0] - tip[0], top[1] - tip[1]) - dist);
         motion.grip = probe(b.name, ...model.heldGrip);
-      }
-      if (!stage) for (const name of ['leg_support', 'leg_lifted']) {
-        const L = byName[name];
-        if (L) {
-          const x = L.x + L.w * 0.5, y = L.y + L.h * 0.95;
-          const [tx, ty] = probe(name, x, y);
-          motion[name] = [tx - x, ty - y];
-        }
       }
       return Object.assign(phys.getTelemetry(), {
         motion,

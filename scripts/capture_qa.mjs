@@ -636,10 +636,6 @@ async function runK2dLive(baseUrl, chars, outJson) {
       }
       if (maxInward1 > 0.025) charErrs.push(`Law8 arm inward theta1 ${maxInward1.toFixed(4)} > 0.025`);
       if (motion.some(m => m.spanError > 0.1)) charErrs.push("Held prop changes length");
-      if (motion.some(m => m.leg_support && Math.hypot(...m.leg_support) > 0.5)) charErrs.push("Support foot slides");
-      if (motion.length && motion[0].leg_lifted && motion.every(m => Math.hypot(...m.leg_lifted) < 0.1)) {
-        charErrs.push("Lifted leg is stationary");
-      }
       if (maxInward2 > 0.032) charErrs.push(`Law8 arm inward theta2 ${maxInward2.toFixed(4)} > 0.032`);
 
       const dirs = [

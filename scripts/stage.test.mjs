@@ -7,12 +7,12 @@ import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from '
 import { K2DStagePlayer, sampleVoiceFrame } from '../stage/k2d/k2d_stage_player.js';
 import { canonicalizeSkeletonJson, isK2D2Magic, projectSkeletonIr, projectSkeletonK2dHeader, SKELETON_MESH_LAYOUT,
   validatePlayableSkeleton, solveChain, createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js?v=10.3.20';
-import { skeletonStage, skeletonRecorder, createK2DEngine, parseK2D2Bundle, readK2DBundle, SKELETON_JSON_LIMITS,
+import { initialView, skeletonStage, skeletonRecorder, createK2DEngine, parseK2D2Bundle, readK2DBundle, SKELETON_JSON_LIMITS,
   mouthIntent, bindLipArch, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
-import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform, lowerRigLeg } from '../stage/k2d/limb_physics_k2d.js';
+import { createLimbPhysics } from '../stage/k2d/limb_physics_k2d.js';
 import { clothFlex, clothRole, garmentMotion } from '../stage/k2d/cloth.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
@@ -276,34 +276,6 @@ test('rigid items keep their grip and span during a turn', () => {
     assert.deepEqual(p, [20, 47]);
     move(315, -350, q);
     assert.ok(Math.abs(Math.hypot(p[0] - q[0], p[1] - q[1]) - 500) < 1e-8);
-  }
-});
-
-test('leg panels bypass sleeve and trailing cloth physics even in old bundles', () => {
-  const h = rig();
-  const layers = ['leg_far', 'leg_near', 'coat'].map(name => ({
-    name, path: '上半身', x: h.HX, y: 120, w: 3 * h.R0, h: 600, bustTarget: name === 'leg_near',
-  }));
-  const limbs = createLimbPhysics({}, layers, {}, h, { body: 1 });
-  assert.deepEqual(Object.keys(limbs.topwearSeamMeta), ['coat']);
-  assert.equal(limbs.wideSleeveByLayer.leg_far, undefined);
-  assert.ok(isLegLayer({ name: 'front', path: '下装/脚' }));
-  assert.ok(isLegLayer({ name: 'leg_viewer_left', path: '下装', dressHem: true }));
-  assert.ok(!isLegLayer({ name: 'leg_charm', path: '上半身' }));
-  assert.ok(!isLegLayer({ name: 'skirt_front', path: '下装', dressHem: true }));
-});
-
-test('the planted shoe stays put while the other swings from its joint', () => {
-  const leg = { x: 20, y: 40, w: 60, h: 250 };
-  const torso = (x, y, p) => { p[0] = x + 12; p[1] = y - 3; };
-  for (const planted of [true, false]) {
-    const move = legTransform(leg, planted, torso, { theta: 0.02, omega: -0.08 });
-    const p = [];
-    move(50, 40, p);
-    assert.deepEqual(p, [62, 37]);
-    move(50, 280, p);
-    if (planted) assert.deepEqual(p, [50, 280]);
-    else assert.ok(Math.abs(p[0] - 50) > 1);
   }
 });
 
@@ -1214,17 +1186,18 @@ test('hard bounds reject infeasible equalities and a zero-acceleration moving st
   assert.throws(() => createSkeletonSolver(testRig(),{initialV:initialQ,limits:[{amax:0.01}]}),{code:'brake'});
 });
 
-test('failed captures consume certified braking states one by one and roll back event and filter', () => {
+test('failed captures consume certified braking states one by one and roll back events and dynamics', () => {
   const solver = createSkeletonSolver(testRig(),{limits:[{amax:120,vmax:100}]});
   const before = solver.step(6*tick120,{drag:[50,0],cursor:3,rng:42,w:0.4});
   nearValue(before.v[0],6);
+  const snapshot = structuredClone(before.dynamics);
   for (let k=1; k<=7; k++) {
     const frame = solver.step(tick120,{contacts:[lock('neck',[0,0])],cursor:8,rng:99,w:-1});
     nearValue(frame.v[0],Math.max(6-k,0));
     assert.equal(frame.cursor,3);
     assert.equal(frame.rng,42);
     assert.deepEqual(frame.contacts,[]);
-    assert.deepEqual(frame.filter,before.filter);
+    assert.deepEqual(frame.dynamics,snapshot);
   }
   assert.equal(solver.stats.suffixLen,0);
   assert.equal(solver.stats.maxStall,7);
@@ -1296,20 +1269,158 @@ test('a released cloth contact refreshes the cached mobility without a pulse', (
   assert.equal(stage.state.contacts.length,0);
 });
 
-function armSolver(reg,contacts=[]) {
+function armSolver(reg,contacts=[],length=160) {
   const joint = (id,parent,x,y,dx,dy) => ({id,parent,rest:[x/400,y/400],local:[dx/400,dy/400,0]});
   const bones = [joint('pelvis',null,200,200,200,200),joint('neck','pelvis',200,80,0,-120),
     joint('shoulder_R','pelvis',240,100,40,-100),joint('shoulder_L','pelvis',160,100,-40,-100),
-    joint('elbow_L','shoulder_L',160,180,0,80),joint('wrist_L','elbow_L',160,260,0,80)];
+    joint('elbow_L','shoulder_L',160,100+length/2,0,length/2),joint('wrist_L','elbow_L',160,100+length,0,length/2)];
   const chains = [{id:'arm',root:'shoulder_L',mid:'elbow_L',end:'wrist_L',sigma:1,z0:.08,foldPole:[1,0]}];
   return createSkeletonSolver({canvas:{w:400,h:400},reg,bones,chains,contacts},
     {motion:{speed:145,acceleration:1300}});
 }
 
+test('only a full skeletal view defaults to the midpoint between pelvis and lower knee', () => {
+  const head = {HX:200, FACE_TOP:40, FACE_H:80, S:1}, view = {cx:200,cy:200,half:210};
+  const full = {solver:createSkeletonSolver(twoFeet())}, bust = {solver:armSolver()};
+  const read = (stage,query='',mv=view,h=head) => initialView({view:mv},stage,new URLSearchParams(query),h);
+  assert.deepEqual(read(full),{cx:200,cy:122.5,half:122.5});
+  for (const stage of [null,bust]) {
+    assert.deepEqual(read(stage),view);
+    assert.deepEqual(read(stage,'half=80'),view);
+  }
+  assert.deepEqual(read(full,'cy=190'),{...view,cy:190});
+  assert.deepEqual(read(full,'half=201'),{...view,half:201});
+  assert.deepEqual(read(full,'zoom=2'),{...view,half:105});
+  assert.deepEqual(read(full,'',{...view,half:100}),{...view,half:100});
+  assert.deepEqual(read(full,'',view,{...head,FACE_H:2}),view);
+});
+
+test('invalid half-height overrides fall back to a positive authored or scaled view', () => {
+  const stage = {solver:createSkeletonSolver(twoFeet())};
+  for (const half of ['0','-1','NaN','Infinity']) {
+    const q = new URLSearchParams({half}), head = {FACE_H:80,S:2};
+    assert.equal(initialView({view:{half:210}},stage,q,head).half,210);
+    assert.equal(initialView({},stage,q,head).half,2120);
+  }
+});
+
+function dragRig(legs) {
+  const rig = twoFeet();
+  if (legs) rig.canvas = {w:2048,h:2048};
+  else {
+    rig.bones.length = 2;
+    rig.chains = [];
+    rig.contacts = [lock('pelvis',undefined,'anchor_pelvis_0')];
+  }
+  rig.bones[1].parent = 'chest';
+  rig.bones[1].local[1] = -.05;
+  rig.bones.push({id:'spine',parent:'pelvis',rest:[.5,.4],local:[0,-.1,0]},
+    {id:'chest',parent:'spine',rest:[.5,.25],local:[0,-.15,0]},
+    {id:'shoulder_L',parent:'chest',rest:[.4,.25],local:[-.1,0,0]},
+    {id:'elbow_L',parent:'shoulder_L',rest:[.4,.45],local:[0,.2,0]},
+    {id:'wrist_L',parent:'elbow_L',rest:[.4,.65],local:[0,.2,0]});
+  rig.chains.push({id:'arm',root:'shoulder_L',mid:'elbow_L',end:'wrist_L',sigma:1,z0:.08,foldPole:[1,0]});
+  return {...rig,bindings:[]};
+}
+
+for (const legs of [false,true]) test(legs ? 'planted legs keep swinging wrists within motion bounds' :
+  'pelvis anchors cancel root travel before testing upper-body motion', () => {
+  for (const step of [false,true]) {
+    const {solver} = skeletonStage({layers:[],skeleton:dragRig(legs)});
+    let travel = 0;
+    for (let f=0;f<180;f++) {
+      const phase = 2*Math.PI*f/180;
+      const x = solver.rig.L*(step ? .02 : (legs ? .03 : .01)*Math.sin(phase));
+      const w = legs ? 0 : (step ? .5 : .5*Math.sin(phase));
+      const frame = solver.step(1/60,{drag:[x,0],w,breath:0});
+      assert.equal(frame.anchorError,0);
+      if (!legs) assert.deepEqual(frame.bones.get('pelvis').p,[200,200]);
+      const wrist = frame.bones.get('wrist_L');
+      travel = Math.max(travel,Math.abs(wrist.p[0]-wrist.rest[0]));
+      const prev = frame.previous.get('wrist_L');
+      assert.ok(Math.hypot(...wrist.velocity) <= 145 && Math.abs(wrist.spin) <= 12);
+      assert.ok(Math.hypot(...wrist.velocity.map((v,i) => v-prev.velocity[i])) <= 1300*tick120);
+      assert.ok(Math.abs(wrist.spin-prev.spin) <= 180*tick120);
+    }
+    assert.ok(travel > 0);
+    assert.equal(solver.stats.rejected,0);
+    assert.equal(solver.stats.fallbacks,0);
+  }
+});
+
+test('step drags and anchored pelvices couple spine lag to actual pelvis motion without backward whip', () => {
+  const rig = dragRig(true);
+  const byId = Object.fromEntries(rig.bones.map(b => [b.id,b]));
+  byId.spine.rest = byId.pelvis.rest.slice();
+  byId.spine.local = [0,0,0];
+  byId.chest.rest = [.5,.4];
+  byId.chest.local = [0,-.1,0];
+  for (const id of [rig.bones[1].id,'shoulder_L','elbow_L','wrist_L']) byId[id].rest[1] += .15;
+  for (const amp of [.02,.05]) {
+    const {solver} = skeletonStage({layers:[],skeleton:rig},{motion:{speed:145*2.5,acceleration:1300*2.5}});
+    for (let f=0;f<180;f++) {
+      const frame = solver.step(1/60,{drag:[f >= 12 ? amp*solver.rig.L : 0,0],w:0,breath:false});
+      const chest = frame.bones.get('chest'), pelvis = frame.bones.get('pelvis'), spine = frame.bones.get('spine');
+      assert.ok(chest.p[0]-chest.rest[0] >= -1e-9);
+      assert.ok(Math.abs(spine.angle-pelvis.angle) < .1);
+    }
+    assert.equal(solver.stats.rejected,0);
+    assert.equal(solver.stats.fallbacks,0);
+  }
+  const {solver:pinned} = skeletonStage({layers:[],skeleton:dragRig(false)});
+  for (let f=0;f<60;f++) {
+    const frame = pinned.step(1/60,{drag:[.02*pinned.rig.L,0],w:0,breath:false});
+    assert.deepEqual(frame.bones.get('chest').p,frame.bones.get('chest').rest);
+  }
+  assert.equal(pinned.stats.rejected,0);
+  assert.equal(pinned.stats.fallbacks,0);
+});
+
+test('compact trunks, long legs and inverted rigs settle in their own spine frames', () => {
+  for (const [torso,leg] of [[.05,.4],[.2,.6],[.3,.4]]) {
+    const rig = twoFeet();
+    for (const b of rig.bones) {
+      if (b.id === 'neck') b.local[1] = -torso;
+      if (/^(foot|knee)_/.test(b.id)) b.local[1] = leg/2;
+      if (b.parent) b.rest[1] = rig.bones.find(p => p.id === b.parent).rest[1]+b.local[1];
+    }
+    for (const deg of [0,37,90,180]) {
+      const c = Math.cos(deg*Math.PI/180), s = Math.sin(deg*Math.PI/180);
+      const solver = createSkeletonSolver({...rig,reg:[c,-s,0,s,c,0]},{motion:{speed:145,acceleration:1300}});
+      for (let i=0;i<480;i++) {
+        const frame = solver.step(tick120,{w:1,breath:0});
+        assert.ok(frame.q.every(Number.isFinite));
+        assert.equal(frame.anchorError,0);
+      }
+      nearValue(solver.state.q[0],4);
+      nearValue(solver.state.bones.get('pelvis').angle,-4/(400*(torso+leg+.025)));
+      assert.equal(solver.stats.fallbacks,0);
+    }
+  }
+});
+
+test('a longer hanging arm reaches its first swing later and rings at a lower frequency', () => {
+  const measure = length => {
+    const solver = armSolver(undefined,[],length), samples = [], crossings = [];
+    for (let i=0;i<1200;i++) {
+      const {dynamics} = solver.step(tick120,{drag:[1,0],breath:0});
+      const x = dynamics.arms.shoulder_L.x;
+      assert.ok(Number.isFinite(x));
+      if (x < 0 && samples.at(-1) >= 0) crossings.push(i);
+      samples.push(x);
+    }
+    assert.equal(solver.stats.fallbacks,0);
+    nearValue(samples.at(-1),0,1e-7);
+    return { peak:samples.indexOf(Math.max(...samples)), period:crossings[1]-crossings[0] };
+  };
+  const short = measure(80), long = measure(240);
+  assert.ok(long.peak > short.peak && long.period > short.period);
+});
+
 test('only the shoulder with a hanging chain trails travel in the registered lateral direction', () => {
   for (const reg of [undefined,[-1,0,400,0,1,0],[0,-1,400,1,0,0]]) {
-    const solver = armSolver(reg), [x,y] = solver.rig.S;
-    for (let i=0;i<360;i++) {
+    const solver = armSolver(reg), [x,y] = solver.rig.S, restDynamics = structuredClone(solver.state.dynamics);
+    for (let i=0;i<960;i++) {
       const d = Math.min(i/60,1)*8;
       const {bones} = solver.step(tick120,{drag:[x*d,y*d],breath:0});
       const arm = bones.get('shoulder_L'), wrist = bones.get('wrist_L');
@@ -1318,12 +1429,12 @@ test('only the shoulder with a hanging chain trails travel in the registered lat
         assert.ok((wrist.p[0]-arm.p[0])*x+(wrist.p[1]-arm.p[1])*y < -1);
         nearValue(wrist.angle,arm.angle);
       }
-      if (i===359) nearValue(arm.angle,0,1e-6);
+      if (i===959) nearValue(arm.angle,0,1e-6);
     }
     assert.equal(solver.stats.rejected,0);
     solver.step(tick120,{user:{body:0}});
-    assert.ok(solver.state.filter.every(x=>x===0));
-    assert.equal(solver.reset().filter.length,3);
+    assert.deepEqual(solver.state.dynamics,restDynamics);
+    assert.deepEqual(solver.reset().dynamics,restDynamics);
   }
 });
 
@@ -1343,7 +1454,7 @@ test('wrist pins take precedence over trailing swing and release restores local 
   }
   assert.equal(solver.stats.fallbacks,0);
   const legs = createSkeletonSolver(twoFeet());
-  assert.equal(legs.step(tick120,{w:1,breath:0}).filter[23],undefined);
+  assert.deepEqual(legs.step(tick120,{w:1,breath:0}).dynamics.arms,{});
 });
 
 test('an anchored trunk trails lateral travel and recovers its chest line on both sides', () => {
@@ -1364,29 +1475,20 @@ test('an anchored trunk trails lateral travel and recovers its chest line on bot
       assert.deepEqual(bones.get('foot_R').p,[230,370]);
     }
     nearValue(solver.state.bones.get('chest').p[0],200+sign*4,.001);
-    nearValue(solver.state.bones.get('pelvis').angle,-sign*.025);
+    nearValue(solver.state.bones.get('pelvis').angle,-sign*4/290);
     assert.equal(solver.stats.fallbacks,0);
   }
 });
 
-test('default pelvic roll spends at most a quarter of the shift on the waist lever', () => {
-  const shift = 4;
-  for (const [waist,kp,expected] of [
-    [72,undefined,-.25*shift/72], [20,undefined,-.025], [40,undefined,-.025],
-    [72,-.04,-.04], [72,0,0], [0,undefined,-.025], [null,undefined,-.025],
-  ]) for (const w of [-1,1]) {
+test('pelvis and chest counter-rotate by shift over height unless explicitly driven', () => {
+  for (const [kp,kc] of [[undefined,undefined],[-.04,undefined],[0,0],[.01,.02]]) {
     const rig = twoFeet();
-    if (waist !== null) rig.bones.push(
-      {id:'spine',parent:'pelvis',rest:[.5,.5-waist/400],local:[0,-waist/400,0]},
-      {id:'chest',parent:'spine',rest:[.5,.25],local:[0,(waist-100)/400,0]});
-    const solver = createSkeletonSolver(rig,{kp});
-    for (let i=0;i<120;i++) solver.step(1/60,{w,breath:0});
-    const {bones} = solver.state, angle = bones.get('pelvis').angle;
-    nearValue(angle,w*expected,1e-12);
-    if (kp === undefined && waist !== null) {
-      assert.ok(Math.abs(angle*waist) <= .25*shift+1e-9);
-      nearValue(bones.get('chest').p[0],200+w*shift,.001);
-    }
+    rig.bones.push({id:'chest',parent:'pelvis',rest:[.5,.25],local:[0,-.25,0]});
+    const solver = createSkeletonSolver(rig,{kp,kc});
+    for (let i=0;i<480;i++) solver.step(tick120,{w:1,breath:0});
+    const angle = kp ?? -4/290;
+    nearValue(solver.state.bones.get('pelvis').angle,angle);
+    nearValue(solver.state.bones.get('chest').angle,kc ?? -angle);
     assert.equal(solver.stats.fallbacks,0);
   }
 });
@@ -1466,13 +1568,13 @@ test('a pinned rigid child holds both sole points while the ankle turns under lo
   for (const flip of [1,-1]) {
     const rig = twoFeet();
     rig.reg = [flip,0,flip<0 ? 400 : 0,0,1,0];
-    const bare = createSkeletonSolver(rig);
     for (const {end,id} of rig.chains) {
       const sole = 'sole_'+id, [x,y] = rig.bones.find(b => b.id===end).rest;
       const drop = id==='L' ? 0 : .05;
       rig.bones.push({id:sole,parent:end,rest:[x,y+drop],local:[0,drop,0]});
       for (const dx of [-12,18]) rig.contacts.push({...lock(sole,undefined,sole+dx),local:[dx/400,.05-drop]});
     }
+    const bare = createSkeletonSolver({...rig,contacts:rig.contacts.slice(0,2)});
     const solver = createSkeletonSolver(rig);
     const weights = Uint8Array.of(0,0,0,0,255,0,0,0,0,0,0,0,255,0,0,0);
     let turn = 0;
@@ -1505,9 +1607,14 @@ test('motion bounded step inputs converge from reset without rejected candidates
   const {solver} = skeletonStage({layers:[],skeleton:{...twoFeet(),bindings:[]}});
   for (const [w,y] of [[1,0],[-.15,0],[0,10]]) {
     solver.reset();
-    for (let i=0; i<240; i++) {
+    const wh = tick120*1300/145;
+    let previous = 0;
+    for (let i=0; i<480; i++) {
       const state = solver.step(tick120,{w,drag:[0,y],breath:0});
-      if (!i) assert.ok(Math.hypot(...state.q.slice(0,2)) < .01);
+      const fraction = w ? state.dynamics.weight.x/w : state.dynamics.dy.x/-y;
+      if (!i) nearValue(fraction,(wh/(1+wh))**2);
+      assert.ok(previous <= fraction && fraction <= 1);
+      previous = fraction;
     }
     nearValue(solver.state.q[0],4*w);
     nearValue(solver.state.q[1],-y);
@@ -1522,8 +1629,9 @@ test('reset at a breathing extremum preserves monotonic weight response through 
   rig.bones.push({id:'spine',parent:'pelvis',rest:[.5,.4],local:[0,-.1,0]},
     {id:'chest',parent:'spine',rest:[.5,.25],local:[0,-.15,0]});
   const {solver} = skeletonStage({layers:[],skeleton:{...rig,bindings:[]}});
+  const restDynamics = structuredClone(solver.state.dynamics);
   let last = 0;
-  for (const gain of [.8,1,1.2,1.4]) {
+  for (const gain of [.8,.9,1,1.1,1.2,1.3,1.4]) {
     solver.reset();
     for (let i=0; i<90; i++) solver.step(1/60,{breath:-1,w:-.12*gain});
     const distance = -solver.state.q[0];
@@ -1536,8 +1644,8 @@ test('reset at a breathing extremum preserves monotonic weight response through 
     assert.equal(solver.stats.rejected,0);
     assert.equal(solver.stats.fallbacks,0);
     solver.step(tick120,{user:{body:0}});
-    assert.ok(solver.state.filter.every(x=>x===0));
-    assert.ok(solver.reset().filter.every(x=>x===0));
+    assert.deepEqual(solver.state.dynamics,restDynamics);
+    assert.deepEqual(solver.reset().dynamics,restDynamics);
     solver.step(tick120,{user:{body:1},breath:0});
   }
 });
@@ -1561,7 +1669,7 @@ test('mirrored registration lifts the loaded hip along the local up axis', () =>
 test('unreachable drags stop at the first shared reach boundary without losing roll or braking', () => {
   for (const [z0,x,w,n,zmin=0] of [[0.05,40,1,120],[0.1,80,1,240],[0.03,30,0.5,120],[0.05,40,1,120,0.02]]) {
     const solver = createSkeletonSolver(twoFeet(z0,zmin));
-    const angle = -0.025*w, c = Math.cos(angle), s = Math.sin(angle);
+    const angle = -4/290*w, c = Math.cos(angle), s = Math.sin(angle);
     const radius2 = 160**2+4*400**2*(z0*z0-zmin*zmin);
     const limit = Math.min(...[-30,30].map(dx =>
       dx*(1-c)+10*s+Math.sqrt(radius2-(170-dx*s-10*c)**2)));
@@ -1834,181 +1942,30 @@ function rig(height = 640) {
   return createHead3D(model, [], { depth: 1, bodyMove: 1, yawMax: 14, upMax: 9, downMax: 13, rollMax: 10, headTilt: 0.8 });
 }
 
-// Characterize legacy routing before introducing explicit sole anchors.
-function legacyFootSweep(pad) {
+test('a merged garment point can travel after the base deformation damps its motion', () => {
   const curves = {
-    face: { cx: 1024, y0: 170 - pad, R: Array(300).fill(125) },
-    eyeR: { xa: 930, xb: 1000, iris: [970, 340 - pad] },
-    eyeL: { xa: 1048, xb: 1118, iris: [1080, 340 - pad] },
+    face: { cx: 1024, y0: 170, R: Array(300).fill(125) },
+    eyeR: { xa: 930, xb: 1000, iris: [970, 340] },
+    eyeL: { xa: 1048, xb: 1118, iris: [1080, 340] },
   };
-  const model = { size: [2048, 2048], yMax: 2048, curves, waistY: 1000 - pad };
+  const model = { size: [2048, 2048], yMax: 2048, curves, waistY: 1000 };
   const head = createHead3D(model, [], { depth: 1, bodyMove: 1, yawMax: 27, upMax: 9, downMax: 13, rollMax: 15, headTilt: 0.8 });
-  const legs = ['leg_far', 'leg_near'].map((name, i) =>
-    ({ name, x: 814 + 300 * i, y: 1148 - pad, w: 120, h: 900 }));
-  const planted = legs.map(l => isPlantedLeg(l, legs, head.BODY_BOTTOM));
-  const deform = legs.map((l, i) => planted[i] ? legTransform(l, true, head.bodyT, {}) : head.bodyT);
   const panel = { name: 'lower_garment_base', path: '下装', x: 784, y: model.waistY, w: 480, h: 1048 };
   const limbs = createLimbPhysics(model, [panel], {}, head, { body: 1 });
-  const drape = garmentMotion(), mesh = { pos: [], rest: [1174, 2048 - pad], columns: 1 };
+  const drape = garmentMotion(), mesh = { pos: [], rest: [1174, 2048], columns: 1 };
   const [x, y] = mesh.rest;
-  let peak = 0, before = 0, after = 0;
+  let before = 0, after = 0;
   for (let i = 0; i < 387; i++) {
     const dt = 1 / 60, ms = i * 1000 / 60, s = Math.sin(2 * Math.PI * i / 63);
     const F = { yaw: 27 * s, pitch: 0, roll: 15 * s, bodyX: 0.7 * s, bodyZ: 0, mouthOpen: 0, _actingBreath: 0 };
     head.updateHeadPose(F.yaw, 0, F.roll, false, ms, dt, F, 1);
     limbs.step(dt, ms, { F, idle: false, dragAccX: 0 });
     drape.step(dt, ms, F.bodyX + F.yaw / 110, 1, 0);
-    for (const [j, leg] of legs.entries()) {
-      const u = leg.x + leg.w / 2, p = [];
-      deform[j](u, y, p);
-      peak = Math.max(peak, Math.hypot(p[0] - u, p[1] - y));
-    }
     limbs.lowerLimbDeform(x, y, mesh.pos, panel);
     before = Math.max(before, Math.hypot(mesh.pos[0] - x, mesh.pos[1] - y));
     drape.apply(mesh, panel, clothRole(panel));
     after = Math.max(after, Math.hypot(mesh.pos[0] - x, mesh.pos[1] - y));
   }
-  return { planted, peak, before, after };
-}
-
-test('legacy paired feet lose both floor locks at exactly two percent padding', () => {
-  for (const pad of [0, 17, 18, 64, 128]) {
-    const { planted, peak } = legacyFootSweep(pad);
-    assert.deepEqual(planted, [pad < 18, pad < 18]);
-    assert.ok(pad < 18 ? peak < 1e-6 : peak > 3, `padding ${pad}, peak ${peak}`);
-  }
-});
-
-test('lowerRig v1 plants padded feet, honors lifted stance and shares ankle motion with separate shoes', () => {
-  for (const pad of [25, 64, 128]) {
-    const curves = {
-      face: { cx: 1024, y0: 170 - pad, R: Array(300).fill(125) },
-      eyeR: { xa: 930, xb: 1000, iris: [970, 340 - pad] },
-      eyeL: { xa: 1048, xb: 1118, iris: [1080, 340 - pad] },
-    };
-    const size = [2048, 2048];
-    const legs = [
-      { name: 'leg_far', path: '下装/脚', x: 814, y: 1148 - pad, w: 120, h: 900 },
-      { name: 'leg_near', path: '下装/脚', x: 1114, y: 1148 - pad, w: 120, h: 900 },
-    ];
-    const shoe = { name: 'boot_far', path: '下装', x: 814, y: 1848 - pad, w: 120, h: 200 };
-    const mkSpec = (frame, layer, shoeName, stance, x) => ({
-      frame, layer, shoe: shoeName, domain: 'fabric', stance,
-      hip: [x / 2048, (1188 - pad) / 2048],
-      knee: [x / 2048, (1560 - pad) / 2048],
-      ankle: [x / 2048, (1910 - pad) / 2048],
-      heel: [(x - 20) / 2048, (2020 - pad) / 2048],
-      toe: [(x + 30) / 2048, (2024 - pad) / 2048],
-    });
-    const lowerRig = {
-      version: 1,
-      legs: [
-        mkSpec('leg_l', 'leg_far', 'boot_far', 'planted', 874),
-        mkSpec('leg_r', 'leg_near', 'leg_near', 'planted', 1174),
-      ],
-    };
-    const model = { size, yMax: 2048, curves, waistY: 1000 - pad, lowerRig };
-    const head = createHead3D(model, [], { depth: 1, bodyMove: 1, yawMax: 27, upMax: 9, downMax: 13, rollMax: 15, headTilt: 0.8 });
-    const all = [...legs, shoe];
-    assert.deepEqual(all.map(l => isPlantedLeg(l, all, head.BODY_BOTTOM, lowerRig)), [true, true, true]);
-    assert.equal(lowerRigLeg(shoe, lowerRig), lowerRig.legs[0]);
-    const legDeform = legs.map((l, i) => legTransform(l, true, head.bodyT, {}, lowerRig.legs[i], size));
-    const shoeDeform = legTransform(legs[0], true, head.bodyT, {}, lowerRig.legs[0], size);
-    let soleDrift = 0, ankleDrift = 0, hipDrift = 0;
-    for (let i = 0; i < 387; i++) {
-      const dt = 1 / 60, ms = i * 1000 / 60, s = Math.sin(2 * Math.PI * i / 63);
-      const F = { yaw: 27 * s, pitch: 0, roll: 15 * s, bodyX: 0.7 * s, bodyZ: 0, mouthOpen: 0, _actingBreath: 0 };
-      head.updateHeadPose(F.yaw, 0, F.roll, false, ms, dt, F, 1);
-      for (let j = 0; j < 2; j++) {
-        const sp = lowerRig.legs[j];
-        for (const pt of [sp.ankle, sp.heel, sp.toe]) {
-          const x = pt[0] * 2048, y = pt[1] * 2048, p = [];
-          legDeform[j](x, y, p);
-          soleDrift = Math.max(soleDrift, Math.hypot(p[0] - x, p[1] - y));
-        }
-        const hx = sp.hip[0] * 2048, hy = legs[j].y, a = [], b = [];
-        head.bodyT(hx, hy, a);
-        legDeform[j](hx, hy, b);
-        hipDrift = Math.max(hipDrift, Math.hypot(a[0] - b[0], a[1] - b[1]));
-      }
-      const ax = lowerRig.legs[0].ankle[0] * 2048, ay = lowerRig.legs[0].ankle[1] * 2048 - 10;
-      const pLeg = [], pShoe = [];
-      legDeform[0](ax, ay, pLeg);
-      shoeDeform(ax, ay, pShoe);
-      ankleDrift = Math.max(ankleDrift, Math.hypot(pLeg[0] - pShoe[0], pLeg[1] - pShoe[1]));
-    }
-    assert.ok(soleDrift < 1e-6, `pad ${pad} soleDrift ${soleDrift}`);
-    assert.ok(ankleDrift < 1e-6, `pad ${pad} ankleDrift ${ankleDrift}`);
-    assert.ok(hipDrift < 1e-6, `pad ${pad} hipDrift ${hipDrift}`);
-  }
-
-  const floorLeg = { name: 'leg_support', path: '下装/脚', x: 814, y: 1148, w: 120, h: 900 };
-  const liftedShoe = { name: 'boot_lifted', path: '下装', x: 814, y: 1848, w: 120, h: 200 };
-  const liftedRig = {
-    version: 1,
-    legs: [{
-      frame: 'leg_l', layer: 'leg_support', shoe: 'boot_lifted', domain: 'fabric', stance: 'lifted',
-      hip: [874 / 2048, 1188 / 2048], knee: [874 / 2048, 1560 / 2048],
-      ankle: [874 / 2048, 1910 / 2048], heel: [854 / 2048, 2020 / 2048], toe: [904 / 2048, 2024 / 2048],
-    }],
-  };
-  assert.equal(isPlantedLeg(floorLeg, [floorLeg], 2048, liftedRig), false);
-  assert.equal(isPlantedLeg(liftedShoe, [floorLeg, liftedShoe], 2048, liftedRig), false);
-  const torso = (x, y, p) => { p[0] = x + 12; p[1] = y - 6; };
-  const state = { theta: 0.03, omega: -0.05 };
-  const legLift = legTransform(floorLeg, false, torso, state, liftedRig.legs[0], [2048, 2048]);
-  const shoeLift = legTransform(floorLeg, false, torso, state, liftedRig.legs[0], [2048, 2048]);
-  const a1 = [], a2 = [], h1 = [], t1 = [];
-  legLift(874, 1910, a1); shoeLift(874, 1910, a2);
-  shoeLift(854, 2020, h1); shoeLift(904, 2024, t1);
-  assert.ok(Math.hypot(a1[0] - a2[0], a1[1] - a2[1]) < 1e-6);
-  const restLen = Math.hypot(50, 4), curLen = Math.hypot(t1[0] - h1[0], t1[1] - h1[1]);
-  assert.ok(Math.abs(curLen / restLen - 1) < 1e-6);
-  assert.ok(Math.hypot(t1[0] - 904, t1[1] - 2024) > 5);
-});
-
-test('lowerRig v1 padded supports drive skirt stance without duplicating separate shoes', () => {
-  const head = rig(1400);
-  const far = { name: 'leg_far', path: '下装/脚', x: 25, y: 500, w: 100, h: 740 };
-  const near = { name: 'leg_near', path: '下装/脚', x: 165, y: 500, w: 130, h: 800 };
-  const shoe = { name: 'boot_near', path: '下装', x: 165, y: 1200, w: 130, h: 120 };
-  const panel = { name: 'skirt_front', path: '下装', x: 10, y: 500, w: 300, h: 350 };
-  const run = (withRig, withShoe, mirror = false) => {
-    const flip = l => mirror ? { ...l, x: 320 - l.x - l.w } : l;
-    const legs = [flip(far), flip(near)];
-    const sh = flip(shoe);
-    const lowerRig = withRig ? {
-      version: 1,
-      legs: [
-        { frame: 'leg_l', layer: 'leg_far', shoe: 'leg_far', domain: 'fabric', stance: 'planted', hip: [0.23, 0.37], knee: [0.23, 0.62], ankle: [0.23, 0.84], heel: [0.21, 0.88], toe: [0.26, 0.88] },
-        { frame: 'leg_r', layer: 'leg_near', shoe: withShoe ? 'boot_near' : 'leg_near', domain: 'fabric', stance: 'planted', hip: [0.72, 0.37], knee: [0.72, 0.65], ankle: [0.72, 0.88], heel: [0.70, 0.93], toe: [0.75, 0.93] },
-      ],
-    } : undefined;
-    const layers = withShoe ? [...legs, sh, panel] : [...legs, panel];
-    const limbs = createLimbPhysics({ size: [320, 1400], waistY: 500, lowerRig }, layers, {}, head, { body: 1 });
-    const director = createActingDirector({ seed: 2026 });
-    const left = [], right = [];
-    for (let i = 0; i < 756; i++) {
-      const dt = 1 / 60, ms = i * 1000 / 60;
-      const { breath, rebound } = director.step(dt, ms, { idle: true });
-      const F = { yaw: 0, pitch: 0, roll: 0, mouthOpen: 0, bodyX: 0, _actingBreath: breath, _actingRebound: rebound };
-      limbs.step(dt, ms, { F, idle: true, dragAccX: 0 });
-      if (i < 252) continue;
-      const l = [], r = [];
-      limbs.lowerLimbDeform(10, 850, l, panel);
-      limbs.lowerLimbDeform(310, 850, r, panel);
-      left.push(l[0]); right.push(r[0]);
-    }
-    const span = a => Math.max(...a) - Math.min(...a);
-    return span(right) - span(left);
-  };
-  assert.ok(Math.abs(run(false, false, false) - run(false, false, true)) < 1e-6);
-  assert.ok(run(true, false, false) > 5 && run(true, false, true) < -5);
-  assert.ok(run(true, true, false) > 5 && run(true, true, true) < -5);
-});
-
-test('a merged garment point can travel after the base deformation damps its motion', () => {
-  const { before, after } = legacyFootSweep(0);
   assert.ok(before > 0 && before < 1);
   assert.ok(after > 90 && after < 110);
 });
@@ -2019,7 +1976,6 @@ function idlePanel(length) {
   const limbs = createLimbPhysics({ waistY }, [panel], {}, head, { body: 1 });
   const director = createActingDirector({ seed: 2026 });
   const phys = createHairInertiaPhysics({}, {}, head, { sway: 1, inertia: 1, turn: 1 }, {}, { sway: 1 });
-  const planted = legTransform({ x: 80, y: 600, w: 80, h: 800 }, true, head.bodyT, limbs.legs);
   const point = (x, t) => {
     const p = [];
     limbs.lowerLimbDeform(x, waistY + length * t, p, panel);
@@ -2032,11 +1988,9 @@ function idlePanel(length) {
     head.updateHeadPose(yaw, pitch, roll, true, ms, dt, F, 1);
     phys.step(dt, { eyes: {}, eyeRest: 1, idle: true, exprName: 'neutral', dragAccX: 0, dragAccY: 0 });
     limbs.step(dt, ms, { F, idle: true, dragAccX: 0 });
-    const seam = [], toe = [];
+    const seam = [];
     head.bodyT(30, waistY, seam);
     assert.deepEqual(point(30, 0), seam);
-    planted(120, 1380, toe);
-    assert.deepEqual(toe, [120, 1380]);
     return { left: point(30, 0.8)[0], right: point(290, 0.8)[0],
       mid: point(30, 0.55), low: point(30, 0.87), sole: point(160, 0.98) };
   });
@@ -2044,7 +1998,7 @@ function idlePanel(length) {
 
 const travel = values => Math.max(...values) - Math.min(...values);
 
-test('native idle opens a suspended hem on opposite sides without pulling the waist or planted foot', () => {
+test('native idle opens a suspended hem on opposite sides without pulling the waist', () => {
   const frames = idlePanel(380);
   const widths = frames.map(f => f.right - f.left);
   const change = travel(widths) / 260;

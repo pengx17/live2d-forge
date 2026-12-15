@@ -5,7 +5,7 @@ import { clothFlex, clothRole, garmentMotion } from '../stage/k2d/cloth.js';
 import { runtimeIR, validIR } from '../stage/k2d/layer_ir.js';
 import { bindCloth, shadowOrders } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
-import { createLimbPhysics, legTransform } from '../stage/k2d/limb_physics_k2d.js';
+import { createLimbPhysics } from '../stage/k2d/limb_physics_k2d.js';
 
 test('cloth roles exclude bare skin, hard details and explicit surface hints', () => {
   for (const name of ['首', '輪郭ベース', '頬', '前髪', 'forearm_hand_viewer_left', 'accessory_1']) {
@@ -166,7 +166,7 @@ function paint(l) {
   return data;
 }
 
-test('a broken floor binding exposes toe drift while a lifted foot stays mobile', () => {
+test('a broken floor binding exposes drift at a floor-length hem', () => {
   const curves = {
     face: { cx: 160, y0: 60, R: Array(180).fill(80) },
     eyeR: { xa: 105, xb: 140, iris: [123, 150] },
@@ -179,18 +179,15 @@ test('a broken floor binding exposes toe drift while a lifted foot stays mobile'
   const mesh = { columns: 1, n: 1, rest: [160, 1382], pos: [] };
   skirt.mesh = mesh;
   const limbs = createLimbPhysics(model, [skirt.L], {}, head, { body: 1 });
-  const raised = legTransform({ name: 'leg_lifted', x: 80, y: 600, w: 80, h: 600 }, false, head.bodyT, limbs.legs);
-  const motion = garmentMotion(), toe = [];
+  const motion = garmentMotion();
   bindCloth([skirt], limbs.waistY, head.BODY_BOTTOM, head.FACE_H);
-  let broken = 0, grounded = 0, lift = 0;
+  let broken = 0, grounded = 0;
   for (let i = 0; i < 300; i++) {
     const dt = 1/60, ms = i*1000/60, s = Math.sin(i*2*Math.PI/63);
     const F = { yaw: 14*s, pitch: 0, roll: 10*s, bodyX: 0.7*s, bodyZ: 0, mouthOpen: 0, _actingBreath: 0 };
     head.updateHeadPose(F.yaw, 0, F.roll, false, ms, dt, F, 1);
     limbs.step(dt, ms, { F, idle: false, dragAccX: 0 });
     motion.step(dt, ms, F.bodyX + F.yaw/110, 1, 1);
-    raised(120, 1190, toe);
-    lift = Math.max(lift, Math.abs(toe[0]-120));
     limbs.lowerLimbDeform(160, 1382, mesh.pos, skirt.L);
     const x = mesh.pos[0];
     motion.apply(mesh, skirt.L, 1, skirt.ir);
@@ -199,7 +196,7 @@ test('a broken floor binding exposes toe drift while a lifted foot stays mobile'
     motion.apply(mesh, skirt.L, 1, skirt.ir, skirt.freedom);
     grounded = Math.max(grounded, Math.abs(mesh.pos[0]-160));
   }
-  assert.ok(broken > 5 && grounded < 0.25 && lift > 1, JSON.stringify({ broken, grounded, lift }));
+  assert.ok(broken > 5 && grounded < 0.25, JSON.stringify({ broken, grounded }));
 });
 
 test('same-arm contact eases into free fabric without folding either triangle', () => {

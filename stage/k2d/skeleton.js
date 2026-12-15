@@ -631,6 +631,12 @@ export function checkSignedAreaFloat32(rest, pos, triangles, handedness = 1) {
 }
 
 const h = 1/120;
+const osc = () => ({ x:0, v:0 });
+function stepOsc(s, target, w, z = 1, acc = 0) {
+  const k = w*w, d = 1 + 2*z*w*h + k*h*h;
+  const v = (s.v + (acc + k*(target-s.x))*h)/d;
+  return { x:s.x + v*h, v };
+}
 const clamp = (v, lo, hi) => Math.max(lo,Math.min(hi,v));
 const finite = v => v.every(Number.isFinite);
 const attempt = fn => {
@@ -723,18 +729,34 @@ export function createSkeletonSolver(skeleton, options = {}) {
     return { min:chain ? Math.max(min,-chain.phi) : min, max:chain ? Math.min(max,Math.PI-chain.phi) : max, vmax,amax };
   });
   const lever = (p,c) => dot(perp(sub(rig.rest.get(p).p,rig.rest.get(c).p),rig.handedness),S);
+  const G = (9.81/1.7)*L, shift = L/100, wCtrl = speed > 0 ? acceleration/speed : 0;
   const arms = new Map();
   for (const {chain,parent,i} of order) {
     if (!chain || chainCount.get(parent) !== 1) continue;
     const root = rig.rest.get(parent);
     const role = options.roles?.[parent] ?? parent.replace(/_[LR]$/, '');
     if (root.chain || root.tip || role !== 'shoulder') continue;
-    const span = lever(chain.tip.id,parent);
-    if (options.motion) limits[root.i].armAccel = limits[i].armAccel = .4*acceleration/(chain.a+chain.b);
-    arms.set(parent,span/Math.max(span*span,(.1*L)**2));
+    const len = chain.a+chain.b, leff = 2*len/3;
+    const axis = lever(chain.tip.id,parent)/Math.max(norm(sub(chain.tip.p,root.p)),1e-6*L);
+    if (options.motion) limits[root.i].armAccel = limits[i].armAccel = acceleration/len;
+    arms.set(parent,{ len, leff, axis, omega:Math.sqrt(G/Math.max(leff,1e-6*L)) });
   }
   const spine = ['chest','spine','pelvis'].every(k => rig.rest.has(k)) && lever('chest','spine');
   const waist = spine && lever('spine','pelvis');
+  const ys = order.map(b => dot(b.p,U));
+  const H = Math.max(Math.max(...ys)-Math.min(...ys),2*Math.abs(waist || 0),1e-5*L);
+  const kp = options.kp ?? -shift/H, kc = options.kc ?? -kp;
+  const segOmega = (a,b,fallback) => {
+    const len = (rig.rest.has(a) && rig.rest.has(b) && norm(sub(rig.rest.get(b).p,rig.rest.get(a).p))) || fallback;
+    return Math.sqrt(G/Math.max(2*len/3,1e-6*L));
+  };
+  const wSpine = segOmega('spine','chest',H/4), wChest = segOmega('pelvis','chest',H/2);
+  const wNeck = segOmega('chest','neck',H/8);
+  const atRest = () => ({
+    weight:osc(), dy:osc(), lift:osc(), lean:osc(), chestX:osc(), chest:osc(), shoulder:osc(), neck:osc(),
+    arms:Object.fromEntries(Array.from(arms.keys(),id => [id,osc()])),
+  });
+  const track = (s,x) => options.motion ? stepOsc(s,x,wCtrl) : { x, v:0 };
   const stats = { candidates:0, suffixLen:0, verifySteps:0, rejected:0, fallbacks:0, maxStall:0 };
   let current, suffix, remainder, stall, off = false;
 
@@ -811,27 +833,35 @@ export function createSkeletonSolver(skeleton, options = {}) {
     return margin/Math.sqrt(travel2 || 1);
   }
 
-  function advance(prev, goal, dt = h) {
-    if (prev.contacts.length) {
-      boundTarget(goal);
-      aim(goal,prev.contacts,true);
-      const bones = poseBones(rig,goal,prev.bones,prev.contacts,true);
-      const shift = prev.contacts.reduce((v,c) =>
-        add(v,sub(c.target,mapped(bones.get(c.link),c.point)),1/prev.contacts.length),[0,0]);
-      goal[0] += dot(perp(shift),U)/det;
-      goal[1] += dot(perp(S),shift)/det;
-    }
-    const next = boundedStep(prev,goal,limits,q => evaluate(q,prev.contacts,prev.bones),dt);
-    next.previous = prev.bones;
-    for (const [id,b] of next.bones) {
+  function projectGoal(prev, goal, contacts) {
+    if (!contacts.length) return;
+    boundTarget(goal);
+    aim(goal,contacts,true);
+    const bones = poseBones(rig,goal,prev.bones,contacts,true);
+    const shift = contacts.reduce((v,c) =>
+      add(v,sub(c.target,mapped(bones.get(c.link),c.point)),1/contacts.length),[0,0]);
+    goal[0] += dot(perp(shift),U)/det;
+    goal[1] += dot(perp(S),shift)/det;
+  }
+
+  function withinMotion(prev, bones, dt) {
+    for (const [id,b] of bones) {
       const old = prev.bones.get(id), da = b.angle-old.angle;
       const dz = (b.branch?.z ?? 0)-(old.branch?.z ?? 0);
       b.velocity = [...sub(b.p,old.p),dz].map(x => x/dt);
       b.spin = Math.atan2(Math.sin(da),Math.cos(da))/dt;
       if (norm(b.velocity) > speed || Math.abs(b.spin) > spin ||
           (old.velocity && (norm(b.velocity.map((v,i) => v-old.velocity[i])) > acceleration*dt ||
-           Math.abs(b.spin-old.spin) > angularAcceleration*dt))) reject('motion');
+           Math.abs(b.spin-old.spin) > angularAcceleration*dt))) return false;
     }
+    return true;
+  }
+
+  function advance(prev, goal, dt = h) {
+    projectGoal(prev,goal,prev.contacts);
+    const next = boundedStep(prev,goal,limits,q => evaluate(q,prev.contacts,prev.bones),dt);
+    next.previous = prev.bones;
+    if (!withinMotion(prev,next.bones,dt)) reject('motion');
     return next;
   }
 
@@ -868,7 +898,7 @@ export function createSkeletonSolver(skeleton, options = {}) {
       bone.velocity = [0,0,0];
       bone.spin = 0;
     }
-    current = { ...frame,q,v,contacts:rig.contacts,filter:[0,0,0],cursor:0,rng:0,time:0 };
+    current = { ...frame,q,v,contacts:rig.contacts,dynamics:atRest(),cursor:0,rng:0,time:0 };
     suffix = brake(current);
     remainder = stall = 0;
     stats.suffixLen = suffix.length;
@@ -878,52 +908,44 @@ export function createSkeletonSolver(skeleton, options = {}) {
   function drive(input) {
     const gain = input.user?.body ?? 1, time = current.time+h;
     const breath = input.breath === false ? 0 : input.breath ?? Math.sin(time*Math.PI/2);
-    const filter = current.filter.slice();
-    const follow = (i,target,a) => filter[i] = (1-a)*(current.filter[i] ?? 0)+a*target;
-    const smooth = (i,x) => options.motion ? follow(i+2,follow(i+1,follow(i,x,.27),.27),.27) : x;
-    function slide(i,x,budget) {
-      if (!options.motion) return x;
-      const last = current.filter[i] ?? 0, v = current.filter[i+1] ?? 0;
-      const step = budget*acceleration*h*h;
-      const stop = step && Math.min(.8*speed*h,(Math.sqrt(1+8*Math.abs(x-last)/step)-1)*step/2);
-      const desired = clamp(.19*(x-last),-stop,stop);
-      filter[i+1] = v+clamp(.265*(desired-v),-step,step);
-      return filter[i] = last+filter[i+1];
-    }
-    const shift = L*.01, lift = slide(20,breath*L*.002,.1);
-    const weight = input.w ?? 0, gravity = input.gravity ?? rig.gravity;
-    const w = options.motion ? smooth(4,slide(16,weight*shift,.1)/shift) : weight;
-    const drag = add(input.drag ?? [0,0], gravity, L*0.01);
-    let roll = (options.kc ?? 0.025)*w;
-    for (let i=0;i<3;i++) roll = follow(i,roll,1-Math.exp(-h*60/[2,3,5][i]));
-    const kp = options.kp ?? -Math.min(0.025, .25*shift/Math.max(waist ? Math.abs(waist) : 0, 1e-5*L));
-    const rotations = new Map([['pelvis',kp*w],['chest',filter[0]],
-      ['shoulder',filter[1]],['neck',filter[2]]]);
-    const dx = slide(7,dot(perp(drag),U)/det,.88), dy = slide(18,dot(perp(S),drag)/det,.1);
-    const q = [dx+w*L*0.01,smooth(10,dy+lift)];
-    if (Math.abs(spine) > 1e-5*L) {
-      const lag = follow(3,q[0],0.127);
-      const attention = input.attention ?? 0;
-      const sway = (.45-.9*w)*follow(9,lift,.12)*(1-(options.motion ? follow(22,attention,.12) : attention));
-      rotations.set('spine',smooth(13,input.lean ?? 0)+(lag-q[0]+sway-rotations.get('pelvis')*waist)/spine);
-    }
-    const trail = arms.size ? follow(24,follow(23,q[0],.045)-q[0],.14) : 0;
+    const prev = current.dynamics;
+    const drag = add(input.drag ?? [0,0],input.gravity ?? rig.gravity,shift);
+    const dx = dot(perp(drag),U)/det;
+    const weight = track(prev.weight,input.w ?? 0);
+    const dy = track(prev.dy,dot(perp(S),drag)/det);
+    const lift = track(prev.lift,breath*shift/5);
+    const lean = track(prev.lean,input.lean ?? 0);
+    const q = [dx+weight.x*shift,dy.x+lift.x];
+    const chestX = stepOsc(prev.chestX,current.q[0],wSpine,1,2*wSpine*current.v[0]);
+    const chest = stepOsc(prev.chest,kc*weight.x,wChest);
+    const shoulder = stepOsc(prev.shoulder,chest.x,wNeck);
+    const neck = stepOsc(prev.neck,shoulder.x,wNeck);
+    const rotations = new Map([['pelvis',kp*weight.x],['chest',chest.x],['shoulder',shoulder.x],['neck',neck.x]]);
+    if (Math.abs(spine) > 1e-5*L)
+      rotations.set('spine',lean.x+(chestX.x-current.q[0]-kp*weight.x*waist)/spine);
+    const ax = (chestX.v-prev.chestX.v)/h;
+    const dynamics = { weight,dy,lift,lean,chestX,chest,shoulder,neck,arms:{} };
+    for (const [id,{omega,axis,leff}] of arms)
+      dynamics.arms[id] = stepOsc(prev.arms[id],0,omega,0.5,-ax*axis/leff);
     const world = new Map(), roles = options.roles ?? {}, localRad = input.localRad ?? {};
     for (const {id,parent} of order) {
       const angle = world.get(parent) ?? 0;
       const role = Object.hasOwn(roles,id) ? roles[id] : id.replace(/_[LR]$/, '');
-      const swing = arms.has(id) ? .045*Math.tanh(2.4*trail*arms.get(id)/.045) : 0;
+      const swing = dynamics.arms[id]?.x ?? 0;
       const local = Object.hasOwn(localRad,id) ? localRad[id] : (rotations.has(role) ? rotations.get(role)-angle+swing : 0);
       q.push(local);
       world.set(id,angle+local);
     }
-    return { time, filter, target:(input.q ?? q).map(x => gain*x) };
+    return { time, dynamics, target:(input.q ?? q).map(x => gain*x) };
   }
 
   function propose(input, fraction) {
-    const { time,filter,target } = drive(input);
-    if (target.length !== zero.length || !finite(target) || !finite(filter)) reject('target');
-    const contacts = input.contacts ? contactsFor(rig,input.contacts) : current.contacts;
+    const { time,dynamics,target } = drive(input);
+    const { arms, ...body } = dynamics;
+    if (target.length !== zero.length || !finite(target) ||
+        ![...Object.values(body),...Object.values(arms)].every(s => Number.isFinite(s.x) && Number.isFinite(s.v))) reject('target');
+    const contacts = input.contacts && (input.contacts.length !== 0 || current.contacts.length)
+      ? contactsFor(rig,input.contacts) : current.contacts;
     const held = input.contacts && new Set(current.contacts.map(c => c.id));
     if (input.contacts) for (const c of contacts) {
       if (held.has(c.id)) continue;
@@ -934,18 +956,34 @@ export function createSkeletonSolver(skeleton, options = {}) {
     }
     boundTarget(target);
     const margin = contacts.length ? aim(target,contacts) : Infinity;
-    const goal = current.q.map((x,i) => {
+    let goal = current.q.map((x,i) => {
       const { amax:hard,vmax,armAccel=Infinity } = limits[i], cap = Math.min(hard,armAccel);
       const amax = Number.isFinite(margin) && i <= order[0].i ? cap/2 : cap, stride = amax*h*h;
       const distance = (target[i]-x)*fraction;
-      if (options.motion && i === 0 && !input.q) return x + clamp(distance, -vmax*h, vmax*h);
       if (!stride) return x;
       const steps = Math.max(1,Math.ceil((Math.sqrt(1+8*Math.abs(distance)/stride)-1)/2));
       const approach = i < 2 && Number.isFinite(margin) ? Math.sqrt(cap*Math.abs(distance))*(Math.abs(distance)/L+margin)**0.25 : vmax;
       const speed = Math.min(approach,vmax,32*amax*h,(Math.abs(distance)/steps+(steps-1)*stride/2)/h);
       return x+h*clamp(Math.sign(distance)*speed,current.v[i]-amax*h,current.v[i]+amax*h);
     });
-    const next = advance({ ...current, contacts, filter, time, cursor:input.cursor ?? current.cursor, rng:input.rng ?? current.rng },goal);
+    if (options.motion && !input.q) {
+      const feasible = q => attempt(() => {
+        projectGoal(current,q,contacts);
+        return withinMotion(current,poseBones(rig,q,current.bones,contacts),h);
+      });
+      if (!feasible(goal.slice())) {
+        const safe = contacts === current.contacts && suffix[0] ? suffix[0].q : current.q;
+        const candidate = t => safe.map((x,i) => x+(goal[i]-x)*t);
+        let lo = 0, hi = 1;
+        for (let j=0;j<12;j++) {
+          const mid = (lo+hi)/2;
+          if (feasible(candidate(mid))) lo = mid;
+          else hi = mid;
+        }
+        goal = candidate(lo);
+      }
+    }
+    const next = advance({ ...current, contacts, dynamics, time, cursor:input.cursor ?? current.cursor, rng:input.rng ?? current.rng },goal);
     if (input.contacts) for (const c of contacts) {
       const from = mapped(current.bones.get(c.link),c.point), to = mapped(next.bones.get(c.link),c.point);
       if (norm(sub(to,c.target)) !== 0 || (held.has(c.id) && norm(sub(to,from)) !== 0)) reject('capture');
@@ -956,7 +994,7 @@ export function createSkeletonSolver(skeleton, options = {}) {
   function tick(input) {
     if (off) {
       current = suffix.shift() ?? current;
-      current = { ...current,filter:[0,0,0] };
+      current = { ...current,dynamics:atRest() };
       return;
     }
     for (const fraction of [1,0.5]) {
