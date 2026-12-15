@@ -1,11 +1,12 @@
 import "crypto"
 import "json"
 
-fn emit_fixture() -> String {
+fn emit_fixture(legs : Int = 2) -> String {
+  let left = "{'frame':'leg_l','hip':[0.4,0.5],'knee':[0.4,0.7],'ankle':[0.4,0.9],'heel':[0.3,0.95],'toe':[0.5,0.95],'stance':'planted'}"
+  let right = "{'frame':'leg_r','hip':[0.6,0.5],'knee':[0.6,0.7],'ankle':[0.6,0.9],'stance':'lifted'}"
+  let rows = if legs == 0 { "" } else if legs == 1 { left } else { left+","+right }
   "{'size':[128,256],'waistY':96,'curves':{'face':{'cx':64,'y0':10,'R':[1,2,1]}}," +
-  "'lowerRig':{'legs':[" +
-  "{'frame':'leg_l','hip':[0.4,0.5],'knee':[0.4,0.7],'ankle':[0.4,0.9],'heel':[0.3,0.95],'toe':[0.5,0.95],'stance':'planted'}," +
-  "{'frame':'leg_r','hip':[0.6,0.5],'knee':[0.6,0.7],'ankle':[0.6,0.9],'stance':'lifted'}]}," +
+  "'lowerRig':{'legs':["+rows+"]}," +
   "'limbs':{'arms':[{'side':-1,'sh':[40,60],'el':[23,90],'wr':[25,120],'tip':[27,140]}]}," +
   "'layers':[{'id':7,'name':'裾','x':0,'y':0,'w':128,'h':256,'off':0,'len':1,'src':'old'," +
   "'ir':{'attach':{'frame':'leg_l','mode':'fitted'}}}]}"
@@ -27,15 +28,31 @@ fn emitted_binding(raw : String) -> json::Json {
   sk_get(doc,"skeleton").get_array("bindings").unwrap_or([])[0]
 }
 
-test "emission requires both real legs and rejects rewrapping" {
-  for raw in ["{}",emit_fixture().replace("leg_r","leg_l")] {
-    match emit_fixture_bytes(raw) {
-      Err("K2D2 skeleton emission requires full-body lowerRig") => ()
-      _ => panic("fabricated legs")
-    }
+test "leg identity and binding references are checked before export" {
+  let raw = emit_fixture()
+  for name in ["leg_l","other"] {
+    debug_assert(emit_fixture_bytes(raw.replace("leg_r",name)) == Err("invalid leg"),name)
   }
-  let data = match emit_fixture_bytes(emit_fixture()) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(emit_fixture_bytes(raw.replace("'legs':[","'legs':[{}, ")) == Err("too many legs"),"extra leg")
+  debug_assert(emit_fixture_bytes(emit_fixture(1).replace("'leg_l','mode'","'leg_r','mode'")) == Err("missing leg for leg_r"),"missing leg")
+  let data = match emit_fixture_bytes(raw) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(emit_fixture_bytes(raw) == Ok(data),"non-deterministic")
   debug_assert(build_k2d2_from_k2d1(data).is_err(),"wrapped twice")
+}
+
+test "a cropped torso is anchored and a lifted single leg stays free" {
+  for count in [0,1] {
+    let raw = emit_fixture(count).replace("planted","lifted").replace("fitted","free").replace("'leg_l','mode'","'body','mode'")
+    let (doc,_) = emitted(raw)
+    let s = sk_get(doc,"skeleton")
+    let c = s.get_array("contacts").unwrap_or([])
+    debug_assert(s.get_array("bones").unwrap_or([]).length() == 9+count*4,"bone count")
+    if count == 0 {
+      debug_assert(c.length() == 1 && c[0].get_str("id") == Some("anchor_pelvis_0") && c[0].get_str("link") == Some("pelvis"),"root")
+    } else { debug_assert(c.length() == 0,"false floor") }
+    let v = skin_samples(raw,"body")
+    debug_assert(v[16*9+3].get("knee_L").is_some() == (count == 1),"sparse cloth")
+  }
 }
 
 test "non-square FK uses the long side and omits the missing arm" {
@@ -60,7 +77,7 @@ test "only planted feet pin the ankle and distinct sole points at rest" {
   }
 }
 
-test "emission fails closed on singular chains and invalid dimensions" {
+test "emission fails closed on singular chains and invalid dimensions or ranges" {
   for replacement in ["[40,60]","[25,120]"] {
     debug_assert(emit_fixture_bytes(emit_fixture().replace("[23,90]",replacement)).is_err(),"collapsed segment")
   }
@@ -68,6 +85,9 @@ test "emission fails closed on singular chains and invalid dimensions" {
     debug_assert(emit_fixture_bytes(emit_fixture().replace("[128,256]",size)).is_err(),size)
   }
   debug_assert(emit_fixture_bytes(emit_fixture().replace("[25,120]","[40,60]")).is_err(),"zero chord")
+  for n in ["-1","3","1.0","9007199254740991"] {
+    debug_assert(emit_fixture_bytes(emit_fixture().replace("'off':0","'off':"+n)).is_err(),n)
+  }
 }
 
 test "surface maps are repacked with exact bytes and no source-only fields" {
@@ -94,12 +114,6 @@ test "legacy axes and drivers are removed and only valid receipts survive" {
     debug_assert(sk_get(doc,"stage").get(k).is_none(),k)
   }
   debug_assert(emit_fixture_bytes(raw.replace("'axes':{}","'nested':[{'off':1}]")).is_err(),"hidden legacy block")
-}
-
-test "invalid image ranges cannot cross the header or exceed the payload" {
-  for n in ["-1","3","1.0","9007199254740991"] {
-    debug_assert(emit_fixture_bytes(emit_fixture().replace("'off':0","'off':"+n)).is_err(),n)
-  }
 }
 
 test "material basis follows attachment semantics even when the first bone has no influence" {
@@ -138,34 +152,45 @@ fn skin_samples(raw : String, frame : String) -> Array[Map[String,Int]] {
   vertices
 }
 
-test "shoulder and collar stay on the chest until their own segment transitions" {
-  let raw = emit_fixture()
-  let torso = skin_samples(raw.replace("'y':0","'y':10"),"body")
-  for row in [3,4] { debug_assert(torso[row*9].get("chest") == Some(255),"chest") }
-  debug_assert(skin_samples(raw,"arm_l")[4*9+2].get("chest") == Some(255),"upper arm")
-  debug_assert(skin_samples(raw.replace("'y':0","'y':4"),"neck")[2*9].get("chest") == Some(255),"collar")
-  debug_assert(skin_samples(raw.replace("'y':0","'y':12"),"neck")[0].get("neck") == Some(255),"neck")
-}
-
-test "short torsos keep a pure spine at the waist in both material modes" {
-  for waist in [96,112] {
-    let raw = emit_fixture().replace("'waistY':96","'waistY':"+waist.to_string())
-    for mode in ["fitted","free"] {
-      let vertices = skin_samples(raw.replace("fitted",mode),"body")
-      debug_assert(vertices[waist/16*9].get("spine") == Some(255),"waist")
-      debug_assert(vertices[(2*waist-128)/16*9].get("chest") == Some(255),"short chest")
-      debug_assert(vertices[8*9].get("chest").is_none(),"chest leaked to hip")
+test "neck and arm layers share fields across modes and roles" {
+  for frame in ["neck","arm_l"] {
+    let raw = if frame == "arm_l" { emit_fixture().replace("'y':0","'y':96") } else { emit_fixture() }
+    let v = skin_samples(raw,frame)
+    for mode in ["rigid","hinged"] {
+      let other = skin_samples(raw.replace("fitted",mode).replace("'attach'","'role':2,'attach'"),frame)
+      for i in 0..v.length() {
+        for key in v[i].keys() { debug_assert(other[i].get(key) == v[i].get(key),frame) }
+      }
     }
+    if frame == "neck" { debug_assert(v[4].get("neck") == Some(255),"neck pin") }
+    else { debug_assert(v[1].get("elbow_L") == Some(255),"elbow pin") }
   }
 }
 
-test "free cloth caps combined knee influence and leaves the upper trunk alone" {
-  let vertices = skin_samples(emit_fixture().replace("fitted","free").replace("'y':0","'y':15"),"body")
-  for i in 0..vertices.length() {
-    let v = vertices[i]
-    let knees = v.get("knee_L").unwrap_or(0)+v.get("knee_R").unwrap_or(0)
-    debug_assert(knees <= 171 && (i/9 > 6 || knees == 0),"knee spill")
-    if i/9 >= 8 { debug_assert(knees == 171,"missing cloth motion") }
+test "short trunks interpolate along the chest waist and hip pins" {
+  for waist in [96,112] {
+    let raw = emit_fixture().replace("'waistY':96","'waistY':"+waist.to_string())
+    let v = skin_samples(raw,"body")
+    debug_assert(v[waist/16*9+4].get("spine") == Some(255),"waist")
+    debug_assert(v[(2*waist-128)/16*9+4].get("chest") == Some(255),"chest")
+    debug_assert(v[8*9+4].get("pelvis") == Some(255),"hip")
+  }
+}
+
+test "cloth across the full width only borrows knee weight below the hips" {
+  let raw = emit_fixture().replace("fitted","free").replace("'w':128","'w':512").replace("'x':0","'x':-192")
+  let v = skin_samples(raw,"body")
+  for i in 0..(9*33) {
+    debug_assert(!v[i].contains("knee_L") && !v[i].contains("knee_R"),"knee spill")
+  }
+  let below = skin_samples(raw.replace("'y':0","'y':1"),"body")
+  for x in 0..33 {
+    let edge = below[8*33+x]
+    debug_assert(!edge.contains("knee_L") && !edge.contains("knee_R"),"discontinuous hip seam")
+  }
+  for side in [(15,"knee_L"),(17,"knee_R")] {
+    let (x,bone) = side
+    debug_assert(v[12*33+x].get(bone).unwrap_or(0) > 0,bone)
   }
 }
 
@@ -179,14 +204,10 @@ test "all four corners of ankle and sole contact cells agree on a large grid" {
 }
 
 test "planted sole takes over below the ankle without pulling the shin" {
-  let (doc,data) = emitted(emit_fixture())
-  let binding = sk_get(doc,"skeleton").get_array("bindings").unwrap_or([])[0]
-  let palette = binding.get_array("palette").unwrap_or([])
-  let start = sk_get(binding,"weights").get_i64("off").unwrap_or(-1L).to_int()
-  for pair in [(8,"knee_L"),(14,"foot_L"),(15,"sole_L")] {
-    let (row,bone) = pair
-    let at = start+row*9*8
-    debug_assert(palette[data[at].to_int()].as_str() == Some(bone) && data[at+4].to_int() == 255,bone)
+  let v = skin_samples(emit_fixture(),"leg_l")
+  for x in 0..9 {
+    debug_assert(v[14*9+x].get("foot_L") == Some(255),"ankle")
+    debug_assert(v[16*9+x].get("sole_L") == Some(255),"sole")
   }
 }
 
@@ -194,4 +215,22 @@ test "grids stay inside the 16 bit vertex budget" {
   let binding = emitted_binding(emit_fixture().replace("'w':128,'h':256","'w':8192,'h':8192"))
   let grid = sk_get(binding,"grid")
   debug_assert(grid.get_i64("nx") == Some(255L) && grid.get_i64("ny") == Some(255L),"grid")
+}
+
+test "harmonic interpolation stays linear between parallel pins on a rectangular grid" {
+  let g = SkinGrid::{ x:0.0,y:0.0,nx:8,ny:4,cw:2.0,ch:1.0,cache:Map::new() }
+  let a = SkinSegment::{ a:[0.0,0.0],b:[0.0,4.0] }
+  let b = SkinSegment::{ a:[16.0,0.0],b:[16.0,4.0] }
+  let field = solve_harmonic(g,[[a],[b]])
+  for y in [0.0,1.5,4.0] {
+    let w = skin_sample(g,field,5.0,y)
+    debug_assert((w[1]-0.25).abs() < 1.0/255.0 && (w[0]+w[1]-1.0).abs() < 1.0e-12,"linear solution")
+  }
+}
+
+test "quantization selects four influences by weight then name and normalizes before rounding" {
+  let ids = ["z","b","a","c","d"]
+  let v = skin_quantize(ids,[1.0,1.0,1.0,1.0,2.0])
+  debug_assert(v == [0,51,51,51,102],"fifth influence")
+  debug_assert(skin_quantize(ids,Array::make(5,0.0)) == [255,0,0,0,0],"empty support")
 }
