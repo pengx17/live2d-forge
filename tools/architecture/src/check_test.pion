@@ -30,3 +30,37 @@ test "manifest dependency paths resolve against their declaring package and stay
   debug_assert(check("../b") && !check("../.."),"allow siblings and reject escape")
   debug_assert(host::remove_tree(world,dir),"cleanup")
 }
+
+test "new modules share the source ceiling and large files can only shrink" {
+  debug_assert(line_count("") == 0 && line_count("a\nb") == 2 && line_count("a\nb\n") == 2,"line endings")
+  for file in ["new.mjs","a.js","b.pion","c.css"] {
+    debug_assert(source_file(file) && check_size(file,1000,0).is_ok(),"allowed")
+    debug_assert(check_size(file,1001,0).is_err(),"new oversized file")
+    debug_assert(check_size(file,1100,1100).is_ok() && check_size(file,1099,1100).is_ok(),"ratchet")
+    debug_assert(check_size(file,1101,1100).is_err(),"one more line")
+  }
+}
+
+test "stage graph resolves relative imports and rejects back edges" {
+  let a = "stage/sub/a.js"; let b = "stage/b.mjs"
+  let deps : Map[String,Array[String]] = Map::new()
+  deps.set(a,stage_imports(a,"import { x }\n from '.././b.mjs';"))
+  let fake = "/* import a from './sub/a.js' */\n// import './sub/a.js'\nconst s = \"import './sub/a.js'\"; import('./sub/a.js')"
+  deps.set(b,stage_imports(b,fake))
+  debug_assert(deps.get(b).unwrap_or([]).length() == 0 && visit(a,deps,Map::new()).is_ok(),"no static back edge")
+  deps.set(b,stage_imports(b,"import a from './sub/a.js';"))
+  debug_assert(visit(a,deps,Map::new()).is_err(),"cycle")
+}
+
+test "tracked text rejects local paths and credential patterns" {
+  for s in ["/"+"Users/"+"user/file","C:"+"\\Users\\"+"user","still"+"fail","still"+".fail","hisen"+"xpress","gh"+"p_"+"01234567890123456789"] {
+    debug_assert(private_text(s),"privacy")
+  }
+  debug_assert(!private_text("mask-image") && !text_file("asset.PNG") && text_file("config.json"),"ordinary content")
+}
+
+test "import maps contribute no executable lines" {
+  let html = "<script type=\"importmap\">\n{\"imports\":{}}\n</script><script type=\"module\" src=\"./main.js\"></script>"
+  debug_assert(inline_lines(html).unwrap_or(-1) == 0,"import map")
+  debug_assert(inline_lines("<script data-type=\"importmap\">run()</script>").unwrap_or(-1) == 1,"executable")
+}

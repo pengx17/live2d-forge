@@ -1,4 +1,4 @@
-import { clamp, lerp, sstep } from './head3d_k2d.js?v=10.3.20';
+import { clamp, lerp, sstep } from './head3d_k2d.js';
 
 export function setupKeyShapes(env) {
   const { gpu, model, byName, eyes, S } = env;

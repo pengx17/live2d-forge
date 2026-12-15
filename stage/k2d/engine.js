@@ -1,14 +1,14 @@
-import { runtimeIR } from './layer_ir.js?v=10.3.20';
-import { bindSleeveTrim, garmentMotion, sleeveFreedom } from './cloth.js?v=10.3.16';
-import { ornamentVolume, bindOrnaments } from './ornament_volume.js?v=10.3.20';
-import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.20';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.3.20';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.20';
-import { createLimbPhysics, hemFreedom } from './limb_physics_k2d.js?v=10.3.20';
-import { createActingDirector } from './acting_director.js?v=10.3.20';
-import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js?v=10.3.20';
-import { setupKeyShapes } from './keyshape_k2d.js?v=10.3.20';
-import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle, SKELETON_JSON_LIMITS } from './skeleton.js?v=10.3.20';
+import { runtimeIR } from './layer_ir.js';
+import { bindSleeveTrim, garmentMotion, sleeveFreedom } from './cloth.js';
+import { ornamentVolume, bindOrnaments } from './ornament_volume.js';
+import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js';
+import { createLimbPhysics, hemFreedom } from './limb_physics_k2d.js';
+import { createActingDirector } from './acting_director.js';
+import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js';
+import { setupKeyShapes } from './keyshape_k2d.js';
+import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle, SKELETON_JSON_LIMITS } from './skeleton.js';
 
 export { parseK2D2Bundle, SKELETON_JSON_LIMITS };
 
@@ -335,7 +335,7 @@ export function isFrontDetailLayer(L, hasDedicatedBowLayer) {
     || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
 }
 
-export { flexibleBow } from './ornament_volume.js?v=10.3.20';
+export { flexibleBow } from './ornament_volume.js';
 
 function garmentAlpha(layer) {
   const ctx = new OffscreenCanvas(layer.w, layer.h).getContext('2d');

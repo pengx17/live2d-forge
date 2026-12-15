@@ -6,7 +6,7 @@ import { lightIsolated, normalDelta } from './motion_metrics.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { K2DStagePlayer, sampleVoiceFrame } from '../stage/k2d/k2d_stage_player.js';
 import { canonicalizeSkeletonJson, isK2D2Magic, projectSkeletonIr, projectSkeletonK2dHeader, SKELETON_MESH_LAYOUT,
-  validatePlayableSkeleton, solveChain, createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js?v=10.3.20';
+  validatePlayableSkeleton, solveChain, createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js';
 import { initialView, skeletonStage, skeletonRecorder, createK2DEngine, parseK2D2Bundle, readK2DBundle, SKELETON_JSON_LIMITS,
   mouthIntent, bindLipArch, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';

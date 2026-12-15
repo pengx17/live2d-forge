@@ -1,4 +1,4 @@
-import { SURFACE_WGSL } from './wgsl_surface.js?v=10.3.13';
+import { SURFACE_WGSL } from './wgsl_surface.js';
 
 export const GBUF_WGSL = `
 struct GbufUniforms {

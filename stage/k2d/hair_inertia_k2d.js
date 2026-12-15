@@ -1,6 +1,6 @@
-import { scalpForRig, constrainRearMesh } from './scalp_k2d.js?v=10.3.20';
+import { scalpForRig, constrainRearMesh } from './scalp_k2d.js';
 import { createBreathFollow } from './breath_follow.js';
-import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.3.20';
+import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js';
 
 export function contactWeight(map, x, y) {
   const u = (x - map.x) / map.step, v = (y - map.y) / map.step;

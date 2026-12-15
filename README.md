@@ -336,7 +336,7 @@ The Pion CLI owns site synchronization, manifest hashes, status, release admissi
 | `colab/`, `qa_bank/` | GPU decomposition helpers, review rubrics and regression history. |
 | `pion.toml`, `pion.lock`, `toolchain.toml` | Workspace members, pinned dependencies and toolchain versions. |
 
-Run `pionc run --locked -p forge_architecture -- HEAD^1` to check the tree against its parent. The allowlist contains 16 MJS files and can only shrink. The checker requires zero inline JavaScript lines in `stage/index.html`, confines manifest path dependencies and native sources to the repository, and permits one direct native import, macOS CommonCrypto's `CC_SHA256` fast path.
+Run `pionc run --locked -p forge_architecture -- HEAD^1` to check the tree against its parent. New Pion, JS, MJS and CSS files may contain up to 1,000 lines. Existing files above that limit cannot grow. The checker rejects cycles in static relative stage imports and scans tracked text for private paths and credentials. It requires zero inline JavaScript lines in `stage/index.html`, confines manifest path dependencies and native sources to the repository, and permits one direct native import, macOS CommonCrypto's `CC_SHA256` fast path.
 
 ## Credits & Acknowledgments
 

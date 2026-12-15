@@ -8,7 +8,7 @@ fn lines(text : String) -> Array[String] {
   out
 }
 
-fn code_tokens(src : String) -> Array[String] {
+fn code_tokens(src : String, js : Bool) -> Array[String] {
   let tokens : Array[String] = []
   let mut i = 0
   while i < src.length() {
@@ -20,7 +20,13 @@ fn code_tokens(src : String) -> Array[String] {
       while i < src.length() && src.code_unit_at(i) != 10 { i = i+1 }
       continue
     }
-    if c == 34 || c == 39 {
+    if js && c == 47 && i < src.length() && src.code_unit_at(i) == 42 {
+      i = i+1
+      while i+1 < src.length() && !(src.code_unit_at(i) == 42 && src.code_unit_at(i+1) == 47) { i = i+1 }
+      i = i+2
+      continue
+    }
+    if c == 34 || c == 39 || js && c == 96 {
       while i < src.length() {
         let b = src.code_unit_at(i)
         i = i+1
@@ -40,7 +46,7 @@ fn ident_char(c : Int) -> Bool {
 
 fn native_declarations(path : String, src : String, allow : Array[String], seen : Array[String]) -> Result[Unit,String] {
   if !src.contains("extern") { return Ok(()) }
-  let tokens = code_tokens(src)
+  let tokens = code_tokens(src,false)
   for i in 0..tokens.length()-3 {
     if tokens[i] != "extern" || tokens[i+1] != "\"C\"" { continue }
     if tokens[i+2] != "fn" { return Err("Unexpected extern declaration in "+path) }
@@ -93,13 +99,17 @@ fn manifest_paths(world : World, root : String, dir : String, doc : toml::TomlVa
   Ok(())
 }
 
-fn inline_lines(html : String) -> Result[Int,String] {
+fn ascii_lower(html : String) -> String {
   let bytes = html.to_bytes()
   for i in 0..bytes.length() {
     let c = bytes[i].to_int()
     if c >= 65 && c <= 90 { bytes[i] = (c+32).to_byte() }
   }
-  let lower = bytes.to_string()
+  bytes.to_string()
+}
+
+fn inline_lines(html : String) -> Result[Int,String] {
+  let lower = ascii_lower(html)
   let mut start = 0
   let mut count = 0
   while start < lower.length() {
@@ -110,32 +120,133 @@ fn inline_lines(html : String) -> Result[Int,String] {
     let end = tag.index_of(">")
     let close = tag.index_of("</script>")
     if end < 0 || close < end { return Err("Incomplete script element") }
+    start = start+open+close+9
+    let attrs = tag.slice(0,end).replace("'","\"").replace("\t"," ").replace("\n"," ")
+    if attrs.contains(" type=\"importmap\"") { continue }
     let body = tag.slice(end+1,close)
     let from = if body.starts_with("\r\n") { 2 } else if body.starts_with("\n") { 1 } else { 0 }
     let to = if body.ends_with("\r\n") { body.length()-2 } else if body.ends_with("\n") { body.length()-1 } else { body.length() }
     if from < to { count = count + body.slice(from,to).split("\n").length() }
-    start = start+open+close+9
   }
   Ok(count)
+}
+
+fn source_file(path : String) -> Bool {
+  path.ends_with(".pion") || path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".css")
+}
+
+fn line_count(text : String) -> Int {
+  if text == "" { return 0 }
+  text.split("\n").length() - (if text.ends_with("\n") { 1 } else { 0 })
+}
+
+fn check_size(file : String, count : Int, previous : Int) -> Result[Unit,String] {
+  let limit = previous.max(1000)
+  if count > limit { return Err(file+": "+count.to_string()+" lines exceeds "+limit.to_string()) }
+  Ok(())
+}
+
+fn private_text(src : String) -> Bool {
+  for pattern in ["/"+"Users/","C:"+"\\Users\\","still"+".fail","still"+"fail","hisen"+"xpress"] {
+    if src.contains(pattern) { return true }
+  }
+  if src.contains("-----BEGIN ") && src.contains("PRIVATE KEY") { return true }
+  for kind in ["b","a","p","r","s"] { if src.contains("xox"+kind+"-") { return true } }
+  for prefix in ["AIza","sk-","ghp_","gho_","github_pat_","AKIA"] {
+    if !src.contains(prefix) { continue }
+    let parts = src.split(prefix)
+    let n = if prefix == "AKIA" { 16 } else { 20 }
+    for i in 1..parts.length() {
+      if parts[i].length() < n { continue }
+      let mut j = 0
+      while j < n {
+        let c = parts[i].code_unit_at(j)
+        if !(c >= 48 && c <= 57 || c >= 65 && c <= 90 || prefix != "AKIA" && (c >= 97 && c <= 122 || c == 95 || c == 45)) { break }
+        j = j+1
+      }
+      if j == n { return true }
+    }
+  }
+  false
+}
+
+fn text_file(file : String) -> Bool {
+  let parts = file.split(".")
+  let ext = ascii_lower(parts[parts.length()-1])
+  !["bin","wasm","png","jpg","jpeg","webp","gif","woff","woff2","mp3","mp4","k2d","p2lrt","zip","psd"].contains(ext)
+}
+
+fn stage_imports(file : String, src : String) -> Array[String] {
+  let deps : Array[String] = []
+  let tokens = code_tokens(src,true)
+  for i in 0..tokens.length()-1 {
+    let next = tokens[i+1]
+    let reexport = tokens[i] == "export" && (next == "{" || next == "*")
+    if !reexport && (tokens[i] != "import" || next == "(" || next == ".") { continue }
+    let mut j = i+1
+    while j < tokens.length() && tokens[j] != ";" && tokens[j] != "import" && tokens[j] != "export" {
+      let token = tokens[j]
+      if token.starts_with("\"") || token.starts_with("'") {
+        if (j == i+1 || tokens[j-1] == "from") && token.length() > 2 {
+          let spec = token.slice(1,token.length()-1).split("?")[0].split("#")[0]
+          if spec.starts_with("./") || spec.starts_with("../") {
+            let parts = host::parent(file).split("/")
+            for part in spec.split("/") {
+              if part == ".." { let _ = parts.pop() } else if part != "" && part != "." { parts.push(part) }
+            }
+            deps.push(parts.join("/"))
+          }
+        }
+        break
+      }
+      j = j+1
+    }
+  }
+  deps
+}
+
+fn visit(file : String, deps : Map[String,Array[String]], color : Map[String,Int]) -> Result[Unit,String] {
+  let state = color.get(file).unwrap_or(0)
+  if state == 1 { return Err("Circular stage import: "+file) }
+  if state == 2 { return Ok(()) }
+  color.set(file,1)
+  for child in deps.get(file).unwrap_or([]) { visit(child,deps,color)? }
+  color.set(file,2)
+  Ok(())
 }
 
 fn audit(world : World, base : String) -> Result[Unit,String] {
   let tracked = host::capture(world,["git","ls-files","-z"])?
   let files = tracked.split("\x00")
   let root = match fs::canonicalize(world,".") { Ok(v) => v.replace("\\","/"); Err(e) => return Err(e.to_string()) }
-  let modules = lines(fs_read(world,"tools/architecture/modules.txt")?)
+  let rev = if base != "" { base } else { host::capture(world,["git","rev-parse","--verify","HEAD"]).unwrap_or("").trim() }
+  let prior = if rev == "" { [] } else { host::capture(world,["git","ls-tree","-rz","--name-only",rev])?.split("\x00") }
+  let graph : Map[String,Array[String]] = Map::new()
+  let mut modules = 0
   let native = lines(fs_read(world,"tools/architecture/native.txt")?)
   let seen : Array[String] = []
   let sources : Array[String] = []
   for file in files {
-    if file.ends_with(".mjs") && !modules.contains(file) { return Err("New MJS entry: "+file) }
-    if file.ends_with(".pion") { native_declarations(file,fs_read(world,file)?,native,seen)? }
+    if file == "" || !text_file(file) || !fs_exists(world,file) { continue }
+    let src = fs_read(world,file)?
+    if file != ".github/workflows/ci.yml" && file != "tools/architecture/src/check.pion" && private_text(src) { return Err("Private text in "+file) }
+    if source_file(file) {
+      let count = line_count(src)
+      if count > 1000 && rev != "" {
+        let previous = if prior.contains(file) { line_count(host::capture(world,["git","cat-file","blob",rev+":"+file])?) } else { 0 }
+        check_size(file,count,previous)?
+      }
+    }
+    if file.ends_with(".mjs") { modules = modules+1 }
+    if file.starts_with("stage/") && (file.ends_with(".js") || file.ends_with(".mjs")) { graph.set(file,stage_imports(file,src)) }
+    if file.ends_with(".pion") { native_declarations(file,src,native,seen)? }
     if file == "pion.toml" || file.ends_with("/pion.toml") {
-      let doc = match toml::parse(fs_read(world,file)?) { Ok(v) => v; Err(e) => return Err(file+": "+e.message) }
+      let doc = match toml::parse(src) { Ok(v) => v; Err(e) => return Err(file+": "+e.message) }
       manifest_paths(world,root,host::parent(file),doc,sources)?
     }
   }
-  for file in modules { if !files.contains(file) { return Err("Stale MJS allowance: "+file) } }
+  let color : Map[String,Int] = Map::new()
+  for file in graph.keys() { visit(file,graph,color)? }
   for entry in native { if !seen.contains(entry) { return Err("Stale extern allowance: "+entry) } }
   for file in files {
     if (file.ends_with(".c") || file.ends_with(".cc") || file.ends_with(".cpp") || file.ends_with(".m") || file.ends_with(".mm")) && !sources.contains(file) {
@@ -144,30 +255,7 @@ fn audit(world : World, base : String) -> Result[Unit,String] {
   }
   let n = inline_lines(fs_read(world,"stage/index.html")?)?
   if n != 0 { return Err("Inline stage JS must remain empty") }
-  if base != "" {
-    let prior = host::capture(world,["git","ls-tree","-rz","--name-only",base])?
-    let old = prior.split("\x00")
-    for file in modules { if !old.contains(file) { return Err("MJS list grew: "+file) } }
-    let removed : Array[String] = []
-    for entry in old {
-      if entry.ends_with(".mjs") && !modules.contains(entry) { removed.push(entry) }
-    }
-    if removed.length() > 0 {
-      for file in files {
-        if !file.ends_with(".js") && !file.ends_with(".mjs") && !file.ends_with(".pion") && !file.ends_with(".md") &&
-        !file.ends_with(".html") && !file.ends_with(".sh") && !file.ends_with(".yml") { continue }
-        let text = fs_read(world,file)?
-        for entry in removed {
-          let dir = host::parent(entry)
-          let name = if dir == "." { entry } else { entry.slice(dir.length()+1,entry.length()) }
-          if text.contains(entry) || host::parent(file) == dir && text.contains(name) {
-            return Err(file + " still references retired entry " + entry)
-          }
-        }
-      }
-    }
-  }
-  io_println(world,"Architecture: "+modules.length().to_string()+" MJS files, "+n.to_string()+" inline stage JS lines, "+seen.length().to_string()+" native imports")
+  io_println(world,"Architecture: "+modules.to_string()+" MJS files, "+n.to_string()+" inline stage JS lines, "+seen.length().to_string()+" native imports")
   Ok(())
 }
 
