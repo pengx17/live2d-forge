@@ -596,7 +596,7 @@ fn nb3_drop_cut_rim(clipped : codec::Image, cut : cv::Mask, guarded : cv::Mask) 
     let id = cc.labels[p]
     if id == 0 { continue }
     if near.data[p] != b'\x00' { adjacent[id] = true }
-    if guarded.data[p] != b'\x00' { anchored[id] = true }
+    if guarded.data[p] != b'\x00' && rim.data[p] == b'\x00' { anchored[id] = true }
   }
   for c in cc.comps {
     if c.area >= 450 || anchored[c.label] { adjacent[c.label] = false }

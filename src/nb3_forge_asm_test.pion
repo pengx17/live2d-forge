@@ -569,12 +569,18 @@ test "cut rim removes unanchored edges and islands but keeps owned and locked st
     raw.set_rgba(8,13,40,30,20,255)
     own.set(15,9,true)
     raw.set_rgba(15,9,40,30,20,218)
-    expected.set_rgba(15,9,40,30,20,218)
+    for x in 13..16 {
+      own.set(x,28,true)
+      raw.set_rgba(x,28,40,30,20,218)
+      expected.set_rgba(x,28,40,30,20,218)
+    }
     let attachments : Array[Nb3Attachment] = []
     if front {
       attachments.push(Nb3Attachment::{region:"trim",owner:"strand",pixels:[36*48+21]})
-      raw.set_rgba(18,36,40,30,20,184)
-      expected.set_rgba(18,36,40,30,20,184)
+      for x in 18..23 {
+        raw.set_rgba(x,36,40,30,20,184)
+        expected.set_rgba(x,36,40,30,20,184)
+      }
     }
     let sem = if front { "front_hair" } else { "back_hair" }
     let other = if front { "back_hair" } else { "front_hair" }
@@ -587,6 +593,7 @@ test "cut rim removes unanchored edges and islands but keeps owned and locked st
       Nb3Unit::{id:"cover",sem:other,stratum:1,title:"cover",layers:[rest_item("cover",cover)]},
     ]
     let (out,_) = nb3_apply_safe_semantic_gate(world,units,own,attachments,masks,topo,Map::new(),raw)
+    debug_assert(out[0].img.get_a(15,9) == 0,"isolated rim pixel anchored itself")
     debug_assert(out[0].img.get_a(6,13) == 255,"small cut widened")
     debug_assert(out[0].img.get_a(8,13) == 0,"unanchored neighbor")
     debug_assert(canvas_digest(out[0].img.to_bytes()) == canvas_digest(expected.to_bytes()),sem)
