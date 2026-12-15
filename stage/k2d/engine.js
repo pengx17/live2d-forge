@@ -2803,7 +2803,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     F.mouthWidth = F.mouthWidth * ex.mouthWidth;
 
     const root = stage?.step(dt, { ...input, breath, user,
-      w:input.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)*FACE_H*2.14/stage.solver.rig.L });
+      w:input.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)*FACE_H*4.45/stage.solver.rig.L });
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body, root);
     const inhale = stage ? Number(breath)*user.body : limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
     const rebound = stage ? 0 : limbDrive.active ? limbDrive.rebound : F._actingRebound;

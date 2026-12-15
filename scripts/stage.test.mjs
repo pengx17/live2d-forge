@@ -1273,12 +1273,12 @@ test('an anchored trunk trails lateral travel and recovers its chest line on bot
       const {bones} = solver.step(1/60,{w,breath:0});
       if (i===36) {
         assert.ok(sign*(bones.get('pelvis').p[0]-bones.get('chest').p[0]) > .1);
-        assert.ok(sign*(bones.get('shoulder_L').angle-bones.get('chest').angle) > 0);
+        assert.ok(sign*(bones.get('shoulder_L').angle-bones.get('chest').angle) < 0);
       }
       assert.deepEqual(bones.get('foot_R').p,[230,370]);
     }
     nearValue(solver.state.bones.get('chest').p[0],200+sign*4,.001);
-    nearValue(solver.state.bones.get('pelvis').angle,sign*.03);
+    nearValue(solver.state.bones.get('pelvis').angle,-sign*.025);
     assert.equal(solver.stats.fallbacks,0);
   }
 });
@@ -1354,10 +1354,26 @@ test('two pinned feet allow lateral pelvic travel and independent roll without s
   assert.deepEqual(caught.bones.get('foot_L').p,[170.02,370]);
 });
 
+test('mirrored registration lifts the loaded hip along the local up axis', () => {
+  const solver = createSkeletonSolver({...twoFeet(),reg:[-1,0,400,0,1,0]});
+  const {U,S,handedness,rest} = solver.rig;
+  assert.equal(handedness,-1);
+  for (let i=0; i<120; i++) solver.step(tick120,{w:1,breath:0});
+  const {bones,q} = solver.state, {angle,p} = bones.get('pelvis');
+  const c = Math.cos(angle), s = Math.sin(angle);
+  nearValue((c*S[0]-s*S[1])*U[0]+(s*S[0]+c*S[1])*U[1],-Math.sin(q[2]));
+  for (const id of ['hip_L','hip_R']) {
+    const offset = rest.get(id).p.map((x,i) => x-rest.get('pelvis').p[i]);
+    const lift = bones.get(id).p.reduce((sum,x,i) => sum+(x-p[i]-offset[i])*U[i],0);
+    assert.ok(lift*(offset[0]*S[0]+offset[1]*S[1]) > 0);
+  }
+  assert.equal(solver.stats.fallbacks,0);
+});
+
 test('unreachable drags stop at the first shared reach boundary without losing roll or braking', () => {
   for (const [z0,x,w,n,zmin=0] of [[0.05,40,1,120],[0.1,80,1,240],[0.03,30,0.5,120],[0.05,40,1,120,0.02]]) {
     const solver = createSkeletonSolver(twoFeet(z0,zmin));
-    const angle = 0.03*w, c = Math.cos(angle), s = Math.sin(angle);
+    const angle = -0.025*w, c = Math.cos(angle), s = Math.sin(angle);
     const radius2 = 160**2+4*400**2*(z0*z0-zmin*zmin);
     const limit = Math.min(...[-30,30].map(dx =>
       dx*(1-c)+10*s+Math.sqrt(radius2-(170-dx*s-10*c)**2)));
@@ -1455,7 +1471,7 @@ test('fixed substeps preserve both roll signs and keep fractional samples out of
     const cmd = {w:1,breath:0};
     solver.step(0.2,cmd);
     const saved = solver.state;
-    assert.ok(saved.bones.get('pelvis').angle>0);
+    assert.ok(saved.bones.get('pelvis').angle<0);
     assert.ok(saved.bones.get('chest').angle*kc>0);
     solver.step(tick120/2,cmd);
     assert.equal(solver.state,saved);
