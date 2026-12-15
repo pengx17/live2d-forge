@@ -116,6 +116,68 @@ test "material basis follows attachment semantics even when the first bone has n
   }
 }
 
+fn skin_samples(raw : String, frame : String) -> Array[Map[String,Int]] {
+  let (doc,data) = emitted(raw.replace("'leg_l','mode'","'"+frame+"','mode'"))
+  let binding = sk_get(doc,"skeleton").get_array("bindings").unwrap_or([])[0]
+  let palette = binding.get_array("palette").unwrap_or([])
+  let block = sk_get(binding,"weights")
+  let start = block.get_i64("off").unwrap_or(-1L).to_int()
+  let vertices : Array[Map[String,Int]] = []
+  for i in 0..(block.get_i64("len").unwrap_or(0L).to_int()/8) {
+    let weights : Map[String,Int] = Map::new()
+    let mut sum = 0
+    for j in 0..4 {
+      let pos = start+i*8+j
+      let w = data[pos+4].to_int()
+      if w > 0 { weights.set(palette[data[pos].to_int()].as_str().unwrap_or(""),w) }
+      sum = sum+w
+    }
+    debug_assert(sum == 255 && weights.length() <= 4,"invalid skin weights")
+    vertices.push(weights)
+  }
+  vertices
+}
+
+test "shoulder and collar stay on the chest until their own segment transitions" {
+  let raw = emit_fixture()
+  let torso = skin_samples(raw.replace("'y':0","'y':10"),"body")
+  for row in [3,4] { debug_assert(torso[row*9].get("chest") == Some(255),"chest") }
+  debug_assert(skin_samples(raw,"arm_l")[4*9+2].get("chest") == Some(255),"upper arm")
+  debug_assert(skin_samples(raw.replace("'y':0","'y':4"),"neck")[2*9].get("chest") == Some(255),"collar")
+  debug_assert(skin_samples(raw.replace("'y':0","'y':12"),"neck")[0].get("neck") == Some(255),"neck")
+}
+
+test "short torsos keep a pure spine at the waist in both material modes" {
+  for waist in [96,112] {
+    let raw = emit_fixture().replace("'waistY':96","'waistY':"+waist.to_string())
+    for mode in ["fitted","free"] {
+      let vertices = skin_samples(raw.replace("fitted",mode),"body")
+      debug_assert(vertices[waist/16*9].get("spine") == Some(255),"waist")
+      debug_assert(vertices[(2*waist-128)/16*9].get("chest") == Some(255),"short chest")
+      debug_assert(vertices[8*9].get("chest").is_none(),"chest leaked to hip")
+    }
+  }
+}
+
+test "free cloth caps combined knee influence and leaves the upper trunk alone" {
+  let vertices = skin_samples(emit_fixture().replace("fitted","free").replace("'y':0","'y':15"),"body")
+  for i in 0..vertices.length() {
+    let v = vertices[i]
+    let knees = v.get("knee_L").unwrap_or(0)+v.get("knee_R").unwrap_or(0)
+    debug_assert(knees <= 171 && (i/9 > 6 || knees == 0),"knee spill")
+    if i/9 >= 8 { debug_assert(knees == 171,"missing cloth motion") }
+  }
+}
+
+test "all four corners of ankle and sole contact cells agree on a large grid" {
+  let raw = emit_fixture().replace("128,256","1024,1024").replace("'w':128,'h':256","'w':1024,'h':1024")
+  let vertices = skin_samples(raw,"leg_l")
+  for cell in [(25,57,"foot_L"),(19,60,"sole_L"),(32,60,"sole_L")] {
+    let (x,y,bone) = cell
+    for offset in [0,1,65,66] { debug_assert(vertices[y*65+x+offset].get(bone) == Some(255),bone) }
+  }
+}
+
 test "planted sole takes over below the ankle without pulling the shin" {
   let (doc,data) = emitted(emit_fixture())
   let binding = sk_get(doc,"skeleton").get_array("bindings").unwrap_or([])[0]
