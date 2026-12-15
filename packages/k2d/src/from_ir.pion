@@ -58,7 +58,7 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
     let ir = sk_get(row,"ir")
     let key = curve_key(layer.get_str("curve").unwrap_or(ir.get_str("sourceId").unwrap_or(layer.get_str("id").unwrap_or(name))))
     let is_mask = ["face_complete","sclera_R","sclera_L","iris_base_R","iris_base_L","brow_R","brow_L",
-      "mouth_closed","mouth_open","upper_lip","lower_lip"].contains(key)
+      "eye_closed_R","eye_closed_L","mouth_closed","mouth_open","upper_lip","lower_lip"].contains(key)
     let hair = ir.get_str("domain") == Some("hair")
     if is_mask || hair {
       let full = if img.width == w && img.height == h && row.get_i64("x") == Some(0L) && row.get_i64("y") == Some(0L) { img } else {

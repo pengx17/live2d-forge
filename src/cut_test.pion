@@ -6,7 +6,12 @@ test "cut multiplies coverage and expands only through the original image" {
   for i in 0..25 { src.data[4*i+3] = 128.to_byte() }
   mask.set_rgba(2,2,0,0,0,128)
   let result = cut_mask(src,mask,1,0).unwrap_or(src)
-  debug_assert(result.get_a(2,2) == 64 && result.get_a(3,2) == 128 && result.get_a(0,0) == 0,"coverage")
+  debug_assert(result.get_a(2,2) == 64 && result.get_a(3,2) == 64 && result.get_a(3,3) == 0 && result.get_a(0,0) == 0,"coverage")
+  let opaque = codec::Image::new(5,5)
+  for i in 0..25 { opaque.data[4*i+3] = 255.to_byte() }
+  mask.set_rgba(1,2,0,0,0,255)
+  let soft = cut_mask(opaque,mask,1,0).unwrap_or(opaque)
+  debug_assert(soft.get_a(1,2) == 255 && soft.get_a(2,2) == 255 && soft.get_a(3,2) == 128 && soft.get_a(4,2) == 0,"soft dilate")
   debug_assert(src.get_a(0,0) == 128 && cut_mask(src,mask,-1,0).is_err(),"source")
 }
 

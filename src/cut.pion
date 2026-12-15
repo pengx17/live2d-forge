@@ -13,16 +13,43 @@ fn cut_mask(src : codec::Image, matte : codec::Image, radius : Int, fringe : Int
     if matte.data[i*4+3].to_int() < 255 { channel = 3; break }
   }
   let out = src.clone()
-  let mask = cv::Mask::new(w,h)
-  for i in 0..(w*h) {
-    let coverage = matte.data[i*4+channel]
-    if coverage.to_int() > 0 { mask.data[i] = 1.to_byte() }
+  let expanded = FixedArray::make(w*h,0)
+  if radius == 0 {
+    for i in 0..(w*h) { expanded[i] = matte.data[i*4+channel].to_int() }
+  } else {
+    let lims : Array[Int] = []
+    let r2 = radius*radius
+    for d in 0..(radius+1) { lims.push((r2-d*d).to_double().sqrt().floor().to_int()) }
+    for y in 0..h {
+      let row = y*w
+      for x in 0..w {
+        let v = matte.data[(row+x)*4+channel].to_int()
+        if v == 0 { continue }
+        if v == 255 && x > 0 && x+1 < w && y > 0 && y+1 < h &&
+        matte.data[(row+x-1)*4+channel].to_int() == 255 &&
+        matte.data[(row+x+1)*4+channel].to_int() == 255 &&
+        matte.data[(row+x-w)*4+channel].to_int() == 255 &&
+        matte.data[(row+x+w)*4+channel].to_int() == 255 {
+          expanded[row+x] = 255
+          continue
+        }
+        let y0 = (y-radius).max(0)
+        let y1 = (y+radius+1).min(h)
+        for ny in y0..y1 {
+          let lim = lims[(ny-y).abs()]
+          let x0 = (x-lim).max(0)
+          let x1 = (x+lim+1).min(w)
+          let nrow = ny*w
+          for nx in x0..x1 {
+            if v > expanded[nrow+nx] { expanded[nrow+nx] = v }
+          }
+        }
+      }
+    }
   }
-  let expanded = if radius > 0 { cv::dilate_ellipse(mask,2*radius+1,2*radius+1) } else { mask }
   for i in 0..(w*h) {
     let a = i*4+3
-    let c = if expanded.data[i] != mask.data[i] { 255 } else { matte.data[i*4+channel].to_int() }
-    out.data[a] = ((src.data[a].to_int()*c+127)/255).to_byte()
+    out.data[a] = ((src.data[a].to_int()*expanded[i]+127)/255).to_byte()
   }
   if out.bbox_alpha(0).is_none() { return Err("empty cut") }
   if fringe == 0 { return Ok(out) }

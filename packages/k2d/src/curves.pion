@@ -56,6 +56,91 @@ fn trace_span(t : Trace) -> Array[(String,json::Json)] {
   [("xa",json::Json::int(t.start.to_int64())),("xb",json::Json::int((t.start+t.mid.length()-1).to_int64()))]
 }
 
+fn pixel_luma(img : codec::Image, x : Int, y : Int) -> Double {
+  0.299*img.get_r(x,y).to_double()+0.587*img.get_g(x,y).to_double()+0.114*img.get_b(x,y).to_double()
+}
+
+fn trace_closed_eye(img : codec::Image, t : Trace) -> Option[Array[Double]] {
+  let (bx0,by0,bx1,by1) = match img.bbox_alpha(0) { Some(b) => b; None => return None }
+  let n = t.mid.length()
+  let mut h_eye = 1.0
+  for k in 0..n { h_eye = h_eye.max(t.hi[k]-t.lo[k]+1.0) }
+  let mut max_lum = 0.0
+  for y in by0..by1 {
+    for x in bx0..bx1 {
+      if img.get_a(x,y) >= 128 {
+        let lum = pixel_luma(img,x,y)
+        if lum > max_lum { max_lum = lum }
+      }
+    }
+  }
+  let xm = t.start.to_double()+0.5*(n-1).to_double()
+  let xh = (0.5*(n-1).to_double()).max(1.0)
+  let xs : Array[Double] = []
+  let ys : Array[Double] = []
+  let pad_hi = (h_eye*0.6).ceil().to_int()
+  for k in 0..n {
+    let gx = t.start+k
+    if gx < bx0 || gx >= bx1 { continue }
+    let y0 = t.lo[k].floor().to_int().max(by0)
+    let y1 = (t.hi[k].ceil().to_int()+pad_hi).min(by1)
+    if y0 >= y1 { continue }
+    let mut min_lum = 256.0
+    for y in y0..y1 {
+      if img.get_a(gx,y) >= 128 {
+        let lum = pixel_luma(img,gx,y)
+        if lum < min_lum { min_lum = lum }
+      }
+    }
+    if min_lum > 255.0 || (max_lum > 1.0 && min_lum > max_lum*0.8) { continue }
+    let band = min_lum+(max_lum-min_lum)*0.25
+    let mut wy = 0.0
+    let mut ws = 0.0
+    for y in y0..y1 {
+      let a = img.get_a(gx,y)
+      if a < 128 { continue }
+      let lum = pixel_luma(img,gx,y)
+      if lum <= band {
+        let d = max_lum+1.0-lum
+        let w = d*d*a.to_double()
+        wy = wy+y.to_double()*w
+        ws = ws+w
+      }
+    }
+    if ws > 0.0 {
+      xs.push((gx.to_double()-xm)/xh)
+      ys.push(wy/ws)
+    }
+  }
+  let out : Array[Double] = []
+  if xs.length() >= 3 {
+    let mut s0 = 0.0; let mut s1 = 0.0; let mut s2 = 0.0; let mut s3 = 0.0; let mut s4 = 0.0
+    let mut t0 = 0.0; let mut t1 = 0.0; let mut t2 = 0.0
+    for i in 0..xs.length() {
+      let u = xs[i]; let u2 = u*u; let yv = ys[i]
+      s0 = s0+1.0; s1 = s1+u; s2 = s2+u2; s3 = s3+u2*u; s4 = s4+u2*u2
+      t0 = t0+yv; t1 = t1+u*yv; t2 = t2+u2*yv
+    }
+    let det = s0*(s2*s4-s3*s3)-s1*(s1*s4-s2*s3)+s2*(s1*s3-s2*s2)
+    if det.abs() > 1.0e-6 {
+      let a0 = (t0*(s2*s4-s3*s3)-s1*(t1*s4-s3*t2)+s2*(t1*s3-s2*t2))/det
+      let a1 = (s0*(t1*s4-s3*t2)-t0*(s1*s4-s2*s3)+s2*(s1*t2-t1*s2))/det
+      let a2 = (s0*(s2*t2-t1*s3)-s1*(s1*t2-t1*s2)+t0*(s1*s3-s2*s2))/det
+      for k in 0..n {
+        let u = ((t.start+k).to_double()-xm)/xh
+        out.push(clamp_d(a0+a1*u+a2*u*u,t.lo[k],t.hi[k]+h_eye*0.5))
+      }
+      return Some(out)
+    }
+  }
+  let fb = match trace_alpha(img,true) { Ok(v) => v; Err(_) => return None }
+  for k in 0..n {
+    let u = if n <= 1 { 0.0 } else { k.to_double()/(n-1).to_double() }
+    out.push(clamp_d(sample_curve(fb.mid,u),t.lo[k],t.hi[k]+h_eye*0.5))
+  }
+  Some(out)
+}
+
 fn face_curves(
   stage : json::Json, masks : Map[String,codec::Image], textures : Array[(String,codec::Image)],
 ) -> Result[json::Json,String] {
@@ -66,24 +151,46 @@ fn face_curves(
   let f = trace_alpha(face,false)?
   let (cx,cy) = trace_center(face)
   let radii : Array[Double] = []
-  for i in 0..f.mid.length() { radii.push((f.hi[i]-f.lo[i]+1.0)*0.5) }
+  let rl : Array[Double] = []
+  let rr : Array[Double] = []
+  for i in 0..f.mid.length() {
+    radii.push((f.hi[i]-f.lo[i]+1.0)*0.5)
+    rl.push((cx-f.lo[i]).max(0.0))
+    rr.push((f.hi[i]-cx).max(0.0))
+  }
   let profile = json::Json::obj([
     ("cx",json::Json::float(cx)),("chinX",json::Json::float(f.mid[f.mid.length()-1])),
     ("y0",json::Json::int(f.start.to_int64())),("R",ir_numbers(radii)),
+    ("RL",ir_numbers(rl)),("RR",ir_numbers(rr)),
   ])
   let fields = [("face",profile)]
   let mut eyes = 0
+  let mut closed_eyes = 0
   let mut ey = 0.0
   for side in ["R","L"] {
     let eye = match masks.get("sclera_"+side) {
       Some(im) => {
         let t = trace_alpha(im,true)?
+        let xb = (t.start+t.mid.length()-1).to_int64()
         let parts = trace_span(t)
         let center = trace_center(masks.get("iris_base_"+side).unwrap_or(im))
         let (_,y) = center
         eyes = eyes+1
         ey = ey+y
-        parts.extend([("U",ir_numbers(t.lo)),("L",ir_numbers(t.hi)),("iris",lower_xy(center))])
+        parts.extend([
+          ("visXa",json::Json::int(t.start.to_int64())),("visXb",json::Json::int(xb)),
+          ("U",ir_numbers(t.lo)),("L",ir_numbers(t.hi)),("iris",lower_xy(center)),
+        ])
+        match masks.get("eye_closed_"+side) {
+          Some(cl) => match trace_closed_eye(cl,t) {
+            Some(c_vals) => {
+              parts.push(("C",ir_numbers(c_vals)))
+              closed_eyes = closed_eyes+1
+            }
+            None => ()
+          }
+          None => ()
+        }
         json::Json::obj(parts)
       }
       None => json::Json::obj([("xa",json::Json::int(0L)),("xb",json::Json::int(1L)),
@@ -98,6 +205,9 @@ fn face_curves(
   let chin = f.start+f.mid.length()-1
   let (r,g,b) = sample_face_outline_ink(face,if eyes == 0 { cy } else { ey/eyes.to_double() },chin)
   let mut out = surface_field(stage,"faceInk",ir_numbers([r,g,b]))?
+  if out.get_bool("paintedBlink") == Some(true) && (eyes == 0 || closed_eyes < eyes) {
+    out = surface_field(out,"paintedBlink",json::Json::bool(false))?
+  }
   match masks.get("mouth_closed") {
     Some(closed) => {
       let c = trace_alpha(closed,true)?
@@ -141,6 +251,8 @@ fn curve_key(id : String) -> String {
     "瞳ベースL" | "左瞳" => "iris_base_L"
     "眉R" | "右眉" => "brow_R"
     "眉L" | "左眉" => "brow_L"
+    "閉じ目R" | "右閉じ目" => "eye_closed_R"
+    "閉じ目L" | "左閉じ目" => "eye_closed_L"
     _ => id
   }
 }

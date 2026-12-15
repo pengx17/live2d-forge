@@ -86,3 +86,47 @@ test "legacy overlays set material basis without replacing the domain" {
   debug_assert(material_equal(ir.get("mat").unwrap_or(doc),k2d::ir_material("fabric","matte")),"finish")
   debug_assert(k2d::build_k2d2_from_k2d1(bytes).is_err(),"no recursive conversion")
 }
+
+fn closed_eye_fixture(w : Int, h : Int, lash_y : Int) -> Bytes {
+  let im = codec::Image::new(w,h)
+  for y in 0..h {
+    for x in 0..w {
+      if y == lash_y { im.set_rgba(x,y,24,18,18,255) } else { im.set_rgba(x,y,240,210,195,255) }
+    }
+  }
+  match codec::encode_png(im) { Ok(b) => b; Err(e) => panic(e) }
+}
+
+test "pack emits closed-eye C curves and clears paintedBlink when closed masks are absent" {
+  let face = synthetic_layer(64,64)
+  let sclera = synthetic_layer(16,10)
+  let closed = closed_eye_fixture(24,20,16)
+  let with_c = "{'canvas':{'width':96,'height':96},'stage':{'paintedBlink':true}," +
+  "'layers':[{'name':'輪郭ベース','domain':'skin','x':16,'y':10},{'name':'白目R','domain':'eye','x':24,'y':24}," +
+  "{'name':'白目L','domain':'eye','x':52,'y':24},{'name':'閉じ目R','domain':'skin','x':20,'y':18}," +
+  "{'name':'閉じ目L','domain':'skin','x':48,'y':18}]}"
+  let b1 = match k2d::build_k2d2_from_ir(json::parse(with_c.replace("'","\"")).unwrap_or(json::Json::null()),[face,sclera,sclera,closed,closed]) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let (h1,_) = match k2d::parse_k2d_any_header(b1) { Ok(v) => v; Err(e) => panic(e) }
+  let st1 = h1.get("stage").unwrap_or(h1)
+  let c1 = st1.get("curves").unwrap_or(h1)
+  let er = c1.get("eyeR").unwrap_or(h1)
+  let el = c1.get("eyeL").unwrap_or(h1)
+  let cr = er.get_array("C").unwrap_or([])
+  let cl = el.get_array("C").unwrap_or([])
+  debug_assert(st1.get_bool("paintedBlink") == Some(true),"keeps paintedBlink")
+  debug_assert(cr.length() == 16 && cl.length() == 16 && er.get_i64("visXa") == Some(24L) && er.get_i64("visXb") == Some(39L),"eye C span")
+  let mid_r = cr[8].as_f64().unwrap_or(0.0)
+  debug_assert(mid_r >= 32.0 && mid_r <= 36.0,"tracks lash line")
+  debug_assert(c1.get("face").unwrap_or(h1).get_array("RL").unwrap_or([]).length() == 64,"RL")
+  let no_c = "{'canvas':{'width':96,'height':96},'stage':{'paintedBlink':true}," +
+  "'layers':[{'name':'輪郭ベース','domain':'skin','x':16,'y':10},{'name':'白目R','domain':'eye','x':24,'y':24}]}"
+  let b2 = match k2d::build_k2d2_from_ir(json::parse(no_c.replace("'","\"")).unwrap_or(json::Json::null()),[face,sclera]) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let (h2,_) = match k2d::parse_k2d_any_header(b2) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(h2.get("stage").unwrap_or(h2).get_bool("paintedBlink") == Some(false),"clears paintedBlink")
+}
