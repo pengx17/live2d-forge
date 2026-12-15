@@ -1369,6 +1369,28 @@ test('an anchored trunk trails lateral travel and recovers its chest line on bot
   }
 });
 
+test('default pelvic roll spends at most a quarter of the shift on the waist lever', () => {
+  const shift = 4;
+  for (const [waist,kp,expected] of [
+    [72,undefined,-.25*shift/72], [20,undefined,-.025], [40,undefined,-.025],
+    [72,-.04,-.04], [72,0,0], [0,undefined,-.025], [null,undefined,-.025],
+  ]) for (const w of [-1,1]) {
+    const rig = twoFeet();
+    if (waist !== null) rig.bones.push(
+      {id:'spine',parent:'pelvis',rest:[.5,.5-waist/400],local:[0,-waist/400,0]},
+      {id:'chest',parent:'spine',rest:[.5,.25],local:[0,(waist-100)/400,0]});
+    const solver = createSkeletonSolver(rig,{kp});
+    for (let i=0;i<120;i++) solver.step(1/60,{w,breath:0});
+    const {bones} = solver.state, angle = bones.get('pelvis').angle;
+    nearValue(angle,w*expected,1e-12);
+    if (kp === undefined && waist !== null) {
+      assert.ok(Math.abs(angle*waist) <= .25*shift+1e-9);
+      nearValue(bones.get('chest').p[0],200+w*shift,.001);
+    }
+    assert.equal(solver.stats.fallbacks,0);
+  }
+});
+
 test('stage motion respects face-scaled bounds from the first tick and reaches a short drag pulse', () => {
   for (const height of [2,98]) {
     const f = height===2 ? 196 : height;
