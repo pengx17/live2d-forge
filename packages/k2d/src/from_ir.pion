@@ -34,7 +34,7 @@ fn ir_row(
 }
 
 pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool = false) -> Result[Bytes,String] {
-  let canvas = sk_get(doc,"canvas")
+  let canvas = if doc.get("canvas").is_some() { sk_get(doc,"canvas") } else { sk_get(sk_get(doc,"stage"),"canvas") }
   let w = sk_int(canvas,if canvas.get("width").is_some() { "width" } else { "w" },1L,16384L)?.to_int()
   let h = sk_int(canvas,if canvas.get("height").is_some() { "height" } else { "h" },1L,16384L)?.to_int()
   let layers = doc.get_array("layers").unwrap_or([])

@@ -1,0 +1,120 @@
+---
+name: live2d-forge
+description: Turn a single character illustration into a playable K2D2 WebGPU Live2D bundle using agent-driven decomposition and five deterministic CLI commands.
+---
+
+# Live2D Forge Workflow
+
+This repository keeps orchestration in this skill and locks geometry, packing, verification, and static publishing inside five deterministic `live2d-forge` commands. Do not add orchestration scripts, per-character special cases, or empirical skinning numbers.
+
+## 1. Atomic CLI Commands
+
+Build once from repo root with `pionc build --release --locked -o live2d-forge`.
+
+- `live2d-forge prep <input> -o <rgba.png> [--matte <png>] [--full-body] [--preview-dark <png>] [--out-json <path>]` — normalize background, canvas framing, and alignment guides.
+- `live2d-forge cut <src.png> <mask.png> -o <out.png> [--defringe <r>] [--dilate <r>] [--bbox-json <path>]` — pure mask crop, optional ellipse dilation, fringe bleed cleanup, and optional bbox JSON. Zero semantic guessing.
+- `live2d-forge pack <layer_ir.json> --layers <dir> -o <out.k2d> [--bake-surface] [--force]` — compile authored PNG/WebP layers and metadata into one `K2D2` bundle (facial curves, direct `p2lMouth` when both `mouth_closed` and `mouth_open` exist, hair flow fields, optional PBR surface maps, and discrete harmonic `Δw = 0` skeletal weights).
+- `live2d-forge pack <in.k2d> -o <out.k2d> [--ir <layer_ir.json>] [--bake-surface] [--force]` — migrate a `K2D1` bundle to `K2D2`, optionally overlaying top-level IR fields matched by layer `name`. Never overwrites inputs in place; pass `--force` to replace an existing target.
+- `live2d-forge verify <bundle.k2d> [--out-json <path>]` — enforce the four static hard invariants and emit a minimal JSON receipt (`ok`, `checks`, `errors`, `summary`). Exits `0` on pass, `1` on failure.
+- `live2d-forge site sync|serve|status|deploy [--check] [--dry-run] [--root <dir>]` — mirror `stage/` to `pages_dist/stage/` (preserving self-hosted `mediapipe/` and `vts/`), refresh `k2dHash`, and inject a deterministic 10-hex content-hashed `<script type="importmap">` plus entry `?v=` queries into `pages_dist/stage/index.html` only. `site serve` runs `node scripts/capture.mjs serve --site-dir <dir> --port <port>`. Never put `?v=` hashes in tracked `stage/index.html`.
+
+## 2. End-to-End Pipeline
+
+1. **Prepare**: Run `prep` on the original illustration. Inspect the normalized RGBA at 1:1 before spending image-generation calls.
+2. **Decompose (agent + image generation)**:
+   - Produce clean RGBA layers ordered bottom-to-top following `schema/layers.json` (plus character-specific garment, limb, or accessory parts). Keep filenames ASCII (relative PNG/WebP under `--layers`) and set unique `name` values in `layer_ir.json`.
+   - Separate behind-the-head backing (`後頭部`), back hair (`後ろ髪`), neck (`首`), legs (`leg_far`, `leg_near` when present; `0`, `1`, or `2` legs are all valid), lower garment, torso (`topwear_base`), sleeves/arms, ears, head/face (`輪郭ベース` or `顔`), mouth (`口腔`, `下唇`, `上唇`, `閉口`), nose (`鼻`), eyes (`右白目`/`白目R`, `右瞳`/`瞳ベースR`, `右眉`/`眉R`, `左白目`/`白目L`, `左瞳`/`瞳ベースL`, `左眉`/`眉L`, lashes, optional painted blink), front/side hair, and headwear.
+   - Generate clean inpainted backing wherever motion exposes pixels behind hair, arms, sleeves, collars, or mouth/eyes. Preserve original line art and palette.
+   - Use `cut` for exact mask clipping, defringing, or padding without altering interior pixels.
+   - Inspect every solo layer at 1:1 on both dark and light neutral backgrounds before packing. Reject detached hair sparks, stray limb bleed, opaque gaps inside closed loops, and flat hard-cut holes behind moving hair.
+3. **Author `layer_ir.json`**: Record semantic metadata, attachment topology, optional `limbs`/`lowerRig`, and `stage` framing (schema below). Derive materials strictly from `stage/k2d/materials.json`.
+4. **Pack**: Run `pack layer_ir.json --layers <dir> -o <out.k2d> --bake-surface`.
+   - `pack` computes skinning weights from pure geometry (discrete harmonic `Δw = 0` on the shared coarse grid, pure-geometry ankle/sole `pad` pin, `cross_foot` bar on planted legs, top-4 uint8 quantization summing to `255`).
+   - Any pose is valid: `0`, `1`, or `2` legs, upright, tilted, lying, upside-down, crossed, or airborne (`stance: "lifted"`). Only finite coordinates and non-zero bone segment lengths are required.
+5. **Verify**: Run `verify <out.k2d> --out-json verify.json` and fix root causes on failure:
+   - `framing`: valid `K2D1`/`K2D2` framing, `payloadSize`, non-overlapping in-bounds blocks, `layers.slice` bijection, finite numbers.
+   - `geometry`: valid meshes, `<= 4` non-negative weights summing to `255`, valid bone indices, non-zero bone lengths, valid winding (0 flipped rest triangles).
+   - `contacts`: planted contact rest error `== 0`, anchor cell foot weight `== 255`, valid `s<idx>` `attach.parent` references, and when `surfaceVersion == 1`, `surface.strand` present iff `domain == "hair"`.
+   - `privacy`: zero restricted names (checked by hash, never echoed), local absolute paths, or credential prefixes (on token boundaries) across decoded header strings and receipts after stripping 64-hex digests.
+6. **Visual Review & Publish**:
+   - Serve locally via `site sync` + `site serve` (never run `site deploy` without explicit approval).
+   - Compare default native upper-body framing and full-body motion against the original illustration at 1:1 (rest, head yaw/pitch/roll, blink, mouth vowels, sway/drag/lean). Check both light and dark backgrounds for seams, halos, dynamic flips, and hair/collar gaps.
+   - Keep `bustCups` unset / chest physics off and omit chest cup overlay rings in character review videos.
+
+## 3. `layer_ir.json` Schema
+
+Top-level object (`canvas` at root, or `stage.canvas` fallback; `width`/`height` or `w`/`h`):
+
+```json
+{
+  "canvas": { "width": 2048, "height": 2048 },
+  "stage": {
+    "name": "character_id",
+    "waistY": 1100,
+    "neck": { "complete": true },
+    "paintedBlink": true,
+    "head3dMode": "true3d",
+    "cornealGloss": false,
+    "hairRigid": ["後頭部"],
+    "limbs": {},
+    "lowerRig": {}
+  },
+  "layers": [
+    {
+      "name": "後ろ髪",
+      "file": "s01_back_hair.png",
+      "x": 0,
+      "y": 0,
+      "opacity": 1.0,
+      "blend": "normal",
+      "clip": false,
+      "hidden": false,
+      "domain": "hair",
+      "kind": "default",
+      "mat": [0.38, 0.0, 0.7, 0.0],
+      "role": 0,
+      "rigidity": 0.18,
+      "weight": 0.35,
+      "seamGroup": 2,
+      "occluder": false,
+      "attach": {
+        "frame": "head",
+        "mode": "free",
+        "parent": "顔",
+        "anchor": [0.5, 0.05],
+        "occluded": false,
+        "edges": []
+      }
+    }
+  ]
+}
+```
+
+Field rules:
+
+- **Layer files & placement**: at least one of `name`/`id` (unique `name`); `file` defaults to `<id>.png` (relative PNG/WebP, no `..`); pixel offsets `x`/`y` default to `0`; `w`/`h` come from the decoded image. Optional passthrough: `path`, `opacity`, `blend`, `clip`, `hidden`, `bustTarget`, `dressHem`, `surface`, `curve`. IR fields may be nested under `ir` or flat on the layer object.
+- **Curve & mouth auto-extraction**: curve key resolves `curve → ir.sourceId → id → name`. Provide `face_complete` (`輪郭ベース`/`顔`) or `stage.curves.face.{cx,y0,R,chinX?}`. Optional: `sclera_R/L` (`白目R/L`, `右白目`/`左白目`), `iris_base_R/L` (`瞳ベースR/L`, `右瞳`/`左瞳`), `brow_R/L` (`眉R/L`, `右眉`/`左眉`), `mouth_closed` (`閉口`), `mouth_open` (`口腔`/`mouth_cavity`), `upper_lip` (`上唇`/`lip_upper`), `lower_lip` (`下唇`/`lip_lower`). When both `mouth_closed` and `mouth_open` exist, `pack` replaces the mouth slots with `p2lMouth` tiles (`口P2L_*`) at `mouth_closed`.
+- **Skeleton inputs**: `stage.waistY` (pixels, defaults to midpoint of chin and canvas bottom); optional `limbs.arms[].{side,sh,el,wr,tip}` (`side` ±1, pixels); optional `lowerRig.legs[].{frame,hip,knee,ankle,stance,heel,toe}` (`leg_l`/`leg_r`, normalized `[0,1]`, `heel`/`toe` required when `stance: "planted"`). Compiled into `skeleton` and stripped from `stage`.
+- **`domain` & `mat`**: `[roughness, metallic, sheen, subsurface]` matching `stage/k2d/materials.json` (auto-filled from `(domain, kind)` if omitted):
+  - `skin`: `[0.55, 0.0, 0.0, 0.45]` | `hair`: `[0.38, 0.0, 0.7, 0.0]` | `eye`: `[0.1, 0.0, 0.0, 0.2]` | `metal`: `[0.2, 0.92, 0.0, 0.0]`
+  - `dielectric`: `wax [0.76, 0.0, 0.05, 0.25]`, `default [0.12, 0.0, 0.15, 0.65]`
+  - `fabric`: `satin|silk [0.3, 0.0, 0.85, 0.0]`, `pleated|twill [0.64, 0.0, 0.48, 0.0]`, `velvet [0.78, 0.0, 0.82, 0.0]`, `matte [0.8, 0.0, 0.12, 0.0]`, `default [0.88, 0.0, 0.65, 0.0]`
+- **`role` (`0..4`)**: if omitted on `fabric` with `rigidity < 0.90`, `pack` maps `lower_garment`/`dressHem` → `1`, `sleeves_outer`/`outerwear_*`/`arm_*` frame → `2`, `topwear` → `3`, else `4`; otherwise `0`.
+- **`fixedGroup`**: derived automatically as `seamGroup` when `seamGroup > 0` and `attach.edges` has `kind: "fixed"`; otherwise `0`.
+- **`attach.parent`**: exact slice ID, layer `name`, `id`/`sourceId`, or legacy alias (`face_complete`, `neck_chest_skin`); `pack` rewrites resolved parents to stable `s<idx>` slice IDs.
+- **Migration overlay (`--ir`)**: provide `{"layers": [{"name": "...", ...}]}`; matched by `name`, overriding top-level IR fields while preserving pixels and `stage` metadata.
+
+## 4. 1:1 Self-Check Checklist
+
+- [ ] Every solo layer inspected at 1:1 on light and dark backgrounds (no sparks, halos, stray bleed, or flat cut holes).
+- [ ] `verify <out.k2d>` exits `0` (`ok: true`, `0` errors).
+- [ ] Rest frame matches original illustration silhouette, face, eyes, and mouth.
+- [ ] Extreme yaw/pitch/roll, blink, mouth vowels, and drag/sway show no torn seams, dynamic flips, or drifting planted feet.
+- [ ] `site sync --check` passes and tracked `stage/index.html` contains unversioned `./stage.css` and `./modules/stage_app.js` with zero inline `<script>`.
+
+## 5. Privacy, Attribution, and Code Hygiene Redlines
+
+- Never commit or publish third-party/private test assets, restricted names, local absolute paths, credentials, or `.k2d` bundles built from non-public inputs.
+- Keep `creditZh` / `creditEn` in `stage/manifest.json` accurate and only publish cleared assets.
+- Do not add `.py` helpers or self-explanatory narrative comments to the repository.
+- Run `pionc fmt --check`, `pionc check --locked --include-tests`, `pionc check --target amd64_win`, and `pionc test` before pushing changes.

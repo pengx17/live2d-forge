@@ -36,7 +36,7 @@ pub fn ir_material(domain : String, kind : String) -> json::Json {
   ir_numbers(values)
 }
 
-fn cloth_role(ir : json::Json, domain : String) -> Int64 {
+fn cloth_role(layer : json::Json, ir : json::Json, domain : String) -> Int64 {
   match ir.get("role") {
     Some(json::Json::Int(n)) => if n >= 0L && n <= 4L { return n }
     _ => ()
@@ -46,7 +46,11 @@ fn cloth_role(ir : json::Json, domain : String) -> Int64 {
     "lower_garment" => 1L
     "sleeves_outer" | "outerwear_back" | "outerwear_front" => 2L
     "topwear" => 3L
-    _ => 4L
+    _ => {
+      if layer.get_bool("dressHem") == Some(true) { 1L }
+      else if sk_get(ir,"attach").get_str("frame").unwrap_or("").starts_with("arm_") { 2L }
+      else { 4L }
+    }
   }
 }
 
@@ -58,7 +62,7 @@ fn normalize_ir(layer : json::Json, ir : json::Json) -> Result[json::Json,String
   let mat = ir.get("mat").unwrap_or(ir_material(domain,kind))
   for v in sk_vec(mat,4)? { if v < 0.0 || v > 1.0 { return Err("material") } }
   out = surface_field(out,"mat",mat)?
-  out = surface_field(out,"role",json::Json::int(cloth_role(ir,domain)))?
+  out = surface_field(out,"role",json::Json::int(cloth_role(layer,ir,domain)))?
   let group = ir.get_i64("seamGroup").unwrap_or(ir.get_i64("seam_group").unwrap_or(0L))
   out = surface_field(out,"seamGroup",json::Json::int(group))?
   let mut fixed = 0L

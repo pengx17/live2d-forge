@@ -135,12 +135,12 @@ fn curve_key(id : String) -> String {
     "閉口" => "mouth_closed"
     "上唇" | "lip_upper" => "upper_lip"
     "下唇" | "lip_lower" => "lower_lip"
-    "白目R" => "sclera_R"
-    "白目L" => "sclera_L"
-    "瞳ベースR" => "iris_base_R"
-    "瞳ベースL" => "iris_base_L"
-    "眉R" => "brow_R"
-    "眉L" => "brow_L"
+    "白目R" | "右白目" => "sclera_R"
+    "白目L" | "左白目" => "sclera_L"
+    "瞳ベースR" | "右瞳" => "iris_base_R"
+    "瞳ベースL" | "左瞳" => "iris_base_L"
+    "眉R" | "右眉" => "brow_R"
+    "眉L" | "左眉" => "brow_L"
     _ => id
   }
 }

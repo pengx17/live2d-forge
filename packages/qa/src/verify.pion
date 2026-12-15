@@ -26,8 +26,20 @@ fn blocked_text(text : String) -> Bool {
   if run != 0 { clean.write_bytes(raw.slice(raw.length()-run,raw.length())) }
   let bytes = clean.take_bytes()
   let s = bytes.to_string().replace("\\","/")
-  for prefix in ["/"+"users/","/"+"home/","ai"+"za","sk"+"-","gh"+"p_","gh"+"o_","xo"+"xb-","xo"+"xp-"] {
+  for prefix in ["/"+"users/","/"+"home/"] {
     if s.contains(prefix) { return true }
+  }
+  for prefix in ["ai"+"za","sk"+"-","gh"+"p_","gh"+"o_","xo"+"xb-","xo"+"xp-"] {
+    let mut from = 0
+    while from <= s.length()-prefix.length() {
+      let rel = s.slice(from,s.length()).index_of(prefix)
+      if rel < 0 { break }
+      let at = from+rel
+      let prev = if at == 0 { 0 } else { s.code_unit_at(at-1) }
+      let word = (prev >= 48 && prev <= 57) || (prev >= 97 && prev <= 122) || prev == 95
+      if !word { return true }
+      from = at+1
+    }
   }
   for i in 0..bytes.length() {
     let mut key = 0

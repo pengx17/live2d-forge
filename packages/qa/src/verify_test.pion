@@ -33,11 +33,12 @@ test "parent aliases and baked strand references are checked" {
 
 test "privacy walks decoded keys and nested receipts without echoing private content" {
   let raw = "{'layers':[{'off':0,'len':2}],'receipts':{'source':['value']}}"
-  for item in ["/"+"home/"+"example","G"+"HP_"+"test","sk"+"-example","C:/"+ "Users"+"/demo"] {
+  for item in ["/"+"home/"+"example","G"+"HP_"+"test","sk"+"-example","key="+"sk"+"-example","C:/"+ "Users"+"/demo"] {
     let report = verify_bundle(fixture(raw.replace("value",item)))
     debug_assert(report.get_bool("ok") == Some(false),"restricted")
     debug_assert(!json::stringify(report).unwrap_or("").contains(item),"redacted")
   }
+  debug_assert(passed(fixture(raw.replace("value","mask-top"))),"benign hyphen")
   debug_assert(passed(fixture(raw.replace("value","0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))),"digest")
 }
 
