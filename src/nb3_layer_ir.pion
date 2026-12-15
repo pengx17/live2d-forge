@@ -83,31 +83,36 @@ pub fn ir_validate_graph(doc : json::Json) -> Result[Unit,String] {
   }
   for key in ["occludes","attaches","depends"] {
     let edges = match graph.get_array(key) { Some(v) => v; None => return Err("missing graph."+key) }
-    let degree : Map[String,Int] = Map::new()
-    let next : Map[String,Array[String]] = Map::new()
-    for id in ids { degree.set(id,0); next.set(id,[]) }
-    for edge in edges {
-      let pair = edge.as_array().unwrap_or([])
-      if pair.length() != 2 { return Err("invalid "+key+" edge") }
-      let a = pair[0].as_str().unwrap_or("")
-      let b = pair[1].as_str().unwrap_or("")
-      if !degree.contains(a) || !degree.contains(b) { return Err("unknown "+key+" endpoint: "+a+" -> "+b) }
-      next.get(a).unwrap_or([]).push(b)
-      degree.set(b,degree.get(b).unwrap_or(0)+1)
-    }
-    let ready : Array[String] = []
-    for id in ids { if degree.get(id) == Some(0) { ready.push(id) } }
-    let mut seen = 0
-    while seen < ready.length() {
-      for id in next.get(ready[seen]).unwrap_or([]) {
-        let d = degree.get(id).unwrap_or(0)-1
-        degree.set(id,d)
-        if d == 0 { ready.push(id) }
-      }
-      seen = seen+1
-    }
-    if seen != ids.length() { return Err("cycle in graph."+key) }
+    ir_acyclic(ids,edges,key)?
   }
+  Ok(())
+}
+
+fn ir_acyclic(ids : Array[String], edges : Array[json::Json], key : String) -> Result[Unit,String] {
+  let degree : Map[String,Int] = Map::new()
+  let next : Map[String,Array[String]] = Map::new()
+  for id in ids { degree.set(id,0); next.set(id,[]) }
+  for edge in edges {
+    let pair = edge.as_array().unwrap_or([])
+    if pair.length() != 2 { return Err("invalid "+key+" edge") }
+    let a = pair[0].as_str().unwrap_or("")
+    let b = pair[1].as_str().unwrap_or("")
+    if !degree.contains(a) || !degree.contains(b) { return Err("unknown "+key+" endpoint: "+a+" -> "+b) }
+    next.get(a).unwrap_or([]).push(b)
+    degree.set(b,degree.get(b).unwrap_or(0)+1)
+  }
+  let ready : Array[String] = []
+  for id in ids { if degree.get(id) == Some(0) { ready.push(id) } }
+  let mut seen = 0
+  while seen < ready.length() {
+    for id in next.get(ready[seen]).unwrap_or([]) {
+      let d = degree.get(id).unwrap_or(0)-1
+      degree.set(id,d)
+      if d == 0 { ready.push(id) }
+    }
+    seen = seen+1
+  }
+  if seen != ids.length() { return Err("cycle in graph."+key) }
   Ok(())
 }
 
@@ -573,4 +578,157 @@ fn ir_support_owner(img : codec::Image, masks : Map[String,cv::Mask]) -> String 
     if n > best { owner = entry.name; best = n }
   }
   owner
+}
+
+fn draft_visible(s : String) -> Bool {
+  for i in 0..s.length() {
+    let c = s.code_unit_at(i)
+    if c < 33 || c > 126 { return false }
+  }
+  s != ""
+}
+
+fn draft_object(value : json::Json, fields : Array[String]) -> Result[json::JsonObject,String] {
+  let obj = match value.as_obj() { Some(v) => v; None => return Err("expected object") }
+  for key in obj.keys() {
+    if fields.length() > 0 && !split_has(fields,key) { return Err("unknown key "+key) }
+    if fields.length() == 0 && (!draft_visible(key) || key.starts_with("@") || key.starts_with("!")) { return Err("invalid id") }
+  }
+  Ok(obj)
+}
+
+fn draft_set(value : json::Json, edges : Bool) -> Result[Array[json::Json],String] {
+  let values = match value.as_array() { Some(v) => v; None => return Err("expected array") }
+  let items : Map[String,json::Json] = Map::new()
+  for item in values {
+    let pair = item.as_array().unwrap_or([])
+    if edges && pair.length() != 2 { return Err("invalid edge") }
+    let key = if edges { pair[0].as_str().unwrap_or("")+" "+pair[1].as_str().unwrap_or("") } else { item.as_str().unwrap_or("") }
+    if items.contains(key) { return Err("duplicate member") }
+    items.set(key,item)
+  }
+  let keys = items.keys()
+  keys.sort()
+  let sorted : Array[json::Json] = []
+  for k in keys { sorted.push(items.get(k).unwrap_or(json::Json::null())) }
+  Ok(sorted)
+}
+
+fn draft_role(slot : String) -> String {
+  if slot == "back" { "back_hair" } else { "front_hair" }
+}
+
+pub fn ir_compare_hints(raw : String, v1 : json::Json, rig : json::Json, strict : Bool) -> Result[json::Json,String] {
+  let limits = json::JsonLimits::{ ..json::JsonLimits::default(), duplicate_keys: json::DuplicateKeyPolicy::Reject }
+  let doc = match json::parse_with_limits(raw,limits) { Ok(v) => v; Err(e) => return Err(e.message) }
+  let top = draft_object(doc,["version","scalp_underlay","scalp_source","mat","parts","slices","draws","masks","order","occludes"])?
+  let nil = json::Json::null()
+  let parts = draft_object(doc.get("parts").unwrap_or(nil),[])?
+  let slices = draft_object(doc.get("slices").unwrap_or(nil),[])?
+  let draws = draft_object(doc.get("draws").unwrap_or(nil),[])?
+  let masks = draft_object(doc.get("masks").unwrap_or(json::Json::obj([])),[])?
+  if doc.get_i64("version") != Some(2L) || !k2d::valid_mat4(doc.get_array("mat").unwrap_or([])) { return Err("invalid version or mat") }
+  if doc.get_bool("scalp_underlay") != Some(top.contains_key("scalp_source")) ||
+  (top.contains_key("scalp_source") && !parts.contains_key(doc.get_str("scalp_source").unwrap_or(""))) { return Err("invalid scalp source") }
+  for entry in masks.entries() {
+    let m = entry.1
+    draft_object(m,["source","width","height","coord","sampling","sha256"])?
+    let s = m.get_str("source").unwrap_or("")
+    if s == "" || s.starts_with("/") || s.contains(":") || s.contains("\\") || s.contains("..") ||
+    m.get_i64("width").unwrap_or(0L) < 1L || m.get_i64("height").unwrap_or(0L) < 1L ||
+    !split_has(["canvas_uv","canvas_px","source_px"],m.get_str("coord").unwrap_or("")) ||
+    !split_has(["nearest","linear","exact_coverage"],m.get_str("sampling").unwrap_or("")) ||
+    !valid_digest(m.get_str("sha256").unwrap_or("")) { return Err("invalid mask") }
+  }
+  let parents : Array[json::Json] = []
+  let conflicts : Array[json::Json] = []
+  for entry in parts.entries() {
+    let (id,p) = entry
+    draft_object(p,["role","parent","root","independent_draw","mat"])?
+    let root = p.get_array("root").unwrap_or([])
+    if !draft_visible(p.get_str("role").unwrap_or("")) || p.get_bool("independent_draw").is_none() ||
+    root.length() != 2 || !k2d::unit_value(root[0]) || !k2d::unit_value(root[1]) ||
+    (p.get("mat").is_some() && !k2d::valid_mat4(p.get_array("mat").unwrap_or([]))) { return Err("invalid part "+id) }
+    let parent = p.get_str("parent").unwrap_or("")
+    if parent != "@head" { parents.push(ir_pair(id,parent)) }
+  }
+  let rows = v1.get_array("layers").unwrap_or([])
+  let hints = rig.get_array("hints").unwrap_or([]).copy()
+  hints.extend(rig.get_array("layers").unwrap_or([]))
+  let roles = rig.get_array("roles").unwrap_or([])
+  for i in 0..(hints.length()+roles.length()) {
+    let at = if i < hints.length() { i } else { i-hints.length() }
+    let candidate = if i < hints.length() { hints[i] } else { json::Json::obj([("role",roles[at])]) }
+    let id = candidate.get_str("id").unwrap_or(if at < rows.length() { rows[at].get_str("id").unwrap_or("") } else { "" })
+    let p = match parts.get(id) { Some(v) => v; None => continue }
+    for key in ["role","domain","mat","rigidity"] {
+      let proposed = match candidate.get(key) { Some(v) => v; None => continue }
+      let expected = match key {
+        "domain" => json::Json::str("hair")
+        "rigidity" => ir_find(v1,id).get(key).unwrap_or(nil)
+        _ => p.get(key).unwrap_or(doc.get(key).unwrap_or(nil))
+      }
+      if json::stringify_canonical(proposed).unwrap_or("") != json::stringify_canonical(expected).unwrap_or("?") {
+        conflicts.push(ir_pair(id,key))
+      }
+    }
+  }
+  ir_acyclic(parts.keys(),parents,"parents")?
+  let owner : Map[String,String] = Map::new()
+  let hosts : Map[String,(String,Bool)] = Map::new()
+  let bindings : Array[json::Json] = []
+  let normalized : Array[(String,json::Json)] = []
+  let ids = draws.keys()
+  ids.sort()
+  for id in ids {
+    let group = draft_set(draws.get(id).unwrap_or(nil),false)?
+    if group.length() == 0 { return Err("empty draw") }
+    let mut independent = false
+    let mut first = ""
+    for item in group {
+      let sid = item.as_str().unwrap_or("")
+      let slice = slices.get(sid).unwrap_or(nil)
+      draft_object(slice,["part","slot","mask"])?
+      let pid = slice.get_str("part").unwrap_or("")
+      let part = match parts.get(pid) { Some(v) => v; None => return Err("unknown part") }
+      let slot = slice.get_str("slot").unwrap_or("")
+      if !split_has(["front","mid","back","crown","ahoge"],slot) || owner.contains(sid) { return Err("invalid slice") }
+      let (host,masked) = hosts.get(pid).unwrap_or((id,true))
+      if host != id { return Err("unsupported cross-order slice export") }
+      if first == "" { first = pid }
+      independent = independent || part.get_bool("independent_draw") == Some(true)
+      if independent && first != pid { return Err("mixed independent draw") }
+      if !masked || (hosts.contains(pid) && slice.get("mask").is_none()) { return Err("missing slice mask") }
+      if slice.get("mask").is_some() {
+        let mask = slice.get("mask").unwrap_or(nil)
+        draft_object(mask,["id","invert"])?
+        if mask.get_bool("invert").is_none() || !masks.contains_key(mask.get_str("id").unwrap_or("")) { return Err("invalid mask reference") }
+      }
+      owner.set(sid,id)
+      hosts.set(pid,(id,slice.get("mask").is_some()))
+      bindings.push(json::Json::obj([("part",json::Json::str(pid)),("slice",item),("draw",json::Json::str(id)),("runtime_role",json::Json::str(draft_role(slot)))]))
+    }
+    normalized.push((id,json::Json::arr(group)))
+  }
+  if owner.keys().length() != slices.len() || hosts.keys().length() != parts.len() { return Err("incomplete partition") }
+  let order = draft_set(doc.get("order").unwrap_or(nil),true)?
+  let occludes = draft_set(doc.get("occludes").unwrap_or(nil),true)?
+  ir_acyclic(slices.keys(),occludes,"occludes")?
+  let merged = order.copy()
+  for edge in occludes {
+    let pair = edge.as_array().unwrap_or([])
+    let front = owner.get(pair[0].as_str().unwrap_or("")).unwrap_or("")
+    let back = owner.get(pair[1].as_str().unwrap_or("")).unwrap_or("")
+    if front != back { merged.push(ir_pair(back,front)) }
+  }
+  ir_acyclic(ids,merged,"draw order")?
+  let base = if masks.is_empty() { top.without_keys(["masks"]) } else { top }
+  let sorted = base.set("draws",json::Json::obj(normalized)).set("order",json::Json::arr(order)).set("occludes",json::Json::arr(occludes))
+  let canonical = match json::stringify_canonical(json::Json::Object(sorted)) { Ok(v) => v; Err(e) => return Err(e.message) }
+  if strict && conflicts.length() > 0 { return Err("conflicting rig hints: "+json::stringify(json::Json::arr(conflicts)).unwrap_or("")) }
+  Ok(json::Json::obj([
+    ("normalized",json::Json::Object(sorted)),
+    ("contract_status",json::Json::str("DRAFT_UNFROZEN")),("bindings",json::Json::arr(bindings)),("conflicts",json::Json::arr(conflicts)),
+    ("raw_sha256",json::Json::str(canvas_digest(raw.to_bytes()))),("semantic_sha256",json::Json::str(canvas_digest(canonical.to_bytes())))
+  ]))
 }

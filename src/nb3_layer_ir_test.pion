@@ -550,3 +550,170 @@ test "mount evidence pins a suspended edge to one sleeve without stealing torso 
   images.set("forearm_hand_viewer_left",hand)
   debug_assert(mount().get_str("parent") == Some("forearm_hand_viewer_left"),"missed a grip below the mounting band")
 }
+
+test "draft comparison uses strict keys and canonical JSON numbers" {
+  let raw = "{\"a\":0,\"\\u0061\":1}"
+  debug_assert(json::parse(raw).unwrap_or(json::Json::null()).get_i64("a") == Some(1L),"default duplicate policy")
+  let limits = json::JsonLimits::{ ..json::JsonLimits::default(), duplicate_keys: json::DuplicateKeyPolicy::Reject }
+  match json::parse_with_limits(raw,limits) { Err(_) => (); Ok(_) => panic("duplicate key") }
+  let values = json::parse("[-0.0,0,1.0,0.38,1e-6,1e-7]").unwrap_or(json::Json::null())
+  debug_assert(json::stringify_canonical(values).unwrap_or("") == "[0,0,1,0.38,0.000001,1e-7]","canonical numbers")
+  debug_assert(json::Json::bool(true).as_f64().is_none(),"boolean is not numeric")
+}
+
+fn draft_fixture() -> String {
+  "{\"version\":2," +
+  "\"scalp_underlay\":false," +
+  "\"mat\":[0.38,0,1,0.25]," +
+  "\"parts\":{\"base\":{\"role\":\"cap\",\"parent\":\"@head\",\"root\":[0.5,0.1],\"independent_draw\":false}," +
+  "\"leaf\":{\"role\":\"tuft\",\"parent\":\"base\",\"root\":[0.2,0.3],\"independent_draw\":false}," +
+  "\"tail\":{\"role\":\"curl\",\"parent\":\"base\",\"root\":[0.2,0.4],\"independent_draw\":true}," +
+  "\"tip\":{\"role\":\"tip\",\"parent\":\"tail\",\"root\":[0.3,0.4],\"independent_draw\":true}}," +
+  "\"slices\":{\"rim\":{\"part\":\"leaf\",\"slot\":\"crown\"}," +
+  "\"top\":{\"part\":\"base\",\"slot\":\"back\"}," +
+  "\"line\":{\"part\":\"tail\",\"slot\":\"mid\"}," +
+  "\"end\":{\"part\":\"tip\",\"slot\":\"front\"}}," +
+  "\"draws\":{\"under\":[\"top\",\"rim\"],\"over\":[\"end\"],\"middle\":[\"line\"]}," +
+  "\"order\":[[\"under\",\"middle\"],[\"middle\",\"over\"]]," +
+  "\"occludes\":[[\"line\",\"top\"],[\"end\",\"line\"]]}"
+}
+
+fn draft_read(raw : String) -> json::Json {
+  let nil = json::Json::null()
+  match ir_compare_hints(raw,nil,nil,true) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn draft_reject(raw : String) -> Unit {
+  let nil = json::Json::null()
+  match ir_compare_hints(raw,nil,nil,true) { Err(_) => (); Ok(_) => panic("accepted "+raw) }
+}
+
+test "draft dual hashes match independent canonical numbers and unordered sets" {
+  let raw = draft_fixture()
+  let doc = draft_read(raw)
+  debug_assert(doc.get_str("contract_status") == Some("DRAFT_UNFROZEN"),"draft status")
+  debug_assert(doc.get_str("raw_sha256") == Some("4d6937c0fd217f344e303da634b25ae5e24b137adeeea9239f4b553da7aba1b7"),"input bytes")
+  let digest = doc.get_str("semantic_sha256")
+  debug_assert(digest == Some("c10ec1b69dea3e184d68caed3676e373b62178b34eadf94fc8e89e3815d1c8e3"),"canonical digest")
+  let shuffled = raw.replace("\"version\":2,\"scalp_underlay\":false","\"scalp_underlay\":false,\n  \"masks\":{},\"version\":2")
+  .replace("[\"top\",\"rim\"]","[\"rim\",\"top\"]")
+  .replace("[\"under\",\"middle\"],[\"middle\",\"over\"]","[\"middle\",\"over\"],[\"under\",\"middle\"]")
+  .replace("[\"line\",\"top\"],[\"end\",\"line\"]","[\"end\",\"line\"],[\"line\",\"top\"]")
+  let same = draft_read(shuffled)
+  debug_assert(same.get_str("raw_sha256") != doc.get_str("raw_sha256") && same.get_str("semantic_sha256") == digest,"sets")
+  for change in [raw.replace("0.5,0.1","0.1,0.5"),raw.replace("0.38,0","0,0.38")] {
+    debug_assert(draft_read(change).get_str("semantic_sha256") != digest,"ordered coordinates and channels")
+  }
+  let bindings = same.get_array("bindings").unwrap_or([])
+  debug_assert(bindings.length() == 4 && bindings[0].get_str("runtime_role") == Some("front_hair"),"front mapping")
+  debug_assert(bindings[3].get_str("runtime_role") == Some("back_hair") && bindings[3].get_str("part") == Some("base"),"back mapping")
+}
+
+test "draft rejects malformed fields and missing references" {
+  let raw = draft_fixture()
+  for version in ["2.0","2.5","\"2\"","true","null"] { draft_reject(raw.replace("\"version\":2","\"version\":"+version)) }
+  for field in ["version","scalp_underlay","mat","parts","slices","draws","order","occludes"] {
+    let value = json::parse(raw).unwrap_or(json::Json::null())
+    draft_reject(json::stringify(value.without_keys([field]).unwrap_or(value)).unwrap_or(""))
+  }
+  for bad in ["NaN","1e999","true","null","-0.5","\"0.5\"","2"] { draft_reject(raw.replace("0.38",bad)) }
+  for field in ["\"lowerRig\":{},","\"version\":2,","\"\\u0076ersion\":2,","\"scalp_source\":null,"] {
+    draft_reject(raw.replace("\"version\"",field+"\"version\""))
+  }
+  for id in ["!key","@head","","two words","é"] { draft_reject(raw.replace("\"rim\"","\""+id+"\"")) }
+  let scalp = raw.replace("\"scalp_underlay\":false","\"scalp_underlay\":true")
+  draft_reject(scalp)
+  draft_reject(scalp.replace("\"mat\"","\"scalp_source\":\"missing\",\"mat\""))
+  draft_read(scalp.replace("\"mat\"","\"scalp_source\":\"base\",\"mat\""))
+  for bad in [
+    raw.replace("@head","leaf"),raw.replace("@head","absent"),raw.replace("\"cap\"","\"\""),
+    raw.replace("0.5,0.1","true,0.1"),raw.replace("0.5,0.1","1.1"),raw.replace("\"crown\"","\"unknown\""),
+    raw.replace("\"role\":","\"spring\":1,\"role\":"),raw.replace("\"part\":","\"extra\":1,\"part\":"),
+    raw.replace("\"independent_draw\":false","\"independent_draw\":1"),
+    raw.replace("\"role\":\"cap\"","\"role\":\"cap\",\"mat\":[1,2,3,4]"),
+    raw.replace("\"role\":\"cap\"","\"role\":\"cap\",\"\\u0072ole\":\"cap\"")
+  ] { draft_reject(bad) }
+}
+
+test "draft validates partitions and both directed graphs after batching" {
+  let raw = draft_fixture()
+  for members in ["[]","[\"rim\"]","[\"rim\",\"missing\"]","[\"top\",\"rim\",\"top\"]","[\"top\",\"rim\",\"end\"]"] {
+    draft_reject(raw.replace("[\"top\",\"rim\"]",members))
+  }
+  draft_reject(raw.replace("\"independent_draw\":false","\"independent_draw\":true"))
+  for bad in [
+    raw.replace("[\"under\",\"middle\"]","[\"middle\",\"under\"]"),
+    raw.replace("[\"end\",\"line\"]","[\"line\",\"end\"]"),
+    raw.replace("[\"end\",\"line\"]","[\"line\",\"top\"]"),
+    raw.replace("[\"end\",\"line\"]","[\"top\",\"line\"]"),
+    raw.replace("[\"end\",\"line\"]","[\"line\",\"line\"]"),
+    raw.replace("[\"end\",\"line\"]","[\"unknown\",\"line\"]"),
+    raw.replace("[\"under\",\"middle\"]","[\"middle\",\"over\"]"),
+    raw.replace("[\"under\",\"middle\"]","[\"middle\",\"middle\"]"),
+    raw.replace("[\"under\",\"middle\"]","[\"middle\",\"other\"]")
+  ] { draft_reject(bad) }
+  let no_order = raw.replace("[[\"under\",\"middle\"],[\"middle\",\"over\"]]","[]")
+  draft_read(no_order)
+  draft_reject(no_order.replace("[\"end\",\"line\"]","[\"rim\",\"line\"]"))
+  let reversed = no_order.replace("[\"line\",\"top\"]","[\"top\",\"line\"]")
+  debug_assert(draft_read(no_order).get_str("semantic_sha256") != draft_read(reversed).get_str("semantic_sha256"),"occlusion direction")
+  let no_occlusion = raw.replace("[[\"line\",\"top\"],[\"end\",\"line\"]]","[]")
+  let flipped = no_occlusion.replace("[\"middle\",\"over\"]","[\"over\",\"middle\"]")
+  debug_assert(draft_read(no_occlusion).get_str("semantic_sha256") != draft_read(flipped).get_str("semantic_sha256"),"draw direction")
+}
+
+fn draft_masked() -> String {
+  return "{\"version\":2,\"mat\":[0,1,0,1],\"scalp_underlay\":false," +
+  "\"parts\":{\"strand\":{\"role\":\"lock\",\"parent\":\"@head\",\"root\":[0,1],\"independent_draw\":true}}," +
+  "\"slices\":{\"left\":{\"part\":\"strand\",\"slot\":\"mid\",\"mask\":{\"id\":\"edge\",\"invert\":true}}," +
+  "\"right\":{\"part\":\"strand\",\"slot\":\"back\",\"mask\":{\"id\":\"edge\",\"invert\":false}}}," +
+  "\"masks\":{\"edge\":{\"source\":\"masks/edge\",\"width\":4,\"height\":3,\"coord\":\"canvas_uv\"," +
+  "\"sampling\":\"exact_coverage\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}}," +
+  "\"draws\":{\"group\":[\"left\",\"right\"]},\"order\":[],\"occludes\":[]}"
+}
+
+test "draft mask references are explicit and every split stays in one draw" {
+  let raw = draft_masked()
+  let digest = draft_read(raw).get_str("semantic_sha256")
+  debug_assert(draft_read(raw.replace("\"invert\":true","\"invert\":false")).get_str("semantic_sha256") != digest,"mask polarity")
+  for coord in ["canvas_uv","canvas_px","source_px"] {
+    for sampling in ["nearest","linear","exact_coverage"] {
+      draft_read(raw.replace("canvas_uv",coord).replace("exact_coverage",sampling))
+    }
+  }
+  for path in ["","/edge","..","m/../edge","m\\\\edge"] { draft_reject(raw.replace("masks/edge",path)) }
+  for bad in [
+    raw.replace("\"edge\"","\"!edge\""),raw.replace("\"id\":\"edge\"","\"id\":\"gone\""),
+    raw.replace("\"invert\":true","\"invert\":1"),raw.replace("\"invert\":true","\"invert\":true,\"other\":0"),
+    raw.replace("\"source\":","\"extra\":1,\"source\":"),raw.replace("canvas_uv","world"),raw.replace("exact_coverage","soft"),
+    raw.replace("\"width\":4","\"width\":4.0"),raw.replace("\"height\":3","\"height\":0"),
+    raw.replace("0123456789abcdef","0123456789abcdeF"),raw.replace("0123456789abcdef","0123456789abcde"),
+    raw.replace(",\"mask\":{\"id\":\"edge\",\"invert\":true}",""),raw.replace(",\"mask\":{\"id\":\"edge\",\"invert\":false}","")
+  ] { draft_reject(bad) }
+  let split = raw.replace("[\"left\",\"right\"]","[\"left\"],\"second\":[\"right\"]")
+  let nil = json::Json::null()
+  match ir_compare_hints(split,nil,nil,true) {
+    Err(e) => debug_assert(e == "unsupported cross-order slice export",e)
+    Ok(_) => panic("split across draws")
+  }
+}
+
+test "draft strict comparison rejects competing layer and positional rig writers" {
+  let doc = draft_fixture()
+  let nil = json::Json::null()
+  let v1 = json::parse("{\"layers\":[{\"id\":\"base\",\"rigidity\":0.3}]}").unwrap_or(nil)
+  let rig = json::parse("{\"roles\":[\"cap\"],\"hints\":[{\"domain\":\"hair\",\"mat\":[0.38,0.0,1,0.25],\"rigidity\":0.3}]}").unwrap_or(nil)
+  match ir_compare_hints(doc,v1,rig,true) { Err(e) => panic(e); Ok(_) => () }
+  for bad in [
+    "{\"roles\":[\"cap\"],\"hints\":[{\"role\":\"other\"}]}",
+    "{\"hints\":[],\"layers\":[{\"id\":\"leaf\",\"domain\":\"metal\"}]}",
+    "{\"roles\":[\"other\"]}","{\"hints\":[{\"domain\":\"fabric\"}]}","{\"hints\":[{\"rigidity\":\"rigid\"}]}",
+    "{\"layers\":[{\"id\":\"tail\",\"mat\":[1,0,0,1]}]}","{\"layers\":[{\"id\":\"leaf\",\"role\":\"cap\"}]}"
+  ] {
+    let candidate = json::parse(bad).unwrap_or(nil)
+    let report = match ir_compare_hints(doc,v1,candidate,false) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(report.get_array("conflicts").unwrap_or([]).length() == 1,bad)
+    match ir_compare_hints(doc,v1,candidate,true) { Err(_) => (); Ok(_) => panic("competing writer") }
+  }
+  debug_assert(ir_find(v1,"base").get_f64("rigidity") == Some(0.3),"comparison must leave prior values untouched")
+}
