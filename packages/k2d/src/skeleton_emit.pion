@@ -57,6 +57,7 @@ fn emit_rig(model : json::Json) -> Result[EmitRig, String] {
         let x = (p[0]*w-foot[0])/length
         let y = (p[1]*h-foot[1])/length
         if k != "ankle" && x == 0.0 && y == 0.0 { continue }
+        if k != "ankle" { points.set(k+"_"+side,[p[0]*w,p[1]*h]) }
         let id = if k == "ankle" { "anchor_"+side+"_0" } else { "sole_"+side+"_"+k }
         contacts.push(json::Json::obj([("id",json::Json::str(id)),("state",json::Json::str("anchored")),
           ("link",json::Json::str((if k == "ankle" { "foot_" } else { "sole_" })+side)),("local",lower_xy((x,y)))]))
@@ -152,6 +153,21 @@ fn emit_binding(rig : EmitRig, row : json::Json, i : Int, payload : StringBuilde
   while (nx+1)*(ny+1) > 65536 {
     if nx*h >= ny*w { nx = nx-1 } else { ny = ny-1 }
   }
+  let cell_w = w.to_double()/nx.to_double()
+  let cell_h = h.to_double()/ny.to_double()
+  let pad = (cell_w*cell_w+cell_h*cell_h).sqrt()/rig.length
+  let mut nearest = 0.0
+  if frame.starts_with("leg") && rig.planted.contains(side) {
+    let foot = p(names[1])
+    let knee = p(names[0])
+    let (ux,uy) = sk_unit(lower_xy((foot[0]-knee[0],foot[1]-knee[1])))?
+    for key in ["heel_","toe_"] {
+      let pt = match rig.points.get(key+side) { Some(v) => v; None => continue }
+      let d = ((pt[0]-foot[0])*ux+(pt[1]-foot[1])*uy)/rig.length
+      if d > 0.0 && (nearest == 0.0 || d < nearest) { nearest = d }
+    }
+  }
+  let (sole_start,sole_end) = if nearest > 2.0*pad { (pad,(pad+0.015).min(nearest-pad)) } else { (0.0,0.015) }
   let count = (nx+1)*(ny+1)
   let data = Bytes::new(count*8)
   let palette = [json::Json::str(names[0])]
@@ -160,6 +176,11 @@ fn emit_binding(rig : EmitRig, row : json::Json, i : Int, payload : StringBuilde
   for v in 0..count {
     let x = row.get_f64("x").unwrap_or(0.0)+w.to_double()*(v%(nx+1)).to_double()/nx.to_double()
     let y = top+h.to_double()*(v/(nx+1)).to_double()/ny.to_double()
+    let frac = fn(a : Array[Double], b : Array[Double]) -> Double {
+      let dx = b[0]-a[0]
+      let dy = b[1]-a[1]
+      ((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy).max(1.0e-18)
+    }
     let along = fn(start : String, end : String, center : Double) -> Double {
       let a = p(start)
       let b = p(end)
@@ -169,24 +190,27 @@ fn emit_binding(rig : EmitRig, row : json::Json, i : Int, payload : StringBuilde
       (((x-a[0])*dx+(y-a[1])*dy)/d-center*d)/rig.length
     }
     let weights = if frame == "body" {
-      let lo = smoothstep_d(-0.10,0.10,along("chest","pelvis",1.0))
-      let hi = smoothstep_d(-0.10,0.10,along("pelvis","chest",1.0))
+      let t = frac(p("chest"),p("spine"))
+      let b = frac(p("spine"),p("pelvis"))
+      let ch = if t <= 0.33 { 1.0 } else if b <= 0.0 { 1.0-smoothstep_d(0.33,0.97,t) } else { 0.0 }
+      let pe = if t <= 0.33 { 0.0 } else { smoothstep_d(0.08,0.99,b) }
+      let sp = 1.0-ch-pe
       if mode == "free" {
-        let drop = smoothstep_d(-0.075,0.075,along("chest","pelvis",1.2))
+        let drop = 0.67*smoothstep_d(0.48,1.16,b)
         let right = smoothstep_d(-0.08,0.08,along("hip_L","hip_R",0.5))
-        if lo > 0.0 { [lo*(1.0-drop),1.0-lo,0.0,lo*drop*(1.0-right),lo*drop*right] }
-        else { [0.0,1.0-hi,hi,0.0,0.0] }
-      } else { [hi*(1.0-lo),(1.0-lo)*(1.0-hi),lo] }
+        if drop == 0.0 { [pe,sp,ch,0.0,0.0] }
+        else { [pe*(1.0-drop),sp*(1.0-drop),ch*(1.0-drop),drop*(1.0-right),drop*right] }
+      } else { [ch,sp,pe] }
     } else if frame == "neck" {
-      let t = smoothstep_d(-0.04,0.04,along("chest","neck",0.5))
+      let t = smoothstep_d(0.55,0.95,frac(p("chest"),p("neck")))
       if names.length() == 1 { [1.0] } else { [1.0-t,t] }
     } else if frame.starts_with("arm") {
-      let t = smoothstep_d(-0.04,0.04,along("shoulder_"+side,"elbow_"+side,0.0))
+      let t = smoothstep_d(0.29,0.72,frac(p("shoulder_"+side),p("elbow_"+side)))
       let r = smoothstep_d(-0.04,0.04,along("elbow_"+side,"wrist_"+side,0.0))
       if names.length() == 2 { [1.0-r,r] } else { [1.0-t,t*(1.0-r),t*r] }
     } else {
       let t = smoothstep_d(-0.04,0.04,along(names[0],names[1],0.0))
-      let r = smoothstep_d(0.0,0.015,along(names[0],names[1],1.0))
+      let r = smoothstep_d(sole_start,sole_end,along(names[0],names[1],1.0))
       if names.length() == 2 { [1.0-t,t] } else { [1.0-t,t*(1.0-r),t*r] }
     }
     let mut sum = 0.0
