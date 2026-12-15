@@ -1,6 +1,8 @@
 import { createK2DEngine } from './engine.js?v=10.3.19';
 import { clamp } from './head3d_k2d.js?v=10.3.19';
 
+export { sampleVoiceFrame } from './engine.js?v=10.3.19';
+
 export class K2DStagePlayer {
   constructor(canvas, k2d, opts = {}) {
     this.isK2D = true;
@@ -258,25 +260,14 @@ export class K2DStagePlayer {
     const cheek = typeof p.ParamCheek === 'number' ? clamp(p.ParamCheek, 0, 1) : 0;
     const mouthOpen = typeof p.ParamMouthOpenY === 'number' ? clamp(p.ParamMouthOpenY, 0, 1) : 0;
     const mouthForm = typeof p.ParamMouthForm === 'number' ? clamp(p.ParamMouthForm, -1, 1) : 0;
-    const vI = typeof p.ParamI === 'number' ? p.ParamI : 0;
-    const vE = typeof p.ParamE === 'number' ? p.ParamE : 0;
-    const vU = typeof p.ParamU === 'number' ? p.ParamU : 0;
-    const vO = typeof p.ParamO === 'number' ? p.ParamO : 0;
-    const funnel = typeof p.ParamMouthFunnel === 'number' ? p.ParamMouthFunnel : 0;
-    const pucker = typeof p.ParamMouthPuckerWiden === 'number' ? p.ParamMouthPuckerWiden : 0;
-    const mouthRound = clamp((vO * 0.45 + vU * 0.55 + funnel * 0.55) * clamp(mouthOpen * 1.4, 0, 1), 0, 1);
-    const mouthWidth = clamp(1.0 + (vI * 0.10 + vE * 0.06 - vU * 0.14 - vO * 0.10 - funnel * 0.12) * clamp(mouthOpen * 1.2, 0, 1), 0.80, 1.12);
-
     const p2lMouthParams = {
       ParamMouthOpenY: mouthOpen,
       ParamMouthForm: mouthForm,
       ParamA: typeof p.ParamA === 'number' ? p.ParamA : 0,
-      ParamI: vI,
-      ParamU: vU,
-      ParamE: vE,
-      ParamO: vO,
-      ParamMouthFunnel: funnel,
-      ParamMouthPuckerWiden: pucker,
+      ParamI: p.ParamI ?? 0, ParamE: p.ParamE ?? 0, ParamU: p.ParamU ?? 0, ParamO: p.ParamO ?? 0,
+      ParamMouthFunnel: p.ParamMouthFunnel ?? 0,
+      ParamMouthPuckerWiden: p.ParamMouthPuckerWiden ?? 0,
+      ParamMouthSeal: p.ParamMouthSeal ?? 0, ParamMouthBite: p.ParamMouthBite ?? 0,
       ParamMouthX: typeof p.ParamMouthX === 'number' ? p.ParamMouthX : 0,
       ParamMouthPressLipOpen: typeof p.ParamMouthPressLipOpen === 'number' ? p.ParamMouthPressLipOpen : 0,
       ParamJawOpen: typeof p.ParamJawOpen === 'number' ? p.ParamJawOpen : 0,
@@ -304,8 +295,8 @@ export class K2DStagePlayer {
       cheek,
       mouthOpen,
       mouthForm,
-      mouthWidth,
-      mouthRound,
+      mouthWidth: 1,
+      mouthRound: 0,
       p2lMouthParams,
       expression: this._expression,
       limbDrive: this._limbDrive,

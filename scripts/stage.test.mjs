@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { lightIsolated, normalDelta } from './motion_metrics.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
+import { K2DStagePlayer, sampleVoiceFrame } from '../stage/k2d/k2d_stage_player.js';
 import { mouthIntent, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
@@ -1442,6 +1443,95 @@ function projectHair(part, x, y) {
   part.deform(x, y, point);
   return point;
 }
+
+test('voice frames use absolute time, preserve contact samples and release every channel at the boundary', () => {
+  const tracks = { open: [0, 1, 0], jaw: [0, 0.5, 0], A: [0, 1, 0], seal: [0, 1, 0], mouthX: [-0.6, 0, 0.6] };
+  const clip = { tracks, fps: 60, n_frames: 3, duration: 0.05 };
+  const at = t => sampleVoiceFrame(clip, t, 0.8);
+  assert.equal(at(1 / 60).mouth.ParamMouthSeal, 1);
+  assert.ok(Object.values(at(2 / 60).mouth).every(Number.isFinite));
+  const mid = at(1 / 120);
+  assert.equal(mid.mouth.ParamMouthOpenY, 0.4);
+  assert.equal(mid.mouth.ParamJawOpen, 0.2);
+  assert.equal(mid.mouth.ParamA, 0.5);
+  assert.equal(mid.mouth.ParamMouthX, -0.3);
+  assert.equal(mid.get('eyeOpen', 0.17), 0.17);
+  for (const t of [-1, clip.duration, NaN, 10]) {
+    assert.equal(at(t).valid, false);
+    assert.ok(Object.values(at(t).mouth).every(v => v === 0));
+  }
+  const old = sampleVoiceFrame({ tracks: { open: [0, 1], bite: [NaN] } }, 1 / 60).mouth;
+  assert.equal(old.ParamMouthOpenY, 0.5);
+  assert.deepEqual([old.ParamMouthSeal, old.ParamMouthBite, old.ParamMouthX], [0, 0, 0]);
+  const seal = Array(125).fill(0);
+  seal[123] = 1;
+  assert.equal(sampleVoiceFrame({ fps: 60, n_frames: 125, tracks: { seal } }, 123 / 60).mouth.ParamMouthSeal, 1);
+});
+
+test('speech preserves low openings and vowel width while a seal wins over jaw, bite and press', () => {
+  const drive = p => mouthIntent({}, p, {}, null, true);
+  assert.equal(drive({ ParamMouthOpenY: 0.018 }).aperture, 0.018);
+  const vowel = c => drive({ ParamMouthOpenY: 0.04, ['Param' + c]: 1 });
+  assert.ok(vowel('I').width - vowel('U').width > 0.35);
+  const pose = { ParamJawOpen: 0.95, ParamO: 1, ParamMouthPressLipOpen: 1, ParamMouthBite: 1 };
+  const bite = drive(pose), seal = drive({ ...pose, ParamMouthSeal: 1 });
+  assert.equal(seal.aperture, 0);
+  assert.ok(Math.abs(bite.aperture - 0.12) < 1e-6);
+  const curve = { xa: 0, xb: 50, U0: [0, -5, 0], L0: [0, 15, 0], C0: [0, 0, 0] };
+  for (let i = 0; i <= 24; i++) {
+    const a = mouthBoundary(curve, seal, i / 24, {});
+    const b = mouthBoundary(curve, bite, i / 24, {});
+    assert.equal(a.u, a.l);
+    assert.ok(b.l >= b.u && b.l - b.u <= 0.701);
+  }
+});
+
+test('contact keeps closed columns welded and leaves enough skin beyond a displaced mouth corner', () => {
+  const src = readFileSync(new URL('../stage/k2d/engine.js', import.meta.url), 'utf8');
+  const code = src.slice(src.indexOf('function contact()'), src.indexOf('const getP = name'));
+  const lip = y => ({
+    nv: 10, rim: new Float32Array(5),
+    rest: [0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 0, y, 1, y, 2, y, 3, y, 4, y],
+    work: [0, 0, -1, 0, 2, y, 5, 0, 4, 0, 0, y, 1, y, 2, y, 3, y, 4, y],
+  });
+  const upper = lip(-1), lower = lip(1), closed = { alpha: 1, work: new Float32Array(40) };
+  runInNewContext(code + 'contact()', {
+    upper, lower, closed, lips: [upper, lower], pad: 1, cols: 3, lipCols: 5, fullGap: 10, mouthHw0: 2,
+    intent: { bite: 0, seal: 1 }, lerp: (a, b, t) => a + (b - a) * t, clamp: (v, a, b) => Math.max(a, Math.min(v, b)),
+  });
+  assert.equal(closed.work[5], closed.work[25]);
+  assert.ok(upper.work[0] < upper.work[2] && lower.work[8] > lower.work[6]);
+  assert.equal(lower.work[15], 1);
+});
+
+test('the player delivers mouth channels once without stretching or rounding them again', () => {
+  let pose;
+  const player = Object.assign(Object.create(K2DStagePlayer.prototype), {
+    _params: {}, _syncCanvasAndView() {}, k2d: { stepExternal(dt, time, p) { pose = p; } },
+  });
+  player.expression({ speech: true });
+  const p = { ParamU: 1, ParamMouthOpenY: 0.7, ParamMouthFunnel: 0.82, ParamMouthSeal: 1,
+    ParamMouthPuckerWiden: -0.8, ParamMouthX: -0.6, ParamMouthBite: 0.2, ParamMouthForm: -0.77 };
+  for (const [name, value] of Object.entries(p)) player.setParameter(name, value);
+  player.draw();
+  assert.deepEqual([pose.expression.speech, pose.mouthWidth, pose.mouthRound], [true, 1, 0]);
+  for (const [name, value] of Object.entries(p)) assert.equal(pose.p2lMouthParams[name], value);
+  const idle = mouthIntent({ mouthOpen: 0 });
+  assert.deepEqual([idle.seal, idle.bite, idle.lateral, idle.aperture], [0, 0, 0, 0]);
+});
+
+test('a keyed mouth closes on the contact frame even after a wide vowel', () => {
+  const src = readFileSync(new URL('../stage/k2d/engine.js', import.meta.url), 'utf8');
+  const code = src.slice(src.indexOf('function keyMouthStep'), src.indexOf('function updateMouth'));
+  const intent = mouthIntent({}, { ParamMouthSeal: 1, ParamJawOpen: 1 }, {}, null, true);
+  let calls = 0;
+  const keyMouth = { names: ['closed', 'a'], step: (w, dt, rate) => {
+    calls++;
+    assert.deepEqual([{ ...w }, dt, rate], [{ closed: 1 }, 0, 0]);
+  } };
+  runInNewContext(code + 'keyMouthStep(1 / 60)', { keyMouth, intent, speaking: true, kmDirect: { a: 1 } });
+  assert.equal(calls, 1);
+});
 
 test('mouth overrides are frame-local and speech keeps the full vowel vector under a painted smile', () => {
   const face = { mouthOpen: 0.13, mouthForm: 0.2, mouthWidth: 1, mouthRound: 0.3 };

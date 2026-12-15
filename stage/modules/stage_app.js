@@ -1,4 +1,4 @@
-import { K2DStagePlayer } from "../k2d/k2d_stage_player.js?v=10.3.19";
+import { K2DStagePlayer, sampleVoiceFrame } from "../k2d/k2d_stage_player.js?v=10.3.19";
 import { CHAR_PERSONAS } from "./char_personas.js?v=10.0.50";
 import { mountDebugOverlay } from "./debug_overlay.js?v=10.0.40";
 import { mountRelightStudio } from "./relight_studio.js?v=10.3.19";
@@ -113,8 +113,7 @@ const sm = {
   armSwing: 0, handLX: 0, handLY: 0, handRX: 0, handRY: 0,
   gazeX: 0, gazeY: 0, browY: 0, browAng: 0, browForm: 0,
   eyeSmile: 0, squint: 0, cheek: 0,
-  mouthOpen: 0, mouthForm: 0, vA: 0, vI: 0, vU: 0, vE: 0, vO: 0,
-  mFunnel: 0, mPucker: 0, mPress: 0, mJaw: 0,
+  mouthForm: 0,
 };
 const dragPhys = {
   init: false, prevVX: 0, prevVY: 0, frameDx: 0, frameDy: 0, useFrameDelta: false,
@@ -218,6 +217,7 @@ function setPhysicsStyle(style) {
 }
 function stopVoiceActing() {
   voicePlaying = false;
+  mouthEl.value = String(manualMouth);
   voiceAudioStarted = false;
   voiceClock = 0;
   if (voiceBtn) voiceBtn.classList.remove("active");
@@ -287,6 +287,7 @@ async function loadCharacter(entry) {
   const tLoad0 = performance.now();
   const isInitialLoad = !player;
   showError("");
+  manualMouth = 0;
   stopVoiceActing();
   resetPhysicsState();
   voiceData = null;
@@ -426,14 +427,15 @@ function startVoiceLang(lang) {
   voicePlaying = true; voiceClock = targetData.lead_in || 0; voiceAudioStarted = false; lastVoiceEmoIdx = -1;
   if (targetAudio) {
     targetAudio.currentTime = 0; voiceAudioStarted = true;
-    const p = targetAudio.play();
-    if (p && typeof p.catch === "function") p.catch(() => { voiceAudioStarted = false; });
+    targetAudio.play().catch(() => {
+      if (voiceAudio === targetAudio && targetAudio.paused) voiceAudioStarted = false;
+    });
   }
   (lang === "en" ? voiceEnBtn : voiceBtn)?.classList.add("active");
   showSubtitle(targetData.voice, targetData.emotions?.[0]?.clause?.trim() || targetData.text);
   setStatus(`${targetData.voice}：${targetData.text.slice(0, 22)}…`);
 }
-mouthEl.oninput = (e) => { talking = false; stopVoiceActing(); manualMouth = Number(e.target.value); };
+mouthEl.oninput = (e) => { talking = false; manualMouth = Number(e.target.value); stopVoiceActing(); };
 advChk.onchange = () => { if (player) player.setAdvanced(advChk.checked ? 1 : 0); };
 voiceBtn.onclick = () => startVoiceLang("zh");
 if (voiceEnBtn) voiceEnBtn.onclick = () => startVoiceLang("en");
@@ -637,28 +639,19 @@ function stepDirector(dt, override = null, doDraw = true) {
     }
   }
 
-  const isRestrained = isStoic || isMale;
-  const voiceMouthScale = typeof curEntry?.mouthScale === "number" ? curEntry.mouthScale : (isStoic ? 0.58 : (isMale ? 0.62 : 0.84));
-  const voiceVowelScale = isRestrained ? 0.72 : 1.0;
-  let mouthOpen = manualMouth, mouthForm = isStoic ? -0.10 : 0.0;
-  let vA = 0, vI = 0, vU = 0, vE = 0, vO = 0, mFunnel = 0, mPucker = 0, mPress = 0, mJaw = 0;
+  let mouth = { ParamMouthOpenY: manualMouth, ParamMouthForm: isStoic ? -0.10 : 0 };
+  let speech = manualMouth > 0.01;
   let actNodY = 0, actTiltZ = 0, actYawX = 0, actBodyX = 0, actBodyY = 0, actBodyZ = 0, actLean = 0;
   let actGazeX = 0, actGazeY = 0, actBrowY = 0, actBrowAng = 0, actBrowForm = 0, actSquint = 0, actCheek = 0;
   let actHandLX = 0, actHandLY = 0, actHandRX = 0, actHandRY = 0;
   let eyeSmile = isStoic ? 0.0 : (0.08 + 0.05 * breathRaw);
 
-  const sampleTrack = (arr, tSec, fps) => {
-    const fi = tSec * fps, i0 = Math.max(0, Math.min(arr.length - 1, Math.floor(fi))), i1 = Math.min(arr.length - 1, i0 + 1);
-    const u = fi - Math.floor(fi);
-    return arr[i0] * (1 - u) + arr[i1] * u;
-  };
   let useVoiceTime = null, voiceEmotion = null;
   if (override && typeof override.voiceTime === "number" && voiceData) useVoiceTime = override.voiceTime;
   else if (voicePlaying && voiceData) {
     if (voiceAudio && voiceAudioStarted) {
       if (voiceAudio.ended) { stopVoiceActing(); setStatus(stT("有声演出完成", "Voice line finished")); }
-      else if (!voiceAudio.paused && voiceAudio.currentTime > 0) { voiceClock = (voiceData.lead_in || 0) + voiceAudio.currentTime; useVoiceTime = Math.min(voiceData.duration, voiceClock); }
-      else useVoiceTime = voiceData.lead_in || 0;
+      else useVoiceTime = (voiceData.lead_in || 0) + voiceAudio.currentTime;
     } else {
       voiceClock += dt;
       if (voiceClock >= voiceData.duration) { stopVoiceActing(); setStatus(stT("有声演出完成", "Voice line finished")); }
@@ -666,67 +659,57 @@ function stepDirector(dt, override = null, doDraw = true) {
     }
   }
   const liveOut = override ? null : stepLiveFormantBridge(dt, t);
-  if (liveOut && liveOut.active && useVoiceTime === null) {
-    mouthOpen = liveOut.open; vA = liveOut.vA; vI = liveOut.vI; vU = liveOut.vU; vE = liveOut.vE; vO = liveOut.vO;
-    mFunnel = liveOut.funnel; mPucker = liveOut.pucker; mJaw = liveOut.jaw; mouthForm = liveOut.form;
+  if (liveOut?.active && useVoiceTime === null) {
+    speech = liveOut.speaking;
+    mouth = {
+      ParamMouthOpenY: liveOut.open, ParamMouthForm: liveOut.form, ParamJawOpen: liveOut.jaw,
+      ParamMouthFunnel: liveOut.funnel, ParamMouthPuckerWiden: liveOut.pucker,
+      ParamA: liveOut.vA, ParamI: liveOut.vI, ParamU: liveOut.vU, ParamE: liveOut.vE, ParamO: liveOut.vO,
+    };
     actNodY = liveOut.nodY; actTiltZ = liveOut.tiltZ; actBodyZ = liveOut.bodyZ; actLean = liveOut.lean;
     actBrowY = liveOut.browY; actSquint = liveOut.squint; actCheek = liveOut.cheek;
     actHandLX = -0.14 * liveOut.presence; actHandRX = 0.12 * liveOut.presence;
-    eyeSmile = isStoic ? (actSquint * 0.22) : (0.08 + actSquint * 0.55 + Math.max(0, mouthForm) * 0.35);
-    mouthEl.value = mouthOpen.toFixed(2);
+    eyeSmile = isStoic ? (actSquint * 0.22) : (0.08 + actSquint * 0.55 + Math.max(0, liveOut.form) * 0.35);
+    mouthEl.value = mouth.ParamMouthOpenY.toFixed(2);
   } else if (useVoiceTime !== null && voiceData) {
-    const tr = voiceData.tracks, vfps = voiceData.fps;
-    const rawVoiceOpen = Math.max(0, Math.min(1, sampleTrack(tr.open, useVoiceTime, vfps)));
-    mouthOpen = Math.pow(rawVoiceOpen, 1.06) * voiceMouthScale;
-    if (isRestrained) mouthOpen = Math.min(0.48, mouthOpen);
-    vA = sampleTrack(tr.A, useVoiceTime, vfps) * voiceVowelScale;
-    vI = sampleTrack(tr.I, useVoiceTime, vfps) * voiceVowelScale;
-    vU = sampleTrack(tr.U, useVoiceTime, vfps) * voiceVowelScale;
-    vE = sampleTrack(tr.E, useVoiceTime, vfps) * voiceVowelScale;
-    vO = sampleTrack(tr.O, useVoiceTime, vfps) * voiceVowelScale;
-    mFunnel = sampleTrack(tr.funnel, useVoiceTime, vfps) * voiceVowelScale;
-    mPucker = sampleTrack(tr.pucker, useVoiceTime, vfps) * voiceVowelScale;
-    mPress = sampleTrack(tr.press, useVoiceTime, vfps);
-    mJaw = sampleTrack(tr.jaw, useVoiceTime, vfps) * voiceMouthScale;
-    mouthForm = sampleTrack(tr.form, useVoiceTime, vfps);
-    actNodY = sampleTrack(tr.nodY, useVoiceTime, vfps) * 0.85;
-    actTiltZ = sampleTrack(tr.tiltZ, useVoiceTime, vfps) * 0.82;
-    actYawX = sampleTrack(tr.yawX, useVoiceTime, vfps) * 0.85;
-    if (tr.bodyX) actBodyX = sampleTrack(tr.bodyX, useVoiceTime, vfps) * 0.95;
-    if (tr.bodyY) actBodyY = sampleTrack(tr.bodyY, useVoiceTime, vfps) * 1.0;
-    if (tr.bodyZ) actBodyZ = sampleTrack(tr.bodyZ, useVoiceTime, vfps) * 0.95;
-    if (tr.bodyLean) actLean = sampleTrack(tr.bodyLean, useVoiceTime, vfps) * 1.0;
-    if (tr.gazeX) actGazeX = sampleTrack(tr.gazeX, useVoiceTime, vfps) * 0.85;
-    if (tr.gazeY) actGazeY = sampleTrack(tr.gazeY, useVoiceTime, vfps) * 0.85;
-    actBrowY = sampleTrack(tr.browY, useVoiceTime, vfps);
-    if (tr.browAngle) actBrowAng = sampleTrack(tr.browAngle, useVoiceTime, vfps);
-    actBrowForm = sampleTrack(tr.browForm, useVoiceTime, vfps);
-    actSquint = sampleTrack(tr.squint, useVoiceTime, vfps);
-    if (tr.cheek) actCheek = sampleTrack(tr.cheek, useVoiceTime, vfps);
-    if (tr.handLX) actHandLX = sampleTrack(tr.handLX, useVoiceTime, vfps);
-    if (tr.handLY) actHandLY = sampleTrack(tr.handLY, useVoiceTime, vfps);
-    if (tr.handRX) actHandRX = sampleTrack(tr.handRX, useVoiceTime, vfps);
-    if (tr.handRY) actHandRY = sampleTrack(tr.handRY, useVoiceTime, vfps);
-    if (!(override && typeof override.eyeOpen === "number")) {
-      eyeL = sampleTrack(tr.eyeOpen, useVoiceTime, vfps);
-      eyeR = sampleTrack(tr.eyeOpen, Math.max(0, useVoiceTime - 0.006), vfps);
+    const frame = sampleVoiceFrame(voiceData, useVoiceTime, curEntry?.mouthScale ?? 1);
+    const { get } = frame;
+    mouth = frame.mouth;
+    speech = frame.valid;
+    actNodY = get("nodY") * 0.85;
+    actTiltZ = get("tiltZ") * 0.82;
+    actYawX = get("yawX") * 0.85;
+    actBodyX = get("bodyX") * 0.95;
+    actBodyY = get("bodyY");
+    actBodyZ = get("bodyZ") * 0.95;
+    actLean = get("bodyLean");
+    actGazeX = get("gazeX") * 0.85;
+    actGazeY = get("gazeY") * 0.85;
+    actBrowY = get("browY");
+    actBrowAng = get("browAngle");
+    actBrowForm = get("browForm");
+    actSquint = get("squint");
+    actCheek = get("cheek");
+    actHandLX = get("handLX"); actHandLY = get("handLY");
+    actHandRX = get("handRX"); actHandRY = get("handRY");
+    if (typeof override?.eyeOpen !== "number") {
+      eyeL = get("eyeOpen", eyeL);
+      eyeR = get("eyeOpen", eyeR);
     }
-    const voSmile = tr.smile ? sampleTrack(tr.smile, useVoiceTime, vfps) : 0;
+    const voSmile = get("smile");
     eyeSmile = isStoic ? (actSquint * 0.25 + voSmile * 0.25) : (0.08 + actSquint * 0.55 + voSmile * 0.65);
-    mouthEl.value = mouthOpen.toFixed(2);
-    const em = sampleVoiceEmotion(voiceData, useVoiceTime);
-    voiceEmotion = em?.mood ?? "neutral";
+    mouthEl.value = mouth.ParamMouthOpenY.toFixed(2);
+    const em = speech ? sampleVoiceEmotion(voiceData, useVoiceTime) : null;
+    voiceEmotion = speech ? em?.mood ?? "neutral" : null;
     if (em && em.idx !== lastVoiceEmoIdx) {
       lastVoiceEmoIdx = em.idx;
       if (!override && voicePlaying) showSubtitle(`${voiceData.voice} · ${stageLang === "en" ? em.mood : (EMOTION_LABELS[em.mood] || em.mood)}`, em.clause || voiceData.text);
     }
-  } else if (manualMouth > 0.01) {
-    mouthOpen = manualMouth; mJaw = manualMouth * 0.45;
   }
-
-  if (!override && faceTrack && faceTrack.seen && !voicePlaying) {
-    mouthOpen = faceTrack.mouth; mJaw = faceTrack.mouth * 0.35; mouthForm = faceTrack.smile;
-    vA = vI = vU = vE = vO = 0; mFunnel = faceTrack.funnel; mPucker = faceTrack.pucker;
+  if (!override && faceTrack?.seen && !voicePlaying) {
+    speech = faceTrack.mouth > 0.01;
+    mouth = { ParamMouthOpenY: faceTrack.mouth, ParamMouthForm: faceTrack.smile,
+      ParamMouthFunnel: faceTrack.funnel, ParamMouthPuckerWiden: -faceTrack.pucker };
   }
 
   const safeDt0 = Math.max(dt, 1e-6);
@@ -774,7 +757,6 @@ function stepDirector(dt, override = null, doDraw = true) {
   const ratePose = (override && !smoothOverride) ? 60.0 : (7.8 + 6.5 * dragMag);
   const rateHand = (override && !smoothOverride) ? 60.0 : (5.6 + 4.5 * dragMag);
   const rateExpr = (override && !smoothOverride) ? 60.0 : 6.5;
-  const rateMouth = (override && !smoothOverride) ? 60.0 : 18.0;
   const ft = (!override && faceTrack && faceTrack.seen) ? faceTrack : null;
   const tgtHY = ft ? ft.yaw : (angX + actYawX + gYaw);
   const tgtHP = ft ? ft.pitch : (angY + actNodY + gPitch);
@@ -811,12 +793,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   sm.eyeSmile = damp(sm.eyeSmile, Math.min(1, eyeSmile + gSmile), rateExpr, dt);
   sm.squint = damp(sm.squint, Math.min(1, actSquint + gSmile * 0.25), rateExpr, dt);
   sm.cheek = damp(sm.cheek, Math.min(1, Math.max(0, (isMale ? 0 : actCheek) + gCheek + ((isStoic || isMale) ? 0 : 0.05 * breathRaw))), rateExpr * 0.7, dt);
-  sm.mouthOpen = damp(sm.mouthOpen, mouthOpen, rateMouth, dt);
-  sm.mouthForm = damp(sm.mouthForm, Math.max(-1, Math.min(1, mouthForm + gSmile * 0.45)), rateExpr, dt);
-  sm.vA = damp(sm.vA, vA, rateMouth, dt); sm.vI = damp(sm.vI, vI, rateMouth, dt);
-  sm.vU = damp(sm.vU, vU, rateMouth, dt); sm.vE = damp(sm.vE, vE, rateMouth, dt); sm.vO = damp(sm.vO, vO, rateMouth, dt);
-  sm.mFunnel = damp(sm.mFunnel, mFunnel, rateMouth, dt); sm.mPucker = damp(sm.mPucker, mPucker, rateMouth, dt);
-  sm.mPress = damp(sm.mPress, mPress, rateMouth, dt); sm.mJaw = damp(sm.mJaw, mJaw, rateMouth, dt);
+  sm.mouthForm = damp(sm.mouthForm, gSmile * 0.45 + (isStoic ? -0.10 : 0), rateExpr, dt);
 
   smVelYaw = damp(smVelYaw, Math.max(-55, Math.min(55, (sm.headYaw - prevYaw) / safeDt0)), 15.0, dt);
   prevYaw = sm.headYaw;
@@ -853,23 +830,16 @@ function stepDirector(dt, override = null, doDraw = true) {
   player.setParameter("ParamBrowLForm", sm.browForm);
   player.setParameter("ParamBrowRForm", sm.browForm);
   player.setParameter("ParamCheek", sm.cheek);
-  const rawOpen = Math.max(0, Math.min(1, sm.mouthOpen));
-  const vOnset = Math.min(1, Math.max(0, (rawOpen - 0.035) / 0.185));
-  const vGate = vOnset * vOnset * (3 - 2 * vOnset);
-  const roundAmt = Math.min(1, sm.vO * 0.55 + sm.vU * 0.50) * vGate;
-  player.setParameter("ParamMouthOpenY", rawOpen);
-  player.setParameter("ParamMouthForm", Math.max(isStoic ? -0.24 : -0.08, sm.mouthForm));
-  player.setParameter("ParamA", sm.vA * 0.86 * vGate);
-  player.setParameter("ParamI", sm.vI * 0.80 * vGate);
-  player.setParameter("ParamU", sm.vU * 0.76 * vGate);
-  player.setParameter("ParamE", sm.vE * 0.82 * vGate);
-  player.setParameter("ParamO", sm.vO * 0.78 * vGate);
-  player.setParameter("ParamMouthFunnel", Math.min(0.36, sm.mFunnel * 0.45 * vGate + roundAmt * 0.22));
-  player.setParameter("ParamMouthPuckerWiden", Math.max(-0.22, Math.min(0.35, sm.mPucker * 0.45 * vGate - roundAmt * 0.12)));
-  player.setParameter("ParamMouthPressLipOpen", sm.mPress * 0.65);
-  player.setParameter("ParamJawOpen", Math.min(0.35, sm.mJaw * 0.40 * vGate));
+  const mouthOpen = Math.max(0, Math.min(1, mouth.ParamMouthOpenY));
+  const form = speech || ft ? mouth.ParamMouthForm + gSmile * 0.45 : sm.mouthForm;
+  player.setParameter("ParamMouthOpenY", mouthOpen);
+  player.setParameter("ParamMouthForm", Math.max(-1, Math.min(1, form)));
+  for (const key of ["ParamA", "ParamI", "ParamU", "ParamE", "ParamO", "ParamJawOpen", "ParamMouthFunnel",
+    "ParamMouthPuckerWiden", "ParamMouthPressLipOpen", "ParamMouthSeal", "ParamMouthBite", "ParamMouthX"]) {
+    player.setParameter(key, mouth[key] ?? 0);
+  }
 
-  const speakPres = (liveOut && liveOut.active) ? liveOut.presence : (useVoiceTime !== null ? Math.min(1, sm.mouthOpen * 1.1) : 0);
+  const speakPres = (liveOut && liveOut.active) ? liveOut.presence : (useVoiceTime !== null ? Math.min(1, mouthOpen * 1.1) : 0);
   const depthTarget = use25d ? Math.max(-0.022, Math.min(0.036, 0.028 * wp + 0.020 * wn - 0.018 * wt + 0.014 * sm.lean + 0.012 * speakPres - sy * 0.012 * mouseGainCur)) : 0;
   sm.depthZ = override ? 0 : damp(sm.depthZ, depthTarget, 4.0, dt);
   if (!override && baseUserZoom > 0) player.view.zoom = baseUserZoom * (1.0 + sm.depthZ);
@@ -880,24 +850,21 @@ function stepDirector(dt, override = null, doDraw = true) {
       active: advChk.checked && (!override || Boolean(override.limbs) || isJelly),
       rebound: noBStep ? 0 : -Math.cos(2 * breathAngle),
       breathRaw, dragNormX, velYaw: smVelYaw, bodyX: outBodyX, bodyZ: outBodyZ,
-      headTilt: outTilt, mouthOpen: sm.mouthOpen,
+      headTilt: outTilt, mouthOpen,
       handLX: sm.handLX + (override?.armL || 0), handLY: sm.handLY,
       handRX: sm.handRX + (override?.armR || 0), handRY: sm.handRY,
       isJelly, jellySqVel: jellyBody.vsq, jellyBend: jellyBody.bend,
       tapW: wt, patW: wp, tapSide: lastTapSide, outYaw,
     });
   }
-  if (player.k2d.hasExpressionGuide) {
-    liveState.emotionTime = Math.max(0, liveState.emotionTime - dt);
-    const liveMood = !override && liveState.emotionTime > 0 ? liveState.emotion : null;
-    const speech = useVoiceTime !== null || liveOut?.active || manualMouth > 0.01;
-    player.expression({
-      mood: voiceEmotion ?? liveMood,
-      event: voiceEmotion ? lastVoiceEmoIdx : liveState.emotionEvent,
-      speech,
-      weight: ft || (override && !override.acting && useVoiceTime === null) ? 0 : 1,
-    });
-  }
+  liveState.emotionTime = Math.max(0, liveState.emotionTime - dt);
+  const liveMood = !override && liveState.emotionTime > 0 ? liveState.emotion : null;
+  player.expression({
+    mood: voiceEmotion ?? liveMood,
+    event: voiceEmotion ? lastVoiceEmoIdx : liveState.emotionEvent,
+    speech,
+    weight: ft || (override && !override.acting && useVoiceTime === null) ? 0 : 1,
+  });
   if (player.setActingEnabled) player.setActingEnabled(!override || Boolean(override.acting));
   if (doDraw) { player.draw(); paintMotes(dt, t, true); }
 }
