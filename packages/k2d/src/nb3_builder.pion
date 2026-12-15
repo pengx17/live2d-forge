@@ -232,7 +232,7 @@ fn layer_kind(role : String, id : String) -> String {
   }
 }
 
-fn unit_value(value : json::Json) -> Bool {
+pub fn unit_value(value : json::Json) -> Bool {
   let x = value.as_f64().unwrap_or(-1.0)
   x >= 0.0 && x <= 1.0
 }
@@ -242,9 +242,7 @@ fn runtime_header(layer : json::Json) -> Option[json::Json] {
     "fabric" | "metal" | "hair" | "eye" | "skin" | "dielectric" => ()
     _ => return None
   }
-  let mat = layer.get_array("mat").unwrap_or([])
-  if mat.length() != 4 { return None }
-  for x in mat { if !unit_value(x) { return None } }
+  if !valid_mat4(layer.get_array("mat").unwrap_or([])) { return None }
   let attach = layer.get("attach").unwrap_or(json::Json::null())
   match attach.get_str("frame").unwrap_or("") {
     "head" | "neck" | "body" | "arm_l" | "arm_r" | "leg_l" | "leg_r" | "prop" => ()

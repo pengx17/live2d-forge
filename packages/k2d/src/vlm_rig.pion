@@ -455,6 +455,12 @@ fn calibrate_rig(
   }
 }
 
+pub fn valid_mat4(mat : Array[json::Json]) -> Bool {
+  if mat.length() != 4 { return false }
+  for value in mat { if !unit_value(value) { return false } }
+  true
+}
+
 fn add_material_advice(row : json::Json, fields : Array[(String,json::Json)]) -> Bool {
   if row.get("material").is_none() && row.get("domain").is_none() && row.get("mat").is_none() &&
   row.get("weight").is_none() && row.get("rigidity").is_none() { return true }
@@ -476,11 +482,7 @@ fn add_material_advice(row : json::Json, fields : Array[(String,json::Json)]) ->
   }
   if row.get("mat").is_some() {
     let mat = row.get_array("mat").unwrap_or([])
-    if mat.length() != 4 { return false }
-    for n in mat {
-      let value = n.as_f64().unwrap_or(-1.0)
-      if value < 0.0 || value > 1.0 { return false }
-    }
+    if !valid_mat4(mat) { return false }
     fields.push(("mat",json::Json::arr(mat)))
   }
   true

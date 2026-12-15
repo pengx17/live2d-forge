@@ -219,3 +219,24 @@ test "layer advice prompt offers the same optional groups to all ids" {
   let prompt = layer_advice_prompt(["a","b"])
   debug_assert(prompt.contains("amodal") && prompt.contains("attach") && !prompt.contains("hanging_sides"),"generic prompt")
 }
+
+test "draft shared material bounds keep distinct advice and runtime domains" {
+  let row = ir_sample()
+  for domain in ["metal","fabric","dielectric","hair","eye","skin"] {
+    let kind = if domain == "metal" { "gold" } else if domain == "fabric" { "silk" } else { "glass" }
+    let layer = row.set_field("domain",json::Json::str(domain)).unwrap_or(row)
+    debug_assert(runtime_header(layer).is_some(),domain)
+    let advice = layer.set_field("material",json::Json::str(kind)).unwrap_or(layer)
+    debug_assert(add_material_advice(advice,[]) == (domain == "metal" || domain == "fabric" || domain == "dielectric"),domain)
+  }
+  let valid = row.set_field("material",json::Json::str("glass")).unwrap_or(row)
+  let zero = json::Json::int(0L)
+  debug_assert(valid_mat4([zero,zero,zero,json::Json::int(1L)]),"unit endpoints")
+  for n in [0.0/0.0,1.0/0.0,-1.0/0.0] {
+    debug_assert(!valid_mat4([zero,zero,json::Json::float(n),zero]),"non-finite channel")
+  }
+  for raw in ["[0,1,0]","[0,1,0,1,0]","[-0.1,0,1,0]","[0,1,0,1.1]","[0,1,\"1\",0]","[0,true,0,1]","[0,1,null,1]","null"] {
+    let bad = valid.set_field("mat",json::parse(raw).unwrap_or(json::Json::null())).unwrap_or(valid)
+    debug_assert(!add_material_advice(bad,[]) && runtime_header(bad).is_none(),raw)
+  }
+}
