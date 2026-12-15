@@ -3,10 +3,6 @@ name = "qa"
 version = "0.1.0"
 
 [dependencies]
-host = { path = "../host" }
-codec = { path = "../codec" }
-cv = { path = "../cv" }
 k2d = { path = "../k2d" }
 crypto = { workspace = true }
 json = { workspace = true }
-base64 = { workspace = true }

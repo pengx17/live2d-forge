@@ -1,0 +1,119 @@
+import "codec"
+import "json"
+
+pub fn layer_name(row : json::Json) -> String {
+  row.get_str("name").unwrap_or(row.get_str("id").unwrap_or(""))
+}
+
+pub fn layer_metadata(row : json::Json) -> json::Json {
+  row.get("ir").unwrap_or(row.without_keys(["name","file","x","y","w","h","path","opacity","blend","clip","hidden","surface","bustTarget","dressHem","curve","psd_path"]).unwrap_or(row))
+}
+
+fn ir_row(
+  layer : json::Json, name : String, img : codec::Image, raw : Bytes, offset : Int, id : Int,
+) -> Result[json::Json,String] {
+  let mime = if raw.length() >= 4 && raw.slice(0,4).to_string() == "RIFF" { "image/webp" } else { "image/png" }
+  let mut metadata = layer_metadata(layer)
+  if metadata.get("id").is_none() && layer.get_str("id").is_some() {
+    metadata = surface_field(metadata,"id",sk_get(layer,"id"))?
+  }
+  let fields = [
+    ("id",json::Json::int(id.to_int64())),("name",json::Json::str(name)),
+    ("w",json::Json::int(img.width.to_int64())),("h",json::Json::int(img.height.to_int64())),
+    ("off",json::Json::int(offset.to_int64())),("len",json::Json::int(raw.length().to_int64())),
+    ("mime",json::Json::str(mime)),("ir",metadata),
+  ]
+  for k in ["x","y"] {
+    let v = if layer.get(k).is_none() { 0L } else { sk_int(layer,k,-16384L,16384L)? }
+    fields.push((k,json::Json::int(v)))
+  }
+  for k in ["path","opacity","blend","clip","hidden","bustTarget","dressHem","surface"] {
+    match layer.get(k) { Some(v) => fields.push((k,v)); None => () }
+  }
+  Ok(json::Json::obj(fields))
+}
+
+pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool = false) -> Result[Bytes,String] {
+  let canvas = sk_get(doc,"canvas")
+  let w = sk_int(canvas,if canvas.get("width").is_some() { "width" } else { "w" },1L,16384L)?.to_int()
+  let h = sk_int(canvas,if canvas.get("height").is_some() { "height" } else { "h" },1L,16384L)?.to_int()
+  let layers = doc.get_array("layers").unwrap_or([])
+  if layers.length() == 0 || layers.length() != images.length() { return Err("layer count") }
+  let mut stage = doc.get("stage").unwrap_or(json::Json::obj([]))
+  stage = surface_field(stage,"size",json::Json::arr([json::Json::int(w.to_int64()),json::Json::int(h.to_int64())]))?
+  let masks : Map[String,codec::Image] = Map::new()
+  let names : Map[String,Bool] = Map::new()
+  let slots : Array[String] = []
+  let inputs : Array[json::Json] = []
+  let mut flows = stage.get("hairClumps").unwrap_or(json::Json::obj([]))
+  for i in 0..layers.length() {
+    let layer = layers[i]
+    let name = layer_name(layer)
+    if name == "" || names.contains(name) { return Err("missing or duplicate layer name") }
+    names.set(name,true)
+    let raw = images[i]
+    if raw.length() < 8 || (raw.slice(0,4).to_string() != "RIFF" && raw[0].to_int() != 137) { return Err("expected PNG or WebP") }
+    let img = codec::decode_image(raw)?
+    let row = ir_row(layer,name,img,raw,0,i)?
+    let ir = sk_get(row,"ir")
+    let key = curve_key(layer.get_str("curve").unwrap_or(ir.get_str("sourceId").unwrap_or(layer.get_str("id").unwrap_or(name))))
+    let is_mask = ["face_complete","sclera_R","sclera_L","iris_base_R","iris_base_L","brow_R","brow_L",
+      "mouth_closed","mouth_open","upper_lip","lower_lip"].contains(key)
+    let hair = ir.get_str("domain") == Some("hair")
+    if is_mask || hair {
+      let full = if img.width == w && img.height == h && row.get_i64("x") == Some(0L) && row.get_i64("y") == Some(0L) { img } else {
+        let whole = codec::Image::new(w,h)
+        whole.blit_at(img,row.get_i64("x").unwrap_or(0L).to_int(),row.get_i64("y").unwrap_or(0L).to_int())
+        whole
+      }
+      if is_mask {
+        if masks.contains(key) { return Err("duplicate curve source") }
+        masks.set(key,full)
+      }
+      if hair {
+        match extract_hair_flow_field(full,w.to_double()/2.0) {
+          Some((flow,_,_)) => {
+            let group = flows.get(name).unwrap_or(json::Json::obj([]))
+            flows = surface_field(flows,name,surface_field(group,"flow",flow)?)?
+          }
+          None => ()
+        }
+      }
+    }
+    slots.push(key)
+    inputs.push(row)
+  }
+  let tiles : Array[(String,codec::Image)] = []
+  stage = face_curves(stage,masks,tiles)?
+  if stage.get("waistY").is_none() {
+    let face = sk_get(sk_get(stage,"curves"),"face")
+    let chin = face.get_f64("y0").unwrap_or(0.0)+face.get_array("R").unwrap_or([]).length().to_double()
+    stage = surface_field(stage,"waistY",json::Json::float((chin+h.to_double())/2.0))?
+  }
+  if match flows.as_obj() { Some(obj) => obj.len() > 0; None => return Err("hairClumps") } {
+    stage = surface_field(stage,"hairClumps",flows)?
+  }
+  let rows : Array[json::Json] = []
+  let payload = StringBuilder::new()
+  for i in 0..layers.length() {
+    if tiles.length() > 0 {
+      if ["mouth_open","upper_lip","lower_lip"].contains(slots[i]) { continue }
+      if slots[i] == "mouth_closed" {
+        for tile in tiles {
+          let (name,img) = tile
+          if names.contains(name) { return Err("duplicate mouth texture") }
+          let raw = codec::encode_webp_lossless(img,true)?
+          let src = json::Json::obj([("ir",sk_get(inputs[i],"ir")),("path",json::Json::str("頭/顔/口P2L"))])
+          rows.push(ir_row(src,name,img,raw,payload.length(),rows.length())?)
+          payload.write_bytes(raw)
+        }
+        continue
+      }
+    }
+    let row = surface_field(inputs[i],"id",json::Json::int(rows.length().to_int64()))?
+    rows.push(surface_field(row,"off",json::Json::int(payload.length().to_int64()))?)
+    payload.write_bytes(images[i])
+  }
+  let model = surface_field(stage,"layers",json::Json::arr(rows))?
+  build_k2d2_from_k2d1(build_k2d_bytes(model,[payload.take_bytes()])?,Map::new(),bake)
+}

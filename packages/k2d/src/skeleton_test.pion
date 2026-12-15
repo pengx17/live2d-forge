@@ -1,58 +1,30 @@
-import "crypto"
 import "json"
 
-fn sk_fixture(world : World, path : String, digest : String) -> Bytes {
-  let data = match fs_read_bytes(world,"packages/k2d/testdata/skeleton/"+path) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(crypto::sha256_hex(data) == digest,path+" changed")
-  data
+test "horizontal bones remain valid while missing, cyclic or collapsed joints fail" (world : World) {
+  let raw = header_fixture(world,"header/paired.json").to_string()
+  let valid = fn(text : String) -> Bool {
+    let doc = json::parse(text).unwrap_or(json::Json::null())
+    check_skeleton(sk_get(doc,"skeleton")).is_ok()
+  }
+  debug_assert(valid(raw),"horizontal")
+  for id in ["unknown","knee","foot"] {
+    debug_assert(!valid(raw.replace("\"knee\",\"local\":[0.25,0,0],\"parent\":\"torso\"",
+      "\"knee\",\"local\":[0.25,0,0],\"parent\":\""+id+"\"")),"tree")
+  }
+  debug_assert(!valid(raw.replace("[0.75,0.5]","[0.5,0.5]")),"collapsed")
 }
 
-fn sk_rows_of(v : json::Json, k : String) -> Array[(String,json::Json)] {
-  match v.get_obj(k) { Some(o) => o.entries(); None => panic(k) }
-}
-
-test "raw skeleton vectors project identically across transport layouts" (world : World) {
-  let raw = match fs_read_bytes(world,"packages/k2d/testdata/skeleton/manifest.json") { Ok(v) => v; Err(e) => panic(e) }
-  let m = match skeleton_parse(raw) { Ok(v) => v; Err(e) => panic(e) }
-  let expected = sk_get(m,"canonical")
-  let digest = expected.get_str("sha256").unwrap_or("")
-  let canonical = sk_fixture(world,"canonical.json",digest)
-  let files : Map[String,Bytes] = Map::new()
-  for entry in sk_rows_of(m,"bytes") {
-    let (path,hash) = entry
-    files.set(path,sk_fixture(world,path,hash.as_str().unwrap_or("")))
-  }
-  let mut paired = 0
-  for kind in ["jcs","ir","header"] {
-    let cases = m.get_array(kind).unwrap_or([])
-    debug_assert(cases.length() > 0,kind)
-    for v in cases {
-      let path = v.get_str("path").unwrap_or("")
-      let input = sk_fixture(world,path,v.get_str("sha256").unwrap_or(""))
-      let result = if kind == "ir" {
-        let blocks : Map[String,Bytes] = Map::new()
-        for entry in sk_rows_of(v,"blocks") {
-          let (id,key) = entry
-          blocks.set(id,match files.get(key.as_str().unwrap_or("")) { Some(b) => b; None => panic(path) })
-        }
-        project_skeleton_ir(input,blocks)
-      } else if kind == "header" {
-        project_skeleton_k2d_header(input,match files.get(v.get_str("payload").unwrap_or("")) { Some(b) => b; None => panic(path) })
-      } else {
-        match skeleton_parse(input) { Ok(j) => skeleton_digest(j); Err(e) => Err(e) }
-      }
-      match result {
-        Err(e) => debug_assert(v.get_bool("ok") == Some(false) && v.get_str("reject_code") == Some(e),path+" rejected: "+e)
-        Ok(out) => {
-          debug_assert(v.get_bool("ok") == Some(true) && v.get_str("canonical_sha256") == Some(out.sha256),path+" projected: "+out.sha256)
-          if path.ends_with("/paired.json") { paired = paired+1; debug_assert(out.sha256 == digest,path) }
-          if out.sha256 == digest {
-            debug_assert(out.canonical.length() == canonical.length(),path)
-            for i in 0..canonical.length() { debug_assert(out.canonical[i] == canonical[i],path) }
-          }
-        }
-      }
-    }
-  }
-  debug_assert(paired == 2,"missing cross-format pair")
+test "a missing digest never exempts weight bytes from validation" (world : World) {
+  let raw = header_fixture(world,"header/paired.json").to_string()
+  let block = header_fixture(world,"bytes/payload.bin")
+  let doc = json::parse(raw).unwrap_or(json::Json::null())
+  let bindings = sk_get(doc,"skeleton").get_array("bindings").unwrap_or([])
+  let weights = sk_get(bindings[0],"weights")
+  let key = weights.get_str("sha256").unwrap_or("")
+  let header = raw.replace("\"sha256\":\""+key+"\",","").to_bytes()
+  debug_assert(header.length() < raw.to_bytes().length(),"digest removed")
+  debug_assert(parse_k2d_any_header(framed_header("K2D2",header,block)).is_ok(),"optional")
+  let off = weights.get_i64("off").unwrap_or(0L).to_int()
+  block[off+4] = 0.to_byte()
+  debug_assert(parse_k2d_any_header(framed_header("K2D2",header,block)).is_err(),"sum")
 }

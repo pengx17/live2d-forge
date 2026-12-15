@@ -1,0 +1,114 @@
+import "json"
+
+fn ascii_lower(s : String) -> String {
+  let raw = s.to_bytes()
+  let out = Bytes::new(raw.length())
+  for i in 0..raw.length() {
+    let ch = raw[i].to_int()
+    out[i] = (if ch >= 65 && ch <= 90 { ch + 32 } else { ch }).to_byte()
+  }
+  out.to_string()
+}
+
+fn lower_xy(pt : (Double, Double)) -> json::Json {
+  let (x, y) = pt
+  json::Json::arr([json::Json::float(x), json::Json::float(y)])
+}
+
+fn ir_numbers(values : Array[Double]) -> json::Json {
+  let out : Array[json::Json] = []
+  for v in values { out.push(json::Json::float(v)) }
+  json::Json::arr(out)
+}
+
+pub fn ir_material(domain : String, kind : String) -> json::Json {
+  let values = if domain == "skin" { [0.55,0.0,0.0,0.45] }
+  else if domain == "hair" { [0.38,0.0,0.70,0.0] }
+  else if domain == "eye" { [0.10,0.0,0.0,0.20] }
+  else if domain == "metal" { [0.20,0.92,0.0,0.0] }
+  else if domain == "dielectric" {
+    if kind == "wax" { [0.76,0.0,0.05,0.25] } else { [0.12,0.0,0.15,0.65] }
+  } else if kind == "satin" || kind == "silk" { [0.30,0.0,0.85,0.0] }
+  else if kind == "pleated" || kind == "twill" { [0.64,0.0,0.48,0.0] }
+  else if kind == "velvet" { [0.78,0.0,0.82,0.0] }
+  else if kind == "matte" { [0.80,0.0,0.12,0.0] }
+  else { [0.88,0.0,0.65,0.0] }
+  ir_numbers(values)
+}
+
+fn cloth_role(ir : json::Json, domain : String) -> Int64 {
+  match ir.get("role") {
+    Some(json::Json::Int(n)) => if n >= 0L && n <= 4L { return n }
+    _ => ()
+  }
+  if domain != "fabric" || ir.get_f64("rigidity").unwrap_or(1.0) >= 0.90 { return 0L }
+  match ir.get_str("role").unwrap_or("") {
+    "lower_garment" => 1L
+    "sleeves_outer" | "outerwear_back" | "outerwear_front" => 2L
+    "topwear" => 3L
+    _ => 4L
+  }
+}
+
+fn normalize_ir(layer : json::Json, ir : json::Json) -> Result[json::Json,String] {
+  if ir.as_obj().is_none() { return Err("invalid layer IR") }
+  let domain = ir.get_str("domain").unwrap_or(baked_domain(layer))
+  let kind = ir.get_str("kind").unwrap_or(surface_finish(layer))
+  let mut out = surface_field(ir,"domain",json::Json::str(domain))?
+  let mat = ir.get("mat").unwrap_or(ir_material(domain,kind))
+  for v in sk_vec(mat,4)? { if v < 0.0 || v > 1.0 { return Err("material") } }
+  out = surface_field(out,"mat",mat)?
+  out = surface_field(out,"role",json::Json::int(cloth_role(ir,domain)))?
+  let group = ir.get_i64("seamGroup").unwrap_or(ir.get_i64("seam_group").unwrap_or(0L))
+  out = surface_field(out,"seamGroup",json::Json::int(group))?
+  let mut fixed = 0L
+  for edge in sk_get(ir,"attach").get_array("edges").unwrap_or([]) {
+    if group > 0L && edge.get_str("kind") == Some("fixed") { fixed = group }
+  }
+  surface_field(out,"fixedGroup",json::Json::int(fixed))
+}
+
+fn normalized_layers(layers : Array[json::Json], overlay : Map[String,json::Json]) -> Result[Array[json::Json],String] {
+  let names : Map[String,String] = Map::new()
+  let ids : Map[String,String] = Map::new()
+  let rows : Array[json::Json] = []
+  for layer in layers {
+    let name = layer.get_str("name").unwrap_or("")
+    let alias = skeleton_slice_alias(rows.length())
+    names.set(name,alias)
+    let mut ir = sk_get(layer,"ir")
+    match overlay.get(name) {
+      Some(extra) => {
+        if ir.is_null() { ir = json::Json::obj([]) }
+        let fields = match extra.as_obj() { Some(o) => o; None => return Err("overlay") }
+        for entry in fields.entries() {
+          let (key,value) = entry
+          ir = surface_field(ir,key,value)?
+        }
+      }
+      None => ()
+    }
+    if ir.is_null() { rows.push(layer); continue }
+    for key in ["id","sourceId"] {
+      match ir.get_str(key) { Some(id) => ids.set(id,alias); None => () }
+    }
+    rows.push(surface_field(layer,"ir",normalize_ir(layer,ir)?)?)
+  }
+  for i in 0..rows.length() {
+    let ir = sk_get(rows[i],"ir")
+    let attach = sk_get(ir,"attach")
+    let p = attach.get_str("parent").unwrap_or("")
+    if p == "" { continue }
+    let n = if p.starts_with("s") { p.slice(1,p.length()).to_int().unwrap_or(-1) } else { -1 }
+    if n >= 0 && n < rows.length() && skeleton_slice_alias(n) == p { continue }
+    let legacy = match p {
+      "face_complete" => names.get("輪郭ベース").unwrap_or(names.get("顔").unwrap_or(p))
+      "neck_chest_skin" => names.get("首").unwrap_or(p)
+      _ => p
+    }
+    let resolved = names.get(p).unwrap_or(ids.get(p).unwrap_or(legacy))
+    let updated = surface_field(attach,"parent",json::Json::str(resolved))?
+    rows[i] = surface_field(rows[i],"ir",surface_field(ir,"attach",updated)?)?
+  }
+  Ok(rows)
+}

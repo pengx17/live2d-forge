@@ -1,0 +1,256 @@
+import "crypto"
+import "json"
+import "k2d"
+
+fn value(row : json::Json, key : String) -> json::Json {
+  row.get(key).unwrap_or(json::Json::null())
+}
+
+fn blocked_text(text : String) -> Bool {
+  let raw = text.to_bytes()
+  let clean = StringBuilder::new()
+  let mut run = 0
+  for i in 0..raw.length() {
+    let c = raw[i].to_int()
+    let b = if c >= 65 && c <= 90 { c+32 } else { c }
+    raw[i] = b.to_byte()
+    if (b >= 48 && b <= 57) || (b >= 97 && b <= 102) {
+      run = run+1
+      if run == 64 { run = 0 }
+    } else {
+      if run != 0 { clean.write_bytes(raw.slice(i-run,i)) }
+      run = 0
+      clean.write_byte(raw[i])
+    }
+  }
+  if run != 0 { clean.write_bytes(raw.slice(raw.length()-run,raw.length())) }
+  let bytes = clean.take_bytes()
+  let s = bytes.to_string().replace("\\","/")
+  for prefix in ["/"+"users/","/"+"home/","ai"+"za","sk"+"-","gh"+"p_","gh"+"o_","xo"+"xb-","xo"+"xp-"] {
+    if s.contains(prefix) { return true }
+  }
+  for i in 0..bytes.length() {
+    let mut key = 0
+    for j in i..(i+12).min(bytes.length()) {
+      key = (key*131+bytes[j].to_int())%10000019
+      let digest = match key {
+        6989995 => "4160cef9684dc728a02302f907fb9aff5895f47efdc964a587e913025ed39822"
+        9966510 => "841b0a99ae6eb34dd54ffb900237c7180787c3c545c757c4527f3cd8d5f850a7"
+        651219 => "449e7c4ff29002ee7d7481d9fb9fddfb2ae374501f96d8675b8d18feee414f19"
+        8987985 => "08936bd5336b328ad116a4053330dd9abb25f8fc13226aafadc5669ac4ae0064"
+        3142367 => "8c15b2c1bd538a72fd2161fb9b749b590b6ced1107d762c6314149893c02c218"
+        9271979 => "db2d53fb1c9cf5fb1299c0bc6c569f53afbbdc0ac5a77e8ca9e1d1ee47b65aff"
+        4730530 => "a0cf83dfdc0a1839db822b7c12f42256eec10c7e0808ed5e329ddc4a16c51565"
+        8912055 => "ab867a1fa3c922a48eec0269baa90b215c84648889e69e5fbe5e168704d4c7dc"
+        8912180 => "6531e2621ad7bd421fd8a870fa98725dd304239b5a668f18cf069e4e7006271f"
+        _ => continue
+      }
+      if crypto::sha256_hex(bytes.slice(i,j+1)) == digest { return true }
+    }
+  }
+  false
+}
+
+fn private_data(doc : json::Json) -> Bool {
+  match doc {
+    json::Json::Str(s) => blocked_text(s)
+    json::Json::Array(items) => {
+      for item in items { if private_data(item) { return true } }
+      false
+    }
+    json::Json::Object(obj) => {
+      for entry in obj.entries() {
+        let (key,child) = entry
+        if blocked_text(key) || private_data(child) { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn xy(row : json::Json, key : String) -> Result[(Double,Double),String] {
+  let pair = row.get_array(key).unwrap_or([])
+  if pair.length() != 2 { return Err("invalid coordinate") }
+  match (pair[0].as_f64(),pair[1].as_f64()) {
+    (Some(x),Some(y)) => Ok((x,y))
+    _ => Err("invalid coordinate")
+  }
+}
+
+fn triangles(mesh : json::Json) -> Result[Unit,String] {
+  if mesh.get("triangles").is_none() { return Ok(()) }
+  let rest = mesh.get_array("rest").unwrap_or([])
+  let indices = match mesh.get_array("triangles") { Some(a) => a; None => return Err("triangles") }
+  if indices.length()%3 != 0 || rest.length()%2 != 0 { return Err("triangle size") }
+  for i in 0..(indices.length()/3) {
+    let p : Array[Double] = []
+    for j in 0..3 {
+      let k = match indices[i*3+j] { json::Json::Int(n) => n; _ => return Err("index") }
+      if k < 0L || k >= (rest.length()/2).to_int64() { return Err("index") }
+      for d in 0..2 {
+        match rest[k.to_int()*2+d].as_f64() { Some(v) => p.push(v); None => return Err("vertex") }
+      }
+    }
+    let area = (p[2]-p[0])*(p[5]-p[1])-(p[3]-p[1])*(p[4]-p[0])
+    if area <= 0.0 || json::Json::float(area).as_f64().is_none() { return Err("flipped triangle") }
+  }
+  Ok(())
+}
+
+fn geometry(doc : json::Json) -> Result[Unit,String] {
+  if doc.get("size").is_some() {
+    let (w,h) = xy(doc,"size")?
+    if w <= 0.0 || h <= 0.0 { return Err("canvas") }
+  }
+  for leg in value(doc,"lowerRig").get_array("legs").unwrap_or([]) {
+    let k = xy(leg,"knee")?
+    if xy(leg,"hip")? == k || xy(leg,"ankle")? == k { return Err("zero leg segment") }
+  }
+  for arm in value(doc,"limbs").get_array("arms").unwrap_or([]) {
+    let e = xy(arm,"el")?
+    if xy(arm,"sh")? == e || xy(arm,"wr")? == e { return Err("zero arm segment") }
+  }
+  for layer in doc.get_array("layers").unwrap_or([]) {
+    for key in ["x","y","w","h"] {
+      if layer.get(key).is_none() { continue }
+      let n = match layer.get_f64(key) { Some(v) => v; None => return Err("layer coordinate") }
+      if (key == "w" || key == "h") && n <= 0.0 { return Err("layer bounds") }
+    }
+    triangles(value(layer,"mesh"))?
+    triangles(layer)?
+  }
+  for source in [doc,value(doc,"stage")] {
+    for mesh in source.get_array("meshes").unwrap_or([]) { triangles(mesh)? }
+  }
+  Ok(())
+}
+
+fn check_cell(
+  binding : json::Json, row : json::Json, x : Double, y : Double, link : String, payload : Bytes,
+) -> Result[Unit,String] {
+  let grid = value(binding,"grid")
+  let nx = grid.get_i64("nx").unwrap_or(0L).to_int()
+  let ny = grid.get_i64("ny").unwrap_or(0L).to_int()
+  let fx = (x-row.get_f64("x").unwrap_or(0.0))/row.get_f64("w").unwrap_or(1.0)
+  let fy = (y-row.get_f64("y").unwrap_or(0.0))/row.get_f64("h").unwrap_or(1.0)
+  if fx < 0.0 || fy < 0.0 || fx > 1.0 || fy > 1.0 { return Ok(()) }
+  let col = (fx*nx.to_double()).to_int().min(nx-1)
+  let line = (fy*ny.to_double()).to_int().min(ny-1)
+  let start = value(binding,"weights").get_i64("off").unwrap_or(0L).to_int()
+  let palette = binding.get_array("palette").unwrap_or([])
+  for delta in [0,1,nx+1,nx+2] {
+    let p = start+8*(line*(nx+1)+col+delta)
+    if payload[p+4].to_int() != 255 || palette[payload[p].to_int()].as_str() != Some(link) { return Err("impure anchor cell") }
+  }
+  Ok(())
+}
+
+fn seams(doc : json::Json, payload : Bytes) -> Result[Unit,String] {
+  let s = value(doc,"skeleton")
+  let slots : Map[String,json::Json] = Map::new()
+  let layers = doc.get_array("layers").unwrap_or([])
+  for row in layers {
+    let key = row.get_str("slice").unwrap_or(k2d::skeleton_slice_alias(slots.length()))
+    if slots.contains(key) { return Err("duplicate slice") }
+    slots.set(key,row)
+  }
+  for row in layers {
+    let ir = value(row,"ir")
+    let parent = value(ir,"attach").get_str("parent").unwrap_or("")
+    if parent.starts_with("s") && parent.length() > 1 {
+      let mut numeric = true
+      for i in 1..parent.length() {
+        let v = parent.code_unit_at(i)
+        if v < 48 || v > 57 { numeric = false; break }
+      }
+      if numeric && !slots.contains(parent) { return Err("unresolved parent") }
+    }
+    if doc.get_i64("surfaceVersion") == Some(1L) {
+      let strand = value(row,"surface").get("strand").is_some()
+      if strand != (ir.get_str("domain") == Some("hair")) { return Err("strand domain") }
+    }
+  }
+  let canvas = value(s,"canvas")
+  let w = canvas.get_f64("w").unwrap_or(1.0)
+  let h = canvas.get_f64("h").unwrap_or(1.0)
+  let bones : Map[String,json::Json] = Map::new()
+  for b in s.get_array("bones").unwrap_or([]) { bones.set(b.get_str("id").unwrap_or(""),b) }
+  let pose : Map[String,(Double,Double,Double)] = Map::new()
+  pose.set("",(0.0,0.0,0.0))
+  let scale = w.max(h)
+  for id in bones.keys() {
+    let mut at = id
+    let path : Array[String] = []
+    while !pose.contains(at) {
+      path.push(at)
+      at = bones.get(at).unwrap_or(json::Json::null()).get_str("parent").unwrap_or("")
+    }
+    let (px,py,pa) = pose.get(at).unwrap_or((0.0,0.0,0.0))
+    let mut x = px
+    let mut y = py
+    let mut angle = pa
+    for i in 0..path.length() {
+      let key = path[path.length()-1-i]
+      let bone = bones.get(key).unwrap_or(json::Json::null())
+      let local = bone.get_array("local").unwrap_or([])
+      let dx = local[0].as_f64().unwrap_or(0.0)
+      let dy = local[1].as_f64().unwrap_or(0.0)
+      x = x+(dx*angle.cos()-dy*angle.sin())*scale
+      y = y+(dy*angle.cos()+dx*angle.sin())*scale
+      angle = angle+local[2].as_f64().unwrap_or(0.0)
+      let (u,v) = xy(bone,"rest")?
+      let error = ((x-u*w)*(x-u*w)+(y-v*h)*(y-v*h)).sqrt()
+      if !(error <= 1.0e-4*scale) || json::Json::float(angle).as_f64().is_none() { return Err("inconsistent rest") }
+      pose.set(key,(x,y,angle))
+    }
+  }
+  for contact in s.get_array("contacts").unwrap_or([]) {
+    if contact.get_str("state") != Some("anchored") { continue }
+    let link = contact.get_str("link").unwrap_or("")
+    let (px,py,angle) = match pose.get(link) { Some(p) => p; None => return Err("missing link") }
+    let (dx,dy) = xy(contact,"local")?
+    let x = px+(dx*angle.cos()-dy*angle.sin())*scale
+    let y = py+(dy*angle.cos()+dx*angle.sin())*scale
+    if json::Json::float(x).as_f64().is_none() || json::Json::float(y).as_f64().is_none() { return Err("anchor") }
+    if contact.get("target").is_some() {
+      let (tx,ty) = xy(contact,"target")?
+      if tx*w != x || ty*h != y { return Err("anchor drift") }
+    }
+    if !link.starts_with("foot_") && !link.starts_with("sole_") { continue }
+    let frame = if link.ends_with("_L") { "leg_l" } else { "leg_r" }
+    for binding in s.get_array("bindings").unwrap_or([]) {
+      let row = match slots.get(binding.get_str("slice").unwrap_or("")) { Some(r) => r; None => continue }
+      if value(value(row,"ir"),"attach").get_str("frame") == Some(frame) {
+        check_cell(binding,row,x,y,link,payload)?
+      }
+    }
+  }
+  Ok(())
+}
+
+pub fn verify_bundle(data : Bytes) -> json::Json {
+  let errors : Array[json::Json] = []
+  let checks : Array[(String,json::Json)] = []
+  let record = fn(key : String, result : Result[Unit,String]) -> Unit {
+    checks.push((key,json::Json::bool(result.is_ok())))
+    match result { Err(msg) => errors.push(json::Json::str(key+": "+msg)); Ok(_) => () }
+  }
+  let mut count = 0
+  match k2d::parse_k2d_any_header(data) {
+    Err(msg) => {
+      record("framing",Err(msg))
+      for key in ["geometry","contacts","privacy"] { checks.push((key,json::Json::null())) }
+    }
+    Ok((doc,base)) => {
+      count = doc.get_array("layers").unwrap_or([]).length()
+      record("framing",Ok(()))
+      record("geometry",geometry(doc))
+      record("contacts",seams(doc,data.slice(base,data.length())))
+      record("privacy",if private_data(doc) { Err("restricted metadata") } else { Ok(()) })
+    }
+  }
+  let summary = json::Json::obj([("layers",json::Json::int(count.to_int64())),("bytes",json::Json::int(data.length().to_int64()))])
+  json::Json::obj([("ok",json::Json::bool(errors.length() == 0)),("checks",json::Json::obj(checks)),
+    ("errors",json::Json::arr(errors)),("summary",summary)])
+}

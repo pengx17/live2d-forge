@@ -1,0 +1,146 @@
+import "codec"
+import "json"
+
+struct Trace {
+  start : Int
+  lo : Array[Double]
+  hi : Array[Double]
+  mid : Array[Double]
+}
+
+fn trace_alpha(img : codec::Image, horizontal : Bool) -> Result[Trace,String] {
+  let (x0,y0,x1,y1) = match img.bbox_alpha(0) { Some(b) => b; None => return Err("empty curve mask") }
+  let (start,end,a,b) = if horizontal { (x0,x1,y0,y1) } else { (y0,y1,x0,x1) }
+  let lo : Array[Double] = []
+  let hi : Array[Double] = []
+  let mid : Array[Double] = []
+  let mut last = -1
+  for i in start..end {
+    let mut left = b
+    let mut right = a
+    for j in a..b {
+      let alpha = if horizontal { img.get_a(i,j) } else { img.get_a(j,i) }
+      if alpha == 0 { continue }
+      left = left.min(j)
+      right = right.max(j)
+    }
+    if left > right { continue }
+    let k = i-start
+    for n in (last+1)..(k+1) {
+      let t = (n-last).to_double()/(k-last).to_double()
+      let blend = fn(arr : Array[Double], value : Int) -> Double {
+        if last < 0 { value.to_double() } else { arr[last]*(1.0-t)+value.to_double()*t }
+      }
+      lo.push(blend(lo,left))
+      hi.push(blend(hi,right))
+      mid.push((lo[n]+hi[n])*0.5)
+    }
+    last = k
+  }
+  if mid.length() == 1 {
+    lo.push(lo[0])
+    hi.push(hi[0])
+    mid.push(mid[0])
+  }
+  Ok(Trace::{ start:start,lo:lo,hi:hi,mid:mid })
+}
+
+fn trace_center(img : codec::Image) -> (Double,Double) {
+  match img.bbox_alpha(0) {
+    Some((a,b,c,d)) => ((a+c-1).to_double()*0.5,(b+d-1).to_double()*0.5)
+    None => (0.0,0.0)
+  }
+}
+
+fn trace_span(t : Trace) -> Array[(String,json::Json)] {
+  [("xa",json::Json::int(t.start.to_int64())),("xb",json::Json::int((t.start+t.mid.length()-1).to_int64()))]
+}
+
+fn face_curves(
+  stage : json::Json, masks : Map[String,codec::Image], textures : Array[(String,codec::Image)],
+) -> Result[json::Json,String] {
+  let face = match masks.get("face_complete") {
+    Some(im) => im
+    None => if stage.get_obj("curves").is_some() { return Ok(stage) } else { return Err("missing face_complete") }
+  }
+  let f = trace_alpha(face,false)?
+  let (cx,cy) = trace_center(face)
+  let radii : Array[Double] = []
+  for i in 0..f.mid.length() { radii.push((f.hi[i]-f.lo[i]+1.0)*0.5) }
+  let profile = json::Json::obj([
+    ("cx",json::Json::float(cx)),("chinX",json::Json::float(f.mid[f.mid.length()-1])),
+    ("y0",json::Json::int(f.start.to_int64())),("R",ir_numbers(radii)),
+  ])
+  let fields = [("face",profile)]
+  let mut eyes = 0
+  let mut ey = 0.0
+  for side in ["R","L"] {
+    let eye = match masks.get("sclera_"+side) {
+      Some(im) => {
+        let t = trace_alpha(im,true)?
+        let parts = trace_span(t)
+        let center = trace_center(masks.get("iris_base_"+side).unwrap_or(im))
+        let (_,y) = center
+        eyes = eyes+1
+        ey = ey+y
+        parts.extend([("U",ir_numbers(t.lo)),("L",ir_numbers(t.hi)),("iris",lower_xy(center))])
+        json::Json::obj(parts)
+      }
+      None => json::Json::obj([("xa",json::Json::int(0L)),("xb",json::Json::int(1L)),
+        ("U",ir_numbers([0.0,0.0])),("L",ir_numbers([1.0,1.0])),("iris",lower_xy((cx,cy)))])
+    }
+    let brow = match masks.get("brow_"+side) {
+      Some(im) => lower_xy(trace_center(im))
+      None => sk_get(eye,"iris")
+    }
+    fields.extend([("eye"+side,eye),("brow"+side,brow)])
+  }
+  let chin = f.start+f.mid.length()-1
+  let (r,g,b) = sample_face_outline_ink(face,if eyes == 0 { cy } else { ey/eyes.to_double() },chin)
+  let mut out = surface_field(stage,"faceInk",ir_numbers([r,g,b]))?
+  match masks.get("mouth_closed") {
+    Some(closed) => {
+      let c = trace_alpha(closed,true)?
+      let span = trace_span(c)
+      span.push(("Y",ir_numbers(c.mid)))
+      fields.push(("mouth",json::Json::obj(span)))
+      let cavity = masks.get("mouth_open").unwrap_or(closed)
+      let o = trace_alpha(cavity,true)?
+      let centers : Array[Double] = []
+      for i in 0..o.mid.length() {
+        centers.push(sample_curve(c.mid,i.to_double()/(o.mid.length()-1).to_double()))
+      }
+      let open = trace_span(o)
+      open.extend([("U0",ir_numbers(o.lo)),("L0",ir_numbers(o.hi)),("C0",ir_numbers(centers))])
+      fields.push(("mouthOpen",json::Json::obj(open)))
+      if masks.contains("mouth_open") {
+        let curves = MouthCurves::{ xa:o.start,xb:o.start+o.mid.length()-1,u0:o.lo,l0:o.hi,c0:centers,
+          close_w_ratio:c.mid.length().to_double()/o.mid.length().to_double() }
+        let (tiles,mesh) = build_direct_p2l_mouth(face,cavity,masks.get("lower_lip").unwrap_or(closed),
+          masks.get("upper_lip").unwrap_or(closed),closed,curves)
+        if tiles.length() == 0 { return Err("empty mouth textures") }
+        textures.extend(tiles)
+        out = surface_field(out,"p2lMouth",mesh)?
+      }
+    }
+    None => fields.push(("mouth",json::Json::obj([("xa",json::Json::int(0L)),("xb",json::Json::int(1L)),("Y",ir_numbers([cy,cy]))])))
+  }
+  surface_field(out,"curves",json::Json::obj(fields))
+}
+
+fn curve_key(id : String) -> String {
+  match id {
+    "輪郭ベース" | "顔" => "face_complete"
+    "口腔" | "mouth_cavity" => "mouth_open"
+    "閉口" => "mouth_closed"
+    "上唇" | "lip_upper" => "upper_lip"
+    "下唇" | "lip_lower" => "lower_lip"
+    "白目R" => "sclera_R"
+    "白目L" => "sclera_L"
+    "瞳ベースR" => "iris_base_R"
+    "瞳ベースL" => "iris_base_L"
+    "眉R" => "brow_R"
+    "眉L" => "brow_L"
+    _ => id
+  }
+}

@@ -1,0 +1,76 @@
+import "json"
+import "k2d"
+
+fn fixture(raw : String) -> Bytes {
+  let j = json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null())
+  k2d::build_k2d_bytes(j,["xy".to_bytes()]).unwrap_or(Bytes::new(0))
+}
+
+fn passed(bytes : Bytes) -> Bool { verify_bundle(bytes).get_bool("ok") == Some(true) }
+
+test "framing rejects truncation, overlaps and out of bounds blocks without reading the image" {
+  let raw = "{'layers':[{'off':0,'len':1},{'off':1,'len':1}]}"
+  let bytes = fixture(raw)
+  debug_assert(passed(bytes),"valid")
+  for n in 0..bytes.length() { debug_assert(!passed(bytes.slice(0,n)),"truncated") }
+  for off in ["0","2","-1","1.5"] { debug_assert(!passed(fixture(raw.replace("'off':1","'off':"+off))),"offset") }
+}
+
+test "rest triangles honor winding, indices and nonzero segments regardless of pose" {
+  let raw = "{'layers':[{'off':0,'len':2,'mesh':{'rest':[0,0,1,0,0,1],'triangles':[0,1,2]}}],"+
+  "'lowerRig':{'legs':[{'hip':[0,1],'knee':[1,1],'ankle':[1,0]}]}}"
+  debug_assert(passed(fixture(raw)),"horizontal and inverted")
+  for tri in ["0,2,1","0,1,3","0,1,0"] { debug_assert(!passed(fixture(raw.replace("0,1,2",tri))),"triangle") }
+  debug_assert(!passed(fixture(raw.replace("'knee':[1,1]","'knee':[0,1]"))),"collapsed")
+}
+
+test "parent aliases and baked strand references are checked" {
+  let raw = "{'layers':[{'off':0,'len':1,'ir':{'domain':'hair','attach':{'parent':'s1'}}},{'off':1,'len':1}]}"
+  debug_assert(passed(fixture(raw)) && !passed(fixture(raw.replace("s1","s2"))),"alias")
+  let no_strand = "{'surfaceVersion':1,'layers':[{'off':0,'len':1,'ir':{'domain':'hair'},'surface':{'form':{'off':1,'len':1}}}]}"
+  debug_assert(!passed(fixture(no_strand)) && passed(fixture(no_strand.replace("hair","skin"))),"strand")
+}
+
+test "privacy walks decoded keys and nested receipts without echoing private content" {
+  let raw = "{'layers':[{'off':0,'len':2}],'receipts':{'source':['value']}}"
+  for item in ["/"+"home/"+"example","G"+"HP_"+"test","sk"+"-example","C:/"+ "Users"+"/demo"] {
+    let report = verify_bundle(fixture(raw.replace("value",item)))
+    debug_assert(report.get_bool("ok") == Some(false),"restricted")
+    debug_assert(!json::stringify(report).unwrap_or("").contains(item),"redacted")
+  }
+  debug_assert(passed(fixture(raw.replace("value","0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))),"digest")
+}
+
+test "an explicit target must equal its rest contact" {
+  let raw = "{'size':[128,128],'waistY':72,'curves':{'face':{'cx':64,'y0':8,'R':[1,2,1]}},"+
+  "'layers':[{'id':1,'name':'test','x':0,'y':0,'w':32,'h':32,'off':0,'len':2}]}"
+  let bytes = match k2d::build_k2d2_from_k2d1(fixture(raw)) { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(passed(bytes),"implicit rest")
+  let (doc,base) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let s = value(doc,"skeleton")
+  let contacts = s.get_array("contacts").unwrap_or([])
+  contacts[0] = contacts[0].set_field("target",json::Json::arr([json::Json::int(0L),json::Json::int(0L)])).unwrap_or(s)
+  let changed = s.set_field("contacts",json::Json::arr(contacts)).unwrap_or(s)
+  debug_assert(seams(doc.set_field("skeleton",changed).unwrap_or(doc),bytes.slice(base,bytes.length())).is_err(),"drift")
+}
+
+test "a planted ankle must own every corner of the covered grid cell" {
+  let raw = "{'size':[1024,1024],'waistY':384,'curves':{'face':{'cx':512,'y0':40,'R':[1,2,1]}},"+
+  "'lowerRig':{'legs':[{'frame':'leg_l','hip':[0.4,0.5],'knee':[0.4,0.7],'ankle':[0.4,0.9],"+
+  "'heel':[0.3,0.95],'toe':[0.5,0.95],'stance':'planted'}]},"+
+  "'layers':[{'id':1,'name':'cloth','x':0,'y':0,'w':1024,'h':1024,'off':0,'len':2,'ir':{'attach':{'frame':'leg_l'}}}]}"
+  let bytes = match k2d::build_k2d2_from_k2d1(fixture(raw)) { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(passed(bytes),"rest contacts")
+  let (doc,base) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let payload = bytes.slice(base,bytes.length())
+  let binding = value(doc,"skeleton").get_array("bindings").unwrap_or([])[0]
+  let off = value(binding,"weights").get_i64("off").unwrap_or(0L).to_int()
+  payload[off+(57*65+25)*8] = 0.to_byte()
+  debug_assert(seams(doc,payload).is_err(),"impure ankle")
+  let s = value(doc,"skeleton")
+  let bones = s.get_array("bones").unwrap_or([])
+  let zero = json::Json::int(0L)
+  bones[0] = bones[0].set_field("local",json::Json::arr([zero,zero,zero])).unwrap_or(bones[0])
+  let invalid = s.set_field("bones",json::Json::arr(bones)).unwrap_or(s)
+  debug_assert(seams(doc.set_field("skeleton",invalid).unwrap_or(doc),bytes.slice(base,bytes.length())) == Err("inconsistent rest"),"local pose")
+}

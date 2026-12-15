@@ -1,0 +1,64 @@
+import "codec"
+import "cv"
+import "host"
+import "json"
+
+fn cut_mask(src : codec::Image, matte : codec::Image, radius : Int, fringe : Int) -> Result[codec::Image,String] {
+  let w = src.width
+  let h = src.height
+  if w != matte.width || h != matte.height { return Err("mask dimensions") }
+  if radius < 0 || fringe < 0 || radius > w.max(h) || fringe > w.max(h) { return Err("invalid radius") }
+  let mut channel = 0
+  for i in 0..(w*h) {
+    if matte.data[i*4+3].to_int() < 255 { channel = 3; break }
+  }
+  let out = src.clone()
+  let mask = cv::Mask::new(w,h)
+  for i in 0..(w*h) {
+    let coverage = matte.data[i*4+channel]
+    if coverage.to_int() > 0 { mask.data[i] = 1.to_byte() }
+  }
+  let expanded = if radius > 0 { cv::dilate_ellipse(mask,2*radius+1,2*radius+1) } else { mask }
+  for i in 0..(w*h) {
+    let a = i*4+3
+    let c = if expanded.data[i] != mask.data[i] { 255 } else { matte.data[i*4+channel].to_int() }
+    out.data[a] = ((src.data[a].to_int()*c+127)/255).to_byte()
+  }
+  if out.bbox_alpha(0).is_none() { return Err("empty cut") }
+  if fringe == 0 { return Ok(out) }
+  let solid = cv::Mask::from_alpha_gt(out,229)
+  if solid.count() == 0 { return Ok(out) }
+  let cleaned = cv::clean_fringe_bleed(out,1,230)
+  let band = cv::dilate_ellipse(solid,2*fringe+1,2*fringe+1)
+  for i in 0..(w*h) {
+    if band.data[i].to_int() == 0 { continue }
+    for c in 0..3 { out.data[i*4+c] = cleaned.data[i*4+c] }
+  }
+  Ok(out)
+}
+
+fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
+  if args.length() < 4 { return Err("cut requires a source and mask") }
+  let opts = options(args,4,["-o","--defringe","--dilate","--bbox-json"])?
+  let dest = opts.get("-o").unwrap_or("")
+  distinct_output(world,dest,[args[2],args[3]])?
+  let radius = opts.get("--dilate").unwrap_or("0").to_int().unwrap_or(-1)
+  let fringe = opts.get("--defringe").unwrap_or("0").to_int().unwrap_or(-1)
+  let out = cut_mask(codec::read_image(world,args[2])?,codec::read_image(world,args[3])?,radius,fringe)?
+  make_dirs(world,host::parent(dest))?
+  codec::write_png(world,dest,out)?
+  match opts.get("--bbox-json") {
+    Some(path) => {
+      distinct_output(world,path,[args[2],args[3],dest])?
+      let (x,y,r,b) = match out.bbox_alpha(0) { Some(v) => v; None => return Err("empty cut") }
+      let fields : Array[(String,json::Json)] = []
+      for item in [("x",x),("y",y),("w",r-x),("h",b-y)] {
+        let (key,n) = item
+        fields.push((key,json::Json::int(n.to_int64())))
+      }
+      ir_save(world,path,json::Json::obj(fields))?
+    }
+    None => ()
+  }
+  Ok(0)
+}
