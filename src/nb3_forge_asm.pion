@@ -833,7 +833,6 @@ fn nb3_underlap(layers : Array[Nb3LayerItem], rows : Array[json::Json], i : Int,
   let cover = cv::Mask::new(im.width,im.height)
   let adjacent = cv::Mask::new(im.width,im.height)
   let opaque = cv::Mask::new(im.width,im.height)
-  let panels : Array[codec::Image] = []
   for j in (i+1)..rows.length() {
     if !layers[j].visible { continue }
     let a = rows[j].get("attach").unwrap_or(json::Json::null())
@@ -842,14 +841,10 @@ fn nb3_underlap(layers : Array[Nb3LayerItem], rows : Array[json::Json], i : Int,
       cover.include_alpha_gt(layers[j].img,251)
     } else if a.get_str("mode") == Some("fitted") && rows[j].get_str("domain") == Some("fabric") {
       adjacent.include_alpha_gt(layers[j].img,80)
-      if rows[j].get_bool("occluder").unwrap_or(false) { panels.push(layers[j].img) }
     }
   }
   let span = (r-l).min(b-t)/2
   let width = (span/5).max(3) | 1
-  // An isolated protrusion behind the cover cannot anchor a new silhouette.
-  // Retain thin uninterrupted strips along the direction of the joint.
-  let stable = cv::dilate_rect(cv::erode_rect(adjacent,1,width),1,width)
   let body = cv::morph_open_ellipse(adjacent,width,width)
   let donors = cv::erode_rect(support,width+width/2,width+width/2)
   if donors.count() == 0 { return }
@@ -894,9 +889,6 @@ fn nb3_underlap(layers : Array[Nb3LayerItem], rows : Array[json::Json], i : Int,
     let d = (near.dist[p].to_int()/3).min(width)
     let x = p%im.width
     let y = p/im.width
-    if cover.get(x,y) && !stable.get(x,y) && !body.get(x,y) {
-      for panel in panels { panel.data[4*p+3] = b'\x00' }
-    }
     for c in 0..3 {
       let mut sum = 0
       for step in -4..5 {
@@ -1436,6 +1428,55 @@ fn nb3_assembly_pass(iou : Double, mae : Double, removed : Array[String], integr
   iou >= 0.985 && mae <= 4.5 && removed.length() == 0 && integrity == 0
 }
 
+fn nb3_backing_state(
+  world : World, images : Map[String,codec::Image], support : cv::Mask, active : Bool,
+) -> Result[(Bool,Bool),String] {
+  let mut jaw = false
+  let mut backing = false
+  let mut missing = support.count()
+  match (images.get("face_complete"),images.get("neck_chest_skin")) {
+    (Some(face),Some(neck)) => {
+      match face.bbox_alpha(128) {
+        Some((l,t,r,b)) => {
+          for x in l..r {
+            let mut y = b-1
+            while y > b-(b-t)/3 && face.get_a(x,y) <= 128 { y = y-1 }
+            if face.get_a(x,y) > 128 && neck.get_a(x,y) > 128 && y+1 < neck.height && neck.get_a(x,y+1) > 128 {
+              jaw = true
+              break
+            }
+          }
+        }
+        None => ()
+      }
+      match images.get("back_hair_core") {
+        Some(im) => {
+          let guide = im.clone()
+          k2d::nape_guide(guide,neck,face,true)
+          let painted = cv::Mask::from_alpha_gt(im,128)
+          missing = support.or_mask(cv::Mask::from_alpha_gt(guide,128)).sub_mask(painted).count()
+          backing = jaw && missing == 0 && painted.and_mask(cv::Mask::from_alpha_gt(face,128)).count() > 0
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  if missing > 0 { io_println(world,"[hair-audit] missing_backing="+missing.to_string()) }
+  if active && !backing { return Err("missing_backing") }
+  Ok((jaw,backing))
+}
+
+fn nb3_group_title(u : Nb3Unit, resolved : Bool, nape_resolved : Bool, arm_states : Map[String,String]) -> String {
+  if resolved && u.sem == "neck_chest" { u.title + " [jaw-resolved]" }
+  else if u.sem == "back_hair" && nape_resolved { u.title + " [nape-resolved]" }
+  else { match arm_states.get(u.id) { Some(state) => u.title + " [upper-" + state + "]"; None => u.title } }
+}
+
+fn nb3_rebind_path(row : json::Json, title : String, name : String) -> json::Json {
+  row.set_field("psd_path",json::Json::str(title+"/"+name)).unwrap_or(row)
+}
+
 fn nb3_assemble_pipeline(
   world : World,
   orig_path : String,
@@ -1871,8 +1912,8 @@ fn nb3_assemble_pipeline(
     if base[i].name == "face_complete" { face_idx = i }
     if base[i].name == "neck_chest_skin" { neck_idx = i }
   }
-  let resolved = face_idx >= 0 && neck_idx >= 0
-  if resolved {
+  let has_pair = face_idx >= 0 && neck_idx >= 0
+  if has_pair {
     nb3_neck_underlap(base[neck_idx].img,base[face_idx].img)
     let cover = cv::Mask::new(orig.width,orig.height)
     for j in (neck_idx+1)..base.length() {
@@ -1932,22 +1973,15 @@ fn nb3_assemble_pipeline(
     }
     _ => ()
   }
-  let nape_resolved = nape_support.count() > 0 || admitted.post.finish.length() > 0
-  let group_title = fn(u : Nb3Unit) -> String {
-    if resolved && u.sem == "neck_chest" { u.title + " [jaw-resolved]" }
-    else if u.sem == "back_hair" && nape_resolved { u.title + " [nape-resolved]" }
-    else { match arm_states.get(u.id) { Some(state) => u.title + " [upper-" + state + "]"; None => u.title } }
-  }
   let lmap : Map[String,Nb3LayerItem] = Map::new()
   let images : Map[String,codec::Image] = Map::new()
   for it in painted { lmap.set(it.name,it); if it.visible { images.set(it.name,it.img) } }
   let ids = lmap.keys()
   let rows : Array[json::Json] = []
-  let bound : Map[String,json::Json] = Map::new()
   for u in sorted_units {
     for l in u.layers {
       let it = match lmap.get(l.name) { Some(v) => v; None => continue }
-      rows.push(ir_final_layer(admitted.seed,it,group_title(u),u.sem,ids,arm_states,images))
+      rows.push(ir_final_layer(admitted.seed,it,u.title,u.sem,ids,arm_states,images))
     }
   }
   match lower { Some(binding) => ir_bind_lower(rows,binding)?; None => ir_bind_leg_pair(rows,lmap) }
@@ -1955,11 +1989,8 @@ fn nb3_assemble_pipeline(
   for i in 0..rows.length() {
     if rows[i].get_str("id") != Some(painted[i].name) { return Err("rest order differs from PSD") }
   }
-  if resolved { nb3_underlap(painted,rows,neck_idx+(if prop.is_some() { 1 } else { 0 }),orig) }
+  if has_pair { nb3_underlap(painted,rows,neck_idx+(if prop.is_some() { 1 } else { 0 }),orig) }
   nb3_bind_contacts(painted,rows)
-  for i in 0..rows.length() {
-    bound.set(painted[i].name,rows[i])
-  }
   let composite = nb3_over_all(painted)
   let recovered_layer = nb3_restore_visible_pixels(orig,composite,painted,sems,seg_masks,rows,lower.is_some())
   match recovered_layer {
@@ -1987,26 +2018,16 @@ fn nb3_assemble_pipeline(
   nb3_limit_exterior(orig,composite,painted)
   // Resolve the seam after anchoring, or visible-pixel restoration
   // will stamp the fringe and the chin outline back onto the neck.
-  let nape = codec::Image::new(orig.width, orig.height)
-  let moved = nb3_separate_neck(base, ordered, seg_masks, nape, orig)
+  let moved = nb3_separate_neck(base, ordered, seg_masks, orig)
   if moved > 0 { io_println(world, "[jaw] transferred " + moved.to_string() + " pixels to neck") }
-  if moved > 0 && cv::Mask::from_alpha_gt(nape, 0).count() > 0 {
-    let it = Nb3LayerItem::{ name: "head_nape", img: nape, visible: true, allow_anchor: false }
-    for i in 0..sorted_units.length() {
-      if sorted_units[i].sem == "face" {
-        sorted_units[i].layers.insert(0, it)
-        break
-      }
-    }
-    for i in 0..painted.length() {
-      if sems[i] == "face" {
-        painted.insert(i, it)
-        sems.insert(i, it.name)
-        break
-      }
-    }
+  let bound : Map[String,json::Json] = Map::new()
+  for i in 0..painted.length() {
+    let it = painted[i]
+    anchored.push(it)
+    bound.set(it.name,rows[i])
+    if it.visible { images.set(it.name,it.img) }
   }
-  for i in 0..painted.length() { anchored.push(painted[i]) }
+  let (resolved,nape_resolved) = nb3_backing_state(world,images,nape_support,admitted.post.finish.length() > 0)?
   match check_attached_details(attachments, anchored, orig) { Ok(_) => (); Err(e) => return Err(e) }
   let final_comp = nb3_over_all(anchored)
 
@@ -2045,11 +2066,11 @@ fn nb3_assemble_pipeline(
   let psd_items : Array[codec::PsdWriteItem] = []
   for unit in sorted_units {
     let u = match nb3_export_group(unit,lmap) { Some(group) => group; None => continue }
-    let title = group_title(u)
+    let title = nb3_group_title(u,resolved,nape_resolved,arm_states)
     psd_items.push(codec::PsdWriteItem::{ name: "</Layer group>", kind: 3, visible: true, opacity: 255, clipping: false, image: None })
     for it in u.layers {
       ir_layers.push(match bound.get(it.name) {
-        Some(row) => if unit.title == u.title { row } else { row.set_field("psd_path",json::Json::str(title+"/"+it.name)).unwrap_or(row) }
+        Some(row) => nb3_rebind_path(row,title,it.name)
         None => {
           let role = if it.name == "source_underlay" { ir_support_owner(it.img,seg_masks) } else { u.sem }
           ir_final_layer(admitted.seed,it,title,role,ids,arm_states,images)
