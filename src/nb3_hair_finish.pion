@@ -67,15 +67,12 @@ fn hair_finish(
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  // Keep the original matte as registration evidence. Newly proposed
-  // support must not count as original paint during alignment checks.
-  let guide = if mode == "off" { rear } else { rear.clone() }
+  if mode == "off" { return Ok(()) }
+  let guide = rear.clone()
   match (neck, face_skin) {
-    (Some(skin), Some(head)) => k2d::nape_guide(guide,skin,head,mode != "off")
+    (Some(skin), Some(head)) => k2d::nape_guide(guide,skin,head,true)
     _ => ()
   }
-  if mode == "off" { return Ok(()) }
-  // A plate registered to the old cutout cannot certify the new coverage.
   finish_plate(world, root, rear, guide, orig, masks, mode, receipt)
 }
 
@@ -83,7 +80,7 @@ fn finish_plate(
   world : World, root : String, rear : codec::Image, guide : codec::Image,
   orig : codec::Image, masks : Map[String, cv::Mask], mode : String, receipt : Array[json::Json],
 ) -> Result[Unit, String] {
-  let (l, t, r, b) = match guide.bbox_alpha(15) { Some(box) => box; None => return Ok(()) }
+  let (l, t, r, b) = match guide.bbox_alpha(15) { Some(box) => box; None => return if mode == "prepare" { Ok(()) } else { Err("missing_backing") } }
   let span = (r - l).max(b - t)
   let pad = (span.to_double() * 0.06).round().to_int()
   let x0 = (l - pad).max(0)
@@ -131,7 +128,7 @@ fn finish_plate(
   let empty = cv::Mask::new(rear.width, rear.height)
   let buried = masks.get("face").unwrap_or(empty).or_mask(masks.get("neck_chest").unwrap_or(empty))
   let face = masks.get("face").unwrap_or(empty)
-  let height = match cv::largest_component_mask(face).bbox() { Some((_, f0, _, f1)) => f1 - f0; None => return Ok(()) }
+  let height = match cv::largest_component_mask(face).bbox() { Some((_, f0, _, f1)) => f1 - f0; None => return Err("missing_backing") }
   let target = if native { cv::resize_lanczos(paint, input.width, input.height) } else { paint }
   let front = masks.get("front_hair").unwrap_or(empty)
   let fused = rear.clone()
@@ -139,10 +136,14 @@ fn finish_plate(
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  match finish_nape(fused, guide, target, buried.or_mask(front), x0, y0) {
-    Err(e) => return Err(e)
+  match finish_nape(fused, guide, target, x0, y0) {
+    Err(e) => {
+      io_println(world,"[hair-audit] "+e)
+      return Err("missing_backing")
+    }
     Ok(_) => ()
   }
+  check_nape_candidate(rear,fused,guide,buried)?
   for file in ["plate.png", "portrait.png", "prompt.txt", if native { "paint.png" } else { "square.png" }] {
     receipt.push(source_record(world,root,"hair_finish/v1-" + key + "/" + file))
   }
@@ -217,13 +218,10 @@ fn admit_nape(
 
 fn finish_nape(
   rear : codec::Image, guide : codec::Image, paint : codec::Image,
-  hidden : cv::Mask, x0 : Int, y0 : Int,
+  x0 : Int, y0 : Int,
 ) -> Result[Unit, String] {
   let bridge = cv::Mask::from_alpha_gt(guide,128).sub_mask(cv::Mask::from_alpha_gt(rear,128))
   let (l,t,r,b) = match bridge.bbox() { Some(box) => box; None => return Ok(()) }
-  let span = r-l
-  let region = cv::dilate_ellipse(hidden, 17,17)
-  let depth = cv::edt(region)
   let distance = fn(i : Int) -> Int {
     (paint.data[i*4].to_int()-158).abs() + (paint.data[i*4+1].to_int()-171).abs() + (paint.data[i*4+2].to_int()-173).abs()
   }
@@ -239,52 +237,17 @@ fn finish_nape(
   if locks.count() == 0 { return Err("missing nape pigment") }
   let solid = cv::edt(cv::keep_components_min_area(body.invert(), 22).invert())
   let edge_map = cv::edt_to_nonzero(locks)
-  let pad = (span/24).max(2)
-  let reach = (span/4).max(1)
-  let starts = FixedArray::make(rear.height,r)
-  let ends = FixedArray::make(rear.height,l)
   for y in t..b {
     for x in l..r {
-      if bridge.get(x,y) { starts[y] = starts[y].min(x); ends[y] = ends[y].max(x) }
-    }
-  }
-  for y in (t-span/4).max(y0)..(b+span/3).min(y0+paint.height) {
-    let left = starts[y]
-    let right = ends[y]
-    for x in (l-span).max(x0)..(r+span).min(x0+paint.width) {
+      if !bridge.get(x,y) { continue }
       let p = y*rear.width+x
-      let added = bridge.get(x,y)
-      let side = if x < (left+right)/2 { -1 } else { 1 }
-      let offset = if side > 0 { right-x } else { x-left }
-      let rim = right > left && offset >= -pad && offset < reach && y > t && guide.get_a(x,y) > 128
-      if !added && !region.get(x,y) && !rim { continue }
-      let k = (x-l).min(r-x)
-      // Ease the new tips into the existing side locks away from the gap.
-      let tuck = nb3_clamp_d(-k.to_double()*2.0/span.to_double(),0.0,1.0)
-      let shift = tuck*tuck*(3.0-2.0*tuck)*(y-t).max(0).to_double()*0.13
-      let sy = (y-y0+shift.round().to_int()).min(paint.height-1)
-      let q = sy*paint.width+x-x0
-      if !added && !body.get(x-x0,sy) { continue }
-      let delta = distance(q)
+      let q = (y-y0)*paint.width+x-x0
       let interior = solid.dist[q].to_double() > 1.45
       let inside = edge_map.nn_y[q]*paint.width+edge_map.nn_x[q]
-      let painted = if interior { 255 } else { ((delta-20)*255/(distance(inside)-20).max(1)).max(0).min(255) }
-      let old = rear.get_a(x,y)
-      let floor = if rim && offset < 0 { 255 } else if k >= 0 { guide.get_a(x,y) } else { 0 }
-      let alpha = painted.max(floor)
-      if old == 0 && alpha == 0 { continue }
-      let edge = (y-t+span/4).min(x-l+span).min(r+span-x)
-      let strength = nb3_clamp_d(edge.to_double()*6.0/span.to_double(),0.0,1.0)
-      let mix = if added { 1.0 } else { strength*(depth.dist[p].to_double()/9.0).min(1.0) }
-      let blend_a = if rim { 1.0 } else if k < 0 && old < 128 && !hidden.get(x,y) { 0.0 } else { mix }
-      // Only sub-threshold registration pinholes can reach this step.
-      // Use the nearest solid pigment without extruding or darkening it.
-      for c in 0..3 {
-        let value = paint.data[(if interior && body.get(x-x0,sy) { q } else { inside })*4+c].to_int().to_double()
-        let original = rear.data[p*4+c].to_int()
-        rear.data[p*4+c] = codec::clamp_u8((value*mix+original.to_double()*(1.0-mix)).round().to_int())
-      }
-      rear.data[p*4+3] = codec::clamp_u8((alpha.to_double()*blend_a+old.to_double()*(1.0-blend_a)).round().to_int())
+      let painted = if interior { 255 } else { ((distance(q)-20)*255/(distance(inside)-20).max(1)).max(0).min(255) }
+      let src = if interior && body.get(x-x0,y-y0) { q } else { inside }
+      for c in 0..3 { rear.data[p*4+c] = paint.data[src*4+c] }
+      rear.data[p*4+3] = codec::clamp_u8(painted.max(guide.get_a(x,y)))
     }
   }
   Ok(())
@@ -411,6 +374,22 @@ fn registered_input(
   Ok(None)
 }
 
+fn check_nape_candidate(
+  rear : codec::Image, candidate : codec::Image, guide : codec::Image, buried : cv::Mask,
+) -> Result[Unit,String] {
+  for p in 0..buried.data.length() {
+    let k = 4*p
+    let previous = rear.data[k+3].to_int()
+    let alpha = candidate.data[k+3].to_int()
+    if previous <= 128 && guide.data[k+3].to_int() > 128 {
+      if alpha <= 128 { return Err("missing_backing") }
+    } else if alpha != previous || (buried.data[p] == b'\x00' && split_rgb_error(rear,candidate,k) != 0) {
+      return Err("missing_backing")
+    }
+  }
+  Ok(())
+}
+
 fn post_hair(
   world : World, root : String, dirs : Array[String], tasks : Array[json::Json],
   orig : codec::Image, mode : String, post : PostSplit,
@@ -431,17 +410,12 @@ fn post_hair(
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  match hair_finish(world,root,rear,orig,masks,mode,neck,face,post.finish) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
-  }
-  let extra = cv::Mask::from_alpha_gt(rear,128).sub_mask(before)
-  if extra.count() > 0 {
-    let expanded = cv::dilate_ellipse(extra,11,11)
-    for i in 0..expanded.data.length() { post.support.data[i] = expanded.data[i] }
-  }
+  let candidate = rear.clone()
+  hair_finish(world,root,candidate,orig,masks,mode,neck,face,post.finish)?
+  let extra = cv::Mask::from_alpha_gt(candidate,128).sub_mask(before)
+  for i in 0..extra.data.length() { post.support.data[i] = extra.data[i] }
   let file = root + "/post_split/back_hair_core.png"
-  match codec::write_png_fast(world,file,rear) { Err(e) => return Err(e); Ok(_) => () }
+  codec::write_png_fast(world,file,candidate)?
   post.files.set("back_hair_core",file)
   Ok(())
 }

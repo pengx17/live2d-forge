@@ -73,7 +73,7 @@ test "rest partition bounds hidden support to opaque cover between two anchors" 
   debug_assert(base.get_a(24,32) == 0 && base.get_a(84,18) == 0 && base.get_a(12,18) == 0,"paint escaped")
 }
 
-test "rest contact preserves a supported strip and rejects only hidden protrusions" {
+test "rest contact fills the backing without erasing neighboring paint" {
   for hidden in [false,true] {
     let base = codec::Image::new(160,128)
     let panel = base.clone()
@@ -88,7 +88,7 @@ test "rest contact preserves a supported strip and rejects only hidden protrusio
     let parts = [rest_item("base",base),rest_item("panel",panel),rest_item("moving",cover)]
     nb3_underlap(parts,rest_rows(parts,["neck_chest","outerwear_front","front_hair"]),0,orig)
     debug_assert(panel.get_a(31,56) == 255 && panel.get_a(54,56) == 255,"supported paint lost")
-    debug_assert(panel.get_a(45,56) == (if hidden { 0 } else { 255 }),"unbacked projection")
+    debug_assert(panel.get_a(45,56) == 255,"erased neighboring paint")
     debug_assert(base.get_a(45,56) == (if hidden { 255 } else { 0 }),"joint not backed")
   }
 }

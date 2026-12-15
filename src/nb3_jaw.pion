@@ -6,7 +6,7 @@ import "cv"
 // inside that strip before changing which surface owns it.
 fn split_shared_jaw(
   face : codec::Image, neck : codec::Image, guide : codec::Image,
-  hair : cv::Mask, lock : codec::Image, orig : codec::Image,
+  hair : cv::Mask, orig : codec::Image,
 ) -> Int {
   let (x0, y0, x1, y1) = match cv::Mask::from_alpha_gt(face, 128).bbox() {
     Some(b) => b
@@ -110,7 +110,6 @@ fn split_shared_jaw(
       neck.data[dst + 3] = alpha.max(neck.get_a(x, y)).to_byte()
     }
   }
-  separate_nape(orig, neck, hair, lock, jaw, lo, hi, y1, w, d)
   // Sample a continuous jaw rather than quantizing the outline twice
   // (once here and again when the stage strokes the rotated alpha edge).
   let radius = d.min(6)
@@ -138,48 +137,9 @@ fn split_shared_jaw(
   moved
 }
 
-// A lock crossing the neck belongs above the skin but below the jaw.
-// Do not merge it into the bangs: their length controls ear occlusion.
-fn separate_nape(
-  orig : codec::Image, neck : codec::Image, hair : cv::Mask, lock : codec::Image,
-  jaw : FixedArray[Int], lo : Int, hi : Int, y1 : Int, w : Int, d : Int,
-) -> Unit {
-  for dir in [-1, 1] {
-    let end = if dir < 0 { lo } else { hi - 1 }
-    if y1 - jaw[end] < 5 * d { continue }
-    let limit = w / 5
-    let root = (jaw[end] - limit).max(0)
-    let patch = cv::Mask::new(limit + w / 8, y1 - root)
-    for y in root..y1 {
-      for j in (-limit)..(w / 8) {
-        let x = end - dir * j
-        if hair.get(x, y) && orig.get_a(x, y) >= 240 { patch.set(limit + j, y - root, true) }
-      }
-    }
-    let cc = cv::connected_components(patch)
-    let overlap = FixedArray::make(cc.comps.length() + 1, 0)
-    for y in (jaw[end] + 2)..y1 {
-      for j in 0..(w / 8) {
-        let x = end - dir * j
-        let label = cc.labels[(y - root) * patch.width + limit + j]
-        if label > 0 && x >= lo && x < hi && neck.get_a(x, y) > 200 { overlap[label] = overlap[label] + 1 }
-      }
-    }
-    for y in root..y1 {
-      for j in (-limit)..(w / 8) {
-        let label = cc.labels[(y - root) * patch.width + limit + j]
-        if overlap[label] < d * d { continue }
-        let x = end - dir * j
-        let fade = (limit + j).min(y - root).min(4 * d)
-        lock.set_rgba(x, y, orig.get_r(x, y), orig.get_g(x, y), orig.get_b(x, y), 255 * fade / (4 * d))
-      }
-    }
-  }
-}
-
 fn nb3_separate_neck(
   layers : Array[Nb3LayerItem], units : Array[Nb3Unit], masks : Map[String, cv::Mask],
-  lock : codec::Image, orig : codec::Image,
+  orig : codec::Image,
 ) -> Int {
   let mut face : Option[codec::Image] = None
   let mut neck : Option[codec::Image] = None
@@ -193,7 +153,7 @@ fn nb3_separate_neck(
       let hair = masks.get("back_hair").unwrap_or(cv::Mask::new(orig.width, orig.height))
       for u in units {
         for raw in u.layers {
-          if raw.visible && raw.name == "neck_chest_skin" { return split_shared_jaw(f, n, raw.img, hair, lock, orig) }
+          if raw.visible && raw.name == "neck_chest_skin" { return split_shared_jaw(f, n, raw.img, hair, orig) }
         }
       }
     }

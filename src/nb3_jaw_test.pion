@@ -5,7 +5,7 @@ fn jaw_fixture(shared : Bool, mirror : Bool, flat : Bool) -> Unit {
   let face = codec::Image::new(144, 152)
   let guide = codec::Image::new(144, 152)
   let neck = codec::Image::new(144, 152)
-  let lock = codec::Image::new(144, 152)
+  let carrier = codec::Image::new(144, 152)
   let hair = cv::Mask::new(144, 152)
   let orig = codec::Image::new(144, 152)
   let side = fn(x : Int) -> Int { if mirror { 143 - x } else { x } }
@@ -17,6 +17,7 @@ fn jaw_fixture(shared : Bool, mirror : Bool, flat : Bool) -> Unit {
       let covered = x > 117 + (y % 6) && y > 104
       orig.set_rgba(u, y, g, g, g, 255)
       if covered {
+        carrier.set_rgba(u,y,50,32,14,255)
         hair.set(u, y, true)
         orig.set_rgba(u, y, 50, 32, 14, 255)
       }
@@ -29,12 +30,19 @@ fn jaw_fixture(shared : Bool, mirror : Bool, flat : Bool) -> Unit {
   }
   hair.set(side(136), 104, true)
   orig.set_rgba(side(136), 104, 40, 20, 20, 255)
-  let n = split_shared_jaw(face, neck, guide, hair, lock, orig)
+  let before = canvas_digest(carrier.to_bytes())
+  let items = [rest_item("back_hair_core",carrier),rest_item("neck_chest_skin",neck),rest_item("face_complete",face)]
+  let layers = [rest_item("neck_chest_skin",guide)]
+  let units = [Nb3Unit::{id:"neck",sem:"neck_chest",title:"neck",stratum:0,layers}]
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set("back_hair",hair)
+  let n = nb3_separate_neck(items,units,masks,orig)
+  debug_assert(canvas_digest(carrier.to_bytes()) == before,"changed carrier")
   if !shared || flat {
     debug_assert(n == 0 && face.get_a(side(56), 123) == 255 && neck.get_a(side(56), 123) == 0, "unconfirmed jaw")
     return
   }
-  debug_assert(lock.get_a(side(136), 104) == 0, "unrelated hair")
+  debug_assert(carrier.get_a(side(136), 104) == 0, "unrelated hair")
   debug_assert(n > 0 && face.get_g(side(56), 117) == 45 && face.get_a(side(56), 117) == 255, "lost jaw")
   debug_assert(neck.get_a(side(18), 102) == 0, "projected neck outside its support")
   let a = face.get_a(side(56), 118)
@@ -45,7 +53,7 @@ fn jaw_fixture(shared : Bool, mirror : Bool, flat : Bool) -> Unit {
   for y in 106..123 {
     debug_assert(neck.get_a(side(126), y) == 255 && neck.get_g(side(126), y) == 165, "cut into neck")
     debug_assert(face.get_a(side(126), y) == 0, "neck attached to face")
-    debug_assert(lock.get_a(side(126), y) == 255 && lock.get_g(side(126), y) == 32, "missing occluder")
+    debug_assert(carrier.get_a(side(126), y) == 255 && carrier.get_g(side(126), y) == 32, "missing occluder")
   }
 }
 
