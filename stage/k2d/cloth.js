@@ -9,7 +9,8 @@ export function clothRole(layer) {
 // Central differences on the material grid give continuous slopes across
 // triangle diagonals. Translation drops out, including camera movement.
 export function clothFlex(mesh, dst, offset) {
-  const { pos, rest, columns, nv } = mesh;
+  const { pos, rest, columns, nv, materialBasis } = mesh;
+  const [a,b,c,d0] = materialBasis ?? [1,0,0,1], det = a*d0-b*c;
   const dx = 1 / (rest[2] - rest[0]);
   const dy = 1 / (rest[columns * 2 + 1] - rest[1]);
   for (let i = 0; i < nv; i++) {
@@ -20,10 +21,11 @@ export function clothFlex(mesh, dst, offset) {
     const d = 2 * (i + columns < nv ? i + columns : i);
     const sx = 2 * dx / (r - l);
     const sy = 2 * dy * columns / (d - u);
-    const xx = (pos[r] - pos[l]) * sx - 1;
-    const yy = (pos[d + 1] - pos[u + 1]) * sy - 1;
-    const xy = (pos[d] - pos[u]) * sy;
-    const yx = (pos[r + 1] - pos[l + 1]) * sx;
+    const rx = pos[r]-pos[l], ry = pos[r+1]-pos[l+1], ux = pos[d]-pos[u], uy = pos[d+1]-pos[u+1];
+    const xx = (materialBasis ? (d0*rx-b*ry)/det : rx)*sx-1;
+    const yy = (materialBasis ? (a*uy-c*ux)/det : uy)*sy-1;
+    const xy = (materialBasis ? (d0*ux-b*uy)/det : ux)*sy;
+    const yx = (materialBasis ? (a*ry-c*rx)/det : ry)*sx;
     const shear = xy + yx;
     const twist = 0.5 * (yx - xy);
     const bend = twist * 3.5 + shear * 2.8;
@@ -127,9 +129,9 @@ export function garmentMotion() {
   function apply(mesh, layer, role, ir, freedom) {
     const j = joint;
     if (!j || !j.strength || !mesh.columns || (role !== 1 && role !== 2)) return;
-    const { rest, pos } = mesh;
+    const { rest, pos, materialBasis } = mesh;
     const skirt = role === 1;
-    const sleeve = layer.name.startsWith('sleeve_') || ir?.attach.frame.startsWith('arm_');
+    const sleeve = layer.name.startsWith('sleeve_') || ir?.attach?.frame?.startsWith('arm_');
     const edges = ir?.attach.edges;
     let bound;
     for (let i = 0; i < (edges?.length ?? 0); i++) {
@@ -150,18 +152,24 @@ export function garmentMotion() {
       const t = saturate((v-root)/(1-root));
       const a = ease(t);
       const mobility = freedom?.[k >> 1] ?? 1;
+      const px = pos[k], py = pos[k+1];
       if (skirt) {
         const wave = Math.sin(j.phase*1.35 + x*21 - t*2.2);
         const tension = Math.abs(swing) + 0.24*Math.abs(j.lag);
         const travel = j.lag*(1-t) + swing*t;
         pos[k] += amp*a*mobility*(0.114*travel + 0.076*x*tension + 0.022*offset + 0.012*wave*air);
         const lift = 0.021*x*travel - 0.012*tension + 0.006*wave*air;
-        pos[k+1] += amp*a*lift*(1-ease((v-0.80)/0.20));
+        pos[k+1] += amp*a*lift*(1-ease((v-0.80)/0.20))*(materialBasis ? mobility : 1);
       } else {
         const free = sleeve ? 1-ease((t-0.51)/0.44) : 1;
         const drape = amp*a*free*mobility;
         pos[k] += drape*((sleeve ? 0.058 : 0.033)*swing + 0.009*air*Math.sin(j.phase-2*t+x*4));
         pos[k+1] += drape*(0.009*Math.abs(swing) + 0.009*x*j.lag);
+      }
+      if (materialBasis) {
+        const [a,b,c,d] = materialBasis, dx = pos[k]-px, dy = pos[k+1]-py;
+        pos[k] = px+a*dx+b*dy;
+        pos[k+1] = py+c*dx+d*dy;
       }
     }
   }
