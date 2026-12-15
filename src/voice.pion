@@ -98,6 +98,7 @@ struct SpeechUnit {
 }
 
 struct SpeechSpan {
+  accent : Bool
   unit : SpeechUnit
   start : Int
   end : Int
@@ -237,7 +238,7 @@ fn speech_units(words : Array[String], first : Int, last : Int, gaps : Bool) -> 
 }
 
 fn speech_span(u : SpeechUnit, start : Int, end : Int) -> SpeechSpan {
-  SpeechSpan::{unit:u,start:start,end:end}
+  SpeechSpan::{accent:false,unit:u,start:start,end:end}
 }
 
 fn speech_prior(units : Array[SpeechUnit], a : Int, b : Int, out : Array[SpeechSpan]) -> Unit {
@@ -399,44 +400,138 @@ fn speech_shape(p : String, t : Double) -> Array[Double] {
 
 fn speech_lips(spans : Array[SpeechSpan], j : Int, sample : Int, db : Double, stress : Double) -> Array[Double] {
   let v=Array::make(5,0.0)
-  let mut seal=0.0; let mut bite=0.0; let mut narrow=0.0; let mut pre=0.0
-  for k in (j-1).max(0)..(j+3).min(spans.length()) {
+  let mut bite=0.0; let mut touch=0.0; let mut pre=0.0
+  let mut weight=0.0; let mut voice=0.0
+  for k in (j-6).max(0)..(j+7).min(spans.length()) {
     let s=spans[k]; let p=s.unit.phone
+    let duration=(s.end-s.start).to_double()/16.0
     let dt=(sample-s.start).to_double()/16.0
     let left=(s.end-sample).to_double()/16.0
-    if dt< -52.0 || left< -55.0 { continue }
-    let phi=speech_shape(p,dt/(dt+left))
-    if dt<0.0 { pre=pre.max((phi[2]+phi[4])*ease_phone(1.0+dt/52.0)) }
-    let contact=ease_phone(1.0+dt.min(left)/if dt<0.0 {48.0} else {43.0})
-    if p=="M" || p=="B" || p=="P" { seal=seal.max(contact); continue }
-    if p=="F" || p=="V" { bite=bite.max(contact); continue }
-    let depth=match s.unit.kind {
-      "sibilant" => 0.14; "nasal" => 0.22; "stop" => 0.08; "friction"|"asp" => 0.19
-      _ => if p=="L" || p=="R" {0.29} else {0.0}
+    if dt< -195.0 || left< -195.0 {continue}
+    if p=="M" || p=="B" || p=="P" {
+      let center=(s.start+s.end)/2
+      let mut repeated=false
+      for m in (k-7).max(0)..k {
+        let prev=spans[m]
+        if split_has(["M","B","P"],prev.unit.phone) && center-(prev.start+prev.end)/2<3520 {repeated=true}
+      }
+      let t=(sample-center).to_double().abs()/16.0
+      let initial=k==0 || s.start-spans[k-1].end>=1760
+      let strong= !repeated && (initial || s.accent || duration>=if p=="M" {45.0} else {40.0})
+      let radius=if strong {104.0} else {92.0}
+      let hold=if strong {(duration*0.35).max(25.0).min(35.0)} else {0.0}
+      touch=touch.max(ease_phone(1.0-(t-hold)/radius)*(if strong {1.0} else {0.38}))
+      continue
     }
-    if depth>0.0 { narrow=narrow.max(depth*contact);continue }
-    let weight=ease_phone(0.5+dt.min(left)/(dt+left).min(58.0))
-    for i in 0..5 {v[i]=v[i]+weight*phi[i]}
+    if p=="F" || p=="V" {
+      bite=bite.max(0.24*ease_phone(1.0+dt.min(left)/98.0))
+      continue
+    }
+    if s.unit.kind!="vowel" && p!="W" && p!="Y" {continue}
+    let phi=speech_shape(p,dt/duration)
+    let influence=ease_phone(1.0+dt.min(left)/118.0)
+    let scale=if s.unit.kind=="glide" {0.35} else {1.0}
+    let w=influence*scale*unit_voice(duration/65.0)
+    if dt<0.0 { pre=pre.max((phi[2]+phi[4])*ease_phone(1.0+dt/52.0)) }
+    voice=voice.max(influence*scale)
+    weight=weight+w
+    for i in 0..5 {v[i]=v[i]+w*phi[i]}
   }
-  if seal>0.0 { bite=0.0 }
-  let mut first=0; let mut second=1
-  for i in 1..5 {
-    if v[i]>v[first] {second=first;first=i} else if v[i]>v[second] {second=i}
-  }
-  for i in 0..5 { if i!=first && i!=second {v[i]=0.0} }
-  let sum=v[first]+v[second]
-  let mut gap=0.0
-  let heights=[1.0,0.46,0.51,0.76,0.88]
+  let heights=[0.582,0.351,0.39,0.492,0.46]
+  let amounts=[0.45,0.245,0.50,0.28,0.56]
+  let spreads=[-0.08,-0.105,-0.255,-0.34,-0.23]
+  let mut gap=0.0; let mut spread=0.0
   for i in 0..5 {
-    v[i]=v[i]/sum.max(1.0)
-    gap=gap+heights[i]*v[i]
-    v[i]=v[i]*(1.0-seal)*(1.0-bite)
+    let w=v[i]/weight.max(0.4)
+    gap=gap+heights[i]*w
+    spread=spread+spreads[i]*w
+    v[i]=amounts[i]*w
   }
-  let power=unit_voice(((db+13.0)*0.083).exp())
-  let open=unit_voice((gap*(0.14+0.60*power+0.09*stress)+narrow)*ease_phone((db+65.0)/28.0))*(1.0-seal)*(1.0-bite)+0.12*bite
-  let round=v[2]+v[4]
-  let spread=0.46*v[1]+0.24*v[3]-0.76*round.max(0.72*pre)
-  [open,v[0],v[1],v[2],v[3],v[4],0.68*round,spread,0.0,open*0.84,seal,bite]
+  let power=unit_voice((db+42.0)/27.0)
+  let open=gap*voice*(0.85+0.20*power+0.065*stress)
+  let round=v[2]/0.50+v[4]/0.56
+  [open,v[0],v[1],v[2],v[3],v[4],0.2*round,spread-0.09*pre*(1.0-round),0.0,open*0.84,touch,bite]
+}
+
+// The exact critically damped step reaches 80% at omega*t ≈ 3.
+// Opposite sweeps cancel the delay without shifting the director clock.
+fn settle_voice(values : Array[Double], seconds : Double) -> Unit {
+  let h=3.0/(60.0*seconds)
+  let decay=(-h).exp()
+  let n=values.length()
+  for reverse in [false,true] {
+    let mut x=values[if reverse {n-1} else {0}]; let mut v=0.0
+    for i in 0..n {
+      let k=if reverse {n-i-1} else {i}
+      let d=x-values[k]; let step=h*(d+v)
+      x=values[k]+(d+step)*decay
+      v=(v-step)*decay
+      values[k]=x
+    }
+  }
+}
+
+fn lip_span_weight(k : Int) -> Double {
+  if k==3 || k==5 {0.32} else {0.13}
+}
+
+fn phrase_motion(tracks : Array[Array[Double]]) -> Unit {
+  for k in [0,1,2,3,4,5,6,7,11,12,13] {
+    settle_voice(tracks[k],if k==0 {0.070} else {0.080})
+  }
+  let n=tracks[0].length()
+  for i in 0..n {
+    let touch=tracks[10][i]
+    tracks[0][i]=tracks[0][i]*(1.0-touch)
+    tracks[10][i]=touch*0.2
+    tracks[11][i]=tracks[11][i]*(1.0-touch)
+    if tracks[0][i]<0.006 {tracks[0][i]=0.0}
+  }
+  for reverse in [false,true] {
+    for i in 1..n {
+      let k=if reverse {n-i-1} else {i}
+      let previous=if reverse {k+1} else {k-1}
+      tracks[0][k]=tracks[0][k].min(tracks[0][previous]+0.084)
+    }
+  }
+  for i in 0..n {
+    let drive=ease_phone(tracks[0][i]/0.205)
+    let mut top=0.0; let mut next=0.0; let mut third=0.0
+    for k in 1..6 {
+      let x=tracks[k][i]
+      third=third.max(x.min(next))
+      next=next.max(x.min(top))
+      top=top.max(x)
+    }
+    for k in 1..6 {tracks[k][i]=(tracks[k][i]-third).max(0.0)*drive}
+    tracks[6][i]=tracks[6][i]*drive
+    tracks[7][i]=tracks[7][i]*(0.2+0.8*drive)
+    tracks[9][i]=tracks[0][i]*0.84
+    if i==0 {continue}
+    let mut delta=0.0
+    for k in 1..8 {
+      delta=delta+lip_span_weight(k)*(tracks[k][i]-tracks[k][i-1]).abs()
+    }
+    let scale=0.047/delta.max(0.047)
+    for k in 1..8 {
+      let x=tracks[k][i-1]
+      tracks[k][i]=x+(tracks[k][i]-x)*scale
+    }
+    let mut first=0; let mut second=0
+    for k in 1..6 {
+      if first==0 || tracks[k][i]>tracks[first][i] {second=first; first=k}
+      else if second==0 || tracks[k][i]>tracks[second][i] {second=k}
+    }
+    // Dropping a fading vowel can spend more than the interpolation budget.
+    let mut drop=0.0
+    for k in 1..6 {
+      if k!=first && k!=second {drop=drop+lip_span_weight(k)*tracks[k][i]}
+    }
+    for k in 1..6 {
+      let keep=if drop>0.002 {tracks[k][i-1]>0.0} else {k==first || k==second}
+      if !keep {tracks[k][i]=0.0}
+    }
+  }
 }
 
 struct VoiceBeat {
@@ -451,7 +546,7 @@ fn voice_component(data : json::Json, key : String, i : Int) -> Double {
 
 fn speech_performance(lines : Array[json::Json], counts : Array[Int], spans : Array[SpeechSpan], emotions : Array[json::Json]) -> Result[Array[VoiceBeat],String] {
   let beats : Array[VoiceBeat]=[]
-  let mut first=0; let mut last_blink= -1.0
+  let mut first=0; let mut last_blink= -2.15
   for j in 0..lines.length() {
     let l=lines[j]; let limit=first+counts[j]
     let mut start= -1; let mut end=0
@@ -470,16 +565,22 @@ fn speech_performance(lines : Array[json::Json], counts : Array[Int], spans : Ar
       let i=first+beat.get_i64("i").unwrap_or(-1L).to_int()
       if i<first || i>=limit { return Err("invalid director beat index") }
       let mut center= -1
-      for s in spans {
+      let accent=beat.get_f64("stress").unwrap_or(0.0)>=0.45
+      let mut nucleus=false
+      for k in 0..spans.length() {
+        let s=spans[k]
         if s.unit.word!=i {continue}
-        center=(s.start+s.end)/2
-        if s.unit.kind=="vowel" {break}
+        if accent {spans[k]=SpeechSpan::{unit:s.unit,start:s.start,end:s.end,accent:true}}
+        if !nucleus {
+          center=(s.start+s.end)/2
+          nucleus=s.unit.kind=="vowel"
+        }
       }
       if center<0 { return Err("unmapped beat") }
       let t=center.to_double()/16000.0
       let mut b=beat
       if b.get_bool("blink").unwrap_or(false) {
-        if t-last_blink<0.55 || b.get_bool("wink").unwrap_or(false) {
+        if t-last_blink<2.15 || b.get_bool("wink").unwrap_or(false) {
           b=b.set_field("blink",json::Json::bool(false)).unwrap_or(beat)
         } else {last_blink=t}
       }
@@ -516,19 +617,19 @@ fn speech_tracks(n : Int, f : Array[Acoustic], spans : Array[SpeechSpan], lines 
       let b=beat.data
       let emphasis=unit_voice(b.get_f64("stress").unwrap_or(0.0))
       stress=stress.max(emphasis*beat_pulse(lip_t-beat.t,0.15))
-      x=x+b.get_f64("mouthX").unwrap_or(0.0)*4.5*beat_pulse(lip_t-beat.t,0.235)
+      x=x+b.get_f64("mouthX").unwrap_or(0.0)*2.65*beat_pulse(lip_t-beat.t,0.315)
       breath=breath.max(b.get_f64("breath").unwrap_or(0.0)*beat_pulse(dt-0.2,0.265))
-      brow=brow+b.get_f64("brow").unwrap_or(0.0)*beat_pulse(dt+0.08,0.24)
-      nod=nod+voice_component(b,"head",0)*(beat_pulse(dt-0.065,0.235)-0.29*beat_pulse(dt-0.295,0.21))
+      brow=brow+b.get_f64("brow").unwrap_or(0.0)*beat_pulse(dt+0.08,0.31)
+      nod=nod+voice_component(b,"head",0)*(beat_pulse(dt-0.065,0.32)-0.29*beat_pulse(dt-0.295,0.21))
       tilt=tilt+voice_component(b,"head",1)*beat_pulse(dt-0.1,0.45)
       if b.get_bool("blink").unwrap_or(false) {
-        blink=blink.max(beat_pulse(dt-0.16,if dt<0.16 {0.085} else {0.128}))
+        blink=blink.max(beat_pulse(dt-0.16,if dt<0.16 {0.108} else {0.164}))
       }
     }
     let db=if sample>=n { -100.0 } else { f[((sample+40)/80).min(f.length()-1)].db }
     let row=speech_lips(spans,j,sample,db,stress)
-    let round=row[3]+row[5]
-    let form=smile*(1.0-0.86*round)*(1.0-0.55*row[10])-0.22*breath
+    let round=row[3]/0.5+row[5]/0.56
+    let form=smile*(1.0-0.76*round)*(1.0-0.32*row[10])-0.22*breath
     let yaw=0.95*tilt
     for value in [x.min(0.45).max(-0.45)*(1.0-0.65*round),form,nod+0.9*breath,tilt,yaw,
       yaw*0.17,breath*0.32,tilt*0.14,0.0,0.0,0.0,0.0,0.0,-0.024*yaw,0.018*nod,
@@ -536,17 +637,7 @@ fn speech_tracks(n : Int, f : Array[Acoustic], spans : Array[SpeechSpan], lines 
       (1.0-blink)*unit_voice(1.0-0.21*smile+0.09*brow-0.14*breath)] { row.push(value) }
     for k in 0..keys.length() { tracks[k].push(row[k]) }
   }
-  // A centered jaw filter adds no phase delay. Hard contacts keep their exact aperture.
-  let apertures=tracks[0]
-  let mut left=apertures[0]
-  for i in 0..apertures.length() {
-    let x=apertures[i]
-    if tracks[10][i]<1.0 && tracks[11][i]<1.0 {
-      apertures[i]=0.25*(left+2.0*x+apertures[(i+1).min(apertures.length()-1)])
-      tracks[9][i]=apertures[i]*0.84
-    }
-    left=x
-  }
+  phrase_motion(tracks)
   let fields : Array[(String,json::Json)]=[]
   for k in 0..keys.length() {fields.push((keys[k],ir_numbers(tracks[k])))}
   json::Json::obj(fields)

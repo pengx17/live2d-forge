@@ -71,7 +71,8 @@ test "voice lips anticipate phone stamps while clauses stay on media time" {
   let t=json::parse("{\"sha256\":\"ok\",\"unit\":\"ms\",\"phones\":[{\"phone\":\"M\",\"start\":80,\"end\":135},{\"phone\":\"IY1\",\"start\":135,\"end\":190}]}").unwrap_or(none)
   let doc=voice_document(Bytes::new(6400),"ok","en","me",none,t).unwrap_or(none)
   let seal=doc.get("tracks").unwrap_or(none).get_array("seal").unwrap_or([])
-  debug_assert(seal.length()==12 && seal[2].as_f64().unwrap_or(1.0)<1.0 && seal[3].as_f64()==Some(1.0),"480 sample lead")
+  debug_assert(seal.length()==12 && seal[3].as_f64().unwrap_or(1.0)<0.2 && seal[4].as_f64()==Some(0.2) &&
+    seal[6].as_f64()==Some(0.2) && seal[7].as_f64().unwrap_or(1.0)<0.2,"soft contact centered 480 samples early")
   let e=doc.get_array("emotions").unwrap_or([])
   debug_assert(e.length()==1 && e[0].get_f64("t0")==Some(0.08) && doc.get_i64("lead_in")==Some(0L),"unaltered media time")
 }
@@ -85,17 +86,51 @@ test "voice visemes distinguish umlaut, voiced fricatives and bilabial closures"
     if p=="YU" {
       debug_assert(r[2]>0.0 && r[3]>r[2] && r[11]==0.0,"rounded front vowel")
       let early=speech_lips(s,0,80,-13.0,0.5)
-      debug_assert(early[0]==0.0 && early[7]<0.0,"horizontal anticipation only")
-    } else if p=="F" || p=="V" {debug_assert(r[11]==1.0 && r[10]==0.0,"bite")}
+      debug_assert(early[0]>0.0 && early[0]<r[0] && early[7]<0.0,"gradual rounding before nucleus")
+    } else if p=="F" || p=="V" {debug_assert(r[11]==0.24 && r[10]==0.0,"light bite")}
     else {debug_assert(r[10]==1.0 && r[11]==0.0 && r[0]==0.0,"seal")}
   }
-  let spans=[speech_span(speech_phone(0,"OY"),0,800),speech_span(speech_phone(1,"YU"),800,1600)]
-  for i in 0..1600 {
-    let row=speech_lips(spans,if i<800 {0} else {1},i,-14.0,0.4)
-    let mut active=0;let mut sum=0.0
-    for j in 1..6 {if row[j]>0.0 { active=active+1 };sum=sum+row[j]}
-    debug_assert(active<=2 && sum<=1.000001,"two adjacent targets")
+}
+
+test "voice repeats relax the second contact without losing the first" {
+  let spans=[speech_span(speech_phone(0,"M"),0,800),speech_span(speech_phone(0,"IY"),800,2400),
+    speech_span(speech_phone(1,"M"),2400,3200),speech_span(speech_phone(1,"IY"),3200,4800)]
+  let first=speech_lips(spans,0,400,-14.0,0.6)
+  let second=speech_lips(spans,2,2800,-14.0,0.6)
+  debug_assert(first[10]==1.0 && second[10]>0.0 && second[10]<0.5,"one full closure per cluster")
+}
+
+test "voice coarticulation bounds both axes and keeps two final vowels" {
+  let spans=[speech_span(speech_phone(0,"OY"),0,3600),speech_span(speech_phone(1,"YU"),3600,5200),
+    speech_span(speech_phone(2,"AA"),5200,9600),speech_span(speech_phone(3,"M"),9600,10800),
+    speech_span(speech_phone(4,"EH"),10800,14400)]
+  let tracks : Array[Array[Double]]=[]
+  for _ in 0..14 {tracks.push([])}
+  for i in 0..54 {
+    let row=speech_lips(spans,0,i*16000/60,-14.0,0.4)
+    for k in 0..14 {tracks[k].push(if k<12 {row[k]} else {0.0})}
   }
+  phrase_motion(tracks)
+  debug_assert(tracks[0][27]>0.3 && tracks[0][38]==0.0 && tracks[0][50]>0.2,"open, seal, release")
+  for i in 1..54 {
+    let mut active=0;let mut sum=0.0;let mut width=0.0
+    for k in 1..8 {
+      if k<=5 && tracks[k][i]>0.0 {active=active+1;sum=sum+tracks[k][i]}
+      let impact=if k==3 || k==5 {0.32} else {0.13}
+      width=width+impact*(tracks[k][i]-tracks[k][i-1]).abs()
+    }
+    debug_assert(active<=2 && sum<=1.000001,"two adjacent targets")
+    debug_assert(width<=0.047001 && (tracks[0][i]-tracks[0][i-1]).abs()<=0.084001,"per-frame motion budget")
+    debug_assert(tracks[9][i]==tracks[0][i]*0.84,"jaw follows the filtered opening")
+  }
+}
+
+test "voice damping suppresses short pulses without delaying the peak" {
+  let x=Array::make(81,0.0)
+  for i in 39..42 {x[i]=1.0}
+  settle_voice(x,0.099)
+  debug_assert(x[40]>0.2 && x[40]<0.5 && x[40]>x[39] && x[40]>x[41],"centered 50 ms pulse")
+  debug_assert((x[35]-x[45]).abs()<0.00001,"no added lag")
 }
 
 test "voice alignment follows a delayed nucleus and reports an infeasible window" {
