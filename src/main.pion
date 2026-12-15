@@ -27,7 +27,7 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "  live2d-forge detail-audit <capture-directory>")
   io_println(world, "  live2d-forge fetch-stage-extras [--models] [--root <checkout>]")
   io_println(world, "  live2d-forge gen-guides --mode open-mouth|back-hair|art -o <png> [--input <image>] [--back-hair <cutout>] [--desc <text>] [--ref <image>] [--mood <mood>] [--feedback <text>]")
-  io_println(world, "  live2d-forge gen-voice --char-id <id> --label <name> [--mood warm|stoic|cheerful] [--out-dir <dir>] [--zh-text <text>] [--en-text <text>]")
+  io_println(world, "  live2d-forge gen-voice --char-id <id> --label <name> [--mood warm|stoic|cheerful] [--out-dir <dir>] [--zh-text <text>] [--en-text <text>] [--lang zh|en --audio <mp3> [--score <director-or-track.json>] [--timings <alignment.json>]]")
   io_println(world, "  live2d-forge admit-assembly <psd> <work> <project> <id> <receipt-hash> <psd-hash>")
   io_println(world, "  live2d-forge admit-motion <bundle-hash> <report> <review>")
   io_println(world, "  live2d-forge probe <png|jpg|webp|psd|k2d>")

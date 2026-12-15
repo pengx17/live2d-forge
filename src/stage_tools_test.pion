@@ -40,16 +40,80 @@ test "guide generation orders reference images and accepts both inline payload s
   debug_assert(host::remove_tree(world,root),"cleanup")
 }
 
-test "voice envelopes handle empty PCM, signed peaks and a partial final frame" {
-  let empty = voice_envelope(Bytes::new(0))
-  let quiet = empty.get_array("open").unwrap_or([])
-  debug_assert(quiet.length() == 1 && quiet[0].as_f64() == Some(0.0),"one silent frame")
-  let samples = Bytes::new(534*2)
-  samples[1067] = 128.to_byte()
-  let track = voice_envelope(samples)
-  let open = track.get_array("open").unwrap_or([])
-  let a = track.get_array("A").unwrap_or([])
-  debug_assert(open.length() == 2 && open[0].as_f64() == Some(0.0) && open[1].as_f64() == Some(0.55),"signed partial frame")
-  debug_assert(a[1].as_f64() == Some(0.303),"scaled rounded mouth")
-  debug_assert(voice_millis(1.2345) == 1.234 && voice_millis(1.0625) == 1.063,"binary half steps")
+test "voice PCM uses centered windows and keeps the last partial frame" {
+  let missing=json::Json::null()
+  debug_assert(voice_document(Bytes::new(0),"","en","Oh",missing,missing).is_err(),"no PCM")
+  let pcm=Bytes::new(1068); pcm[1067]=128.to_byte()
+  let bands=speech_bands(pcm)
+  debug_assert(bands.length()==7 && bands[0].db< -100.0 && bands[6].db> -26.0,"signed last sample")
+  let doc=voice_document(pcm,"","en","Oh",missing,missing).unwrap_or(missing)
+  debug_assert(doc.get_i64("fps")==Some(60L) && doc.get_i64("n_frames")==Some(3L),"ceil sample duration")
+  let failed=doc.get("alignment").unwrap_or(missing).get_array("lowConfidence").unwrap_or([])
+  debug_assert(failed.length()==2,"lexical and duration fallback")
+}
+
+test "voice sync binds timing digest, bounds, units and monotonicity" {
+  let none=json::Json::null()
+  let t=json::parse("{\"sha256\":\"ok\",\"unit\":\"ms\",\"words\":[{\"start\":10,\"end\":70},{\"start\":71.25,\"end\":150}]}").unwrap_or(none)
+  let words=["M IY","B IY"]
+  let s=speech_align([],2400,words,none,t,"ok",[]).unwrap_or([])
+  debug_assert(s.length()==4 && s[0].start==160 && s[1].end==1120 && s[2].start==1140 && s[3].end==2400,"no clock rounding")
+  debug_assert(speech_align([],2400,words,none,t,"bad",[]).is_err(),"digest")
+  debug_assert(speech_align([],2399,words,none,t,"ok",[]).is_err(),"bounds")
+  debug_assert(speech_align([],2400,words,none,t.set_field("unit",json::Json::str("s")).unwrap_or(t),"ok",[]).is_err(),"unit")
+  let rows=t.get_array("words").unwrap_or([])
+  let reversed=t.set_field("words",json::Json::arr([rows[1],rows[0]])).unwrap_or(t)
+  debug_assert(speech_align([],2400,words,none,reversed,"ok",[]).is_err(),"monotone")
+}
+
+test "voice lips anticipate phone stamps while clauses stay on media time" {
+  let none=json::Json::null()
+  let t=json::parse("{\"sha256\":\"ok\",\"unit\":\"ms\",\"phones\":[{\"phone\":\"M\",\"start\":80,\"end\":135},{\"phone\":\"IY1\",\"start\":135,\"end\":190}]}").unwrap_or(none)
+  let doc=voice_document(Bytes::new(6400),"ok","en","me",none,t).unwrap_or(none)
+  let seal=doc.get("tracks").unwrap_or(none).get_array("seal").unwrap_or([])
+  debug_assert(seal.length()==12 && seal[2].as_f64().unwrap_or(1.0)<1.0 && seal[3].as_f64()==Some(1.0),"480 sample lead")
+  let e=doc.get_array("emotions").unwrap_or([])
+  debug_assert(e.length()==1 && e[0].get_f64("t0")==Some(0.08) && doc.get_i64("lead_in")==Some(0L),"unaltered media time")
+}
+
+test "voice visemes distinguish umlaut, voiced fricatives and bilabial closures" {
+  debug_assert(pinyin_phones("lü4")=="L YU" && pinyin_phones("yu3")=="Y YU","umlaut")
+  debug_assert(pinyin_phones("guo3")=="G W AO" && english_guess("oh")=="OW1","glide and nucleus")
+  for p in ["YU","F","V","B","P","M"] {
+    let s=[speech_span(speech_phone(0,p),800,2400)]
+    let r=speech_lips(s,0,1600,-13.0,0.5)
+    if p=="YU" {
+      debug_assert(r[2]>0.0 && r[3]>r[2] && r[11]==0.0,"rounded front vowel")
+      let early=speech_lips(s,0,80,-13.0,0.5)
+      debug_assert(early[0]==0.0 && early[7]<0.0,"horizontal anticipation only")
+    } else if p=="F" || p=="V" {debug_assert(r[11]==1.0 && r[10]==0.0,"bite")}
+    else {debug_assert(r[10]==1.0 && r[11]==0.0 && r[0]==0.0,"seal")}
+  }
+  let spans=[speech_span(speech_phone(0,"OY"),0,800),speech_span(speech_phone(1,"YU"),800,1600)]
+  for i in 0..1600 {
+    let row=speech_lips(spans,if i<800 {0} else {1},i,-14.0,0.4)
+    let mut active=0;let mut sum=0.0
+    for j in 1..6 {if row[j]>0.0 { active=active+1 };sum=sum+row[j]}
+    debug_assert(active<=2 && sum<=1.000001,"two adjacent targets")
+  }
+}
+
+test "voice alignment follows a delayed nucleus and reports an infeasible window" {
+  let pcm=Bytes::new(9600)
+  for i in 1600..3680 {
+    pcm[i*2+1]=(if i%64<32 {60} else {196}).to_byte()
+  }
+  let f=speech_bands(pcm)
+  let units=speech_units(["AA1"],0,1,true)
+  let path : Array[SpeechSpan]=[]
+  debug_assert(speech_dp(f,units,0,60,path),"feasible")
+  debug_assert(path.length()==1 && (path[0].start-1600).abs()<=240 && (path[0].end-3680).abs()<=240,"energy boundaries")
+  debug_assert(!speech_dp(f,units,0,3,[]),"too short")
+  let none=json::Json::null()
+  let lines=json::parse("{\"lines\":[{\"phones\":[\"AA1\"]}]}").unwrap_or(none)
+  let doc=voice_document(pcm,"a","en","ah",lines,none).unwrap_or(none)
+  let a=doc.get("alignment").unwrap_or(none)
+  debug_assert(a.get_str("source")==Some("dp") && a.get_array("lowConfidence").unwrap_or([]).length()==0,"aligned")
+  let wrong=lines.set_field("sha256",json::Json::str("b")).unwrap_or(none)
+  debug_assert(voice_document(pcm,"a","en","ah",wrong,none).is_err(),"different recording")
 }
