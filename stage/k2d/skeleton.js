@@ -118,7 +118,7 @@ function integer(value, lo, hi = Number.MAX_SAFE_INTEGER) {
 }
 
 function real(value) {
-  if (typeof value === 'number') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (!(value instanceof Decimal)) reject('number');
   const n = Number(value.raw);
   if (!Number.isFinite(n)) reject('number');
@@ -311,7 +311,7 @@ async function project(doc, payload, external, images) {
     id(key);
     if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) reject('receipt');
   }
-  const s = object(doc.get('skeleton'), 'version canvas slices drawOrder bones chains contacts bindings', 'reg gravity');
+  const s = object(doc.get('skeleton'), 'version canvas slices drawOrder bones chains contacts bindings', 'reg gravity axes');
   integer(s.get('version'), 1, 1);
   const canvas = object(s.get('canvas'), 'w h');
   for (const k of ['w','h']) integer(canvas.get(k), 1);
@@ -320,6 +320,7 @@ async function project(doc, payload, external, images) {
   vector(s.get('gravity'), 2);
   const [a,b,,c,d] = vector(s.get('reg'), 6), det = a*d - b*c;
   if (!Number.isFinite(det) || det === 0) reject('registration');
+  if (s.has('axes')) normalizedAxes(s.get('axes'));
   const slices = ids(s.get('slices')).sort(), order = ids(s.get('drawOrder'));
   const available = new Set(slices);
   if (slices.length !== order.length || order.some(k => !available.has(k))) reject('draw_order');
@@ -360,7 +361,9 @@ export async function parseK2D2Bundle(raw, limits = SKELETON_JSON_LIMITS) {
   const payloadBase = 8 + length, payload = bytes.subarray(payloadBase);
   const doc = decode(bytes.subarray(8, payloadBase), limits), images = [];
   if (!(doc instanceof Map) || doc.get('magic') !== 'K2D2') reject('magic');
-  const stage = doc.has('stage') ? plain(object(doc.get('stage'))) : null;
+  const stageFields = doc.has('stage') ? object(doc.get('stage')) : null;
+  if (stageFields?.has('axes')) reject('stage');
+  const stage = stageFields && plain(stageFields);
   if (stage && !doc.has('layers')) validateStage(stage);
   const surfaceVersion = doc.has('surfaceVersion') ? integer(doc.get('surfaceVersion'), 1, 1) : null;
   const layers = doc.has('layers') ? new Map() : null;
@@ -409,12 +412,21 @@ const turn = (v, a) => add(v.map(x => x*Math.cos(a)), perp(v), Math.sin(a));
 const delta = (u, v) => Math.atan2(dot(perp(u), v), dot(u, v));
 
 function unit(v) {
-  const length = norm(vector(v, 2));
+  const values = vector(v, 2), length = norm(values);
   if (!length || !Number.isFinite(length)) reject('direction');
-  return v.map(x => x/length);
+  return values.map(x => x/length);
+}
+
+function normalizedAxes(axes) {
+  const a = axes instanceof Map ? Object.fromEntries(axes) : axes;
+  if (!a || Array.isArray(a) || !Object.hasOwn(a, 'u') || !Object.hasOwn(a, 's') || Object.keys(a).length !== 2) reject('axes');
+  const U = unit(a.u), S = unit(a.s);
+  if (!(Math.abs(dot(perp(U), S)) > 1e-8)) reject('axes');
+  return { U, S };
 }
 
 function validateStage(stage) {
+  if (Object.hasOwn(stage, 'axes')) reject('stage');
   function visit(value) {
     if (!value || typeof value !== 'object') return;
     if (Object.hasOwn(value, 'len') && Object.hasOwn(value, 'sha256')) reject('stage');
@@ -424,10 +436,6 @@ function validateStage(stage) {
     }
   }
   visit(stage);
-  if (Object.hasOwn(stage, 'axes')) {
-    const a = stage.axes;
-    if (!a || Object.keys(a).length !== 2 || !(Math.abs(dot(perp(unit(a.u)), unit(a.s))) > 1e-8)) reject('axes');
-  }
 }
 
 export function solveChain(H, A, { a, b, s = 0, sigma = 1, zmin = 0, pole, handedness = 1, L = Math.max(a,b) }) {
@@ -493,8 +501,9 @@ export function validatePlayableSkeleton(skeleton, stage = null) {
   }
   if (order.length !== bones.length) reject('bone');
   const point = k => rest.get(k)?.p ?? reject('axes');
-  const U = unit(stage?.axes?.u ?? sub(point('neck'),point('pelvis')));
-  const S = stage?.axes ? unit(stage.axes.s) : perp(U,handedness);
+  const axes = Object.hasOwn(skeleton, 'axes') && skeleton.axes !== undefined ? normalizedAxes(skeleton.axes) : null;
+  const U = axes?.U ?? unit(sub(point('neck'),point('pelvis')));
+  const S = axes?.S ?? perp(U,handedness);
   const ends = new Set();
   for (const chain of chains) {
     const { root,mid,end,sigma,foldPole,z0=0,zmin=0,s=0,rootZ=0,endZ=0 } = chain;

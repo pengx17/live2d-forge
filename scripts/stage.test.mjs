@@ -782,16 +782,20 @@ function playable() {
   const a = { ...layer, slice:'a', id:0, ir:{domain:'hair'}, surface:{ form:block(0), strand:block(1) } };
   const z = { ...layer, ...block(2), slice:'z', id:1, ir:{domain:'skin'}, surface:{ form:block(3), finish:'matte' } };
   const payload = Buffer.concat([bytes,...Array(4).fill(bytes.subarray(off,off+len))]);
-  Object.assign(doc,{ layers:[a,z], surfaceVersion:1, stage:testAxes, payloadSize:payload.length });
+  Object.assign(doc.skeleton,testAxes);
+  Object.assign(doc,{ layers:[a,z], surfaceVersion:1, stage:{nested:{axes:null}}, payloadSize:payload.length });
   return { doc, payload };
 }
 
 test('playable blocks share one payload partition and leave the P0 digest unchanged', async () => {
   const {doc,payload} = playable(), raw = framed(JSON.stringify(doc),payload);
   const b = await parseK2D2Bundle(raw);
-  assert.equal(b.sha256,(await parseK2D2Bundle(pairedBundle())).sha256);
+  const paired = JSON.parse(skeletonFixture('header/paired.json'));
+  Object.assign(paired.skeleton,testAxes);
+  const reference = await projectSkeletonK2dHeader(Buffer.from(JSON.stringify(paired)),skeletonFixture('bytes/payload.bin'));
+  assert.equal(b.sha256,reference.sha256);
   assert.deepEqual(b.layers.map(l => l.slice),['z','a']);
-  assert.deepEqual(b.stage,testAxes);
+  assert.deepEqual(b.stage,doc.stage);
   assert.equal(b.surfaceVersion,1);
   assert.equal(b.model,null);
   assert.equal(b.blocks.size,3);
@@ -806,6 +810,34 @@ test('playable blocks share one payload partition and leave the P0 digest unchan
   await assert.rejects(parseK2D2Bundle(framed(JSON.stringify(doc),payload)),{code:'range'});
 });
 
+test('skeleton axes retain their scales in the digest and normalize only for playback', async () => {
+  const {skeleton} = JSON.parse(skeletonFixture('header/empty.json'));
+  const project = axes => projectSkeletonIr(Buffer.from(JSON.stringify({skeleton:{...skeleton,axes}})),new Map());
+  assert.equal(Object.hasOwn((await project()).skeleton,'axes'),false);
+  const base = await project({u:[1,0],s:[0,1.5]});
+  for (const axes of [{u:[2,0],s:[0,1.5]},{u:[1e200,0],s:[0,1e-200]}]) {
+    const result = await project(axes);
+    assert.notEqual(result.sha256,base.sha256);
+    assert.deepEqual(result.skeleton.axes,axes);
+    const {U,S} = validatePlayableSkeleton(result.skeleton);
+    assert.deepEqual([U,S],[[1,0],[0,1]]);
+  }
+});
+
+test('axis shape precedes direction checks in projection and playback', async () => {
+  const raw = skeletonFixture('header/empty.json').toString();
+  for (const [value,code] of [
+    ...['null','[]','[1,2]','42','{}','{"u":[1,0]}','{"u":[1,0],"s":[0,1],"z":1}',
+      '{"u":[1,0],"z":1}','{"u":[1,0],"s":[1,1e-8]}'].map(v => [v,'axes']),
+    ['{"u":[0,0],"s":[0,1]}','direction'], ['{"u":[1.5e308,1.5e308],"s":[0,1]}','direction'],
+    ['{"u":[1e309,0],"s":[0,1]}','number'], ['{"u":[1],"s":[0,1]}','vector'],
+  ]) {
+    const header = raw.replace('"version":','"axes":'+value+',"version":');
+    await assert.rejects(parseK2D2Bundle(framed(header)),{code});
+    assert.throws(() => validatePlayableSkeleton({...testRig(),axes:JSON.parse(value)}),{code});
+  }
+});
+
 test('playable metadata rejects aliases, old drivers, nulls and untyped surfaces', async () => {
   const {doc,payload} = playable();
   const invalid = raw => assert.rejects(parseK2D2Bundle(framed(raw,payload)),SyntaxError);
@@ -816,7 +848,7 @@ test('playable metadata rejects aliases, old drivers, nulls and untyped surfaces
     d => d.layers[0].opacity = 1.1, d => d.layers[0].slice = 'z', d => d.layers[1].slice = 'x',
     d => delete d.layers[0].ir.domain, d => delete d.layers[1].surface, d => delete d.layers[1].surface.form,
     d => d.layers[0].surface.extra = 1, d => d.layers[0].ir.domain = 'fabric', d => delete d.layers[0].surface.strand,
-    d => d.stage.axes.s = [0,2], d => d.stage.blob = d.layers[0].surface.form,
+    d => d.skeleton.axes.s = [0,2], d => d.stage.blob = d.layers[0].surface.form,
   ]) {
     const copy = structuredClone(doc);
     change(copy);
@@ -828,7 +860,11 @@ test('playable metadata rejects aliases, old drivers, nulls and untyped surfaces
     await invalid(JSON.stringify(doc).replace('"stage":{','"stage":{"'+escaped+'":null,'));
   }
   const bare = JSON.parse(skeletonFixture('header/empty.json'));
-  bare.stage = testAxes;
+  for (const v of ['null','{"u":[1,0],"s":[0,1]}','{"u":[1e309,0],"s":[0,1]}']) {
+    const raw = JSON.stringify(bare).replace('{','{"stage":{"axes":'+v+'},');
+    await assert.rejects(parseK2D2Bundle(framed(raw)),{code:'stage'});
+  }
+  Object.assign(bare.skeleton,testAxes);
   bare.layers = [];
   assert.equal((await parseK2D2Bundle(framed(JSON.stringify(bare)))).surfaceVersion,null);
 });
@@ -855,7 +891,7 @@ test('K2D2 rejects duplicate layer IDs and oversized dimensions before image or 
 
 test('hidden mouth sources require a draw slot and active texture references', () => {
   const {doc} = playable(), l = doc.layers[0];
-  doc.stage = { ...testAxes,p2lMouth:{meshes:[{tex:'lip',nv:3,rest:btoa('a'.repeat(24)),uv:btoa('b'.repeat(24)),idx:btoa('abcdef')}]} };
+  doc.stage = { p2lMouth:{meshes:[{tex:'lip',nv:3,rest:btoa('a'.repeat(24)),uv:btoa('b'.repeat(24)),idx:btoa('abcdef')}]} };
   Object.assign(l,{name:'lip',hidden:true});
   assert.throws(() => skeletonStage(doc),/mouth/);
   l.path = '頭/顔/口P2L';
@@ -1075,14 +1111,14 @@ test('playability enforces signed depth, authoritative FK and a nonsingular basi
   const spec = testRig();
   for (const bad of [{z0:-0.01},{zmin:0.1},{z0:0.01,zmin:0.1},{rootZ:0.1},{s:0.1},{foldPole:[0,0]}])
     assert.throws(() => validatePlayableSkeleton({...spec,chains:[{...spec.chains[0],...bad}]}));
-  for (const s of [[0,0],[1e-10,1]]) assert.throws(() => validatePlayableSkeleton(spec,{axes:{u:[0,1],s}}));
+  assert.throws(() => validatePlayableSkeleton(spec,testAxes),{code:'stage'});
   assert.throws(() => validatePlayableSkeleton({...spec,reg:[1,1,0,2,2,0]}));
   spec.bones[1].rest[0] += 0.00011;
   assert.throws(() => validatePlayableSkeleton(spec),{code:'rest'});
   const sparse = testRig();
   sparse.bones.pop();
   assert.throws(() => validatePlayableSkeleton(sparse),{code:'axes'});
-  assert.deepEqual(validatePlayableSkeleton(sparse,testAxes).U,[0,-1]);
+  assert.deepEqual(validatePlayableSkeleton({...sparse,...testAxes}).U,[0,-1]);
   assert.throws(() => createSkeletonSolver(testRig([lock('foot',[0,0])])),{code:'static_anchor'});
 });
 
