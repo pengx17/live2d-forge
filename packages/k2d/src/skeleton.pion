@@ -55,6 +55,17 @@ fn sk_vec(v : json::Json, size : Int) -> Result[Array[Double],String] {
   Ok(nums)
 }
 
+fn sk_unit(v : json::Json) -> Result[(Double, Double), String] {
+  let a = sk_vec(v, 2)?
+  let scale = a[0].abs().max(a[1].abs())
+  if scale == 0.0 { return Err("direction") }
+  let x = a[0] / scale
+  let y = a[1] / scale
+  let length = scale * (x * x + y * y).sqrt()
+  if json::Json::float(length).as_f64().is_none() { return Err("direction") }
+  Ok((a[0] / length, a[1] / length))
+}
+
 fn sk_get(v : json::Json, key : String) -> json::Json {
   v.get(key).unwrap_or(json::Json::null())
 }
@@ -279,7 +290,7 @@ fn sk_project_doc(
     }
   }
   let s = sk_get(doc,"skeleton")
-  let obj = sk_object(s,["version","canvas","slices","drawOrder","bones","chains","contacts","bindings"],["reg","gravity"])?
+  let obj = sk_object(s,["version","canvas","slices","drawOrder","bones","chains","contacts","bindings"],["reg","gravity","axes"])?
   let _ = sk_int(s,"version",1L,1L)?
   let canvas = sk_get(s,"canvas")
   let _ = sk_object(canvas,["w","h"])?
@@ -292,6 +303,15 @@ fn sk_project_doc(
   let m = sk_vec(reg,6)?
   let det = m[0]*m[4]-m[1]*m[3]
   if det == 0.0 || json::Json::float(det).as_f64().is_none() { return Err("registration") }
+  match s.get("axes") {
+    Some(axes) => {
+      if sk_object(axes, ["u","s"]).is_err() { return Err("axes") }
+      let (ux, uy) = sk_unit(sk_get(axes, "u"))?
+      let (sx, sy) = sk_unit(sk_get(axes, "s"))?
+      if (ux * sy - uy * sx).abs() <= 1.0e-8 { return Err("axes") }
+    }
+    None => ()
+  }
   let slices = sk_ids(sk_get(s,"slices"))?
   let order = sk_ids(sk_get(s,"drawOrder"))?
   slices.sort()

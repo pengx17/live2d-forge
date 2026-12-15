@@ -1140,7 +1140,7 @@ fn image_header(surface : Bool = true) -> String {
   let base = "{'magic':'K2D2','skeleton':{'version':1,'canvas':{'w':1,'h':1}," +
   "'bones':[{'id':'root','parent':null,'rest':[0,0],'local':[0,0,0]}]," +
   "'slices':['s0','s1'],'drawOrder':['s1','s0'],'chains':[],'contacts':[],'bindings':[]}," +
-  "'stage':{'axes':{'u':[1,0],'s':[0,1]}},"
+  "'stage':{'nested':{'axes':null}},"
   let version = if surface { "'surfaceVersion':1,'payloadSize':5," } else { "'payloadSize':2," }
   let hair = if surface {
     "'ir':{'domain':'hair'},'surface':{'form':{" + block(2) + "},'strand':{" + block(3) + "}},"
@@ -1238,20 +1238,35 @@ test "K2D2 image ranges cannot overlap or leave gaps" {
 }
 
 test "K2D2 stage recursively rejects hidden ownership and block descriptors" {
-  for key in ["lowerRig","limbs","heldGrip","lower_sha256","bodyProfile","off"] {
-    image_reject(image_header().replace("'axes':", "'nested':[{'"+key+"':null}],'axes':"), "stage")
+  let raw = image_header()
+  for v in ["null","{'u':[1,0],'s':[0,1]}","{'u':[1e309,0],'s':[0,1]}"] {
+    image_reject(raw.replace("'nested':", "'axes':"+v+",'nested':"), "stage")
   }
-  image_reject(image_header().replace("'axes':", "'nested':[{'len':1,'sha256':null}],'axes':"), "stage")
-  image_reject(image_header().replace("'axes':", "'nested':[-1e309],'axes':"), "number")
+  for key in ["lowerRig","limbs","heldGrip","lower_sha256","bodyProfile","off"] {
+    image_reject(raw.replace("'nested':", "'list':[{'"+key+"':null}],'nested':"), "stage")
+  }
+  image_reject(raw.replace("'nested':", "'list':[{'len':1,'sha256':null}],'nested':"), "stage")
+  image_reject(raw.replace("'nested':", "'list':[-1e309],'nested':"), "number")
 }
 
-test "K2D2 stage axes use normalized directions even at extreme scales" {
+test "K2D2 skeleton axes keep scale in the projection and validate unit directions" {
   let raw = image_header()
-  let axes = "'u':[1,0],'s':[0,1]"
-  debug_assert(image_bundle(raw.replace(axes, "'u':[1e200,0],'s':[0,1e-200]")).is_ok(), "scaled")
-  image_reject(raw.replace(axes, "'u':[1,0],'s':[1,1e-8]"), "axes")
-  image_reject(raw.replace(axes, "'u':[0,0],'s':[0,1]"), "direction")
-  image_reject(raw.replace(axes, axes + ",'z':1"), "axes")
+  let with_axes = fn(v : String) -> String { raw.replace("'version':", "'axes':"+v+",'version':") }
+  let project = fn(header : String) -> SkeletonProjection {
+    match image_bundle(header) { Ok(K2dHeader::V2(v, _)) => v.projection; _ => panic("projection") }
+  }
+  debug_assert(!project(raw).canonical.to_string().contains("axes"), "omitted")
+  let a = project(with_axes("{'u':[1,0],'s':[0,1.5]}"))
+  let b = project(with_axes("{'u':[2,0],'s':[0,1.5]}"))
+  debug_assert(a.sha256 != b.sha256, "scale")
+  debug_assert(image_bundle(with_axes("{'u':[1e200,0],'s':[0,1e-200]}")).is_ok(), "scaled")
+  for v in ["null","[]","[1,2]","42","{}","{'u':[1,0]}","{'u':[1,0],'s':[0,1],'z':1}",
+    "{'u':[1,0],'z':1}","{'u':[1,0],'s':[1,1e-8]}"] {
+    image_reject(with_axes(v), "axes")
+  }
+  for u in ["[0,0]","[1.5e308,1.5e308]"] { image_reject(with_axes("{'u':"+u+",'s':[0,1]}"), "direction") }
+  image_reject(with_axes("{'u':[1e309,0],'s':[0,1]}"), "number")
+  image_reject(with_axes("{'u':[1],'s':[0,1]}"), "vector")
 }
 
 test "K2D2 stage checks apply even without layers" (world : World) {
