@@ -1295,6 +1295,57 @@ test('only a full skeletal view defaults to the midpoint between pelvis and lowe
   assert.deepEqual(read(full,'',view,{...head,FACE_H:2}),view);
 });
 
+test('invalid half-height overrides fall back to a positive authored or scaled view', () => {
+  const stage = {solver:createSkeletonSolver(twoFeet())};
+  for (const half of ['0','-1','NaN','Infinity']) {
+    const q = new URLSearchParams({half}), head = {FACE_H:80,S:2};
+    assert.equal(initialView({view:{half:210}},stage,q,head).half,210);
+    assert.equal(initialView({},stage,q,head).half,2120);
+  }
+});
+
+function dragRig(legs) {
+  const rig = twoFeet();
+  if (legs) rig.canvas = {w:2048,h:2048};
+  else {
+    rig.bones.length = 2;
+    rig.chains = [];
+    rig.contacts = [lock('pelvis',undefined,'anchor_pelvis_0')];
+  }
+  rig.bones[1].parent = 'chest';
+  rig.bones[1].local[1] = -.05;
+  rig.bones.push({id:'spine',parent:'pelvis',rest:[.5,.4],local:[0,-.1,0]},
+    {id:'chest',parent:'spine',rest:[.5,.25],local:[0,-.15,0]},
+    {id:'shoulder_L',parent:'chest',rest:[.4,.25],local:[-.1,0,0]},
+    {id:'elbow_L',parent:'shoulder_L',rest:[.4,.45],local:[0,.2,0]},
+    {id:'wrist_L',parent:'elbow_L',rest:[.4,.65],local:[0,.2,0]});
+  rig.chains.push({id:'arm',root:'shoulder_L',mid:'elbow_L',end:'wrist_L',sigma:1,z0:.08,foldPole:[1,0]});
+  return {...rig,bindings:[]};
+}
+
+for (const legs of [false,true]) test(legs ? 'planted legs keep swinging wrists within motion bounds' :
+  'pelvis anchors cancel root travel before testing upper-body motion', () => {
+  for (const step of [false,true]) {
+    const {solver} = skeletonStage({layers:[],skeleton:dragRig(legs)});
+    let travel = 0;
+    for (let f=0;f<180;f++) {
+      const x = solver.rig.L*(step ? .02 : (legs ? .03 : .01)*Math.sin(2*Math.PI*f/180));
+      const frame = solver.step(1/60,{drag:[x,0],breath:0});
+      assert.equal(frame.anchorError,0);
+      if (!legs) assert.deepEqual(frame.bones.get('pelvis').p,[200,200]);
+      const wrist = frame.bones.get('wrist_L');
+      travel = Math.max(travel,Math.abs(wrist.p[0]-wrist.rest[0]));
+      const prev = frame.previous.get('wrist_L');
+      assert.ok(Math.hypot(...wrist.velocity) <= 145 && Math.abs(wrist.spin) <= 12);
+      assert.ok(Math.hypot(...wrist.velocity.map((v,i) => v-prev.velocity[i])) <= 1300*tick120);
+      assert.ok(Math.abs(wrist.spin-prev.spin) <= 180*tick120);
+    }
+    assert.ok(travel > 0);
+    assert.equal(solver.stats.rejected,0);
+    assert.equal(solver.stats.fallbacks,0);
+  }
+});
+
 test('compact trunks, long legs and inverted rigs settle in their own spine frames', () => {
   for (const [torso,leg] of [[.05,.4],[.2,.6],[.3,.4]]) {
     const rig = twoFeet();

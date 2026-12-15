@@ -854,12 +854,14 @@ export function initialView(model, stage, q, { HX, FACE_TOP, FACE_H, S }) {
   const MV = model.view || {}, rest = stage?.solver.rig.rest;
   const pelvis = rest?.get('pelvis'), knees = ['knee_L','knee_R'].map(id => rest?.get(id)).filter(Boolean);
   const half = pelvis && knees.length && (pelvis.pos[1]+Math.max(...knees.map(b => b.pos[1])))/4;
+  const requested = Number(q.get('half'));
+  const viewHalf = half && requested > 0 && Number.isFinite(requested) ? requested : MV.half || 1060 * S;
   const portrait = half > 0 && MV.half > half && FACE_H > 2 &&
     !['cx','cy','half','zoom'].some(k => q.has(k));
   return {
     cx: +(q.get('cx') || MV.cx || HX),
     cy: portrait ? half : +(q.get('cy') || MV.cy || (FACE_TOP + FACE_H * 0.85)),
-    half: portrait ? half : ((half && q.get('half')) || MV.half || 1060 * S) / +(q.get('zoom') || MV.zoom || 1),
+    half: portrait ? half : viewHalf / +(q.get('zoom') || MV.zoom || 1),
   };
 }
 

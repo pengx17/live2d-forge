@@ -833,27 +833,35 @@ export function createSkeletonSolver(skeleton, options = {}) {
     return margin/Math.sqrt(travel2 || 1);
   }
 
-  function advance(prev, goal, dt = h) {
-    if (prev.contacts.length) {
-      boundTarget(goal);
-      aim(goal,prev.contacts,true);
-      const bones = poseBones(rig,goal,prev.bones,prev.contacts,true);
-      const shift = prev.contacts.reduce((v,c) =>
-        add(v,sub(c.target,mapped(bones.get(c.link),c.point)),1/prev.contacts.length),[0,0]);
-      goal[0] += dot(perp(shift),U)/det;
-      goal[1] += dot(perp(S),shift)/det;
-    }
-    const next = boundedStep(prev,goal,limits,q => evaluate(q,prev.contacts,prev.bones),dt);
-    next.previous = prev.bones;
-    for (const [id,b] of next.bones) {
+  function projectGoal(prev, goal, contacts) {
+    if (!contacts.length) return;
+    boundTarget(goal);
+    aim(goal,contacts,true);
+    const bones = poseBones(rig,goal,prev.bones,contacts,true);
+    const shift = contacts.reduce((v,c) =>
+      add(v,sub(c.target,mapped(bones.get(c.link),c.point)),1/contacts.length),[0,0]);
+    goal[0] += dot(perp(shift),U)/det;
+    goal[1] += dot(perp(S),shift)/det;
+  }
+
+  function withinMotion(prev, bones, dt) {
+    for (const [id,b] of bones) {
       const old = prev.bones.get(id), da = b.angle-old.angle;
       const dz = (b.branch?.z ?? 0)-(old.branch?.z ?? 0);
       b.velocity = [...sub(b.p,old.p),dz].map(x => x/dt);
       b.spin = Math.atan2(Math.sin(da),Math.cos(da))/dt;
       if (norm(b.velocity) > speed || Math.abs(b.spin) > spin ||
           (old.velocity && (norm(b.velocity.map((v,i) => v-old.velocity[i])) > acceleration*dt ||
-           Math.abs(b.spin-old.spin) > angularAcceleration*dt))) reject('motion');
+           Math.abs(b.spin-old.spin) > angularAcceleration*dt))) return false;
     }
+    return true;
+  }
+
+  function advance(prev, goal, dt = h) {
+    projectGoal(prev,goal,prev.contacts);
+    const next = boundedStep(prev,goal,limits,q => evaluate(q,prev.contacts,prev.bones),dt);
+    next.previous = prev.bones;
+    if (!withinMotion(prev,next.bones,dt)) reject('motion');
     return next;
   }
 
@@ -936,7 +944,8 @@ export function createSkeletonSolver(skeleton, options = {}) {
     const { arms, ...body } = dynamics;
     if (target.length !== zero.length || !finite(target) ||
         ![...Object.values(body),...Object.values(arms)].every(s => Number.isFinite(s.x) && Number.isFinite(s.v))) reject('target');
-    const contacts = input.contacts ? contactsFor(rig,input.contacts) : current.contacts;
+    const contacts = input.contacts && (input.contacts.length !== 0 || current.contacts.length)
+      ? contactsFor(rig,input.contacts) : current.contacts;
     const held = input.contacts && new Set(current.contacts.map(c => c.id));
     if (input.contacts) for (const c of contacts) {
       if (held.has(c.id)) continue;
@@ -947,7 +956,7 @@ export function createSkeletonSolver(skeleton, options = {}) {
     }
     boundTarget(target);
     const margin = contacts.length ? aim(target,contacts) : Infinity;
-    const goal = current.q.map((x,i) => {
+    let goal = current.q.map((x,i) => {
       const { amax:hard,vmax,armAccel=Infinity } = limits[i], cap = Math.min(hard,armAccel);
       const amax = Number.isFinite(margin) && i <= order[0].i ? cap/2 : cap, stride = amax*h*h;
       const distance = (target[i]-x)*fraction;
@@ -958,23 +967,20 @@ export function createSkeletonSolver(skeleton, options = {}) {
       return x+h*clamp(Math.sign(distance)*speed,current.v[i]-amax*h,current.v[i]+amax*h);
     });
     if (options.motion && !input.q) {
-      const predicted = goal.slice();
-      boundTarget(predicted);
-      if (contacts.length) aim(predicted,contacts,true);
-      const bones = poseBones(rig,predicted,current.bones,contacts,true);
-      const budget = acceleration*h*h/(1+wCtrl*h);
-      let scale = 1;
-      for (const [id,b] of bones) {
-        const old = current.bones.get(id);
-        if (!old.velocity) continue;
-        const [vx,vy,vz] = old.velocity;
-        const dz = (b.branch?.z ?? 0)-(old.branch?.z ?? 0);
-        const step = Math.hypot(b.p[0]-old.p[0]-vx*h,b.p[1]-old.p[1]-vy*h,dz-vz*h);
-        if (step > budget) scale = Math.min(scale,budget/step);
-      }
-      if (scale < 1) for (let i=0;i<goal.length;i++) {
-        const coast = current.q[i]+current.v[i]*h;
-        goal[i] = coast+(goal[i]-coast)*scale;
+      const feasible = q => attempt(() => {
+        projectGoal(current,q,contacts);
+        return withinMotion(current,poseBones(rig,q,current.bones,contacts),h);
+      });
+      if (!feasible(goal.slice())) {
+        const safe = contacts === current.contacts && suffix[0] ? suffix[0].q : current.q;
+        const candidate = t => safe.map((x,i) => x+(goal[i]-x)*t);
+        let lo = 0, hi = 1;
+        for (let j=0;j<12;j++) {
+          const mid = (lo+hi)/2;
+          if (feasible(candidate(mid))) lo = mid;
+          else hi = mid;
+        }
+        goal = candidate(lo);
       }
     }
     const next = advance({ ...current, contacts, dynamics, time, cursor:input.cursor ?? current.cursor, rng:input.rng ?? current.rng },goal);
