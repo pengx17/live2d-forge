@@ -1296,6 +1296,56 @@ test('a released cloth contact refreshes the cached mobility without a pulse', (
   assert.equal(stage.state.contacts.length,0);
 });
 
+function armSolver(reg,contacts=[]) {
+  const joint = (id,parent,x,y,dx,dy) => ({id,parent,rest:[x/400,y/400],local:[dx/400,dy/400,0]});
+  const bones = [joint('pelvis',null,200,200,200,200),joint('neck','pelvis',200,80,0,-120),
+    joint('shoulder_R','pelvis',240,100,40,-100),joint('shoulder_L','pelvis',160,100,-40,-100),
+    joint('elbow_L','shoulder_L',160,180,0,80),joint('wrist_L','elbow_L',160,260,0,80)];
+  const chains = [{id:'arm',root:'shoulder_L',mid:'elbow_L',end:'wrist_L',sigma:1,z0:.08,foldPole:[1,0]}];
+  return createSkeletonSolver({canvas:{w:400,h:400},reg,bones,chains,contacts},
+    {motion:{speed:145,acceleration:1300}});
+}
+
+test('only the shoulder with a hanging chain trails travel in the registered lateral direction', () => {
+  for (const reg of [undefined,[-1,0,400,0,1,0],[0,-1,400,1,0,0]]) {
+    const solver = armSolver(reg), [x,y] = solver.rig.S;
+    for (let i=0;i<360;i++) {
+      const d = Math.min(i/60,1)*8;
+      const {bones} = solver.step(tick120,{drag:[x*d,y*d],breath:0});
+      const arm = bones.get('shoulder_L'), wrist = bones.get('wrist_L');
+      assert.equal(bones.get('shoulder_R').angle,0);
+      if (i===50) {
+        assert.ok((wrist.p[0]-arm.p[0])*x+(wrist.p[1]-arm.p[1])*y < -1);
+        nearValue(wrist.angle,arm.angle);
+      }
+      if (i===359) nearValue(arm.angle,0,1e-6);
+    }
+    assert.equal(solver.stats.rejected,0);
+    solver.step(tick120,{user:{body:0}});
+    assert.ok(solver.state.filter.every(x=>x===0));
+    assert.equal(solver.reset().filter.length,3);
+  }
+});
+
+test('wrist pins take precedence over trailing swing and release restores local control', () => {
+  const solver = armSolver(undefined,[lock('wrist_L')]);
+  for (let i=0;i<90;i++) {
+    const {bones} = solver.step(tick120,{drag:[Math.min(i/60,1)*6,0],breath:0});
+    assert.deepEqual(bones.get('wrist_L').p,[160,260]);
+  }
+  for (let i=0;i<150;i++) {
+    const {bones} = solver.step(tick120,{drag:[6-Math.min(i/60,1)*6,0],breath:0,contacts:[]});
+    if (i===50) assert.ok(bones.get('shoulder_L').angle<0);
+  }
+  for (let i=0;i<60;i++) {
+    const {bones} = solver.step(tick120,{drag:[i/10,0],breath:0,localRad:{shoulder_L:0}});
+    if (i===50) nearValue(bones.get('shoulder_L').angle,0);
+  }
+  assert.equal(solver.stats.fallbacks,0);
+  const legs = createSkeletonSolver(twoFeet());
+  assert.equal(legs.step(tick120,{w:1,breath:0}).filter[23],undefined);
+});
+
 test('an anchored trunk trails lateral travel and recovers its chest line on both sides', () => {
   const rig = twoFeet();
   Object.assign(rig.bones[1],{parent:'chest',local:[0,-.05,0]});
