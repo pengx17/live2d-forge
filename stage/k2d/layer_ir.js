@@ -1,10 +1,6 @@
 import { clothRole } from './cloth.js';
 
-const MATERIALS = {
-  skin:[0.55,0,0,0.45], hair:[0.38,0,0.70,0], eye:[0.10,0,0,0.20], metal:[0.20,0.92,0,0],
-  wax:[0.76,0,0.05,0.25], dielectric:[0.12,0,0.15,0.65], satin:[0.30,0,0.85,0],
-  pleated:[0.64,0,0.48,0], velvet:[0.78,0,0.82,0], fabric:[0.88,0,0.65,0], matte:[0.80,0,0.12,0],
-};
+import MATERIALS from './materials.json' with { type: 'json' };
 
 const domains = ['skin', 'hair', 'fabric', 'metal', 'dielectric', 'eye'];
 const frames = new Set(['head', 'neck', 'body', 'arm_l', 'arm_r', 'leg_l', 'leg_r', 'prop']);
@@ -32,15 +28,15 @@ function legacy(layer, surface) {
   if (/^(輪郭ベース|顎裏|首|forearm_hand_|hand_|arm_upper_|leg_|上まぶた肌|頬|鼻|眉|口|上まつ毛|下まつ毛|閉じ目)/.test(name) || path === '頭/耳')
     return ['skin', MATERIALS.skin];
   if (/^(瞳|白目|ハイライト)/.test(name)) return ['eye', MATERIALS.eye];
-  if (surface === 'wax') return ['dielectric', MATERIALS.wax];
-  if (['gem','pearl','glass'].includes(surface)) return ['dielectric', MATERIALS.dielectric];
+  if (surface === 'wax') return ['dielectric', MATERIALS.dielectric.wax];
+  if (['gem','pearl','glass'].includes(surface)) return ['dielectric', MATERIALS.dielectric.default];
   if (surface === 'silver' || surface === 'gold') return ['metal', MATERIALS.metal];
-  if (surface === 'silk' || surface === 'satin') return ['fabric', MATERIALS.satin];
-  if (surface === 'pleated' || surface === 'twill') return ['fabric', MATERIALS.pleated];
-  if (surface === 'velvet' || surface === 'matte') return ['fabric', MATERIALS[surface]];
+  if (surface === 'silk' || surface === 'satin') return ['fabric', MATERIALS.fabric.satin];
+  if (surface === 'pleated' || surface === 'twill') return ['fabric', MATERIALS.fabric.pleated];
+  if (surface === 'velvet' || surface === 'matte') return ['fabric', MATERIALS.fabric[surface]];
   if (/headwear|accessory|jewel|gem|pendant|earring|hairpin|necklace|bracelet|brooch|crown|tiara|ring|choker|buckle|耳飾|ピン留め|アクセ|首飾|腕輪|宝石/i.test(path+name))
-    return ['dielectric', MATERIALS.dielectric];
-  return ['fabric', MATERIALS.fabric];
+    return ['dielectric', MATERIALS.dielectric.default];
+  return ['fabric', MATERIALS.fabric.default];
 }
 
 export function runtimeIR(layer, height) {

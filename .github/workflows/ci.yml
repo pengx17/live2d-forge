@@ -103,7 +103,7 @@ jobs:
 
           (
             set -euo pipefail
-            OUT="$(pionc check --json)"
+            OUT="$(pionc check --locked --include-tests --json)"
             printf '%s\n' "$OUT"
             printf '%s' "$OUT" | grep -q '"ok":true'
           ) &
@@ -142,8 +142,8 @@ jobs:
           const binExt = /\.(wasm|png|jpg|jpeg|webp|woff2|mp3|mp4|k2d|p2lrt|zip|psd)$/i;
 
           for (const f of files) {
-            if (f.endsWith(".py") && !f.startsWith("colab/")) {
-              bad.push(`Forbidden local Python file tracked outside colab/: ${f}`);
+            if (f.endsWith(".py")) {
+              bad.push(`Forbidden Python file tracked: ${f}`);
             }
             if (f.startsWith("pages_dist/stage/") || f.startsWith("engine_k2d/")) {
               bad.push(`Forbidden duplicate mirror tracked: ${f}`);
@@ -176,7 +176,7 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             pionc check --target amd64_win --json
           else
-            pionc build --release -o live2d-forge.exe
+            pionc build --release --locked -o live2d-forge.exe
             ./live2d-forge.exe --help
           fi
           BASE=$(git rev-parse HEAD^1)

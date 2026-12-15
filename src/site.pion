@@ -85,10 +85,11 @@ fn site_bytes(world : World, stage : String, rel : String, files : Array[String]
   let imports : Array[(String,json::Json)] = []
   let mut html = src.to_string()
   for name in files {
-    if !name.ends_with(".js") && name != "stage.css" { continue }
+    let mapped = name.ends_with(".js") || name == "k2d/materials.json"
+    if !mapped && name != "stage.css" { continue }
     let key = "./"+name
     let url = key+"?v="+site_digest(world,stage+"/"+name)?.slice(0,10)
-    if name.ends_with(".js") { imports.push((key,json::Json::str(url))) }
+    if mapped { imports.push((key,json::Json::str(url))) }
     if name == "modules/stage_app.js" || name == "stage.css" {
       html = html.replace("\""+key+"\"","\""+url+"\"")
     }

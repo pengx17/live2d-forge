@@ -341,7 +341,7 @@ async function main() {
   const string = { type: "string" };
   const { values: v, positionals: [cmd, target, extra] } = parseArgs({ allowPositionals: true, options: {
     help: { type: "boolean" }, "no-bust": { type: "boolean" }, "stage-dir": string, "wait-ms": string,
-    dir: string, port: string, out: string, width: string, height: string, dpr: string, bg: string, fps: string, frames: string,
+    dir: string, "site-dir": string, port: string, out: string, width: string, height: string, dpr: string, bg: string, fps: string, frames: string,
   } });
   if (!cmd || v.help) return console.log(help);
   function number(key, fallback, min = 1, max = Number.MAX_SAFE_INTEGER) {
@@ -350,8 +350,9 @@ async function main() {
     return n;
   }
   const origin = server => "http://127.0.0.1:" + server.address().port;
-  if (cmd === "serve" && v.dir && !target) {
-    const server = await startStaticServer(v.dir, number("port", 0, 0, 65535));
+  const serveDir = v.dir || v["site-dir"];
+  if (cmd === "serve" && serveDir && !target) {
+    const server = await startStaticServer(serveDir, number("port", 0, 0, 65535));
     return console.log(origin(server) + "/");
   }
   if (!["shot", "record", "check"].includes(cmd) || !target || extra || (cmd !== "check" && !v.out)) throw Error(help);

@@ -2,6 +2,5 @@
 pion_rev = "075b10fa86721fb678843f6823f3f08596abb56f"
 pion_packages_rev = "c805894ae6841892e23969a03f6fa413df89697c"
 node = "22"
-chromium = "headless (WebGPU enabled, zero-dep CDP via scripts/capture_qa.mjs)"
+chromium = "headless (WebGPU enabled, zero-dep CDP via scripts/capture.mjs)"
 wrangler = "4.x"
-colab_gpu = "remote PyTorch only (colab/run_seethrough_colab.sh, colab/run_birefnet_colab.sh)"
