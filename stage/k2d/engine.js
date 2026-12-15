@@ -4,7 +4,7 @@ import { ornamentVolume, bindOrnaments } from './ornament_volume.js?v=10.3.19';
 import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.19';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.3.19';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.19';
-import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform, lowerRigLeg } from './limb_physics_k2d.js?v=10.3.19';
+import { bindContactMesh, createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform, lowerRigLeg } from './limb_physics_k2d.js?v=10.3.19';
 import { createActingDirector } from './acting_director.js?v=10.3.19';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js?v=10.3.19';
 import { setupKeyShapes } from './keyshape_k2d.js';
@@ -1611,6 +1611,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     const n = L.name, path = L.path;
     if (path === 'held' && held) return { owner: 'prop', cell: 64, maxDiv: 8, deform: held };
     const lowerLeg = lowerRigLeg(L, model.lowerRig);
+    const chain = lowerLeg && limbs.support?.chains.find(c => c.link === lowerLeg.frame);
+    if (chain) return { cell: 10, maxDiv: 52, chain, deform: chain.skin };
     if (lowerLeg || isLegLayer(L)) {
       const planted = isPlantedLeg(L, LAYERS, BODY_BOTTOM, model.lowerRig);
       const ref = lowerLeg && lowerLeg.layer !== L.name ? byName[lowerLeg.layer] || L : L;
@@ -1669,11 +1671,11 @@ export async function createK2DEngine(canvas, opts = {}) {
       };
     }
     if (L.dressHem || path === '下装' || n === '下装') {
-      return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: (x, y, out) => lowerLimbDeform(x, y, out, L) };
+      return { hem: true, cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: (x, y, out) => lowerLimbDeform(x, y, out, L) };
     }
     if ((path === '上半身/腕' || typeof L.limbSide === 'number') && limbs.bySide[L.limbSide]) {
       const arm = limbs.bySide[L.limbSide];
-      return { owner: L.limbSide < 0 ? 'arm_l' : 'arm_r',
+      return { owner: L.limbSide < 0 ? 'arm_l' : 'arm_r', chain: limbs.support?.arms.get(arm.side),
         cell: Math.max(12, Math.round(24 * S)), maxDiv: 36, deform: (x, y, out) => armDeform(arm, x, y, out) };
     }
     if (path.startsWith('カーディガン') || path.startsWith('上半身') || path === '体') {
@@ -1828,6 +1830,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (!p) return null;
     p.L = L;
     p.mesh ??= gpu.gridMesh(L, p.cell, p.maxDiv || 0);
+    if (p.chain) p.lockContacts = bindContactMesh(p.mesh, p.chain);
     if (projectVolume) {
       const kind = L.path === '頭/耳飾' && p.phys ? 'ear'
         : L.path === '頭/中髪' && L.h > 1.8 * FACE_H ? 'braid' : null;
@@ -2330,6 +2333,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     };
     p.ir = ir;
     p.clothRole = options.clothRole;
+    if (limbs.support && (p.hem || p.clothRole === 1)) p.contact = limbs.bindSkirt(p.mesh);
     gbufDraws.push({ d, rect, options, isHeadLayer });
   }
   const clothOrder = bindCloth(parts, waistY, BODY_BOTTOM, FACE_H);
@@ -2437,9 +2441,16 @@ export async function createK2DEngine(canvas, opts = {}) {
     F.mouthForm = clamp(F.mouthForm + ex.mouthForm, -1.2, 1.2);
     F.mouthWidth = F.mouthWidth * ex.mouthWidth;
 
+    let inhale = limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
+    let rebound = limbDrive.active ? limbDrive.rebound : F._actingRebound;
+    if (limbs.support) {
+      const active = idle || limbDrive.active;
+      const phase = timeMs * 2 * Math.PI / 4800;
+      inhale = active && !limbDrive.noBreath ? inhale ?? Math.sin(phase) : 0;
+      rebound = active && !limbDrive.noBreath ? rebound ?? -Math.cos(2 * phase) : 0;
+      limbs.support.step(dt, timeMs, F, active ? user.body : 0, inhale * user.body, limbDrive.active ? limbDrive.dragNormX : 0);
+    }
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body);
-    const inhale = limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
-    const rebound = limbDrive.active ? limbDrive.rebound : F._actingRebound;
     phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX, dragAccY, inhale, rebound });
     stepLimbs(dt, timeMs);
     const drive = F.bodyX + F.bodyZ*0.30 + F.yaw/110 + (limbDrive.active ? (limbDrive.dragNormX || 0)*0.35 : 0);
@@ -2512,7 +2523,9 @@ export async function createK2DEngine(canvas, opts = {}) {
       deformPart(p, o);
       if (p.volume) p.volume();
       if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
+      p.contact?.();
       p.constraint?.(dt, user.body, wind);
+      p.lockContacts?.();
       if (!skipDraw) gpu.uploadPos(p.mesh);
     }
     if (skipDraw) return;
@@ -2747,6 +2760,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (typeof ext.idle === 'boolean') idle = ext.idle;
     kmDirect = null;
     limbDrive.rebound = undefined;
+    limbDrive.noBreath = false;
     if (ext.limbDrive) assignDrive(limbDrive, ext.limbDrive);
     applyPose(ext, target, cur, ext.immediate);
     if (!ext.immediate) {
@@ -2830,7 +2844,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       evalBody(HX, collarY),
       evalBody(HX, chestY),
       evalBody(HX, waistY),
-      evalBody(HX, pelvisY),
+      limbs.support ? evalBody(...limbs.support.P) : evalBody(HX, pelvisY),
     ];
 
     const headRig = {

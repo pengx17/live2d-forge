@@ -593,20 +593,22 @@ function stepDirector(dt, override = null, doDraw = true) {
   const idleSpeakAtten = speakingPreview ? 0.22 : 1.0;
   const idleGazeGain = idleAlive * (1.0 - mouseGainCur) * (speakingPreview ? 0.42 : 0.78);
   const swayWaveHead = Math.sin(t * (2 * Math.PI / 6.8));
-  const swayWaveBody = Math.sin(t * (2 * Math.PI / 6.8) - 0.18);
+  const articulated = !!player.k2d?.limbs?.support;
+  const handWave = Math.sin(t * (2 * Math.PI / 6.8) - 0.18);
+  const swayWaveBody = articulated ? 0 : handWave;
   const angX = sx * (16.5 * mouseGainCur + 12.5 * idleGazeGain) + idleAlive * idleSpeakAtten * (1.8 * swayWaveHead);
   const angY = (sy >= 0 ? sy * (6.2 * mouseGainCur + 4.8 * idleGazeGain) : sy * (10.5 * mouseGainCur + 7.5 * idleGazeGain)) + breathLag * 0.10 + idleAlive * idleSpeakAtten * (breathRaw - 0.5);
   const angZ = sx * (2.6 * mouseGainCur + 1.8 * idleGazeGain) + idleAlive * idleSpeakAtten * (1.15 * swayWaveHead);
 
   const use25d = !override || typeof override.voiceTime === "number";
   const bodyX = use25d ? (sx * (5.2 * mouseGainCur + 3.6 * idleGazeGain) + idleSpeakAtten * 0.95 * swayWaveBody) : 0.0;
-  const bodyY = use25d ? (sy * (2.2 * mouseGainCur + 1.2 * idleGazeGain) + 0.55 * (breathRaw - 0.5)) : 0.0;
+  const bodyY = use25d ? (sy * (2.2 * mouseGainCur + 1.2 * idleGazeGain) + (articulated ? 0 : 0.55 * (breathRaw - 0.5))) : 0.0;
   const bodyZ = use25d ? (sx * (2.6 * mouseGainCur + 1.8 * idleGazeGain) + idleSpeakAtten * 0.75 * swayWaveBody) : 0.0;
-  const bodyLean = use25d ? (-sy * 0.22 * mouseGainCur + 0.09 * (breathRaw - 0.5)) : 0.0;
+  const bodyLean = use25d ? (-sy * 0.22 * mouseGainCur + (articulated ? 0 : 0.09 * (breathRaw - 0.5))) : 0.0;
   const armSwing = armLag * (use25d ? 0.075 : 0.03);
   const poiseInward = use25d ? (0.14 * Math.abs(sx) * mouseGainCur + 0.07 * (breathRaw - 0.5)) : 0.0;
-  const idleHandLX = 0.07 * swayWaveBody - poiseInward, idleHandLY = -0.12 * (breathRaw - 0.5);
-  const idleHandRX = -0.06 * swayWaveBody + poiseInward * 0.85, idleHandRY = -0.10 * (breathRaw - 0.5);
+  const idleHandLX = 0.07 * handWave - poiseInward, idleHandLY = -0.12 * (breathRaw - 0.5);
+  const idleHandRX = -0.06 * handWave + poiseInward * 0.85, idleHandRY = -0.10 * (breathRaw - 0.5);
   const idleBrowY = idleAlive * (0.08 * (breathRaw - 0.5) + sy * 0.22 * (mouseGainCur + idleGazeGain));
 
   const vorX = -Math.max(-1, Math.min(1, sm.yaw / 20.0)) * 0.78 * eyeContactWeight;
@@ -849,7 +851,8 @@ function stepDirector(dt, override = null, doDraw = true) {
     player.setLimbDrive({
       active: advChk.checked && (!override || Boolean(override.limbs) || isJelly),
       rebound: noBStep ? 0 : -Math.cos(2 * breathAngle),
-      breathRaw, dragNormX, velYaw: smVelYaw, bodyX: outBodyX, bodyZ: outBodyZ,
+      breathRaw, dragNormX, velYaw: smVelYaw, noBreath: noBStep,
+      ...(!articulated && { bodyX: outBodyX, bodyZ: outBodyZ }),
       headTilt: outTilt, mouthOpen,
       handLX: sm.handLX + (override?.armL || 0), handLY: sm.handLY,
       handRX: sm.handRX + (override?.armR || 0), handRY: sm.handRY,

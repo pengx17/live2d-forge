@@ -9,7 +9,7 @@ import { mouthIntent, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindC
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
-import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform, lowerRigLeg } from '../stage/k2d/limb_physics_k2d.js';
+import { bindContactMesh, createSupport, createLimbPhysics, isLegLayer, isPlantedLeg, legTransform, lowerRigLeg } from '../stage/k2d/limb_physics_k2d.js';
 import { clothRole, garmentMotion } from '../stage/k2d/cloth.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
@@ -884,7 +884,95 @@ test('lowerRig v1 plants padded feet, honors lifted stance and shares ankle moti
   assert.ok(Math.hypot(t1[0] - 904, t1[1] - 2024) > 5);
 });
 
-test('lowerRig v1 padded supports drive skirt stance without duplicating separate shoes', () => {
+function supportRig(angle, contacts, fold = false) {
+  const [w, h] = [1400, 1200], co = Math.cos(angle), si = Math.sin(angle);
+  const vector = ([x, y]) => [x * co - y * si, y * co + x * si];
+  const point = p => vector(p).map((v, i) => v + (i ? h : w) / 2);
+  const uv = ([x, y]) => [x / w, y / h];
+  const joint = p => uv(point(p));
+  const legs = [-1, 1].map((side, i) => ({
+    frame: 'leg_' + i, hip: joint([80 * side, 0]), knee: joint([85 * side, 200]),
+    ankle: joint(fold ? [125 * side, 40] : [90 * side, 400]),
+    heel: joint([86 * side, 430]), toe: joint([130 * side, 430]),
+  }));
+  const lowerRig = {
+    version: 2, legs, gravity: vector([0.16, 0.44]), pelvis: joint([0, 0]), collar: joint([0, -258]),
+    contacts: contacts.map(([link, local, target]) => ({
+      link, local: local && uv(vector(local)), state: 'anchored', target: target && joint(target),
+    })),
+  };
+  const arms = [{ side: -1, sh: point([-90, -250]), el: point([-170, -105]), tip: point([-130, 55]) }];
+  const field = createSupport({ size: [w, h], lowerRig, limbs: { arms } });
+  const restore = ([x, y]) => [(x-w/2)*co + (y-h/2)*si, (y-h/2)*co - (x-w/2)*si];
+  return { field, restore };
+}
+
+function sweepSupport(deg, contacts, fold) {
+  const { field, restore } = supportRig(deg * Math.PI / 180, contacts, fold);
+  const record = [];
+  for (let i = 0; i < 240; i++) {
+    const x = Math.sin(i / 26);
+    field.step(1/60, i*1000/60, { bodyX: x, yaw: x*22 }, 1, Math.cos(i / 40), x);
+    const p = [];
+    field.bodyT(...field.P, p);
+    const row = [...restore(p), field.q[2]];
+    for (const c of [...field.chains, ...field.arms.values()]) {
+      for (const [end, d] of [[c.hip, c.a], [c.end, c.b]]) {
+        assert.ok(Math.abs(Math.hypot(end[0]-c.knee[0], end[1]-c.knee[1], c.z) - d) < 1e-6);
+      }
+      for (const [joint, target] of [[c.H, c.hip], [c.K, c.knee], [c.A, c.end]]) {
+        const p = [];
+        c.skin(...joint, p);
+        assert.ok(Math.hypot(p[0]-target[0], p[1]-target[1]) < 1e-6);
+      }
+      row.push(...restore(c.hip), ...restore(c.knee), ...restore(c.end), c.z);
+    }
+    record.push(row);
+  }
+  return record;
+}
+
+test('contact solve commutes with rigid rotation, including gravity, folded chains and elbow support', () => {
+  for (const [pins, fold] of [[[], false], [[['leg_0'], ['leg_1']], false], [[['leg_0']], true],
+    [[['pelvis'], ['arm_l.elbow']], false]]) {
+    const ref = sweepSupport(0, pins, fold);
+    for (const deg of [37, 90]) {
+      sweepSupport(deg, pins, fold).forEach((row, i) => {
+        assert.ok(row.every((x, j) => Math.abs(x-ref[i][j]) < 1e-5), JSON.stringify({ deg, i, pins, row, ref: ref[i] }));
+      });
+    }
+  }
+});
+
+test('explicit empty contacts float, a pin admits rotation, pinned elbows and pelvis stay fixed', () => {
+  const free = sweepSupport(0, []), pinned = sweepSupport(0, [['pelvis']]);
+  assert.ok(free.some(r => Math.hypot(r[0], r[1]) > 2));
+  assert.ok(pinned.some(r => Math.abs(r[2]) > 0.5 && Math.abs(r[7]+90) > 1));
+  const held = sweepSupport(0, [['pelvis'], ['arm_l.elbow']]);
+  assert.ok(held.every(r => Math.hypot(r[0], r[1], r[19]+170, r[20]+105) < 1e-6));
+  assert.ok(held.some(r => Math.abs(r[2]) > 0.5));
+  assert.throws(() => supportRig(0, [['pelvis'], ['pelvis', [0, 0], [30, 20]]]), /Conflicting contacts/);
+  assert.throws(() => supportRig(0, [['pelvis'], ['leg_0', [0, 0], [-90, 480]]]), /Conflicting contacts/);
+});
+
+test('planted contact pins the containing triangle and reset discards motion history', () => {
+  const { field } = supportRig(37, [['leg_0']]);
+  const chain = field.chains[0], [x, y] = chain.A;
+  const rest = new Float32Array([x-5, y-5, x+8, y-5, x, y+10, x+20, y+20]);
+  const mesh = { rest, pos: rest.map(n => n+2), idx: [0,1,2,1,2,3] };
+  bindContactMesh(mesh, chain)();
+  assert.deepEqual(mesh.pos.slice(0, 6), rest.slice(0, 6));
+  assert.equal(mesh.pos[6], rest[6] + 2);
+  const run = () => {
+    for (let i = 0; i < 120; i++) field.step(1/60, i*1000/60, { bodyX: 0.4 }, 1, 0.4, 0);
+    return [...chain.knee, ...field.q];
+  };
+  const first = run();
+  field.reset();
+  assert.deepEqual(run(), first);
+});
+
+test('support weights ignore hem padding and separate shoe bounds', () => {
   const head = rig(1400);
   const far = { name: 'leg_far', path: '下装/脚', x: 25, y: 500, w: 100, h: 740 };
   const near = { name: 'leg_near', path: '下装/脚', x: 165, y: 500, w: 130, h: 800 };
@@ -909,6 +997,7 @@ test('lowerRig v1 padded supports drive skirt stance without duplicating separat
       const dt = 1 / 60, ms = i * 1000 / 60;
       const { breath, rebound } = director.step(dt, ms, { idle: true });
       const F = { yaw: 0, pitch: 0, roll: 0, mouthOpen: 0, bodyX: 0, _actingBreath: breath, _actingRebound: rebound };
+      limbs.support?.step(dt, ms, F, 1, breath, 0);
       limbs.step(dt, ms, { F, idle: true, dragAccX: 0 });
       if (i < 252) continue;
       const l = [], r = [];
@@ -920,8 +1009,8 @@ test('lowerRig v1 padded supports drive skirt stance without duplicating separat
     return span(right) - span(left);
   };
   assert.ok(Math.abs(run(false, false, false) - run(false, false, true)) < 1e-6);
-  assert.ok(run(true, false, false) > 5 && run(true, false, true) < -5);
-  assert.ok(run(true, true, false) > 5 && run(true, true, true) < -5);
+  const ref = run(true, false);
+  for (const mirror of [true, false]) assert.equal(run(true, true, mirror), ref);
 });
 
 test('a merged garment point can travel after the base deformation damps its motion', () => {

@@ -44,7 +44,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   };
   const body = {
     breath: 0, sway: 0, roll: 0, cr: 1, sr: 0, act: 0, sh: 0,
-    sv: 0, sx: null, rv: 0, rx: null, hb: 0,
+    sv: 0, sx: null, rv: 0, rx: null,
     liftY: 0, liftV: 0, lean: 0, leanV: 0,
     bounceY: 0, bounceV: 0, hemPhi: 0, hemW: 0,
   };
@@ -429,6 +429,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     ? 0.08 * Math.min(clavicleY - CHIN_Y, waistY - clavicleY, cupSpan / 2) : 0;
   let previousBreath = null, shoulderLag = 0;
   function bodyT(x, y, out) {
+    if (body.support) return body.support.bodyT(x, y, out);
     const k = clamp((BODY_BOTTOM - y) / Math.max(1, BODY_SPAN), 0, 1.3);
     const k1 = Math.min(k, 1);
     const leanSc = 1 + body.lean * 0.022 * k1;
@@ -938,12 +939,12 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const bm = tune.bodyMove * userBody;
     const bm1 = Math.min(bm, 1);
     const bp = timeMs * 0.0018;
-    const breath = idle
+    const breath = body.support ? body.support.breath : idle
       ? (typeof F._actingBreath === 'number' ? F._actingBreath : Math.sin(bp + 0.45 * bm1 * Math.sin(bp)))
       : 0;
     body.breath = (breath * 0.5 + 0.5) * (1 + 0.25 * bm1) * userBody;
     body.sh = idle ? (breath * 0.5 + 0.5) * 3.2 * bm : 0;
-    body.hb = idle ? Math.sin(bp - 0.5 * bm1 + 0.45 * bm1 * Math.sin(bp - 0.5 * bm1)) * userBody : 0;
+    const legacyLift = !body.support && idle ? Math.sin(bp - 0.5 * bm1 + 0.45 * bm1 * Math.sin(bp - 0.5 * bm1)) * userBody : 0;
 
     const slow = idle ? Math.sin(timeMs * 0.0007) : 0;
     const swayT = F.bodyX * 20 + safeYawDeg * 0.32 + slow * 2.0 * userBody;
@@ -951,7 +952,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const liftT = (F.bodyY || 0) * 12 * S;
     const leanT = clamp(F.bodyLean || 0, -1, 1);
 
-    if (!idle || bm <= 0 || !shoulderTravel) {
+    if (body.support || !idle || bm <= 0 || !shoulderTravel) {
       previousBreath = null;
       shoulderLag = 0;
     } else if (dt > 1e-5) {
@@ -1045,7 +1046,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
 
     bodyT(PIV[0], PIV[1], tmpPose);
     pose.ox = tmpPose[0] - PIV[0];
-    pose.oy = tmpPose[1] - PIV[1] + (idle ? body.hb * 1.5 * S : 0);
+    pose.oy = tmpPose[1] - PIV[1] + legacyLift * 1.5 * S;
     if (arc !== 0) {
       // Shift the chin pivot by the same rotation about the moving collar.
       bodyT(PIV[0], clavicleY, clavicle);
@@ -1068,7 +1069,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     pose.ox = 0; pose.oy = 0; pose.down = 0; pose.tiltT = 0;
     pose.headRollDelta = 0; pose.anchorDx = 0; pose.anchorDy = 0;
     body.breath = 0; body.sway = 0; body.roll = 0; body.cr = 1; body.sr = 0; body.act = 0; body.sh = 0;
-    body.sv = 0; body.sx = null; body.rv = 0; body.rx = null; body.hb = 0;
+    body.sv = 0; body.sx = null; body.rv = 0; body.rx = null;
     body.liftY = 0; body.liftV = 0; body.lean = 0; body.leanV = 0;
     body.bounceY = 0; body.bounceV = 0; body.hemPhi = 0; body.hemW = 0;
   }
@@ -1101,6 +1102,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
   }
 
   return {
+    collarY: Number.isFinite(clavicleY) ? clavicleY : CHIN_Y,
     HX, PY, FACE_TOP, FACE_H, CHIN_Y, R0, S, PIV, BODY_BOTTOM, EDGE_BAND, TILT_Y0, isTrue3D,
     FIT_Z, MOUTH_ROUND, EYE_XZ, MOUTH_LEAD_FIT, fy,
     SKIN, SHADE, SHELL, pose, body, hairShell, projectPin,

@@ -25,12 +25,13 @@ export function hemFreedom(layer, y, waistY, bodyBottom, faceHeight, vertical = 
 }
 
 export function lowerRigLeg(layer, lowerRig) {
-  if (!layer || lowerRig?.version !== 1 || !Array.isArray(lowerRig.legs)) return null;
+  if (!layer || ![1, 2].includes(lowerRig?.version) || !Array.isArray(lowerRig.legs)) return null;
   return lowerRig.legs.find(leg => leg && (leg.layer === layer.name || leg.shoe === layer.name)) || null;
 }
 
 export function isPlantedLeg(layer, layers, floor, lowerRig) {
   const spec = lowerRigLeg(layer, lowerRig);
+  if (spec && Array.isArray(lowerRig.contacts)) return lowerRig.contacts.some(c => c.link === spec.frame && c.state === 'anchored');
   if (spec && (spec.stance === 'planted' || spec.stance === 'lifted')) return spec.stance === 'planted';
   if (layer.name === 'leg_lifted') return false;
   if (layer.name === 'leg_support' || Math.abs(bottom(layer) - floor) < 0.02 * layer.h) return true;
@@ -44,15 +45,15 @@ export function isPlantedLeg(layer, layers, floor, lowerRig) {
 
 export function legTransform(layer, planted, torso, legs, spec, size) {
   const root = [0, 0];
-  const valid = spec && Array.isArray(spec.hip) && Array.isArray(spec.ankle) &&
-    Array.isArray(size) && size[0] > 0 && size[1] > 0 && spec.ankle[1] > spec.hip[1];
-  const x0 = valid ? spec.hip[0] * size[0] : layer.x + layer.w * 0.5;
-  const y0 = valid ? spec.hip[1] * size[1] : layer.y + layer.h * 0.04;
-  const span = valid ? (spec.ankle[1] - spec.hip[1]) * size[1] : layer.h;
-  const lockEnd = valid ? 1 : 0.66;
+  const offset = spec && size ? [spec.hip[0]*size[0], spec.hip[1]*size[1]] : null;
+  const x0 = offset ? offset[0] : layer.x + layer.w * 0.5;
+  const y0 = offset ? offset[1] : layer.y + layer.h * 0.04;
+  const axis = offset ? sub([spec.ankle[0]*size[0], spec.ankle[1]*size[1]], offset) : [0, layer.h];
+  const span = Math.max(1, dot(axis, axis));
+  const lockEnd = offset ? 1 : 0.66;
   return (x, y, out) => {
     torso(x, y, out);
-    const t = (y - y0) / span;
+    const t = offset ? ((x - x0)*axis[0] + (y - y0)*axis[1]) / span : (y - y0) / layer.h;
     if (planted) {
       const lock = sstep(0, lockEnd, t);
       out[0] = lerp(out[0], x, lock);
@@ -63,6 +64,321 @@ export function legTransform(layer, planted, torso, legs, spec, size) {
       const c = Math.cos(angle), s = Math.sin(angle), mix = sstep(0, 0.32, t);
       out[0] = lerp(out[0], root[0] + (x - x0) * c - (y - y0) * s, mix);
       out[1] = lerp(out[1], root[1] + (x - x0) * s + (y - y0) * c, mix);
+    }
+  };
+}
+
+const plus = (p, q) => [p[0] + q[0], p[1] + q[1]];
+const sub = (p, q) => [p[0] - q[0], p[1] - q[1]];
+const mul = (p, k) => [p[0] * k, p[1] * k];
+const dot = (p, q) => p[0] * q[0] + p[1] * q[1];
+const perp = p => [-p[1], p[0]];
+const norm = p => Math.hypot(p[0], p[1]);
+const unit = p => mul(p, 1 / norm(p));
+const turn = (p, a) => plus(mul(p, Math.cos(a)), mul(perp(p), Math.sin(a)));
+const ease = t => smoother(clamp(t, 0, 1));
+const zero = [0, 0];
+
+function bindChain(link, H, K, A, sole = []) {
+  const thigh = sub(K, H), shin = sub(A, K), axis = sub(A, H);
+  const a = norm(thigh), b = norm(shin), d = norm(axis);
+  if (!(a > 1e-5 && b > 1e-5)) throw Error('Invalid joint length');
+  const u = unit(d > 1e-6 ? axis : thigh);
+  const s = dot(thigh, perp(u));
+  return { link, H, K, A, sole, a, b, d, u, s, hip: H, knee: K, end: A, z: 0,
+    upper: unit(thigh), lower: unit(shin), load: 0 };
+}
+
+// Row orthogonalization applies I - J⁺J without forming a dense inverse.
+function project(rows, v) {
+  for (const r of rows) {
+    const d = dot(r, v) + r[2] * v[2] + r[3] * v[3] + r[4] * v[4];
+    for (let i = 0; i < v.length; i++) v[i] -= r[i] * d;
+  }
+  return v;
+}
+
+export function createSupport(model, collar) {
+  const rig = model.lowerRig;
+  if (!rig || ![1, 2].includes(rig.version)) return null;
+  const px = p => [p[0] * model.size[0], p[1] * model.size[1]];
+  const specs = rig.legs || [];
+  const chains = specs.map(l => bindChain(l.frame, px(l.hip), px(l.knee), px(l.ankle), [px(l.heel), px(l.toe)]));
+  if (!chains.length && !rig.pelvis) return null;
+  const P = rig.pelvis ? px(rig.pelvis) : mul(chains.reduce((v, c) => plus(v, c.H), zero), 1 / chains.length);
+  const spine = sub(rig.collar ? px(rig.collar) : collar, P), height = norm(spine);
+  if (!(height > 1e-5)) return null;
+  const U = unit(spine), S = perp(U), L = chains.length
+    ? chains.reduce((n, c) => n + c.a + c.b, 0) / chains.length : height;
+  const basis = (x, y) => plus(mul(S, x), mul(U, y));
+  const g = rig.gravity ?? zero;
+  if (!Number.isFinite(norm(g))) throw Error('Invalid gravity');
+  const contacts = rig.contacts !== undefined ? rig.contacts : (rig.version === 1
+    ? specs.filter(l => l.stance === 'planted').map(l => ({ link: l.frame, state: 'anchored' })) : null);
+  if (!Array.isArray(contacts)) throw Error('Missing contact declaration');
+  const pins = [], fixed = [], arms = new Map();
+  for (const { link, state, local = zero, target } of contacts) {
+    if (state === 'free') continue;
+    if (state !== 'anchored') throw Error('Invalid contact state');
+    const [frame, bone] = link.split('.');
+    const arm = model.limbs?.arms?.find(a => frame === (a.side < 0 ? 'arm_l' : 'arm_r'));
+    if (arm && !arms.has(arm.side)) arms.set(arm.side, bindChain(frame, arm.sh, arm.el, arm.tip));
+    const c = arm ? arms.get(arm.side) : chains.find(x => x.link === frame);
+    if (!c && link !== 'pelvis') throw Error('Unknown contact link');
+    const origin = !bone ? c?.A ?? P : arm
+      ? { elbow: c.K, tip: c.A }[bone]
+      : { knee: c.K, ankle: c.A, heel: c.sole[0], toe: c.sole[1] }[bone];
+    if (!Array.isArray(origin)) throw Error('Unknown contact point');
+    const p = plus(origin, px(local)), to = target ? px(target) : p;
+    if (![...p, ...to].every(Number.isFinite)) throw Error('Invalid contact point');
+    if (c) {
+      const joint = origin === c.K || norm(sub(p, c.K)) < 1e-5 ? 'pivot' : 'anchor';
+      const goal = plus(joint === 'pivot' ? c.K : c.A, sub(to, p));
+      if (c[joint] && norm(sub(c[joint], goal)) > 1e-6) throw Error('Conflicting contacts');
+      c[joint] = goal;
+    } else fixed.push({ offset: sub(p, P), to });
+    pins.push({ p: to, c, w: 0 });
+  }
+  const all = [...chains, ...arms.values()];
+  const com = mul(spine, 0.34), q = [0, 0, 0, 0, 0], v = [0, 0, 0];
+  const delay = [2, 3, 5];
+  const tracks = delay.map(() => [0, 0]);
+  const span = pins.map(p => dot(p.p, S));
+  const width = pins.length ? Math.max(...span) - Math.min(...span) : 0;
+  const mix = sstep(0.06, 0.33, width / L);
+  const rows = [], spring = [0, 0, 0];
+  let age = 0, amount = 0;
+  const rot = x => turn(x, q[2] / L);
+  const root = x => plus(plus(P, q), rot(sub(x, P)));
+  const field = { P, U, S, length: L, chains, arms, q, step, reset, bodyT, breath: 0 };
+  for (const c of all) c.skin = chainSkin(c, bodyT);
+  function bodyT(x, y, out) {
+    const dx = x - P[0], dy = y - P[1];
+    const t = (dx * U[0] + dy * U[1]) / height;
+    const a = sstep(0.41, 0.78, t), b = sstep(0.78, 0.98, t), c = sstep(0.98, 1.12, t);
+    const angle = q[2] / L * (1 - 1.35 * a);
+    const co = Math.cos(angle) - 1, si = Math.sin(angle);
+    for (let j = 0; j < 2; j++) {
+      out[j] = (j ? y + si * dx + co * dy : x + co * dx - si * dy)
+        + q[j] + a * (tracks[0][j] + q[j + 3]) + b * (tracks[1][j] - tracks[0][j]) + c * (tracks[2][j] - tracks[1][j]);
+    }
+  }
+  function row(n, offset, gap, chest = 0) {
+    const r = project(rows, [n[0], n[1], dot(n, perp(offset)) / L, chest * n[0], chest * n[1]]);
+    const len = Math.hypot(...r);
+    if (len < 1e-8) return;
+    for (let i = 0; i < r.length; i++) {
+      r[i] /= len;
+      q[i] += gap * r[i] / len;
+    }
+    rows.push(r);
+  }
+  function solve(flex) {
+    for (const c of all) {
+      const free = clamp(1 - c.load, 0, 1);
+      const pole = Math.abs(c.s) > 1e-6 ? Math.sign(c.s) : dot(sub(c.H, P), S) < -1e-6 ? -1 : 1;
+      c.side = c.s + pole * flex * free * (c.a + c.b) * (0.004 + 0.006 * ease((Math.abs(c.s) / (c.a + c.b) - 0.006) / 0.049));
+      const radius = c.side ** 2 + ((c.a + c.b) * flex * (0.006 + 0.034 * free)) ** 2;
+      if (c.pivot) {
+        if (c.anchor && Math.abs(norm(sub(c.anchor, c.pivot)) - c.b) > 1e-6) return false;
+        c.min = c.max = c.a;
+      } else {
+        const a = Math.sqrt(c.a*c.a - radius), b = Math.sqrt(c.b*c.b - radius);
+        if (!Number.isFinite(a + b)) return false;
+        c.min = Math.abs(a - b); c.max = a + b;
+      }
+    }
+    for (let pass = 0; pass < 12; pass++) {
+      rows.length = 0;
+      let error = 0;
+      for (const { offset, to } of fixed) {
+        for (const axis of [S, U]) {
+          const r = rot(offset), gap = dot(sub(to, plus(plus(P, q), r)), axis);
+          error = Math.max(error, Math.abs(gap));
+          row(axis, r, gap);
+        }
+      }
+      for (const c of all) {
+        const end = c.pivot || c.anchor;
+        if (!end) continue;
+        const hip = root(c.H), r = sub(c.H, P);
+        const chest = chains.includes(c) ? 0 : sstep(0.41, 0.78, dot(r, U) / height);
+        if (chest) bodyT(...c.H, hip);
+        const delta = sub(hip, end), d = norm(delta), gap = clamp(d, c.min, c.max) - d;
+        if (gap || Math.min(Math.abs(d - c.min), Math.abs(d - c.max)) < 1e-7) {
+          error = Math.max(error, Math.abs(gap));
+          const k = 1 - 1.35 * chest;
+          row(d > 1e-7 ? unit(delta) : U, mul(turn(r, k * q[2] / L), k), gap, chest);
+        }
+      }
+      if (error < 1e-7) return true;
+    }
+    return false;
+  }
+  function pose(c) {
+    const H = c.hip = root(c.H);
+    if (!chains.includes(c)) bodyT(...c.H, H);
+    if (c.pivot) {
+      c.knee = c.pivot;
+      c.end = c.anchor || plus(c.knee, rot(sub(c.A, c.K)));
+      c.z = 0;
+    } else {
+      const delta = c.anchor ? sub(c.anchor, H) : rot(sub(c.A, c.H));
+      const d = c.anchor ? norm(delta) : clamp(c.d, c.min, c.max);
+      const u = norm(delta) > 1e-6 ? unit(delta) : rot(c.u);
+      c.end = c.anchor || plus(H, mul(u, d));
+      const along = d > 1e-6 ? (c.a*c.a - c.b*c.b + d*d) / (2*d) : 0;
+      c.knee = d > 1e-6 ? plus(H, plus(mul(u, along), mul(perp(u), c.side))) : plus(H, rot(sub(c.K, c.H)));
+      c.z = Math.sqrt(Math.max(0, c.a*c.a - norm(sub(c.knee, H)) ** 2));
+    }
+  }
+
+  function reset() {
+    q.fill(0); v.fill(0); spring.fill(0);
+    for (const p of tracks) p.fill(0);
+    for (const p of pins) p.w = 1 / pins.length;
+    field.breath = age = amount = 0;
+    if (!solve(0)) throw Error('Conflicting contacts');
+    all.forEach(pose);
+  }
+  function step(dt, ms, F, gain, breath, drag) {
+    const t = ms / 1000, h = Math.min(dt, 0.1);
+    age = gain ? age + h : 0;
+    amount = ease(age / 0.45) * gain;
+    field.breath = breath;
+    const shift = amount * Math.sin(TAU * t / 3.1);
+    const drive = shift + (F.bodyX || 0) - 0.32 * drag;
+    const balance = plus(plus(P, com), mul(S, L * 0.042 * shift + 4.2 * dot(spring, S)));
+    if (pins.length) {
+      let center = pins.reduce((p, a) => plus(p, mul(a.p, a.w)), zero);
+      for (let i = 1; i < pins.length; i++) {
+        for (let j = 0; j < i; j++) {
+          const a = pins[i], b = pins[j], axis = sub(a.p, b.p);
+          const d = clamp(dot(sub(balance, center), axis) / Math.max(1e-8, dot(axis, axis)), -a.w, b.w);
+          a.w += d; b.w -= d;
+          center = plus(center, mul(axis, d));
+        }
+      }
+      for (const c of all) c.load = 0;
+      for (const p of pins) if (p.c) p.c.load += p.w;
+    }
+    const gainAlong = n => {
+      const m = project(rows, [n[0], n[1], dot(n, perp(rot(com))) / L, 0, 0]);
+      return Math.min(1, Math.hypot(...m));
+    };
+    const x = (0.009 + 0.011 * mix) * drive * gainAlong(S);
+    const cycle = 0.5 - 0.5 * Math.cos(TAU * t / 2.4);
+    const y = (0.009 * (F.bodyY || 0) - amount * (0.001 + (0.014 - 0.006 * mix) * cycle)) * gainAlong(U);
+    const target = [...plus(basis(L * x, L * y), mul(g, amount * L / 144)), L * (0.014 * (F.bodyZ || 0) - 0.018 * drive)];
+    const n = Math.ceil(h / LIMB_FIXED_DT);
+    for (let j = 0; j < n; j++) for (let i = 0; i < 3; i++) {
+      v[i] += (144 * (target[i] - spring[i]) - 19 * v[i]) * h / n;
+      spring[i] += v[i] * h / n;
+    }
+    const lastRows = rows.slice(), old = q.slice(), prev = tracks.map(p => p.slice());
+    const gaze = amount * Math.sin(TAU * t / 6.8) + (F.yaw || 0) / 32 + (F.bodyLean || 0) * 0.3;
+    const offsets = tracks.map((p, i) => {
+      const goal = basis((0.006 + 0.002 * i) * gaze * L, (0.006 + 0.002 * i) * breath * L);
+      const a = -Math.expm1(-h * 60 / delay[i]);
+      return p.map((z, j) => lerp(z + old[j], [0.72, 0.60, 0.52][i] * spring[j] + goal[j], a) - spring[j]);
+    });
+    for (let w = 1; w >= 1 / 64; w *= 0.5) {
+      for (let j = 0; j < 3; j++) {
+        q[j] = lerp(old[j], spring[j], w);
+        for (let k = 0; k < 2; k++) tracks[j][k] = lerp(prev[j][k], offsets[j][k], w);
+      }
+      q[3] = q[4] = 0;
+      if (solve(amount * w)) {
+        all.forEach(pose);
+        return;
+      }
+    }
+    rows.splice(0, rows.length, ...lastRows);
+    q.splice(0, q.length, ...old);
+    tracks.splice(0, 3, ...prev);
+  }
+  reset();
+  return field;
+}
+
+function boneMap(p, v, a, b, length, out) {
+  const x = p[0], y = p[1], dx = b[0] - a[0], dy = b[1] - a[1];
+  const t = (x * v[0] + y * v[1]) / length, d = y * v[0] - x * v[1];
+  const r = Math.hypot(dx, dy);
+  out[0] = a[0] + dx * t - d * (r > 1e-6 ? dy / r : v[1]);
+  out[1] = a[1] + dy * t + d * (r > 1e-6 ? dx / r : v[0]);
+  return t;
+}
+
+function chainSkin(c, torso) {
+  const hi = [], lo = [], p = [];
+  const edge = Math.max(-0.4, Math.min(0, ...c.sole.map(pt => dot(sub(pt, c.A), c.lower) / c.b)));
+  return (x, y, out) => {
+    p[0] = x - c.H[0]; p[1] = y - c.H[1];
+    const t = boneMap(p, c.upper, c.hip, c.knee, c.a, hi);
+    p[0] = x - c.K[0]; p[1] = y - c.K[1];
+    const u = boneMap(p, c.lower, c.knee, c.end, c.b, lo);
+    const bisector = (u * c.b + (t - 1) * c.a) / Math.min(c.a, c.b);
+    const joint = ease(0.5 + bisector / Math.min(0.48, Math.max(1e-5, 1 + dot(c.lower, c.upper))));
+    const end = ease((u - edge - 0.58) / 0.29) * joint;
+    const start = Math.max(joint, ease(t / 0.24));
+    torso(x, y, out);
+    for (let j = 0; j < 2; j++) {
+      const rigid = (j ? y : x) + (c.end[j] - c.A[j]);
+      out[j] = lerp(lerp(out[j], lerp(hi[j], lo[j], joint), start), rigid, end);
+    }
+  };
+}
+
+export function bindContactMesh(mesh, c) {
+  const { rest, pos, idx } = mesh, locked = new Map();
+  function pin([x, y], goal, origin) {
+    for (let j = 0; j < idx.length; j += 3) {
+      const a = idx[j]*2, b = idx[j+1]*2, d = idx[j+2]*2;
+      const ux = rest[b]-rest[a], uy = rest[b+1]-rest[a+1], vx = rest[d]-rest[a], vy = rest[d+1]-rest[a+1];
+      const det = ux*vy - uy*vx;
+      if (!det) continue;
+      const u = ((x-rest[a])*vy - (y-rest[a+1])*vx)/det;
+      const v = ((y-rest[a+1])*ux - (x-rest[a])*uy)/det;
+      if (u < -1e-7 || v < -1e-7 || u+v > 1.0000001) continue;
+      for (const i of [a,b,d]) locked.set(i, sub(goal, origin));
+      break;
+    }
+  }
+  if (c.pivot) pin(c.K, c.pivot, c.K);
+  if (c.anchor) for (const p of [c.A, ...c.sole]) pin(p, c.anchor, c.A);
+  return () => {
+    for (const [i, delta] of locked) {
+      pos[i] = rest[i] + delta[0];
+      pos[i+1] = rest[i+1] + delta[1];
+    }
+  };
+}
+
+function skirtContact(mesh, field) {
+  const { rest, pos } = mesh, tmp = [], binds = [];
+  for (let i = 0; i < rest.length; i += 2) {
+    const weights = [];
+    let sum = 0;
+    for (const c of field.chains) {
+      const p = [rest[i] - c.H[0], rest[i+1] - c.H[1]];
+      const t = dot(p, c.upper) / c.a, radius = Math.abs(dot(p, perp(c.upper))) / c.a;
+      const w = sstep(-0.32, 0.22, t) * (1 - sstep(0.12, 0.40, radius)) * (1 - sstep(0.76, 1.1, t));
+      if (w > 0) weights.push({ w, c });
+      sum += w;
+    }
+    if (sum) binds.push({ i, weights, sum });
+  }
+  return () => {
+    for (const { i, weights, sum } of binds) {
+      let dx = 0, dy = 0;
+      for (const { w, c } of weights) {
+        c.skin(rest[i], rest[i+1], tmp);
+        dx += (tmp[0] - pos[i]) * w;
+        dy += (tmp[1] - pos[i+1]) * w;
+      }
+      pos[i] += dx / Math.max(1, sum);
+      pos[i+1] += dy / Math.max(1, sum);
     }
   };
 }
@@ -84,6 +400,8 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   for (let i = 0; i < layers.length; i++) layerIndexByName[layers[i].name] = i;
 
   const twL = byName['上衣'] || layers.find((L) => L.bustTarget || (L.path === '上半身' && L.name !== '首'));
+  const support = createSupport(model, [HX, head.collarY ?? CHIN_Y]);
+  if (support) body.support = support;
   const rawArms = (model.limbs && Array.isArray(model.limbs.arms)) ? model.limbs.arms : [];
   const gripSide = byName.held_grip?.limbSide;
 
@@ -286,18 +604,8 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
   let tipPhi = 0, tipVelocity = 0, opening = 0, openingVelocity = 0;
   let swing = 0, swingVelocity = 0;
-  const rigLegs = model.lowerRig?.version === 1 && Array.isArray(model.lowerRig.legs) ? model.lowerRig.legs : null;
-  const findLayer = name => byName[name] || layers.find(l => l.name === name);
-  const supports = (rigLegs
-    ? rigLegs.filter(s => s?.stance === 'planted').map(s => {
-      const l = findLayer(s.layer), sh = s.shoe && s.shoe !== s.layer ? findLayer(s.shoe) : null;
-      if (!l || l.hidden || (sh && sh.hidden)) return null;
-      const y = sh ? Math.min(l.y, sh.y) : l.y;
-      const b = sh ? Math.max(bottom(l), bottom(sh)) : bottom(l);
-      return { x: l.x, w: l.w, y, h: b - y };
-    }).filter(Boolean)
-    : layers.filter(l => !l.hidden && isLegLayer(l) && isPlantedLeg(l, layers, BODY_BOTTOM))
-  ).sort((a, b) => center(a) - center(b));
+  const supports = support ? [] : layers.filter(l => !l.hidden && isLegLayer(l) && isPlantedLeg(l, layers, BODY_BOTTOM))
+    .sort((a, b) => center(a) - center(b));
   const [left, right] = supports;
   const stance = supports.length === 2
     ? clamp((bottom(right) - bottom(left)) / (0.1 * Math.min(left.h, right.h)), -1, 1)
@@ -480,21 +788,27 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
     const lg = legs;
     const breathPhase = breathRaw - 0.5;
-    const rawHip = kOn * (
-      0.006 * Math.sin(t * 0.43 + 0.40) +
-      bodyX * 0.0024 +
-      bodyZ * 0.0020 +
-      outYaw * 0.0005 -
-      dragNormX * 0.045 -
-      clamp(bodyAccX * 0.00009, -0.020, 0.020) +
-      (isJelly ? jellyBend * 0.20 : 0)
-    );
-    const maxHip = isJelly ? 0.042 : 0.020;
-    const tgtHip = maxHip * Math.tanh(rawHip / maxHip);
-    lg.prevOmega = lg.omega;
-    const wHip = isJelly ? 8.2 : 7.4, zHip = isJelly ? 0.56 : 0.78;
-    lg.omega += (wHip * wHip * (tgtHip - lg.theta) - 2 * zHip * wHip * lg.omega) * h;
-    lg.theta += lg.omega * h;
+    if (support) {
+      lg.prevOmega = lg.omega;
+      lg.omega = (support.q[2] / support.length - lg.theta) / h;
+      lg.theta = support.q[2] / support.length;
+    } else {
+      const rawHip = kOn * (
+        0.006 * Math.sin(t * 0.43 + 0.40) +
+        bodyX * 0.0024 +
+        bodyZ * 0.0020 +
+        outYaw * 0.0005 -
+        dragNormX * 0.045 -
+        clamp(bodyAccX * 0.00009, -0.020, 0.020) +
+        (isJelly ? jellyBend * 0.20 : 0)
+      );
+      const maxHip = isJelly ? 0.042 : 0.020;
+      const tgtHip = maxHip * Math.tanh(rawHip / maxHip);
+      lg.prevOmega = lg.omega;
+      const wHip = isJelly ? 8.2 : 7.4, zHip = isJelly ? 0.56 : 0.78;
+      lg.omega += (wHip * wHip * (tgtHip - lg.theta) - 2 * zHip * wHip * lg.omega) * h;
+      lg.theta += lg.omega * h;
+    }
 
     const lagHem = -Math.tanh(lg.omega * 0.06) * (isJelly ? 0.014 : 0.008);
     const rawHem = kOn * (
@@ -524,6 +838,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
       Math.abs(lg.hemTheta) * 0.14 +
       (isJelly ? Math.abs(jSqNorm) * 0.014 : Math.abs(jSqNorm) * 0.005)
     );
+    if (support) return;
     const tgtWeightY = kOn * (
       1.4 * cs * Math.sin(t * 0.43 + 0.40) +
       bodyZ * 0.22 * cs +
@@ -540,7 +855,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     const kOn = active ? user.body : 0;
     const cs = S;
     const extOn = limbDrive.active;
-    const breathRaw = extOn ? limbDrive.breathRaw : (0.5 + 0.5 * body.breath);
+    const breathRaw = support ? 0.5 + 0.5 * support.breath : extOn ? limbDrive.breathRaw : (0.5 + 0.5 * body.breath);
     const dragNormX = extOn ? limbDrive.dragNormX : clamp(dragAccX / 12000, -1, 1);
     const velYaw = extOn ? limbDrive.velYaw : (totalDt > 1e-4 ? clamp((F.yaw - prevYawForLimbs) / totalDt, -180, 180) : 0);
     prevYawForLimbs = F.yaw;
@@ -556,14 +871,14 @@ export function createLimbPhysics(model, layers, byName, head, user) {
     prevBodyRv = body.rv;
     prevBodyBounceV = body.bounceV;
 
-    const inhale = extOn ? 2 * breathRaw - 1 : (F._actingBreath ?? body.breath - 0.5);
-    const rebound = extOn ? limbDrive.rebound : F._actingRebound;
+    const inhale = support ? support.breath : extOn ? 2 * breathRaw - 1 : (F._actingBreath ?? body.breath - 0.5);
+    const rebound = support && limbDrive.noBreath ? 0 : extOn ? limbDrive.rebound : F._actingRebound;
     const drv = {
       rebound: rebound ?? 0,
       flare: rebound == null ? 0.029 * inhale : 0.004 * inhale + 0.038 * rebound,
       kOn, cs, breathRaw, inhale, dragNormX, velYaw,
-      bodyX: extOn ? limbDrive.bodyX : F.bodyX * 10,
-      bodyZ: extOn ? limbDrive.bodyZ : F.roll * 0.35,
+      bodyX: support ? F.bodyX * 11 : extOn ? limbDrive.bodyX : F.bodyX * 10,
+      bodyZ: support ? (F.bodyZ || 0) * 8 : extOn ? limbDrive.bodyZ : F.roll * 0.35,
       headTilt: extOn ? limbDrive.headTilt : F.roll * 0.5,
       mouthOpen: extOn ? limbDrive.mouthOpen : clamp(F.mouthOpen, 0, 1),
       handLX: extOn ? limbDrive.handLX : 0,
@@ -760,6 +1075,8 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
   const tmpArm = [0, 0];
   function armDeform(a, x, y, out) {
+    const anchored = support?.arms.get(a.side);
+    if (anchored) return anchored.skin(x, y, out);
     const lift = armLocalPoint(a, x, y, tmpArm);
     bodyT(tmpArm[0], tmpArm[1], out);
     // Keep the vertical component out of body roll and the placket's local follow.
@@ -817,6 +1134,17 @@ export function createLimbPhysics(model, layers, byName, head, user) {
 
   const tmpLow = [0, 0];
   function lowerLimbDeform(x, y, out, layer) {
+    if (support) {
+      bodyT(x, y, out);
+      const { P, U, S: side, length } = support;
+      const dx = x - P[0], dy = y - P[1];
+      const r = dx * side[0] + dy * side[1], d = -(dx * U[0] + dy * U[1]);
+      const free = sstep(-0.24, 0.48, d / length);
+      const swing = (legs.hemTheta + tipPhi) * (d + length * 0.24) + opening * r;
+      out[0] += free * (side[0] * swing + U[0] * r * legs.hemTheta);
+      out[1] += free * (side[1] * swing + U[1] * r * legs.hemTheta);
+      return;
+    }
     const root = Math.max(waistY, layer.y);
     const span = Math.max(1, layer.y + layer.h - root);
     const t = clamp((y - root) / span, 0, 1);
@@ -879,6 +1207,7 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   }
 
   function reset() {
+    support?.reset();
     prevYawForLimbs = 0;
     prevBodySv = 0;
     prevBodyRv = 0;
@@ -916,6 +1245,8 @@ export function createLimbPhysics(model, layers, byName, head, user) {
   }
 
   return {
+    support,
+    bindSkirt: mesh => skirtContact(mesh, support),
     arms,
     bySide,
     wideSleeves,
