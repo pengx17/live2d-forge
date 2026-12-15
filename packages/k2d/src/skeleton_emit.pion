@@ -521,6 +521,17 @@ pub fn build_k2d2_from_k2d1(
     let raw = build_k2d_bytes(model,[data.slice(base,data.length())])?
     return build_k2d2_from_k2d1(bake_surface(raw)?)
   }
+  if model.get("surfaceVersion").is_some() {
+    let orig_layers = source.get_array("layers").unwrap_or([])
+    let hi_res = fn(d : String) -> Bool { d == "metal" || d == "dielectric" }
+    for i in 0..layers.length().min(orig_layers.length()) {
+      let old_d = sk_get(orig_layers[i],"ir").get_str("domain").unwrap_or("")
+      let new_d = sk_get(layers[i],"ir").get_str("domain").unwrap_or("")
+      if old_d != "" && new_d != "" && hi_res(old_d) != hi_res(new_d) {
+        return Err("domain changed surface form scale; pass --bake-surface")
+      }
+    }
+  }
   let rig = emit_rig(model)?
   let surface = model.get("surfaceVersion").is_some()
   if surface { let _ = sk_int(model,"surfaceVersion",1L,1L)? }
@@ -562,8 +573,22 @@ pub fn build_k2d2_from_k2d1(
   let grid = skin_grid(rig,rows)
   for i in 0..rows.length() { emit_binding(rig,grid,rows[i],i,payload,bindings)? }
   rig.fields.extend([("slices",json::Json::arr(order)),("drawOrder",json::Json::arr(order)),("bindings",json::Json::arr(bindings))])
-  let stage = model.without_keys(["layers","surfaceVersion","lowerRig","limbs","heldGrip","lower_sha256",
+  let mut stage = model.without_keys(["layers","surfaceVersion","lowerRig","limbs","heldGrip","lower_sha256",
     "bodyProfile","axes","off","admission","receipts","payloadSize","magic"]).unwrap_or(model)
+  match stage.get_obj("hairClumps") {
+    Some(obj) => {
+      let kept : Array[(String,json::Json)] = []
+      for entry in obj.entries() {
+        let (k,v) = entry
+        let field = v.get_bool("field") == Some(true) && v.get_array("strands").is_some()
+        let pair = v.get_array("root").is_some() && v.get_array("tip").is_some()
+        if field || pair { kept.push((k,v)) }
+      }
+      stage = if kept.length() > 0 { surface_field(stage,"hairClumps",json::Json::obj(kept))? }
+      else { stage.without_keys(["hairClumps"]).unwrap_or(stage) }
+    }
+    None => ()
+  }
   let fields = [("magic",json::Json::str("K2D2")),("skeleton",json::Json::obj(rig.fields)),("stage",stage),
     ("layers",json::Json::arr(rows)),("payloadSize",json::Json::int(payload.length().to_int64()))]
   if surface { fields.push(("surfaceVersion",json::Json::int(1L))) }

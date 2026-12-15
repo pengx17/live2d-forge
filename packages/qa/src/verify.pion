@@ -1,3 +1,4 @@
+import "codec"
 import "crypto"
 import "json"
 import "k2d"
@@ -169,7 +170,26 @@ fn seams(doc : json::Json, payload : Bytes) -> Result[Unit,String] {
   }
   for row in layers {
     let ir = value(row,"ir")
-    let parent = value(ir,"attach").get_str("parent").unwrap_or("")
+    let attach = value(ir,"attach")
+    match attach.get_str("mode") {
+      Some(m) => if !["rigid","hinged","fitted","free"].contains(m) { return Err("attach mode") }
+      None => ()
+    }
+    match attach.get("edges") {
+      Some(v) => match v.as_array() {
+        Some(edges) => {
+          for e in edges {
+            let nb = e.get_str("neighbor").unwrap_or("")
+            let kd = e.get_str("kind").unwrap_or("")
+            let up = match e.get("underlap_px") { Some(json::Json::Int(n)) => n; _ => -1L }
+            if nb == "" || !["sliding","fixed"].contains(kd) || up < 0L { return Err("attach edge") }
+          }
+        }
+        None => return Err("attach edge")
+      }
+      None => ()
+    }
+    let parent = attach.get_str("parent").unwrap_or("")
     if parent.starts_with("s") && parent.length() > 1 {
       let mut numeric = true
       for i in 1..parent.length() {
@@ -179,8 +199,28 @@ fn seams(doc : json::Json, payload : Bytes) -> Result[Unit,String] {
       if numeric && !slots.contains(parent) { return Err("unresolved parent") }
     }
     if doc.get_i64("surfaceVersion") == Some(1L) {
-      let strand = value(row,"surface").get("strand").is_some()
-      if strand != (ir.get_str("domain") == Some("hair")) { return Err("strand domain") }
+      let surf = value(row,"surface")
+      let dom = ir.get_str("domain").unwrap_or("")
+      let strand = surf.get("strand").is_some()
+      if strand != (dom == "hair") { return Err("strand domain") }
+      let lw = row.get_i64("w").unwrap_or(0L).to_int()
+      let lh = row.get_i64("h").unwrap_or(0L).to_int()
+      if lw > 0 && lh > 0 {
+        let check_map = fn(key : String, steps : Array[Int]) -> Result[Unit,String] {
+          let m = value(surf,key)
+          let off = m.get_i64("off").unwrap_or(-1L).to_int()
+          let len = m.get_i64("len").unwrap_or(-1L).to_int()
+          if off < 0 || len <= 0 || off+len > payload.length() { return Err("surface range") }
+          let im = codec::decode_image(payload.slice(off,off+len))?
+          for st in steps {
+            if im.width == (lw+st-1)/st && im.height == (lh+st-1)/st { return Ok(()) }
+          }
+          Err("surface "+key+" dimensions")
+        }
+        let f_steps = if dom == "metal" || dom == "dielectric" { [1,2,4] } else { [4] }
+        if surf.get("form").is_some() { check_map("form",f_steps)? }
+        if strand { check_map("strand",[1])? }
+      }
     }
   }
   let canvas = value(s,"canvas")

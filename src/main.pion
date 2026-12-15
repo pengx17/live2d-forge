@@ -1,5 +1,5 @@
 fn print_usage(world : World) -> Unit {
-  io_println(world,"live2d-forge prep <input> -o <rgba.png> [--matte <png>] [--full-body] [--preview-dark <png>] [--out-json <path>]")
+  io_println(world,"live2d-forge prep <input> -o <rgba.png> [--matte <png>] [--size <px>] [--full-body] [--preview-dark <png>] [--out-json <path>]")
   io_println(world,"live2d-forge cut <src.png> <mask.png> -o <out.png> [--defringe <r>] [--dilate <r>] [--bbox-json <path>]")
   io_println(world,"live2d-forge pack <in.k2d> -o <out.k2d> [--ir <layer_ir.json>] [--bake-surface] [--force]")
   io_println(world,"live2d-forge pack <layer_ir.json> --layers <dir> -o <out.k2d> [--bake-surface] [--force]")

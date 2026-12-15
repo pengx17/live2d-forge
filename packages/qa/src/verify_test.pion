@@ -29,6 +29,8 @@ test "parent aliases and baked strand references are checked" {
   debug_assert(passed(fixture(raw)) && !passed(fixture(raw.replace("s1","s2"))),"alias")
   let no_strand = "{'surfaceVersion':1,'layers':[{'off':0,'len':1,'ir':{'domain':'hair'},'surface':{'form':{'off':1,'len':1}}}]}"
   debug_assert(!passed(fixture(no_strand)) && passed(fixture(no_strand.replace("hair","skin"))),"strand")
+  let bad_mode = "{'layers':[{'off':0,'len':2,'ir':{'attach':{'mode':'hinge'}}}]}"
+  debug_assert(!passed(fixture(bad_mode)) && passed(fixture(bad_mode.replace("hinge","hinged"))),"attach mode")
 }
 
 test "privacy walks decoded keys and nested receipts without echoing private content" {

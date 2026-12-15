@@ -11,7 +11,7 @@ This repository keeps orchestration in this skill and locks geometry, packing, v
 
 Build once from repo root with `pionc build --release --locked -o live2d-forge`.
 
-- `live2d-forge prep <input> -o <rgba.png> [--matte <png>] [--full-body] [--preview-dark <png>] [--out-json <path>]` — normalize background, canvas framing, and alignment guides.
+- `live2d-forge prep <input> -o <rgba.png> [--matte <png>] [--size <px>] [--full-body] [--preview-dark <png>] [--out-json <path>]` — normalize background, canvas framing, and alignment guides (`--size` defaults to `2048` when the input exceeds `1024`, otherwise `1024`).
 - `live2d-forge cut <src.png> <mask.png> -o <out.png> [--defringe <r>] [--dilate <r>] [--bbox-json <path>]` — pure mask crop, optional ellipse dilation, fringe bleed cleanup, and optional bbox JSON. Zero semantic guessing.
 - `live2d-forge pack <layer_ir.json> --layers <dir> -o <out.k2d> [--bake-surface] [--force]` — compile authored PNG/WebP layers and metadata into one `K2D2` bundle (facial curves, direct `p2lMouth` when both `mouth_closed` and `mouth_open` exist, hair flow fields, optional PBR surface maps, and discrete harmonic `Δw = 0` skeletal weights).
 - `live2d-forge pack <in.k2d> -o <out.k2d> [--ir <layer_ir.json>] [--bake-surface] [--force]` — migrate a `K2D1` bundle to `K2D2`, optionally overlaying top-level IR fields matched by layer `name`. Never overwrites inputs in place; pass `--force` to replace an existing target.
@@ -25,7 +25,9 @@ Build once from repo root with `pionc build --release --locked -o live2d-forge`.
    - Produce clean RGBA layers ordered bottom-to-top following `schema/layers.json` (plus character-specific garment, limb, or accessory parts). Keep filenames ASCII (relative PNG/WebP under `--layers`) and set unique `name` values in `layer_ir.json`.
    - Separate behind-the-head backing (`後頭部`), back hair (`後ろ髪`), neck (`首`), legs (`leg_far`, `leg_near` when present; `0`, `1`, or `2` legs are all valid), lower garment, torso (`topwear_base`), sleeves/arms, ears, head/face (`輪郭ベース` or `顔`), mouth (`口腔`, `下唇`, `上唇`, `閉口`), nose (`鼻`), eyes (`右白目`/`白目R`, `右瞳`/`瞳ベースR`, `右眉`/`眉R`, `左白目`/`白目L`, `左瞳`/`瞳ベースL`, `左眉`/`眉L`, lashes, optional painted blink), front/side hair, and headwear.
    - Generate clean inpainted backing wherever motion exposes pixels behind hair, arms, sleeves, collars, or mouth/eyes. Preserve original line art and palette.
-   - Use `cut` for exact mask clipping, defringing, or padding without altering interior pixels.
+   - Use `cut` for exact mask clipping, defringing, or padding without altering interior pixels. When your image generator returns opaque RGB JPEGs (no native alpha, e.g. 1024×1024), composite inputs onto a flat key color absent from the character (such as `#00FF00`), run tight 1:1 cropped tiles for head/face/eyes/mouth to preserve ≥2K detail, chroma-key + despill back into canvas space, and transfer exact original pixels on unoccluded matching regions.
+   - Set `path` on every layer to match the stage classifier (e.g. `後ろ髪`, `頭/中髪`, `頭/前髪`, `頭/耳`, `頭/耳飾`, `頭/ピン留め`, `頭/顔/輪郭`, `頭/顔/顎裏`, `頭/顔/鼻`, `頭/顔/眉毛`, `頭/顔/瞳R`, `頭/顔/瞳L`, `頭/顔/口P2L`, `上半身`, `上半身/リボン`, `上半身/上着後ろ`, `上半身/腕`, `下装`); otherwise non-head layers fall back to `bodyT`.
+   - For multi-strand S-wave hair sway, provide `stage.hairClumps.<name>` with `{g, shell, field: true, strands: [{g, root, width, tip, groupId}]}`; `pack` attaches the extracted `flow` tensor when baking and omits incomplete bare `{flow}` entries.
    - Inspect every solo layer at 1:1 on both dark and light neutral backgrounds before packing. Reject detached hair sparks, stray limb bleed, opaque gaps inside closed loops, and flat hard-cut holes behind moving hair.
 3. **Author `layer_ir.json`**: Record semantic metadata, attachment topology, optional `limbs`/`lowerRig`, and `stage` framing (schema below). Derive materials strictly from `stage/k2d/materials.json`.
 4. **Pack**: Run `pack layer_ir.json --layers <dir> -o <out.k2d> --bake-surface`.
@@ -34,7 +36,7 @@ Build once from repo root with `pionc build --release --locked -o live2d-forge`.
 5. **Verify**: Run `verify <out.k2d> --out-json verify.json` and fix root causes on failure:
    - `framing`: valid `K2D1`/`K2D2` framing, `payloadSize`, non-overlapping in-bounds blocks, `layers.slice` bijection, finite numbers.
    - `geometry`: valid meshes, `<= 4` non-negative weights summing to `255`, valid bone indices, non-zero bone lengths, valid winding (0 flipped rest triangles).
-   - `contacts`: planted contact rest error `== 0`, anchor cell foot weight `== 255`, valid `s<idx>` `attach.parent` references, and when `surfaceVersion == 1`, `surface.strand` present iff `domain == "hair"`.
+   - `contacts`: planted contact rest error `== 0`, anchor cell foot weight `== 255`, valid `attach.mode` (`rigid|hinged|fitted|free`), valid `s<idx>` `attach.parent` references, and when `surfaceVersion == 1`, `surface.strand` present iff `domain == "hair"` (`1×`), and `surface.form` dimensions match `ceil(w/s)×ceil(h/s)` (`s ∈ {1,2,4}` for `metal`/`dielectric`, `s = 4` otherwise).
    - `privacy`: zero restricted names (checked by hash, never echoed), local absolute paths, or credential prefixes (on token boundaries) across decoded header strings and receipts after stripping 64-hex digests.
 6. **Visual Review & Publish**:
    - Serve locally via `site sync` + `site serve` (never run `site deploy` without explicit approval).
@@ -95,13 +97,13 @@ Field rules:
 - **Layer files & placement**: at least one of `name`/`id` (unique `name`); `file` defaults to `<id>.png` (relative PNG/WebP, no `..`); pixel offsets `x`/`y` default to `0`; `w`/`h` come from the decoded image. Optional passthrough: `path`, `opacity`, `blend`, `clip`, `hidden`, `bustTarget`, `dressHem`, `surface`, `curve`. IR fields may be nested under `ir` or flat on the layer object.
 - **Curve & mouth auto-extraction**: curve key resolves `curve → ir.sourceId → id → name`. Provide `face_complete` (`輪郭ベース`/`顔`) or `stage.curves.face.{cx,y0,R,chinX?}`. Optional: `sclera_R/L` (`白目R/L`, `右白目`/`左白目`), `iris_base_R/L` (`瞳ベースR/L`, `右瞳`/`左瞳`), `brow_R/L` (`眉R/L`, `右眉`/`左眉`), `mouth_closed` (`閉口`), `mouth_open` (`口腔`/`mouth_cavity`), `upper_lip` (`上唇`/`lip_upper`), `lower_lip` (`下唇`/`lip_lower`). When both `mouth_closed` and `mouth_open` exist, `pack` replaces the mouth slots with `p2lMouth` tiles (`口P2L_*`) at `mouth_closed`.
 - **Skeleton inputs**: `stage.waistY` (pixels, defaults to midpoint of chin and canvas bottom); optional `limbs.arms[].{side,sh,el,wr,tip}` (`side` ±1, pixels); optional `lowerRig.legs[].{frame,hip,knee,ankle,stance,heel,toe}` (`leg_l`/`leg_r`, normalized `[0,1]`, `heel`/`toe` required when `stance: "planted"`). Compiled into `skeleton` and stripped from `stage`.
-- **`domain` & `mat`**: `[roughness, metallic, sheen, subsurface]` matching `stage/k2d/materials.json` (auto-filled from `(domain, kind)` if omitted):
+- **`domain` & `mat`**: `[roughness, metallic, sheen, subsurface]` matching `stage/k2d/materials.json` (auto-filled from `(domain, kind)` if omitted; use `dielectric` rather than `metal` for painted gold/jewelry so it stays warm gold on flat neutral backgrounds):
   - `skin`: `[0.55, 0.0, 0.0, 0.45]` | `hair`: `[0.38, 0.0, 0.7, 0.0]` | `eye`: `[0.1, 0.0, 0.0, 0.2]` | `metal`: `[0.2, 0.92, 0.0, 0.0]`
   - `dielectric`: `wax [0.76, 0.0, 0.05, 0.25]`, `default [0.12, 0.0, 0.15, 0.65]`
   - `fabric`: `satin|silk [0.3, 0.0, 0.85, 0.0]`, `pleated|twill [0.64, 0.0, 0.48, 0.0]`, `velvet [0.78, 0.0, 0.82, 0.0]`, `matte [0.8, 0.0, 0.12, 0.0]`, `default [0.88, 0.0, 0.65, 0.0]`
 - **`role` (`0..4`)**: if omitted on `fabric` with `rigidity < 0.90`, `pack` maps `lower_garment`/`dressHem` → `1`, `sleeves_outer`/`outerwear_*`/`arm_*` frame → `2`, `topwear` → `3`, else `4`; otherwise `0`.
 - **`fixedGroup`**: derived automatically as `seamGroup` when `seamGroup > 0` and `attach.edges` has `kind: "fixed"`; otherwise `0`.
-- **`attach.parent`**: exact slice ID, layer `name`, `id`/`sourceId`, or legacy alias (`face_complete`, `neck_chest_skin`); `pack` rewrites resolved parents to stable `s<idx>` slice IDs.
+- **`attach.parent` & `edges`**: `parent` accepts an exact slice ID, layer `name`, `id`/`sourceId`, or legacy alias (`face_complete`, `neck_chest_skin`); `pack` rewrites resolved parents to stable `s<idx>` slice IDs. `mode` must be one of `rigid`, `hinged`, `fitted`, `free`. Every `edges[]` item must include `neighbor` (non-empty string), `kind` (`fixed` or `sliding`), and `underlap_px` (integer `>= 0`).
 - **Migration overlay (`--ir`)**: provide `{"layers": [{"name": "...", ...}]}`; matched by `name`, overriding top-level IR fields while preserving pixels and `stage` metadata.
 
 ## 4. 1:1 Self-Check Checklist
