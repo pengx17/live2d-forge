@@ -11,7 +11,7 @@ struct AuxiliaryOptions {
 fn auxiliary_options(args : Array[String]) -> AuxiliaryOptions {
   let values : Map[String,String] = Map::new()
   let refs : Array[String] = []
-  let flags = if args[1] == "gen-voice" { ["--char-id","--label","--mood","--zh-text","--en-text","--out-dir"] }
+  let flags = if args[1] == "gen-voice" { ["--char-id","--label","--mood","--zh-text","--en-text","--out-dir","--lang","--audio","--score","--timings"] }
   else { ["--mode","--input","--back-hair","--out","--desc","--mood","--feedback","--ref"] }
   let mut i = 2
   while i+1 < args.length() {
