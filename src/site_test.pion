@@ -36,3 +36,75 @@ test "site sync ignores workstation files and scratch directories" (world : Worl
   debug_assert(host::remove_tree(world,root),"cleanup")
   debug_assert(synced == 0 && checked == 0 && clean,"scratch files reached the mirror")
 }
+
+fn guard_site(world : World, manifest : String) -> String {
+  let root = match host::new_temp_dir(world,"site-guard-") { Ok(v) => v; Err(e) => panic(e) }
+  for dir in ["/stage","/pages_dist/stage"] { debug_assert(make_dirs(world,root+dir).is_ok(),"stage") }
+  debug_assert(fs_write(world,root+"/stage/manifest.json",manifest).is_ok(),"manifest")
+  debug_assert(fs_write(world,root+"/pages_dist/stage/stale.js","keep").is_ok(),"sentinel")
+  root
+}
+
+fn check_sync_blocked(world : World, root : String) -> Unit {
+  let path = root+"/stage/manifest.json"
+  let before = fs_read(world,path).unwrap_or("")
+  for check in [true,false] {
+    match site_sync(world,root,check) {
+      Err(e) => debug_assert(e.starts_with("[site-sync] BLOCKED: unauthenticated K2D2"),e)
+      Ok(_) => panic("sync accepted K2D2")
+    }
+    debug_assert(fs_read(world,path) == Ok(before),"manifest changed")
+    debug_assert(fs_read(world,root+"/pages_dist/stage/stale.js") == Ok("keep"),"pruned before checking")
+    debug_assert(!fs_exists(world,root+"/pages_dist/stage/manifest.json"),"copied before checking")
+  }
+}
+
+test "K2D2 sync checks both manifest targets before updating earlier hashes" (world : World) {
+  for key in ["k2d","p2lrt"] {
+    let root = guard_site(world,"[{\"id\":\"first\",\"k2d\":\"good\"},{\"id\":\"next\",\""+key+"\":\"./payload\"}]")
+    let _ = fs_write(world,root+"/stage/good","content")
+    let _ = fs_write(world,root+"/stage/payload","K2D2")
+    check_sync_blocked(world,root)
+    debug_assert(host::remove_tree(world,root),"cleanup")
+  }
+}
+
+test "K2D2 sync catches unlisted mixed case files and propagates read errors" (world : World) {
+  let root = guard_site(world,"[{\"p2lrt\":\"asset\"}]")
+  let _ = make_dirs(world,root+"/stage/asset")
+  debug_assert(site_sync(world,root,false).is_err(),"directory treated as absent")
+  let _ = fs_write(world,root+"/stage/manifest.json","[]")
+  let _ = fs_write(world,root+"/stage/asset/extra.K2d","K2D2broken")
+  check_sync_blocked(world,root)
+  debug_assert(host::remove_tree(world,root),"cleanup")
+}
+
+test "K2D2 deploy checks retained assets even in dry run" (world : World) {
+  for asset in ["vts/old.K2D","mediapipe/_cache/old.k2d","vts/opaque"] {
+    let manifest = if asset == "vts/opaque" { "[{\"p2lrt\":\"vts/opaque\"}]" } else { "[]" }
+    let root = guard_site(world,manifest)
+    let _ = fs_write(world,root+"/pages_dist/index.html","index")
+    let path = root+"/pages_dist/stage/"+asset
+    let _ = make_dirs(world,host::parent(path))
+    let _ = fs_write(world,path,"K2D2")
+    match site_command(world,["forge","site","deploy","--dry-run","--root",root]) {
+      Ok(_) => panic("stale bundle accepted")
+      Err(e) => debug_assert(e.contains("unauthenticated K2D2"),e)
+    }
+    debug_assert(host::remove_tree(world,root),"cleanup")
+  }
+}
+
+test "K2D2 release rejects before parsing or creating output" (world : World) {
+  let root = guard_site(world,"[{\"id\":\"actor\",\"k2d\":\"bundle\"}]")
+  let _ = make_dirs(world,root+"/psd")
+  for file in ["live2d-forge","live2d-forge.exe","psd/actor.psd"] { let _ = fs_write(world,root+"/"+file,"fixture") }
+  let _ = fs_write(world,root+"/stage/bundle","K2D2")
+  let result = site_command(world,["forge","site","release-gate","--root",root,"--char","actor","--vlm","off","--out-dir",root+"/result"])
+  match result {
+    Err(e) => debug_assert(e == "[release-gate] BLOCKED: K2D2 bundles are not yet supported: bundle",e)
+    Ok(_) => panic("release accepted K2D2")
+  }
+  debug_assert(!fs_exists(world,root+"/result") && !fs_exists(world,root+"/pages_dist/stage/manifest.json"),"wrote before checking")
+  debug_assert(host::remove_tree(world,root),"cleanup")
+}

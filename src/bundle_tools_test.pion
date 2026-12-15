@@ -59,3 +59,63 @@ test "rotated rest texture interpolates premultiplied color and layer opacity" {
   debug_assert(out.get_r(2,2) == 137 && out.get_g(2,2) == 118 && out.get_a(2,2) == 76,"subpixel rotation")
   debug_assert(out.get_a(0,0) == 0,"clipped sample")
 }
+
+test "K2D2 surface baking rejects either end and preserves existing bytes" (world : World) {
+  let root = match host::new_temp_dir(world,"bake-") { Ok(v) => v; Err(e) => panic(e) }
+  let src = root+"/legacy"
+  let dst = root+"/protected"
+  let png = codec::encode_png(codec::Image::new(8,8)).unwrap_or(Bytes::new(0))
+  let layer = json::Json::obj([("off",json::Json::int(0L)),("len",json::Json::int(png.length().to_int64()))])
+  let model = json::Json::obj([("layers",json::Json::arr([layer]))])
+  let _ = fs_write_bytes(world,src,k2d::build_k2d_bytes(model,[png]).unwrap_or(Bytes::new(0)))
+  let _ = fs_write(world,dst,"K2D2")
+  let bake = fn(a : String,b : String) -> Result[Unit,String] { bake_surface(world,["forge","bake-surface",a,b]) }
+  debug_assert(bake(src,root+"/new").is_ok(),"valid legacy bake")
+  debug_assert(bake(dst,src).is_err() && bake(src,dst).is_err(),"mixed version bake")
+  debug_assert(fs_read(world,dst) == Ok("K2D2"),"overwritten")
+  debug_assert(host::remove_tree(world,root),"cleanup")
+}
+
+test "K2D2 packed output blocks the single build before PSD processing" (world : World) {
+  let root = match host::new_temp_dir(world,"build-") { Ok(v) => v; Err(e) => panic(e) }
+  let path = root+"/out"
+  let _ = fs_write(world,path,"K2D2payload")
+  match k2d::build_k2d_from_psd(world,root+"/missing.psd",path,"","","",false,90,false,false) {
+    Err(e) => debug_assert(e.contains("K2D2"),e)
+    Ok(_) => panic("accepted existing output")
+  }
+  debug_assert(fs_read(world,path) == Ok("K2D2payload"),"overwritten")
+  debug_assert(host::remove_tree(world,root),"cleanup")
+}
+
+test "K2D2 fallback target blocks the entire batch before the first build" (world : World) {
+  let root = match host::new_temp_dir(world,"batch-") { Ok(v) => v; Err(e) => panic(e) }
+  let _ = make_dirs(world,root+"/stage")
+  let _ = make_dirs(world,root+"/models_k2d/last")
+  let manifest = "[{\"id\":\"first\"},{\"id\":\"last\"}]"
+  let _ = fs_write(world,root+"/stage/manifest.json",manifest)
+  let _ = fs_write(world,root+"/models_k2d/last/model.json","{}")
+  let _ = fs_write(world,root+"/stage/last.k2d","K2D2")
+  match k2d::build_k2d_command(world,root,[],true,true,true,90,false,false) {
+    Err(e) => debug_assert(e.contains("K2D2") && e.contains("last.k2d"),e)
+    Ok(_) => panic("fallback accepted")
+  }
+  debug_assert(fs_read(world,root+"/stage/manifest.json") == Ok(manifest),"manifest changed")
+  debug_assert(!fs_exists(world,root+"/models_k2d/roster.json") && !fs_exists(world,root+"/stage/first.k2d"),"partial batch")
+  debug_assert(host::remove_tree(world,root),"cleanup")
+}
+
+test "K2D2 hair refit rejects both inputs and never replaces an existing output" (world : World) {
+  let root = match host::new_temp_dir(world,"refit-") { Ok(v) => v; Err(e) => panic(e) }
+  let legacy = root+"/legacy"
+  let other = root+"/other"
+  let _ = fs_write_bytes(world,legacy,hair_fixture("a","base",1).bytes)
+  let _ = fs_write(world,other,"K2D2")
+  for pair in [(legacy,other),(other,legacy)] {
+    debug_assert(refit_hair_file(world,["forge","refit-hair",pair.0,pair.1,root+"/new"]).is_err(),"input")
+    debug_assert(!fs_exists(world,root+"/new"),"published failed refit")
+  }
+  debug_assert(refit_hair_file(world,["forge","refit-hair",legacy,legacy,other]).is_err(),"output")
+  debug_assert(fs_read(world,other) == Ok("K2D2"),"overwritten")
+  debug_assert(host::remove_tree(world,root),"cleanup")
+}

@@ -413,6 +413,20 @@ pub fn build_k2d_character(
   }
 }
 
+pub fn is_k2d2(bytes : Bytes) -> Bool {
+  bytes.length() >= 4 && bytes[0] == b'K' && bytes[1] == b'2' && bytes[2] == b'D' && bytes[3] == b'2'
+}
+
+pub fn file_is_k2d2(world : World, path : String) -> Result[Bool,String] {
+  if !fs_exists(world,path) { return Ok(false) }
+  Ok(is_k2d2(fs_read_bytes(world,path)?))
+}
+
+pub fn guard_k2d1_output(world : World, path : String) -> Result[Unit,String] {
+  if file_is_k2d2(world,path)? { return Err("Refusing to overwrite K2D2: "+path) }
+  Ok(())
+}
+
 pub fn build_k2d_from_psd(
   world : World,
   psd_path : String,
@@ -435,6 +449,7 @@ pub fn build_k2d_from_psd(
       Err(e) => Err(e)
     }
   } else {
+    guard_k2d1_output(world,out_path)?
     match build_k2d_character_inner(world, "", char_name, psd_path, orig_path, open_mouth_path, build_manifest_path, "", false, rig) {
       Ok((model_json, pending)) => pack_to_k2d_file(world, char_name, model_json, pending, out_path, quality, force_lossless)
       Err(e) => Err(e)
@@ -1346,6 +1361,9 @@ pub fn build_k2d_command(
   }
   if targets.length() == 0 {
     return Err("provide character id(s) or --all")
+  }
+  if do_pack {
+    for cid in targets { guard_k2d1_output(world,root+"/stage/"+cid+".k2d")? }
   }
   let packed_hashes : Map[String, String] = Map::new()
   let mut packed_total_bytes = 0

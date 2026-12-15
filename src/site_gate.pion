@@ -1,6 +1,7 @@
 import "fs"
 import "host"
 import "json"
+import "k2d"
 
 fn site_file(world : World, path : String) -> Bool {
   match fs::stat(world,path) { Ok(m) => m.kind == fs::FileKind::File; Err(_) => false }
@@ -82,13 +83,13 @@ fn site_qa(world : World, opts : SiteOptions, release : Bool) -> Result[Int,Stri
   for id in ids { files.push(root+"/psd/"+id+".psd") }
   if original != "" { files.push(original) }
   for file in files { if !site_file(world,file) { return Err("[release-gate] Missing required file: "+file) } }
-  make_dirs(world,out)?
   let proofs : Map[String,StageProof] = Map::new()
   for e in targets {
     let id = e.get_str("id").unwrap_or("")
     let rel = site_rel(e.get_str("k2d").unwrap_or(""))?
     let bundle = root+"/stage/"+rel
     let bytes = fs_read_bytes(world,bundle)?
+    if k2d::is_k2d2(bytes) { return Err("[release-gate] BLOCKED: K2D2 bundles are not yet supported: "+rel) }
     let model = texture_bundle(bytes)?.model
     if model.get_str("pipeline") != Some("nb3") { continue }
     let work = opts.values.get("--work-dir").unwrap_or(root+"/work/"+id+"/nb3_work")
@@ -102,6 +103,7 @@ fn site_qa(world : World, opts : SiteOptions, release : Bool) -> Result[Int,Stri
     proofs.set(id,StageProof::{bundle:bundle,rel:rel,sha:canvas_digest(bytes),orig:orig,guide:guide})
   }
   if site_sync(world,root,false)? != 0 { return Ok(1) }
+  make_dirs(world,out)?
   let issues : Array[String] = []
   for id in ids {
     let args = [bin,"verify",root+"/psd/"+id+".psd","--vlm","off"]
