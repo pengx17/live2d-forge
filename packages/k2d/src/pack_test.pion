@@ -1,3 +1,4 @@
+import "crypto"
 import "cv"
 import "codec"
 import "json"
@@ -250,9 +251,9 @@ test "K2D2 projects the paired fixture at its exact payload boundary" (world : W
   let header = header_fixture(world, "header/paired.json")
   let data = framed_header("K2D2", header, header_fixture(world, "bytes/payload.bin"))
   match parse_k2d_any_header(data) {
-    Ok(K2dHeader::V2(proj, off)) => {
+    Ok(K2dHeader::V2(v2, off)) => {
       debug_assert(off == 8 + header.length(), "payload offset")
-      debug_assert(proj.sha256 == "f2dadbff3f144326072500ffaa65bcc1f217deec132f380f9ebc4e1e6b27ecc4", "semantic digest")
+      debug_assert(v2.projection.sha256 == "f2dadbff3f144326072500ffaa65bcc1f217deec132f380f9ebc4e1e6b27ecc4", "semantic digest")
     }
     _ => panic("expected K2D2")
   }
@@ -1129,4 +1130,137 @@ test "sleeve coverage excludes hidden forearm paint from trim ownership" {
       debug_assert(arm_trim_parent(trim,layers,side) == Some((sleeve,-1)),"hidden forearm stole trim")
     }
   }
+}
+
+fn image_header(surface : Bool = true) -> String {
+  let block = fn(i : Int) -> String {
+    let digest = crypto::sha256_hex("abcde".slice(i, i + 1).to_bytes())
+    "'off':" + i.to_string() + ",'len':1,'sha256':'" + digest + "'"
+  }
+  let base = "{'magic':'K2D2','skeleton':{'version':1,'canvas':{'w':1,'h':1}," +
+  "'bones':[{'id':'root','parent':null,'rest':[0,0],'local':[0,0,0]}]," +
+  "'slices':['s0','s1'],'drawOrder':['s1','s0'],'chains':[],'contacts':[],'bindings':[]}," +
+  "'stage':{'axes':{'u':[1,0],'s':[0,1]}},"
+  let version = if surface { "'surfaceVersion':1,'payloadSize':5," } else { "'payloadSize':2," }
+  let hair = if surface {
+    "'ir':{'domain':'hair'},'surface':{'form':{" + block(2) + "},'strand':{" + block(3) + "}},"
+  } else { "" }
+  let skin = if surface { "'ir':{'domain':'skin'},'surface':{'form':{" + block(4) + "},'finish':'soft'}," } else { "" }
+  let rect = "'x':-1,'y':0,'w':1,'h':1,'mime':'image/webp',"
+  base + version + "'layers':[{'name':'髪','id':0,'slice':'s0'," + rect + hair + block(0) +
+  "},{'name':'顔','id':1,'slice':'s1','opacity':0.5," + rect + skin + block(1) + "}]}"
+}
+
+fn image_bundle(raw : String, bytes : String = "abcde") -> Result[K2dHeader, String] {
+  parse_k2d_any_header(framed_header("K2D2", raw.replace("'", "\"").to_bytes(), bytes.to_bytes()))
+}
+
+fn image_reject(raw : String, code : String, bytes : String = "abcde") -> Unit {
+  match image_bundle(raw, bytes) {
+    Err(e) => debug_assert(e == code, e + " expected " + code)
+    Ok(_) => panic("expected " + code)
+  }
+}
+
+test "K2D2 orders Unicode layer names by slice without taking ownership of names" {
+  match image_bundle(image_header()) {
+    Ok(K2dHeader::V2(v, _)) => {
+      let layers = v.layers.unwrap_or([])
+      debug_assert(layers.length() == 2 && layers[0].get_str("name") == Some("顔"), "order")
+      debug_assert(layers[1].get_str("slice") == Some(skeleton_slice_alias(0)), "alias")
+      debug_assert(v.surface_version == Some(1) && v.stage.is_some(), "metadata")
+    }
+    Err(e) => panic(e)
+    _ => panic("version")
+  }
+}
+
+test "K2D2 image and stage metadata stay outside the strict skeleton projection" {
+  let raw = image_header()
+  let plain = image_header(false).replace("'stage':{", "'stage':{'yaw':3,")
+  match (image_bundle(raw), image_bundle(plain, "ab")) {
+    (Ok(K2dHeader::V2(a, _)), Ok(K2dHeader::V2(b, _))) =>
+    debug_assert(a.projection.sha256 == b.projection.sha256 && b.surface_version.is_none(), "projection")
+    _ => panic("layers without surfaces")
+  }
+  let doc = raw.replace("'", "\"").to_bytes()
+  match project_skeleton_k2d_header(doc, "abcde".to_bytes()) { Err("unknown") => (); _ => panic("strict header") }
+}
+
+test "K2D2 layer slices form a bijection" {
+  for s in ["s0","other"] { image_reject(image_header().replace("'slice':'s1'", "'slice':'" + s + "'"), "slice") }
+  image_reject(image_header().replace("'slice':'s0'", "'slice':'a b'"), "id")
+}
+
+test "K2D2 surface layouts cannot be mixed or partially declared" {
+  let raw = image_header()
+  image_reject(raw.replace("'layers':", "'surface':[],'layers':"), "surface")
+  image_reject(raw.replace("'surfaceVersion':1,", ""), "surface")
+  for n in ["1.0","0","2","null","'1'"] { image_reject(raw.replace("Version':1", "Version':" + n), "integer") }
+}
+
+test "K2D2 hair requires a strand map and other domains forbid it" {
+  image_reject(image_header().replace("'skin'", "'hair'"), "domain")
+  image_reject(image_header().replace("'hair'", "'skin'"), "domain")
+  image_reject(image_header().replace("'soft'", "null"), "finish")
+  image_reject(image_header().replace("'form':{", "'form':{'id':1,"), "unknown")
+}
+
+test "K2D2 layer geometry requires safe integer tokens and positive extents" {
+  for change in ["'w':0","'w':1.0","'w':null","'w':9007199254740992"] {
+    image_reject(image_header().replace("'w':1,'h':1,'mime'", change + ",'h':1,'mime'"), "integer")
+  }
+  image_reject(image_header().replace("'id':0", "'id':-1"), "integer")
+}
+
+test "K2D2 layer optionals distinguish omission from invalid values" {
+  let raw = image_header()
+  for field in ["'clip':null","'hidden':0","'bustTarget':1","'dressHem':'yes'"] {
+    image_reject(raw.replace("'opacity':0.5", field), "boolean")
+  }
+  for n in ["-0.1","1.01"] { image_reject(raw.replace("'opacity':0.5", "'opacity':" + n), "layer") }
+  image_reject(raw.replace("'opacity':0.5", "'opacity':null"), "number")
+  image_reject(raw.replace("'domain':'skin'", "'domain':'skin','tint':[1e309]"), "number")
+  image_reject(raw.replace("'opacity':0.5", "'path':null"), "string")
+  image_reject(raw.replace("'opacity':0.5", "'extra':0"), "unknown")
+  image_reject(raw.replace("'image/webp'", "''"), "layer")
+}
+
+test "K2D2 actual bytes authenticate images, forms and strands separately" {
+  for payload in ["Xbcde","abXde","abcXe","abcdX"] { image_reject(image_header(), "digest", payload) }
+}
+
+test "K2D2 image ranges cannot overlap or leave gaps" {
+  let raw = image_header()
+  image_reject(raw.replace("'off':3", "'off':2"), "range")
+  image_reject(raw.replace("'off':3", "'off':5").replace("'payloadSize':5", "'payloadSize':6"), "range", "abcdef")
+  image_reject(raw.replace("'off':4", "'off':9007199254740991"), "range")
+}
+
+test "K2D2 stage recursively rejects hidden ownership and block descriptors" {
+  for key in ["lowerRig","limbs","heldGrip","lower_sha256","bodyProfile","off"] {
+    image_reject(image_header().replace("'axes':", "'nested':[{'"+key+"':null}],'axes':"), "stage")
+  }
+  image_reject(image_header().replace("'axes':", "'nested':[{'len':1,'sha256':null}],'axes':"), "stage")
+  image_reject(image_header().replace("'axes':", "'nested':[-1e309],'axes':"), "number")
+}
+
+test "K2D2 stage axes use normalized directions even at extreme scales" {
+  let raw = image_header()
+  let axes = "'u':[1,0],'s':[0,1]"
+  debug_assert(image_bundle(raw.replace(axes, "'u':[1e200,0],'s':[0,1e-200]")).is_ok(), "scaled")
+  image_reject(raw.replace(axes, "'u':[1,0],'s':[1,1e-8]"), "axes")
+  image_reject(raw.replace(axes, "'u':[0,0],'s':[0,1]"), "direction")
+  image_reject(raw.replace(axes, axes + ",'z':1"), "axes")
+}
+
+test "K2D2 stage checks apply even without layers" (world : World) {
+  let empty = header_fixture(world, "header/empty.json").to_string()
+  image_reject(empty.replace("\"magic\":", "'surfaceVersion':1,'magic':"), "surface", "")
+  image_reject(empty.replace("\"magic\":", "'layers':null,'magic':"), "array", "")
+  image_reject(empty.replace("\"magic\":", "'layers':[{}],'magic':"), "missing", "")
+  for stage in ["null","[]","42"] {
+    image_reject(empty.replace("\"magic\":", "'stage':" + stage + ",'magic':"), "object", "")
+  }
+  image_reject(empty.replace("\"magic\":", "'stage':{'list':[{'off':null}]},'magic':"), "stage", "")
 }

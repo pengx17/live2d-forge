@@ -162,7 +162,10 @@ fn sk_weights(data : Bytes, palette : Array[String]) -> Result[Unit,String] {
 }
 
 // Block IDs share one namespace. Resolve layout before slicing or hashing any payload.
-fn sk_blocks(header : json::Json, payload : Option[Bytes], blocks : Map[String,Bytes], bindings : Array[json::Json]) -> Result[Map[String,Bytes],String] {
+fn sk_blocks(
+  header : json::Json, payload : Option[Bytes], blocks : Map[String,Bytes],
+  bindings : Array[json::Json], images : Array[json::Json],
+) -> Result[Map[String,Bytes],String] {
   let entries : Array[json::Json] = []
   for binding in bindings {
     entries.push(sk_get(binding,"weights"))
@@ -181,13 +184,18 @@ fn sk_blocks(header : json::Json, payload : Option[Bytes], blocks : Map[String,B
     }
     None => if blocks.keys().length() != entries.length() { return Err("blocks") }
   }
+  let named = entries.length()
+  if payload.is_some() { entries.extend(images) }
   let seen : Map[String,Bool] = Map::new()
   let ranges : Map[Int,Int] = Map::new()
-  for entry in entries {
-    let _ = sk_object(entry,fields)?
-    let id = sk_id(entry.get_str("id").unwrap_or(""))?
-    if seen.contains(id) { return Err("duplicate") }
-    seen.set(id,true)
+  for i in 0..entries.length() {
+    let entry = entries[i]
+    if i < named {
+      let _ = sk_object(entry,fields)?
+      let id = sk_id(entry.get_str("id").unwrap_or(""))?
+      if seen.contains(id) { return Err("duplicate") }
+      seen.set(id,true)
+    }
     let len = sk_int(entry,"len",1L,9007199254740991L)?
     if payload.is_some() {
       let off = sk_int(entry,"off",0L,9007199254740991L)?
@@ -203,7 +211,8 @@ fn sk_blocks(header : json::Json, payload : Option[Bytes], blocks : Map[String,B
     if end.to_int64() != size { return Err("range") }
   }
   let out : Map[String,Bytes] = Map::new()
-  for entry in entries {
+  for i in 0..entries.length() {
+    let entry = entries[i]
     let id = entry.get_str("id").unwrap_or("")
     let data = match payload {
       Some(bytes) => {
@@ -214,7 +223,7 @@ fn sk_blocks(header : json::Json, payload : Option[Bytes], blocks : Map[String,B
     }
     if entry.get_i64("len") != Some(data.length().to_int64()) { return Err("length") }
     if entry.get_str("sha256") != Some(crypto::sha256_hex(data)) { return Err("digest") }
-    out.set(id,data)
+    if i < named { out.set(id,data) }
   }
   Ok(out)
 }
@@ -250,8 +259,9 @@ fn sk_bindings(rows : Array[json::Json], data : Map[String,Bytes], bones : Map[S
   Ok(json::Json::arr(out))
 }
 
-fn sk_project(raw : Bytes, blocks : Map[String,Bytes], payload : Option[Bytes]) -> Result[SkeletonProjection,String] {
-  let doc = skeleton_parse(raw)?
+fn sk_project_doc(
+  doc : json::Json, blocks : Map[String,Bytes], payload : Option[Bytes], images : Array[json::Json],
+) -> Result[(SkeletonProjection,Array[String]),String] {
   if payload.is_some() {
     if doc.get_str("magic") != Some("K2D2") { return Err("magic") }
     let _ = sk_object(doc,["magic","payloadSize","skeleton"],["surface","receipts"])?
@@ -285,8 +295,9 @@ fn sk_project(raw : Bytes, blocks : Map[String,Bytes], payload : Option[Bytes]) 
   let slices = sk_ids(sk_get(s,"slices"))?
   let order = sk_ids(sk_get(s,"drawOrder"))?
   slices.sort()
-  order.sort()
-  if order != slices { return Err("draw_order") }
+  let sorted = order.copy()
+  sorted.sort()
+  if sorted != slices { return Err("draw_order") }
   let ids : Array[json::Json] = []
   for id in slices { ids.push(json::Json::str(id)) }
   let bones = sk_rows(s,"bones")?
@@ -304,18 +315,20 @@ fn sk_project(raw : Bytes, blocks : Map[String,Bytes], payload : Option[Bytes]) 
     match c.get("target") { Some(v) => { let _ = sk_vec(v,2)? }; None => () }
   }
   let rows = sk_rows(s,"bindings")?
-  let data = sk_blocks(doc,payload,blocks,rows)?
+  let data = sk_blocks(doc,payload,blocks,rows,images)?
   let mapped = sk_bindings(rows,data,parent,slices)?
   let canonical = obj.set("reg",reg).set("gravity",gravity).set("slices",json::Json::arr(ids))
   .set("bones",json::Json::arr(bones)).set("chains",json::Json::arr(chains))
   .set("contacts",json::Json::arr(contacts)).set("bindings",mapped)
-  skeleton_digest(json::Json::Object(canonical))
+  Ok((skeleton_digest(json::Json::Object(canonical))?,order))
 }
 
 pub fn project_skeleton_ir(raw_ir : Bytes, blocks : Map[String,Bytes]) -> Result[SkeletonProjection,String] {
-  sk_project(raw_ir,blocks,None)
+  let (projection,_) = sk_project_doc(skeleton_parse(raw_ir)?,blocks,None,[])?
+  Ok(projection)
 }
 
 pub fn project_skeleton_k2d_header(raw_header : Bytes, payload : Bytes) -> Result[SkeletonProjection,String] {
-  sk_project(raw_header,Map::new(),Some(payload))
+  let (projection,_) = sk_project_doc(skeleton_parse(raw_header)?,Map::new(),Some(payload),[])?
+  Ok(projection)
 }
