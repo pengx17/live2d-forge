@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { SKELETON_MESH_LAYOUT, isK2D2Magic, validatePlayableSkeleton, solveChain, createSkeletonSolver,
   skinMeshVertices, checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js';
-import { initialView, skeletonStage, createK2DEngine, parseK2D2Bundle, parseK2DBundle, shadowOrders,
+import { hasHairClump, initialView, skeletonStage, createK2DEngine, parseK2D2Bundle, parseK2DBundle, shadowOrders,
   sampleVoiceFrame, mouthIntent, mouthBoundary, bindLipArch, inwardTravel, irisOffset, eyeProjection } from '../stage/k2d/engine.js';
 import { clothFlex, garmentMotion } from '../stage/k2d/cloth.js';
 import { runtimeIR } from '../stage/k2d/layer_ir.js';
@@ -797,4 +797,13 @@ test('rigid quarter turns have zero fabric strain and a pinned skirt cannot lift
   drape.apply(mesh,{x:0,y:0,w:10,h:14,name:''},1,{},[1,1,0,1]);
   assert.deepEqual(mesh.pos.slice(4,6),before.slice(4,6));
   assert.notDeepEqual(mesh.pos.slice(6),before.slice(6));
+});
+
+test('flow-only hairClumps entries do not route layers into strand-curve clump physics', () => {
+  assert.equal(hasHairClump(null), false);
+  assert.equal(hasHairClump({}), false);
+  assert.equal(hasHairClump({ flow: { w: 4, h: 4 } }), false);
+  assert.equal(hasHairClump({ field: true }), false);
+  assert.equal(hasHairClump({ field: true, strands: [] }), true);
+  assert.equal(hasHairClump({ root: [0, 0], tip: [0, 10] }), true);
 });

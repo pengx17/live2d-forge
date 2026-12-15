@@ -225,6 +225,10 @@ function lashOffset(d, close, width) {
   return d * comp + (1 - comp) * sstep(0.5, 1, close) * d / (1 + Math.abs(d) / width);
 }
 
+export function hasHairClump(k) {
+  return !!(k && ((k.field && Array.isArray(k.strands)) || (Array.isArray(k.root) && Array.isArray(k.tip))));
+}
+
 function resolveMotionPath(layer, grip) {
   return grip && (layer.runtime?.attach?.frame === 'prop' || layer.name === 'held_object') ? 'held' : layer.path;
 }
@@ -1493,6 +1497,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
   const getFrameState = () => ({ time: frameT, idle });
 
+  const ANY_CLUMP = !!(CLUMPS && Object.values(CLUMPS).some(hasHairClump));
   const FRAME_H = 12 * S;
   function makeFrame(spec, ax0, ay0, standDef = false) {
     const ax = spec.anchor ? spec.anchor[0] : ax0;
@@ -1509,7 +1514,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       else if (spec.surf === 'side') {
         g = makeGroup(ax, ay, (typeof spec.z === 'number' ? spec.z : 0.3) * R0, typeof spec.zx === 'number' ? spec.zx : 1, 0);
         Ffn = (x, y, o) => g.apply(x, y, o);
-      } else if (model.hairClumps) Ffn = (x, y, o) => { surfMap(SHELL.clumpFront, x, y, o); clumpPose(x, y, o); };
+      } else if (ANY_CLUMP) Ffn = (x, y, o) => { surfMap(SHELL.clumpFront, x, y, o); clumpPose(x, y, o); };
       else Ffn = (x, y, o) => { surfMap(SHELL.bangs, x, y, o); hairPose(x, y, o); };
     };
     f.update = () => {
@@ -1801,15 +1806,15 @@ export async function createK2DEngine(canvas, opts = {}) {
         deform: curved ? (x, y, out) => head.projectPin(f, petals, x, y, out) : (x, y, out) => f.apply(x, y, out),
       };
     }
-    if (CLUMPS && CLUMPS[n]) return clumpPart(L, CLUMPS[n], getFrameState);
+    if (hasHairClump(CLUMPS?.[n])) return clumpPart(L, CLUMPS[n], getFrameState);
     if (path === '結び髪') {
       const grp = n === '下髪' ? 'tail' : n === 'アホ毛' ? 'ahoge' : null;
       return hairPart(L, grp, HAIR_SHELL[n] || SHELL.bun, L.y + (n === 'アホ毛' ? L.h : 0), n === 'アホ毛' ? -L.h : L.h);
     }
     if (path === '後ろ髪') {
-      const rigid = n === '後頭部' || !!CLUMPS || (model.hairRigid || []).includes(n);
+      const rigid = n === '後頭部' || ANY_CLUMP || (model.hairRigid || []).includes(n);
       const rootY = head.fy(560);
-      return hairPart(L, rigid ? null : 'back', (CLUMPS && n === '後頭部' ? SHELL.clumpBack : HAIR_SHELL[n]) || SHELL.back2, rootY, Math.max(40 * S, L.y + L.h - rootY));
+      return hairPart(L, rigid ? null : 'back', (ANY_CLUMP && n === '後頭部' ? SHELL.clumpBack : HAIR_SHELL[n]) || SHELL.back2, rootY, Math.max(40 * S, L.y + L.h - rootY));
     }
     if (n === '首') {
       const y985 = head.fy(985), y1130 = head.fy(1130), y1045 = head.fy(1045);
