@@ -641,7 +641,7 @@ export function skeletonRecorder(device, project) {
       const opt = args[4];
       if (name === 'drawGbufMesh' && textile && opt?.clothRole && !opt.piping && mesh.columns) bytes += 8*mesh.nv;
       if (name === 'drawMesh' && args[3]?.eyeSurface)
-        args[3] = { ...args[3], eyeSurface:{ lens:args[3].eyeSurface.lens } };
+        args[3] = { ...args[3], eyeSurface:{ lens:args[3].eyeSurface.lens, side:args[3].eyeSurface.side } };
       for (let j=i+2; j<args.length; j++) args[j] = copy(args[j]);
       draws++;
       record(name,...args);

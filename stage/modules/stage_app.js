@@ -872,7 +872,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   });
   if (player.setActingEnabled) player.setActingEnabled(!override || Boolean(override.acting));
   if (doDraw) { player.draw(); paintMotes(dt, t, true); }
-  else if (skeletal) player.draw(false);
+  else if (skeletal && doDraw === false) player.draw(false);
 }
 
 const TARGET_FPS = INIT_QS.has("fps") ? Math.max(0, Number(INIT_QS.get("fps")) || 0) : 60;
@@ -892,7 +892,7 @@ function rafLoop(now) {
       dragPhys.frameDy = player.view.y - dragPhys.prevVY;
       dragPhys.prevVX = player.view.x; dragPhys.prevVY = player.view.y;
       dragPhys.useFrameDelta = true;
-      stepDirector(rawDt, null, false);
+      stepDirector(rawDt, null, null);
       dragPhys.useFrameDelta = false;
       player.draw();
       paintMotes(rawDt, simTime, false);

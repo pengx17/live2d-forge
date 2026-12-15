@@ -132,7 +132,7 @@ export function garmentMotion() {
     const { rest, pos, materialBasis } = mesh;
     const skirt = role === 1;
     const sleeve = layer.name.startsWith('sleeve_') || ir?.attach?.frame?.startsWith('arm_');
-    const edges = ir?.attach.edges;
+    const edges = ir?.attach?.edges;
     let bound;
     for (let i = 0; i < (edges?.length ?? 0); i++) {
       if (edges[i].neighbor === ir.attach.parent) { bound = edges[i]; break; }

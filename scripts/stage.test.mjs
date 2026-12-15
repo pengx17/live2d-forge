@@ -899,13 +899,16 @@ test('the frame snapshots tint, eye ray, lens and view while preserving texture 
   const tint = new Float32Array([1,0,0,1]), lens = {detail:1}, view = [4,5];
   gpu.beginFrame(view);
   gpu.uploadPos(m);
-  gpu.drawMesh(m,tex,1,{ tint,eyeSurface:{lens},irisRay:lens });
+  const eyeSurface = {lens,side:-1};
+  gpu.drawMesh(m,tex,1,{ tint,eyeSurface,irisRay:lens });
   tint[0] = view[0] = lens.detail = 0;
-  gpu.drawMesh(m,tex,1,{tint});
+  eyeSurface.side = 1;
+  gpu.drawMesh(m,tex,1,{tint,eyeSurface});
   commit(false);
   assert.equal(calls[1].tex,tex);
   assert.equal(calls[1].m,calls[2].m);
   const opt = calls[1].options;
+  assert.deepEqual([opt.eyeSurface.side,calls[2].options.eyeSurface.side],[-1,1]);
   assert.deepEqual([calls[0][0],opt.tint[0],opt.irisRay.detail,opt.eyeSurface.lens.detail,calls[2].options.tint[0]],[4,1,1,1,0]);
 });
 
@@ -978,18 +981,26 @@ test('skipped frames seal the same positions and issue no renderer calls', () =>
 
 test('director skip steps reach the player separately and legacy playback keeps its cadence', () => {
   const src = readFileSync(new URL('../stage/modules/stage_app.js', import.meta.url),'utf8');
-  const dispatch = src.match(/if \(doDraw\) \{ player.draw\(\);[^}]*\}\s*else if \(skeletal\) player.draw\(false\);/)[0];
+  const dispatch = src.match(/if \(doDraw\) \{ player.draw\(\);[^}]*\}\s*else if \([^)]+\) player.draw\(false\);/)[0];
+  const raf = src.match(/stepDirector\(rawDt,[^;]+;\s*dragPhys.useFrameDelta = false;\s*player.draw\(\);/)[0];
   for (const skeletal of [false,true]) {
     const events = [], player = Object.assign(Object.create(K2DStagePlayer.prototype), {
       _timeMs:0,_pendingDt:0,_params:{},_syncCanvasAndView() {},
-      k2d:{ getSkeletonDebug:skeletal, stepExternal(dt,t,p,draw) { events.push([dt,draw,p.skeleton?.breath]); } },
+      k2d:{ getSkeletonDebug:skeletal, stepExternal(dt,t,p,draw) { events.push([dt,draw,p.skeleton]); } },
     });
     for (const doDraw of [false,false,true]) {
       player.update(tick120);
       if (!events.length) player.setLimbDrive({skeleton:{breath:0}});
       runInNewContext(dispatch,{player,skeletal,doDraw,dt:tick120,t:0,paintMotes() {}});
     }
-    assert.deepEqual(events,skeletal ? [[tick120,false,0],[tick120,false,undefined],[tick120,true,undefined]] : [[3*tick120,true,0]]);
+    assert.deepEqual(events,skeletal ? [[tick120,false,{breath:0}],[tick120,false,undefined],[tick120,true,undefined]] : [[3*tick120,true,{breath:0}]]);
+    events.length = 0;
+    runInNewContext(raf,{rawDt:tick120,dragPhys:{},player,stepDirector(dt,override,doDraw) {
+      player.update(dt);
+      player.setLimbDrive({skeleton:{breath:-0.25,drag:[3,4]}});
+      runInNewContext(dispatch,{player,skeletal,doDraw});
+    }});
+    assert.deepEqual(events,[[tick120,true,{breath:-0.25,drag:[3,4]}]]);
   }
 });
 
@@ -1030,7 +1041,7 @@ test('rigid quarter turns have zero fabric strain and a pinned skirt cannot lift
   const drape = garmentMotion(), before = mesh.pos.slice();
   drape.step(1/60,0,0,1,1);
   drape.step(1/60,17,1,1,1);
-  drape.apply(mesh,{x:0,y:0,w:10,h:14,name:''},1,null,[1,1,0,1]);
+  drape.apply(mesh,{x:0,y:0,w:10,h:14,name:''},1,{},[1,1,0,1]);
   assert.deepEqual(mesh.pos.slice(4,6),before.slice(4,6));
   assert.notDeepEqual(mesh.pos.slice(6),before.slice(6));
 });
