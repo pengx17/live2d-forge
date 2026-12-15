@@ -2448,7 +2448,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       const phase = timeMs * 2 * Math.PI / 4800;
       inhale = active && !limbDrive.noBreath ? inhale ?? Math.sin(phase) : 0;
       rebound = active && !limbDrive.noBreath ? rebound ?? -Math.cos(2 * phase) : 0;
-      limbs.support.step(dt, timeMs, F, active ? user.body : 0, inhale * user.body, limbDrive.active ? limbDrive.dragNormX : 0);
+      limbs.support.step(dt, timeMs, F, active ? user.body : 0, inhale, limbDrive.active ? limbDrive.dragNormX : 0);
     }
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body);
     phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX, dragAccY, inhale, rebound });

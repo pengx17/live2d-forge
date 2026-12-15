@@ -45,7 +45,7 @@ export function isPlantedLeg(layer, layers, floor, lowerRig) {
 
 export function legTransform(layer, planted, torso, legs, spec, size) {
   const root = [0, 0];
-  const offset = spec && size ? [spec.hip[0]*size[0], spec.hip[1]*size[1]] : null;
+  const offset = size && point2(spec?.hip) && point2(spec.ankle) ? [spec.hip[0]*size[0], spec.hip[1]*size[1]] : null;
   const x0 = offset ? offset[0] : layer.x + layer.w * 0.5;
   const y0 = offset ? offset[1] : layer.y + layer.h * 0.04;
   const axis = offset ? sub([spec.ankle[0]*size[0], spec.ankle[1]*size[1]], offset) : [0, layer.h];
@@ -68,6 +68,7 @@ export function legTransform(layer, planted, torso, legs, spec, size) {
   };
 }
 
+const point2 = p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
 const plus = (p, q) => [p[0] + q[0], p[1] + q[1]];
 const sub = (p, q) => [p[0] - q[0], p[1] - q[1]];
 const mul = (p, k) => [p[0] * k, p[1] * k];
@@ -103,6 +104,8 @@ export function createSupport(model, collar) {
   if (!rig || ![1, 2].includes(rig.version)) return null;
   const px = p => [p[0] * model.size[0], p[1] * model.size[1]];
   const specs = rig.legs || [];
+  if (!Array.isArray(specs) || specs.some(l => !l?.frame ||
+    ![l.hip, l.knee, l.ankle, l.heel, l.toe].every(point2))) return null;
   const chains = specs.map(l => bindChain(l.frame, px(l.hip), px(l.knee), px(l.ankle), [px(l.heel), px(l.toe)]));
   if (!chains.length && !rig.pelvis) return null;
   const P = rig.pelvis ? px(rig.pelvis) : mul(chains.reduce((v, c) => plus(v, c.H), zero), 1 / chains.length);
@@ -147,7 +150,8 @@ export function createSupport(model, collar) {
   const width = pins.length ? Math.max(...span) - Math.min(...span) : 0;
   const mix = sstep(0.06, 0.33, width / L);
   const rows = [], spring = [0, 0, 0];
-  let age = 0, amount = 0;
+  let age = 0;
+  const tilt = t => 1 - sstep(0.08, 0.64, t);
   const rot = x => turn(x, q[2] / L);
   const root = x => plus(plus(P, q), rot(sub(x, P)));
   const field = { P, U, S, length: L, chains, arms, q, step, reset, bodyT, breath: 0 };
@@ -156,15 +160,15 @@ export function createSupport(model, collar) {
     const dx = x - P[0], dy = y - P[1];
     const t = (dx * U[0] + dy * U[1]) / height;
     const a = sstep(0.41, 0.78, t), b = sstep(0.78, 0.98, t), c = sstep(0.98, 1.12, t);
-    const angle = q[2] / L * (1 - 1.35 * a);
+    const angle = q[2] / L * tilt(t);
     const co = Math.cos(angle) - 1, si = Math.sin(angle);
     for (let j = 0; j < 2; j++) {
       out[j] = (j ? y + si * dx + co * dy : x + co * dx - si * dy)
-        + q[j] + a * (tracks[0][j] + q[j + 3]) + b * (tracks[1][j] - tracks[0][j]) + c * (tracks[2][j] - tracks[1][j]);
+        + lerp(q[j], tracks[0][j] + q[j + 3], a) + b * (tracks[1][j] - tracks[0][j]) + c * (tracks[2][j] - tracks[1][j]);
     }
   }
   function row(n, offset, gap, chest = 0) {
-    const r = project(rows, [n[0], n[1], dot(n, perp(offset)) / L, chest * n[0], chest * n[1]]);
+    const r = project(rows, [(1 - chest) * n[0], (1 - chest) * n[1], dot(n, perp(offset)) / L, chest * n[0], chest * n[1]]);
     const len = Math.hypot(...r);
     if (len < 1e-8) return;
     for (let i = 0; i < r.length; i++) {
@@ -177,7 +181,7 @@ export function createSupport(model, collar) {
     for (const c of all) {
       const free = clamp(1 - c.load, 0, 1);
       const pole = Math.abs(c.s) > 1e-6 ? Math.sign(c.s) : dot(sub(c.H, P), S) < -1e-6 ? -1 : 1;
-      c.side = c.s + pole * flex * free * (c.a + c.b) * (0.004 + 0.006 * ease((Math.abs(c.s) / (c.a + c.b) - 0.006) / 0.049));
+      c.side = c.s + pole * flex * free * (c.a + c.b) * (0.0026 + 0.007 * ease((Math.abs(c.s) / (c.a + c.b) - 0.006) / 0.049));
       const radius = c.side ** 2 + ((c.a + c.b) * flex * (0.006 + 0.034 * free)) ** 2;
       if (c.pivot) {
         if (c.anchor && Math.abs(norm(sub(c.anchor, c.pivot)) - c.b) > 1e-6) return false;
@@ -198,20 +202,25 @@ export function createSupport(model, collar) {
           row(axis, r, gap);
         }
       }
+      const fixedRank = rows.length;
       for (const c of all) {
         const end = c.pivot || c.anchor;
         if (!end) continue;
         const hip = root(c.H), r = sub(c.H, P);
-        const chest = chains.includes(c) ? 0 : sstep(0.41, 0.78, dot(r, U) / height);
-        if (chest) bodyT(...c.H, hip);
+        const t = chains.includes(c) ? 0 : dot(r, U) / height;
+        const chest = sstep(0.41, 0.78, t);
+        if (t) bodyT(...c.H, hip);
         const delta = sub(hip, end), d = norm(delta), gap = clamp(d, c.min, c.max) - d;
         if (gap || Math.min(Math.abs(d - c.min), Math.abs(d - c.max)) < 1e-7) {
           error = Math.max(error, Math.abs(gap));
-          const k = 1 - 1.35 * chest;
+          const k = tilt(t);
           row(d > 1e-7 ? unit(delta) : U, mul(turn(r, k * q[2] / L), k), gap, chest);
         }
       }
-      if (error < 1e-7) return true;
+      if (error < 1e-7) {
+        rows.length = fixedRank;
+        return true;
+      }
     }
     return false;
   }
@@ -237,17 +246,18 @@ export function createSupport(model, collar) {
     q.fill(0); v.fill(0); spring.fill(0);
     for (const p of tracks) p.fill(0);
     for (const p of pins) p.w = 1 / pins.length;
-    field.breath = age = amount = 0;
+    field.breath = age = 0;
     if (!solve(0)) throw Error('Conflicting contacts');
     all.forEach(pose);
   }
   function step(dt, ms, F, gain, breath, drag) {
+    if (!gain) return reset();
     const t = ms / 1000, h = Math.min(dt, 0.1);
-    age = gain ? age + h : 0;
-    amount = ease(age / 0.45) * gain;
-    field.breath = breath;
-    const shift = amount * Math.sin(TAU * t / 3.1);
-    const drive = shift + (F.bodyX || 0) - 0.32 * drag;
+    age += h;
+    const amount = ease(age / 1.4) * gain;
+    field.breath = gain * breath;
+    const shift = amount * Math.sin(TAU * t / 5.6);
+    const drive = 0.55 * shift + gain * ((F.bodyX || 0) - 0.32 * drag);
     const balance = plus(plus(P, com), mul(S, L * 0.042 * shift + 4.2 * dot(spring, S)));
     if (pins.length) {
       let center = pins.reduce((p, a) => plus(p, mul(a.p, a.w)), zero);
@@ -267,20 +277,23 @@ export function createSupport(model, collar) {
       return Math.min(1, Math.hypot(...m));
     };
     const x = (0.009 + 0.011 * mix) * drive * gainAlong(S);
-    const cycle = 0.5 - 0.5 * Math.cos(TAU * t / 2.4);
-    const y = (0.009 * (F.bodyY || 0) - amount * (0.001 + (0.014 - 0.006 * mix) * cycle)) * gainAlong(U);
-    const target = [...plus(basis(L * x, L * y), mul(g, amount * L / 144)), L * (0.014 * (F.bodyZ || 0) - 0.018 * drive)];
+    const cycle = 0.5 - 0.5 * Math.cos(TAU * t / 3);
+    const y = (0.009 * gain * (F.bodyY || 0) - amount * (0.001 + (0.014 - 0.005 * mix) * cycle)) * gainAlong(U);
+    const target = [...plus(basis(L * x, L * y), mul(g, amount * L / 144)), L * (0.014 * gain * (F.bodyZ || 0) - 0.017 * drive)];
     const n = Math.ceil(h / LIMB_FIXED_DT);
     for (let j = 0; j < n; j++) for (let i = 0; i < 3; i++) {
       v[i] += (144 * (target[i] - spring[i]) - 19 * v[i]) * h / n;
       spring[i] += v[i] * h / n;
     }
     const lastRows = rows.slice(), old = q.slice(), prev = tracks.map(p => p.slice());
-    const gaze = amount * Math.sin(TAU * t / 6.8) + (F.yaw || 0) / 32 + (F.bodyLean || 0) * 0.3;
+    const gaze = amount * Math.sin(TAU * t / 6.8) + gain * ((F.yaw || 0) / 32 + (F.bodyLean || 0) * 0.3);
     const offsets = tracks.map((p, i) => {
-      const goal = basis((0.006 + 0.002 * i) * gaze * L, (0.006 + 0.002 * i) * breath * L);
+      const goal = basis(
+        (0.78 - 0.08 * i) * dot(spring, S) + (0.001 + 0.0008 * i) * gaze * L,
+        0.32 * dot(spring, U) + (0.0026 + 0.00055 * i) * amount * breath * L,
+      );
       const a = -Math.expm1(-h * 60 / delay[i]);
-      return p.map((z, j) => lerp(z + old[j], [0.72, 0.60, 0.52][i] * spring[j] + goal[j], a) - spring[j]);
+      return p.map((z, j) => lerp(z, goal[j], a));
     });
     for (let w = 1; w >= 1 / 64; w *= 0.5) {
       for (let j = 0; j < 3; j++) {

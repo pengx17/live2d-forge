@@ -972,6 +972,64 @@ test('planted contact pins the containing triangle and reset discards motion his
   assert.deepEqual(run(), first);
 });
 
+test('incomplete v1 chains fall back to the legacy planted transform', () => {
+  const spec = { frame: 'leg_l', hip: [0.4, 0.5], knee: [0.4, 0.7], ankle: [0.4, 0.9],
+    heel: [0.38, 0.92], toe: [0.42, 0.92], stance: 'planted' };
+  const layer = { x: 70, y: 200, w: 20, h: 200 }, size = [200, 400];
+  for (const key of ['hip', 'knee', 'ankle', 'heel', 'toe']) {
+    const leg = { ...spec, frame: 'leg_r' };
+    delete leg[key];
+    const lowerRig = { version: 1, legs: [spec, leg] };
+    assert.equal(createSupport({ size, lowerRig }, [80, 100]), null);
+    const move = (x, y, out) => { out[0] = x + 6; out[1] = y + 8; };
+    const p = [];
+    legTransform(layer, true, move, {}, leg, size)(80, 360, p);
+    assert.deepEqual(p, [80, 360]);
+  }
+});
+
+test('zero body gain clears support history and ignores external motion until re-enabled', () => {
+  const { field } = supportRig(0, [['leg_0'], ['leg_1']]);
+  const input = { bodyX: 1, bodyY: -1, bodyZ: 1, yaw: 28, bodyLean: -1 };
+  const step = gain => field.step(1 / 60, 1200, input, gain, 1, -1);
+  for (let i = 0; i < 120; i++) step(1);
+  assert.ok(Math.hypot(...field.q) > 1);
+  for (let i = 0; i < 60; i++) {
+    step(0);
+    assert.deepEqual(field.q, [0, 0, 0, 0, 0]);
+    assert.equal(field.breath, 0);
+    for (const pt of [field.P, [610, 350], [790, 350]]) {
+      const out = [];
+      field.bodyT(...pt, out);
+      assert.deepEqual(out, pt);
+    }
+  }
+  step(1);
+  const resumed = [...field.q];
+  field.reset();
+  step(1);
+  assert.deepEqual(field.q, resumed);
+});
+
+test('near extension does not feed reach corrections back into the shoulder', () => {
+  const { field } = supportRig(0, [['leg_0'], ['leg_1']]);
+  const waist = [], shoulder = [];
+  let peak = 0, last;
+  for (let i = 0; i < 600; i++) {
+    field.step(1 / 60, i * 1000 / 60, {}, 1, Math.sin(i * Math.PI / 144), 0);
+    const w = [], s = [];
+    field.bodyT(700, 470, w);
+    field.bodyT(700, 342, s);
+    if (last) peak = Math.max(peak, Math.hypot(s[0] - last[0], s[1] - last[1]));
+    last = s;
+    waist.push(w[0]);
+    shoulder.push(s[0]);
+  }
+  const ratio = travel(shoulder) / travel(waist);
+  assert.ok(ratio >= 0.9 && ratio <= 1.2, String(ratio));
+  assert.ok(peak * 60 < 0.02 * field.length, String(peak));
+});
+
 test('support weights ignore hem padding and separate shoe bounds', () => {
   const head = rig(1400);
   const far = { name: 'leg_far', path: '下装/脚', x: 25, y: 500, w: 100, h: 740 };
