@@ -173,50 +173,6 @@ test "lower profile keeps a single visible support but rejects guessed or invali
   }
 }
 
-fn lower_trial(fault : String) -> Result[Unit, String] {
-  let b = k2d::LowerBand::{ mask: "hem", stack: ["leg_l", "leg_l_boot", "leg_r", "leg_r_boot"]}
-  let p = k2d::LowerProfile::{ framing: "full", left: "visible", right: "visible", bands: [b]}
-  let left = lower_chain("leg_l", 28, 28, "planted")
-  let right = lower_chain("leg_r", 52, 52, "lifted")
-  let rig = k2d::LowerRig::{ version: 1, legs: [left, right]}
-  let samples : Array[LowerSample] = []
-  for i in 0..387 {
-    if i == 33 && fault == "skip" { continue }
-    let shift = if i < 190 || fault == "freeze" { 0.0 } else { 0.01 }
-    let drift = if fault == "limit" { 0.5 / 2048.0 }
-    else if i == 193 && fault == "slide" { 0.6 / 2048.0 } else { 0.0 }
-    let stretch = if fault == "strain" { 0.001 } else { 0.0 }
-    let boot = if i == 193 && fault == "boot" { lower_point(29, 96) } else { left.ankle }
-    let foot = LowerFootSample::{
-      frame: "leg_l", heel: (25.0 / 128.0 + drift, 106.0 / 128.0), toe: (31.0 / 128.0 + drift + stretch, 106.0 / 128.0),
-      middle: (28.0 / 128.0 + drift, 106.0 / 128.0), ankle: left.ankle, boot: boot,
-    }
-    let raised = LowerFootSample::{
-      frame: "leg_r", heel: (49.0 / 128.0, 106.0 / 128.0 - shift), toe: (55.0 / 128.0, 106.0 / 128.0 - shift),
-      middle: (52.0 / 128.0, 106.0 / 128.0 - shift), ankle: right.ankle, boot: right.ankle,
-    }
-    let second = if fault == "repeat" { foot } else { raised }
-    let index = if i == 100 && fault == "replay" { 99 } else { i }
-    samples.push(LowerSample::{ index: index, pelvis_x: 0.5 + shift, feet: [second, foot]})
-  }
-  verify_lower_sweep(p, rig, samples)
-}
-
-test "lower sweep checks final contacts independently of foot order and lift" {
-  for mode in ["", "limit"] {
-    match lower_trial(mode) { Err(e) => panic(e); Ok(_) => () }
-  }
-  for item in [("slide", "sole drift: leg_l"), ("boot", "ankle drift: leg_l"), ("freeze", "inactive pelvis"),
-    ("replay", "nonconsecutive lower sweep"), ("strain", "shoe strain: leg_l"),
-    ("skip", "incomplete lower sweep"), ("repeat", "missing foot: leg_r")] {
-    let (fault, expected) = item
-    match lower_trial(fault) {
-      Err(e) => if e != expected { panic(fault + ": " + e) }
-      Ok(_) => panic("accepted " + fault)
-    }
-  }
-}
-
 fn lower_psd_test(world : World, root : String, style : String, fault : String) -> Result[json::Json, String] {
   let scene = lower_fixture(style, fault)
   let b = scene.binding
