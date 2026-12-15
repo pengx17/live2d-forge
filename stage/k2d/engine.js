@@ -8,9 +8,9 @@ import { createLimbPhysics, hemFreedom } from './limb_physics_k2d.js';
 import { createActingDirector } from './acting_director.js';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js';
 import { setupKeyShapes } from './keyshape_k2d.js';
-import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle, SKELETON_JSON_LIMITS } from './skeleton.js';
+import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle } from './skeleton.js';
 
-export { parseK2D2Bundle, SKELETON_JSON_LIMITS };
+export { parseK2D2Bundle };
 
 const PARAMS = [
   { key: 'yaw', min: -30, max: 30, def: 0, k: 9 },
@@ -145,8 +145,8 @@ export function parseK2DBundle(rawBytes) {
   return { model, bytes, payloadBase };
 }
 
-export async function readK2DBundle(rawBytes, limits) {
-  if (isK2D2Magic(rawBytes)) return parseK2D2Bundle(rawBytes, limits);
+export async function readK2DBundle(rawBytes) {
+  if (isK2D2Magic(rawBytes)) return parseK2D2Bundle(rawBytes);
   return { version: 1, ...parseK2DBundle(rawBytes) };
 }
 
