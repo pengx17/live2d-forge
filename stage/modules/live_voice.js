@@ -170,10 +170,11 @@ export function mountLiveVoice({ hasExpressionGuide, getPersonaConfig, triggerGe
       sibW += lin * lin;
     }
     const effLoud = Math.max(rms * 3.8, Math.sqrt(f1Pow + f2Pow) * 16.0);
-    liveState.envFast = damp(liveState.envFast, effLoud, effLoud > liveState.envFast ? 28.0 : 14.0, dt);
+    liveState.envFast = damp(liveState.envFast, effLoud, effLoud > liveState.envFast ? 1 / 0.018 : 1 / 0.042, dt);
     liveState.envSlow = damp(liveState.envSlow, effLoud, 3.2, dt);
-    const gate = smoothstep01((liveState.envFast - 0.022) / 0.14);
-    out.speaking = gate > 0.06;
+    const level = smoothstep01((liveState.envFast - 0.022) / 0.14);
+    out.speaking = level > 0.06;
+    const gate = out.speaking ? level : 0;
     out.rms = +rms.toFixed(4);
     if (gate > 0.04 && (f1Pow + f2Pow) > 1e-10) {
       const rawF1 = f1W > 1e-16 ? (0.65 * f1PeakHz + 0.35 * (f1F / f1W)) : 500;
@@ -196,7 +197,7 @@ export function mountLiveVoice({ hasExpressionGuide, getPersonaConfig, triggerGe
     out.vA = (scores.A / sSum) * vowelEnv; out.vI = (scores.I / sSum) * vowelEnv;
     out.vU = (scores.U / sSum) * vowelEnv; out.vE = (scores.E / sSum) * vowelEnv; out.vO = (scores.O / sSum) * vowelEnv;
     out.funnel = Math.min(0.75, out.vU * 0.72 + out.vO * 0.62);
-    out.pucker = Math.max(-0.35, Math.min(0.55, out.vU * 0.55 + out.vO * 0.28 - out.vI * 0.35 - out.vE * 0.20));
+    out.pucker = out.vI * 0.35 + out.vE * 0.20 - out.vU * 0.55 - out.vO * 0.28;
     out.jaw = out.open * 0.44;
     out.form = Math.max(-0.18, Math.min(0.55, out.vI * 0.42 + out.vE * 0.28 - out.vU * 0.16));
     const stress = Math.max(0, liveState.envFast - liveState.envSlow * 0.82);
@@ -295,6 +296,7 @@ export function mountLiveVoice({ hasExpressionGuide, getPersonaConfig, triggerGe
     if (liveState.pc) { try { liveState.pc.close(); } catch (_) {} liveState.pc = null; }
     if (liveState.ws) { try { liveState.ws.close(); } catch (_) {} liveState.ws = null; }
     if (liveState.micStream) { for (const tr of liveState.micStream.getTracks()) tr.stop(); liveState.micStream = null; }
+    liveState.envFast = liveState.envSlow = 0;
     liveState.connected = false; liveState.transcriptBuf = "";
     for (const k of ["A", "I", "U", "E", "O"]) { if (vBars[k]) vBars[k].style.height = "0%"; }
     syncLiveUI();
