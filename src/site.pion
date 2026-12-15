@@ -3,6 +3,7 @@ import "fs"
 import "host"
 import "http"
 import "json"
+import "k2d"
 import "proc"
 
 struct SiteOptions {
@@ -49,13 +50,13 @@ fn stage_entries(world : World, root : String) -> Result[Array[json::Json],Strin
   match ir_read(world,root+"/stage/manifest.json")?.as_array() { Some(v) => Ok(v); None => Err("stage/manifest.json is not an array") }
 }
 
-fn stage_files(world : World, root : String, prefix : String, files : Array[String]) -> Result[Unit,String] {
+fn stage_files(world : World, root : String, prefix : String, files : Array[String], all : Bool = false) -> Result[Unit,String] {
   let entries = match fs::read_dir(world,root+"/"+prefix) { Ok(v) => v; Err(e) => return Err(e.to_string()) }
   for entry in entries {
-    let ignored = entry.name.starts_with("_") || entry.name == ".DS_Store"
+    let ignored = !all && (entry.name.starts_with("_") || entry.name == ".DS_Store")
     let name = prefix+entry.name
     match entry.kind {
-      fs::FileKind::Dir => if !ignored { stage_files(world,root,name+"/",files)? }
+      fs::FileKind::Dir => if !ignored { stage_files(world,root,name+"/",files,all)? }
       fs::FileKind::File => if !ignored { files.push(name) }
       _ => return Err("unexpected non-regular stage entry: "+name)
     }
@@ -71,32 +72,48 @@ fn site_atomic(world : World, path : String, bytes : Bytes) -> Result[Unit,Strin
   match fs::write_atomic(world,path,bytes) { Ok(_) => Ok(()); Err(e) => Err(e.to_string()) }
 }
 
+fn site_preflight(world : World, root : String, deploy : Bool) -> Result[(Array[String],Array[json::Json]),String] {
+  let stage = root+"/stage"
+  let files : Array[String] = []
+  stage_files(world,stage,"",files,deploy)?
+  let entries = if fs_exists(world,stage+"/manifest.json") { stage_entries(world,root)? } else { [] }
+  let targets : Map[String,Bool] = Map::new()
+  for rel in files { if http::ascii_lower(rel).ends_with(".k2d") { targets.set(rel,true) } }
+  for entry in entries {
+    for key in ["k2d","p2lrt"] {
+      let name = entry.get_str(key).unwrap_or("")
+      if name != "" { targets.set(site_rel(name)?,true) }
+    }
+  }
+  for rel in targets.keys() {
+    if k2d::file_is_k2d2(world,stage+"/"+rel)? { return Err("[site-sync] BLOCKED: unauthenticated K2D2 "+rel) }
+  }
+  Ok((files,entries))
+}
+
 fn site_sync(world : World, root : String, check : Bool) -> Result[Int,String] {
   let stage = root+"/stage"; let dist = root+"/pages_dist/stage"; let man = stage+"/manifest.json"
   let drifts : Array[String] = []
-  if fs_exists(world,man) {
-    let entries = stage_entries(world,root)?
-    let mut changed = false
-    for i in 0..entries.length() {
-      let e = entries[i]; let id = e.get_str("id").unwrap_or(""); let k = e.get_str("k2d").unwrap_or("")
-      if k == "" { continue }
-      let rel = site_rel(k)?
-      if !fs_exists(world,stage+"/"+rel) { drifts.push("missing asset referenced by manifest.json ("+id+":k2d): "+rel); continue }
-      let digest = site_digest(world,stage+"/"+rel)?.slice(0,10)
-      if e.get_str("k2dHash") == Some(digest) { continue }
-      if check { drifts.push("manifest.json:"+id+":k2dHash ("+e.get_str("k2dHash").unwrap_or("none")+" != "+digest+")") }
-      else {
-        entries[i] = match e.set_field("k2dHash",json::Json::str(digest)) { Ok(v) => v; Err(err) => return Err(err.message) }
-        changed = true
-        io_println(world,"[site-sync] Updated manifest.json k2dHash for "+id+": "+digest)
-      }
-    }
-    if changed {
-      let raw = match json::stringify_pretty(json::Json::arr(entries),2) { Ok(s) => s; Err(e) => return Err(e.message) }
-      site_atomic(world,man,(raw+"\n").to_bytes())?
+  let (src,entries) = site_preflight(world,root,false)?
+  let mut changed = false
+  for i in 0..entries.length() {
+    let e = entries[i]; let id = e.get_str("id").unwrap_or(""); let k = e.get_str("k2d").unwrap_or("")
+    if k == "" { continue }
+    let rel = site_rel(k)?
+    if !fs_exists(world,stage+"/"+rel) { drifts.push("missing asset referenced by manifest.json ("+id+":k2d): "+rel); continue }
+    let digest = site_digest(world,stage+"/"+rel)?.slice(0,10)
+    if e.get_str("k2dHash") == Some(digest) { continue }
+    if check { drifts.push("manifest.json:"+id+":k2dHash ("+e.get_str("k2dHash").unwrap_or("none")+" != "+digest+")") }
+    else {
+      entries[i] = match e.set_field("k2dHash",json::Json::str(digest)) { Ok(v) => v; Err(err) => return Err(err.message) }
+      changed = true
+      io_println(world,"[site-sync] Updated manifest.json k2dHash for "+id+": "+digest)
     }
   }
-  let src : Array[String] = []; stage_files(world,stage,"",src)?
+  if changed {
+    let raw = match json::stringify_pretty(json::Json::arr(entries),2) { Ok(s) => s; Err(e) => return Err(e.message) }
+    site_atomic(world,man,(raw+"\n").to_bytes())?
+  }
   if !check { make_dirs(world,dist)? }
   if !fs_exists(world,dist) { drifts.push("pages_dist/stage/ does not exist") }
   else {
@@ -174,6 +191,7 @@ fn site_deploy(world : World, opts : SiteOptions) -> Result[Int,String] {
   if synced != 0 { return Ok(synced) }
   let dist = opts.root+"/pages_dist"
   if !fs_exists(world,dist+"/index.html") || !fs_exists(world,dist+"/stage/manifest.json") { return Err("[site-deploy] BLOCKED: incomplete pages_dist") }
+  let _ = site_preflight(world,dist,true)?
   let project = opts.values.get("--project").unwrap_or("live2d-forge"); let branch = opts.values.get("--branch").unwrap_or("main")
   if opts.dry_run { io_println(world,"[site-deploy] dry-run OK: "+dist+" validated for "+project+" ("+branch+")"); return Ok(0) }
   let mut argv = ["npx"]
