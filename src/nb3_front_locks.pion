@@ -1,70 +1,13 @@
 import "codec"
 import "cv"
 
-// Amodal hair can pass behind clothing. After a depth cut, do not draw a
-// detached extension in front of a source-confirmed opaque garment.
-fn nb3_occluded_tips(
-  hair : codec::Image, orig : codec::Image, backing : codec::Image, cloth : cv::Mask,
-  protected : cv::Mask, cc : cv::CcResult, main_area : Int,
-) -> Unit {
-  for part in cc.comps {
-    if part.area < 450 || part.area >= main_area { continue }
-    let mut solid = 0
-    let mut overlap = 0
-    let mut contrary = 0
-    let mut supported = 0
-    for y in part.y0..part.y1 {
-      for x in part.x0..part.x1 {
-        let p = y * hair.width + x
-        if cc.labels[p] != part.label || hair.data[4*p+3].to_int() <= 190 { continue }
-        solid = solid + 1
-        if cloth.data[p].to_int() == 0 { continue }
-        overlap = overlap + 1
-        let k = 4*p
-        if protected.data[p].to_int() > 0 || orig.data[k+3].to_int() <= 230 { continue }
-        let error = split_rgb_error(orig, hair, k)
-        if error < 80 { supported = supported + 1 }
-        if error > 135 && backing.data[k+3].to_int() > 230 && split_rgb_error(orig, backing, k) < 80 {
-          contrary = contrary + 1
-        }
-      }
-    }
-    if overlap < 64 || overlap * 2 <= solid || contrary * 10 < overlap * 9 || supported * 100 > overlap { continue }
-    // Include the antialiased rim. Even a faint pixel reserves the surface
-    // during color recovery and leaves pinholes in the newly exposed cloth.
-    let w = hair.width
-    for y in (part.y0-1).max(0)..(part.y1+1).min(hair.height) {
-      for x in (part.x0-1).max(0)..(part.x1+1).min(w) {
-        let p = y * w + x
-        let k = p * 4
-        if cloth.data[p].to_int() == 0 || protected.data[p].to_int() > 0 { continue }
-        if backing.data[k+3].to_int() <= 230 || orig.data[k+3].to_int() <= 230 { continue }
-        if cc.labels[p] != part.label {
-          if cc.labels[p] != 0 || hair.data[k+3].to_int() == 0 { continue }
-          let mut rim = false
-          for q in [p-1, p+1, p-w, p+w] {
-            if q >= 0 && q < cc.labels.length() && (q % w - x).abs() <= 1 && cc.labels[q] == part.label { rim = true }
-          }
-          if !rim { continue }
-        } else if split_rgb_error(orig, hair, k) < 80 { continue }
-        for c in 0..4 { hair.data[4*p+c] = 0.to_byte() }
-      }
-    }
-  }
-}
-
-fn nb3_front_locks(orig : codec::Image, art : codec::Image, front : cv::Mask, layers : Array[Nb3LayerItem], sems : Array[String], recovered : cv::Mask) -> Int {
+fn nb3_front_locks(orig : codec::Image, art : codec::Image, front : cv::Mask, layers : Array[Nb3LayerItem], sems : Array[String]) -> Int {
   let w = orig.width
   let h = orig.height
-  let claim = cv::Mask::new(w, h)
+  let claim = front.and_mask(cv::Mask::from_alpha_gt(orig,180)).and_mask(cv::Mask::from_alpha_gt(art,180))
   let exposed = cv::Mask::new(w, h)
   let covered = cv::Mask::new(w, h)
   let locks : Array[codec::Image] = []
-  for p in 0..(w * h) {
-    let k = 4 * p
-    if front.data[p].to_int() == 0 || orig.data[k + 3].to_int() <= 180 || art.data[k + 3].to_int() <= 180 { continue }
-    claim.data[p] = 255.to_byte()
-  }
   if claim.count() == 0 { return 0 }
   for j in 0..layers.length() {
     let i = layers.length() - 1 - j
@@ -83,9 +26,7 @@ fn nb3_front_locks(orig : codec::Image, art : codec::Image, front : cv::Mask, la
       }
       // A hidden arm under an opaque sleeve cannot occlude a lock above it.
       if item.img.data[k + 3].to_int() >= 245 { covered.data[p] = 255.to_byte() }
-      let mut diff = 0
-      for c in 0..3 { diff = diff + (item.img.data[k + c].to_int() - orig.data[k + c].to_int()).abs() }
-      exposed.set(p % w, p / w, diff > 135)
+      exposed.set(p % w, p / w, split_rgb_error(item.img,orig,k) > 135)
     }
   }
   if locks.length() == 0 || exposed.count() == 0 { return 0 }
@@ -101,10 +42,7 @@ fn nb3_front_locks(orig : codec::Image, art : codec::Image, front : cv::Mask, la
     let l = cc.labels[p]
     if l == 0 { continue }
     if exposed.data[p].to_int() != 0 { conflicts[l] = conflicts[l] + 1 }
-    for c in 0..3 {
-      let k = 4 * p + c
-      error_sum[l] = error_sum[l] + (art.data[k].to_int() - orig.data[k].to_int()).abs()
-    }
+    error_sum[l] = error_sum[l] + split_rgb_error(art,orig,4*p)
     for i in 0..locks.length() {
       for q in [p - 1, p + 1, p - w, p + w] {
         if q < 0 || q >= w * h || (q % w - p % w).abs() + (q / w - p / w).abs() != 1 { continue }
@@ -123,26 +61,11 @@ fn nb3_front_locks(orig : codec::Image, art : codec::Image, front : cv::Mask, la
     if region.area < 16 || conflicts[l] * 4 < region.area || contacts[l] < 3 || error_sum[l] > region.area * 48 { target[l] = -1 }
   }
   let mut count = 0
-  let changed = FixedArray::make(locks.length(), false)
   for p in 0..cc.labels.length() {
     let i = target[cc.labels[p]]
     if i < 0 { continue }
     for c in 0..4 { locks[i].data[4 * p + c] = art.data[4 * p + c] }
-    changed[i] = true
     count = count + 1
-  }
-  // Protect only the connected strand receiving the extension, not every
-  // strand on the same layer or the sleeve under an unrelated lock.
-  for i in 0..locks.length() {
-    if !changed[i] { continue }
-    let parts = cv::connected_components(cv::Mask::from_alpha_gt(locks[i], 7))
-    let touched = FixedArray::make(parts.comps.length() + 1, false)
-    for p in 0..cc.labels.length() {
-      if target[cc.labels[p]] == i { touched[parts.labels[p]] = true }
-    }
-    for p in 0..parts.labels.length() {
-      if touched[parts.labels[p]] { recovered.data[p] = 255.to_byte() }
-    }
   }
   count
 }

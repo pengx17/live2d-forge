@@ -1,4 +1,5 @@
 import "codec"
+import "host"
 import "json"
 
 fn rest_item(name : String, img : codec::Image) -> Nb3LayerItem {
@@ -195,8 +196,8 @@ test "stage three restores full body color without adding an underlay" {
   }
 }
 
-test "stage three excludes a front strand only where rear paint supports its label" (world : World) {
-  let empty = cv::Mask::new(NB3_W,NB3_H)
+test "a rear label does not subtract a second surface from native front paint" (world : World) {
+  let empty = cv::Mask::new(144,184)
   let rear = empty.clone()
   let front = empty.clone()
   fill_rect_mask(rear,32,80,128,112)
@@ -206,7 +207,7 @@ test "stage three excludes a front strand only where rear paint supports its lab
   masks.set("back_hair",rear)
   masks.set("front_hair",front)
   let topo = Nb3AmodalTopo::{visible:masks,peeled:Map::new(),occluders:Map::new(),amodal_masks:Map::new()}
-  let strand = codec::Image::new(NB3_W,NB3_H)
+  let strand = codec::Image::new(144,184)
   let back = strand.clone()
   for y in 24..168 { for x in 32..128 {
     strand.set_rgba(x,y,64,44,28,255)
@@ -217,10 +218,10 @@ test "stage three excludes a front strand only where rear paint supports its lab
     let (out,_) = nb3_apply_safe_semantic_gate(world,units,empty,[],masks,topo,Map::new(),strand)
     out[out.length()-1].img
   }
-  debug_assert(run().get_a(48,96) == 0,"missing rear layer must retain the label")
+  debug_assert(run().get_a(48,96) == 255,"missing rear layer")
   units.insert(0,Nb3Unit::{id:"back",sem:"back_hair",stratum:0,title:"back",layers:[rest_item("back_hair_core",back)]})
   let gated = run()
-  debug_assert(gated.get_a(100,96) == 0,"duplicate rear paint")
+  debug_assert(gated.get_a(100,96) == 255,"occluded backing punched through the front")
   for y in 32..160 { debug_assert(gated.get_a(48,y) > 190,"cut through a continuous strand") }
 }
 
@@ -284,9 +285,9 @@ test "sparse cheek donors calibrate a covered forehead only on protected skin" {
 }
 
 fn gate_lock(world : World, label : String, linked : Bool, tee : Bool, looped : Bool, enclosed : Bool = false, stencil : Option[codec::Image] = None) -> codec::Image {
-  let blank = cv::Mask::new(NB3_W,NB3_H)
+  let blank = cv::Mask::new(320,320)
   let own = blank.clone()
-  let raw = codec::Image::new(NB3_W,NB3_H)
+  let raw = codec::Image::new(320,320)
   let rear = raw.clone()
   for y in 16..144 {
     let cut = y >= 56 && y < 104
@@ -318,11 +319,14 @@ fn gate_lock(world : World, label : String, linked : Bool, tee : Bool, looped : 
     }
     None => ()
   }
-  let (out,_) = nb3_apply_safe_semantic_gate(world,units,blank,[],masks,topo,Map::new(),raw,retain)
+  let original = raw.clone()
+  raw.set_rgba(300,300,100,120,130,255)
+  let (out,_) = nb3_apply_safe_semantic_gate(world,units,blank,[],masks,topo,Map::new(),original,retain)
+  debug_assert(out[1].img.get_a(300,300) == 0,"outside silhouette")
   out[1].img
 }
 
-test "strand repair restores native sections and their soft edges across an actual break" (world : World) {
+test "native sections and their soft edges survive label changes" (world : World) {
   for label in ["back_hair","waist_belt"] {
     let im = gate_lock(world,label,false,false,false)
     for y in 16..144 {
@@ -333,20 +337,20 @@ test "strand repair restores native sections and their soft edges across an actu
   }
 }
 
-test "strand repair excludes the unmarked arm of a junction" (world : World) {
+test "native side branches survive a disputed label" (world : World) {
   let im = gate_lock(world,"back_hair",false,true,false)
   for y in 72..88 {
-    for x in 56..160 { debug_assert(im.get_a(x,y) == 0,"included side branch") }
+    for x in 56..160 { debug_assert(im.get_a(x,y) == 255,"cut native branch") }
     debug_assert(im.get_a(55,y) == 255 && im.get_a(24,y) == 18,"missing trunk")
   }
 }
 
-test "strand repair abstains on a connected base or parallel routes" (world : World) {
+test "native paths stay intact without filling a window or inventing a branch" (world : World) {
   let joined = gate_lock(world,"back_hair",true,true,false)
   let ring = gate_lock(world,"back_hair",false,false,true)
   for y in 72..88 {
-    for x in 36..160 { debug_assert(joined.get_a(x,y) == 0,"extended an intact lock") }
-    debug_assert(ring.get_a(30,y) == 0 && ring.get_a(50,y) == 0,"ambiguous fork")
+    debug_assert(joined.get_a(159,y) == 255 && joined.get_a(160,y) == 0,"changed outline")
+    debug_assert(ring.get_a(30,y) == 255 && ring.get_a(40,y) == 0 && ring.get_a(50,y) == 255,"changed window")
   }
 }
 
@@ -396,41 +400,224 @@ test "strand repair leaves a matching cloth island surrounded by limb colors int
   } }
 }
 
-test "strand repair requires two supported pieces and a complete source path" (world : World) {
-  for gap in [0,1,2] {
-    let raw = codec::Image::new(144,64)
-    let base = raw.clone()
-    let own = cv::Mask::new(144,64)
-    let cuts = own.clone()
-    for x in 8..136 { for y in 16..48 {
-      if gap == 0 && x == 72 { continue }
-      raw.set_rgba(x,y,50,60,80,255)
-      if x < 48 || x >= 96 {
-        base.set_rgba(x,y,50,60,80,255)
-        if gap != 1 || x < 48 || y == 24 { own.set(x,y,true) }
-      } else if gap != 2 || x != 72 { cuts.set(x,y,true) }
-    } }
-    debug_assert(nb3_retain_strand(world,raw,base,cuts,own) == 0 && base.get_a(64,24) == 0,"unproven route")
+test "asymmetric windows and enclosed branches preserve both paint and negative space" (world : World) {
+  let ring = gate_lock(world,"back_hair",false,false,true,true)
+  debug_assert(ring.get_a(52,80) == 255 && ring.get_a(46,80) == 0,"unequal ring")
+  let tee = gate_lock(world,"back_hair",false,true,false,true)
+  debug_assert(tee.get_a(52,80) == 255 && tee.get_a(52,66) == 0,"enclosed branch")
+}
+
+test "retain evidence cannot alter native sections or fill gaps" (world : World) {
+  let mask = codec::Image::new(320,320)
+  for y in 56..104 { for x in 24..80 { mask.set_rgba(x,y,180,10,90,if x == 43 { 127 } else { 128 }) } }
+  let im = gate_lock(world,"back_hair",false,false,true,true,Some(mask))
+  let plain = gate_lock(world,"back_hair",false,false,true,true)
+  debug_assert(canvas_digest(im.to_bytes()) == canvas_digest(plain.to_bytes()),"retain changed paint")
+  debug_assert(im.get_a(24,80) == 18 && im.get_a(25,57) == 255 && im.get_r(25,80) == 40,"lost original paint")
+  debug_assert(im.get_a(32,80) == 255 && im.get_a(43,80) == 255 && im.get_a(45,80) == 0,"label or mask changed a window")
+}
+
+test "native ledger distinguishes exportable filaments from weak and clipped inputs" (world : World) {
+  let ledger : Map[String,cv::Mask] = Map::new()
+  let raw = codec::Image::new(128,240)
+  for y in 32..231 { raw.set_rgba(90,y,40,50,60,2) }
+  debug_assert(!nb3_register_paint(ledger,"back_hair","dust",raw),"empty export")
+  for y in 32..231 { raw.set_rgba(90,y,40,50,60,255) }
+  debug_assert(nb3_register_paint(ledger,"back_hair","line",raw),"lost filament")
+  debug_assert(!nb3_register_paint(ledger,"topwear","cloth",raw),"changed non-hair gate")
+  let outside = codec::Image::new(128,240)
+  outside.set_rgba(60,80,40,50,60,8)
+  debug_assert(nb3_register_paint(ledger,"back_hair","edge",outside),"export boundary")
+  let unit = Nb3Unit::{id:"rear",sem:"back_hair",stratum:0,title:"rear",layers:[rest_item("line",raw),rest_item("edge",outside)]}
+  let empty = cv::Mask::new(128,240)
+  let topo = Nb3AmodalTopo::{visible:Map::new(),peeled:Map::new(),occluders:Map::new(),amodal_masks:Map::new()}
+  let (out,_) = nb3_apply_safe_semantic_gate(world,[unit],empty,[],Map::new(),topo,Map::new(),raw)
+  debug_assert(out[0].img.bbox_alpha(7).is_some() && out[1].img.bbox_alpha(7).is_none(),"silhouette")
+  debug_assert(ledger.keys().length() == 3 && ledger.get("dust").unwrap_or(empty).count() == 199,"missing ledger")
+}
+
+test "a peeled hair overlap keeps its own paint behind an opaque surface" (world : World) {
+  let a = codec::Image::new(128,240)
+  let b = a.clone()
+  for y in 40..70 { for x in 40..110 {
+    a.set_rgba(x,y,80,60,40,255)
+    b.set_rgba(x,y,200,180,150,255)
+  } }
+  let units = [
+    Nb3Unit::{id:"rear",sem:"back_hair",stratum:0,title:"rear",layers:[rest_item("back_hair_core",a)]},
+    Nb3Unit::{id:"top",sem:"topwear",stratum:1,title:"top",layers:[rest_item("topwear_base",b)]},
+  ]
+  let masks : Map[String,cv::Mask] = Map::new()
+  let all = cv::Mask::from_alpha_gt(a,0)
+  masks.set("back_hair",all)
+  masks.set("topwear",all)
+  let removed : Map[String,cv::Mask] = Map::new()
+  removed.set("back_hair",all)
+  let visible : Map[String,cv::Mask] = Map::new()
+  let anchor = cv::Mask::new(128,240)
+  anchor.set(40,40,true)
+  visible.set("back_hair",anchor)
+  let topo = Nb3AmodalTopo::{visible,peeled:removed,occluders:Map::new(),amodal_masks:Map::new()}
+  let front : Map[String,Bool] = Map::new()
+  front.set("topwear",true)
+  let reach : Map[String,Map[String,Bool]] = Map::new()
+  reach.set("rear",front)
+  let (out,_) = nb3_apply_safe_semantic_gate(world,units,anchor,[],masks,topo,reach,b)
+  debug_assert(canvas_digest(out[0].img.to_bytes()) == canvas_digest(a.to_bytes()),"peeled backing")
+  debug_assert(canvas_digest(out[1].img.to_bytes()) == canvas_digest(b.to_bytes()),"changed cover")
+}
+
+test "moving strands defer only to painted counterparts or source matched outer surfaces" (world : World) {
+  let im = codec::Image::new(256,16)
+  let rear = im.clone()
+  let strand = im.clone()
+  let belt = im.clone()
+  let empty = cv::Mask::new(256,16)
+  let fh = empty.clone()
+  let bh = empty.clone()
+  let garment = empty.clone()
+  let sample = fn(i : Int) -> Int { 4+i*8 }
+  for i in 0..32 {
+    let x = sample(i)
+    im.set_rgba(x,8,230,225,220,255)
+    if i <= 3 { fh.set(x,8,true) }
+    if i >= 4 && i <= 7 { bh.set(x,8,true) }
+    if i >= 8 { garment.set(x,8,true) }
+    rear.set_rgba(x,8,60,50,40,if i == 5 { 190 } else if i == 6 { 0 } else { 191 })
+    strand.set_rgba(x,8,if i == 9 { 230 } else { 20 },225,220,if i == 1 { 127 } else if i == 8 { 12 } else { 255 })
+    if i >= 8 { belt.set_rgba(x,8,230,225,220,if i == 10 { 230 } else { 255 }) }
+  }
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set("front_hair",fh)
+  masks.set("back_hair",bh)
+  masks.set("waist_belt",garment)
+  let topo = Nb3AmodalTopo::{visible:masks,peeled:Map::new(),occluders:Map::new(),amodal_masks:Map::new()}
+  let units = [
+    Nb3Unit::{id:"rear",sem:"back_hair",stratum:0,title:"rear",layers:[rest_item("back_hair_core",im),rest_item("curl",rear)]},
+    Nb3Unit::{id:"belt",sem:"waist_belt",stratum:1,title:"belt",layers:[rest_item("belt",belt)]},
+    Nb3Unit::{id:"front",sem:"front_hair",stratum:2,title:"front",layers:[rest_item("lock",strand)]},
+  ]
+  let (out,_) = nb3_apply_safe_semantic_gate(world,units,empty,[],masks,topo,Map::new(),im)
+  debug_assert(out[0].img.get_a(sample(2),8) == 255 && out[1].img.get_a(sample(2),8) == 0 && out[1].img.get_a(sample(1),8) == 191,"crown")
+  let lock = out[3].img
+  debug_assert(lock.get_a(sample(4),8) == 0 && lock.get_a(sample(5),8) == 255 && lock.get_a(sample(6),8) == 255,"independent rear paint")
+  debug_assert(lock.get_a(sample(8),8) == 0 && lock.get_a(sample(9),8) == 255 && lock.get_a(sample(10),8) == 255,"cloth evidence")
+}
+
+test "a filament exports alone and an orphan retain cannot inherit its admission" (world : World) {
+  let line = codec::Image::new(1,199)
+  let dust = rest_item("dust",line.clone())
+  for y in 0..199 { line.set_rgba(0,y,40,30,20,255) }
+  let strand = rest_item("strand",line)
+  let group = Nb3Unit::{id:"rear",sem:"back_hair",stratum:0,title:"rear (2L)",layers:[dust,strand]}
+  let by_name : Map[String,Nb3LayerItem] = Map::new()
+  by_name.set("dust",dust)
+  by_name.set("strand",rest_item("strand",dust.img))
+  debug_assert(nb3_export_group(group,by_name).is_none(),"empty group shell")
+  by_name.set("strand",strand)
+  let kept = nb3_export_group(group,by_name).unwrap_or(group)
+  debug_assert(kept.title == "rear (1L)" && kept.layers.length() == 1 && kept.layers[0].name == "strand","group count")
+  let root = match host::new_temp_dir(world,"strand-") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(evidence_fixture(world,root,"legacy").is_ok(),"reviewed fixture")
+  let work = root+"/work/test/cache"
+  let psd = work+"/test.psd"
+  let path = psd+".admission.json"
+  let proof = ir_read(world,path).unwrap_or(json::Json::null())
+  let overrides = proof.get_array("overrides").unwrap_or([])
+  let bytes = retry_png(line)
+  let key = "bangs_center.retain"
+  let _ = fs_write_bytes(world,host::parent(work)+"/overrides/"+key+".png",bytes)
+  overrides.push(json::Json::obj([("instance",json::Json::str(key)),("sha256",json::Json::str(canvas_digest(bytes)))]))
+  let updated = proof.set_field("overrides",json::Json::arr(overrides)).unwrap_or(proof)
+  let _ = fs_write(world,path,json::stringify(updated).unwrap_or(""))
+  let result = admit_assembly(world,psd,work,root,"test",file_digest(world,path).as_str().unwrap_or(""),proof.get_str("psd").unwrap_or(""))
+  debug_assert(host::remove_tree(world,root),"cleanup")
+  match result { Ok(_) => panic("unreviewed retain"); Err(e) => debug_assert(e == "unreviewed task or override",e) }
+}
+
+test "cut rim removes unanchored edges and islands but keeps owned and locked strands" (world : World) {
+  for front in [true,false] {
+    let raw = codec::Image::new(48,48)
+    let cover = raw.clone()
+    let expected = raw.clone()
+    let own = cv::Mask::new(48,48)
+    for y in 8..40 {
+      for x in 16..18 {
+        cover.set_rgba(x,y,90,80,70,255)
+        raw.set_rgba(x,y,40,30,20,255)
+      }
+      raw.set_rgba(32,y,40,30,20,76)
+      expected.set_rgba(32,y,40,30,20,76)
+    }
+    for y in 12..18 {
+      raw.set_rgba(15,y,40,30,20,90)
+      raw.set_rgba(14,y,40,30,20,3)
+      raw.set_rgba(19,y,40,30,20,24)
+    }
+    for y in 22..25 {
+      for x in 20..23 { raw.set_rgba(x,y,40,30,20,if x == 20 { 1 } else { 255 }) }
+    }
+    own.set(6,8,true)
+    for y in 8..20 {
+      raw.set_rgba(6,y,40,30,20,255)
+      expected.set_rgba(6,y,40,30,20,255)
+    }
+    for y in 13..15 {
+      cover.set_rgba(7,y,90,80,70,255)
+      raw.set_rgba(7,y,40,30,20,255)
+    }
+    raw.set_rgba(8,13,40,30,20,255)
+    own.set(15,9,true)
+    raw.set_rgba(15,9,40,30,20,218)
+    expected.set_rgba(15,9,40,30,20,218)
+    let attachments : Array[Nb3Attachment] = []
+    if front {
+      attachments.push(Nb3Attachment::{region:"trim",owner:"strand",pixels:[36*48+21]})
+      raw.set_rgba(18,36,40,30,20,184)
+      expected.set_rgba(18,36,40,30,20,184)
+    }
+    let sem = if front { "front_hair" } else { "back_hair" }
+    let other = if front { "back_hair" } else { "front_hair" }
+    let masks : Map[String,cv::Mask] = Map::new()
+    masks.set(sem,own)
+    masks.set(other,cv::Mask::from_alpha_gt(cover,0))
+    let topo = Nb3AmodalTopo::{visible:masks,peeled:Map::new(),occluders:Map::new(),amodal_masks:Map::new()}
+    let units = [
+      Nb3Unit::{id:"strand",sem,stratum:0,title:"strand",layers:[rest_item("strand",raw)]},
+      Nb3Unit::{id:"cover",sem:other,stratum:1,title:"cover",layers:[rest_item("cover",cover)]},
+    ]
+    let (out,_) = nb3_apply_safe_semantic_gate(world,units,own,attachments,masks,topo,Map::new(),raw)
+    debug_assert(out[0].img.get_a(6,13) == 255,"small cut widened")
+    debug_assert(out[0].img.get_a(8,13) == 0,"unanchored neighbor")
+    debug_assert(canvas_digest(out[0].img.to_bytes()) == canvas_digest(expected.to_bytes()),sem)
   }
 }
 
-test "probe unequal ring" (world : World) {
-  let im = gate_lock(world,"back_hair",false,false,true,true)
-  debug_assert(im.get_a(52,80)==0,"20/6 ring thin route restored alpha="+im.get_a(52,80).to_string())
-}
-test "probe enclosed tee" (world : World) {
-  let im = gate_lock(world,"back_hair",false,true,false,true)
-  debug_assert(im.get_a(52,80)==0,"in-envelope T branch alpha="+im.get_a(52,80).to_string())
-}
-
-test "a local retain mask preserves native cuts and approved soft edges" (world : World) {
-  let mask = codec::Image::new(NB3_W,NB3_H)
-  for y in 56..104 { for x in 24..44 {
-    mask.set_rgba(x,y,180,10,90,if x == 43 { 127 } else { 128 })
-  } }
-  let im = gate_lock(world,"back_hair",false,false,true,true,Some(mask))
-  debug_assert(im.get_a(24,80) == 18 && im.get_a(25,80) == 255 && im.get_r(25,80) == 40,"lost original paint")
-  let edge = gate_lock(world,"waist_belt",false,false,true,true,Some(mask))
-  debug_assert(edge.get_a(25,57) == 255,"approved edge faded to "+edge.get_a(25,57).to_string())
-  debug_assert(im.get_a(32,80) == 0 && im.get_a(43,80) == 0 && im.get_a(52,80) == 0,"exceeded authorization")
+test "cut rim preserves a neighboring component at the area boundary" (world : World) {
+  let raw = codec::Image::new(40,40)
+  let cloth = raw.clone()
+  let expected = raw.clone()
+  for y in 5..35 {
+    for x in 8..28 {
+      if x <= 10 { cloth.set_rgba(x,y,220,220,220,255) }
+      raw.set_rgba(x,y,40,30,20,255)
+      if x >= 13 { expected.set_rgba(x,y,40,30,20,255) }
+    }
+  }
+  let orig = raw.clone()
+  for y in 5..35 {
+    for x in 8..11 { orig.set_rgba(x,y,220,220,220,255) }
+  }
+  let own = cv::Mask::new(40,40)
+  own.set(36,20,true)
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set("front_hair",own)
+  masks.set("waist_belt",cv::Mask::from_alpha_gt(cloth,0))
+  let topo = Nb3AmodalTopo::{visible:masks,peeled:Map::new(),occluders:Map::new(),amodal_masks:Map::new()}
+  let units = [
+    Nb3Unit::{id:"cloth",sem:"waist_belt",stratum:0,title:"cloth",layers:[rest_item("cloth",cloth)]},
+    Nb3Unit::{id:"strand",sem:"front_hair",stratum:1,title:"strand",layers:[rest_item("strand",raw)]},
+  ]
+  let (out,_) = nb3_apply_safe_semantic_gate(world,units,own,[],masks,topo,Map::new(),orig)
+  debug_assert(canvas_digest(out[1].img.to_bytes()) == canvas_digest(expected.to_bytes()),"remaining area")
 }

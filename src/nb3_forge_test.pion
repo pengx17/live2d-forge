@@ -1016,7 +1016,7 @@ test "cuff shadow fades across arm plates without losing exposed paint" {
   }
 }
 
-test "rear clump cleanup preserves only connected bends inside the semantic gate" (world : World) {
+test "rear bends retain fine islands and soft bridges without filling true gaps" (world : World) {
   let raw = codec::Image::new(NB3_W, NB3_H)
   let front = cv::Mask::new(NB3_W, NB3_H)
   for cy in [48, 144, 240, 336] {
@@ -1049,20 +1049,10 @@ test "rear clump cleanup preserves only connected bends inside the semantic gate
   for cy in [144, 240, 336, 48] {
     let l = cc.labels[cy*NB3_W+38]
     let r = cc.labels[cy*NB3_W+114]
-    debug_assert(l > 0 && r > 0 && (l == r) == (cy == 48), "wrong bend connectivity")
-    debug_assert(hair.get_a(76, cy) == 0, "filled curl")
-    if cy != 48 { debug_assert(hair.get_a(76, cy-32) == 0, "invented crossing") }
+    debug_assert(l > 0 && r > 0 && (l == r) == (cy == 48 || cy == 240),"wrong bend connectivity")
+    debug_assert(hair.get_a(76,cy) == 0,"filled curl")
   }
-  debug_assert(hair.get_a(150, 48) == 0 && hair.get_a(150, 70) == 0, "isolated noise")
-  for y in 0..384 {
-    for x in 0..160 {
-      let a = hair.get_a(x,y)
-      debug_assert(a == 0 || back.get(x,y), "outside gated paint")
-      if y < 96 && x < 140 && raw.get_a(x,y) > 0 {
-        debug_assert(a == raw.get_a(x,y) && hair.get_r(x,y) == x && hair.get_g(x,y) == y && hair.get_b(x,y) == 93, "bend paint changed")
-      }
-    }
-  }
+  debug_assert(canvas_digest(hair.to_bytes()) == canvas_digest(raw.to_bytes()),"changed native bends or islands")
   let tip = hair.crop(76,16,77,17)
   let accent = codec::Image::new(1,1)
   accent.set_rgba(0,0,90,70,40,128)
@@ -1098,7 +1088,7 @@ test "a disconnected tie along a front lock cannot seed a rear projection" {
   debug_assert(guide.get(128,70) && guide.get(128,113),"missing skull or nape")
 }
 
-test "a gathered side keeps the nape without copying the braid into the rear core" (world : World) {
+test "native backing keeps the nape and never borrows front paint" (world : World) {
   let face = cv::Mask::new(NB3_W,NB3_H)
   let front = cv::Mask::new(NB3_W,NB3_H)
   let back = cv::Mask::new(NB3_W,NB3_H)
@@ -1120,13 +1110,14 @@ test "a gathered side keeps the nape without copying the braid into the rear cor
       if front.get(x,y) { locks.set_rgba(x,y,93,67,66,255) }
     }
   }
+  raw.set_rgba(164,384,0,0,0,0)
   let core = Nb3LayerItem::{name:"back_hair_core",img:raw,visible:true,allow_anchor:true}
   let drape = Nb3LayerItem::{name:"side_hair",img:locks,visible:true,allow_anchor:true}
   let units = [
     Nb3Unit::{id:"back_hair",sem:"back_hair",stratum:0,title:"rear",layers:[core]},
     Nb3Unit::{id:"front_hair",sem:"front_hair",stratum:2,title:"front",layers:[drape]},
   ]
-  let check = fn(policy : String, left : Bool, right : Bool) -> Unit {
+  let check = fn(policy : String) -> Unit {
     let hint = json::Json::obj([("id",json::Json::str("back_hair")),("amodal",json::Json::str(policy))])
     let seed = json::Json::obj([("layers",json::Json::arr([hint]))])
     let topo = nb3_compute_amodal_topology(masks,FixedArray::make(NB3_W*NB3_H,b'\x80'),cv::Mask::from_alpha_gt(raw,0),seed)
@@ -1134,25 +1125,10 @@ test "a gathered side keeps the nape without copying the braid into the rear cor
     let img = out[0].img
     if policy == "absent" { debug_assert(img.bbox_alpha(0).is_none(),"absent rear"); return }
     debug_assert(img.get_a(270,110) == 255 && img.get_a(270,322) == 255 && img.get_a(165,250) == 255,"lost skull or root")
-    for y in 350..500 {
-      for x in 150..180 { debug_assert(img.get_a(x,y) == (if left { 255 } else { 0 }),"left drape") }
-      for x in 360..390 { debug_assert(img.get_a(x,y) == (if right { 255 } else { 0 }),"right drape") }
-    }
-    for y in 230..520 {
-      if left && policy == "" { for x in 120..140 { debug_assert(img.get_a(x,y) == 255,"lost left lock") } }
-      if right && policy == "" { for x in 400..420 { debug_assert(img.get_a(x,y) == 255,"lost right lock") } }
-    }
+    debug_assert(canvas_digest(img.to_bytes()) == canvas_digest(raw.to_bytes()),"changed backing or copied a lock")
+    debug_assert(img.get_a(164,384) == 0 && out[1].img.get_a(164,384) == 255,"filled a real window")
   }
-  check("",false,false)
-  check("seam",false,false)
-  check("absent",false,false)
-  check("continue",false,false)
-  fill_rect_mask(back,348,220,350,520)
-  fill_rect_mask(back,400,220,420,520)
-  check("",false,true)
-  fill_rect_mask(back,190,220,192,520)
-  fill_rect_mask(back,120,220,140,520)
-  check("",true,true)
+  for policy in ["","absent","seam","continue"] { check(policy) }
 }
 
 test "cloth continuation requires two visible endpoints even when authored" {
@@ -1322,7 +1298,8 @@ test "source matched trim survives a neighboring label and cloth keeps occluded 
   let topo = nb3_compute_amodal_topology(masks,FixedArray::make(NB3_W*NB3_H,b'\x00'),support,json::Json::null())
   let (out,_) = nb3_apply_safe_semantic_gate(world,units,empty,[],masks,topo,reach,original)
   debug_assert(out[0].img.get_a(32,48) == 255 && out[0].img.get_a(96,48) == 0,"source match")
-  debug_assert(out[1].img.get_a(96,48) > 240 && out[2].img.get_a(96,48) == 0,"unbounded hair or clipped cloth")
+  debug_assert(out[1].img.get_a(96,48) > 240,"clipped cloth")
+  debug_assert(canvas_digest(out[2].img.to_bytes()) == canvas_digest(raw.to_bytes()),"headwear label changed native hair")
 }
 
 test "rounded contact stays inside the visible extent and cannot bridge distant diagonals" {
@@ -1363,23 +1340,23 @@ test "only actual visible paint in front can suppress a peeled surface" (world :
     paint.set_rgba(x,y,230,180,160,if x < 80 { 255 } else { 20 })
   } }
   let masks : Map[String,cv::Mask] = Map::new()
-  masks.set("back_hair",anchor.or_mask(island))
-  masks.set("front_hair",island)
+  masks.set("topwear",anchor.or_mask(island))
+  masks.set("waist_belt",island)
   let visible : Map[String,cv::Mask] = Map::new()
-  visible.set("back_hair",anchor)
+  visible.set("topwear",anchor)
   let peeled : Map[String,cv::Mask] = Map::new()
-  peeled.set("back_hair",island)
+  peeled.set("topwear",island)
   let topo = Nb3AmodalTopo::{visible,peeled,amodal_masks:Map::new(),occluders:Map::new()}
   let reach : Map[String,Map[String,Bool]] = Map::new()
   let front : Map[String,Bool] = Map::new()
-  front.set("front_hair",true)
+  front.set("waist_belt",true)
   reach.set("rear",front)
-  let core = Nb3LayerItem::{name:"back_hair_core",img:base,visible:true,allow_anchor:true}
+  let core = Nb3LayerItem::{name:"topwear_base",img:base,visible:true,allow_anchor:true}
   let trim = Nb3LayerItem::{name:"strand",img:paint,visible:true,allow_anchor:true}
   let alt = Nb3LayerItem::{name:"alternate",img:base,visible:false,allow_anchor:false}
   let units = [
-    Nb3Unit::{id:"rear",sem:"back_hair",stratum:0,title:"rear",layers:[core]},
-    Nb3Unit::{id:"front",sem:"front_hair",stratum:1,title:"front",layers:[trim,alt]},
+    Nb3Unit::{id:"rear",sem:"topwear",stratum:0,title:"rear",layers:[core]},
+    Nb3Unit::{id:"front",sem:"waist_belt",stratum:1,title:"front",layers:[trim,alt]},
   ]
   let run = fn() -> codec::Image {
     let (out,_) = nb3_apply_safe_semantic_gate(world,units,empty,[],masks,topo,reach,base)
@@ -1389,13 +1366,13 @@ test "only actual visible paint in front can suppress a peeled surface" (world :
   for y in 32..96 { for x in 32..128 {
     debug_assert(out.get_a(x,y) == (if x < 80 { 0 } else { 255 }),"hole or duplicate")
   } }
-  visible.set("front_hair",anchor)
+  visible.set("waist_belt",anchor)
   paint.set_rgba(40,40,80,60,40,255)
   let disputed = run()
   debug_assert(disputed.get_a(40,40) == 0 && disputed.get_a(48,40) == 255,"lost matched paint or trusted clipped paint")
-  visible.set("front_hair",empty)
+  visible.set("waist_belt",empty)
   debug_assert(run().get_a(40,40) == 255,"absent cover")
-  visible.set("back_hair",empty)
+  visible.set("topwear",empty)
   debug_assert(run().bbox_alpha(0).is_none(),"explicit absence overridden")
 }
 
