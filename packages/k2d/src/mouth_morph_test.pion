@@ -1,0 +1,99 @@
+import "codec"
+import "crypto"
+
+fn lip_fixture(width : Int, ink : Int, feather : Double, alpha : Int) -> (codec::Image, codec::Image) {
+  let skin = codec::Image::new(192, 192)
+  let paint = skin.clone()
+  let xs : Array[Double] = []
+  for x in 0..192 {
+    xs.push(x.to_double() + 0.5)
+    for y in 0..192 {
+      skin.set_rgba(x, y, 100 + x / 2, 80 + y / 2, 99, alpha)
+      paint.set_rgba(x, y, ink, 20, 20, 255)
+    }
+  }
+  let seam = Array::make(192, 96.5)
+  let fa = FixedArray::make(192 * 192, alpha.to_float() / 255.0.to_float())
+  let (up, _) = make_lip_tile_pair(paint, skin, fa,
+    192, 0, 0, 1.0, xs, (96 - width / 2).to_double() + 0.5, (96 + width / 2).to_double() + 0.5, seam, seam, width.to_double(), 160.0, feather, 0.0, 0.1, 0.0)
+  let (_, lo) = make_lip_tile_pair(paint, skin, fa,
+    192, 0, 0, 1.0, xs, (96 - width / 2).to_double() + 0.5, (96 + width / 2).to_double() + 0.5, seam, seam, width.to_double(), 160.0, 0.0, feather, 0.0, 0.2)
+  (up, lo)
+}
+
+test "open lip corners follow both cheek gradients at different mouth widths" {
+  for width in [40, 100] {
+    let (up, _) = lip_fixture(width, 40, 0.6, 255)
+    for x in [96 - width / 2, 96 + width / 2] {
+      debug_assert(up.get_r(x, 92) == 100 + x / 2 && up.get_g(x, 92) == 126, "outer gradient")
+    }
+  }
+}
+
+test "open lip corners protect dark tips, inner feathers and the central stroke" {
+  for f in [0.28, 0.6] {
+    let (up, lo) = lip_fixture(100, 23, f, 255)
+    debug_assert(up.get_r(146, 95) == 23 && up.get_r(96, 92) == 23, "stroke")
+    debug_assert(lo.get_a(145, 96) == 0 && up.get_a(145, 96) == 0, "inside")
+  }
+}
+
+test "open lip corners do not extend cavity colors into pad coverage" {
+  let (a, b) = lip_fixture(100, 20, 0.28, 255)
+  let (c, d) = lip_fixture(100, 77, 0.28, 255)
+  debug_assert(a.get_r(146, 90) == c.get_r(146, 90) && b.get_r(148, 96) == d.get_r(148, 96), "cavity tint")
+}
+
+test "open lip corners cover the lower skirt through the filter margin then fade" {
+  let (_, lo) = lip_fixture(100, 22, 0.6, 249)
+  for x in 148..170 {
+    debug_assert(lo.get_a(x, 96) == 249 && lo.get_a(192 - x, 96) == 249, "pad coverage")
+  }
+  debug_assert(lo.get_a(172, 96) < 249 && lo.get_a(172, 96) > 0 && lo.get_a(180, 96) == 0, "far fade")
+}
+
+test "open lip corners leave unsupported cheek samples alone" {
+  let (up, lo) = lip_fixture(100, 40, 0.6, 100)
+  debug_assert(up.get_r(146, 92) < 100 && lo.get_a(148, 96) < 100, "missing skin")
+}
+
+test "open lip corners reject discordant normal samples on a tilted seam" {
+  let skin = codec::Image::new(96, 96)
+  let tile = skin.clone()
+  let seam : Array[Double] = []
+  for x in 0..96 {
+    seam.push(x.to_double())
+    for y in 0..96 {
+      skin.set_rgba(x, y, 201, 161, 100, 255)
+      tile.set_rgba(x, y, 80, 17, 20, 240)
+    }
+  }
+  skin.set_rgba(70, 66, 10, 9, 10, 255)
+  extend_lip_corners(tile, skin, seam, 28.0, 68.0, 40.0, 1.0, true)
+  debug_assert(tile.get_r(68, 64) == 80 && tile.get_r(28, 24) == 201, "off-axis outlier")
+  debug_assert(tile.get_a(28, 24) == 240 && tile.get_r(28, 27) == 80, "AA guard")
+}
+
+test "open lip corners preserve closed flap guards" {
+  let (up, lo) = lip_fixture(100, 53, 0.0, 255)
+  debug_assert(up.get_r(146, 92) == 53 && lo.get_r(148, 98) == 53, "closed color")
+  debug_assert(lo.get_a(170, 96) == 0, "closed footprint")
+}
+
+test "open lip corners leave the oral and dual closed tiles byte stable" {
+  let face = codec::Image::new(224, 224)
+  let cav = face.clone()
+  let closed = face.clone()
+  for x in 0..224 {
+    for y in 0..224 { face.set_rgba(x, y, 195, 160, 125, 255) }
+  }
+  for x in 80..144 {
+    closed.set_rgba(x, 112, 80, 20, 10, 255)
+    for y in 108..117 { cav.set_rgba(x, y, 60, 18, 12, 255) }
+  }
+  let curves = MouthCurves::{xa:80, xb:143, u0:[112.0, 108.0, 112.0], l0:[112.0, 116.0, 112.0], c0:[112.0, 112.0, 112.0], close_w_ratio:1.0}
+  let (tiles, _) = build_direct_p2l_mouth(face, cav, closed, closed, closed, curves)
+  let oral = crypto::sha256_hex(tiles[0].1.to_bytes())
+  let dual = crypto::sha256_hex(tiles[3].1.to_bytes())
+  debug_assert(oral == "25729b3584383cf013c90237bb88e01b1cd116653e4799e9b2b3ee4b21ac6322" && dual == "9acbf589d2f6c5bfe12e5c47c9de6a4660ea1c0627332e4d4913a467c0e89158", oral + " " + dual)
+}
