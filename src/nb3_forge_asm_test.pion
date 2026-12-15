@@ -434,3 +434,70 @@ test "a local retain mask preserves native cuts and approved soft edges" (world 
   debug_assert(edge.get_a(25,57) == 255,"approved edge faded to "+edge.get_a(25,57).to_string())
   debug_assert(im.get_a(32,80) == 0 && im.get_a(43,80) == 0 && im.get_a(52,80) == 0,"exceeded authorization")
 }
+
+test "rear backing requires reachable opaque paint and native coverage" (world : World) {
+  let blank = cv::Mask::new(NB3_W,NB3_H)
+  let occ = blank.clone()
+  let rear = blank.clone()
+  fill_rect_mask(rear,20,20,140,42)
+  fill_rect_mask(occ,20,42,120,96)
+  let masks : Map[String,cv::Mask] = Map::new()
+  masks.set("back_hair",rear)
+  masks.set("topwear",occ)
+  masks.set("bg",rear.or_mask(occ).invert())
+  let core = codec::Image::new(NB3_W,NB3_H)
+  let cloth = core.clone()
+  for y in 20..96 { for x in 20..140 {
+    if x != 48 { core.set_rgba(x,y,80,50,36,255) }
+    if y >= 42 { cloth.set_rgba(x,y,120,130,145,if x == 72 { 254 } else { 255 }) }
+  } }
+  let units = [
+    Nb3Unit::{id:"rear",sem:"back_hair",stratum:0,title:"",layers:[rest_item("back_hair_core",core),rest_item("lock",core.clone())]},
+    Nb3Unit::{id:"cloth",sem:"topwear",stratum:1,title:"",layers:[rest_item("panel",cloth)]},
+  ]
+  let topo = Nb3AmodalTopo::{visible:masks,peeled:Map::new(),occluders:Map::new(),amodal_masks:Map::new()}
+  let edges : Map[String,Map[String,Bool]] = Map::new()
+  let fronts : Map[String,Bool] = Map::new()
+  edges.set("rear",fronts)
+  let run = fn() -> Array[Nb3LayerItem] {
+    let (layers,_) = nb3_apply_safe_semantic_gate(world,units,blank,[],masks,topo,edges,codec::alpha_over(core,cloth))
+    layers
+  }
+  debug_assert(run()[0].img.get_a(60,80) == 0,"unrelated front")
+  fronts.set("topwear",true)
+  let layers = run()
+  let out = layers[0].img
+  debug_assert(out.get_a(60,80) == 255 && out.get_r(60,80) == 80,"lost backing")
+  for x in [48,72,128] { debug_assert(out.get_a(x,80) == 0,"unsupported fill") }
+  debug_assert(layers[1].img.get_a(60,80) == 0,"changed moving lock")
+}
+
+test "coarse paint registration excludes incompatible donors and keeps local corrections" {
+  let orig = codec::Image::new(48,32)
+  let raw = orig.clone()
+  for y in 0..32 { for x in 0..48 {
+    raw.set_rgba(x,y,40,60,70,255)
+    if x < 16 { orig.set_rgba(x,y,240,240,240,255) }
+    else { orig.set_rgba(x,y,46,68,80,255) }
+  } }
+  let regions : Map[String,cv::Mask] = Map::new()
+  regions.set("back_hair",cv::Mask::from_alpha_gt(raw,20))
+  let _ = nb3_restore_visible_pixels(orig,raw.clone(),[rest_item("lock",raw)],["back_hair"],regions)
+  debug_assert(raw.get_r(8,12) == 40,"coarse label authorized unrelated paint")
+  debug_assert(raw.get_b(36,12) == 80,"lost supported color")
+}
+
+test "coarse paint registration keeps matching lower artwork off a moving surface" {
+  let cloth = codec::Image::new(48,32)
+  let leg = cloth.clone()
+  for y in 0..32 { for x in 0..48 {
+    cloth.set_rgba(x,y,148,132,110,255)
+    leg.set_rgba(x,y,100+x%2,98,68,255)
+  } }
+  let regions : Map[String,cv::Mask] = Map::new()
+  regions.set("lower_garment",cv::Mask::from_alpha_gt(cloth,20))
+  let parts = [rest_item("leg_near",leg),rest_item("skirt_front",cloth)]
+  let roles = ["lower_garment","lower_garment"]
+  let _ = nb3_restore_visible_pixels(leg.clone(),cloth.clone(),parts,roles,regions,rest_rows(parts,roles),true)
+  debug_assert(cloth.get_r(12,12) == 148 && cloth.get_a(12,12) == 255,"transferred another host")
+}

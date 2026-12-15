@@ -1024,3 +1024,33 @@ test "sleeve coverage excludes hidden forearm paint from trim ownership" {
     }
   }
 }
+
+test "rear drawing separates only declared locks that can emit a mesh" {
+  let row = fn(id : String) -> json::Json {
+    let r = ir_sample().set_field("id",json::Json::str(id)).unwrap_or(json::Json::null())
+    r.set_field("role",json::Json::str("back_hair")).unwrap_or(json::Json::null())
+  }
+  for width in [6,16] {
+    for separate in [false,true] {
+      let a = row("lock")
+      let doc = ir_doc([if separate { a.set_field("independent_draw",json::Json::bool(true)).unwrap_or(a) } else { a },row("other")])
+      let ix = match index_layers(Some(doc),["lock","other"],Map::new(),4,4) { Ok(v) => v; Err(e) => panic(e) }
+      let core = codec::Image::new(48,32)
+      let lock = core.clone()
+      let other = core.clone()
+      for y in 4..24 {
+        for x in 0..width { lock.set_rgba(x,y,55,45,35,255) }
+        for x in 24..40 { other.set_rgba(x,y,66,56,46,255) }
+      }
+      let draws : Array[(String,codec::Image)] = []
+      let reference = codec::alpha_over(lock,other)
+      for name in ["lock","other"] {
+        place_back_layer(core,if name == "lock" { lock } else { other },reference,name,"back_hair_core",ix,draws)
+      }
+      let split = separate && width == 16
+      debug_assert(core.get_a(30,12) == 255 && (core.get_a(4,12) == 0) == split,"wrong merged paint")
+      debug_assert(draws.length() == (if split { 1 } else { 0 }),"lost or duplicated mesh")
+      if split { debug_assert(draws[0].0 == "lock" && draws[0].1.get_r(4,12) == 55,"wrong independent paint") }
+    }
+  }
+}

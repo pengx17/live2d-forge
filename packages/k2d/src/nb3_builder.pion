@@ -204,6 +204,7 @@ struct LayerIndex {
   roles : Map[String,String]
   headers : Map[String,json::Json]
   side_locks : Map[String,Bool]
+  independent_back : Map[String,Bool]
   resolved : json::Json
 }
 
@@ -280,13 +281,14 @@ fn index_layers(
   let roles : Map[String,String] = Map::new()
   let headers : Map[String,json::Json] = Map::new()
   let side_locks : Map[String,Bool] = Map::new()
+  let independent_back : Map[String,Bool] = Map::new()
   let doc = match ir {
     None => {
       for name in order {
         roles.set(name,nb3_category(groups.get(name).unwrap_or(""),name))
         if ascii_lower(name).starts_with("side_hair") { side_locks.set(name,true) }
       }
-      return Ok(LayerIndex::{ roles: roles, headers: headers, side_locks: side_locks, resolved: json::Json::null() })
+      return Ok(LayerIndex::{ roles: roles, headers: headers, side_locks: side_locks, independent_back: independent_back, resolved: json::Json::null() })
     }
     Some(v) => v
   }
@@ -318,13 +320,14 @@ fn index_layers(
     let kind = layer_kind(role,name)
     if kind == "" { return Err("unsupported layer IR role: " + name + " (" + role + ")") }
     if role == "side_hair" && kind == "front_hair" { side_locks.set(name,true) }
+    if kind == "back_hair" && layer.get_bool("independent_draw").unwrap_or(false) { independent_back.set(name,true) }
     roles.set(name,kind)
     match runtime_header(layer) {
       Some(header) => headers.set(name,header)
       None => return Err("invalid layer IR: " + name)
     }
   }
-  Ok(LayerIndex::{ roles: roles, headers: headers, side_locks: side_locks, resolved: resolved })
+  Ok(LayerIndex::{ roles: roles, headers: headers, side_locks: side_locks, independent_back: independent_back, resolved: resolved })
 }
 
 fn read_assembly_ir(world : World, psd : String) -> Result[Option[json::Json],String] {
@@ -1845,6 +1848,37 @@ fn drapes_below_chin(im : codec::Image, chin : Int, face_h : Double) -> Bool {
   false
 }
 
+fn place_back_layer(
+  back_full : codec::Image, layer : codec::Image, rear_reference : codec::Image,
+  nm : String, owner : String, index : LayerIndex, draws : Array[(String,codec::Image)],
+) -> Unit {
+  if nm != owner && index.independent_back.contains(nm) && hair_mesh_ready(layer,"back") {
+    match layer.bbox_alpha(20) {
+      Some((_,t,_,b)) if b-t >= 2 => { draws.push((nm,layer)); return }
+      _ => ()
+    }
+  }
+  if owner != "back_hair_core" { codec::alpha_over_in_place(back_full,layer); return }
+  let w = back_full.width
+  let h = back_full.height
+  prefer_visible_clump(back_full,layer,rear_reference,[],None)
+  // Composite behind the core, retaining its registered paint and rounding.
+  for p in 0..w*h {
+    let i = p*4
+    let a = back_full.data[i+3].to_int()
+    let b = layer.data[i+3].to_int()
+    if b == 0 || a == 255 { continue }
+    let front = a.to_double()/255.0
+    let behind = (1.0-front)*(b.to_double()/255.0)
+    let alpha = front+behind
+    for j in i..(i+3) {
+      let color = back_full.data[j].to_int().to_double()*front + layer.data[j].to_int().to_double()*behind
+      back_full.data[j] = codec::clamp_u8((color/alpha).round().to_int())
+    }
+    back_full.data[i+3] = codec::clamp_u8((alpha*255.0).round().to_int())
+  }
+}
+
 fn hair_mesh_ready(im : codec::Image, group : String) -> Bool {
   let min_area = if group == "back" { 200 } else { 150 }
   cv::Mask::from_alpha_gt(im,16).count() >= min_area
@@ -2854,26 +2888,11 @@ pub fn build_k2d_nb3_inner(
       None => reference
     }
   } else { reference }
+  let draws : Array[(String,codec::Image)] = []
   for nm in back_names {
     if has_back_core && nm == back_owner { continue }
     let layer = prune_tiny_hair_islands(get_up_or(nm),280)
-    if !has_back_core { codec::alpha_over_in_place(back_full,layer); continue }
-    prefer_visible_clump(back_full,layer,rear_reference,[],None)
-    // Composite behind the core, retaining its registered paint and rounding.
-    for p in 0..w*h {
-      let i = p*4
-      let a = back_full.data[i+3].to_int()
-      let b = layer.data[i+3].to_int()
-      if b == 0 || a == 255 { continue }
-      let front = a.to_double()/255.0
-      let behind = (1.0-front)*(b.to_double()/255.0)
-      let alpha = front+behind
-      for j in i..(i+3) {
-        let color = back_full.data[j].to_int().to_double()*front + layer.data[j].to_int().to_double()*behind
-        back_full.data[j] = codec::clamp_u8((color/alpha).round().to_int())
-      }
-      back_full.data[i+3] = codec::clamp_u8((alpha*255.0).round().to_int())
-    }
+    place_back_layer(back_full,layer,rear_reference,nm,back_owner,index,draws)
   }
   clean_hair_fringe(back_full)
   let back_core_src = prune_tiny_hair_islands(back_full, (r0*r0*0.025).to_int())
@@ -2971,6 +2990,10 @@ pub fn build_k2d_nb3_inner(
     hair.push((id,if emit { im } else { empty_im },group,shell))
   }
   emit_hair(inherit("後ろ髪",back_owner),"後ろ髪",back_core_src,"back","clumpBack")
+  for draw in draws {
+    let (name,im) = draw
+    emit_hair(inherit("後ろ髪-"+name,name),"後ろ髪",im,"back","clumpBack")
+  }
 
   // 2. Body, Lower Garment, Neck, Sleeves, Waist, Topwear, Bust Cups, Chest Accessories & Articulated Arms (exact DAG Z-order).
   let n_px = w * h
