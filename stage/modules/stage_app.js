@@ -848,10 +848,17 @@ function stepDirector(dt, override = null, doDraw = true) {
 
   player.update(dt);
   if (player.setLimbDrive) {
+    if (skeletal) {
+      sm.attention = damp(sm.attention ?? 0, pointerActive || hasOverrideMouse ? mouseGainCur : 0, 8, dt);
+      sm.steering = damp(sm.steering ?? 0, sm.attention, 8, dt);
+    }
+    const steering = sm.steering;
     player.setLimbDrive({
       active: advChk.checked && (!override || Boolean(override.limbs) || isJelly),
-      ...(skeletal && { skeleton:{ breath:signed, w:override?.w, idleWave:idleAlive*swayWaveBody*idleSpeakAtten,
-        drag:override?.drag ?? [-dragNormX*0.18*player.k2d.head.FACE_H, -dragNormY*0.12*player.k2d.head.FACE_H],
+      ...(skeletal && { skeleton:{ breath:signed, w:override?.w, idleWave:idleAlive*swayWaveBody*idleSpeakAtten*(1-steering),
+        attention:steering, lean:steering*outYaw*0.0017,
+        drag:[((outBodyX + 1.4*(outBodyX - 0.32*outYaw))*steering*0.017 - dragNormX*0.003)*player.k2d.head.FACE_H,
+          -dragNormY*0.002*player.k2d.head.FACE_H],
         ...override?.skeleton } }),
       rebound: noBStep || skeletal ? 0 : -Math.cos(2 * breathAngle),
       breathRaw, dragNormX, velYaw: smVelYaw, bodyX: outBodyX, bodyZ: outBodyZ,
