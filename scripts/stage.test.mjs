@@ -1354,6 +1354,86 @@ test('two pinned feet allow lateral pelvic travel and independent roll without s
   assert.deepEqual(caught.bones.get('foot_L').p,[170.02,370]);
 });
 
+test('a pinned rigid child holds both sole points while the ankle turns under load', () => {
+  for (const flip of [1,-1]) {
+    const rig = twoFeet();
+    rig.reg = [flip,0,flip<0 ? 400 : 0,0,1,0];
+    const bare = createSkeletonSolver(rig);
+    for (const {end,id} of rig.chains) {
+      const sole = 'sole_'+id, [x,y] = rig.bones.find(b => b.id===end).rest;
+      const drop = id==='L' ? 0 : .05;
+      rig.bones.push({id:sole,parent:end,rest:[x,y+drop],local:[0,drop,0]});
+      for (const dx of [-12,18]) rig.contacts.push({...lock(sole,undefined,sole+dx),local:[dx/400,.05-drop]});
+    }
+    const solver = createSkeletonSolver(rig);
+    const weights = Uint8Array.of(0,0,0,0,255,0,0,0,0,0,0,0,255,0,0,0);
+    let turn = 0;
+    for (let i=0; i<240; i++) {
+      const w = Math.sin(i*Math.PI/160), input = {w,drag:[8*w,0],breath:0};
+      const {bones} = solver.step(tick120,input), ref = bare.step(tick120,input);
+      for (const {end,id} of rig.chains) {
+        const sole = 'sole_'+id, foot = bones.get(end), [x,y] = foot.rest;
+        assert.deepEqual(foot.p,foot.rest);
+        assert.deepEqual(foot.p,ref.bones.get(end).p);
+        assert.equal(foot.angle,ref.bones.get(end).angle);
+        turn = Math.max(turn,Math.abs(foot.angle));
+        const points = [x-12*flip,y+20,x+18*flip,y+20];
+        assert.deepEqual([...skinMeshVertices(points,weights,[sole],bones,new Float64Array(4))],points);
+        assert.equal(bones.get(sole).stretch,0);
+        assert.equal(bones.get(sole).angle,0);
+      }
+    }
+    assert.ok(turn>.01);
+    assert.equal(solver.stats.fallbacks,0);
+    const contacts = rig.contacts.slice(0,2);
+    for (let i=0; i<120; i++) solver.step(tick120,{contacts,localRad:{sole_L:.12,sole_R:-.08},breath:0});
+    nearValue(solver.state.bones.get('sole_L').angle,flip*.12);
+    nearValue(solver.state.bones.get('sole_R').angle,-flip*.08);
+    assert.equal(solver.stats.fallbacks,0);
+  }
+});
+
+test('motion bounded step inputs converge from reset without rejected candidates', () => {
+  const {solver} = skeletonStage({layers:[],skeleton:{...twoFeet(),bindings:[]}});
+  for (const [w,y] of [[1,0],[-.15,0],[0,10]]) {
+    solver.reset();
+    for (let i=0; i<240; i++) {
+      const state = solver.step(tick120,{w,drag:[0,y],breath:0});
+      if (!i) assert.ok(Math.hypot(...state.q.slice(0,2)) < .01);
+    }
+    nearValue(solver.state.q[0],4*w);
+    nearValue(solver.state.q[1],-y);
+    assert.equal(solver.stats.rejected,0);
+    assert.equal(solver.stats.fallbacks,0);
+  }
+});
+
+test('reset at a breathing extremum preserves monotonic weight response through a gaze release', () => {
+  const rig = twoFeet();
+  rig.canvas = {w:2000,h:2000};
+  rig.bones.push({id:'spine',parent:'pelvis',rest:[.5,.4],local:[0,-.1,0]},
+    {id:'chest',parent:'spine',rest:[.5,.25],local:[0,-.15,0]});
+  const {solver} = skeletonStage({layers:[],skeleton:{...rig,bindings:[]}});
+  let last = 0;
+  for (const gain of [.8,1,1.2,1.4]) {
+    solver.reset();
+    for (let i=0; i<90; i++) solver.step(1/60,{breath:-1,w:-.12*gain});
+    const distance = -solver.state.q[0];
+    assert.ok(distance>last);
+    last = distance;
+    for (let i=0; i<150; i++) {
+      const attention = Math.min(1,i/30,Math.max(0,(80-i)/20));
+      solver.step(1/60,{breath:-1,attention,drag:[-6*attention,0],w:0});
+    }
+    assert.equal(solver.stats.rejected,0);
+    assert.equal(solver.stats.fallbacks,0);
+    solver.step(tick120,{user:{body:0}});
+    assert.ok(solver.state.filter.every(x=>x===0));
+    assert.ok(solver.reset().filter.every(x=>x===0));
+    solver.step(tick120,{user:{body:1},breath:0});
+  }
+});
+
 test('mirrored registration lifts the loaded hip along the local up axis', () => {
   const solver = createSkeletonSolver({...twoFeet(),reg:[-1,0,400,0,1,0]});
   const {U,S,handedness,rest} = solver.rig;
