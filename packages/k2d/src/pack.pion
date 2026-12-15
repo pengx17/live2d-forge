@@ -65,9 +65,20 @@ pub fn parse_k2d_header(data : Bytes) -> Result[(json::Json, Int), String] {
   Ok((doc, 8 + jlen))
 }
 
+pub struct K2d2Header {
+  pub projection : SkeletonProjection
+  pub layers : Option[Array[json::Json]]
+  pub surface_version : Option[Int]
+  pub stage : Option[json::Json]
+}
+
 pub enum K2dHeader {
   V1(json::Json, Int)
-  V2(SkeletonProjection, Int)
+  V2(K2d2Header, Int)
+}
+
+pub fn skeleton_slice_alias(index : Int) -> String {
+  "s" + index.to_string()
 }
 
 fn header_keys_ok(value : json::Json) -> Bool {
@@ -87,15 +98,141 @@ fn header_keys_ok(value : json::Json) -> Bool {
   true
 }
 
-fn check_k2d2_json(raw : Bytes) -> Result[Unit, String] {
+fn check_k2d2_json(raw : Bytes) -> Result[json::Json, String] {
   let limits = json::JsonLimits::{
     max_bytes: 4194304, max_depth: 64, max_string_bytes: 1048576,
     max_elements: 200000, duplicate_keys: json::DuplicateKeyPolicy::Reject,
   }
   match json::parse_bytes_with_limits(raw, limits) {
     Err(e) => Err("invalid K2D2 JSON: " + e.message)
-    Ok(doc) => if header_keys_ok(doc) { Ok(()) } else { Err("too many K2D2 object keys") }
+    Ok(doc) => if header_keys_ok(doc) { Ok(doc) } else { Err("too many K2D2 object keys") }
   }
+}
+
+fn check_metadata(value : json::Json, stage : Bool) -> Result[Unit, String] {
+  match value {
+    json::Json::Object(obj) => {
+      if stage && obj.contains_key("len") && obj.contains_key("sha256") { return Err("stage") }
+      for entry in obj.entries() {
+        let (key, child) = entry
+        if stage && ["lowerRig","limbs","heldGrip","lower_sha256","bodyProfile","off"].contains(key) { return Err("stage") }
+        check_metadata(child, stage)?
+      }
+    }
+    json::Json::Array(items) => { for child in items { check_metadata(child, stage)? } }
+    json::Json::BigNum(_) => if value.as_f64().is_none() { return Err("number") }
+    json::Json::Float(_) => if value.as_f64().is_none() { return Err("number") }
+    _ => ()
+  }
+  Ok(())
+}
+
+fn stage_unit(v : json::Json) -> Result[(Double, Double), String] {
+  let a = sk_vec(v, 2)?
+  let scale = a[0].abs().max(a[1].abs())
+  if scale == 0.0 { return Err("direction") }
+  let x = a[0] / scale
+  let y = a[1] / scale
+  let length = scale * (x * x + y * y).sqrt()
+  if json::Json::float(length).as_f64().is_none() { return Err("direction") }
+  Ok((a[0] / length, a[1] / length))
+}
+
+fn validate_stage(stage : json::Json) -> Result[Unit, String] {
+  check_metadata(stage, true)?
+  match stage.get("axes") {
+    Some(axes) => {
+      if sk_object(axes, ["u","s"]).is_err() { return Err("axes") }
+      let (ux, uy) = stage_unit(sk_get(axes, "u"))?
+      let (sx, sy) = stage_unit(sk_get(axes, "s"))?
+      if (ux * sy - uy * sx).abs() <= 1.0e-8 { return Err("axes") }
+    }
+    None => ()
+  }
+  Ok(())
+}
+
+fn layer_images(
+  row : json::Json, surface : Bool, images : Array[json::Json], rows : Map[String, json::Json],
+) -> Result[Unit, String] {
+  let fields = sk_object(row, ["slice","id","name","x","y","w","h","mime","off","len","sha256"],
+    ["path","opacity","blend","clip","hidden","ir","surface","bustTarget","dressHem"])?
+  let key = sk_id(row.get_str("slice").unwrap_or(""))?
+  if rows.contains(key) { return Err("slice") }
+  let max = 9007199254740991L
+  let _ = sk_int(row, "id", 0L, max)?
+  for k in ["x","y"] { let _ = sk_int(row, k, -max, max)? }
+  for k in ["w","h"] { let _ = sk_int(row, k, 1L, max)? }
+  for k in ["name","path","mime","blend"] {
+    if fields.contains_key(k) && row.get_str(k).is_none() { return Err("string") }
+  }
+  for k in ["clip","hidden","bustTarget","dressHem"] {
+    if fields.contains_key(k) && row.get_bool(k).is_none() { return Err("boolean") }
+  }
+  let opacity = match row.get("opacity").unwrap_or(json::Json::int(1L)).as_f64() {
+    Some(v) => v
+    None => return Err("number")
+  }
+  if opacity < 0.0 || opacity > 1.0 || row.get_str("mime") == Some("") { return Err("layer") }
+  images.push(row)
+  let ir = sk_get(row, "ir")
+  if fields.contains_key("ir") && ir.as_obj().is_none() { return Err("object") }
+  if fields.contains_key("surface") != surface { return Err("surface") }
+  if surface {
+    if !fields.contains_key("ir") { return Err("object") }
+    let domain = ir.get_str("domain").unwrap_or("")
+    let maps = sk_get(row, "surface")
+    let keys = sk_object(maps, ["form"], ["strand","finish"])?
+    if domain == "" || keys.contains_key("strand") != (domain == "hair") { return Err("domain") }
+    if keys.contains_key("finish") && maps.get_str("finish").is_none() { return Err("finish") }
+    for k in ["form","strand"] {
+      match maps.get(k) {
+        Some(block) => {
+          let _ = sk_object(block, ["off","len","sha256"])?
+          images.push(block)
+        }
+        None => ()
+      }
+    }
+  }
+  check_metadata(ir, false)?
+  rows.set(key, row)
+  Ok(())
+}
+
+fn read_k2d2(doc : json::Json, payload : Bytes) -> Result[K2d2Header, String] {
+  if doc.get_str("magic") != Some("K2D2") { return Err("magic") }
+  let stage = doc.get("stage")
+  let layered = doc.get("layers").is_some()
+  match stage {
+    Some(v) => {
+      if v.as_obj().is_none() { return Err("object") }
+      if !layered { validate_stage(v)? }
+    }
+    None => ()
+  }
+  let version = if doc.get("surfaceVersion").is_some() {
+    Some(sk_int(doc, "surfaceVersion", 1L, 1L)?.to_int())
+  } else { None }
+  if (!layered && version.is_some()) || (layered && doc.get("surface").is_some()) { return Err("surface") }
+  let images : Array[json::Json] = []
+  let rows : Map[String, json::Json] = Map::new()
+  if layered {
+    let layers = match doc.get_array("layers") { Some(v) => v; None => return Err("array") }
+    for row in layers { layer_images(row, version.is_some(), images, rows)? }
+  }
+  let core = match doc.without_keys(["layers","surfaceVersion","stage"]) { Ok(v) => v; Err(_) => return Err("object") }
+  let (projection, order) = sk_project_doc(core, Map::new(), Some(payload), images)?
+  let layers = if layered {
+    if rows.length() != order.length() { return Err("slice") }
+    let sorted : Array[json::Json] = []
+    for id in order {
+      match rows.get(id) { Some(v) => sorted.push(v); None => return Err("slice") }
+    }
+    match stage { Some(v) => validate_stage(v)?; None => () }
+    Some(sorted)
+  } else { None }
+  Ok(K2d2Header::{ projection: projection, layers: layers, surface_version: version, stage: stage })
 }
 
 pub fn parse_k2d_any_header(data : Bytes) -> Result[K2dHeader, String] {
@@ -112,10 +249,8 @@ pub fn parse_k2d_any_header(data : Bytes) -> Result[K2dHeader, String] {
     return Err("invalid K2D2 header length")
   }
   let base = 8 + jlen
-  let raw = data.slice(8, base)
-  check_k2d2_json(raw)?
-  let projection = project_skeleton_k2d_header(raw, data.slice(base, data.length()))?
-  Ok(K2dHeader::V2(projection, base))
+  let doc = check_k2d2_json(data.slice(8, base))?
+  Ok(K2dHeader::V2(read_k2d2(doc, data.slice(base, data.length()))?, base))
 }
 
 pub fn pack_char(
