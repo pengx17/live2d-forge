@@ -916,13 +916,13 @@ export function createSkeletonSolver(skeleton, options = {}) {
     const lift = track(prev.lift,breath*shift/5);
     const lean = track(prev.lean,input.lean ?? 0);
     const q = [dx+weight.x*shift,dy.x+lift.x];
-    const chestX = stepOsc(prev.chestX,q[0],wSpine);
+    const chestX = stepOsc(prev.chestX,current.q[0],wSpine,1,2*wSpine*current.v[0]);
     const chest = stepOsc(prev.chest,kc*weight.x,wChest);
     const shoulder = stepOsc(prev.shoulder,chest.x,wNeck);
     const neck = stepOsc(prev.neck,shoulder.x,wNeck);
     const rotations = new Map([['pelvis',kp*weight.x],['chest',chest.x],['shoulder',shoulder.x],['neck',neck.x]]);
     if (Math.abs(spine) > 1e-5*L)
-      rotations.set('spine',lean.x+(chestX.x-q[0]-kp*weight.x*waist)/spine);
+      rotations.set('spine',lean.x+(chestX.x-current.q[0]-kp*weight.x*waist)/spine);
     const ax = (chestX.v-prev.chestX.v)/h;
     const dynamics = { weight,dy,lift,lean,chestX,chest,shoulder,neck,arms:{} };
     for (const [id,{omega,axis,leff}] of arms)
