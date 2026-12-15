@@ -1,7 +1,7 @@
-import { createK2DEngine } from './engine.js?v=10.3.19';
-import { clamp } from './head3d_k2d.js?v=10.3.19';
+import { createK2DEngine } from './engine.js?v=10.3.20';
+import { clamp } from './head3d_k2d.js?v=10.3.20';
 
-export { sampleVoiceFrame } from './engine.js?v=10.3.19';
+export { sampleVoiceFrame } from './engine.js?v=10.3.20';
 
 export class K2DStagePlayer {
   constructor(canvas, k2d, opts = {}) {

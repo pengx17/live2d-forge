@@ -1,7 +1,7 @@
 import { SURFACE_WGSL } from './wgsl_surface.js?v=10.3.13';
 import { BRDF_WGSL } from './wgsl_brdf.js?v=10.3.13';
 import { SHADOWS_WGSL } from './wgsl_shadows.js?v=10.3.14';
-import { MATERIALS_WGSL } from './wgsl_materials.js?v=10.3.19';
+import { MATERIALS_WGSL } from './wgsl_materials.js?v=10.3.20';
 
 export const RELIGHT_POST_WGSL = `
 struct RelightUniforms {

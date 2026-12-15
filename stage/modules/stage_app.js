@@ -1,12 +1,12 @@
-import { K2DStagePlayer, sampleVoiceFrame } from "../k2d/k2d_stage_player.js?v=10.3.19";
+import { K2DStagePlayer, sampleVoiceFrame } from "../k2d/k2d_stage_player.js?v=10.3.20";
 import { CHAR_PERSONAS } from "./char_personas.js?v=10.0.50";
 import { mountDebugOverlay } from "./debug_overlay.js?v=10.0.40";
-import { mountRelightStudio } from "./relight_studio.js?v=10.3.19";
+import { mountRelightStudio } from "./relight_studio.js?v=10.3.20";
 import { createGyroGaze, gyroSupported, gyroNeedsPermission } from "./gyro_gaze.js?v=10.1.0";
 
 import { stageLang, stT, charLabel, EMOTION_LABELS, updateCharCredit, translateStage } from "./stage_i18n.js?v=1";
 import { drawMotes } from "./stage_motes.js?v=1";
-import { mountLiveVoice } from "./live_voice.js?v=1";
+import { mountLiveVoice } from "./live_voice.js?v=10.3.20";
 
 const damp = (cur, tgt, rate, dt) => cur + (tgt - cur) * (1 - Math.exp(-rate * Math.max(0, dt)));
 function sampleVoiceEmotion(vData, tSec) {
@@ -33,7 +33,7 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener("scroll", syncAppViewportHeight, { passive: true });
 }
 
-const ASSET_VER = "10.0.43";
+const ASSET_VER = "10.3.20";
 const INIT_QS = new URLSearchParams(location.search);
 const EMBED_PAGE = INIT_QS.get("embed") === "1";
 const EMBED_VOICE = INIT_QS.get("voice") === "1";
