@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { lightIsolated, normalDelta } from './motion_metrics.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { K2DStagePlayer, sampleVoiceFrame } from '../stage/k2d/k2d_stage_player.js';
-import { mouthIntent, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
+import { mouthIntent, bindLipArch, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -1497,7 +1497,8 @@ test('contact keeps closed columns welded and leaves enough skin beyond a displa
   const upper = lip(-1), lower = lip(1), closed = { alpha: 1, work: new Float32Array(40) };
   runInNewContext(code + 'contact()', {
     upper, lower, closed, lips: [upper, lower], pad: 1, cols: 3, lipCols: 5, fullGap: 10, mouthHw0: 2,
-    intent: { bite: 0, seal: 1 }, lerp: (a, b, t) => a + (b - a) * t, clamp: (v, a, b) => Math.max(a, Math.min(v, b)),
+    relaxRim: bindLipArch(upper, lower, null, 5, 3),
+    intent: { bite: 0, seal: 1, aperture: 0 }, lerp: (a, b, t) => a + (b - a) * t, clamp: (v, a, b) => Math.max(a, Math.min(v, b)),
   });
   assert.equal(closed.work[5], closed.work[25]);
   assert.ok(upper.work[0] < upper.work[2] && lower.work[8] > lower.work[6]);
@@ -1518,6 +1519,80 @@ test('the player delivers mouth channels once without stretching or rounding the
   for (const [name, value] of Object.entries(p)) assert.equal(pose.p2lMouthParams[name], value);
   const idle = mouthIntent({ mouthOpen: 0 });
   assert.deepEqual([idle.seal, idle.bite, idle.lateral, idle.aperture], [0, 0, 0, 0]);
+});
+
+function lipFixture(cols, rows, notched = true) {
+  const pad = 2, lipCols = cols + 2 * pad;
+  const mesh = (stride, count, offset, y) => {
+    const rest = new Float32Array(stride * count * 2);
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < stride; c++) {
+        const j = 2 * (r * stride + c), u = (c - offset) / (cols - 1);
+        rest[j] = 80 * u;
+        rest[j + 1] = 12 * u * (1 - u) + (notched ? 2 * Math.cos(6 * Math.PI * u) : 0) + y(r, u);
+      }
+    }
+    return { nv: rest.length / 2, rest, work: rest.slice() };
+  };
+  const upper = mesh(lipCols, rows, pad, r => -8 * r);
+  const lower = mesh(lipCols, rows, pad, (r, u) => 8 * r + 80 * u * (1 - u));
+  const oral = mesh(cols, 3, 0, (r, u) => 40 * r * u * (1 - u));
+  return { upper, lower, oral, lipCols, pad, fit: bindLipArch(upper, lower, oral, lipCols, cols) };
+}
+
+test('lip arch preserves the corners, peak gap and oral seam at different mesh densities', () => {
+  for (const cols of [13, 31]) {
+    const { upper, lower, oral, pad, fit } = lipFixture(cols, 4);
+    fit({ aperture: 0.45, round: 0.6, bite: 0 });
+    const ys = [];
+    for (let i = 0; i < cols; i++) {
+      const j = 2 * (i + pad) + 1;
+      ys.push(upper.work[j]);
+      for (const [lip, row] of [[upper, 0], [lower, 2]]) {
+        assert.equal(lip.work[j - 1], lip.rest[j - 1]);
+        assert.equal(lip.work[j], oral.work[2 * (row * cols + i) + 1]);
+        if (i === 0 || i === cols - 1) assert.equal(lip.work[j], lip.rest[j]);
+      }
+    }
+    const center = cols + 2 * pad;
+    assert.ok(Math.abs(lower.work[center] - upper.work[center] - 20) < 1e-5);
+    const curvature = ys.slice(2).map((y, i) => y - 2 * ys[i + 1] + ys[i]);
+    assert.ok(Math.max(...curvature) - Math.min(...curvature) < 1e-5);
+  }
+});
+
+test('corner taper contracts only the first upper strip symmetrically and leaves the fitted rim intact', () => {
+  const cols = 19, a = lipFixture(cols, 4), noStrip = lipFixture(cols, 2);
+  for (const m of [a, noStrip]) m.fit({ aperture: 0.45, round: 0, bite: 0 });
+  const stride = a.lipCols * 2;
+  for (const key of ['upper', 'lower']) {
+    assert.deepEqual(a[key].work.slice(0, stride), noStrip[key].work.slice(0, stride));
+  }
+  assert.deepEqual(a.oral.work, noStrip.oral.work);
+  const { work } = a.upper;
+  for (let c = 0; c < a.lipCols; c++) {
+    const j = 2 * c + 1, mirror = stride - j;
+    const thickness = work[j] - work[j + stride];
+    assert.ok(thickness > 0);
+    assert.ok(Math.abs(thickness - (work[mirror] - work[mirror + stride])) < 1e-5);
+    if (c === a.pad) assert.ok(thickness < 4);
+    if (c === (a.lipCols - 1) / 2) assert.ok(thickness > 6);
+    for (const lip of [a.upper, a.lower]) {
+      const shift = lip.work[j] - lip.rest[j];
+      for (const r of lip === a.upper ? [2, 3] : [1, 2, 3]) {
+        const k = j + stride * r;
+        assert.ok(Math.abs(lip.work[k] - lip.rest[k] - shift * (1 - r / 3)) < 1e-5);
+      }
+    }
+  }
+});
+
+test('rest, sealed or biting lips and smooth seams skip arch and corner changes', () => {
+  for (const [notched, aperture, bite] of [[true, 0, 0], [true, 0.3, 1], [false, 0.4, 0]]) {
+    const m = lipFixture(17, 4, notched);
+    m.fit({ aperture, bite, round: 1 });
+    for (const lip of [m.upper, m.lower, m.oral]) assert.deepEqual(lip.work, lip.rest);
+  }
 });
 
 test('a keyed mouth closes on the contact frame even after a wide vowel', () => {

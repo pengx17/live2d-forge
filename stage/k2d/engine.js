@@ -485,6 +485,65 @@ function sampleLip(row, u) {
   return lerp(row[i], row[Math.min(i + 1, row.length - 1)], t - i);
 }
 
+export function bindLipArch(upper, lower, oral, lipCols, cols) {
+  const pad = (lipCols - cols) / 2, rows = lower.nv / lipCols;
+  function seamNotch() {
+    const p = upper.rest, step = 2 * Math.max(1, Math.round((cols - 1) / 6));
+    const first = pad * 2, last = first + 2 * (cols - 1);
+    let rise = 0, sag = 0;
+    for (let j = first + step; j <= last - step; j += 2) {
+      const d = p[j + step] - p[j - step];
+      if (d <= 0) continue;
+      const dy = lerp(p[j - step + 1], p[j + step + 1], (p[j] - p[j - step]) / d) - p[j + 1];
+      rise = Math.max(rise, dy);
+      sag = Math.max(sag, -dy);
+    }
+    return sstep(0.007, 0.013, Math.min(rise, sag) / Math.max(1, p[last] - p[first]));
+  }
+  const notch = seamNotch();
+  return function relaxRim(intent) {
+    const mix = notch * sstep(0, 0.07, intent.aperture * (1 - intent.bite));
+    if (!mix) return;
+    const a = upper.work, b = lower.work, from = pad * 2, to = from + (cols - 1) * 2;
+    const span = a[to] - a[from], layers = oral.nv / cols;
+    if (span <= 0 || layers < 2) return;
+    let sum = 0, norm = 0, height = 0, peak = 0;
+    for (let j = from + 2; j < to; j += 2) {
+      const u = (a[j] - a[from]) / span, w = 4 * u * (1 - u);
+      if (a[j] <= a[j - 2] || a[j] >= a[to]) return;
+      sum += w * (a[j + 1] - lerp(a[from + 1], a[to + 1], u));
+      norm += w * w;
+      height = Math.max(height, b[j + 1] - a[j + 1]);
+      peak = Math.max(peak, w);
+    }
+    const bend = sum / norm;
+    for (let j = from + 2; j < to; j += 2) {
+      const u = (a[j] - a[from]) / span, w = 4 * u * (1 - u);
+      const y = lerp(a[from + 1], a[to + 1], u) + bend * w;
+      const du = (y - a[j + 1]) * mix;
+      const t = w / peak;
+      const dl = (y + height * t * (1 + 0.4 * intent.round * (1 - t)) - b[j + 1]) * mix;
+      for (let r = 0; r < rows - 1; r++) {
+        const k = j + 1 + 2 * r * lipCols, fade = 1 - r / (rows - 1);
+        a[k] += du * fade;
+        b[k] += dl * fade;
+      }
+      for (let r = 0; r < layers; r++) {
+        oral.work[j - from + 1 + 2 * r * cols] += lerp(du, dl, r / (layers - 1));
+      }
+    }
+    if (rows <= 2) return;
+    const taper = 0.75 * mix * sstep(0, 0.18, height / span);
+    for (let j = 0; j < lipCols * 2; j += 2) {
+      const edge = Math.min(Math.abs(a[j] - a[from]), Math.abs(a[j] - a[to])) / span;
+      const squeeze = taper * (1 - sstep(0, 0.18, edge));
+      const k = j + 2 * lipCols;
+      a[k] = lerp(a[k], a[j], squeeze);
+      a[k + 1] = lerp(a[k + 1], a[j + 1], squeeze);
+    }
+  };
+}
+
 export function mouthBoundary(curve, intent, u, out) {
   const { xa, xb, C0, U0, L0 } = curve, span = xb - xa;
   const c = sampleLip(C0, u), top = sampleLip(U0, u), bottom = sampleLip(L0, u);
@@ -1160,6 +1219,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     const fullGap = registered ? Math.max(0, openRim(lower) - openRim(upper)) : 0;
     for (const it of lips) it.rim = new Float32Array(lipCols);
 
+    const relaxRim = registered && bindLipArch(upper, lower, oral, lipCols, cols);
+
     function contact() {
       const { seal, bite } = intent;
       const rows = lower.nv / lipCols;
@@ -1194,6 +1255,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           }
         }
       }
+      relaxRim(intent);
       if (closed?.alpha > 0) {
         closed.work.set(upper.work);
         closed.work.set(lower.work, upper.work.length);
