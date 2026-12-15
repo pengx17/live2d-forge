@@ -5,7 +5,8 @@ import { runInNewContext } from 'node:vm';
 import { lightIsolated, normalDelta } from './motion_metrics.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { K2DStagePlayer, sampleVoiceFrame } from '../stage/k2d/k2d_stage_player.js';
-import { canonicalizeSkeletonJson, isK2D2Magic, projectSkeletonIr, projectSkeletonK2dHeader } from '../stage/k2d/skeleton.js?v=10.3.20';
+import { canonicalizeSkeletonJson, isK2D2Magic, projectSkeletonIr, projectSkeletonK2dHeader, SKELETON_MESH_LAYOUT,
+  validatePlayableSkeleton, solveChain, createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js?v=10.3.20';
 import { createK2DEngine, parseK2D2Bundle, readK2DBundle, SKELETON_JSON_LIMITS,
   mouthIntent, bindLipArch, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
@@ -709,7 +710,7 @@ test('K2D2 integer slots reject float, negative zero and lossy lexemes', async (
 test('K2D2 validates ownership, physical coverage and actual payload bytes', async () => {
   await assert.rejects(parseK2D2Bundle(framed('{"magic":"K2D2","payloadSize":0}')), { code: 'missing' });
   const empty = skeletonFixture('header/empty.json').toString();
-  for (const key of ['lowerRig','limbs','heldGrip','layers','surfaceVersion','form','strand']) {
+  for (const key of ['lowerRig','limbs','heldGrip','form','strand']) {
     await assert.rejects(parseK2D2Bundle(framed('{"' + key + '":null,' + empty.slice(1))), { code: 'unknown' });
   }
   const raw = pairedBundle();
@@ -767,6 +768,373 @@ test('P0 corpus matches SHA-256, canonical bytes and first rejection across all 
     total++;
   }
   assert.deepEqual([total, identical], [126,5]);
+});
+
+
+const testAxes = { axes:{ u:[0,-1], s:[1,0] } };
+const tick120 = 1/120;
+function playable() {
+  const doc = JSON.parse(skeletonFixture('header/paired.json')), bytes = skeletonFixture('bytes/payload.bin');
+  const { off,len,sha256 } = doc.surface[0];
+  delete doc.surface;
+  const layer = { name:'', x:-1, y:0, w:8, h:8, mime:'image/png', off,len,sha256, bustTarget:true, dressHem:false };
+  const block = i => ({ off:bytes.length+len*i,len,sha256 });
+  const a = { ...layer, slice:'a', id:0, ir:{domain:'hair'}, surface:{ form:block(0), strand:block(1) } };
+  const z = { ...layer, ...block(2), slice:'z', id:1, ir:{domain:'skin'}, surface:{ form:block(3), finish:'matte' } };
+  const payload = Buffer.concat([bytes,...Array(4).fill(bytes.subarray(off,off+len))]);
+  Object.assign(doc,{ layers:[a,z], surfaceVersion:1, stage:testAxes, payloadSize:payload.length });
+  return { doc, payload };
+}
+
+test('playable blocks share one payload partition and leave the P0 digest unchanged', async () => {
+  const {doc,payload} = playable(), raw = framed(JSON.stringify(doc),payload);
+  const b = await parseK2D2Bundle(raw);
+  assert.equal(b.sha256,(await parseK2D2Bundle(pairedBundle())).sha256);
+  assert.deepEqual(b.layers.map(l => l.slice),['z','a']);
+  assert.deepEqual(b.stage,testAxes);
+  assert.equal(b.surfaceVersion,1);
+  assert.equal(b.model,null);
+  assert.equal(b.blocks.size,3);
+  assert.equal(b.bytes[b.payloadBase+b.layers[0].off],payload[b.layers[0].off]);
+  await assert.rejects(createK2DEngine(null,{query:new URLSearchParams(),bundleBytes:raw}),/playback is not enabled/);
+  for (const slot of [doc.layers[1],doc.layers[0].surface.strand,doc.layers[1].surface.form]) {
+    const changed = raw.slice();
+    changed[b.payloadBase+slot.off] ^= 1;
+    await assert.rejects(parseK2D2Bundle(changed),{code:'digest'});
+  }
+  doc.layers[0].off = doc.skeleton.bindings[0].weights.off;
+  await assert.rejects(parseK2D2Bundle(framed(JSON.stringify(doc),payload)),{code:'range'});
+});
+
+test('playable metadata rejects aliases, old drivers, nulls and untyped surfaces', async () => {
+  const {doc,payload} = playable();
+  const invalid = raw => assert.rejects(parseK2D2Bundle(framed(raw,payload)),SyntaxError);
+  for (const change of [
+    d => d.surface = [], d => d.layers = null, d => d.surfaceVersion = null, d => d.stage = null,
+    d => delete d.layers, d => delete d.surfaceVersion, d => d.surfaceVersion = 2,
+    d => d.layers[0].limbSide = 1, d => d.layers[0].id = -1, d => d.layers[0].bustTarget = 'yes',
+    d => d.layers[0].opacity = 1.1, d => d.layers[0].slice = 'z', d => d.layers[1].slice = 'x',
+    d => delete d.layers[0].ir.domain, d => delete d.layers[1].surface, d => delete d.layers[1].surface.form,
+    d => d.layers[0].surface.extra = 1, d => d.layers[0].ir.domain = 'fabric', d => delete d.layers[0].surface.strand,
+    d => d.stage.axes.s = [0,2], d => d.stage.blob = d.layers[0].surface.form,
+  ]) {
+    const copy = structuredClone(doc);
+    change(copy);
+    await invalid(JSON.stringify(copy));
+  }
+  await invalid(JSON.stringify(doc).replace('"surfaceVersion":1','"surfaceVersion":1.0'));
+  for (const key of ['lowerRig','limbs','heldGrip','lower_sha256','bodyProfile']) {
+    const escaped = '\\u00'+key.charCodeAt(0).toString(16)+key.slice(1);
+    await invalid(JSON.stringify(doc).replace('"stage":{','"stage":{"'+escaped+'":null,'));
+  }
+  const bare = JSON.parse(skeletonFixture('header/empty.json'));
+  bare.stage = testAxes;
+  bare.layers = [];
+  assert.equal((await parseK2D2Bundle(framed(JSON.stringify(bare)))).surfaceVersion,null);
+});
+
+function testRig(contacts = []) {
+  const joint = (id,parent,x,y,dx,dy) => ({id,parent,rest:[x/400,y/400],local:[dx/400,dy/400,0]});
+  return { canvas:{w:400,h:400}, bones:[joint('pelvis',null,100,100,100,100),
+    joint('knee','pelvis',200,100,100,0),joint('foot','knee',300,100,100,0),
+    joint('toe','foot',310,100,10,0),joint('chest','pelvis',100,60,0,-40),
+    joint('neck','chest',100,40,0,-20)],
+    chains:[{id:'leg',root:'pelvis',mid:'knee',end:'foot',sigma:1,foldPole:[0,-1]}], contacts };
+}
+const lock = (link, target, id=link) => ({id,link,local:[0,0],state:'anchored',target});
+const nearValue = (x,y,eps=1e-8) => assert.ok(Math.abs(x-y)<=eps, x+' vs '+y);
+
+test('playability enforces signed depth, authoritative FK and a nonsingular basis', () => {
+  const spec = testRig();
+  for (const bad of [{z0:-0.01},{zmin:0.1},{z0:0.01,zmin:0.1},{rootZ:0.1},{s:0.1},{foldPole:[0,0]}])
+    assert.throws(() => validatePlayableSkeleton({...spec,chains:[{...spec.chains[0],...bad}]}));
+  for (const s of [[0,0],[1e-10,1]]) assert.throws(() => validatePlayableSkeleton(spec,{axes:{u:[0,1],s}}));
+  assert.throws(() => validatePlayableSkeleton({...spec,reg:[1,1,0,2,2,0]}));
+  spec.bones[1].rest[0] += 0.00011;
+  assert.throws(() => validatePlayableSkeleton(spec),{code:'rest'});
+  const sparse = testRig();
+  sparse.bones.pop();
+  assert.throws(() => validatePlayableSkeleton(sparse),{code:'axes'});
+  assert.deepEqual(validatePlayableSkeleton(sparse,testAxes).U,[0,-1]);
+  assert.throws(() => createSkeletonSolver(testRig([lock('foot',[0,0])])),{code:'static_anchor'});
+});
+
+test('equal-depth elimination preserves both spatial lengths including one-sided extension', () => {
+  const chain = (x,extra) => solveChain([0,0],[x,0],{a:100,b:100,...extra});
+  const {K,z} = chain(160);
+  assert.deepEqual(K,[80,0]);
+  assert.equal(z,60);
+  assert.equal(chain(160,{sigma:-1}).z,-60);
+  assert.throws(() => chain(200.001));
+  assert.throws(() => chain(19,{b:80}));
+  assert.throws(() => chain(160,{zmin:61}));
+  nearValue(chain(199.99).z,0.9999875);
+  const solver = createSkeletonSolver(testRig());
+  const frame = solver.step(tick120,{breath:0,localRad:{knee:0.02}});
+  assert.ok(frame.bones.get('knee').branch.z > 0);
+  assert.ok(frame.bones.get('foot').p[0] < 300);
+  const held = createSkeletonSolver(testRig([lock('foot')]));
+  const rotations = [37,90].map(deg => {
+    const a = Math.cos(deg*Math.PI/180), b = Math.sin(deg*Math.PI/180);
+    const rotated = createSkeletonSolver({...testRig([lock('foot')]),reg:[a,-b,0,b,a,0]});
+    return () => {
+      const {bones} = rotated.step(tick120,{breath:0,drag:[5*a,5*b]});
+      const [x,y] = bones.get('knee').p;
+      return [a*x+b*y,a*y-b*x];
+    };
+  });
+  for (let i=0; i<120; i++) {
+    const f = held.step(tick120,{breath:0,drag:[5,0]});
+    assert.deepEqual(f.bones.get('foot').p,[300,100]);
+    assert.ok(f.q[0] >= 0 && f.q[0] <= 5+1e-8);
+    for (const advance of rotations) advance().forEach((v,j) => nearValue(v,f.bones.get('knee').p[j],1e-5));
+  }
+  nearValue(held.state.q[0],5);
+  assert.equal(held.stats.fallbacks,0);
+});
+
+test('folded chains use the signed pole and reject impossible or zero projected segments', () => {
+  const solve = (x,opts={}) => solveChain([0,0],[x,0],{a:100,b:100,pole:[0,1],s:60,...opts});
+  assert.deepEqual(solve(0).K,[0,60]);
+  nearValue(solve(1e-6).K[1],60);
+  for (const bad of [{pole:[0,0]},{b:99},{s:0}]) assert.throws(() => solve(0,bad));
+  const rig = testRig([lock('pelvis')]);
+  rig.bones[1].local = [0,-0.2,0]; rig.bones[1].rest = [0.25,0.05];
+  rig.bones[2].local = [0,0.2,0]; rig.bones[2].rest = [0.25,0.25];
+  rig.bones[3].rest = [0.275,0.25];
+  Object.assign(rig.chains[0],{s:0.2,z0:0.15});
+  const solver = createSkeletonSolver(rig);
+  const pose = solver.step(tick120,{localRad:{knee:-0.01}});
+  assert.equal(solver.stats.fallbacks,0);
+  assert.ok(pose.bones.get('knee').p[1] < 100);
+  assert.deepEqual(pose.bones.get('pelvis').p,[100,100]);
+});
+
+test('skin maps each projected segment once and keeps transverse width and rigid child length', () => {
+  const bend = Math.acos(0.28), q = [0,0,0,bend,0,0,0,0];
+  const solver = createSkeletonSolver(testRig());
+  const {bones} = createSkeletonSolver(testRig(),{initialQ:q}).state;
+  const rest = new Float32Array([100,110,200,110,300,110,310,110]);
+  const weights = Uint8Array.from([0,0,1,2].flatMap(i => [i,0,0,0,255,0,0,0]));
+  const skin = (pose,w=weights) => skinMeshVertices(rest,w,['knee','foot','toe'],pose);
+  assert.deepEqual(skin(solver.state.bones),rest);
+  assert.deepEqual([...skin(bones)],[100,110,180,110,260,110,270,110]);
+  const mixed = Uint8Array.from([0,1,0,0,128,127,0,0]);
+  const xy = skinMeshVertices([310,110],mixed,['foot','toe'],bones);
+  nearValue(xy[0],(268*128+270*127)/255,0.00002);
+  assert.equal(xy[1],110);
+  assert.throws(() => skin(bones,weights.slice(1)));
+  assert.deepEqual(SKELETON_MESH_LAYOUT,{version:1,order:'row-major',diagonal:'original'});
+});
+
+test('signed areas use the final float mesh and registration winding', () => {
+  const rest = [0,0,1,0,1,0.1], t = [0,1,2], a = Math.PI/18;
+  const check = (x,y,hand) => checkSignedAreaFloat32(rest,new Float32Array([0,0,x,y,1,0.1]),t,hand);
+  assert.ok(check(1,0));
+  assert.ok(!check(Math.cos(a),Math.sin(a)));
+  assert.ok(!check(0,0));
+  assert.ok(check(-1,0,-1));
+  assert.equal(validatePlayableSkeleton({...testRig(),reg:[-1,0,400,0,1,0]}).handedness,-1);
+});
+
+test('hard bounds reject infeasible equalities and a zero-acceleration moving start', () => {
+  const initialQ = [0.01,0,0,0,0,0,0,0];
+  const solver = createSkeletonSolver(testRig(),{initialQ,limits:[{min:0,vmax:100,amax:2000}]});
+  solver.step(tick120,{contacts:[lock('pelvis',[99.96/400,0.25])],cursor:7});
+  assert.equal(solver.stats.rejected,2);
+  assert.equal(solver.state.cursor,0);
+  assert.deepEqual(solver.state.q,initialQ);
+  const bounded = createSkeletonSolver(testRig(),{initialQ,limits:[{min:0,vmax:100,amax:2000}]});
+  assert.equal(bounded.step(tick120,{drag:[-0.04,0],breath:0}).q[0],0);
+  assert.throws(() => createSkeletonSolver(testRig(),{initialQ,limits:[{min:0}],constraints:q => [q[0]+0.04]}));
+  assert.throws(() => createSkeletonSolver(testRig(),{initialV:initialQ,limits:[{amax:0}]}));
+  assert.throws(() => createSkeletonSolver(testRig(),{initialV:initialQ,limits:[{amax:0.01}]}),{code:'brake'});
+});
+
+test('failed captures consume certified braking states one by one and roll back event and filter', () => {
+  const solver = createSkeletonSolver(testRig(),{limits:[{amax:120,vmax:100}]});
+  const before = solver.step(6*tick120,{drag:[50,0],cursor:3,rng:42,w:0.4});
+  nearValue(before.v[0],6);
+  for (let k=1; k<=7; k++) {
+    const frame = solver.step(tick120,{contacts:[lock('neck',[0,0])],cursor:8,rng:99,w:-1});
+    nearValue(frame.v[0],Math.max(6-k,0));
+    assert.equal(frame.cursor,3);
+    assert.equal(frame.rng,42);
+    assert.deepEqual(frame.contacts,[]);
+    assert.deepEqual(frame.filter,before.filter);
+  }
+  assert.equal(solver.stats.suffixLen,0);
+  assert.equal(solver.stats.maxStall,7);
+  assert.ok(solver.stats.verifySteps <= solver.stats.candidates*96);
+});
+
+test('braking reprojects coupled coordinates even when a resting component has to accelerate', () => {
+  const solver = createSkeletonSolver(testRig(),{
+    initialQ:[0.1,0.01,0,0,0,0,0,0], initialV:[24,0,0,0,0,0,0,0],
+    limits:[{amax:1440},{amax:2000}], constraints:q => [q[1]-q[0]**2],
+  });
+  let frame = solver.step(tick120,{user:{body:0}});
+  assert.ok(frame.v[1] > 0);
+  for (let k=0;k<32;k++) {
+    nearValue(frame.q[1],frame.q[0]**2);
+    frame = solver.step(tick120);
+  }
+  assert.ok(frame.v.every(v => v === 0));
+});
+
+test('contact grouping checks pairwise Double distance and keeps the least id', () => {
+  const solver = createSkeletonSolver(testRig());
+  const at = (id,f) => lock('pelvis',[(100+1e-5*f)/400,(100+1e-5*f)/400],id);
+  const pins = (...items) => solver.step(tick120,{contacts:items,breath:0}).contacts;
+  assert.equal(pins(at('b',0.8),at('a',0)).length,0);
+  assert.equal(pins(at('b',0.6),at('a',0),at('c',-0.6)).length,0);
+  assert.deepEqual(pins(at('b',0.6),at('a',0)).map(c => c.id),['a']);
+  assert.deepEqual(solver.step(tick120,{drag:[10,0]}).bones.get('pelvis').p,[100,100]);
+});
+
+function twoFeet(z0 = 0.1, zmin = 0) {
+  const joint = (id,parent,x,y,dx,dy) => ({id,parent,rest:[x/400,y/400],local:[dx/400,dy/400,0]});
+  const bones = [joint('pelvis',null,200,200,200,200),joint('neck','pelvis',200,80,0,-120)];
+  const chains = [], contacts = [];
+  for (const [side,x] of [['L',170],['R',230]]) {
+    const root = 'hip_'+side, mid = 'knee_'+side, end = 'foot_'+side;
+    bones.push(joint(root,'pelvis',x,210,x-200,10),joint(mid,root,x,290,0,80),joint(end,mid,x,370,0,80));
+    chains.push({id:side,root,mid,end,z0,zmin,sigma:1,foldPole:[1,0]});
+    contacts.push(lock(end));
+  }
+  return { canvas:{w:400,h:400},bones,chains,contacts };
+}
+
+test('two pinned feet allow lateral pelvic travel and independent roll without sliding', () => {
+  const rig = twoFeet();
+  for (const [x,w] of [[10,0],[0,1],[10,0.5],[-10,1]]) {
+    const solver = createSkeletonSolver(rig,{kp:0.03});
+    for (let i=0; i<120; i++) {
+      const f = solver.step(tick120,{drag:[x,0],w,breath:0});
+      assert.deepEqual(f.bones.get('foot_L').p,[170,370]);
+      assert.deepEqual(f.bones.get('foot_R').p,[230,370]);
+    }
+    const pelvis = solver.state.bones.get('pelvis');
+    nearValue(pelvis.p[0],200+x+4*w);
+    nearValue(pelvis.p[1],200);
+    nearValue(pelvis.angle,0.03*w);
+    assert.equal(solver.stats.fallbacks,0);
+  }
+  const free = createSkeletonSolver({...rig,contacts:[]});
+  const caught = free.step(tick120,{contacts:[lock('foot_L',[170.02/400,370/400])],breath:0});
+  assert.equal(caught.contacts.length,1);
+  assert.deepEqual(caught.bones.get('foot_L').p,[170.02,370]);
+});
+
+test('unreachable drags stop at the first shared reach boundary without losing roll or braking', () => {
+  for (const [z0,x,w,n,zmin=0] of [[0.05,40,1,120],[0.1,80,1,240],[0.03,30,0.5,120],[0.05,40,1,120,0.02]]) {
+    const solver = createSkeletonSolver(twoFeet(z0,zmin));
+    const angle = 0.03*w, c = Math.cos(angle), s = Math.sin(angle);
+    const radius2 = 160**2+4*400**2*(z0*z0-zmin*zmin);
+    const limit = Math.min(...[-30,30].map(dx =>
+      dx*(1-c)+10*s+Math.sqrt(radius2-(170-dx*s-10*c)**2)));
+    for (let i=0; i<n; i++) {
+      const f = solver.step(tick120,{drag:[x,0],w,breath:0});
+      assert.deepEqual(f.bones.get('foot_L').p,[170,370]);
+      assert.deepEqual(f.bones.get('foot_R').p,[230,370]);
+      assert.ok(f.q[0] <= limit+1e-6 && solver.stats.suffixLen > 0);
+    }
+    nearValue(solver.state.q[0],limit,1e-5);
+    nearValue(solver.state.q[2],angle);
+    assert.equal(solver.stats.fallbacks,0);
+    solver.step(32*tick120,{user:{body:0}});
+    assert.ok(solver.state.v.every(v => v === 0));
+  }
+});
+
+test('knee and swivel commands are bounded before pinned prediction and free motion', () => {
+  for (const [z0,localRad,zmin=0] of [[0.1,{knee_L:-1}],[0,{knee_L:-0.001}],[0.1,{foot_L:2}],[0.1,{foot_L:2},0.02]]) {
+    const solver = createSkeletonSolver(twoFeet(z0,zmin));
+    for (let i=0; i<120; i++) {
+      const f = solver.step(tick120,{drag:[10,0],localRad,breath:0});
+      assert.deepEqual(f.bones.get('foot_L').p,[170,370]);
+      assert.deepEqual(f.bones.get('foot_R').p,[230,370]);
+      if (i === 19) assert.ok(f.q[0] > 5);
+    }
+    assert.equal(solver.stats.fallbacks,0);
+  }
+  for (const sign of [-1,1]) {
+    const solver = createSkeletonSolver({...twoFeet(),contacts:[]});
+    const i = solver.rig.rest.get('foot_L').i;
+    for (let k=0; k<200; k++) {
+      const f = solver.step(tick120,{localRad:{foot_L:2*sign},breath:0});
+      assert.ok(Math.abs(f.q[i]) <= Math.PI/2);
+    }
+    nearValue(solver.state.q[i],sign*Math.PI/2);
+    assert.equal(solver.stats.fallbacks,0);
+  }
+});
+
+test('dynamic contacts close a small gap, hold the target exactly and release without a reset', () => {
+  const solver = createSkeletonSolver(testRig(),{initialQ:[4,0,0,0,0,0,0,0]});
+  const capture = x => solver.step(tick120,{contacts:[lock('pelvis',[x/400,0.25])],drag:[4,0],breath:0});
+  assert.equal(capture(104.06).contacts.length,0);
+  const hit = capture(104.02);
+  assert.equal(hit.contacts.length,1);
+  assert.deepEqual(hit.bones.get('pelvis').p,[104.02,100]);
+  assert.deepEqual(capture(104.02).bones.get('pelvis').p,[104.02,100]);
+  for (let i=0;i<5;i++) assert.deepEqual(solver.step(tick120,{drag:[20,0]}).bones.get('pelvis').p,[104.02,100]);
+  const mesh = skinMeshVertices([100,100],Uint8Array.of(0,0,0,0,255,0,0,0),['pelvis'],solver.state.bones);
+  assert.deepEqual([...mesh],[Math.fround(104.02),100]);
+  const free = solver.step(tick120,{contacts:[],drag:[20,0]});
+  assert.equal(free.contacts.length,0);
+  assert.ok(free.q[0]>4);
+  nearValue(free.v[0],2400*tick120);
+  assert.equal(solver.reset().q[0],4);
+  const moving = createSkeletonSolver(testRig(),{initialV:[1,0,0,0,0,0,0,0]});
+  assert.equal(moving.step(tick120,{contacts:[lock('pelvis')]}).contacts.length,0);
+  const straight = createSkeletonSolver(testRig(),{initialV:[0,0,0,0.001,0,0,0,0]});
+  assert.equal(straight.step(tick120,{contacts:[lock('foot')],breath:0}).contacts.length,1);
+});
+
+test('registered free motion commutes with rotation of gravity, drag and rest at 37 and 90 degrees', () => {
+  function simulate(degrees) {
+    const r = degrees*Math.PI/180, a = Math.cos(r), b = Math.sin(r);
+    const solver = createSkeletonSolver({...testRig(),reg:[a,-b,0,b,a,0]});
+    const {bones} = solver.step(0.1,{drag:[a*4,b*4],gravity:[-b,a],w:0.3,localRad:{knee:0.12}});
+    assert.equal(solver.stats.fallbacks,0);
+    const rest = [190*a-110*b,190*b+110*a];
+    const [u,v] = skinMeshVertices(rest,Uint8Array.of(0,0,0,0,255,0,0,0),['knee'],bones);
+    return { joints:[...bones.values()].map(({p:[x,y]}) => [x*a+y*b,y*a-x*b]), mesh:[u*a+v*b,v*a-u*b] };
+  }
+  const base = simulate(0);
+  for (const deg of [37,90]) {
+    const {joints,mesh} = simulate(deg);
+    joints.flat().forEach((v,i) => nearValue(v,base.joints.flat()[i],1e-5));
+    mesh.forEach((v,i) => nearValue(v,base.mesh[i],0.002));
+  }
+});
+
+test('body shutdown survives rejected input and reset, independent of the breath source', () => {
+  const solver = createSkeletonSolver(testRig());
+  for (const breath of [0,false]) assert.equal(solver.step(tick120,{breath}).q[1],0);
+  assert.ok(solver.step(tick120).q[1]>0);
+  solver.step(tick120,{user:{body:0},drag:[10,0]});
+  solver.reset();
+  const frame = solver.step(0.1,{drag:[10,1],gravity:[1,0],w:1,contacts:[lock('neck',[0,0])]});
+  assert.ok(frame.q.every(v => v === 0));
+  assert.ok(solver.step(tick120,{user:{body:1},drag:[10,0]}).q[0]>0);
+});
+
+test('fixed substeps preserve both roll signs and keep fractional samples out of history', () => {
+  for (const kc of [-0.03,0.03]) {
+    const solver = createSkeletonSolver(testRig(),{kc});
+    const cmd = {w:1,breath:0};
+    solver.step(0.2,cmd);
+    const saved = solver.state;
+    assert.ok(saved.bones.get('pelvis').angle>0);
+    assert.ok(saved.bones.get('chest').angle*kc>0);
+    solver.step(tick120/2,cmd);
+    assert.equal(solver.state,saved);
+    solver.step(tick120/2,cmd);
+    const other = createSkeletonSolver(testRig(),{kc});
+    assert.deepEqual(solver.state.q,other.step(25*tick120,cmd).q);
+  }
 });
 
 test('readK2DBundle discriminates legacy models and validation-only bundles', async () => {
