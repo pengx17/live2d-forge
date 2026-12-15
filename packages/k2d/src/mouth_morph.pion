@@ -491,7 +491,62 @@ fn make_lip_tile_pair(
     tl.data[sp + 2] = codec::clamp_u8((lo_b[p] + 0.5).to_int())
     tl.data[sp + 3] = codec::clamp_u8((lo_a[p] * 255.0 + 0.5).to_int())
   }
+  let left = (x_l - x0.to_double()) * scale - 0.5
+  let right = (x_r - x0.to_double()) * scale - 0.5
+  if inner_feather_up_px > 0.0 { extend_lip_corners(tu, b_hi, up_row, left, right, mw * scale, scale, true) }
+  if inner_feather_lo_px > 0.0 { extend_lip_corners(tl, b_hi, lo_row, left, right, mw * scale, scale, false) }
   (tu, tl)
+}
+
+fn extend_lip_corners(
+  tile : codec::Image, face : codec::Image, seam : Array[Double],
+  left : Double, right : Double, width : Double, scale : Double, upper : Bool,
+) -> Unit {
+  let sign = if upper { -1.0 } else { 1.0 }
+  // Match the outer make_col_x ring and keep two texels beyond it for filtering.
+  let pad = 0.22 * width + 2.0
+  for x in 2..(tile.width - 2) {
+    let dx = (left - x.to_double()).max(x.to_double() - right)
+    let corner = if upper { smoothstep_d(-0.13 * width, -0.02 * width, dx) } else { smoothstep_d(0.0, 1.0, dx) }
+    if corner == 0.0 || dx > pad + 0.07 * width { continue }
+    let slope = (seam[x + 2] - seam[x - 2]) / 4.0
+    let norm = (1.0 + slope * slope).sqrt()
+    // Validate the registered face gradient against two outward samples, never the composited mouth.
+    let step = sign * (0.08 * width).max(3.0) / norm
+    let sx = (x.to_double() - step * slope).round().to_int()
+    let sy = (seam[x] + step).round().to_int()
+    let tx = (x.to_double() - 2.0 * step * slope).round().to_int()
+    let ty = (seam[x] + 2.0 * step).round().to_int()
+    if sx < 0 || sx >= tile.width || sy < 0 || sy >= tile.height ||
+    tx < 0 || tx >= tile.width || ty < 0 || ty >= tile.height ||
+    face.get_a(sx, sy) < 240 || face.get_a(tx, ty) < 240 { continue }
+    let a = (sy * tile.width + sx) * 4
+    let b = (ty * tile.width + tx) * 4
+    for y in 0..tile.height {
+      let p = (y * tile.width + x) * 4
+      let d = sign * (y.to_double() - seam[x]) / norm
+      let mix = corner * (if upper {
+        let outside = if dx > 0.0 { (dx * dx + d.max(0.0) * d.max(0.0)).sqrt() } else { d }
+        smoothstep_d(1.25, (1.5 * scale).max(2.0), outside)
+      } else { smoothstep_d(-2.0, -0.5, d) })
+      let alpha = face.get_a(x, y)
+      if mix == 0.0 || alpha == 0 || (upper && tile.get_a(x, y) == 0) || (!upper && d >= 0.24 * width) { continue }
+      let mut safe = true
+      for c in 0..3 {
+        let ref = face.data[a + c].to_int()
+        if (face.data[b + c].to_int() - ref).abs() > 24 || (face.data[p + c].to_int() - ref).abs() > 32 { safe = false }
+      }
+      if !safe { continue }
+      for c in 0..3 {
+        let base = tile.data[p + c].to_int().to_double()
+        tile.data[p + c] = codec::clamp_u8((base + mix * (face.data[p + c].to_int().to_double() - base)).round().to_int())
+      }
+      if !upper {
+        let cover = mix * (1.0 - smoothstep_d(pad, pad + 0.07 * width, dx)) * (1.0 - smoothstep_d(0.095 * width, 0.24 * width, d))
+        tile.data[p + 3] = codec::clamp_u8(tile.get_a(x, y).max((cover * alpha.to_double()).round().to_int()).min(alpha))
+      }
+    }
+  }
 }
 
 fn make_oral_tile(
