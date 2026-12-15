@@ -53,3 +53,35 @@ test "a shared tail or incidental contact cannot certify a separate crown" {
     debug_assert(nested_front(im, side, base.clone(), 84, 80.0, base, base, []).is_none(), "unrelated or fused hair attached")
   }
 }
+
+test "declared continuous drape stays on its own mesh without a shared crown root" {
+  let crown = codec::Image::new(96,144)
+  let side = crown.clone()
+  let fringe = crown.clone()
+  for y in 8..138 {
+    for x in 12..33 { side.set_rgba(x,y,50,45,30,255) }
+    if y < 48 { for x in 38..83 { crown.set_rgba(x,y,30,35,25,255) } }
+  }
+  let full = crown.clone()
+  codec::alpha_over_in_place(full,side)
+  let front = match nested_front(crown,side,fringe,84,80.0,full,full,[],true) {
+    Some(im) => im
+    None => panic("declared lock fell back to detached tips")
+  }
+  for y in 8..138 {
+    debug_assert(front.get_a(16,y) == 0 && side.get_a(16,y) == 255 && full.get_a(16,y) == 255,"duplicate or lost lock")
+  }
+  debug_assert(front.get_a(45,24) == 255,"crown missing")
+}
+
+test "small declared drape stays in the full front when only the combined hair clears the jaw budget" {
+  let crown = codec::Image::new(96,144)
+  let drape = crown.clone()
+  let short = crown.clone()
+  for y in 78..108 { for x in 8..12 { drape.set_rgba(x,y,50,45,30,255) } }
+  for y in 84..92 { for x in 18..93 { short.set_rgba(x,y,30,35,25,255) } }
+  let full = short.clone()
+  codec::alpha_over_in_place(full,drape)
+  let joined = nested_front(crown,drape,short,84,80.0,full,full,[],true)
+  debug_assert(joined.is_none() && full.get_a(10,100) == 255, "drape dropped below mesh emission area")
+}
