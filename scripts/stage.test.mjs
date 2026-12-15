@@ -992,19 +992,56 @@ test('contact grouping checks pairwise Double distance and keeps the least id', 
   assert.deepEqual(solver.step(tick120,{drag:[10,0]}).bones.get('pelvis').p,[100,100]);
 });
 
-test('dynamic contacts require target coincidence, hold it exactly and release without a reset', () => {
+test('two pinned feet allow lateral pelvic travel and independent roll without sliding', () => {
+  const joint = (id,parent,x,y,dx,dy) => ({id,parent,rest:[x/400,y/400],local:[dx/400,dy/400,0]});
+  const bones = [joint('pelvis',null,200,200,200,200),joint('neck','pelvis',200,80,0,-120)];
+  const chains = [], contacts = [];
+  for (const [side,x] of [['L',170],['R',230]]) {
+    const root = 'hip_'+side, mid = 'knee_'+side, end = 'foot_'+side;
+    bones.push(joint(root,'pelvis',x,210,x-200,10),joint(mid,root,x,290,0,80),joint(end,mid,x,370,0,80));
+    chains.push({id:side,root,mid,end,z0:0.1,sigma:1,foldPole:[1,0]});
+    contacts.push(lock(end));
+  }
+  const rig = { canvas:{w:400,h:400},bones,chains,contacts };
+  for (const [x,w] of [[10,0],[0,1],[10,0.5],[-10,1]]) {
+    const solver = createSkeletonSolver(rig,{kp:0.03});
+    for (let i=0; i<120; i++) {
+      const f = solver.step(tick120,{drag:[x,0],w,breath:0});
+      assert.deepEqual(f.bones.get('foot_L').p,[170,370]);
+      assert.deepEqual(f.bones.get('foot_R').p,[230,370]);
+    }
+    const pelvis = solver.state.bones.get('pelvis');
+    nearValue(pelvis.p[0],200+x+4*w);
+    nearValue(pelvis.p[1],200);
+    nearValue(pelvis.angle,0.03*w);
+    assert.equal(solver.stats.fallbacks,0);
+  }
+  const free = createSkeletonSolver({...rig,contacts:[]});
+  const caught = free.step(tick120,{contacts:[lock('foot_L',[170.02/400,370/400])],breath:0});
+  assert.equal(caught.contacts.length,1);
+  assert.deepEqual(caught.bones.get('foot_L').p,[170.02,370]);
+});
+
+test('dynamic contacts close a small gap, hold the target exactly and release without a reset', () => {
   const solver = createSkeletonSolver(testRig(),{initialQ:[4,0,0,0,0,0,0,0]});
   const capture = x => solver.step(tick120,{contacts:[lock('pelvis',[x/400,0.25])],drag:[4,0],breath:0});
-  assert.equal(capture(104.04).contacts.length,0);
-  assert.equal(capture(104).contacts.length,1);
-  for (let i=0;i<5;i++) assert.deepEqual(solver.step(tick120,{drag:[20,0]}).bones.get('pelvis').p,[104,100]);
+  assert.equal(capture(104.06).contacts.length,0);
+  const hit = capture(104.02);
+  assert.equal(hit.contacts.length,1);
+  assert.deepEqual(hit.bones.get('pelvis').p,[104.02,100]);
+  assert.deepEqual(capture(104.02).bones.get('pelvis').p,[104.02,100]);
+  for (let i=0;i<5;i++) assert.deepEqual(solver.step(tick120,{drag:[20,0]}).bones.get('pelvis').p,[104.02,100]);
   const mesh = skinMeshVertices([100,100],Uint8Array.of(0,0,0,0,255,0,0,0),['pelvis'],solver.state.bones);
-  assert.deepEqual([...mesh],[104,100]);
+  assert.deepEqual([...mesh],[Math.fround(104.02),100]);
   const free = solver.step(tick120,{contacts:[],drag:[20,0]});
   assert.equal(free.contacts.length,0);
   assert.ok(free.q[0]>4);
   nearValue(free.v[0],2400*tick120);
   assert.equal(solver.reset().q[0],4);
+  const moving = createSkeletonSolver(testRig(),{initialV:[1,0,0,0,0,0,0,0]});
+  assert.equal(moving.step(tick120,{contacts:[lock('pelvis')]}).contacts.length,0);
+  const straight = createSkeletonSolver(testRig(),{initialV:[0,0,0,0.001,0,0,0,0]});
+  assert.equal(straight.step(tick120,{contacts:[lock('foot')],breath:0}).contacts.length,1);
 });
 
 test('registered free motion commutes with rotation of gravity, drag and rest at 37 and 90 degrees', () => {

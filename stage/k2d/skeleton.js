@@ -678,6 +678,8 @@ function boundedStep(prev, target, limits, evaluate, dt = h) {
 export function createSkeletonSolver(skeleton, options = {}) {
   const rig = validatePlayableSkeleton(skeleton,options.stage);
   const { order,L,U,S } = rig;
+  const chainCount = new Map();
+  for (const {chain,parent} of order) if (chain) chainCount.set(parent,(chainCount.get(parent) ?? 0)+1);
   const det = dot(perp(S),U);
   const { speed=4*L, acceleration=30*L, spin=12, angularAcceleration=180 } = options.motion ?? {};
   const zero = Array(order.length+2).fill(0);
@@ -698,8 +700,33 @@ export function createSkeletonSolver(skeleton, options = {}) {
     return { bones, errors, anchorError, residual:errors.reduce((m,x) => Math.max(m,Math.abs(x)),0) };
   }
 
+  function aim(target, contacts, substep = false) {
+    let steered = false;
+    const pins = new Map(contacts.map(c => [c.link,c]));
+    const predicted = poseBones(rig,target);
+    for (const {chain,parent,i} of order) {
+      if (!chain) continue;
+      const { a,b,tip,phi } = chain, pin = pins.get(tip.id);
+      if (!pin || norm(sub(pin.point,tip.p))) continue;
+      const root = rig.rest.get(parent);
+      const free = root.parent !== null && !root.chain && !root.tip && chainCount.get(parent) === 1 && !pins.has(parent);
+      if ((substep && !free) || norm(sub(pin.target,predicted.get(tip.id).p)) <= 1e-10) continue;
+      const chord = sub(pin.target,predicted.get(parent).p), d = norm(chord);
+      if (d < Math.abs(a-b) || d > a+b) continue;
+      const bend = 2*Math.atan2(Math.sqrt((a+b)**2-d*d),Math.sqrt(d*d-(a-b)**2))-phi;
+      if (free && d) {
+        const inherited = predicted.get(root.parent)?.angle ?? 0;
+        target[root.i] = rig.handedness*delta(turn(chain.axis,inherited),chord);
+        steered = true;
+      }
+      target[i] = bend;
+    }
+    return steered;
+  }
+
   function advance(prev, goal, dt = h) {
     if (prev.contacts.length) {
+      aim(goal,prev.contacts,true);
       const bones = poseBones(rig,goal,prev.bones,prev.contacts);
       const shift = prev.contacts.reduce((v,c) =>
         add(v,sub(c.target,mapped(bones.get(c.link),c.point)),1/prev.contacts.length),[0,0]);
@@ -707,6 +734,7 @@ export function createSkeletonSolver(skeleton, options = {}) {
       goal[1] += dot(perp(S),shift)/det;
     }
     const next = boundedStep(prev,goal,limits,q => evaluate(q,prev.contacts,prev.bones),dt);
+    next.previous = prev.bones;
     for (const [id,b] of next.bones) {
       const old = prev.bones.get(id), da = b.angle-old.angle;
       const dz = (b.branch?.z ?? 0)-(old.branch?.z ?? 0);
@@ -782,27 +810,18 @@ export function createSkeletonSolver(skeleton, options = {}) {
     const { time,filter,target } = drive(input);
     if (target.length !== zero.length || !finite(target) || !finite(filter)) reject('target');
     const contacts = input.contacts ? contactsFor(rig,input.contacts) : current.contacts;
-    if (input.contacts && contacts.length) {
-      const last = poseBones(rig,current.q.map((x,i) => x-current.v[i]*h));
-      for (const c of contacts) {
-        const point = mapped(current.bones.get(c.link),c.point);
-        if (norm(sub(point,c.target)) > 0.05 || norm(sub(point,mapped(last.get(c.link),c.point))) > 0.5*h) reject('capture');
-      }
+    const held = input.contacts && new Set(current.contacts.map(c => c.id));
+    if (input.contacts) for (const c of contacts) {
+      if (held.has(c.id)) continue;
+      const point = mapped(current.bones.get(c.link),c.point);
+      const sample = current.previous ?? (current.v.some(Boolean)
+        ? poseBones(rig,current.q.map((x,i) => x+current.v[i]*h)) : current.bones);
+      if (norm(sub(point,c.target)) > 0.05 || norm(sub(point,mapped(sample.get(c.link),c.point))) > 0.5*h) reject('capture');
     }
-    if (contacts.length) {
-      const pins = new Map(contacts.map(c => [c.link,c]));
-      const predicted = poseBones(rig,target);
-      for (const {chain,parent,i} of order) {
-        if (!chain) continue;
-        const { a,b,tip,phi } = chain, pin = pins.get(tip.id);
-        if (!pin || norm(sub(pin.point,tip.p))) continue;
-        const d = norm(sub(pin.target,predicted.get(parent).p));
-        if (d >= Math.abs(a-b) && d <= a+b)
-          target[i] = 2*Math.atan2(Math.sqrt((a+b)**2-d*d),Math.sqrt(d*d-(a-b)**2))-phi;
-      }
-    }
+    const steering = contacts.length && aim(target,contacts);
     const goal = current.q.map((x,i) => {
-      const { amax,vmax,min,max } = limits[i], stride = amax*h*h;
+      const { amax:cap,vmax,min,max } = limits[i];
+      const amax = steering && i <= order[0].i ? cap/2 : cap, stride = amax*h*h;
       const distance = (clamp(target[i],min,max)-x)*fraction;
       if (!stride) return x;
       const steps = Math.max(1,Math.ceil((Math.sqrt(1+8*Math.abs(distance)/stride)-1)/2));
@@ -812,7 +831,7 @@ export function createSkeletonSolver(skeleton, options = {}) {
     const next = advance({ ...current, contacts, filter, time, cursor:input.cursor ?? current.cursor, rng:input.rng ?? current.rng },goal);
     if (input.contacts) for (const c of contacts) {
       const from = mapped(current.bones.get(c.link),c.point), to = mapped(next.bones.get(c.link),c.point);
-      if (norm(sub(to,c.target)) > 1e-7 || norm(sub(to,from)) !== 0) reject('capture');
+      if (norm(sub(to,c.target)) !== 0 || (held.has(c.id) && norm(sub(to,from)) !== 0)) reject('capture');
     }
     return { next, path:brake(next) };
   }
