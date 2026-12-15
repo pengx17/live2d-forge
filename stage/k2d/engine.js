@@ -229,6 +229,14 @@ export function hasHairClump(k) {
   return !!(k && ((k.field && Array.isArray(k.strands)) || (Array.isArray(k.root) && Array.isArray(k.tip))));
 }
 
+export function usesPaintedBlink(paintedBlink, paintedLid, hasLidSkin) {
+  return !!(paintedBlink && (paintedLid || hasLidSkin));
+}
+
+export function isEarPath(path) {
+  return path === '頭/耳' || path === '頭/耳飾';
+}
+
 function resolveMotionPath(layer, grip) {
   return grip && (layer.runtime?.attach?.frame === 'prop' || layer.name === 'held_object') ? 'held' : layer.path;
 }
@@ -939,6 +947,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     const bc = byName[key === 'R' ? '閉じ目R' : '閉じ目L'];
     const bs = byName[key === 'R' ? '笑い目R' : '笑い目L'];
     const paintedLid = !!(bc && (c.paintedLid || model.paintedBlink) && Array.isArray(c.C) && c.C.length === n);
+    const paintedBlink = usesPaintedBlink(model.paintedBlink, paintedLid, !!byName[key === 'R' ? '上まぶた肌R' : '上まぶた肌L']);
     const closedY = (u, smile) => {
       const base = lerp(y0, y1, (u + 1) / 2), arch = 1 - u * u;
       if (paintedLid) {
@@ -1036,7 +1045,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       } else if (e.paintedLid) {
         e.ob = sstep(0.02, 0.16, open);
         if (expression?.wink && key === 'R') e.ob *= 1 - sstep(0.47, 0.685, expression.wink);
-      } else if (model.paintedBlink) {
+      } else if (paintedBlink) {
         e.cb = sstep(0.74, 0.92, e.close);
         e.ob = 1 - sstep(0.84, 0.96, e.close);
       } else {
@@ -1059,7 +1068,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     e.lidDy = (x, y) => {
       const i = clamp(Math.round(x - e.xa), 0, n - 1);
       const Uy = e.U[i], Ly = e.L[i];
-      if (e.paintedLid || model.paintedBlink) {
+      if (e.paintedLid || paintedBlink) {
         const t = sstep(0, 1, (y - Uy) / Math.max(Ly - Uy, 24 * S));
         const upper = expression ? e.upperShift[i] * e.open : 0;
         return (e.Lt[i] - Ly) * t + upper * (1 - t);
@@ -1782,7 +1791,7 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const held = model.heldGrip ? heldTransform(model.heldGrip, body, bodyT) : null;
   function classify(L) {
-    const n = L.name, path = L.path;
+    const n = L.name, path = L.path || '';
     if (path === 'held' && held) return { owner: 'prop', cell: 64, maxDiv: 8, deform: held };
     if (stage && PHYS_BY_LAYER[n]) {
       for (const s of PHYS) delete s.frameObj;
@@ -1847,7 +1856,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         return { owner:'neck', cell:Math.max(6, Math.round(9 * S)), maxDiv:36, deform:neckDeform };
       return { cell: Math.max(20, Math.round(52 * S)), maxDiv: 20, deform: bodyT };
     }
-    if (path === '頭/耳') return { cell: Math.max(10, Math.round(24 * S)), deform: earDeform };
+    if (isEarPath(path)) return { cell: Math.max(10, Math.round(24 * S)), deform: earDeform };
     if (path === '頭/顔/顎裏' || n === '顎裏') {
       return {
         cell: Math.max(10, Math.round(20 * S)),

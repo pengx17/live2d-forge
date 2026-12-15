@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { SKELETON_MESH_LAYOUT, isK2D2Magic, validatePlayableSkeleton, solveChain, createSkeletonSolver,
   skinMeshVertices, checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js';
-import { hasHairClump, initialView, skeletonStage, createK2DEngine, parseK2D2Bundle, parseK2DBundle, shadowOrders,
+import { hasHairClump, usesPaintedBlink, isEarPath, initialView, skeletonStage, createK2DEngine, parseK2D2Bundle, parseK2DBundle, shadowOrders,
   sampleVoiceFrame, mouthIntent, mouthBoundary, bindLipArch, inwardTravel, irisOffset, eyeProjection } from '../stage/k2d/engine.js';
 import { clothFlex, garmentMotion } from '../stage/k2d/cloth.js';
 import { runtimeIR } from '../stage/k2d/layer_ir.js';
@@ -806,4 +806,20 @@ test('flow-only hairClumps entries do not route layers into strand-curve clump p
   assert.equal(hasHairClump({ field: true }), false);
   assert.equal(hasHairClump({ field: true, strands: [] }), true);
   assert.equal(hasHairClump({ root: [0, 0], tip: [0, 10] }), true);
+});
+
+test('paintedBlink disables sclera squash only when closed curve or upper-lid skin exists', () => {
+  assert.equal(usesPaintedBlink(false, true, true), false);
+  assert.equal(usesPaintedBlink(true, false, false), false);
+  assert.equal(usesPaintedBlink(true, true, false), true);
+  assert.equal(usesPaintedBlink(true, false, true), true);
+  assert.equal(usesPaintedBlink(true, true, true), true);
+});
+
+test('earring path falls back alongside ear path when unconfigured', () => {
+  assert.equal(isEarPath('頭/耳'), true);
+  assert.equal(isEarPath('頭/耳飾'), true);
+  assert.equal(isEarPath('頭/前髪'), false);
+  assert.equal(isEarPath(''), false);
+  assert.equal(isEarPath(undefined), false);
 });
