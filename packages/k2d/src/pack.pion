@@ -22,6 +22,13 @@ pub fn build_k2d_bytes(
   model : json::Json,
   layer_chunks : Array[Bytes],
 ) -> Result[Bytes, String] {
+  if model.get("skeleton").is_some() || model.get_str("magic") == Some("K2D2") {
+    return Err("cannot write K2D2 metadata as K2D1")
+  }
+  encode_bundle("K2D1", model, layer_chunks)
+}
+
+fn encode_bundle(magic : String, model : json::Json, layer_chunks : Array[Bytes]) -> Result[Bytes, String] {
   let json_str = match json::stringify(model) {
     Ok(v) => v
     Err(e) => return Err("json stringify failed: " + e.message)
@@ -35,7 +42,7 @@ pub fn build_k2d_bytes(
     total_chunks = total_chunks + layer_chunks[i].length()
   }
   let out = StringBuilder::with_capacity(8 + json_bytes.length() + total_chunks)
-  out.write_string("K2D1")
+  out.write_string(magic)
   write_u32_le(out, json_bytes.length())
   out.write_bytes(json_bytes)
   for j in 0..layer_chunks.length() {
@@ -395,6 +402,10 @@ fn pack_layers(
   let pdir = host::parent(out_path)
   if pdir != "." {
     let _ = fs_mkdir_p(world, pdir)
+  }
+  if fs_exists(world, out_path) {
+    let old = fs_read_bytes(world, out_path)?
+    if old.length() >= 4 && old.slice(0, 4).to_string() == "K2D2" { return Err("cannot overwrite K2D2") }
   }
   match fs_write_bytes(world, out_path, payload) {
     Ok(_) => ()

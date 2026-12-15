@@ -211,6 +211,30 @@ test "K2D requires version one and contained little endian lengths" {
   match parse_k2d_header(b) { Err(e) => debug_assert(e.contains("magic"), "version"); Ok(_) => panic("bad magic") }
 }
 
+test "K2D1 writer rejects skeleton keys and version spoofing" {
+  for key in ["skeleton","magic"] {
+    let v = if key == "magic" { json::Json::str("K2D2") } else { json::Json::null() }
+    debug_assert(build_k2d_bytes(json::Json::obj([(key,v)]),[]).is_err(),key)
+  }
+}
+
+test "legacy layer packing cannot overwrite an existing K2D2 file" (world : World) {
+  let root = match host::new_temp_dir(world,"pack_guard_") { Ok(v) => v; Err(e) => panic(e) }
+  let path = root+"/out.k2d"
+  let images : Map[String,codec::Image] = Map::new()
+  images.set("piece",codec::Image::new(4,4))
+  let layer = json::Json::obj([("name",json::Json::str("part")),("src",json::Json::str("piece"))])
+  let model = json::Json::obj([("layers",json::Json::arr([layer]))])
+  let pack = fn() -> Bool { pack_layers(world,model,images,"",path,100,true).is_ok() }
+  debug_assert(pack() && pack(),"legacy writes")
+  let bytes = "K2D2".to_bytes()
+  debug_assert(fs_write_bytes(world,path,bytes).is_ok(),"fixture")
+  let blocked = !pack()
+  let saved = fs_read_bytes(world,path).unwrap_or(Bytes::new(0))
+  let _ = host::remove_tree(world,root)
+  debug_assert(blocked && saved.to_string() == "K2D2","overwritten")
+}
+
 fn framed_header(magic : String, header : Bytes, payload : Bytes) -> Bytes {
   let out = StringBuilder::with_capacity(8 + header.length() + payload.length())
   out.write_string(magic)
