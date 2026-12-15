@@ -210,6 +210,152 @@ test "K2D requires version one and contained little endian lengths" {
   match parse_k2d_header(b) { Err(e) => debug_assert(e.contains("magic"), "version"); Ok(_) => panic("bad magic") }
 }
 
+fn framed_header(magic : String, header : Bytes, payload : Bytes) -> Bytes {
+  let out = StringBuilder::with_capacity(8 + header.length() + payload.length())
+  out.write_string(magic)
+  write_u32_le(out, header.length())
+  out.write_bytes(header)
+  out.write_bytes(payload)
+  out.take_bytes()
+}
+
+test "K2D1 cannot carry a skeleton even under an escaped key" {
+  for header in ["{\"skeleton\":{}}", "{\"skeleton\":null}", "{\"\\u0073keleton\":null}"] {
+    let data = framed_header("K2D1", header.to_bytes(), Bytes::new(0))
+    debug_assert(parse_k2d_header(data).is_err() && parse_k2d_any_header(data).is_err(), header)
+  }
+}
+
+fn header_fixture(world : World, name : String) -> Bytes {
+  match fs_read_bytes(world, "packages/k2d/testdata/skeleton/" + name) {
+    Ok(data) => data
+    Err(e) => panic(e)
+  }
+}
+
+test "K2D1 delegates to the original reader without changing offsets or errors" {
+  let data = framed_header("K2D1", "{\"n\":1}".to_bytes(), "texture".to_bytes())
+  match parse_k2d_any_header(data) {
+    Ok(K2dHeader::V1(doc, off)) => debug_assert(doc.get_i64("n") == Some(1L) && off == 15, "legacy header")
+    _ => panic("expected K2D1")
+  }
+  data[8] = b'?'
+  match (parse_k2d_header(data), parse_k2d_any_header(data)) {
+    (Err(a), Err(b)) => debug_assert(a == b && a.contains("JSON"), "legacy error")
+    _ => panic("malformed JSON")
+  }
+}
+
+test "K2D2 projects the paired fixture at its exact payload boundary" (world : World) {
+  let header = header_fixture(world, "header/paired.json")
+  let data = framed_header("K2D2", header, header_fixture(world, "bytes/payload.bin"))
+  match parse_k2d_any_header(data) {
+    Ok(K2dHeader::V2(proj, off)) => {
+      debug_assert(off == 8 + header.length(), "payload offset")
+      debug_assert(proj.sha256 == "f2dadbff3f144326072500ffaa65bcc1f217deec132f380f9ebc4e1e6b27ecc4", "semantic digest")
+    }
+    _ => panic("expected K2D2")
+  }
+  debug_assert(parse_k2d_header(data).is_err() && bake_surface(data).is_err(), "legacy write path accepted K2D2")
+}
+
+test "K2D2 checks payload size and authenticates each block" (world : World) {
+  let header = header_fixture(world, "header/paired.json")
+  let payload = header_fixture(world, "bytes/payload.bin")
+  for entry in [(payload.slice(0, payload.length() - 1), "size"), (header_fixture(world, "bytes/flip-weight.bin"), "digest")] {
+    let (bytes, reason) = entry
+    match parse_k2d_any_header(framed_header("K2D2", header, bytes)) {
+      Err(e) => debug_assert(e == reason, e)
+      _ => panic(reason)
+    }
+  }
+}
+
+test "K2D2 requires the matching inner magic and exactly one driver" (world : World) {
+  let payload = header_fixture(world, "bytes/payload.bin")
+  for name in ["legacy", "no-skeleton", "mix-lowerRig", "mix-limbs", "mix-heldGrip"] {
+    let header = header_fixture(world, "header/" + name + ".json")
+    debug_assert(parse_k2d_any_header(framed_header("K2D2", header, payload)).is_err(), name)
+  }
+}
+
+test "K2D headers reject truncated prefixes and unknown versions" (world : World) {
+  let header = header_fixture(world, "header/empty.json")
+  let valid = framed_header("K2D2", header, Bytes::new(0))
+  for n in 0..8 { debug_assert(parse_k2d_any_header(valid.slice(0, n)).is_err(), "truncated") }
+  for magic in ["K2D0", "K2D3", "X2D2", "X2D1"] {
+    let data = framed_header(magic, header, Bytes::new(0))
+    debug_assert(parse_k2d_any_header(data).is_err(), magic)
+  }
+}
+
+test "K2D2 rejects zero, out of range and high bit header lengths" {
+  for n in [0, 3, -1, 2147483647] {
+    let out = StringBuilder::with_capacity(10)
+    out.write_string("K2D2")
+    write_u32_le(out, n)
+    out.write_string("{}")
+    match parse_k2d_any_header(out.take_bytes()) {
+      Err(e) => debug_assert(e.contains("length"), e)
+      _ => panic("invalid length")
+    }
+  }
+}
+
+test "K2D2 preflight rejects BOM, invalid UTF-8 and escaped duplicate keys" (world : World) {
+  for name in ["bom", "utf8", "duplicate", "astral-duplicate"] {
+    let raw = header_fixture(world, "jcs/" + name + ".bin")
+    debug_assert(check_k2d2_json(raw).is_err(), name)
+  }
+}
+
+test "K2D2 caps each nested object at ten thousand keys" (world : World) {
+  let base = header_fixture(world, "header/empty.json").to_string()
+  for n in [10000, 10001] {
+    let sb = StringBuilder::with_capacity(n * 80 + base.length())
+    sb.write_string(base.slice(0, base.length() - 1) + ",\"receipts\":{")
+    for i in 0..n {
+      if i > 0 { sb.write_byte(b',') }
+      sb.write_string("\"" + i.to_string() + "\":\"0000000000000000000000000000000000000000000000000000000000000000\"")
+    }
+    sb.write_string("}}")
+    let data = framed_header("K2D2", sb.take_bytes(), Bytes::new(0))
+    debug_assert(parse_k2d_any_header(data).is_ok() == (n == 10000), "nested key limit")
+  }
+}
+
+fn repeated_json(prefix : String, text : String, n : Int, suffix : String) -> Bytes {
+  let sb = StringBuilder::with_capacity(prefix.length() + text.length() * n + suffix.length())
+  sb.write_string(prefix)
+  for _i in 0..n { sb.write_string(text) }
+  sb.write_string(suffix)
+  sb.take_bytes()
+}
+
+test "K2D2 preflight counts container depth including the root" {
+  for n in [64, 65] {
+    let raw = repeated_json("", "[", n, repeated_json("0", "]", n, "").to_string())
+    debug_assert(check_k2d2_json(raw).is_ok() == (n == 64), "depth")
+  }
+}
+
+test "K2D2 preflight bounds decoded string bytes and total values" {
+  for extra in [0, 1] {
+    let str = repeated_json("\"", "x", 1048576 + extra, "\"")
+    let array = repeated_json("[0", ",0", 199998 + extra, "]")
+    debug_assert(check_k2d2_json(str).is_ok() == (extra == 0), "string")
+    debug_assert(check_k2d2_json(array).is_ok() == (extra == 0), "elements")
+  }
+}
+
+test "K2D2 bounds the JSON region independently of file length" (world : World) {
+  let base = header_fixture(world, "header/empty.json").to_string()
+  for n in [4194304, 4194305] {
+    let raw = repeated_json(base, " ", n - base.length(), "")
+    debug_assert(parse_k2d_any_header(framed_header("K2D2", raw, Bytes::new(0))).is_ok() == (n == 4194304), "bytes")
+  }
+}
+
 test "oversized pupil stays inside iris core at either canvas edge" {
   let p = codec::Image::new(51, 39)
   for y in 0..39 { for x in 0..51 { p.set_rgba(x, y, 20, 30, 40, 255) } }

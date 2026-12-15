@@ -61,7 +61,61 @@ pub fn parse_k2d_header(data : Bytes) -> Result[(json::Json, Int), String] {
     Ok(v) => v
     Err(e) => return Err("invalid K2D1 JSON: " + e.message)
   }
+  if doc.get("skeleton").is_some() { return Err("K2D1 cannot carry a skeleton") }
   Ok((doc, 8 + jlen))
+}
+
+pub enum K2dHeader {
+  V1(json::Json, Int)
+  V2(SkeletonProjection, Int)
+}
+
+fn header_keys_ok(value : json::Json) -> Bool {
+  match value {
+    json::Json::Object(obj) => {
+      if obj.len() > 10000 { return false }
+      for entry in obj.entries() {
+        let (_, child) = entry
+        if !header_keys_ok(child) { return false }
+      }
+    }
+    json::Json::Array(items) => {
+      for child in items { if !header_keys_ok(child) { return false } }
+    }
+    _ => ()
+  }
+  true
+}
+
+fn check_k2d2_json(raw : Bytes) -> Result[Unit, String] {
+  let limits = json::JsonLimits::{
+    max_bytes: 4194304, max_depth: 64, max_string_bytes: 1048576,
+    max_elements: 200000, duplicate_keys: json::DuplicateKeyPolicy::Reject,
+  }
+  match json::parse_bytes_with_limits(raw, limits) {
+    Err(e) => Err("invalid K2D2 JSON: " + e.message)
+    Ok(doc) => if header_keys_ok(doc) { Ok(()) } else { Err("too many K2D2 object keys") }
+  }
+}
+
+pub fn parse_k2d_any_header(data : Bytes) -> Result[K2dHeader, String] {
+  if data.length() < 8 { return Err("truncated K2D header") }
+  if data[3] == b'1' {
+    let (doc, base) = parse_k2d_header(data)?
+    return Ok(K2dHeader::V1(doc, base))
+  }
+  if data[0] != b'K' || data[1] != b'2' || data[2] != b'D' || data[3] != b'2' {
+    return Err("invalid K2D magic")
+  }
+  let jlen = read_u32_le(data, 4)
+  if jlen <= 0 || jlen > 4194304 || jlen > data.length() - 8 {
+    return Err("invalid K2D2 header length")
+  }
+  let base = 8 + jlen
+  let raw = data.slice(8, base)
+  check_k2d2_json(raw)?
+  let projection = project_skeleton_k2d_header(raw, data.slice(base, data.length()))?
+  Ok(K2dHeader::V2(projection, base))
 }
 
 pub fn pack_char(
