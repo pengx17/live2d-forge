@@ -384,8 +384,10 @@ for (const legs of [false,true]) test(legs ? 'planted legs keep swinging wrists 
     const {solver} = skeletonStage({layers:[],skeleton:dragRig(legs)});
     let travel = 0;
     for (let f=0;f<180;f++) {
-      const x = solver.rig.L*(step ? .02 : (legs ? .03 : .01)*Math.sin(2*Math.PI*f/180));
-      const frame = solver.step(1/60,{drag:[x,0],breath:0});
+      const phase = 2*Math.PI*f/180;
+      const x = solver.rig.L*(step ? .02 : (legs ? .03 : .01)*Math.sin(phase));
+      const w = legs ? 0 : (step ? .5 : .5*Math.sin(phase));
+      const frame = solver.step(1/60,{drag:[x,0],w,breath:0});
       assert.equal(frame.anchorError,0);
       if (!legs) assert.deepEqual(frame.bones.get('pelvis').p,[200,200]);
       const wrist = frame.bones.get('wrist_L');
@@ -399,6 +401,34 @@ for (const legs of [false,true]) test(legs ? 'planted legs keep swinging wrists 
     assert.equal(solver.stats.rejected,0);
     assert.equal(solver.stats.fallbacks,0);
   }
+});
+
+test('step drags and anchored pelvices couple spine lag to actual pelvis motion without backward whip', () => {
+  const rig = dragRig(true);
+  const byId = Object.fromEntries(rig.bones.map(b => [b.id,b]));
+  byId.spine.rest = byId.pelvis.rest.slice();
+  byId.spine.local = [0,0,0];
+  byId.chest.rest = [.5,.4];
+  byId.chest.local = [0,-.1,0];
+  for (const id of [rig.bones[1].id,'shoulder_L','elbow_L','wrist_L']) byId[id].rest[1] += .15;
+  for (const amp of [.02,.05]) {
+    const {solver} = skeletonStage({layers:[],skeleton:rig},{motion:{speed:145*2.5,acceleration:1300*2.5}});
+    for (let f=0;f<180;f++) {
+      const frame = solver.step(1/60,{drag:[f >= 12 ? amp*solver.rig.L : 0,0],w:0,breath:false});
+      const chest = frame.bones.get('chest'), pelvis = frame.bones.get('pelvis'), spine = frame.bones.get('spine');
+      assert.ok(chest.p[0]-chest.rest[0] >= -1e-9);
+      assert.ok(Math.abs(spine.angle-pelvis.angle) < .1);
+    }
+    assert.equal(solver.stats.rejected,0);
+    assert.equal(solver.stats.fallbacks,0);
+  }
+  const {solver:pinned} = skeletonStage({layers:[],skeleton:dragRig(false)});
+  for (let f=0;f<60;f++) {
+    const frame = pinned.step(1/60,{drag:[.02*pinned.rig.L,0],w:0,breath:false});
+    assert.deepEqual(frame.bones.get('chest').p,frame.bones.get('chest').rest);
+  }
+  assert.equal(pinned.stats.rejected,0);
+  assert.equal(pinned.stats.fallbacks,0);
 });
 
 test('compact trunks, long legs and inverted rigs settle in their own spine frames', () => {

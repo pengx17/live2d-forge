@@ -31,6 +31,7 @@ export async function parseK2D2Bundle(raw) {
   const payloadBase = 8 + new DataView(bytes.buffer, bytes.byteOffset, 8).getUint32(4, true);
   if (payloadBase <= 8 || payloadBase > bytes.length) reject('length');
   const doc = JSON.parse(new TextDecoder('utf-8', { fatal:true }).decode(bytes.subarray(8,payloadBase)));
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) reject('header');
   const { magic, skeleton, payloadSize, layers, surfaceVersion = null, stage = null } = doc;
   if (magic !== 'K2D2' || payloadSize !== bytes.length-payloadBase) reject('header');
   if (skeleton?.version !== 1 || !Array.isArray(layers) || !Array.isArray(skeleton.bindings)) reject('structure');
