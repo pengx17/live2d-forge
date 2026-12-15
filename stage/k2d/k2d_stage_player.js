@@ -144,7 +144,8 @@ export class K2DStagePlayer {
     const mouth = clampRect(mx, my + rScr * 0.10, rScr * 0.62, rScr * 0.50);
     const [nx, ny] = toScr(jp.hx, jp.chinY + jp.r0 * 0.55);
     const neckShoulder = clampRect(nx, ny, rScr * 2.1, rScr * 1.85);
-    const wrists = (jp.arms || []).map((a) => {
+    const wrists = jp.wrists ? jp.wrists.map(({side,point}) =>
+      ({ side, ...clampRect(...toScr(...point),rScr*1.35,rScr*1.55) })) : (jp.arms || []).map((a) => {
       const wx = a.el[0] * 0.35 + a.tip[0] * 0.65;
       const wy = a.el[1] * 0.35 + a.tip[1] * 0.65;
       const [sx, sy] = toScr(wx, wy);
@@ -206,6 +207,7 @@ export class K2DStagePlayer {
   update(dt) {
     if (this._disposed) return;
     const step = Math.max(0, Math.min(dt || 0, 0.05));
+    if (this.k2d.getSkeletonDebug && this._pendingDt) this.draw(false);
     this._pendingDt += step;
     this._timeMs += step * 1000;
   }
@@ -230,7 +232,7 @@ export class K2DStagePlayer {
     this.k2d.VIEW.cy = this.k2d.VIEW0.cy - shiftY * upp;
   }
 
-  draw() {
+  draw(doDraw = true) {
     if (this._disposed) return;
     this._syncCanvasAndView();
     const p = this._params;
@@ -300,7 +302,9 @@ export class K2DStagePlayer {
       p2lMouthParams,
       expression: this._expression,
       limbDrive: this._limbDrive,
-    }, true);
+      skeleton: this._limbDrive?.skeleton,
+    }, doDraw);
+    if (this.k2d.getSkeletonDebug) this._limbDrive = null;
   }
 
   getTelemetry() {

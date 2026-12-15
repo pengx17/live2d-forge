@@ -7,13 +7,13 @@ import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from '
 import { K2DStagePlayer, sampleVoiceFrame } from '../stage/k2d/k2d_stage_player.js';
 import { canonicalizeSkeletonJson, isK2D2Magic, projectSkeletonIr, projectSkeletonK2dHeader, SKELETON_MESH_LAYOUT,
   validatePlayableSkeleton, solveChain, createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js?v=10.3.20';
-import { createK2DEngine, parseK2D2Bundle, readK2DBundle, SKELETON_JSON_LIMITS,
+import { skeletonStage, skeletonRecorder, createK2DEngine, parseK2D2Bundle, readK2DBundle, SKELETON_JSON_LIMITS,
   mouthIntent, bindLipArch, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
 import { createLimbPhysics, isLegLayer, isPlantedLeg, legTransform, lowerRigLeg } from '../stage/k2d/limb_physics_k2d.js';
-import { clothRole, garmentMotion } from '../stage/k2d/cloth.js';
+import { clothFlex, clothRole, garmentMotion } from '../stage/k2d/cloth.js';
 import { createActingDirector } from '../stage/k2d/acting_director.js';
 import { createPaintedExpression, expressionName, validGuide } from '../stage/k2d/painted_expression.js';
 import { bindOrnaments, ornamentVolume } from '../stage/k2d/ornament_volume.js';
@@ -432,7 +432,7 @@ test('mask passes always clear and only draw visible members of the solo group',
     };
     const p = { L: { opacity }, alpha: () => 0.5 };
     runInNewContext(pass, {
-      gpu, soloGroup, drawGroupOf: d => d.p === p ? 'face' : 'body', depthEyes: true,
+      gpu, soloGroup, stage:null, drawGroupOf: d => d.p === p ? 'face' : 'body', depthEyes: true,
       pFace: p, pWhiteR: p, pWhiteL: p, pIrisR: p, pIrisL: p, eyeCovers: [p], sockets: [],
     });
     return calls;
@@ -796,7 +796,7 @@ test('playable blocks share one payload partition and leave the P0 digest unchan
   assert.equal(b.model,null);
   assert.equal(b.blocks.size,3);
   assert.equal(b.bytes[b.payloadBase+b.layers[0].off],payload[b.layers[0].off]);
-  await assert.rejects(createK2DEngine(null,{query:new URLSearchParams(),bundleBytes:raw}),/playback is not enabled/);
+  assert.equal(skeletonStage(b).model.layers,b.layers);
   for (const slot of [doc.layers[1],doc.layers[0].surface.strand,doc.layers[1].surface.form]) {
     const changed = raw.slice();
     changed[b.payloadBase+slot.off] ^= 1;
@@ -843,6 +843,233 @@ function testRig(contacts = []) {
 }
 const lock = (link, target, id=link) => ({id,link,local:[0,0],state:'anchored',target});
 const nearValue = (x,y,eps=1e-8) => assert.ok(Math.abs(x-y)<=eps, x+' vs '+y);
+
+test('K2D2 rejects duplicate layer IDs and oversized dimensions before image or canvas access', async () => {
+  for (const patch of [{id:1}, {w:16385}, {h:16385}, {w:16384,h:16385}]) {
+    const {doc,payload} = playable();
+    Object.assign(doc.layers[0],patch);
+    const bundleBytes = framed(JSON.stringify(doc),payload);
+    await assert.rejects(createK2DEngine(null,{query:new URLSearchParams(),bundleBytes}), /layer (id|dimensions)/);
+  }
+});
+
+test('hidden mouth sources require a draw slot and active texture references', () => {
+  const {doc} = playable(), l = doc.layers[0];
+  doc.stage = { ...testAxes,p2lMouth:{meshes:[{tex:'lip',nv:3,rest:btoa('a'.repeat(24)),uv:btoa('b'.repeat(24)),idx:btoa('abcdef')}]} };
+  Object.assign(l,{name:'lip',hidden:true});
+  assert.throws(() => skeletonStage(doc),/mouth/);
+  l.path = '頭/顔/口P2L';
+  assert.ok(skeletonStage(doc));
+  l.opacity = 0;
+  assert.throws(() => skeletonStage(doc),/mouth/);
+});
+
+function capture() {
+  const calls = [];
+  let offset;
+  const device = {
+    beginFrame(view) { offset = 0; calls.push(view); },
+    uploadPos(m) { m.dynOffset = offset; offset += m.pos.byteLength; },
+    drawMesh(m,tex,alpha,options) { calls.push({ m,tex,alpha,options }); },
+    makeLayer(fn) { fn(); }, garmentStrength:() => 1, endFrame() { calls.push('end'); },
+  };
+  return Object.assign(skeletonRecorder(device), { calls });
+}
+
+test('layers seal two position versions of the same lash without re-running either closure', () => {
+  const {gpu,commit,calls} = capture(), mesh = { count:3,pos:new Float32Array(6),uvBuf:{} };
+  let invoked = 0;
+  gpu.beginFrame([1,2]);
+  for (const alpha of [0.003,0.4,1]) gpu.makeLayer(() => {
+    mesh.pos.fill(++invoked);
+    gpu.uploadPos(mesh);
+    gpu.drawMesh(mesh,{},1);
+  },null,null,alpha);
+  assert.equal(invoked,2);
+  assert.equal(calls.length,0);
+  gpu.endFrame();
+  commit(false);
+  assert.equal(invoked,2);
+  assert.deepEqual(calls.slice(1,3).map(({m}) => [m.pos[0],m.dynOffset]),[[1,0],[2,24]]);
+  assert.equal(calls[1].m.uvBuf,mesh.uvBuf);
+});
+
+test('the frame snapshots tint, eye ray, lens and view while preserving texture identity', () => {
+  const {gpu,commit,calls} = capture(), tex = {}, m = {count:3,pos:new Float32Array(6)};
+  const tint = new Float32Array([1,0,0,1]), lens = {detail:1}, view = [4,5];
+  gpu.beginFrame(view);
+  gpu.uploadPos(m);
+  const eyeSurface = {lens,side:-1};
+  gpu.drawMesh(m,tex,1,{ tint,eyeSurface,irisRay:lens });
+  tint[0] = view[0] = lens.detail = 0;
+  eyeSurface.side = 1;
+  gpu.drawMesh(m,tex,1,{tint,eyeSurface});
+  commit(false);
+  assert.equal(calls[1].tex,tex);
+  assert.equal(calls[1].m,calls[2].m);
+  const opt = calls[1].options;
+  assert.deepEqual([opt.eyeSurface.side,calls[2].options.eyeSurface.side],[-1,1]);
+  assert.deepEqual([calls[0][0],opt.tint[0],opt.irisRay.detail,opt.eyeSurface.lens.detail,calls[2].options.tint[0]],[4,1,1,1,0]);
+});
+
+test('capacity refusal precedes beginFrame including composites, outline positions and textile slopes', () => {
+  for (const kind of ['composite','outline','cloth']) {
+    const {gpu,commit,calls} = capture();
+    const m = {count:6,nv:4,columns:2,pos:new Float32Array(kind === 'composite' ? 8 : 4194300)};
+    gpu.beginFrame([],true);
+    gpu.uploadPos(m);
+    if (kind === 'composite') {
+      for (let i=0;i<4096;i++) gpu.drawMesh(m,{},1);
+      gpu.makeLayer(() => {});
+    } else if (kind === 'outline') gpu.drawFaceOutline([],1,1,0,1,[0,0,1,1]);
+    else {
+      gpu.beginGbufPass(1);
+      gpu.drawGbufMesh(m,{},[],[],{clothRole:1});
+      gpu.endGbufPass();
+    }
+    assert.throws(() => commit(false),RangeError);
+    assert.equal(calls.length,0);
+  }
+});
+
+test('bound grids use registered rest once and source winding on reflected frames', async () => {
+  const {doc,payload} = playable();
+  doc.skeleton.reg = [-1,0,10,0,1,0];
+  const stage = skeletonStage(await parseK2D2Bundle(framed(JSON.stringify(doc),payload)));
+  const l = stage.model.layers[0], gpu = { makeMesh:(pos,uv,idx) => ({pos,uv,idx}) };
+  const p = stage.bind(gpu,l,stage.bindings.get(l.slice)), m = p.mesh;
+  p.deformMesh(m);
+  stage.finish(p,0);
+  assert.deepEqual([...m.idx.slice(0,6)],[0,1,9,1,10,9]);
+  assert.deepEqual([m.columns,m.n,m.pos[0],m.pos[1]],[9,81,10-l.x,l.y]);
+  m.pos[2] += 2;
+  assert.throws(() => stage.finish(p,0),/Inverted/);
+});
+
+test('cloth bench forces the free parent track even with secondary motion off', () => {
+  const layer = {id:1,x:0,y:0,w:10,h:10,ir:{role:1}};
+  const weights = new Uint8Array(32);
+  for (let i=0; i<4; i++) { weights[8*i] = i%2; weights[8*i+4] = 255; }
+  const stage = skeletonStage({layers:[layer],skeleton:{...testRig([lock('foot')]),bindings:[]},
+    blocks:new Map([['w',weights]])});
+  const p = stage.bind({makeMesh:(pos,uv,idx) => ({pos,uv,idx})},layer,
+    {grid:{nx:1,ny:1},palette:['foot','chest'],weights:{id:'w'}});
+  for (const clothPulse of [2,0]) {
+    stage.step(tick120,{breath:0,clothPulse,secondary:false});
+    p.deformMesh(p.mesh);
+    assert.deepEqual([...p.mesh.pos],[0,0,10+clothPulse,0,0,10,10+clothPulse,10]);
+  }
+});
+
+test('skipped frames seal the same positions and issue no renderer calls', () => {
+  const record = skip => {
+    const rec = capture(), mesh = {count:3,pos:new Float32Array(6)};
+    rec.gpu.beginFrame([0,1]);
+    rec.gpu.makeLayer(() => {
+      mesh.pos[0] = 12;
+      rec.gpu.uploadPos(mesh);
+      rec.gpu.drawMesh(mesh,{},1);
+    });
+    rec.gpu.endFrame();
+    rec.commit(skip);
+    assert.equal(rec.calls.length,skip ? 0 : 3);
+    assert.equal(rec.frame.skipped,Number(skip));
+    return rec.frame.versions[0].pos;
+  };
+  assert.deepEqual(record(true),record(false));
+});
+
+test('director skip steps reach the player separately and legacy playback keeps its cadence', () => {
+  const src = readFileSync(new URL('../stage/modules/stage_app.js', import.meta.url),'utf8');
+  const dispatch = src.match(/if \(doDraw\) \{ player.draw\(\);[^}]*\}\s*else if \([^)]+\) player.draw\(false\);/)[0];
+  const raf = src.match(/stepDirector\(rawDt,[^;]+;\s*dragPhys.useFrameDelta = false;\s*player.draw\(\);/)[0];
+  for (const skeletal of [false,true]) {
+    const events = [], player = Object.assign(Object.create(K2DStagePlayer.prototype), {
+      _timeMs:0,_pendingDt:0,_params:{},_syncCanvasAndView() {},
+      k2d:{ getSkeletonDebug:skeletal, stepExternal(dt,t,p,draw) { events.push([dt,draw,p.skeleton]); } },
+    });
+    for (const doDraw of [false,false,true]) {
+      player.update(tick120);
+      if (!events.length) player.setLimbDrive({skeleton:{breath:0}});
+      runInNewContext(dispatch,{player,skeletal,doDraw,dt:tick120,t:0,paintMotes() {}});
+    }
+    assert.deepEqual(events,skeletal ? [[tick120,false,{breath:0}],[tick120,false,undefined],[tick120,true,undefined]] : [[3*tick120,true,{breath:0}]]);
+    events.length = 0;
+    runInNewContext(raf,{rawDt:tick120,dragPhys:{},player,stepDirector(dt,override,doDraw) {
+      player.update(dt);
+      player.setLimbDrive({skeleton:{breath:-0.25,drag:[3,4]}});
+      runInNewContext(dispatch,{player,skeletal,doDraw});
+    }});
+    assert.deepEqual(events,[[tick120,true,{breath:-0.25,drag:[3,4]}]]);
+  }
+});
+
+test('local hair follows a common translation once with signed gravity about the pin', () => {
+  const run = g => {
+    const stage = skeletonStage({layers:[],skeleton:{...testRig(),bindings:[]},blocks:new Map()});
+    const L = {x:0,y:0,w:20,h:40,runtime:{domain:'hair',attach:{}}};
+    const p = { L, mesh:{pos:new Float32Array([10,0,10,40])}, deform:(x,y,o) => { o[0]=x; o[1]=y; } };
+    for (let i=0; i<60; i++) stage.step(1/60,{drag:[10-4*g,0],gravity:[g,0],breath:0});
+    stage.finish(p,1/60);
+    return [...p.mesh.pos];
+  };
+  assert.deepEqual(run(0),[20,0,20,40]);
+  const a = run(1), b = run(-1);
+  assert.deepEqual(a.slice(0,2),[20,0]);
+  assert.ok(a[2]>20 && b[2]<20);
+  nearValue(a[2]+b[2],40,1e-5);
+});
+
+test('world wind and impulse enter the rotated chest frame once', () => {
+  const skeleton = {...testRig(),bindings:[],reg:[0,-1,0,1,0,0]};
+  const stage = skeletonStage({layers:[],skeleton}), calls = [];
+  const phys = { setWind:(...v) => calls.push(v), injectImpulse:(...v) => calls.push(v) };
+  const update = stage.adapt(phys);
+  phys.setWind(3,4);
+  update(); update();
+  phys.injectImpulse(-6,7,8);
+  assert.deepEqual(calls,[[4,-3],[4,-3],[7,6,8]]);
+  assert.deepEqual(phys.getWind(),[3,4]);
+});
+
+test('rigid quarter turns have zero fabric strain and a pinned skirt cannot lift', () => {
+  const mesh = { rest:[0,0,10,0,0,10,10,10], pos:[30,20,30,30,20,20,20,30],
+    nv:4, columns:2, materialBasis:[0,-1,1,0] };
+  const slopes = new Float32Array(8);
+  clothFlex(mesh,slopes,0);
+  assert.ok(slopes.every(v => v === 0));
+  const drape = garmentMotion(), before = mesh.pos.slice();
+  drape.step(1/60,0,0,1,1);
+  drape.step(1/60,17,1,1,1);
+  drape.apply(mesh,{x:0,y:0,w:10,h:14,name:''},1,{},[1,1,0,1]);
+  assert.deepEqual(mesh.pos.slice(4,6),before.slice(4,6));
+  assert.notDeepEqual(mesh.pos.slice(6),before.slice(6));
+});
+
+test('signed breath overrides the director and zero body gain leaves local head articulation', () => {
+  const director = createActingDirector(), h = rig(), out = [];
+  for (const breath of [0,false,-0.25]) {
+    const act = director.step(1/60,900,{breath});
+    assert.deepEqual([act.breath,act.rebound],[Number(breath),0]);
+  }
+  assert.notEqual(director.step(1/60,900,{}).breath,0);
+  h.updateHeadPose(20,10,8,true,900,1/60,{bodyX:1,bodyZ:1,bodyY:1,bodyLean:1,roll:8},0,{offset:[0,0],angle:0});
+  h.bodyT(120,390,out);
+  assert.deepEqual(out,[120,390]);
+  assert.ok(h.pose.sinY !== 0);
+  assert.equal(h.body.roll,0);
+});
+
+test('K2D1 uses the native renderer directly and K2D2 frame-external calls stay live', () => {
+  const src = readFileSync(new URL('../stage/k2d/engine.js',import.meta.url),'utf8');
+  const setup = src.match(/const recorder = stage && skeletonRecorder[^;]+;\s*const gpu = [^;]+;/)[0];
+  const calls = [], device = {uploadPos:m => calls.push(m)};
+  const native = runInNewContext(setup+' gpu',{stage:null,device});
+  assert.equal(native,device);
+  const mesh = {};
+  skeletonRecorder(device).gpu.uploadPos(mesh);
+  assert.equal(calls[0],mesh);
+});
 
 test('playability enforces signed depth, authoritative FK and a nonsingular basis', () => {
   const spec = testRig();
@@ -1146,9 +1373,9 @@ test('readK2DBundle discriminates legacy models and validation-only bundles', as
   await assert.rejects(readK2DBundle(pairedBundle(), { maxBytes: 8 }), { code: 'json' });
 });
 
-test('engine rejects inline K2D2 after validation and before canvas access', async () => {
+test('engine rejects layerless K2D2 after validation and before canvas access', async () => {
   const open = bundleBytes => createK2DEngine(null, { query:new URLSearchParams(), bundleBytes });
-  await assert.rejects(open(pairedBundle()), /K2D2 playback is not enabled/);
+  await assert.rejects(open(pairedBundle()), /K2D2 playback requires layers/);
   await assert.rejects(open(framed('[]')), { code: 'magic' });
 });
 
@@ -1160,7 +1387,7 @@ test('engine applies HTTP, validation and playback gates in order', async t => {
   response = new Response(framed('[]'));
   await assert.rejects(open(), { code:'magic' });
   response = new Response(pairedBundle());
-  await assert.rejects(open(), /K2D2 playback is not enabled/);
+  await assert.rejects(open(), /K2D2 playback requires layers/);
 });
 
 test('bare JSON cannot bypass skeleton ownership checks', async t => {

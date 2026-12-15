@@ -455,13 +455,15 @@ function stepDirector(dt, override = null, doDraw = true) {
   simTime += dt;
   const t = simTime;
   const isJelly = override ? Boolean(override.jelly) : (physicsStyle === "jelly");
+  const skeletal = !!player.k2d?.getSkeletonDebug;
   const noBStep = Boolean(override && override.noBreath);
   const breathAngle = t * (2 * Math.PI / 4.8);
-  const breathRaw = noBStep ? 0.5 : (0.5 + 0.5 * Math.sin(breathAngle));
+  const signed = noBStep ? false : (skeletal && override?.breath !== undefined ? override.breath : Math.sin(breathAngle));
+  const breathRaw = skeletal ? 0.5 : 0.5 + 0.5 * Number(signed);
   const effBreezeOn = (override && typeof override.breeze === "boolean") ? override.breeze : breezeOn;
   const breathSoft = noBStep ? 0.0 : (0.16 + 0.34 * breathRaw);
-  const breathLag = noBStep ? 0.0 : Math.sin((t - 0.38) * (2 * Math.PI / 4.8));
-  const armLag = noBStep ? 0.0 : Math.sin((t - 0.28) * (2 * Math.PI / 4.8));
+  const breathLag = noBStep || skeletal ? 0.0 : Math.sin((t - 0.38) * (2 * Math.PI / 4.8));
+  const armLag = noBStep || skeletal ? 0.0 : Math.sin((t - 0.28) * (2 * Math.PI / 4.8));
 
   if (touchGazeClock > 0) {
     touchGazeClock = Math.max(0, touchGazeClock - dt);
@@ -848,7 +850,10 @@ function stepDirector(dt, override = null, doDraw = true) {
   if (player.setLimbDrive) {
     player.setLimbDrive({
       active: advChk.checked && (!override || Boolean(override.limbs) || isJelly),
-      rebound: noBStep ? 0 : -Math.cos(2 * breathAngle),
+      ...(skeletal && { skeleton:{ breath:signed, w:override?.w, idleWave:idleAlive*swayWaveBody*idleSpeakAtten,
+        drag:override?.drag ?? [-dragNormX*0.18*player.k2d.head.FACE_H, -dragNormY*0.12*player.k2d.head.FACE_H],
+        ...override?.skeleton } }),
+      rebound: noBStep || skeletal ? 0 : -Math.cos(2 * breathAngle),
       breathRaw, dragNormX, velYaw: smVelYaw, bodyX: outBodyX, bodyZ: outBodyZ,
       headTilt: outTilt, mouthOpen,
       handLX: sm.handLX + (override?.armL || 0), handLY: sm.handLY,
@@ -867,6 +872,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   });
   if (player.setActingEnabled) player.setActingEnabled(!override || Boolean(override.acting));
   if (doDraw) { player.draw(); paintMotes(dt, t, true); }
+  else if (skeletal && doDraw === false) player.draw(false);
 }
 
 const TARGET_FPS = INIT_QS.has("fps") ? Math.max(0, Number(INIT_QS.get("fps")) || 0) : 60;
@@ -886,7 +892,7 @@ function rafLoop(now) {
       dragPhys.frameDy = player.view.y - dragPhys.prevVY;
       dragPhys.prevVX = player.view.x; dragPhys.prevVY = player.view.y;
       dragPhys.useFrameDelta = true;
-      stepDirector(rawDt, null, false);
+      stepDirector(rawDt, null, null);
       dragPhys.useFrameDelta = false;
       player.draw();
       paintMotes(rawDt, simTime, false);

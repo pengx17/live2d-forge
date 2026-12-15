@@ -99,9 +99,9 @@ export function createActingDirector(opts = {}) {
     out.activeReaction = null;
 
     const phase = ((timeMs / 4200) % 1 + 1) % 1;
-    const br = breathWave(phase);
+    const br = ctx.breath === undefined ? breathWave(phase) : Number(ctx.breath);
     out.breath = br;
-    out.rebound = -Math.cos(2 * TAU * phase);
+    out.rebound = ctx.breath === undefined ? -Math.cos(2 * TAU * phase) : 0;
     if (!enabled) return out;
 
     const isIdle = ctx.idle !== false;

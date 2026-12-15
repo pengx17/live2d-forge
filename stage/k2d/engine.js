@@ -8,7 +8,7 @@ import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform, 
 import { createActingDirector } from './acting_director.js?v=10.3.20';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js?v=10.3.20';
 import { setupKeyShapes } from './keyshape_k2d.js?v=10.3.20';
-import { isK2D2Magic, parseK2D2Bundle, SKELETON_JSON_LIMITS } from './skeleton.js?v=10.3.20';
+import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle, SKELETON_JSON_LIMITS } from './skeleton.js?v=10.3.20';
 
 export { parseK2D2Bundle, SKELETON_JSON_LIMITS };
 
@@ -580,11 +580,273 @@ function assignDrive(target, values) {
   }
 }
 
+export function skeletonRecorder(device, project) {
+  const ids = new WeakMap(), views = new Map();
+  let seq = 0, commands, versions, draws, bytes, skipped = 0, last, textile, clothDebug = false, main;
+  function copy(x) {
+    if (ArrayBuffer.isView(x)) return x.slice();
+    if (Array.isArray(x)) return x.map(copy);
+    if (!x || typeof x !== 'object' || (Object.getPrototypeOf(x) && Object.getPrototypeOf(x) !== Object.prototype)) return x;
+    return Object.fromEntries(Object.entries(x).map(([k,v]) => [k, copy(v)]));
+  }
+  function record(name, ...args) {
+    commands.push(() => device[name](...args));
+  }
+  const gpu = { ...device,
+    setClothGain(value, debug = false) {
+      clothDebug = debug && device.device.limits.maxColorAttachmentBytesPerSample >= 48;
+      device.setClothGain(value,debug);
+    },
+    beginFrame(view, lit) {
+      commands = []; versions = []; views.clear(); main = null;
+      draws = bytes = 0;
+      record('beginFrame', copy(view), lit);
+    },
+    uploadPos(mesh) {
+      if (!commands) return device.uploadPos(mesh);
+      const view = { ...mesh, pos:mesh.pos.slice(), dynOffset:-1, dynFrame:-1 };
+      if (!mesh.world) project?.(view.pos);
+      if (!ids.has(mesh)) ids.set(mesh, ++seq);
+      bytes += view.pos.byteLength;
+      versions.push({ id:ids.get(mesh), slice:mesh.slice, view, uses:[] });
+      view.version = versions.length-1;
+      views.set(mesh, view);
+      record('uploadPos', view);
+    },
+    makeLayer(fn, a, b, alpha = 1) {
+      if (!commands) return device.makeLayer(fn,a,b,alpha);
+      if (alpha <= 0.003) return;
+      const outer = commands, children = [];
+      commands = children;
+      try { fn(); } finally { commands = outer; }
+      draws++;
+      record('makeLayer', () => children.forEach(run => run()), copy(a), copy(b), alpha);
+    },
+    drawFaceOutline(ink, alpha, stroke, y0, y1, box) {
+      if (!commands) return device.drawFaceOutline(ink,alpha,stroke,y0,y1,box);
+      if (alpha <= 0.004 || stroke <= 0.1) return;
+      draws++;
+      if (box) bytes += 32;
+      record('drawFaceOutline',copy(ink),alpha,stroke,y0,y1,copy(box));
+    },
+  };
+  for (const name of ['drawMask','drawMesh','drawGbufMesh']) {
+    gpu[name] = (...args) => {
+      if (!commands) return device[name](...args);
+      const i = name === 'drawMask' ? 1 : 0, mesh = args[i];
+      if (!mesh?.count || (name !== 'drawGbufMesh' && args[i+2] <= 0.003)) return;
+      if (!views.has(mesh)) throw Error('Missing position version');
+      args[i] = views.get(mesh);
+      versions[args[i].version].uses.push(draws);
+      const opt = args[4];
+      if (name === 'drawGbufMesh' && textile && opt?.clothRole && !opt.piping && mesh.columns) bytes += 8*mesh.nv;
+      if (name === 'drawMesh' && args[3]?.eyeSurface)
+        args[3] = { ...args[3], eyeSurface:{ lens:args[3].eyeSurface.lens, side:args[3].eyeSurface.side } };
+      for (let j=i+2; j<args.length; j++) args[j] = copy(args[j]);
+      draws++;
+      record(name,...args);
+    };
+  }
+  for (const name of ['beginMaskPass','endMaskPass','beginGbufPass','endGbufPass','endFrame']) {
+    gpu[name] = (...args) => {
+      if (!commands) return device[name](...args);
+      if (name === 'beginGbufPass') {
+        textile = args[0] === MEDIUM.OPTICS && (clothDebug || device.garmentStrength?.() !== 0);
+        main = { batch:commands, medium:args[0] };
+        commands = [];
+      } else if (name === 'endGbufPass') {
+        const children = commands, { batch, medium } = main;
+        commands = batch; main = null;
+        commands.push(() => {
+          if (device.beginGbufPass(medium)) {
+            for (const run of children) run();
+            device.endGbufPass();
+          }
+        });
+      } else record(name,...args.map(copy));
+      return true;
+    };
+  }
+  function commit(skip) {
+    const batch = commands;
+    commands = null;
+    if (draws > 4096 || bytes > 16*1024*1024) throw RangeError('Skeleton frame capacity');
+    if (skip) skipped++;
+    else for (const run of batch) run();
+    last = { skipped, draws, bytes, versions:versions.map(({id,slice,view,uses},version) =>
+      ({ id,slice,version,uses,pos:view.pos,dynOffset:view.dynOffset })) };
+  }
+  return { gpu, commit, pos:mesh => views.get(mesh)?.pos ?? mesh.pos,
+    reset() { commands = last = null; views.clear(); skipped = 0; }, get frame() { return last; } };
+}
+
+export function skeletonStage(bundle, options = {}) {
+  const { skeleton, stage, layers, surfaceVersion, blocks } = bundle;
+  if (!layers) throw Error('K2D2 playback requires layers');
+  const { w,h } = skeleton.canvas, ids = new Set();
+  for (const layer of layers) {
+    if (ids.has(layer.id)) throw Error('Duplicate K2D2 layer id');
+    ids.add(layer.id);
+    if (layer.w > 16384 || layer.h > 16384 || layer.w*layer.h > 268435456) throw RangeError('K2D2 layer dimensions');
+    layer.path ??= '';
+    const ir = layer.ir;
+    layer.runtime = { ...ir, authored:true, attach:ir?.attach ?? { frame:'' }, overrideMaterial:!!ir?.mat,
+      role:ir?.role ?? (layer.dressHem ? 1 : 0), finish:layer.surface?.finish };
+  }
+  const model = { ...stage, size:[w,h], layers, surfaceVersion };
+  if (model.p2lMouth?.meshes?.length) {
+    const textures = new Set(layers.filter(l => (l.opacity ?? 1) > 0).map(l => l.name));
+    if (!layers.some(l => l.path === '頭/顔/口P2L' && textures.has(l.name)) ||
+        model.p2lMouth.meshes.some(m => !textures.has(m.tex))) throw Error('Missing mouth texture or draw slot');
+    for (const m of model.p2lMouth.meshes) {
+      if (!Number.isSafeInteger(m.nv) || m.nv <= 0 || m.nv > 65536 ||
+          atob(m.rest).length !== m.nv*8 || atob(m.uv).length !== m.nv*8 || atob(m.idx).length%6)
+        throw Error('Invalid mouth mesh');
+    }
+  }
+  if (!model.curves) {
+    const eye = { xa:0, xb:1, U:[0,0], L:[1,1], iris:[0,0] };
+    model.curves = { face:{ cx:w/2,y0:0,R:[1,1] }, eyeR:eye, eyeL:eye, browR:[0,0], browL:[0,0], mouth:{ xa:0,xb:1,Y:[0,0] } };
+    model.cornealGloss = false;
+    model.view ??= { cx:w/2, cy:h/2, half:h/2 };
+  }
+  const solver = createSkeletonSolver(skeleton, { ...options,stage }), { rig } = solver;
+  const bindings = new Map(skeleton.bindings.map(b => [b.slice,b]));
+  const [a,b,x,c,d,y] = skeleton.reg ?? [1,0,0,0,1,0], det = a*d-b*c;
+  let state, chest, cos, sin, wind, gravity, inverted, pulse;
+  function setFrame(frame) {
+    state = frame;
+    chest = state.bones.get('chest') ?? state.bones.get('pelvis') ?? state.bones.values().next().value;
+    cos = Math.cos(chest.angle);
+    sin = Math.sin(chest.angle);
+  }
+  function local(u,v) {
+    const dx = cos*u+sin*v, dy = cos*v-sin*u;
+    return [(d*dx-b*dy)/det,(a*dy-c*dx)/det];
+  }
+  function world(pos) {
+    for (let i=0; i<pos.length; i+=2) {
+      const u = a*pos[i]+b*pos[i+1]+x-chest.rest[0], v = c*pos[i]+d*pos[i+1]+y-chest.rest[1];
+      pos[i] = chest.p[0]+cos*u-sin*v;
+      pos[i+1] = chest.p[1]+sin*u+cos*v;
+    }
+    return pos;
+  }
+  function step(dt, input) {
+    if (inverted) throw Error('Skeleton reset required');
+    setFrame(solver.step(dt,input));
+    gravity = local(...(input.gravity ?? rig.gravity));
+    pulse = input.clothPulse ?? 0;
+    const neck = state.bones.get('neck') ?? chest, head = state.bones.get('head') ?? neck;
+    const u = neck.rest[0]-chest.rest[0], v = neck.rest[1]-chest.rest[1];
+    const offset = local(neck.p[0]-chest.p[0]-cos*u+sin*v,neck.p[1]-chest.p[1]-sin*u-cos*v);
+    return { offset, angle:(head.angle-chest.angle)*rig.handedness };
+  }
+  function bind(gpu, L, binding) {
+    const { grid:{nx,ny}, palette } = binding;
+    if (![nx,ny].every(n => Number.isSafeInteger(n) && n > 0 && n <= 65535) ||
+        nx+1 > Math.floor(65536/(ny+1))) throw RangeError('Skeleton mesh dimensions');
+    const n = (nx+1)*(ny+1);
+    const rest = new Float64Array(n*2), registered = new Float64Array(n*2);
+    const uv = new Float32Array(n*2), idx = new Uint16Array(nx*ny*6);
+    for (let j=0,k=0,t=0; j<=ny; j++) for (let i=0; i<=nx; i++,k++) {
+      const px = L.x+L.w*i/nx, py = L.y+L.h*j/ny;
+      rest.set([px,py],2*k);
+      registered.set([a*px+b*py+x,c*px+d*py+y],2*k);
+      uv.set([i/nx,j/ny],2*k);
+      if (i<nx && j<ny) {
+        idx.set([k,k+1,k+nx+1,k+1,k+nx+2,k+nx+1],t);
+        t += 6;
+      }
+    }
+    const mesh = Object.assign(gpu.makeMesh(new Float32Array(n*2),uv,idx), { rest,n,columns:nx+1 });
+    const weights = blocks.get(binding.weights.id);
+    const freedom = [1,2].includes(L.runtime.role) ? new Float32Array(n) : null;
+    function deformMesh(m) {
+      skinMeshVertices(registered,weights,palette,state.bones,m.pos);
+      if (freedom) {
+        const held = new Set(state.contacts.map(c => c.link));
+        for (let k=0; k<n; k++) {
+          let free = 0;
+          for (let j=8*k; j<8*k+4; j++) if (!held.has(palette[weights[j]])) free += weights[j+4];
+          freedom[k] = free/255;
+          if (pulse) {
+            m.pos[2*k] += pulse*rig.S[0]*freedom[k];
+            m.pos[2*k+1] += pulse*rig.S[1]*freedom[k];
+          }
+        }
+      }
+      const parent = state.bones.get(palette[0]), ca = Math.cos(parent.angle), sa = Math.sin(parent.angle);
+      m.materialBasis = [ca*a-sa*c, ca*b-sa*d, sa*a+ca*c, sa*b+ca*d];
+    }
+    return { L, mesh, binding, deformMesh, freedom };
+  }
+  function ordered(parts) {
+    const parents = new Map(parts.filter(p => p.binding).map(p => [p.L.slice,p]));
+    const first = [], children = [];
+    for (const p of parts) {
+      const attach = p.L.runtime?.attach, parent = !p.binding && parents.get(attach?.parent);
+      if (parent && (attach.mode === 'fitted' || attach.mode === 'rigid')) {
+        p.deformMesh = bindSleeveTrim(p.mesh,parent);
+        p.trimSupport = parent;
+        parent.supportsTrim = true;
+        p.clothRole = 0;
+        children.push(p);
+      } else first.push(p);
+    }
+    return first.concat(children);
+  }
+  function finish(p,dt) {
+    const { mesh:m, L } = p;
+    if (p.trimSupport) return;
+    if (p.binding) {
+      if (!checkSignedAreaFloat32(m.rest,m.pos,m.idx,rig.handedness)) {
+        inverted = L.slice;
+        throw Error('Inverted K2D2 mesh: '+L.slice);
+      }
+      return;
+    }
+    if ((L.runtime?.domain === 'hair' || p.phys) && !state.contacts.some(c => c.link === L.runtime?.attach?.parent)) {
+      const anchor = L.runtime?.attach?.anchor;
+      const ax = anchor ? anchor[0]*w : p.phys?.px ?? L.x+L.w/2, ay = anchor ? anchor[1]*h : p.phys?.py ?? L.y;
+      const dx = L.x+L.w/2-ax, dy = L.y+L.h-ay;
+      const torque = (dx*gravity[1]-dy*gravity[0])/Math.max(1,Math.hypot(dx,dy));
+      const target = clamp(torque*0.025,-0.10,0.10);
+      const angle = p.gravityAngle = lerp(p.gravityAngle ?? 0,target,1-Math.exp(-12*dt));
+      if (angle) {
+        const o = [0,0], ca = Math.cos(angle), sa = Math.sin(angle);
+        p.deform(ax,ay,o);
+        for (let k=0; k<m.pos.length; k+=2) {
+          const u = m.pos[k]-o[0], v = m.pos[k+1]-o[1];
+          m.pos[k] = o[0]+ca*u-sa*v;
+          m.pos[k+1] = o[1]+sa*u+ca*v;
+        }
+      }
+    }
+    world(m.pos);
+  }
+  function adapt(phys) {
+    const { setWind,injectImpulse } = phys;
+    phys.setWind = (x,y) => { wind = [x,y]; };
+    phys.getWind = () => wind.slice();
+    phys.injectImpulse = (x,y,z) => injectImpulse(...local(x,y),z);
+    return () => setWind(...local(...wind));
+  }
+  function reset() {
+    solver.reset();
+    setFrame(solver.state);
+    wind = [0,0]; inverted = null; pulse = 0;
+  }
+  reset();
+  return { model, solver, bindings, step, bind, finish, world, local, adapt, reset, ordered,
+    get state() { return state; }, get inverted() { return inverted; } };
+}
+
 export async function createK2DEngine(canvas, opts = {}) {
   const q = opts.query || new URLSearchParams(location.search);
   let modelName = (opts.modelName || q.get('model') || 'chiwa').replace(/[^A-Za-z0-9_\-]/g, '');
   let model = null;
-  let bundle = null;
+  let bundle = null, stage = null;
   if (opts.bundleBytes || opts.bundleUrl) {
     let raw = opts.bundleBytes;
     if (!raw) {
@@ -593,11 +855,13 @@ export async function createK2DEngine(canvas, opts = {}) {
       raw = await resp.arrayBuffer();
     }
     if (isK2D2Magic(raw)) {
-      await parseK2D2Bundle(raw);
-      throw new Error('K2D2 playback is not enabled');
+      bundle = await parseK2D2Bundle(raw);
+      stage = skeletonStage(bundle, opts.skeleton);
+      model = stage.model;
+    } else {
+      bundle = parseK2DBundle(raw);
+      model = bundle.model;
     }
-    bundle = parseK2DBundle(raw);
-    model = bundle.model;
     if (model.name) modelName = model.name;
   } else {
     const modelDir = (opts.modelsRoot || 'models') + '/' + modelName;
@@ -608,7 +872,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   const LAYERS = model.layers;
-  for (const layer of LAYERS) {
+  if (!stage) for (const layer of LAYERS) {
     layer.runtime = runtimeIR(layer, model.size?.[1] || 2048);
     layer.path = resolveMotionPath(layer, model.heldGrip);
     if (layer.runtime.authored) layer.rigidity = layer.runtime.rigidity >= 0.90 ? 'rigid' : undefined;
@@ -635,7 +899,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   for (const L of LAYERS) byName[L.name] = L;
 
   const bitmaps = [];
-  const [gpu, art] = await Promise.all([
+  const [device, art] = await Promise.all([
     createWebGPURenderer(canvas),
     loadExpressionGuide(opts.expressionGuide, model, opts.signal),
     Promise.all(LAYERS.map(async (L) => {
@@ -649,7 +913,7 @@ export async function createK2DEngine(canvas, opts = {}) {
             const pos = bundle.payloadBase + off;
             const blob = new Blob([bundle.bytes.subarray(pos, pos + len)], { type: 'image/webp' });
             const map = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-            const domain = runtimeIR(L, model.size?.[1] || 2048).domain;
+            const domain = stage ? L.runtime.domain : runtimeIR(L, model.size?.[1] || 2048).domain;
             const steps = scale === 4 && (domain === 'metal' || domain === 'dielectric') ? [1, 2, 4] : [scale];
             if (!steps.some(s => map.width === Math.ceil(L.w / s) && map.height === Math.ceil(L.h / s))) {
               map.close();
@@ -667,6 +931,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     })),
   ]);
 
+  const recorder = stage && skeletonRecorder(device, stage.world);
+  const gpu = recorder?.gpu ?? device;
   if (art) {
     LAYERS.push(art.layer);
     bitmaps.push(art.layer.img);
@@ -725,11 +991,12 @@ export async function createK2DEngine(canvas, opts = {}) {
   const phys = createHairInertiaPhysics(model, byName, head, tune, eyeTune, user, q);
   const { SWAY, CLUMP_DEF, PHYS, PHYS_BY_LAYER, swayByLayer, clumpPart, hairPart, physPart } = phys;
 
-  const limbs = createLimbPhysics(model, LAYERS, byName, head, user);
+  const updateWind = stage?.adapt(phys);
+  const limbs = stage ? { limbDrive:{}, waistY:model.waistY ?? PIV[1], arms:[], wideSleeves:[], bySide:{}, legs:{theta:0,hemTheta:0}, reset() {} } : createLimbPhysics(model, LAYERS, byName, head, user);
   const { limbDrive, waistY, armDeform, wideSleeveDeform, lowerLimbDeform, applyTopwearSeamFollow } = limbs;
 
   const bust = (() => {
-    const bc = model.bustCups;
+    const bc = stage ? null : model.bustCups;
     if (!bc || !Array.isArray(bc.r) || !Array.isArray(bc.l)) return null;
     const sc = ((model.size && model.size[0]) || 2048) / Math.max(256, bc.canvas || 2048);
     const mapCup = (c) => ({
@@ -1687,14 +1954,21 @@ export async function createK2DEngine(canvas, opts = {}) {
   function classify(L) {
     const n = L.name, path = L.path;
     if (path === 'held' && held) return { owner: 'prop', cell: 64, maxDiv: 8, deform: held };
-    const lowerLeg = lowerRigLeg(L, model.lowerRig);
-    if (lowerLeg || isLegLayer(L)) {
+    const lowerLeg = !stage && lowerRigLeg(L, model.lowerRig);
+    if (!stage && (lowerLeg || isLegLayer(L))) {
       const planted = isPlantedLeg(L, LAYERS, BODY_BOTTOM, model.lowerRig);
       const ref = lowerLeg && lowerLeg.layer !== L.name ? byName[lowerLeg.layer] || L : L;
       const deform = planted || lowerLeg?.stance === 'lifted' || n === 'leg_lifted'
         ? legTransform(ref, planted, bodyT, limbs.legs, lowerLeg, model.size)
         : bodyT;
       return { cell: 10, maxDiv: 52, deform };
+    }
+    if (stage && PHYS_BY_LAYER[n]) {
+      for (const s of PHYS) delete s.frameObj;
+      return physPart(L,PHYS_BY_LAYER[n],makeFrame,key => {
+        const pin = model.rigidPins?.[key], owner = byName[key];
+        return pin && owner && makeFrame(pin,owner.x+owner.w/2,owner.y+owner.h/2);
+      },pinGroup);
     }
     if (PHYS_BY_LAYER[n]) return physPart(L, PHYS_BY_LAYER[n], makeFrame, pinFrame, pinGroup);
     if ((model.eyeAttach || []).includes(n)) return eyeFollowPart(FACE);
@@ -1745,7 +2019,8 @@ export async function createK2DEngine(canvas, opts = {}) {
         },
       };
     }
-    if (L.dressHem || path === '下装' || n === '下装') {
+    if (stage && !path.startsWith('頭/') && !path.startsWith('表情差分')) return { cell:32, deform:bodyT };
+    if (!stage && (L.dressHem || path === '下装' || n === '下装')) {
       return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: (x, y, out) => lowerLimbDeform(x, y, out, L) };
     }
     if ((path === '上半身/腕' || typeof L.limbSide === 'number') && limbs.bySide[L.limbSide]) {
@@ -1899,12 +2174,14 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const draws = [];
   const parts = [];
-  const projectVolume = head.hairShell && q.get('ornaments') !== '0';
+  const projectVolume = !stage && head.hairShell && q.get('ornaments') !== '0';
   function addPart(L) {
-    const p = classify(L);
+    const binding = stage?.bindings.get(L.slice);
+    const p = binding ? stage.bind(gpu,L,binding) : classify(L);
     if (!p) return null;
     p.L = L;
     p.mesh ??= gpu.gridMesh(L, p.cell, p.maxDiv || 0);
+    if (stage) Object.assign(p.mesh, { world:true,slice:L.slice });
     if (projectVolume) {
       const kind = L.path === '頭/耳飾' && p.phys ? 'ear'
         : L.path === '頭/中髪' && L.h > 1.8 * FACE_H ? 'braid' : null;
@@ -2409,8 +2686,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     p.clothRole = options.clothRole;
     gbufDraws.push({ d, rect, options, isHeadLayer });
   }
-  const clothOrder = bindCloth(parts, waistY, BODY_BOTTOM, FACE_H);
-  const deformationOrder = bindOrnaments(clothOrder, model.size, garmentAlpha);
+  const clothOrder = stage ? parts : bindCloth(parts, waistY, BODY_BOTTOM, FACE_H);
+  const deformationOrder = stage ? stage.ordered(parts) : bindOrnaments(clothOrder, model.size, garmentAlpha);
   const orders = shadowOrders(gbufDraws.map(({ d }) => d.p.L));
   gbufDraws.forEach(({ options }, i) => { options.shadowOrder = orders[i]; });
 
@@ -2428,7 +2705,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
   }
 
-  function renderFrame(timeMs, dt, skipDraw = false, cue = null, params) {
+  function renderFrame(timeMs, dt, skipDraw = false, cue = null, params, input = {}) {
+    const breath = stage ? input.breath ?? (limbDrive.active && Number.isFinite(limbDrive.breathRaw)
+      ? 2*limbDrive.breathRaw-1 : idle ? Math.sin(timeMs*TAU/4800) : 0) : undefined;
     if (!params && activeVoice?.playing) {
       params = activeVoice.mouth;
       cue = { speech: true };
@@ -2447,6 +2726,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         pointerActive: ptrActive,
         speaking: !!cue?.speech,
         externalDirector: mode === 'manual',
+        breath,
       });
       F._actingBreath = act.breath;
       F._actingRebound = act.rebound;
@@ -2514,13 +2794,18 @@ export async function createK2DEngine(canvas, opts = {}) {
     F.mouthForm = clamp(F.mouthForm + ex.mouthForm, -1.2, 1.2);
     F.mouthWidth = F.mouthWidth * ex.mouthWidth;
 
-    updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body);
-    const inhale = limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
-    const rebound = limbDrive.active ? limbDrive.rebound : F._actingRebound;
-    phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX, dragAccY, inhale, rebound });
-    stepLimbs(dt, timeMs);
-    const drive = F.bodyX + F.bodyZ*0.30 + F.yaw/110 + (limbDrive.active ? (limbDrive.dragNormX || 0)*0.35 : 0);
-    drape.step(dt, timeMs, drive, gpu.garmentStrength() * user.body,
+    const root = stage?.step(dt, { ...input, breath, user,
+      w:input.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)*FACE_H*3/stage.solver.rig.L });
+    updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body, root);
+    const inhale = stage ? Number(breath)*user.body : limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
+    const rebound = stage ? 0 : limbDrive.active ? limbDrive.rebound : F._actingRebound;
+    updateWind?.();
+    const acc = stage?.local(dragAccX,dragAccY);
+    phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX:acc?.[0] ?? dragAccX, dragAccY:acc?.[1] ?? dragAccY, inhale, rebound });
+    if (!stage) stepLimbs(dt, timeMs);
+    const drive = stage ? (stage.state.q[0]+(input.clothPulse ?? 0))/FACE_H
+      : F.bodyX + F.bodyZ*0.30 + F.yaw/110 + (limbDrive.active ? (limbDrive.dragNormX || 0)*0.35 : 0);
+    drape.step(dt, timeMs, drive, gpu.garmentStrength() * user.body * (stage && input.secondary === false ? 0 : 1),
       idle || limbDrive.active ? 1 : 0);
     stepBust(dt);
     const wind = phys.getWind();
@@ -2563,6 +2848,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const lens = eyeProjection(e, pose, canvas.height / (2 * VIEW.half));
         if (lamp?.strength > 0) {
           e.group.apply(e.cx + e.irisPx[0], e.cy + e.irisPx[1], pos);
+          stage?.world(pos);
           const dx = (lamp.x - 0.5 - (pos[0] - VIEW.cx) * view4[2] * 0.5) * aspect;
           const dy = lamp.y - 0.5 - (pos[1] - VIEW.cy) * view4[3] * 0.5;
           const tracking = 0.15 * lens.detail * lamp.strength / Math.hypot(dx, dy, 0.20);
@@ -2579,27 +2865,35 @@ export async function createK2DEngine(canvas, opts = {}) {
       relightConfig.leftSlope = relightConfig.irisLens && l ? [l.x, l.y] : null;
       relightConfig.layeredEyes = (r ? 1 : 0) + (l ? 2 : 0);
     }
-    if (!skipDraw) gpu.beginFrame(view4, useRelight);
+    if (!stage && !skipDraw) gpu.beginFrame(view4, useRelight);
+    const ready = stage && [];
 
     const o = [0, 0];
     for (const p of deformationOrder) {
-      if (p !== pFace && p !== pWhiteR && p !== pWhiteL) {
+      if (p !== pFace && p !== pWhiteR && p !== pWhiteL && !p.supportsTrim) {
         if ((p.L.hidden && !p.diff) || (p.diff && p.alpha() <= 0.003)) continue;
       }
       deformPart(p, o);
       if (p.volume) p.volume();
       if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
       p.constraint?.(dt, user.body, wind);
-      if (!skipDraw) gpu.uploadPos(p.mesh);
+      if (stage) {
+        stage.finish(p,dt);
+        ready.push(p.mesh);
+      } else if (!skipDraw) gpu.uploadPos(p.mesh);
     }
-    if (skipDraw) return;
+    if (skipDraw && !stage) return;
+    if (stage) {
+      gpu.beginFrame(view4,useRelight);
+      for (const mesh of ready) gpu.uploadPos(mesh);
+    }
 
     gpu.beginMaskPass();
     if (depthEyes) {
       for (const [e, iris] of sockets) if (e.lidMask && (iris.L.opacity ?? 1) > 0) e.lidMask();
     }
     const sealed = p => depthEyes && p.eye && (p.eye.ke?.apert ?? p.eye.open) <= 0.01;
-    const maskVisible = p => p && !sealed(p) && (p.L.opacity ?? 1) > 0 && (!soloGroup || drawGroupOf({ p }) === soloGroup);
+    const maskVisible = p => p && (!stage || !p.L.hidden) && !sealed(p) && (p.L.opacity ?? 1) > 0 && (!soloGroup || drawGroupOf({ p }) === soloGroup);
     if (maskVisible(pFace)) gpu.drawMask(0, pFace.mesh, pFace.tex, 1);
     if (maskVisible(pWhiteR)) gpu.drawMask(1, pWhiteR.mesh, pWhiteR.tex, pWhiteR.alpha());
     if (maskVisible(pWhiteL)) gpu.drawMask(2, pWhiteL.mesh, pWhiteL.tex, pWhiteL.alpha());
@@ -2644,7 +2938,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       }
       const p = d.p, L = p.L;
       if ((!showHair && d.hair) || sealed(p)) { d.frameAlpha = 0; continue; }
-      const a = (d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
+      const a = (stage && L.hidden && !p.diff ? 0 : d.alpha ? d.alpha() : p.alpha() * (L.hidden && !p.diff ? 0 : 1)) * (L.opacity ?? 1);
       d.frameAlpha = a;
       if (a <= 0.003) continue;
       gpu.drawMesh(p.mesh, p.tex, a, {
@@ -2664,6 +2958,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const ptEye = [0, 0], ptChin = [0, 0];
         surfMap(SKIN, HX, head.PY, ptEye); headPose(ptEye);
         surfMap(SKIN, HX, CHIN_Y, ptChin); headPose(ptChin);
+        if (stage) { stage.world(ptEye); stage.world(ptChin); }
         const toScrY = (wy) => 0.5 - (-(wy - view4[1]) * view4[3]) * 0.5;
         const scrEyeY = toScrY(ptEye[1]);
         const scrChinY = toScrY(ptChin[1]);
@@ -2672,7 +2967,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const yawRatio = clamp(Math.abs(pose.sinY) / 0.24, 0, 1);
         const outAlpha = model.faceOutlineless ? (0.28 + 0.26 * yawRatio) : (0.14 + 0.56 * yawRatio);
         const strokePx = Math.max(model.faceOutlineless ? 0.95 : 1.15, (model.faceOutlineless ? 1.15 : 1.50) * (canvas.height / 1080));
-        const fPos = p.mesh.pos;
+        const fPos = recorder?.pos(p.mesh) ?? p.mesh.pos;
         let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
         for (let i = 0; i < fPos.length; i += 2) {
           const fx = fPos[i], fy = fPos[i + 1];
@@ -2716,7 +3011,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       relightConfig.wind = wind;
       const eyeUvBox = (part) => {
         if (!part || !part.mesh || !part.mesh.n) return [0, 0, 0.01, 0.01];
-        const pos = part.mesh.pos;
+        const pos = recorder?.pos(part.mesh) ?? part.mesh.pos;
         let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
         for (let k = 0; k < part.mesh.n; k++) {
           const px = pos[k * 2], py = pos[k * 2 + 1];
@@ -2742,6 +3037,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     } else {
       gpu.endFrame();
     }
+    recorder?.commit(skipDraw);
   }
 
   let rafId = 0, lastRaf = 0, running = false;
@@ -2823,6 +3119,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     extActingOn = !!ext.acting;
     if (typeof ext.idle === 'boolean') idle = ext.idle;
     kmDirect = null;
+    if (stage) Object.assign(limbDrive, { active:false, breathRaw:undefined });
     limbDrive.rebound = undefined;
     if (ext.limbDrive) assignDrive(limbDrive, ext.limbDrive);
     applyPose(ext, target, cur, ext.immediate);
@@ -2840,7 +3137,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       cur.gazeY = target.gazeY;
     }
     stepExpr(dt, !!ext.immediate);
-    renderFrame(timeMs, dt, !doDraw, ext.expression, ext.p2lMouthParams ?? {});
+    renderFrame(timeMs, dt, !doDraw, ext.expression, ext.p2lMouthParams ?? {}, ext.skeleton);
   }
 
   function reset() {
@@ -2861,6 +3158,10 @@ export async function createK2DEngine(canvas, opts = {}) {
     mouse.x = 0; mouse.y = 0;
     dragAccX = 0; dragAccY = 0;
     limbs.reset();
+    if (stage) {
+      stage.reset(); recorder.reset();
+      for (const part of parts) part.gravityAngle = 0;
+    }
     drape.reset();
     if (bust) {
       bust.rx = bust.ry = bust.rvx = bust.rvy = 0;
@@ -2920,6 +3221,17 @@ export async function createK2DEngine(canvas, opts = {}) {
       sideR: evalHead(HX + R0 * 0.92, FACE_TOP + 0.50 * FACE_H),
     };
 
+    if (stage) {
+      const bones = stage.state.bones;
+      for (const [i,id] of ['neck','chest','spine','pelvis'].entries()) {
+        const point = bones.get(id) ?? bones.get('chest') ?? bones.values().next().value;
+        spine[i] = [...point.p];
+      }
+      for (const [key,pt] of Object.entries(headRig)) {
+        if (key === 'collar') headRig.collar = spine[0];
+        else if (Array.isArray(pt)) stage.world(pt);
+      }
+    }
     const armBones = limbs.arms.map((a) => {
       const pSh = [0, 0], pEl = [0, 0], pWr = [0, 0], pTip = [0, 0];
       armDeform(a, a.shX, a.shY, pSh);
@@ -2942,6 +3254,11 @@ export async function createK2DEngine(canvas, opts = {}) {
         wristDy: a.lastWristDy,
       };
     });
+    if (stage) for (const side of [-1,1]) {
+      const joints = ['shoulder','elbow','wrist','hand'].map(id =>
+        stage.state.bones.get(id+(side < 0 ? '_L' : '_R'))?.p?.slice());
+      if (joints.every(Boolean)) armBones.push({ side,joints });
+    }
     const wideSleeveBones = limbs.wideSleeves.map((ws) => {
       const p0 = [0, 0], p1 = [0, 0], p2 = [0, 0];
       const midX = ws.pivX + ws.side * 0.55 * R0;
@@ -2973,7 +3290,7 @@ export async function createK2DEngine(canvas, opts = {}) {
             const u = k / 4;
             const p = [0, 0];
             fn(lerp(r[0], tp[0], u), lerp(r[1], tp[1], u), p);
-            joints.push(p);
+            joints.push(stage ? stage.world(p) : p);
           }
           hairBones.push({ name: `${nm}_${si}`, grp: st.g || info.g || 'front', joints });
         }
@@ -2987,6 +3304,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       const p0 = [0, 0], p1 = [0, 0];
       pp.deform(s.px, s.py, p0);
       pp.deform(s.px, s.py + s.len * (s.type === 'sprout' ? -1 : 1), p1);
+      if (stage) { stage.world(p0); stage.world(p1); }
       pendulums.push({ id: s.id, label: s.label || s.id, root: p0, tip: p1 });
     }
 
@@ -3074,6 +3392,9 @@ export async function createK2DEngine(canvas, opts = {}) {
   return {
     model,
     modelName,
+    ...(stage && { getSkeletonDebug: () => structuredClone({
+      state:stage.state, stats:stage.solver.stats, inverted:stage.inverted, frame:recorder.frame,
+    }) }),
     gpu,
     head,
     phys,
@@ -3187,7 +3508,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           const armRatio = ovArea / aArea;
           const isSleeve = L.name.toLowerCase().includes('sleeve');
           if (selfRatio >= 0.35 || isSleeve || armRatio >= 0.20) {
-            if (!isSleeve && mountedOnBelt(L)) continue;
+            if (!stage && !isSleeve && mountedOnBelt(L)) continue;
             armCouplingViolations.push({
               name: L.name,
               side: a.side,
@@ -3224,7 +3545,12 @@ export async function createK2DEngine(canvas, opts = {}) {
       headPose(mRot);
       surfMap(SKIN, HX, CHIN_Y, cRot);
       headPose(cRot);
+      if (stage) { stage.world(eRot); stage.world(mRot); stage.world(cRot); }
       const jointModelPts = {
+        ...(stage && { wrists:[-1,1].flatMap(side => {
+          const wrist = stage.state.bones.get(side < 0 ? 'wrist_L' : 'wrist_R');
+          return wrist ? [{ side,point:[...wrist.p] }] : [];
+        }) }),
         size: [model.size[0], model.size[1]],
         hx: +cRot[0].toFixed(1),
         r0: +R0.toFixed(1),
@@ -3255,7 +3581,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         motion.spanError = Math.abs(Math.hypot(top[0] - tip[0], top[1] - tip[1]) - dist);
         motion.grip = probe(b.name, ...model.heldGrip);
       }
-      for (const name of ['leg_support', 'leg_lifted']) {
+      if (!stage) for (const name of ['leg_support', 'leg_lifted']) {
         const L = byName[name];
         if (L) {
           const x = L.x + L.w * 0.5, y = L.y + L.h * 0.95;
