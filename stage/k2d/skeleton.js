@@ -242,7 +242,7 @@ function validateRig(s) {
   return parents;
 }
 
-async function readBlocks(doc, bindings, payload, external) {
+async function readBlocks(doc, bindings, payload, external, images = []) {
   const entries = [];
   for (const binding of bindings) {
     entries.push(binding.get('weights'));
@@ -253,9 +253,11 @@ async function readBlocks(doc, bindings, payload, external) {
     if (doc.has('surface')) for (const entry of array(doc.get('surface'))) entries.push(entry);
   } else if (!(external instanceof Map) || external.size !== entries.length) reject('blocks');
   const blocks = new Map(), ranges = new Map();
-  for (const entry of entries) {
-    object(entry, payload ? 'id len sha256 off' : 'id len sha256');
-    const key = id(entry.get('id'));
+  const named = entries.length;
+  entries.push(...images);
+  for (const [i, entry] of entries.entries()) {
+    if (i < named) object(entry, payload ? 'id len sha256 off' : 'id len sha256');
+    const key = i < named ? id(entry.get('id')) : entry;
     if (blocks.has(key)) reject('duplicate');
     const len = integer(entry.get('len'), 1);
     let data;
@@ -264,7 +266,7 @@ async function readBlocks(doc, bindings, payload, external) {
       if (off > payload.length - len || ranges.has(off)) reject('range');
       ranges.set(off, off + len);
       data = payload.subarray(off, off + len);
-      entry.delete('off');
+      if (i < named) entry.delete('off');
     } else data = external.get(key);
     blocks.set(key, data);
   }
@@ -273,8 +275,9 @@ async function readBlocks(doc, bindings, payload, external) {
     for (let i = 0; i < entries.length; i++) end = ranges.get(end);
     if (end !== payload.length) reject('range');
   }
-  for (const entry of entries) {
-    const data = blocks.get(entry.get('id'));
+  for (const [i, entry] of entries.entries()) {
+    const data = blocks.get(i < named ? entry.get('id') : entry);
+    if (i >= named) blocks.delete(entry);
     if (!(data instanceof Uint8Array)) reject('blocks');
     if (data.length !== integer(entry.get('len'), 1)) reject('length');
     if (await digest(data) !== entry.get('sha256')) reject('digest');
@@ -299,7 +302,7 @@ function validateWeights(data, palette) {
   }
 }
 
-async function project(doc, payload, external) {
+async function project(doc, payload, external, images) {
   if (payload && (!(doc instanceof Map) || doc.get('magic') !== 'K2D2')) reject('magic');
   if (payload) object(doc, 'magic payloadSize skeleton', 'surface receipts');
   else object(doc, 'skeleton', 'receipts');
@@ -323,7 +326,7 @@ async function project(doc, payload, external) {
   s.set('slices', slices);
   const bones = validateRig(s);
   const bindings = rows(s, 'bindings');
-  const blocks = await readBlocks(doc, bindings, payload, external);
+  const blocks = await readBlocks(doc, bindings, payload, external, images);
   for (const row of bindings) {
     object(row, 'id slice palette grid weights', 'mask');
     if (!available.delete(row.get('slice'))) reject('slice');
@@ -355,6 +358,502 @@ export async function parseK2D2Bundle(raw, limits = SKELETON_JSON_LIMITS) {
   const length = new DataView(bytes.buffer, bytes.byteOffset, 8).getUint32(4, true);
   if (!length || length > bytes.length - 8) reject('length');
   const payloadBase = 8 + length, payload = bytes.subarray(payloadBase);
-  const result = await projectSkeletonK2dHeader(bytes.subarray(8, payloadBase), payload, limits);
-  return { version: 2, magic: 'K2D2', model: null, bytes, payloadBase, payloadSize: payload.byteLength, ...result };
+  const doc = decode(bytes.subarray(8, payloadBase), limits), images = [];
+  if (!(doc instanceof Map) || doc.get('magic') !== 'K2D2') reject('magic');
+  const stage = doc.has('stage') ? plain(object(doc.get('stage'))) : null;
+  if (stage && !doc.has('layers')) validateStage(stage);
+  const surfaceVersion = doc.has('surfaceVersion') ? integer(doc.get('surfaceVersion'), 1, 1) : null;
+  const layers = doc.has('layers') ? new Map() : null;
+  if (surfaceVersion && !layers || layers && doc.has('surface')) reject('surface');
+  if (layers) for (const row of array(doc.get('layers'))) {
+    object(row, 'slice id name x y w h mime off len sha256', 'path opacity blend clip hidden ir surface bustTarget dressHem');
+    const key = id(row.get('slice'));
+    if (layers.has(key)) reject('slice');
+    integer(row.get('id'), 0);
+    for (const k of ['x','y']) integer(row.get(k), Number.MIN_SAFE_INTEGER);
+    for (const k of ['w','h']) integer(row.get(k), 1);
+    for (const k of ['name','path','mime','blend']) if (row.has(k) && typeof row.get(k) !== 'string') reject('string');
+    for (const k of ['clip','hidden','bustTarget','dressHem']) if (row.has(k) && typeof row.get(k) !== 'boolean') reject('boolean');
+    const opacity = row.has('opacity') ? real(row.get('opacity')) : 1;
+    if (opacity < 0 || opacity > 1 || !row.get('mime')) reject('layer');
+    images.push(row);
+    if (row.has('ir')) object(row.get('ir'));
+    if (row.has('surface') !== !!surfaceVersion) reject('surface');
+    if (surfaceVersion) {
+      const domain = object(row.get('ir')).get('domain');
+      const maps = object(row.get('surface'), 'form', 'strand finish');
+      if (typeof domain !== 'string' || !domain || maps.has('strand') !== (domain === 'hair')) reject('domain');
+      if (maps.has('finish') && typeof maps.get('finish') !== 'string') reject('finish');
+      for (const k of ['form','strand']) if (maps.has(k)) images.push(object(maps.get(k), 'off len sha256'));
+    }
+    layers.set(key, plain(row));
+  }
+  for (const k of ['stage','layers','surfaceVersion']) doc.delete(k);
+  const result = await project(doc, payload, null, images), order = result.skeleton.drawOrder;
+  if (layers) {
+    if (layers.size !== order.length || order.some(k => !layers.has(k))) reject('slice');
+    validatePlayableSkeleton(result.skeleton, stage);
+  }
+  return { version: 2, magic: 'K2D2', model: null, bytes, payloadBase, payloadSize: payload.length, ...result,
+    layers: layers && order.map(k => layers.get(k)), surfaceVersion, stage };
+}
+
+export const SKELETON_MESH_LAYOUT = Object.freeze({ version: 1, order: 'row-major', diagonal: 'original' });
+
+const add = (p, v, t = 1) => [p[0]+t*v[0], p[1]+t*v[1]];
+const sub = (p, q) => add(p, q, -1);
+const norm = v => Math.hypot(...v);
+const dot = (p, q) => p.reduce((s, x, i) => s+x*q[i], 0);
+const perp = ([x,y], sign = 1) => [-sign*y, sign*x];
+const turn = (v, a) => add(v.map(x => x*Math.cos(a)), perp(v), Math.sin(a));
+const delta = (u, v) => Math.atan2(dot(perp(u), v), dot(u, v));
+
+function unit(v) {
+  const length = norm(vector(v, 2));
+  if (!length || !Number.isFinite(length)) reject('direction');
+  return v.map(x => x/length);
+}
+
+function validateStage(stage) {
+  function visit(value) {
+    if (!value || typeof value !== 'object') return;
+    if (Object.hasOwn(value, 'len') && Object.hasOwn(value, 'sha256')) reject('stage');
+    for (const [k,v] of Object.entries(value)) {
+      if (['lowerRig','limbs','heldGrip','lower_sha256','bodyProfile','off'].includes(k)) reject('stage');
+      visit(v);
+    }
+  }
+  visit(stage);
+  if (Object.hasOwn(stage, 'axes')) {
+    const a = stage.axes;
+    if (!a || Object.keys(a).length !== 2 || !(Math.abs(dot(perp(unit(a.u)), unit(a.s))) > 1e-8)) reject('axes');
+  }
+}
+
+export function solveChain(H, A, { a, b, s = 0, sigma = 1, zmin = 0, pole, handedness = 1, L = Math.max(a,b) }) {
+  const chord = sub(A,H), d = norm(chord), r2 = s*s + zmin*zmin;
+  const eps = 64 * Number.EPSILON * Math.max(a,b);
+  const alpha = Math.sqrt(Math.max(0,a*a-r2)), beta = Math.sqrt(Math.max(0,b*b-r2));
+  if (!(a > 0 && b > 0 && zmin >= 0 && Math.abs(sigma) === 1 && Math.abs(handedness) === 1 &&
+        Math.sqrt(r2) <= Math.min(a,b)+eps && d+eps >= Math.abs(alpha-beta) && d <= alpha+beta+eps) ||
+      (!d && (a !== b || !s))) reject('reach');
+  const n = d ? perp(unit(chord), handedness) : unit(pole);
+  const u = perp(n,-handedness), c = a === b ? d/2 : (d+(a-b)*(a+b)/d)/2;
+  const z2 = a*a-c*c-s*s;
+  if (z2 < zmin*zmin-eps*a) reject('depth');
+  const z = sigma*Math.sqrt(Math.max(zmin*zmin,z2)), K = add(add(H,u,c),n,s);
+  const p = norm(sub(K,H)), q = norm(sub(A,K));
+  if (!(Math.min(p,q) > L*1e-8 && Math.abs(Math.hypot(p,z)-a) <= eps &&
+        Math.abs(Math.hypot(q,z)-b) <= eps)) reject('projection');
+  return { H, K, A, z, n };
+}
+
+function contactsFor(rig, list) {
+  const groups = new Map(), contacts = [];
+  ids(list.map(c => c.id));
+  for (const c of [...list].sort((a,b) => a.id < b.id ? -1 : 1)) {
+    const bone = rig.rest.get(c.link);
+    if (!bone || !['anchored','free'].includes(c.state)) reject('contact');
+    if (c.state === 'free') continue;
+    const local = vector(c.local,2), key = JSON.stringify([c.link,...local]);
+    const point = add(bone.p, rig.direction(turn(local,bone.angle)),rig.L);
+    const target = c.target === undefined ? point : rig.register(vector(c.target,2));
+    const group = groups.get(key) ?? [];
+    if (!target.every(Number.isFinite) || group.some(t => norm(sub(target,t)) > 1e-5)) reject('contact');
+    if (!group.length) contacts.push({ id:c.id, link:c.link, point, target });
+    group.push(target);
+    groups.set(key,group);
+  }
+  return contacts;
+}
+
+export function validatePlayableSkeleton(skeleton, stage = null) {
+  if (stage) validateStage(stage);
+  const { canvas:{ w,h }, reg = [1,0,0,0,1,0], bones, chains, contacts } = skeleton;
+  const [a,b,x,c,d,y] = reg, det = a*d-b*c, L = Math.max(w,h), handedness = Math.sign(det);
+  if (!Number.isFinite(det) || !handedness) reject('registration');
+  const direction = ([u,v]) => [a*u+b*v,c*u+d*v];
+  const register = ([u,v]) => add([x,y],direction([u*w,v*h]));
+  const rest = new Map(), children = new Map(), order = [];
+  for (const bone of bones) {
+    if (!children.has(bone.parent)) children.set(bone.parent,[]);
+    children.get(bone.parent).push(bone);
+  }
+  const queue = [...(children.get(null) ?? [])];
+  if (queue.length !== 1) reject('root');
+  for (const bone of queue) {
+    const parent = rest.get(bone.parent), [dx,dy,angle] = bone.local;
+    const pos = add(parent?.pos ?? [0,0],turn([dx,dy],parent?.angle ?? 0),L);
+    if (rest.has(bone.id) || !(norm(sub(pos,[bone.rest[0]*w,bone.rest[1]*h])) <= 1e-4*L)) reject('rest');
+    const entry = { ...bone, pos, angle:(parent?.angle ?? 0)+angle, p:add([x,y],direction(pos)), i:order.length+2 };
+    if (![...entry.p,entry.angle].every(Number.isFinite)) reject('rest');
+    rest.set(bone.id,entry);
+    order.push(entry);
+    for (const child of children.get(bone.id) ?? []) queue.push(child);
+  }
+  if (order.length !== bones.length) reject('bone');
+  const point = k => rest.get(k)?.p ?? reject('axes');
+  const U = unit(stage?.axes?.u ?? sub(point('neck'),point('pelvis')));
+  const S = stage?.axes ? unit(stage.axes.s) : perp(U,handedness);
+  const ends = new Set();
+  for (const chain of chains) {
+    const { root,mid,end,sigma,foldPole,z0=0,zmin=0,s=0,rootZ=0,endZ=0 } = chain;
+    if (rootZ !== endZ || sigma*z0 < 0 || Math.abs(z0) < zmin) reject('depth');
+    const start = rest.get(root), joint = rest.get(mid), tip = rest.get(end);
+    if (joint?.parent !== root || tip?.parent !== mid || ends.has(mid) || ends.has(end)) reject('chain');
+    ends.add(mid); ends.add(end);
+    const H = start.p, K = joint.p, A = tip.p, z = z0*L;
+    const a = Math.hypot(norm(sub(K,H)),z), b = Math.hypot(norm(sub(A,K)),z);
+    const pole = unit(direction(turn(foldPole,rest.get(start.parent)?.angle ?? 0)));
+    const spec = { a,b,sigma,zmin:zmin*L,handedness,L,pole };
+    const check = solveChain(H,A,{ ...spec,s:s*L });
+    if (norm(sub(check.K,K)) > L*1e-8 || Math.abs(check.z-z) > L*1e-7) reject('chain_rest');
+    const radius = Math.hypot(s*L,z), length = norm(sub(A,H));
+    const phi = Math.atan2(length*radius,dot(sub(K,H),sub(A,K))-z*z);
+    joint.chain = { ...spec, z, phi, axis:perp(check.n,-handedness), swivel:Math.atan2(s*L,Math.abs(z)), tip };
+    tip.tip = true;
+  }
+  const rig = { L, handedness, U, S, order, rest, register, direction, gravity:skeleton.gravity ?? [0,0] };
+  rig.contacts = contactsFor(rig,contacts);
+  if (rig.contacts.some(c => norm(sub(c.target,c.point)) !== 0)) reject('static_anchor');
+  return rig;
+}
+
+function poseBones(rig, q, previous, contacts = []) {
+  const { U,S,order,rest,handedness } = rig, bones = new Map();
+  const pins = new Map(contacts.map(c => [c.link,c]));
+  for (const bone of order) {
+    const { id,parent,i,chain } = bone;
+    const base = bones.get(parent), origin = rest.get(parent);
+    let angle = (base?.angle ?? 0)+handedness*q[i], p, branch;
+    if (!base) p = add(add(bone.p,S,q[0]),U,q[1]);
+    else if (chain) {
+      const { a,b,axis,phi,tip } = chain;
+      const bend = phi+q[i], swivel = chain.swivel+q[tip.i];
+      if (bend < 0 || bend > Math.PI || Math.abs(swivel) > Math.PI/2) reject('bend');
+      const half = bend === Math.PI ? 0 : Math.cos(bend/2);
+      const d = Math.hypot(a-b,2*Math.sqrt(a*b)*half);
+      const radius = d ? a*b*Math.sin(bend)/d : a;
+      const A = add(base.p,turn(axis,base.angle),d);
+      const old = previous?.get(id);
+      const pole = old ? turn(old.branch.n,base.angle-previous.get(parent).angle) : turn(chain.pole,base.angle);
+      branch = solveChain(base.p,A,{ ...chain,s:radius*Math.sin(swivel),pole });
+      if (old && dot(branch.n,pole) < 0) reject('branch');
+      if (q[i] === 0 && q[tip.i] === 0) {
+        branch.z = chain.z;
+        branch.K = add(base.p,turn(sub(bone.p,origin.p),base.angle));
+        branch.A = add(base.p,turn(sub(tip.p,origin.p),base.angle));
+      }
+      p = branch.K;
+    } else if (bone.tip) p = base.branch.A;
+    else p = add(base.p,turn(sub(bone.p,origin.p),base.angle));
+    let stretch = 0, axis;
+    if (chain || bone.tip) {
+      const e = sub(bone.p,origin.p), f = sub(p,base.p);
+      axis = unit(e);
+      stretch = norm(f)/norm(e)-1;
+      angle = delta(e,f);
+    }
+    const frame = { p, angle, branch, axis, stretch, rest:bone.p };
+    const pin = pins.get(id);
+    if (pin && norm(sub(mapped(frame,pin.point),pin.target)) <= 1e-10) {
+      frame.p = sub(pin.target,mapped({ ...frame,p:[0,0] },pin.point));
+      if (chain) branch.K = frame.p;
+      if (bone.tip) base.branch.A = frame.p;
+    }
+    bones.set(id,frame);
+  }
+  return bones;
+}
+
+function mapped(bone, point) {
+  let v = sub(point,bone.rest);
+  if (bone.stretch) v = add(v,bone.axis,dot(v,bone.axis)*bone.stretch);
+  return add(bone.p,turn(v,bone.angle));
+}
+
+export function skinMeshVertices(rest, weights, palette, bones, out = new Float32Array(rest.length)) {
+  if (!(weights instanceof Uint8Array) || rest.length%2 || weights.length !== 4*rest.length ||
+      out.length !== rest.length) reject('length');
+  const frames = ids(palette).map(k => bones.get(k) ?? reject('bone'));
+  validateWeights(weights,palette);
+  for (let i=0; i<rest.length; i+=2) {
+    const point = [rest[i],rest[i+1]];
+    let x = 0, y = 0;
+    for (let j=i*4; j<i*4+4 && weights[j+4]; j++) {
+      const v = mapped(frames[weights[j]],point);
+      x += weights[j+4]*v[0];
+      y += weights[j+4]*v[1];
+    }
+    out[i] = x/255;
+    out[i+1] = y/255;
+  }
+  return out;
+}
+
+export function checkSignedAreaFloat32(rest, pos, triangles, handedness = 1) {
+  if (!(pos instanceof Float32Array) || rest.length !== pos.length || triangles.length%3 || Math.abs(handedness) !== 1) return false;
+  for (let i=0; i<triangles.length; i+=3) {
+    const a = triangles[i]*2, b = triangles[i+1]*2, c = triangles[i+2]*2;
+    const area = v => (v[b]-v[a])*(v[c+1]-v[a+1])-(v[c]-v[a])*(v[b+1]-v[a+1]);
+    const signed = area(rest)*area(pos)*handedness;
+    if (!(signed > 0 && Number.isFinite(signed))) return false;
+  }
+  return true;
+}
+
+const h = 1/120;
+const clamp = (v, lo, hi) => Math.max(lo,Math.min(hi,v));
+const finite = v => v.every(Number.isFinite);
+const attempt = fn => {
+  try { return fn(); } catch (e) {
+    if (!(e instanceof SyntaxError && e.code)) throw e;
+    return null;
+  }
+};
+
+function projectRows(q, rows, errors, lo, hi) {
+  const basis = [], next = q.slice();
+  function enforce(row, error) {
+    for (const r of basis) {
+      const f = dot(row,r);
+      for (let j=0; j<row.length; j++) row[j] -= f*r[j];
+    }
+    const length = Math.sqrt(dot(row,row));
+    if (length < 1e-11) return;
+    const n = row.map(x => x/length);
+    basis.push(n);
+    for (let j=0; j<q.length; j++) next[j] -= n[j]*error/length;
+  }
+  rows.forEach((row,i) => enforce(row,errors[i]+dot(row,next.map((x,j) => x-q[j]))));
+  for (let i=0; i<q.length; i++) {
+    const e = next[i]-clamp(next[i],lo[i],hi[i]);
+    if (e) enforce(q.map((_,j) => +(j === i)),e);
+  }
+  return next.map((x,i) => clamp(x,lo[i],hi[i]));
+}
+
+function boundedStep(prev, target, limits, evaluate, dt = h) {
+  const lo = [], hi = [];
+  let q = prev.q.map((x,i) => {
+    const { min,max,vmax,amax } = limits[i];
+    lo[i] = Math.max(min,x+dt*Math.max(-vmax,prev.v[i]-amax*dt));
+    hi[i] = Math.min(max,x+dt*Math.min(vmax,prev.v[i]+amax*dt));
+    if (lo[i] > hi[i]+1e-12) reject('bounds');
+    return clamp(target[i],lo[i],hi[i]);
+  });
+  if (!finite(q)) reject('target');
+  let frame = evaluate(q);
+  for (let round=0; round<3 && frame.residual > 1e-10; round++) {
+    const rows = frame.errors.map(() => []);
+    for (let i=0; i<q.length; i++) {
+      const step = 1e-6*Math.max(1,Math.abs(q[i]));
+      const probe = sign => {
+        const copy = q.slice();
+        copy[i] += sign*step;
+        return attempt(() => evaluate(copy))?.errors;
+      };
+      const a = probe(-1), b = probe(1);
+      rows.forEach((r,j) => r.push(((b ?? frame.errors)[j]-(a ?? frame.errors)[j])/(a && b ? 2*step : step)));
+    }
+    const next = projectRows(q,rows,frame.errors,lo,hi);
+    const full = attempt(() => evaluate(next));
+    if (full && full.residual < frame.residual) {
+      q = next;
+      frame = full;
+    } else {
+      q = q.map((x,i) => (x+next[i])/2);
+      frame = evaluate(q);
+    }
+  }
+  if (!(frame.residual <= 1e-10) || !finite(q) || frame.anchorError !== 0) reject('constraint');
+  const v = q.map((x,i) => (x-prev.q[i])/dt);
+  for (const [i,{min,max,vmax,amax}] of limits.entries()) {
+    if (q[i] < min || q[i] > max || Math.abs(v[i]) > vmax+1e-9 ||
+        Math.abs(v[i]-prev.v[i]) > amax*dt+1e-9) reject('bounds');
+  }
+  return { ...prev, ...frame, q, v };
+}
+
+export function createSkeletonSolver(skeleton, options = {}) {
+  const rig = validatePlayableSkeleton(skeleton,options.stage);
+  const { order,L,U,S } = rig;
+  const det = dot(perp(S),U);
+  const { speed=4*L, acceleration=30*L, spin=12, angularAcceleration=180 } = options.motion ?? {};
+  const zero = Array(order.length+2).fill(0);
+  const limits = zero.map((_,i) => {
+    const chain = order[i-2]?.chain;
+    const { min=-Infinity, max=Infinity, vmax=i<2 ? L : 4, amax=i<2 ? 6*L : 30 } = options.limits?.[i] ?? {};
+    if (!(min <= max && vmax >= 0 && amax >= 0 && finite([vmax,amax]))) reject('limits');
+    return { min:chain ? Math.max(min,-chain.phi) : min, max:chain ? Math.min(max,Math.PI-chain.phi) : max, vmax,amax };
+  });
+  const stats = { candidates:0, suffixLen:0, verifySteps:0, rejected:0, fallbacks:0, maxStall:0 };
+  let current, suffix, remainder, stall, off = false;
+
+  function evaluate(q, contacts, previous) {
+    const bones = poseBones(rig,q,previous,contacts);
+    const errors = contacts.flatMap(c => sub(mapped(bones.get(c.link),c.point),c.target));
+    const anchorError = errors.reduce((m,x) => Math.max(m,Math.abs(x)),0);
+    if (options.constraints) errors.push(...options.constraints(q));
+    return { bones, errors, anchorError, residual:errors.reduce((m,x) => Math.max(m,Math.abs(x)),0) };
+  }
+
+  function advance(prev, goal, dt = h) {
+    if (prev.contacts.length) {
+      const bones = poseBones(rig,goal,prev.bones,prev.contacts);
+      const shift = prev.contacts.reduce((v,c) =>
+        add(v,sub(c.target,mapped(bones.get(c.link),c.point)),1/prev.contacts.length),[0,0]);
+      goal[0] += dot(perp(shift),U)/det;
+      goal[1] += dot(perp(S),shift)/det;
+    }
+    const next = boundedStep(prev,goal,limits,q => evaluate(q,prev.contacts,prev.bones),dt);
+    for (const [id,b] of next.bones) {
+      const old = prev.bones.get(id), da = b.angle-old.angle;
+      const dz = (b.branch?.z ?? 0)-(old.branch?.z ?? 0);
+      b.velocity = [...sub(b.p,old.p),dz].map(x => x/dt);
+      b.spin = Math.atan2(Math.sin(da),Math.cos(da))/dt;
+      if (norm(b.velocity) > speed || Math.abs(b.spin) > spin ||
+          (old.velocity && (norm(b.velocity.map((v,i) => v-old.velocity[i])) > acceleration*dt ||
+           Math.abs(b.spin-old.spin) > angularAcceleration*dt))) reject('motion');
+    }
+    return next;
+  }
+
+  function brake(start) {
+    const n = start.v.reduce((m,v,i) => v ? Math.max(m,Math.ceil(Math.abs(v)/(limits[i].amax*h))) : m,1);
+    if (n > 32) reject('brake');
+    for (const steps of new Set([n,Math.min(32,2*n),Math.min(32,4*n)])) {
+      const path = attempt(() => {
+        const result = [];
+        let p = start;
+        for (let k=steps; k>0; k--) {
+          stats.verifySteps++;
+          p = advance(p,p.q.map((x,i) => x+p.v[i]*h*(k-1)/k));
+          result.push(p);
+        }
+        if (p.v.some(v => v !== 0)) reject('brake');
+        return result;
+      });
+      if (path) return path;
+    }
+    reject('brake');
+  }
+
+  function reset() {
+    const q = off ? zero.slice() : options.initialQ?.slice() ?? zero.slice();
+    const v = off ? zero.slice() : options.initialV?.slice() ?? zero.slice();
+    if (q.length !== zero.length || v.length !== zero.length || !finite(q) || !finite(v) ||
+        limits.some(({min,max,vmax,amax},i) => q[i]<min || q[i]>max || Math.abs(v[i])>vmax || !amax && v[i])) reject('initial');
+    const frame = evaluate(q,rig.contacts);
+    if (!(frame.residual <= 1e-10) || frame.anchorError !== 0) reject('initial');
+    if (v.every(x => x === 0)) for (const bone of frame.bones.values()) {
+      bone.velocity = [0,0,0];
+      bone.spin = 0;
+    }
+    current = { ...frame,q,v,contacts:rig.contacts,filter:[0,0,0],cursor:0,rng:0,time:0 };
+    suffix = brake(current);
+    remainder = stall = 0;
+    stats.suffixLen = suffix.length;
+    return current;
+  }
+
+  function drive(input) {
+    const gain = input.user?.body ?? 1, time = current.time+h;
+    const breath = input.breath === false ? 0 : input.breath ?? Math.sin(time*Math.PI/2);
+    const w = input.w ?? 0, gravity = input.gravity ?? rig.gravity;
+    const drag = add(input.drag ?? [0,0], gravity, L*0.01);
+    let roll = (options.kc ?? -0.03)*w;
+    const filter = current.filter.map((x,i) => roll = x+(roll-x)*(1-Math.exp(-h*60/[2,3,5][i])));
+    const rotations = new Map([['pelvis',(options.kp ?? 0.03)*w],['chest',filter[0]],
+      ['shoulder',filter[1]],['neck',filter[2]]]);
+    const q = [dot(perp(drag),U)/det+w*L*0.01,dot(perp(S),drag)/det+breath*L*0.002];
+    const world = new Map(), roles = options.roles ?? {}, localRad = input.localRad ?? {};
+    for (const {id,parent} of order) {
+      const angle = world.get(parent) ?? 0;
+      const role = Object.hasOwn(roles,id) ? roles[id] : id;
+      const local = Object.hasOwn(localRad,id) ? localRad[id] : (rotations.has(role) ? rotations.get(role)-angle : 0);
+      q.push(local);
+      world.set(id,angle+local);
+    }
+    return { time, filter, target:(input.q ?? q).map(x => gain*x) };
+  }
+
+  function propose(input, fraction) {
+    const { time,filter,target } = drive(input);
+    if (target.length !== zero.length || !finite(target) || !finite(filter)) reject('target');
+    const contacts = input.contacts ? contactsFor(rig,input.contacts) : current.contacts;
+    if (input.contacts && contacts.length) {
+      const last = poseBones(rig,current.q.map((x,i) => x-current.v[i]*h));
+      for (const c of contacts) {
+        const point = mapped(current.bones.get(c.link),c.point);
+        if (norm(sub(point,c.target)) > 0.05 || norm(sub(point,mapped(last.get(c.link),c.point))) > 0.5*h) reject('capture');
+      }
+    }
+    if (contacts.length) {
+      const pins = new Map(contacts.map(c => [c.link,c]));
+      const predicted = poseBones(rig,target);
+      for (const {chain,parent,i} of order) {
+        if (!chain) continue;
+        const { a,b,tip,phi } = chain, pin = pins.get(tip.id);
+        if (!pin || norm(sub(pin.point,tip.p))) continue;
+        const d = norm(sub(pin.target,predicted.get(parent).p));
+        if (d >= Math.abs(a-b) && d <= a+b)
+          target[i] = 2*Math.atan2(Math.sqrt((a+b)**2-d*d),Math.sqrt(d*d-(a-b)**2))-phi;
+      }
+    }
+    const goal = current.q.map((x,i) => {
+      const { amax,vmax,min,max } = limits[i], stride = amax*h*h;
+      const distance = (clamp(target[i],min,max)-x)*fraction;
+      if (!stride) return x;
+      const steps = Math.max(1,Math.ceil((Math.sqrt(1+8*Math.abs(distance)/stride)-1)/2));
+      const speed = Math.min(vmax,32*amax*h,(Math.abs(distance)/steps+(steps-1)*stride/2)/h);
+      return x+h*clamp(Math.sign(distance)*speed,current.v[i]-amax*h,current.v[i]+amax*h);
+    });
+    const next = advance({ ...current, contacts, filter, time, cursor:input.cursor ?? current.cursor, rng:input.rng ?? current.rng },goal);
+    if (input.contacts) for (const c of contacts) {
+      const from = mapped(current.bones.get(c.link),c.point), to = mapped(next.bones.get(c.link),c.point);
+      if (norm(sub(to,c.target)) > 1e-7 || norm(sub(to,from)) !== 0) reject('capture');
+    }
+    return { next, path:brake(next) };
+  }
+
+  function tick(input) {
+    if (off) {
+      current = suffix.shift() ?? current;
+      current = { ...current,filter:[0,0,0] };
+      return;
+    }
+    for (const fraction of [1,0.5]) {
+      stats.candidates++;
+      const trial = attempt(() => propose(input,fraction));
+      if (trial) {
+        current = trial.next;
+        suffix = trial.path;
+        stall = 0;
+        return;
+      }
+      stats.rejected++;
+    }
+    stats.rejectedCursor = input.cursor ?? current.cursor;
+    stats.fallbacks++;
+    stats.maxStall = Math.max(stats.maxStall,++stall);
+    current = suffix.shift() ?? current;
+  }
+
+  function step(dt,input = {}) {
+    if (!(dt >= 0 && dt <= 1)) reject('time');
+    if (input.user?.body !== undefined) off = input.user.body === 0;
+    remainder += dt;
+    while (remainder >= h-1e-14) {
+      tick(input);
+      remainder -= h;
+    }
+    stats.suffixLen = suffix.length;
+    if (remainder <= 1e-12 || !suffix.length) return current;
+    const goal = current.q.map((x,i) => x+(suffix[0].q[i]-x)*remainder/h);
+    return attempt(() => advance(current,goal,remainder)) ?? current;
+  }
+
+  reset();
+  return { rig, step, reset, stats, get state() { return current; } };
 }
