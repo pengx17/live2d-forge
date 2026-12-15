@@ -8,6 +8,9 @@ import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform, 
 import { createActingDirector } from './acting_director.js?v=10.3.20';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js?v=10.3.20';
 import { setupKeyShapes } from './keyshape_k2d.js?v=10.3.20';
+import { isK2D2Magic, parseK2D2Bundle, SKELETON_JSON_LIMITS } from './skeleton.js?v=10.3.20';
+
+export { parseK2D2Bundle, SKELETON_JSON_LIMITS };
 
 const PARAMS = [
   { key: 'yaw', min: -30, max: 30, def: 0, k: 9 },
@@ -114,6 +117,7 @@ export function parseK2DBundle(rawBytes) {
   const jsonLen = dv.getUint32(4, true);
   if (!jsonLen || jsonLen > bytes.length - 8) throw new Error('Invalid K2D1 metadata length');
   const model = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + jsonLen)));
+  if (model && typeof model === 'object' && Object.hasOwn(model, 'skeleton')) throw new Error('K2D1 bundle cannot carry skeleton');
   const payloadBase = 8 + jsonLen;
   const payloadSize = bytes.length - payloadBase;
   if (!Array.isArray(model?.layers)) throw new Error('Missing K2D1 layers');
@@ -139,6 +143,11 @@ export function parseK2DBundle(rawBytes) {
     if (ranges.some(([off], i) => i && off < ranges[i-1][1])) throw new Error('Overlapping K2D surface blocks');
   }
   return { model, bytes, payloadBase };
+}
+
+export async function readK2DBundle(rawBytes, limits) {
+  if (isK2D2Magic(rawBytes)) return parseK2D2Bundle(rawBytes, limits);
+  return { version: 1, ...parseK2DBundle(rawBytes) };
 }
 
 export function checkHairOrder(LAYERS, CHIN_Y, FACE_H) {
@@ -576,19 +585,25 @@ export async function createK2DEngine(canvas, opts = {}) {
   let modelName = (opts.modelName || q.get('model') || 'chiwa').replace(/[^A-Za-z0-9_\-]/g, '');
   let model = null;
   let bundle = null;
-  if (opts.bundleBytes) {
-    bundle = parseK2DBundle(opts.bundleBytes);
-    model = bundle.model;
-    if (model.name) modelName = model.name;
-  } else if (opts.bundleUrl) {
-    const resp = await fetch(opts.bundleUrl);
-    if (!resp.ok) throw new Error('HTTP ' + resp.status + ' for ' + opts.bundleUrl);
-    bundle = parseK2DBundle(await resp.arrayBuffer());
+  if (opts.bundleBytes || opts.bundleUrl) {
+    let raw = opts.bundleBytes;
+    if (!raw) {
+      const resp = await fetch(opts.bundleUrl);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' for ' + opts.bundleUrl);
+      raw = await resp.arrayBuffer();
+    }
+    if (isK2D2Magic(raw)) {
+      await parseK2D2Bundle(raw);
+      throw new Error('K2D2 playback is not enabled');
+    }
+    bundle = parseK2DBundle(raw);
     model = bundle.model;
     if (model.name) modelName = model.name;
   } else {
     const modelDir = (opts.modelsRoot || 'models') + '/' + modelName;
     model = await (await fetch(modelDir + '/model.json')).json();
+    if (model && typeof model === 'object' && (Object.hasOwn(model, 'skeleton') || model.magic === 'K2D2'))
+      throw new Error('Bare JSON model cannot carry K2D2 or skeleton');
     bundle = { modelDir };
   }
 

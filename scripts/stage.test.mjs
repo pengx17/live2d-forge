@@ -5,7 +5,9 @@ import { runInNewContext } from 'node:vm';
 import { lightIsolated, normalDelta } from './motion_metrics.mjs';
 import { checkArmOwnership, checkIrisShift, checkSleeveTrim, copiedTrim } from './pose_qa.mjs';
 import { K2DStagePlayer, sampleVoiceFrame } from '../stage/k2d/k2d_stage_player.js';
-import { mouthIntent, bindLipArch, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
+import { canonicalizeSkeletonJson, isK2D2Magic, projectSkeletonIr, projectSkeletonK2dHeader } from '../stage/k2d/skeleton.js?v=10.3.20';
+import { createK2DEngine, parseK2D2Bundle, readK2DBundle, SKELETON_JSON_LIMITS,
+  mouthIntent, bindLipArch, mouthBoundary, oralDepth, parseK2DBundle, applyPose, bindCloth, checkHairOrder, isCollarAccessory, flexibleBow, topwearMotion, rigidPinGroup, shadowOrders, inwardTravel, irisOffset, irisLens, eyeProjection, paintedScleraY, lashHalfWidth, lashOffset, heldTransform } from '../stage/k2d/engine.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 import { fitScalp, constrainRearMesh } from '../stage/k2d/scalp_k2d.js';
 import { createHairInertiaPhysics, jawAttachment, contactWeight } from '../stage/k2d/hair_inertia_k2d.js';
@@ -630,6 +632,187 @@ test('K2D ranges are integral and constrained to the view', () => {
   }
   const b = bundle(0, 6);
   for (let i = 0; i < b.length; i++) assert.throws(() => parseK2DBundle(b.subarray(0, i)));
+});
+
+const skeletonFixture = path => readFileSync(new URL('../packages/k2d/testdata/skeleton/' + path, import.meta.url));
+
+function framed(header, payload = [], magic = 'K2D2') {
+  const meta = Buffer.from(header);
+  const data = Buffer.concat([Buffer.from(magic), Buffer.alloc(4), meta, Buffer.from(payload)]);
+  data.writeUInt32LE(meta.length, 4);
+  return data;
+}
+
+const pairedBundle = () => framed(skeletonFixture('header/paired.json'), skeletonFixture('bytes/payload.bin'));
+
+test('K2D1 stays synchronous and rejects skeleton ownership even when null', () => {
+  const raw = bundle(0, 6);
+  assert.equal(parseK2DBundle(raw).bytes, raw);
+  assert.throws(() => parseK2DBundle(pairedBundle()), /Invalid K2D1/);
+  for (const value of ['null','{}']) {
+    const header = '{"layers":[],"skeleton":' + value + '}';
+    assert.throws(() => parseK2DBundle(framed(header, [], 'K2D1')), /cannot carry skeleton/);
+  }
+});
+
+test('K2D2 uses only the supplied view and projects relocated blocks identically', async () => {
+  const raw = pairedBundle(), padded = Buffer.concat([Buffer.alloc(7), raw, Buffer.alloc(9)]);
+  const view = new DataView(padded.buffer, padded.byteOffset + 7, raw.length);
+  assert.ok(isK2D2Magic(view));
+  assert.ok(isK2D2Magic(Uint8Array.from(raw).buffer));
+  assert.ok(!isK2D2Magic(view.buffer.slice(view.byteOffset, view.byteOffset + 3)));
+  const bundle = await parseK2D2Bundle(view);
+  assert.equal(bundle.bytes.length, raw.length);
+  assert.equal(bundle.payloadBase, raw.length - 4780);
+  assert.equal(bundle.payloadSize, 4780);
+  assert.equal(bundle.model, null);
+  assert.equal(bundle.magic, 'K2D2');
+  assert.equal(bundle.canonical.length, 1335);
+  assert.ok(skeletonFixture('canonical.json').equals(bundle.canonical));
+  assert.equal(bundle.sha256, 'f2dadbff3f144326072500ffaa65bcc1f217deec132f380f9ebc4e1e6b27ecc4');
+  assert.deepEqual(bundle.skeleton.drawOrder, ['z','a']);
+  assert.deepEqual(bundle.skeleton.slices, ['a','z']);
+  assert.ok(!Object.hasOwn(bundle.skeleton.bindings[0].weights, 'off'));
+  assert.equal(bundle.blocks.size, 4);
+  assert.ok(skeletonFixture('bytes/weight.bin').equals(bundle.blocks.get('w')));
+  assert.match(bundle.receipts.input, /^[0-9a-f]{64}$/);
+  const moved = framed(skeletonFixture('header/moved.json'), skeletonFixture('bytes/moved.bin'));
+  assert.equal((await parseK2D2Bundle(moved)).sha256, bundle.sha256);
+});
+
+test('K2D2 rejects short frames, wrong magic and invalid little-endian lengths', async () => {
+  const frame = framed('{}');
+  for (let i = 0; i < 8; i++) await assert.rejects(parseK2D2Bundle(frame.subarray(0,i)), { code: 'length' });
+  await assert.rejects(parseK2D2Bundle(bundle(0,6)), { code: 'magic' });
+  for (const length of [0, 3, 0xffffffff]) {
+    frame.writeUInt32LE(length, 4);
+    await assert.rejects(parseK2D2Bundle(frame), { code: 'length' });
+  }
+});
+
+test('K2D2 rejects ambiguous raw JSON before interpreting fields', async () => {
+  await assert.rejects(parseK2D2Bundle(framed('\ufeff{}')), { code: 'bom' });
+  for (const s of ['{"a":1,"\\u0061":2}', '{"😀":0,"\\ud83d\\ude00":0}', '"\\ud800"', '"\\udfff"',
+    '"\n"', '"\\q"', '{}x', '01', '1.', '+1', [34,0xc0,0xaf,34], [34,0xed,0xa0,0x80,34]]) {
+    await assert.rejects(parseK2D2Bundle(framed(s)), { name: 'SyntaxError', code: 'json' });
+  }
+});
+
+test('K2D2 integer slots reject float, negative zero and lossy lexemes', async () => {
+  const empty = skeletonFixture('header/empty.json').toString();
+  for (const raw of ['-0','1.0','1e0','1e-400','9007199254740991.1','9007199254740993']) {
+    const input = empty.replace('"w":1', '"w":' + raw);
+    await assert.rejects(parseK2D2Bundle(framed(input)), { code: 'integer' });
+  }
+});
+
+test('K2D2 validates ownership, physical coverage and actual payload bytes', async () => {
+  await assert.rejects(parseK2D2Bundle(framed('{"magic":"K2D2","payloadSize":0}')), { code: 'missing' });
+  const empty = skeletonFixture('header/empty.json').toString();
+  for (const key of ['lowerRig','limbs','heldGrip','layers','surfaceVersion','form','strand']) {
+    await assert.rejects(parseK2D2Bundle(framed('{"' + key + '":null,' + empty.slice(1))), { code: 'unknown' });
+  }
+  const raw = pairedBundle();
+  raw[raw.length-1] ^= 1;
+  await assert.rejects(parseK2D2Bundle(raw), { code: 'digest' });
+  for (const name of ['overlap','mid-gap','trailer']) {
+    const meta = skeletonFixture('header/' + name + '.json');
+    const payload = skeletonFixture(name === 'trailer' ? 'bytes/tail.bin' : 'bytes/payload.bin');
+    await assert.rejects(parseK2D2Bundle(framed(meta, payload)), { code: 'range' });
+  }
+});
+
+test('skeleton limits count decoded UTF-8 bytes, values and containers', async () => {
+  assert.ok(Object.isFrozen(SKELETON_JSON_LIMITS));
+  assert.deepEqual(SKELETON_JSON_LIMITS, {
+    maxBytes: 4194304, maxDepth: 64, maxStringBytes: 1048576, maxElements: 200000, maxObjectKeys: 10000,
+  });
+  for (const [key, n, text] of [
+    ['maxBytes', 5, '"雪"'], ['maxDepth', 64, '['.repeat(64) + ']'.repeat(64)],
+    ['maxStringBytes', 4, '{"\\ud83d\\ude00":0}'], ['maxStringBytes', 3, '"雪"'],
+    ['maxStringBytes', 4, '"a\\u96ea"'], ['maxObjectKeys', 2, '{"a":0,"b":{"a":1,"b":2}}'],
+    ['maxElements', 6, '{"k":[null,true,1,"v"]}'],
+  ]) {
+    const input = Buffer.from(text);
+    await canonicalizeSkeletonJson(input, { [key]: n });
+    await assert.rejects(canonicalizeSkeletonJson(input, { [key]: n-1 }), { code: 'json' });
+  }
+  const meta = skeletonFixture('header/empty.json');
+  await parseK2D2Bundle(framed(meta), { maxBytes: meta.length });
+  await assert.rejects(parseK2D2Bundle(framed(meta), { maxBytes: meta.length - 1 }), { code: 'json' });
+  await assert.rejects(canonicalizeSkeletonJson(Buffer.from('['.repeat(65) + ']'.repeat(65))), { code: 'json' });
+  const keys = Array.from({ length: 10001 }, (_, i) => '"' + i + '":0');
+  await canonicalizeSkeletonJson(Buffer.from('{' + keys.slice(1).join(',') + '}'));
+  await assert.rejects(canonicalizeSkeletonJson(Buffer.from('{' + keys.join(',') + '}')), { code: 'json' });
+});
+
+test('P0 corpus matches SHA-256, canonical bytes and first rejection across all transports', async () => {
+  const manifest = JSON.parse(skeletonFixture('manifest.json'));
+  const reference = skeletonFixture('canonical.json');
+  let total = 0, identical = 0;
+  for (const kind of ['jcs','ir','header']) for (const row of manifest[kind]) {
+    const raw = skeletonFixture(row.path);
+    const result = kind === 'jcs' ? canonicalizeSkeletonJson(raw)
+      : kind === 'ir' ? projectSkeletonIr(raw, new Map(Object.entries(row.blocks).map(([k,p]) => [k,skeletonFixture(p)])))
+      : projectSkeletonK2dHeader(raw, skeletonFixture(row.payload));
+    if (!row.ok) await assert.rejects(result, { name: 'SyntaxError', code: row.reject_code }, row.path);
+    else {
+      const { canonical, sha256 } = await result;
+      assert.equal(sha256, row.canonical_sha256, row.path);
+      if (sha256 === manifest.canonical.sha256) {
+        assert.ok(reference.equals(canonical), row.path);
+        identical++;
+      }
+    }
+    total++;
+  }
+  assert.deepEqual([total, identical], [126,5]);
+});
+
+test('readK2DBundle discriminates legacy models and validation-only bundles', async () => {
+  const v1 = bundle(0,6);
+  assert.deepEqual(await readK2DBundle(v1), { version:1, ...parseK2DBundle(v1) });
+  const v2 = await readK2DBundle(pairedBundle());
+  assert.equal(v2.version, 2);
+  assert.equal(v2.model, null);
+  await assert.rejects(readK2DBundle(pairedBundle(), { maxBytes: 8 }), { code: 'json' });
+});
+
+test('engine rejects inline K2D2 after validation and before canvas access', async () => {
+  const open = bundleBytes => createK2DEngine(null, { query:new URLSearchParams(), bundleBytes });
+  await assert.rejects(open(pairedBundle()), /K2D2 playback is not enabled/);
+  await assert.rejects(open(framed('[]')), { code: 'magic' });
+});
+
+test('engine applies HTTP, validation and playback gates in order', async t => {
+  const open = () => createK2DEngine(null, { query:new URLSearchParams(), bundleUrl:'fixture.k2d' });
+  let response = new Response(null, { status:403 });
+  t.mock.method(globalThis, 'fetch', async () => response);
+  await assert.rejects(open(), /HTTP 403/);
+  response = new Response(framed('[]'));
+  await assert.rejects(open(), { code:'magic' });
+  response = new Response(pairedBundle());
+  await assert.rejects(open(), /K2D2 playback is not enabled/);
+});
+
+test('bare JSON cannot bypass skeleton ownership checks', async t => {
+  let model;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(model));
+  for (model of [{skeleton:null}, {skeleton:{}}, {magic:'K2D2'}]) {
+    await assert.rejects(createK2DEngine(null, { query:new URLSearchParams() }), /Bare JSON model cannot carry/);
+  }
+});
+
+test('browser reader requires Web Crypto and has no native JSON parser or Node dependencies', async () => {
+  const src = readFileSync(new URL('../stage/k2d/skeleton.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /node:|\bBuffer\b|JSON\.parse/);
+  const prop = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  try {
+    Object.defineProperty(globalThis, 'crypto', { configurable:true, value:{} });
+    await assert.rejects(parseK2D2Bundle(pairedBundle()), { name:'SyntaxError', code:'crypto' });
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', prop);
+  }
 });
 
 test('invalid pose samples leave both targets and springs finite', () => {
