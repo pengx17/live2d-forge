@@ -723,6 +723,16 @@ export function createSkeletonSolver(skeleton, options = {}) {
     return { min:chain ? Math.max(min,-chain.phi) : min, max:chain ? Math.min(max,Math.PI-chain.phi) : max, vmax,amax };
   });
   const lever = (p,c) => dot(perp(sub(rig.rest.get(p).p,rig.rest.get(c).p),rig.handedness),S);
+  const arms = new Map();
+  for (const {chain,parent,i} of order) {
+    if (!chain || chainCount.get(parent) !== 1) continue;
+    const root = rig.rest.get(parent);
+    const role = options.roles?.[parent] ?? parent.replace(/_[LR]$/, '');
+    if (root.chain || root.tip || role !== 'shoulder') continue;
+    const span = lever(chain.tip.id,parent);
+    if (options.motion) limits[root.i].armAccel = limits[i].armAccel = .4*acceleration/(chain.a+chain.b);
+    arms.set(parent,span/Math.max(span*span,(.1*L)**2));
+  }
   const spine = ['chest','spine','pelvis'].every(k => rig.rest.has(k)) && lever('chest','spine');
   const waist = spine && lever('spine','pelvis');
   const stats = { candidates:0, suffixLen:0, verifySteps:0, rejected:0, fallbacks:0, maxStall:0 };
@@ -896,11 +906,13 @@ export function createSkeletonSolver(skeleton, options = {}) {
       const sway = (.45-.9*w)*follow(9,lift,.12)*(1-(options.motion ? follow(22,attention,.12) : attention));
       rotations.set('spine',smooth(13,input.lean ?? 0)+(lag-q[0]+sway-rotations.get('pelvis')*waist)/spine);
     }
+    const trail = arms.size ? follow(24,follow(23,q[0],.045)-q[0],.14) : 0;
     const world = new Map(), roles = options.roles ?? {}, localRad = input.localRad ?? {};
     for (const {id,parent} of order) {
       const angle = world.get(parent) ?? 0;
       const role = Object.hasOwn(roles,id) ? roles[id] : id.replace(/_[LR]$/, '');
-      const local = Object.hasOwn(localRad,id) ? localRad[id] : (rotations.has(role) ? rotations.get(role)-angle : 0);
+      const swing = arms.has(id) ? .045*Math.tanh(2.4*trail*arms.get(id)/.045) : 0;
+      const local = Object.hasOwn(localRad,id) ? localRad[id] : (rotations.has(role) ? rotations.get(role)-angle+swing : 0);
       q.push(local);
       world.set(id,angle+local);
     }
@@ -922,7 +934,7 @@ export function createSkeletonSolver(skeleton, options = {}) {
     boundTarget(target);
     const margin = contacts.length ? aim(target,contacts) : Infinity;
     const goal = current.q.map((x,i) => {
-      const { amax:cap,vmax } = limits[i];
+      const { amax:hard,vmax,armAccel=Infinity } = limits[i], cap = Math.min(hard,armAccel);
       const amax = Number.isFinite(margin) && i <= order[0].i ? cap/2 : cap, stride = amax*h*h;
       const distance = (target[i]-x)*fraction;
       if (options.motion && i === 0 && !input.q) return x + clamp(distance, -vmax*h, vmax*h);
