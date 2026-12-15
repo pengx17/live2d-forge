@@ -220,34 +220,53 @@ test "occluded hair guides keep distinct rear and middle root depths" {
   }
 }
 
-fn hair_fixture(back : codec::Image, mid : codec::Image, front : codec::Image) -> json::Json {
+fn hair_fixture(
+  world : World, back : codec::Image, mid : codec::Image, front : codec::Image, scalp : codec::Image,
+) -> Result[json::Json,String] {
+  let st = LayerEmitState::{ parts_dir: "", w: back.width, h: back.height, lid: 0, layers: [], pending_pngs: [] }
+  let rigid = emit_scalp(world,st,"後頭部",scalp)
+  let slots = [
+    emit_hair(world,st,"後ろ髪","後ろ髪",back,"back","clumpBack")?,
+    emit_hair(world,st,"中髪","頭/中髪",mid,"side","midHair")?,
+    emit_hair(world,st,"前髪","頭/前髪",front,"bangs","clumpFront")?,
+  ]
   let model : Array[(String,json::Json)] = []
-  let _ = append_hair_fields(model,[
-    ("後ろ髪",back,"back","clumpBack"), ("中髪",mid,"side","midHair"), ("前髪",front,"bangs","clumpFront"),
-  ],96.0,56.0,158,140.0,6,Map::new())
-  json::Json::obj(model)
+  let count = append_hair_fields(model,st.layers,rigid,slots,96.0,56.0,158,140.0,Map::new())?
+  debug_assert(count+rigid.length() == st.layers.length(),"field count differs from emitted layers")
+  Ok(json::Json::obj(model))
 }
 
-test "missing or strandless middle layers break contact across the gap" {
+test "blank scalp leaves no pin and a blank middle layer breaks contact" (world : World) {
   let paint = guide_paint(8)
   let empty = codec::Image::new(192,320)
-  let line = empty.clone()
-  for x in 24..168 { line.set_rgba(x,60,30,25,48,255) }
-  for mid in [empty,line] {
-    let fields = hair_fixture(paint,mid,paint).get("hairClumps").unwrap_or(json::Json::null())
-    debug_assert(fields.get("中髪").is_none(),"empty field")
-    for key in ["後ろ髪","前髪"] {
-      debug_assert(fields.get(key).is_some() && fields.get(key).unwrap_or(json::Json::null()).get("contact").is_none(),"contact crossed a gap")
-    }
+  let mid = empty.clone()
+  mid.set_rgba(40,60,30,25,48,16)
+  let model = match hair_fixture(world,paint,mid,paint,empty) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(model.get_array("hairRigid").unwrap_or([]).length() == 0,"dangling scalp")
+  let fields = model.get("hairClumps").unwrap_or(json::Json::null())
+  debug_assert(fields.get("中髪").is_none(),"empty field")
+  for key in ["後ろ髪","前髪"] {
+    debug_assert(fields.get(key).is_some() && fields.get(key).unwrap_or(json::Json::null()).get("contact").is_none(),"contact crossed a gap")
+  }
+  debug_assert(check_pin_field(model).is_ok(),"live front field rejected")
+}
+
+test "nonempty side paint cannot fall back to the fringe without a mesh and flow" (world : World) {
+  let paint = guide_paint(8)
+  let empty = codec::Image::new(192,320)
+  for size in [(4,30),(160,1),(16,64)] {
+    let mid = empty.clone()
+    for y in 0..size.1 { for x in 0..size.0 { mid.set_rgba(x+8,y+8,30,25,48,255) } }
+    debug_assert(hair_fixture(world,paint,mid,paint,empty).is_err(),"incomplete middle field")
   }
 }
 
-test "hair contacts resolve forward in paint order and retain the rigid scalp" {
+test "hair contacts resolve forward in paint order and retain the rigid scalp" (world : World) {
   let paint = codec::Image::new(256,320)
   for y in 32..144 { for x in 64..224 { paint.set_rgba(x,y,40,18,21,255) } }
   let second = paint.clone()
   for y in 144..304 { for x in 64..112 { second.set_rgba(x,y,40,18,21,255) } }
-  let model = hair_fixture(paint,second,second)
+  let model = match hair_fixture(world,paint,second,second,paint) { Ok(v) => v; Err(e) => panic(e) }
   let rigid = model.get("hairRigid").unwrap_or(json::Json::null())
   debug_assert(json::stringify(rigid).unwrap_or("") == "[\"後頭部\"]","missing scalp pin")
   let fields = model.get("hairClumps").unwrap_or(json::Json::null())
@@ -290,10 +309,10 @@ test "paint contact excludes unrelated strokes inside an overlap" {
   debug_assert(rows > 1L && end < 300L,"a different stroke pinned the free end")
 }
 
-test "the motion field keeps the measured guide axes, coupling and full paint flow" {
+test "the motion field keeps the measured guide axes, coupling and full paint flow" (world : World) {
   let sheet = guide_paint(8)
   let empty = codec::Image::new(192,320)
-  let model = hair_fixture(empty,empty,sheet)
+  let model = match hair_fixture(world,empty,empty,sheet,empty) { Ok(v) => v; Err(e) => panic(e) }
   let front = model.get("hairClumps").unwrap_or(json::Json::null()).get("前髪").unwrap_or(json::Json::null())
   let (expected,_) = split_hair_lobe(sheet,6,96.0,56.0,false,1,0.34,[],158)
   let actual = front.get_array("strands").unwrap_or([])

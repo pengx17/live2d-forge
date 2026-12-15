@@ -1,87 +1,43 @@
 import "codec"
+import "json"
 
-test "only disconnected lower locks change hair depth" {
-  let front = codec::Image::new(30, 30)
-  let mid = codec::Image::new(30, 30)
-  for y in 2..27 {
-    front.set_rgba(5, y, 60, 30, 10, 255)
-    if y > 17 { front.set_rgba(15, y, 90, 40, 70, 186) }
-  }
-  front.set_rgba(23, 18, 60, 30, 10, 255)
-  transfer_detached_tips(front, mid, 15, 21)
-  debug_assert(front.get_a(5, 26) == 255 && front.get_a(23, 18) == 255, "changed crown or short wisp")
-  debug_assert(front.get_a(15, 26) == 0 && mid.get_a(15, 26) == 186 && mid.get_r(15, 26) == 90, "lost tip")
+test "a merged fringe must preserve every earring relation" {
+  let fronts = ["first","last"]
+  debug_assert(ear_above_front(["first","last","ear"],fronts,"ear").unwrap_or(false),"ear covered")
+  debug_assert(!ear_above_front(["ear","first","last"],fronts,"ear").unwrap_or(true),"ear raised")
+  debug_assert(ear_above_front(["first","ear","last"],fronts,"ear").is_err(),"unrepresentable sandwich")
 }
 
-test "a shared root preserves protruding fringe and soft tips independently of paint" {
-  for ink in [45, 170] {
-    let crown = codec::Image::new(100, 160)
+test "compact pins require an emitted front field on the matching shell" (world : World) {
+  let empty = codec::Image::new(192,320)
+  let model = match hair_fixture(world,guide_paint(8),empty,empty,empty) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(check_pin_field(model).is_err(),"pin points to absent fringe")
+  let other = json::Json::obj([("shell",json::Json::str("midHair"))])
+  let fields = json::Json::obj([("前髪",other)])
+  debug_assert(check_pin_field(json::Json::obj([("hairClumps",fields)])).is_err(),"pin follows wrong shell")
+}
+
+test "contact between distinct sheets requires matching paint at the shared root" {
+  for ink in [45,170] {
+    let crown = codec::Image::new(100,160)
     let drape = crown.clone()
-    let fringe = crown.clone()
     for y in 10..150 {
       for x in 12..84 {
-        if y < 72 { crown.set_rgba(x, y, 45, 32, 52, 255) }
-        if x < 32 { drape.set_rgba(x, y, ink, 32, 52, 255) }
-        if y >= 57 && y < 98 && x >= 60 { fringe.set_rgba(x, y, 28, 19, 32, 255) }
+        if y < 72 { crown.set_rgba(x,y,45,32,52,255) }
+        if x < 32 { drape.set_rgba(x,y,ink,32,52,255) }
       }
     }
-    crown.set_rgba(80, 143, 45, 32, 52, 255)
-    crown.set_rgba(40, 72, 45, 32, 52, 108)
-    fringe.set_rgba(74, 98, 28, 19, 32, 39)
-    debug_assert(drapes_below_chin(drape, 88, 80.0), "long lock not classified")
-    let original = crown.clone()
-    let front = match nested_front(crown, drape, fringe, 88, 80.0, original, original, []) {
-      Some(im) => im
-      None => panic("independent fringe forced a horizontal cut")
-    }
-    debug_assert(front.get_a(40, 72) == 108 && front.get_a(74, 98) == 39, "soft tips changed")
-    debug_assert(front.get_r(68, 61) == 45 && front.get_r(68, 95) == 28, "wrong paint at overlap or tip")
-    debug_assert(front.get_a(18, 83) == 0 && drape.get_a(18, 83) == 255, "drape transferred or cut")
-    debug_assert(hair_contact(drape, front, 19.2,"base").is_some() == (ink == 45), "wrong contact")
+    debug_assert(hair_contact(drape,crown,19.2,"base").is_some() == (ink == 45),"wrong contact")
   }
 }
 
-test "a shared tail or incidental contact cannot certify a separate crown" {
-  let base = codec::Image::new(96, 144)
-  let side = base.clone()
-  for y in 12..138 {
-    for x in 12..34 { side.set_rgba(x, y, 50, 40, 30, 255) }
-  }
-  let dot = base.clone()
-  dot.set_rgba(12, 12, 50, 40, 30, 255)
-  for im in [base, dot, side] {
-    debug_assert(nested_front(im, side, base.clone(), 84, 80.0, base, base, []).is_none(), "unrelated or fused hair attached")
-  }
-}
-
-test "declared continuous drape stays on its own mesh without a shared crown root" {
-  let crown = codec::Image::new(96,144)
-  let side = crown.clone()
-  let fringe = crown.clone()
-  for y in 8..138 {
-    for x in 12..33 { side.set_rgba(x,y,50,45,30,255) }
-    if y < 48 { for x in 38..83 { crown.set_rgba(x,y,30,35,25,255) } }
-  }
-  let full = crown.clone()
-  codec::alpha_over_in_place(full,side)
-  let front = match nested_front(crown,side,fringe,84,80.0,full,full,[],true) {
-    Some(im) => im
-    None => panic("declared lock fell back to detached tips")
-  }
-  for y in 8..138 {
-    debug_assert(front.get_a(16,y) == 0 && side.get_a(16,y) == 255 && full.get_a(16,y) == 255,"duplicate or lost lock")
-  }
-  debug_assert(front.get_a(45,24) == 255,"crown missing")
-}
-
-test "small declared drape stays in the full front when only the combined hair clears the jaw budget" {
-  let crown = codec::Image::new(96,144)
-  let drape = crown.clone()
-  let short = crown.clone()
-  for y in 78..108 { for x in 8..12 { drape.set_rgba(x,y,50,45,30,255) } }
-  for y in 84..92 { for x in 18..93 { short.set_rgba(x,y,30,35,25,255) } }
-  let full = short.clone()
-  codec::alpha_over_in_place(full,drape)
-  let joined = nested_front(crown,drape,short,84,80.0,full,full,[],true)
-  debug_assert(joined.is_none() && full.get_a(10,100) == 255, "drape dropped below mesh emission area")
+test "rear paint stays behind the core and keeps isolated soft tips" {
+  let core = codec::Image::new(48,64)
+  let lock = core.clone()
+  core.set_rgba(10,10,90,80,70,255)
+  lock.set_rgba(10,10,20,35,50,255)
+  lock.set_rgba(24,60,60,30,10,39)
+  paint_behind_core(core,lock)
+  debug_assert(core.get_r(10,10) == 90 && core.get_a(10,10) == 255,"core overwritten")
+  debug_assert(core.get_r(24,60) == 60 && core.get_a(24,60) == 39,"tip lost")
 }
