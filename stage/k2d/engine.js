@@ -1,13 +1,13 @@
-import { runtimeIR } from './layer_ir.js?v=10.3.19';
+import { runtimeIR } from './layer_ir.js?v=10.3.20';
 import { bindSleeveTrim, garmentMotion, sleeveFreedom } from './cloth.js?v=10.3.16';
-import { ornamentVolume, bindOrnaments } from './ornament_volume.js?v=10.3.19';
-import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.19';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.3.19';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.19';
-import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform, lowerRigLeg } from './limb_physics_k2d.js?v=10.3.19';
-import { createActingDirector } from './acting_director.js?v=10.3.19';
-import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js?v=10.3.19';
-import { setupKeyShapes } from './keyshape_k2d.js';
+import { ornamentVolume, bindOrnaments } from './ornament_volume.js?v=10.3.20';
+import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.20';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.3.20';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.20';
+import { createLimbPhysics, hemFreedom, isLegLayer, isPlantedLeg, legTransform, lowerRigLeg } from './limb_physics_k2d.js?v=10.3.20';
+import { createActingDirector } from './acting_director.js?v=10.3.20';
+import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js?v=10.3.20';
+import { setupKeyShapes } from './keyshape_k2d.js?v=10.3.20';
 
 const PARAMS = [
   { key: 'yaw', min: -30, max: 30, def: 0, k: 9 },
@@ -326,7 +326,7 @@ export function isFrontDetailLayer(L, hasDedicatedBowLayer) {
     || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
 }
 
-export { flexibleBow } from './ornament_volume.js?v=10.3.19';
+export { flexibleBow } from './ornament_volume.js?v=10.3.20';
 
 function garmentAlpha(layer) {
   const ctx = new OffscreenCanvas(layer.w, layer.h).getContext('2d');

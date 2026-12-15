@@ -1,9 +1,9 @@
 import { clothFlex } from './cloth.js?v=10.3.16';
 import { createPaintCache } from './acrylic.js?v=1';
 import { MEDIUM } from './wgsl_surface.js?v=10.3.13';
-import { SHADER_WGSL, MIP_WGSL } from './wgsl_sprite.js?v=10.3.19';
+import { SHADER_WGSL, MIP_WGSL } from './wgsl_sprite.js?v=10.3.20';
 import { GBUF_WGSL } from './wgsl_gbuffer.js?v=10.3.18';
-import { RELIGHT_POST_WGSL } from './wgsl_relight.js?v=10.3.19';
+import { RELIGHT_POST_WGSL } from './wgsl_relight.js?v=10.3.20';
 import { BLOOM_WGSL } from './wgsl_bloom.js?v=10.3.18';
 import { PARTICLES_WGSL, PARTICLES_DRAW_WGSL } from './wgsl_particles.js?v=10.3.13';
 

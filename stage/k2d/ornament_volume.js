@@ -1,5 +1,5 @@
 import { bindSleeveTrim } from './cloth.js?v=10.3.16';
-import { clamp, lerp, sstep } from './head3d_k2d.js?v=10.3.19';
+import { clamp, lerp, sstep } from './head3d_k2d.js?v=10.3.20';
 
 // Smooth the opaque silhouette without counting flyaways or transparent padding.
 function silhouette(L) {
