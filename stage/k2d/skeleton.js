@@ -896,7 +896,8 @@ export function createSkeletonSolver(skeleton, options = {}) {
     const drag = add(input.drag ?? [0,0], gravity, L*0.01);
     let roll = (options.kc ?? 0.025)*w;
     for (let i=0;i<3;i++) roll = follow(i,roll,1-Math.exp(-h*60/[2,3,5][i]));
-    const rotations = new Map([['pelvis',(options.kp ?? -0.025)*w],['chest',filter[0]],
+    const kp = options.kp ?? -Math.min(0.025, .25*shift/Math.max(waist ? Math.abs(waist) : 0, 1e-5*L));
+    const rotations = new Map([['pelvis',kp*w],['chest',filter[0]],
       ['shoulder',filter[1]],['neck',filter[2]]]);
     const dx = slide(7,dot(perp(drag),U)/det,.88), dy = slide(18,dot(perp(S),drag)/det,.1);
     const q = [dx+w*L*0.01,smooth(10,dy+lift)];
