@@ -1,0 +1,287 @@
+import "crypto"
+import "json"
+
+struct EmitRig {
+  points : Map[String, Array[Double]]
+  planted : Array[String]
+  length : Double
+  fields : Array[(String,json::Json)]
+}
+
+fn emit_rig(model : json::Json) -> Result[EmitRig, String] {
+  let legs = sk_get(model,"lowerRig").get_array("legs").unwrap_or([])
+  let missing = "K2D2 skeleton emission requires full-body lowerRig"
+  if legs.length() != 2 { return Err(missing) }
+  let size = model.get_array("size").unwrap_or([])
+  if size.length() != 2 { return Err("size") }
+  let canvas = json::Json::obj([("w",size[0]),("h",size[1])])
+  let w = sk_int(canvas,"w",1L,16384L)?.to_double()
+  let h = sk_int(canvas,"h",1L,16384L)?.to_double()
+  let length = w.max(h)
+  let points : Map[String,Array[Double]] = Map::new()
+  let planted : Array[String] = []
+  let bones : Array[json::Json] = []
+  let chains : Array[json::Json] = []
+  let contacts : Array[json::Json] = []
+  let bone = fn(id : String, parent : String, p : Array[Double]) -> Unit {
+    let q = points.get(parent).unwrap_or([0.0,0.0])
+    let local = [json::Json::float((p[0]-q[0])/length),json::Json::float((p[1]-q[1])/length),json::Json::int(0L)]
+    let link = if parent == "" { json::Json::null() } else { json::Json::str(parent) }
+    bones.push(json::Json::obj([("id",json::Json::str(id)),("parent",link),
+      ("rest",lower_xy((p[0]/w,p[1]/h))),("local",json::Json::arr(local))]))
+    points.set(id,p)
+  }
+  let arms = sk_get(model,"limbs").get_array("arms").unwrap_or([])
+  for arm in arms {
+    let side = match sk_int(arm,"side",-1L,1L)?.to_int() { -1 => "L"; 1 => "R"; _ => return Err("arm side") }
+    if points.contains("shoulder_"+side) { return Err("duplicate arm") }
+    for pair in [("shoulder_","sh"),("elbow_","el"),("wrist_","wr"),("hand_","tip")] {
+      let (name,key) = pair
+      points.set(name+side,sk_vec(sk_get(arm,key),2)?)
+    }
+  }
+  for leg in legs {
+    let side = match leg.get_str("frame") { Some("leg_l") => "L"; Some("leg_r") => "R"; _ => return Err(missing) }
+    if points.contains("hip_"+side) { return Err(missing) }
+    for pair in [("hip_","hip"),("knee_","knee"),("foot_","ankle")] {
+      let (name,key) = pair
+      let p = sk_vec(sk_get(leg,key),2)?
+      points.set(name+side,[p[0]*w,p[1]*h])
+    }
+    let foot = points.get("foot_"+side).unwrap_or([])
+    points.set("sole_"+side,foot)
+    if leg.get_str("stance") == Some("planted") {
+      planted.push(side)
+      for k in ["ankle","heel","toe"] {
+        let p = sk_vec(sk_get(leg,k),2)?
+        let x = (p[0]*w-foot[0])/length
+        let y = (p[1]*h-foot[1])/length
+        if k != "ankle" && x == 0.0 && y == 0.0 { continue }
+        let id = if k == "ankle" { "anchor_"+side+"_0" } else { "sole_"+side+"_"+k }
+        contacts.push(json::Json::obj([("id",json::Json::str(id)),("state",json::Json::str("anchored")),
+          ("link",json::Json::str((if k == "ankle" { "foot_" } else { "sole_" })+side)),("local",lower_xy((x,y)))]))
+      }
+    }
+  }
+  let midpoint = fn(prefix : String) -> Array[Double] {
+    let a = points.get(prefix+"L").unwrap_or([])
+    let b = points.get(prefix+"R").unwrap_or([])
+    [(a[0]+b[0])*0.5,(a[1]+b[1])*0.5]
+  }
+  let face = sk_get(sk_get(model,"curves"),"face")
+  let n = face.get_array("R").unwrap_or([]).length().to_double()
+  let cx = match face.get_f64("cx") { Some(v) => v; None => return Err("face") }
+  let y = match face.get_f64("y0") { Some(v) => v; None => return Err("face") }
+  let waist = match model.get_f64("waistY") { Some(v) => v; None => return Err("waistY") }
+  if n == 0.0 { return Err("face") }
+  let neck = [face.get_f64("chinX").unwrap_or(cx),y+n-1.0-0.025*n]
+  let pelvis = midpoint("hip_")
+  let chest = if arms.length() == 2 { midpoint("shoulder_") } else {
+    let mirrored = 2.0*waist-pelvis[1]
+    [pelvis[0],if mirrored > neck[1] { mirrored } else { (neck[1]+waist)*0.5 }]
+  }
+  let dx = chest[0]-pelvis[0]
+  let dy = chest[1]-pelvis[1]
+  let t = if dy == 0.0 { 0.5 } else { clamp_d((waist-pelvis[1])/dy,0.0,1.0) }
+  bone("pelvis","",pelvis)
+  bone("spine","pelvis",[pelvis[0]+dx*t,pelvis[1]+dy*t])
+  bone("chest","spine",chest)
+  bone("neck","chest",neck)
+  bone("head","neck",[cx,y+0.5*n])
+  for side in ["L","R"] {
+    for arm in [false,true] {
+      if arm && !points.contains("shoulder_"+side) { continue }
+      let ids = if arm { ["shoulder_","elbow_","wrist_","hand_"] } else { ["hip_","knee_","foot_","sole_"] }
+      for i in 0..4 {
+        ids[i] = ids[i]+side
+        let parent = if i > 0 { ids[i-1] } else if arm { "chest" } else { "pelvis" }
+        bone(ids[i],parent,points.get(ids[i]).unwrap_or([]))
+      }
+      let a = points.get(ids[0]).unwrap_or([])
+      let k = points.get(ids[1]).unwrap_or([])
+      let b = points.get(ids[2]).unwrap_or([])
+      if a == k || b == k { return Err("degenerate limb") }
+      let (nx,ny) = sk_unit(lower_xy((a[1]-b[1],b[0]-a[0])))?
+      let s = (nx*(k[0]-a[0])+ny*(k[1]-a[1]))/length
+      chains.push(json::Json::obj([("id",json::Json::str((if arm { "arm_" } else { "leg_" })+side)),
+        ("root",json::Json::str(ids[0])),("mid",json::Json::str(ids[1])),("end",json::Json::str(ids[2])),
+        ("foldPole",lower_xy((nx,ny))),("sigma",json::Json::int(1L)),("s",json::Json::float(s)),
+        ("z0",json::Json::float(if arm { 0.0185 } else { 0.035 }))]))
+    }
+  }
+  let fields = [("version",json::Json::int(1L)),("canvas",canvas),
+    ("axes",json::Json::obj([("u",lower_xy((dx,dy))),("s",lower_xy((-dy,dx)))])),
+    ("bones",json::Json::arr(bones)),("chains",json::Json::arr(chains)),("contacts",json::Json::arr(contacts))]
+  Ok(EmitRig::{ points: points, planted: planted, length: length, fields: fields })
+}
+
+fn emit_block(payload : StringBuilder, data : Bytes) -> Result[json::Json,String] {
+  if data.length() > 2147483647-payload.length() { return Err("payload too large") }
+  let ref = surface_ref(payload.length(),data.length())
+  payload.write_bytes(data)
+  surface_field(ref,"sha256",json::Json::str(crypto::sha256_hex(data)))
+}
+
+fn emit_binding(rig : EmitRig, row : json::Json, i : Int, payload : StringBuilder, bindings : Array[json::Json]) -> Result[Unit,String] {
+  let ir = sk_get(row,"ir")
+  let attach = sk_get(ir,"attach")
+  let frame = attach.get_str("frame").unwrap_or("")
+  if !["body","neck","arm_l","arm_r","leg_l","leg_r"].contains(frame) { return Ok(()) }
+  let mode = attach.get_str("mode").unwrap_or("")
+  let side = if frame.ends_with("_l") { "L" } else { "R" }
+  let p = fn(id : String) -> Array[Double] { rig.points.get(id).unwrap_or([]) }
+  let top = row.get_f64("y").unwrap_or(0.0)
+  let names = if frame == "body" {
+    if mode == "free" { ["pelvis","spine","chest","knee_L","knee_R"] } else { ["chest","spine","pelvis"] }
+  } else if frame == "neck" {
+    if mode == "hinged" || mode == "rigid" { ["chest"] } else { ["chest","neck"] }
+  } else if frame.starts_with("arm") {
+    if !rig.points.contains("elbow_"+side) { return Err("missing arm for "+frame) }
+    if ir.get_i64("role") == Some(2L) || top <= p("elbow_"+side)[1] {
+      ["chest","elbow_"+side,"wrist_"+side]
+    } else { ["chest","wrist_"+side] }
+  } else {
+    let leg = ["knee_"+side,"foot_"+side]
+    if rig.planted.contains(side) { leg.push("sole_"+side) }
+    leg
+  }
+  let w = sk_int(row,"w",1L,16384L)?.to_int()
+  let h = sk_int(row,"h",1L,16384L)?.to_int()
+  let mut nx = (w+15)/16
+  let mut ny = (h+15)/16
+  while (nx+1)*(ny+1) > 65536 {
+    if nx*h >= ny*w { nx = nx-1 } else { ny = ny-1 }
+  }
+  let count = (nx+1)*(ny+1)
+  let data = Bytes::new(count*8)
+  let palette = [json::Json::str(names[0])]
+  let indices = Array::make(names.length(),-1)
+  indices[0] = 0
+  for v in 0..count {
+    let x = row.get_f64("x").unwrap_or(0.0)+w.to_double()*(v%(nx+1)).to_double()/nx.to_double()
+    let y = top+h.to_double()*(v/(nx+1)).to_double()/ny.to_double()
+    let along = fn(start : String, end : String, center : Double) -> Double {
+      let a = p(start)
+      let b = p(end)
+      let dx = b[0]-a[0]
+      let dy = b[1]-a[1]
+      let d = (dx*dx+dy*dy).sqrt().max(1.0e-9)
+      (((x-a[0])*dx+(y-a[1])*dy)/d-center*d)/rig.length
+    }
+    let weights = if frame == "body" {
+      let lo = smoothstep_d(-0.10,0.10,along("chest","pelvis",1.0))
+      let hi = smoothstep_d(-0.10,0.10,along("pelvis","chest",1.0))
+      if mode == "free" {
+        let drop = smoothstep_d(-0.075,0.075,along("chest","pelvis",1.2))
+        let right = smoothstep_d(-0.08,0.08,along("hip_L","hip_R",0.5))
+        if lo > 0.0 { [lo*(1.0-drop),1.0-lo,0.0,lo*drop*(1.0-right),lo*drop*right] }
+        else { [0.0,1.0-hi,hi,0.0,0.0] }
+      } else { [hi*(1.0-lo),(1.0-lo)*(1.0-hi),lo] }
+    } else if frame == "neck" {
+      let t = smoothstep_d(-0.04,0.04,along("chest","neck",0.5))
+      if names.length() == 1 { [1.0] } else { [1.0-t,t] }
+    } else if frame.starts_with("arm") {
+      let t = smoothstep_d(-0.04,0.04,along("shoulder_"+side,"elbow_"+side,0.0))
+      let r = smoothstep_d(-0.04,0.04,along("elbow_"+side,"wrist_"+side,0.0))
+      if names.length() == 2 { [1.0-r,r] } else { [1.0-t,t*(1.0-r),t*r] }
+    } else {
+      let t = smoothstep_d(-0.04,0.04,along(names[0],names[1],0.0))
+      let r = smoothstep_d(0.0,0.015,along(names[0],names[1],1.0))
+      if names.length() == 2 { [1.0-t,t] } else { [1.0-t,t*(1.0-r),t*r] }
+    }
+    let mut sum = 0.0
+    let off = v*8
+    for j in 0..names.length() {
+      let prev = sum.round().to_int()
+      sum = sum+weights[j]*255.0
+      let mut value = sum.round().to_int()-prev
+      if value == 0 { continue }
+      if indices[j] < 0 {
+        indices[j] = palette.length()
+        palette.push(json::Json::str(names[j]))
+      }
+      let mut idx = indices[j]
+      for k in off..(off+4) {
+        let old = data[k+4].to_int()
+        if value > old || (value == old && palette[idx].as_str().unwrap_or("") < palette[data[k].to_int()].as_str().unwrap_or("")) {
+          let next = data[k].to_int()
+          data[k] = idx.to_byte()
+          data[k+4] = value.to_byte()
+          idx = next
+          value = old
+        }
+      }
+    }
+  }
+  let block = surface_field(emit_block(payload,data)?,"id",json::Json::str("w"+i.to_string()))?
+  let grid = json::Json::obj([("nx",json::Json::int(nx.to_int64())),("ny",json::Json::int(ny.to_int64()))])
+  bindings.push(json::Json::obj([("id",json::Json::str("b"+i.to_string())),("slice",sk_get(row,"slice")),
+    ("palette",json::Json::arr(palette)),("grid",grid),("weights",block)]))
+  Ok(())
+}
+
+pub fn build_k2d2_from_k2d1(data : Bytes) -> Result[Bytes,String] {
+  let (model,base) = parse_k2d_header(data)?
+  let rig = emit_rig(model)?
+  let surface = model.get("surfaceVersion").is_some()
+  if surface { let _ = sk_int(model,"surfaceVersion",1L,1L)? }
+  let payload = StringBuilder::new()
+  let copy = fn(src : json::Json) -> Result[json::Json,String] {
+    let size = (data.length()-base).to_int64()
+    let len = sk_int(src,"len",1L,size)?
+    let pos = base+sk_int(src,"off",0L,size-len)?.to_int()
+    emit_block(payload,data.slice(pos,pos+len.to_int()))
+  }
+  let layers = model.get_array("layers").unwrap_or([])
+  if layers.length() == 0 { return Err("missing layers") }
+  let order : Array[json::Json] = []
+  let rows : Array[json::Json] = []
+  let bindings : Array[json::Json] = []
+  let seen : Map[Int64,Bool] = Map::new()
+  for layer in layers {
+    let id = sk_int(layer,"id",0L,9007199254740991L)?
+    if seen.contains(id) { return Err("duplicate layer") }
+    seen.set(id,true)
+    for key in ["w","h"] { let _ = sk_int(layer,key,1L,16384L)? }
+    let alias = json::Json::str(skeleton_slice_alias(rows.length()))
+    order.push(alias)
+    let mut row = surface_field(copy(layer)?,"slice",alias)?
+    row = surface_field(row,"mime",layer.get("mime").unwrap_or(json::Json::str("image/webp")))?
+    for key in ["id","name","x","y","w","h","path","opacity","blend","clip","hidden","ir","bustTarget","dressHem"] {
+      match layer.get(key) { Some(v) => row = surface_field(row,key,v)?; None => () }
+    }
+    rows.push(row)
+  }
+  if surface {
+    for i in 0..layers.length() {
+      let src = sk_get(layers[i],"surface")
+      let maps = [("form",copy(sk_get(src,"form"))?)]
+      match src.get("strand") { Some(v) => maps.push(("strand",copy(v)?)); None => () }
+      match src.get("finish") { Some(v) => maps.push(("finish",v)); None => () }
+      rows[i] = surface_field(rows[i],"surface",json::Json::obj(maps))?
+    }
+  }
+  for i in 0..rows.length() { emit_binding(rig,rows[i],i,payload,bindings)? }
+  rig.fields.extend([("slices",json::Json::arr(order)),("drawOrder",json::Json::arr(order)),("bindings",json::Json::arr(bindings))])
+  let stage = model.without_keys(["layers","surfaceVersion","lowerRig","limbs","heldGrip","lower_sha256",
+    "bodyProfile","axes","off","admission","receipts"]).unwrap_or(model)
+  let fields = [("magic",json::Json::str("K2D2")),("skeleton",json::Json::obj(rig.fields)),("stage",stage),
+    ("layers",json::Json::arr(rows)),("payloadSize",json::Json::int(payload.length().to_int64()))]
+  if surface { fields.push(("surfaceVersion",json::Json::int(1L))) }
+  let receipts : Array[(String,json::Json)] = []
+  for group in ["receipts","admission"] {
+    let obj = match model.get_obj(group) { Some(v) => v; None => continue }
+    for entry in obj.entries() {
+      let (key,v) = entry
+      let hash = v.as_str().unwrap_or("")
+      if hash.length() != 64 || sk_id(key).is_err() { continue }
+      if group == "admission" && key != "psd" && key != "receipt" { continue }
+      if ascii_lower(hash) != hash || crypto::hex_to_bytes(hash).is_none() { continue }
+      receipts.push((if group == "admission" { "admission_"+key } else { key },v))
+    }
+  }
+  if receipts.length() > 0 { fields.push(("receipts",json::Json::obj(receipts))) }
+  let out = encode_bundle("K2D2",json::Json::obj(fields),[payload.take_bytes()])?
+  let _ = parse_k2d_any_header(out)?
+  Ok(out)
+}

@@ -1,5 +1,6 @@
 import "codec"
 import "crypto"
+import "fs"
 import "host"
 import "json"
 import "k2d"
@@ -21,6 +22,7 @@ fn print_usage(world : World) -> Unit {
   io_println(world, "  live2d-forge mesh-strain <layer.json> <control.json> <repeat.json> <driven.json>")
   io_println(world, "  live2d-forge diff-panel --before FILE --after FILE [--orig FILE] [--out PNG] [--out-json FILE] [--top N] [--fail-on-regression]")
   io_println(world, "  live2d-forge refit-hair <current.k2d> <rebuilt.k2d> <result.k2d>")
+  io_println(world, "  live2d-forge pack-k2d2 <in.k2d> <out.k2d>")
   io_println(world, "  live2d-forge bake-surface IN.k2d OUT.k2d")
   io_println(world, "  live2d-forge pack-relight <stage0> <alias>_depth.webp")
   io_println(world, "  live2d-forge site sync|serve|status|qa|release-gate|deploy [options]")
@@ -565,6 +567,22 @@ fn cmd_verify(world : World, args : Array[String]) -> Int {
   }
 }
 
+fn pack_k2d2(world : World, args : Array[String]) -> Result[Unit, String] {
+  if args.length() != 4 { return Err("Usage: live2d-forge pack-k2d2 <in.k2d> <out.k2d>") }
+  let data = k2d::build_k2d2_from_k2d1(fs_read_bytes(world, args[2])?)?
+  let dir = match fs::create_temp_dir(world, host::parent(args[3]), ".pack-*") {
+    Ok(v) => v
+    Err(e) => return Err(e.to_string())
+  }
+  let tmp = dir + "/bundle"
+  let result = match fs_write_bytes(world, tmp, data) {
+    Ok(_) => match fs::rename_noreplace(world, tmp, args[3]) { Ok(_) => Ok(()); Err(e) => Err(e.to_string()) }
+    Err(e) => Err(e)
+  }
+  let _ = host::remove_tree(world, dir)
+  result
+}
+
 pub fn main(world : World) -> Int {
   let args = world_args(world)
   if args.length() < 2 {
@@ -592,6 +610,9 @@ pub fn main(world : World) -> Int {
   }
   if cmd == "run" {
     return cmd_run(world, args)
+  }
+  if cmd == "pack-k2d2" {
+    return match pack_k2d2(world, args) { Ok(_) => 0; Err(e) => { io_eprintln(world, e); 1 } }
   }
   if cmd == "contact-response" || cmd == "mesh-strain" || cmd == "refit-hair" || cmd == "diff-panel" {
     let result = if cmd == "refit-hair" { refit_hair_file(world,args) } else if cmd == "diff-panel" { diff_command(world,args) } else { clip_command(world,args) }

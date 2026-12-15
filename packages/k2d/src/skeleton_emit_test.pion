@@ -1,0 +1,135 @@
+import "crypto"
+import "json"
+
+fn emit_fixture() -> String {
+  "{'size':[128,256],'waistY':96,'curves':{'face':{'cx':64,'y0':10,'R':[1,2,1]}}," +
+  "'lowerRig':{'legs':[" +
+  "{'frame':'leg_l','hip':[0.4,0.5],'knee':[0.4,0.7],'ankle':[0.4,0.9],'heel':[0.3,0.95],'toe':[0.5,0.95],'stance':'planted'}," +
+  "{'frame':'leg_r','hip':[0.6,0.5],'knee':[0.6,0.7],'ankle':[0.6,0.9],'stance':'lifted'}]}," +
+  "'limbs':{'arms':[{'side':-1,'sh':[40,60],'el':[23,90],'wr':[25,120],'tip':[27,140]}]}," +
+  "'layers':[{'id':7,'name':'裾','x':0,'y':0,'w':128,'h':256,'off':0,'len':1,'src':'old'," +
+  "'ir':{'attach':{'frame':'leg_l','mode':'fitted'}}}]}"
+}
+
+fn emit_fixture_bytes(raw : String) -> Result[Bytes,String] {
+  build_k2d2_from_k2d1(framed_header("K2D1",raw.replace("'","\"").to_bytes(),"abc".to_bytes()))
+}
+
+fn emitted(raw : String) -> (json::Json,Bytes) {
+  let data = match emit_fixture_bytes(raw) { Ok(b) => b; Err(e) => panic(e) }
+  let base = 8+read_u32_le(data,4)
+  let doc = match json::parse_bytes(data.slice(8,base)) { Ok(v) => v; Err(e) => panic(e.message) }
+  (doc,data.slice(base,data.length()))
+}
+
+fn emitted_binding(raw : String) -> json::Json {
+  let (doc,_) = emitted(raw)
+  sk_get(doc,"skeleton").get_array("bindings").unwrap_or([])[0]
+}
+
+test "emission requires both real legs and rejects rewrapping" {
+  for raw in ["{}",emit_fixture().replace("leg_r","leg_l")] {
+    match emit_fixture_bytes(raw) {
+      Err("K2D2 skeleton emission requires full-body lowerRig") => ()
+      _ => panic("fabricated legs")
+    }
+  }
+  let data = match emit_fixture_bytes(emit_fixture()) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(build_k2d2_from_k2d1(data).is_err(),"wrapped twice")
+}
+
+test "non-square FK uses the long side and omits the missing arm" {
+  let (doc,_) = emitted(emit_fixture())
+  let s = sk_get(doc,"skeleton")
+  let bones = s.get_array("bones").unwrap_or([])
+  debug_assert(bones.length() == 17 && s.get_array("chains").unwrap_or([]).length() == 3,"chains")
+  debug_assert(sk_vec(sk_get(bones[0],"rest"),2).unwrap_or([]) == [0.5,0.5],"pelvis")
+  debug_assert(sk_vec(sk_get(bones[0],"local"),3).unwrap_or([]) == [0.25,0.5,0.0],"local units")
+  debug_assert(s.get("axes").is_some() && sk_get(doc,"stage").get("axes").is_none(),"axes")
+  debug_assert(emit_fixture_bytes(emit_fixture().replace("'leg_l','mode'","'arm_r','mode'")).is_err(),"dangling arm")
+}
+
+test "only planted feet pin the ankle and distinct sole points at rest" {
+  for coincident in [true,false] {
+    let raw = if coincident { emit_fixture().replace("[0.3,0.95]","[0.4,0.9]") } else { emit_fixture() }
+    let (doc,_) = emitted(raw)
+    let c = sk_get(doc,"skeleton").get_array("contacts").unwrap_or([])
+    debug_assert(c.length() == (if coincident { 2 } else { 3 }),"contact count")
+    debug_assert(c[0].get_str("link") == Some("foot_L") && c[1].get_str("link") == Some("sole_L"),"pivot")
+    for row in c { debug_assert(row.get("target").is_none(),"rounded target") }
+  }
+}
+
+test "emission fails closed on singular chains and invalid dimensions" {
+  for replacement in ["[40,60]","[25,120]"] {
+    debug_assert(emit_fixture_bytes(emit_fixture().replace("[23,90]",replacement)).is_err(),"collapsed segment")
+  }
+  for size in ["[0,1]","[1,16385]","[2.0,4]","[1]"] {
+    debug_assert(emit_fixture_bytes(emit_fixture().replace("[128,256]",size)).is_err(),size)
+  }
+  debug_assert(emit_fixture_bytes(emit_fixture().replace("[25,120]","[40,60]")).is_err(),"zero chord")
+}
+
+test "surface maps are repacked with exact bytes and no source-only fields" {
+  let maps = "'surface':{'form':{'off':2,'len':1},'strand':{'off':1,'len':1}},"
+  let raw = emit_fixture().replace("'layers'","'surfaceVersion':1,'layers'").replace("'ir':{",maps+"'ir':{'domain':'hair',")
+  let (doc,payload) = emitted(raw)
+  let row = doc.get_array("layers").unwrap_or([])[0]
+  debug_assert(row.get_str("name") == Some("裾") && row.get_str("slice") == Some("s0") && row.get("src").is_none(),"whitelist")
+  debug_assert(payload.slice(0,3).to_string() == "acb" && row.get_str("mime") == Some("image/webp"),"maps")
+  for bad in [raw.replace("hair","skin"),raw.replace("'off':2","'off':3"),raw.replace("Version':1","Version':2")] {
+    debug_assert(emit_fixture_bytes(bad).is_err(),"invalid surface")
+  }
+}
+
+test "legacy axes and drivers are removed and only valid receipts survive" {
+  let h = crypto::sha256_hex("proof".to_bytes())
+  let raw = emit_fixture().replace("'layers'","'axes':{},'heldGrip':{},'receipts':{'ok':'"+h+"','flag':false},"+
+    "'admission':{'psd':'"+h+"','receipt':'"+ascii_upper(h)+"'},'layers'")
+  let (doc,_) = emitted(raw)
+  let receipts = sk_get(doc,"receipts")
+  debug_assert(receipts.get_str("ok") == Some(h) && receipts.get_str("admission_psd") == Some(h),"digest")
+  debug_assert(receipts.get("flag").is_none() && receipts.get("admission_receipt").is_none(),"invalid receipt")
+  for k in ["axes","limbs","lowerRig","heldGrip","receipts","admission"] {
+    debug_assert(sk_get(doc,"stage").get(k).is_none(),k)
+  }
+  debug_assert(emit_fixture_bytes(raw.replace("'axes':{}","'nested':[{'off':1}]")).is_err(),"hidden legacy block")
+}
+
+test "invalid image ranges cannot cross the header or exceed the payload" {
+  for n in ["-1","3","1.0","9007199254740991"] {
+    debug_assert(emit_fixture_bytes(emit_fixture().replace("'off':0","'off':"+n)).is_err(),n)
+  }
+}
+
+test "material basis follows attachment semantics even when the first bone has no influence" {
+  for pair in [("body","chest"),("arm_l","chest"),("neck","chest"),("leg_r","knee_R"),("leg_l","knee_L")] {
+    let (frame,basis) = pair
+    let raw = emit_fixture().replace("'leg_l','mode'","'"+frame+"','mode'")
+    let palette = emitted_binding(raw).get_array("palette").unwrap_or([])
+    debug_assert(palette[0].as_str() == Some(basis),frame)
+    if frame == "leg_r" { debug_assert(palette.length() == 2,"lifted sole") }
+    if frame == "body" {
+      let free = emitted_binding(raw.replace("fitted","free"))
+      debug_assert(free.get_array("palette").unwrap_or([])[0].as_str() == Some("pelvis"),"free")
+    }
+  }
+}
+
+test "planted sole takes over below the ankle without pulling the shin" {
+  let (doc,data) = emitted(emit_fixture())
+  let binding = sk_get(doc,"skeleton").get_array("bindings").unwrap_or([])[0]
+  let palette = binding.get_array("palette").unwrap_or([])
+  let start = sk_get(binding,"weights").get_i64("off").unwrap_or(-1L).to_int()
+  for pair in [(8,"knee_L"),(14,"foot_L"),(15,"sole_L")] {
+    let (row,bone) = pair
+    let at = start+row*9*8
+    debug_assert(palette[data[at].to_int()].as_str() == Some(bone) && data[at+4].to_int() == 255,bone)
+  }
+}
+
+test "grids stay inside the 16 bit vertex budget" {
+  let binding = emitted_binding(emit_fixture().replace("'w':128,'h':256","'w':8192,'h':8192"))
+  let grid = sk_get(binding,"grid")
+  debug_assert(grid.get_i64("nx") == Some(255L) && grid.get_i64("ny") == Some(255L),"grid")
+}
