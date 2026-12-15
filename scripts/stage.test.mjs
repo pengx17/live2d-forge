@@ -992,17 +992,21 @@ test('contact grouping checks pairwise Double distance and keeps the least id', 
   assert.deepEqual(solver.step(tick120,{drag:[10,0]}).bones.get('pelvis').p,[100,100]);
 });
 
-test('two pinned feet allow lateral pelvic travel and independent roll without sliding', () => {
+function twoFeet(z0 = 0.1, zmin = 0) {
   const joint = (id,parent,x,y,dx,dy) => ({id,parent,rest:[x/400,y/400],local:[dx/400,dy/400,0]});
   const bones = [joint('pelvis',null,200,200,200,200),joint('neck','pelvis',200,80,0,-120)];
   const chains = [], contacts = [];
   for (const [side,x] of [['L',170],['R',230]]) {
     const root = 'hip_'+side, mid = 'knee_'+side, end = 'foot_'+side;
     bones.push(joint(root,'pelvis',x,210,x-200,10),joint(mid,root,x,290,0,80),joint(end,mid,x,370,0,80));
-    chains.push({id:side,root,mid,end,z0:0.1,sigma:1,foldPole:[1,0]});
+    chains.push({id:side,root,mid,end,z0,zmin,sigma:1,foldPole:[1,0]});
     contacts.push(lock(end));
   }
-  const rig = { canvas:{w:400,h:400},bones,chains,contacts };
+  return { canvas:{w:400,h:400},bones,chains,contacts };
+}
+
+test('two pinned feet allow lateral pelvic travel and independent roll without sliding', () => {
+  const rig = twoFeet();
   for (const [x,w] of [[10,0],[0,1],[10,0.5],[-10,1]]) {
     const solver = createSkeletonSolver(rig,{kp:0.03});
     for (let i=0; i<120; i++) {
@@ -1020,6 +1024,50 @@ test('two pinned feet allow lateral pelvic travel and independent roll without s
   const caught = free.step(tick120,{contacts:[lock('foot_L',[170.02/400,370/400])],breath:0});
   assert.equal(caught.contacts.length,1);
   assert.deepEqual(caught.bones.get('foot_L').p,[170.02,370]);
+});
+
+test('unreachable drags stop at the first shared reach boundary without losing roll or braking', () => {
+  for (const [z0,x,w,n,zmin=0] of [[0.05,40,1,120],[0.1,80,1,240],[0.03,30,0.5,120],[0.05,40,1,120,0.02]]) {
+    const solver = createSkeletonSolver(twoFeet(z0,zmin));
+    const angle = 0.03*w, c = Math.cos(angle), s = Math.sin(angle);
+    const radius2 = 160**2+4*400**2*(z0*z0-zmin*zmin);
+    const limit = Math.min(...[-30,30].map(dx =>
+      dx*(1-c)+10*s+Math.sqrt(radius2-(170-dx*s-10*c)**2)));
+    for (let i=0; i<n; i++) {
+      const f = solver.step(tick120,{drag:[x,0],w,breath:0});
+      assert.deepEqual(f.bones.get('foot_L').p,[170,370]);
+      assert.deepEqual(f.bones.get('foot_R').p,[230,370]);
+      assert.ok(f.q[0] <= limit+1e-6 && solver.stats.suffixLen > 0);
+    }
+    nearValue(solver.state.q[0],limit,1e-5);
+    nearValue(solver.state.q[2],angle);
+    assert.equal(solver.stats.fallbacks,0);
+    solver.step(32*tick120,{user:{body:0}});
+    assert.ok(solver.state.v.every(v => v === 0));
+  }
+});
+
+test('knee and swivel commands are bounded before pinned prediction and free motion', () => {
+  for (const [z0,localRad,zmin=0] of [[0.1,{knee_L:-1}],[0,{knee_L:-0.001}],[0.1,{foot_L:2}],[0.1,{foot_L:2},0.02]]) {
+    const solver = createSkeletonSolver(twoFeet(z0,zmin));
+    for (let i=0; i<120; i++) {
+      const f = solver.step(tick120,{drag:[10,0],localRad,breath:0});
+      assert.deepEqual(f.bones.get('foot_L').p,[170,370]);
+      assert.deepEqual(f.bones.get('foot_R').p,[230,370]);
+      if (i === 19) assert.ok(f.q[0] > 5);
+    }
+    assert.equal(solver.stats.fallbacks,0);
+  }
+  for (const sign of [-1,1]) {
+    const solver = createSkeletonSolver({...twoFeet(),contacts:[]});
+    const i = solver.rig.rest.get('foot_L').i;
+    for (let k=0; k<200; k++) {
+      const f = solver.step(tick120,{localRad:{foot_L:2*sign},breath:0});
+      assert.ok(Math.abs(f.q[i]) <= Math.PI/2);
+    }
+    nearValue(solver.state.q[i],sign*Math.PI/2);
+    assert.equal(solver.stats.fallbacks,0);
+  }
 });
 
 test('dynamic contacts close a small gap, hold the target exactly and release without a reset', () => {

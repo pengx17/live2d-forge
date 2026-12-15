@@ -684,9 +684,13 @@ export function createSkeletonSolver(skeleton, options = {}) {
   const { speed=4*L, acceleration=30*L, spin=12, angularAcceleration=180 } = options.motion ?? {};
   const zero = Array(order.length+2).fill(0);
   const limits = zero.map((_,i) => {
-    const chain = order[i-2]?.chain;
+    const bone = order[i-2], chain = bone?.chain;
     const { min=-Infinity, max=Infinity, vmax=i<2 ? L : 4, amax=i<2 ? 6*L : 30 } = options.limits?.[i] ?? {};
     if (!(min <= max && vmax >= 0 && amax >= 0 && finite([vmax,amax]))) reject('limits');
+    if (bone?.tip) {
+      const { swivel } = rig.rest.get(bone.parent).chain;
+      return { min:Math.max(min,-Math.PI/2-swivel), max:Math.min(max,Math.PI/2-swivel), vmax,amax };
+    }
     return { min:chain ? Math.max(min,-chain.phi) : min, max:chain ? Math.min(max,Math.PI-chain.phi) : max, vmax,amax };
   });
   const stats = { candidates:0, suffixLen:0, verifySteps:0, rejected:0, fallbacks:0, maxStall:0 };
@@ -700,32 +704,74 @@ export function createSkeletonSolver(skeleton, options = {}) {
     return { bones, errors, anchorError, residual:errors.reduce((m,x) => Math.max(m,Math.abs(x)),0) };
   }
 
+  const bounded = (i,x) => clamp(x,limits[i].min,limits[i].max);
+  function boundSwivel(target, {tip,zmin,swivel}, radius) {
+    const max = Math.acos(zmin/Math.max(zmin,radius));
+    target[tip.i] = bounded(tip.i,clamp(target[tip.i],-max-swivel,max-swivel));
+  }
+
+  function boundTarget(target) {
+    target.forEach((x,i) => target[i] = bounded(i,x));
+    for (const {chain,i} of order) {
+      if (!chain?.zmin) continue;
+      const { a,b,phi,swivel,zmin,tip } = chain;
+      const bend = phi+target[i], d = Math.hypot(a-b,2*Math.sqrt(a*b)*Math.cos(bend/2));
+      const radius = d ? a*b*Math.sin(bend)/d : a;
+      boundSwivel(target,chain,radius);
+      const r = Math.min(a,b,zmin/Math.cos(swivel+target[tip.i]));
+      const u = Math.asin(r/a), v = Math.asin(r/b);
+      target[i] = bounded(i,clamp(target[i],u+v-phi,Math.PI-Math.abs(u-v)-phi));
+    }
+  }
+
   function aim(target, contacts, substep = false) {
-    let steered = false;
+    const move = add([S[0]*target[0],S[1]*target[0]],U,target[1]);
+    const travel2 = dot(move,move), goals = [];
+    let scale = 1, margin = Infinity;
     const pins = new Map(contacts.map(c => [c.link,c]));
     const predicted = poseBones(rig,target);
     for (const {chain,parent,i} of order) {
       if (!chain) continue;
-      const { a,b,tip,phi } = chain, pin = pins.get(tip.id);
+      const { a,b,tip } = chain, pin = pins.get(tip.id);
       if (!pin || norm(sub(pin.point,tip.p))) continue;
       const root = rig.rest.get(parent);
       const free = root.parent !== null && !root.chain && !root.tip && chainCount.get(parent) === 1 && !pins.has(parent);
-      if ((substep && !free) || norm(sub(pin.target,predicted.get(tip.id).p)) <= 1e-10) continue;
-      const chord = sub(pin.target,predicted.get(parent).p), d = norm(chord);
-      if (d < Math.abs(a-b) || d > a+b) continue;
-      const bend = 2*Math.atan2(Math.sqrt((a+b)**2-d*d),Math.sqrt(d*d-(a-b)**2))-phi;
-      if (free && d) {
-        const inherited = predicted.get(root.parent)?.angle ?? 0;
-        target[root.i] = rig.handedness*delta(turn(chain.axis,inherited),chord);
-        steered = true;
+      if (substep && (!free || norm(sub(pin.target,predicted.get(tip.id).p)) <= 1e-10)) continue;
+      const chord = sub(pin.target,predicted.get(parent).p);
+      const d = norm(chord);
+      if (free && chain.zmin && d) {
+        const c = (d+(a-b)*(a+b)/d)/2, r2 = a*a-c*c;
+        if (r2 >= chain.zmin**2) boundSwivel(target,chain,Math.sqrt(r2));
       }
-      target[i] = bend;
+      const r = chain.zmin ? chain.zmin/Math.cos(chain.swivel+target[tip.i]) : 0;
+      const alpha = Math.sqrt(a*a-r*r), beta = Math.sqrt(b*b-r*r);
+      const lo = Math.abs(alpha-beta), hi = alpha+beta;
+      const limit = clamp(d,lo,hi);
+      if (free) margin = Math.min(margin,hi-limit,limit-lo);
+      if (free && !substep && travel2 && d !== limit) {
+        const base = add(chord,move), p = dot(base,move), c = dot(base,base)-limit*limit;
+        const sign = d > hi ? 1 : -1;
+        if (sign*c < 0) scale = Math.min(scale,(p+sign*Math.sqrt(p*p-travel2*c))/travel2);
+      }
+      goals.push({root,chain,i,free,chord,lo,hi});
     }
-    return steered;
+    target[0] = bounded(0,scale*target[0]);
+    target[1] = bounded(1,scale*target[1]);
+    for (const {root,chain,i,free,chord,lo,hi} of goals) {
+      const { a,b,phi } = chain, axis = add(chord,move,1-scale);
+      const d = clamp(norm(axis),lo,hi);
+      if (free && norm(axis)) {
+        const inherited = predicted.get(root.parent).angle;
+        target[root.i] = bounded(root.i,rig.handedness*delta(turn(chain.axis,inherited),axis));
+      }
+      target[i] = bounded(i,2*Math.atan2(Math.sqrt((a+b)**2-d*d),Math.sqrt(d*d-(a-b)**2))-phi);
+    }
+    return margin/Math.sqrt(travel2 || 1);
   }
 
   function advance(prev, goal, dt = h) {
     if (prev.contacts.length) {
+      boundTarget(goal);
       aim(goal,prev.contacts,true);
       const bones = poseBones(rig,goal,prev.bones,prev.contacts);
       const shift = prev.contacts.reduce((v,c) =>
@@ -818,14 +864,16 @@ export function createSkeletonSolver(skeleton, options = {}) {
         ? poseBones(rig,current.q.map((x,i) => x+current.v[i]*h)) : current.bones);
       if (norm(sub(point,c.target)) > 0.05 || norm(sub(point,mapped(sample.get(c.link),c.point))) > 0.5*h) reject('capture');
     }
-    const steering = contacts.length && aim(target,contacts);
+    boundTarget(target);
+    const margin = contacts.length ? aim(target,contacts) : Infinity;
     const goal = current.q.map((x,i) => {
-      const { amax:cap,vmax,min,max } = limits[i];
-      const amax = steering && i <= order[0].i ? cap/2 : cap, stride = amax*h*h;
-      const distance = (clamp(target[i],min,max)-x)*fraction;
+      const { amax:cap,vmax } = limits[i];
+      const amax = Number.isFinite(margin) && i <= order[0].i ? cap/2 : cap, stride = amax*h*h;
+      const distance = (target[i]-x)*fraction;
       if (!stride) return x;
       const steps = Math.max(1,Math.ceil((Math.sqrt(1+8*Math.abs(distance)/stride)-1)/2));
-      const speed = Math.min(vmax,32*amax*h,(Math.abs(distance)/steps+(steps-1)*stride/2)/h);
+      const approach = i < 2 && Number.isFinite(margin) ? Math.sqrt(cap*Math.abs(distance))*(Math.abs(distance)/L+margin)**0.25 : vmax;
+      const speed = Math.min(approach,vmax,32*amax*h,(Math.abs(distance)/steps+(steps-1)*stride/2)/h);
       return x+h*clamp(Math.sign(distance)*speed,current.v[i]-amax*h,current.v[i]+amax*h);
     });
     const next = advance({ ...current, contacts, filter, time, cursor:input.cursor ?? current.cursor, rng:input.rng ?? current.rng },goal);
