@@ -587,7 +587,9 @@ export function skeletonRecorder(device, project) {
     if (ArrayBuffer.isView(x)) return x.slice();
     if (Array.isArray(x)) return x.map(copy);
     if (!x || typeof x !== 'object' || (Object.getPrototypeOf(x) && Object.getPrototypeOf(x) !== Object.prototype)) return x;
-    return Object.fromEntries(Object.entries(x).map(([k,v]) => [k, copy(v)]));
+    const out = { ...x };
+    for (const k in out) if (out[k] && typeof out[k] === 'object') out[k] = copy(out[k]);
+    return out;
   }
   function record(name, ...args) {
     commands.push(() => device[name](...args));
@@ -710,11 +712,14 @@ export function skeletonStage(bundle, options = {}) {
     model.cornealGloss = false;
     model.view ??= { cx:w/2, cy:h/2, half:h/2 };
   }
-  const solver = createSkeletonSolver(skeleton, { ...options,stage }), { rig } = solver;
+  const F = model.curves?.face?.R?.length > 2 ? model.curves.face.R.length : 196;
+  const solver = createSkeletonSolver(skeleton, { ...options,stage,
+    motion:{ speed:145*F/196, acceleration:1300*F/196, ...options.motion } }), { rig } = solver;
   const bindings = new Map(skeleton.bindings.map(b => [b.slice,b]));
   const [a,b,x,c,d,y] = skeleton.reg ?? [1,0,0,0,1,0], det = a*d-b*c;
-  let state, chest, cos, sin, wind, gravity, inverted, pulse;
+  let held, state, chest, cos, sin, wind, gravity, inverted, pulse;
   function setFrame(frame) {
+    if (frame.contacts !== state?.contacts) held = new Set(frame.contacts.map(c => c.link));
     state = frame;
     chest = state.bones.get('chest') ?? state.bones.get('pelvis') ?? state.bones.values().next().value;
     cos = Math.cos(chest.angle);
@@ -762,10 +767,13 @@ export function skeletonStage(bundle, options = {}) {
     const mesh = Object.assign(gpu.makeMesh(new Float32Array(n*2),uv,idx), { rest,n,columns:nx+1 });
     const weights = blocks.get(binding.weights.id);
     const freedom = [1,2].includes(L.runtime.role) ? new Float32Array(n) : null;
+    const cache = new Float64Array(palette.length*8);
+    skinMeshVertices(registered,weights,palette,state.bones,mesh.pos);
+    let previous;
     function deformMesh(m) {
-      skinMeshVertices(registered,weights,palette,state.bones,m.pos);
-      if (freedom) {
-        const held = new Set(state.contacts.map(c => c.link));
+      skinMeshVertices(registered,weights,palette,state.bones,m.pos,cache);
+      if (freedom && (pulse || previous !== held)) {
+        previous = held;
         for (let k=0; k<n; k++) {
           let free = 0;
           for (let j=8*k; j<8*k+4; j++) if (!held.has(palette[weights[j]])) free += weights[j+4];
@@ -838,7 +846,7 @@ export function skeletonStage(bundle, options = {}) {
     wind = [0,0]; inverted = null; pulse = 0;
   }
   reset();
-  return { model, solver, bindings, step, bind, finish, world, local, adapt, reset, ordered,
+  return { model, solver, bindings, scale:Math.sqrt(Math.abs(det)), step, bind, finish, world, local, adapt, reset, ordered,
     get state() { return state; }, get inverted() { return inverted; } };
 }
 
@@ -2795,7 +2803,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     F.mouthWidth = F.mouthWidth * ex.mouthWidth;
 
     const root = stage?.step(dt, { ...input, breath, user,
-      w:input.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)*FACE_H*3/stage.solver.rig.L });
+      w:input.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)*FACE_H*4.45/stage.solver.rig.L });
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body, root);
     const inhale = stage ? Number(breath)*user.body : limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
     const rebound = stage ? 0 : limbDrive.active ? limbDrive.rebound : F._actingRebound;
@@ -2852,8 +2860,14 @@ export async function createK2DEngine(canvas, opts = {}) {
           const dx = (lamp.x - 0.5 - (pos[0] - VIEW.cx) * view4[2] * 0.5) * aspect;
           const dy = lamp.y - 0.5 - (pos[1] - VIEW.cy) * view4[3] * 0.5;
           const tracking = 0.15 * lens.detail * lamp.strength / Math.hypot(dx, dy, 0.20);
-          lens.glintX += dx * tracking;
-          lens.glintY += dy * tracking;
+          if (stage) {
+            const [lx,ly] = stage.local(dx*stage.scale,dy*stage.scale);
+            lens.glintX += lx * tracking;
+            lens.glintY += ly * tracking;
+          } else {
+            lens.glintX += dx * tracking;
+            lens.glintY += dy * tracking;
+          }
         }
         e.lens = lens;
       }

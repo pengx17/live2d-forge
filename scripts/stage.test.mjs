@@ -1232,6 +1232,107 @@ function twoFeet(z0 = 0.1, zmin = 0) {
   return { canvas:{w:400,h:400},bones,chains,contacts };
 }
 
+test('cached palette transforms refresh rotations and transverse stretch without changing checked reads', () => {
+  const point = [4,2], weights = Uint8Array.of(0,1,0,0,128,127,0,0);
+  const bone = {rest:[1,2],p:[2,3],angle:0,axis:[0.6,0.8],stretch:-0.5};
+  const bones = new Map([['a',bone],['b',{rest:[0,0],p:[0,0],angle:0}]]);
+  const skin = (w,cache) => skinMeshVertices(point,w,['a','b'],bones,new Float64Array(2),cache);
+  const cache = new Float64Array(16);
+  assert.deepEqual(skin(weights,cache),skin(weights));
+  bone.angle = Math.PI/2;
+  const [x,y] = skin(weights,cache);
+  nearValue(x,(128*2.72+127*4)/255);
+  nearValue(y,(128*5.46+127*2)/255);
+  assert.throws(() => skin(new Uint8Array(8)),{code:'weight_sum'});
+});
+
+test('a released cloth contact refreshes the cached mobility without a pulse', () => {
+  const layer = {id:1,x:0,y:0,w:10,h:10,ir:{role:1}};
+  const weights = Uint8Array.from({length:32},(_,i) => i%8===4 ? 255 : 0);
+  const stage = skeletonStage({layers:[layer],skeleton:{...testRig([lock('foot')]),bindings:[]},
+    blocks:new Map([['w',weights]])});
+  const part = stage.bind({makeMesh:pos => ({pos})},layer,{grid:{nx:1,ny:1},palette:['foot'],weights:{id:'w'}});
+  for (const contacts of [undefined,[],undefined]) {
+    stage.step(tick120,{breath:0,contacts});
+    part.deformMesh(part.mesh);
+    assert.ok(part.freedom.every(x => x === (stage.state.contacts.length ? 0 : 1)));
+  }
+  assert.equal(stage.state.contacts.length,0);
+});
+
+test('an anchored trunk trails lateral travel and recovers its chest line on both sides', () => {
+  const rig = twoFeet();
+  Object.assign(rig.bones[1],{parent:'chest',local:[0,-.05,0]});
+  rig.bones.push({id:'spine',parent:'pelvis',rest:[.5,.4],local:[0,-.1,0]},
+    {id:'chest',parent:'spine',rest:[.5,.25],local:[0,-.15,0]},
+    {id:'shoulder_L',parent:'chest',rest:[.4,.25],local:[-.1,0,0]});
+  for (const sign of [-1,1]) {
+    const {solver} = skeletonStage({layers:[],skeleton:{...rig,bindings:[]}});
+    for (let i=0; i<180; i++) {
+      const w = sign*(1-Math.cos(Math.PI*Math.min(1,i/60)))/2;
+      const {bones} = solver.step(1/60,{w,breath:0});
+      if (i===36) {
+        assert.ok(sign*(bones.get('pelvis').p[0]-bones.get('chest').p[0]) > .1);
+        assert.ok(sign*(bones.get('shoulder_L').angle-bones.get('chest').angle) < 0);
+      }
+      assert.deepEqual(bones.get('foot_R').p,[230,370]);
+    }
+    nearValue(solver.state.bones.get('chest').p[0],200+sign*4,.001);
+    nearValue(solver.state.bones.get('pelvis').angle,-sign*.025);
+    assert.equal(solver.stats.fallbacks,0);
+  }
+});
+
+test('stage motion respects face-scaled bounds from the first tick and reaches a short drag pulse', () => {
+  for (const height of [2,98]) {
+    const f = height===2 ? 196 : height;
+    const stage = skeletonStage({layers:[],stage:{curves:{face:{R:Array(height).fill(1)}}},
+      skeleton:{...testRig(),bindings:[]}});
+    let peak = 0, old = stage.state;
+    for (let i=0; i<90; i++) {
+      const x = .015*f*(1-Math.cos(2*Math.PI*Math.min(i,36)/36));
+      stage.step(tick120,{drag:[x,0],breath:0});
+      for (const [key,b] of stage.state.bones) {
+        const v = old.bones.get(key).velocity;
+        assert.ok(Math.hypot(...b.velocity) <= 145*f/196);
+        assert.ok(Math.hypot(...b.velocity.map((u,j) => u-v[j]))/tick120 <= 1300*f/196);
+      }
+      peak = Math.max(peak,stage.state.q[0]);
+      old = stage.state;
+    }
+    nearValue(peak,.03*f,.0015*f);
+    assert.equal(stage.solver.stats.fallbacks,0);
+  }
+});
+
+test('viewport overrides cannot inject skeletal displacement or suppress explicit skeletal drag', () => {
+  const src = readFileSync(new URL('../stage/modules/stage_app.js',import.meta.url),'utf8');
+  const literal = src.match(/skeletal && \{ skeleton:(\{ breath:signed,[\s\S]*?\.\.\.override\?\.skeleton \})/)[1];
+  const drive = Function('override','steering','player',`
+    const signed=0, idleAlive=1, swayWaveBody=.5, idleSpeakAtten=1, outYaw=0, outBodyX=1, dragNormX=0, dragNormY=0;
+    return ${literal};
+  `);
+  const player = {k2d:{head:{FACE_H:200}}}, view = {drag:[80,-40]};
+  const idle = drive(view,0,player);
+  assert.equal(idle.idleWave,.5);
+  assert.ok(idle.drag.every(x => x === 0));
+  assert.ok(drive(view,1,player).drag[0] > 0);
+  assert.deepEqual(drive({...view,skeleton:{drag:[1,2]}},1,player).drag,[1,2]);
+});
+
+test('co-rotated lantern offsets keep eye highlights local under uniform registration scale', () => {
+  const src = readFileSync(new URL('../stage/k2d/engine.js',import.meta.url),'utf8');
+  const body = src.match(/(const tracking = 0\.15 \* lens\.detail[\s\S]*?)\s*\}\s*e\.lens = lens;/)[1];
+  const project = Function('stage','lamp','lens','dx','dy',body+';return [lens.glintX,lens.glintY]');
+  const light = (stage,x,y) => project(stage,{strength:1},{detail:1,glintX:0,glintY:0},x,y);
+  const reference = light(null,.2,.1);
+  for (const angle of [37,90]) {
+    const a = Math.cos(angle*Math.PI/180), b = Math.sin(angle*Math.PI/180);
+    const stage = skeletonStage({layers:[],skeleton:{...testRig(),bindings:[],reg:[2*a,-2*b,0,2*b,2*a,0]}});
+    light(stage,.2*a-.1*b,.2*b+.1*a).forEach((x,i) => nearValue(x,reference[i]));
+  }
+});
+
 test('two pinned feet allow lateral pelvic travel and independent roll without sliding', () => {
   const rig = twoFeet();
   for (const [x,w] of [[10,0],[0,1],[10,0.5],[-10,1]]) {
@@ -1253,10 +1354,26 @@ test('two pinned feet allow lateral pelvic travel and independent roll without s
   assert.deepEqual(caught.bones.get('foot_L').p,[170.02,370]);
 });
 
+test('mirrored registration lifts the loaded hip along the local up axis', () => {
+  const solver = createSkeletonSolver({...twoFeet(),reg:[-1,0,400,0,1,0]});
+  const {U,S,handedness,rest} = solver.rig;
+  assert.equal(handedness,-1);
+  for (let i=0; i<120; i++) solver.step(tick120,{w:1,breath:0});
+  const {bones,q} = solver.state, {angle,p} = bones.get('pelvis');
+  const c = Math.cos(angle), s = Math.sin(angle);
+  nearValue((c*S[0]-s*S[1])*U[0]+(s*S[0]+c*S[1])*U[1],-Math.sin(q[2]));
+  for (const id of ['hip_L','hip_R']) {
+    const offset = rest.get(id).p.map((x,i) => x-rest.get('pelvis').p[i]);
+    const lift = bones.get(id).p.reduce((sum,x,i) => sum+(x-p[i]-offset[i])*U[i],0);
+    assert.ok(lift*(offset[0]*S[0]+offset[1]*S[1]) > 0);
+  }
+  assert.equal(solver.stats.fallbacks,0);
+});
+
 test('unreachable drags stop at the first shared reach boundary without losing roll or braking', () => {
   for (const [z0,x,w,n,zmin=0] of [[0.05,40,1,120],[0.1,80,1,240],[0.03,30,0.5,120],[0.05,40,1,120,0.02]]) {
     const solver = createSkeletonSolver(twoFeet(z0,zmin));
-    const angle = 0.03*w, c = Math.cos(angle), s = Math.sin(angle);
+    const angle = -0.025*w, c = Math.cos(angle), s = Math.sin(angle);
     const radius2 = 160**2+4*400**2*(z0*z0-zmin*zmin);
     const limit = Math.min(...[-30,30].map(dx =>
       dx*(1-c)+10*s+Math.sqrt(radius2-(170-dx*s-10*c)**2)));
@@ -1354,7 +1471,7 @@ test('fixed substeps preserve both roll signs and keep fractional samples out of
     const cmd = {w:1,breath:0};
     solver.step(0.2,cmd);
     const saved = solver.state;
-    assert.ok(saved.bones.get('pelvis').angle>0);
+    assert.ok(saved.bones.get('pelvis').angle<0);
     assert.ok(saved.bones.get('chest').angle*kc>0);
     solver.step(tick120/2,cmd);
     assert.equal(solver.state,saved);
