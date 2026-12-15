@@ -215,15 +215,21 @@ function disableBust() {
     if (!response.ok || !response.url || !/\.k2d$/i.test(new URL(response.url).pathname)) return response;
     const bytes = new Uint8Array(await response.clone().arrayBuffer());
     const view = new DataView(bytes.buffer);
-    if (bytes.length >= 8 && view.getUint32(0) === 0x4b324431) {
-      const end = 8 + view.getUint32(4, true);
-      const model = JSON.parse(new TextDecoder().decode(bytes.subarray(8, end)));
-      model.bustCups = null;
-      const header = new TextEncoder().encode(JSON.stringify(model));
-      view.setUint32(4, header.length, true);
-      return new Response(new Blob([bytes.subarray(0, 8), header, bytes.subarray(end)]));
-    }
-    return response;
+    const magic = bytes.length >= 8 && view.getUint32(0);
+    if (magic !== 0x4b324431 && magic !== 0x4b324432) return response;
+    const end = 8 + view.getUint32(4, true);
+    if (end > bytes.length) throw Error("Invalid K2D header length");
+    const header = bytes.subarray(8, end);
+    const doc = JSON.parse(new TextDecoder().decode(header));
+    if (magic === 0x4b324431 && doc.bustCups) doc.bustCups = null;
+    else if (magic === 0x4b324432 && doc.stage && Object.hasOwn(doc.stage, "bustCups")) delete doc.stage.bustCups;
+    else return response;
+    const encoded = new TextEncoder().encode(JSON.stringify(doc));
+    if (encoded.length > header.length) throw Error("Rewritten header exceeds original payload offset");
+    header.set(encoded);
+    header.fill(32, encoded.length);
+    view.setUint32(4, header.length, true);
+    return new Response(bytes);
   };
 }
 
@@ -233,7 +239,7 @@ function beginFrames(bg, manual) {
     document.body.style.setProperty("background", bg, "important");
   }
   if (!window.__k2d) return;
-  if (!window.__k2d.getSkeletonDebug && window.__k2d.model.bustCups)
+  if (window.__k2d.model.bustCups)
     throw Error("Expected bustCups to be disabled");
   if (manual) {
     window.__reset1999();
@@ -298,10 +304,10 @@ async function capture(url, opts, report) {
     }
     await cdp.evalJs("(" + beginFrames + ")(..." + JSON.stringify([opts.bg, cmd !== "shot"]) + ")");
     const check = cmd === "check";
-    const start = check && await cdp.evalJs("window.__k2d.getSkeletonDebug?.()?.stats");
+    const start = cmd !== "shot" && await cdp.evalJs("window.__k2d.getSkeletonDebug?.()?.stats");
     async function advance(i) {
-      const row = await cdp.evalJs("(" + step + ")(" + [1 / fps, i, check].join(",") + ")");
-      if (start) {
+      const row = await cdp.evalJs("(" + step + ")(" + [1 / fps, i, check || i === opts.frames - 1].join(",") + ")");
+      if (start && row.anchorError !== undefined) {
         report.inverted = row.inverted;
         report.anchorError = Math.max(report.anchorError ?? 0, row.anchorError);
         report.rejected = row.rejected - start.rejected;
@@ -367,10 +373,10 @@ async function main() {
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
   }
-  if (cmd === "check") {
+  if (cmd !== "shot") {
     const json = JSON.stringify(report);
     console.log(json);
-    if (v.out) fs.writeFileSync(v.out, json + "\n");
+    if (cmd === "check" && v.out) fs.writeFileSync(v.out, json + "\n");
   } else if (report.errors.length) throw Error(report.errors.join("\n"));
   if (report.errors.length || report.inverted != null || report.anchorError > 0) process.exitCode = 1;
 }
