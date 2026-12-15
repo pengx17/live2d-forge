@@ -515,16 +515,20 @@ export function validatePlayableSkeleton(skeleton, stage = null) {
   }
   const rig = { L, handedness, U, S, order, rest, register, direction, gravity:skeleton.gravity ?? [0,0] };
   rig.contacts = contactsFor(rig,contacts);
+  const links = new Set(contacts.map(c => c.link));
+  for (const bone of order) {
+    if (rest.get(bone.parent)?.tip && links.has(bone.parent) && links.has(bone.id)) bone.tipPivot = true;
+  }
   if (rig.contacts.some(c => norm(sub(c.target,c.point)) !== 0)) reject('static_anchor');
   return rig;
 }
 
-function poseBones(rig, q, previous, contacts = []) {
+function poseBones(rig, q, previous, contacts = [], aimChildren = false) {
   const { U,S,order,rest,handedness } = rig, bones = new Map();
   const pins = new Map(contacts.map(c => [c.link,c]));
   for (const bone of order) {
     const { id,parent,i,chain } = bone;
-    const base = bones.get(parent), origin = rest.get(parent);
+    const base = bones.get(parent), origin = rest.get(parent), pin = pins.get(id);
     let angle = (base?.angle ?? 0)+handedness*q[i], p, branch;
     if (!base) p = add(add(bone.p,S,q[0]),U,q[1]);
     else if (chain) {
@@ -546,7 +550,14 @@ function poseBones(rig, q, previous, contacts = []) {
       }
       p = branch.K;
     } else if (bone.tip) p = base.branch.A;
-    else p = add(base.p,turn(sub(bone.p,origin.p),base.angle));
+    else if (bone.tipPivot) {
+      if (aimChildren && pin && pins.has(parent)) {
+        const axis = sub(pin.point,origin.p);
+        angle = norm(axis) ? delta(axis,sub(pin.target,base.p)) : 0;
+        q[i] = handedness*(angle-base.angle);
+      }
+      p = add(base.p,turn(sub(bone.p,origin.p),angle));
+    } else p = add(base.p,turn(sub(bone.p,origin.p),base.angle));
     let stretch = 0, axis;
     if (chain || bone.tip) {
       const e = sub(bone.p,origin.p), f = sub(p,base.p);
@@ -555,7 +566,6 @@ function poseBones(rig, q, previous, contacts = []) {
       angle = delta(e,f);
     }
     const frame = { p, angle, branch, axis, stretch, rest:bone.p };
-    const pin = pins.get(id);
     if (pin && norm(sub(mapped(frame,pin.point),pin.target)) <= 1e-10) {
       frame.p = sub(pin.target,mapped({ ...frame,p:[0,0] },pin.point));
       if (chain) branch.K = frame.p;
@@ -786,7 +796,7 @@ export function createSkeletonSolver(skeleton, options = {}) {
     if (prev.contacts.length) {
       boundTarget(goal);
       aim(goal,prev.contacts,true);
-      const bones = poseBones(rig,goal,prev.bones,prev.contacts);
+      const bones = poseBones(rig,goal,prev.bones,prev.contacts,true);
       const shift = prev.contacts.reduce((v,c) =>
         add(v,sub(c.target,mapped(bones.get(c.link),c.point)),1/prev.contacts.length),[0,0]);
       goal[0] += dot(perp(shift),U)/det;
@@ -852,22 +862,29 @@ export function createSkeletonSolver(skeleton, options = {}) {
     const filter = current.filter.slice();
     const follow = (i,target,a) => filter[i] = (1-a)*(current.filter[i] ?? 0)+a*target;
     const smooth = (i,x) => options.motion ? follow(i+2,follow(i+1,follow(i,x,.27),.27),.27) : x;
-    const w = smooth(4,input.w ?? 0), gravity = input.gravity ?? rig.gravity;
+    function slide(i,x,budget) {
+      if (!options.motion) return x;
+      const last = current.filter[i] ?? 0, v = current.filter[i+1] ?? 0;
+      const step = budget*acceleration*h*h;
+      const stop = step && Math.min(.8*speed*h,(Math.sqrt(1+8*Math.abs(x-last)/step)-1)*step/2);
+      const desired = clamp(.19*(x-last),-stop,stop);
+      filter[i+1] = v+clamp(.265*(desired-v),-step,step);
+      return filter[i] = last+filter[i+1];
+    }
+    const shift = L*.01, lift = slide(20,breath*L*.002,.1);
+    const weight = input.w ?? 0, gravity = input.gravity ?? rig.gravity;
+    const w = options.motion ? smooth(4,slide(16,weight*shift,.1)/shift) : weight;
     const drag = add(input.drag ?? [0,0], gravity, L*0.01);
     let roll = (options.kc ?? 0.025)*w;
     for (let i=0;i<3;i++) roll = follow(i,roll,1-Math.exp(-h*60/[2,3,5][i]));
     const rotations = new Map([['pelvis',(options.kp ?? -0.025)*w],['chest',filter[0]],
       ['shoulder',filter[1]],['neck',filter[2]]]);
-    const dx = dot(perp(drag),U)/det, last = current.filter[7] ?? 0, vx = current.filter[8] ?? 0;
-    const step = .88*acceleration*h*h;
-    const stop = step && Math.min(.8*speed*h,(Math.sqrt(1+8*Math.abs(dx-last)/step)-1)*step/2);
-    const desired = clamp(.19*(dx-last),-stop,stop);
-    filter[8] = vx+clamp(.265*(desired-vx),-step,step);
-    const slide = filter[7] = options.motion ? last+filter[8] : dx;
-    const q = [slide+w*L*0.01,smooth(10,dot(perp(S),drag)/det+breath*L*0.002)];
+    const dx = slide(7,dot(perp(drag),U)/det,.88), dy = slide(18,dot(perp(S),drag)/det,.1);
+    const q = [dx+w*L*0.01,smooth(10,dy+lift)];
     if (Math.abs(spine) > 1e-5*L) {
       const lag = follow(3,q[0],0.127);
-      const sway = (.45-.9*w)*follow(9,breath*L*.002,.12)*(1-(input.attention ?? 0));
+      const attention = input.attention ?? 0;
+      const sway = (.45-.9*w)*follow(9,lift,.12)*(1-(options.motion ? follow(22,attention,.12) : attention));
       rotations.set('spine',smooth(13,input.lean ?? 0)+(lag-q[0]+sway-rotations.get('pelvis')*waist)/spine);
     }
     const world = new Map(), roles = options.roles ?? {}, localRad = input.localRad ?? {};
