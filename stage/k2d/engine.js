@@ -1497,6 +1497,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
   const getFrameState = () => ({ time: frameT, idle });
 
+  const CLUMPS = model.hairClumps || null;
   const ANY_CLUMP = !!(CLUMPS && Object.values(CLUMPS).some(hasHairClump));
   const FRAME_H = 12 * S;
   function makeFrame(spec, ax0, ay0, standDef = false) {
@@ -1559,7 +1560,6 @@ export async function createK2DEngine(canvas, opts = {}) {
   const NECK_COMPLETE = !!(model.neck && model.neck.complete);
   const BROW_AMP = typeof model.browAmp === 'number' ? model.browAmp : 16 * S;
   const HAT_SWAY = model.hat && typeof model.hat.sway === 'number' ? model.hat.sway : 0.25;
-  const CLUMPS = model.hairClumps || null;
   const bangsGroup = (name) => (/前髪[67]|エアインテーク/.test(name) ? 'side' : 'bangs');
   const tmpNeck = [0, 0], neckStart = head.fy(1060), neckEnd = head.fy(1300);
   function neckDeform(x, y, out) {
