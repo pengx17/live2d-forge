@@ -3,7 +3,7 @@ fn print_usage(world : World) -> Unit {
   io_println(world,"live2d-forge cut <src.png> <mask.png> -o <out.png> [--defringe <r>] [--dilate <r>] [--bbox-json <path>]")
   io_println(world,"live2d-forge pack <in.k2d> -o <out.k2d> [--ir <layer_ir.json>] [--bake-surface] [--force]")
   io_println(world,"live2d-forge pack <layer_ir.json> --layers <dir> -o <out.k2d> [--bake-surface] [--force]")
-  io_println(world,"live2d-forge verify <bundle.k2d> [--out-json <path>]")
+  io_println(world,"live2d-forge verify <bundle.k2d> [--orig <png>] [--out-json <path>]")
   io_println(world,"live2d-forge site sync|serve|status|deploy")
 }
 

@@ -1,3 +1,4 @@
+import "codec"
 import "json"
 import "k2d"
 
@@ -76,4 +77,107 @@ test "a planted ankle must own every corner of the covered grid cell" {
   bones[0] = bones[0].set_field("local",json::Json::arr([zero,zero,zero])).unwrap_or(bones[0])
   let invalid = s.set_field("bones",json::Json::arr(bones)).unwrap_or(s)
   debug_assert(seams(doc.set_field("skeleton",invalid).unwrap_or(doc),bytes.slice(base,bytes.length())) == Err("inconsistent rest"),"local pose")
+}
+
+fn solid_png(w : Int, h : Int, r : Int, g : Int, b : Int, a : Int) -> Bytes {
+  let im = codec::Image::new(w,h)
+  for y in 0..h { for x in 0..w { im.set_rgba(x,y,r,g,b,a) } }
+  match codec::encode_png(im) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn pack_ir(raw : String, imgs : Array[Bytes]) -> Bytes {
+  let j = json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null())
+  match k2d::build_k2d2_from_ir(j,imgs) { Ok(b) => b; Err(e) => panic(e) }
+}
+
+test "verify structure catches dangling refs, empty/degenerate strands, face alias, order, cross-frame, and earring overlap" {
+  let base = "{'layers':[{'id':0,'name':'後頭部','path':'後ろ髪','x':0,'y':0,'w':10,'h':10,'off':0,'len':1}," +
+  "{'id':1,'name':'後ろ髪','path':'後ろ髪','x':0,'y':0,'w':10,'h':100,'off':1,'len':1}," +
+  "{'id':2,'name':'首','path':'上半身','x':0,'y':0,'w':10,'h':10,'off':2,'len':1,'ir':{'attach':{'frame':'body','mode':'rigid'}}}," +
+  "{'id':3,'name':'中髪','path':'頭/中髪','x':0,'y':10,'w':10,'h':100,'off':3,'len':1}," +
+  "{'id':4,'name':'輪郭ベース','path':'頭/顔/輪郭','x':0,'y':0,'w':10,'h':10,'off':4,'len':1,'ir':{'attach':{'frame':'head','mode':'hinged','parent':'s2'}}}," +
+  "{'id':5,'name':'耳飾R','path':'頭/耳飾','x':0,'y':0,'w':10,'h':10,'off':5,'len':1}," +
+  "{'id':6,'name':'前髪','path':'頭/前髪','x':0,'y':0,'w':10,'h':10,'off':6,'len':1}]," +
+  "'stage':{'hairRigid':['後頭部']," +
+  "'physics':[{'layers':['耳飾R']}]," +
+  "'hairClumps':{'後ろ髪':{'g':'back','strands':[{'root':[5,10],'tip':[5,80]}]}," +
+  "'中髪':{'g':'side','strands':[{'root':[5,95],'tip':[5,20]}]}}}}"
+  let mk = fn(s : String) -> Bytes {
+    let j = json::parse(s.replace("'","\"")).unwrap_or(json::Json::null())
+    k2d::build_k2d_bytes(j,["abcdefg".to_bytes()]).unwrap_or(Bytes::new(0))
+  }
+  debug_assert(passed(mk(base)),"valid base incl inverted strand")
+  debug_assert(!passed(mk(base.replace("'後頭部']","'missing']"))),"dangling hairRigid")
+  debug_assert(!passed(mk(base.replace("[{'root':[5,95],'tip':[5,20]}]","[]"))),"empty strands")
+  debug_assert(!passed(mk(base.replace("'tip':[5,20]","'tip':[5,95]"))),"degenerate strand")
+  debug_assert(!passed(mk(base.replace("'name':'輪郭ベース'","'name':'顔'"))),"face alias")
+  debug_assert(!passed(mk(base.replace("'mode':'hinged'","'mode':'rigid'"))),"cross-frame rigid")
+  debug_assert(!passed(mk(base.replace("'layers':['耳飾R']","'layers':[]"))),"unpinned earring")
+  let bad_nb = "{'size':[64,64],'waistY':40,'curves':{'face':{'cx':32,'y0':4,'R':[2,3,2]}}," +
+  "'layers':[{'id':0,'name':'a','x':0,'y':0,'w':10,'h':10,'off':0,'len':1}," +
+  "{'id':1,'name':'b','x':0,'y':0,'w':10,'h':10,'off':1,'len':1,'ir':{'attach':{'edges':[{'neighbor':'missing','kind':'fixed','underlap_px':0}]}}}]}"
+  let bad_nb_k2 = match k2d::build_k2d2_from_k2d1(fixture(bad_nb)) { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(!passed(bad_nb_k2),"unresolved edge neighbor")
+  let bad_ord = "{'layers':[{'id':0,'name':'輪郭ベース','off':0,'len':1},{'id':1,'name':'中髪','off':1,'len':1}]}"
+  debug_assert(!passed(mk(bad_ord)),"mid after face")
+  let img = solid_png(20,20,220,190,170,255)
+  let ov_ir = "{'canvas':{'width':64,'height':64},'stage':{'physics':[{'layers':['耳飾R']}]}," +
+  "'layers':[{'name':'輪郭ベース','path':'頭/顔/輪郭','x':10,'y':10},{'name':'耳飾R','path':'頭/耳飾','x':12,'y':12}]}"
+  debug_assert(!passed(pack_ir(ov_ir,[img,img])),"earring overlap without ear")
+  let with_ear = ov_ir.replace("'layers':[","'layers':[{'name':'右耳','path':'頭/耳','x':8,'y':10},")
+  debug_assert(passed(pack_ir(with_ear,[img,img,img])),"earring ok with ear")
+}
+
+test "verify rig_head and pixels catch tilt, axis offset, dark rim, jagged jaw, and blurred outer hair" {
+  let mk = fn(s : String, chunks : Array[Bytes]) -> Bytes {
+    let j = json::parse(s.replace("'","\"")).unwrap_or(json::Json::null())
+    k2d::build_k2d_bytes(j,chunks).unwrap_or(Bytes::new(0))
+  }
+  let face_raw = codec::Image::new(60,80)
+  for y in 4..76 {
+    for x in 10..50 {
+      if x == 10 || x == 49 || y == 75 { face_raw.set_rgba(x,y,40,25,20,128) } else { face_raw.set_rgba(x,y,235,200,180,255) }
+    }
+  }
+  let dark_b = match codec::encode_png(face_raw) { Ok(b) => b; Err(e) => panic(e) }
+  let eye_b = solid_png(8,6,240,240,240,255)
+  let fl = dark_b.length().to_string()
+  let el = eye_b.length().to_string()
+  let e1 = (dark_b.length()+eye_b.length()).to_string()
+  let s_dark = "{'layers':[{'id':0,'name':'輪郭ベース','x':20,'y':10,'w':60,'h':80,'off':0,'len':"+fl+"}," +
+  "{'id':1,'name':'白目R','x':30,'y':30,'w':8,'h':6,'off':"+fl+",'len':"+el+"}," +
+  "{'id':2,'name':'白目L','x':60,'y':30,'w':8,'h':6,'off':"+e1+",'len':"+el+"}]," +
+  "'stage':{'faceOutlineless':true,'paintedBlink':true,'curves':{'face':{'cx':49,'y0':14,'R':[20,20]}," +
+  "'eyeR':{'iris':[34,33],'C':[33]},'eyeL':{'iris':[64,33],'C':[33]}}}}"
+  debug_assert(!passed(mk(s_dark,[dark_b,eye_b,eye_b])),"dark jaw rim")
+  debug_assert(!passed(mk(s_dark.replace("'faceOutlineless':true","'faceOutlineless':false").replace("'x':60,'y':30","'x':60,'y':36"),[dark_b,eye_b,eye_b])),"tilted eyes")
+  debug_assert(!passed(mk(s_dark.replace("'faceOutlineless':true","'faceOutlineless':false").replace("'cx':49","'cx':65"),[dark_b,eye_b,eye_b])),"face axis offset")
+  debug_assert(!passed(mk(s_dark.replace("'faceOutlineless':true","'faceOutlineless':false").replace(",'C':[33]",""),[dark_b,eye_b,eye_b])),"missing C")
+  debug_assert(passed(mk(s_dark.replace("'faceOutlineless':true","'faceOutlineless':false"),[dark_b,eye_b,eye_b])),"clean rig")
+  let ph_m = s_dark.replace("'faceOutlineless':true","'faceOutlineless':false").replace("'eyeL':{'iris':[64,33],'C':[33]}}","'eyeL':{'iris':[64,33],'C':[33]},'mouth':{'xa':0,'xb':1,'Y':[50,50]}}")
+  debug_assert(!passed(mk(ph_m,[dark_b,eye_b,eye_b])),"placeholder mouth")
+  let jag = codec::Image::new(60,80)
+  for y in 4..76 {
+    let dx = if y%2 == 0 { 2 } else { 0 }
+    for x in (10+dx)..(50-dx) { jag.set_rgba(x,y,235,200,180,255) }
+  }
+  let jb = match codec::encode_png(jag) { Ok(b) => b; Err(e) => panic(e) }
+  let jdoc = "{'layers':[{'id':0,'name':'輪郭ベース','x':0,'y':0,'w':60,'h':80,'off':0,'len':"+jb.length().to_string()+"}]}"
+  debug_assert(!passed(mk(jdoc,[jb])),"jagged jaw")
+  let orig = codec::Image::new(48,48)
+  let sharp = codec::Image::new(48,48)
+  let blurry = codec::Image::new(48,48)
+  for y in 10..38 {
+    for x in 10..38 {
+      orig.set_rgba(x,y,50,40,70,255)
+      sharp.set_rgba(x,y,50,40,70,255)
+      let rim = x < 14 || x >= 34 || y < 14 || y >= 34
+      blurry.set_rgba(x,y,50,40,70,if rim { 100 } else { 255 })
+    }
+  }
+  let sb = match codec::encode_png(sharp) { Ok(b) => b; Err(e) => panic(e) }
+  let bb = match codec::encode_png(blurry) { Ok(b) => b; Err(e) => panic(e) }
+  let hdoc = fn(n : Int) -> String { "{'layers':[{'id':0,'name':'後ろ髪','x':0,'y':0,'w':48,'h':48,'off':0,'len':"+n.to_string()+"}]}" }
+  debug_assert(verify_bundle_with_orig(mk(hdoc(sb.length()),[sb]),Some(orig)).get_bool("ok") == Some(true),"sharp hair")
+  debug_assert(verify_bundle_with_orig(mk(hdoc(bb.length()),[bb]),Some(orig)).get_bool("ok") == Some(false),"blurry hair")
 }

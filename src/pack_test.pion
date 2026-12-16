@@ -153,7 +153,7 @@ test "pack uprights tilted head layers, rotates head anchors, and preserves body
   "'physics':[{'id':'e0','type':'pendulum','layers':['耳飾R'],'pivot':[0.5,0.1],'frame':{'surf':'ear','stand':true,'anchor':[60,92]}}]," +
   "'rigidPins':{'前髪':{'anchor':[118,52],'follow':'輪郭ベース','surf':'clumpFront'}}}," +
   "'layers':[{'name':'首','path':'上半身','domain':'skin','x':88,'y':126,'attach':{'frame':'body','mode':'rigid','parent':'','anchor':[0.5,0.65]}}," +
-  "{'name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':60,'y':44,'attach':{'frame':'head','mode':'rigid','parent':'首','anchor':[0.5,0.6]}}," +
+  "{'name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':60,'y':44,'attach':{'frame':'head','mode':'hinged','parent':'首','anchor':[0.5,0.6]}}," +
   "{'name':'鼻','path':'頭/顔/鼻','domain':'skin','x':97,'y':84,'attach':{'frame':'head','mode':'fitted','parent':'輪郭ベース','anchor':[0.5,0.45]}}," +
   "{'name':'閉口','path':'頭/顔/口','domain':'skin','x':89,'y':104,'attach':{'frame':'head','mode':'fitted','parent':'輪郭ベース','anchor':[0.5,0.53]}}," +
   "{'name':'口腔','path':'頭/顔/口','domain':'skin','x':89,'y':102,'attach':{'frame':'head','mode':'fitted','parent':'輪郭ベース','anchor':[0.5,0.54]}}," +
@@ -235,4 +235,56 @@ test "pack keeps face axis centered with an asymmetric ear and caps tall forehea
   debug_assert((cx-89.75).abs() <= 0.5,"cx stays near eyeMidX despite right ear")
   debug_assert(y0 > 20L && y0 == 77L,"tall forehead y0 capped")
   debug_assert(rl.length() == 123 && (rl[0].as_f64().unwrap_or(0.0)-(cx-50.0)).abs() < 0.01 && (rr[0].as_f64().unwrap_or(0.0)-(129.0-cx)).abs() < 0.01,"RL/RR shifted")
+}
+
+test "pack cleans outlineless face jaw via EDT, rewrites edge neighbors, drops empty strands, and emits scalp and hair contact" {
+  let face = codec::Image::new(100,100)
+  for y in 10..90 {
+    for x in 10..90 {
+      let edge = x == 10 || x == 89 || y == 89
+      let shift = if y >= 55 && y%2 == 0 { 1 } else { 0 }
+      let rx = if x == 10 { 10+shift*3 } else if x == 89 { 89-shift*3 } else { x }
+      if rx >= 10 && rx < 90 {
+        if edge { face.set_rgba(rx,y,55,32,24,200) } else { face.set_rgba(rx,y,236,200,178,255) }
+      }
+    }
+  }
+  let back = codec::Image::new(140,140)
+  for y in 0..140 { for x in 0..140 { back.set_rgba(x,y,60,48,78,255) } }
+  let mid = codec::Image::new(48,96)
+  for y in 0..96 { for x in 0..48 { mid.set_rgba(x,y,62,50,80,255) } }
+  let front = codec::Image::new(80,48)
+  for y in 0..48 { for x in 0..80 { front.set_rgba(x,y,62,50,80,255) } }
+  let enc = fn(im : codec::Image) -> Bytes { match codec::encode_png(im) { Ok(b) => b; Err(e) => panic(e) } }
+  let raw = "{'canvas':{'width':200,'height':200},'stage':{'faceOutlineless':true,'hairRigid':['後頭部']," +
+  "'hairClumps':{'後ろ髪':{'g':'back','shell':'clumpBack','field':true,'strands':[{'g':'back','root':[100,30],'tip':[100,150],'width':30,'groupId':'b'}]}," +
+  "'中髪':{'g':'side','shell':'midHair','field':true,'strands':[{'g':'side','root':[76,48],'tip':[76,130],'width':16,'groupId':'m'}]}," +
+  "'前髪':{'g':'bangs','shell':'clumpFront','field':true,'strands':[{'g':'bangs','root':[100,36],'tip':[100,72],'width':20,'groupId':'f'}]}," +
+  "'empty':{'g':'side','shell':'midHair','field':true,'strands':[]}}}," +
+  "'layers':[{'name':'後ろ髪','path':'後ろ髪','domain':'hair','x':30,'y':20,'attach':{'frame':'head','mode':'free','parent':'輪郭ベース','edges':[{'neighbor':'face_complete','kind':'fixed','underlap_px':0}]}}," +
+  "{'name':'中髪','path':'頭/中髪','domain':'hair','x':56,'y':40}," +
+  "{'name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':50,'y':30}," +
+  "{'name':'前髪','path':'頭/前髪','domain':'hair','x':56,'y':30}]}"
+  let bytes = match k2d::build_k2d2_from_ir(json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null()),[enc(back),enc(mid),enc(face),enc(front)],true) {
+    Ok(b) => b; Err(e) => panic(e)
+  }
+  let (h,base) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let st = h.get("stage").unwrap_or(h)
+  debug_assert(st.get("backShellZ").is_none() && st.get("hairWrap").is_none(),"no dead backShellZ or hairWrap")
+  debug_assert(st.get("hairClumps").unwrap_or(h).get("empty").is_none(),"drops empty strands")
+  let ink = st.get_array("faceInk").unwrap_or([])
+  debug_assert(ink.length() == 3 && ink[0].as_f64().unwrap_or(1.0) < 0.5,"faceInk sampled before strip")
+  let ls = h.get_array("layers").unwrap_or([])
+  debug_assert(ls[0].get_str("name") == Some("後頭部") && ls[1].get_str("name") == Some("後ろ髪"),"scalp emitted before back hair")
+  debug_assert(ls[0].get("surface").unwrap_or(h).get("strand").is_some(),"scalp strand baked")
+  let contact = st.get("hairClumps").unwrap_or(h).get("中髪").unwrap_or(h).get("contact").unwrap_or(h)
+  debug_assert(contact.get_str("target") == Some("前髪") && contact.get_i64("step").unwrap_or(0L) > 0L,"mid hair contact")
+  let back_edges = ls[1].get("ir").unwrap_or(h).get("attach").unwrap_or(h).get_array("edges").unwrap_or([])
+  debug_assert(back_edges.length() == 1 && back_edges[0].get_str("neighbor") == Some("s3"),"edge neighbor rewritten to slice")
+  let fl = ls[3]
+  let foff = base+fl.get_i64("off").unwrap_or(0L).to_int()
+  let flen = fl.get_i64("len").unwrap_or(0L).to_int()
+  let fimg = match codec::decode_image(bytes.slice(foff,foff+flen)) { Ok(im) => im; Err(e) => panic(e) }
+  debug_assert(fimg.get_r(50,89) > 150,"dark jaw rim stripped")
+  debug_assert(qa::verify_bundle(bytes).get_bool("ok") == Some(true),"verify ok")
 }

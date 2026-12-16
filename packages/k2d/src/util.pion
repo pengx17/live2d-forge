@@ -98,21 +98,44 @@ fn normalized_layers(layers : Array[json::Json], overlay : Map[String,json::Json
     }
     rows.push(surface_field(layer,"ir",normalize_ir(layer,ir)?)?)
   }
-  for i in 0..rows.length() {
-    let ir = sk_get(rows[i],"ir")
-    let attach = sk_get(ir,"attach")
-    let p = attach.get_str("parent").unwrap_or("")
-    if p == "" { continue }
+  let resolve_ref = fn(p : String) -> String {
+    if p == "" { return p }
     let n = if p.starts_with("s") { p.slice(1,p.length()).to_int().unwrap_or(-1) } else { -1 }
-    if n >= 0 && n < rows.length() && skeleton_slice_alias(n) == p { continue }
+    if n >= 0 && n < rows.length() && skeleton_slice_alias(n) == p { return p }
     let legacy = match p {
       "face_complete" => names.get("輪郭ベース").unwrap_or(names.get("顔").unwrap_or(p))
       "neck_chest_skin" => names.get("首").unwrap_or(p)
       _ => p
     }
-    let resolved = names.get(p).unwrap_or(ids.get(p).unwrap_or(legacy))
-    let updated = surface_field(attach,"parent",json::Json::str(resolved))?
-    rows[i] = surface_field(rows[i],"ir",surface_field(ir,"attach",updated)?)?
+    names.get(p).unwrap_or(ids.get(p).unwrap_or(legacy))
+  }
+  for i in 0..rows.length() {
+    let ir = sk_get(rows[i],"ir")
+    let mut attach = sk_get(ir,"attach")
+    if attach.is_null() { continue }
+    let mut changed = false
+    let p = attach.get_str("parent").unwrap_or("")
+    if p != "" {
+      let rp = resolve_ref(p)
+      if rp != p { attach = surface_field(attach,"parent",json::Json::str(rp))?; changed = true }
+    }
+    match attach.get_array("edges") {
+      Some(edges) => {
+        let next : Array[json::Json] = []
+        let mut ech = false
+        for e in edges {
+          let nb = e.get_str("neighbor").unwrap_or("")
+          if nb != "" {
+            let rn = resolve_ref(nb)
+            if rn != nb { next.push(surface_field(e,"neighbor",json::Json::str(rn))?); ech = true }
+            else { next.push(e) }
+          } else { next.push(e) }
+        }
+        if ech { attach = surface_field(attach,"edges",json::Json::arr(next))?; changed = true }
+      }
+      None => ()
+    }
+    if changed { rows[i] = surface_field(rows[i],"ir",surface_field(ir,"attach",attach)?)? }
   }
   Ok(rows)
 }

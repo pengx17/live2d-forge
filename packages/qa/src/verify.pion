@@ -281,9 +281,395 @@ fn seams(doc : json::Json, payload : Bytes) -> Result[Unit,String] {
   Ok(())
 }
 
+fn stage_of(doc : json::Json) -> json::Json {
+  doc.get("stage").unwrap_or(doc)
+}
+
+fn is_head_row(row : json::Json) -> Bool {
+  let name = row.get_str("name").unwrap_or("")
+  if name == "輪郭ベース" || name == "顔" || name == "face_complete" { return true }
+  let path = row.get_str("path").unwrap_or("")
+  if path != "" {
+    path.starts_with("頭/") || path == "後ろ髪" || path.starts_with("後ろ髪/") ||
+    path == "結び髪" || path.starts_with("結び髪/") || path.starts_with("表情差分")
+  } else {
+    value(value(row,"ir"),"attach").get_str("frame") == Some("head")
+  }
+}
+
+fn decode_row(
+  layers : Array[json::Json], i : Int, payload : Bytes, cache : Map[Int,Option[codec::Image]],
+) -> Option[codec::Image] {
+  match cache.get(i) { Some(v) => return v; None => () }
+  let row = layers[i]
+  let off = row.get_i64("off").unwrap_or(-1L).to_int()
+  let len = row.get_i64("len").unwrap_or(-1L).to_int()
+  let res = if off < 0 || len < 8 || off+len > payload.length() {
+    None
+  } else {
+    let b0 = payload[off].to_int()
+    let is_png = b0 == 137 && payload[off+1].to_int() == 80 && payload[off+2].to_int() == 78 && payload[off+3].to_int() == 71
+    let is_webp = b0 == 82 && payload[off+1].to_int() == 73 && payload[off+2].to_int() == 70 && payload[off+3].to_int() == 70
+    if is_png || is_webp {
+      match codec::decode_image(payload.slice(off,off+len)) { Ok(im) => Some(im); Err(_) => None }
+    } else { None }
+  }
+  cache.set(i,res)
+  res
+}
+
+fn alpha_centroid(img : codec::Image, thresh : Int) -> Option[(Double,Double)] {
+  let mut sx = 0.0
+  let mut sy = 0.0
+  let mut n = 0
+  for y in 0..img.height {
+    for x in 0..img.width {
+      if img.get_a(x,y) > thresh { sx = sx+x.to_double(); sy = sy+y.to_double(); n = n+1 }
+    }
+  }
+  if n == 0 { None } else { Some((sx/n.to_double(),sy/n.to_double())) }
+}
+
+fn pct2(num : Int, den : Int) -> json::Json {
+  let v = if den <= 0 { 0.0 } else { (num.to_double()/den.to_double()*10000.0).round()/100.0 }
+  json::Json::float(v)
+}
+
+fn finish_errs(errs : Array[String]) -> Result[Unit,String] {
+  if errs.length() == 0 { return Ok(()) }
+  let sb = StringBuilder::new()
+  for i in 0..errs.length() {
+    if i > 0 { sb.write_string("; ") }
+    sb.write_string(errs[i])
+  }
+  Err(sb.take_bytes().to_string())
+}
+
+fn structure(doc : json::Json, payload : Bytes, cache : Map[Int,Option[codec::Image]]) -> Result[Unit,String] {
+  let errs : Array[String] = []
+  let stage = stage_of(doc)
+  let layers = doc.get_array("layers").unwrap_or([])
+  let by_name : Map[String,Int] = Map::new()
+  let by_slice : Map[String,Int] = Map::new()
+  let mut has_ear = false
+  let mut face_i = -1
+  for i in 0..layers.length() {
+    let row = layers[i]
+    let name = row.get_str("name").unwrap_or("")
+    if name != "" { by_name.set(name,i) }
+    by_slice.set(row.get_str("slice").unwrap_or(k2d::skeleton_slice_alias(i)),i)
+    if row.get_str("path") == Some("頭/耳") { has_ear = true }
+    if face_i < 0 && (name == "輪郭ベース" || name == "顔") { face_i = i }
+  }
+  if by_name.contains("顔") && !by_name.contains("輪郭ベース") {
+    errs.push("face layer named 顔; runtime requires 輪郭ベース")
+  }
+  for item in stage.get_array("hairRigid").unwrap_or([]) {
+    match item.as_str() {
+      Some(nm) => if !by_name.contains(nm) { errs.push("dangling hairRigid: "+nm) }
+      None => ()
+    }
+  }
+  match value(stage,"hairClumps").as_obj() {
+    Some(obj) => {
+      for entry in obj.entries() {
+        let (nm,grp) = entry
+        if !by_name.contains(nm) { errs.push("dangling hairClumps: "+nm); continue }
+        match grp.get("strands") {
+          Some(sv) => {
+            let sts = sv.as_array().unwrap_or([])
+            if sts.length() == 0 { errs.push("empty hairClumps strands: "+nm); continue }
+            for st in sts {
+              let (rx,ry) = match xy(st,"root") { Ok(p) => p; Err(e) => { errs.push(e+": "+nm); break } }
+              let (tx,ty) = match xy(st,"tip") { Ok(p) => p; Err(e) => { errs.push(e+": "+nm); break } }
+              if (rx-tx).abs() <= 1.0e-6 && (ry-ty).abs() <= 1.0e-6 { errs.push("degenerate hair strand: "+nm); break }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  let pinned : Map[String,Bool] = Map::new()
+  for item in stage.get_array("physics").unwrap_or([]) {
+    for ln in item.get_array("layers").unwrap_or([]) {
+      match ln.as_str() {
+        Some(nm) => { if !by_name.contains(nm) { errs.push("dangling physics layer: "+nm) }; pinned.set(nm,true) }
+        None => ()
+      }
+    }
+  }
+  match value(stage,"rigidPins").as_obj() {
+    Some(obj) => {
+      for entry in obj.entries() {
+        let (nm,_) = entry
+        if !by_name.contains(nm) { errs.push("dangling rigidPins: "+nm) }
+        pinned.set(nm,true)
+      }
+    }
+    None => ()
+  }
+  for pair in [("後頭部","後ろ髪"),("中髪","輪郭ベース"),("輪郭ベース","前髪")] {
+    let (a,b) = pair
+    match (by_name.get(a),by_name.get(b)) {
+      (Some(ia),Some(ib)) => if ia > ib { errs.push("layer order: "+a+" after "+b) }
+      _ => ()
+    }
+  }
+  for i in 0..layers.length() {
+    let row = layers[i]
+    let path = row.get_str("path").unwrap_or("")
+    let name = row.get_str("name").unwrap_or("")
+    if path == "頭/耳" && face_i >= 0 && i > face_i { errs.push("layer order: ear after face") }
+    let att = value(value(row,"ir"),"attach")
+    let mode = att.get_str("mode").unwrap_or("")
+    let parent = att.get_str("parent").unwrap_or("")
+    let check_nb = doc.get_str("magic") == Some("K2D2") && stage.get("pipeline").is_none() && doc.get("pipeline").is_none()
+    if check_nb {
+      for e in att.get_array("edges").unwrap_or([]) {
+        let nb = e.get_str("neighbor").unwrap_or("")
+        if nb != "" && !by_slice.contains(nb) { errs.push("unresolved edge neighbor: "+name+"->"+nb) }
+      }
+    }
+    if is_head_row(row) && (mode == "rigid" || mode == "fitted") && parent != "" {
+      let found = match by_slice.get(parent) { Some(pi) => Some(pi); None => by_name.get(parent) }
+      match found {
+        Some(pi) => if !is_head_row(layers[pi]) { errs.push("cross-frame head attach: "+name) }
+        None => ()
+      }
+    }
+    if path == "頭/耳飾" {
+      if !pinned.contains(name) { errs.push("unpinned earring: "+name) }
+      if !has_ear && face_i >= 0 {
+        match (decode_row(layers,i,payload,cache),decode_row(layers,face_i,payload,cache)) {
+          (Some(ed),Some(fd)) => {
+            let ex = row.get_i64("x").unwrap_or(0L).to_int()-layers[face_i].get_i64("x").unwrap_or(0L).to_int()
+            let ey = row.get_i64("y").unwrap_or(0L).to_int()-layers[face_i].get_i64("y").unwrap_or(0L).to_int()
+            let mut ep = 0; let mut ov = 0
+            for y in 0..ed.height {
+              for x in 0..ed.width {
+                if ed.get_a(x,y) > 128 {
+                  ep = ep+1
+                  let sx = ex+x; let sy = ey+y
+                  if sx >= 0 && sx < fd.width && sy >= 0 && sy < fd.height && fd.get_a(sx,sy) > 128 { ov = ov+1 }
+                }
+              }
+            }
+            if ep > 0 && ov*20 > ep { errs.push("earring overlaps face without ear layer: "+name) }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  finish_errs(errs)
+}
+
+fn rig_head(doc : json::Json, payload : Bytes, cache : Map[Int,Option[codec::Image]]) -> Result[Unit,String] {
+  let errs : Array[String] = []
+  let stage = stage_of(doc)
+  let layers = doc.get_array("layers").unwrap_or([])
+  let mut sr_i = -1; let mut sl_i = -1
+  for i in 0..layers.length() {
+    match layers[i].get_str("name").unwrap_or("") {
+      "白目R" => if sr_i < 0 { sr_i = i }
+      "白目L" => if sl_i < 0 { sl_i = i }
+      _ => ()
+    }
+  }
+  if sr_i >= 0 && sl_i >= 0 {
+    match (decode_row(layers,sr_i,payload,cache),decode_row(layers,sl_i,payload,cache)) {
+      (Some(er),Some(el)) => match (alpha_centroid(er,24),alpha_centroid(el,24)) {
+        (Some((_,ry)),Some((_,ly))) => {
+          let dy = (layers[sr_i].get_f64("y").unwrap_or(0.0)+ry)-(layers[sl_i].get_f64("y").unwrap_or(0.0)+ly)
+          if dy.abs() > 1.5 { errs.push("tilted eyes") }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let curves = value(stage,"curves")
+  let face = value(curves,"face")
+  let er = value(curves,"eyeR")
+  let el = value(curves,"eyeL")
+  if sr_i >= 0 && sl_i >= 0 && face.get("cx").is_some() {
+    let mut max_r = 0.0
+    for r in face.get_array("R").unwrap_or([]) { max_r = max_r.max(r.as_f64().unwrap_or(0.0)) }
+    match (er.get_array("iris"),el.get_array("iris")) {
+      (Some(a),Some(b)) if max_r > 0.0 && a.length() >= 2 && b.length() >= 2 => {
+        let mid = 0.5*(a[0].as_f64().unwrap_or(0.0)+b[0].as_f64().unwrap_or(0.0))
+        if (face.get_f64("cx").unwrap_or(0.0)-mid).abs() > 0.08*2.0*max_r { errs.push("face axis offset") }
+      }
+      _ => ()
+    }
+  }
+  if stage.get_bool("paintedBlink") == Some(true) {
+    if er.get_array("C").unwrap_or([]).length() == 0 || el.get_array("C").unwrap_or([]).length() == 0 {
+      errs.push("missing closed-eye curve")
+    }
+  }
+  let mouth = value(curves,"mouth")
+  let my = mouth.get_array("Y").unwrap_or([])
+  if (sr_i >= 0 || sl_i >= 0 || stage.get("p2lMouth").is_some()) &&
+  mouth.get_i64("xa") == Some(0L) && mouth.get_i64("xb") == Some(1L) && my.length() == 2 &&
+  my[0].as_f64() == my[1].as_f64() { errs.push("placeholder mouth curve") }
+  if stage.get("p2lMouth").is_some() && my.length() >= 2 {
+    let y0 = my[0].as_f64().unwrap_or(0.0); let y1 = my[my.length()-1].as_f64().unwrap_or(0.0)
+    if (y0-y1).abs() > 0.15*(my.length()-1).to_double() { errs.push("tilted mouth curve") }
+  }
+  finish_errs(errs)
+}
+
+fn pixels(
+  doc : json::Json, payload : Bytes, cache : Map[Int,Option[codec::Image]],
+  orig : Option[codec::Image], metrics : Array[(String,json::Json)],
+) -> Result[Unit,String] {
+  let errs : Array[String] = []
+  let stage = stage_of(doc)
+  let layers = doc.get_array("layers").unwrap_or([])
+  let mut face_i = -1; let mut back_i = -1; let mut front_i = -1
+  for i in 0..layers.length() {
+    match layers[i].get_str("name").unwrap_or("") {
+      "輪郭ベース" | "顔" => if face_i < 0 { face_i = i }
+      "後ろ髪" => if back_i < 0 { back_i = i }
+      "前髪" => if front_i < 0 { front_i = i }
+      _ => ()
+    }
+  }
+  if face_i >= 0 {
+    match decode_row(layers,face_i,payload,cache) {
+      Some(fd) => {
+        let mut rim_s = 0.0; let mut rim_n = 0; let mut in_s = 0.0; let mut in_n = 0
+        let lefts : Array[Int] = []; let rights : Array[Int] = []
+        for y in (fd.height/2)..fd.height {
+          let mut lx = -1; let mut rx = -1
+          for x in 0..fd.width {
+            let a = fd.get_a(x,y)
+            if a >= 128 { if lx < 0 { lx = x }; rx = x }
+            if a >= 242 || (a > 20 && a < 235) {
+              let lum = 0.299*fd.get_r(x,y).to_double()+0.587*fd.get_g(x,y).to_double()+0.114*fd.get_b(x,y).to_double()
+              if a >= 242 { in_s = in_s+lum; in_n = in_n+1 } else { rim_s = rim_s+lum; rim_n = rim_n+1 }
+            }
+          }
+          lefts.push(lx); rights.push(rx)
+        }
+        if stage.get_bool("faceOutlineless") == Some(true) && rim_n >= 16 && in_n >= 16 &&
+        in_s/in_n.to_double()-rim_s/rim_n.to_double() > 40.0 { errs.push("dark face jaw rim") }
+        let mut jit = 0; let mut jn = 0
+        for arr in [lefts,rights] {
+          if arr.length() <= 7 { continue }
+          for k in 2..(arr.length()-5) {
+            if arr[k-1] >= 0 && arr[k] >= 0 && arr[k+1] >= 0 && (arr[k+1]-arr[k-1]).abs() <= 6 {
+              jn = jn+1
+              if (2*arr[k]-arr[k-1]-arr[k+1]).abs() >= 2 { jit = jit+1 }
+            }
+          }
+        }
+        metrics.push(("jawJitterPct",pct2(jit,jn)))
+        if jn >= 30 && jit.to_double()/jn.to_double() > 0.10 { errs.push("jagged face jaw contour") }
+      }
+      None => ()
+    }
+  }
+  for item in [(back_i,"backHair"),(front_i,"frontHair")] {
+    let (hi,tag) = item
+    if hi < 0 { continue }
+    match decode_row(layers,hi,payload,cache) {
+      Some(hd) => {
+        let mut tot = 0; let mut semi = 0; let mut bdy = 0; let mut hard = 0
+        for y in 0..hd.height {
+          for x in 0..hd.width {
+            let a = hd.get_a(x,y)
+            if a == 0 { continue }
+            tot = tot+1
+            if a < 255 { semi = semi+1 }
+            if x > 0 && x+1 < hd.width && y > 0 && y+1 < hd.height &&
+            (hd.get_a(x-1,y) == 0 || hd.get_a(x+1,y) == 0 || hd.get_a(x,y-1) == 0 || hd.get_a(x,y+1) == 0) {
+              bdy = bdy+1; if a == 255 { hard = hard+1 }
+            }
+          }
+        }
+        metrics.push((tag+"SemiPct",pct2(semi,tot)))
+        metrics.push((tag+"HardPct",pct2(hard,bdy)))
+      }
+      None => ()
+    }
+  }
+  match orig {
+    Some(oimg) if oimg.width >= 12 && oimg.height >= 12 => {
+      let roll = stage.get_f64("headRestRoll").unwrap_or(0.0)
+      let fc = value(value(stage,"curves"),"face")
+      let r_len = fc.get_array("R").unwrap_or([]).length()
+      let px = fc.get_f64("chinX").unwrap_or(fc.get_f64("cx").unwrap_or(oimg.width.to_double()*0.5))
+      let py = if r_len > 0 { fc.get_f64("y0").unwrap_or(0.0)+(r_len-1).to_double()-0.025*r_len.to_double() }
+      else { oimg.height.to_double()*0.5 }
+      let rad = roll*3.141592653589793/180.0
+      let ca = rad.cos(); let sa = rad.sin()
+      for item in [(back_i,"backHair","後ろ髪"),(front_i,"frontHair","前髪")] {
+        let (hi,tag,label) = item
+        if hi < 0 { continue }
+        let hd = match decode_row(layers,hi,payload,cache) { Some(im) => im; None => continue }
+        let hx0 = layers[hi].get_i64("x").unwrap_or(0L).to_int()
+        let hy0 = layers[hi].get_i64("y").unwrap_or(0L).to_int()
+        let step = if hd.width*hd.height > 40000 { 2 } else { 1 }
+        let mut tot = 0; let mut blur = 0; let mut y = 0
+        while y < hd.height {
+          let gy = hy0+y; let mut x = 0
+          while x < hd.width {
+            let a = hd.get_a(x,y)
+            if a >= 24 {
+              let gx = hx0+x
+              let (ox,oy) = if roll != 0.0 {
+                let dx = gx.to_double()-px; let dy = gy.to_double()-py
+                ((px+dx*ca-dy*sa).round().to_int(),(py+dx*sa+dy*ca).round().to_int())
+              } else { (gx,gy) }
+              if ox >= 5 && ox < oimg.width-5 && oy >= 5 && oy < oimg.height-5 &&
+              oimg.get_a(ox,oy) >= 240 && oimg.get_a(ox-1,oy) >= 220 && oimg.get_a(ox+1,oy) >= 220 &&
+              oimg.get_a(ox,oy-1) >= 220 && oimg.get_a(ox,oy+1) >= 220 &&
+              (oimg.get_a(ox-5,oy) < 24 || oimg.get_a(ox+5,oy) < 24 || oimg.get_a(ox,oy-5) < 24 || oimg.get_a(ox,oy+5) < 24 ||
+                oimg.get_a(ox-3,oy) < 24 || oimg.get_a(ox+3,oy) < 24 || oimg.get_a(ox,oy-3) < 24 || oimg.get_a(ox,oy+3) < 24) {
+                let mut cov = false
+                for j in (hi+1)..layers.length() {
+                  let ol = layers[j]
+                  let on = ol.get_str("name").unwrap_or(""); let op = ol.get_str("path").unwrap_or("")
+                  if ol.get_bool("hidden") == Some(true) || on == "口腔" || on.starts_with("閉じ目") ||
+                  on.starts_with("上まぶた肌") || on.starts_with("口P2L") || op == "頭/顔/口P2L" ||
+                  op.starts_with("表情差分") { continue }
+                  let (tx,ty) = if is_head_row(ol) { (gx,gy) } else { (ox,oy) }
+                  let lx = tx-ol.get_i64("x").unwrap_or(0L).to_int(); let ly = ty-ol.get_i64("y").unwrap_or(0L).to_int()
+                  if lx >= 0 && lx < ol.get_i64("w").unwrap_or(0L).to_int() && ly >= 0 && ly < ol.get_i64("h").unwrap_or(0L).to_int() {
+                    match decode_row(layers,j,payload,cache) {
+                      Some(od) => if od.get_a(lx,ly) >= 180 { cov = true; break }
+                      None => ()
+                    }
+                  }
+                }
+                if !cov { tot = tot+1; if a < 180 { blur = blur+1 } }
+              }
+            }
+            x = x+step
+          }
+          y = y+step
+        }
+        metrics.push((tag+"OuterBlurPct",pct2(blur,tot)))
+        if tot >= 40 && blur.to_double()/tot.to_double() > 0.22 { errs.push("blurred outer hair contour: "+label) }
+      }
+    }
+    _ => ()
+  }
+  finish_errs(errs)
+}
+
 pub fn verify_bundle(data : Bytes) -> json::Json {
+  verify_bundle_with_orig(data,None)
+}
+
+pub fn verify_bundle_with_orig(data : Bytes, orig : Option[codec::Image]) -> json::Json {
   let errors : Array[json::Json] = []
   let checks : Array[(String,json::Json)] = []
+  let metrics : Array[(String,json::Json)] = []
   let record = fn(key : String, result : Result[Unit,String]) -> Unit {
     checks.push((key,json::Json::bool(result.is_ok())))
     match result { Err(msg) => errors.push(json::Json::str(key+": "+msg)); Ok(_) => () }
@@ -292,17 +678,23 @@ pub fn verify_bundle(data : Bytes) -> json::Json {
   match k2d::parse_k2d_any_header(data) {
     Err(msg) => {
       record("framing",Err(msg))
-      for key in ["geometry","contacts","privacy"] { checks.push((key,json::Json::null())) }
+      for key in ["geometry","contacts","privacy","structure","rig_head","pixels"] { checks.push((key,json::Json::null())) }
     }
     Ok((doc,base)) => {
+      let payload = data.slice(base,data.length())
+      let cache : Map[Int,Option[codec::Image]] = Map::new()
       count = doc.get_array("layers").unwrap_or([]).length()
       record("framing",Ok(()))
       record("geometry",geometry(doc))
-      record("contacts",seams(doc,data.slice(base,data.length())))
+      record("contacts",seams(doc,payload))
       record("privacy",if private_data(doc) { Err("restricted metadata") } else { Ok(()) })
+      record("structure",structure(doc,payload,cache))
+      record("rig_head",rig_head(doc,payload,cache))
+      record("pixels",pixels(doc,payload,cache,orig,metrics))
     }
   }
-  let summary = json::Json::obj([("layers",json::Json::int(count.to_int64())),("bytes",json::Json::int(data.length().to_int64()))])
+  let summary_fields = [("layers",json::Json::int(count.to_int64())),("bytes",json::Json::int(data.length().to_int64()))]
+  summary_fields.extend(metrics)
   json::Json::obj([("ok",json::Json::bool(errors.length() == 0)),("checks",json::Json::obj(checks)),
-    ("errors",json::Json::arr(errors)),("summary",summary)])
+    ("errors",json::Json::arr(errors)),("summary",json::Json::obj(summary_fields))])
 }

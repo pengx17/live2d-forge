@@ -580,7 +580,7 @@ pub fn build_k2d2_from_k2d1(
       let kept : Array[(String,json::Json)] = []
       for entry in obj.entries() {
         let (k,v) = entry
-        let field = v.get_bool("field") == Some(true) && v.get_array("strands").is_some()
+        let field = v.get_bool("field") == Some(true) && v.get_array("strands").unwrap_or([]).length() > 0
         let pair = v.get_array("root").is_some() && v.get_array("tip").is_some()
         if field || pair { kept.push((k,v)) }
       }

@@ -1,12 +1,21 @@
+import "codec"
 import "json"
 import "qa"
 
 fn cmd_verify(world : World, args : Array[String]) -> Result[Int,String] {
   if args.length() < 3 { return Err("verify requires a bundle") }
-  let opts = options(args,3,["--out-json"])?
-  let report = qa::verify_bundle(fs_read_bytes(world,args[2])?)
+  let opts = options(args,3,["--out-json","--orig"])?
+  let orig = match opts.get("--orig") {
+    Some(path) => Some(codec::read_image(world,path)?)
+    None => None
+  }
+  let report = qa::verify_bundle_with_orig(fs_read_bytes(world,args[2])?,orig)
   match opts.get("--out-json") {
-    Some(path) => { distinct_output(world,path,[args[2]])?; ir_save(world,path,report)? }
+    Some(path) => {
+      let inputs = match opts.get("--orig") { Some(p) => [args[2],p]; None => [args[2]] }
+      distinct_output(world,path,inputs)?
+      ir_save(world,path,report)?
+    }
     None => ()
   }
   io_println(world,json::stringify(report).unwrap_or("{}"))

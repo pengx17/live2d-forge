@@ -422,6 +422,218 @@ fn face_curves(
   surface_field(out,"curves",json::Json::obj(fields))
 }
 
+fn odd_clamp(v : Int, lo : Int, hi : Int) -> Int {
+  let c = if v < lo { lo } else if v > hi { hi } else { v }
+  if c%2 == 0 { (c+1).min(hi) } else { c }
+}
+
+fn clean_face_jaw_edt(face : codec::Image, y0_f : Int, y1_f : Int) -> codec::Image {
+  let w = face.width
+  let h = face.height
+  if w < 3 || h < 3 { return face }
+  let out = face.clone()
+  let face_h = (y1_f-y0_f+1).to_double().max(1.0)
+  let k7 = odd_clamp((face_h*0.043).round().to_int(),3,15)
+  let k10 = odd_clamp((face_h*0.060).round().to_int(),5,21)
+  let d_max = clamp_d(face_h*0.0185,3.0,6.5)
+  let fm_rim = cv::Mask::from_alpha_gt(out,2)
+  let fm_opaque = cv::Mask::from_alpha_gt(out,242)
+  if fm_opaque.count() == 0 { return out }
+  let fm_in7 = cv::erode_ellipse(fm_opaque,k7,k7)
+  let fm_core = cv::erode_ellipse(fm_opaque,k10,k10)
+  let fm_out_edt = cv::edt_to_nonzero(fm_rim.invert())
+  let (nn_ex,nn_ey) = cv::edt_nn_to_nonzero(if fm_in7.count() > 20 { fm_in7 } else { fm_opaque })
+  let (nn_cx,nn_cy) = cv::edt_nn_to_nonzero(if fm_core.count() > 20 { fm_core } else { fm_opaque })
+  let rim_y0 = (y0_f.to_double()+0.44*face_h).to_int().max(0)
+  let ink_y0 = (y0_f.to_double()+0.48*face_h).to_int().max(0)
+  let mut ry = rim_y0
+  let mut has_edge = false
+  while ry < h {
+    let row = ry*w
+    let ink_t = clamp_d((ry-ink_y0).to_double()/(0.08*face_h+1.0),0.0,1.0)
+    for rx in 0..w {
+      let idx = row+rx
+      if rx > 0 && rx+1 < w && ry > 0 && ry+1 < h && out.data[idx*4+3].to_int() < 255 { has_edge = true }
+      if fm_rim.data[idx] == b'\x00' || fm_core.data[idx] != b'\x00' { continue }
+      let nx = nn_cx[idx]
+      let ny = nn_cy[idx]
+      if nx < 0 || nx >= w || ny < 0 || ny >= h { continue }
+      let sp = idx*4
+      let nsp = (ny*w+nx)*4
+      let rr = out.data[sp].to_int()
+      let gg = out.data[sp+1].to_int()
+      let bb = out.data[sp+2].to_int()
+      let aa = out.data[sp+3].to_int()
+      let lum = pixel_luma(out,rx,ry)
+      let clum = pixel_luma(out,nx,ny)
+      let max_c = rr.max(gg.max(bb))
+      let min_c = rr.min(gg.min(bb))
+      let d_bdy = rx.min(w-1-rx).min(ry.min(h-1-ry)).to_double()
+      let d_edge = fm_out_edt.dist[idx].to_double().min(d_bdy)
+      let ex = nn_ex[idx]
+      let ey = nn_ey[idx]
+      let esp = if ex >= 0 && ex < w && ey >= 0 && ey < h { (ey*w+ex)*4 } else { nsp }
+      if lum > 228.0 && max_c-min_c < 46 && lum > clum+8.0 {
+        for c in 0..3 { out.data[sp+c] = out.data[nsp+c] }
+      } else if ink_t > 0.01 && d_edge <= d_max && lum < clum-14.0 {
+        let ws = ink_t*clamp_d((d_max-d_edge)/(d_max*0.34).max(1.0),0.0,1.0)
+        for c in 0..3 {
+          let v = out.data[sp+c].to_int().to_double()*(1.0-ws)+out.data[esp+c].to_int().to_double()*ws
+          out.data[sp+c] = codec::clamp_u8(v.round().to_int())
+        }
+      } else if aa <= 242 || (ry >= y1_f-2 && d_edge <= 1.5 && lum < clum-8.0) {
+        let elum = if esp == nsp { clum } else { pixel_luma(out,ex,ey) }
+        let ssp = if elum > 234.0 { nsp } else { esp }
+        for c in 0..3 { out.data[sp+c] = out.data[ssp+c] }
+      }
+    }
+    ry = ry+1
+  }
+  if face_h >= 24.0 && has_edge {
+    let af = FixedArray::make(w*h,0.0f)
+    for i in 0..(w*h) { af[i] = Float::from_double(out.data[i*4+3].to_int().to_double()/255.0) }
+    let sigma = clamp_d(face_h*0.0055,1.05,1.65)
+    let blur = cv::gaussian_blur_f32(af,w,h,sigma)
+    let fm_in_edt = cv::edt_to_nonzero(fm_rim)
+    let y_end = (y1_f+3).min(h-1)
+    for y in rim_y0.max(1)..y_end {
+      let t = clamp_d((y-rim_y0).to_double()/10.0,0.0,1.0)
+      let row = y*w
+      for x in 1..(w-1) {
+        let idx = row+x
+        if fm_out_edt.dist[idx].to_double() > 4.0 || fm_in_edt.dist[idx].to_double() > 3.0 { continue }
+        let sp = idx*4
+        let ao = out.data[sp+3].to_int()
+        let sm = clamp_d((blur[idx].to_double()-0.16)/0.68,0.0,1.0)
+        let an = codec::clamp_u8(((ao.to_double()/255.0*(1.0-t)+sm*t)*255.0).round().to_int()).to_int()
+        out.data[sp+3] = an.to_byte()
+        if ao <= 2 && an > 0 {
+          let ex = nn_ex[idx]
+          let ey = nn_ey[idx]
+          let nx = nn_cx[idx]
+          let ny = nn_cy[idx]
+          let ssp = if ex >= 0 && ex < w && ey >= 0 && ey < h { (ey*w+ex)*4 }
+          else if nx >= 0 && nx < w && ny >= 0 && ny < h { (ny*w+nx)*4 } else { -1 }
+          if ssp >= 0 { for c in 0..3 { out.data[sp+c] = out.data[ssp+c] } }
+        }
+      }
+    }
+  }
+  out
+}
+
+fn build_rigid_scalp(
+  back : codec::Image, bx : Int, by : Int, hx : Double, r0 : Double, y1_f : Int, face_h : Double,
+) -> Option[(Int,Int,codec::Image)] {
+  let w = back.width
+  let h = back.height
+  if w == 0 || h == 0 || r0 <= 0.0 || face_h <= 0.0 { return None }
+  let scalp = cv::edt(cv::Mask::from_alpha_gt(back,128))
+  let inset = (r0*0.10).max(2.0)
+  let out = codec::Image::new(w,h)
+  let crown_den = (0.34*face_h).max(1.0)
+  let rad_den = (0.32*r0).max(1.0)
+  for y in 0..h {
+    let cw = clamp_d((y1_f.to_double()+0.18*face_h-(by+y).to_double())/crown_den,0.0,1.0)
+    if cw <= 0.0 { continue }
+    let row = y*w
+    for x in 0..w {
+      let rw = clamp_d((1.28*r0-((bx+x).to_double()-hx).abs())/rad_den,0.0,1.0)
+      if rw <= 0.0 { continue }
+      let idx = row+x
+      let sp = idx*4+3
+      let fade = clamp_d((scalp.dist[idx].to_double()-inset)/inset,0.0,1.0)
+      let a = (back.data[sp].to_int().to_double()*cw*rw*fade).to_int()
+      if a <= 0 { continue }
+      for c in 1..4 { out.data[sp-c] = back.data[sp-c] }
+      out.data[sp] = codec::clamp_u8(a)
+    }
+  }
+  match out.bbox_alpha(0) {
+    Some((x0,y0,x1,y1)) => Some((bx+x0,by+y0,out.crop(x0,y0,x1,y1)))
+    None => None
+  }
+}
+
+fn build_hair_contact(
+  lo : codec::Image, lx : Int, ly : Int, hi : codec::Image, hx : Int, hy : Int,
+  cw : Int, ch : Int, reach : Double, target : String,
+) -> Option[json::Json] {
+  if reach <= 0.0 { return None }
+  let ix0 = lx.max(hx)
+  let iy0 = ly.max(hy)
+  let ix1 = (lx+lo.width).min(hx+hi.width)
+  let iy1 = (ly+lo.height).min(hy+hi.height)
+  if ix0 >= ix1 || iy0 >= iy1 { return None }
+  let mut ov = 0
+  let mut matched = 0
+  let mut bx0 = ix1
+  let mut by0 = iy1
+  let mut bx1 = ix0
+  let mut by1 = iy0
+  for gy in iy0..iy1 {
+    let lrow = (gy-ly)*lo.width
+    let hrow = (gy-hy)*hi.width
+    for gx in ix0..ix1 {
+      let lp = (lrow+(gx-lx))*4
+      let hp = (hrow+(gx-hx))*4
+      if lo.data[lp+3].to_int() > 140 && hi.data[hp+3].to_int() > 140 {
+        ov = ov+1
+        let d = (lo.data[lp].to_int()-hi.data[hp].to_int()).abs()+
+        (lo.data[lp+1].to_int()-hi.data[hp+1].to_int()).abs()+
+        (lo.data[lp+2].to_int()-hi.data[hp+2].to_int()).abs()
+        if d < 36 {
+          matched = matched+1
+          bx0 = bx0.min(gx); by0 = by0.min(gy)
+          bx1 = bx1.max(gx+1); by1 = by1.max(gy+1)
+        }
+      }
+    }
+  }
+  if ov.to_double() < reach*reach*0.10 || matched*2 < ov || bx0 >= bx1 { return None }
+  let step = (reach/5.0).round().to_int().max(2)
+  let margin = step*6
+  let rx0 = bx0-margin
+  let ry0 = by0-margin
+  let cols = (bx1-bx0+2*margin)/step+2
+  let rows = (by1-by0+2*margin)/step+2
+  let rw = (cols-1)*step+1
+  let rh = (rows-1)*step+1
+  let mask = cv::Mask::new(rw,rh)
+  for gy in by0..by1 {
+    let lrow = (gy-ly)*lo.width
+    let hrow = (gy-hy)*hi.width
+    for gx in bx0..bx1 {
+      let lp = (lrow+(gx-lx))*4
+      let hp = (hrow+(gx-hx))*4
+      if lo.data[lp+3].to_int() > 140 && hi.data[hp+3].to_int() > 140 {
+        let d = (lo.data[lp].to_int()-hi.data[hp].to_int()).abs()+
+        (lo.data[lp+1].to_int()-hi.data[hp+1].to_int()).abs()+
+        (lo.data[lp+2].to_int()-hi.data[hp+2].to_int()).abs()
+        if d < 36 { mask.data[(gy-ry0)*rw+(gx-rx0)] = b'\x01' }
+      }
+    }
+  }
+  let dist = cv::edt_to_nonzero(mask)
+  let vals : Array[json::Json] = []
+  for r in 0..rows {
+    for c in 0..cols {
+      let x = rx0+c*step
+      let y = ry0+r*step
+      let wt = if x < 0 || y < 0 || x >= cw || y >= ch { 0.0 } else {
+        let t = clamp_d(dist.dist[(r*step)*rw+(c*step)].to_double()/reach,0.0,1.0)
+        1.0-t*t*(3.0-2.0*t)
+      }
+      vals.push(json::Json::int((wt*255.0).round().to_int64()))
+    }
+  }
+  Some(json::Json::obj([
+    ("target",json::Json::str(target)),("x",json::Json::int(rx0.to_int64())),("y",json::Json::int(ry0.to_int64())),
+    ("step",json::Json::int(step.to_int64())),("w",json::Json::int(cols.to_int64())),("h",json::Json::int(rows.to_int64())),
+    ("weights",json::Json::arr(vals)),
+  ]))
+}
+
 fn curve_key(id : String) -> String {
   match id {
     "輪郭ベース" | "顔" => "face_complete"
