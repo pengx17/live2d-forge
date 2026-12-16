@@ -159,7 +159,7 @@ fn check_cell(
   Ok(())
 }
 
-fn seams(doc : json::Json, payload : Bytes) -> Result[Unit,String] {
+fn seams(doc : json::Json, payload : Bytes, cache : Map[Int,Option[codec::Image]]) -> Result[Unit,String] {
   let s = value(doc,"skeleton")
   let slots : Map[String,json::Json] = Map::new()
   let layers = doc.get_array("layers").unwrap_or([])
@@ -168,7 +168,8 @@ fn seams(doc : json::Json, payload : Bytes) -> Result[Unit,String] {
     if slots.contains(key) { return Err("duplicate slice") }
     slots.set(key,row)
   }
-  for row in layers {
+  for li in 0..layers.length() {
+    let row = layers[li]
     let ir = value(row,"ir")
     let attach = value(ir,"attach")
     match attach.get_str("mode") {
@@ -205,7 +206,8 @@ fn seams(doc : json::Json, payload : Bytes) -> Result[Unit,String] {
       if strand != (dom == "hair") { return Err("strand domain") }
       let lw = row.get_i64("w").unwrap_or(0L).to_int()
       let lh = row.get_i64("h").unwrap_or(0L).to_int()
-      if lw > 0 && lh > 0 {
+      let (sw,sh) = match decode_row(layers,li,payload,cache) { Some(im) => (im.width,im.height); None => (lw,lh) }
+      if sw > 0 && sh > 0 {
         let check_map = fn(key : String, steps : Array[Int]) -> Result[Unit,String] {
           let m = value(surf,key)
           let off = m.get_i64("off").unwrap_or(-1L).to_int()
@@ -213,7 +215,7 @@ fn seams(doc : json::Json, payload : Bytes) -> Result[Unit,String] {
           if off < 0 || len <= 0 || off+len > payload.length() { return Err("surface range") }
           let im = codec::decode_image(payload.slice(off,off+len))?
           for st in steps {
-            if im.width == (lw+st-1)/st && im.height == (lh+st-1)/st { return Ok(()) }
+            if im.width == (sw+st-1)/st && im.height == (sh+st-1)/st { return Ok(()) }
           }
           Err("surface "+key+" dimensions")
         }
@@ -316,6 +318,22 @@ fn decode_row(
   }
   cache.set(i,res)
   res
+}
+
+fn row_dim(row : json::Json, key : String, fallback : Int) -> Int {
+  let v = row.get_i64(key).unwrap_or(fallback.to_int64()).to_int()
+  if v > 0 { v } else { fallback }
+}
+
+fn sample_xy(img : codec::Image, lx : Int, ly : Int, lw : Int, lh : Int) -> (Int,Int) {
+  let tx = (lx*img.width/lw.max(1)).max(0).min((img.width-1).max(0))
+  let ty = (ly*img.height/lh.max(1)).max(0).min((img.height-1).max(0))
+  (tx,ty)
+}
+
+fn sample_a(img : codec::Image, lx : Int, ly : Int, lw : Int, lh : Int) -> Int {
+  let (tx,ty) = sample_xy(img,lx,ly,lw,lh)
+  img.get_a(tx,ty)
 }
 
 fn alpha_centroid(img : codec::Image, thresh : Int) -> Option[(Double,Double)] {
@@ -421,6 +439,18 @@ fn structure(doc : json::Json, payload : Bytes, cache : Map[Int,Option[codec::Im
     let row = layers[i]
     let path = row.get_str("path").unwrap_or("")
     let name = row.get_str("name").unwrap_or("")
+    let lw = row.get_i64("w").unwrap_or(0L).to_int()
+    let lh = row.get_i64("h").unwrap_or(0L).to_int()
+    if lw > 0 && lh > 0 {
+      match decode_row(layers,i,payload,cache) {
+        Some(im) => {
+          if im.width > 8192 || im.height > 8192 { errs.push("layer texture exceeds 8192px: "+name) }
+          else if im.width < lw || im.height < lh { errs.push("undersampled layer: "+name) }
+          else if !k2d::valid_texture_size(im.width,im.height,lw,lh) { errs.push("layer texture aspect mismatch: "+name) }
+        }
+        None => ()
+      }
+    }
     if path == "頭/耳" && face_i >= 0 && i > face_i { errs.push("layer order: ear after face") }
     let att = value(value(row,"ir"),"attach")
     let mode = att.get_str("mode").unwrap_or("")
@@ -446,13 +476,15 @@ fn structure(doc : json::Json, payload : Bytes, cache : Map[Int,Option[codec::Im
           (Some(ed),Some(fd)) => {
             let ex = row.get_i64("x").unwrap_or(0L).to_int()-layers[face_i].get_i64("x").unwrap_or(0L).to_int()
             let ey = row.get_i64("y").unwrap_or(0L).to_int()-layers[face_i].get_i64("y").unwrap_or(0L).to_int()
+            let ew = row_dim(row,"w",ed.width); let eh = row_dim(row,"h",ed.height)
+            let fw = row_dim(layers[face_i],"w",fd.width); let fh = row_dim(layers[face_i],"h",fd.height)
             let mut ep = 0; let mut ov = 0
-            for y in 0..ed.height {
-              for x in 0..ed.width {
-                if ed.get_a(x,y) > 128 {
+            for y in 0..eh {
+              for x in 0..ew {
+                if sample_a(ed,x,y,ew,eh) > 128 {
                   ep = ep+1
                   let sx = ex+x; let sy = ey+y
-                  if sx >= 0 && sx < fd.width && sy >= 0 && sy < fd.height && fd.get_a(sx,sy) > 128 { ov = ov+1 }
+                  if sx >= 0 && sx < fw && sy >= 0 && sy < fh && sample_a(fd,sx,sy,fw,fh) > 128 { ov = ov+1 }
                 }
               }
             }
@@ -466,23 +498,46 @@ fn structure(doc : json::Json, payload : Bytes, cache : Map[Int,Option[codec::Im
   finish_errs(errs)
 }
 
-fn rig_head(doc : json::Json, payload : Bytes, cache : Map[Int,Option[codec::Image]]) -> Result[Unit,String] {
+fn rig_head(
+  doc : json::Json, payload : Bytes, cache : Map[Int,Option[codec::Image]],
+  warnings : Array[json::Json], metrics : Array[(String,json::Json)],
+) -> Result[Unit,String] {
   let errs : Array[String] = []
   let stage = stage_of(doc)
   let layers = doc.get_array("layers").unwrap_or([])
-  let mut sr_i = -1; let mut sl_i = -1
+  let mut sr_i = -1; let mut sl_i = -1; let mut has_iris = false
+  let eye_parts : Map[String,Bool] = Map::new()
   for i in 0..layers.length() {
-    match layers[i].get_str("name").unwrap_or("") {
+    let nm = layers[i].get_str("name").unwrap_or("")
+    match nm {
       "白目R" => if sr_i < 0 { sr_i = i }
       "白目L" => if sl_i < 0 { sl_i = i }
+      "瞳ベースR" | "瞳ベースL" => has_iris = true
+      "瞳孔R" | "瞳孔L" | "ハイライト1R" | "ハイライト1L" => eye_parts.set(nm,true)
       _ => ()
     }
+  }
+  if has_iris {
+    let miss : Array[String] = []
+    let miss_j : Array[json::Json] = []
+    for part in ["瞳孔R","瞳孔L","ハイライト1R","ハイライト1L"] {
+      if !eye_parts.contains(part) { miss.push(part); miss_j.push(json::Json::str(part)) }
+    }
+    if miss.length() > 0 {
+      metrics.push(("missingEyeParts",json::Json::arr(miss_j)))
+      warnings.push(json::Json::str("rig_head: missing eye parts: "+miss.join(", ")))
+    }
+    if stage.get("tune").is_none() { errs.push("missing stage.tune") }
+    if stage.get("eyeTune").is_none() { errs.push("missing stage.eyeTune") }
   }
   if sr_i >= 0 && sl_i >= 0 {
     match (decode_row(layers,sr_i,payload,cache),decode_row(layers,sl_i,payload,cache)) {
       (Some(er),Some(el)) => match (alpha_centroid(er,24),alpha_centroid(el,24)) {
         (Some((_,ry)),Some((_,ly))) => {
-          let dy = (layers[sr_i].get_f64("y").unwrap_or(0.0)+ry)-(layers[sl_i].get_f64("y").unwrap_or(0.0)+ly)
+          let rlh = row_dim(layers[sr_i],"h",er.height).to_double()
+          let llh = row_dim(layers[sl_i],"h",el.height).to_double()
+          let dy = (layers[sr_i].get_f64("y").unwrap_or(0.0)+ry*rlh/er.height.max(1).to_double())-
+          (layers[sl_i].get_f64("y").unwrap_or(0.0)+ly*llh/el.height.max(1).to_double())
           if dy.abs() > 1.5 { errs.push("tilted eyes") }
         }
         _ => ()
@@ -541,15 +596,17 @@ fn pixels(
   if face_i >= 0 {
     match decode_row(layers,face_i,payload,cache) {
       Some(fd) => {
+        let flw = row_dim(layers[face_i],"w",fd.width); let flh = row_dim(layers[face_i],"h",fd.height)
         let mut rim_s = 0.0; let mut rim_n = 0; let mut in_s = 0.0; let mut in_n = 0
         let lefts : Array[Int] = []; let rights : Array[Int] = []
-        for y in (fd.height/2)..fd.height {
+        for y in (flh/2)..flh {
           let mut lx = -1; let mut rx = -1
-          for x in 0..fd.width {
-            let a = fd.get_a(x,y)
+          for x in 0..flw {
+            let (tx,ty) = sample_xy(fd,x,y,flw,flh)
+            let a = fd.get_a(tx,ty)
             if a >= 128 { if lx < 0 { lx = x }; rx = x }
             if a >= 242 || (a > 20 && a < 235) {
-              let lum = 0.299*fd.get_r(x,y).to_double()+0.587*fd.get_g(x,y).to_double()+0.114*fd.get_b(x,y).to_double()
+              let lum = 0.299*fd.get_r(tx,ty).to_double()+0.587*fd.get_g(tx,ty).to_double()+0.114*fd.get_b(tx,ty).to_double()
               if a >= 242 { in_s = in_s+lum; in_n = in_n+1 } else { rim_s = rim_s+lum; rim_n = rim_n+1 }
             }
           }
@@ -613,12 +670,13 @@ fn pixels(
         let hd = match decode_row(layers,hi,payload,cache) { Some(im) => im; None => continue }
         let hx0 = layers[hi].get_i64("x").unwrap_or(0L).to_int()
         let hy0 = layers[hi].get_i64("y").unwrap_or(0L).to_int()
-        let step = if hd.width*hd.height > 40000 { 2 } else { 1 }
+        let hlw = row_dim(layers[hi],"w",hd.width); let hlh = row_dim(layers[hi],"h",hd.height)
+        let step = if hlw*hlh > 40000 { 2 } else { 1 }
         let mut tot = 0; let mut blur = 0; let mut y = 0
-        while y < hd.height {
+        while y < hlh {
           let gy = hy0+y; let mut x = 0
-          while x < hd.width {
-            let a = hd.get_a(x,y)
+          while x < hlw {
+            let a = sample_a(hd,x,y,hlw,hlh)
             if a >= 24 {
               let gx = hx0+x
               let (ox,oy) = if roll != 0.0 {
@@ -639,9 +697,10 @@ fn pixels(
                   op.starts_with("表情差分") { continue }
                   let (tx,ty) = if is_head_row(ol) { (gx,gy) } else { (ox,oy) }
                   let lx = tx-ol.get_i64("x").unwrap_or(0L).to_int(); let ly = ty-ol.get_i64("y").unwrap_or(0L).to_int()
-                  if lx >= 0 && lx < ol.get_i64("w").unwrap_or(0L).to_int() && ly >= 0 && ly < ol.get_i64("h").unwrap_or(0L).to_int() {
+                  let olw = ol.get_i64("w").unwrap_or(0L).to_int(); let olh = ol.get_i64("h").unwrap_or(0L).to_int()
+                  if lx >= 0 && lx < olw && ly >= 0 && ly < olh {
                     match decode_row(layers,j,payload,cache) {
-                      Some(od) => if od.get_a(lx,ly) >= 180 { cov = true; break }
+                      Some(od) => if sample_a(od,lx,ly,olw,olh) >= 180 { cov = true; break }
                       None => ()
                     }
                   }
@@ -668,6 +727,7 @@ pub fn verify_bundle(data : Bytes) -> json::Json {
 
 pub fn verify_bundle_with_orig(data : Bytes, orig : Option[codec::Image]) -> json::Json {
   let errors : Array[json::Json] = []
+  let warnings : Array[json::Json] = []
   let checks : Array[(String,json::Json)] = []
   let metrics : Array[(String,json::Json)] = []
   let record = fn(key : String, result : Result[Unit,String]) -> Unit {
@@ -686,15 +746,15 @@ pub fn verify_bundle_with_orig(data : Bytes, orig : Option[codec::Image]) -> jso
       count = doc.get_array("layers").unwrap_or([]).length()
       record("framing",Ok(()))
       record("geometry",geometry(doc))
-      record("contacts",seams(doc,payload))
+      record("contacts",seams(doc,payload,cache))
       record("privacy",if private_data(doc) { Err("restricted metadata") } else { Ok(()) })
       record("structure",structure(doc,payload,cache))
-      record("rig_head",rig_head(doc,payload,cache))
+      record("rig_head",rig_head(doc,payload,cache,warnings,metrics))
       record("pixels",pixels(doc,payload,cache,orig,metrics))
     }
   }
   let summary_fields = [("layers",json::Json::int(count.to_int64())),("bytes",json::Json::int(data.length().to_int64()))]
   summary_fields.extend(metrics)
   json::Json::obj([("ok",json::Json::bool(errors.length() == 0)),("checks",json::Json::obj(checks)),
-    ("errors",json::Json::arr(errors)),("summary",json::Json::obj(summary_fields))])
+    ("errors",json::Json::arr(errors)),("warnings",json::Json::arr(warnings)),("summary",json::Json::obj(summary_fields))])
 }

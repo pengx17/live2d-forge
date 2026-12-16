@@ -288,3 +288,65 @@ test "pack cleans outlineless face jaw via EDT, rewrites edge neighbors, drops e
   debug_assert(fimg.get_r(50,89) > 150,"dark jaw rim stripped")
   debug_assert(qa::verify_bundle(bytes).get_bool("ok") == Some(true),"verify ok")
 }
+
+test "pack preserves 2x supersampled textures across upright rotation and Option 1 bake" {
+  let face = codec::Image::new(80,100)
+  for y in 4..96 { for x in 8..72 { face.set_rgba(x,y,240,210,190,255) } }
+  let eye2x = codec::Image::new(20,16)
+  for y in 2..14 { for x in 2..18 { eye2x.set_rgba(x,y,250,250,255,255) } }
+  let iris2x = codec::Image::new(16,16)
+  for y in 2..14 { for x in 2..14 { iris2x.set_rgba(x,y,80,110,220,255) } }
+  let hair2x = codec::Image::new(120,80)
+  for y in 0..80 { for x in 0..120 { hair2x.set_rgba(x,y,60,48,78,255) } }
+  let dot = codec::Image::new(4,4)
+  dot.set_rgba(2,2,255,255,255,255)
+  let mouth = codec::Image::new(16,4)
+  for x in 2..14 { mouth.set_rgba(x,1,120,70,70,255); mouth.set_rgba(x,2,120,70,70,255) }
+  let hi_frac = codec::Image::new(16,16)
+  for y in 2..14 { for x in 2..14 { hi_frac.set_rgba(x,y,255,255,255,255) } }
+  let enc = fn(im : codec::Image) -> Bytes { match codec::encode_png(im) { Ok(b) => b; Err(e) => panic(e) } }
+  let raw = "{'canvas':{'width':200,'height':200},'stage':{'tune':{'lash':0},'eyeTune':{'puru':0.45}}," +
+  "'layers':[{'name':'後ろ髪','path':'後ろ髪','domain':'hair','x':20,'y':10,'w':60,'h':40}," +
+  "{'name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':30,'y':20,'w':80,'h':100}," +
+  "{'name':'白目R','path':'頭/顔/瞳R','domain':'eye','x':45,'y':48,'w':10,'h':8}," +
+  "{'name':'白目L','path':'頭/顔/瞳L','domain':'eye','x':78,'y':54,'w':10,'h':8}," +
+  "{'name':'瞳ベースR','path':'頭/顔/瞳R','domain':'eye','x':46,'y':48,'w':8,'h':8}," +
+  "{'name':'瞳ベースL','path':'頭/顔/瞳L','domain':'eye','x':79,'y':54,'w':8,'h':8}," +
+  "{'name':'瞳孔R','path':'頭/顔/瞳R','domain':'eye','x':48,'y':50,'w':4,'h':4}," +
+  "{'name':'瞳孔L','path':'頭/顔/瞳L','domain':'eye','x':81,'y':56,'w':4,'h':4}," +
+  "{'name':'ハイライト1R','path':'頭/顔/瞳R','domain':'eye','x':47,'y':49,'w':6,'h':6}," +
+  "{'name':'ハイライト1L','path':'頭/顔/瞳L','domain':'eye','x':80,'y':55,'w':6,'h':6}," +
+  "{'name':'閉口','path':'頭/顔/口','domain':'skin','x':60,'y':82,'w':8,'h':2}]}"
+  let bytes = match k2d::build_k2d2_from_ir(json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null()),
+    [enc(hair2x),enc(face),enc(eye2x),enc(eye2x),enc(iris2x),enc(iris2x),enc(dot),enc(dot),enc(hi_frac),enc(hi_frac),enc(mouth)],true) {
+    Ok(b) => b; Err(e) => panic(e)
+  }
+  let (h,base) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let st = h.get("stage").unwrap_or(h)
+  debug_assert(st.get_f64("headRestRoll").unwrap_or(0.0).abs() > 5.0,"rotated upright")
+  let ls = h.get_array("layers").unwrap_or([])
+  let ir = ls[4]
+  let lw = ir.get_i64("w").unwrap_or(0L).to_int()
+  let lh = ir.get_i64("h").unwrap_or(0L).to_int()
+  let off = base+ir.get_i64("off").unwrap_or(0L).to_int()
+  let len = ir.get_i64("len").unwrap_or(0L).to_int()
+  let dec = match codec::decode_image(bytes.slice(off,off+len)) { Ok(im) => im; Err(e) => panic(e) }
+  debug_assert(dec.width == lw*2 && dec.height == lh*2,"kept exact 2x texture")
+  let hr = ls[0]
+  let hoff = base+hr.get_i64("off").unwrap_or(0L).to_int()
+  let hlen = hr.get_i64("len").unwrap_or(0L).to_int()
+  let hdec = match codec::decode_image(bytes.slice(hoff,hoff+hlen)) { Ok(im) => im; Err(e) => panic(e) }
+  let sf = hr.get("surface").unwrap_or(h).get("form").unwrap_or(h)
+  let sf_im = match codec::decode_image(bytes.slice(base+sf.get_i64("off").unwrap_or(0L).to_int(),base+sf.get_i64("off").unwrap_or(0L).to_int()+sf.get_i64("len").unwrap_or(0L).to_int())) {
+    Ok(im) => im; Err(e) => panic(e)
+  }
+  debug_assert(sf_im.width == (hdec.width+3)/4 && sf_im.height == (hdec.height+3)/4,"option 1 form matches decoded tex")
+  let rep = qa::verify_bundle(bytes)
+  if rep.get_bool("ok") != Some(true) || rep.get_array("warnings").unwrap_or([]).length() != 0 {
+    panic("verify 2x ok: "+json::stringify(rep).unwrap_or(""))
+  }
+  let under = "{'canvas':{'width':40,'height':40},'layers':[{'name':'a','x':0,'y':0,'w':20,'h':20}]}"
+  debug_assert(k2d::build_k2d2_from_ir(json::parse(under.replace("'","\"")).unwrap_or(json::Json::null()),[enc(dot)],false).is_err(),"reject undersampled")
+  let skew = "{'canvas':{'width':40,'height':40},'layers':[{'name':'a','x':0,'y':0,'w':10,'h':4}]}"
+  debug_assert(k2d::build_k2d2_from_ir(json::parse(skew.replace("'","\"")).unwrap_or(json::Json::null()),[enc(eye2x)],false).is_err(),"reject skewed aspect")
+}

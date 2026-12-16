@@ -1,0 +1,384 @@
+import "base64"
+import "codec"
+import "host"
+import "json"
+
+let GEN_ENDPOINT : String = "https://generativelanguage.googleapis.com/v1beta/interactions"
+let GEN_DEFAULT_MODEL : String = "gemini-nano-banana-3"
+let GEN_API_REVISION : String = "2026-05-20"
+
+struct GenArgs {
+  prompt_file : String
+  imgs : Array[(String,String)]
+  out_dir : String
+  size : String
+  aspect : String
+  thinking : String
+  model : String
+  concurrency : Int
+}
+
+fn gen_pad2(n : Int) -> String {
+  if n < 10 { "0"+n.to_string() } else { n.to_string() }
+}
+
+fn gen_preview(s : String, limit : Int) -> String {
+  if s.length() <= limit { return s }
+  let mut end = limit
+  while end > 0 && s.code_unit_at(end) >= 128 && s.code_unit_at(end) < 192 { end = end-1 }
+  s.slice(0,end)
+}
+
+fn gen_mime(path : String) -> String {
+  if path.ends_with(".jpg") || path.ends_with(".jpeg") { "image/jpeg" }
+  else if path.ends_with(".webp") { "image/webp" }
+  else { "image/png" }
+}
+
+fn gen_parse_ms(s : String) -> Int64 {
+  let parts = s.trim().split(".")
+  let sec = parts[0].to_int64().unwrap_or(0L).max(0L)
+  let mut frac = 0L
+  if parts.length() >= 2 {
+    let f = parts[1]
+    let mut scale = 100L
+    for i in 0..f.length().min(3) {
+      let c = f.code_unit_at(i)
+      if c < 48 || c > 57 { break }
+      frac = frac+(c-48).to_int64()*scale
+      scale = scale/10L
+    }
+  }
+  sec*1000L+frac
+}
+
+fn gen_curl_meta(res : Result[String,String]) -> (String,Int64) {
+  match res {
+    Ok(s) => {
+      let trimmed = s.trim()
+      let mut nl = trimmed.length()-1
+      while nl >= 0 && trimmed.code_unit_at(nl) != 10 { nl = nl-1 }
+      let parts = trimmed.slice(nl+1,trimmed.length()).trim().split(" ")
+      let code = if parts.length() > 0 && parts[0] != "" { parts[0] } else { "000" }
+      let ms = if parts.length() > 1 { gen_parse_ms(parts[parts.length()-1]) } else { 0L }
+      (code,ms)
+    }
+    Err(e) => {
+      let hint = if e.starts_with("exit code 60") || e.starts_with("exit code 77") { " Check trust store or CURL_CA_BUNDLE." } else { "" }
+      ("curl "+e+hint,0L)
+    }
+  }
+}
+
+fn gen_is_transient(code : String) -> Bool {
+  if code.starts_with("curl ") {
+    for n in ["6","7","18","28","35","52","55","56"] {
+      let p = "curl exit code "+n
+      if code == p || code.starts_with(p+":") { return true }
+    }
+    return false
+  }
+  code == "502" || code == "503" || code == "504" || code == "429" || code == "000"
+}
+
+fn gen_json_limits() -> json::JsonLimits {
+  json::JsonLimits::{
+    max_depth:64, max_bytes:134217728, max_elements:100000,
+    max_string_bytes:134217728, duplicate_keys:json::DuplicateKeyPolicy::LastWins,
+  }
+}
+
+fn gen_extract_images(raw : String) -> Result[(String,String,Array[String]),String] {
+  let doc = match json::parse_with_limits(raw,gen_json_limits()) { Ok(v) => v; Err(_) => return Err("invalid JSON") }
+  let imgs : Array[String] = []
+  for step in doc.get_array("steps").unwrap_or([]) {
+    if step.get_str("type") != Some("model_output") { continue }
+    for blk in step.get_array("content").unwrap_or([]) {
+      if blk.get_str("type") == Some("image") {
+        let d = blk.get_str("data").unwrap_or("")
+        if d.length() > 40 && (imgs.length() == 0 || imgs[imgs.length()-1] != d) { imgs.push(d) }
+      }
+    }
+  }
+  Ok((doc.get_str("id").unwrap_or(""),doc.get_str("status").unwrap_or(""),imgs))
+}
+
+fn gen_decode_layers(images : Array[String]) -> Result[Array[Bytes],String] {
+  if images.length() == 0 { return Err("no output images") }
+  let layers : Array[Bytes] = []
+  for raw in images {
+    let png = match base64::decode(raw) { Ok(b) => b; Err(_) => return Err("invalid image base64") }
+    let n = png.length()
+    if n < 45 || png[0] != b'\x89' || png.slice(1,8).to_string() != "PNG\r\n\x1a\n" ||
+    png.slice(12,16).to_string() != "IHDR" || png.slice(n-8,n-4).to_string() != "IEND" {
+      return Err("incomplete PNG")
+    }
+    layers.push(png)
+  }
+  Ok(layers)
+}
+
+fn gen_stream_layers(raw : String, iid : String) -> Result[Array[Bytes],String] {
+  let images : Array[String] = []
+  let mut pos = 0; let mut index = 0L; let mut step = ""
+  let mut has_output = false; let mut completed = false; let mut done = false
+  let limits = gen_json_limits()
+  while pos < raw.length() {
+    let start = pos
+    while pos < raw.length() && raw.code_unit_at(pos) != 10 { pos = pos+1 }
+    let line = raw.slice(start,pos).trim()
+    pos = pos+1
+    if line == "" || line.starts_with(":") || line.starts_with("event:") { continue }
+    if !line.starts_with("data:") || done { return Err("invalid SSE framing") }
+    let data = line.slice(5,line.length()).trim()
+    if data == "[DONE]" { done = true; continue }
+    if completed { return Err("unexpected event after completion") }
+    let event = match json::parse_with_limits(data,limits) { Ok(v) => v; Err(_) => return Err("invalid SSE data") }
+    let kind = event.get_str("event_type").unwrap_or("")
+    if kind == "interaction.created" || kind == "interaction.completed" {
+      let inter = event.get("interaction").unwrap_or(json::Json::null())
+      if inter.get_str("id").unwrap_or("") != iid { return Err("wrong interaction") }
+      if kind == "interaction.completed" {
+        if step != "" || inter.get_str("status").unwrap_or("") != "completed" { return Err("incomplete interaction") }
+        completed = true
+      }
+    } else if kind == "interaction.status_update" {
+      if event.get_str("interaction_id").unwrap_or(iid) != iid { return Err("wrong interaction") }
+    } else {
+      if event.get_i64("index").unwrap_or(-1L) != index { return Err("unexpected step index") }
+      if kind == "step.start" && step == "" {
+        has_output = false
+        step = event.get("step").unwrap_or(json::Json::null()).get_str("type").unwrap_or("")
+        if step == "" { return Err("missing step type") }
+      } else if kind == "step.delta" && step != "" {
+        if step == "model_output" {
+          let delta = event.get("delta").unwrap_or(json::Json::null())
+          let t = delta.get_str("type").unwrap_or("")
+          if t == "image" {
+            has_output = true
+            let b64 = delta.get_str("data").unwrap_or("")
+            if images.length() == 0 || images[images.length()-1] != b64 { images.push(b64) }
+          } else if t != "text" { return Err("unknown output delta") }
+        }
+      } else if kind == "step.stop" && step != "" {
+        if step == "model_output" && !has_output { return Err("empty output step") }
+        step = ""; index = index+1L
+      } else { return Err("unexpected SSE event") }
+    }
+  }
+  if !completed || !done { return Err("stream ended early") }
+  gen_decode_layers(images)
+}
+
+enum GenPoll {
+  Ready(Array[Bytes])
+  Waiting
+  Retry(String)
+  Failed(String)
+}
+
+fn gen_poll_once(endpoint : String, iid : String, first : Bool, get : (String) -> (String,String)) -> GenPoll {
+  let url = endpoint+"/"+iid
+  if first {
+    let (code,stream) = get(url+"?stream=true")
+    if code == "200" {
+      match gen_stream_layers(stream,iid) { Ok(layers) => return GenPoll::Ready(layers); Err(_) => () }
+    }
+  }
+  let (code,raw) = get(url)
+  if code != "200" {
+    return if gen_is_transient(code) { GenPoll::Retry(code) } else { GenPoll::Failed("GET "+code) }
+  }
+  match gen_extract_images(raw) {
+    Ok((id,status,images)) => {
+      if id != iid { return GenPoll::Retry("wrong interaction") }
+      if status == "in_progress" { return GenPoll::Waiting }
+      if status != "completed" { return GenPoll::Failed("interaction "+status) }
+      match gen_decode_layers(images) { Ok(layers) => GenPoll::Ready(layers); Err(e) => GenPoll::Failed(e) }
+    }
+    Err(e) => GenPoll::Retry(e)
+  }
+}
+
+fn gen_build_request(
+  imgs : Array[(String,String,Bytes)], prompt : String, model : String, size : String, aspect : String, thinking : String,
+) -> Result[String,String] {
+  let inputs : Array[json::Json] = []
+  for item in imgs {
+    let (label,mime,raw) = item
+    if label != "" { inputs.push(json::Json::obj([("type",json::Json::str("text")),("text",json::Json::str(label))])) }
+    inputs.push(json::Json::obj([
+      ("type",json::Json::str("image")),("mime_type",json::Json::str(mime)),("data",json::Json::str(base64::encode(raw))),
+    ]))
+  }
+  inputs.push(json::Json::obj([("type",json::Json::str("text")),("text",json::Json::str(prompt))]))
+  let payload = json::Json::obj([
+    ("model",json::Json::str(model)),("background",json::Json::bool(true)),("input",json::Json::arr(inputs)),
+    ("generation_config",json::Json::obj([("thinking_level",json::Json::str(thinking))])),
+    ("response_format",json::Json::obj([
+      ("type",json::Json::str("image")),("aspect_ratio",json::Json::str(aspect)),
+      ("mime_type",json::Json::str("image/png")),("image_size",json::Json::str(size)),
+    ])),
+  ])
+  match json::stringify(payload) { Ok(s) => Ok(s); Err(e) => Err("stringify gen payload: "+e.message) }
+}
+
+fn gen_png_channels(png : Bytes) -> Int {
+  if png.length() <= 25 { return 0 }
+  match png[25].to_int() { 0 => 1; 2 => 3; 3 => 1; 4 => 2; 6 => 4; _ => 0 }
+}
+
+fn gen_save_outputs(
+  world : World, out_dir : String, cfg : GenArgs, iid : String, status : String, elapsed_ms : Int64, layers : Array[Bytes],
+) -> Result[Unit,String] {
+  let entries : Array[json::Json] = []
+  for i in 0..layers.length() {
+    let raw = layers[i]
+    let fname = "layer_"+gen_pad2(i)+".png"
+    let lp = out_dir+"/"+fname
+    fs_write_bytes(world,lp,raw)?
+    let im = codec::decode_image(raw)?
+    let mut has_alpha = false; let mut has_trans = false
+    for p in 0..(im.width*im.height) {
+      let a = im.data[p*4+3].to_int()
+      if a == 0 { has_trans = true } else if a < 255 { has_alpha = true }
+      if has_alpha && has_trans { break }
+    }
+    entries.push(json::Json::obj([
+      ("file",json::Json::str(fname)),("width",json::Json::int(im.width.to_int64())),
+      ("height",json::Json::int(im.height.to_int64())),("channels",json::Json::int(gen_png_channels(raw).to_int64())),
+      ("hasAlpha",json::Json::bool(has_alpha)),("hasTransparent",json::Json::bool(has_trans)),
+      ("bytes",json::Json::int(raw.length().to_int64())),
+    ]))
+  }
+  let receipt = json::Json::obj([
+    ("model",json::Json::str(cfg.model)),("size",json::Json::str(cfg.size)),("aspect",json::Json::str(cfg.aspect)),
+    ("thinking",json::Json::str(cfg.thinking)),("interactionId",json::Json::str(iid)),("status",json::Json::str(status)),
+    ("elapsedMs",json::Json::int(elapsed_ms)),("layers",json::Json::arr(entries)),
+  ])
+  ir_save(world,out_dir+"/receipt.json",receipt)
+}
+
+fn gen_parse_args(args : Array[String]) -> Result[GenArgs,String] {
+  let imgs : Array[(String,String)] = []
+  let rest : Array[String] = []
+  let mut i = 2
+  while i < args.length() {
+    if args[i] == "--img" {
+      if i+1 >= args.length() || args[i+1] == "" { return Err("invalid option: --img") }
+      let spec = args[i+1]
+      let eq = spec.index_of("=")
+      let (label,path) = if eq >= 0 { (spec.slice(0,eq),spec.slice(eq+1,spec.length())) } else { ("",spec) }
+      if path == "" { return Err("invalid --img path") }
+      imgs.push((label,path))
+      i = i+2
+    } else { rest.push(args[i]); i = i+1 }
+  }
+  let opts = options(rest,0,["--prompt-file","--out-dir","--size","--aspect","--thinking","--model","--concurrency"])?
+  let prompt_file = opts.get("--prompt-file").unwrap_or("")
+  let out_dir = opts.get("--out-dir").unwrap_or("")
+  if prompt_file == "" || out_dir == "" { return Err("gen requires --prompt-file and --out-dir") }
+  let size = opts.get("--size").unwrap_or("1K")
+  if size != "1K" && size != "2K" { return Err("invalid --size: "+size) }
+  let thinking = opts.get("--thinking").unwrap_or("low")
+  if thinking != "low" && thinking != "medium" && thinking != "high" { return Err("invalid --thinking: "+thinking) }
+  let conc = opts.get("--concurrency").unwrap_or("1").to_int().unwrap_or(-1)
+  if conc < 1 || conc > 10 { return Err("invalid --concurrency") }
+  Ok(GenArgs::{
+    prompt_file:prompt_file, imgs:imgs, out_dir:out_dir, size:size, aspect:opts.get("--aspect").unwrap_or("1:1"),
+    thinking:thinking, model:opts.get("--model").unwrap_or(GEN_DEFAULT_MODEL), concurrency:conc,
+  })
+}
+
+fn cmd_gen(world : World, args : Array[String]) -> Result[Int,String] {
+  let cfg = gen_parse_args(args)?
+  let api_key = env_get(world,"GEMINI_API_KEY").unwrap_or("").trim()
+  if api_key == "" { return Err("Missing GEMINI_API_KEY in environment") }
+  let prompt = fs_read(world,cfg.prompt_file)?
+  if prompt.trim() == "" { return Err("empty prompt file") }
+  let inputs : Array[String] = [cfg.prompt_file]
+  for item in cfg.imgs { inputs.push(item.1) }
+  make_dirs(world,cfg.out_dir)?
+  distinct_output(world,cfg.out_dir+"/receipt.json",inputs)?
+  let pend_p = cfg.out_dir+"/pending.txt"
+  let resp_p = cfg.out_dir+"/_resp.json"
+  let mut elapsed = 0L
+  let mut iid = ""
+  let existing = fs_read(world,pend_p).unwrap_or("").trim()
+  if fs_exists(world,pend_p) && existing.length() <= 8 {
+    return Err("invalid pending interaction; refusing resubmission")
+  }
+  if existing.length() > 8 {
+    iid = existing
+    io_println(world,"[gen] resuming pending id="+iid)
+  } else {
+    let loaded : Array[(String,String,Bytes)] = []
+    for item in cfg.imgs { loaded.push((item.0,gen_mime(item.1),fs_read_bytes(world,item.1)?)) }
+    let req_p = cfg.out_dir+"/_req.json"
+    fs_write(world,req_p,gen_build_request(loaded,prompt,cfg.model,cfg.size,cfg.aspect,cfg.thinking)?)?
+    let mut last_err = ""
+    for attempt in 0..3 {
+      let (code,ms) = gen_curl_meta(host::curl(world,[
+        "-sS","--http1.1","--max-time","90","-w","\n%{http_code} %{time_total}","-X","POST",GEN_ENDPOINT,
+        "-H","Expect:","-H","x-goog-api-key: "+api_key,"-H","Content-Type: application/json",
+        "-H","Api-Revision: "+GEN_API_REVISION,"--data-binary","@"+req_p,"-o",resp_p,
+      ]))
+      elapsed = elapsed+ms
+      let raw = fs_read(world,resp_p).unwrap_or("")
+      let _ = fs_remove(world,resp_p)
+      if code == "200" {
+        match gen_extract_images(raw) {
+          Ok((id,st,imgs)) => {
+            if st == "completed" {
+              let _ = fs_remove(world,req_p)
+              let layers = gen_decode_layers(imgs)?
+              gen_save_outputs(world,cfg.out_dir,cfg,id,st,elapsed,layers)?
+              io_println(world,"[gen] ok layers="+layers.length().to_string()+" elapsedMs="+elapsed.to_string())
+              return Ok(0)
+            } else if id != "" && st != "failed" && st != "cancelled" {
+              let _ = fs_remove(world,req_p)
+              fs_write(world,pend_p,id+"\n")?
+              iid = id
+              io_println(world,"[gen] submitted id="+iid+" ("+st+")")
+              break
+            } else { last_err = "submit failed status="+st+": "+gen_preview(raw,240); break }
+          }
+          Err(e) => { last_err = "submit parse ("+e+"): "+gen_preview(raw,240); break }
+        }
+      }
+      last_err = "submit "+(if code.starts_with("curl ") { code } else { "HTTP "+code+": "+gen_preview(raw,240) })
+      if attempt+1 < 3 && gen_is_transient(code) { sleep_ms(world,2000); elapsed = elapsed+2000L } else { break }
+    }
+    let _ = fs_remove(world,req_p)
+    if iid == "" { return Err(last_err) }
+  }
+  let mut poll_errs = 0
+  for iter in 0..161 {
+    if iter > 0 { sleep_ms(world,3000); elapsed = elapsed+3000L }
+    let get = fn(url : String) -> (String,String) {
+      let (code,ms) = gen_curl_meta(host::curl(world,[
+        "-sS","--http1.1","--compressed","--max-time","180","-w","\n%{http_code} %{time_total}",url,
+        "-H","x-goog-api-key: "+api_key,"-H","Api-Revision: "+GEN_API_REVISION,"-o",resp_p,
+      ]))
+      elapsed = elapsed+ms
+      let raw = fs_read(world,resp_p).unwrap_or("")
+      let _ = fs_remove(world,resp_p)
+      (code,raw)
+    }
+    match gen_poll_once(GEN_ENDPOINT,iid,iter == 0,get) {
+      GenPoll::Ready(layers) => {
+        gen_save_outputs(world,cfg.out_dir,cfg,iid,"completed",elapsed,layers)?
+        let _ = fs_remove(world,pend_p)
+        io_println(world,"[gen] ok layers="+layers.length().to_string()+" elapsedMs="+elapsed.to_string())
+        return Ok(0)
+      }
+      GenPoll::Waiting => poll_errs = 0
+      GenPoll::Retry(e) => {
+        if poll_errs >= 2 { return Err("poll "+e+"; pending job retained for resume") }
+        poll_errs = poll_errs+1
+      }
+      GenPoll::Failed(e) => return Err(e+"; pending job retained for resume")
+    }
+  }
+  Err("gen polling timed out after 480s; pending job retained for resume")
+}

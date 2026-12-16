@@ -143,9 +143,22 @@ pub fn layer_metadata(row : json::Json) -> json::Json {
   row.get("ir").unwrap_or(row.without_keys(["name","file","x","y","w","h","path","opacity","blend","clip","hidden","surface","bustTarget","dressHem","curve","psd_path"]).unwrap_or(row))
 }
 
+fn logical_size(row : json::Json, img : codec::Image) -> (Int,Int) {
+  (row.get_i64("w").unwrap_or(img.width.to_int64()).to_int(),row.get_i64("h").unwrap_or(img.height.to_int64()).to_int())
+}
+
+fn to_logical(img : codec::Image, lw : Int, lh : Int) -> codec::Image {
+  if img.width == lw && img.height == lh { img } else { cv::resize_lanczos(img,lw,lh) }
+}
+
 fn ir_row(
   layer : json::Json, name : String, img : codec::Image, raw : Bytes, offset : Int, id : Int,
 ) -> Result[json::Json,String] {
+  let lw = if layer.get("w").is_none() { img.width } else { sk_int(layer,"w",1L,16384L)?.to_int() }
+  let lh = if layer.get("h").is_none() { img.height } else { sk_int(layer,"h",1L,16384L)?.to_int() }
+  if img.width > 8192 || img.height > 8192 { return Err("layer texture exceeds 8192px: "+name) }
+  if img.width < lw || img.height < lh { return Err("undersampled layer: "+name) }
+  if !valid_texture_size(img.width,img.height,lw,lh) { return Err("layer texture aspect mismatch: "+name) }
   let mime = if raw.length() >= 4 && raw.slice(0,4).to_string() == "RIFF" { "image/webp" } else { "image/png" }
   let mut metadata = layer_metadata(layer)
   if metadata.get("id").is_none() && layer.get_str("id").is_some() {
@@ -153,7 +166,7 @@ fn ir_row(
   }
   let fields = [
     ("id",json::Json::int(id.to_int64())),("name",json::Json::str(name)),
-    ("w",json::Json::int(img.width.to_int64())),("h",json::Json::int(img.height.to_int64())),
+    ("w",json::Json::int(lw.to_int64())),("h",json::Json::int(lh.to_int64())),
     ("off",json::Json::int(offset.to_int64())),("len",json::Json::int(raw.length().to_int64())),
     ("mime",json::Json::str(mime)),("ir",metadata),
   ]
@@ -217,7 +230,14 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
     let sry = inputs[sr_i].get_i64("y").unwrap_or(0L).to_int()
     let slx = inputs[sl_i].get_i64("x").unwrap_or(0L).to_int()
     let sly = inputs[sl_i].get_i64("y").unwrap_or(0L).to_int()
-    let (px,py,rest_roll,up_deg) = upright_head(imgs[face_i],fx,fy,imgs[sr_i],srx,sry,imgs[sl_i],slx,sly,w,h)
+    let (flw,flh) = logical_size(inputs[face_i],imgs[face_i])
+    let (srlw,srlh) = logical_size(inputs[sr_i],imgs[sr_i])
+    let (sllw,sllh) = logical_size(inputs[sl_i],imgs[sl_i])
+    let (px,py,rest_roll,up_deg) = upright_head(
+      to_logical(imgs[face_i],flw,flh),fx,fy,
+      to_logical(imgs[sr_i],srlw,srlh),srx,sry,
+      to_logical(imgs[sl_i],sllw,sllh),slx,sly,w,h,
+    )
     if up_deg.abs() >= 1.2 {
       let rad = up_deg*3.141592653589793/180.0
       let ca = rad.cos()
@@ -227,20 +247,47 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
         if !is_head[i] { continue }
         let ox = inputs[i].get_i64("x").unwrap_or(0L).to_int()
         let oy = inputs[i].get_i64("y").unwrap_or(0L).to_int()
-        let ow = imgs[i].width
-        let oh = imgs[i].height
-        let (rx0,ry0,part) = cv::rotate_premul_crop(imgs[i],ox,oy,w,h,px,py,up_deg)
-        let (nx,ny,nimg) = match part.bbox_alpha(0) {
-          Some((tx0,ty0,tx1,ty1)) => (rx0+tx0,ry0+ty0,part.crop(tx0,ty0,tx1,ty1))
-          None => if part.width > 0 && part.height > 0 { (rx0,ry0,part) } else { (ox,oy,imgs[i]) }
+        let (ow,oh) = logical_size(inputs[i],imgs[i])
+        let (nx,ny,nw,nh,nimg) = if imgs[i].width == ow && imgs[i].height == oh {
+          let (rx0,ry0,part) = cv::rotate_premul_crop(imgs[i],ox,oy,w,h,px,py,up_deg)
+          let (ax,ay,trimmed) = match part.bbox_alpha(0) {
+            Some((tx0,ty0,tx1,ty1)) => (rx0+tx0,ry0+ty0,part.crop(tx0,ty0,tx1,ty1))
+            None => if part.width > 0 && part.height > 0 { (rx0,ry0,part) } else { (ox,oy,imgs[i]) }
+          }
+          (ax,ay,trimmed.width,trimmed.height,trimmed)
+        } else {
+          let sx = imgs[i].width.to_double()/ow.to_double()
+          let sy = imgs[i].height.to_double()/oh.to_double()
+          let cox = (ox.to_double()*sx).round().to_int()
+          let coy = (oy.to_double()*sy).round().to_int()
+          let fw_s = (w.to_double()*sx).ceil().to_int().max(cox+imgs[i].width)
+          let fh_s = (h.to_double()*sy).ceil().to_int().max(coy+imgs[i].height)
+          let (rx0,ry0,part) = cv::rotate_premul_crop(imgs[i],cox,coy,fw_s,fh_s,px*sx,py*sy,up_deg)
+          let (hrx,hry,trimmed) = match part.bbox_alpha(0) {
+            Some((tx0,ty0,tx1,ty1)) => (rx0+tx0,ry0+ty0,part.crop(tx0,ty0,tx1,ty1))
+            None => if part.width > 0 && part.height > 0 { (rx0,ry0,part) } else { (cox,coy,imgs[i]) }
+          }
+          let lx0 = (hrx.to_double()/sx).floor().to_int()
+          let ly0 = (hry.to_double()/sy).floor().to_int()
+          let lx1 = ((hrx+trimmed.width).to_double()/sx).ceil().to_int().max(lx0+1)
+          let ly1 = ((hry+trimmed.height).to_double()/sy).ceil().to_int().max(ly0+1)
+          let lnw = lx1-lx0; let lnh = ly1-ly0
+          let px0 = (lx0.to_double()*sx).round().to_int().min(hrx)
+          let py0 = (ly0.to_double()*sy).round().to_int().min(hry)
+          let tw = ((lx1.to_double()*sx).round().to_int()-px0).max(hrx-px0+trimmed.width).max(lnw)
+          let th = ((ly1.to_double()*sy).round().to_int()-py0).max(hry-py0+trimmed.height).max(lnh)
+          if tw > 8192 || th > 8192 { return Err("rotated layer texture exceeds 8192px: "+layer_names[i]) }
+          let padded = codec::Image::new(tw,th)
+          padded.blit_at(trimmed,hrx-px0,hry-py0)
+          (lx0,ly0,lnw,lnh,padded)
         }
         boxes.set(layer_names[i],(ox.to_double(),oy.to_double(),ow.to_double(),oh.to_double(),
-          nx.to_double(),ny.to_double(),nimg.width.to_double(),nimg.height.to_double()))
+          nx.to_double(),ny.to_double(),nw.to_double(),nh.to_double()))
         let nraw = encode_matching(nimg,raws[i])?
         let mut row = surface_field(inputs[i],"x",json::Json::int(nx.to_int64()))?
         row = surface_field(row,"y",json::Json::int(ny.to_int64()))?
-        row = surface_field(row,"w",json::Json::int(nimg.width.to_int64()))?
-        row = surface_field(row,"h",json::Json::int(nimg.height.to_int64()))?
+        row = surface_field(row,"w",json::Json::int(nw.to_int64()))?
+        row = surface_field(row,"h",json::Json::int(nh.to_int64()))?
         row = surface_field(row,"len",json::Json::int(nraw.length().to_int64()))?
         let ir = sk_get(row,"ir")
         match ir.get("attach") {
@@ -271,9 +318,11 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
     if is_mask || hair {
       let lx = row.get_i64("x").unwrap_or(0L).to_int()
       let ly = row.get_i64("y").unwrap_or(0L).to_int()
-      let full = if img.width == w && img.height == h && lx == 0 && ly == 0 { img } else {
+      let (lw,lh) = logical_size(row,img)
+      let limg = to_logical(img,lw,lh)
+      let full = if lw == w && lh == h && lx == 0 && ly == 0 { limg } else {
         let whole = codec::Image::new(w,h)
-        whole.blit_at(img,lx,ly)
+        whole.blit_at(limg,lx,ly)
         whole
       }
       if is_mask {
@@ -296,16 +345,18 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
   let face_curve = sk_get(sk_get(stage,"curves"),"face")
   let face_r = face_curve.get_array("R").unwrap_or([])
   let face_y0 = face_curve.get_i64("y0").unwrap_or(0L).to_int()
+  let face_lh = if face_i >= 0 { logical_size(inputs[face_i],imgs[face_i]).1 } else { 1 }
   let face_h_d = if face_r.length() > 0 { face_r.length().to_double() }
-  else if face_i >= 0 { imgs[face_i].height.to_double().max(1.0) } else { 1.0 }
+  else if face_i >= 0 { face_lh.to_double().max(1.0) } else { 1.0 }
   let face_y1 = if face_r.length() > 0 { face_y0+face_r.length()-1 }
-  else if face_i >= 0 { inputs[face_i].get_i64("y").unwrap_or(0L).to_int()+imgs[face_i].height-1 } else { 0 }
+  else if face_i >= 0 { inputs[face_i].get_i64("y").unwrap_or(0L).to_int()+face_lh-1 } else { 0 }
   let face_hx = face_curve.get_f64("cx").unwrap_or(w.to_double()*0.5)
   let mut face_r0 = 1.0
   for rv in face_r { face_r0 = face_r0.max(rv.as_f64().unwrap_or(0.0)) }
   if stage.get_bool("faceOutlineless") == Some(true) && face_i >= 0 {
     let fy = inputs[face_i].get_i64("y").unwrap_or(0L).to_int()
-    let cleaned = clean_face_jaw_edt(imgs[face_i],face_y0-fy,face_y1-fy)
+    let fsy = imgs[face_i].height.to_double()/face_lh.max(1).to_double()
+    let cleaned = clean_face_jaw_edt(imgs[face_i],((face_y0-fy).to_double()*fsy).round().to_int(),((face_y1-fy).to_double()*fsy).round().to_int())
     let craw = encode_matching(cleaned,raws[face_i])?
     imgs[face_i] = cleaned
     raws[face_i] = craw
@@ -373,7 +424,9 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
       let ly = inputs[li].get_i64("y").unwrap_or(0L).to_int()
       let hx_i = inputs[hi].get_i64("x").unwrap_or(0L).to_int()
       let hy_i = inputs[hi].get_i64("y").unwrap_or(0L).to_int()
-      match build_hair_contact(imgs[li],lx,ly,imgs[hi],hx_i,hy_i,w,h,reach,hnm) {
+      let (llw,llh) = logical_size(inputs[li],imgs[li])
+      let (hlw,hlh) = logical_size(inputs[hi],imgs[hi])
+      match build_hair_contact(to_logical(imgs[li],llw,llh),lx,ly,to_logical(imgs[hi],hlw,hlh),hx_i,hy_i,w,h,reach,hnm) {
         Some(c) => flows = surface_field(flows,lnm,surface_field(grp,"contact",c)?)?
         None => ()
       }
@@ -389,7 +442,8 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
     if need_scalp && layer_names[i] == "後ろ髪" {
       let bx = inputs[i].get_i64("x").unwrap_or(0L).to_int()
       let by = inputs[i].get_i64("y").unwrap_or(0L).to_int()
-      match build_rigid_scalp(imgs[i],bx,by,face_hx,face_r0,face_y1,face_h_d) {
+      let (blw,blh) = logical_size(inputs[i],imgs[i])
+      match build_rigid_scalp(to_logical(imgs[i],blw,blh),bx,by,face_hx,face_r0,face_y1,face_h_d) {
         Some((sx,sy,simg)) => {
           let sraw = encode_matching(simg,raws[i])?
           let au = clamp_d(face_hx/w.to_double(),0.0,1.0)

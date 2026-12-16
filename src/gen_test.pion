@@ -1,0 +1,67 @@
+import "base64"
+import "codec"
+import "json"
+
+fn tiny_png_b64(w : Int, h : Int, a : Int) -> (Bytes,String) {
+  let im = codec::Image::new(w,h)
+  for y in 0..h { for x in 0..w { im.set_rgba(x,y,100,150,200,a) } }
+  let raw = match codec::encode_png(im) { Ok(b) => b; Err(e) => panic(e) }
+  (raw,base64::encode(raw))
+}
+
+test "gen parses args and builds interactions request" {
+  let cfg = match gen_parse_args([
+    "forge","gen","--prompt-file","p.txt","--img","Image 1:=a.png","--img","b.webp",
+    "--out-dir","out","--size","2K","--aspect","1:1","--thinking","medium","--concurrency","4",
+  ]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(cfg.imgs.length() == 2 && cfg.imgs[0] == ("Image 1:","a.png") && cfg.imgs[1] == ("","b.webp"),"imgs")
+  debug_assert(cfg.size == "2K" && cfg.thinking == "medium" && cfg.concurrency == 4,"opts")
+  debug_assert(gen_parse_args(["forge","gen","--prompt-file","p.txt"]).is_err(),"missing out-dir")
+  debug_assert(gen_parse_args(["forge","gen","--prompt-file","p.txt","--out-dir","o","--size","4K"]).is_err(),"bad size")
+  debug_assert(gen_parse_args(["forge","gen","--prompt-file","p.txt","--out-dir","o","--concurrency","0"]).is_err(),"bad conc")
+  debug_assert(gen_parse_args(["forge","gen","--prompt-file","p.txt","--out-dir","o","--size","1K","--size","2K"]).is_err(),"dup")
+  let (png,_) = tiny_png_b64(2,2,128)
+  let req = match gen_build_request([("Image 1:","image/png",png),("","image/webp",png)],"split","m","1K","1:1","low") {
+    Ok(s) => s; Err(e) => panic(e)
+  }
+  let doc = json::parse(req).unwrap_or(json::Json::null())
+  debug_assert(doc.get_str("model") == Some("m") && doc.get_bool("background") == Some(true),"top")
+  debug_assert(doc.get_array("input").unwrap_or([]).length() == 4,"input count")
+  debug_assert(doc.get("response_format").unwrap_or(doc).get_str("mime_type") == Some("image/png"),"mime")
+}
+
+test "gen extracts streaming JSON, SSE, dedups, and rejects incomplete PNG" {
+  let (p1,b1) = tiny_png_b64(2,2,128)
+  let (p2,b2) = tiny_png_b64(2,2,0)
+  debug_assert(gen_png_channels(p1) == 4 && gen_png_channels(Bytes::new(4)) == 0,"channels")
+  let body = "{\"id\":\"id_123456789\",\"status\":\"completed\",\"steps\":[" +
+  "{\"type\":\"thought\",\"content\":[{\"type\":\"image\",\"data\":\""+b1+"\"}]}," +
+  "{\"type\":\"model_output\",\"content\":[{\"type\":\"image\",\"data\":\""+b1+"\"},{\"type\":\"image\",\"data\":\""+b1+"\"},{\"type\":\"image\",\"data\":\""+b2+"\"}]}]}"
+  let (id,st,imgs) = match gen_extract_images(body) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(id == "id_123456789" && st == "completed" && imgs.length() == 2,"dedup and filter thought")
+  let dec = match gen_decode_layers(imgs) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(dec.length() == 2 && dec[0] == p1 && dec[1] == p2,"decode exact")
+  debug_assert(gen_decode_layers([base64::encode(p1.slice(0,20))]).is_err(),"reject truncated png")
+  debug_assert(gen_decode_layers([]).is_err(),"reject empty")
+  let sse = "data: {\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"iid_99\"}}\n" +
+  "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n" +
+  "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"image\",\"data\":\""+b1+"\"}}\n" +
+  "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"image\",\"data\":\""+b1+"\"}}\n" +
+  "data: {\"event_type\":\"step.stop\",\"index\":0}\n" +
+  "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"iid_99\",\"status\":\"completed\"}}\n" +
+  "data: [DONE]\n"
+  let sl = match gen_stream_layers(sse,"iid_99") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sl.length() == 1 && sl[0] == p1,"sse ok")
+  debug_assert(gen_stream_layers(sse,"wrong").is_err(),"sse wrong id")
+  let (c,ms) = gen_curl_meta(Ok("200 1.254\n"))
+  debug_assert(c == "200" && ms == 1254L && gen_is_transient("503") && !gen_is_transient("400"),"curl meta")
+  match gen_poll_once("https://x","id_123456789",true,fn(u : String) -> (String,String) {
+    if u.ends_with("?stream=true") { ("200","bad") } else { ("200",body) }
+  }) { GenPoll::Ready(ls) => debug_assert(ls.length() == 2,"fallback ready"); _ => panic("expected ready") }
+  match gen_poll_once("https://x","id_1",false,fn(_ : String) -> (String,String) { ("200","{\"id\":\"id_1\",\"status\":\"in_progress\"}") }) {
+    GenPoll::Waiting => (); _ => panic("expected waiting")
+  }
+  match gen_poll_once("https://x","id_1",false,fn(_ : String) -> (String,String) { ("200","{\"id\":\"id_1\",\"status\":\"failed\"}") }) {
+    GenPoll::Failed(_) => (); _ => panic("expected failed")
+  }
+}

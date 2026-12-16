@@ -55,7 +55,7 @@ test "an explicit target must equal its rest contact" {
   let contacts = s.get_array("contacts").unwrap_or([])
   contacts[0] = contacts[0].set_field("target",json::Json::arr([json::Json::int(0L),json::Json::int(0L)])).unwrap_or(s)
   let changed = s.set_field("contacts",json::Json::arr(contacts)).unwrap_or(s)
-  debug_assert(seams(doc.set_field("skeleton",changed).unwrap_or(doc),bytes.slice(base,bytes.length())).is_err(),"drift")
+  debug_assert(seams(doc.set_field("skeleton",changed).unwrap_or(doc),bytes.slice(base,bytes.length()),Map::new()).is_err(),"drift")
 }
 
 test "a planted ankle must own every corner of the covered grid cell" {
@@ -70,13 +70,13 @@ test "a planted ankle must own every corner of the covered grid cell" {
   let binding = value(doc,"skeleton").get_array("bindings").unwrap_or([])[0]
   let off = value(binding,"weights").get_i64("off").unwrap_or(0L).to_int()
   payload[off+(57*65+25)*8] = 0.to_byte()
-  debug_assert(seams(doc,payload).is_err(),"impure ankle")
+  debug_assert(seams(doc,payload,Map::new()).is_err(),"impure ankle")
   let s = value(doc,"skeleton")
   let bones = s.get_array("bones").unwrap_or([])
   let zero = json::Json::int(0L)
   bones[0] = bones[0].set_field("local",json::Json::arr([zero,zero,zero])).unwrap_or(bones[0])
   let invalid = s.set_field("bones",json::Json::arr(bones)).unwrap_or(s)
-  debug_assert(seams(doc.set_field("skeleton",invalid).unwrap_or(doc),bytes.slice(base,bytes.length())) == Err("inconsistent rest"),"local pose")
+  debug_assert(seams(doc.set_field("skeleton",invalid).unwrap_or(doc),bytes.slice(base,bytes.length()),Map::new()) == Err("inconsistent rest"),"local pose")
 }
 
 fn solid_png(w : Int, h : Int, r : Int, g : Int, b : Int, a : Int) -> Bytes {
@@ -180,4 +180,16 @@ test "verify rig_head and pixels catch tilt, axis offset, dark rim, jagged jaw, 
   let hdoc = fn(n : Int) -> String { "{'layers':[{'id':0,'name':'後ろ髪','x':0,'y':0,'w':48,'h':48,'off':0,'len':"+n.to_string()+"}]}" }
   debug_assert(verify_bundle_with_orig(mk(hdoc(sb.length()),[sb]),Some(orig)).get_bool("ok") == Some(true),"sharp hair")
   debug_assert(verify_bundle_with_orig(mk(hdoc(bb.length()),[bb]),Some(orig)).get_bool("ok") == Some(false),"blurry hair")
+  let im2 = codec::Image::new(20,20)
+  for y in 0..20 { for x in 0..20 { im2.set_rgba(x,y,100,120,200,255) } }
+  let b2 = match codec::encode_png(im2) { Ok(b) => b; Err(e) => panic(e) }
+  let n2 = b2.length().to_string()
+  debug_assert(k2d::valid_texture_size(20,20,10,10) && !k2d::valid_texture_size(9,10,10,10) && !k2d::valid_texture_size(8193,8193,4096,4096),"valid_texture_size")
+  debug_assert(passed(mk("{'layers':[{'id':0,'name':'a','x':0,'y':0,'w':10,'h':10,'off':0,'len':"+n2+"}]}",[b2])),"2x ok")
+  debug_assert(!passed(mk("{'layers':[{'id':0,'name':'a','x':0,'y':0,'w':30,'h':30,'off':0,'len':"+n2+"}]}",[b2])),"undersampled fail")
+  debug_assert(!passed(mk("{'layers':[{'id':0,'name':'a','x':0,'y':0,'w':10,'h':20,'off':0,'len':"+n2+"}]}",[b2])),"aspect fail")
+  let no_tune = verify_bundle(mk("{'layers':[{'id':0,'name':'瞳ベースR','x':0,'y':0,'w':10,'h':10,'off':0,'len':"+n2+"}]}",[b2]))
+  debug_assert(no_tune.get_bool("ok") == Some(false) && no_tune.get_array("warnings").unwrap_or([]).length() == 1,"missing tune and eye warning")
+  let with_tune = verify_bundle(mk("{'stage':{'tune':{},'eyeTune':{}},'layers':[{'id':0,'name':'瞳ベースR','x':0,'y':0,'w':10,'h':10,'off':0,'len':"+n2+"}]}",[b2]))
+  debug_assert(with_tune.get_bool("ok") == Some(true) && with_tune.get_array("warnings").unwrap_or([]).length() == 1,"tune ok with missing eye parts warning")
 }

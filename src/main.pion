@@ -1,6 +1,7 @@
 fn print_usage(world : World) -> Unit {
   io_println(world,"live2d-forge prep <input> -o <rgba.png> [--matte <png>] [--size <px>] [--full-body] [--preview-dark <png>] [--out-json <path>]")
-  io_println(world,"live2d-forge cut <src.png> <mask.png> -o <out.png> [--defringe <r>] [--dilate <r>] [--bbox-json <path>]")
+  io_println(world,"live2d-forge cut <src.png> [<mask.png>] -o <out.png> [--crop x,y,w,h] [--defringe <r>] [--dilate <r>] [--bbox-json <path>]")
+  io_println(world,"live2d-forge gen --prompt-file <txt> [--img <label>=<path> ...] --out-dir <dir> [--size 1K|2K] [--aspect 1:1] [--thinking low|medium|high] [--model <id>] [--concurrency N]")
   io_println(world,"live2d-forge pack <in.k2d> -o <out.k2d> [--ir <layer_ir.json>] [--bake-surface] [--force]")
   io_println(world,"live2d-forge pack <layer_ir.json> --layers <dir> -o <out.k2d> [--bake-surface] [--force]")
   io_println(world,"live2d-forge verify <bundle.k2d> [--orig <png>] [--out-json <path>]")
@@ -16,6 +17,7 @@ pub fn main(world : World) -> Int {
   let result = match args[1] {
     "prep" => return cmd_prep(world,args)
     "cut" => cmd_cut(world,args)
+    "gen" => cmd_gen(world,args)
     "pack" => cmd_pack(world,args)
     "verify" => cmd_verify(world,args)
     "site" => site_command(world,args)

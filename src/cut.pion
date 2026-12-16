@@ -64,19 +64,43 @@ fn cut_mask(src : codec::Image, matte : codec::Image, radius : Int, fringe : Int
   Ok(out)
 }
 
+fn parse_crop(spec : String) -> Result[(Int,Int,Int,Int),String] {
+  let parts = spec.split(",")
+  if parts.length() != 4 { return Err("invalid --crop: expected x,y,w,h") }
+  match (parts[0].to_int(),parts[1].to_int(),parts[2].to_int(),parts[3].to_int()) {
+    (Some(x),Some(y),Some(w),Some(h)) if x >= 0 && y >= 0 && w > 0 && h > 0 => Ok((x,y,w,h))
+    _ => Err("invalid --crop: expected non-negative x,y and positive w,h")
+  }
+}
+
 fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
-  if args.length() < 4 { return Err("cut requires a source and mask") }
-  let opts = options(args,4,["-o","--defringe","--dilate","--bbox-json"])?
+  if args.length() < 3 { return Err("cut requires a source image") }
+  let has_mask = args.length() >= 4 && !args[3].starts_with("-")
+  let opts = options(args,if has_mask { 4 } else { 3 },["-o","--defringe","--dilate","--bbox-json","--crop"])?
   let dest = opts.get("-o").unwrap_or("")
-  distinct_output(world,dest,[args[2],args[3]])?
+  let inputs = if has_mask { [args[2],args[3]] } else { [args[2]] }
+  distinct_output(world,dest,inputs)?
   let radius = opts.get("--dilate").unwrap_or("0").to_int().unwrap_or(-1)
   let fringe = opts.get("--defringe").unwrap_or("0").to_int().unwrap_or(-1)
-  let out = cut_mask(codec::read_image(world,args[2])?,codec::read_image(world,args[3])?,radius,fringe)?
+  if !has_mask && (opts.get("--crop").is_none() || radius != 0 || fringe != 0) {
+    return Err("cut without mask requires --crop only")
+  }
+  let src = codec::read_image(world,args[2])?
+  let mut out = if has_mask { cut_mask(src,codec::read_image(world,args[3])?,radius,fringe)? } else { src }
+  match opts.get("--crop") {
+    Some(spec) => {
+      let (cx,cy,cw,ch) = parse_crop(spec)?
+      if cx+cw > out.width || cy+ch > out.height { return Err("crop out of bounds") }
+      out = out.crop(cx,cy,cx+cw,cy+ch)
+    }
+    None => ()
+  }
   make_dirs(world,host::parent(dest))?
   codec::write_png(world,dest,out)?
   match opts.get("--bbox-json") {
     Some(path) => {
-      distinct_output(world,path,[args[2],args[3],dest])?
+      inputs.push(dest)
+      distinct_output(world,path,inputs)?
       let (x,y,r,b) = match out.bbox_alpha(0) { Some(v) => v; None => return Err("empty cut") }
       let fields : Array[(String,json::Json)] = []
       for item in [("x",x),("y",y),("w",r-x),("h",b-y)] {
