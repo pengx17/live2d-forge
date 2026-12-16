@@ -374,3 +374,34 @@ test "pack scales EDT jawline de-outlining for 3x supersampled face" {
   }
   debug_assert(dec.get_r(150,277) > 200 && dec.get_r(34,240) > 200,"inner 3x chin stripe stripped")
 }
+
+test "blueprint expands parts across split slices, enforces refs/covers DAG, and strips non-IR fields" {
+  let dig = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let raw = "{'canvas':{'w':64,'h':64},'sourceDigest':'"+dig+"'," +
+  "'parts':{'garment':{'domain':'fabric','kind':'pleated','attach':{'frame':'body','mode':'hinged'}}}," +
+  "'layers':[{'id':'g_back','part':'garment','name':'skirt_back','visible':true,'x':0,'y':0,'prompt':'strip-me'}," +
+  "{'id':'core','name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','visible':false,'x':0,'y':0}," +
+  "{'id':'g_front','part':'garment','name':'skirt_front','x':0,'y':0,'attach':{'parent':'core'}}]," +
+  "'covers':[{'front':'g_front','back':'g_back','region':'full','fill':'seam','extent':8}]," +
+  "'refs':{'g_back':[{'source':'original','channel':'texture','region':'full'},{'source':'g_front','channel':'subtract_only','region':'full'}]}," +
+  "'pose':{'chains':[],'contacts':[]}}"
+  let doc = json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null())
+  debug_assert(k2d::check_gen_refs(doc,"g_back",["original"]).is_ok(),"allowed ref")
+  debug_assert(k2d::check_gen_refs(doc,"g_back",["g_front"]).is_err(),"reject subtract_only")
+  debug_assert(k2d::check_gen_refs(doc,"g_back",["core"]).is_err(),"reject unlisted")
+  debug_assert(k2d::check_gen_refs(doc,"core",["original"]).is_err(),"default empty whitelist")
+  let cyc = json::parse(raw.replace("'subtract_only','region':'full'}]","'subtract_only','region':'full'}],'g_front':[{'source':'g_back','channel':'shape','region':'full'}]").replace("'","\"")).unwrap_or(json::Json::null())
+  debug_assert(k2d::validate_blueprint(cyc).is_err(),"reject refs cycle")
+  let bad_ord = json::parse(raw.replace("'front':'g_front','back':'g_back'","'front':'g_back','back':'g_front'").replace("'","\"")).unwrap_or(json::Json::null())
+  debug_assert(k2d::validate_blueprint(bad_ord).is_err(),"reject cover order mismatch")
+  let bad_part = json::parse(raw.replace("'kind':'pleated'","'mat':[0,0,0,0]").replace("'","\"")).unwrap_or(json::Json::null())
+  debug_assert(k2d::validate_blueprint(bad_part).is_err(),"reject derived mat in part")
+  let px = solid_rgba(16,16,120,100,140)
+  let bytes = match k2d::build_k2d2_from_ir(doc,[px,px,px],false) { Ok(b) => b; Err(e) => panic(e) }
+  let (h,_) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let ls = h.get_array("layers").unwrap_or([])
+  let ir0 = ls[0].get("ir").unwrap_or(h); let ir2 = ls[2].get("ir").unwrap_or(h)
+  debug_assert(ir0.get_str("domain") == Some("fabric") && ir0.get("prompt").is_none(),"expanded & whitelisted")
+  debug_assert(ls[1].get_bool("hidden") == Some(true),"visible false -> hidden true")
+  debug_assert(ir2.get("attach").unwrap_or(h).get_str("parent") == Some("s1"),"parent id resolved")
+}

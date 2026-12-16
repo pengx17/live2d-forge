@@ -505,10 +505,10 @@ fn emit_binding(rig : EmitRig, g : SkinGrid, row : json::Json, i : Int, payload 
 }
 
 pub fn build_k2d2_from_k2d1(
-  data : Bytes, ir_overlay : Map[String,json::Json] = Map::new(), bake : Bool = false,
+  data : Bytes, ir_overlay : Map[String,json::Json] = Map::new(), bake : Bool = false, strict : Bool = false,
 ) -> Result[Bytes,String] {
   let (source,base) = parse_k2d_header(data)?
-  let layers = normalized_layers(source.get_array("layers").unwrap_or([]),ir_overlay)?
+  let layers = normalized_layers(source.get_array("layers").unwrap_or([]),ir_overlay,strict)?
   if bake {
     for i in 0..layers.length() {
       if layers[i].get("ir").is_none() {
@@ -519,7 +519,7 @@ pub fn build_k2d2_from_k2d1(
   let model = surface_field(source,"layers",json::Json::arr(layers))?
   if bake {
     let raw = build_k2d_bytes(model,[data.slice(base,data.length())])?
-    return build_k2d2_from_k2d1(bake_surface(raw)?)
+    return build_k2d2_from_k2d1(bake_surface(raw)?,Map::new(),false,strict)
   }
   if model.get("surfaceVersion").is_some() {
     let orig_layers = source.get_array("layers").unwrap_or([])

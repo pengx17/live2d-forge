@@ -641,7 +641,7 @@ fn build_hair_contact(
   ]))
 }
 
-fn curve_key(id : String) -> String {
+pub fn curve_key(id : String) -> String {
   match id {
     "輪郭ベース" | "顔" => "face_complete"
     "鼻" => "nose"

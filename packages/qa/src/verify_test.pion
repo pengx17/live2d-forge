@@ -27,7 +27,7 @@ test "rest triangles honor winding, indices and nonzero segments regardless of p
 
 test "parent aliases and baked strand references are checked" {
   let raw = "{'layers':[{'off':0,'len':1,'ir':{'domain':'hair','attach':{'parent':'s1'}}},{'off':1,'len':1}]}"
-  debug_assert(passed(fixture(raw)) && !passed(fixture(raw.replace("s1","s2"))),"alias")
+  debug_assert(passed(fixture(raw)) && !passed(fixture(raw.replace("s1","s2"))) && !passed(fixture(raw.replace("s1","typo"))),"alias")
   let no_strand = "{'surfaceVersion':1,'layers':[{'off':0,'len':1,'ir':{'domain':'hair'},'surface':{'form':{'off':1,'len':1}}}]}"
   debug_assert(!passed(fixture(no_strand)) && passed(fixture(no_strand.replace("hair","skin"))),"strand")
   let bad_mode = "{'layers':[{'off':0,'len':2,'ir':{'attach':{'mode':'hinge'}}}]}"
@@ -46,9 +46,11 @@ test "privacy walks decoded keys and nested receipts without echoing private con
 }
 
 test "an explicit target must equal its rest contact" {
+  let p32 = solid_png(32,32,200,200,200,255)
   let raw = "{'size':[128,128],'waistY':72,'curves':{'face':{'cx':64,'y0':8,'R':[1,2,1]}},"+
-  "'layers':[{'id':1,'name':'test','x':0,'y':0,'w':32,'h':32,'off':0,'len':2}]}"
-  let bytes = match k2d::build_k2d2_from_k2d1(fixture(raw)) { Ok(b) => b; Err(e) => panic(e) }
+  "'layers':[{'id':1,'name':'test','x':0,'y':0,'w':32,'h':32,'off':0,'len':"+p32.length().to_string()+"}]}"
+  let k1 = k2d::build_k2d_bytes(json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null()),[p32]).unwrap_or(Bytes::new(0))
+  let bytes = match k2d::build_k2d2_from_k2d1(k1) { Ok(b) => b; Err(e) => panic(e) }
   debug_assert(passed(bytes),"implicit rest")
   let (doc,base) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
   let s = value(doc,"skeleton")
@@ -64,9 +66,9 @@ test "a planted ankle must own every corner of the covered grid cell" {
   "'heel':[0.3,0.95],'toe':[0.5,0.95],'stance':'planted'}]},"+
   "'layers':[{'id':1,'name':'cloth','x':0,'y':0,'w':1024,'h':1024,'off':0,'len':2,'ir':{'attach':{'frame':'leg_l'}}}]}"
   let bytes = match k2d::build_k2d2_from_k2d1(fixture(raw)) { Ok(b) => b; Err(e) => panic(e) }
-  debug_assert(passed(bytes),"rest contacts")
   let (doc,base) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
   let payload = bytes.slice(base,bytes.length())
+  debug_assert(seams(doc,payload,Map::new()) == Ok(()),"rest contacts")
   let binding = value(doc,"skeleton").get_array("bindings").unwrap_or([])[0]
   let off = value(binding,"weights").get_i64("off").unwrap_or(0L).to_int()
   payload[off+(57*65+25)*8] = 0.to_byte()
@@ -91,20 +93,24 @@ fn pack_ir(raw : String, imgs : Array[Bytes]) -> Bytes {
 }
 
 test "verify structure catches dangling refs, empty/degenerate strands, face alias, order, cross-frame, and earring overlap" {
-  let base = "{'layers':[{'id':0,'name':'後頭部','path':'後ろ髪','x':0,'y':0,'w':10,'h':10,'off':0,'len':1}," +
-  "{'id':1,'name':'後ろ髪','path':'後ろ髪','x':0,'y':0,'w':10,'h':100,'off':1,'len':1}," +
-  "{'id':2,'name':'首','path':'上半身','x':0,'y':0,'w':10,'h':10,'off':2,'len':1,'ir':{'attach':{'frame':'body','mode':'rigid'}}}," +
-  "{'id':3,'name':'中髪','path':'頭/中髪','x':0,'y':10,'w':10,'h':100,'off':3,'len':1}," +
-  "{'id':4,'name':'輪郭ベース','path':'頭/顔/輪郭','x':0,'y':0,'w':10,'h':10,'off':4,'len':1,'ir':{'attach':{'frame':'head','mode':'hinged','parent':'s2'}}}," +
-  "{'id':5,'name':'耳飾R','path':'頭/耳飾','x':0,'y':0,'w':10,'h':10,'off':5,'len':1}," +
-  "{'id':6,'name':'前髪','path':'頭/前髪','x':0,'y':0,'w':10,'h':10,'off':6,'len':1}]," +
+  let p1 = solid_png(10,10,180,180,180,255); let p2 = solid_png(10,100,180,180,180,255)
+  let l1 = p1.length(); let l2 = p2.length()
+  let o1 = l1; let o2 = o1+l2; let o3 = o2+l1; let o4 = o3+l2; let o5 = o4+l1; let o6 = o5+l1
+  let s = fn(n : Int) -> String { n.to_string() }
+  let base = "{'layers':[{'id':0,'name':'後頭部','path':'後ろ髪','x':0,'y':0,'w':10,'h':10,'off':0,'len':"+s(l1)+"}," +
+  "{'id':1,'name':'後ろ髪','path':'後ろ髪','x':0,'y':0,'w':10,'h':100,'off':"+s(o1)+",'len':"+s(l2)+"}," +
+  "{'id':2,'name':'首','path':'上半身','x':0,'y':0,'w':10,'h':10,'off':"+s(o2)+",'len':"+s(l1)+",'ir':{'attach':{'frame':'body','mode':'rigid'}}}," +
+  "{'id':3,'name':'中髪','path':'頭/中髪','x':0,'y':10,'w':10,'h':100,'off':"+s(o3)+",'len':"+s(l2)+"}," +
+  "{'id':4,'name':'輪郭ベース','path':'頭/顔/輪郭','x':0,'y':0,'w':10,'h':10,'off':"+s(o4)+",'len':"+s(l1)+",'ir':{'attach':{'frame':'head','mode':'hinged','parent':'s2'}}}," +
+  "{'id':5,'name':'耳飾R','path':'頭/耳飾','x':20,'y':0,'w':10,'h':10,'off':"+s(o5)+",'len':"+s(l1)+"}," +
+  "{'id':6,'name':'前髪','path':'頭/前髪','x':0,'y':0,'w':10,'h':10,'off':"+s(o6)+",'len':"+s(l1)+"}]," +
   "'stage':{'hairRigid':['後頭部']," +
   "'physics':[{'layers':['耳飾R']}]," +
   "'hairClumps':{'後ろ髪':{'g':'back','strands':[{'root':[5,10],'tip':[5,80]}]}," +
   "'中髪':{'g':'side','strands':[{'root':[5,95],'tip':[5,20]}]}}}}"
-  let mk = fn(s : String) -> Bytes {
-    let j = json::parse(s.replace("'","\"")).unwrap_or(json::Json::null())
-    k2d::build_k2d_bytes(j,["abcdefg".to_bytes()]).unwrap_or(Bytes::new(0))
+  let mk = fn(raw_s : String) -> Bytes {
+    let j = json::parse(raw_s.replace("'","\"")).unwrap_or(json::Json::null())
+    k2d::build_k2d_bytes(j,[p1,p2,p1,p2,p1,p1,p1]).unwrap_or(Bytes::new(0))
   }
   debug_assert(passed(mk(base)),"valid base incl inverted strand")
   debug_assert(!passed(mk(base.replace("'後頭部']","'missing']"))),"dangling hairRigid")
@@ -249,4 +255,24 @@ test "verify rig_head and pixels catch tilt, axis offset, dark rim, jagged jaw, 
   let frl = frb.length().to_string()
   debug_assert(!passed(mk("{'layers':[{'id':0,'name':'中髪','x':0,'y':0,'w':40,'h':40,'off':0,'len':"+frl+"},{'id':1,'name':'前髪','x':0,'y':0,'w':40,'h':40,'off':"+frl+",'len':"+frl+"}]}",[frb,frb])),"duplicate mid/front fails")
   debug_assert(passed(mk("{'layers':[{'id':0,'name':'中髪','x':0,'y':0,'w':40,'h':40,'off':0,'len':"+frl+"},{'id':1,'name':'前髪','x':30,'y':0,'w':40,'h':40,'off':"+frl+",'len':"+frl+"}]}",[frb,frb])),"disjoint mid/front passes")
+  debug_assert(!passed(fixture("{'layers':[{'id':0,'name':'bad','w':10,'h':10,'off':0,'len':2}]}")),"corrupt layer fails")
+  let tx_a = codec::Image::new(48,48); let tx_b = codec::Image::new(48,48)
+  for y in 0..48 {
+    for x in 0..48 {
+      let va = if (x/4)%2 == 0 { 220 } else { 40 }; let vb = if (y/4)%2 == 0 { 220 } else { 40 }
+      tx_a.set_rgba(x,y,va,va,va,255); tx_b.set_rgba(x,y,vb,vb,vb,255)
+    }
+  }
+  let ba = match codec::encode_png(tx_a) { Ok(v) => v; Err(e) => panic(e) }
+  let bb2 = match codec::encode_png(tx_b) { Ok(v) => v; Err(e) => panic(e) }
+  let imp_ir = "{'canvas':{'w':48,'h':48},'stage':{'paintedBlink':true,'hairClumps':{'drop':{'field':true,'strands':[]}}}," +
+  "'layers':[{'id':'bk','name':'後ろ髪','path':'後ろ髪','x':0,'y':0},{'id':'fc','name':'輪郭ベース','path':'頭/顔/輪郭','x':10,'y':10}," +
+  "{'id':'fr','name':'前髪','path':'頭/前髪','x':0,'y':0}],'covers':[{'front':'fr','back':'bk','region':'full','fill':'continue'}]}"
+  let fc_b = solid_png(24,24,230,195,175,255)
+  let imp_doc = json::parse(imp_ir.replace("'","\"")).unwrap_or(json::Json::null())
+  let r_copy = verify_bundle_full(pack_ir(imp_ir,[ba,fc_b,ba]),None,Some(imp_doc))
+  let imp_ok_s = imp_ir.replace("'paintedBlink':true,","")
+  let r_ok = verify_bundle_full(pack_ir(imp_ok_s,[bb2,fc_b,ba]),None,Some(json::parse(imp_ok_s.replace("'","\"")).unwrap_or(json::Json::null())))
+  debug_assert(r_copy.get_bool("ok") == Some(false) && r_copy.get_array("warnings").unwrap_or([]).length() == 1,"imprint + blink downgrade + filtered clump")
+  debug_assert(r_ok.get_bool("ok") == Some(true),"uncorrelated texture passes")
 }

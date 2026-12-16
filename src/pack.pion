@@ -34,7 +34,7 @@ fn cmd_pack(world : World, args : Array[String]) -> Result[Int,String] {
   let bundle = match opts.get("--layers") {
     Some(dir) => {
       if sidecar != "" { return Err("--ir and --layers are mutually exclusive") }
-      let doc = ir_read(world,input)?
+      let doc = k2d::expand_blueprint_layers(ir_read(world,input)?)?
       let images : Array[Bytes] = []
       for layer in doc.get_array("layers").unwrap_or([]) {
         let id = layer.get_str("id").unwrap_or(k2d::layer_name(layer))
@@ -42,7 +42,12 @@ fn cmd_pack(world : World, args : Array[String]) -> Result[Int,String] {
         if host::rooted(file) || file.contains("\\") || file.split("/").contains("..") { return Err("invalid layer path") }
         let path = dir+"/"+file
         distinct_output(world,dest,[path])?
-        images.push(fs_read_bytes(world,path)?)
+        let raw = fs_read_bytes(world,path)?
+        match layer.get_str("sha256") {
+          Some(want) if canvas_digest(raw) != want => return Err("layer digest mismatch: "+id)
+          _ => ()
+        }
+        images.push(raw)
       }
       k2d::build_k2d2_from_ir(doc,images,bake)?
     }

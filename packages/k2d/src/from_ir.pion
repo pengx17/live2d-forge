@@ -10,7 +10,7 @@ fn encode_matching(img : codec::Image, orig_raw : Bytes) -> Result[Bytes,String]
   }
 }
 
-fn is_head_layer(path : String, ir : json::Json) -> Bool {
+pub fn is_head_layer(path : String, ir : json::Json) -> Bool {
   if path != "" {
     path.starts_with("頭/") || path == "後ろ髪" || path.starts_with("後ろ髪/") ||
     path == "結び髪" || path.starts_with("結び髪/") || path.starts_with("表情差分")
@@ -135,12 +135,27 @@ fn rot_head_stage(
   Ok(stage)
 }
 
+pub fn resolve_curve_key(layer : json::Json, ir : json::Json, name : String) -> String {
+  match layer.get_str("curve") { Some(c) if c != "" => return curve_key(c); _ => () }
+  let canon = ["face_complete","nose","mouth_open","mouth_closed","upper_lip","lower_lip","sclera_R","sclera_L","iris_base_R","iris_base_L","brow_R","brow_L","eye_closed_R","eye_closed_L"]
+  for c in [ir.get_str("sourceId").unwrap_or(""),layer.get_str("id").unwrap_or(""),name] {
+    if c != "" { let k = curve_key(c); if k != c || canon.contains(k) { return k } }
+  }
+  ir.get_str("sourceId").unwrap_or(layer.get_str("id").unwrap_or(name))
+}
+
 pub fn layer_name(row : json::Json) -> String {
   row.get_str("name").unwrap_or(row.get_str("id").unwrap_or(""))
 }
 
 pub fn layer_metadata(row : json::Json) -> json::Json {
-  row.get("ir").unwrap_or(row.without_keys(["name","file","x","y","w","h","path","opacity","blend","clip","hidden","surface","bustTarget","dressHem","curve","psd_path"]).unwrap_or(row))
+  let src = row.get("ir").unwrap_or(row)
+  let out : Array[(String,json::Json)] = []
+  match src.as_obj() {
+    Some(o) => { for e in o.entries() { if BP_IR_KEYS.contains(e.0) { out.push(e) } } }
+    None => return src
+  }
+  json::Json::obj(out)
 }
 
 fn logical_size(row : json::Json, img : codec::Image) -> (Int,Int) {
@@ -180,7 +195,8 @@ fn ir_row(
   Ok(json::Json::obj(fields))
 }
 
-pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool = false) -> Result[Bytes,String] {
+pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool = false) -> Result[Bytes,String] {
+  let doc = expand_blueprint_layers(doc0)?
   let canvas = if doc.get("canvas").is_some() { sk_get(doc,"canvas") } else { sk_get(sk_get(doc,"stage"),"canvas") }
   let w = sk_int(canvas,if canvas.get("width").is_some() { "width" } else { "w" },1L,16384L)?.to_int()
   let h = sk_int(canvas,if canvas.get("height").is_some() { "height" } else { "h" },1L,16384L)?.to_int()
@@ -209,7 +225,7 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
     let img = codec::decode_image(raw)?
     let row = ir_row(layer,name,img,raw,0,i)?
     let ir = sk_get(row,"ir")
-    let key = curve_key(layer.get_str("curve").unwrap_or(ir.get_str("sourceId").unwrap_or(layer.get_str("id").unwrap_or(name))))
+    let key = resolve_curve_key(layer,ir,name)
     if key == "face_complete" && face_i < 0 { face_i = i }
     if key == "sclera_R" && sr_i < 0 { sr_i = i }
     if key == "sclera_L" && sl_i < 0 { sl_i = i }
@@ -476,7 +492,9 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
           let (name,img) = tile
           if names.contains(name) { return Err("duplicate mouth texture") }
           let raw = codec::encode_webp_lossless(img,true)?
-          let src = json::Json::obj([("ir",sk_get(inputs[i],"ir")),("path",json::Json::str("頭/顔/口P2L"))])
+          let mut tir = sk_get(inputs[i],"ir")
+          for k in ["id","sourceId"] { if tir.get(k).is_some() { tir = surface_field(tir,k,json::Json::str(name))? } }
+          let src = json::Json::obj([("ir",tir),("path",json::Json::str("頭/顔/口P2L"))])
           rows.push(ir_row(src,name,img,raw,payload.length(),rows.length())?)
           payload.write_bytes(raw)
         }
@@ -488,5 +506,5 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
     payload.write_bytes(raws[i])
   }
   let model = surface_field(stage,"layers",json::Json::arr(rows))?
-  build_k2d2_from_k2d1(build_k2d_bytes(model,[payload.take_bytes()])?,Map::new(),bake)
+  build_k2d2_from_k2d1(build_k2d_bytes(model,[payload.take_bytes()])?,Map::new(),bake,true)
 }

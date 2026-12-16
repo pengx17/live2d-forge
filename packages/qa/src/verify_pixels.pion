@@ -1,5 +1,6 @@
 import "codec"
 import "json"
+import "k2d"
 
 fn skip_visible(ol : json::Json) -> Bool {
   let on = ol.get_str("name").unwrap_or(""); let op = ol.get_str("path").unwrap_or("")
@@ -7,28 +8,17 @@ fn skip_visible(ol : json::Json) -> Bool {
   on.starts_with("上まぶた肌") || on.starts_with("口P2L") || op == "頭/顔/口P2L" || op.starts_with("表情差分")
 }
 
-fn qa_luma(img : codec::Image, x : Int, y : Int) -> Double {
-  0.2126*img.get_r(x,y).to_double()+0.7152*img.get_g(x,y).to_double()+0.0722*img.get_b(x,y).to_double()
-}
+fn qa_luma(img : codec::Image, x : Int, y : Int) -> Double { 0.2126*img.get_r(x,y).to_double()+0.7152*img.get_g(x,y).to_double()+0.0722*img.get_b(x,y).to_double() }
+fn qa_over(dst : Int, src : Int) -> Int { if src <= 0 || dst >= 255 { dst } else { dst+(src*(255-dst)+127)/255 } }
 
 fn qa_pct(vals : Array[Double], q : Double) -> Double {
-  let n = vals.length()
-  if n == 0 { return 0.0 }
-  let scaled : Array[Int64] = []
-  for v in vals { scaled.push((v*10000.0).round().to_int64()) }
-  scaled.sort()
-  let idx = ((n-1).to_double()*q/100.0).round().to_int().max(0).min(n-1)
-  scaled[idx].to_double()/10000.0
+  let n = vals.length(); if n == 0 { return 0.0 }
+  let scaled : Array[Int64] = []; for v in vals { scaled.push((v*10000.0).round().to_int64()) }
+  scaled.sort(); scaled[((n-1).to_double()*q/100.0).round().to_int().max(0).min(n-1)].to_double()/10000.0
 }
 
-fn qa_srgb_lin(v : Int) -> Double {
-  let c = v.to_double()/255.0
-  if c > 0.04045 { ((c+0.055)/1.055).pow(2.4) } else { c/12.92 }
-}
-
-fn qa_lab_f(t : Double) -> Double {
-  if t > 0.008856 { t.pow(1.0/3.0) } else { 7.787*t+16.0/116.0 }
-}
+fn qa_srgb_lin(v : Int) -> Double { let c = v.to_double()/255.0; if c > 0.04045 { ((c+0.055)/1.055).pow(2.4) } else { c/12.92 } }
+fn qa_lab_f(t : Double) -> Double { if t > 0.008856 { t.pow(1.0/3.0) } else { 7.787*t+16.0/116.0 } }
 
 fn qa_rgb_to_lab(r : Int, g : Int, b : Int) -> (Double,Double,Double) {
   let rl = qa_srgb_lin(r); let gl = qa_srgb_lin(g); let bl = qa_srgb_lin(b)
@@ -38,8 +28,18 @@ fn qa_rgb_to_lab(r : Int, g : Int, b : Int) -> (Double,Double,Double) {
   (116.0*fy-16.0,500.0*(fx-fy),200.0*(fy-fz))
 }
 
+fn qa_box(row : json::Json, im : codec::Image) -> (Int,Int,Int,Int) {
+  (row.get_i64("x").unwrap_or(0L).to_int(),row.get_i64("y").unwrap_or(0L).to_int(),
+    row_dim(row,"w",im.width),row_dim(row,"h",im.height))
+}
+
+fn qa_rot(x : Int, y : Int, px : Double, py : Double, ca : Double, sa : Double) -> (Int,Int) {
+  let dx = x.to_double()-px; let dy = y.to_double()-py
+  ((px+dx*ca-dy*sa).round().to_int(),(py+dx*sa+dy*ca).round().to_int())
+}
+
 fn qa_layer_a(
-  layers : Array[json::Json], i : Int, payload : Bytes, cache : Map[Int,Option[codec::Image]], gx : Int, gy : Int,
+  layers : Array[json::Json], i : Int, payload : Bytes, cache : Map[Int,Result[codec::Image,String]], gx : Int, gy : Int,
 ) -> Int {
   if i < 0 { return 0 }
   let row = layers[i]
@@ -73,53 +73,32 @@ fn qa_head_pivot(stage : json::Json, layers : Array[json::Json], face_i : Int, f
 fn check_jaw_inner_band(
   fd : codec::Image, flh : Int, errs : Array[String], metrics : Array[(String,json::Json)],
 ) -> Unit {
-  let iw = fd.width; let ih = fd.height
-  let sc = (ih.to_double()/flh.max(1).to_double()).max(1.0)
-  let st = sc.round().to_int().max(1)
-  let d_lo = (1.5*sc).round().to_int().max(1)
-  let d_hi = (10.0*sc).round().to_int().max(3)
-  let d_ref = (16.0*sc).round().to_int().max(d_hi+2)
-  let row_drops : Array[Double] = []
-  let y0 = ih*58/100; let y1 = ih*97/100
-  let mut y = y0
-  while y < y1 {
+  let iw = fd.width; let ih = fd.height; let sc = (ih.to_double()/flh.max(1).to_double()).max(1.0)
+  let st = sc.round().to_int().max(1); let d_lo = (1.5*sc).round().to_int().max(1)
+  let d_hi = (10.0*sc).round().to_int().max(3); let d_ref = (16.0*sc).round().to_int().max(d_hi+2)
+  let sample_drop = fn(x0 : Int, y0 : Int, dx : Int, dy : Int, dst : Array[Double]) -> Unit {
+    let mut b_min = 1.0e9
+    for k in d_lo..d_hi { b_min = b_min.min(qa_luma(fd,x0+k*dx,y0+k*dy)) }
+    let inn : Array[Double] = []
+    for k in d_hi..d_ref { inn.push(qa_luma(fd,x0+k*dx,y0+k*dy)) }
+    if inn.length() > 0 && b_min < 1.0e8 { dst.push(qa_pct(inn,50.0)-b_min) }
+  }
+  let row_drops : Array[Double] = []; let mut y = ih*58/100
+  while y < ih*97/100 {
     let mut xl = -1; let mut xr = -1
-    for x in 0..iw { if fd.get_a(x,y) >= 200 { xl = x; break } }
-    let mut rx = iw-1
-    while rx >= 0 { if fd.get_a(rx,y) >= 200 { xr = rx; break }; rx = rx-1 }
-    if xl >= 0 && xr-xl >= d_ref*2+4 {
-      for side in 0..2 {
-        let mut b_min = 1.0e9
-        for k in d_lo..d_hi {
-          let x = if side == 0 { xl+k } else { xr-k }
-          let v = qa_luma(fd,x,y)
-          if v < b_min { b_min = v }
-        }
-        let inn : Array[Double] = []
-        for k in d_hi..d_ref { inn.push(qa_luma(fd,if side == 0 { xl+k } else { xr-k },y)) }
-        if inn.length() > 0 && b_min < 1.0e8 { row_drops.push(qa_pct(inn,50.0)-b_min) }
-      }
-    }
+    for x in 0..iw { if fd.get_a(x,y) >= 200 { if xl < 0 { xl = x }; xr = x } }
+    if xl >= 0 && xr-xl >= d_ref*2+4 { sample_drop(xl,y,1,0,row_drops); sample_drop(xr,y,-1,0,row_drops) }
     y = y+st
   }
-  let col_drops : Array[Double] = []
-  let mut x = iw*25/100
+  let col_drops : Array[Double] = []; let mut x = iw*25/100
   while x < iw*75/100 {
-    let mut yb = -1; let mut yy = ih-1
-    while yy >= 0 { if fd.get_a(x,yy) >= 200 { yb = yy; break }; yy = yy-1 }
-    if yb >= d_ref+4 {
-      let mut b_min = 1.0e9
-      for k in d_lo..d_hi { let v = qa_luma(fd,x,yb-k); if v < b_min { b_min = v } }
-      let inn : Array[Double] = []
-      for k in d_hi..d_ref { inn.push(qa_luma(fd,x,yb-k)) }
-      if inn.length() > 0 && b_min < 1.0e8 { col_drops.push(qa_pct(inn,50.0)-b_min) }
-    }
+    let mut yb = -1
+    for yy in 0..ih { if fd.get_a(x,ih-1-yy) >= 200 { yb = ih-1-yy; break } }
+    if yb >= d_ref+4 { sample_drop(x,yb,0,-1,col_drops) }
     x = x+st
   }
   if row_drops.length() >= 12 || col_drops.length() >= 8 {
-    let rp = if row_drops.length() >= 12 { qa_pct(row_drops,75.0) } else { 0.0 }
-    let cp = if col_drops.length() >= 8 { qa_pct(col_drops,75.0) } else { 0.0 }
-    let peak = rp.max(cp)
+    let peak = (if row_drops.length() >= 12 { qa_pct(row_drops,75.0) } else { 0.0 }).max(if col_drops.length() >= 8 { qa_pct(col_drops,75.0) } else { 0.0 })
     metrics.push(("jawInnerDarkDelta",json::Json::float((peak*10.0).round()/10.0)))
     if peak > 35.0 { errs.push("inner face jaw dark band") }
   }
@@ -129,131 +108,163 @@ fn check_lower_lip_pigment(
   im : codec::Image, errs : Array[String], metrics : Array[(String,json::Json)],
 ) -> Unit {
   let w = im.width; let h = im.height
-  let mut x0 = w; let mut y0 = h; let mut x1 = -1; let mut y1 = -1; let mut cnt = 0
-  for y in 0..h {
-    for x in 0..w {
-      if im.get_a(x,y) >= 128 {
-        cnt = cnt+1
-        if x < x0 { x0 = x }; if x > x1 { x1 = x }; if y < y0 { y0 = y }; if y > y1 { y1 = y }
-      }
-    }
-  }
+  let (x0,y0,x1e,y1e) = match im.bbox_alpha(127) { Some(b) => b; None => return () }
+  let x1 = x1e-1; let y1 = y1e-1; let mut cnt = 0
+  for y in y0..y1e { for x in x0..x1e { if im.get_a(x,y) >= 128 { cnt = cnt+1 } } }
   if cnt < 64 || x1 <= x0 || y1 <= y0 { return () }
   let rL : Array[Double] = []; let rA : Array[Double] = []; let rB : Array[Double] = []
-  for y in (y1-10).max(0)..(y1+41).min(h) {
-    for x in (x0-20).max(0)..(x1+21).min(w) {
-      let a = im.get_a(x,y)
-      if a >= 20 && a < 128 {
-        let (ll,la,lb) = qa_rgb_to_lab(im.get_r(x,y),im.get_g(x,y),im.get_b(x,y))
-        rL.push(ll); rA.push(la); rB.push(lb)
-      }
-    }
-  }
-  let bw = (x1-x0).to_double(); let bh = (y1-y0).to_double()
-  let mut used_bot_ref = false
-  if rL.length() < 32 {
-    used_bot_ref = true
+  let collect = fn(ax0 : Int, ay0 : Int, ax1 : Int, ay1 : Int, alo : Int, ahi : Int) -> Unit {
     rL.clear(); rA.clear(); rB.clear()
-    for y in y0..(y1+1) {
-      if (y-y0).to_double()/bh < 0.72 { continue }
-      for x in x0..(x1+1) {
-        if im.get_a(x,y) >= 128 {
-          let (ll,la,lb) = qa_rgb_to_lab(im.get_r(x,y),im.get_g(x,y),im.get_b(x,y))
-          rL.push(ll); rA.push(la); rB.push(lb)
-        }
-      }
-    }
+    for y in ay0..ay1 { for x in ax0..ax1 {
+      let a = im.get_a(x,y)
+      if a >= alo && a < ahi { let (ll,la,lb) = qa_rgb_to_lab(im.get_r(x,y),im.get_g(x,y),im.get_b(x,y)); rL.push(ll); rA.push(la); rB.push(lb) }
+    } }
   }
+  collect((x0-20).max(0),(y1-10).max(0),(x1+21).min(w),(y1+41).min(h),20,128)
+  let bw = (x1-x0).to_double(); let bh = (y1-y0).to_double(); let used_bot_ref = rL.length() < 32
+  if used_bot_ref { collect(x0,y0+(bh*0.72).ceil().to_int(),x1e,y1e,128,256) }
   if rL.length() == 0 { return () }
-  let mL = qa_pct(rL,50.0); let mA = qa_pct(rA,50.0); let mB = qa_pct(rB,50.0)
-  let des : Array[Double] = []
-  for y in y0..(y1+1) {
+  let mL = qa_pct(rL,50.0); let mA = qa_pct(rA,50.0); let mB = qa_pct(rB,50.0); let des : Array[Double] = []
+  for y in y0..y1e {
     if used_bot_ref && (y-y0).to_double()/bh > 0.65 { continue }
-    for x in x0..(x1+1) {
+    for x in x0..x1e {
       let tx = (x-x0).to_double()/bw
-      if tx < 0.25 || tx > 0.75 || im.get_a(x,y) < 128 { continue }
-      let (ll,la,lb) = qa_rgb_to_lab(im.get_r(x,y),im.get_g(x,y),im.get_b(x,y))
-      des.push(((ll-mL)*(ll-mL)+(la-mA)*(la-mA)+(lb-mB)*(lb-mB)).sqrt())
+      if tx >= 0.25 && tx <= 0.75 && im.get_a(x,y) >= 128 {
+        let (ll,la,lb) = qa_rgb_to_lab(im.get_r(x,y),im.get_g(x,y),im.get_b(x,y))
+        des.push(((ll-mL)*(ll-mL)+(la-mA)*(la-mA)+(lb-mB)*(lb-mB)).sqrt())
+      }
     }
   }
   if des.length() >= 32 {
-    let p90 = qa_pct(des,90.0)
-    metrics.push(("lipPigmentDelta",json::Json::float((p90*100.0).round()/100.0)))
+    let p90 = qa_pct(des,90.0); metrics.push(("lipPigmentDelta",json::Json::float((p90*100.0).round()/100.0)))
     if p90 < 8.0 { errs.push("flat lower lip tile (missing lower_lip pigment)") }
   }
 }
 
+fn qa_grad(im : codec::Image, x0 : Int, y0 : Int, w : Int, h : Int, gx : Int, gy : Int, st : Int) -> Option[(Double,Double)] {
+  let at = fn(qx : Int, qy : Int) -> Option[Double] {
+    let lx = qx-x0; let ly = qy-y0
+    if lx < 0 || ly < 0 || lx >= w || ly >= h { return None }
+    let (tx,ty) = sample_xy(im,lx,ly,w,h)
+    if im.get_a(tx,ty) < 240 { None } else { Some(qa_luma(im,tx,ty)) }
+  }
+  match (at(gx,gy),at(gx-st,gy),at(gx+st,gy),at(gx,gy-st),at(gx,gy+st)) {
+    (Some(_),Some(l),Some(r),Some(u),Some(d)) => Some((r-l,d-u))
+    _ => None
+  }
+}
+
+fn check_imprints(
+  doc : json::Json, stage : json::Json, layers : Array[json::Json], payload : Bytes,
+  cache : Map[Int,Result[codec::Image,String]], ir_opt : Option[json::Json],
+  front_i : Int, back_i : Int, errs : Array[String], warnings : Array[json::Json], metrics : Array[(String,json::Json)],
+) -> Unit {
+  let by_key : Map[String,Int] = Map::new()
+  for i in 0..layers.length() {
+    let r = layers[i]
+    by_key.set(r.get_str("slice").unwrap_or(k2d::skeleton_slice_alias(i)),i)
+    let nm = r.get_str("name").unwrap_or(""); if nm != "" { by_key.set(nm,i) }
+    for k in ["id","sourceId"] { match value(r,"ir").get_str(k) { Some(id) if id != "" => by_key.set(id,i); _ => () } }
+  }
+  let pairs : Array[(Int,Int,Bool)] = []; let seen : Map[String,Bool] = Map::new()
+  let add = fn(fi : Int, bi : Int, hard : Bool) -> Unit {
+    let k = fi.to_string()+":"+bi.to_string()
+    if fi >= 0 && bi >= 0 && fi != bi && !seen.contains(k) && is_head_row(layers[fi]) == is_head_row(layers[bi]) {
+      seen.set(k,true); pairs.push((fi,bi,hard))
+    }
+  }
+  match ir_opt {
+    Some(d) => { for c in d.get_array("covers").unwrap_or([]) {
+      if c.get_str("fill") == Some("continue") {
+        match (by_key.get(c.get_str("front").unwrap_or("")),by_key.get(c.get_str("back").unwrap_or(""))) { (Some(fi),Some(bi)) => add(fi,bi,true); _ => () }
+      }
+    } }
+    None => ()
+  }
+  add(front_i,back_i,is_modern(doc,stage))
+  let mut has_corr = false; let mut max_corr = -2.0
+  for pair in pairs {
+    let (fi,bi,hard) = pair
+    match (decode_row(layers,fi,payload,cache),decode_row(layers,bi,payload,cache)) {
+      (Some(fd),Some(bd)) => {
+        let (fx,fy,fw,fh) = qa_box(layers[fi],fd); let (bx,by,bw,bh) = qa_box(layers[bi],bd)
+        let ux0 = fx.max(bx); let uy0 = fy.max(by); let ux1 = (fx+fw).min(bx+bw); let uy1 = (fy+fh).min(by+bh)
+        if ux1-ux0 < 24 || uy1-uy0 < 24 { continue }
+        let st = ((ux1-ux0).max(uy1-uy0)/160).max(2).min(4)
+        let mut dot = 0.0; let mut fn2 = 0.0; let mut bn2 = 0.0; let mut n = 0
+        let mut gy = uy0+st*2
+        while gy < uy1-st*2 {
+          let mut gx = ux0+st*2
+          while gx < ux1-st*2 {
+            match (qa_grad(fd,fx,fy,fw,fh,gx,gy,st),qa_grad(bd,bx,by,bw,bh,gx,gy,st)) {
+              (Some((fgx,fgy)),Some((bgx,bgy))) => { dot = dot+fgx*bgx+fgy*bgy; fn2 = fn2+fgx*fgx+fgy*fgy; bn2 = bn2+bgx*bgx+bgy*bgy; n = n+1 }
+              _ => ()
+            }
+            gx = gx+st
+          }
+          gy = gy+st
+        }
+        let nd = n.to_double()
+        if n >= 64 && fn2 >= 64.0*nd && bn2 >= 16.0*nd {
+          let corr = dot/(fn2*bn2).sqrt()
+          if !has_corr || corr > max_corr { has_corr = true; max_corr = corr }
+          if corr > 0.72 {
+            let msg = "foreground texture imprint: "+layers[fi].get_str("name").unwrap_or("")+"->"+layers[bi].get_str("name").unwrap_or("")+" ("+((corr*10000.0).round()/10000.0).to_string()+")"
+            if hard { errs.push(msg) } else { warnings.push(json::Json::str("pixels: "+msg)) }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  if has_corr { metrics.push(("maxImprintCorr",json::Json::float((max_corr*10000.0).round()/10000.0))) }
+}
+
 fn check_hair_structure(
-  stage : json::Json, layers : Array[json::Json], payload : Bytes, cache : Map[Int,Option[codec::Image]],
+  stage : json::Json, layers : Array[json::Json], payload : Bytes, cache : Map[Int,Result[codec::Image,String]],
   face_i : Int, neck_i : Int, back_i : Int, scalp_i : Int, mid_i : Int, front_i : Int,
   errs : Array[String], metrics : Array[(String,json::Json)],
 ) -> Unit {
   if face_i >= 0 && back_i >= 0 {
     match (decode_row(layers,face_i,payload,cache),decode_row(layers,back_i,payload,cache)) {
       (Some(fd),Some(bd)) => {
-        let fx0 = layers[face_i].get_i64("x").unwrap_or(0L).to_int()
-        let fy0 = layers[face_i].get_i64("y").unwrap_or(0L).to_int()
-        let flw = row_dim(layers[face_i],"w",fd.width); let flh = row_dim(layers[face_i],"h",fd.height)
-        let bx0 = layers[back_i].get_i64("x").unwrap_or(0L).to_int()
-        let by0 = layers[back_i].get_i64("y").unwrap_or(0L).to_int()
-        let blw = row_dim(layers[back_i],"w",bd.width); let blh = row_dim(layers[back_i],"h",bd.height)
-        let ny_ext = (flh/6).max(2)
-        let ux0 = fx0.min(bx0); let uy0 = fy0.min(by0)
+        let (fx0,fy0,flw,flh) = qa_box(layers[face_i],fd); let (bx0,by0,blw,blh) = qa_box(layers[back_i],bd)
+        let ny_ext = (flh/6).max(2); let ux0 = fx0.min(bx0); let uy0 = fy0.min(by0)
         let ux1 = (fx0+flw).max(bx0+blw); let uy1 = (fy0+flh+ny_ext).max(by0+blh)
-        let span = (ux1-ux0).max(uy1-uy0).max(1)
-        let div = ((span+255)/256).max(1)
+        let div = (((ux1-ux0).max(uy1-uy0).max(1)+255)/256).max(1)
         let gw = ((ux1-ux0+div-1)/div)+2; let gh = ((uy1-uy0+div-1)/div)+2
-        let solid = FixedArray::make(gw*gh,b'\x00')
-        let fmask = FixedArray::make(gw*gh,b'\x00')
+        let solid = FixedArray::make(gw*gh,b'\x00'); let fmask = FixedArray::make(gw*gh,b'\x00')
         let roll = stage.get_f64("headRestRoll").unwrap_or(0.0)
         let (px,py) = qa_head_pivot(stage,layers,face_i,(ux0+ux1).to_double(),(uy0+uy1).to_double())
-        let rad = roll*3.141592653589793/180.0
-        let ca = rad.cos(); let sa = rad.sin()
+        let rad = roll*3.141592653589793/180.0; let ca = rad.cos(); let sa = rad.sin()
         let mut face_px = 0; let mut tot = 0; let mut hit = 0
         for ry in 1..(gh-1) {
           let gy = uy0+(ry-1)*div
           for rx in 1..(gw-1) {
-            let gx = ux0+(rx-1)*div
-            let idx = ry*gw+rx
-            let covered = qa_layer_a(layers,back_i,payload,cache,gx,gy) >= 128 ||
-            qa_layer_a(layers,scalp_i,payload,cache,gx,gy) >= 128
+            let gx = ux0+(rx-1)*div; let idx = ry*gw+rx
+            let covered = qa_layer_a(layers,back_i,payload,cache,gx,gy) >= 128 || qa_layer_a(layers,scalp_i,payload,cache,gx,gy) >= 128
             if covered { solid[idx] = b'\x01' }
             let in_face = qa_layer_a(layers,face_i,payload,cache,gx,gy) >= 128
             if in_face { fmask[idx] = b'\x01'; face_px = face_px+1 }
-            let mut in_neck = false
-            if !in_face && neck_i >= 0 && gx >= fx0 && gx < fx0+flw && gy >= fy0+flh && gy < fy0+flh+ny_ext {
-              let (ox,oy) = if roll != 0.0 {
-                let dx = gx.to_double()-px; let dy = gy.to_double()-py
-                ((px+dx*ca-dy*sa).round().to_int(),(py+dx*sa+dy*ca).round().to_int())
-              } else { (gx,gy) }
-              if qa_layer_a(layers,neck_i,payload,cache,ox,oy) >= 128 { in_neck = true }
+            let in_neck = !in_face && neck_i >= 0 && gx >= fx0 && gx < fx0+flw && gy >= fy0+flh && gy < fy0+flh+ny_ext && {
+              let (ox,oy) = if roll != 0.0 { qa_rot(gx,gy,px,py,ca,sa) } else { (gx,gy) }
+              qa_layer_a(layers,neck_i,payload,cache,ox,oy) >= 128
             }
-            if in_face || in_neck {
-              tot = tot+1
-              if covered { hit = hit+1 }
-            }
+            if in_face || in_neck { tot = tot+1; if covered { hit = hit+1 } }
           }
         }
         if face_px >= 64 {
-          let vis = FixedArray::make(gw*gh,b'\x00')
-          for i in 0..(gw*gh) { vis[i] = solid[i] }
-          let q : Array[Int] = []
-          let push = fn(p : Int) -> Unit { if vis[p] == b'\x00' { vis[p] = b'\x01'; q.push(p) } }
+          let q : Array[Int] = []; let push = fn(p : Int) -> Unit { if solid[p] == b'\x00' { solid[p] = b'\x01'; q.push(p) } }
           for x in 0..gw { push(x); push((gh-1)*gw+x) }
           for y in 0..gh { push(y*gw); push(y*gw+gw-1) }
           let mut qi = 0
           while qi < q.length() {
-            let p = q[qi]; qi = qi+1
-            let x = p%gw; let y = p/gw
-            if x > 0 { push(p-1) }
-            if x+1 < gw { push(p+1) }
-            if y > 0 { push(p-gw) }
-            if y+1 < gh { push(p+gw) }
+            let p = q[qi]; qi = qi+1; let x = p%gw; let y = p/gw
+            if x > 0 { push(p-1) }; if x+1 < gw { push(p+1) }; if y > 0 { push(p-gw) }; if y+1 < gh { push(p+gw) }
           }
           let mut hole_f = 0
-          for i in 0..(gw*gh) { if vis[i] == b'\x00' && fmask[i] != b'\x00' { hole_f = hole_f+1 } }
-          metrics.push(("backHairFaceCovPct",pct2(hit,tot)))
-          metrics.push(("backHairFaceHolePct",pct2(hole_f,face_px)))
+          for i in 0..(gw*gh) { if solid[i] == b'\x00' && fmask[i] != b'\x00' { hole_f = hole_f+1 } }
+          metrics.push(("backHairFaceCovPct",pct2(hit,tot))); metrics.push(("backHairFaceHolePct",pct2(hole_f,face_px)))
           if hit*4 < tot*3 { errs.push("insufficient back hair face coverage") }
           if hole_f*20 > face_px { errs.push("interior hole in back hair behind face") }
         }
@@ -264,9 +275,7 @@ fn check_hair_structure(
   if mid_i >= 0 && front_i >= 0 {
     match (decode_row(layers,mid_i,payload,cache),decode_row(layers,front_i,payload,cache)) {
       (Some(_),Some(frd)) => {
-        let fx0 = layers[front_i].get_i64("x").unwrap_or(0L).to_int()
-        let fy0 = layers[front_i].get_i64("y").unwrap_or(0L).to_int()
-        let frw = row_dim(layers[front_i],"w",frd.width); let frh = row_dim(layers[front_i],"h",frd.height)
+        let (fx0,fy0,frw,frh) = qa_box(layers[front_i],frd)
         let step = (frw.max(frh)/256).max(1)
         let mut fpx = 0; let mut inter = 0
         let mut y = 0
@@ -292,8 +301,8 @@ fn check_hair_structure(
 }
 
 fn pixels(
-  doc : json::Json, payload : Bytes, cache : Map[Int,Option[codec::Image]],
-  orig : Option[codec::Image], metrics : Array[(String,json::Json)],
+  doc : json::Json, payload : Bytes, cache : Map[Int,Result[codec::Image,String]],
+  orig : Option[codec::Image], ir_opt : Option[json::Json], warnings : Array[json::Json], metrics : Array[(String,json::Json)],
 ) -> Result[Unit,String] {
   let errs : Array[String] = []
   let stage = stage_of(doc)
@@ -301,10 +310,12 @@ fn pixels(
   let mut face_i = -1; let mut neck_i = -1; let mut back_i = -1
   let mut scalp_i = -1; let mut mid_i = -1; let mut front_i = -1; let mut lip_i = -1
   for i in 0..layers.length() {
-    match layers[i].get_str("name").unwrap_or("") {
-      "輪郭ベース" | "顔" => if face_i < 0 { face_i = i }
+    let nm = layers[i].get_str("name").unwrap_or("")
+    let ck = k2d::curve_key(layers[i].get_str("curve").unwrap_or(nm))
+    if face_i < 0 && ck == "face_complete" { face_i = i }
+    match nm {
       "首" => if neck_i < 0 { neck_i = i }
-      "後ろ髪" => if back_i < 0 { back_i = i }
+      "後ろ髪" | "後髪底座" => if back_i < 0 { back_i = i }
       "後頭部" => if scalp_i < 0 { scalp_i = i }
       "中髪" => if mid_i < 0 { mid_i = i }
       "前髪" => if front_i < 0 { front_i = i }
@@ -360,29 +371,22 @@ fn pixels(
     }
   }
   check_hair_structure(stage,layers,payload,cache,face_i,neck_i,back_i,scalp_i,mid_i,front_i,errs,metrics)
+  check_imprints(doc,stage,layers,payload,cache,ir_opt,front_i,back_i,errs,warnings,metrics)
   for item in [(back_i,"backHair"),(front_i,"frontHair")] {
-    let (hi,tag) = item
-    if hi < 0 { continue }
-    match decode_row(layers,hi,payload,cache) {
-      Some(hd) => {
-        let mut tot = 0; let mut semi = 0; let mut bdy = 0; let mut hard = 0
-        for y in 0..hd.height {
-          for x in 0..hd.width {
-            let a = hd.get_a(x,y)
-            if a == 0 { continue }
-            tot = tot+1
-            if a < 255 { semi = semi+1 }
-            if x > 0 && x+1 < hd.width && y > 0 && y+1 < hd.height &&
-            (hd.get_a(x-1,y) == 0 || hd.get_a(x+1,y) == 0 || hd.get_a(x,y-1) == 0 || hd.get_a(x,y+1) == 0) {
-              bdy = bdy+1; if a == 255 { hard = hard+1 }
-            }
-          }
+    let (hi,tag) = item; if hi < 0 { continue }
+    let hd = match decode_row(layers,hi,payload,cache) { Some(im) => im; None => continue }
+    let mut tot = 0; let mut semi = 0; let mut bdy = 0; let mut hard = 0
+    for y in 0..hd.height {
+      for x in 0..hd.width {
+        let a = hd.get_a(x,y); if a == 0 { continue }
+        tot = tot+1; if a < 255 { semi = semi+1 }
+        if x > 0 && x+1 < hd.width && y > 0 && y+1 < hd.height &&
+        (hd.get_a(x-1,y) == 0 || hd.get_a(x+1,y) == 0 || hd.get_a(x,y-1) == 0 || hd.get_a(x,y+1) == 0) {
+          bdy = bdy+1; if a == 255 { hard = hard+1 }
         }
-        metrics.push((tag+"SemiPct",pct2(semi,tot)))
-        metrics.push((tag+"HardPct",pct2(hard,bdy)))
       }
-      None => ()
     }
+    metrics.push((tag+"SemiPct",pct2(semi,tot))); metrics.push((tag+"HardPct",pct2(hard,bdy)))
   }
   match orig {
     Some(oimg) if oimg.width >= 12 && oimg.height >= 12 => {
@@ -394,9 +398,7 @@ fn pixels(
         let (hi,tag,label) = item
         if hi < 0 { continue }
         let hd = match decode_row(layers,hi,payload,cache) { Some(im) => im; None => continue }
-        let hx0 = layers[hi].get_i64("x").unwrap_or(0L).to_int()
-        let hy0 = layers[hi].get_i64("y").unwrap_or(0L).to_int()
-        let hlw = row_dim(layers[hi],"w",hd.width); let hlh = row_dim(layers[hi],"h",hd.height)
+        let (hx0,hy0,hlw,hlh) = qa_box(layers[hi],hd)
         let step = if hlw*hlh > 40000 { 2 } else { 1 }
         let mut tot = 0; let mut blur = 0; let mut y = 0
         while y < hlh {
@@ -405,10 +407,7 @@ fn pixels(
             let a = sample_a(hd,x,y,hlw,hlh)
             if a >= 24 {
               let gx = hx0+x
-              let (ox,oy) = if roll != 0.0 {
-                let dx = gx.to_double()-px; let dy = gy.to_double()-py
-                ((px+dx*ca-dy*sa).round().to_int(),(py+dx*sa+dy*ca).round().to_int())
-              } else { (gx,gy) }
+              let (ox,oy) = if roll != 0.0 { qa_rot(gx,gy,px,py,ca,sa) } else { (gx,gy) }
               if ox >= 5 && ox < oimg.width-5 && oy >= 5 && oy < oimg.height-5 &&
               oimg.get_a(ox,oy) >= 240 && oimg.get_a(ox-1,oy) >= 220 && oimg.get_a(ox+1,oy) >= 220 &&
               oimg.get_a(ox,oy-1) >= 220 && oimg.get_a(ox,oy+1) >= 220 &&
@@ -417,12 +416,11 @@ fn pixels(
                 let mut cov = false
                 let mut comp = a
                 for j in (hi+1)..layers.length() {
-                  let ol = layers[j]
-                  if skip_visible(ol) { continue }
+                  let ol = layers[j]; if skip_visible(ol) { continue }
                   let (tx,ty) = if is_head_row(ol) { (gx,gy) } else { (ox,oy) }
                   let oa = qa_layer_a(layers,j,payload,cache,tx,ty)
                   if oa >= 180 { cov = true; break }
-                  if oa > 0 { comp = comp+(oa*(255-comp)+127)/255 }
+                  comp = qa_over(comp,oa)
                 }
                 if !cov { tot = tot+1; if comp < 180 { blur = blur+1 } }
               }
@@ -442,15 +440,11 @@ fn pixels(
         match decode_row(layers,j,payload,cache) {
           Some(od) => {
             let dst = if is_head_row(ol) { head_a } else { body_a }
-            let ox0 = ol.get_i64("x").unwrap_or(0L).to_int(); let oy0 = ol.get_i64("y").unwrap_or(0L).to_int()
-            let olw = row_dim(ol,"w",od.width); let olh = row_dim(ol,"h",od.height)
+            let (ox0,oy0,olw,olh) = qa_box(ol,od)
             let y0 = (0).max(-oy0); let y1 = olh.min(oh-oy0); let x0 = (0).max(-ox0); let x1 = olw.min(ow-ox0)
             for y in y0..y1 {
               let sy = (y*od.height/olh.max(1)).min(od.height-1); let drow = (oy0+y)*ow+ox0
-              for x in x0..x1 {
-                let v = od.get_a((x*od.width/olw.max(1)).min(od.width-1),sy)
-                if v > 0 { let c = dst[drow+x]; if c < 255 { dst[drow+x] = c+(v*(255-c)+127)/255 } }
-              }
+              for x in x0..x1 { dst[drow+x] = qa_over(dst[drow+x],od.get_a((x*od.width/olw.max(1)).min(od.width-1),sy)) }
             }
           }
           None => ()
@@ -467,14 +461,8 @@ fn pixels(
           gtot = gtot+1
           let mut c = body_a[row+x]
           if c < 180 {
-            let (hx,hy) = if roll != 0.0 {
-              let dx = x.to_double()-px; let dy = y.to_double()-py
-              ((px+dx*ca+dy*sa).round().to_int(),(py-dx*sa+dy*ca).round().to_int())
-            } else { (x,y) }
-            if hx >= 0 && hx < ow && hy >= 0 && hy < oh {
-              let hv = head_a[hy*ow+hx]
-              if hv > 0 { c = c+(hv*(255-c)+127)/255 }
-            }
+            let (hx,hy) = if roll != 0.0 { qa_rot(x,y,px,py,ca,-sa) } else { (x,y) }
+            if hx >= 0 && hx < ow && hy >= 0 && hy < oh { c = qa_over(c,head_a[hy*ow+hx]) }
           }
           if c < 180 {
             gap = gap+1

@@ -251,6 +251,10 @@ test "layer aliases take precedence over names and legacy parent references" {
     let out = match normalized_layers(rows,Map::new()) { Ok(r) => r; Err(e) => panic(e) }
     debug_assert(sk_get(sk_get(out[1],"ir"),"attach").get_str("parent") == Some(expected),"slice")
   }
+  let mk_r = fn(s : String) -> Array[json::Json] { json::parse(s.replace("'","\"")).unwrap_or(json::Json::null()).as_array().unwrap_or([]) }
+  debug_assert(normalized_layers(mk_r("[{'name':'a','ir':{'id':'x'}},{'name':'b','ir':{'id':'x'}}]"),Map::new(),false).is_err(),"dup id")
+  debug_assert(normalized_layers(mk_r("[{'name':'a'},{'name':'b','ir':{'attach':{'parent':'missing'}}}]"),Map::new(),true).is_err(),"strict unknown")
+  debug_assert(normalized_layers(mk_r("[{'name':'x'},{'name':'b','ir':{'id':'x'}},{'name':'c','ir':{'attach':{'parent':'x'}}}]"),Map::new(),true).is_err(),"strict ambiguous")
 }
 
 test "a fully folded two-segment limb uses the joint as its pole" {

@@ -72,14 +72,17 @@ fn normalize_ir(layer : json::Json, ir : json::Json) -> Result[json::Json,String
   surface_field(out,"fixedGroup",json::Json::int(fixed))
 }
 
-fn normalized_layers(layers : Array[json::Json], overlay : Map[String,json::Json]) -> Result[Array[json::Json],String] {
+fn normalized_layers(layers : Array[json::Json], overlay : Map[String,json::Json], strict : Bool = false) -> Result[Array[json::Json],String] {
   let names : Map[String,String] = Map::new()
+  let dup_names : Map[String,Bool] = Map::new()
   let ids : Map[String,String] = Map::new()
   let rows : Array[json::Json] = []
   for layer in layers {
     let name = layer.get_str("name").unwrap_or("")
     let alias = skeleton_slice_alias(rows.length())
-    names.set(name,alias)
+    if name != "" {
+      if names.contains(name) { dup_names.set(name,true) } else { names.set(name,alias) }
+    }
     let mut ir = sk_get(layer,"ir")
     match overlay.get(name) {
       Some(extra) => {
@@ -94,20 +97,42 @@ fn normalized_layers(layers : Array[json::Json], overlay : Map[String,json::Json
     }
     if ir.is_null() { rows.push(layer); continue }
     for key in ["id","sourceId"] {
-      match ir.get_str(key) { Some(id) => ids.set(id,alias); None => () }
+      match ir.get_str(key) {
+        Some(id) if id != "" => match ids.get(id) {
+          Some(prev) if prev != alias => return Err("duplicate layer "+key+": "+id)
+          _ => ids.set(id,alias)
+        }
+        _ => ()
+      }
     }
     rows.push(surface_field(layer,"ir",normalize_ir(layer,ir)?)?)
   }
-  let resolve_ref = fn(p : String) -> String {
-    if p == "" { return p }
+  let resolve_ref = fn(p : String) -> Result[String,String] {
+    if p == "" { return Ok(p) }
     let n = if p.starts_with("s") { p.slice(1,p.length()).to_int().unwrap_or(-1) } else { -1 }
-    if n >= 0 && n < rows.length() && skeleton_slice_alias(n) == p { return p }
+    if n >= 0 && n < rows.length() && skeleton_slice_alias(n) == p { return Ok(p) }
+    let by_n = names.get(p)
+    let by_i = ids.get(p)
+    if strict {
+      if dup_names.contains(p) && by_i.is_none() { return Err("ambiguous reference: "+p) }
+      match (by_n,by_i) {
+        (Some(a),Some(b)) if a != b => return Err("ambiguous reference: "+p)
+        (Some(a),_) => return Ok(a)
+        (None,Some(b)) => return Ok(b)
+        (None,None) => ()
+      }
+      return match p {
+        "face_complete" => match names.get("輪郭ベース") { Some(v) => Ok(v); None => match names.get("顔") { Some(v) => Ok(v); None => Err("unresolved reference: "+p) } }
+        "neck_chest_skin" => match names.get("首") { Some(v) => Ok(v); None => Err("unresolved reference: "+p) }
+        _ => Err("unresolved reference: "+p)
+      }
+    }
     let legacy = match p {
       "face_complete" => names.get("輪郭ベース").unwrap_or(names.get("顔").unwrap_or(p))
       "neck_chest_skin" => names.get("首").unwrap_or(p)
       _ => p
     }
-    names.get(p).unwrap_or(ids.get(p).unwrap_or(legacy))
+    Ok(by_n.unwrap_or(by_i.unwrap_or(legacy)))
   }
   for i in 0..rows.length() {
     let ir = sk_get(rows[i],"ir")
@@ -116,7 +141,7 @@ fn normalized_layers(layers : Array[json::Json], overlay : Map[String,json::Json
     let mut changed = false
     let p = attach.get_str("parent").unwrap_or("")
     if p != "" {
-      let rp = resolve_ref(p)
+      let rp = resolve_ref(p)?
       if rp != p { attach = surface_field(attach,"parent",json::Json::str(rp))?; changed = true }
     }
     match attach.get_array("edges") {
@@ -126,7 +151,7 @@ fn normalized_layers(layers : Array[json::Json], overlay : Map[String,json::Json
         for e in edges {
           let nb = e.get_str("neighbor").unwrap_or("")
           if nb != "" {
-            let rn = resolve_ref(nb)
+            let rn = resolve_ref(nb)?
             if rn != nb { next.push(surface_field(e,"neighbor",json::Json::str(rn))?); ech = true }
             else { next.push(e) }
           } else { next.push(e) }
