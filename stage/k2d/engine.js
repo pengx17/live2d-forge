@@ -707,6 +707,87 @@ export function skeletonStage(bundle, options = {}) {
     get drive() { const b = state.bones.get('neck') ?? chest, [sx,sy] = rig.S, [ux,uy] = rig.U; return ((b.p[0]-b.rest[0])*uy-(b.p[1]-b.rest[1])*ux)/(sx*uy-sy*ux); } };
 }
 
+export function createBust(model, head = {}) {
+  const bc = model.bustCups;
+  if (!bc || !Array.isArray(bc.r) || !Array.isArray(bc.l)) return null;
+  const { S = 1, CHIN_Y = 0, FACE_H = 0 } = head;
+  const sc = ((model.size && model.size[0]) || 2048) / Math.max(256, bc.canvas || 2048);
+  const mapCup = c => ({ cx: c[0] * sc, cy: c[1] * sc, rx: Math.max(24 * S, c[2] * sc), ry: Math.max(24 * S, c[3] * sc) });
+  const r = mapCup(bc.r), l = mapCup(bc.l);
+  const shoulderY = typeof bc.shoulderY === 'number' ? bc.shoulderY * sc : CHIN_Y + 0.18 * FACE_H;
+  const chestCy = typeof bc.chestCy === 'number' ? bc.chestCy * sc : CHIN_Y + 0.52 * FACE_H;
+  const bust = { r, l, shoulderY, chestCy, rx: 0, ry: 0, rvx: 0, rvy: 0, lx: 0, ly: 0, lvx: 0, lvy: 0,
+    prevBounceY: 0, prevSway: 0, prevYaw: 0, prevPitch: 0 };
+  function reset(bounceY = 0, sway = 0, yaw = 0, pitch = 0) {
+    bust.rx = bust.ry = bust.rvx = bust.rvy = bust.lx = bust.ly = bust.lvx = bust.lvy = 0;
+    bust.prevBounceY = bounceY; bust.prevSway = sway; bust.prevYaw = yaw; bust.prevPitch = pitch;
+  }
+  function step(dt, { active, off, userBody, breath, bounceY, sway, roll, yaw, pitch, dragAccX, limbDrive }) {
+    if (off) { reset(bounceY, sway, yaw, pitch); return; }
+    const totalDt = Math.min(Math.max(dt, 0), 0.12);
+    if (totalDt <= 1e-6) return;
+    const kOn = active ? userBody : 0;
+    const dBounce = (bounceY - bust.prevBounceY) / totalDt;
+    const dSway = (sway - bust.prevSway) / totalDt;
+    const dYaw = clamp((yaw - bust.prevYaw) / totalDt, -180, 180);
+    const dPitch = clamp((pitch - bust.prevPitch) / totalDt, -160, 160);
+    bust.prevBounceY = bounceY; bust.prevSway = sway; bust.prevYaw = yaw; bust.prevPitch = pitch;
+    const isJ = limbDrive.active && limbDrive.isJelly;
+    // Scale bust displacement by anatomical cup radius (not faceH/1056) so half-body 2048px rigs remain responsive.
+    const cupScale = 0.5 * (r.ry + l.ry);
+    const maxPx = clamp(cupScale * (isJ ? 0.24 : 0.16), isJ ? 11.0 : 7.5, isJ ? 26.0 : 18.0);
+    const tapImpulse = limbDrive.active ? ((limbDrive.tapW || 0) * 0.10 + (limbDrive.patW || 0) * 0.06) * cupScale : 0;
+    const breathY = -breath * cupScale * 0.048;
+    const bounceDrive = clamp(dBounce * 0.085, -0.10 * cupScale, 0.10 * cupScale);
+    const pitchDrive = clamp(-dPitch * 0.0020 * cupScale, -0.07 * cupScale, 0.07 * cupScale);
+    const jellyY = isJ ? clamp(limbDrive.jellySqVel * 0.22 * cupScale, -0.18 * cupScale, 0.18 * cupScale) : 0;
+    const rollDiffY = clamp(roll * cupScale * 0.16, -0.045 * cupScale, 0.045 * cupScale);
+    const tgtYR = kOn * clamp(breathY + bounceDrive + pitchDrive + tapImpulse + jellyY + rollDiffY, -maxPx, maxPx);
+    const tgtYL = kOn * clamp(breathY + bounceDrive + pitchDrive + tapImpulse + jellyY - rollDiffY, -maxPx, maxPx);
+    const dragX = -clamp(dragAccX / 12000, -1, 1) * cupScale * 0.13;
+    const yawLagX = clamp(-dYaw * 0.0032 * cupScale, -0.11 * cupScale, 0.11 * cupScale);
+    const swayLagX = clamp(-dSway * 0.055, -0.09 * cupScale, 0.09 * cupScale);
+    const rollX = roll * cupScale * 0.34;
+    const jellyX = isJ ? clamp(-limbDrive.jellyBend * 0.18 * cupScale, -0.14 * cupScale, 0.14 * cupScale) : 0;
+    const tgtX = kOn * clamp(swayLagX + rollX + yawLagX + dragX + jellyX, -maxPx * 0.78, maxPx * 0.78);
+    const nSub = Math.max(1, Math.ceil(totalDt / (1 / 120))), h = totalDt / nSub;
+    const wR = TAU * (isJ ? 1.85 : 1.48), zR = isJ ? 0.30 : 0.40;
+    const wL = TAU * (isJ ? 1.94 : 1.56), zL = isJ ? 0.32 : 0.42;
+    for (let i = 0; i < nSub; i++) {
+      bust.rvx += (wR * wR * (tgtX - bust.rx) - 2 * zR * wR * bust.rvx) * h;
+      bust.rvy += (wR * wR * (tgtYR - bust.ry) - 2 * zR * wR * bust.rvy) * h;
+      bust.rx += bust.rvx * h; bust.ry += bust.rvy * h;
+      bust.lvx += (wL * wL * (tgtX - bust.lx) - 2 * zL * wL * bust.lvx) * h;
+      bust.lvy += (wL * wL * (tgtYL - bust.ly) - 2 * zL * wL * bust.lvy) * h;
+      bust.lx += bust.lvx * h; bust.ly += bust.lvy * h;
+    }
+    bust.rx = clamp(bust.rx, -maxPx, maxPx); bust.ry = clamp(bust.ry, -maxPx, maxPx);
+    bust.lx = clamp(bust.lx, -maxPx, maxPx); bust.ly = clamp(bust.ly, -maxPx, maxPx);
+  }
+  function cupOffset(out, x, y, w, cup, dx, dy) {
+    const u = (x - cup.cx) / (1.35 * cup.rx), v = (y - cup.cy) / (1.35 * cup.ry), r2 = u * u + v * v;
+    if (r2 >= 1) return;
+    const weight = Math.pow(1 - r2, 1.5) * w;
+    out[0] += dx * weight; out[1] += dy * weight;
+  }
+  function deform(out, x, y) {
+    const top = shoulderY + 0.18 * Math.max(20 * S, chestCy - shoulderY);
+    const w = sstep(top, chestCy - 0.15 * Math.max(r.ry, l.ry), y);
+    if (w <= 1e-4) return;
+    cupOffset(out, x, y, w, r, bust.rx, bust.ry);
+    cupOffset(out, x, y, w, l, bust.lx, bust.ly);
+  }
+  function apply(m) {
+    if (!(bust.rx || bust.ry || bust.lx || bust.ly)) return;
+    const [a, b, c, d] = m.materialBasis ?? [1, 0, 0, 1], off = [0, 0];
+    for (let k = 0; k < m.n; k++) {
+      off[0] = off[1] = 0; deform(off, m.rest[2 * k], m.rest[2 * k + 1]);
+      if (off[0] || off[1]) { m.pos[2 * k] += a * off[0] + b * off[1]; m.pos[2 * k + 1] += c * off[0] + d * off[1]; }
+    }
+  }
+  return Object.assign(bust, { step, deform, apply, reset });
+}
+
 export function initialView(model, stage, q, { HX, FACE_TOP, FACE_H, S }) {
   const MV = model.view || {}, rest = stage?.solver.rig.rest;
   const pelvis = rest?.get('pelvis'), knees = ['knee_L','knee_R'].map(id => rest?.get(id)).filter(Boolean);
@@ -837,97 +918,9 @@ export async function createK2DEngine(canvas, opts = {}) {
   const limbDrive = {};
   const waistY = model.waistY ?? PIV[1];
 
-  const bust = (() => {
-    const bc = stage ? null : model.bustCups;
-    if (!bc || !Array.isArray(bc.r) || !Array.isArray(bc.l)) return null;
-    const sc = ((model.size && model.size[0]) || 2048) / Math.max(256, bc.canvas || 2048);
-    const mapCup = (c) => ({
-      cx: c[0] * sc, cy: c[1] * sc,
-      rx: Math.max(24 * S, c[2] * sc),
-      ry: Math.max(24 * S, c[3] * sc),
-    });
-    return {
-      r: mapCup(bc.r),
-      l: mapCup(bc.l),
-      shoulderY: (typeof bc.shoulderY === 'number' ? bc.shoulderY * sc : CHIN_Y + 0.18 * FACE_H),
-      chestCy: (typeof bc.chestCy === 'number' ? bc.chestCy * sc : CHIN_Y + 0.52 * FACE_H),
-      rx: 0, ry: 0, rvx: 0, rvy: 0,
-      lx: 0, ly: 0, lvx: 0, lvy: 0,
-      prevBounceY: 0, prevSway: 0, prevYaw: 0, prevPitch: 0,
-    };
-  })();
-
+  const bust = createBust(model, head);
   const hasDedicatedBowLayer = model.layers.some(l => l.path === '上半身/リボン');
-  function stepBust(dt) {
-    if (!bust) return;
-    const totalDt = Math.min(Math.max(dt, 0), 0.12);
-    if (totalDt <= 1e-6) return;
-    const active = user.body > 0.01 && (idle || limbDrive.active);
-    const kOn = active ? user.body : 0;
-    const dBounce = (body.bounceY - bust.prevBounceY) / totalDt;
-    const dSway = (body.sway - bust.prevSway) / totalDt;
-    const dYaw = clamp((F.yaw - bust.prevYaw) / totalDt, -180, 180);
-    const dPitch = clamp((F.pitch - bust.prevPitch) / totalDt, -160, 160);
-    bust.prevBounceY = body.bounceY;
-    bust.prevSway = body.sway;
-    bust.prevYaw = F.yaw;
-    bust.prevPitch = F.pitch;
-    const isJ = limbDrive.active && limbDrive.isJelly;
-    // Scale bust displacement by anatomical cup radius (not faceH/1056) so half-body 2048px rigs remain responsive.
-    const cupScale = 0.5 * (bust.r.ry + bust.l.ry);
-    const maxPx = clamp(cupScale * (isJ ? 0.24 : 0.16), isJ ? 11.0 : 7.5, isJ ? 26.0 : 18.0);
-    const tapImpulse = limbDrive.active ? ((limbDrive.tapW || 0) * 0.10 + (limbDrive.patW || 0) * 0.06) * cupScale : 0;
-    const breathY = -body.breath * cupScale * 0.048;
-    const bounceDrive = clamp(dBounce * 0.085, -0.10 * cupScale, 0.10 * cupScale);
-    const pitchDrive = clamp(-dPitch * 0.0020 * cupScale, -0.07 * cupScale, 0.07 * cupScale);
-    const jellyY = isJ ? clamp(limbDrive.jellySqVel * 0.22 * cupScale, -0.18 * cupScale, 0.18 * cupScale) : 0;
-    const rollDiffY = clamp(body.roll * cupScale * 0.16, -0.045 * cupScale, 0.045 * cupScale);
-    const tgtYR = kOn * clamp(breathY + bounceDrive + pitchDrive + tapImpulse + jellyY + rollDiffY, -maxPx, maxPx);
-    const tgtYL = kOn * clamp(breathY + bounceDrive + pitchDrive + tapImpulse + jellyY - rollDiffY, -maxPx, maxPx);
-    const dragX = -clamp(dragAccX / 12000, -1, 1) * cupScale * 0.13;
-    const yawLagX = clamp(-dYaw * 0.0032 * cupScale, -0.11 * cupScale, 0.11 * cupScale);
-    const swayLagX = clamp(-dSway * 0.055, -0.09 * cupScale, 0.09 * cupScale);
-    const rollX = body.roll * cupScale * 0.34;
-    const jellyX = isJ ? clamp(-limbDrive.jellyBend * 0.18 * cupScale, -0.14 * cupScale, 0.14 * cupScale) : 0;
-    const tgtX = kOn * clamp(swayLagX + rollX + yawLagX + dragX + jellyX, -maxPx * 0.78, maxPx * 0.78);
-    const nSub = Math.max(1, Math.ceil(totalDt / (1 / 120)));
-    const h = totalDt / nSub;
-    const wR = TAU * (isJ ? 1.85 : 1.48), zR = isJ ? 0.30 : 0.40;
-    const wL = TAU * (isJ ? 1.94 : 1.56), zL = isJ ? 0.32 : 0.42;
-    for (let i = 0; i < nSub; i++) {
-      bust.rvx += (wR * wR * (tgtX - bust.rx) - 2 * zR * wR * bust.rvx) * h;
-      bust.rvy += (wR * wR * (tgtYR - bust.ry) - 2 * zR * wR * bust.rvy) * h;
-      bust.rx += bust.rvx * h;
-      bust.ry += bust.rvy * h;
-      bust.lvx += (wL * wL * (tgtX - bust.lx) - 2 * zL * wL * bust.lvx) * h;
-      bust.lvy += (wL * wL * (tgtYL - bust.ly) - 2 * zL * wL * bust.lvy) * h;
-      bust.lx += bust.lvx * h;
-      bust.ly += bust.lvy * h;
-    }
-    bust.rx = clamp(bust.rx, -maxPx, maxPx);
-    bust.ry = clamp(bust.ry, -maxPx, maxPx);
-    bust.lx = clamp(bust.lx, -maxPx, maxPx);
-    bust.ly = clamp(bust.ly, -maxPx, maxPx);
-  }
-
-  function topwearDeform(x, y, out) {
-    bodyT(x, y, out);
-    if (!bust) return;
-    const top = bust.shoulderY + 0.18 * Math.max(20 * S, bust.chestCy - bust.shoulderY);
-    const w = sstep(top, bust.chestCy - 0.15 * Math.max(bust.r.ry, bust.l.ry), y);
-    if (w <= 1e-4) return;
-    cupOffset(out, x, y, w, bust.r, bust.rx, bust.ry);
-    cupOffset(out, x, y, w, bust.l, bust.lx, bust.ly);
-  }
-
-  function cupOffset(out, x, y, w, cup, dx, dy) {
-    const u = (x - cup.cx) / (1.35 * cup.rx), v = (y - cup.cy) / (1.35 * cup.ry);
-    const r2 = u*u + v*v;
-    if (r2 >= 1) return;
-    const weight = Math.pow(1 - r2, 1.5) * w;
-    out[0] += dx * weight;
-    out[1] += dy * weight;
-  }
+  function topwearDeform(x, y, out) { bodyT(x, y, out); bust?.deform(out, x, y); }
 
   const EYE_KEYS = [0.86, 0.68, 0.48, 0.22, 0];
   let expression = null;
@@ -2446,6 +2439,10 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
   if (!stage) bindCloth(parts, waistY, BODY_BOTTOM, FACE_H);
   const deformationOrder = stage ? stage.ordered(parts) : bindOrnaments(parts, model.size, garmentAlpha);
+  if (stage && bust) {
+    const explicit = LAYERS.some(l => l.bustTarget);
+    for (const p of deformationOrder) p.bustTarget = !p.trimSupport && Boolean(p.L.bustTarget || (!explicit && p.clothRole === 3 && p.L.rigidity !== 'rigid'));
+  }
   const orders = shadowOrders(gbufDraws.map(({ d }) => d.p.L));
   gbufDraws.forEach(({ options }, i) => { options.shadowOrder = orders[i]; });
 
@@ -2565,7 +2562,10 @@ export async function createK2DEngine(canvas, opts = {}) {
       : F.bodyX + F.bodyZ*0.30 + F.yaw/110 + (limbDrive.active ? (limbDrive.dragNormX || 0)*0.35 : 0);
     drape.step(dt, timeMs, drive, gpu.garmentStrength() * user.body * (stage && input.secondary === false ? 0 : 1),
       stage ? stage.local(...wind) : (idle || limbDrive.active ? 1 : 0));
-    stepBust(dt);
+    bust?.step(dt, { active: user.body > 0.01 && (idle || limbDrive.active), off: Boolean(stage && (input.secondary === false || user.body <= 0.01)),
+      userBody: user.body, breath: stage ? (Number(breath) * 0.5 + 0.5) * user.body : body.breath, bounceY: body.bounceY,
+      sway: stage ? stage.drive : body.sway, roll: stage ? (stage.state.bones.get('chest')?.angle ?? 0) * stage.solver.rig.handedness : body.roll,
+      yaw: F.yaw, pitch: F.pitch, dragAccX: acc?.[0] ?? dragAccX, limbDrive });
     dragAccX *= Math.exp(-dt * 18);
     dragAccY *= Math.exp(-dt * 18);
 
@@ -2639,6 +2639,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       deformPart(p, o);
       if (p.volume) p.volume();
       if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
+      if (p.bustTarget) bust.apply(p.mesh);
       p.constraint?.(dt, user.body, wind);
       if (stage) {
         stage.finish(p,dt);
@@ -2894,11 +2895,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       for (const part of parts) part.gravityAngle = 0;
     }
     drape.reset();
-    if (bust) {
-      bust.rx = bust.ry = bust.rvx = bust.rvy = 0;
-      bust.lx = bust.ly = bust.lvx = bust.lvy = 0;
-      bust.prevBounceY = bust.prevSway = bust.prevYaw = bust.prevPitch = 0;
-    }
+    bust?.reset();
     stopVoice();
     for (const k in exMouth) delete exMouth[k];
     keyMouth?.step({ closed: 1 }, 0, 0);
@@ -2977,19 +2974,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       pendulums.push({ id: s.id, label: s.label || s.id, root: p0, tip: p1 });
     }
 
-    const bustOverlay = bust ? (() => {
-      const pR = [0, 0], pL = [0, 0], pClavL = [0, 0], pClavR = [0, 0];
-      topwearDeform(bust.r.cx, bust.r.cy, pR);
-      topwearDeform(bust.l.cx, bust.l.cy, pL);
-      bodyT(bust.r.cx - bust.r.rx * 1.4, bust.shoulderY, pClavL);
-      bodyT(bust.l.cx + bust.l.rx * 1.4, bust.shoulderY, pClavR);
-      return {
-        clavL: pClavL,
-        clavR: pClavR,
-        r: [pR[0], pR[1], bust.r.rx, bust.r.ry],
-        l: [pL[0], pL[1], bust.l.rx, bust.l.ry],
-      };
-    })() : null;
+    const bustOverlay = null;
 
     return {
       spine,

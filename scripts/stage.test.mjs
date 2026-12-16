@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { SKELETON_MESH_LAYOUT, isK2D2Magic, validatePlayableSkeleton, solveChain, createSkeletonSolver,
   skinMeshVertices, checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js';
 import { hasHairClump, usesPaintedBlink, isEarPath, initialView, skeletonStage, createK2DEngine, parseK2D2Bundle, parseK2DBundle, shadowOrders,
-  sampleVoiceFrame, mouthIntent, mouthBoundary, bindLipArch, inwardTravel, irisOffset, eyeProjection, garmentAlpha, bakeClip } from '../stage/k2d/engine.js';
+  sampleVoiceFrame, mouthIntent, mouthBoundary, bindLipArch, inwardTravel, irisOffset, eyeProjection, garmentAlpha, bakeClip, createBust } from '../stage/k2d/engine.js';
 import { clothFlex, garmentMotion } from '../stage/k2d/cloth.js';
 import { ornamentVolume } from '../stage/k2d/ornament_volume.js';
 import { runtimeIR } from '../stage/k2d/layer_ir.js';
@@ -691,54 +691,41 @@ test('speech preserves low openings and vowel width while a seal wins over jaw, 
   assert.ok(vowel('I').width - vowel('U').width > 0.35);
   const pose = { ParamJawOpen: 0.95, ParamO: 1, ParamMouthPressLipOpen: 1, ParamMouthBite: 1 };
   const bite = drive(pose), seal = drive({ ...pose, ParamMouthSeal: 1 });
-  assert.equal(seal.aperture, 0);
-  assert.ok(Math.abs(bite.aperture - 0.12) < 1e-6);
+  assert.equal(seal.aperture, 0); assert.ok(Math.abs(bite.aperture - 0.12) < 1e-6);
   const curve = { xa: 0, xb: 50, U0: [0, -5, 0], L0: [0, 15, 0], C0: [0, 0, 0] };
   for (let i = 0; i <= 24; i++) {
-    const a = mouthBoundary(curve, seal, i / 24, {});
-    const b = mouthBoundary(curve, bite, i / 24, {});
-    assert.equal(a.u, a.l);
-    assert.ok(b.l >= b.u && b.l - b.u <= 0.701);
+    const a = mouthBoundary(curve, seal, i / 24, {}), b = mouthBoundary(curve, bite, i / 24, {});
+    assert.equal(a.u, a.l); assert.ok(b.l >= b.u && b.l - b.u <= 0.701);
   }
 });
 
 function lipFixture(cols, rows, notched = true) {
-  const pad = 2, lipCols = cols + 2 * pad;
-  const mesh = (stride, count, offset, y) => {
+  const pad = 2, lipCols = cols + 2 * pad, mesh = (stride, count, offset, y) => {
     const rest = new Float32Array(stride * count * 2);
-    for (let r = 0; r < count; r++) {
-      for (let c = 0; c < stride; c++) {
-        const j = 2 * (r * stride + c), u = (c - offset) / (cols - 1);
-        rest[j] = 80 * u;
-        rest[j + 1] = 12 * u * (1 - u) + (notched ? 2 * Math.cos(6 * Math.PI * u) : 0) + y(r, u);
-      }
+    for (let r = 0; r < count; r++) for (let c = 0; c < stride; c++) {
+      const j = 2 * (r * stride + c), u = (c - offset) / (cols - 1);
+      rest[j] = 80 * u; rest[j + 1] = 12 * u * (1 - u) + (notched ? 2 * Math.cos(6 * Math.PI * u) : 0) + y(r, u);
     }
     return { nv: rest.length / 2, rest, work: rest.slice() };
   };
-  const upper = mesh(lipCols, rows, pad, r => -8 * r);
-  const lower = mesh(lipCols, rows, pad, (r, u) => 8 * r + 80 * u * (1 - u));
+  const upper = mesh(lipCols, rows, pad, r => -8 * r), lower = mesh(lipCols, rows, pad, (r, u) => 8 * r + 80 * u * (1 - u));
   const oral = mesh(cols, 3, 0, (r, u) => 40 * r * u * (1 - u));
   return { upper, lower, oral, lipCols, pad, fit: bindLipArch(upper, lower, oral, lipCols, cols) };
 }
 
 test('lip arch preserves the corners, peak gap and oral seam at different mesh densities', () => {
   for (const cols of [13, 31]) {
-    const { upper, lower, oral, pad, fit } = lipFixture(cols, 4);
+    const { upper, lower, oral, pad, fit } = lipFixture(cols, 4), ys = [], center = cols + 2 * pad;
     fit({ aperture: 0.45, round: 0.6, bite: 0 });
-    const ys = [];
     for (let i = 0; i < cols; i++) {
-      const j = 2 * (i + pad) + 1;
-      ys.push(upper.work[j]);
+      const j = 2 * (i + pad) + 1; ys.push(upper.work[j]);
       for (const [lip, row] of [[upper, 0], [lower, 2]]) {
-        assert.equal(lip.work[j - 1], lip.rest[j - 1]);
-        assert.equal(lip.work[j], oral.work[2 * (row * cols + i) + 1]);
+        assert.equal(lip.work[j - 1], lip.rest[j - 1]); assert.equal(lip.work[j], oral.work[2 * (row * cols + i) + 1]);
         if (i === 0 || i === cols - 1) assert.equal(lip.work[j], lip.rest[j]);
       }
     }
-    const center = cols + 2 * pad;
     assert.ok(Math.abs(lower.work[center] - upper.work[center] - 20) < 1e-5);
-    const curvature = ys.slice(2).map((y, i) => y - 2 * ys[i + 1] + ys[i]);
-    assert.ok(Math.max(...curvature) - Math.min(...curvature) < 1e-5);
+    assert.ok(Math.max(...ys.slice(2).map((y, i) => y - 2 * ys[i + 1] + ys[i])) - Math.min(...ys.slice(2).map((y, i) => y - 2 * ys[i + 1] + ys[i])) < 1e-5);
   }
 });
 
@@ -916,16 +903,11 @@ test('createK2DEngine validates surface.form and strand dimensions against decod
     return closed;
   }
   try {
-    assert.deepEqual(await run({ name: '瞳ベースR', w: 22, h: 18, img: [88, 72], form: [22, 18], ok: true }), []);
-    assert.deepEqual(await run({ name: '瞳ベースR', w: 22, h: 18, img: [88, 72], form: [6, 5], ok: false }), [2]);
-    assert.deepEqual(await run({ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [320, 320], finish: 'gold', ok: true }), []);
-    assert.deepEqual(await run({ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [160, 160], finish: 'gold', ok: true }), []);
-    assert.deepEqual(await run({ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [80, 80], finish: 'gold', ok: true }), []);
-    assert.deepEqual(await run({ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [40, 40], finish: 'gold', ok: false }), [2]);
-    assert.deepEqual(await run({ name: '前髪', w: 20, h: 30, img: [40, 60], form: [10, 15], strand: [40, 60], ok: true }), []);
-    assert.deepEqual(await run({ name: '前髪', w: 20, h: 30, img: [40, 60], form: [10, 15], strand: [20, 30], ok: false }), [3]);
-    assert.deepEqual(await run({ name: 'topwear_base', w: 20, h: 30, img: [20, 30], form: [5, 8], ok: true }), []);
-    assert.deepEqual(await run({ name: 'topwear_base', w: 20, h: 30, img: [20, 30], form: [10, 15], ok: false }), [2]);
+    for (const [spec, exp] of [[{ name: '瞳ベースR', w: 22, h: 18, img: [88, 72], form: [22, 18], ok: true }, []], [{ name: '瞳ベースR', w: 22, h: 18, img: [88, 72], form: [6, 5], ok: false }, [2]],
+      [{ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [320, 320], finish: 'gold', ok: true }, []], [{ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [160, 160], finish: 'gold', ok: true }, []],
+      [{ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [80, 80], finish: 'gold', ok: true }, []], [{ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [40, 40], finish: 'gold', ok: false }, [2]],
+      [{ name: '前髪', w: 20, h: 30, img: [40, 60], form: [10, 15], strand: [40, 60], ok: true }, []], [{ name: '前髪', w: 20, h: 30, img: [40, 60], form: [10, 15], strand: [20, 30], ok: false }, [3]],
+      [{ name: 'topwear_base', w: 20, h: 30, img: [20, 30], form: [5, 8], ok: true }, []], [{ name: 'topwear_base', w: 20, h: 30, img: [20, 30], form: [10, 15], ok: false }, [2]]]) assert.deepEqual(await run(spec), exp);
   } finally {
     if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav); else delete globalThis.navigator;
     if (hadBmp) globalThis.createImageBitmap = prevBmp; else delete globalThis.createImageBitmap;
@@ -994,4 +976,20 @@ test('garmentMotion follows local wind vectors equivariantly and stays still at 
   }
   const mir = skeletonStage({ layers: [], skeleton: { ...dragRig(false), reg: [-1,0,400,0,1,0] } }).local(10, 0);
   assert.ok(evalW(mir, .5, 90, 0, [-1,0,0,1]) - evalW([0, 10], .5, 90, 0, [-1,0,0,1]) > 0);
+});
+
+test('createBust drives smooth topwear cups, anchors above shoulderY, obeys O(2) basis and zeroes when off', () => {
+  assert.equal(createBust({ size: [2048, 2048] }), null);
+  const b = createBust({ size: [2048, 2048], bustCups: { canvas: 2048, shoulderY: 700, chestCy: 950, r: [960, 950, 100, 120], l: [1200, 950, 100, 120] } });
+  const base = { active: true, off: false, userBody: 1, breath: 0, bounceY: 0, sway: 0, roll: 0, yaw: 0, pitch: 0, dragAccX: 0, limbDrive: {} };
+  for (let i = 0; i < 45; i++) b.step(1/60, { ...base, breath: .5 + .5 * Math.sin(i * .1), sway: i * .4, roll: .03, yaw: i * .2, dragAccX: 8000 });
+  const rest = Float64Array.from([960, 700, 1200, 700, 960, 950, 1200, 950]), idx = Uint16Array.of(0, 1, 2, 1, 3, 2);
+  const mk = mb => { const m = { n: 4, rest, pos: Float32Array.from(rest), idx, materialBasis: mb }; b.apply(m); return m.pos; };
+  const p = mk([1, 0, 0, 1]), dx = p[4] - 960, dy = p[5] - 950, out = [960, 950]; b.deform(out, 960, 950);
+  assert.deepEqual([...p.slice(0, 4)], [960, 700, 1200, 700]);
+  assert.ok(Math.hypot(dx, dy) > 1 && checkSignedAreaFloat32(rest, p, idx, 1));
+  nearValue(out[0], p[4], 1e-4); nearValue(out[1], p[5], 1e-4);
+  for (const [mb, ex, ey] of [[[-1, 0, 0, 1], -dx, dy], [[0, -1, 1, 0], -dy, dx]]) { const pr = mk(mb); nearValue(pr[4] - 960, ex, 1e-4); nearValue(pr[5] - 950, ey, 1e-4); }
+  b.step(1/60, { ...base, off: true, sway: 500, yaw: 90 }); assert.deepEqual([...mk([1, 0, 0, 1])], [...rest]);
+  b.step(1/60, { ...base, sway: 500, yaw: 90 }); assert.ok(Math.hypot(b.rx, b.ry) < .05);
 });
