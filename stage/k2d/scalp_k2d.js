@@ -41,7 +41,7 @@ export function fitScalp(head, face, pixels, size) {
 
 export function scalpForRig(model, layers, head) {
   const face = layers['輪郭ベース'];
-  if (model.pipeline !== 'nb3' || !head.isTrue3D || !face?.img ||
+  if ((model.pipeline !== 'nb3' && !(model.hairRigid?.includes('後頭部') && layers['後頭部'])) || !head.isTrue3D || !face?.img ||
       !Object.values(model.hairClumps || {}).some(k => k?.g === 'back' && k.field)) return null;
   const size = 80;
   if (typeof document === 'undefined') return null;

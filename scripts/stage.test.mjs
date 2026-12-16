@@ -7,6 +7,7 @@ import { hasHairClump, usesPaintedBlink, isEarPath, initialView, skeletonStage, 
   sampleVoiceFrame, mouthIntent, mouthBoundary, bindLipArch, inwardTravel, irisOffset, eyeProjection } from '../stage/k2d/engine.js';
 import { clothFlex, garmentMotion } from '../stage/k2d/cloth.js';
 import { runtimeIR } from '../stage/k2d/layer_ir.js';
+import { scalpForRig } from '../stage/k2d/scalp_k2d.js';
 
 function framed(header, payload = [], magic = 'K2D2') {
   const meta = Buffer.from(header);
@@ -854,4 +855,30 @@ test('ordered leaves head-frame and head-path attachments off body trim binding 
   parent.mesh.pos.set([3,4,13,4,3,14,13,14]);
   trim.deformMesh();
   assert.deepEqual(trim.mesh.pos,[8,9]);
+});
+
+test('scalpForRig admits pipeline-free rigs backed by rigid 後頭部 without altering nb3 or unbacked rigs', () => {
+  const prev = globalThis.document, had = Object.hasOwn(globalThis, 'document');
+  const rgba = new Uint8ClampedArray(80 * 80 * 4);
+  for (let y = 0; y < 80; y++) for (let x = 10; x < 70; x++) rgba[4 * (y * 80 + x) + 3] = 255;
+  globalThis.document = {
+    createElement: () => ({
+      width: 0, height: 0,
+      getContext: () => ({ drawImage() {}, getImageData: () => ({ data: rgba }) }),
+    }),
+  };
+  try {
+    const face = { x: 0, y: 0, w: 200, h: 300, img: {} };
+    const head = { isTrue3D: true, HX: 100, FACE_H: 200, FACE_TOP: 50, CHIN_Y: 250, R0: 80, PY: 140 };
+    const hairClumps = { '後ろ髪': { g: 'back', field: {} } };
+    assert.ok(scalpForRig({ pipeline: 'nb3', hairClumps }, { '輪郭ベース': face }, head));
+    assert.ok(scalpForRig({ hairRigid: ['後頭部'], hairClumps }, { '輪郭ベース': face, '後頭部': {} }, head));
+    assert.equal(scalpForRig({ hairRigid: ['後頭部'], hairClumps }, { '輪郭ベース': face }, head), null);
+    assert.equal(scalpForRig({ hairClumps }, { '輪郭ベース': face, '後頭部': {} }, head), null);
+    assert.equal(scalpForRig({ hairClumps }, { '輪郭ベース': face }, head), null);
+    assert.equal(scalpForRig({ hairRigid: ['後頭部'], hairClumps }, { '輪郭ベース': face, '後頭部': {} }, { ...head, isTrue3D: false }), null);
+    assert.equal(scalpForRig({ hairRigid: ['後頭部'], hairClumps: {} }, { '輪郭ベース': face, '後頭部': {} }, head), null);
+  } finally {
+    if (had) globalThis.document = prev; else delete globalThis.document;
+  }
 });
