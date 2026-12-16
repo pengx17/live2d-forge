@@ -660,8 +660,15 @@ fn pixels(
       let fc = value(value(stage,"curves"),"face")
       let r_len = fc.get_array("R").unwrap_or([]).length()
       let px = fc.get_f64("chinX").unwrap_or(fc.get_f64("cx").unwrap_or(oimg.width.to_double()*0.5))
-      let py = if r_len > 0 { fc.get_f64("y0").unwrap_or(0.0)+(r_len-1).to_double()-0.025*r_len.to_double() }
-      else { oimg.height.to_double()*0.5 }
+      let py = if r_len > 0 {
+        let chin_y = fc.get_f64("y0").unwrap_or(0.0)+(r_len-1).to_double()
+        let fh = if face_i >= 0 {
+          let fy0 = layers[face_i].get_f64("y").unwrap_or(chin_y)
+          let flh = layers[face_i].get_f64("h").unwrap_or(r_len.to_double())
+          (chin_y-fy0+1.0).max(flh).max(r_len.to_double())
+        } else { r_len.to_double() }
+        chin_y-0.025*fh
+      } else { oimg.height.to_double()*0.5 }
       let rad = roll*3.141592653589793/180.0
       let ca = rad.cos(); let sa = rad.sin()
       for item in [(back_i,"backHair","後ろ髪"),(front_i,"frontHair","前髪")] {
@@ -689,6 +696,7 @@ fn pixels(
               (oimg.get_a(ox-5,oy) < 24 || oimg.get_a(ox+5,oy) < 24 || oimg.get_a(ox,oy-5) < 24 || oimg.get_a(ox,oy+5) < 24 ||
                 oimg.get_a(ox-3,oy) < 24 || oimg.get_a(ox+3,oy) < 24 || oimg.get_a(ox,oy-3) < 24 || oimg.get_a(ox,oy+3) < 24) {
                 let mut cov = false
+                let mut comp = a
                 for j in (hi+1)..layers.length() {
                   let ol = layers[j]
                   let on = ol.get_str("name").unwrap_or(""); let op = ol.get_str("path").unwrap_or("")
@@ -700,12 +708,16 @@ fn pixels(
                   let olw = ol.get_i64("w").unwrap_or(0L).to_int(); let olh = ol.get_i64("h").unwrap_or(0L).to_int()
                   if lx >= 0 && lx < olw && ly >= 0 && ly < olh {
                     match decode_row(layers,j,payload,cache) {
-                      Some(od) => if sample_a(od,lx,ly,olw,olh) >= 180 { cov = true; break }
+                      Some(od) => {
+                        let oa = sample_a(od,lx,ly,olw,olh)
+                        if oa >= 180 { cov = true; break }
+                        if oa > 0 { comp = comp+(oa*(255-comp)+127)/255 }
+                      }
                       None => ()
                     }
                   }
                 }
-                if !cov { tot = tot+1; if a < 180 { blur = blur+1 } }
+                if !cov { tot = tot+1; if comp < 180 { blur = blur+1 } }
               }
             }
             x = x+step

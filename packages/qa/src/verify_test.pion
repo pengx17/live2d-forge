@@ -180,6 +180,19 @@ test "verify rig_head and pixels catch tilt, axis offset, dark rim, jagged jaw, 
   let hdoc = fn(n : Int) -> String { "{'layers':[{'id':0,'name':'後ろ髪','x':0,'y':0,'w':48,'h':48,'off':0,'len':"+n.to_string()+"}]}" }
   debug_assert(verify_bundle_with_orig(mk(hdoc(sb.length()),[sb]),Some(orig)).get_bool("ok") == Some(true),"sharp hair")
   debug_assert(verify_bundle_with_orig(mk(hdoc(bb.length()),[bb]),Some(orig)).get_bool("ok") == Some(false),"blurry hair")
+  let mid_aa = codec::Image::new(48,48)
+  for y in 10..38 {
+    for x in 10..38 {
+      let rim = x < 14 || x >= 34 || y < 14 || y >= 34
+      mid_aa.set_rgba(x,y,50,40,70,if rim { 140 } else { 255 })
+    }
+  }
+  let mb = match codec::encode_png(mid_aa) { Ok(b) => b; Err(e) => panic(e) }
+  let bl = bb.length().to_string(); let ml = mb.length().to_string()
+  let two_blur = "{'layers':[{'id':0,'name':'後ろ髪','x':0,'y':0,'w':48,'h':48,'off':0,'len':"+bl+"},{'id':1,'name':'中髪','x':0,'y':0,'w':48,'h':48,'off':"+bl+",'len':"+bl+"}]}"
+  let two_aa = "{'layers':[{'id':0,'name':'後ろ髪','x':0,'y':0,'w':48,'h':48,'off':0,'len':"+ml+"},{'id':1,'name':'中髪','x':0,'y':0,'w':48,'h':48,'off':"+ml+",'len':"+ml+"}]}"
+  debug_assert(verify_bundle_with_orig(mk(two_blur,[bb,bb]),Some(orig)).get_bool("ok") == Some(false),"two blurry still fail")
+  debug_assert(verify_bundle_with_orig(mk(two_aa,[mb,mb]),Some(orig)).get_bool("ok") == Some(true),"composited AA rim passes")
   let im2 = codec::Image::new(20,20)
   for y in 0..20 { for x in 0..20 { im2.set_rgba(x,y,100,120,200,255) } }
   let b2 = match codec::encode_png(im2) { Ok(b) => b; Err(e) => panic(e) }

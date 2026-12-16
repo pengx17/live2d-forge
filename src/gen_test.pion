@@ -18,6 +18,8 @@ test "gen parses args and builds interactions request" {
   debug_assert(cfg.size == "2K" && cfg.thinking == "medium" && cfg.concurrency == 4,"opts")
   debug_assert(gen_parse_args(["forge","gen","--prompt-file","p.txt"]).is_err(),"missing out-dir")
   debug_assert(gen_parse_args(["forge","gen","--prompt-file","p.txt","--out-dir","o","--size","4K"]).is_err(),"bad size")
+  debug_assert(gen_parse_args(["forge","gen","--prompt-file","p.txt","--out-dir","o","--thinking","low"]).is_err(),"reject low thinking")
+  debug_assert(gen_parse_args(["forge","gen","--prompt-file","p.txt","--out-dir","o","--thinking","minimal"]).is_ok(),"allow minimal thinking")
   debug_assert(gen_parse_args(["forge","gen","--prompt-file","p.txt","--out-dir","o","--concurrency","0"]).is_err(),"bad conc")
   debug_assert(gen_parse_args(["forge","gen","--prompt-file","p.txt","--out-dir","o","--size","1K","--size","2K"]).is_err(),"dup")
   let (png,_) = tiny_png_b64(2,2,128)

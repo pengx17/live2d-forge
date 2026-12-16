@@ -280,8 +280,8 @@ fn gen_parse_args(args : Array[String]) -> Result[GenArgs,String] {
   if prompt_file == "" || out_dir == "" { return Err("gen requires --prompt-file and --out-dir") }
   let size = opts.get("--size").unwrap_or("1K")
   if size != "1K" && size != "2K" { return Err("invalid --size: "+size) }
-  let thinking = opts.get("--thinking").unwrap_or("low")
-  if thinking != "low" && thinking != "medium" && thinking != "high" { return Err("invalid --thinking: "+thinking) }
+  let thinking = opts.get("--thinking").unwrap_or("medium")
+  if thinking != "minimal" && thinking != "medium" && thinking != "high" { return Err("invalid --thinking: "+thinking) }
   let conc = opts.get("--concurrency").unwrap_or("1").to_int().unwrap_or(-1)
   if conc < 1 || conc > 10 { return Err("invalid --concurrency") }
   Ok(GenArgs::{

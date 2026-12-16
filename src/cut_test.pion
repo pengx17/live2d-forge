@@ -28,4 +28,34 @@ test "cut accepts grayscale and rejects empty masks" {
 test "parse_crop validates rectangle specs" {
   debug_assert(parse_crop("10,20,30,40") == Ok((10,20,30,40)),"valid crop")
   debug_assert(parse_crop("-1,0,10,10").is_err() && parse_crop("0,0,0,10").is_err() && parse_crop("1,2,3").is_err(),"invalid crop")
+  let hi = codec::Image::new(20,20)
+  for y in 4..12 { for x in 6..14 { hi.set_rgba(x,y,80,90,100,255) } }
+  hi.set_rgba(0,0,0,0,0,2)
+  let (tr,bx,by,bw,bh) = match trim_to_box(hi,4,Some((100,200,10,10))) { Some(v) => v; None => panic("trim") }
+  debug_assert(bx == 103 && by == 202 && bw == 4 && bh == 4 && tr.width == 8 && tr.height == 8,"trim_to_box 2x")
+  let sub = codec::Image::new(20,20)
+  for y in 4..8 { for x in 6..14 { sub.set_rgba(x,y,0,0,0,255) } }
+  debug_assert(subtract_alpha(hi,sub,0).is_ok() && hi.get_a(8,5) == 0 && hi.get_a(8,10) == 255,"subtract")
+}
+
+test "eye and neck refinement completes flat iris, softens solid pupil, and extends neck" {
+  let iris = codec::Image::new(60,60)
+  for y in 26..44 { for x in 14..46 {
+    let dx = (x-30).to_double()/16.0; let dy = (y-30).to_double()/16.0
+    if dx*dx+dy*dy <= 1.0 {
+      let dark = dx*dx+dy*dy < 0.08
+      iris.set_rgba(x,y,if dark { 20 } else { 90 },if dark { 20 } else { 120 },if dark { 40 } else { 220 },255)
+    }
+  } }
+  let comp = complete_iris_circle(iris,26,44,30.0,30.0,16.0,1.0)
+  debug_assert(comp.get_a(30,18) > 200 && comp.get_b(30,36) == 220,"iris top completed, interior kept")
+  let pu = codec::Image::new(60,60)
+  for y in 14..46 { for x in 14..46 { pu.set_rgba(x,y,10,10,30,255) } }
+  let sp = sanitize_pupil(pu,comp,30.0,30.0,16.0,1.0)
+  debug_assert(sp.get_a(30,30) > 40 && sp.get_a(30,30) < 100 && sp.get_a(30,44) == 0,"pupil core translucent, rim cleared")
+  let neck = codec::Image::new(80,100); let face = codec::Image::new(80,100)
+  for y in 10..60 { for x in 20..60 { face.set_rgba(x,y,240,210,190,255) } }
+  for y in 61..95 { for x in 30..50 { neck.set_rgba(x,y,220,185,165,255) } }
+  let ext = neck_underlap(neck,face)
+  debug_assert(ext.get_a(40,56) > 100 && ext.get_a(40,20) == 0,"neck extended under jaw")
 }

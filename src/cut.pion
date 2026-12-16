@@ -66,27 +66,177 @@ fn cut_mask(src : codec::Image, matte : codec::Image, radius : Int, fringe : Int
 
 fn parse_crop(spec : String) -> Result[(Int,Int,Int,Int),String] {
   let parts = spec.split(",")
-  if parts.length() != 4 { return Err("invalid --crop: expected x,y,w,h") }
+  if parts.length() != 4 { return Err("invalid rect: expected x,y,w,h") }
   match (parts[0].to_int(),parts[1].to_int(),parts[2].to_int(),parts[3].to_int()) {
     (Some(x),Some(y),Some(w),Some(h)) if x >= 0 && y >= 0 && w > 0 && h > 0 => Ok((x,y,w,h))
-    _ => Err("invalid --crop: expected non-negative x,y and positive w,h")
+    _ => Err("invalid rect: expected non-negative x,y and positive w,h")
   }
 }
 
+fn parse_size2(spec : String) -> Result[(Int,Int),String] {
+  let parts = spec.split(",")
+  if parts.length() != 2 { return Err("invalid --resize: expected w,h") }
+  match (parts[0].to_int(),parts[1].to_int()) {
+    (Some(w),Some(h)) if w > 0 && h > 0 && w <= 8192 && h <= 8192 => Ok((w,h))
+    _ => Err("invalid --resize dimensions")
+  }
+}
+
+fn parse_int_list(spec : String) -> Result[Array[Int],String] {
+  let out : Array[Int] = []
+  for tok in spec.split(",") {
+    match tok.trim().to_int() {
+      Some(v) if v >= 0 => out.push(v)
+      _ => return Err("invalid index list: "+spec)
+    }
+  }
+  if out.length() == 0 { return Err("empty index list") }
+  Ok(out)
+}
+
+fn trim_to_box(
+  img : codec::Image, thresh : Int, box_opt : Option[(Int,Int,Int,Int)],
+) -> Option[(codec::Image,Int,Int,Int,Int)] {
+  let clean = img.clone()
+  let n = clean.width*clean.height
+  for i in 0..n {
+    let p = i*4
+    if clean.data[p+3].to_int() <= thresh {
+      clean.data[p] = b'\x00'; clean.data[p+1] = b'\x00'; clean.data[p+2] = b'\x00'; clean.data[p+3] = b'\x00'
+    }
+  }
+  let (x0,y0,x1,y1) = match clean.bbox_alpha(thresh) { Some(b) => b; None => return None }
+  match box_opt {
+    Some((bx,by,bw,bh)) if clean.width != bw || clean.height != bh => {
+      let sx = clean.width.to_double()/bw.to_double()
+      let sy = clean.height.to_double()/bh.to_double()
+      let lx0 = (x0.to_double()/sx).floor().to_int()
+      let ly0 = (y0.to_double()/sy).floor().to_int()
+      let lx1 = (x1.to_double()/sx).ceil().to_int().max(lx0+1)
+      let ly1 = (y1.to_double()/sy).ceil().to_int().max(ly0+1)
+      let lw = lx1-lx0; let lh = ly1-ly0
+      let px0 = (lx0.to_double()*sx).round().to_int().min(x0)
+      let py0 = (ly0.to_double()*sy).round().to_int().min(y0)
+      let tw = ((lx1.to_double()*sx).round().to_int()-px0).max(x1-px0).max(lw)
+      let th = ((ly1.to_double()*sy).round().to_int()-py0).max(y1-py0).max(lh)
+      let pad = codec::Image::new(tw,th)
+      pad.blit_at(clean.crop(x0,y0,x1,y1),x0-px0,y0-py0)
+      Some((pad,bx+lx0,by+ly0,lw,lh))
+    }
+    Some((bx,by,_,_)) => Some((clean.crop(x0,y0,x1,y1),bx+x0,by+y0,x1-x0,y1-y0))
+    None => Some((clean.crop(x0,y0,x1,y1),x0,y0,x1-x0,y1-y0))
+  }
+}
+
+fn bbox_obj(x : Int, y : Int, w : Int, h : Int, tw : Int, th : Int) -> json::Json {
+  json::Json::obj([
+    ("x",json::Json::int(x.to_int64())),("y",json::Json::int(y.to_int64())),
+    ("w",json::Json::int(w.to_int64())),("h",json::Json::int(h.to_int64())),
+    ("texW",json::Json::int(tw.to_int64())),("texH",json::Json::int(th.to_int64())),
+  ])
+}
+
+fn subtract_alpha(dst : codec::Image, sub : codec::Image, dilate : Int) -> Result[Unit,String] {
+  if dst.width != sub.width || dst.height != sub.height { return Err("subtract mask dimensions") }
+  let w = dst.width; let h = dst.height
+  if dilate > 0 {
+    let m = cv::dilate_ellipse(cv::Mask::from_alpha_gt(sub,16),2*dilate+1,2*dilate+1)
+    for i in 0..(w*h) {
+      if m.data[i] != b'\x00' {
+        let p = i*4
+        dst.data[p] = b'\x00'; dst.data[p+1] = b'\x00'; dst.data[p+2] = b'\x00'; dst.data[p+3] = b'\x00'
+      }
+    }
+  } else {
+    for i in 0..(w*h) {
+      let a = i*4+3
+      let keep = 255-sub.data[a].to_int()
+      dst.data[a] = ((dst.data[a].to_int()*keep+127)/255).to_byte()
+    }
+  }
+  Ok(())
+}
+
+fn grouped_ccs(img : codec::Image, thresh : Int, min_area : Int, merge_gap : Int) -> (cv::CcResult,Array[cv::Component]) {
+  let base = cv::Mask::from_alpha_gt(img,thresh)
+  let work = if merge_gap > 0 { cv::dilate_ellipse(base,2*merge_gap+1,2*merge_gap+1) } else { base }
+  let cc = cv::connected_components(work)
+  let areas = FixedArray::make(cc.comps.length()+1,0)
+  for i in 0..(img.width*img.height) {
+    let lbl = cc.labels[i]
+    if lbl > 0 && base.data[i] != b'\x00' { areas[lbl] = areas[lbl]+1 }
+  }
+  let kept : Array[cv::Component] = []
+  for c in cc.comps {
+    if areas[c.label] >= min_area { kept.push(cv::Component::{ ..c, area:areas[c.label] }) }
+  }
+  for i in 1..kept.length() {
+    let cur = kept[i]; let mut j = i-1
+    while j >= 0 && kept[j].cx > cur.cx { kept[j+1] = kept[j]; j = j-1 }
+    kept[j+1] = cur
+  }
+  (cc,kept)
+}
+
 fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
-  if args.length() < 3 { return Err("cut requires a source image") }
+  if args.length() < 3 { return Err("cut requires a source image or subcommand") }
+  if !fs_exists(world,args[2]) {
+    match args[2] {
+      "eyes" => return cmd_cut_eyes(world,args)
+      "mouth" => return cmd_cut_mouth(world,args)
+      "neck" => return cmd_cut_neck(world,args)
+      "restore" => return cmd_cut_restore(world,args)
+      _ => ()
+    }
+  }
   let has_mask = args.length() >= 4 && !args[3].starts_with("-")
-  let opts = options(args,if has_mask { 4 } else { 3 },["-o","--defringe","--dilate","--bbox-json","--crop"])?
+  let overs : Array[String] = []
+  let subs : Array[String] = []
+  let erases : Array[String] = []
+  let rest : Array[String] = []
+  let mut idx = if has_mask { 4 } else { 3 }
+  while idx < args.length() {
+    let k = args[idx]
+    if (k == "--over" || k == "--subtract" || k == "--erase") && idx+1 < args.length() {
+      if k == "--over" { overs.push(args[idx+1]) }
+      else if k == "--subtract" { subs.push(args[idx+1]) }
+      else { erases.push(args[idx+1]) }
+      idx = idx+2
+    } else { rest.push(k); idx = idx+1 }
+  }
+  let opts = options(rest,0,[
+    "-o","--defringe","--dilate","--sub-dilate","--bbox-json","--crop","--resize",
+    "--box","--alpha-thresh","--split-cc","--keep-cc","--min-area","--merge-gap",
+  ],["--trim"])?
   let dest = opts.get("-o").unwrap_or("")
+  let split_dir = opts.get("--split-cc").unwrap_or("")
   let inputs = if has_mask { [args[2],args[3]] } else { [args[2]] }
-  distinct_output(world,dest,inputs)?
+  for p in overs { inputs.push(p) }
+  for p in subs { inputs.push(p) }
+  if split_dir == "" { distinct_output(world,dest,inputs)? }
   let radius = opts.get("--dilate").unwrap_or("0").to_int().unwrap_or(-1)
   let fringe = opts.get("--defringe").unwrap_or("0").to_int().unwrap_or(-1)
-  if !has_mask && (opts.get("--crop").is_none() || radius != 0 || fringe != 0) {
-    return Err("cut without mask requires --crop only")
+  let sub_dil = opts.get("--sub-dilate").unwrap_or("0").to_int().unwrap_or(-1)
+  if sub_dil < 0 { return Err("invalid --sub-dilate") }
+  let has_op = opts.get("--crop").is_some() || opts.get("--resize").is_some() || opts.contains("--trim") ||
+  overs.length() > 0 || subs.length() > 0 || erases.length() > 0 || split_dir != "" || opts.get("--keep-cc").is_some()
+  if !has_mask && (!has_op || radius != 0 || fringe != 0) {
+    return Err("cut without mask requires an operation flag")
   }
   let src = codec::read_image(world,args[2])?
   let mut out = if has_mask { cut_mask(src,codec::read_image(world,args[3])?,radius,fringe)? } else { src }
+  for sp in overs {
+    let top = codec::read_image(world,sp)?
+    if top.width != out.width || top.height != out.height { return Err("over image dimensions") }
+    codec::alpha_over_in_place(out,top)
+  }
+  for sp in subs { subtract_alpha(out,codec::read_image(world,sp)?,sub_dil)? }
+  for spec in erases {
+    let (ex,ey,ew,eh) = parse_crop(spec)?
+    for y in ey..(ey+eh).min(out.height) {
+      for x in ex..(ex+ew).min(out.width) { out.set_rgba(x,y,0,0,0,0) }
+    }
+  }
   match opts.get("--crop") {
     Some(spec) => {
       let (cx,cy,cw,ch) = parse_crop(spec)?
@@ -95,19 +245,76 @@ fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
     }
     None => ()
   }
+  match opts.get("--resize") {
+    Some(spec) => { let (rw,rh) = parse_size2(spec)?; out = cv::resize_lanczos(out,rw,rh) }
+    None => ()
+  }
+  let thresh = opts.get("--alpha-thresh").unwrap_or("4").to_int().unwrap_or(4).max(0).min(254)
+  let min_area = opts.get("--min-area").unwrap_or("32").to_int().unwrap_or(32).max(1)
+  let merge_gap = opts.get("--merge-gap").unwrap_or("0").to_int().unwrap_or(0).max(0)
+  let box_opt = match opts.get("--box") { Some(spec) => Some(parse_crop(spec)?); None => None }
+  let do_trim = opts.contains("--trim")
+  match opts.get("--keep-cc") {
+    Some(spec) => {
+      let picks = parse_int_list(spec)?
+      let (cc,kept) = grouped_ccs(out,thresh,min_area,merge_gap)
+      let allow = FixedArray::make(cc.comps.length()+1,false)
+      for pi in picks {
+        if pi >= kept.length() { return Err("cc index out of range: "+pi.to_string()) }
+        allow[kept[pi].label] = true
+      }
+      for i in 0..(out.width*out.height) {
+        let lbl = cc.labels[i]
+        if lbl <= 0 || !allow[lbl] {
+          let p = i*4
+          out.data[p] = b'\x00'; out.data[p+1] = b'\x00'; out.data[p+2] = b'\x00'; out.data[p+3] = b'\x00'
+        }
+      }
+    }
+    None => ()
+  }
+  if split_dir != "" {
+    make_dirs(world,split_dir)?
+    let (cc,kept) = grouped_ccs(out,thresh,min_area,merge_gap)
+    let items : Array[json::Json] = []
+    for ci in 0..kept.length() {
+      let c = kept[ci]
+      let part = codec::Image::new(out.width,out.height)
+      for i in 0..(out.width*out.height) {
+        if cc.labels[i] == c.label && out.data[i*4+3].to_int() > thresh {
+          let p = i*4
+          for ch in 0..4 { part.data[p+ch] = out.data[p+ch] }
+        }
+      }
+      let (saved,rx,ry,rw,rh) = if do_trim {
+        match trim_to_box(part,thresh,box_opt) { Some(v) => v; None => continue }
+      } else { (part,0,0,part.width,part.height) }
+      let fname = "cc_"+gen_pad2(ci)+".png"
+      codec::write_png(world,split_dir+"/"+fname,saved)?
+      items.push(json::Json::obj([
+        ("file",json::Json::str(fname)),("x",json::Json::int(rx.to_int64())),("y",json::Json::int(ry.to_int64())),
+        ("w",json::Json::int(rw.to_int64())),("h",json::Json::int(rh.to_int64())),
+        ("texW",json::Json::int(saved.width.to_int64())),("texH",json::Json::int(saved.height.to_int64())),
+        ("cx",json::Json::float((c.cx*10.0).round()/10.0)),("cy",json::Json::float((c.cy*10.0).round()/10.0)),
+        ("area",json::Json::int(c.area.to_int64())),
+      ]))
+    }
+    match opts.get("--bbox-json") { Some(path) => ir_save(world,path,json::Json::arr(items))?; None => () }
+    return Ok(0)
+  }
+  let (final_img,bx,by,bw,bh) = if do_trim {
+    match trim_to_box(out,thresh,box_opt) { Some(v) => v; None => return Err("empty cut") }
+  } else {
+    match out.bbox_alpha(0) { Some((x,y,r,b)) => (out,x,y,r-x,b-y); None => (out,0,0,0,0) }
+  }
   make_dirs(world,host::parent(dest))?
-  codec::write_png(world,dest,out)?
+  codec::write_png(world,dest,final_img)?
   match opts.get("--bbox-json") {
     Some(path) => {
       inputs.push(dest)
       distinct_output(world,path,inputs)?
-      let (x,y,r,b) = match out.bbox_alpha(0) { Some(v) => v; None => return Err("empty cut") }
-      let fields : Array[(String,json::Json)] = []
-      for item in [("x",x),("y",y),("w",r-x),("h",b-y)] {
-        let (key,n) = item
-        fields.push((key,json::Json::int(n.to_int64())))
-      }
-      ir_save(world,path,json::Json::obj(fields))?
+      if !do_trim && bw == 0 { return Err("empty cut") }
+      ir_save(world,path,bbox_obj(bx,by,bw,bh,final_img.width,final_img.height))?
     }
     None => ()
   }
