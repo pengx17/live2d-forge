@@ -577,6 +577,12 @@ fn rig_head(
   finish_errs(errs)
 }
 
+fn skip_visible(ol : json::Json) -> Bool {
+  let on = ol.get_str("name").unwrap_or(""); let op = ol.get_str("path").unwrap_or("")
+  ol.get_bool("hidden") == Some(true) || on == "口腔" || on.starts_with("閉じ目") ||
+  on.starts_with("上まぶた肌") || on.starts_with("口P2L") || op == "頭/顔/口P2L" || op.starts_with("表情差分")
+}
+
 fn pixels(
   doc : json::Json, payload : Bytes, cache : Map[Int,Option[codec::Image]],
   orig : Option[codec::Image], metrics : Array[(String,json::Json)],
@@ -699,10 +705,7 @@ fn pixels(
                 let mut comp = a
                 for j in (hi+1)..layers.length() {
                   let ol = layers[j]
-                  let on = ol.get_str("name").unwrap_or(""); let op = ol.get_str("path").unwrap_or("")
-                  if ol.get_bool("hidden") == Some(true) || on == "口腔" || on.starts_with("閉じ目") ||
-                  on.starts_with("上まぶた肌") || on.starts_with("口P2L") || op == "頭/顔/口P2L" ||
-                  op.starts_with("表情差分") { continue }
+                  if skip_visible(ol) { continue }
                   let (tx,ty) = if is_head_row(ol) { (gx,gy) } else { (ox,oy) }
                   let lx = tx-ol.get_i64("x").unwrap_or(0L).to_int(); let ly = ty-ol.get_i64("y").unwrap_or(0L).to_int()
                   let olw = ol.get_i64("w").unwrap_or(0L).to_int(); let olh = ol.get_i64("h").unwrap_or(0L).to_int()
@@ -727,6 +730,58 @@ fn pixels(
         metrics.push((tag+"OuterBlurPct",pct2(blur,tot)))
         if tot >= 40 && blur.to_double()/tot.to_double() > 0.22 { errs.push("blurred outer hair contour: "+label) }
       }
+      let ow = oimg.width; let oh = oimg.height
+      let body_a = FixedArray::make(ow*oh,0); let head_a = FixedArray::make(ow*oh,0)
+      for j in 0..layers.length() {
+        let ol = layers[j]
+        if skip_visible(ol) { continue }
+        match decode_row(layers,j,payload,cache) {
+          Some(od) => {
+            let dst = if is_head_row(ol) { head_a } else { body_a }
+            let ox0 = ol.get_i64("x").unwrap_or(0L).to_int(); let oy0 = ol.get_i64("y").unwrap_or(0L).to_int()
+            let olw = row_dim(ol,"w",od.width); let olh = row_dim(ol,"h",od.height)
+            let y0 = (0).max(-oy0); let y1 = olh.min(oh-oy0); let x0 = (0).max(-ox0); let x1 = olw.min(ow-ox0)
+            for y in y0..y1 {
+              let sy = (y*od.height/olh.max(1)).min(od.height-1); let drow = (oy0+y)*ow+ox0
+              for x in x0..x1 {
+                let v = od.get_a((x*od.width/olw.max(1)).min(od.width-1),sy)
+                if v > 0 { let c = dst[drow+x]; if c < 255 { dst[drow+x] = c+(v*(255-c)+127)/255 } }
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      let mut gtot = 0; let mut gap = 0; let mut peak_c = 0; let mut peak_x = 0; let mut peak_y = 0
+      let bw = (ow+99)/100; let bh = (oh+99)/100; let bins = FixedArray::make(bw*bh,0)
+      for y in 4..(oh-4) {
+        let row = y*ow
+        for x in 4..(ow-4) {
+          if oimg.get_a(x,y) < 245 || oimg.get_a(x-4,y) < 24 || oimg.get_a(x+4,y) < 24 ||
+          oimg.get_a(x,y-4) < 24 || oimg.get_a(x,y+4) < 24 || oimg.get_a(x-3,y-3) < 24 ||
+          oimg.get_a(x+3,y-3) < 24 || oimg.get_a(x-3,y+3) < 24 || oimg.get_a(x+3,y+3) < 24 { continue }
+          gtot = gtot+1
+          let mut c = body_a[row+x]
+          if c < 180 {
+            let (hx,hy) = if roll != 0.0 {
+              let dx = x.to_double()-px; let dy = y.to_double()-py
+              ((px+dx*ca+dy*sa).round().to_int(),(py-dx*sa+dy*ca).round().to_int())
+            } else { (x,y) }
+            if hx >= 0 && hx < ow && hy >= 0 && hy < oh {
+              let hv = head_a[hy*ow+hx]
+              if hv > 0 { c = c+(hv*(255-c)+127)/255 }
+            }
+          }
+          if c < 180 {
+            gap = gap+1
+            let bi = (y/100)*bw+x/100; let nv = bins[bi]+1; bins[bi] = nv
+            if nv > peak_c { peak_c = nv; peak_x = (x/100)*100; peak_y = (y/100)*100 }
+          }
+        }
+      }
+      metrics.push(("internalGapPx",json::Json::int(gap.to_int64())))
+      metrics.push(("internalGapPct",pct2(gap,gtot)))
+      if gtot >= 200 && gap*2000 > gtot { errs.push("internal seam gap: "+gap.to_string()+"/"+gtot.to_string()+" near ("+peak_x.to_string()+","+peak_y.to_string()+")") }
     }
     _ => ()
   }

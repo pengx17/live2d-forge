@@ -58,4 +58,13 @@ test "eye and neck refinement completes flat iris, softens solid pupil, and exte
   for y in 61..95 { for x in 30..50 { neck.set_rgba(x,y,220,185,165,255) } }
   let ext = neck_underlap(neck,face)
   debug_assert(ext.get_a(40,56) > 100 && ext.get_a(40,20) == 0,"neck extended under jaw")
+  let base = codec::Image::new(20,20); let mask = codec::Image::new(20,20)
+  for y in 2..18 { for x in 2..18 { base.set_rgba(x,y,200,180,150,255); mask.set_rgba(x,y,0,0,0,255) } }
+  debug_assert(subtract_alpha(base,mask,-2).is_ok() && base.get_a(2,2) == 255 && base.get_a(10,10) == 0,"negative sub-dilate keeps underlap")
+  let arm = codec::Image::new(40,40)
+  for y in 4..36 { for x in 12..28 { arm.set_rgba(x,y,230,195,175,255) } }
+  for y in 18..23 { for x in 9..31 { arm.set_rgba(x,y,190,145,45,255) } }
+  let (fg,bg) = peel_band(arm,4,6,32,28,6)
+  debug_assert(fg.get_a(20,20) > 200 && fg.get_a(10,20) > 180 && fg.get_a(20,10) == 0,"peel extracts band and overhang")
+  debug_assert(bg.get_a(20,20) > 240 && bg.get_r(20,20) > 210 && bg.get_a(10,20) < 30,"peel inpaints wrist and clears overhang")
 }

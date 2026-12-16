@@ -139,8 +139,10 @@ fn bbox_obj(x : Int, y : Int, w : Int, h : Int, tw : Int, th : Int) -> json::Jso
 fn subtract_alpha(dst : codec::Image, sub : codec::Image, dilate : Int) -> Result[Unit,String] {
   if dst.width != sub.width || dst.height != sub.height { return Err("subtract mask dimensions") }
   let w = dst.width; let h = dst.height
-  if dilate > 0 {
-    let m = cv::dilate_ellipse(cv::Mask::from_alpha_gt(sub,16),2*dilate+1,2*dilate+1)
+  if dilate != 0 {
+    let base = cv::Mask::from_alpha_gt(sub,if dilate > 0 { 16 } else { 128 })
+    let r = dilate.abs()
+    let m = if dilate > 0 { cv::dilate_ellipse(base,2*r+1,2*r+1) } else { cv::erode_ellipse(base,2*r+1,2*r+1) }
     for i in 0..(w*h) {
       if m.data[i] != b'\x00' {
         let p = i*4
@@ -186,6 +188,7 @@ fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
       "mouth" => return cmd_cut_mouth(world,args)
       "neck" => return cmd_cut_neck(world,args)
       "restore" => return cmd_cut_restore(world,args)
+      "peel" => return cmd_cut_peel(world,args)
       _ => ()
     }
   }
@@ -216,8 +219,10 @@ fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
   if split_dir == "" { distinct_output(world,dest,inputs)? }
   let radius = opts.get("--dilate").unwrap_or("0").to_int().unwrap_or(-1)
   let fringe = opts.get("--defringe").unwrap_or("0").to_int().unwrap_or(-1)
-  let sub_dil = opts.get("--sub-dilate").unwrap_or("0").to_int().unwrap_or(-1)
-  if sub_dil < 0 { return Err("invalid --sub-dilate") }
+  let sub_dil = match opts.get("--sub-dilate").unwrap_or("0").to_int() {
+    Some(v) if v >= -512 && v <= 512 => v
+    _ => return Err("invalid --sub-dilate")
+  }
   let has_op = opts.get("--crop").is_some() || opts.get("--resize").is_some() || opts.contains("--trim") ||
   overs.length() > 0 || subs.length() > 0 || erases.length() > 0 || split_dir != "" || opts.get("--keep-cc").is_some()
   if !has_mask && (!has_op || radius != 0 || fringe != 0) {
