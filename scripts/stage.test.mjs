@@ -835,24 +835,15 @@ test('ordered leaves head-frame and head-path attachments off body trim binding 
     L:{ path,runtime:{ attach:{ parent:'a',frame,mode } } },
     mesh:{ n:1,rest:[5,5],pos:[] },
   });
-  for (const [frame,mode,path] of [
-    ['head','rigid','頭/顔/輪郭'],
-    ['head','fitted',''],
-    [undefined,'rigid','頭/顔/輪郭'],
-    ['body','rigid','後ろ髪'],
-    [undefined,'fitted','結び髪/三つ編み'],
-    ['body','rigid','表情差分/赤面'],
-  ]) {
+  for (const [frame,mode,path] of [['head','rigid','頭/顔/輪郭'],['head','fitted',''],
+    [undefined,'rigid','頭/顔/輪郭'],['body','rigid','後ろ髪'],[undefined,'fitted','結び髪/三つ編み'],['body','rigid','表情差分/赤面']]) {
     const parent = makeParent(), child = makeChild(frame,mode,path);
     assert.deepEqual(st.ordered([child,parent]),[child,parent]);
-    assert.equal(child.trimSupport,undefined);
-    assert.equal(child.deformMesh,undefined);
-    assert.equal(parent.supportsTrim,undefined);
+    assert.deepEqual([child.trimSupport,child.deformMesh,parent.supportsTrim],[undefined,undefined,undefined]);
   }
   const parent = makeParent(), trim = makeChild('body','fitted','上半身/リボン');
   assert.deepEqual(st.ordered([trim,parent]),[parent,trim]);
-  assert.equal(trim.trimSupport,parent);
-  assert.equal(parent.supportsTrim,true);
+  assert.equal(trim.trimSupport,parent); assert.equal(parent.supportsTrim,true);
   parent.mesh.pos.set([3,4,13,4,3,14,13,14]);
   trim.deformMesh();
   assert.deepEqual(trim.mesh.pos,[8,9]);
@@ -862,12 +853,8 @@ test('scalpForRig admits pipeline-free rigs backed by rigid 後頭部 without al
   const prev = globalThis.document, had = Object.hasOwn(globalThis, 'document');
   const rgba = new Uint8ClampedArray(80 * 80 * 4);
   for (let y = 0; y < 80; y++) for (let x = 10; x < 70; x++) rgba[4 * (y * 80 + x) + 3] = 255;
-  globalThis.document = {
-    createElement: () => ({
-      width: 0, height: 0,
-      getContext: () => ({ drawImage() {}, getImageData: () => ({ data: rgba }) }),
-    }),
-  };
+  globalThis.document = { createElement: () => ({ width: 0, height: 0,
+    getContext: () => ({ drawImage() {}, getImageData: () => ({ data: rgba }) }) }) };
   try {
     const face = { x: 0, y: 0, w: 200, h: 300, img: {} };
     const head = { isTrue3D: true, HX: 100, FACE_H: 200, FACE_TOP: 50, CHIN_Y: 250, R0: 80, PY: 140 };
@@ -890,14 +877,10 @@ test('supersampled layer images scale to logical bounds in alpha sampling, braid
   const calls = [];
   const makeCanvas = (w = 0, h = 0) => {
     const c = { width: w, height: h, ops: [] };
-    const ctx = {
-      globalCompositeOperation: 'source-over',
+    const ctx = { globalCompositeOperation: 'source-over',
       drawImage(...args) { c.ops.push({ op: this.globalCompositeOperation, args }); },
-      getImageData: (x, y, rw, rh) => ({ data: new Uint8ClampedArray(rw * rh * 4) }),
-    };
-    c.getContext = () => ctx;
-    calls.push(c);
-    return c;
+      getImageData: (x, y, rw, rh) => ({ data: new Uint8ClampedArray(rw * rh * 4) }) };
+    c.getContext = () => ctx; calls.push(c); return c;
   };
   globalThis.document = { createElement: () => makeCanvas() };
   globalThis.OffscreenCanvas = function (w, h) { return makeCanvas(w, h); };
@@ -907,38 +890,22 @@ test('supersampled layer images scale to logical bounds in alpha sampling, braid
     assert.deepEqual(calls[0].ops, [{ op: 'source-over', args: [img4, 0, 0, 20, 10] }]);
     garmentAlpha({ w: 20, h: 10, img: img1 });
     assert.deepEqual(calls[1].ops, [{ op: 'source-over', args: [img1, 0, 0, 20, 10] }]);
-
     const braidImg = { width: 80, height: 160 };
     ornamentVolume('braid', { x: 0, y: 0, w: 20, h: 40, img: braidImg },
-      { n: 1, rest: new Float32Array([10, 20]), pos: new Float32Array([10, 20]) },
-      { pose: { sinY: 0, sinP: 0, cr: 1, sr: 0 }, R0: 80 });
-    assert.equal(calls[2].width, 20);
-    assert.equal(calls[2].height, 40);
+      { n: 1, rest: new Float32Array([10, 20]), pos: new Float32Array([10, 20]) }, { pose: { sinY: 0, sinP: 0, cr: 1, sr: 0 }, R0: 80 });
+    assert.deepEqual([calls[2].width, calls[2].height], [20, 40]);
     assert.deepEqual(calls[2].ops, [{ op: 'source-over', args: [braidImg, 0, 0, 20, 40] }]);
-
-    const l2 = { x: 10, y: 20, w: 50, h: 40, img: { width: 100, height: 80 } };
+    const l2 = { x: 10, y: 20, w: 50, h: 40, img: { width: 100, height: 80 } }, l2Src = l2.img;
     const b1 = { x: 0, y: 10, w: 100, h: 80, img: { width: 100, height: 80 } };
-    const l2Src = l2.img;
     bakeClip(l2, b1);
-    assert.equal(l2.img, calls[3]);
-    assert.deepEqual([l2.img.width, l2.img.height], [100, 80]);
-    assert.deepEqual(l2.img.ops, [
-      { op: 'source-over', args: [l2Src, 0, 0, 100, 80] },
-      { op: 'destination-in', args: [b1.img, -20, -20, 200, 160] },
-    ]);
-
-    const l1 = { x: 10, y: 20, w: 50, h: 40, img: { width: 50, height: 40 } };
+    assert.equal(l2.img, calls[3]); assert.deepEqual([l2.img.width, l2.img.height], [100, 80]);
+    assert.deepEqual(l2.img.ops, [{ op: 'source-over', args: [l2Src, 0, 0, 100, 80] }, { op: 'destination-in', args: [b1.img, -20, -20, 200, 160] }]);
+    const l1 = { x: 10, y: 20, w: 50, h: 40, img: { width: 50, height: 40 } }, l1Src = l1.img;
     const b4 = { x: 0, y: 10, w: 100, h: 80, img: { width: 400, height: 320 } };
-    const l1Src = l1.img;
     bakeClip(l1, b4);
     assert.deepEqual([l1.img.width, l1.img.height], [50, 40]);
-    assert.deepEqual(l1.img.ops, [
-      { op: 'source-over', args: [l1Src, 0, 0, 50, 40] },
-      { op: 'destination-in', args: [b4.img, -10, -10, 100, 80] },
-    ]);
-
-    const l4 = { x: 10, y: 20, w: 50, h: 40, img: { naturalWidth: 200, naturalHeight: 160, width: 50, height: 40 } };
-    const l4Src = l4.img;
+    assert.deepEqual(l1.img.ops, [{ op: 'source-over', args: [l1Src, 0, 0, 50, 40] }, { op: 'destination-in', args: [b4.img, -10, -10, 100, 80] }]);
+    const l4 = { x: 10, y: 20, w: 50, h: 40, img: { naturalWidth: 200, naturalHeight: 160, width: 50, height: 40 } }, l4Src = l4.img;
     bakeClip(l4, { x: 0, y: 10, w: 100, h: 80, img: { width: 200, height: 160 } });
     assert.deepEqual([l4.img.width, l4.img.height], [200, 160]);
     assert.equal(l4.img.ops[0].args[0], l4Src);
@@ -953,10 +920,8 @@ test('createK2DEngine validates surface.form and strand dimensions against decod
   const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const prevBmp = globalThis.createImageBitmap, hadBmp = Object.hasOwn(globalThis, 'createImageBitmap');
   let sizes, closed, seen, stop, timer;
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: { gpu: { requestAdapter: () => new Promise((_, rej) => { stop = rej; }) } },
-  });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true,
+    value: { gpu: { requestAdapter: () => new Promise((_, rej) => { stop = rej; }) } } });
   globalThis.createImageBitmap = async (blob) => {
     const [id] = new Uint8Array(await blob.arrayBuffer());
     const [width, height] = sizes[id];
@@ -973,13 +938,9 @@ test('createK2DEngine validates surface.form and strand dimensions against decod
     const payload = strand ? [1, 2, 3] : [1, 2];
     const bundleBytes = framed(JSON.stringify({ size: [512, 512], surfaceVersion: 1, layers: [layer] }), payload, 'K2D1');
     try {
-      await assert.rejects(
-        createK2DEngine(null, { query: new URLSearchParams(), bundleBytes }),
-        ok ? /^Error: STOP$/ : /K2D surface dimensions do not match layer/,
-      );
-    } finally {
-      if (timer) clearImmediate(timer);
-    }
+      await assert.rejects(createK2DEngine(null, { query: new URLSearchParams(), bundleBytes }),
+        ok ? /^Error: STOP$/ : /K2D surface dimensions do not match layer/);
+    } finally { if (timer) clearImmediate(timer); }
     return closed;
   }
   try {
@@ -997,4 +958,42 @@ test('createK2DEngine validates surface.form and strand dimensions against decod
     if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav); else delete globalThis.navigator;
     if (hadBmp) globalThis.createImageBitmap = prevBmp; else delete globalThis.createImageBitmap;
   }
+});
+
+test('K2D2 cloth drive tracks torso shift equivariantly without pinning root-anchored skirt freedom', () => {
+  const layer = {id:1,x:100,y:200,w:100,h:100,name:'lower_garment_base',ir:{role:1}}, w = new Uint8Array(48);
+  for (let k=0; k<6; k++) w.set(k >= 4 ? [0,1,0,0,180,75,0,0] : [1,0,0,0,255,0,0,0],8*k);
+  const st = skeletonStage({layers:[layer],skeleton:dragRig(false),blocks:new Map([['w',w]])});
+  const part = st.bind({makeMesh:pos => ({pos})},layer,{grid:{nx:1,ny:2},palette:['pelvis','spine'],weights:{id:'w'}});
+  const drape = garmentMotion(), spin = input => {
+    st.reset(); drape.reset();
+    let d0 = 0, d1 = 0, mid = 0, bot = 0;
+    for (let f=0; f<60; f++) {
+      st.step(1/60,{breath:0,...input}); d0 = Math.min(d0,st.drive); d1 = Math.max(d1,st.drive);
+      drape.step(1/60,f*1000/60,st.drive/100,1,0); part.deformMesh(part.mesh);
+      const base = part.mesh.pos.slice(); drape.apply(part.mesh,layer,1,{},part.freedom);
+      mid = Math.max(mid,Math.abs(part.mesh.pos[4]-base[4]),Math.abs(part.mesh.pos[6]-base[6]));
+      bot = Math.max(bot,Math.abs(part.mesh.pos[8]-base[8]),Math.abs(part.mesh.pos[10]-base[10]));
+    }
+    return { span:d1-d0, mid, bot };
+  };
+  const lean = spin({drag:[100,0],w:1,lean:.3}), shift = spin({w:1});
+  nearValue(st.state.q[0],0,1e-12); assert.ok(part.freedom.every(x => x === 1));
+  assert.ok(lean.span > 1 && lean.bot > 1 && lean.bot > lean.mid);
+  assert.ok(shift.span > .1 && shift.bot > shift.mid && spin({localRad:{neck:.4}}).span === 0);
+  const two = skeletonStage({layers:[],skeleton:dragRig(true)});
+  for (let f=0; f<240; f++) two.step(1/60,{drag:[20,0],breath:0});
+  assert.ok(two.state.q[0] > 5); nearValue(two.drive,two.state.q[0],1e-3);
+  const run = (reg,axes,input,rig = dragRig(false)) => {
+    const s = skeletonStage({layers:[],skeleton:{...rig,reg,...(axes ? {axes} : {})}});
+    for (let f=0; f<60; f++) s.step(1/60,input);
+    return s;
+  };
+  const ref = run(undefined,undefined,{breath:0,w:1,lean:.2}).drive;
+  for (const flip of [1,-1]) for (const deg of [0,37,90,180]) {
+    const c = Math.cos(deg*Math.PI/180), s = Math.sin(deg*Math.PI/180);
+    nearValue(run([flip*c,-s,0,flip*s,c,0],undefined,{breath:0,w:1,lean:.2}).drive,ref,1e-10);
+  }
+  const oblique = run(undefined,{u:[0,-1],s:[.96,-.28]},{breath:1},{...testRig(),bindings:[]});
+  assert.ok(Math.abs(oblique.state.q[1]) > .01); nearValue(oblique.drive,0,1e-12);
 });

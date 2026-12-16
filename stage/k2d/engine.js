@@ -575,11 +575,10 @@ export function skeletonStage(bundle, options = {}) {
   const [a,b,x,c,d,y] = skeleton.reg ?? [1,0,0,0,1,0], det = a*d-b*c;
   let held, state, chest, cos, sin, wind, gravity, inverted, pulse;
   function setFrame(frame) {
-    if (frame.contacts !== state?.contacts) held = new Set(frame.contacts.map(c => c.link));
+    if (frame.contacts !== state?.contacts) held = new Set(frame.contacts.filter(c => c.link !== rig.order[0].id).map(c => c.link));
     state = frame;
     chest = state.bones.get('chest') ?? state.bones.get('pelvis') ?? state.bones.values().next().value;
-    cos = Math.cos(chest.angle);
-    sin = Math.sin(chest.angle);
+    cos = Math.cos(chest.angle); sin = Math.sin(chest.angle);
   }
   function local(u,v) {
     const dx = cos*u+sin*v, dy = cos*v-sin*u;
@@ -704,7 +703,8 @@ export function skeletonStage(bundle, options = {}) {
   }
   reset();
   return { model, solver, bindings, scale:Math.sqrt(Math.abs(det)), step, bind, finish, world, local, adapt, reset, ordered,
-    get state() { return state; }, get inverted() { return inverted; } };
+    get state() { return state; }, get inverted() { return inverted; },
+    get drive() { const b = state.bones.get('neck') ?? chest, [sx,sy] = rig.S, [ux,uy] = rig.U; return ((b.p[0]-b.rest[0])*uy-(b.p[1]-b.rest[1])*ux)/(sx*uy-sy*ux); } };
 }
 
 export function initialView(model, stage, q, { HX, FACE_TOP, FACE_H, S }) {
@@ -2560,7 +2560,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     updateWind?.();
     const acc = stage?.local(dragAccX,dragAccY);
     phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX:acc?.[0] ?? dragAccX, dragAccY:acc?.[1] ?? dragAccY, inhale, rebound });
-    const drive = stage ? (stage.state.q[0]+(input.clothPulse ?? 0))/FACE_H
+    const drive = stage ? (stage.drive+(input.clothPulse ?? 0))/FACE_H
       : F.bodyX + F.bodyZ*0.30 + F.yaw/110 + (limbDrive.active ? (limbDrive.dragNormX || 0)*0.35 : 0);
     drape.step(dt, timeMs, drive, gpu.garmentStrength() * user.body * (stage && input.secondary === false ? 0 : 1),
       idle || limbDrive.active ? 1 : 0);
