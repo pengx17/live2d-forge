@@ -753,9 +753,7 @@ function flex(transform) {
 }
 
 test('cloth slope ignores translation and uniform scaling on rectangular grids', () => {
-  for (const k of [1, 2]) {
-    assert.ok(flex((x, y) => [x*k + 41, y*k - 25]).every(v => v === 0));
-  }
+  for (const k of [1, 2]) assert.ok(flex((x, y) => [x*k + 41, y*k - 25]).every(v => v === 0));
 });
 
 test('cloth slope reverses under opposing shear and stays continuous at grid edges', () => {
@@ -767,63 +765,40 @@ test('cloth slope reverses under opposing shear and stays continuous at grid edg
 });
 
 test('drape anchors the waist, responds to mass and never stretches rigid layers', () => {
-  const layer = { name: 'lower_garment_base', dressHem:true, x: 0, y: 10, w: 100, h: 100 };
-  const rest = [0, 10, 50, 35, 100, 110];
-  const motion = garmentMotion();
-  const pose = patch => {
-    const ir = runtimeIR({ ...layer, ir: { ...header, ...patch } }, 100);
-    const mesh = { columns: 3, rest, pos: rest.slice() };
-    motion.apply(mesh, layer, ir.role, ir);
-    return mesh.pos;
+  const layer = { name: 'lower_garment_base', dressHem:true, x: 0, y: 10, w: 100, h: 100 }, rest = [0, 10, 50, 35, 100, 110];
+  const motion = garmentMotion(), pose = patch => {
+    const ir = runtimeIR({ ...layer, ir: { ...header, ...patch } }, 100), mesh = { columns: 3, rest, pos: rest.slice() };
+    motion.apply(mesh, layer, ir.role, ir); return mesh.pos;
   };
   motion.step(0, 0, 0, 1, 0);
   for (let i = 0; i < 15; i++) motion.step(1 / 60, i * 1000 / 60, 1, 1, 0);
   const free = pose({});
-  assert.deepEqual(free.slice(0, 4), rest.slice(0, 4));
-  assert.ok(Math.abs(free[4] - rest[4]) > 1);
-  assert.notDeepEqual(pose({ weight: 0 }), pose({ weight: 1 }));
-  assert.deepEqual(pose({ rigidity: 1 }), rest);
-  motion.reset();
-  assert.deepEqual(pose({}), rest);
+  assert.deepEqual(free.slice(0, 4), rest.slice(0, 4)); assert.ok(Math.abs(free[4] - rest[4]) > 1);
+  assert.notDeepEqual(pose({ weight: 0 }), pose({ weight: 1 })); assert.deepEqual(pose({ rigidity: 1 }), rest);
+  motion.reset(); assert.deepEqual(pose({}), rest);
 });
 
 test('rigid quarter turns have zero fabric strain and a pinned skirt cannot lift', () => {
-  const mesh = { rest:[0,0,10,0,0,10,10,10], pos:[30,20,30,30,20,20,20,30],
-    nv:4, columns:2, materialBasis:[0,-1,1,0] };
-  const slopes = new Float32Array(8);
-  clothFlex(mesh,slopes,0);
-  assert.ok(slopes.every(v => v === 0));
-  const drape = garmentMotion(), before = mesh.pos.slice();
-  drape.step(1/60,0,0,1,1);
-  drape.step(1/60,17,1,1,1);
+  const mesh = { rest:[0,0,10,0,0,10,10,10], pos:[30,20,30,30,20,20,20,30], nv:4, columns:2, materialBasis:[0,-1,1,0] };
+  const slopes = new Float32Array(8), drape = garmentMotion(), before = mesh.pos.slice();
+  clothFlex(mesh,slopes,0); assert.ok(slopes.every(v => v === 0));
+  drape.step(1/60,0,0,1,1); drape.step(1/60,17,1,1,1);
   drape.apply(mesh,{x:0,y:0,w:10,h:14,name:''},1,{},[1,1,0,1]);
-  assert.deepEqual(mesh.pos.slice(4,6),before.slice(4,6));
-  assert.notDeepEqual(mesh.pos.slice(6),before.slice(6));
+  assert.deepEqual(mesh.pos.slice(4,6),before.slice(4,6)); assert.notDeepEqual(mesh.pos.slice(6),before.slice(6));
 });
 
 test('flow-only hairClumps entries do not route layers into strand-curve clump physics', () => {
-  assert.equal(hasHairClump(null), false);
-  assert.equal(hasHairClump({}), false);
-  assert.equal(hasHairClump({ flow: { w: 4, h: 4 } }), false);
-  assert.equal(hasHairClump({ field: true }), false);
-  assert.equal(hasHairClump({ field: true, strands: [] }), true);
-  assert.equal(hasHairClump({ root: [0, 0], tip: [0, 10] }), true);
+  assert.deepEqual([null, {}, { flow: { w: 4, h: 4 } }, { field: true }].map(hasHairClump), [false, false, false, false]);
+  assert.deepEqual([{ field: true, strands: [] }, { root: [0, 0], tip: [0, 10] }].map(hasHairClump), [true, true]);
 });
 
 test('paintedBlink disables sclera squash only when closed curve or upper-lid skin exists', () => {
-  assert.equal(usesPaintedBlink(false, true, true), false);
-  assert.equal(usesPaintedBlink(true, false, false), false);
-  assert.equal(usesPaintedBlink(true, true, false), true);
-  assert.equal(usesPaintedBlink(true, false, true), true);
-  assert.equal(usesPaintedBlink(true, true, true), true);
+  assert.deepEqual([[false,true,true],[true,false,false],[true,true,false],[true,false,true],[true,true,true]].map(a => usesPaintedBlink(...a)),
+    [false, false, true, true, true]);
 });
 
 test('earring path falls back alongside ear path when unconfigured', () => {
-  assert.equal(isEarPath('頭/耳'), true);
-  assert.equal(isEarPath('頭/耳飾'), true);
-  assert.equal(isEarPath('頭/前髪'), false);
-  assert.equal(isEarPath(''), false);
-  assert.equal(isEarPath(undefined), false);
+  assert.deepEqual(['頭/耳', '頭/耳飾', '頭/前髪', '', undefined].map(isEarPath), [true, true, false, false, false]);
 });
 
 test('ordered leaves head-frame and head-path attachments off body trim binding while keeping same-frame body trims', async () => {
@@ -923,12 +898,9 @@ test('createK2DEngine validates surface.form and strand dimensions against decod
   Object.defineProperty(globalThis, 'navigator', { configurable: true,
     value: { gpu: { requestAdapter: () => new Promise((_, rej) => { stop = rej; }) } } });
   globalThis.createImageBitmap = async (blob) => {
-    const [id] = new Uint8Array(await blob.arrayBuffer());
-    const [width, height] = sizes[id];
-    const bmp = { width, height, close() { closed.push(id); } };
-    seen++;
-    if (seen === sizes.length - 1) timer = setImmediate(() => stop(new Error('STOP')));
-    return bmp;
+    const [id] = new Uint8Array(await blob.arrayBuffer()), [width, height] = sizes[id];
+    if (++seen === sizes.length - 1) timer = setImmediate(() => stop(new Error('STOP')));
+    return { width, height, close() { closed.push(id); } };
   };
   async function run({ name, w, h, img, form, strand, finish, ok }) {
     sizes = [null, img, form, ...(strand ? [strand] : [])];
@@ -996,4 +968,30 @@ test('K2D2 cloth drive tracks torso shift equivariantly without pinning root-anc
   }
   const oblique = run(undefined,{u:[0,-1],s:[.96,-.28]},{breath:1},{...testRig(),bindings:[]});
   assert.ok(Math.abs(oblique.state.q[1]) > .01); nearValue(oblique.drive,0,1e-12);
+});
+
+test('garmentMotion follows local wind vectors equivariantly and stays still at zero wind', () => {
+  const layer = { name: 'lower_garment_base', x: 0, y: 0, w: 100, h: 100 }, rest = [0, 0, 100, 0, 50, 100];
+  const evalW = (wind, weight = .5, n = 90, t0 = 0, basis) => {
+    const d = garmentMotion();
+    for (let i = 0; i < n; i++) d.step(1/60, t0, 0, 1, typeof wind === 'function' ? wind(i) : wind);
+    const mesh = { columns: 3, rest, pos: rest.slice(), ...(basis ? { materialBasis: basis } : {}) };
+    d.apply(mesh, layer, 1, { weight, rigidity: .2 });
+    return mesh.pos[4] - rest[4];
+  };
+  assert.equal(evalW([0, 0], .5, 60, 1234), 0);
+  const up = evalW([0, 5]), pos = evalW([5, 0]) - up, neg = evalW([-5, 0]) - up, drag = evalW([-11.7, 0]) - up;
+  assert.ok(pos > 0 && drag < neg && neg < 0); nearValue(pos, -neg, 1e-12);
+  assert.ok(evalW([8, 0], .1) - evalW([0, 8], .1) > evalW([8, 0], .9) - evalW([0, 8], .9));
+  const huge = evalW([1e4, 0]) - up, decay = evalW(i => i < 60 ? [1e4, 0] : [0, 0], .5, 240);
+  assert.ok(Number.isFinite(huge) && huge < 100 && Math.abs(decay) < huge * .05);
+  const locOf = (reg, u, v) => { const s = skeletonStage({ layers: [], skeleton: { ...dragRig(false), reg } }); for (let i = 0; i < 30; i++) s.step(1/60, { breath: 0, lean: .2 }); return s.local(u, v); };
+  const w0 = [6, -2], base = locOf(undefined, ...w0);
+  for (const flip of [1, -1]) for (const deg of [0, 37, 90, 180]) {
+    const c = Math.cos(deg*Math.PI/180), s = Math.sin(deg*Math.PI/180);
+    const loc = locOf([flip*c,-s,0,flip*s,c,0], flip*c*w0[0] - s*w0[1], flip*s*w0[0] + c*w0[1]);
+    nearValue(loc[0], base[0], 1e-12); nearValue(loc[1], base[1], 1e-12);
+  }
+  const mir = skeletonStage({ layers: [], skeleton: { ...dragRig(false), reg: [-1,0,400,0,1,0] } }).local(10, 0);
+  assert.ok(evalW(mir, .5, 90, 0, [-1,0,0,1]) - evalW([0, 10], .5, 90, 0, [-1,0,0,1]) > 0);
 });

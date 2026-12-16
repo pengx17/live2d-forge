@@ -2560,12 +2560,12 @@ export async function createK2DEngine(canvas, opts = {}) {
     updateWind?.();
     const acc = stage?.local(dragAccX,dragAccY);
     phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX:acc?.[0] ?? dragAccX, dragAccY:acc?.[1] ?? dragAccY, inhale, rebound });
+    const wind = phys.getWind();
     const drive = stage ? (stage.drive+(input.clothPulse ?? 0))/FACE_H
       : F.bodyX + F.bodyZ*0.30 + F.yaw/110 + (limbDrive.active ? (limbDrive.dragNormX || 0)*0.35 : 0);
     drape.step(dt, timeMs, drive, gpu.garmentStrength() * user.body * (stage && input.secondary === false ? 0 : 1),
-      idle || limbDrive.active ? 1 : 0);
+      stage ? stage.local(...wind) : (idle || limbDrive.active ? 1 : 0));
     stepBust(dt);
-    const wind = phys.getWind();
     dragAccX *= Math.exp(-dt * 18);
     dragAccY *= Math.exp(-dt * 18);
 

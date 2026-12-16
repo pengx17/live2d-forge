@@ -107,9 +107,10 @@ export function garmentMotion() {
   let joint;
   function step(dt, time, drive, strength, wind) {
     if (!joint) {
-      joint = { drive, root: drive, hem: drive, velocity: 0, lower: 0 };
+      joint = { drive, root: drive, hem: drive, velocity: 0, lower: 0, gust: 0, gustV: 0 };
     }
-    const j = joint;
+    const j = joint, vec = Array.isArray(wind), wx = vec ? wind[0] || 0 : 0;
+    const target = vec ? Math.tanh(wx * 0.011) : 0;
     const steps = Math.ceil(Math.min(dt, 0.1)*120);
     for (let i = 0; i < steps; i++) {
       const h = Math.min(dt, 0.1)/steps;
@@ -118,12 +119,15 @@ export function garmentMotion() {
       j.root += j.velocity*h;
       j.lower += ((j.root-j.hem)*32 - 6.3*j.lower)*h;
       j.hem += j.lower*h;
+      j.gustV += ((target-j.gust)*32 - 6.3*j.gustV)*h;
+      j.gust += j.gustV*h;
     }
     j.drive = drive;
     j.lag = Math.tanh((j.root-drive)*2.4);
     j.swing = Math.tanh((j.hem-drive)*1.55);
+    j.blow = Math.tanh(j.gust*1.55);
     j.strength = strength;
-    j.wind = wind;
+    j.wind = vec ? saturate(Math.hypot(wx, wind[1] || 0)/2.2) : wind;
     j.phase = time * 0.00235;
   }
   function apply(mesh, layer, role, ir, freedom) {
@@ -140,9 +144,10 @@ export function garmentMotion() {
     const overlap = bound?.kind === 'sliding' ? Math.min(0.15, bound.underlap_px / Math.max(1,layer.h)) : 0;
     const weight = ir?.weight ?? (skirt ? 0.52 : 0.75);
     const compliance = 1 - (ir?.rigidity ?? (skirt ? 0.18 : 0.31));
-    const swing = j.lag*(1-weight) + j.swing*weight;
+    const soft = 1 - 0.6*weight;
+    const bend = j.lag*(1-weight) + j.swing*weight + j.blow*soft;
     const amp = compliance*j.strength*Math.min(layer.h, layer.w*1.8);
-    const air = j.wind*(1-0.6*weight);
+    const air = j.wind*soft;
     const offset = Math.sin(j.phase)*air;
     const root = Math.max(skirt ? 0.14 : sleeve ? 0.20 : 0.47, Math.min(0.90,(ir?.root ?? 0)+overlap));
     for (let k = 0; k < rest.length; k += 2) {
@@ -155,16 +160,16 @@ export function garmentMotion() {
       const px = pos[k], py = pos[k+1];
       if (skirt) {
         const wave = Math.sin(j.phase*1.35 + x*21 - t*2.2);
-        const tension = Math.abs(swing) + 0.24*Math.abs(j.lag);
-        const travel = j.lag*(1-t) + swing*t;
+        const tension = Math.abs(bend) + 0.24*Math.abs(j.lag);
+        const travel = j.lag*(1-t) + bend*t;
         pos[k] += amp*a*mobility*(0.114*travel + 0.076*x*tension + 0.022*offset + 0.012*wave*air);
         const lift = 0.021*x*travel - 0.012*tension + 0.006*wave*air;
         pos[k+1] += amp*a*lift*(1-ease((v-0.80)/0.20))*(materialBasis ? mobility : 1);
       } else {
         const free = sleeve ? 1-ease((t-0.51)/0.44) : 1;
         const drape = amp*a*free*mobility;
-        pos[k] += drape*((sleeve ? 0.058 : 0.033)*swing + 0.009*air*Math.sin(j.phase-2*t+x*4));
-        pos[k+1] += drape*(0.009*Math.abs(swing) + 0.009*x*j.lag);
+        pos[k] += drape*((sleeve ? 0.058 : 0.033)*bend + 0.009*air*Math.sin(j.phase-2*t+x*4));
+        pos[k+1] += drape*(0.009*Math.abs(bend) + 0.009*x*j.lag);
       }
       if (materialBasis) {
         const [a,b,c,d] = materialBasis, dx = pos[k]-px, dy = pos[k+1]-py;
