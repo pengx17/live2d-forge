@@ -637,10 +637,11 @@ export function skeletonStage(bundle, options = {}) {
   }
   function ordered(parts) {
     const parents = new Map(parts.filter(p => p.binding).map(p => [p.L.slice,p]));
+    const headPath = /^(頭|後ろ髪|結び髪)(\/|$)|^表情差分/;
     const first = [], children = [];
     for (const p of parts) {
       const attach = p.L.runtime?.attach, parent = !p.binding && parents.get(attach?.parent);
-      if (parent && (attach.mode === 'fitted' || attach.mode === 'rigid')) {
+      if (parent && attach.frame !== 'head' && !headPath.test(p.L.path || '') && (attach.mode === 'fitted' || attach.mode === 'rigid')) {
         p.deformMesh = bindSleeveTrim(p.mesh,parent);
         p.trimSupport = parent;
         parent.supportsTrim = true;

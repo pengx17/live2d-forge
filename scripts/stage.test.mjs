@@ -823,3 +823,35 @@ test('earring path falls back alongside ear path when unconfigured', () => {
   assert.equal(isEarPath(''), false);
   assert.equal(isEarPath(undefined), false);
 });
+
+test('ordered leaves head-frame and head-path attachments off body trim binding while keeping same-frame body trims', async () => {
+  const {doc,payload} = playable();
+  const st = skeletonStage(await parseK2D2Bundle(framed(JSON.stringify(doc),payload)));
+  const panel = st.model.layers[1];
+  const makeParent = () => st.bind({makeMesh:(pos,uv,idx) => ({pos,uv,idx})},panel,st.bindings.get('a'));
+  const makeChild = (frame,mode,path) => ({
+    L:{ path,runtime:{ attach:{ parent:'a',frame,mode } } },
+    mesh:{ n:1,rest:[5,5],pos:[] },
+  });
+  for (const [frame,mode,path] of [
+    ['head','rigid','頭/顔/輪郭'],
+    ['head','fitted',''],
+    [undefined,'rigid','頭/顔/輪郭'],
+    ['body','rigid','後ろ髪'],
+    [undefined,'fitted','結び髪/三つ編み'],
+    ['body','rigid','表情差分/赤面'],
+  ]) {
+    const parent = makeParent(), child = makeChild(frame,mode,path);
+    assert.deepEqual(st.ordered([child,parent]),[child,parent]);
+    assert.equal(child.trimSupport,undefined);
+    assert.equal(child.deformMesh,undefined);
+    assert.equal(parent.supportsTrim,undefined);
+  }
+  const parent = makeParent(), trim = makeChild('body','fitted','上半身/リボン');
+  assert.deepEqual(st.ordered([trim,parent]),[parent,trim]);
+  assert.equal(trim.trimSupport,parent);
+  assert.equal(parent.supportsTrim,true);
+  parent.mesh.pos.set([3,4,13,4,3,14,13,14]);
+  trim.deformMesh();
+  assert.deepEqual(trim.mesh.pos,[8,9]);
+});
