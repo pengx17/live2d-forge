@@ -146,3 +146,27 @@ test "cut under, nearest resize, color key, skull mask, underlap, and 4-layer mo
   let ds = pt_smooth_region(dr,df,dk,Some(dr),4,2,64,false)
   debug_assert(ds.get_a(6,24) == 0 && ds.get_a(2,2) == 0 && ds.get_a(32,32) > 200 && ds.get_a(44,50) == 255,"smooth shaves hook and keeps rear")
 }
+
+test "restore locks visible RGB in logical pixels while keeping alpha, edge, and occluded pad" {
+  let lay = codec::Image::new(64,64); let orig = codec::Image::new(64,64); let occ = cv::Mask::new(64,64)
+  for y in 4..60 {
+    for x in 4..60 {
+      let rim = x == 4 || y == 4 || x == 59 || y == 59
+      let a = if rim { 180 } else { 255 }
+      lay.set_rgba(x,y,200,100,80,a)
+      orig.set_rgba(x,y,140,120,100,255)
+      if x < 20 { occ.set(x,y,true) }
+    }
+  }
+  let res = pt_restore_visible(lay,orig,occ,2.0,2.0,4.0,1.0,0.0)
+  for y in 0..64 { for x in 0..64 { debug_assert(res.get_a(x,y) == lay.get_a(x,y),"alpha invariant") } }
+  debug_assert(res.get_r(4,32) == 200 && res.get_r(5,32) == 200 && res.get_r(6,32) == 200,"outer 1 logical px kept")
+  debug_assert(res.get_r(22,32) == 200 && res.get_r(23,32) == 200,"d <= pad logical px kept")
+  debug_assert(res.get_r(28,32) > 140 && res.get_r(28,32) < 200,"smoothstep feather band")
+  debug_assert(res.get_r(36,32) == 140 && res.get_g(36,32) == 120 && res.get_b(36,32) == 100,"visible interior locked")
+  let aln = pt_restore_visible(lay,orig,occ,2.0,2.0,4.0,1.0,8.0)
+  debug_assert(aln.get_r(5,32) == 200 && aln.get_r(22,32) < 200 && aln.get_r(36,32) == 140,"bias aligns occluded interior without touching rim")
+  let sf = codec::Image::new(20,4); let sm = codec::Image::new(20,4)
+  for y in 0..4 { for x in 0..20 { sf.set_rgba(x,y,100,80,60,255); if x < 4 { sm.set_rgba(x,y,0,0,0,255) } } }
+  debug_assert(subtract_alpha(sf,sm,2,6).is_ok() && sf.get_a(5,2) == 0 && sf.get_a(8,2) > 0 && sf.get_a(8,2) < 255 && sf.get_a(14,2) == 255,"feathered subtract")
+}

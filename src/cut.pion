@@ -129,17 +129,27 @@ fn bbox_obj(x : Int, y : Int, w : Int, h : Int, tw : Int, th : Int) -> json::Jso
   ])
 }
 
-fn subtract_alpha(dst : codec::Image, sub : codec::Image, dilate : Int) -> Result[Unit,String] {
+fn subtract_alpha(dst : codec::Image, sub : codec::Image, dilate : Int, feather : Int = 0) -> Result[Unit,String] {
   if dst.width != sub.width || dst.height != sub.height { return Err("subtract mask dimensions") }
   let w = dst.width; let h = dst.height
-  if dilate != 0 {
-    let base = cv::Mask::from_alpha_gt(sub,if dilate > 0 { 16 } else { 128 })
+  if dilate != 0 || feather > 0 {
+    let base = cv::Mask::from_alpha_gt(sub,if dilate >= 0 { 16 } else { 128 })
     let r = dilate.abs()
-    let m = if dilate > 0 { cv::dilate_ellipse(base,2*r+1,2*r+1) } else { cv::erode_ellipse(base,2*r+1,2*r+1) }
-    for i in 0..(w*h) {
-      if m.data[i] != b'\x00' {
-        let p = i*4
-        dst.data[p] = b'\x00'; dst.data[p+1] = b'\x00'; dst.data[p+2] = b'\x00'; dst.data[p+3] = b'\x00'
+    let m = if dilate > 0 { cv::dilate_ellipse(base,2*r+1,2*r+1) } else if dilate < 0 { cv::erode_ellipse(base,2*r+1,2*r+1) } else { base }
+    if feather > 0 {
+      let dist = cv::edt_to_nonzero(m).dist; let f = feather.to_double()
+      for i in 0..(w*h) {
+        let a = i*4+3; if dst.data[a] == b'\x00' { continue }
+        let k = pt_smoothstep(0.0,f,dist[i].to_double())
+        let na = (dst.data[a].to_int().to_double()*k).round().to_int()
+        if na == 0 { for c in 0..4 { dst.data[i*4+c] = b'\x00' } } else { dst.data[a] = codec::clamp_u8(na) }
+      }
+    } else {
+      for i in 0..(w*h) {
+        if m.data[i] != b'\x00' {
+          let p = i*4
+          dst.data[p] = b'\x00'; dst.data[p+1] = b'\x00'; dst.data[p+2] = b'\x00'; dst.data[p+3] = b'\x00'
+        }
       }
     }
   } else {
@@ -278,7 +288,7 @@ fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
     } else { rest.push(k); idx = idx+1 }
   }
   let opts = options(rest,0,[
-    "-o","--defringe","--dilate","--sub-dilate","--bbox-json","--crop","--resize","--place",
+    "-o","--defringe","--dilate","--sub-dilate","--sub-feather","--bbox-json","--crop","--resize","--place",
     "--color-mask","--color-tol","--box","--alpha-thresh","--split-cc","--keep-cc","--min-area","--merge-gap",
   ],["--trim","--resize-nearest"])?
   let dest = opts.get("-o").unwrap_or("")
@@ -295,6 +305,7 @@ fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
     _ => return Err("invalid --sub-dilate")
   }
   let nearest = opts.contains("--resize-nearest")
+  let sub_fth = pt_opt_i(opts,"--sub-feather",0,0,512)
   let has_op = opts.get("--crop").is_some() || opts.get("--resize").is_some() || opts.get("--place").is_some() ||
   opts.get("--color-mask").is_some() || opts.contains("--trim") || overs.length() > 0 || unders.length() > 0 ||
   subs.length() > 0 || erases.length() > 0 || split_dir != "" || opts.get("--keep-cc").is_some()
@@ -317,7 +328,7 @@ fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
     if bot.width != out.width || bot.height != out.height { return Err("under image dimensions") }
     paint_behind_in_place(out,bot)
   }
-  for sp in subs { subtract_alpha(out,codec::read_image(world,sp)?,sub_dil)? }
+  for sp in subs { subtract_alpha(out,codec::read_image(world,sp)?,sub_dil,sub_fth)? }
   for spec in erases {
     let (ex,ey,ew,eh) = parse_crop(spec)?
     for y in ey..(ey+eh).min(out.height) {

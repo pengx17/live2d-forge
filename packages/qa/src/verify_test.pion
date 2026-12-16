@@ -275,4 +275,40 @@ test "verify rig_head and pixels catch tilt, axis offset, dark rim, jagged jaw, 
   let r_ok = verify_bundle_full(pack_ir(imp_ok_s,[bb2,fc_b,ba]),None,Some(json::parse(imp_ok_s.replace("'","\"")).unwrap_or(json::Json::null())))
   debug_assert(r_copy.get_bool("ok") == Some(false) && r_copy.get_array("warnings").unwrap_or([]).length() == 1,"imprint + blink downgrade + filtered clump")
   debug_assert(r_ok.get_bool("ok") == Some(true),"uncorrelated texture passes")
+  let to_im = codec::Image::new(64,64); let ts_im = codec::Image::new(64,64)
+  for y in 0..64 {
+    for x in 0..64 {
+      let v = if (x+y)%2 == 0 { 220 } else { 200 }
+      to_im.set_rgba(x,y,v,v-15,v-25,255); ts_im.set_rgba(x,y,213,198,188,255)
+    }
+  }
+  let to_b = match codec::encode_png(to_im) { Ok(v) => v; Err(e) => panic(e) }
+  let ts_b = match codec::encode_png(ts_im) { Ok(v) => v; Err(e) => panic(e) }
+  let tdoc = "{'canvas':{'w':64,'h':64},'layers':[{'id':'fc','name':'輪郭ベース','x':0,'y':0}]}"
+  debug_assert(verify_bundle_with_orig(pack_ir(tdoc,[to_b]),Some(to_im)).get_bool("ok") == Some(true),"matching texture passes")
+  let sm_r = verify_bundle_with_orig(pack_ir(tdoc,[ts_b]),Some(to_im))
+  debug_assert(sm_r.get_bool("ok") == Some(false) && json::stringify(sm_r).unwrap_or("").contains("texture smoothed"),"smoothed texture fails")
+  let do_im = codec::Image::new(64,64); let db_im = codec::Image::new(64,64); let dj_im = codec::Image::new(64,64)
+  for y in 0..64 {
+    for x in 0..64 {
+      let in_d0 = x >= 24 && x < 40 && y >= 28 && y < 32
+      let in_d1 = x >= 20 && x < 44 && y >= 24 && y < 38
+      let in_j = y >= 24 && y < 28 && x >= 24 && x < 40
+      let ov = if in_d0 { 18 } else if in_j { 39 } else { 150 }
+      let bv = if in_d1 { 15 } else { 150 }
+      do_im.set_rgba(x,y,ov,ov,ov,255); db_im.set_rgba(x,y,bv,bv,bv,255)
+      let jv = if in_j { 36 } else { ov }
+      dj_im.set_rgba(x,y,jv,jv,jv,255)
+    }
+  }
+  let db_b = match codec::encode_png(db_im) { Ok(v) => v; Err(e) => panic(e) }
+  let dj_b = match codec::encode_png(dj_im) { Ok(v) => v; Err(e) => panic(e) }
+  let dk_r = verify_bundle_with_orig(pack_ir(tdoc,[db_b]),Some(do_im))
+  debug_assert(dk_r.get_bool("ok") == Some(false) && json::stringify(dk_r).unwrap_or("").contains("dark pixel inflation"),"relative dark inflation fails")
+  debug_assert(verify_bundle_with_orig(pack_ir(tdoc,[dj_b]),Some(do_im)).get_bool("ok") == Some(true),"minor jitter ignored")
+  let arm_ir = "{'canvas':{'w':64,'h':64},'pose':{'axes':{'up':[0,-1],'front':[0,1]},'chains':[],'contacts':[]}," +
+  "'layers':[{'id':'fc','name':'輪郭ベース','x':20,'y':20},{'id':'a','name':'arm','path':'上半身/腕','x':10,'y':10}]}"
+  let arm_d = json::parse(arm_ir.replace("'","\"")).unwrap_or(json::Json::null())
+  let arm_r = verify_bundle_full(pack_ir(arm_ir,[fc_b,fc_b]),None,Some(arm_d))
+  debug_assert(json::stringify(arm_r).unwrap_or("").contains("stage.limbs.arms"),"warns on missing limbs")
 }

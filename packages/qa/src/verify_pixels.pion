@@ -1,4 +1,5 @@
 import "codec"
+import "cv"
 import "json"
 import "k2d"
 
@@ -300,6 +301,294 @@ fn check_hair_structure(
   }
 }
 
+fn qa_cr4(t : Double) -> (Double,Double,Double,Double) {
+  let t2 = t*t; let t3 = t2*t
+  (-0.5*t+t2-0.5*t3,1.0-2.5*t2+1.5*t3,0.5*t+2.0*t2-1.5*t3,-0.5*t2+0.5*t3)
+}
+
+fn qa_sample_cr(im : codec::Image, fx : Double, fy : Double) -> (Double,Double,Double,Double) {
+  let w = im.width; let h = im.height
+  if fx < -1.0 || fy < -1.0 || fx > w.to_double() || fy > h.to_double() || w == 0 || h == 0 { return (0.0,0.0,0.0,0.0) }
+  let ix = fx.floor().to_int(); let iy = fy.floor().to_int()
+  let (wx0,wx1,wx2,wx3) = qa_cr4(fx-ix.to_double()); let (wy0,wy1,wy2,wy3) = qa_cr4(fy-iy.to_double())
+  let wx = [wx0,wx1,wx2,wx3]; let wy = [wy0,wy1,wy2,wy3]
+  let mut sr = 0.0; let mut sg = 0.0; let mut sb = 0.0; let mut sa = 0.0
+  for j in 0..4 {
+    let yy = (iy-1+j).max(0).min(h-1); let wyj = wy[j]; let row = yy*w
+    for i in 0..4 {
+      let xx = (ix-1+i).max(0).min(w-1); let p = (row+xx)*4; let a = im.data[p+3].to_int().to_double()/255.0
+      if a <= 0.0 { continue }
+      let wt = wx[i]*wyj; let wa = wt*a
+      sr = sr+im.data[p].to_int().to_double()*wa; sg = sg+im.data[p+1].to_int().to_double()*wa
+      sb = sb+im.data[p+2].to_int().to_double()*wa; sa = sa+wa
+    }
+  }
+  let a = sa.max(0.0).min(1.0)
+  if a <= 1.0/510.0 { (0.0,0.0,0.0,0.0) }
+  else { ((sr/a).max(0.0).min(255.0),(sg/a).max(0.0).min(255.0),(sb/a).max(0.0).min(255.0),a) }
+}
+
+fn qa_hist_pct(hist : FixedArray[Int], total : Int, q : Double) -> Int {
+  let target = ((total-1).to_double()*q/100.0).round().to_int().max(0).min((total-1).max(0))
+  let mut acc = 0
+  for b in 0..256 { acc = acc+hist[b]; if acc > target { return b } }
+  255
+}
+
+fn check_orig_fidelity(
+  doc : json::Json, stage : json::Json, layers : Array[json::Json], payload : Bytes,
+  cache : Map[Int,Result[codec::Image,String]], oimg : codec::Image,
+  roll : Double, px : Double, py : Double, ca : Double, sa : Double,
+  errs : Array[String], warnings : Array[json::Json], metrics : Array[(String,json::Json)],
+) -> Unit {
+  let ow = oimg.width; let oh = oimg.height; let n = ow*oh; let nl = layers.length()
+  if ow < 32 || oh < 32 || nl == 0 { return () }
+  let by_name : Map[String,Int] = Map::new(); let mut sr_i = -1; let mut sl_i = -1
+  for i in 0..nl {
+    let nm = layers[i].get_str("name").unwrap_or(""); if nm != "" { by_name.set(nm,i) }
+    match k2d::curve_key(layers[i].get_str("curve").unwrap_or(nm)) {
+      "sclera_R" => if sr_i < 0 { sr_i = i }
+      "sclera_L" => if sl_i < 0 { sl_i = i }
+      _ => ()
+    }
+  }
+  let clip_of = FixedArray::make(nl,-1)
+  for i in 0..nl {
+    let nm = layers[i].get_str("name").unwrap_or("")
+    match layers[i].get_str("clip") {
+      Some(cn) => match by_name.get(cn) { Some(ci) => clip_of[i] = ci; None => () }
+      None => match k2d::curve_key(layers[i].get_str("curve").unwrap_or(nm)) {
+        "iris_base_R" => clip_of[i] = sr_i
+        "iris_base_L" => clip_of[i] = sl_i
+        _ => if nm == "瞳孔R" || nm == "ハイライト1R" { clip_of[i] = sr_i }
+        else if nm == "瞳孔L" || nm == "ハイライト1L" { clip_of[i] = sl_i }
+      }
+    }
+  }
+  let lo_imgs : Map[Int,(codec::Image,Int,Int,Int,Int)] = Map::new()
+  for i in 0..nl {
+    if skip_visible(layers[i]) && i != sr_i && i != sl_i { continue }
+    match decode_row(layers,i,payload,cache) {
+      Some(im) => {
+        let (lx,ly,lw,lh) = qa_box(layers[i],im)
+        let img = if im.width == lw && im.height == lh { im } else { cv::resize_lanczos(im,lw,lh) }
+        lo_imgs.set(i,(img,lx,ly,lw,lh))
+      }
+      None => ()
+    }
+  }
+  let cr = FixedArray::make(n,0.0f); let cg = FixedArray::make(n,0.0f)
+  let cb = FixedArray::make(n,0.0f); let cal = FixedArray::make(n,0.0f)
+  let owner = FixedArray::make(n,-1)
+  for k in 0..nl {
+    let j = nl-1-k; let row = layers[j]; if skip_visible(row) { continue }
+    let (im,lx,ly,lw,lh) = match lo_imgs.get(j) { Some(v) => v; None => continue }
+    let hd = is_head_row(row); let rot = hd && roll != 0.0
+    let (bx0,by0,bx1,by1) = if rot {
+      let mut x0 = ow; let mut y0 = oh; let mut x1 = 0; let mut y1 = 0
+      for c in [(lx,ly),(lx+lw,ly),(lx,ly+lh),(lx+lw,ly+lh)] {
+        let dx = c.0.to_double()-px; let dy = c.1.to_double()-py
+        let ox = px+dx*ca-dy*sa; let oy = py+dx*sa+dy*ca
+        x0 = x0.min(ox.floor().to_int()-2); y0 = y0.min(oy.floor().to_int()-2)
+        x1 = x1.max(ox.ceil().to_int()+2); y1 = y1.max(oy.ceil().to_int()+2)
+      }
+      (x0.max(0),y0.max(0),x1.min(ow),y1.min(oh))
+    } else { (lx.max(0),ly.max(0),(lx+lw).min(ow),(ly+lh).min(oh)) }
+    let ci = clip_of[j]
+    let clip_info = if ci >= 0 && ci != j { lo_imgs.get(ci) } else { None }
+    for y in by0..by1 {
+      let drow = y*ow; let dy = y.to_double()-py
+      for x in bx0..bx1 {
+        let p = drow+x; let cur_a = cal[p].to_double(); if cur_a >= 0.999 { continue }
+        let (r,g,b,a0,hx,hy) = if rot {
+          let dx = x.to_double()-px; let hx = px+dx*ca+dy*sa; let hy = py-dx*sa+dy*ca
+          let (r,g,b,a) = qa_sample_cr(im,hx-lx.to_double(),hy-ly.to_double())
+          (r,g,b,a,hx,hy)
+        } else {
+          let sp = ((y-ly)*lw+(x-lx))*4; let a = im.data[sp+3].to_int().to_double()/255.0
+          (im.data[sp].to_int().to_double(),im.data[sp+1].to_int().to_double(),im.data[sp+2].to_int().to_double(),a,x.to_double(),y.to_double())
+        }
+        if a0 <= 0.002 { continue }
+        let a = match clip_info {
+          Some((cim,cx,cy,cw,ch)) => {
+            let ca_ = if rot { qa_sample_cr(cim,hx-cx.to_double(),hy-cy.to_double()).3 } else {
+              let ux = x-cx; let uy = y-cy
+              if ux >= 0 && ux < cw && uy >= 0 && uy < ch { cim.data[(uy*cw+ux)*4+3].to_int().to_double()/255.0 } else { 0.0 }
+            }
+            a0*ca_
+          }
+          None => a0
+        }
+        if a <= 0.002 { continue }
+        if cur_a*255.0 <= 12.0 && a*255.0 >= 245.0 { owner[p] = j }
+        let wt = a*(1.0-cur_a)
+        cr[p] = cr[p]+(r*wt).to_float(); cg[p] = cg[p]+(g*wt).to_float()
+        cb[p] = cb[p]+(b*wt).to_float(); cal[p] = (cur_a+wt).to_float()
+      }
+    }
+  }
+  let skip_m = FixedArray::make(n,b'\x00')
+  if stage.get("p2lMouth").is_some() {
+    let mc = value(value(stage,"curves"),"mouth"); let my = mc.get_array("Y").unwrap_or([])
+    if my.length() >= 2 {
+      let mxa = mc.get_i64("xa").unwrap_or(0L).to_int(); let mxb = mc.get_i64("xb").unwrap_or(0L).to_int()
+      let mut my0 = 1.0e9; let mut my1 = -1.0e9
+      for v in my { match v.as_f64() { Some(f) => { my0 = my0.min(f); my1 = my1.max(f) }; None => () } }
+      let pad = 12; let hx0 = mxa-pad; let hx1 = mxb+pad; let hy0 = my0.floor().to_int()-pad; let hy1 = my1.ceil().to_int()+pad
+      let mut ox0 = ow; let mut oy0 = oh; let mut ox1 = 0; let mut oy1 = 0
+      for c in [(hx0,hy0),(hx1,hy0),(hx0,hy1),(hx1,hy1)] {
+        let (rx,ry) = if roll != 0.0 { qa_rot(c.0,c.1,px,py,ca,sa) } else { c }
+        ox0 = ox0.min(rx); oy0 = oy0.min(ry); ox1 = ox1.max(rx+1); oy1 = oy1.max(ry+1)
+      }
+      for y in oy0.max(0)..oy1.min(oh) {
+        for x in ox0.max(0)..ox1.min(ow) {
+          let (hx,hy) = if roll != 0.0 { qa_rot(x,y,px,py,ca,-sa) } else { (x,y) }
+          if hx >= hx0 && hx <= hx1 && hy >= hy0 && hy <= hy1 { owner[y*ow+x] = -1; skip_m[y*ow+x] = b'\x01' }
+        }
+      }
+    }
+  }
+  let rad = (ow.min(oh)/256).max(2).min(8); let h_ok = FixedArray::make(n,b'\x00'); let safe = FixedArray::make(n,b'\x00')
+  for y in 0..oh {
+    let row = y*ow; let mut run = 0; let mut prev = -1
+    for x in 0..ow {
+      let id = owner[row+x]
+      if id >= 0 && id == prev { run = run+1 } else { run = if id >= 0 { 1 } else { 0 }; prev = id }
+      if run > rad { h_ok[row+x] = b'\x01' }
+    }
+    run = 0; prev = -1; let mut x = ow-1
+    while x >= 0 {
+      let id = owner[row+x]
+      if id >= 0 && id == prev { run = run+1 } else { run = if id >= 0 { 1 } else { 0 }; prev = id }
+      if run <= rad { h_ok[row+x] = b'\x00' }
+      x = x-1
+    }
+  }
+  for x in 0..ow {
+    let mut run = 0; let mut prev = -1
+    for y in 0..oh {
+      let p = y*ow+x; let id = if h_ok[p] != b'\x00' { owner[p] } else { -1 }
+      if id >= 0 && id == prev { run = run+1 } else { run = if id >= 0 { 1 } else { 0 }; prev = id }
+      if run > rad { safe[p] = b'\x01' }
+    }
+    run = 0; prev = -1; let mut y = oh-1
+    while y >= 0 {
+      let p = y*ow+x; let id = if h_ok[p] != b'\x00' { owner[p] } else { -1 }
+      if id >= 0 && id == prev { run = run+1 } else { run = if id >= 0 { 1 } else { 0 }; prev = id }
+      if run <= rad { safe[p] = b'\x00' }
+      y = y-1
+    }
+  }
+  let clum = FixedArray::make(n,0.0f); let olum = FixedArray::make(n,0.0f)
+  let ghist = FixedArray::make(256,0); let mut gcnt = 0
+  for y in 0..oh {
+    let row = y*ow
+    for x in 0..ow {
+      let p = row+x; let ol = qa_luma(oimg,x,y); olum[p] = ol.to_float()
+      let a = cal[p].to_double()
+      if a > 0.01 { clum[p] = ((0.2126*cr[p].to_double()+0.7152*cg[p].to_double()+0.0722*cb[p].to_double())/a).to_float() }
+      if (x&3) == 0 && (y&3) == 0 && oimg.get_a(x,y) >= 245 { ghist[ol.round().to_int().max(0).min(255)] = ghist[ol.round().to_int().max(0).min(255)]+1; gcnt = gcnt+1 }
+    }
+  }
+  let modern = is_modern(doc,stage)
+  let s_lo = FixedArray::make(nl,0.0); let s_lc = FixedArray::make(nl,0.0); let s_mae = FixedArray::make(nl,0.0); let s_n = FixedArray::make(nl,0)
+  for y in 2..(oh-2) {
+    let row = y*ow
+    for x in 2..(ow-2) {
+      let p = row+x; if safe[p] == b'\x00' { continue }
+      if oimg.get_a(x,y) < 245 || oimg.get_a(x-1,y) < 245 || oimg.get_a(x+1,y) < 245 || oimg.get_a(x,y-1) < 245 || oimg.get_a(x,y+1) < 245 { continue }
+      let a = cal[p].to_double(); if a < 0.96 || cal[p-1] < 0.96f || cal[p+1] < 0.96f || cal[p-ow] < 0.96f || cal[p+ow] < 0.96f { continue }
+      let id = owner[p]
+      let lo = -4.0*olum[p].to_double()+olum[p-1].to_double()+olum[p+1].to_double()+olum[p-ow].to_double()+olum[p+ow].to_double()
+      let lc = -4.0*clum[p].to_double()+clum[p-1].to_double()+clum[p+1].to_double()+clum[p-ow].to_double()+clum[p+ow].to_double()
+      let mae = ((cr[p].to_double()/a-oimg.get_r(x,y).to_double()).abs()+(cg[p].to_double()/a-oimg.get_g(x,y).to_double()).abs()+(cb[p].to_double()/a-oimg.get_b(x,y).to_double()).abs())/3.0
+      s_lo[id] = s_lo[id]+lo*lo; s_lc[id] = s_lc[id]+lc*lc; s_mae[id] = s_mae[id]+mae; s_n[id] = s_n[id]+1
+    }
+  }
+  let min_px = ((ow.min(oh)/64)*(ow.min(oh)/64)).max(256)
+  let mut has_tex = false; let mut min_ratio = 99.0; let mut worst_mae = 0.0; let mut worst_nm = ""; let mut worst_lo = 0.0; let mut worst_lc = 0.0
+  let mut fail_tex = false; let mut f_ratio = 99.0; let mut f_mae = 0.0; let mut f_nm = ""
+  for i in 0..nl {
+    if s_n[i] < min_px { continue }
+    let nd = s_n[i].to_double(); let ro = (s_lo[i]/nd).sqrt(); let rc = (s_lc[i]/nd).sqrt(); let mae = s_mae[i]/nd
+    if ro < 2.0 { continue }
+    let ratio = rc/ro
+    let nm = layers[i].get_str("name").unwrap_or("")
+    if !has_tex || ratio < min_ratio { has_tex = true; min_ratio = ratio; worst_mae = mae; worst_nm = nm; worst_lo = ro; worst_lc = rc }
+    if ratio < 0.72 && mae > 1.5 && (!fail_tex || ratio < f_ratio) { fail_tex = true; f_ratio = ratio; f_mae = mae; f_nm = nm }
+  }
+  if has_tex {
+    metrics.push(("minVisTexRatio",json::Json::float((min_ratio*1000.0).round()/1000.0)))
+    metrics.push(("worstVisTexMae",json::Json::float((worst_mae*100.0).round()/100.0)))
+    metrics.push(("worstVisTexLayer",json::Json::str(worst_nm)))
+    metrics.push(("worstVisTexLap",json::Json::arr([json::Json::float((worst_lo*100.0).round()/100.0),json::Json::float((worst_lc*100.0).round()/100.0)])))
+    if fail_tex {
+      let msg = "visible interior texture smoothed: "+f_nm+" (lapRMS "+((f_ratio*1000.0).round()/1000.0).to_string()+", MAE "+((f_mae*100.0).round()/100.0).to_string()+")"
+      if modern { errs.push(msg) } else { warnings.push(json::Json::str("pixels: "+msg)) }
+    }
+  }
+  if gcnt >= 64 {
+    let p90_all = qa_hist_pct(ghist,gcnt,90.0).to_double()
+    if p90_all >= 24.0 {
+      let ts = (ow.min(oh)/24).max(32).min(96); let st = (ts/3).max(16)
+      let min_v = ts*ts*3/4; let min_dk = (ts*ts/100).max(24)
+      let hist = FixedArray::make(256,0)
+      let mut has_dk = false; let mut max_dr = 0.0; let mut dtx = 0; let mut dty = 0; let mut dco = 0; let mut dcc = 0
+      let mut ty = 2
+      while ty+ts <= oh-2 {
+        let mut tx = 2
+        while tx+ts <= ow-2 {
+          for b in 0..256 { hist[b] = 0 }
+          let mut vc = 0
+          for y in ty..(ty+ts) {
+            let row = y*ow
+            for x in tx..(tx+ts) {
+              let p = row+x
+              if skip_m[p] == b'\x00' && oimg.get_a(x,y) >= 245 && cal[p] >= 0.96f &&
+              oimg.get_a(x-2,y) >= 240 && oimg.get_a(x+2,y) >= 240 && oimg.get_a(x,y-2) >= 240 && oimg.get_a(x,y+2) >= 240 {
+                let b = olum[p].to_double().round().to_int().max(0).min(255)
+                hist[b] = hist[b]+1; vc = vc+1
+              }
+            }
+          }
+          if vc >= min_v {
+            let p10 = qa_hist_pct(hist,vc,10.0).to_double(); let p90 = qa_hist_pct(hist,vc,90.0).to_double()
+            if p90 >= 0.55*p90_all && p90-p10 >= 0.30*p90_all {
+              let td = (0.25*p90).to_float(); let hyst = (0.12*(p90-p10)).to_float(); let mut co = 0; let mut net = 0
+              for y in ty..(ty+ts) {
+                let row = y*ow
+                for x in tx..(tx+ts) {
+                  let p = row+x
+                  if skip_m[p] == b'\x00' && oimg.get_a(x,y) >= 245 && cal[p] >= 0.96f &&
+                  oimg.get_a(x-2,y) >= 240 && oimg.get_a(x+2,y) >= 240 && oimg.get_a(x,y-2) >= 240 && oimg.get_a(x,y+2) >= 240 {
+                    let ov = olum[p]; let cv = clum[p]
+                    if ov < td { co = co+1; if cv >= td && cv-ov >= hyst { net = net-1 } }
+                    else if cv < td && ov-cv >= hyst { net = net+1 }
+                  }
+                }
+              }
+              if co >= min_dk && net*50 >= ts*ts {
+                let dr = (co+net).to_double()/co.to_double()
+                if !has_dk || dr > max_dr { has_dk = true; max_dr = dr; dtx = tx; dty = ty; dco = co; dcc = co+net }
+              }
+            }
+          }
+          tx = tx+st
+        }
+        ty = ty+st
+      }
+      if has_dk {
+        metrics.push(("maxDarkInflation",json::Json::float((max_dr*1000.0).round()/1000.0)))
+        metrics.push(("worstDarkTile",json::Json::arr([json::Json::int(dtx.to_int64()),json::Json::int(dty.to_int64()),json::Json::int(dco.to_int64()),json::Json::int(dcc.to_int64())])))
+        if max_dr > 1.35 {
+          let msg = "dark pixel inflation: "+((max_dr*100.0).round()/100.0).to_string()+"x ("+dco.to_string()+"->"+dcc.to_string()+") near ("+dtx.to_string()+","+dty.to_string()+")"
+          if modern { errs.push(msg) } else { warnings.push(json::Json::str("pixels: "+msg)) }
+        }
+      }
+    }
+  }
+}
+
 fn pixels(
   doc : json::Json, payload : Bytes, cache : Map[Int,Result[codec::Image,String]],
   orig : Option[codec::Image], ir_opt : Option[json::Json], warnings : Array[json::Json], metrics : Array[(String,json::Json)],
@@ -474,6 +763,7 @@ fn pixels(
       metrics.push(("internalGapPx",json::Json::int(gap.to_int64())))
       metrics.push(("internalGapPct",pct2(gap,gtot)))
       if gtot >= 200 && gap*2000 > gtot { errs.push("internal seam gap: "+gap.to_string()+"/"+gtot.to_string()+" near ("+peak_x.to_string()+","+peak_y.to_string()+")") }
+      check_orig_fidelity(doc,stage,layers,payload,cache,oimg,roll,px,py,ca,sa,errs,warnings,metrics)
     }
     _ => ()
   }

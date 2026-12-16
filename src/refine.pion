@@ -480,31 +480,6 @@ fn cmd_cut_underlap(world : World, args : Array[String]) -> Result[Int,String] {
   pt_save_out(world,opts.get("-o").unwrap_or(""),[args[3],args[4]],extend_underlap(layer,occ,px,pt_opt_i(opts,"--feather",1,1,256)))
 }
 
-fn cmd_cut_restore(world : World, args : Array[String]) -> Result[Int,String] {
-  if args.length() < 5 { return Err("cut restore requires <layer.png> <orig.png> -o <out.png>") }
-  let opts = options(args,5,["-o","--occluder","--margin"])?; let inputs = [args[3],args[4]]
-  match opts.get("--occluder") { Some(p) => inputs.push(p); None => () }
-  let margin = pt_opt_i(opts,"--margin",2,0,256); let im = codec::read_image(world,args[3])?
-  let w = im.width; let h = im.height; let n = w*h; let orig = rf_fit(codec::read_image(world,args[4])?,w,h)
-  let occ = match opts.get("--occluder") { Some(_) => rf_read_fit(world,opts,"--occluder",w,h)?; None => codec::Image::new(w,h) }
-  let solid = cv::Mask::from_alpha_gt(im,244); let inner = if margin > 0 { cv::erode_ellipse(solid,2*margin+1,2*margin+1) } else { solid }
-  let vis = cv::Mask::new(w,h); let mut cnt = 0
-  for i in 0..n { if inner.data[i] != b'\x00' && orig.data[i*4+3].to_int() == 255 && occ.data[i*4+3].to_int() < 16 { vis.data[i] = b'\x01'; cnt = cnt+1 } }
-  let out = im.clone()
-  if cnt >= 16 {
-    let vw = cv::gaussian_blur_f32(cv::mask_to_f32(vis),w,h,2.0); let (br,bg,bb) = rf_norm_blur_diff(orig,im,vis,24.0,48.0); let bs = [br,bg,bb]
-    for i in 0..n {
-      if im.data[i*4+3].to_int() < 4 { continue }
-      let t = rf_unit(vw[i].to_double()); let lock = orig.data[i*4+3].to_int() == 255 && occ.data[i*4+3].to_int() < 16
-      for c in 0..3 {
-        let p = i*4+c; let cur = im.data[p].to_int().to_double()+bs[c][i].to_double()
-        out.data[p] = codec::clamp_u8((cur*(1.0-t)+(if lock { orig.data[p].to_int().to_double() } else { cur })*t).round().to_int())
-      }
-    }
-  }
-  pt_save_out(world,opts.get("-o").unwrap_or(""),inputs,out)
-}
-
 fn peel_strip_span(img : codec::Image, rx : Int, y0 : Int, y1 : Int, rw : Int) -> (Double,Double,Array[(Double,Double,Double,Double)]) {
   let mut lx = rw.to_double(); let mut rxx = -1.0
   for y in y0..y1 { for i in 0..rw { if img.get_a(rx+i,y) >= 128 { lx = lx.min(i.to_double()); rxx = rxx.max(i.to_double()) } } }

@@ -454,13 +454,28 @@ fn structure(
         None => ()
       }
       let m_keys : Map[String,Bool] = Map::new()
+      let mut has_arm_s = false; let mut has_leg_s = false
+      let parts_ir = value(ir_doc,"parts")
       for il in ir_doc.get_array("layers").unwrap_or([]) {
         m_keys.set(k2d::resolve_curve_key(il,value(il,"ir"),k2d::layer_name(il)),true)
+        let lp = il.get_str("path").unwrap_or("")
+        let pid = il.get_str("part").unwrap_or("")
+        let fr = value(value(il,"ir"),"attach").get_str("frame").unwrap_or(value(value(parts_ir,pid),"attach").get_str("frame").unwrap_or(""))
+        if fr == "arm_l" || fr == "arm_r" || lp == "上半身/腕" { has_arm_s = true }
+        if fr == "leg_l" || fr == "leg_r" { has_leg_s = true }
       }
       if m_keys.contains("mouth_closed") && m_keys.contains("mouth_open") {
         if stage.get("p2lMouth").is_none() { errs.push("requested p2lMouth missing") }
         if !m_keys.contains("upper_lip") || !m_keys.contains("lower_lip") {
           warnings.push(json::Json::str("structure: mouth packed without upper_lip/lower_lip"))
+        }
+      }
+      if value(ir_doc,"pose").get_array("chains").unwrap_or([]).length() == 0 {
+        if has_arm_s && value(ist,"limbs").get_array("arms").unwrap_or([]).length() == 0 {
+          warnings.push(json::Json::str("structure: arm slices present without stage.limbs.arms or pose.chains"))
+        }
+        if has_leg_s && value(ist,"lowerRig").get_array("legs").unwrap_or([]).length() == 0 {
+          warnings.push(json::Json::str("structure: leg slices present without stage.lowerRig.legs or pose.chains"))
         }
       }
     }

@@ -265,3 +265,143 @@ fn cmd_cut_paste(world : World, args : Array[String]) -> Result[Int,String] {
   }
   pt_save_out(world,opts.get("-o").unwrap_or(""),inputs,pt_blend_patch(base,patch,mask,read_opt_mask(world,opts.get("--keep"),base.width,base.height)?,x0,y0,pt_opt_i(opts,"--feather",8,0,64).to_double(),mode)?)
 }
+
+fn pt_opt_f(opts : Map[String,String], k : String, def : Double, lo : Double, hi : Double) -> Result[Double,String] {
+  match opts.get(k) {
+    None => Ok(def)
+    Some(s) => match json::parse(s) {
+      Ok(v) => match v.as_f64() { Some(f) if f >= lo && f <= hi => Ok(f); _ => Err("invalid "+k) }
+      Err(_) => Err("invalid "+k)
+    }
+  }
+}
+
+fn pt_smoothstep(e0 : Double, e1 : Double, x : Double) -> Double {
+  if e1 <= e0 { if x >= e0 { 1.0 } else { 0.0 } } else { let u = rf_unit((x-e0)/(e1-e0)); u*u*(3.0-2.0*u) }
+}
+
+fn pt_sample_f32(buf : FixedArray[Float], w : Int, h : Int, fx : Double, fy : Double) -> Double {
+  let x = rf_clamp(fx,0.0,(w-1).to_double()); let y = rf_clamp(fy,0.0,(h-1).to_double())
+  let x0 = x.floor().to_int(); let y0 = y.floor().to_int(); let x1 = (x0+1).min(w-1); let y1 = (y0+1).min(h-1)
+  let tx = x-x0.to_double(); let ty = y-y0.to_double()
+  buf[y0*w+x0].to_double()*(1.0-tx)*(1.0-ty)+buf[y0*w+x1].to_double()*tx*(1.0-ty)+
+  buf[y1*w+x0].to_double()*(1.0-tx)*ty+buf[y1*w+x1].to_double()*tx*ty
+}
+
+fn pt_restore_visible(
+  im : codec::Image, orig_fit : codec::Image, occ_mask : cv::Mask,
+  scale : Double, pad : Double, feather : Double, edge_margin : Double, align_sigma : Double,
+) -> codec::Image {
+  let w = im.width; let h = im.height; let n = w*h; let sc = scale.max(1.0e-3)
+  let out = im.clone(); if w == 0 || h == 0 { return out }
+  let d_occ = cv::edt_to_nonzero(occ_mask).dist
+  let solid = cv::Mask::from_alpha_gt(im,244).and_mask(cv::Mask::from_alpha_gt(orig_fit,244))
+  let d_edge = cv::edt(solid).dist
+  let e_fth = if feather > 0.0 { feather.min(1.5) } else { 0.0 }
+  let we_arr = FixedArray::make(n,0.0f); let t_arr = FixedArray::make(n,0.0f)
+  for p in 0..n {
+    if im.data[p*4+3] == b'\x00' { continue }
+    let dl_e = d_edge[p].to_double()/sc; if dl_e <= edge_margin { continue }
+    let we = pt_smoothstep(edge_margin,edge_margin+e_fth,dl_e)
+    let wo = pt_smoothstep(pad,pad+feather,d_occ[p].to_double()/sc)
+    we_arr[p] = we.to_float(); t_arr[p] = (we*wo).to_float()
+  }
+  let lim = 16.0
+  let mut has_bias = false
+  let bw = if sc > 1.25 { (w.to_double()/sc).round().to_int().max(1) } else { w }
+  let bh = if sc > 1.25 { (h.to_double()/sc).round().to_int().max(1) } else { h }
+  let bias : Array[FixedArray[Float]] = []
+  if align_sigma > 0.1 {
+    let bn = bw*bh; let wsum = FixedArray::make(bn,0.0f); let mut vcnt = 0
+    let acc = [FixedArray::make(bn,0.0f),FixedArray::make(bn,0.0f),FixedArray::make(bn,0.0f)]
+    for y in 0..h {
+      let by = ((y.to_double()+0.5)*bh.to_double()/h.to_double()).floor().to_int().max(0).min(bh-1)
+      for x in 0..w {
+        let p = y*w+x
+        if t_arr[p].to_double() >= 0.95 {
+          let bx = ((x.to_double()+0.5)*bw.to_double()/w.to_double()).floor().to_int().max(0).min(bw-1)
+          let q = by*bw+bx; let sp = p*4; wsum[q] = wsum[q]+1.0f; vcnt = vcnt+1
+          for c in 0..3 { acc[c][q] = acc[c][q]+rf_clamp((orig_fit.data[sp+c].to_int()-im.data[sp+c].to_int()).to_double(),-lim,lim).to_float() }
+        }
+      }
+    }
+    if vcnt >= 16 {
+      let sig = if sc > 1.25 { align_sigma } else { align_sigma*sc }
+      let den = cv::gaussian_blur_f32(wsum,bw,bh,sig); let dn_sc = bn.to_double()/n.to_double()
+      for c in 0..3 {
+        let bl = cv::gaussian_blur_f32(acc[c],bw,bh,sig)
+        for q in 0..bn {
+          let dr = den[q].to_double(); let d = dr*dn_sc
+          bl[q] = if d > 0.005 { (rf_clamp(bl[q].to_double()/dr,-lim,lim)*rf_unit((d-0.005)/0.04)).to_float() } else { 0.0f }
+        }
+        bias.push(bl)
+      }
+      has_bias = true
+    }
+  }
+  for y in 0..h {
+    let fy = (y.to_double()+0.5)*bh.to_double()/h.to_double()-0.5
+    for x in 0..w {
+      let p = y*w+x; let we = we_arr[p].to_double(); if we <= 0.0 { continue }
+      let t = t_arr[p].to_double(); let sp = p*4
+      let fx = (x.to_double()+0.5)*bw.to_double()/w.to_double()-0.5
+      for c in 0..3 {
+        let b = if has_bias { pt_sample_f32(bias[c],bw,bh,fx,fy)*we } else { 0.0 }
+        let cur = im.data[sp+c].to_int().to_double()+b
+        out.data[sp+c] = codec::clamp_u8((cur*(1.0-t)+orig_fit.data[sp+c].to_int().to_double()*t).round().to_int())
+      }
+    }
+  }
+  out
+}
+
+fn cmd_cut_restore(world : World, args : Array[String]) -> Result[Int,String] {
+  if args.length() < 5 { return Err("cut restore requires <layer.png> <orig.png> -o <out.png>") }
+  let occs : Array[String] = []; let rest : Array[String] = []; let mut idx = 5
+  while idx < args.length() {
+    if args[idx] == "--occluder" && idx+1 < args.length() { occs.push(args[idx+1]); idx = idx+2 }
+    else { rest.push(args[idx]); idx = idx+1 }
+  }
+  let opts = options(rest,0,["-o","--rect","--pad","--feather","--edge-margin","--occ-thresh","--align-sigma"],["--no-align"])?
+  let inputs = [args[3],args[4]]; for p in occs { inputs.push(p) }
+  let pad = pt_opt_f(opts,"--pad",2.0,0.0,256.0)?
+  let feather = pt_opt_f(opts,"--feather",5.0,0.0,256.0)?
+  let edge_m = pt_opt_f(opts,"--edge-margin",1.0,0.0,256.0)?
+  let occ_th = pt_opt_i(opts,"--occ-thresh",13,1,255)
+  let align_s = if opts.contains("--no-align") { 0.0 } else { pt_opt_f(opts,"--align-sigma",12.0,0.0,256.0)? }
+  let im = codec::read_image(world,args[3])?; let orig_raw = codec::read_image(world,args[4])?
+  let w = im.width; let h = im.height; let n = w*h
+  let rect = match opts.get("--rect") {
+    Some(s) => {
+      let (rx,ry,rw,rh) = parse_crop(s)?
+      if rx+rw > orig_raw.width || ry+rh > orig_raw.height { return Err("restore --rect out of bounds") }
+      (rx,ry,rw,rh)
+    }
+    None => (0,0,orig_raw.width,orig_raw.height)
+  }
+  let (rx,ry,rw,rh) = rect
+  let sc = 0.5*(w.to_double()/rw.max(1).to_double()+h.to_double()/rh.max(1).to_double())
+  let orig_crop = if rx == 0 && ry == 0 && rw == orig_raw.width && rh == orig_raw.height { orig_raw } else { orig_raw.crop(rx,ry,rx+rw,ry+rh) }
+  let orig_fit = rf_fit(orig_crop,w,h)
+  let occ_a = FixedArray::make(n,0.0f)
+  for op in occs {
+    let om = codec::read_image(world,op)?
+    let (osw,osh) = if om.width == w && om.height == h { (w.to_double(),h.to_double()) }
+    else if om.width == rw && om.height == rh { (rw.to_double(),rh.to_double()) }
+    else { return Err("occluder dimensions mismatch (expected layer or rect size): "+op) }
+    for y in 0..h {
+      let sy = (y.to_double()+0.5)*osh/h.to_double()-0.5
+      for x in 0..w {
+        let a = if om.width == w && om.height == h { om.data[(y*w+x)*4+3].to_int().to_double() }
+        else { rf_sample(om,(x.to_double()+0.5)*osw/w.to_double()-0.5,sy).3 }
+        if a > 0.0 {
+          let p = y*w+x; let da = occ_a[p].to_double()/255.0; let sa = rf_unit(a/255.0)
+          occ_a[p] = ((da+sa*(1.0-da))*255.0).to_float()
+        }
+      }
+    }
+  }
+  let occ_mask = cv::Mask::new(w,h); let th_f = occ_th.to_double()
+  for p in 0..n { if occ_a[p].to_double() >= th_f { occ_mask.data[p] = b'\x01' } }
+  pt_save_out(world,opts.get("-o").unwrap_or(""),inputs,pt_restore_visible(im,orig_fit,occ_mask,sc,pad,feather,edge_m,align_s))
+}
