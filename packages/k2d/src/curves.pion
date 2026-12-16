@@ -265,24 +265,12 @@ fn face_curves(
     None => if stage.get_obj("curves").is_some() { return Ok(stage) } else { return Err("missing face_complete") }
   }
   let f = match trace_alpha_gt(face,false,24) { Ok(v) => v; Err(_) => trace_alpha(face,false)? }
-  let (cx,cy) = trace_center(face)
+  let (raw_cx,cy) = trace_center(face)
   let chin_x = match face_chin_pivot(face,0,0) { Some((px,_)) => px; None => f.mid[f.mid.length()-1] }
-  let radii : Array[Double] = []
-  let rl : Array[Double] = []
-  let rr : Array[Double] = []
-  for i in 0..f.mid.length() {
-    radii.push((f.hi[i]-f.lo[i]+1.0)*0.5)
-    rl.push((cx-f.lo[i]).max(0.0))
-    rr.push((f.hi[i]-cx).max(0.0))
-  }
-  let profile = json::Json::obj([
-    ("cx",json::Json::float(cx)),("chinX",json::Json::float(chin_x)),
-    ("y0",json::Json::int(f.start.to_int64())),("R",ir_numbers(radii)),
-    ("RL",ir_numbers(rl)),("RR",ir_numbers(rr)),
-  ])
-  let fields = [("face",profile)]
+  let eye_fields : Array[(String,json::Json)] = []
   let mut eyes = 0
   let mut closed_eyes = 0
+  let mut ex = 0.0
   let mut ey = 0.0
   for side in ["R","L"] {
     let eye = match masks.get("sclera_"+side) {
@@ -291,9 +279,10 @@ fn face_curves(
         let xb = (t.start+t.mid.length()-1).to_int64()
         let parts = trace_span(t)
         let center = trace_center(masks.get("iris_base_"+side).unwrap_or(im))
-        let (_,y) = center
+        let (ix,iy) = center
         eyes = eyes+1
-        ey = ey+y
+        ex = ex+ix
+        ey = ey+iy
         parts.extend([
           ("visXa",json::Json::int(t.start.to_int64())),("visXb",json::Json::int(xb)),
           ("U",ir_numbers(t.lo)),("L",ir_numbers(t.hi)),("iris",lower_xy(center)),
@@ -311,14 +300,54 @@ fn face_curves(
         json::Json::obj(parts)
       }
       None => json::Json::obj([("xa",json::Json::int(0L)),("xb",json::Json::int(1L)),
-        ("U",ir_numbers([0.0,0.0])),("L",ir_numbers([1.0,1.0])),("iris",lower_xy((cx,cy)))])
+        ("U",ir_numbers([0.0,0.0])),("L",ir_numbers([1.0,1.0])),("iris",lower_xy((raw_cx,cy)))])
     }
     let brow = match masks.get("brow_"+side) {
       Some(im) => lower_xy(trace_center(im))
       None => sk_get(eye,"iris")
     }
-    fields.extend([("eye"+side,eye),("brow"+side,brow)])
+    eye_fields.extend([("eye"+side,eye),("brow"+side,brow)])
   }
+  let y0_raw = f.start
+  let y1_f = f.start+f.mid.length()-1
+  let (cx,y0_f) = if eyes == 2 {
+    let emx = ex*0.5
+    let emy = ey*0.5
+    let est = 0.5*(emx+chin_x)
+    let ey_i = clamp_d(emy.round(),0.0,(face.height-1).to_double()).to_int()
+    let mut a = clamp_d(emx.round(),0.0,(face.width-1).to_double()).to_int()
+    let hx = if face.get_a(a,ey_i) > 24 && face.get_a(clamp_d(est.round(),0.0,(face.width-1).to_double()).to_int(),ey_i) > 24 {
+      (est*100.0).round()/100.0
+    } else if face.get_a(a,ey_i) > 24 {
+      let mut b = a
+      while a > 0 && face.get_a(a-1,ey_i) > 24 { a = a-1 }
+      while b+1 < face.width && face.get_a(b+1,ey_i) > 24 { b = b+1 }
+      let mid = (a+b).to_double()*0.5
+      let span = (b-a).to_double()*0.10
+      (clamp_d(est,mid-span,mid+span)*100.0).round()/100.0
+    } else {
+      (est*100.0).round()/100.0
+    }
+    let cap = (emy-1.05*(y1_f.to_double()-emy)).round().to_int()
+    (hx,if cap > y0_raw && cap < y1_f-40 { cap } else { y0_raw })
+  } else {
+    (raw_cx,y0_raw)
+  }
+  let radii : Array[Double] = []
+  let rl : Array[Double] = []
+  let rr : Array[Double] = []
+  for i in (y0_f-y0_raw)..f.mid.length() {
+    radii.push((f.hi[i]-f.lo[i]+1.0)*0.5)
+    rl.push((cx-f.lo[i]).max(0.0))
+    rr.push((f.hi[i]-cx).max(0.0))
+  }
+  let profile = json::Json::obj([
+    ("cx",json::Json::float(cx)),("chinX",json::Json::float(chin_x)),
+    ("y0",json::Json::int(y0_f.to_int64())),("R",ir_numbers(radii)),
+    ("RL",ir_numbers(rl)),("RR",ir_numbers(rr)),
+  ])
+  let fields = [("face",profile)]
+  fields.extend(eye_fields)
   let chin = f.start+f.mid.length()-1
   let mut out = if stage.get("faceInk").is_some() {
     stage

@@ -64,7 +64,9 @@ fn rot_head_clumps(
 }
 
 fn rot_head_stage(
-  stage0 : json::Json, head_names : Map[String,Bool], px : Double, py : Double, ca : Double, sa : Double,
+  stage0 : json::Json, head_names : Map[String,Bool],
+  boxes : Map[String,(Double,Double,Double,Double,Double,Double,Double,Double)],
+  px : Double, py : Double, ca : Double, sa : Double,
 ) -> Result[json::Json,String] {
   let mut stage = stage0
   match stage.get_array("physics") {
@@ -72,15 +74,34 @@ fn rot_head_stage(
       let next : Array[json::Json] = []
       for item0 in items {
         let mut is_h = false
-        for ln in item0.get_array("layers").unwrap_or([]) {
+        let lns = item0.get_array("layers").unwrap_or([])
+        for ln in lns {
           match ln.as_str() { Some(s) => if head_names.contains(s) { is_h = true }; None => () }
         }
-        let item = if is_h {
+        let mut item = if is_h {
           match item0.get("frame") {
             Some(fr) => surface_field(item0,"frame",rot_opt_pt(fr,"anchor",px,py,ca,sa,1.0,1.0)?)?
             None => item0
           }
         } else { item0 }
+        if is_h && lns.length() > 0 {
+          match (lns[0].as_str(),item.get_array("pivot")) {
+            (Some(base),Some(pv)) if pv.length() >= 2 => match boxes.get(base) {
+              Some((ox,oy,ow,oh,nx,ny,nw,nh)) if nw > 0.0 && nh > 0.0 => match (pv[0].as_f64(),pv[1].as_f64()) {
+                (Some(u),Some(v)) => {
+                  let dx = ox+u*ow-px
+                  let dy = oy+v*oh-py
+                  let nu = ((px+dx*ca-dy*sa-nx)/nw*10000.0).round()/10000.0
+                  let nv = ((py+dx*sa+dy*ca-ny)/nh*10000.0).round()/10000.0
+                  item = surface_field(item,"pivot",ir_numbers([nu,nv]))?
+                }
+                _ => ()
+              }
+              _ => ()
+            }
+            _ => ()
+          }
+        }
         next.push(item)
       }
       stage = surface_field(stage,"physics",json::Json::arr(next))?
@@ -193,15 +214,20 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
       let rad = up_deg*3.141592653589793/180.0
       let ca = rad.cos()
       let sa = rad.sin()
+      let boxes : Map[String,(Double,Double,Double,Double,Double,Double,Double,Double)] = Map::new()
       for i in 0..layers.length() {
         if !is_head[i] { continue }
         let ox = inputs[i].get_i64("x").unwrap_or(0L).to_int()
         let oy = inputs[i].get_i64("y").unwrap_or(0L).to_int()
+        let ow = imgs[i].width
+        let oh = imgs[i].height
         let (rx0,ry0,part) = cv::rotate_premul_crop(imgs[i],ox,oy,w,h,px,py,up_deg)
         let (nx,ny,nimg) = match part.bbox_alpha(0) {
           Some((tx0,ty0,tx1,ty1)) => (rx0+tx0,ry0+ty0,part.crop(tx0,ty0,tx1,ty1))
           None => if part.width > 0 && part.height > 0 { (rx0,ry0,part) } else { (ox,oy,imgs[i]) }
         }
+        boxes.set(layer_names[i],(ox.to_double(),oy.to_double(),ow.to_double(),oh.to_double(),
+          nx.to_double(),ny.to_double(),nimg.width.to_double(),nimg.height.to_double()))
         let nraw = if raws[i].slice(0,4).to_string() == "RIFF" {
           codec::encode_webp_lossless(nimg,true)?
         } else {
@@ -225,7 +251,7 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
         raws[i] = nraw
       }
       flows = rot_head_clumps(flows,head_names,px,py,ca,sa)?
-      stage = rot_head_stage(stage,head_names,px,py,ca,sa)?
+      stage = rot_head_stage(stage,head_names,boxes,px,py,ca,sa)?
       stage = surface_field(stage,"headRestRoll",json::Json::float((rest_roll*10000.0).round()/10000.0))?
     }
   }

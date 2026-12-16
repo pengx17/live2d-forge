@@ -201,4 +201,38 @@ test "pack uprights tilted head layers, rotates head anchors, and preserves body
   let dy2 = (c2.get("eyeR").unwrap_or(h2).get_array("iris").unwrap_or([])[1].as_f64().unwrap_or(0.0) -
     c2.get("eyeL").unwrap_or(h2).get_array("iris").unwrap_or([])[1].as_f64().unwrap_or(0.0)).abs()
   debug_assert(dy2 > 5.0,"explicit headRestRoll skips double rotation")
+  let mut ear_l = h
+  for l in ls { if l.get_str("name") == Some("耳飾R") { ear_l = l } }
+  let pv = st.get_array("physics").unwrap_or([])[0].get_array("pivot").unwrap_or([])
+  let px_u = ear_l.get_i64("x").unwrap_or(0L).to_double()+pv[0].as_f64().unwrap_or(0.0)*ear_l.get_i64("w").unwrap_or(0L).to_double()
+  let py_u = ear_l.get_i64("y").unwrap_or(0L).to_double()+pv[1].as_f64().unwrap_or(0.0)*ear_l.get_i64("h").unwrap_or(0L).to_double()
+  let phys_ay = st.get_array("physics").unwrap_or([])[0].get("frame").unwrap_or(h).get_array("anchor").unwrap_or([])[1].as_f64().unwrap_or(0.0)
+  debug_assert((px_u-phys_x).abs() < 0.25 && (py_u-phys_ay).abs() < 0.8,"physics pivot follows rotated bbox")
+}
+
+test "pack keeps face axis centered with an asymmetric ear and caps tall forehead y0" {
+  let im = codec::Image::new(112,180)
+  for y in 0..180 {
+    for x in 0..80 { im.set_rgba(x,y,235,200,180,255) }
+  }
+  for y in 105..140 {
+    for x in 80..112 { im.set_rgba(x,y,235,200,180,255) }
+  }
+  let face = match codec::encode_png(im) { Ok(v) => v; Err(e) => panic(e) }
+  let eye = solid_rgba(14,8,240,240,240)
+  let raw = "{'canvas':{'width':200,'height':220},'layers':[{'name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':50,'y':20}," +
+  "{'name':'白目R','path':'頭/顔/瞳R','domain':'eye','x':68,'y':136},{'name':'白目L','path':'頭/顔/瞳L','domain':'eye','x':98,'y':136}]}"
+  let bytes = match k2d::build_k2d2_from_ir(json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null()),[face,eye,eye]) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let (h,_) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let fc = h.get("stage").unwrap_or(h).get("curves").unwrap_or(h).get("face").unwrap_or(h)
+  let cx = fc.get_f64("cx").unwrap_or(0.0)
+  let y0 = fc.get_i64("y0").unwrap_or(0L)
+  let rl = fc.get_array("RL").unwrap_or([])
+  let rr = fc.get_array("RR").unwrap_or([])
+  debug_assert((cx-89.75).abs() <= 0.5,"cx stays near eyeMidX despite right ear")
+  debug_assert(y0 > 20L && y0 == 77L,"tall forehead y0 capped")
+  debug_assert(rl.length() == 123 && (rl[0].as_f64().unwrap_or(0.0)-(cx-50.0)).abs() < 0.01 && (rr[0].as_f64().unwrap_or(0.0)-(129.0-cx)).abs() < 0.01,"RL/RR shifted")
 }
