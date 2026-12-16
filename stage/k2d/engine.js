@@ -287,10 +287,20 @@ function isFrontDetailLayer(L, hasDedicatedBowLayer) {
     || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
 }
 
-function garmentAlpha(layer) {
+export function garmentAlpha(layer) {
   const ctx = new OffscreenCanvas(layer.w, layer.h).getContext('2d');
-  ctx.drawImage(layer.img, 0, 0);
+  ctx.drawImage(layer.img, 0, 0, layer.w, layer.h);
   return ctx.getImageData(0, 0, layer.w, layer.h).data;
+}
+
+export function bakeClip(L, base) {
+  if (!L || !base) return;
+  const w = L.img.naturalWidth || L.img.width, h = L.img.naturalHeight || L.img.height, sx = w / L.w, sy = h / L.h;
+  const c = Object.assign(document.createElement('canvas'), { width: w, height: h }), x = c.getContext('2d');
+  x.drawImage(L.img, 0, 0, w, h);
+  x.globalCompositeOperation = 'destination-in';
+  x.drawImage(base.img, (base.x - L.x) * sx, (base.y - L.y) * sy, base.w * sx, base.h * sy);
+  L.img = c;
 }
 
 function bindCloth(parts, waistY, bottom, faceHeight) {
@@ -743,7 +753,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       const decode = async (ref, scale) => {
         const map = await createImageBitmap(blob(ref), { premultiplyAlpha:'none', colorSpaceConversion:'none' });
         const steps = scale === 4 && ['metal','dielectric'].includes(L.runtime.domain) ? [1,2,4] : [scale];
-        if (!steps.some(s => map.width === Math.ceil(L.w/s) && map.height === Math.ceil(L.h/s))) {
+        if (!steps.some(s => map.width === Math.ceil(L.img.width/s) && map.height === Math.ceil(L.img.height/s))) {
           map.close();
           throw Error('K2D surface dimensions do not match layer');
         }
@@ -780,16 +790,6 @@ export async function createK2DEngine(canvas, opts = {}) {
     bitmaps.push(art.layer.img);
   }
 
-  function bakeClip(L, base) {
-    if (!L || !base) return;
-    const c = document.createElement('canvas');
-    c.width = L.w; c.height = L.h;
-    const x = c.getContext('2d');
-    x.drawImage(L.img, 0, 0);
-    x.globalCompositeOperation = 'destination-in';
-    x.drawImage(base.img, base.x - L.x, base.y - L.y);
-    L.img = c;
-  }
   bakeClip(byName['カーディガン影R'], byName['シャツ']);
   bakeClip(byName['カーディガン影L'], byName['シャツ']);
 

@@ -6,7 +6,7 @@ function silhouette(L) {
   const c = document.createElement('canvas');
   c.width = L.w; c.height = L.h;
   const ctx = c.getContext('2d');
-  ctx.drawImage(L.img, 0, 0);
+  ctx.drawImage(L.img, 0, 0, L.w, L.h);
   const a = ctx.getImageData(0, 0, L.w, L.h).data;
   const rows = [];
   for (let y = 0; y < L.h; y++) {

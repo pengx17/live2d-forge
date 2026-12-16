@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { SKELETON_MESH_LAYOUT, isK2D2Magic, validatePlayableSkeleton, solveChain, createSkeletonSolver,
   skinMeshVertices, checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js';
 import { hasHairClump, usesPaintedBlink, isEarPath, initialView, skeletonStage, createK2DEngine, parseK2D2Bundle, parseK2DBundle, shadowOrders,
-  sampleVoiceFrame, mouthIntent, mouthBoundary, bindLipArch, inwardTravel, irisOffset, eyeProjection } from '../stage/k2d/engine.js';
+  sampleVoiceFrame, mouthIntent, mouthBoundary, bindLipArch, inwardTravel, irisOffset, eyeProjection, garmentAlpha, bakeClip } from '../stage/k2d/engine.js';
 import { clothFlex, garmentMotion } from '../stage/k2d/cloth.js';
+import { ornamentVolume } from '../stage/k2d/ornament_volume.js';
 import { runtimeIR } from '../stage/k2d/layer_ir.js';
 import { scalpForRig } from '../stage/k2d/scalp_k2d.js';
 
@@ -880,5 +881,120 @@ test('scalpForRig admits pipeline-free rigs backed by rigid 後頭部 without al
     assert.equal(scalpForRig({ hairRigid: ['後頭部'], hairClumps: {} }, { '輪郭ベース': face, '後頭部': {} }, head), null);
   } finally {
     if (had) globalThis.document = prev; else delete globalThis.document;
+  }
+});
+
+test('supersampled layer images scale to logical bounds in alpha sampling, braid silhouette, and clip baking', () => {
+  const prevDoc = globalThis.document, hadDoc = Object.hasOwn(globalThis, 'document');
+  const prevOff = globalThis.OffscreenCanvas, hadOff = Object.hasOwn(globalThis, 'OffscreenCanvas');
+  const calls = [];
+  const makeCanvas = (w = 0, h = 0) => {
+    const c = { width: w, height: h, ops: [] };
+    const ctx = {
+      globalCompositeOperation: 'source-over',
+      drawImage(...args) { c.ops.push({ op: this.globalCompositeOperation, args }); },
+      getImageData: (x, y, rw, rh) => ({ data: new Uint8ClampedArray(rw * rh * 4) }),
+    };
+    c.getContext = () => ctx;
+    calls.push(c);
+    return c;
+  };
+  globalThis.document = { createElement: () => makeCanvas() };
+  globalThis.OffscreenCanvas = function (w, h) { return makeCanvas(w, h); };
+  try {
+    const img4 = { width: 80, height: 40 }, img1 = { width: 20, height: 10 };
+    assert.equal(garmentAlpha({ w: 20, h: 10, img: img4 }).length, 20 * 10 * 4);
+    assert.deepEqual(calls[0].ops, [{ op: 'source-over', args: [img4, 0, 0, 20, 10] }]);
+    garmentAlpha({ w: 20, h: 10, img: img1 });
+    assert.deepEqual(calls[1].ops, [{ op: 'source-over', args: [img1, 0, 0, 20, 10] }]);
+
+    const braidImg = { width: 80, height: 160 };
+    ornamentVolume('braid', { x: 0, y: 0, w: 20, h: 40, img: braidImg },
+      { n: 1, rest: new Float32Array([10, 20]), pos: new Float32Array([10, 20]) },
+      { pose: { sinY: 0, sinP: 0, cr: 1, sr: 0 }, R0: 80 });
+    assert.equal(calls[2].width, 20);
+    assert.equal(calls[2].height, 40);
+    assert.deepEqual(calls[2].ops, [{ op: 'source-over', args: [braidImg, 0, 0, 20, 40] }]);
+
+    const l2 = { x: 10, y: 20, w: 50, h: 40, img: { width: 100, height: 80 } };
+    const b1 = { x: 0, y: 10, w: 100, h: 80, img: { width: 100, height: 80 } };
+    const l2Src = l2.img;
+    bakeClip(l2, b1);
+    assert.equal(l2.img, calls[3]);
+    assert.deepEqual([l2.img.width, l2.img.height], [100, 80]);
+    assert.deepEqual(l2.img.ops, [
+      { op: 'source-over', args: [l2Src, 0, 0, 100, 80] },
+      { op: 'destination-in', args: [b1.img, -20, -20, 200, 160] },
+    ]);
+
+    const l1 = { x: 10, y: 20, w: 50, h: 40, img: { width: 50, height: 40 } };
+    const b4 = { x: 0, y: 10, w: 100, h: 80, img: { width: 400, height: 320 } };
+    const l1Src = l1.img;
+    bakeClip(l1, b4);
+    assert.deepEqual([l1.img.width, l1.img.height], [50, 40]);
+    assert.deepEqual(l1.img.ops, [
+      { op: 'source-over', args: [l1Src, 0, 0, 50, 40] },
+      { op: 'destination-in', args: [b4.img, -10, -10, 100, 80] },
+    ]);
+
+    const l4 = { x: 10, y: 20, w: 50, h: 40, img: { naturalWidth: 200, naturalHeight: 160, width: 50, height: 40 } };
+    const l4Src = l4.img;
+    bakeClip(l4, { x: 0, y: 10, w: 100, h: 80, img: { width: 200, height: 160 } });
+    assert.deepEqual([l4.img.width, l4.img.height], [200, 160]);
+    assert.equal(l4.img.ops[0].args[0], l4Src);
+    assert.deepEqual(l4.img.ops[1].args.slice(1), [-40, -40, 400, 320]);
+  } finally {
+    if (hadDoc) globalThis.document = prevDoc; else delete globalThis.document;
+    if (hadOff) globalThis.OffscreenCanvas = prevOff; else delete globalThis.OffscreenCanvas;
+  }
+});
+
+test('createK2DEngine validates surface.form and strand dimensions against decoded bitmap pixels', async () => {
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prevBmp = globalThis.createImageBitmap, hadBmp = Object.hasOwn(globalThis, 'createImageBitmap');
+  let sizes, closed, seen, stop, timer;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { gpu: { requestAdapter: () => new Promise((_, rej) => { stop = rej; }) } },
+  });
+  globalThis.createImageBitmap = async (blob) => {
+    const [id] = new Uint8Array(await blob.arrayBuffer());
+    const [width, height] = sizes[id];
+    const bmp = { width, height, close() { closed.push(id); } };
+    seen++;
+    if (seen === sizes.length - 1) timer = setImmediate(() => stop(new Error('STOP')));
+    return bmp;
+  };
+  async function run({ name, w, h, img, form, strand, finish, ok }) {
+    sizes = [null, img, form, ...(strand ? [strand] : [])];
+    closed = []; seen = 0; timer = null;
+    const surface = { form: { off: 1, len: 1 }, ...(strand ? { strand: { off: 2, len: 1 } } : {}), ...(finish ? { finish } : {}) };
+    const layer = { name, path: '', x: 0, y: 0, w, h, off: 0, len: 1, surface };
+    const payload = strand ? [1, 2, 3] : [1, 2];
+    const bundleBytes = framed(JSON.stringify({ size: [512, 512], surfaceVersion: 1, layers: [layer] }), payload, 'K2D1');
+    try {
+      await assert.rejects(
+        createK2DEngine(null, { query: new URLSearchParams(), bundleBytes }),
+        ok ? /^Error: STOP$/ : /K2D surface dimensions do not match layer/,
+      );
+    } finally {
+      if (timer) clearImmediate(timer);
+    }
+    return closed;
+  }
+  try {
+    assert.deepEqual(await run({ name: '瞳ベースR', w: 22, h: 18, img: [88, 72], form: [22, 18], ok: true }), []);
+    assert.deepEqual(await run({ name: '瞳ベースR', w: 22, h: 18, img: [88, 72], form: [6, 5], ok: false }), [2]);
+    assert.deepEqual(await run({ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [320, 320], finish: 'gold', ok: true }), []);
+    assert.deepEqual(await run({ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [160, 160], finish: 'gold', ok: true }), []);
+    assert.deepEqual(await run({ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [80, 80], finish: 'gold', ok: true }), []);
+    assert.deepEqual(await run({ name: 'accessory_1', w: 160, h: 160, img: [320, 320], form: [40, 40], finish: 'gold', ok: false }), [2]);
+    assert.deepEqual(await run({ name: '前髪', w: 20, h: 30, img: [40, 60], form: [10, 15], strand: [40, 60], ok: true }), []);
+    assert.deepEqual(await run({ name: '前髪', w: 20, h: 30, img: [40, 60], form: [10, 15], strand: [20, 30], ok: false }), [3]);
+    assert.deepEqual(await run({ name: 'topwear_base', w: 20, h: 30, img: [20, 30], form: [5, 8], ok: true }), []);
+    assert.deepEqual(await run({ name: 'topwear_base', w: 20, h: 30, img: [20, 30], form: [10, 15], ok: false }), [2]);
+  } finally {
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav); else delete globalThis.navigator;
+    if (hadBmp) globalThis.createImageBitmap = prevBmp; else delete globalThis.createImageBitmap;
   }
 });
