@@ -231,3 +231,17 @@ pub fn connected_components(mask : Mask) -> CcResult {
   }
   CcResult::{ width: w, height: h, labels: labels, comps: comps }
 }
+
+pub fn largest_component_mask(mask : Mask) -> Mask {
+  let cc = connected_components(mask)
+  let out = Mask::new(mask.width, mask.height)
+  if cc.comps.length() == 0 { return out }
+  let mut best = cc.comps[0]
+  for i in 1..cc.comps.length() {
+    if cc.comps[i].area > best.area { best = cc.comps[i] }
+  }
+  for i in 0..out.data.length() {
+    if cc.labels[i] == best.label { out.data[i] = b'\x01' }
+  }
+  out
+}

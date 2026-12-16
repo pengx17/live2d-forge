@@ -1,4 +1,5 @@
 import "codec"
+import "cv"
 import "json"
 
 struct Trace {
@@ -8,8 +9,8 @@ struct Trace {
   mid : Array[Double]
 }
 
-fn trace_alpha(img : codec::Image, horizontal : Bool) -> Result[Trace,String] {
-  let (x0,y0,x1,y1) = match img.bbox_alpha(0) { Some(b) => b; None => return Err("empty curve mask") }
+fn trace_alpha_gt(img : codec::Image, horizontal : Bool, thresh : Int) -> Result[Trace,String] {
+  let (x0,y0,x1,y1) = match img.bbox_alpha(thresh) { Some(b) => b; None => return Err("empty curve mask") }
   let (start,end,a,b) = if horizontal { (x0,x1,y0,y1) } else { (y0,y1,x0,x1) }
   let lo : Array[Double] = []
   let hi : Array[Double] = []
@@ -20,7 +21,7 @@ fn trace_alpha(img : codec::Image, horizontal : Bool) -> Result[Trace,String] {
     let mut right = a
     for j in a..b {
       let alpha = if horizontal { img.get_a(i,j) } else { img.get_a(j,i) }
-      if alpha == 0 { continue }
+      if alpha <= thresh { continue }
       left = left.min(j)
       right = right.max(j)
     }
@@ -43,6 +44,121 @@ fn trace_alpha(img : codec::Image, horizontal : Bool) -> Result[Trace,String] {
     mid.push(mid[0])
   }
   Ok(Trace::{ start:start,lo:lo,hi:hi,mid:mid })
+}
+
+fn trace_alpha(img : codec::Image, horizontal : Bool) -> Result[Trace,String] {
+  trace_alpha_gt(img,horizontal,0)
+}
+
+fn trace_mask_h(mask : cv::Mask) -> Option[Trace] {
+  let (x0,y0,x1,y1) = match mask.bbox() { Some(b) => b; None => return None }
+  let lo : Array[Double] = []
+  let hi : Array[Double] = []
+  let mid : Array[Double] = []
+  let mut last = -1
+  for x in x0..x1 {
+    let mut top = y1
+    let mut bot = y0
+    for y in y0..y1 {
+      if mask.data[y*mask.width+x] == b'\x00' { continue }
+      top = top.min(y)
+      bot = bot.max(y)
+    }
+    if top > bot { continue }
+    let k = x-x0
+    for n in (last+1)..(k+1) {
+      let t = (n-last).to_double()/(k-last).to_double()
+      let lv = if last < 0 { top.to_double() } else { lo[last]*(1.0-t)+top.to_double()*t }
+      let hv = if last < 0 { bot.to_double() } else { hi[last]*(1.0-t)+bot.to_double()*t }
+      lo.push(lv)
+      hi.push(hv)
+      mid.push((lv+hv)*0.5)
+    }
+    last = k
+  }
+  if mid.length() == 0 { return None }
+  if mid.length() == 1 { lo.push(lo[0]); hi.push(hi[0]); mid.push(mid[0]) }
+  Some(Trace::{ start:x0,lo:lo,hi:hi,mid:mid })
+}
+
+fn mask_centroid(mask : cv::Mask) -> Option[(Double,Double)] {
+  let mut sx = 0.0
+  let mut sy = 0.0
+  let mut n = 0
+  for y in 0..mask.height {
+    let row = y*mask.width
+    for x in 0..mask.width {
+      if mask.data[row+x] != b'\x00' {
+        sx = sx+x.to_double()
+        sy = sy+y.to_double()
+        n = n+1
+      }
+    }
+  }
+  if n == 0 { None } else { Some((sx/n.to_double(),sy/n.to_double())) }
+}
+
+fn face_chin_pivot(img : codec::Image, ox : Int, oy : Int) -> Option[(Double,Double)] {
+  let fa = cv::Mask::from_alpha_gt(img,24)
+  let (_,fy0,_,fy1_ex) = match fa.bbox() { Some(b) => b; None => return None }
+  let fy1 = fy1_ex-1
+  let fh = (fy1-fy0+1).to_double().max(1.0)
+  let y0 = (fy1-3).max(0)
+  let mut sx = 0.0
+  let mut n = 0
+  for y in y0..(fy1+1) {
+    let row = y*img.width
+    for x in 0..img.width {
+      if fa.data[row+x] != b'\x00' { sx = sx+x.to_double(); n = n+1 }
+    }
+  }
+  let px = ox.to_double()+(if n > 0 { sx/n.to_double() } else { img.width.to_double()*0.5 })
+  let py = oy.to_double()+fy1.to_double()-0.025*fh
+  Some((px,py))
+}
+
+fn upright_head(
+  face : codec::Image, fx : Int, fy : Int,
+  sr : codec::Image, srx : Int, sry : Int,
+  sl : codec::Image, slx : Int, sly : Int,
+  w : Int, h : Int,
+) -> (Double,Double,Double,Double) {
+  let (p0x,p0y) = match face_chin_pivot(face,fx,fy) { Some(p) => p; None => return (0.0,0.0,0.0,0.0) }
+  let rc = match mask_centroid(cv::largest_component_mask(cv::Mask::from_alpha_gt(sr,24))) { Some(p) => p; None => return (p0x,p0y,0.0,0.0) }
+  let lc = match mask_centroid(cv::largest_component_mask(cv::Mask::from_alpha_gt(sl,24))) { Some(p) => p; None => return (p0x,p0y,0.0,0.0) }
+  let rx = srx.to_double()+rc.0
+  let ry = sry.to_double()+rc.1
+  let lx = slx.to_double()+lc.0
+  let ly = sly.to_double()+lc.1
+  let rest_roll = (ly-ry).atan2((lx-rx).max(1.0))*180.0/3.141592653589793
+  if rest_roll.abs() < 1.2 { return (p0x,p0y,0.0,0.0) }
+  let up_deg = -rest_roll
+  let mut px = p0x
+  let mut py = p0y
+  let back = -up_deg*3.141592653589793/180.0
+  let bc = back.cos()
+  let bs = back.sin()
+  for _ in 0..3 {
+    let (ux,uy,f_up) = cv::rotate_premul_crop(face,fx,fy,w,h,px,py,up_deg)
+    match face_chin_pivot(f_up,ux,uy) {
+      Some((pux,puy)) => {
+        let dx = pux-px
+        let dy = puy-py
+        if (dx*dx+dy*dy).sqrt() < 0.4 { break }
+        px = px+dx*bc-dy*bs
+        py = py+dx*bs+dy*bc
+      }
+      None => break
+    }
+  }
+  (px,py,rest_roll,up_deg)
+}
+
+fn shift_x(img : codec::Image, dx : Int) -> codec::Image {
+  if dx == 0 { return img }
+  let out = codec::Image::new(img.width,img.height)
+  out.blit_at(img,dx,0)
+  out
 }
 
 fn trace_center(img : codec::Image) -> (Double,Double) {
@@ -148,8 +264,9 @@ fn face_curves(
     Some(im) => im
     None => if stage.get_obj("curves").is_some() { return Ok(stage) } else { return Err("missing face_complete") }
   }
-  let f = trace_alpha(face,false)?
+  let f = match trace_alpha_gt(face,false,24) { Ok(v) => v; Err(_) => trace_alpha(face,false)? }
   let (cx,cy) = trace_center(face)
+  let chin_x = match face_chin_pivot(face,0,0) { Some((px,_)) => px; None => f.mid[f.mid.length()-1] }
   let radii : Array[Double] = []
   let rl : Array[Double] = []
   let rr : Array[Double] = []
@@ -159,7 +276,7 @@ fn face_curves(
     rr.push((f.hi[i]-cx).max(0.0))
   }
   let profile = json::Json::obj([
-    ("cx",json::Json::float(cx)),("chinX",json::Json::float(f.mid[f.mid.length()-1])),
+    ("cx",json::Json::float(cx)),("chinX",json::Json::float(chin_x)),
     ("y0",json::Json::int(f.start.to_int64())),("R",ir_numbers(radii)),
     ("RL",ir_numbers(rl)),("RR",ir_numbers(rr)),
   ])
@@ -203,19 +320,58 @@ fn face_curves(
     fields.extend([("eye"+side,eye),("brow"+side,brow)])
   }
   let chin = f.start+f.mid.length()-1
-  let (r,g,b) = sample_face_outline_ink(face,if eyes == 0 { cy } else { ey/eyes.to_double() },chin)
-  let mut out = surface_field(stage,"faceInk",ir_numbers([r,g,b]))?
+  let mut out = if stage.get("faceInk").is_some() {
+    stage
+  } else {
+    let (r,g,b) = sample_face_outline_ink(face,if eyes == 0 { cy } else { ey/eyes.to_double() },chin)
+    surface_field(stage,"faceInk",ir_numbers([r,g,b]))?
+  }
+  if out.get("noseSpec").is_none() {
+    match masks.get("nose") {
+      Some(nm) => match mask_centroid(cv::Mask::from_alpha_gt(nm,24)) {
+        Some((nx,_)) => {
+          let spec = json::Json::obj([
+            ("ax",json::Json::float((nx*100.0).round()/100.0)),
+            ("z",json::Json::float(0.88)),("asym",json::Json::float(0.16)),("lead",json::Json::float(0.02)),
+          ])
+          out = surface_field(out,"noseSpec",spec)?
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
   if out.get_bool("paintedBlink") == Some(true) && (eyes == 0 || closed_eyes < eyes) {
     out = surface_field(out,"paintedBlink",json::Json::bool(false))?
   }
   match masks.get("mouth_closed") {
     Some(closed) => {
-      let c = trace_alpha(closed,true)?
+      let c = match trace_alpha_gt(closed,true,24) { Ok(v) => v; Err(_) => trace_alpha(closed,true)? }
       let span = trace_span(c)
       span.push(("Y",ir_numbers(c.mid)))
       fields.push(("mouth",json::Json::obj(span)))
-      let cavity = masks.get("mouth_open").unwrap_or(closed)
-      let o = trace_alpha(cavity,true)?
+      let has_open = masks.contains("mouth_open")
+      let mut cavity = masks.get("mouth_open").unwrap_or(closed)
+      let mut upper = masks.get("upper_lip").unwrap_or(closed)
+      let mut lower = masks.get("lower_lip").unwrap_or(closed)
+      let trace_open = fn(im : codec::Image) -> Result[Trace,String] {
+        match trace_mask_h(cv::largest_component_mask(cv::Mask::from_alpha_gt(im,48))) {
+          Some(t) => Ok(t)
+          None => trace_alpha(im,true)
+        }
+      }
+      let mut o = if has_open { trace_open(cavity)? } else { trace_alpha(closed,true)? }
+      if has_open {
+        let c_cx = c.start.to_double()+0.5*(c.mid.length()-1).to_double()
+        let o_cx = o.start.to_double()+0.5*(o.mid.length()-1).to_double()
+        if (o_cx-c_cx).abs() > 10.0 {
+          let dx = (c_cx-o_cx).round().to_int()
+          cavity = shift_x(cavity,dx)
+          if masks.contains("upper_lip") { upper = shift_x(upper,dx) }
+          if masks.contains("lower_lip") { lower = shift_x(lower,dx) }
+          o = trace_open(cavity)?
+        }
+      }
       let centers : Array[Double] = []
       for i in 0..o.mid.length() {
         centers.push(sample_curve(c.mid,i.to_double()/(o.mid.length()-1).to_double()))
@@ -223,11 +379,10 @@ fn face_curves(
       let open = trace_span(o)
       open.extend([("U0",ir_numbers(o.lo)),("L0",ir_numbers(o.hi)),("C0",ir_numbers(centers))])
       fields.push(("mouthOpen",json::Json::obj(open)))
-      if masks.contains("mouth_open") {
+      if has_open {
         let curves = MouthCurves::{ xa:o.start,xb:o.start+o.mid.length()-1,u0:o.lo,l0:o.hi,c0:centers,
           close_w_ratio:c.mid.length().to_double()/o.mid.length().to_double() }
-        let (tiles,mesh) = build_direct_p2l_mouth(face,cavity,masks.get("lower_lip").unwrap_or(closed),
-          masks.get("upper_lip").unwrap_or(closed),closed,curves)
+        let (tiles,mesh) = build_direct_p2l_mouth(face,cavity,lower,upper,closed,curves)
         if tiles.length() == 0 { return Err("empty mouth textures") }
         textures.extend(tiles)
         out = surface_field(out,"p2lMouth",mesh)?
@@ -241,6 +396,7 @@ fn face_curves(
 fn curve_key(id : String) -> String {
   match id {
     "輪郭ベース" | "顔" => "face_complete"
+    "鼻" => "nose"
     "口腔" | "mouth_cavity" => "mouth_open"
     "閉口" => "mouth_closed"
     "上唇" | "lip_upper" => "upper_lip"

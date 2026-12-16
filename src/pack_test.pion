@@ -130,3 +130,75 @@ test "pack emits closed-eye C curves and clears paintedBlink when closed masks a
   let (h2,_) = match k2d::parse_k2d_any_header(b2) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(h2.get("stage").unwrap_or(h2).get_bool("paintedBlink") == Some(false),"clears paintedBlink")
 }
+
+fn solid_rgba(w : Int, h : Int, r : Int, g : Int, b : Int) -> Bytes {
+  let im = codec::Image::new(w,h)
+  for y in 0..h {
+    for x in 0..w { im.set_rgba(x,y,r,g,b,255) }
+  }
+  match codec::encode_png(im) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+test "pack uprights tilted head layers, rotates head anchors, and preserves body and faceInk" {
+  let neck = solid_rgba(24,24,230,195,175)
+  let face = solid_rgba(80,84,235,200,180)
+  let eye = solid_rgba(16,10,240,240,240)
+  let nose = solid_rgba(8,12,210,165,145)
+  let mc = solid_rgba(24,4,90,45,45)
+  let mo = solid_rgba(24,12,175,85,80)
+  let ear = solid_rgba(8,14,220,185,90)
+  let hair = solid_rgba(60,30,45,40,55)
+  let raw = "{'canvas':{'width':200,'height':200},'stage':{'waistY':165,'faceInk':[0.34,0.16,0.11]," +
+  "'hairClumps':{'前髪':{'g':'bangs','shell':'clumpFront','field':true,'strands':[{'g':'bangs','root':[100,40],'tip':[100,70],'width':16,'groupId':'f'}]}}," +
+  "'physics':[{'id':'e0','type':'pendulum','layers':['耳飾R'],'pivot':[0.5,0.1],'frame':{'surf':'ear','stand':true,'anchor':[60,92]}}]," +
+  "'rigidPins':{'前髪':{'anchor':[118,52],'follow':'輪郭ベース','surf':'clumpFront'}}}," +
+  "'layers':[{'name':'首','path':'上半身','domain':'skin','x':88,'y':126,'attach':{'frame':'body','mode':'rigid','parent':'','anchor':[0.5,0.65]}}," +
+  "{'name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':60,'y':44,'attach':{'frame':'head','mode':'rigid','parent':'首','anchor':[0.5,0.6]}}," +
+  "{'name':'鼻','path':'頭/顔/鼻','domain':'skin','x':97,'y':84,'attach':{'frame':'head','mode':'fitted','parent':'輪郭ベース','anchor':[0.5,0.45]}}," +
+  "{'name':'閉口','path':'頭/顔/口','domain':'skin','x':89,'y':104,'attach':{'frame':'head','mode':'fitted','parent':'輪郭ベース','anchor':[0.5,0.53]}}," +
+  "{'name':'口腔','path':'頭/顔/口','domain':'skin','x':89,'y':102,'attach':{'frame':'head','mode':'fitted','parent':'輪郭ベース','anchor':[0.5,0.54]}}," +
+  "{'name':'白目R','path':'頭/顔/瞳R','domain':'eye','x':72,'y':76,'attach':{'frame':'head','mode':'fitted','parent':'輪郭ベース','anchor':[0.4,0.4]}}," +
+  "{'name':'白目L','path':'頭/顔/瞳L','domain':'eye','x':112,'y':69,'attach':{'frame':'head','mode':'fitted','parent':'輪郭ベース','anchor':[0.6,0.37]}}," +
+  "{'name':'耳飾R','path':'頭/耳飾','domain':'dielectric','x':56,'y':90,'attach':{'frame':'head','mode':'hinged','parent':'輪郭ベース','anchor':[0.3,0.46]}}," +
+  "{'name':'前髪','path':'頭/前髪','domain':'hair','x':70,'y':38,'attach':{'frame':'head','mode':'free','parent':'輪郭ベース','anchor':[0.5,0.2]}}]}"
+  let doc = json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null())
+  let imgs = [neck,face,nose,mc,mo,eye,eye,ear,hair]
+  let bytes = match k2d::build_k2d2_from_ir(doc,imgs) { Ok(v) => v; Err(e) => panic(e) }
+  let (h,_) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let st = h.get("stage").unwrap_or(h)
+  let roll = st.get_f64("headRestRoll").unwrap_or(0.0)
+  debug_assert(roll < -8.0 && roll > -12.0,"headRestRoll")
+  let fuv = st.get_array("faceCenterUV").unwrap_or([])
+  debug_assert(fuv.length() == 2 && fuv[0].as_f64().unwrap_or(0.0) >= 0.25 && fuv[1].as_f64().unwrap_or(0.0) >= 0.35,"faceCenterUV")
+  let ink = st.get_array("faceInk").unwrap_or([])
+  debug_assert(ink.length() == 3 && (ink[0].as_f64().unwrap_or(0.0)-0.34).abs() < 1.0e-6,"preserves faceInk")
+  debug_assert(st.get("noseSpec").unwrap_or(h).get_f64("ax").unwrap_or(0.0) > 85.0,"noseSpec")
+  let curves = st.get("curves").unwrap_or(h)
+  let ery = curves.get("eyeR").unwrap_or(h).get_array("iris").unwrap_or([])[1].as_f64().unwrap_or(0.0)
+  let ely = curves.get("eyeL").unwrap_or(h).get_array("iris").unwrap_or([])[1].as_f64().unwrap_or(0.0)
+  debug_assert((ery-ely).abs() <= 1.5,"eyes level")
+  let my = curves.get("mouth").unwrap_or(h).get_array("Y").unwrap_or([])
+  debug_assert(my.length() >= 10 && st.get("p2lMouth").is_some(),"mouth & p2l")
+  let ls = h.get_array("layers").unwrap_or([])
+  debug_assert(ls[0].get_i64("x") == Some(88L) && ls[0].get_i64("y") == Some(126L),"neck unrotated")
+  let mut hair_ax = 0.0
+  for l in ls {
+    if l.get_str("name") == Some("前髪") {
+      hair_ax = l.get("ir").unwrap_or(h).get("attach").unwrap_or(h).get_array("anchor").unwrap_or([])[0].as_f64().unwrap_or(0.0)
+    }
+  }
+  debug_assert(hair_ax > 0.54,"hair attach anchor rotated")
+  let root_x = st.get("hairClumps").unwrap_or(h).get("前髪").unwrap_or(h).get_array("strands").unwrap_or([])[0].get_array("root").unwrap_or([])[0].as_f64().unwrap_or(0.0)
+  debug_assert(root_x > 110.0,"hairClumps root rotated")
+  let pin_x = st.get("rigidPins").unwrap_or(h).get("前髪").unwrap_or(h).get_array("anchor").unwrap_or([])[0].as_f64().unwrap_or(0.0)
+  debug_assert(pin_x > 125.0,"rigidPins anchor rotated")
+  let phys_x = st.get_array("physics").unwrap_or([])[0].get("frame").unwrap_or(h).get_array("anchor").unwrap_or([])[0].as_f64().unwrap_or(0.0)
+  debug_assert(phys_x > 64.0,"physics anchor rotated")
+  let fixed = json::parse(raw.replace("'waistY':165,","'waistY':165,'headRestRoll':0,").replace("'","\"")).unwrap_or(json::Json::null())
+  let b2 = match k2d::build_k2d2_from_ir(fixed,imgs) { Ok(v) => v; Err(e) => panic(e) }
+  let (h2,_) = match k2d::parse_k2d_any_header(b2) { Ok(v) => v; Err(e) => panic(e) }
+  let c2 = h2.get("stage").unwrap_or(h2).get("curves").unwrap_or(h2)
+  let dy2 = (c2.get("eyeR").unwrap_or(h2).get_array("iris").unwrap_or([])[1].as_f64().unwrap_or(0.0) -
+    c2.get("eyeL").unwrap_or(h2).get_array("iris").unwrap_or([])[1].as_f64().unwrap_or(0.0)).abs()
+  debug_assert(dy2 > 5.0,"explicit headRestRoll skips double rotation")
+}

@@ -185,3 +185,127 @@ pub fn resize_bilinear_rgba(img : codec::Image, dw : Int, dh : Int) -> codec::Im
   }
   out
 }
+
+fn catmull_weights(t : Float) -> (Float, Float, Float, Float) {
+  let t2 = t * t
+  let t3 = t2 * t
+  (
+    -0.5f * t3 + t2 - 0.5f * t,
+    1.5f * t3 - 2.5f * t2 + 1.0f,
+    -1.5f * t3 + 2.0f * t2 + 0.5f * t,
+    0.5f * t3 - 0.5f * t2,
+  )
+}
+
+pub fn rotate_premul_crop(
+  crop : codec::Image,
+  cx0 : Int,
+  cy0 : Int,
+  full_w : Int,
+  full_h : Int,
+  piv_x : Double,
+  piv_y : Double,
+  deg : Double,
+) -> (Int, Int, codec::Image) {
+  let sw = crop.width
+  let sh = crop.height
+  if sw <= 0 || sh <= 0 { return (0, 0, codec::Image::new(0, 0)) }
+  if deg.abs() < 1.0e-4 { return (cx0, cy0, crop.clone()) }
+  let rad = deg * 3.141592653589793 / 180.0
+  let cos_a = rad.cos()
+  let sin_a = rad.sin()
+  let csx = [(cx0 - 2).to_double(), (cx0 + sw + 1).to_double(), (cx0 - 2).to_double(), (cx0 + sw + 1).to_double()]
+  let csy = [(cy0 - 2).to_double(), (cy0 - 2).to_double(), (cy0 + sh + 1).to_double(), (cy0 + sh + 1).to_double()]
+  let mut fdx0 = full_w.to_double()
+  let mut fdy0 = full_h.to_double()
+  let mut fdx1 = 0.0
+  let mut fdy1 = 0.0
+  for ci in 0..4 {
+    let dsx = csx[ci] - piv_x
+    let dsy = csy[ci] - piv_y
+    let rx = piv_x + dsx * cos_a - dsy * sin_a
+    let ry = piv_y + dsx * sin_a + dsy * cos_a
+    if rx < fdx0 { fdx0 = rx }
+    if rx > fdx1 { fdx1 = rx }
+    if ry < fdy0 { fdy0 = ry }
+    if ry > fdy1 { fdy1 = ry }
+  }
+  let dx0 = clamp_i(fdx0.floor().to_int() - 2, 0, full_w)
+  let dy0 = clamp_i(fdy0.floor().to_int() - 2, 0, full_h)
+  let dx1 = clamp_i(fdx1.ceil().to_int() + 3, 0, full_w)
+  let dy1 = clamp_i(fdy1.ceil().to_int() + 3, 0, full_h)
+  let dw = dx1 - dx0
+  let dh = dy1 - dy0
+  if dw <= 0 || dh <= 0 { return (0, 0, codec::Image::new(0, 0)) }
+  let out = codec::Image::new(dw, dh)
+  let src = crop.data
+  let inv255 = 1.0f / 255.0f
+  for y in dy0..dy1 {
+    let dy = y.to_double() - piv_y
+    let dx_start = dx0.to_double() - piv_x
+    let mut sx = piv_x + dx_start * cos_a + dy * sin_a - cx0.to_double()
+    let mut sy = piv_y - dx_start * sin_a + dy * cos_a - cy0.to_double()
+    let drow = (y - dy0) * dw * 4
+    for x in dx0..dx1 {
+      let fx_fl = sx.floor()
+      let fy_fl = sy.floor()
+      let ix0 = fx_fl.to_int() - 1
+      let iy0 = fy_fl.to_int() - 1
+      if ix0 + 3 >= 0 && ix0 < sw && iy0 + 3 >= 0 && iy0 < sh {
+        let (wx0, wx1, wx2, wx3) = catmull_weights((sx - fx_fl).to_float())
+        let (wy0, wy1, wy2, wy3) = catmull_weights((sy - fy_fl).to_float())
+        let mut r = 0.0f
+        let mut g = 0.0f
+        let mut b = 0.0f
+        let mut al = 0.0f
+        for j in 0..4 {
+          let py = iy0 + j
+          if py >= 0 && py < sh {
+            let wjy = if j == 0 { wy0 } else if j == 1 { wy1 } else if j == 2 { wy2 } else { wy3 }
+            let srow = py * sw * 4
+            for i in 0..4 {
+              let px = ix0 + i
+              if px >= 0 && px < sw {
+                let sp = srow + px * 4
+                let sa_i = src[sp + 3].to_int()
+                if sa_i != 0 {
+                  let wxi = if i == 0 { wx0 } else if i == 1 { wx1 } else if i == 2 { wx2 } else { wx3 }
+                  let wg = wjy * wxi
+                  let af = sa_i.to_float()
+                  let pw = af * inv255 * wg
+                  r = r + src[sp].to_int().to_float() * pw
+                  g = g + src[sp + 1].to_int().to_float() * pw
+                  b = b + src[sp + 2].to_int().to_float() * pw
+                  al = al + af * wg
+                }
+              }
+            }
+          }
+        }
+        if al > 0.5f {
+          let inv_a = 255.0f / al
+          let dp = drow + (x - dx0) * 4
+          out.data[dp] = codec::clamp_u8(if r > 0.0f { (r * inv_a + 0.5f).to_int() } else { 0 })
+          out.data[dp + 1] = codec::clamp_u8(if g > 0.0f { (g * inv_a + 0.5f).to_int() } else { 0 })
+          out.data[dp + 2] = codec::clamp_u8(if b > 0.0f { (b * inv_a + 0.5f).to_int() } else { 0 })
+          out.data[dp + 3] = codec::clamp_u8((if al > 255.0f { 255.0f } else { al } + 0.5f).to_int())
+        }
+      }
+      sx = sx + cos_a
+      sy = sy - sin_a
+    }
+  }
+  (dx0, dy0, out)
+}
+
+pub fn rotate_premul(img : codec::Image, piv_x : Double, piv_y : Double, deg : Double) -> codec::Image {
+  if deg.abs() < 1.0e-4 { return img.clone() }
+  let (bx0, by0, bx1, by1) = match img.bbox_alpha(0) {
+    None => return codec::Image::new(img.width, img.height)
+    Some(b) => b
+  }
+  let (x, y, part) = rotate_premul_crop(img.crop(bx0, by0, bx1, by1), bx0, by0, img.width, img.height, piv_x, piv_y, deg)
+  let out = codec::Image::new(img.width, img.height)
+  out.blit_at(part, x, y)
+  out
+}
