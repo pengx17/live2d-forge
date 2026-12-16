@@ -180,6 +180,85 @@ fn grouped_ccs(img : codec::Image, thresh : Int, min_area : Int, merge_gap : Int
   (cc,kept)
 }
 
+fn parse_place(spec : String) -> Result[(Int,Int,Int,Int,Int,Int),String] {
+  let parts = spec.split(",")
+  if parts.length() != 6 { return Err("invalid --place: expected x,y,w,h,cw,ch") }
+  match (parts[0].to_int(),parts[1].to_int(),parts[2].to_int(),parts[3].to_int(),parts[4].to_int(),parts[5].to_int()) {
+    (Some(x),Some(y),Some(w),Some(h),Some(cw),Some(ch)) if w > 0 && h > 0 && cw > 0 && ch > 0 && cw <= 8192 && ch <= 8192 => Ok((x,y,w,h,cw,ch))
+    _ => Err("invalid --place dimensions")
+  }
+}
+
+fn hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c-48 }
+  else if c >= 65 && c <= 70 { c-55 }
+  else if c >= 97 && c <= 102 { c-87 }
+  else { -1 }
+}
+
+fn parse_hex_rgb(spec : String) -> Result[(Int,Int,Int),String] {
+  let s = if spec.starts_with("#") { spec.slice(1,spec.length()) } else { spec }
+  if s.length() != 6 { return Err("invalid --color-mask: expected RRGGBB") }
+  let ns : Array[Int] = []
+  for i in 0..6 {
+    let v = hex_nibble(s.code_unit_at(i))
+    if v < 0 { return Err("invalid hex color: "+spec) }
+    ns.push(v)
+  }
+  Ok((ns[0]*16+ns[1],ns[2]*16+ns[3],ns[4]*16+ns[5]))
+}
+
+fn resize_nearest_rgba(img : codec::Image, dw : Int, dh : Int) -> codec::Image {
+  if img.width == dw && img.height == dh { return img.clone() }
+  let out = codec::Image::new(dw,dh)
+  if img.width <= 0 || img.height <= 0 || dw <= 0 || dh <= 0 { return out }
+  for y in 0..dh {
+    let sy = ((y*img.height)/dh).min(img.height-1)
+    let srow = sy*img.width
+    let drow = y*dw
+    for x in 0..dw {
+      let sx = ((x*img.width)/dw).min(img.width-1)
+      let sp = (srow+sx)*4
+      let dp = (drow+x)*4
+      for c in 0..4 { out.data[dp+c] = img.data[sp+c] }
+    }
+  }
+  out
+}
+
+fn paint_behind_in_place(core : codec::Image, layer : codec::Image) -> Unit {
+  for p in 0..(core.width*core.height) {
+    let i = p*4
+    let a = core.data[i+3].to_int()
+    let b = layer.data[i+3].to_int()
+    if b == 0 || a == 255 { continue }
+    let front = a.to_double()/255.0
+    let behind = (1.0-front)*(b.to_double()/255.0)
+    let alpha = front+behind
+    for j in i..(i+3) {
+      let color = core.data[j].to_int().to_double()*front+layer.data[j].to_int().to_double()*behind
+      core.data[j] = codec::clamp_u8((color/alpha).round().to_int())
+    }
+    core.data[i+3] = codec::clamp_u8((alpha*255.0).round().to_int())
+  }
+}
+
+fn color_key_mask(img : codec::Image, tr : Int, tg : Int, tb : Int, tol : Int) -> codec::Image {
+  let out = codec::Image::new(img.width,img.height)
+  let t2 = tol*tol
+  for p in 0..(img.width*img.height) {
+    let i = p*4
+    if img.data[i+3].to_int() < 128 { continue }
+    let dr = img.data[i].to_int()-tr
+    let dg = img.data[i+1].to_int()-tg
+    let db = img.data[i+2].to_int()-tb
+    if dr*dr+dg*dg+db*db <= t2 {
+      out.data[i] = b'\xff'; out.data[i+1] = b'\xff'; out.data[i+2] = b'\xff'; out.data[i+3] = b'\xff'
+    }
+  }
+  out
+}
+
 fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
   if args.length() < 3 { return Err("cut requires a source image or subcommand") }
   if !fs_exists(world,args[2]) {
@@ -189,32 +268,37 @@ fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
       "neck" => return cmd_cut_neck(world,args)
       "restore" => return cmd_cut_restore(world,args)
       "peel" => return cmd_cut_peel(world,args)
+      "skull" => return cmd_cut_skull(world,args)
+      "underlap" => return cmd_cut_underlap(world,args)
       _ => ()
     }
   }
   let has_mask = args.length() >= 4 && !args[3].starts_with("-")
   let overs : Array[String] = []
+  let unders : Array[String] = []
   let subs : Array[String] = []
   let erases : Array[String] = []
   let rest : Array[String] = []
   let mut idx = if has_mask { 4 } else { 3 }
   while idx < args.length() {
     let k = args[idx]
-    if (k == "--over" || k == "--subtract" || k == "--erase") && idx+1 < args.length() {
+    if (k == "--over" || k == "--under" || k == "--subtract" || k == "--erase") && idx+1 < args.length() {
       if k == "--over" { overs.push(args[idx+1]) }
+      else if k == "--under" { unders.push(args[idx+1]) }
       else if k == "--subtract" { subs.push(args[idx+1]) }
       else { erases.push(args[idx+1]) }
       idx = idx+2
     } else { rest.push(k); idx = idx+1 }
   }
   let opts = options(rest,0,[
-    "-o","--defringe","--dilate","--sub-dilate","--bbox-json","--crop","--resize",
-    "--box","--alpha-thresh","--split-cc","--keep-cc","--min-area","--merge-gap",
-  ],["--trim"])?
+    "-o","--defringe","--dilate","--sub-dilate","--bbox-json","--crop","--resize","--place",
+    "--color-mask","--color-tol","--box","--alpha-thresh","--split-cc","--keep-cc","--min-area","--merge-gap",
+  ],["--trim","--resize-nearest"])?
   let dest = opts.get("-o").unwrap_or("")
   let split_dir = opts.get("--split-cc").unwrap_or("")
   let inputs = if has_mask { [args[2],args[3]] } else { [args[2]] }
   for p in overs { inputs.push(p) }
+  for p in unders { inputs.push(p) }
   for p in subs { inputs.push(p) }
   if split_dir == "" { distinct_output(world,dest,inputs)? }
   let radius = opts.get("--dilate").unwrap_or("0").to_int().unwrap_or(-1)
@@ -223,17 +307,32 @@ fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
     Some(v) if v >= -512 && v <= 512 => v
     _ => return Err("invalid --sub-dilate")
   }
-  let has_op = opts.get("--crop").is_some() || opts.get("--resize").is_some() || opts.contains("--trim") ||
-  overs.length() > 0 || subs.length() > 0 || erases.length() > 0 || split_dir != "" || opts.get("--keep-cc").is_some()
+  let nearest = opts.contains("--resize-nearest")
+  let has_op = opts.get("--crop").is_some() || opts.get("--resize").is_some() || opts.get("--place").is_some() ||
+  opts.get("--color-mask").is_some() || opts.contains("--trim") || overs.length() > 0 || unders.length() > 0 ||
+  subs.length() > 0 || erases.length() > 0 || split_dir != "" || opts.get("--keep-cc").is_some()
   if !has_mask && (!has_op || radius != 0 || fringe != 0) {
     return Err("cut without mask requires an operation flag")
   }
   let src = codec::read_image(world,args[2])?
   let mut out = if has_mask { cut_mask(src,codec::read_image(world,args[3])?,radius,fringe)? } else { src }
+  match opts.get("--color-mask") {
+    Some(spec) => {
+      let (tr,tg,tb) = parse_hex_rgb(spec)?
+      let tol = opts.get("--color-tol").unwrap_or("48").to_int().unwrap_or(48).max(0).min(442)
+      out = color_key_mask(out,tr,tg,tb,tol)
+    }
+    None => ()
+  }
   for sp in overs {
     let top = codec::read_image(world,sp)?
     if top.width != out.width || top.height != out.height { return Err("over image dimensions") }
     codec::alpha_over_in_place(out,top)
+  }
+  for sp in unders {
+    let bot = codec::read_image(world,sp)?
+    if bot.width != out.width || bot.height != out.height { return Err("under image dimensions") }
+    paint_behind_in_place(out,bot)
   }
   for sp in subs { subtract_alpha(out,codec::read_image(world,sp)?,sub_dil)? }
   for spec in erases {
@@ -251,7 +350,20 @@ fn cmd_cut(world : World, args : Array[String]) -> Result[Int,String] {
     None => ()
   }
   match opts.get("--resize") {
-    Some(spec) => { let (rw,rh) = parse_size2(spec)?; out = cv::resize_lanczos(out,rw,rh) }
+    Some(spec) => {
+      let (rw,rh) = parse_size2(spec)?
+      out = if nearest { resize_nearest_rgba(out,rw,rh) } else { cv::resize_lanczos(out,rw,rh) }
+    }
+    None => ()
+  }
+  match opts.get("--place") {
+    Some(spec) => {
+      let (px,py,pw,ph,cw,ch) = parse_place(spec)?
+      let scaled = if nearest { resize_nearest_rgba(out,pw,ph) } else { rf_fit(out,pw,ph) }
+      let canvas = codec::Image::new(cw,ch)
+      canvas.blit_at(scaled,px,py)
+      out = canvas
+    }
     None => ()
   }
   let thresh = opts.get("--alpha-thresh").unwrap_or("4").to_int().unwrap_or(4).max(0).min(254)

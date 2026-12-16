@@ -1,7 +1,7 @@
 fn print_usage(world : World) -> Unit {
   io_println(world,"live2d-forge prep <input> -o <rgba.png> [--matte <png>] [--size <px>] [--full-body] [--preview-dark <png>] [--out-json <path>]")
-  io_println(world,"live2d-forge cut <src.png> [<mask.png>] -o <out.png> [--crop x,y,w,h] [--resize w,h] [--erase x,y,w,h] [--subtract <png>] [--sub-dilate <r>] [--over <png>] [--trim] [--box x,y,w,h] [--alpha-thresh <n>] [--split-cc <dir>] [--keep-cc i,j,...] [--min-area <n>] [--merge-gap <px>] [--defringe <r>] [--dilate <r>] [--bbox-json <path>]")
-  io_println(world,"live2d-forge cut eyes|mouth|neck|restore|peel ...")
+  io_println(world,"live2d-forge cut <src.png> [<mask.png>] -o <out.png> [--color-mask RRGGBB [--color-tol <n>]] [--over <png>] [--under <png>] [--subtract <png>] [--sub-dilate <r>] [--erase x,y,w,h] [--crop x,y,w,h] [--resize w,h] [--place x,y,w,h,cw,ch] [--resize-nearest] [--trim] [--box x,y,w,h] [--alpha-thresh <n>] [--split-cc <dir>] [--keep-cc i,j,...] [--min-area <n>] [--merge-gap <px>] [--defringe <r>] [--dilate <r>] [--bbox-json <path>]")
+  io_println(world,"live2d-forge cut eyes|mouth|neck|restore|peel|skull|underlap ...")
   io_println(world,"live2d-forge gen --prompt-file <txt> [--img <label>=<path> ...] --out-dir <dir> [--size 1K|2K] [--aspect 1:1] [--thinking minimal|medium|high] [--model <id>] [--concurrency N]")
   io_println(world,"live2d-forge pack <in.k2d> -o <out.k2d> [--ir <layer_ir.json>] [--bake-surface] [--force]")
   io_println(world,"live2d-forge pack <layer_ir.json> --layers <dir> -o <out.k2d> [--bake-surface] [--force]")

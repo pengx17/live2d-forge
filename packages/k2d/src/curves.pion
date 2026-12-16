@@ -427,15 +427,22 @@ fn odd_clamp(v : Int, lo : Int, hi : Int) -> Int {
   if c%2 == 0 { (c+1).min(hi) } else { c }
 }
 
-fn clean_face_jaw_edt(face : codec::Image, y0_f : Int, y1_f : Int) -> codec::Image {
+fn odd_hi(v : Int) -> Int {
+  if v%2 == 0 { v+1 } else { v }
+}
+
+fn clean_face_jaw_edt(face : codec::Image, y0_f : Int, y1_f : Int, scale : Double = 1.0) -> codec::Image {
   let w = face.width
   let h = face.height
   if w < 3 || h < 3 { return face }
   let out = face.clone()
+  let sc = scale.max(1.0)
   let face_h = (y1_f-y0_f+1).to_double().max(1.0)
-  let k7 = odd_clamp((face_h*0.043).round().to_int(),3,15)
-  let k10 = odd_clamp((face_h*0.060).round().to_int(),5,21)
-  let d_max = clamp_d(face_h*0.0185,3.0,6.5)
+  let d_max = clamp_d(face_h*0.0185,3.0*sc,6.5*sc)
+  let k7_min = odd_hi((2.0*d_max+2.0*sc).ceil().to_int().max((3.0*sc).round().to_int()).max(3))
+  let k7 = odd_clamp((face_h*0.043).round().to_int(),k7_min,odd_hi((15.0*sc).round().to_int()).max(k7_min))
+  let k10_min = odd_hi((k7+(4.0*sc).round().to_int()).max((5.0*sc).round().to_int()).max(5))
+  let k10 = odd_clamp((face_h*0.060).round().to_int(),k10_min,odd_hi((21.0*sc).round().to_int()).max(k10_min))
   let fm_rim = cv::Mask::from_alpha_gt(out,2)
   let fm_opaque = cv::Mask::from_alpha_gt(out,242)
   if fm_opaque.count() == 0 { return out }
@@ -476,12 +483,12 @@ fn clean_face_jaw_edt(face : codec::Image, y0_f : Int, y1_f : Int) -> codec::Ima
       if lum > 228.0 && max_c-min_c < 46 && lum > clum+8.0 {
         for c in 0..3 { out.data[sp+c] = out.data[nsp+c] }
       } else if ink_t > 0.01 && d_edge <= d_max && lum < clum-14.0 {
-        let ws = ink_t*clamp_d((d_max-d_edge)/(d_max*0.34).max(1.0),0.0,1.0)
+        let ws = ink_t*clamp_d((d_max-d_edge)/(d_max*0.34).max(1.0*sc),0.0,1.0)
         for c in 0..3 {
           let v = out.data[sp+c].to_int().to_double()*(1.0-ws)+out.data[esp+c].to_int().to_double()*ws
           out.data[sp+c] = codec::clamp_u8(v.round().to_int())
         }
-      } else if aa <= 242 || (ry >= y1_f-2 && d_edge <= 1.5 && lum < clum-8.0) {
+      } else if aa <= 242 || (ry >= y1_f-(2.0*sc).round().to_int() && d_edge <= 1.5*sc && lum < clum-8.0) {
         let elum = if esp == nsp { clum } else { pixel_luma(out,ex,ey) }
         let ssp = if elum > 234.0 { nsp } else { esp }
         for c in 0..3 { out.data[sp+c] = out.data[ssp+c] }
@@ -489,19 +496,19 @@ fn clean_face_jaw_edt(face : codec::Image, y0_f : Int, y1_f : Int) -> codec::Ima
     }
     ry = ry+1
   }
-  if face_h >= 24.0 && has_edge {
+  if face_h >= 24.0*sc && has_edge {
     let af = FixedArray::make(w*h,0.0f)
     for i in 0..(w*h) { af[i] = Float::from_double(out.data[i*4+3].to_int().to_double()/255.0) }
-    let sigma = clamp_d(face_h*0.0055,1.05,1.65)
+    let sigma = clamp_d(face_h*0.0055,1.05*sc,1.65*sc)
     let blur = cv::gaussian_blur_f32(af,w,h,sigma)
     let fm_in_edt = cv::edt_to_nonzero(fm_rim)
-    let y_end = (y1_f+3).min(h-1)
+    let y_end = (y1_f+(3.0*sc).round().to_int()).min(h-1)
     for y in rim_y0.max(1)..y_end {
-      let t = clamp_d((y-rim_y0).to_double()/10.0,0.0,1.0)
+      let t = clamp_d((y-rim_y0).to_double()/(10.0*sc),0.0,1.0)
       let row = y*w
       for x in 1..(w-1) {
         let idx = row+x
-        if fm_out_edt.dist[idx].to_double() > 4.0 || fm_in_edt.dist[idx].to_double() > 3.0 { continue }
+        if fm_out_edt.dist[idx].to_double() > 4.0*sc || fm_in_edt.dist[idx].to_double() > 3.0*sc { continue }
         let sp = idx*4
         let ao = out.data[sp+3].to_int()
         let sm = clamp_d((blur[idx].to_double()-0.16)/0.68,0.0,1.0)

@@ -1,4 +1,5 @@
 import "codec"
+import "cv"
 
 test "cut multiplies coverage and expands only through the original image" {
   let src = codec::Image::new(5,5)
@@ -67,4 +68,50 @@ test "eye and neck refinement completes flat iris, softens solid pupil, and exte
   let (fg,bg) = peel_band(arm,4,6,32,28,6)
   debug_assert(fg.get_a(20,20) > 200 && fg.get_a(10,20) > 180 && fg.get_a(20,10) == 0,"peel extracts band and overhang")
   debug_assert(bg.get_a(20,20) > 240 && bg.get_r(20,20) > 210 && bg.get_a(10,20) < 30,"peel inpaints wrist and clears overhang")
+}
+
+test "cut under, nearest resize, color key, skull mask, underlap, and 4-layer mouth" {
+  let a = codec::Image::new(4,4); let b = codec::Image::new(4,4)
+  a.set_rgba(1,1,200,10,10,255); b.set_rgba(1,1,10,200,10,255); b.set_rgba(2,2,10,200,10,255)
+  paint_behind_in_place(a,b)
+  debug_assert(a.get_r(1,1) == 200 && a.get_g(2,2) == 200,"paint behind preserves opaque core")
+  let nn = resize_nearest_rgba(b,8,8)
+  debug_assert(nn.get_g(2,2) == 200 && nn.get_a(0,0) == 0,"nearest resize keeps discrete pixels")
+  let seg = codec::Image::new(4,4)
+  seg.set_rgba(1,1,2,50,202,255); seg.set_rgba(2,2,200,20,20,255)
+  let km = color_key_mask(seg,0,51,204,16)
+  debug_assert(km.get_a(1,1) == 255 && km.get_a(2,2) == 0,"color key matches within tolerance")
+  let lay = codec::Image::new(24,24); let occ = codec::Image::new(24,24)
+  for y in 4..20 {
+    for x in 12..20 { lay.set_rgba(x,y,40,60,90,255) }
+    for x in 2..12 { occ.set_rgba(x,y,220,200,180,255) }
+  }
+  let ext = extend_underlap(lay,occ,4)
+  debug_assert(ext.get_a(9,10) == 255 && ext.get_b(9,10) == 90 && ext.get_a(3,10) == 0,"underlap extends only within px inside occluder")
+  let fm = cv::Mask::new(128,128); let frm = cv::Mask::new(128,128); let rm = cv::Mask::new(128,128)
+  let nm = cv::Mask::new(128,128); let gm = cv::Mask::new(128,128); let fg = cv::Mask::new(128,128)
+  for y in 30..90 { for x in 44..84 { fm.set(x,y,true); fg.set(x,y,true) } }
+  for y in 20..50 { for x in 36..92 { frm.set(x,y,true); fg.set(x,y,true) } }
+  for y in 60..100 { for x in 80..98 { rm.set(x,y,true); fg.set(x,y,true) } }
+  for y in 85..115 { for x in 54..74 { nm.set(x,y,true); fg.set(x,y,true) } }
+  let sk = build_skull_mask(fm,frm,rm,nm,gm,fg,0.125)
+  debug_assert(sk.get(64,60) && sk.get(64,92) && sk.get(88,80) && !sk.get(5,5),"skull solid behind face and neck")
+  let w = 220; let h = 220
+  let orig = codec::Image::new(w,h); let face = codec::Image::new(w,h)
+  let open = codec::Image::new(w,h); let cl = codec::Image::new(w,h)
+  for y in 10..210 {
+    for x in 20..200 {
+      orig.set_rgba(x,y,235,202,182,255); face.set_rgba(x,y,235,202,182,255); open.set_rgba(x,y,235,202,182,255)
+    }
+  }
+  for x in 85..135 {
+    for dy in -1..2 { orig.set_rgba(x,158+dy,90,45,45,255); cl.set_rgba(x,158+dy,90,45,45,255) }
+    for dy in 2..10 { orig.set_rgba(x,158+dy,215,140,140,255) }
+  }
+  for y in 154..172 { for x in 86..134 { open.set_rgba(x,y,85,35,45,255) } }
+  for y in 147..154 { for x in 86..134 { open.set_rgba(x,y,212,132,136,255) } }
+  for y in 172..182 { for x in 86..134 { open.set_rgba(x,y,216,138,142,255) } }
+  let (cm,om,ul,ll) = match build_painted_mouth(orig,face,cl,open,true) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(cm.bbox_alpha(24).is_some() && om.bbox_alpha(48).is_some() && ul.bbox_alpha(24).is_some() && ll.bbox_alpha(24).is_some(),"4 mouth layers emitted")
+  debug_assert(ll.get_r(110,176)-ll.get_g(110,176) > 50,"lower lip retains pink pigment")
 }

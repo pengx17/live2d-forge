@@ -356,7 +356,7 @@ pub fn build_k2d2_from_ir(doc : json::Json, images : Array[Bytes], bake : Bool =
   if stage.get_bool("faceOutlineless") == Some(true) && face_i >= 0 {
     let fy = inputs[face_i].get_i64("y").unwrap_or(0L).to_int()
     let fsy = imgs[face_i].height.to_double()/face_lh.max(1).to_double()
-    let cleaned = clean_face_jaw_edt(imgs[face_i],((face_y0-fy).to_double()*fsy).round().to_int(),((face_y1-fy).to_double()*fsy).round().to_int())
+    let cleaned = clean_face_jaw_edt(imgs[face_i],((face_y0-fy).to_double()*fsy).round().to_int(),((face_y1-fy).to_double()*fsy).round().to_int(),fsy)
     let craw = encode_matching(cleaned,raws[face_i])?
     imgs[face_i] = cleaned
     raws[face_i] = craw
