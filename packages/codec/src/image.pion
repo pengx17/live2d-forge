@@ -303,9 +303,3 @@ pub fn alpha_over_in_place(dst : Image, src : Image) -> Unit {
   }
   alpha_over_roi(dst, src, 0, 0, dst.width, dst.height)
 }
-
-pub fn alpha_over(dst : Image, src : Image) -> Image {
-  let out = dst.clone()
-  alpha_over_in_place(out, src)
-  out
-}

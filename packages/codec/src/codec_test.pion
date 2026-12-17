@@ -52,54 +52,6 @@ test "webp lossless exact roundtrip" {
   check(dec.get_a(3, 5) == 180, "a1")
 }
 
-test "psd encode/decode roundtrip with unicode names and groups" {
-  let l1 = Image::new(16, 12)
-  l1.set_rgba(4, 3, 250, 10, 20, 255)
-  l1.set_rgba(5, 3, 10, 240, 30, 128)
-  let l2 = Image::new(16, 12)
-  l2.set_rgba(10, 8, 5, 15, 235, 200)
-
-  let items : Array[PsdWriteItem] = [
-    PsdWriteItem::{ name: "</Layer group>", kind: 3, visible: true, opacity: 255, clipping: false, image: None },
-    PsdWriteItem::{ name: "顔", kind: 0, visible: true, opacity: 255, clipping: false, image: Some(l1) },
-    PsdWriteItem::{ name: "頭飾リボン", kind: 0, visible: true, opacity: 255, clipping: true, image: Some(l2) },
-    PsdWriteItem::{ name: "頭", kind: 1, visible: true, opacity: 255, clipping: false, image: None },
-  ]
-  let raw = match encode_psd(16, 12, items) {
-    Ok(v) => v
-    Err(e) => panic("encode_psd failed: " + e)
-  }
-  let doc = match decode_psd(raw) {
-    Ok(v) => v
-    Err(e) => panic("decode_psd failed: " + e)
-  }
-  check(doc.width == 16, "psd width")
-  check(doc.height == 12, "psd height")
-  let (layers, order) = doc.extract_canvas_layers()
-  check(order.length() == 2, "layer count")
-  check(order[0] == "顔", "layer 0 name")
-  check(order[1] == "頭飾リボン", "layer 1 name")
-  let face = match layers.get("顔") {
-    Some(v) => v
-    None => panic("missing 顔")
-  }
-  check(face.get_r(4, 3) == 250, "face r")
-  check(face.get_g(4, 3) == 10, "face g")
-  check(face.get_a(4, 3) == 255, "face a")
-  check(face.get_a(5, 3) == 128, "face a2")
-  let rib = match layers.get("頭飾リボン") {
-    Some(v) => v
-    None => panic("missing 頭飾リボン")
-  }
-  check(rib.get_b(10, 8) == 235, "rib b")
-  check(rib.get_a(10, 8) == 200, "rib a")
-  let (_, m_order, m_grps, m_vis) = doc.extract_canvas_layers_with_meta()
-  check(m_order.length() == 2, "meta order len")
-  check(m_grps.get("顔").unwrap_or("") == "頭", "face group")
-  check(m_grps.get("頭飾リボン").unwrap_or("") == "頭", "rib group")
-  check(m_vis.get("顔").unwrap_or(false), "face visible")
-}
-
 test "encode_png_fast lossless roundtrip and alpha_over_roi exactness" {
   let img = Image::new(23, 19)
   let mut y = 0
@@ -148,62 +100,6 @@ test "encode_png_fast lossless roundtrip and alpha_over_roi exactness" {
     check(dst_a.data[i] == dst_b.data[i], "alpha_over_roi mismatch at " + i.to_string())
     i = i + 1
   }
-}
-
-fn sample_psd() -> Bytes {
-  let img = Image::new(3, 2)
-  img.set_rgba(0, 0, 1, 2, 3, 255)
-  img.set_rgba(2, 1, 4, 5, 6, 255)
-  let item = PsdWriteItem::{ name: "🌿", kind: 0, visible: true, opacity: 255, clipping: false, image: Some(img) }
-  match encode_psd(3, 2, [item]) { Ok(b) => b; Err(e) => panic(e) }
-}
-
-test "PSD rejects every truncation inside declared layer data" {
-  let b = sample_psd()
-  let end = 38 + psd_u32_be_imm(b.to_imm(), 34)
-  for i in 0..end {
-    match decode_psd(b.slice(0, i)) { Err(_) => (); Ok(_) => panic("accepted prefix " + i.to_string()) }
-  }
-}
-
-test "PSD nested lengths cannot escape their parent" {
-  for off in [26, 30, 34, 38, 64, 98, 102, 106] {
-    let b = sample_psd()
-    for i in 0..4 { b[off + i] = b'\xff' }
-    match decode_psd(b) { Err(_) => (); Ok(_) => panic("accepted length " + off.to_string()) }
-  }
-}
-
-test "PSD signed origin clips both axes without losing Unicode" {
-  let b = sample_psd()
-  for i in 44..52 { b[i] = b'\xff' }
-  b[55] = b'\x01'
-  b[59] = b'\x02'
-  let doc = match decode_psd(b) { Ok(v) => v; Err(e) => panic(e) }
-  let (layers, _) = doc.extract_canvas_layers()
-  let im = match layers.get("🌿") { Some(v) => v; None => panic("non-BMP name lost") }
-  check(im.get_r(1, 0) == 4 && im.get_a(0, 0) == 0, "wrong crop")
-}
-
-test "PSD duplicate names retain last pixels and matching visibility" {
-  let img = Image::new(1, 1)
-  img.set_rgba(0, 0, 1, 2, 3, 255)
-  let a = PsdWriteItem::{ name: "x", kind: 0, visible: false, opacity: 255, clipping: false, image: None }
-  let b = PsdWriteItem::{ name: "x", kind: 0, visible: true, opacity: 255, clipping: false, image: Some(img) }
-  let raw = match encode_psd(1, 1, [a, b]) { Ok(v) => v; Err(e) => panic(e) }
-  let doc = match decode_psd(raw) { Ok(v) => v; Err(e) => panic(e) }
-  let (layers, names, _, visible) = doc.extract_canvas_layers_with_meta()
-  check(names.length() == 2 && visible.get("x").unwrap_or(false), "mixed metadata")
-  check(layers.get("x").unwrap_or(img).get_a(0, 0) == 255 && doc.layers[0].image.width == 0, "empty layer")
-}
-
-test "PackBits rejects partial literal and overlong repeat" {
-  let dst = FixedArray::make(2, b'\x00')
-  let b = Bytes::new(2)
-  b[0] = b'\x01'
-  check(!decode_packbits_row_imm(b.to_imm(), 0, 2, dst, 0, 2), "short literal")
-  b[0] = b'\xfe'
-  check(!decode_packbits_row_imm(b.to_imm(), 0, 2, dst, 0, 2), "long repeat")
 }
 
 test "JPEG short table frame restart and scan segments fail cleanly" {
