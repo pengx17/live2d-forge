@@ -1,5 +1,5 @@
 import { runtimeIR } from './layer_ir.js';
-import { bindSleeveTrim, garmentMotion } from './cloth.js';
+import { bindSleeveTrim, bustOutline, garmentMotion } from './cloth.js';
 import { ornamentVolume, bindOrnaments } from './ornament_volume.js';
 import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js';
@@ -2443,6 +2443,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     const explicit = LAYERS.some(l => l.bustTarget);
     for (const p of deformationOrder) p.bustTarget = !p.trimSupport && Boolean(p.L.bustTarget || (!explicit && p.clothRole === 3 && p.L.rigidity !== 'rigid'));
   }
+  const bustHost = bust && parts.filter(p => p.bustTarget || p.deform === topwearDeform).sort((a, b) => b.L.w*b.L.h - a.L.w*a.L.h)[0];
+  const bustOverlay = bustHost && bustOutline(bust, bustHost);
   const orders = shadowOrders(gbufDraws.map(({ d }) => d.p.L));
   gbufDraws.forEach(({ options }, i) => { options.shadowOrder = orders[i]; });
 
@@ -2974,8 +2976,6 @@ export async function createK2DEngine(canvas, opts = {}) {
       pendulums.push({ id: s.id, label: s.label || s.id, root: p0, tip: p1 });
     }
 
-    const bustOverlay = null;
-
     return {
       spine,
       headRig,
@@ -2983,7 +2983,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       arms: armBones,
       hair: hairBones,
       pendulums,
-      bustOverlay,
+      bustOverlay: bustOverlay?.(),
       safeEnv:head.getSafeEnvelope(),
     };
   }

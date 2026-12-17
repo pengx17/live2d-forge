@@ -103,6 +103,20 @@ export function bindSleeveTrim(mesh, support) {
   };
 }
 
+export function bustOutline(bust, support) {
+  const ring = Array.from({ length: 25 }, (_, i) => [Math.cos(i*Math.PI/12), Math.sin(i*Math.PI/12)]);
+  const rest = Float64Array.from([bust.r.cx - bust.r.rx, bust.shoulderY, bust.l.cx + bust.l.rx, bust.shoulderY,
+    ...[bust.r, bust.l].flatMap(c => [c.cx, c.cy, ...ring.flatMap(([x, y]) => [c.cx + c.rx*x, c.cy + c.ry*y])])]);
+  const mesh = { n: rest.length/2, rest, pos: new Float64Array(rest.length) };
+  const follow = bindSleeveTrim(mesh, support);
+  const point = i => [mesh.pos[2*i], mesh.pos[2*i+1]];
+  const cup = at => ({ center: point(at), rim: ring.map((_, i) => point(at+1+i)) });
+  return () => {
+    follow();
+    return { clavicle: [point(0), point(1)], cups: [cup(2), cup(28)] };
+  };
+}
+
 export function garmentMotion() {
   let joint;
   function step(dt, time, drive, strength, wind) {

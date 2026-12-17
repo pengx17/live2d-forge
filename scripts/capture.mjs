@@ -233,13 +233,13 @@ function disableBust() {
   };
 }
 
-function beginFrames(bg, manual) {
+function beginFrames(bg, manual, noBust) {
   if (bg) {
     if (!CSS.supports("background", bg)) throw Error("Invalid background");
     document.body.style.setProperty("background", bg, "important");
   }
   if (!window.__k2d) return;
-  if (window.__k2d.model.bustCups)
+  if (noBust && window.__k2d.model.bustCups)
     throw Error("Expected bustCups to be disabled");
   if (manual) {
     window.__reset1999();
@@ -287,7 +287,7 @@ async function capture(url, opts, report) {
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
     await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: dpr, mobile: false });
-    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: "(" + disableBust + ")()" });
+    if (opts.noBust) await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: "(" + disableBust + ")()" });
     const loaded = new Promise(resolve => {
       const onLoad = ({ data }) => {
         if (JSON.parse(data).method !== "Page.loadEventFired") return;
@@ -302,7 +302,7 @@ async function capture(url, opts, report) {
     if (cmd !== "shot" || await cdp.evalJs("!!document.querySelector('canvas#stage')")) {
       await cdp.waitFor("(() => { const err = document.querySelector('#error')?.textContent; if(err) throw Error(err); return !!(window.__loadedCharId && window.__getStageStatus?.().loaderHidden); })()");
     }
-    await cdp.evalJs("(" + beginFrames + ")(..." + JSON.stringify([opts.bg, cmd !== "shot"]) + ")");
+    await cdp.evalJs("(" + beginFrames + ")(..." + JSON.stringify([opts.bg, cmd !== "shot", opts.noBust]) + ")");
     const check = cmd === "check";
     const start = cmd !== "shot" && await cdp.evalJs("window.__k2d.getSkeletonDebug?.()?.stats");
     async function advance(i) {
@@ -334,7 +334,7 @@ const help = `node scripts/capture.mjs
   record URL --out FILE.mp4 --frames N [--fps 60] [--dpr 1]
   check URL [--frames 60] [--out FILE.json]
   Shared: [--stage-dir DIR] [--width 800] [--height 1056] [--no-bust] [--bg CSS]
-  Use / with --stage-dir for a loopback stage. Bust physics is off by default.
+  Use / with --stage-dir for a loopback stage. --no-bust strips bust cups from the loaded bundle.
   Set CHROME_PATH to select Chromium. Recording requires ffmpeg.`;
 
 async function main() {
@@ -356,7 +356,7 @@ async function main() {
     return console.log(origin(server) + "/");
   }
   if (!["shot", "record", "check"].includes(cmd) || !target || extra || (cmd !== "check" && !v.out)) throw Error(help);
-  const opts = { cmd, out: v.out, bg: v.bg, width: number("width", 800), height: number("height", 1056),
+  const opts = { cmd, out: v.out, bg: v.bg, noBust: v["no-bust"], width: number("width", 800), height: number("height", 1056),
     dpr: number("dpr", cmd === "shot" ? 2 : 1, 0.1), wait: number("wait-ms", 500, 0),
     fps: number("fps", 60), frames: number("frames", cmd === "record" ? undefined : 60) };
   if (v.out) fs.mkdirSync(path.dirname(v.out), { recursive: true });

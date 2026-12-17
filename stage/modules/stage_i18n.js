@@ -76,7 +76,7 @@ function translateStage(lang, persist, { faceTrack, liveState, gyroRunning }) {
   setTxt("lbl-layer", "分层", "Layers");
   setTxt("lbl-debug", "调试", "Debug");
   setTxt("btn-debug-rig", "骨骼线", "Rig");
-  setTitle("btn-debug-rig", "显示 21 骨骨架、4 节发丝行波链、3D 球颅枢轴与饰品支点", "Show the 21-bone skeleton, 4-node hair chains, 3D head pivot and accessory pendulums");
+  setTitle("btn-debug-rig", "显示 21 骨骨架、4 节发丝行波链、3D 球颅枢轴、双杯钢圈与饰品支点", "Show the 21-bone skeleton, 4-node hair chains, 3D head pivot, cup underwires and accessory pendulums");
   setTxt("lbl-mouth", "口型", "Mouth");
   setTxt("lbl-export", "导出", "Export");
   setTxt("model-dl", "下载 .k2d 模型", "Download .k2d model");

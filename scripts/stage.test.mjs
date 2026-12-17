@@ -5,7 +5,7 @@ import { SKELETON_MESH_LAYOUT, isK2D2Magic, validatePlayableSkeleton, solveChain
   skinMeshVertices, checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js';
 import { hasHairClump, usesPaintedBlink, isEarPath, initialView, skeletonStage, createK2DEngine, parseK2D2Bundle, parseK2DBundle, shadowOrders,
   sampleVoiceFrame, mouthIntent, mouthBoundary, bindLipArch, inwardTravel, irisOffset, eyeProjection, garmentAlpha, bakeClip, createBust } from '../stage/k2d/engine.js';
-import { clothFlex, garmentMotion } from '../stage/k2d/cloth.js';
+import { clothFlex, garmentMotion, bustOutline } from '../stage/k2d/cloth.js';
 import { ornamentVolume } from '../stage/k2d/ornament_volume.js';
 import { runtimeIR } from '../stage/k2d/layer_ir.js';
 import { scalpForRig } from '../stage/k2d/scalp_k2d.js';
@@ -992,4 +992,9 @@ test('createBust drives smooth topwear cups, anchors above shoulderY, obeys O(2)
   for (const [mb, ex, ey] of [[[-1, 0, 0, 1], -dx, dy], [[0, -1, 1, 0], -dy, dx]]) { const pr = mk(mb); nearValue(pr[4] - 960, ex, 1e-4); nearValue(pr[5] - 950, ey, 1e-4); }
   b.step(1/60, { ...base, off: true, sway: 500, yaw: 90 }); assert.deepEqual([...mk([1, 0, 0, 1])], [...rest]);
   b.step(1/60, { ...base, sway: 500, yaw: 90 }); assert.ok(Math.hypot(b.rx, b.ry) < .05);
+});
+test('bustOutline reads the clavicle and cup rims from the deformed support mesh', () => {
+  const rest = Float64Array.from([0,0, 100,0, 200,0, 0,100, 100,100, 200,100, 0,200, 100,200, 200,200]), mesh = { columns: 3, n: 9, rest, pos: rest.map((v, i) => i % 2 ? v + 7 : 2 * v + 5) };
+  const o = bustOutline({ r: { cx: 50, cy: 120, rx: 20, ry: 30 }, l: { cx: 150, cy: 120, rx: 20, ry: 30 }, shoulderY: 40 }, { L: { x: 0, y: 0, w: 200, h: 200 }, mesh })();
+  assert.deepEqual([[...o.clavicle.flat(), ...o.cups[0].center, ...o.cups[1].rim[6]].map(v => +v.toFixed(3)), o.cups[0].rim.length], [[65, 47, 345, 47, 105, 127, 305, 157], 25]);
 });
