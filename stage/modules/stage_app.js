@@ -878,7 +878,7 @@ function stepDirector(dt, override = null, doDraw = true) {
     weight: ft || (override && !override.acting && useVoiceTime === null) ? 0 : 1,
   });
   if (player.setActingEnabled) player.setActingEnabled(!override || Boolean(override.acting));
-  if (doDraw) { player.draw(); paintMotes(dt, t, true); }
+  if (doDraw) { player.draw(); paintMotes(dt, t, true); afterDrawHook?.(); }
   else if (skeletal && doDraw === false) player.draw(false);
 }
 
