@@ -160,8 +160,8 @@ function irisLens(sinYaw, sinPitch, gazeX, gazeY, aperture) {
   const x = clamp(headX + 0.32 * gazeX, -0.50, 0.50) * gate;
   const y = clamp(headY + 0.25 * gazeY, -0.36, 0.36) * gate;
   // Under a fixed light the corneal reflection lags the iris during a saccade.
-  const glintX = 0.48 * clamp(headX - 0.16 * gazeX, -0.50, 0.50) * gate;
-  const glintY = 0.48 * clamp(headY - 0.22 * gazeY, -0.36, 0.36) * gate;
+  const glintX = 0.16 * clamp(headX - 0.16 * gazeX, -0.50, 0.50) * gate;
+  const glintY = 0.10 * clamp(headY - 0.22 * gazeY, -0.36, 0.36) * gate;
   const n2 = 1.38 ** 2;
   const scale = -0.44 / Math.sqrt(n2 + (n2 - 1) * (x*x + y*y));
   return { x, y, gate, pupilX: x * scale, pupilY: y * scale, glintX, glintY };
@@ -2608,7 +2608,7 @@ export async function createK2DEngine(canvas, opts = {}) {
           stage?.world(pos);
           const dx = (lamp.x - 0.5 - (pos[0] - VIEW.cx) * view4[2] * 0.5) * aspect;
           const dy = lamp.y - 0.5 - (pos[1] - VIEW.cy) * view4[3] * 0.5;
-          const tracking = 0.15 * lens.detail * lamp.strength / Math.hypot(dx, dy, 0.20);
+          const tracking = 0.04 * lens.detail * lamp.strength / Math.hypot(dx, dy, 0.20);
           if (stage) {
             const [lx,ly] = stage.local(dx*stage.scale,dy*stage.scale);
             lens.glintX += lx * tracking;
