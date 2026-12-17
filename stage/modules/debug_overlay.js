@@ -89,7 +89,7 @@ export function mountDebugOverlay(api) {
         });
         octx.restore();
       }
-      if (topRoot) drawOvLabel(topRoot[0] + 10, topRoot[1] - 8, ovT("发根固定 · 4 节行波链", "Pinned roots · 4-node S-wave chains"));
+      if (topRoot) drawOvLabel(topRoot[0] + 10, topRoot[1] - 8, ovT("发根固定 · 4 节行波链", "Pinned roots · 4-node S-wave"));
     }
 
     if (showsMode("body") || (showsMode("hair") && embedMode === "all")) {
