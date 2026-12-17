@@ -656,6 +656,119 @@ sup{font-size:.72em;line-height:0;vertical-align:super;font-family:var(--sans);f
   .hs-lg .hs-ax{margin-left:0}
 }
 html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
+/* ---------- loop overview ---------- */
+.loopband{margin-top:0;border-bottom:1px solid var(--rule);padding:26px 0 30px}
+.lo-keys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:4px 0 8px}
+.lo-keys>div{padding:2px 22px 0 0;margin-right:22px;border-right:1px solid var(--rule-2)}
+.lo-keys>div:last-child{border-right:0;margin-right:0;padding-right:0}
+.lo-keys b{font:400 19px/1.3 var(--serif);color:var(--ink)}
+.lo-keys p{margin:6px 0 0;font:13px/1.6 var(--sans);color:var(--ink-2)}
+.lo-fig{margin:18px 0 0}
+.lo{position:relative;display:grid;grid-template-columns:minmax(0,1.25fr) repeat(5,minmax(0,1fr));grid-template-rows:auto auto;column-gap:22px;row-gap:46px;padding:22px 0 6px}
+.lo-svg{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-index:0}
+.lo-svg .f{stroke:var(--ink);stroke-width:1.3;fill:none}
+.lo-svg .k{stroke:var(--verm);stroke-width:1.3;stroke-dasharray:5 4;fill:none}
+.lo-core{grid-column:1;grid-row:1 / span 2;align-self:stretch;justify-content:center;position:relative;z-index:1;background:var(--ink);color:var(--paper);padding:16px 16px 14px;border-radius:2px;display:flex;flex-direction:column;gap:6px}
+.lo-core .lo-tag{font:600 10px var(--mono);letter-spacing:.14em;color:var(--gold-2);text-transform:uppercase}
+.lo-core b{font:600 17px/1.2 var(--mono);letter-spacing:.01em}
+.lo-core small{font:10.5px/1.45 var(--mono);color:#b9b3a3}
+.lo-core em{font:normal 11.5px/1.5 var(--sans);color:#d9d4c6;border-top:1px solid #3a3933;padding-top:7px}
+.lo-fwd,.lo-back{list-style:none;margin:0;padding:0;display:contents}
+.lo-fwd li,.lo-back li{position:relative;z-index:1;background:var(--paper);border:1px solid var(--rule);border-radius:2px;padding:10px 11px 11px;display:flex;flex-direction:column;gap:5px}
+.lo-fwd li{grid-row:1;border-color:var(--ink)}
+.lo-fwd li code{font:600 13px var(--mono);color:var(--ink)}
+.lo-fwd li span,.lo-back li span{font:12px/1.5 var(--sans);color:var(--ink-2)}
+.lo-back li{grid-row:2;border:1px dashed var(--verm);background:#f6eee6}
+.lo-back li b{font:600 12px var(--mono);letter-spacing:.06em;color:var(--verm)}
+.lo-back li:nth-child(1){grid-column:6 / 7}
+.lo-back li:nth-child(2){grid-column:4 / 6}
+.lo-back li:nth-child(3){grid-column:2 / 4}
+@media (max-width:820px){
+  .lo-keys{grid-template-columns:1fr;gap:14px}
+  .lo-keys>div{border-right:0;margin-right:0;padding-right:0}
+  .lo{display:flex;flex-direction:column;gap:10px;padding-top:10px}
+  .lo-svg{display:none}
+  .lo-fwd,.lo-back{display:flex;flex-direction:column;gap:8px;padding-left:16px;border-left:2px solid var(--ink);margin-left:8px}
+  .lo-back{border-left:2px dashed var(--verm);margin-top:6px}
+  .lo-back::before{content:"↺";font:600 15px var(--mono);color:var(--verm);margin:0 0 -2px -2px}
+}
+/* ---------- 01 · flip ---------- */
+.flip{margin:8px 0 46px}
+.flip-g{display:grid;grid-template-columns:minmax(0,1fr) 44px minmax(0,1.25fr);gap:0;align-items:stretch}
+.flip-c{padding:18px 20px 16px;border:1px solid var(--rule);border-radius:2px}
+.flip-c.old{background:transparent;color:var(--ink-3)}
+.flip-c.new{background:var(--card);border-color:var(--ink)}
+.flip-k{font:600 10.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3)}
+.flip-c.new .flip-k{color:var(--gold)}
+.flip-f{margin:10px 0 0;padding:0;list-style:none;counter-reset:fl}
+.flip-f li{counter-increment:fl;position:relative;padding:0 0 10px 26px;font:13.5px/1.55 var(--sans);color:var(--ink-2)}
+.flip-f li::before{content:counter(fl);position:absolute;left:0;top:1px;width:17px;height:17px;border-radius:50%;border:1px solid currentColor;font:600 10px/16px var(--mono);text-align:center;color:var(--ink-3)}
+.flip-c.old .flip-f li{color:var(--ink-3);text-decoration:line-through;text-decoration-color:rgba(178,63,42,.45)}
+.flip-c.new .flip-f li::before{color:var(--gold);border-color:var(--gold)}
+.flip-f code,.flip-o code,.flip-chips code{font:11.5px var(--mono);color:var(--ink);background:var(--paper-2);padding:1px 4px;border-radius:2px}
+.flip-chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 4px 26px}
+.flip-chips span{display:inline-flex;align-items:baseline;gap:6px;border:1px solid var(--rule);border-radius:2px;padding:4px 8px;background:var(--paper)}
+.flip-chips i{font:normal 11.5px var(--sans);color:var(--ink-2)}
+.flip-o{margin:12px 0 0;padding-top:10px;border-top:1px solid var(--rule-2);font:13px/1.6 var(--sans);color:var(--ink)}
+.flip-c.old .flip-o{color:var(--verm)}
+.flip-ar{display:flex;align-items:center;justify-content:center;font:400 26px var(--serif);color:var(--gold)}
+@media (max-width:820px){
+  .flip-g{grid-template-columns:1fr}
+  .flip-ar{transform:rotate(90deg);height:36px}
+  .flip-chips{margin-left:0}
+}
+/* ---------- 03.2 · emergence ---------- */
+.emg{border-top:1px solid var(--ink)}
+.emg-r{display:grid;grid-template-columns:130px minmax(0,1fr) minmax(0,1.15fr);gap:28px;padding:14px 0;border-bottom:1px solid var(--rule-2);align-items:start}
+.emg-r>b{font:600 13.5px/1.5 var(--sans);color:var(--ink)}
+.emg-r>p{margin:0;font:13.5px/1.6 var(--sans);color:var(--ink-2)}
+.emg-r>p:nth-child(2){color:var(--ink-3)}
+.emg-r>p:nth-child(3){color:var(--ink)}
+.emg-r code{font:12px var(--mono);background:var(--paper-2);padding:1px 4px;border-radius:2px}
+.emg-hd{padding:10px 0 8px}
+.emg-hd span{font:600 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3)}
+.emg-hd span:nth-child(3){color:var(--gold)}
+.emg-note{margin:16px 0 0;max-width:880px;font:14px/1.7 var(--sans);color:var(--ink-2)}
+.emg-note code{font:12px var(--mono);color:var(--ink);background:var(--paper-2);padding:1px 4px;border-radius:2px}
+@media (max-width:820px){
+  .emg-hd{display:none}
+  .emg-r{grid-template-columns:1fr;gap:6px}
+  .emg-r>p:nth-child(2){text-decoration:line-through;text-decoration-color:rgba(178,63,42,.4)}
+  .emg-r>p:nth-child(3)::before{content:"→ ";color:var(--gold);font-weight:600}
+}
+.em-line{margin:-6px 0 22px;max-width:880px;font:400 16px/1.65 var(--serif);color:var(--ink)}
+.em-line code{font:13px var(--mono);background:var(--paper-2);padding:1px 4px;border-radius:2px}
+/* ---------- 06.2 · inner loop ---------- */
+.fx{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:36px;padding-top:18px;border-top:1px solid var(--ink);align-items:start}
+.fx>*{min-width:0}
+.fx-list{display:flex;flex-direction:column}
+.fx-s{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:30px minmax(0,1fr);gap:2px 10px;padding:12px 10px 12px 6px;border-top:1px solid var(--rule-2);transition:background .2s;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.fx-s:last-child{border-bottom:1px solid var(--rule-2)}
+.fx-s b{font:600 11px var(--mono);color:var(--gold);grid-row:1 / span 2;padding-top:3px}
+.fx-s span{font:15px/1.35 var(--sans);color:var(--ink)}
+.fx-s small{font:10.5px var(--mono);color:var(--ink-3);letter-spacing:.04em}
+.fx-s:hover{background:linear-gradient(90deg,var(--paper-2),transparent)}
+.fx-s.on{background:linear-gradient(90deg,#e4ddcb,transparent 85%)}
+.fx-s:focus-visible{outline:2px solid var(--indigo-2);outline-offset:-2px}
+.fx-k{font:600 10.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--gold)}
+.fx-d h4{font:400 24px/1.3 var(--serif);margin:6px 0 12px}
+.fx-row{display:grid;grid-template-columns:76px minmax(0,1fr);gap:14px;padding:10px 0;border-top:1px solid var(--rule-2)}
+.fx-l{font:600 10.5px/1.9 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)}
+.fx-row p{margin:0;font:13.5px/1.65 var(--sans);color:var(--ink-2)}
+.fx-m{border-top:1px solid var(--ink)}
+.fx-m .fx-l{color:var(--verm)}
+.fx-m small{display:block;font:11.5px var(--sans);color:var(--ink-3)}
+.fx-m b{display:block;font:500 22px/1.35 var(--mono);color:var(--ink);letter-spacing:-.01em;margin:2px 0 4px;overflow-wrap:anywhere}
+.fx-n{margin:14px 0 0;padding:10px 12px;background:var(--paper-2);border-radius:2px;font:12.5px/1.6 var(--sans);color:var(--ink-2)}
+@media (max-width:820px){
+  .fx{grid-template-columns:1fr;gap:18px}
+  .fx-list{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+  .fx-s:last-child{border-bottom:0}
+  .fx-s{grid-template-columns:22px minmax(0,1fr)}
+  .fx-s span{font-size:13.5px}
+  .fx-row{grid-template-columns:1fr;gap:2px}
+  .fx-m b{font-size:18px}
+}
 
 </style>
 </head>
@@ -664,7 +777,7 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
 <div class="bar"><div class="wrap">
   <div class="id" data-i18n="brand">单图 → LIVE2D</div>
   <nav id="nav">
-    <a href="#s1"><b>01</b><span data-i18n="nav1">先画蓝图</span></a><a href="#s2"><b>02</b><span data-i18n="nav2">拆层补底</span></a><a href="#s3"><b>03</b><span data-i18n="nav3">打包绑骨</span></a><a href="#s4"><b>04</b><span data-i18n="nav4">开口说话</span></a><a href="#s5"><b>05</b><span data-i18n="nav5">实时舞台</span></a><a href="#s6"><b>06</b><span data-i18n="nav6">校验底线</span></a><a href="#s7"><b>07</b><span data-i18n="nav7">弯路与边界</span></a><a href="#s8"><b>08</b><span data-i18n="nav8">致谢</span></a>
+    <a href="#s1"><b>01</b><span data-i18n="nav1">先画蓝图</span></a><a href="#s2"><b>02</b><span data-i18n="nav2">拆层补底</span></a><a href="#s3"><b>03</b><span data-i18n="nav3">打包绑骨</span></a><a href="#s4"><b>04</b><span data-i18n="nav4">开口说话</span></a><a href="#s5"><b>05</b><span data-i18n="nav5">实时舞台</span></a><a href="#s6"><b>06</b><span data-i18n="nav6">闭环校验</span></a><a href="#s7"><b>07</b><span data-i18n="nav7">弯路与边界</span></a><a href="#s8"><b>08</b><span data-i18n="nav8">致谢</span></a>
   </nav>
   <div class="actions">
     <button type="button" class="lang-btn" id="langBtn" aria-label="Switch language">EN</button>
@@ -676,13 +789,13 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
 <header class="hero"><div class="wrap">
   <div class="hero-head">
     <div>
-      <div class="cap" data-i18n="heroCap">Image to Live2D · Skill + 确定性内核</div>
+      <div class="cap" data-i18n="heroCap">Image to Live2D · 蓝图主控 · 闭环反馈 · 涌现</div>
       <h1 data-i18n-html="heroH1">一张立绘，<br>如何成为<em>会呼吸、会说话</em>的角色</h1>
-      <p class="sub" data-i18n="heroSub">以本项目的原创角色塞莱斯特为例：输入一张静态立绘，Skill 先写一份声明式拆层蓝图，让 AI 只补画被挡住的部分，并把每一层摆在原画旁边 1:1 复核；再由 6 个纯 Pion 命令把图层确定性地编译成 49 层、21 骨的全身角色，最后在浏览器里用 WebGPU 实时打光、配音、演活。</p>
+      <p class="sub" data-i18n="heroSub">以本项目的原创角色塞莱斯特为例：Skill 先为一张静态立绘写下拆层蓝图 layer_ir.json 并冻结，生成、裁切、打包、舞台和校验都只听这一份蓝图；每一版都和原画 1:1 并排、附一份 JSON 回执，哪里不像就回到蓝图或单张图层去修，再重打包重验。她的光和动作没有一处是单独调出来的，而是 6 个确定性命令与同一组方程在这份蓝图上长出来的。</p>
     </div>
     <div class="meta">
       <div data-i18n-html="meta1">输入 <b>1 张静态立绘（PNG / JPG）</b></div>
-      <div data-i18n-html="meta2">分工 <b>Skill（软智能）</b> + <b>6 个 Pion 命令（硬力学）</b></div>
+      <div data-i18n-html="meta2">主控 <b>layer_ir.json 冻结蓝图</b> · 执行 <b>6 个 Pion 命令</b></div>
       <div data-i18n-html="meta3">成品 <b>K2D2 全身 49 层 · 21 骨</b></div>
       <div data-i18n-html="meta4">舞台 <b>纯 WebGPU</b>（含 Clean 共 7 种画风）</div>
       <div data-i18n-html="meta5">开源 MIT <b><a href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">github.com/pengx17/live2d-forge</a></b> · <a href="https://github.com/pengx17/live2d-forge/releases" target="_blank" rel="noopener">Releases（v0.1.0 旧版）↗</a></div>
@@ -708,14 +821,14 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
     <div class="showcase-side">
       <div>
         <div class="cap" data-i18n="scBandCap">SKILL + 确定性内核</div>
-        <h3 data-i18n="scBandH3">判断交给 Skill，力学交给内核</h3>
+        <h3 data-i18n="scBandH3">蓝图主控，命令执行，结果回环</h3>
       </div>
-      <p class="lead-p" data-i18n="scBandP">把一张图变成可动的角色，真正难的是「判断」：哪些算独立部件、谁挡住谁、补画时该参考什么、结果还像不像原画。这些写在 SKILL.md 里，由 agent 照着执行和复核。能算准的部分——裁切、调用生图接口、打包、求骨骼权重、校验、发布——全部收进 6 个纯 Pion 命令：同样的输入，永远得到同样的输出。</p>
+      <p class="lead-p" data-i18n="scBandP">把一张图变成可动的角色，真正难的是「判断」：哪些算独立部件、谁挡住谁、补画时该参考什么、结果还像不像原画。Skill 把这些判断一次写进蓝图，并在每一版出来后对照原画复核；6 个纯 Pion 命令只照蓝图执行，同样的输入永远得到同样的输出。命令里没有任何角色的名字，所以换一张立绘，换的是蓝图，不是代码。</p>
       <div class="route-grid">
         <div class="route-box hi">
           <div class="rb-k" data-i18n="rb1K">软智能 · SKILL.md</div>
           <h4 data-i18n="rb1H">语义蓝图 · 拆层策略 · 1:1 审美复核</h4>
-          <p data-i18n="rb1P">第一次生成前先冻结 6 段 layer_ir.json；脸底只喂原画，补画后把看得见的像素锁回原画；每一层都先摆在原画旁边 1:1 对照，再往下走。</p>
+          <p data-i18n="rb1P">第一次生成前先冻结 6 段 layer_ir.json；脸底只喂原画，补画后把看得见的像素锁回原画；每一版都摆在原画旁边 1:1 对照，不对就改蓝图或补单张图，而不是改代码。</p>
           <div class="rb-m" data-i18n="rb1M">不写角色特例 · 不写经验阈值</div>
         </div>
         <div class="route-box">
@@ -745,7 +858,7 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
 
   <div class="stack-band">
     <div class="stack-band-h">
-      <h3 data-i18n="stackH3">一条流水线，6 步分工</h3>
+      <h3 data-i18n="stackH3">6 步分工，每一步都读同一份蓝图</h3>
       <span class="sub-cap" data-i18n="stackSub">第 01–02 步的判断由 Skill 做，其余每一步都是可重放的确定性命令；成品是一个零打包的静态网页</span>
     </div>
     <div class="stack-grid">
@@ -787,6 +900,37 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
       </div>
     </div>
   </div>
+
+  <div class="loopband" id="loop">
+    <div class="stack-band-h">
+      <h3 data-i18n="loopH3">不是一条直线：蓝图在中间，结果绕回来</h3>
+      <span class="sub-cap" data-i18n="loopSub">上面 6 步只是第一遍；把角色做好的是下面这个内环</span>
+    </div>
+    <div class="lo-keys">
+      <div><b data-i18n="loK1">① 蓝图主控</b><p data-i18n="loK1P">第一次生成前冻结 layer_ir.json。下游 5 步各读其中属于自己的那一段，谁也不另做判断。</p></div>
+      <div><b data-i18n="loK2">② 闭环反馈</b><p data-i18n="loK2P">每一版先与原画 1:1 并排，再看 verify 的 JSON 回执；问题回到蓝图或单张图层去修，然后重打包、重验。</p></div>
+      <div><b data-i18n="loK3">③ 涌现</b><p data-i18n="loK3P">命令里没有角色特例。光、影、摆动都由同一组方程作用在蓝图上算出来，换一个角色，换的只是蓝图。</p></div>
+    </div>
+    <figure class="lo-fig">
+      <div class="lo" id="lo">
+        <svg class="lo-svg" id="loSvg" aria-hidden="true"></svg>
+        <div class="lo-core" id="loCore"><span class="lo-tag" data-i18n="loCoreTag">冻结 · 主控</span><b>layer_ir.json</b><small data-i18n="loCoreS">canvas · parts · layers · covers · refs · pose</small><em data-i18n="loCoreE">blueprint.pion 校验：引用存在、refs 无环、遮挡前后一致</em></div>
+        <ol class="lo-fwd" id="loFwd">
+          <li><code>gen</code><span data-i18n="loF1">读 refs 白名单：生成每一层时，模型只能看蓝图允许的图</span></li>
+          <li><code>cut</code><span data-i18n="loF2">读 covers：只补被挡住的部分，看得见的像素锁回原画</span></li>
+          <li><code>pack</code><span data-i18n="loF3">读 layers · parts · attach：绘制序与附着 → 权重和 21 骨</span></li>
+          <li><code>stage</code><span data-i18n="loF4">读材质域与烘焙图：光、影、摆动用同一组方程</span></li>
+          <li><code>verify</code><span data-i18n="loF5">读整份蓝图：7 项硬检对照意图，输出 JSON 回执</span></li>
+        </ol>
+        <ol class="lo-back" id="loBack">
+          <li><b>1:1</b><span data-i18n="loB1">首版与原画并排放大，再对读 JSON 回执</span></li>
+          <li><b data-i18n="loB2K">根因</b><span data-i18n="loB2">定位到具体哪一层、蓝图的哪一段</span></li>
+          <li><b data-i18n="loB3K">回修</b><span data-i18n="loB3">改蓝图，或做一张单图孤立补丁，然后重打包、重验</span></li>
+        </ol>
+      </div>
+      <div class="fc"><b>Loop</b><span data-i18n="loCap">内环：实线是一遍执行，虚线是一次回修。人眼和回执都通过才算这一版做完；塞莱斯特真实的 4 次回修见 6.2。</span></div>
+    </figure>
+  </div>
 </div></header>
 
 <main class="wrap">
@@ -794,10 +938,35 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
 <section class="stage" id="s1">
   <div class="sh">
     <div class="num">01<small>BLUEPRINT</small></div>
-    <div><h2 data-i18n="s1H2">先画蓝图：layer_ir.json 六段声明式意图</h2><div class="en">canvas · parts · layers · covers · refs · pose</div></div>
+    <div><h2 data-i18n="s1H2">先画蓝图：layer_ir.json 主控整条流水线</h2><div class="en">canvas · parts · layers · covers · refs · pose</div></div>
     <div class="lede-w"><p class="lede" data-i18n-html="s1Lede">拆一张立绘，最容易犯的错是让图层的前后顺序顺便决定一切：先画后面的、再画前面的，后画的拿先画的当参考……一层出错，层层跟着错。所以在第一次调用 <code>gen</code> 之前，Skill 先冻结一份 <code>layer_ir.json</code>，把三件本来互不相干的事分开写清：<b>谁画在谁前面</b>、<b>生成时允许参考什么</b>、<b>谁挡住谁、挂在哪里</b>。</p>
-      <div class="src" data-i18n="s1Src">下面是塞莱斯特实包里的真实结构与数字（脱敏片段）。点三条线切换，点任一行看它的关系。</div></div>
+      <div class="src" data-i18n="s1Src">先看数据流是怎么翻正的；下面是塞莱斯特实包里的真实结构与数字（脱敏片段），点三条线切换，点任一行看它的关系。</div></div>
   </div>
+
+  <figure class="flip">
+    <div class="flip-g">
+      <div class="flip-c old">
+        <div class="flip-k" data-i18n="flOldK">写反了 · 早期</div>
+        <ol class="flip-f">
+          <li data-i18n="flO1">先手写 13 份提示词，盲抽生成</li>
+          <li data-i18n="flO2">图拆完以后，才补写 layer_hints</li>
+          <li data-i18n="flO3">layer_hints 只给打包和校验用</li>
+        </ol>
+        <p class="flip-o" data-i18n="flOOut">生图模型从头到尾不知道结构：后发一次次照抄正面的中分刘海和高光。</p>
+      </div>
+      <div class="flip-ar" aria-hidden="true">→</div>
+      <div class="flip-c new">
+        <div class="flip-k" data-i18n="flNewK">翻正后 · 现在</div>
+        <ol class="flip-f">
+          <li data-i18n-html="flN1">第一次 <code>gen</code> 之前冻结 <code>layer_ir.json</code>（由 layer_hints 演进而来），<code>blueprint.pion</code> 先校验</li>
+          <li data-i18n="flN2">同一份意图指挥下游 5 处：</li>
+        </ol>
+        <div class="flip-chips"><span><code>gen --ir --target</code> <i data-i18n="flC1">refs 白名单</i></span><span><code>cut</code> <i data-i18n="flC2">遮挡与锁回</i></span><span><code>pack</code> <i data-i18n="flC3">绘制序与附着</i></span><span><code>stage</code> <i data-i18n="flC4">材质与光</i></span><span><code>verify</code> <i data-i18n="flC5">7 项硬检</i></span></div>
+        <p class="flip-o" data-i18n-html="flNOut">生成后发时模型能看什么，由 <code>refs</code> 说了算；没列进白名单的图，<code>gen</code> 直接拒绝喂给模型。</p>
+      </div>
+    </div>
+    <div class="fc"><b>Fig 1.1</b><span data-i18n="fig10">数据流翻正：蓝图从「拆完再补的说明」变成「生成之前就冻结的主控」。</span></div>
+  </figure>
 
   <div class="bp" id="bp">
     <div class="bp-secs" id="bpSecs"></div>
@@ -806,7 +975,7 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
       <figure class="bp-fig">
         <div class="bp-rows" id="bpRows"></div>
         <div class="bp-detail" id="bpDetail"></div>
-        <div class="fc"><b>Fig 1.1</b><span data-i18n="fig11">layers[] 的真实绘制序（z 从后往前），省略的层用「…」标出。右侧连线随所选的线切换：共享 part 的切片、refs 白名单、covers 遮挡。</span></div>
+        <div class="fc"><b>Fig 1.2</b><span data-i18n="fig11">layers[] 的真实绘制序（z 从后往前），省略的层用「…」标出。右侧连线随所选的线切换：共享 part 的切片、refs 白名单、covers 遮挡。</span></div>
       </figure>
       <div class="bp-side">
         <div class="bp-why" id="bpWhy"></div>
@@ -824,18 +993,18 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
         <div class="box" id="s1box"><span id="s1boxlb"></span></div>
         <div class="hl" id="s1hl"><span></span></div>
       </div>
-      <div class="fc"><b>Fig 1.2</b><span data-i18n="fig12">全身输入立绘（prep --full-body 配准到 2048×2048）。红框是单独以约 4.7× 超采样精拆的头部；悬停右侧图块可在原画上定位，标「补全」的层把被头发、裙摆和袖子挡住的部分也画全了。</span></div>
+      <div class="fc"><b>Fig 1.3</b><span data-i18n="fig12">全身输入立绘（prep --full-body 配准到 2048×2048）。红框是单独以约 4.7× 超采样精拆的头部；悬停右侧图块可在原画上定位，标「补全」的层把被头发、裙摆和袖子挡住的部分也画全了。</span></div>
     </figure>
     <figure>
       <div class="tiles" id="tiles1"></div>
-      <div class="fc"><b>Fig 1.3</b><span id="fig13Cap"></span></div>
+      <div class="fc"><b>Fig 1.4</b><span id="fig13Cap"></span></div>
     </figure>
   </div>
 
   <div class="scale-arrow" data-i18n="s1ScaleArrow">头部按约 4.7× 超采样单独精拆（脸底、每只眼 8 层、眉、鼻、耳，以及编译进口型网格的 4 层嘴）</div>
   <figure>
     <div class="headrow" id="tiles2"></div>
-    <div class="fc"><b>Fig 1.4</b><span data-i18n="fig14">头部精拆层：右眼 8 层（左眼同理），4 层嘴由 pack 编译成 4 张口型网格贴图；连同左眼共 26 层，与身体 23 层合计 49 层。</span></div>
+    <div class="fc"><b>Fig 1.5</b><span data-i18n="fig14">头部精拆层：右眼 8 层（左眼同理），4 层嘴由 pack 编译成 4 张口型网格贴图；连同左眼共 26 层，与身体 23 层合计 49 层。</span></div>
   </figure>
 </section>
 
@@ -964,6 +1133,16 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
       </div>
     </div>
   </div>
+
+  <div class="sub-h"><span class="i">3.2</span><h3 data-i18n="s32H3">涌现，而不是逐个调参</h3><span class="en">Emergent, not overfitted</span></div>
+  <div class="emg">
+    <div class="emg-r emg-hd"><span></span><span data-i18n="emgOld">硬编码 · 过拟合（早期）</span><span data-i18n="emgNew">涌现式设计（现在）</span></div>
+    <div class="emg-r"><b data-i18n="emg1K">骨架与蒙皮</b><p data-i18n="emg1O">驱动层 48 行代码塞了 17 个经验小数和 25 个手工编号的滤波槽；蒙皮照抄 6 组经验区间，数字来自塞莱斯特的手工参考。</p><p data-i18n-html="emg1N">权重解离散调和方程 <code>Δw = 0</code>，由网格和骨骼自己算出；一个弹簧-阻尼求解器，常数由物理推导（如单摆 <code>ω = √(g/L)</code>），任意朝向、0–2 条腿都是同一套。</p></div>
+    <div class="emg-r"><b data-i18n="emg2K">拆层规划</b><p data-i18n="emg2O">2,330 行的计划生成器：固定四个槽位，再拼提示词。</p><p data-i18n-html="emg2N">69 行 <code>SKILL.md</code> + 6 段蓝图 + 6 个原子命令；判断留给会看图的 agent。</p></div>
+    <div class="emg-r"><b data-i18n="emg3K">光与头发</b><p data-i18n="emg3O">271 行层名硬编码，两份会互相漂移的材质表。</p><p data-i18n-html="emg3N">每层只声明材质域、4 个材质数和烘焙的形状 / 发流图；所有层共用一个 24 采样的 <code>layerShadow</code>，18 条发束共用同一条 4 节点链。</p></div>
+    <div class="emg-r"><b data-i18n="emg4K">质量门</b><p data-i18n="emg4O">数值锁（摆幅 5–7%、腰肩比 ≤ 1.40、滞后 2–6 帧），结果诱导「为考卷做题」。</p><p data-i18n="emg4N">只守 4 条硬底线，其余交给原画 1:1 目检和新角色零调参试跑。</p></div>
+  </div>
+  <p class="emg-note" data-i18n-html="emgNote"><code>SKILL.md</code> 开头就写明边界：不加第 7 个命令、不加调度器和影子脚本、不写角色特例、不写经验蒙皮数。收拢那一次删掉了 65,756 行；之后 <code>code_tokens()</code> 棘轮只许生产代码变少。好看不是为某个角色调出来的，而是同一组方程作用在一份新蓝图上长出来的。</p>
 </section>
 
 <section class="stage" id="s4">
@@ -1055,8 +1234,8 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
 <section class="stage" id="s6">
   <div class="sh">
     <div class="num">06<small>CHECKS</small></div>
-    <div><h2 data-i18n="s6H2">校验与底线：每一版都对照原画</h2><div class="en">verify · 4 product bars · forge_architecture</div></div>
-    <div class="lede-w"><p class="lede" data-i18n-html="s6Lede">静态检查拦得住格式错误，拦不住「不像原画」。所以校验分三层：<code>verify</code> 跑 7 项硬检；发布前人眼守住 4 条产品底线，并把实机画面和原画 1:1 并排放大对照；仓库层面的 <code>forge_architecture</code> 棘轮保证代码只减不增。</p>
+    <div><h2 data-i18n="s6H2">闭环与底线：每一版都回到原画</h2><div class="en">1:1 review · verify receipt · 4 product bars</div></div>
+    <div class="lede-w"><p class="lede" data-i18n-html="s6Lede">指标全绿不等于真好看：曾有一版各项指标精确到小数点后 6 位全部通过，人眼 3 秒就看出不像。所以每一版都分三层把关：<code>verify</code> 跑 7 项硬检、输出一份 JSON 回执；人眼守住 4 条产品底线，并永远把实机画面和原画 1:1 并排放大；仓库层面的 <code>code_tokens()</code> 棘轮保证代码只减不增，修好一个角色不能靠给代码加特例。</p>
       <div class="src" data-i18n="s6Src">左右拖动，对比原画和实时渲染。</div></div>
   </div>
 
@@ -1068,6 +1247,13 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
       <div class="qa-item"><div class="qi">03</div><div><h4 data-i18n="qa3H4">forge_architecture 棘轮</h4><p data-i18n-html="qa3P">单文件不超过 <code>1,000</code> 行（老的超长文件只减不增）、生产源码总 token 不净增、舞台模块无环依赖、零内联脚本、零隐私泄漏——每次提交都在 CI 里跑。</p></div></div>
     </div>
   </div>
+
+  <div class="sub-h"><span class="i">6.2</span><h3 data-i18n="s62H3">内环回修：塞莱斯特的 4 次真实修正</h3><span class="en">The inner loop, four real rounds</span></div>
+  <div class="fx" id="fx">
+    <div class="fx-list" id="fxList" role="tablist"></div>
+    <div class="fx-d" id="fxD"></div>
+  </div>
+  <div class="fc"><b>Fig 6.2</b><span data-i18n="fig62">每一次都按同一个顺序走完内环：1:1 目检发现问题 → 找到根因 → 改蓝图、补单张图或修一个通用方程 → 重打包重验。点左侧切换。</span></div>
 
   <div class="demo-band" id="cast-sec">
     <div class="demo-h"><h3 data-i18n="castH3">原创看板角色：塞莱斯特（点击试玩）</h3><a class="demo-go" id="castStageGo" href="./stage/" target="_blank" rel="noopener" data-i18n="openStage">打开实时舞台 ↗</a></div>
@@ -1093,7 +1279,7 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
     <div class="lrow noimg"><div><b data-i18n="l3T">各部件分开重画再拼回去</b><p data-i18n="l3P">还没动，五官就已经错位。→ 改为在原图上原位拆层。</p></div></div>
     <div class="lrow noimg"><div><b data-i18n="l7T">用生图模型抠图</b><p data-i18n="l7P">边缘很好，但它会重画整张图（半身被改成全身），底座 58GB。→ 原画直接出透明底，由 prep 规范化（可选外部 Alpha 抠图参考 BiRefNet）。</p></div></div>
     <div class="lrow noimg"><div><b data-i18n="l8T">后发用周围颜色模糊补</b><p data-i18n="l8P">没有发丝纹理，像史莱姆。→ 用生图模型按两个配方补画，再由 pack 单独垫一层颅后底。</p></div></div>
-    <div class="lrow noimg"><div><b data-i18n="l10T">把判断写成硬编码规则</b><p data-i18n="l10P">曾把语义与审美判断写成阈值、层名正则和成堆的经验像素规则，仓库一度膨胀到近 9 万行，换一种画风就误伤。→ 收拢为 SKILL.md + 6 个原子命令 + verify 7 项硬检，再用 token 棘轮锁住：源码缩到约 3.2 万行，生产代码 token 减少一半以上。</p></div></div>
+    <div class="lrow noimg"><div><b data-i18n="l10T">把判断写成硬编码规则</b><p data-i18n="l10P">曾把语义与审美判断写成阈值、层名正则和成堆的经验像素规则，仓库一度膨胀到近 9 万行，换一种画风就误伤。→ 收拢为 SKILL.md + 6 个原子命令（对照见 3.2），再用 token 棘轮锁住：源码缩到约 3.2 万行，生产代码 token 减少一半以上。</p></div></div>
   </div>
 
   <div class="sub-h"><span class="i">7.2</span><h3 data-i18n="s72H3">局限</h3><span class="en">Limitations</span></div>
@@ -1363,23 +1549,23 @@ let LANG = (_urlLang === "en" || _urlLang === "zh")
 const EN = {
   title: "How One Illustration Comes Alive · Single-Image to Live2D Workflow",
   brand: "LIVE2D FORGE",
-  nav1: "Blueprint", nav2: "Split", nav3: "Rig", nav4: "Voice", nav5: "Stage", nav6: "Checks", nav7: "Limits", nav8: "Credits",
+  nav1: "Blueprint", nav2: "Split", nav3: "Rig", nav4: "Voice", nav5: "Stage", nav6: "Loop", nav7: "Limits", nav8: "Credits",
   tryLive: "Try Live ↗",
-  heroCap: "Image to Live2D · Skill + Deterministic Core",
+  heroCap: "Image to Live2D · Blueprint-Led · Closed Loop · Emergent",
   heroH1: "How one illustration<br>becomes a <em>breathing, speaking</em> rig",
-  heroSub: "Follow Celeste, an original character of this project. From one still illustration, a Skill first writes a declarative layer blueprint, lets the model paint only what is hidden, and reviews every layer 1:1 beside the source; six pure-Pion commands then compile the layers deterministically into a 49-layer, 21-bone full-body rig that a WebGPU stage relights, voices and animates live in the browser.",
+  heroSub: "Follow Celeste, an original character of this project. For one still illustration, a Skill writes the layer blueprint layer_ir.json and freezes it; generation, cutting, packing, the stage and the checks all answer to that one file. Every build sits 1:1 beside the original with a JSON receipt, and whatever looks off goes back to the blueprint or to a single layer, then gets repacked and re-verified. None of her lighting or motion was tuned by hand: it grows out of six deterministic commands and one shared set of equations acting on that blueprint.",
   meta1: "Input <b>1 still illustration (PNG / JPG)</b>",
-  meta2: "Split <b>Skill (judgment)</b> + <b>6 Pion commands (mechanics)</b>",
+  meta2: "Control <b>frozen layer_ir.json blueprint</b> · Execution <b>6 Pion commands</b>",
   meta3: "Output <b>K2D2 full body · 49 layers · 21 bones</b>",
   meta4: "Stage <b>pure WebGPU</b> (7 styles incl. Clean)",
   meta5: 'Open source (MIT) <b><a href="https://github.com/pengx17/live2d-forge" target="_blank" rel="noopener">github.com/pengx17/live2d-forge</a></b> · <a href="https://github.com/pengx17/live2d-forge/releases" target="_blank" rel="noopener">Releases (legacy v0.1.0) ↗</a>',
   filmCap: "20 s live capture (60 fps): under warm greenhouse daylight, Celeste breathes and blinks first, then speaks after a beat in the Gemini 3.8 Flash TTS Zephyr voice. Mid-shot the camera eases out to full body while a scan band reveals her live 49-layer deformation mesh and 21-bone skeleton, then restores the finished render. Sound plays only when you press play.",
   scBandCap: "SKILL + DETERMINISTIC CORE",
-  scBandH3: "Judgment in the Skill, mechanics in the core",
-  scBandP: "The hard part of turning one picture into a moving character is judgment: what counts as a part, what hides what, what a fill-in may look at, whether the result still matches the source. That lives in SKILL.md and is carried out and reviewed by an agent. Everything that can be computed exactly—cropping, calling the image API, packing, solving bone weights, checking, publishing—lives in six pure-Pion commands: same input, same output, every time.",
+  scBandH3: "The blueprint leads, commands execute, results loop back",
+  scBandP: "The hard part of turning one picture into a moving character is judgment: what counts as a part, what hides what, what a fill-in may look at, whether the result still matches the source. The Skill writes those judgments into the blueprint once and reviews every build against the original; six pure-Pion commands only carry out the blueprint, and the same input always gives the same output. No command knows any character's name, so a new illustration needs a new blueprint, not new code.",
   rb1K: "SOFT INTELLIGENCE · SKILL.MD",
   rb1H: "Semantic blueprint · split strategy · 1:1 review",
-  rb1P: "Freeze the 6-section layer_ir.json before the first generation; feed the face pass only the original and lock visible pixels back to it after fill-in; review every layer 1:1 beside the source before moving on.",
+  rb1P: "Freeze the 6-section layer_ir.json before the first generation; feed the face pass only the original and lock visible pixels back to it after fill-in; put every build 1:1 beside the source, and when something is off, fix the blueprint or patch one image instead of changing code.",
   rb1M: "No per-character cases · no empirical thresholds",
   rb2K: "HARD MECHANICS · 6 PION COMMANDS",
   rb2H: "Deterministic geometry · packing · weights · checks · publishing",
@@ -1394,7 +1580,7 @@ const EN = {
 <b>live2d-forge</b> pack   layer_ir.json --layers dir/ -o out.k2d <i># compile K2D2</i>
 <b>live2d-forge</b> verify out.k2d --orig clean.png --ir layer_ir.json <i># 7 hard checks</i>
 <b>live2d-forge</b> site   sync|serve|status|deploy              <i># publish the static stage</i>`,
-  stackH3: "One pipeline, six steps",
+  stackH3: "Six steps, all reading one blueprint",
   stackSub: "Judgment in steps 01–02 comes from the Skill; every other step is a replayable deterministic command, and the output is a bundler-free static page",
   sc0Step: "00 · Canvas", sc0Env: "Alpha & registration", sc0Desc: "Normalizes alpha and canvas size; full-body art is registered to 2048×2048.",
   sc1Step: "01 · Blueprint", sc1Env: "layer_ir.json · 6 sections", sc1Desc: "Draw order, generation inputs and occlusion are written down before the first generation call.",
@@ -1402,9 +1588,9 @@ const EN = {
   sc3Step: "03 · Pack & Rig", sc3Env: "Local binary · seconds", sc3Desc: "Compiles K2D2: harmonic weights, 21-bone skeleton, 21-cell mouth grid and surface maps.",
   sc4Step: "04 · Live Stage", sc4Env: "Real time in the browser", sc4Desc: "Spring-damper rig, 7 styles incl. Clean, voiced lip-sync and phone gyroscope.",
   sc5Step: "05 · Check & Publish", sc5Env: "7 checks + 4 bars", sc5Desc: "Compared pixel for pixel with the source, then mirrored to a static site.",
-  s1H2: "Blueprint First: Six Declarative Sections in layer_ir.json",
+  s1H2: "Blueprint First: layer_ir.json Drives the Pipeline",
   s1Lede: "The easy mistake when splitting an illustration is to let draw order decide everything: paint the back first, then the front, let each new layer borrow from the last … and one bad layer poisons every layer after it. So before the first <code>gen</code> call, the Skill freezes a <code>layer_ir.json</code> that answers three unrelated questions separately: <b>what draws in front of what</b>, <b>what a generation may look at</b>, and <b>what hides what, and where each part hangs</b>.",
-  s1Src: "Below: the real structure and counts from Celeste's bundle (redacted excerpts). Switch between the three lines; click any row to see its relations.",
+  s1Src: "First, how the data flow was turned the right way round; below, the real structure and counts from Celeste's bundle (redacted excerpts). Switch between the three lines; click any row to see its relations.",
   fig11: "The real draw order of layers[] (z from back to front); skipped layers are marked “…”. The links on the right follow the selected line: slices sharing a part, the refs whitelist, or covers.",
   s12H3: "The blueprint, built: all 49 layers",
   fig12: "Full-body input (registered to 2048×2048 by prep --full-body). The red box marks the head, split separately at about 4.7× supersampling; hover a tile to locate it on the source. Layers tagged amodal are painted complete behind the hair, skirt and sleeves.",
@@ -1470,8 +1656,8 @@ const EN = {
   dirLoading: "Loading live WebGPU stage…",
   dirHint: "Drag horizontally to whip · Tap to react",
   fig51: "Live WebGPU stage (Celeste) with the skeleton overlay tracking the mesh.",
-  s6H2: "Checks & Bars: Every Build Against the Original",
-  s6Lede: "Static checks catch broken files, not “no longer looks like the original”. So checking has three layers: <code>verify</code> runs 7 hard checks; before release a person guards 4 product bars and compares the live render 1:1 with the original, zoomed in; and the repository-wide <code>forge_architecture</code> ratchet keeps the code from growing.",
+  s6H2: "Loop & Bars: Every Build Back to the Original",
+  s6Lede: "All-green metrics do not mean it looks right: one build passed every metric to six decimal places, and a person saw it was off within three seconds. So every build is checked three ways: <code>verify</code> runs 7 hard checks and writes a JSON receipt; a person guards 4 product bars and always puts the live render 1:1 beside the original, zoomed in; and the repository's <code>code_tokens()</code> ratchet keeps code from growing, so no character can be fixed by adding a special case.",
   s6Src: "Drag left/right to compare the original illustration with the live render.",
   fig61: "Left: original illustration; right: WebGPU rest render from the same camera, aligned pixel for pixel (49 layers · 21 bones).",
   qa1H4: "verify · 7 hard checks",
@@ -1504,7 +1690,7 @@ const EN = {
   l8T: "Blurring back hair from surrounding colors",
   l8P: "No strand texture—looks like slime. → Inpaint with an image model using the two recipes, and let pack add a separate skull backing.",
   l10T: "Writing judgment as hard-coded rules",
-  l10P: "Semantic and aesthetic judgment was once encoded as thresholds, layer-name regexes and piles of empirical pixel rules; the repository swelled to nearly 90k lines and misfired on every new art style. → Consolidated into SKILL.md, six atomic commands and the 7-check verify, locked by a token ratchet: source shrank to about 32k lines and production tokens fell by more than half.",
+  l10P: "Semantic and aesthetic judgment was once encoded as thresholds, layer-name regexes and piles of empirical pixel rules; the repository swelled to nearly 90k lines and misfired on every new art style. → Consolidated into SKILL.md and six atomic commands (compared in 3.2), locked by a token ratchet: source shrank to about 32k lines and production tokens fell by more than half.",
   s72H3: "Limitations",
   lim1: "<b>Single input image</b>: hidden regions are model guesses; larger motions expose more of them.",
   lim2: "<b>Seam limits under large motion</b>: the 21-bone rig now drives both arms and legs naturally, but static seam overlaps only absorb small-to-moderate shear; wide waves or pointing gestures remain bounded by the topology of a single picture.",
@@ -1534,6 +1720,63 @@ const EN = {
   hsP4: "<b>Pinned roots, skinned per lock.</b> The shape curve is a clamped cubic B-spline, so displacement and slope are both zero at the root. Every mesh vertex gets a Gaussian weight by its distance from the lock's centre line, loosening from root to tip. The back hair follows a skull ellipse fitted from the face outline, so it never leaves the scalp during a head turn; the braid hangs from the jaw and bends as one piece.",
   hsP5: "<b>Layers that don't fight.</b> The 4 hair layers never overlap (see 2.3), and pieces cut from one lock share a shadow order, so their seams never shade each other.",
   hsP6: "<b>Anisotropic strand highlights.</b> <code>strandLight</code> computes two highlights along the baked strand tangent T: the main one on the axis T + N·(shift − 0.085), exponent 590, thin and bright; the second on T + N·(0.155 + 0.72·shift), exponent 148, tinted by the hair colour. shift comes from the strand map's B channel, so highlights bend along each lock instead of running straight across the head. A (1 − N·V)² rim is added at the edges. There are four hair presets—classic, matte, silk and band; silk and band raise gloss to 1.22×, and matte is the default.",
+  loopH3: "Not a straight line: the blueprint sits in the middle, results loop back",
+  loopSub: "The six steps above are the first pass; the inner loop below is what makes the character good",
+  loK1: "① Blueprint in charge",
+  loK1P: "layer_ir.json is frozen before the first generation. Each of the five downstream steps reads its own section, and none makes a judgment of its own.",
+  loK2: "② Closed-loop feedback",
+  loK2P: "Every build goes 1:1 beside the original first, then verify's JSON receipt is read; problems go back to the blueprint or a single layer, then repack and re-verify.",
+  loK3: "③ Emergence",
+  loK3P: "No per-character cases in the commands. Light, shadow and sway come from one set of equations acting on the blueprint; a new character only needs a new blueprint.",
+  loCoreTag: "Frozen · in charge",
+  loCoreS: "canvas · parts · layers · covers · refs · pose",
+  loCoreE: "validated by blueprint.pion: references exist, refs acyclic, covers ordered",
+  loF1: "reads the refs whitelist: each layer's model sees only what the blueprint allows",
+  loF2: "reads covers: fills only the hidden, locks visible pixels back to the original",
+  loF3: "reads layers · parts · attach: draw order and attachment → weights and 21 bones",
+  loF4: "reads material domains and baked maps: one set of equations for light, shadow, sway",
+  loF5: "reads the whole blueprint: 7 hard checks against intent, a JSON receipt",
+  loB1: "first build beside the original, zoomed, read against the JSON receipt",
+  loB2K: "Cause",
+  loB2: "pin it to one layer and one section of the blueprint",
+  loB3K: "Fix",
+  loB3: "edit the blueprint or make one isolated single-image patch, then repack and re-verify",
+  loCap: "The inner loop: solid lines are one pass, dashed lines one round of fixes. A build is done only when both the eye and the receipt pass; Celeste's four real rounds are in 6.2.",
+  flOldK: "Backwards · early",
+  flO1: "Hand-write 13 prompts and generate blind",
+  flO2: "Write layer_hints only after the image is split",
+  flO3: "layer_hints used only for packing and checks",
+  flOOut: "The image model never knew the structure: the back hair kept copying the front's centre-parted bangs and highlights.",
+  flNewK: "Turned around · now",
+  flN1: "Freeze <code>layer_ir.json</code> (grown out of layer_hints) before the first <code>gen</code>; <code>blueprint.pion</code> validates it first",
+  flN2: "One intent drives five downstream steps:",
+  flC1: "refs whitelist",
+  flC2: "occlusion & lock-back",
+  flC3: "draw order & attachment",
+  flC4: "materials & light",
+  flC5: "7 hard checks",
+  flNOut: "What the model may look at when painting the back hair is decided by <code>refs</code>; any image not on the whitelist, <code>gen</code> refuses to send to the model.",
+  fig10: "The data flow turned around: the blueprint went from notes written after the split to the control frozen before generation.",
+  s32H3: "Emergent, not tuned case by case",
+  emgOld: "Hard-coded · overfitted (early)",
+  emgNew: "Emergent by design (now)",
+  emg1K: "Skeleton & skinning",
+  emg1O: "48 lines of driver code packed with 17 empirical decimals and 25 hand-numbered filter slots; skinning copied 6 empirical ranges taken from Celeste's hand-made reference.",
+  emg1N: "Weights solve the discrete harmonic equation <code>Δw = 0</code> from the mesh and bones alone; one spring-damper solver with physically derived constants (e.g. the pendulum <code>ω = √(g/L)</code>) covers any orientation and 0–2 legs.",
+  emg2K: "Split planning",
+  emg2O: "A 2,330-line plan generator: four fixed slots, then prompt assembly.",
+  emg2N: "A 69-line <code>SKILL.md</code> + the 6-section blueprint + six atomic commands; judgment stays with an agent that can see the image.",
+  emg3K: "Light & hair",
+  emg3O: "271 lines of hard-coded layer names and two material tables that drifted apart.",
+  emg3N: "Each layer declares only a material domain, 4 material numbers and baked form / strand maps; every layer shares one 24-sample <code>layerShadow</code>, and all 18 hair strands share one 4-node chain.",
+  emg4K: "Quality gates",
+  emg4O: "Numeric locks (sway 5–7%, waist-to-shoulder ≤ 1.40, lag 2–6 frames) that invited teaching to the test.",
+  emg4N: "Only 4 hard product bars; the rest is 1:1 review against the original and zero-tuning runs on new characters.",
+  emgNote: "<code>SKILL.md</code> states the boundary near the top: no 7th command, no schedulers or shadow scripts, no per-character cases, no empirical skinning numbers. The consolidation removed 65,756 lines; since then the <code>code_tokens()</code> ratchet only lets production code shrink. Good results are not tuned for one character; they grow out of the same equations acting on a new blueprint.",
+  ltEm: "No light here was tuned for Celeste either: each layer declares only its material domain, 4 material numbers and baked form maps, and how light falls and shadows cast is computed by the same shading equations for every character.",
+  hsEm: "Hair works the same way: all 18 strands run the same 4-node chain equation, differing only in stiffness and damping across 4 groups (bangs, side, back, tail). The S-shaped swing comes out of the equation, not out of hand-placed frames.",
+  s62H3: "The inner loop: four real rounds on Celeste",
+  fig62: "Each round walks the same loop: 1:1 review finds the problem → root cause → fix the blueprint, patch one image or correct a shared equation → repack and re-verify. Click the list to switch.",
   crRefLic: "REFERENCE",
   crRefLic2: "BENCHMARK",
   crPaperLic: "PAPER",
@@ -1676,12 +1919,12 @@ const moodCol = k => (MOOD[k] ? MOOD[k][2] : "#8a857a");
   const C = D.psd_crop, cw = C[2]-C[0], ch = C[3]-C[1];
   const P = (x,y)=>[(x-C[0])/cw,(y-C[1])/ch];
   const tags = [
-    {s:1, side:"l", t:["先画蓝图","Blueprint First"], e:["layer_ir.json · 6 段","layer_ir.json · 6 sections"], d:["动笔前写清谁在前、靠什么画、挡住谁。","Who is in front, what to reference, what hides what."], p:P(985,95)},
+    {s:1, side:"l", t:["蓝图主控","Blueprint in Charge"], e:["layer_ir.json · 6 段","layer_ir.json · 6 sections"], d:["动笔前冻结：谁在前、靠什么画、挡住谁。","Frozen first: order, references, occlusion."], p:P(985,95)},
     {s:2, side:"l", t:["拆层与补底","Split & Backfill"], e:["origOnly · cut restore","origOnly · cut restore"], d:["AI 只补看不见的，可见像素锁回原画。","The model paints only the hidden; visible pixels stay original."], p:P(905,520)},
     {s:3, side:"l", t:["打包与绑骨","Pack & Rig"], e:["49 层 · 21 骨 · Δw=0","49 layers · 21 bones · Δw=0"], d:["纯 Pion 几秒编译出全身骨架。","Pure Pion compiles the full rig in seconds."], p:P(930,1405)},
     {s:4, side:"r", t:["开口说话","Voice & Lip-Sync"], e:["Gemini 3.8 Flash TTS","Gemini 3.8 Flash TTS"], d:["中英配音、口型与逐句情绪。","Bilingual voice, vowels and moods."], p:P(1030,268)},
     {s:5, side:"r", t:["实时舞台","Live WebGPU Stage"], e:["含 Clean 共 7 种画风","7 styles (incl. Clean)"], d:["弹簧-阻尼骨架、打光与陀螺仪。","Spring-damper rig, lighting and gyro."], p:P(1238,984)},
-    {s:6, side:"r", t:["校验与底线","Checks & Bars"], e:["verify 7 检 · 4 条底线","verify 7 checks · 4 bars"], d:["逐像素对照原画，代码只减不增。","Pixel-checked against the source; code only shrinks."], p:P(1170,1920)},
+    {s:6, side:"r", t:["闭环校验","Loop & Checks"], e:["1:1 目检 · verify 回执","1:1 review · verify receipt"], d:["不像就回到蓝图修，再重打包重验。","Off? Fix the blueprint, repack, re-verify."], p:P(1170,1920)},
   ];
   const L = $("#colL"), R = $("#colR");
   const svg = $("#lead"), atlas = $("#atlas"), img = $("#heroImg");
@@ -2518,9 +2761,9 @@ const VO = (function s4(){
       code: "fn portraitLight(nl: f32, shadow: f32, sss: f32) -> vec3f {\n  // Red scatters farther across the light terminator.\n  let wrap = vec3f(0.29) + vec3f(0.26, 0.08, 0.03) * sss;\n  return smoothstep(-wrap, vec3f(0.87), vec3f(nl)) * (0.30 + 0.70 * shadow);\n}",
       src: "stage/k2d/wgsl_materials.js" },
     { k: "white point", t: ["白点自适应：不把原画的明暗再算一遍", "Adapted white point: don't shade the shading twice"],
-      p: ["原画已经画好了漫反射明暗，再乘一遍完整光照就会重复变暗、变色。Clean 画风对入射光做部分白点适应：只保留 27% 的光色，亮度按约 Y^0.68 压缩。光的方向感和冷暖还在，但原画里的固有明暗不会被再算一次。",
-          "The painting already contains its diffuse shading; multiplying full lighting on top darkens and tints it twice. The Clean style partially adapts the white point of the incoming light: it keeps 27% of the light colour and compresses luminance to roughly Y^0.68. Direction and warmth survive, but the painted shading is not applied a second time."],
-      code: "// The source already contains diffuse shading.\nY = dot(E, vec3f(0.2126, 0.7152, 0.0722));\nadapted = mix(vec3f(Y), E, 0.27) * pow(Y, -0.32);  // output ≈ Y^0.68",
+      p: ["原画已经画好了漫反射明暗，再乘一遍完整光照就会重复变暗、变色。Clean 画风对入射光做部分白点适应：只保留 27% 的光色，亮度按约 Y^0.68 压缩。光的方向感和冷暖还在，但原画里的固有明暗不会被再算一次。皮肤另走一条：它的光照响应要除以同一情绪光下一块正对观者、不受遮挡的参考平面的响应，再由 paintedTone 校正色调曲线，让这块参考白还原成原画的颜色。这样暖光里的脸不会被压暗、拉棕，明暗和投影的形状照旧。",
+          "The painting already contains its diffuse shading; multiplying full lighting on top darkens and tints it twice. The Clean style partially adapts the white point of the incoming light: it keeps 27% of the light colour and compresses luminance to roughly Y^0.68. Direction and warmth survive, but the painted shading is not applied a second time. Skin takes its own path: its response is divided by the response of an unshadowed plane facing the viewer under the same mood, and paintedTone rescales the tone curve so that this reference white returns the painted colour. A face under warm light is no longer darkened or pushed toward brown, while its shading and cast shadows keep their shape."],
+      code: "// The source already contains diffuse shading.\nY = dot(E, vec3f(0.2126, 0.7152, 0.0722));\nadapted = mix(vec3f(Y), E, 0.27) * pow(Y, -0.32);  // output ≈ Y^0.68\n\n// Skin: normalize by a viewer-facing plane under the same mood.\nresponse = portraitResponse(amb, direct, bounce) / white;\nlit = paintedTone(lit, paint, skinMask);",
       src: "stage/k2d/wgsl_relight.js" },
     { k: "eyes", t: ["眼睛：角膜视差与眼睑阴影", "Eyes: corneal parallax and lid shadow"],
       p: ["虹膜按头部转角和指针视差偏移取样，偏移量乘 (1 − 0.78·r²)，越靠近边缘越小，看起来像隔着一层凸起的角膜。眼睑阴影沿光的方向取 3 个样本，眨眼时加深。高光点（指数 105 / 26）和背光一侧的虹膜焦散（指数 2.1）都跟着光走。",
@@ -2627,6 +2870,97 @@ const VO = (function s4(){
   reset(); renderBtns(); draw();
   onLang(() => { renderBtns(); draw(); });
   if ("IntersectionObserver" in window) new IntersectionObserver(es => { if (!seen && es.some(e => e.isIntersecting)) { seen = true; whip(); } }, { threshold: 0.4 }).observe(box);
+})();
+
+/* ---------------- LOOP · OVERVIEW ---------------- */
+(() => {
+  const lo = $("#lo"), svg = $("#loSvg");
+  if (!lo || !svg) return;
+  function draw() {
+    if (getComputedStyle(svg).display === "none") { svg.innerHTML = ""; return; }
+    const o = lo.getBoundingClientRect();
+    const R = n => { const r = n.getBoundingClientRect(); return { l: r.left - o.left, r: r.right - o.left, t: r.top - o.top, b: r.bottom - o.top, cx: (r.left + r.right) / 2 - o.left, cy: (r.top + r.bottom) / 2 - o.top }; };
+    const core = R($("#loCore")), F = [...lo.querySelectorAll(".lo-fwd li")].map(R), B = [...lo.querySelectorAll(".lo-back li")].map(R);
+    svg.setAttribute("viewBox", `0 0 ${o.width} ${o.height}`);
+    svg.setAttribute("width", o.width); svg.setAttribute("height", o.height);
+    const y = Math.min(...F.map(f => f.cy)), yb = Math.min(...B.map(b => b.cy));
+    const seg = [];
+    seg.push(`<path class="f" d="M${core.r} ${y} H${F[0].l - 3}" marker-end="url(#loA)"/>`);
+    for (let i = 0; i < F.length - 1; i++) seg.push(`<path class="f" d="M${F[i].r} ${y} H${F[i + 1].l - 3}" marker-end="url(#loA)"/>`);
+    const v = F[F.length - 1], b0 = B[0];
+    seg.push(`<path class="k" d="M${v.cx} ${v.b} V${b0.t - 3}" marker-end="url(#loK)"/>`);
+    for (let i = 0; i < B.length - 1; i++) seg.push(`<path class="k" d="M${B[i].l} ${yb} H${B[i + 1].r + 3}" marker-end="url(#loK)"/>`);
+    const last = B[B.length - 1];
+    seg.push(`<path class="k" d="M${last.l} ${yb} H${core.r + 3}" marker-end="url(#loK)"/>`);
+    svg.innerHTML = `<defs><marker id="loA" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#16151a"/></marker><marker id="loK" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#b23f2a"/></marker></defs>` + seg.join("");
+  }
+  let raf = 0;
+  const later = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); };
+  window.addEventListener("resize", later);
+  if (window.ResizeObserver) new ResizeObserver(later).observe(lo);
+  onLang(later);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(later);
+  later();
+})();
+
+/* ---------------- 06.2 · INNER LOOP ---------------- */
+(() => {
+  const CASES = [
+    { tag: ["改蓝图", "Blueprint"],
+      t: ["脸被磨了皮", "The face came back airbrushed"],
+      see: ["首版脸部在原画旁 1:1 放大：油画肤质被磨平，整体提亮、偏红。可当时 verify 的平均误差只有 2.71，数字上「很像」。",
+            "Blown up 1:1 beside the original, the first face had lost its painted skin texture and drifted brighter and redder. Yet verify's mean error was only 2.71: on paper it “matched”."],
+      why: ["拆脸时同时喂了原画、泥塑白模和色块分割图。模型把白模当成「表面应该长这样」，4 块纯肤区的高频细节丢了 32–46%。",
+            "The face pass was fed the original plus a clay render and a flat part map. The model read the clay as “this is what the surface looks like” and lost 32–46% of the fine detail in four pure-skin regions."],
+      fix: ["改蓝图：脸底的 refs 只留原画（origOnly）。补画之后用 cut restore 按到遮挡边的距离，把看得见的像素锁回原画。",
+            "Blueprint: the face base's refs keep only the original (origOnly). After fill-in, cut restore locks visible pixels back to the original by their distance from the nearest occluder edge."],
+      m: [["纯肤区平均误差", "pure-skin mean error"], "1.95–3.90 → 0.21–0.33"],
+      m2: ["纹理保留 80–82% · verify 可见纹理比 0.791（门槛 0.72）", "texture kept 80–82% · verify visible-texture ratio 0.791 (bar 0.72)"] },
+    { tag: ["单图补丁", "Single-image patch"],
+      t: ["后发抄了正面刘海", "The back hair copied the bangs"],
+      see: ["首轮补出的后发轮廓是对的，却把正面的中分刘海和高光原样印了上去；转头一露出来，就是一张鬼脸印。",
+            "The first back-hair fill had the right silhouette but stamped the front's centre-parted bangs and highlights onto it. Turn the head and a ghost face shows through."],
+      why: ["模型的本能是照着描：只要正面原画还在输入里，后脑勺就会长出刘海。文字提示管不住它的眼睛。",
+            "The model's instinct is to trace: as long as the front-facing original is in its input, the back of the head grows bangs. Words in the prompt cannot stop its eyes."],
+      fix: ["先按 refs 白名单走三图配方：原画、剥掉前景的引导图、#0033CC 实心剪影。仍有误抄的地方做单图孤立补丁：从输入里拿掉原画，cut smooth / cut fill 擦掉印迹，只给与角色无关的结构提示，再 cut paste 贴回。",
+            "First the three-image recipe allowed by refs: the original, a guide with the foreground peeled away, and a solid #0033CC silhouette. Where copying remains, a single-image isolated patch: take the original out of the input, erase the imprint with cut smooth / cut fill, give only character-agnostic structural hints, then cut paste it back."],
+      m: [["verify 印迹相关度", "verify imprint correlation"], "0.4773 ≤ 0.72"],
+      m2: ["可见锚点区 0 / 18,048 像素被改动", "0 of 18,048 visible anchor pixels changed"] },
+    { tag: ["单图补丁 + 通用常数", "Patch + shared constants"],
+      t: ["眼睛发白，高光落进瞳孔", "Milky eyes, a glint on the pupil"],
+      see: ["实机里虹膜蒙着一层乳白雾；低头再开提灯时，高光被拉到了瞳孔正中。",
+            "On the live stage the irises wore a milky haze, and with the head lowered under the lantern the catchlight slid onto the middle of the pupil."],
+      why: ["两处。素材：高光层残留一层铺满虹膜的低透明度白雾。几何：高光静止时离瞳孔本就很近，随转头的视差位移上限却太大，又被提灯拉得太多。",
+            "Two causes. Asset: the highlight layer carried a faint white haze over the whole iris. Geometry: the catchlight already rests close to the pupil, yet its parallax with head turns was allowed to travel too far and the lantern pulled it too hard."],
+      fix: ["素材：对高光层做顶帽去雾，只留原画里那几处小反光。几何：不为这个角色挪像素，而是按角膜几何重推视差上限：3 个所有角色共用的常数。",
+            "Asset: a top-hat dehaze on the highlight layer keeps only the small reflections painted in the original. Geometry: instead of nudging pixels for this character, the parallax bounds were re-derived from corneal geometry: 3 constants shared by every character."],
+      m: [["高光层有效像素", "effective highlight pixels"], "13,247 → 709"],
+      m2: ["glintX 0.48 → 0.16 · glintY 0.48 → 0.10 · 提灯 tracking 0.15 → 0.04", "glintX 0.48 → 0.16 · glintY 0.48 → 0.10 · lantern tracking 0.15 → 0.04"] },
+    { tag: ["通用方程", "Shared equation"],
+      t: ["暖光下皮肤发棕", "Skin turned brown under warm light"],
+      see: ["暖光舞台上，脸和肩发暗、偏棕；纸色背景下，额头比原画偏了 (−8, −19, −22)。",
+            "On a warm stage the face and shoulders went dark and brown; on the paper backdrop the forehead was off from the original by (−8, −19, −22)."],
+      why: ["贴图本身没偏。皮肤的光照响应偏暖（红约是蓝的 1.26 倍），却没做白点适应；色调曲线的肩部又把明亮的肤色压了下去。",
+            "The texture was fine. The skin's lighting response was warm-biased (red about 1.26× blue) with no white adaptation, and the tone curve's shoulder compressed bright painted skin."],
+      fix: ["不碰角色、不碰贴图，只改一处所有角色共用的着色：皮肤除以同一情绪光下正对观者的参考平面的响应，再用 paintedTone 让色调曲线在这块参考白上还原原画（见 5.2 第 04 步）。",
+            "No character or texture edits; one shared shading change: skin is divided by the response of a viewer-facing reference plane under the same mood, and paintedTone makes the tone curve return the painted value on that reference white (see 5.2, step 04)."],
+      m: [["额头相对原画的偏差", "forehead offset from the original"], "(−8, −19, −22) → (+6, +6, +6)"],
+      m2: ["明暗、投影和情绪光对比的形状不变", "shading, cast shadows and mood contrast keep their shape"] },
+  ];
+  const STAGES = [["see", ["看到", "Seen"]], ["why", ["根因", "Root cause"]], ["fix", ["回修", "Fix"]]];
+  let cur = 0;
+  function render() {
+    const li = LANG === "en" ? 1 : 0;
+    $("#fxList").innerHTML = CASES.map((c, i) => `<button type="button" class="fx-s${i === cur ? " on" : ""}" role="tab" aria-selected="${i === cur}" data-i="${i}"><b>${String(i + 1).padStart(2, "0")}</b><span>${c.t[li]}</span><small>${c.tag[li]}</small></button>`).join("");
+    const c = CASES[cur];
+    $("#fxD").innerHTML = `<div class="fx-k">${li ? "ROUND " : "第 "}${cur + 1}${li ? "" : " 轮"} · ${c.tag[li]}</div><h4>${c.t[li]}</h4>` +
+      STAGES.map(([k, l]) => `<div class="fx-row"><span class="fx-l">${l[li]}</span><p>${c[k][li]}</p></div>`).join("") +
+      `<div class="fx-row fx-m"><span class="fx-l">${li ? "Re-verified" : "重验"}</span><div><small>${c.m[0][li]}</small><b>${c.m[1]}</b><p>${c.m2[li]}</p></div></div>` +
+      `<p class="fx-n">${li ? "None of the four rounds added a Celeste-only rule: each changed the blueprint, patched one image, or fixed an equation every character shares." : "4 次回修没有一处是为塞莱斯特写的特例：要么改蓝图，要么补一张图，要么修一个所有角色共用的方程。"}</p>`;
+  }
+  $("#fxList").addEventListener("click", e => { const b = e.target.closest(".fx-s"); if (!b) return; cur = +b.dataset.i; render(); });
+  onLang(render);
+  render();
 })();
 
 applyLang(LANG, false);
