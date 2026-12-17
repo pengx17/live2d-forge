@@ -111,26 +111,6 @@ export function mountDebugOverlay(api) {
         if (!armLabel || pts[1][0] > armLabel[0]) armLabel = pts[1];
       }
       if (armLabel) drawOvLabel(armLabel[0] + 10, armLabel[1] + 4, ovT("手臂三段链（肩·肘·腕）", "3-Stage Arm Chain"), "#78c8ff");
-      const wsList = sk.wideSleeves || [];
-      let wsLabel = null;
-      for (const ws of wsList) {
-        const pts = ws.joints.map(([x, y]) => toK2D(x, y));
-        octx.save();
-        octx.strokeStyle = "rgba(94,234,212,.92)"; octx.lineWidth = 2.6; octx.setLineDash([6, 3]);
-        octx.beginPath();
-        pts.forEach((pt, i) => (i ? octx.lineTo(pt[0], pt[1]) : octx.moveTo(pt[0], pt[1])));
-        octx.stroke();
-        octx.setLineDash([]);
-        pts.forEach((pt, i) => {
-          octx.beginPath();
-          octx.arc(pt[0], pt[1], i === 0 ? 4.6 : 3.6, 0, Math.PI * 2);
-          octx.fillStyle = i === 0 ? "#f2efe7" : "#5eead4"; octx.fill();
-          octx.strokeStyle = "#0f766e"; octx.lineWidth = 1.2; octx.stroke();
-        });
-        octx.restore();
-        if (!wsLabel || pts[1][0] > wsLabel[0]) wsLabel = pts[1];
-      }
-      if (wsLabel) drawOvLabel(wsLabel[0] + 10, wsLabel[1] + 4, ovT("广袖垂坠链（胸襟锚定）", "Wide-sleeve drape chain"), "#5eead4");
     }
 
     if (showsMode("body")) {
@@ -189,30 +169,29 @@ export function mountDebugOverlay(api) {
     }
 
     if (showsMode("bust") && sk.bustOverlay) {
-      const bo = sk.bustOverlay;
-      const pCL = toK2D(bo.clavL[0], bo.clavL[1]);
-      const pCR = toK2D(bo.clavR[0], bo.clavR[1]);
-      const pxScale = cr.height / Math.max(1, 2 * halfY);
+      const [pCL, pCR] = sk.bustOverlay.clavicle.map((p) => toK2D(...p));
+      const trace = (pts, width, color) => {
+        octx.beginPath();
+        pts.forEach((pt, i) => (i ? octx.lineTo(...pt) : octx.moveTo(...pt)));
+        octx.lineWidth = width + 2; octx.strokeStyle = "rgba(13,14,19,.5)"; octx.stroke();
+        octx.lineWidth = width; octx.strokeStyle = color; octx.stroke();
+      };
       octx.save();
-      octx.strokeStyle = "rgba(143,224,168,.92)"; octx.setLineDash([5, 4]); octx.lineWidth = 1.6;
-      octx.beginPath(); octx.moveTo(pCL[0], pCL[1]); octx.lineTo(pCR[0], pCR[1]); octx.stroke();
+      octx.lineCap = octx.lineJoin = "round";
+      octx.setLineDash([5, 4]);
+      trace([pCL, pCR], 1.6, "rgba(143,224,168,.92)");
+      octx.setLineDash([]);
+      let wire;
+      for (const cup of sk.bustOverlay.cups) {
+        const rim = cup.rim.map((p) => toK2D(...p));
+        trace(rim, 0.8, "rgba(255,214,122,.7)");
+        trace(rim.slice(0, 13), 2.2, "#ffd67a");
+        octx.beginPath(); octx.arc(...toK2D(...cup.center), 3, 0, Math.PI * 2); octx.fillStyle = "#ff5c7c"; octx.fill();
+        wire = rim[0];
+      }
       octx.restore();
       drawOvLabel(pCL[0], pCL[1] - 8, ovT("锁骨 0 位移锚定线", "Clavicle zero-drift anchor"), "#8fe0a8");
-      const kCups = [
-        { pt: toK2D(bo.r[0], bo.r[1]), rx: bo.r[2] * pxScale, ry: bo.r[3] * pxScale, rot: -0.14 },
-        { pt: toK2D(bo.l[0], bo.l[1]), rx: bo.l[2] * pxScale, ry: bo.l[3] * pxScale, rot: 0.14 },
-      ];
-      for (const cup of kCups) {
-        octx.save();
-        octx.beginPath(); octx.ellipse(cup.pt[0], cup.pt[1], cup.rx, cup.ry, cup.rot, 0, Math.PI * 2);
-        octx.strokeStyle = "rgba(255,214,122,.92)"; octx.lineWidth = 1.7; octx.stroke();
-        octx.beginPath(); octx.ellipse(cup.pt[0], cup.pt[1], cup.rx * 0.55, cup.ry * 0.55, cup.rot, 0, Math.PI * 2);
-        octx.setLineDash([3, 3]); octx.strokeStyle = "rgba(255,112,166,.92)"; octx.lineWidth = 1.3; octx.stroke();
-        octx.setLineDash([]);
-        octx.beginPath(); octx.arc(cup.pt[0], cup.pt[1], 3.0, 0, Math.PI * 2); octx.fillStyle = "#ff5c7c"; octx.fill();
-        octx.restore();
-      }
-      drawOvLabel(kCups[1].pt[0] + kCups[1].rx + 8, kCups[1].pt[1], ovT("双杯体块协同", "Dual-cup cohesive spring"), "#ffd67a");
+      drawOvLabel(wire[0] + 8, wire[1], ovT("双杯钢圈 · 弹簧位移", "Cup underwires · spring offset"), "#ffd67a");
     }
 
     if (showsMode("acc")) {

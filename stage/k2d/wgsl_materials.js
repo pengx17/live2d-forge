@@ -86,6 +86,20 @@ fn portraitLight(nl: f32, shadow: f32, sss: f32) -> vec3f {
   return smoothstep(-wrap, vec3f(0.87), vec3f(nl)) * (0.30 + 0.70 * shadow);
 }
 
+// Painted skin is already lit. Divide its response by the response of an
+// unshadowed plane facing the viewer so that plane keeps its painted color.
+fn portraitResponse(ambient: vec3f, direct: vec3f, bounce: vec3f) -> vec3f {
+  return (ambient * vec3f(1.16, 1.07, 1.01) + direct) * 0.80 + vec3f(0.19, 0.15, 0.13) * bounce;
+}
+
+// The painting is display referred. Scale the tone curve so a pixel under the
+// reference white returns its painted value instead of a compressed one.
+fn paintedTone(lit: vec3f, paint: vec3f, weight: f32) -> vec3f {
+  let rest = filmicShoulderLin(paint);
+  let gain = max(max(paint.r, max(paint.g, paint.b)), 0.001) / max(max(rest.r, max(rest.g, rest.b)), 0.001);
+  return filmicShoulderLin(lit) * mix(1.0, gain, weight);
+}
+
 fn satinLobe(n: vec3f, v: vec3f, l: vec3f, axis: vec3f, warp: f32, weft: f32) -> f32 {
   let weight = smoothstep(0.0, warp * warp, dot(n.xy, n.xy));
   let widthT = mix(sqrt(warp * weft), warp, weight);

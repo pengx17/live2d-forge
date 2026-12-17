@@ -44,10 +44,10 @@ pionc build --release --locked -o live2d-forge
 
 ## Stage, Checks & Capture
 
-- **Stage runtime (`stage/`)**: native ES modules without hand-written `?v=` strings; `site sync` injects deterministic 10-hex cache-busting hashes into `pages_dist/stage/index.html` only. `stage/k2d/materials.json` is the single source of truth shared between the Pion compiler and `stage/k2d/layer_ir.js`. Full-body `K2D2` bundles open with an upper-body primary framing and remain zoomable/pannable to full body. The interactive `K2D2` stage supports `stage.bustCups` with debug bust-cup overlays disabled (`bustOverlay = null`), and `scripts/capture.mjs` strips `bustCups` in memory.
+- **Stage runtime (`stage/`)**: native ES modules without hand-written `?v=` strings; `site sync` injects deterministic 10-hex cache-busting hashes into `pages_dist/stage/index.html` only. `stage/k2d/materials.json` is the single source of truth shared between the Pion compiler and `stage/k2d/layer_ir.js`. Full-body `K2D2` bundles open with an upper-body primary framing and remain zoomable/pannable to full body. The interactive stage drives `stage.bustCups` on by default; the rig overlay traces both cup underwires and the clavicle anchor from the deformed mesh.
 - **Skeletal dynamics (`stage/k2d/skeleton.js`)**: unified second-order implicit-Euler spring-damper solver with Kelvin-Voigt pelvis-to-chest coupling, analytical 2-bone IK, contact projection, bounded stepping, and arbitrary 2D orientation invariance (`0`, `1`, or `2` legs).
 - **Capture & checks (`scripts/`)**:
-  - `scripts/capture.mjs` — zero-dependency Node 22 CDP CLI (`serve`, `shot`, `record`, `check`; bust physics disabled by default in memory).
+  - `scripts/capture.mjs` — zero-dependency Node 22 CDP CLI (`serve`, `shot`, `record`, `check`; bust physics on by default, `--no-bust` strips it in memory).
   - `scripts/stage.test.mjs` — core behavior tests for bundle decoding, `runtimeIR`, solver dynamics, views, cloth, eyes, and lip-sync.
 - **Verification**:
 

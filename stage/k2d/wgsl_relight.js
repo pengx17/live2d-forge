@@ -641,12 +641,12 @@ fn computePost(uv: vec2f) -> PostResult {
     }
 
     if (optics && skinMask > 0.01) {
-      var skinLight = ambLin * vec3f(1.16, 1.07, 1.01) + keySkinCol * keyAtt * keyCastCol * portraitLight(ndotl, selfShad, r.gndAmb.w);
+      var direct = keySkinCol * keyAtt * keyCastCol * portraitLight(ndotl, selfShad, r.gndAmb.w);
       if (lanActive) {
-        skinLight += r.lanternCol.rgb * lAtt_save * lCast_save * portraitLight(dot(N_use, Ll_save), lShad_save, r.gndAmb.w);
+        direct += r.lanternCol.rgb * lAtt_save * lCast_save * portraitLight(dot(N_use, Ll_save), lShad_save, r.gndAmb.w);
       }
-      let bounce = vec3f(0.19, 0.15, 0.13) * ao * ambContact * (1.0 - 0.46 * contact);
-      let response = skinLight * 0.80 + bounce;
+      let white = portraitResponse(mix(r.gndAmb.rgb, r.skyAmb.rgb, 0.5), keySkinCol * portraitLight(select(L_key.z, 1.0, isCandlePoint), 1.0, r.gndAmb.w), vec3f(1.0));
+      let response = portraitResponse(ambLin, direct, ao * ambContact * (1.0 - 0.46 * contact)) / white;
       totalIrrad = mix(totalIrrad, response, skinMask * (1.0 - eyeLayer));
     }
     if (optics && clothBase > 0.01) {
@@ -934,7 +934,7 @@ fn computePost(uv: vec2f) -> PostResult {
       litLin = mix(lit, targetColor, coverage);
     }
 
-    charRgb = toSrgb(filmicShoulderLin(litLin));
+    charRgb = toSrgb(paintedTone(litLin, baseLin, select(0.0, skinMask * (1.0 - eyeLayer), optics)));
     if (r.cloth.y > 0.5 && hairMask > 0.5) { charRgb = N_use*0.5+0.5; }
     if (r.cloth.y > 0.5 && woven) {
       let viewNormal = normalize(mix(N_use,yarnNormal,min(1.0,r.cloth.x)));
