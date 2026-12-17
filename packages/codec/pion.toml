@@ -5,5 +5,4 @@ version = "0.1.0"
 [dependencies]
 png = { workspace = true }
 jpeg = { workspace = true }
-flate = { workspace = true }
 webp = { workspace = true }

@@ -15,7 +15,6 @@ members = [
 [workspace.dependencies]
 fs = { git = "https://github.com/AFK-surf/pion.git", rev = "075b10fa86721fb678843f6823f3f08596abb56f", subdir = "std/fs" }
 json = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/json" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/flate" }
 png = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/png" }
 jpeg = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/jpeg" }
 webp = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c805894ae6841892e23969a03f6fa413df89697c", subdir = "packages/webp" }

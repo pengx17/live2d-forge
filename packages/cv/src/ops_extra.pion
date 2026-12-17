@@ -297,15 +297,3 @@ pub fn rotate_premul_crop(
   }
   (dx0, dy0, out)
 }
-
-pub fn rotate_premul(img : codec::Image, piv_x : Double, piv_y : Double, deg : Double) -> codec::Image {
-  if deg.abs() < 1.0e-4 { return img.clone() }
-  let (bx0, by0, bx1, by1) = match img.bbox_alpha(0) {
-    None => return codec::Image::new(img.width, img.height)
-    Some(b) => b
-  }
-  let (x, y, part) = rotate_premul_crop(img.crop(bx0, by0, bx1, by1), bx0, by0, img.width, img.height, piv_x, piv_y, deg)
-  let out = codec::Image::new(img.width, img.height)
-  out.blit_at(part, x, y)
-  out
-}
