@@ -39,28 +39,6 @@ fn sample_curve(arr : Array[Double], u : Double) -> Double {
   arr[i0] * (1.0 - f) + arr[i1] * f
 }
 
-fn interp_1d_sorted(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> Array[Double] {
-  let n = xs.length()
-  let m = xp.length()
-  let out : Array[Double] = Array::make(n, 0.0)
-  if m == 0 { return out }
-  let mut j = 0
-  for i in 0..n {
-    let x = xs[i]
-    if x <= xp[0] {
-      out[i] = yp[0]
-    } else if x >= xp[m - 1] {
-      out[i] = yp[m - 1]
-    } else {
-      while j + 1 < m && xp[j + 1] < x { j = j + 1 }
-      let span = xp[j + 1] - xp[j]
-      let t = if span > 1.0e-9 { (x - xp[j]) / span } else { 0.0 }
-      out[i] = yp[j] * (1.0 - t) + yp[j + 1] * t
-    }
-  }
-  out
-}
-
 fn gauss_1d_m(vals : Array[Double], sigma : Double) -> Array[Double] {
   let n = vals.length()
   if n <= 1 || sigma <= 0.05 { return vals.copy() }

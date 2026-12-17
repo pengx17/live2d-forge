@@ -239,11 +239,6 @@ fn gen_request_digest(cfg : GenArgs, prompt_sha : String, img_meta : Array[json:
   canvas_digest(sb.take_bytes())
 }
 
-fn gen_basename(path : String) -> String {
-  let parts = path.replace("\\","/").split("/")
-  if parts.length() > 0 { parts[parts.length()-1] } else { path }
-}
-
 fn gen_parse_pending(raw : String) -> Result[(String,String),String] {
   let s = raw.trim()
   let sp = s.index_of(" ")
@@ -336,7 +331,7 @@ fn cmd_gen(world : World, args : Array[String]) -> Result[Int,String] {
   for item in cfg.imgs {
     let raw = fs_read_bytes(world,item.2)?; inputs.push(item.2); loaded.push((item.1,gen_mime(item.2),raw))
     img_meta.push(json::Json::obj([("source",json::Json::str(item.0)),("label",json::Json::str(item.1)),
-      ("file",json::Json::str(gen_basename(item.2))),("sha256",json::Json::str(canvas_digest(raw))),("bytes",json::Json::int(raw.length().to_int64()))]))
+      ("file",json::Json::str(host::basename(item.2.replace("\\","/")))),("sha256",json::Json::str(canvas_digest(raw))),("bytes",json::Json::int(raw.length().to_int64()))]))
   }
   let req_digest = gen_request_digest(cfg,prompt_sha,img_meta)
   distinct_output(world,cfg.out_dir+"/receipt.json",inputs)?

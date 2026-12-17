@@ -1,6 +1,7 @@
 import "codec"
 import "cv"
 import "json"
+import "k2d"
 
 fn mo_smooth(v : Double) -> Double { let t = rf_unit(v); t*t*(3.0-2.0*t) }
 
@@ -9,24 +10,6 @@ fn mo_blur_1d(vals : Array[Double], sigma : Double) -> Array[Double] {
   let buf = FixedArray::make(n,0.0f); for i in 0..n { buf[i] = vals[i].to_float() }
   let bl = cv::gaussian_blur_f32(buf,n,1,sigma); let out = Array::make(n,0.0)
   for i in 0..n { out[i] = bl[i].to_double() }; out
-}
-
-fn mo_interp_1d(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> Array[Double] {
-  let n = xs.length(); let m = xp.length(); let out = Array::make(n,0.0)
-  if m == 0 { return out }
-  let mut j = 0
-  for i in 0..n {
-    let x = xs[i]
-    if x <= xp[0] { out[i] = yp[0] }
-    else if x >= xp[m-1] { out[i] = yp[m-1] }
-    else {
-      while j+1 < m && xp[j+1] < x { j = j+1 }
-      let span = xp[j+1]-xp[j]
-      let t = if span > 1.0e-9 { (x-xp[j])/span } else { 0.0 }
-      out[i] = yp[j]*(1.0-t)+yp[j+1]*t
-    }
-  }
-  out
 }
 
 fn mo_mean_rgb(img : codec::Image, sp : Int) -> Double {
@@ -244,8 +227,8 @@ fn build_painted_mouth(
   let span_n = ox_right-ox_left+1
   let xs_span = Array::make(span_n,0.0)
   for i in 0..span_n { xs_span[i] = (ox_left+i).to_double() }
-  let yt_s0 = mo_blur_1d(mo_interp_1d(xs_span,valid_x,valid_yt),2.0*s)
-  let yb_s0 = mo_blur_1d(mo_interp_1d(xs_span,valid_x,valid_yb),1.4*s)
+  let yt_s0 = mo_blur_1d(k2d::interp_1d_sorted(xs_span,valid_x,valid_yt),2.0*s)
+  let yb_s0 = mo_blur_1d(k2d::interp_1d_sorted(xs_span,valid_x,valid_yb),1.4*s)
   let y_mid_l = 0.5*(yt_s0[0]+yb_s0[0])
   let y_mid_r = 0.5*(yt_s0[span_n-1]+yb_s0[span_n-1])
   let yt_sp0 = Array::make(span_n,0.0); let yb_sp0 = Array::make(span_n,0.0)

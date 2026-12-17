@@ -9,9 +9,7 @@ struct Trace {
   mid : Array[Double]
 }
 
-fn trace_alpha_gt(img : codec::Image, horizontal : Bool, thresh : Int) -> Result[Trace,String] {
-  let (x0,y0,x1,y1) = match img.bbox_alpha(thresh) { Some(b) => b; None => return Err("empty curve mask") }
-  let (start,end,a,b) = if horizontal { (x0,x1,y0,y1) } else { (y0,y1,x0,x1) }
+fn scan_trace(start : Int, end : Int, a : Int, b : Int, hit : (Int,Int) -> Bool) -> Trace {
   let lo : Array[Double] = []
   let hi : Array[Double] = []
   let mid : Array[Double] = []
@@ -20,8 +18,7 @@ fn trace_alpha_gt(img : codec::Image, horizontal : Bool, thresh : Int) -> Result
     let mut left = b
     let mut right = a
     for j in a..b {
-      let alpha = if horizontal { img.get_a(i,j) } else { img.get_a(j,i) }
-      if alpha <= thresh { continue }
+      if !hit(i,j) { continue }
       left = left.min(j)
       right = right.max(j)
     }
@@ -29,21 +26,22 @@ fn trace_alpha_gt(img : codec::Image, horizontal : Bool, thresh : Int) -> Result
     let k = i-start
     for n in (last+1)..(k+1) {
       let t = (n-last).to_double()/(k-last).to_double()
-      let blend = fn(arr : Array[Double], value : Int) -> Double {
-        if last < 0 { value.to_double() } else { arr[last]*(1.0-t)+value.to_double()*t }
-      }
-      lo.push(blend(lo,left))
-      hi.push(blend(hi,right))
-      mid.push((lo[n]+hi[n])*0.5)
+      let lv = if last < 0 { left.to_double() } else { lo[last]*(1.0-t)+left.to_double()*t }
+      let hv = if last < 0 { right.to_double() } else { hi[last]*(1.0-t)+right.to_double()*t }
+      lo.push(lv); hi.push(hv); mid.push((lv+hv)*0.5)
     }
     last = k
   }
-  if mid.length() == 1 {
-    lo.push(lo[0])
-    hi.push(hi[0])
-    mid.push(mid[0])
-  }
-  Ok(Trace::{ start:start,lo:lo,hi:hi,mid:mid })
+  if mid.length() == 1 { lo.push(lo[0]); hi.push(hi[0]); mid.push(mid[0]) }
+  Trace::{ start:start,lo:lo,hi:hi,mid:mid }
+}
+
+fn trace_alpha_gt(img : codec::Image, horizontal : Bool, thresh : Int) -> Result[Trace,String] {
+  let (x0,y0,x1,y1) = match img.bbox_alpha(thresh) { Some(b) => b; None => return Err("empty curve mask") }
+  let (start,end,a,b) = if horizontal { (x0,x1,y0,y1) } else { (y0,y1,x0,x1) }
+  Ok(scan_trace(start,end,a,b,fn(i : Int, j : Int) -> Bool {
+    (if horizontal { img.get_a(i,j) } else { img.get_a(j,i) }) > thresh
+  }))
 }
 
 fn trace_alpha(img : codec::Image, horizontal : Bool) -> Result[Trace,String] {
@@ -52,33 +50,8 @@ fn trace_alpha(img : codec::Image, horizontal : Bool) -> Result[Trace,String] {
 
 fn trace_mask_h(mask : cv::Mask) -> Option[Trace] {
   let (x0,y0,x1,y1) = match mask.bbox() { Some(b) => b; None => return None }
-  let lo : Array[Double] = []
-  let hi : Array[Double] = []
-  let mid : Array[Double] = []
-  let mut last = -1
-  for x in x0..x1 {
-    let mut top = y1
-    let mut bot = y0
-    for y in y0..y1 {
-      if mask.data[y*mask.width+x] == b'\x00' { continue }
-      top = top.min(y)
-      bot = bot.max(y)
-    }
-    if top > bot { continue }
-    let k = x-x0
-    for n in (last+1)..(k+1) {
-      let t = (n-last).to_double()/(k-last).to_double()
-      let lv = if last < 0 { top.to_double() } else { lo[last]*(1.0-t)+top.to_double()*t }
-      let hv = if last < 0 { bot.to_double() } else { hi[last]*(1.0-t)+bot.to_double()*t }
-      lo.push(lv)
-      hi.push(hv)
-      mid.push((lv+hv)*0.5)
-    }
-    last = k
-  }
-  if mid.length() == 0 { return None }
-  if mid.length() == 1 { lo.push(lo[0]); hi.push(hi[0]); mid.push(mid[0]) }
-  Some(Trace::{ start:x0,lo:lo,hi:hi,mid:mid })
+  let trace = scan_trace(x0,x1,y0,y1,fn(x : Int, y : Int) -> Bool { mask.data[y*mask.width+x] != b'\x00' })
+  if trace.mid.length() == 0 { None } else { Some(trace) }
 }
 
 fn mask_centroid(mask : cv::Mask) -> Option[(Double,Double)] {

@@ -30,7 +30,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 2 }}
 
       - uses: actions/setup-node@v4
         with:
@@ -179,7 +179,12 @@ jobs:
             pionc build --release --locked -o live2d-forge.exe
             ./live2d-forge.exe --help
           fi
-          BASE=$(git rev-parse HEAD^1)
+          if [[ -n "${GITHUB_BASE_REF:-}" ]]; then
+            git rev-parse --verify "origin/$GITHUB_BASE_REF" >/dev/null 2>&1 || git fetch --no-tags origin "$GITHUB_BASE_REF"
+            BASE=$(git merge-base "origin/$GITHUB_BASE_REF" HEAD)
+          else
+            BASE=$(git rev-parse HEAD^1)
+          fi
           pionc run --locked -p forge_architecture -- "$BASE"
           node --test scripts/*.test.mjs
           OUT="$(pionc test --json)"

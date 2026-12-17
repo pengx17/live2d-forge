@@ -135,6 +135,37 @@ fn source_file(path : String) -> Bool {
   path.ends_with(".pion") || path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".css")
 }
 
+fn is_prod_source(path : String) -> Bool {
+  if !source_file(path) || path.ends_with("_test.pion") || path.contains("/testdata/") { return false }
+  path.starts_with("src/") || path.starts_with("packages/") || path.starts_with("stage/")
+}
+
+fn is_test_source(path : String) -> Bool {
+  path.ends_with("_test.pion") || path.ends_with(".test.mjs") || path.ends_with(".test.js")
+}
+
+fn token_bucket(path : String) -> String {
+  if path.starts_with("src/") { "src" }
+  else if path.starts_with("packages/qa/") { "qa" }
+  else if path.starts_with("packages/k2d/") { "k2d" }
+  else if path.starts_with("stage/") { "stage" }
+  else { "other" }
+}
+
+fn token_count(path : String, src : String) -> Int {
+  code_tokens(src,!path.ends_with(".pion")).length()
+}
+
+fn signed_int(n : Int) -> String {
+  if n > 0 { "+"+n.to_string() } else { n.to_string() }
+}
+
+fn check_prod_tokens(curr : Int, prev : Int) -> Result[Unit,String] {
+  let delta = curr-prev
+  if delta > 0 { return Err("Production code tokens grew by +"+delta.to_string()+" ("+prev.to_string()+" -> "+curr.to_string()+")") }
+  Ok(())
+}
+
 fn line_count(text : String) -> Int {
   if text == "" { return 0 }
   text.split("\n").length() - (if text.ends_with("\n") { 1 } else { 0 })
@@ -220,9 +251,27 @@ fn audit(world : World, base : String) -> Result[Unit,String] {
   let files = tracked.split("\x00")
   let root = match fs::canonicalize(world,".") { Ok(v) => v.replace("\\","/"); Err(e) => return Err(e.to_string()) }
   let rev = if base != "" { base } else { host::capture(world,["git","rev-parse","--verify","HEAD"]).unwrap_or("").trim() }
-  let prior = if rev == "" { [] } else { host::capture(world,["git","ls-tree","-rz","--name-only",rev])?.split("\x00") }
+  let prior_set : Map[String,Bool] = Map::new()
+  let changed_set : Map[String,Bool] = Map::new()
+  if rev != "" {
+    for p in host::capture(world,["git","ls-tree","-rz","--name-only",rev])?.split("\x00") {
+      if p != "" { prior_set.set(p,true) }
+    }
+    for p in host::capture(world,["git","diff","--no-renames","--name-only","-z",rev])?.split("\x00") {
+      if p != "" { changed_set.set(p,true) }
+    }
+  }
   let graph : Map[String,Array[String]] = Map::new()
   let mut modules = 0
+  let mut prod_tokens = 0
+  let mut prod_delta = 0
+  let mut test_tokens = 0
+  let bucket_deltas : Map[String,Int] = Map::new()
+  let add_delta = fn(path : String, diff : Int) -> Unit {
+    prod_delta = prod_delta+diff
+    let b = token_bucket(path)
+    bucket_deltas.set(b,bucket_deltas.get(b).unwrap_or(0)+diff)
+  }
   let native = lines(fs_read(world,"tools/architecture/native.txt")?)
   let seen : Array[String] = []
   let sources : Array[String] = []
@@ -233,8 +282,15 @@ fn audit(world : World, base : String) -> Result[Unit,String] {
     if source_file(file) {
       let count = line_count(src)
       if count > 1000 && rev != "" {
-        let previous = if prior.contains(file) { line_count(host::capture(world,["git","cat-file","blob",rev+":"+file])?) } else { 0 }
+        let previous = if prior_set.contains(file) { line_count(host::capture(world,["git","cat-file","blob",rev+":"+file])?) } else { 0 }
         check_size(file,count,previous)?
+      }
+      if is_prod_source(file) {
+        let tok = token_count(file,src)
+        prod_tokens = prod_tokens+tok
+        if changed_set.contains(file) { add_delta(file,tok) }
+      } else if is_test_source(file) {
+        test_tokens = test_tokens+token_count(file,src)
       }
     }
     if file.ends_with(".mjs") { modules = modules+1 }
@@ -255,7 +311,23 @@ fn audit(world : World, base : String) -> Result[Unit,String] {
   }
   let n = inline_lines(fs_read(world,"stage/index.html")?)?
   if n != 0 { return Err("Inline stage JS must remain empty") }
-  io_println(world,"Architecture: "+modules.to_string()+" MJS files, "+n.to_string()+" inline stage JS lines, "+seen.length().to_string()+" native imports")
+  if rev != "" {
+    for file in changed_set.keys() {
+      if is_prod_source(file) && prior_set.contains(file) {
+        let old_src = host::capture(world,["git","cat-file","blob",rev+":"+file])?
+        add_delta(file,-token_count(file,old_src))
+      }
+    }
+  }
+  let bd = fn(name : String) -> String { name+"="+signed_int(bucket_deltas.get(name).unwrap_or(0)) }
+  let token_report = prod_tokens.to_string()+" prod tokens ("+signed_int(prod_delta)+"; "+bd("src")+", "+bd("qa")+", "+bd("k2d")+", "+bd("stage")+", "+bd("other")+"), "+test_tokens.to_string()+" test tokens"
+  if rev != "" {
+    match check_prod_tokens(prod_tokens,prod_tokens-prod_delta) {
+      Ok(_) => ()
+      Err(e) => return Err(e+" ["+token_report+"]")
+    }
+  }
+  io_println(world,"Architecture: "+modules.to_string()+" MJS files, "+n.to_string()+" inline stage JS lines, "+seen.length().to_string()+" native imports, "+token_report)
   Ok(())
 }
 

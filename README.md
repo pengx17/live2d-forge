@@ -1,6 +1,6 @@
 # Live2D Forge
 
-Live2D Forge turns a single character illustration into a playable `K2D2` WebGPU Live2D avatar. Orchestration, semantic decomposition, and visual review live in [`SKILL.md`](SKILL.md); deterministic image clipping, packing, harmonic rigging, verification, and static publishing live in five atomic [Pion](https://github.com/AFK-surf/pion) CLI commands. The browser player (`stage/`) uses native ES modules and WebGPU with no bundler or Python runtime.
+Live2D Forge turns a single character illustration into a playable `K2D2` WebGPU Live2D avatar. Orchestration, semantic decomposition, and visual review live in [`SKILL.md`](SKILL.md); deterministic image clipping, generation, packing, harmonic rigging, verification, and static publishing live in six atomic [Pion](https://github.com/AFK-surf/pion) CLI commands. The browser player (`stage/`) uses native ES modules and WebGPU with no bundler or Python runtime.
 
 - **Interactive Workflow Explainer (Celeste Flagship)**: https://live2d-forge.pages.dev
 - **Live WebGPU Stage (Celeste Flagship)**: https://live2d-forge.pages.dev/stage/
@@ -10,11 +10,11 @@ Live2D Forge turns a single character illustration into a playable `K2D2` WebGPU
 ```mermaid
 flowchart TD
     IN["Single Portrait (PNG / JPG)"] --> PREP["1. prep — Cutout + Normalize"]
-    PREP --> DEC["2. Agent + Image Gen — Clean RGBA Layers & layer_ir.json (SKILL.md)"]
-    DEC --> CUT["Optional: cut — Exact Mask Crop / Defringe"]
+    PREP --> DEC["2. Agent + gen — Clean RGBA Layers & layer_ir.json (SKILL.md)"]
+    DEC --> CUT["Optional: cut — Exact Mask Crop / Defringe / Refine"]
     CUT --> PACK["3. pack — Compile K2D2 (Curves, p2lMouth, Surface Maps, Δw=0 Weights)"]
     DEC --> PACK
-    PACK --> VER["4. verify — 4 Static Hard Invariants (framing, geometry, contacts, privacy)"]
+    PACK --> VER["4. verify — 7 Checks (framing, geometry, contacts, privacy, structure, rig_head, pixels)"]
     VER -- "Fail" --> DEC
     VER -- "Pass" --> SITE["5. site sync / serve / deploy — WebGPU Stage & 1:1 Review"]
 ```
@@ -31,19 +31,20 @@ pionc build --release --locked -o live2d-forge
 ./live2d-forge --help
 ```
 
-## Five Atomic CLI Commands
+## Six Atomic CLI Commands
 
 | Command | Usage | Purpose |
 |---|---|---|
 | `prep` | `live2d-forge prep <input> -o <rgba.png> [--matte <png>] [--full-body] [--preview-dark <png>] [--out-json <path>]` | Normalize background, canvas framing, and alignment guides. |
-| `cut` | `live2d-forge cut <src.png> <mask.png> -o <out.png> [--defringe <r>] [--dilate <r>] [--bbox-json <path>]` | Pure mask crop with optional ellipse dilation, defringing, and bbox JSON. |
+| `cut` | `live2d-forge cut <src.png> [<mask.png>] -o <out.png> [...]` / `cut eyes\|mouth\|restore\|peel\|underlap\|smooth\|fill\|paste ...` | Pure mask clipping, ellipse dilation, defringing, bbox JSON, and refinement subcommands (`eyes`, `mouth`, `restore`, `peel`, `underlap`, `smooth`, `fill`, `paste`). |
+| `gen` | `live2d-forge gen --prompt-file <txt> [--img [<src>::][<label>=]<path> ...] --out-dir <dir> [--size 1K\|2K] [--aspect 1:1] [--thinking minimal\|medium\|high] [--model <id>] [--ir <layer_ir.json> --target <id>]` | Run native-alpha layer generation with `pending.txt` resumability, request-digest guards, `receipt.json` output, and optional `layer_ir.json` reference-whitelist validation. |
 | `pack` | `live2d-forge pack <layer_ir.json> --layers <dir> -o <out.k2d> [--bake-surface] [--force]` | Compile RGBA layers and metadata into a `K2D2` bundle (also accepts `<in.k2d> [--ir <layer_ir.json>]` for `K2D1 -> K2D2` migration). |
-| `verify` | `live2d-forge verify <bundle.k2d> [--out-json <path>]` | Check the four static hard invariants (`framing`, `geometry`, `contacts`, `privacy`) and emit a JSON receipt. |
+| `verify` | `live2d-forge verify <bundle.k2d> [--orig <png>] [--ir <layer_ir.json>] [--out-json <path>]` | Run the 7 checks (`framing`, `geometry`, `contacts`, `privacy`, `structure`, `rig_head`, `pixels`) and emit a JSON receipt. |
 | `site` | `live2d-forge site sync\|serve\|status\|deploy [--check] [--dry-run] [--root <dir>]` | Mirror `stage/` to `pages_dist/stage/` (preserving `mediapipe/` and `vts/`), update `k2dHash`, inject a content-hashed `<script type="importmap">`, serve locally, or deploy via Wrangler. |
 
 ## Stage, Checks & Capture
 
-- **Stage runtime (`stage/`)**: native ES modules without hand-written `?v=` strings; `site sync` injects deterministic 10-hex cache-busting hashes into `pages_dist/stage/index.html` only. `stage/k2d/materials.json` is the single source of truth shared between the Pion compiler and `stage/k2d/layer_ir.js`. Full-body `K2D2` bundles open with an upper-body primary framing and remain zoomable/pannable to full body.
+- **Stage runtime (`stage/`)**: native ES modules without hand-written `?v=` strings; `site sync` injects deterministic 10-hex cache-busting hashes into `pages_dist/stage/index.html` only. `stage/k2d/materials.json` is the single source of truth shared between the Pion compiler and `stage/k2d/layer_ir.js`. Full-body `K2D2` bundles open with an upper-body primary framing and remain zoomable/pannable to full body. The interactive `K2D2` stage supports `stage.bustCups` with debug bust-cup overlays disabled (`bustOverlay = null`), and `scripts/capture.mjs` strips `bustCups` in memory.
 - **Skeletal dynamics (`stage/k2d/skeleton.js`)**: unified second-order implicit-Euler spring-damper solver with Kelvin-Voigt pelvis-to-chest coupling, analytical 2-bone IK, contact projection, bounded stepping, and arbitrary 2D orientation invariance (`0`, `1`, or `2` legs).
 - **Capture & checks (`scripts/`)**:
   - `scripts/capture.mjs` — zero-dependency Node 22 CDP CLI (`serve`, `shot`, `record`, `check`; bust physics disabled by default in memory).
@@ -59,14 +60,14 @@ pionc test
 node --test scripts/*.test.mjs
 ```
 
-`tools/architecture` enforces a `<= 1,000`-line limit on tracked source files (with a shrink-only ratchet for longer existing files), acyclic `stage/` ES module imports, zero inline JS lines in `stage/index.html` (excluding `<script type="importmap">`), the approved `extern "C"` allowlist (`tools/architecture/native.txt`), and zero leaked private paths or credentials.
+`tools/architecture` enforces a `<= 1,000`-line limit on tracked source files (with a shrink-only ratchet for longer existing files), a non-increasing total `code_tokens()` ratchet with per-bucket reporting across tracked production sources (`src/`, `packages/`, `stage/`, excluding `*_test.pion` and `/testdata/`), acyclic `stage/` ES module imports, zero inline JS lines in `stage/index.html` (excluding `<script type="importmap">`), the approved `extern "C"` allowlist (`tools/architecture/native.txt`), and zero leaked private paths or credentials.
 
 ## Repository Layout
 
 | Path | Contents |
 |---|---|
 | `SKILL.md` | Authoritative agent-driven decomposition workflow and `layer_ir.json` schema. |
-| `src/` | Five CLI commands (`prep`, `cut`, `pack`, `verify`, `site`), I/O, digest, and voice helpers. |
+| `src/` | Six CLI commands (`prep`, `cut`, `gen`, `pack`, `verify`, `site`), I/O, digest, and voice helpers. |
 | `packages/` | Pure-Pion workspace packages (`codec`, `cv`, `host`, `k2d`, `qa`). |
 | `stage/` | WebGPU runtime (`stage/k2d/`, WGSL shaders, `materials.json`), app modules (`stage/modules/`), and `manifest.json`. |
 | `scripts/` | `capture.mjs`, `stage.test.mjs`, and `bootstrap-windows.sh`. |
@@ -80,7 +81,7 @@ These projects, papers and creator tutorials informed the compiler and stage.
 
 | Project | License | Role in Live2D Forge |
 |---|---|---|
-| **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, `.k2d` compiler, and 4-invariant verifier |
+| **[Pion](https://github.com/AFK-surf/pion)** | MIT | Native systems language powering the entire local CLI, codecs, CV, `.k2d` compiler, and 7-check verifier |
 | **[See-through](https://github.com/shitagaki-lab/see-through)** ([arXiv:2602.03749](https://arxiv.org/abs/2602.03749), SIGGRAPH — Jian Lin, Chengze Li, Haoyun Qin, Kwun Wang Chan, Yanghua Jin, Hanyuan Liu, Stephen Chun Wang Choy, Xueting Liu) | Apache-2.0 | Single-image anime semantic layer decomposition (earlier backend and architectural reference for LayerDiff 3D + pseudo-depth) |
 | **[Live2D multi-key editing](https://docs.live2d.com/en/cubism-editor-manual/multi-key/), [Haru expressions](https://github.com/Live2D/CubismWebSamples/tree/develop/Samples/Resources/Haru/expressions) & [Palkaloid](https://palkaloid.com/431/set-smile-eyes/)** | Animation reference | Combining eye openness with a smiling lash arc and independent mouth shaping in the WebGPU player |
 | **[cillia · Head Angle Example](https://cillia.itch.io/live2d-head-angle-workflow-example)** | Creator reference | Independent eyelid skin and eye-layer hierarchy. Forge also credits cillia’s cloth physics examples for separating clothing and accessory motion. |

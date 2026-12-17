@@ -21,6 +21,28 @@ fn ir_numbers(values : Array[Double]) -> json::Json {
   json::Json::arr(out)
 }
 
+pub fn interp_1d_sorted(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> Array[Double] {
+  let n = xs.length()
+  let m = xp.length()
+  let out : Array[Double] = Array::make(n, 0.0)
+  if m == 0 { return out }
+  let mut j = 0
+  for i in 0..n {
+    let x = xs[i]
+    if x <= xp[0] {
+      out[i] = yp[0]
+    } else if x >= xp[m - 1] {
+      out[i] = yp[m - 1]
+    } else {
+      while j + 1 < m && xp[j + 1] < x { j = j + 1 }
+      let span = xp[j + 1] - xp[j]
+      let t = if span > 1.0e-9 { (x - xp[j]) / span } else { 0.0 }
+      out[i] = yp[j] * (1.0 - t) + yp[j + 1] * t
+    }
+  }
+  out
+}
+
 pub fn ir_material(domain : String, kind : String) -> json::Json {
   let values = if domain == "skin" { [0.55,0.0,0.0,0.45] }
   else if domain == "hair" { [0.38,0.0,0.70,0.0] }
