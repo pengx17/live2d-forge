@@ -1,12 +1,12 @@
-import { K2DStagePlayer, sampleVoiceFrame } from "../k2d/k2d_stage_player.js?v=10.3.20";
-import { CHAR_PERSONAS } from "./char_personas.js?v=10.0.50";
-import { mountDebugOverlay } from "./debug_overlay.js?v=10.0.40";
-import { mountRelightStudio } from "./relight_studio.js?v=10.3.20";
-import { createGyroGaze, gyroSupported, gyroNeedsPermission } from "./gyro_gaze.js?v=10.1.0";
+import { K2DStagePlayer, sampleVoiceFrame } from "../k2d/k2d_stage_player.js";
+import { CHAR_PERSONAS } from "./char_personas.js";
+import { mountDebugOverlay } from "./debug_overlay.js";
+import { mountRelightStudio } from "./relight_studio.js";
+import { createGyroGaze, gyroSupported, gyroNeedsPermission } from "./gyro_gaze.js";
 
-import { stageLang, stT, charLabel, EMOTION_LABELS, updateCharCredit, translateStage } from "./stage_i18n.js?v=1";
-import { drawMotes } from "./stage_motes.js?v=1";
-import { mountLiveVoice } from "./live_voice.js?v=10.3.20";
+import { stageLang, stT, charLabel, EMOTION_LABELS, updateCharCredit, translateStage } from "./stage_i18n.js";
+import { drawMotes } from "./stage_motes.js";
+import { mountLiveVoice } from "./live_voice.js";
 
 const damp = (cur, tgt, rate, dt) => cur + (tgt - cur) * (1 - Math.exp(-rate * Math.max(0, dt)));
 function sampleVoiceEmotion(vData, tSec) {
@@ -33,7 +33,7 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener("scroll", syncAppViewportHeight, { passive: true });
 }
 
-const ASSET_VER = "10.3.20";
+const assetQuery = new URL(import.meta.url).search;
 const INIT_QS = new URLSearchParams(location.search);
 const EMBED_PAGE = INIT_QS.get("embed") === "1";
 const EMBED_VOICE = INIT_QS.get("voice") === "1";
@@ -249,7 +249,7 @@ function paintMotes(dt, t, forceDraw) {
 }
 
 async function fetchK2DBytes(entry, onProgress, signal) {
-  const url = `${entry.k2d}?v=${entry.k2dHash || ASSET_VER}`;
+  const url = entry.k2d + (entry.k2dHash ? "?" + new URLSearchParams({ v: entry.k2dHash }) : assetQuery);
   if (charBytesCache.has(url)) {
     const bytes = charBytesCache.get(url);
     if (onProgress) onProgress(bytes.length, bytes.length, true);
@@ -353,18 +353,18 @@ async function loadCharacter(entry) {
     const voiceTasks = [];
     if (entry.voiceZh && loadVoices) {
       voiceTasks.push(
-        fetch(`./voice_${voiceId}.json?v=${ASSET_VER}`).then(r => r.ok ? r.json() : null).then((d) => {
+        fetch(`./voice_${voiceId}.json`, { cache: "no-cache" }).then(r => r.ok ? r.json() : null).then((d) => {
           if (!d || mySeq !== loadSeq) return;
-          voiceDataZh = d; voiceAudioZh = new Audio(`${d.audio}?v=${ASSET_VER}`); voiceAudioZh.preload = "auto";
+          voiceDataZh = d; voiceAudioZh = new Audio(d.audio + assetQuery); voiceAudioZh.preload = "auto";
           voiceData = voiceDataZh; voiceAudio = voiceAudioZh; window.__voiceData = voiceDataZh;
         }).catch(() => {})
       );
     }
     if (entry.voiceEn && loadVoices) {
       voiceTasks.push(
-        fetch(`./voice_${voiceId}_en.json?v=${ASSET_VER}`).then(r => r.ok ? r.json() : null).then((d) => {
+        fetch(`./voice_${voiceId}_en.json`, { cache: "no-cache" }).then(r => r.ok ? r.json() : null).then((d) => {
           if (!d || mySeq !== loadSeq) return;
-          voiceDataEn = d; voiceAudioEn = new Audio(`${d.audio}?v=${ASSET_VER}`); voiceAudioEn.preload = "metadata";
+          voiceDataEn = d; voiceAudioEn = new Audio(d.audio + assetQuery); voiceAudioEn.preload = "metadata";
         }).catch(() => {})
       );
     }
@@ -1180,7 +1180,7 @@ async function toggleFaceTrack() {
       ? stT(`下载面捕模型 ${mb(loaded)} / ${mb(total)} MB`, `Face model ${mb(loaded)} / ${mb(total)} MB`)
       : stT(`下载面捕模型 ${mb(loaded)} MB`, `Face model ${mb(loaded)} MB`);
   };
-  try { faceStop = await (await import("../face-track.js?v=10.1.0")).startFaceTrack(facePip.querySelector("video"), onFaceFrame, onFaceProgress); }
+  try { faceStop = await (await import("../face-track.js")).startFaceTrack(facePip.querySelector("video"), onFaceFrame, onFaceProgress); }
   catch (err) {
     const camDenied = err && (err.cause === "camera" || /denied|notallowed|notfound|permission/i.test(String(err && (err.name || err.message))));
     facePipSt.textContent = camDenied
@@ -1301,7 +1301,7 @@ if (moreBtn && moreDrawer) {
 applyStageLang(stageLang, false);
 
 try {
-  const res = await fetch("./manifest.json?v=" + Date.now());
+  const res = await fetch("./manifest.json", { cache: "no-store" });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   manifest = await res.json();
   const visibleEntries = manifest.filter((e) => !e.hidden);

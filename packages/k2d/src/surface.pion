@@ -9,15 +9,8 @@ fn surface_finish(layer : json::Json) -> String {
 
 fn baked_domain(l : json::Json) -> String {
   let ir = l.get("ir").unwrap_or(json::Json::null())
-  if ir.get("seamGroup").is_some() {
-    let src = ir.set_field("seam_group",ir.get("seamGroup").unwrap_or(json::Json::null())).unwrap_or(ir)
-    let attach = ir.get("attach").unwrap_or(json::Json::null())
-    let parent = attach.get("parent").unwrap_or(json::Json::null())
-    let mut valid = parent.is_null() || attach.get_str("parent").is_some()
-    for e in attach.get_array("edges").unwrap_or([]) {
-      if e.get_i64("underlap_px").unwrap_or(0L) > 9007199254740991L { valid = false }
-    }
-    if valid && runtime_header(src).is_some() { return ir.get_str("domain").unwrap_or("") }
+  if ir.get("seamGroup").is_some() && ir.get_array("mat").unwrap_or([]).length() == 4 {
+    match ir.get_str("domain") { Some(domain) => return domain; None => () }
   }
   let name = l.get_str("name").unwrap_or("")
   let path = l.get_str("path").unwrap_or("")
@@ -244,19 +237,23 @@ fn bake_strand(img : codec::Image, layer : json::Json, flow : json::Json) -> cod
   let fh = flow.get_i64("h").unwrap_or(0L).to_int()
   let bw = flow.get_i64("bw").unwrap_or(0L).to_int()
   let bh = flow.get_i64("bh").unwrap_or(0L).to_int()
+  let lw = layer.get_i64("w").unwrap_or(w.to_int64()).to_int().max(1)
+  let lh = layer.get_i64("h").unwrap_or(h.to_int64()).to_int().max(1)
   let ox = layer.get_i64("x").unwrap_or(0L).to_int() - flow.get_i64("x").unwrap_or(0L).to_int()
   let oy = layer.get_i64("y").unwrap_or(0L).to_int() - flow.get_i64("y").unwrap_or(0L).to_int()
   let vx = flow.get_array("tx").unwrap_or([])
   let vy = flow.get_array("ty").unwrap_or([])
   let guided = fw > 0 && fh > 0 && fw <= 1024 && fh <= 1024 && bw > 0 && bh > 0 && vx.length() == fw*fh && vy.length() == fw*fh
   for y in 0..h {
+    let ly = y*lh/h+oy
     for x in 0..w {
       let p = y*w+x
       if img.data[p*4+3] == b'\x00' { continue }
       let mut gx = 0.0
       let mut gy = 1.0
       if guided {
-        let i = (((y+oy)*fh/bh).max(0).min(fh-1))*fw+((x+ox)*fw/bw).max(0).min(fw-1)
+        let lx = x*lw/w+ox
+        let i = ((ly*fh/bh).max(0).min(fh-1))*fw+(lx*fw/bw).max(0).min(fw-1)
         gx = vx[i].as_f64().unwrap_or(0.0)*0.01
         gy = vy[i].as_f64().unwrap_or(100.0)*0.01
       }
@@ -295,6 +292,14 @@ fn surface_ref(off : Int, len : Int) -> json::Json {
   json::Json::obj([("off",json::Json::int(off.to_int64())),("len",json::Json::int(len.to_int64()))])
 }
 
+pub fn valid_texture_size(tw : Int, th : Int, lw : Int, lh : Int) -> Bool {
+  if lw <= 0 || lh <= 0 || tw < lw || th < lh || tw > 8192 || th > 8192 { return false }
+  let a = tw.to_int64()*lh.to_int64()
+  let b = th.to_int64()*lw.to_int64()
+  let hi = a.max(b)
+  (a-b).abs() <= lw.max(lh).to_int64()+(hi*2L+99L)/100L
+}
+
 fn bake_chunks(model : json::Json, layers : Array[json::Json], chunks : Array[Bytes]) -> Result[Bytes,String] {
   let clumps = model.get("hairClumps").unwrap_or(json::Json::null())
   let mut off = 0
@@ -305,8 +310,14 @@ fn bake_chunks(model : json::Json, layers : Array[json::Json], chunks : Array[By
     let img = codec::decode_image(chunks[i])?
     if l.get("w").is_none() { l = surface_field(l,"w",json::Json::int(img.width.to_int64()))? }
     if l.get("h").is_none() { l = surface_field(l,"h",json::Json::int(img.height.to_int64()))? }
-    if l.get_i64("w") != Some(img.width.to_int64()) || l.get_i64("h") != Some(img.height.to_int64()) {
+    let lw = l.get_i64("w").unwrap_or(-1L).to_int()
+    let lh = l.get_i64("h").unwrap_or(-1L).to_int()
+    if img.width > 8192 || img.height > 8192 { return Err("Layer texture exceeds 8192px at index "+i.to_string()) }
+    if lw <= 0 || lh <= 0 || img.width < lw || img.height < lh {
       return Err("Layer size mismatch at index " + i.to_string())
+    }
+    if !valid_texture_size(img.width,img.height,lw,lh) {
+      return Err("Layer texture aspect mismatch at index "+i.to_string())
     }
     let domain = baked_domain(l)
     let form = codec::encode_webp_lossless(bake_form(img,domain),true)?
@@ -325,7 +336,7 @@ fn bake_chunks(model : json::Json, layers : Array[json::Json], chunks : Array[By
     if finish != "" { fields.push(("finish",json::Json::str(finish))) }
     baked.push(surface_field(l,"surface",json::Json::obj(fields))?)
   }
-  let header = surface_field(model,"layers",json::Json::arr(baked))?
+  let header = surface_field(model.without_keys(["payloadSize"]).unwrap_or(model),"layers",json::Json::arr(baked))?
   build_k2d_bytes(surface_field(header,"surfaceVersion",json::Json::int(1L))?,chunks)
 }
 

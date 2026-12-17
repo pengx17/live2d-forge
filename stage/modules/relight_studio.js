@@ -350,7 +350,7 @@ export function mountRelightStudio(opts) {
     loadedScene = null;
     if (key === SCENE_NONE) return;
     try {
-      const im = bgCache.get(key) || await loadImg(SCENE_BY_ID.get(key).url + '?v=10.1.0');
+      const im = bgCache.get(key) || await loadImg(SCENE_BY_ID.get(key).url);
       bgCache.set(key, im);
       if (seq !== bgSeq) return;
       const pNow = getPlayer();

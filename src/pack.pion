@@ -1,0 +1,69 @@
+import "fs"
+import "host"
+import "json"
+import "k2d"
+
+fn write_bundle(world : World, path : String, data : Bytes, force : Bool) -> Result[Unit,String] {
+  make_dirs(world,host::parent(path))?
+  if force {
+    return match fs::write_atomic(world,path,data) { Ok(_) => Ok(()); Err(e) => Err(e.to_string()) }
+  }
+  let dir = match fs::create_temp_dir(world,host::parent(path),".pack-*") {
+    Ok(v) => v
+    Err(e) => return Err(e.to_string())
+  }
+  let tmp = dir+"/bundle"
+  let result = match fs_write_bytes(world,tmp,data) {
+    Ok(_) => match fs::rename_noreplace(world,tmp,path) { Ok(_) => Ok(()); Err(e) => Err(e.to_string()) }
+    Err(e) => Err(e)
+  }
+  let _ = host::remove_tree(world,dir)
+  result
+}
+
+fn cmd_pack(world : World, args : Array[String]) -> Result[Int,String] {
+  if args.length() < 3 { return Err("pack requires an input") }
+  let opts = options(args,3,["-o","--ir","--layers"],["--force","--bake-surface"])?
+  let input = args[2]
+  let dest = opts.get("-o").unwrap_or("")
+  let sidecar = opts.get("--ir").unwrap_or("")
+  let bake = opts.contains("--bake-surface")
+  let force = opts.contains("--force")
+  distinct_output(world,dest,[input,sidecar])?
+  if !force && fs_exists(world,dest) { return Err("output exists, use --force") }
+  let bundle = match opts.get("--layers") {
+    Some(dir) => {
+      if sidecar != "" { return Err("--ir and --layers are mutually exclusive") }
+      let doc = k2d::expand_blueprint_layers(ir_read(world,input)?)?
+      let images : Array[Bytes] = []
+      for layer in doc.get_array("layers").unwrap_or([]) {
+        let id = layer.get_str("id").unwrap_or(k2d::layer_name(layer))
+        let file = layer.get_str("file").unwrap_or(id+".png")
+        if host::rooted(file) || file.contains("\\") || file.split("/").contains("..") { return Err("invalid layer path") }
+        let path = dir+"/"+file
+        distinct_output(world,dest,[path])?
+        let raw = fs_read_bytes(world,path)?
+        match layer.get_str("sha256") {
+          Some(want) if canvas_digest(raw) != want => return Err("layer digest mismatch: "+id)
+          _ => ()
+        }
+        images.push(raw)
+      }
+      k2d::build_k2d2_from_ir(doc,images,bake)?
+    }
+    None => {
+      let overlay : Map[String,json::Json] = Map::new()
+      if sidecar != "" {
+        let rows = match ir_read(world,sidecar)?.get_array("layers") { Some(a) => a; None => return Err("missing layers") }
+        for row in rows {
+          let name = k2d::layer_name(row)
+          if name == "" || overlay.contains(name) { return Err("invalid overlay layer") }
+          overlay.set(name,k2d::layer_metadata(row))
+        }
+      }
+      k2d::build_k2d2_from_k2d1(fs_read_bytes(world,input)?,overlay,bake)?
+    }
+  }
+  write_bundle(world,dest,bundle,force)?
+  Ok(0)
+}

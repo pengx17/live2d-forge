@@ -1,0 +1,165 @@
+import "crypto"
+import "json"
+
+let BP_PART_KEYS : Array[String] = ["domain","kind","attach","rigidity","weight","seamGroup","role","occluder","amodal","root","finish","overrideMaterial"]
+let BP_IR_KEYS : Array[String] = ["id","sourceId","domain","kind","mat","role","rigidity","weight","seamGroup","seam_group","fixedGroup","occluder","attach","amodal","root","finish","authored","overrideMaterial"]
+
+fn bp_hex64(s : String) -> Bool { s.length() == 64 && ascii_lower(s) == s && crypto::hex_to_bytes(s).is_some() }
+
+fn bp_region_ok(v : Option[json::Json]) -> Bool {
+  match v {
+    Some(json::Json::Str(s)) => s.trim() != ""
+    Some(json::Json::Object(o)) => match (o.get("mask"),o.get("sha256")) {
+      (Some(json::Json::Str(m)),None) => m.trim() != ""
+      (Some(json::Json::Str(m)),Some(json::Json::Str(h))) => m.trim() != "" && bp_hex64(h)
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn bp_visit(node : String, deps : Map[String,Array[String]], color : Map[String,Int]) -> Result[Unit,String] {
+  let st = color.get(node).unwrap_or(0)
+  if st == 1 { return Err("cyclic refs: "+node) }
+  if st == 2 { return Ok(()) }
+  color.set(node,1)
+  for nxt in deps.get(node).unwrap_or([]) { bp_visit(nxt,deps,color)? }
+  color.set(node,2); Ok(())
+}
+
+pub fn validate_blueprint(doc : json::Json) -> Result[Unit,String] {
+  let layers = doc.get_array("layers").unwrap_or([])
+  let by_id : Map[String,Int] = Map::new(); let by_name : Map[String,Int] = Map::new()
+  for i in 0..layers.length() {
+    match layers[i].get_str("id") {
+      Some(id) if id != "" => { if by_id.contains(id) { return Err("duplicate layer id: "+id) }; by_id.set(id,i) }
+      _ => ()
+    }
+    let nm = layers[i].get_str("name").unwrap_or(""); if nm != "" { by_name.set(nm,i) }
+  }
+  if doc.get("parts").is_none() && doc.get("covers").is_none() && doc.get("refs").is_none() && doc.get("sourceDigest").is_none() && doc.get("pose").is_none() { return Ok(()) }
+  match doc.get("sourceDigest") {
+    Some(json::Json::Str(s)) => if !bp_hex64(s) { return Err("invalid sourceDigest") }
+    Some(_) => return Err("invalid sourceDigest")
+    None => ()
+  }
+  let part_ids : Map[String,Bool] = Map::new()
+  match doc.get("parts") {
+    Some(pv) => {
+      let po = match pv.as_obj() { Some(o) => o; None => return Err("parts must be object") }
+      for entry in po.entries() {
+        let (pid,p) = entry
+        let fo = match p.as_obj() { Some(o) if pid != "" => o; _ => return Err("invalid part: "+pid) }
+        for fe in fo.entries() { if !BP_PART_KEYS.contains(fe.0) { return Err("disallowed part field: "+pid+"."+fe.0) } }
+        if p.get_str("domain").unwrap_or("") == "" { return Err("part missing domain: "+pid) }
+        match p.get("attach") {
+          Some(av) => {
+            if av.get_str("frame").unwrap_or("") == "" { return Err("part attach missing frame: "+pid) }
+            match av.get_str("mode") { Some(m) => if !["rigid","hinged","fitted","free"].contains(m) { return Err("invalid part attach mode: "+pid) }; None => () }
+          }
+          None => ()
+        }
+        part_ids.set(pid,true)
+      }
+    }
+    None => ()
+  }
+  for l in layers {
+    match l.get("part") {
+      Some(json::Json::Str(pid)) => if !part_ids.contains(pid) { return Err("unknown part: "+pid) }
+      Some(_) => return Err("layer part must be string")
+      None => ()
+    }
+    if l.get("visible").is_some() && l.get_bool("visible").is_none() { return Err("layer visible must be bool") }
+  }
+  let idx_of = fn(k : String) -> Option[Int] { match by_id.get(k) { Some(i) => Some(i); None => by_name.get(k) } }
+  match doc.get("covers") {
+    Some(cv) => {
+      let arr = match cv.as_array() { Some(a) => a; None => return Err("covers must be array") }
+      for item in arr {
+        let fr = item.get_str("front").unwrap_or(""); let bk = item.get_str("back").unwrap_or(""); let fill = item.get_str("fill").unwrap_or("")
+        if !["absent","seam","continue"].contains(fill) || !bp_region_ok(item.get("region")) { return Err("invalid cover entry") }
+        match (idx_of(bk),idx_of(fr)) {
+          (Some(bi),Some(fi)) => if bi >= fi { return Err("cover order mismatch: "+bk+" not below "+fr) }
+          _ => return Err("unknown cover layer: "+fr+"/"+bk)
+        }
+        match item.get("extent") {
+          Some(ev) => match ev.as_f64() { Some(x) if x >= 0.0 => if fill == "absent" && x > 0.0 { return Err("absent cover with positive extent") }; _ => return Err("invalid cover extent") }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  match doc.get("refs") {
+    Some(rv) => {
+      let ro = match rv.as_obj() { Some(o) => o; None => return Err("refs must be object") }
+      let deps : Map[String,Array[String]] = Map::new()
+      for entry in ro.entries() {
+        let (tgt,lv) = entry
+        let list = match lv.as_array() { Some(a) => a; None => return Err("refs entry must be array: "+tgt) }
+        let ds : Array[String] = []
+        for it in list {
+          let src = it.get_str("source").unwrap_or(""); let ch = it.get_str("channel").unwrap_or("")
+          let known = src == "original" || src == "source" || by_id.contains(src) || by_name.contains(src) || part_ids.contains(src) || ro.contains_key(src)
+          if src == "" || src == tgt || !known { return Err("invalid ref source: "+tgt+"->"+src) }
+          if !["shape","texture","subtract_only"].contains(ch) || !bp_region_ok(it.get("region")) { return Err("invalid ref entry: "+tgt) }
+          ds.push(src)
+        }
+        deps.set(tgt,ds)
+      }
+      let color : Map[String,Int] = Map::new()
+      for tgt in deps.keys() { bp_visit(tgt,deps,color)? }
+    }
+    None => ()
+  }
+  match doc.get("pose") {
+    Some(pv) => if pv.as_obj().is_none() || (pv.get("chains").is_some() && pv.get_array("chains").is_none()) || (pv.get("contacts").is_some() && pv.get_array("contacts").is_none()) { return Err("invalid pose") }
+    None => ()
+  }
+  Ok(())
+}
+
+pub fn check_gen_refs(doc : json::Json, target : String, sources : Array[String]) -> Result[Unit,String] {
+  validate_blueprint(doc)?; if target == "" { return Err("empty gen target") }
+  let send_ok : Map[String,Bool] = Map::new(); let sub_only : Map[String,Bool] = Map::new()
+  for it in sk_get(doc,"refs").get_array(target).unwrap_or([]) {
+    let s = it.get_str("source").unwrap_or("")
+    if it.get_str("channel") == Some("subtract_only") { sub_only.set(s,true) } else { send_ok.set(s,true) }
+  }
+  for src in sources {
+    if src == "" || !send_ok.contains(src) {
+      return Err(if sub_only.contains(src) { "subtract_only ref forbidden as model input: "+src } else { "unlisted ref source for "+target+": "+src })
+    }
+  }
+  Ok(())
+}
+
+pub fn expand_blueprint_layers(doc : json::Json) -> Result[json::Json,String] {
+  validate_blueprint(doc)?
+  let parts = sk_get(doc,"parts")
+  let layers = match doc.get_array("layers") { Some(a) => a; None => return Ok(doc) }
+  let mut changed = false; let next : Array[json::Json] = []
+  for l0 in layers {
+    let mut l = l0
+    match l.get_bool("visible") { Some(v) if l.get("hidden").is_none() => { l = surface_field(l,"hidden",json::Json::bool(!v))?; changed = true }; _ => () }
+    match l.get_str("part") {
+      Some(pid) => {
+        let p = sk_get(parts,pid); let mut ir = layer_metadata(l)
+        for k in BP_PART_KEYS { if k != "attach" && ir.get(k).is_none() { match p.get(k) { Some(v) => ir = surface_field(ir,k,v)?; None => () } } }
+        match p.get_obj("attach") {
+          Some(pa) => {
+            let mut att = match ir.get("attach") { Some(v) if v.as_obj().is_some() => v; _ => json::Json::obj([]) }
+            for ae in pa.entries() { if att.get(ae.0).is_none() { att = surface_field(att,ae.0,ae.1)? } }
+            ir = surface_field(ir,"attach",att)?
+          }
+          None => ()
+        }
+        l = surface_field(l,"ir",ir)?; changed = true
+      }
+      None => ()
+    }
+    next.push(l)
+  }
+  if changed { surface_field(doc,"layers",json::Json::arr(next)) } else { Ok(doc) }
+}

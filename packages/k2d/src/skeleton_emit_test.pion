@@ -84,7 +84,6 @@ test "emission fails closed on singular chains and invalid dimensions or ranges"
   for size in ["[0,1]","[1,16385]","[2.0,4]","[1]"] {
     debug_assert(emit_fixture_bytes(emit_fixture().replace("[128,256]",size)).is_err(),size)
   }
-  debug_assert(emit_fixture_bytes(emit_fixture().replace("[25,120]","[40,60]")).is_err(),"zero chord")
   for n in ["-1","3","1.0","9007199254740991"] {
     debug_assert(emit_fixture_bytes(emit_fixture().replace("'off':0","'off':"+n)).is_err(),n)
   }
@@ -105,7 +104,7 @@ test "surface maps are repacked with exact bytes and no source-only fields" {
 test "legacy axes and drivers are removed and only valid receipts survive" {
   let h = crypto::sha256_hex("proof".to_bytes())
   let raw = emit_fixture().replace("'layers'","'axes':{},'heldGrip':{},'receipts':{'ok':'"+h+"','flag':false},"+
-    "'admission':{'psd':'"+h+"','receipt':'"+ascii_upper(h)+"'},'layers'")
+    "'admission':{'psd':'"+h+"','receipt':'"+"A"+h.slice(1,64)+"'},'layers'")
   let (doc,_) = emitted(raw)
   let receipts = sk_get(doc,"receipts")
   debug_assert(receipts.get_str("ok") == Some(h) && receipts.get_str("admission_psd") == Some(h),"digest")
@@ -233,4 +232,40 @@ test "quantization selects four influences by weight then name and normalizes be
   let v = skin_quantize(ids,[1.0,1.0,1.0,1.0,2.0])
   debug_assert(v == [0,51,51,51,102],"fifth influence")
   debug_assert(skin_quantize(ids,Array::make(5,0.0)) == [255,0,0,0,0],"empty support")
+}
+
+test "crossed lifted legs and inverted segments do not require a ground contact" {
+  let raw = emit_fixture().replace("planted","lifted").replace("[0.4,0.5]","[0.8,0.5]")
+  .replace("[0.4,0.7]","[0.7,0.2]").replace("[0.4,0.9]","[0.2,0.1]")
+  let (doc,_) = emitted(raw)
+  let s = sk_get(doc,"skeleton")
+  debug_assert(s.get_array("contacts").unwrap_or([]).length() == 0,"lifted")
+  debug_assert(s.get_array("chains").unwrap_or([]).length() == 3,"two legs and one arm")
+}
+
+test "layer aliases take precedence over names and legacy parent references" {
+  for pair in [("s0","s0"),("s1","s1"),("face_complete","s0"),("source","s0"),("unknown","unknown")] {
+    let (key,expected) = pair
+    let raw = "[{'name':'顔','ir':{'id':'source'}},{'name':'s0','ir':{'attach':{'parent':'"+key+"'}}}]"
+    let rows = json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null()).as_array().unwrap_or([])
+    let out = match normalized_layers(rows,Map::new()) { Ok(r) => r; Err(e) => panic(e) }
+    debug_assert(sk_get(sk_get(out[1],"ir"),"attach").get_str("parent") == Some(expected),"slice")
+  }
+  let mk_r = fn(s : String) -> Array[json::Json] { json::parse(s.replace("'","\"")).unwrap_or(json::Json::null()).as_array().unwrap_or([]) }
+  debug_assert(normalized_layers(mk_r("[{'name':'a','ir':{'id':'x'}},{'name':'b','ir':{'id':'x'}}]"),Map::new(),false).is_err(),"dup id")
+  debug_assert(normalized_layers(mk_r("[{'name':'a'},{'name':'b','ir':{'attach':{'parent':'missing'}}}]"),Map::new(),true).is_err(),"strict unknown")
+  debug_assert(normalized_layers(mk_r("[{'name':'x'},{'name':'b','ir':{'id':'x'}},{'name':'c','ir':{'attach':{'parent':'x'}}}]"),Map::new(),true).is_err(),"strict ambiguous")
+}
+
+test "a fully folded two-segment limb uses the joint as its pole" {
+  let (doc,_) = emitted(emit_fixture().replace("[25,120]","[40,60]"))
+  let chains = sk_get(doc,"skeleton").get_array("chains").unwrap_or([])
+  for chain in chains {
+    if chain.get_str("root") != Some("shoulder_L") { continue }
+    let pole = sk_vec(sk_get(chain,"foldPole"),2).unwrap_or([])
+    let radius = chain.get_f64("s").unwrap_or(0.0)*256.0
+    debug_assert((pole[0]*radius+17.0).abs() < 1.0e-10 && (pole[1]*radius-30.0).abs() < 1.0e-10,"joint")
+    return
+  }
+  panic("missing arm")
 }

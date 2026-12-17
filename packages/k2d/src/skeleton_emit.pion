@@ -85,15 +85,16 @@ fn emit_rig(model : json::Json) -> Result[EmitRig, String] {
     let mid = (neck[1]+waist)*0.5
     if both {
       let mirrored = 2.0*waist-hips[1]
-      [hips[0],if mirrored > neck[1] { mirrored } else { mid }]
+      if mirrored == hips[1] { [(neck[0]+hips[0])*0.5,mid] }
+      else { [hips[0],if mirrored == neck[1] { mid } else { mirrored }] }
     } else { [neck[0],mid] }
   }
   let pelvis = if both { hips } else if sides.length() == 1 {
-    [chest[0],points.get("hip_"+sides[0]).unwrap_or([])[1]]
+    let hip = points.get("hip_"+sides[0]).unwrap_or([])
+    if hip[1] == chest[1] { hip } else { [chest[0],hip[1]] }
   } else {
     let mirrored = 2.0*waist-chest[1]
-    let py = if mirrored > chest[1] { mirrored.min(h) } else { h }
-    if py <= chest[1] { return Err("degenerate torso") }
+    let py = if mirrored == chest[1] { h } else { mirrored }
     contacts.push(json::Json::obj([("id",json::Json::str("anchor_pelvis_0")),("state",json::Json::str("anchored")),
       ("link",json::Json::str("pelvis")),("local",lower_xy((0.0,0.0)))]))
     [chest[0],py]
@@ -120,7 +121,8 @@ fn emit_rig(model : json::Json) -> Result[EmitRig, String] {
       let k = points.get(ids[1]).unwrap_or([])
       let b = points.get(ids[2]).unwrap_or([])
       if a == k || b == k { return Err("degenerate limb") }
-      let (nx,ny) = sk_unit(lower_xy((a[1]-b[1],b[0]-a[0])))?
+      let pole = if a == b { (k[0]-a[0],k[1]-a[1]) } else { (a[1]-b[1],b[0]-a[0]) }
+      let (nx,ny) = sk_unit(lower_xy(pole))?
       let s = (nx*(k[0]-a[0])+ny*(k[1]-a[1]))/length
       chains.push(json::Json::obj([("id",json::Json::str((if arm { "arm_" } else { "leg_" })+side)),
         ("root",json::Json::str(ids[0])),("mid",json::Json::str(ids[1])),("end",json::Json::str(ids[2])),
@@ -297,11 +299,22 @@ fn skin_handles(g : SkinGrid, rig : EmitRig, key : String) -> Array[Array[SkinSe
   let p = fn(id : String) -> Array[Double] { rig.points.get(id).unwrap_or([]) }
   let seg = fn(a : String, b : String) -> SkinSegment { SkinSegment::{ a:p(a),b:p(b) } }
   let side = if key.ends_with("_l") { "L" } else { "R" }
+  let w = g.cw*g.nx.to_double()
+  let h = g.ch*g.ny.to_double()
+  let diagonal = (w*w+h*h).sqrt()
   if key.starts_with("leg_") {
     let foot = "foot_"+side
     let sole : Array[SkinSegment] = []
     for end in ["heel_"+side,"toe_"+side] {
       if rig.points.contains(end) { sole.push(seg(foot,end)) }
+    }
+    if rig.planted.contains(side) {
+      let a = p(foot)
+      let k = p("knee_"+side)
+      let dx = a[0]-k[0]
+      let dy = a[1]-k[1]
+      let scale = diagonal/(dx*dx+dy*dy).sqrt()
+      sole.push(SkinSegment::{ a:[a[0]-dy*scale,a[1]+dx*scale], b:[a[0]+dy*scale,a[1]-dx*scale] })
     }
     if sole.length() == 0 { sole.push(seg(foot,foot)) }
     return [[seg("hip_"+side,"knee_"+side)],sole]
@@ -312,9 +325,7 @@ fn skin_handles(g : SkinGrid, rig : EmitRig, key : String) -> Array[Array[SkinSe
     SkinSegment::{ a:[c[0]-sx*span,c[1]-sy*span],b:[c[0]+sx*span,c[1]+sy*span] }
   }
   if key == "skirt" {
-    let w = g.cw*g.nx.to_double()
-    let h = g.ch*g.ny.to_double()
-    let skirt = [[bar("pelvis",(w*w+h*h).sqrt())]]
+    let skirt = [[bar("pelvis",diagonal)]]
     for s in rig.legs { skirt.push([seg("knee_"+s,"foot_"+s)]) }
     return skirt
   }
@@ -493,8 +504,34 @@ fn emit_binding(rig : EmitRig, g : SkinGrid, row : json::Json, i : Int, payload 
   Ok(())
 }
 
-pub fn build_k2d2_from_k2d1(data : Bytes) -> Result[Bytes,String] {
-  let (model,base) = parse_k2d_header(data)?
+pub fn build_k2d2_from_k2d1(
+  data : Bytes, ir_overlay : Map[String,json::Json] = Map::new(), bake : Bool = false, strict : Bool = false,
+) -> Result[Bytes,String] {
+  let (source,base) = parse_k2d_header(data)?
+  let layers = normalized_layers(source.get_array("layers").unwrap_or([]),ir_overlay,strict)?
+  if bake {
+    for i in 0..layers.length() {
+      if layers[i].get("ir").is_none() {
+        layers[i] = surface_field(layers[i],"ir",normalize_ir(layers[i],json::Json::obj([]))?)?
+      }
+    }
+  }
+  let model = surface_field(source,"layers",json::Json::arr(layers))?
+  if bake {
+    let raw = build_k2d_bytes(model,[data.slice(base,data.length())])?
+    return build_k2d2_from_k2d1(bake_surface(raw)?,Map::new(),false,strict)
+  }
+  if model.get("surfaceVersion").is_some() {
+    let orig_layers = source.get_array("layers").unwrap_or([])
+    let hi_res = fn(d : String) -> Bool { d == "metal" || d == "dielectric" }
+    for i in 0..layers.length().min(orig_layers.length()) {
+      let old_d = sk_get(orig_layers[i],"ir").get_str("domain").unwrap_or("")
+      let new_d = sk_get(layers[i],"ir").get_str("domain").unwrap_or("")
+      if old_d != "" && new_d != "" && hi_res(old_d) != hi_res(new_d) {
+        return Err("domain changed surface form scale; pass --bake-surface")
+      }
+    }
+  }
   let rig = emit_rig(model)?
   let surface = model.get("surfaceVersion").is_some()
   if surface { let _ = sk_int(model,"surfaceVersion",1L,1L)? }
@@ -505,7 +542,6 @@ pub fn build_k2d2_from_k2d1(data : Bytes) -> Result[Bytes,String] {
     let pos = base+sk_int(src,"off",0L,size-len)?.to_int()
     emit_block(payload,data.slice(pos,pos+len.to_int()))
   }
-  let layers = model.get_array("layers").unwrap_or([])
   if layers.length() == 0 { return Err("missing layers") }
   let order : Array[json::Json] = []
   let rows : Array[json::Json] = []
@@ -537,8 +573,22 @@ pub fn build_k2d2_from_k2d1(data : Bytes) -> Result[Bytes,String] {
   let grid = skin_grid(rig,rows)
   for i in 0..rows.length() { emit_binding(rig,grid,rows[i],i,payload,bindings)? }
   rig.fields.extend([("slices",json::Json::arr(order)),("drawOrder",json::Json::arr(order)),("bindings",json::Json::arr(bindings))])
-  let stage = model.without_keys(["layers","surfaceVersion","lowerRig","limbs","heldGrip","lower_sha256",
-    "bodyProfile","axes","off","admission","receipts"]).unwrap_or(model)
+  let mut stage = model.without_keys(["layers","surfaceVersion","lowerRig","limbs","heldGrip","lower_sha256",
+    "bodyProfile","axes","off","admission","receipts","payloadSize","magic"]).unwrap_or(model)
+  match stage.get_obj("hairClumps") {
+    Some(obj) => {
+      let kept : Array[(String,json::Json)] = []
+      for entry in obj.entries() {
+        let (k,v) = entry
+        let field = v.get_bool("field") == Some(true) && v.get_array("strands").unwrap_or([]).length() > 0
+        let pair = v.get_array("root").is_some() && v.get_array("tip").is_some()
+        if field || pair { kept.push((k,v)) }
+      }
+      stage = if kept.length() > 0 { surface_field(stage,"hairClumps",json::Json::obj(kept))? }
+      else { stage.without_keys(["hairClumps"]).unwrap_or(stage) }
+    }
+    None => ()
+  }
   let fields = [("magic",json::Json::str("K2D2")),("skeleton",json::Json::obj(rig.fields)),("stage",stage),
     ("layers",json::Json::arr(rows)),("payloadSize",json::Json::int(payload.length().to_int64()))]
   if surface { fields.push(("surfaceVersion",json::Json::int(1L))) }

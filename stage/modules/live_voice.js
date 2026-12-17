@@ -1,4 +1,4 @@
-import { stT } from "./stage_i18n.js?v=1";
+import { stT } from "./stage_i18n.js";
 
 const smoothstep01 = (x) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
 const VOWEL_PROTOS = [

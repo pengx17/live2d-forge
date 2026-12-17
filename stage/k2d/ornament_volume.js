@@ -1,12 +1,12 @@
-import { bindSleeveTrim } from './cloth.js?v=10.3.16';
-import { clamp, lerp, sstep } from './head3d_k2d.js?v=10.3.20';
+import { bindSleeveTrim } from './cloth.js';
+import { clamp, lerp, sstep } from './head3d_k2d.js';
 
 // Smooth the opaque silhouette without counting flyaways or transparent padding.
 function silhouette(L) {
   const c = document.createElement('canvas');
   c.width = L.w; c.height = L.h;
   const ctx = c.getContext('2d');
-  ctx.drawImage(L.img, 0, 0);
+  ctx.drawImage(L.img, 0, 0, L.w, L.h);
   const a = ctx.getImageData(0, 0, L.w, L.h).data;
   const rows = [];
   for (let y = 0; y < L.h; y++) {

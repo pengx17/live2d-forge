@@ -10,7 +10,6 @@ members = [
   "packages/cv",
   "packages/k2d",
   "packages/qa",
-  "packages/psd_pipeline",
 ]
 
 [workspace.dependencies]
@@ -33,7 +32,6 @@ codec = { path = "packages/codec" }
 cv = { path = "packages/cv" }
 k2d = { path = "packages/k2d" }
 qa = { path = "packages/qa" }
-psd_pipeline = { path = "packages/psd_pipeline" }
 json = { workspace = true }
 crypto = { workspace = true }
 base64 = { workspace = true }

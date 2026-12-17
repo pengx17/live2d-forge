@@ -1,0 +1,510 @@
+import "codec"
+import "cv"
+import "json"
+
+fn encode_matching(img : codec::Image, orig_raw : Bytes) -> Result[Bytes,String] {
+  if orig_raw.length() >= 4 && orig_raw.slice(0,4).to_string() == "RIFF" {
+    codec::encode_webp_lossless(img,true)
+  } else {
+    codec::encode_png(img)
+  }
+}
+
+pub fn is_head_layer(path : String, ir : json::Json) -> Bool {
+  if path != "" {
+    path.starts_with("頭/") || path == "後ろ髪" || path.starts_with("後ろ髪/") ||
+    path == "結び髪" || path.starts_with("結び髪/") || path.starts_with("表情差分")
+  } else {
+    sk_get(ir,"attach").get_str("frame") == Some("head")
+  }
+}
+
+fn rot_pt_json(
+  v : json::Json, px : Double, py : Double, ca : Double, sa : Double, sx : Double, sy : Double,
+) -> json::Json {
+  let a = match v.as_array() { Some(xs) => if xs.length() >= 2 { xs } else { return v }; None => return v }
+  match (a[0].as_f64(),a[1].as_f64()) {
+    (Some(x),Some(y)) => {
+      let dx = x*sx-px
+      let dy = y*sy-py
+      let out = [json::Json::float((px+dx*ca-dy*sa)/sx),json::Json::float((py+dx*sa+dy*ca)/sy)]
+      for i in 2..a.length() { out.push(a[i]) }
+      json::Json::arr(out)
+    }
+    _ => v
+  }
+}
+
+fn rot_opt_pt(
+  obj : json::Json, key : String, px : Double, py : Double, ca : Double, sa : Double, sx : Double, sy : Double,
+) -> Result[json::Json,String] {
+  match obj.get(key) {
+    Some(v) => surface_field(obj,key,rot_pt_json(v,px,py,ca,sa,sx,sy))
+    None => Ok(obj)
+  }
+}
+
+fn rot_head_clumps(
+  flows : json::Json, head_names : Map[String,Bool], px : Double, py : Double, ca : Double, sa : Double,
+) -> Result[json::Json,String] {
+  let obj = match flows.as_obj() { Some(o) => o; None => return Ok(flows) }
+  let mut out = flows
+  for entry in obj.entries() {
+    let (name,grp0) = entry
+    if !head_names.contains(name) { continue }
+    let mut grp = rot_opt_pt(grp0,"root",px,py,ca,sa,1.0,1.0)?
+    grp = rot_opt_pt(grp,"tip",px,py,ca,sa,1.0,1.0)?
+    match grp.get_array("strands") {
+      Some(xs) => {
+        let next : Array[json::Json] = []
+        for s0 in xs {
+          let mut s = rot_opt_pt(s0,"root",px,py,ca,sa,1.0,1.0)?
+          s = rot_opt_pt(s,"tip",px,py,ca,sa,1.0,1.0)?
+          next.push(s)
+        }
+        grp = surface_field(grp,"strands",json::Json::arr(next))?
+      }
+      None => ()
+    }
+    out = surface_field(out,name,grp)?
+  }
+  Ok(out)
+}
+
+fn rot_head_stage(
+  stage0 : json::Json, head_names : Map[String,Bool],
+  boxes : Map[String,(Double,Double,Double,Double,Double,Double,Double,Double)],
+  px : Double, py : Double, ca : Double, sa : Double,
+) -> Result[json::Json,String] {
+  let mut stage = stage0
+  match stage.get_array("physics") {
+    Some(items) => {
+      let next : Array[json::Json] = []
+      for item0 in items {
+        let mut is_h = false
+        let lns = item0.get_array("layers").unwrap_or([])
+        for ln in lns {
+          match ln.as_str() { Some(s) => if head_names.contains(s) { is_h = true }; None => () }
+        }
+        let mut item = if is_h {
+          match item0.get("frame") {
+            Some(fr) => surface_field(item0,"frame",rot_opt_pt(fr,"anchor",px,py,ca,sa,1.0,1.0)?)?
+            None => item0
+          }
+        } else { item0 }
+        if is_h && lns.length() > 0 {
+          match (lns[0].as_str(),item.get_array("pivot")) {
+            (Some(base),Some(pv)) if pv.length() >= 2 => match boxes.get(base) {
+              Some((ox,oy,ow,oh,nx,ny,nw,nh)) if nw > 0.0 && nh > 0.0 => match (pv[0].as_f64(),pv[1].as_f64()) {
+                (Some(u),Some(v)) => {
+                  let dx = ox+u*ow-px
+                  let dy = oy+v*oh-py
+                  let nu = ((px+dx*ca-dy*sa-nx)/nw*10000.0).round()/10000.0
+                  let nv = ((py+dx*sa+dy*ca-ny)/nh*10000.0).round()/10000.0
+                  item = surface_field(item,"pivot",ir_numbers([nu,nv]))?
+                }
+                _ => ()
+              }
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+        next.push(item)
+      }
+      stage = surface_field(stage,"physics",json::Json::arr(next))?
+    }
+    None => ()
+  }
+  match stage.get("rigidPins") {
+    Some(rp0) => match rp0.as_obj() {
+      Some(obj) => {
+        let mut rp = rp0
+        for entry in obj.entries() {
+          let (name,pin) = entry
+          if head_names.contains(name) {
+            rp = surface_field(rp,name,rot_opt_pt(pin,"anchor",px,py,ca,sa,1.0,1.0)?)?
+          }
+        }
+        stage = surface_field(stage,"rigidPins",rp)?
+      }
+      None => ()
+    }
+    None => ()
+  }
+  Ok(stage)
+}
+
+pub fn resolve_curve_key(layer : json::Json, ir : json::Json, name : String) -> String {
+  match layer.get_str("curve") { Some(c) if c != "" => return curve_key(c); _ => () }
+  let canon = ["face_complete","nose","mouth_open","mouth_closed","upper_lip","lower_lip","sclera_R","sclera_L","iris_base_R","iris_base_L","brow_R","brow_L","eye_closed_R","eye_closed_L"]
+  for c in [ir.get_str("sourceId").unwrap_or(""),layer.get_str("id").unwrap_or(""),name] {
+    if c != "" { let k = curve_key(c); if k != c || canon.contains(k) { return k } }
+  }
+  ir.get_str("sourceId").unwrap_or(layer.get_str("id").unwrap_or(name))
+}
+
+pub fn layer_name(row : json::Json) -> String {
+  row.get_str("name").unwrap_or(row.get_str("id").unwrap_or(""))
+}
+
+pub fn layer_metadata(row : json::Json) -> json::Json {
+  let src = row.get("ir").unwrap_or(row)
+  let out : Array[(String,json::Json)] = []
+  match src.as_obj() {
+    Some(o) => { for e in o.entries() { if BP_IR_KEYS.contains(e.0) { out.push(e) } } }
+    None => return src
+  }
+  json::Json::obj(out)
+}
+
+fn logical_size(row : json::Json, img : codec::Image) -> (Int,Int) {
+  (row.get_i64("w").unwrap_or(img.width.to_int64()).to_int(),row.get_i64("h").unwrap_or(img.height.to_int64()).to_int())
+}
+
+fn to_logical(img : codec::Image, lw : Int, lh : Int) -> codec::Image {
+  if img.width == lw && img.height == lh { img } else { cv::resize_lanczos(img,lw,lh) }
+}
+
+fn ir_row(
+  layer : json::Json, name : String, img : codec::Image, raw : Bytes, offset : Int, id : Int,
+) -> Result[json::Json,String] {
+  let lw = if layer.get("w").is_none() { img.width } else { sk_int(layer,"w",1L,16384L)?.to_int() }
+  let lh = if layer.get("h").is_none() { img.height } else { sk_int(layer,"h",1L,16384L)?.to_int() }
+  if img.width > 8192 || img.height > 8192 { return Err("layer texture exceeds 8192px: "+name) }
+  if img.width < lw || img.height < lh { return Err("undersampled layer: "+name) }
+  if !valid_texture_size(img.width,img.height,lw,lh) { return Err("layer texture aspect mismatch: "+name) }
+  let mime = if raw.length() >= 4 && raw.slice(0,4).to_string() == "RIFF" { "image/webp" } else { "image/png" }
+  let mut metadata = layer_metadata(layer)
+  if metadata.get("id").is_none() && layer.get_str("id").is_some() {
+    metadata = surface_field(metadata,"id",sk_get(layer,"id"))?
+  }
+  let fields = [
+    ("id",json::Json::int(id.to_int64())),("name",json::Json::str(name)),
+    ("w",json::Json::int(lw.to_int64())),("h",json::Json::int(lh.to_int64())),
+    ("off",json::Json::int(offset.to_int64())),("len",json::Json::int(raw.length().to_int64())),
+    ("mime",json::Json::str(mime)),("ir",metadata),
+  ]
+  for k in ["x","y"] {
+    let v = if layer.get(k).is_none() { 0L } else { sk_int(layer,k,-16384L,16384L)? }
+    fields.push((k,json::Json::int(v)))
+  }
+  for k in ["path","opacity","blend","clip","hidden","bustTarget","dressHem","surface"] {
+    match layer.get(k) { Some(v) => fields.push((k,v)); None => () }
+  }
+  Ok(json::Json::obj(fields))
+}
+
+pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool = false) -> Result[Bytes,String] {
+  let doc = expand_blueprint_layers(doc0)?
+  let canvas = if doc.get("canvas").is_some() { sk_get(doc,"canvas") } else { sk_get(sk_get(doc,"stage"),"canvas") }
+  let w = sk_int(canvas,if canvas.get("width").is_some() { "width" } else { "w" },1L,16384L)?.to_int()
+  let h = sk_int(canvas,if canvas.get("height").is_some() { "height" } else { "h" },1L,16384L)?.to_int()
+  let layers = doc.get_array("layers").unwrap_or([])
+  if layers.length() == 0 || layers.length() != images.length() { return Err("layer count") }
+  let mut stage = doc.get("stage").unwrap_or(json::Json::obj([]))
+  stage = surface_field(stage,"size",json::Json::arr([json::Json::int(w.to_int64()),json::Json::int(h.to_int64())]))?
+  let names : Map[String,Bool] = Map::new()
+  let head_names : Map[String,Bool] = Map::new()
+  let layer_names : Array[String] = []
+  let slots : Array[String] = []
+  let inputs : Array[json::Json] = []
+  let imgs : Array[codec::Image] = []
+  let raws : Array[Bytes] = []
+  let is_head : Array[Bool] = []
+  let mut face_i = -1
+  let mut sr_i = -1
+  let mut sl_i = -1
+  for i in 0..layers.length() {
+    let layer = layers[i]
+    let name = layer_name(layer)
+    if name == "" || names.contains(name) { return Err("missing or duplicate layer name") }
+    names.set(name,true)
+    let raw = images[i]
+    if raw.length() < 8 || (raw.slice(0,4).to_string() != "RIFF" && raw[0].to_int() != 137) { return Err("expected PNG or WebP") }
+    let img = codec::decode_image(raw)?
+    let row = ir_row(layer,name,img,raw,0,i)?
+    let ir = sk_get(row,"ir")
+    let key = resolve_curve_key(layer,ir,name)
+    if key == "face_complete" && face_i < 0 { face_i = i }
+    if key == "sclera_R" && sr_i < 0 { sr_i = i }
+    if key == "sclera_L" && sl_i < 0 { sl_i = i }
+    let head = is_head_layer(layer.get_str("path").unwrap_or(""),ir)
+    if head { head_names.set(name,true) }
+    layer_names.push(name)
+    slots.push(key)
+    inputs.push(row)
+    imgs.push(img)
+    raws.push(raw)
+    is_head.push(head)
+  }
+  let mut flows = stage.get("hairClumps").unwrap_or(json::Json::obj([]))
+  if stage.get("headRestRoll").is_none() && face_i >= 0 && sr_i >= 0 && sl_i >= 0 {
+    let fx = inputs[face_i].get_i64("x").unwrap_or(0L).to_int()
+    let fy = inputs[face_i].get_i64("y").unwrap_or(0L).to_int()
+    let srx = inputs[sr_i].get_i64("x").unwrap_or(0L).to_int()
+    let sry = inputs[sr_i].get_i64("y").unwrap_or(0L).to_int()
+    let slx = inputs[sl_i].get_i64("x").unwrap_or(0L).to_int()
+    let sly = inputs[sl_i].get_i64("y").unwrap_or(0L).to_int()
+    let (flw,flh) = logical_size(inputs[face_i],imgs[face_i])
+    let (srlw,srlh) = logical_size(inputs[sr_i],imgs[sr_i])
+    let (sllw,sllh) = logical_size(inputs[sl_i],imgs[sl_i])
+    let (px,py,rest_roll,up_deg) = upright_head(
+      to_logical(imgs[face_i],flw,flh),fx,fy,
+      to_logical(imgs[sr_i],srlw,srlh),srx,sry,
+      to_logical(imgs[sl_i],sllw,sllh),slx,sly,w,h,
+    )
+    if up_deg.abs() >= 1.2 {
+      let rad = up_deg*3.141592653589793/180.0
+      let ca = rad.cos()
+      let sa = rad.sin()
+      let boxes : Map[String,(Double,Double,Double,Double,Double,Double,Double,Double)] = Map::new()
+      for i in 0..layers.length() {
+        if !is_head[i] { continue }
+        let ox = inputs[i].get_i64("x").unwrap_or(0L).to_int()
+        let oy = inputs[i].get_i64("y").unwrap_or(0L).to_int()
+        let (ow,oh) = logical_size(inputs[i],imgs[i])
+        let (nx,ny,nw,nh,nimg) = if imgs[i].width == ow && imgs[i].height == oh {
+          let (rx0,ry0,part) = cv::rotate_premul_crop(imgs[i],ox,oy,w,h,px,py,up_deg)
+          let (ax,ay,trimmed) = match part.bbox_alpha(0) {
+            Some((tx0,ty0,tx1,ty1)) => (rx0+tx0,ry0+ty0,part.crop(tx0,ty0,tx1,ty1))
+            None => if part.width > 0 && part.height > 0 { (rx0,ry0,part) } else { (ox,oy,imgs[i]) }
+          }
+          (ax,ay,trimmed.width,trimmed.height,trimmed)
+        } else {
+          let sx = imgs[i].width.to_double()/ow.to_double()
+          let sy = imgs[i].height.to_double()/oh.to_double()
+          let cox = (ox.to_double()*sx).round().to_int()
+          let coy = (oy.to_double()*sy).round().to_int()
+          let fw_s = (w.to_double()*sx).ceil().to_int().max(cox+imgs[i].width)
+          let fh_s = (h.to_double()*sy).ceil().to_int().max(coy+imgs[i].height)
+          let (rx0,ry0,part) = cv::rotate_premul_crop(imgs[i],cox,coy,fw_s,fh_s,px*sx,py*sy,up_deg)
+          let (hrx,hry,trimmed) = match part.bbox_alpha(0) {
+            Some((tx0,ty0,tx1,ty1)) => (rx0+tx0,ry0+ty0,part.crop(tx0,ty0,tx1,ty1))
+            None => if part.width > 0 && part.height > 0 { (rx0,ry0,part) } else { (cox,coy,imgs[i]) }
+          }
+          let lx0 = (hrx.to_double()/sx).floor().to_int()
+          let ly0 = (hry.to_double()/sy).floor().to_int()
+          let lx1 = ((hrx+trimmed.width).to_double()/sx).ceil().to_int().max(lx0+1)
+          let ly1 = ((hry+trimmed.height).to_double()/sy).ceil().to_int().max(ly0+1)
+          let lnw = lx1-lx0; let lnh = ly1-ly0
+          let px0 = (lx0.to_double()*sx).round().to_int().min(hrx)
+          let py0 = (ly0.to_double()*sy).round().to_int().min(hry)
+          let tw = ((lx1.to_double()*sx).round().to_int()-px0).max(hrx-px0+trimmed.width).max(lnw)
+          let th = ((ly1.to_double()*sy).round().to_int()-py0).max(hry-py0+trimmed.height).max(lnh)
+          if tw > 8192 || th > 8192 { return Err("rotated layer texture exceeds 8192px: "+layer_names[i]) }
+          let padded = codec::Image::new(tw,th)
+          padded.blit_at(trimmed,hrx-px0,hry-py0)
+          (lx0,ly0,lnw,lnh,padded)
+        }
+        boxes.set(layer_names[i],(ox.to_double(),oy.to_double(),ow.to_double(),oh.to_double(),
+          nx.to_double(),ny.to_double(),nw.to_double(),nh.to_double()))
+        let nraw = encode_matching(nimg,raws[i])?
+        let mut row = surface_field(inputs[i],"x",json::Json::int(nx.to_int64()))?
+        row = surface_field(row,"y",json::Json::int(ny.to_int64()))?
+        row = surface_field(row,"w",json::Json::int(nw.to_int64()))?
+        row = surface_field(row,"h",json::Json::int(nh.to_int64()))?
+        row = surface_field(row,"len",json::Json::int(nraw.length().to_int64()))?
+        let ir = sk_get(row,"ir")
+        match ir.get("attach") {
+          Some(att) => {
+            let natt = rot_opt_pt(att,"anchor",px,py,ca,sa,w.to_double(),h.to_double())?
+            row = surface_field(row,"ir",surface_field(ir,"attach",natt)?)?
+          }
+          None => ()
+        }
+        inputs[i] = row
+        imgs[i] = nimg
+        raws[i] = nraw
+      }
+      flows = rot_head_clumps(flows,head_names,px,py,ca,sa)?
+      stage = rot_head_stage(stage,head_names,boxes,px,py,ca,sa)?
+      stage = surface_field(stage,"headRestRoll",json::Json::float((rest_roll*10000.0).round()/10000.0))?
+    }
+  }
+  let masks : Map[String,codec::Image] = Map::new()
+  for i in 0..layers.length() {
+    let key = slots[i]
+    let row = inputs[i]
+    let img = imgs[i]
+    let name = layer_names[i]
+    let is_mask = ["face_complete","nose","sclera_R","sclera_L","iris_base_R","iris_base_L","brow_R","brow_L",
+      "eye_closed_R","eye_closed_L","mouth_closed","mouth_open","upper_lip","lower_lip"].contains(key)
+    let hair = sk_get(row,"ir").get_str("domain") == Some("hair")
+    if is_mask || hair {
+      let lx = row.get_i64("x").unwrap_or(0L).to_int()
+      let ly = row.get_i64("y").unwrap_or(0L).to_int()
+      let (lw,lh) = logical_size(row,img)
+      let limg = to_logical(img,lw,lh)
+      let full = if lw == w && lh == h && lx == 0 && ly == 0 { limg } else {
+        let whole = codec::Image::new(w,h)
+        whole.blit_at(limg,lx,ly)
+        whole
+      }
+      if is_mask {
+        if masks.contains(key) { return Err("duplicate curve source") }
+        masks.set(key,full)
+      }
+      if hair {
+        match extract_hair_flow_field(full,w.to_double()/2.0) {
+          Some((flow,_,_)) => {
+            let group = flows.get(name).unwrap_or(json::Json::obj([]))
+            flows = surface_field(flows,name,surface_field(group,"flow",flow)?)?
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  let tiles : Array[(String,codec::Image)] = []
+  stage = face_curves(stage,masks,tiles)?
+  let face_curve = sk_get(sk_get(stage,"curves"),"face")
+  let face_r = face_curve.get_array("R").unwrap_or([])
+  let face_y0 = face_curve.get_i64("y0").unwrap_or(0L).to_int()
+  let face_lh = if face_i >= 0 { logical_size(inputs[face_i],imgs[face_i]).1 } else { 1 }
+  let face_h_d = if face_r.length() > 0 { face_r.length().to_double() }
+  else if face_i >= 0 { face_lh.to_double().max(1.0) } else { 1.0 }
+  let face_y1 = if face_r.length() > 0 { face_y0+face_r.length()-1 }
+  else if face_i >= 0 { inputs[face_i].get_i64("y").unwrap_or(0L).to_int()+face_lh-1 } else { 0 }
+  let face_hx = face_curve.get_f64("cx").unwrap_or(w.to_double()*0.5)
+  let mut face_r0 = 1.0
+  for rv in face_r { face_r0 = face_r0.max(rv.as_f64().unwrap_or(0.0)) }
+  if stage.get_bool("faceOutlineless") == Some(true) && face_i >= 0 {
+    let fy = inputs[face_i].get_i64("y").unwrap_or(0L).to_int()
+    let fsy = imgs[face_i].height.to_double()/face_lh.max(1).to_double()
+    let cleaned = clean_face_jaw_edt(imgs[face_i],((face_y0-fy).to_double()*fsy).round().to_int(),((face_y1-fy).to_double()*fsy).round().to_int(),fsy)
+    let craw = encode_matching(cleaned,raws[face_i])?
+    imgs[face_i] = cleaned
+    raws[face_i] = craw
+    inputs[face_i] = surface_field(inputs[face_i],"len",json::Json::int(craw.length().to_int64()))?
+  }
+  if stage.get("faceCenterUV").is_none() && face_i >= 0 && sr_i >= 0 && sl_i >= 0 {
+    let fl = inputs[face_i]
+    let fx = fl.get_i64("x").unwrap_or(0L).to_double()
+    let fy = fl.get_i64("y").unwrap_or(0L).to_double()
+    let fw = fl.get_i64("w").unwrap_or(0L).to_double()
+    let fh = fl.get_i64("h").unwrap_or(0L).to_double()
+    if fw > 1.0 && fh > 1.0 {
+      let curves = sk_get(stage,"curves")
+      let er = sk_get(sk_get(curves,"eyeR"),"iris").as_array().unwrap_or([])
+      let el = sk_get(sk_get(curves,"eyeL"),"iris").as_array().unwrap_or([])
+      if er.length() >= 2 && el.length() >= 2 {
+        let ecx = 0.5*(er[0].as_f64().unwrap_or(0.0)+el[0].as_f64().unwrap_or(0.0))
+        let ecy = 0.5*(er[1].as_f64().unwrap_or(0.0)+el[1].as_f64().unwrap_or(0.0))
+        let ncy = match masks.get("nose") {
+          Some(nm) => match mask_centroid(cv::Mask::from_alpha_gt(nm,24)) { Some((_,y)) => y; None => ecy+0.15*fh }
+          None => {
+            let my = sk_get(sk_get(curves,"mouth"),"Y").as_array().unwrap_or([])
+            if my.length() > 0 { ecy+0.55*(my[my.length()/2].as_f64().unwrap_or(ecy)-ecy) } else { ecy+0.15*fh }
+          }
+        }
+        let u = (clamp_d((ecx-fx)/fw,0.25,0.75)*10000.0).round()/10000.0
+        let v = (clamp_d((0.5*(ecy+ncy)-fy)/fh,0.35,0.80)*10000.0).round()/10000.0
+        stage = surface_field(stage,"faceCenterUV",ir_numbers([u,v]))?
+      }
+    }
+  }
+  if stage.get("waistY").is_none() {
+    let face = sk_get(sk_get(stage,"curves"),"face")
+    let chin = face.get_f64("y0").unwrap_or(0.0)+face.get_array("R").unwrap_or([]).length().to_double()
+    stage = surface_field(stage,"waistY",json::Json::float((chin+h.to_double())/2.0))?
+  }
+  let rigid_set : Map[String,Bool] = Map::new()
+  for it in stage.get_array("hairRigid").unwrap_or([]) {
+    match it.as_str() { Some(nm) => rigid_set.set(nm,true); None => () }
+  }
+  let clump_ids : Array[Int] = []
+  match flows.as_obj() {
+    Some(obj) => {
+      for i in 0..layers.length() {
+        let nm = layer_names[i]
+        if rigid_set.contains(nm) { continue }
+        match obj.get(nm) {
+          Some(grp) => if grp.get_array("strands").unwrap_or([]).length() > 0 { clump_ids.push(i) }
+          None => ()
+        }
+      }
+    }
+    None => return Err("hairClumps")
+  }
+  if clump_ids.length() >= 2 && face_h_d > 1.0 {
+    for k in 0..(clump_ids.length()-1) {
+      let li = clump_ids[k]
+      let hi = clump_ids[k+1]
+      let lnm = layer_names[li]
+      let hnm = layer_names[hi]
+      let grp = sk_get(flows,lnm)
+      if grp.get("contact").is_some() { continue }
+      let reach = (if grp.get_str("g") == Some("back") { 0.28 } else { 0.24 })*face_h_d
+      let lx = inputs[li].get_i64("x").unwrap_or(0L).to_int()
+      let ly = inputs[li].get_i64("y").unwrap_or(0L).to_int()
+      let hx_i = inputs[hi].get_i64("x").unwrap_or(0L).to_int()
+      let hy_i = inputs[hi].get_i64("y").unwrap_or(0L).to_int()
+      let (llw,llh) = logical_size(inputs[li],imgs[li])
+      let (hlw,hlh) = logical_size(inputs[hi],imgs[hi])
+      match build_hair_contact(to_logical(imgs[li],llw,llh),lx,ly,to_logical(imgs[hi],hlw,hlh),hx_i,hy_i,w,h,reach,hnm) {
+        Some(c) => flows = surface_field(flows,lnm,surface_field(grp,"contact",c)?)?
+        None => ()
+      }
+    }
+  }
+  if match flows.as_obj() { Some(obj) => obj.len() > 0; None => return Err("hairClumps") } {
+    stage = surface_field(stage,"hairClumps",flows)?
+  }
+  let need_scalp = rigid_set.contains("後頭部") && !names.contains("後頭部") && face_i >= 0
+  let rows : Array[json::Json] = []
+  let payload = StringBuilder::new()
+  for i in 0..layers.length() {
+    if need_scalp && layer_names[i] == "後ろ髪" {
+      let bx = inputs[i].get_i64("x").unwrap_or(0L).to_int()
+      let by = inputs[i].get_i64("y").unwrap_or(0L).to_int()
+      let (blw,blh) = logical_size(inputs[i],imgs[i])
+      match build_rigid_scalp(to_logical(imgs[i],blw,blh),bx,by,face_hx,face_r0,face_y1,face_h_d) {
+        Some((sx,sy,simg)) => {
+          let sraw = encode_matching(simg,raws[i])?
+          let au = clamp_d(face_hx/w.to_double(),0.0,1.0)
+          let av = clamp_d((face_y0.to_double()+0.2*face_h_d)/h.to_double(),0.0,1.0)
+          let att = json::Json::obj([
+            ("frame",json::Json::str("head")),("mode",json::Json::str("rigid")),
+            ("parent",json::Json::str(layer_names[face_i])),("anchor",ir_numbers([au,av])),
+            ("occluded",json::Json::bool(false)),("edges",json::Json::arr([])),
+          ])
+          let sir = json::Json::obj([
+            ("domain",json::Json::str("hair")),("kind",json::Json::str("default")),
+            ("mat",ir_material("hair","")),("role",json::Json::int(0L)),
+            ("rigidity",json::Json::float(1.0)),("weight",json::Json::float(0.35)),
+            ("seamGroup",json::Json::int(2L)),("occluder",json::Json::bool(true)),("attach",att),
+          ])
+          let ssrc = json::Json::obj([
+            ("path",json::Json::str("後ろ髪")),("x",json::Json::int(sx.to_int64())),
+            ("y",json::Json::int(sy.to_int64())),("ir",sir),
+          ])
+          rows.push(ir_row(ssrc,"後頭部",simg,sraw,payload.length(),rows.length())?)
+          payload.write_bytes(sraw)
+        }
+        None => ()
+      }
+    }
+    if tiles.length() > 0 {
+      if ["mouth_open","upper_lip","lower_lip"].contains(slots[i]) { continue }
+      if slots[i] == "mouth_closed" {
+        for tile in tiles {
+          let (name,img) = tile
+          if names.contains(name) { return Err("duplicate mouth texture") }
+          let raw = codec::encode_webp_lossless(img,true)?
+          let mut tir = sk_get(inputs[i],"ir")
+          for k in ["id","sourceId"] { if tir.get(k).is_some() { tir = surface_field(tir,k,json::Json::str(name))? } }
+          let src = json::Json::obj([("ir",tir),("path",json::Json::str("頭/顔/口P2L"))])
+          rows.push(ir_row(src,name,img,raw,payload.length(),rows.length())?)
+          payload.write_bytes(raw)
+        }
+        continue
+      }
+    }
+    let row = surface_field(inputs[i],"id",json::Json::int(rows.length().to_int64()))?
+    rows.push(surface_field(row,"off",json::Json::int(payload.length().to_int64()))?)
+    payload.write_bytes(raws[i])
+  }
+  let model = surface_field(stage,"layers",json::Json::arr(rows))?
+  build_k2d2_from_k2d1(build_k2d_bytes(model,[payload.take_bytes()])?,Map::new(),bake,true)
+}

@@ -1,0 +1,613 @@
+import "codec"
+import "crypto"
+import "json"
+import "k2d"
+
+fn value(row : json::Json, key : String) -> json::Json {
+  row.get(key).unwrap_or(json::Json::null())
+}
+
+fn blocked_text(text : String) -> Bool {
+  let raw = text.to_bytes()
+  let clean = StringBuilder::new()
+  let mut run = 0
+  for i in 0..raw.length() {
+    let c = raw[i].to_int()
+    let b = if c >= 65 && c <= 90 { c+32 } else { c }
+    raw[i] = b.to_byte()
+    if (b >= 48 && b <= 57) || (b >= 97 && b <= 102) {
+      run = run+1
+      if run == 64 { run = 0 }
+    } else {
+      if run != 0 { clean.write_bytes(raw.slice(i-run,i)) }
+      run = 0
+      clean.write_byte(raw[i])
+    }
+  }
+  if run != 0 { clean.write_bytes(raw.slice(raw.length()-run,raw.length())) }
+  let bytes = clean.take_bytes()
+  let s = bytes.to_string().replace("\\","/")
+  for prefix in ["/"+"users/","/"+"home/"] {
+    if s.contains(prefix) { return true }
+  }
+  for prefix in ["ai"+"za","sk"+"-","gh"+"p_","gh"+"o_","xo"+"xb-","xo"+"xp-"] {
+    let mut from = 0
+    while from <= s.length()-prefix.length() {
+      let rel = s.slice(from,s.length()).index_of(prefix)
+      if rel < 0 { break }
+      let at = from+rel
+      let prev = if at == 0 { 0 } else { s.code_unit_at(at-1) }
+      let word = (prev >= 48 && prev <= 57) || (prev >= 97 && prev <= 122) || prev == 95
+      if !word { return true }
+      from = at+1
+    }
+  }
+  for i in 0..bytes.length() {
+    let mut key = 0
+    for j in i..(i+12).min(bytes.length()) {
+      key = (key*131+bytes[j].to_int())%10000019
+      let digest = match key {
+        6989995 => "4160cef9684dc728a02302f907fb9aff5895f47efdc964a587e913025ed39822"
+        9966510 => "841b0a99ae6eb34dd54ffb900237c7180787c3c545c757c4527f3cd8d5f850a7"
+        651219 => "449e7c4ff29002ee7d7481d9fb9fddfb2ae374501f96d8675b8d18feee414f19"
+        8987985 => "08936bd5336b328ad116a4053330dd9abb25f8fc13226aafadc5669ac4ae0064"
+        3142367 => "8c15b2c1bd538a72fd2161fb9b749b590b6ced1107d762c6314149893c02c218"
+        9271979 => "db2d53fb1c9cf5fb1299c0bc6c569f53afbbdc0ac5a77e8ca9e1d1ee47b65aff"
+        4730530 => "a0cf83dfdc0a1839db822b7c12f42256eec10c7e0808ed5e329ddc4a16c51565"
+        8912055 => "ab867a1fa3c922a48eec0269baa90b215c84648889e69e5fbe5e168704d4c7dc"
+        8912180 => "6531e2621ad7bd421fd8a870fa98725dd304239b5a668f18cf069e4e7006271f"
+        _ => continue
+      }
+      if crypto::sha256_hex(bytes.slice(i,j+1)) == digest { return true }
+    }
+  }
+  false
+}
+
+fn private_data(doc : json::Json) -> Bool {
+  match doc {
+    json::Json::Str(s) => blocked_text(s)
+    json::Json::Array(items) => {
+      for item in items { if private_data(item) { return true } }
+      false
+    }
+    json::Json::Object(obj) => {
+      for entry in obj.entries() {
+        let (key,child) = entry
+        if blocked_text(key) || private_data(child) { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn xy(row : json::Json, key : String) -> Result[(Double,Double),String] {
+  let pair = row.get_array(key).unwrap_or([])
+  if pair.length() != 2 { return Err("invalid coordinate") }
+  match (pair[0].as_f64(),pair[1].as_f64()) {
+    (Some(x),Some(y)) => Ok((x,y))
+    _ => Err("invalid coordinate")
+  }
+}
+
+fn triangles(mesh : json::Json) -> Result[Unit,String] {
+  if mesh.get("triangles").is_none() { return Ok(()) }
+  let rest = mesh.get_array("rest").unwrap_or([])
+  let indices = match mesh.get_array("triangles") { Some(a) => a; None => return Err("triangles") }
+  if indices.length()%3 != 0 || rest.length()%2 != 0 { return Err("triangle size") }
+  for i in 0..(indices.length()/3) {
+    let p : Array[Double] = []
+    for j in 0..3 {
+      let k = match indices[i*3+j] { json::Json::Int(n) => n; _ => return Err("index") }
+      if k < 0L || k >= (rest.length()/2).to_int64() { return Err("index") }
+      for d in 0..2 {
+        match rest[k.to_int()*2+d].as_f64() { Some(v) => p.push(v); None => return Err("vertex") }
+      }
+    }
+    let area = (p[2]-p[0])*(p[5]-p[1])-(p[3]-p[1])*(p[4]-p[0])
+    if area <= 0.0 || json::Json::float(area).as_f64().is_none() { return Err("flipped triangle") }
+  }
+  Ok(())
+}
+
+fn geometry(doc : json::Json) -> Result[Unit,String] {
+  if doc.get("size").is_some() {
+    let (w,h) = xy(doc,"size")?
+    if w <= 0.0 || h <= 0.0 { return Err("canvas") }
+  }
+  for leg in value(doc,"lowerRig").get_array("legs").unwrap_or([]) {
+    let k = xy(leg,"knee")?
+    if xy(leg,"hip")? == k || xy(leg,"ankle")? == k { return Err("zero leg segment") }
+  }
+  for arm in value(doc,"limbs").get_array("arms").unwrap_or([]) {
+    let e = xy(arm,"el")?
+    if xy(arm,"sh")? == e || xy(arm,"wr")? == e { return Err("zero arm segment") }
+  }
+  for layer in doc.get_array("layers").unwrap_or([]) {
+    for key in ["x","y","w","h"] {
+      if layer.get(key).is_none() { continue }
+      let n = match layer.get_f64(key) { Some(v) => v; None => return Err("layer coordinate") }
+      if (key == "w" || key == "h") && n <= 0.0 { return Err("layer bounds") }
+    }
+    triangles(value(layer,"mesh"))?
+    triangles(layer)?
+  }
+  for source in [doc,value(doc,"stage")] {
+    for mesh in source.get_array("meshes").unwrap_or([]) { triangles(mesh)? }
+  }
+  Ok(())
+}
+
+fn check_cell(
+  binding : json::Json, row : json::Json, x : Double, y : Double, link : String, payload : Bytes,
+) -> Result[Unit,String] {
+  let grid = value(binding,"grid"); let nx = grid.get_i64("nx").unwrap_or(0L).to_int(); let ny = grid.get_i64("ny").unwrap_or(0L).to_int()
+  let fx = (x-row.get_f64("x").unwrap_or(0.0))/row.get_f64("w").unwrap_or(1.0)
+  let fy = (y-row.get_f64("y").unwrap_or(0.0))/row.get_f64("h").unwrap_or(1.0)
+  if fx < 0.0 || fy < 0.0 || fx > 1.0 || fy > 1.0 { return Ok(()) }
+  let col = (fx*nx.to_double()).to_int().min(nx-1); let line = (fy*ny.to_double()).to_int().min(ny-1)
+  let start = value(binding,"weights").get_i64("off").unwrap_or(0L).to_int(); let palette = binding.get_array("palette").unwrap_or([])
+  for delta in [0,1,nx+1,nx+2] {
+    let p = start+8*(line*(nx+1)+col+delta)
+    if payload[p+4].to_int() != 255 || palette[payload[p].to_int()].as_str() != Some(link) { return Err("impure anchor cell") }
+  }
+  Ok(())
+}
+
+fn expects_image(row : json::Json) -> Bool {
+  (row.get_i64("w").unwrap_or(0L) > 0L && row.get_i64("h").unwrap_or(0L) > 0L) || row.get_str("mime").is_some() || row.get_i64("len").unwrap_or(0L) >= 8L
+}
+
+fn seams(doc : json::Json, payload : Bytes, cache : Map[Int,Result[codec::Image,String]]) -> Result[Unit,String] {
+  let s = value(doc,"skeleton"); let modern = is_modern(doc,stage_of(doc))
+  let slots : Map[String,json::Json] = Map::new(); let names : Map[String,Bool] = Map::new()
+  let layers = doc.get_array("layers").unwrap_or([])
+  for row in layers {
+    let key = row.get_str("slice").unwrap_or(k2d::skeleton_slice_alias(slots.length()))
+    if slots.contains(key) { return Err("duplicate slice") }
+    slots.set(key,row)
+    let nm = row.get_str("name").unwrap_or(""); if nm != "" { names.set(nm,true) }
+  }
+  for li in 0..layers.length() {
+    let row = layers[li]; let ir = value(row,"ir"); let attach = value(ir,"attach")
+    match attach.get_str("mode") { Some(m) if !["rigid","hinged","fitted","free"].contains(m) => return Err("attach mode"); _ => () }
+    match attach.get("edges") {
+      Some(v) => match v.as_array() {
+        Some(edges) => { for e in edges {
+          let nb = e.get_str("neighbor").unwrap_or(""); let kd = e.get_str("kind").unwrap_or("")
+          let up = match e.get("underlap_px") { Some(json::Json::Int(n)) => n; _ => -1L }
+          if nb == "" || !["sliding","fixed"].contains(kd) || up < 0L { return Err("attach edge") }
+        } }
+        None => return Err("attach edge")
+      }
+      None => ()
+    }
+    let parent = attach.get_str("parent").unwrap_or("")
+    if parent != "" {
+      let mut numeric = parent.starts_with("s") && parent.length() > 1
+      for i in 1..parent.length() { let v = parent.code_unit_at(i); if v < 48 || v > 57 { numeric = false; break } }
+      if !slots.contains(parent) && (modern || numeric || !names.contains(parent)) { return Err("unresolved parent: "+parent) }
+    }
+    if doc.get_i64("surfaceVersion") == Some(1L) {
+      let surf = value(row,"surface"); let dom = ir.get_str("domain").unwrap_or(""); let strand = surf.get("strand").is_some()
+      if strand != (dom == "hair") { return Err("strand domain") }
+      let (sw,sh) = match decode_row_res(layers,li,payload,cache) {
+        Ok(im) => (im.width,im.height)
+        Err(msg) => if expects_image(row) { return Err("layer decode: "+msg) } else { (0,0) }
+      }
+      if sw > 0 && sh > 0 {
+        let check_map = fn(key : String, steps : Array[Int]) -> Result[Unit,String] {
+          let m = value(surf,key); let off = m.get_i64("off").unwrap_or(-1L).to_int(); let len = m.get_i64("len").unwrap_or(-1L).to_int()
+          if off < 0 || len <= 0 || off+len > payload.length() { return Err("surface range") }
+          let im = codec::decode_image(payload.slice(off,off+len))?
+          for st in steps { if im.width == (sw+st-1)/st && im.height == (sh+st-1)/st { return Ok(()) } }
+          Err("surface "+key+" dimensions")
+        }
+        if surf.get("form").is_some() { check_map("form",if dom == "metal" || dom == "dielectric" { [1,2,4] } else { [4] })? }
+        if strand { check_map("strand",[1])? }
+      }
+    }
+  }
+  let canvas = value(s,"canvas")
+  let w = canvas.get_f64("w").unwrap_or(1.0)
+  let h = canvas.get_f64("h").unwrap_or(1.0)
+  let bones : Map[String,json::Json] = Map::new()
+  for b in s.get_array("bones").unwrap_or([]) { bones.set(b.get_str("id").unwrap_or(""),b) }
+  let pose : Map[String,(Double,Double,Double)] = Map::new()
+  pose.set("",(0.0,0.0,0.0))
+  let scale = w.max(h)
+  for id in bones.keys() {
+    let mut at = id
+    let path : Array[String] = []
+    while !pose.contains(at) {
+      path.push(at)
+      at = bones.get(at).unwrap_or(json::Json::null()).get_str("parent").unwrap_or("")
+    }
+    let (px,py,pa) = pose.get(at).unwrap_or((0.0,0.0,0.0))
+    let mut x = px
+    let mut y = py
+    let mut angle = pa
+    for i in 0..path.length() {
+      let key = path[path.length()-1-i]
+      let bone = bones.get(key).unwrap_or(json::Json::null())
+      let local = bone.get_array("local").unwrap_or([])
+      let dx = local[0].as_f64().unwrap_or(0.0)
+      let dy = local[1].as_f64().unwrap_or(0.0)
+      x = x+(dx*angle.cos()-dy*angle.sin())*scale
+      y = y+(dy*angle.cos()+dx*angle.sin())*scale
+      angle = angle+local[2].as_f64().unwrap_or(0.0)
+      let (u,v) = xy(bone,"rest")?
+      let error = ((x-u*w)*(x-u*w)+(y-v*h)*(y-v*h)).sqrt()
+      if !(error <= 1.0e-4*scale) || json::Json::float(angle).as_f64().is_none() { return Err("inconsistent rest") }
+      pose.set(key,(x,y,angle))
+    }
+  }
+  for contact in s.get_array("contacts").unwrap_or([]) {
+    if contact.get_str("state") != Some("anchored") { continue }
+    let link = contact.get_str("link").unwrap_or("")
+    let (px,py,angle) = match pose.get(link) { Some(p) => p; None => return Err("missing link") }
+    let (dx,dy) = xy(contact,"local")?
+    let x = px+(dx*angle.cos()-dy*angle.sin())*scale
+    let y = py+(dy*angle.cos()+dx*angle.sin())*scale
+    if json::Json::float(x).as_f64().is_none() || json::Json::float(y).as_f64().is_none() { return Err("anchor") }
+    if contact.get("target").is_some() {
+      let (tx,ty) = xy(contact,"target")?
+      if tx*w != x || ty*h != y { return Err("anchor drift") }
+    }
+    if !link.starts_with("foot_") && !link.starts_with("sole_") { continue }
+    let frame = if link.ends_with("_L") { "leg_l" } else { "leg_r" }
+    for binding in s.get_array("bindings").unwrap_or([]) {
+      let row = match slots.get(binding.get_str("slice").unwrap_or("")) { Some(r) => r; None => continue }
+      if value(value(row,"ir"),"attach").get_str("frame") == Some(frame) {
+        check_cell(binding,row,x,y,link,payload)?
+      }
+    }
+  }
+  Ok(())
+}
+
+fn stage_of(doc : json::Json) -> json::Json { doc.get("stage").unwrap_or(doc) }
+fn is_modern(doc : json::Json, stage : json::Json) -> Bool { doc.get_str("magic") == Some("K2D2") && stage.get("pipeline").is_none() && doc.get("pipeline").is_none() }
+fn is_head_row(row : json::Json) -> Bool { k2d::is_head_layer(row.get_str("path").unwrap_or(""),value(row,"ir")) }
+
+fn decode_row_res(
+  layers : Array[json::Json], i : Int, payload : Bytes, cache : Map[Int,Result[codec::Image,String]],
+) -> Result[codec::Image,String] {
+  match cache.get(i) { Some(v) => return v; None => () }
+  let row = layers[i]; let off = row.get_i64("off").unwrap_or(-1L).to_int(); let len = row.get_i64("len").unwrap_or(-1L).to_int()
+  let res = if off < 0 || len < 8 || off+len > payload.length() { Err("invalid image payload range") } else {
+    let hdr = payload.slice(off,off+4).to_string()
+    if (payload[off].to_int() == 137 && payload.slice(off+1,off+4).to_string() == "PNG") || hdr == "RIFF" { codec::decode_image(payload.slice(off,off+len)) }
+    else { Err("unsupported image header") }
+  }
+  cache.set(i,res); res
+}
+
+fn decode_row(layers : Array[json::Json], i : Int, payload : Bytes, cache : Map[Int,Result[codec::Image,String]]) -> Option[codec::Image] {
+  match decode_row_res(layers,i,payload,cache) { Ok(im) => Some(im); Err(_) => None }
+}
+fn row_dim(row : json::Json, key : String, fallback : Int) -> Int { let v = row.get_i64(key).unwrap_or(fallback.to_int64()).to_int(); if v > 0 { v } else { fallback } }
+fn sample_xy(img : codec::Image, lx : Int, ly : Int, lw : Int, lh : Int) -> (Int,Int) { ((lx*img.width/lw.max(1)).max(0).min((img.width-1).max(0)),(ly*img.height/lh.max(1)).max(0).min((img.height-1).max(0))) }
+fn sample_a(img : codec::Image, lx : Int, ly : Int, lw : Int, lh : Int) -> Int { let (tx,ty) = sample_xy(img,lx,ly,lw,lh); img.get_a(tx,ty) }
+
+fn alpha_centroid(img : codec::Image, thresh : Int) -> Option[(Double,Double)] {
+  let mut sx = 0.0; let mut sy = 0.0; let mut n = 0
+  for y in 0..img.height { for x in 0..img.width { if img.get_a(x,y) > thresh { sx = sx+x.to_double(); sy = sy+y.to_double(); n = n+1 } } }
+  if n == 0 { None } else { Some((sx/n.to_double(),sy/n.to_double())) }
+}
+
+fn pct2(num : Int, den : Int) -> json::Json { json::Json::float(if den <= 0 { 0.0 } else { (num.to_double()/den.to_double()*10000.0).round()/100.0 }) }
+
+fn finish_errs(errs : Array[String]) -> Result[Unit,String] {
+  if errs.length() == 0 { Ok(()) } else { Err(errs.join("; ")) }
+}
+
+fn structure(
+  doc : json::Json, payload : Bytes, cache : Map[Int,Result[codec::Image,String]],
+  ir_opt : Option[json::Json], warnings : Array[json::Json],
+) -> Result[Unit,String] {
+  let errs : Array[String] = []
+  let stage = stage_of(doc)
+  let modern = is_modern(doc,stage)
+  let layers = doc.get_array("layers").unwrap_or([])
+  let by_name : Map[String,Int] = Map::new()
+  let by_slice : Map[String,Int] = Map::new()
+  let mut has_ear = false
+  let mut face_i = -1
+  for i in 0..layers.length() {
+    let row = layers[i]
+    let name = row.get_str("name").unwrap_or("")
+    if name != "" { by_name.set(name,i) }
+    by_slice.set(row.get_str("slice").unwrap_or(k2d::skeleton_slice_alias(i)),i)
+    if row.get_str("path") == Some("頭/耳") { has_ear = true }
+    if face_i < 0 && (name == "輪郭ベース" || name == "顔") { face_i = i }
+  }
+  if by_name.contains("顔") && !by_name.contains("輪郭ベース") {
+    errs.push("face layer named 顔; runtime requires 輪郭ベース")
+  }
+  for item in stage.get_array("hairRigid").unwrap_or([]) {
+    match item.as_str() {
+      Some(nm) => if !by_name.contains(nm) { errs.push("dangling hairRigid: "+nm) }
+      None => ()
+    }
+  }
+  match value(stage,"hairClumps").as_obj() {
+    Some(obj) => {
+      for entry in obj.entries() {
+        let (nm,grp) = entry
+        if !by_name.contains(nm) { errs.push("dangling hairClumps: "+nm); continue }
+        match grp.get("strands") {
+          Some(sv) => {
+            let sts = sv.as_array().unwrap_or([])
+            if sts.length() == 0 { errs.push("empty hairClumps strands: "+nm); continue }
+            for st in sts {
+              let (rx,ry) = match xy(st,"root") { Ok(p) => p; Err(e) => { errs.push(e+": "+nm); break } }
+              let (tx,ty) = match xy(st,"tip") { Ok(p) => p; Err(e) => { errs.push(e+": "+nm); break } }
+              if (rx-tx).abs() <= 1.0e-6 && (ry-ty).abs() <= 1.0e-6 { errs.push("degenerate hair strand: "+nm); break }
+            }
+          }
+          None => if grp.get_array("root").is_none() || grp.get_array("tip").is_none() {
+            warnings.push(json::Json::str("structure: bare hairClumps flow without strands: "+nm))
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  let pinned : Map[String,Bool] = Map::new()
+  for item in stage.get_array("physics").unwrap_or([]) {
+    for ln in item.get_array("layers").unwrap_or([]) {
+      match ln.as_str() {
+        Some(nm) => { if !by_name.contains(nm) { errs.push("dangling physics layer: "+nm) }; pinned.set(nm,true) }
+        None => ()
+      }
+    }
+  }
+  match value(stage,"rigidPins").as_obj() {
+    Some(obj) => {
+      for entry in obj.entries() {
+        let (nm,_) = entry
+        if !by_name.contains(nm) { errs.push("dangling rigidPins: "+nm) }
+        pinned.set(nm,true)
+      }
+    }
+    None => ()
+  }
+  for pair in [("後頭部","後ろ髪"),("中髪","輪郭ベース"),("輪郭ベース","前髪")] {
+    let (a,b) = pair
+    match (by_name.get(a),by_name.get(b)) {
+      (Some(ia),Some(ib)) => if ia > ib { errs.push("layer order: "+a+" after "+b) }
+      _ => ()
+    }
+  }
+  for i in 0..layers.length() {
+    let row = layers[i]; let path = row.get_str("path").unwrap_or(""); let name = row.get_str("name").unwrap_or("")
+    let lw = row.get_i64("w").unwrap_or(0L).to_int(); let lh = row.get_i64("h").unwrap_or(0L).to_int()
+    if expects_image(row) {
+      match decode_row_res(layers,i,payload,cache) {
+        Ok(im) => if lw > 0 && lh > 0 {
+          if im.width > 8192 || im.height > 8192 { errs.push("layer texture exceeds 8192px: "+name) }
+          else if im.width < lw || im.height < lh { errs.push("undersampled layer: "+name) }
+          else if !k2d::valid_texture_size(im.width,im.height,lw,lh) { errs.push("layer texture aspect mismatch: "+name) }
+        }
+        Err(msg) => errs.push("undecodable layer ("+name+"): "+msg)
+      }
+    }
+    if path == "頭/耳" && face_i >= 0 && i > face_i { errs.push("layer order: ear after face") }
+    let att = value(value(row,"ir"),"attach")
+    let mode = att.get_str("mode").unwrap_or("")
+    let parent = att.get_str("parent").unwrap_or("")
+    if modern {
+      for e in att.get_array("edges").unwrap_or([]) {
+        let nb = e.get_str("neighbor").unwrap_or("")
+        if nb != "" && !by_slice.contains(nb) { errs.push("unresolved edge neighbor: "+name+"->"+nb) }
+      }
+    }
+    if parent != "" {
+      let found = match by_slice.get(parent) { Some(pi) => Some(pi); None => if modern { None } else { by_name.get(parent) } }
+      match found {
+        Some(pi) => if is_head_row(row) && (mode == "rigid" || mode == "fitted") && !is_head_row(layers[pi]) {
+          errs.push("cross-frame head attach: "+name)
+        }
+        None => errs.push("unresolved parent: "+name+"->"+parent)
+      }
+    }
+    if path == "頭/耳飾" {
+      if !pinned.contains(name) { errs.push("unpinned earring: "+name) }
+      if !has_ear && face_i >= 0 {
+        match (decode_row(layers,i,payload,cache),decode_row(layers,face_i,payload,cache)) {
+          (Some(ed),Some(fd)) => {
+            let ex = row.get_i64("x").unwrap_or(0L).to_int()-layers[face_i].get_i64("x").unwrap_or(0L).to_int()
+            let ey = row.get_i64("y").unwrap_or(0L).to_int()-layers[face_i].get_i64("y").unwrap_or(0L).to_int()
+            let ew = row_dim(row,"w",ed.width); let eh = row_dim(row,"h",ed.height)
+            let fw = row_dim(layers[face_i],"w",fd.width); let fh = row_dim(layers[face_i],"h",fd.height)
+            let mut ep = 0; let mut ov = 0
+            for y in 0..eh {
+              for x in 0..ew {
+                if sample_a(ed,x,y,ew,eh) > 128 {
+                  ep = ep+1
+                  let sx = ex+x; let sy = ey+y
+                  if sx >= 0 && sx < fw && sy >= 0 && sy < fh && sample_a(fd,sx,sy,fw,fh) > 128 { ov = ov+1 }
+                }
+              }
+            }
+            if ep > 0 && ov*20 > ep { errs.push("earring overlaps face without ear layer: "+name) }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  match ir_opt {
+    Some(ir_doc) => {
+      match k2d::validate_blueprint(ir_doc) { Err(e) => errs.push("blueprint: "+e); Ok(_) => () }
+      let ist = value(ir_doc,"stage")
+      if ist.get_bool("paintedBlink") == Some(true) && stage.get_bool("paintedBlink") != Some(true) {
+        errs.push("requested paintedBlink downgraded to false")
+      }
+      let p_clumps = value(stage,"hairClumps")
+      match ist.get_obj("hairClumps") {
+        Some(co) => { for e in co.entries() {
+          if p_clumps.get(e.0).is_none() { warnings.push(json::Json::str("structure: hairClumps entry filtered out: "+e.0)) }
+        } }
+        None => ()
+      }
+      let m_keys : Map[String,Bool] = Map::new()
+      let mut has_arm_s = false; let mut has_leg_s = false
+      let parts_ir = value(ir_doc,"parts")
+      for il in ir_doc.get_array("layers").unwrap_or([]) {
+        m_keys.set(k2d::resolve_curve_key(il,value(il,"ir"),k2d::layer_name(il)),true)
+        let lp = il.get_str("path").unwrap_or("")
+        let pid = il.get_str("part").unwrap_or("")
+        let fr = value(value(il,"ir"),"attach").get_str("frame").unwrap_or(value(value(parts_ir,pid),"attach").get_str("frame").unwrap_or(""))
+        if fr == "arm_l" || fr == "arm_r" || lp == "上半身/腕" { has_arm_s = true }
+        if fr == "leg_l" || fr == "leg_r" { has_leg_s = true }
+      }
+      if m_keys.contains("mouth_closed") && m_keys.contains("mouth_open") {
+        if stage.get("p2lMouth").is_none() { errs.push("requested p2lMouth missing") }
+        if !m_keys.contains("upper_lip") || !m_keys.contains("lower_lip") {
+          warnings.push(json::Json::str("structure: mouth packed without upper_lip/lower_lip"))
+        }
+      }
+      if value(ir_doc,"pose").get_array("chains").unwrap_or([]).length() == 0 {
+        if has_arm_s && value(ist,"limbs").get_array("arms").unwrap_or([]).length() == 0 {
+          warnings.push(json::Json::str("structure: arm slices present without stage.limbs.arms or pose.chains"))
+        }
+        if has_leg_s && value(ist,"lowerRig").get_array("legs").unwrap_or([]).length() == 0 {
+          warnings.push(json::Json::str("structure: leg slices present without stage.lowerRig.legs or pose.chains"))
+        }
+      }
+    }
+    None => ()
+  }
+  finish_errs(errs)
+}
+
+fn rig_head(
+  doc : json::Json, payload : Bytes, cache : Map[Int,Result[codec::Image,String]],
+  warnings : Array[json::Json], metrics : Array[(String,json::Json)],
+) -> Result[Unit,String] {
+  let errs : Array[String] = []
+  let stage = stage_of(doc)
+  let layers = doc.get_array("layers").unwrap_or([])
+  let mut sr_i = -1; let mut sl_i = -1; let mut has_iris = false
+  let eye_parts : Map[String,Bool] = Map::new()
+  let names : Map[String,Bool] = Map::new()
+  for i in 0..layers.length() {
+    let nm = layers[i].get_str("name").unwrap_or("")
+    names.set(nm,true)
+    match k2d::curve_key(layers[i].get_str("curve").unwrap_or(nm)) {
+      "sclera_R" => if sr_i < 0 { sr_i = i }
+      "sclera_L" => if sl_i < 0 { sl_i = i }
+      "iris_base_R" | "iris_base_L" => has_iris = true
+      _ => if ["瞳孔R","瞳孔L","ハイライト1R","ハイライト1L"].contains(nm) { eye_parts.set(nm,true) }
+    }
+  }
+  if has_iris {
+    let miss : Array[String] = []
+    let miss_j : Array[json::Json] = []
+    for part in ["瞳孔R","瞳孔L","ハイライト1R","ハイライト1L"] {
+      if !eye_parts.contains(part) { miss.push(part); miss_j.push(json::Json::str(part)) }
+    }
+    if miss.length() > 0 {
+      metrics.push(("missingEyeParts",json::Json::arr(miss_j)))
+      warnings.push(json::Json::str("rig_head: missing eye parts: "+miss.join(", ")))
+    }
+    if stage.get("tune").is_none() { errs.push("missing stage.tune") }
+    if stage.get("eyeTune").is_none() { errs.push("missing stage.eyeTune") }
+  }
+  if sr_i >= 0 && sl_i >= 0 {
+    match (decode_row(layers,sr_i,payload,cache),decode_row(layers,sl_i,payload,cache)) {
+      (Some(er),Some(el)) => match (alpha_centroid(er,24),alpha_centroid(el,24)) {
+        (Some((_,ry)),Some((_,ly))) => {
+          let rlh = row_dim(layers[sr_i],"h",er.height).to_double()
+          let llh = row_dim(layers[sl_i],"h",el.height).to_double()
+          let dy = (layers[sr_i].get_f64("y").unwrap_or(0.0)+ry*rlh/er.height.max(1).to_double())-
+          (layers[sl_i].get_f64("y").unwrap_or(0.0)+ly*llh/el.height.max(1).to_double())
+          if dy.abs() > 1.5 { errs.push("tilted eyes") }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let curves = value(stage,"curves")
+  let face = value(curves,"face")
+  let er = value(curves,"eyeR")
+  let el = value(curves,"eyeL")
+  if sr_i >= 0 && sl_i >= 0 && face.get("cx").is_some() {
+    let mut max_r = 0.0
+    for r in face.get_array("R").unwrap_or([]) { max_r = max_r.max(r.as_f64().unwrap_or(0.0)) }
+    match (er.get_array("iris"),el.get_array("iris")) {
+      (Some(a),Some(b)) if max_r > 0.0 && a.length() >= 2 && b.length() >= 2 => {
+        let mid = 0.5*(a[0].as_f64().unwrap_or(0.0)+b[0].as_f64().unwrap_or(0.0))
+        if (face.get_f64("cx").unwrap_or(0.0)-mid).abs() > 0.08*2.0*max_r { errs.push("face axis offset") }
+      }
+      _ => ()
+    }
+  }
+  if stage.get_bool("paintedBlink") == Some(true) {
+    if er.get_array("C").unwrap_or([]).length() == 0 || el.get_array("C").unwrap_or([]).length() == 0 {
+      errs.push("missing closed-eye curve")
+    }
+  }
+  let mouth = value(curves,"mouth")
+  let my = mouth.get_array("Y").unwrap_or([])
+  if (sr_i >= 0 || sl_i >= 0 || stage.get("p2lMouth").is_some()) &&
+  mouth.get_i64("xa") == Some(0L) && mouth.get_i64("xb") == Some(1L) && my.length() == 2 &&
+  my[0].as_f64() == my[1].as_f64() { errs.push("placeholder mouth curve") }
+  if stage.get("p2lMouth").is_some() {
+    if my.length() >= 2 {
+      let y0 = my[0].as_f64().unwrap_or(0.0); let y1 = my[my.length()-1].as_f64().unwrap_or(0.0)
+      if (y0-y1).abs() > 0.15*(my.length()-1).to_double() { errs.push("tilted mouth curve") }
+    }
+    let mut p2l_n = 0
+    for tn in ["口P2L_0","口P2L_1","口P2L_2","口P2L_3"] { if names.contains(tn) { p2l_n = p2l_n+1 } }
+    if p2l_n > 0 && p2l_n < 4 && (layers.length() >= 4 || p2l_n > 1) { errs.push("incomplete p2lMouth tiles") }
+  }
+  finish_errs(errs)
+}
+
+pub fn verify_bundle(data : Bytes) -> json::Json {
+  verify_bundle_full(data,None,None)
+}
+
+pub fn verify_bundle_with_orig(data : Bytes, orig : Option[codec::Image]) -> json::Json {
+  verify_bundle_full(data,orig,None)
+}
+
+pub fn verify_bundle_full(data : Bytes, orig : Option[codec::Image], ir_opt : Option[json::Json]) -> json::Json {
+  let errors : Array[json::Json] = []
+  let warnings : Array[json::Json] = []
+  let checks : Array[(String,json::Json)] = []
+  let metrics : Array[(String,json::Json)] = []
+  let record = fn(key : String, result : Result[Unit,String]) -> Unit {
+    checks.push((key,json::Json::bool(result.is_ok())))
+    match result { Err(msg) => errors.push(json::Json::str(key+": "+msg)); Ok(_) => () }
+  }
+  let mut count = 0
+  match k2d::parse_k2d_any_header(data) {
+    Err(msg) => {
+      record("framing",Err(msg))
+      for key in ["geometry","contacts","privacy","structure","rig_head","pixels"] { checks.push((key,json::Json::null())) }
+    }
+    Ok((doc,base)) => {
+      let payload = data.slice(base,data.length())
+      let cache : Map[Int,Result[codec::Image,String]] = Map::new()
+      count = doc.get_array("layers").unwrap_or([]).length()
+      record("framing",Ok(()))
+      record("geometry",geometry(doc))
+      record("contacts",seams(doc,payload,cache))
+      let priv_ir = match ir_opt { Some(d) => private_data(d); None => false }
+      record("privacy",if private_data(doc) || priv_ir { Err("restricted metadata") } else { Ok(()) })
+      record("structure",structure(doc,payload,cache,ir_opt,warnings))
+      record("rig_head",rig_head(doc,payload,cache,warnings,metrics))
+      record("pixels",pixels(doc,payload,cache,orig,ir_opt,warnings,metrics))
+    }
+  }
+  let summary_fields = [("layers",json::Json::int(count.to_int64())),("bytes",json::Json::int(data.length().to_int64()))]
+  summary_fields.extend(metrics)
+  json::Json::obj([("ok",json::Json::bool(errors.length() == 0)),("checks",json::Json::obj(checks)),
+    ("errors",json::Json::arr(errors)),("warnings",json::Json::arr(warnings)),("summary",json::Json::obj(summary_fields))])
+}

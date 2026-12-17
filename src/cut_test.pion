@@ -1,0 +1,172 @@
+import "codec"
+import "cv"
+
+test "cut multiplies coverage and expands only through the original image" {
+  let src = codec::Image::new(5,5)
+  let mask = codec::Image::new(5,5)
+  for i in 0..25 { src.data[4*i+3] = 128.to_byte() }
+  mask.set_rgba(2,2,0,0,0,128)
+  let result = cut_mask(src,mask,1,0).unwrap_or(src)
+  debug_assert(result.get_a(2,2) == 64 && result.get_a(3,2) == 64 && result.get_a(3,3) == 0 && result.get_a(0,0) == 0,"coverage")
+  let opaque = codec::Image::new(5,5)
+  for i in 0..25 { opaque.data[4*i+3] = 255.to_byte() }
+  mask.set_rgba(1,2,0,0,0,255)
+  let soft = cut_mask(opaque,mask,1,0).unwrap_or(opaque)
+  debug_assert(soft.get_a(1,2) == 255 && soft.get_a(2,2) == 255 && soft.get_a(3,2) == 128 && soft.get_a(4,2) == 0,"soft dilate")
+  debug_assert(src.get_a(0,0) == 128 && cut_mask(src,mask,-1,0).is_err(),"source")
+}
+
+test "cut accepts grayscale and rejects empty masks" {
+  let src = codec::Image::new(4,4)
+  src.set_rgba(1,2,50,60,70,255)
+  let mask = codec::Image::new(4,4)
+  for i in 0..16 { mask.data[4*i+3] = 255.to_byte() }
+  debug_assert(cut_mask(src,mask,0,0).is_err(),"empty")
+  mask.set_rgba(1,2,90,90,90,255)
+  debug_assert(cut_mask(src,mask,0,1).unwrap_or(src).get_a(1,2) == 90,"gray")
+}
+
+test "parse_crop validates rectangle specs" {
+  debug_assert(parse_crop("10,20,30,40") == Ok((10,20,30,40)),"valid crop")
+  debug_assert(parse_crop("-1,0,10,10").is_err() && parse_crop("0,0,0,10").is_err() && parse_crop("1,2,3").is_err(),"invalid crop")
+  let hi = codec::Image::new(20,20)
+  for y in 4..12 { for x in 6..14 { hi.set_rgba(x,y,80,90,100,255) } }
+  hi.set_rgba(0,0,0,0,0,2)
+  let (tr,bx,by,bw,bh) = match trim_to_box(hi,4,Some((100,200,10,10))) { Some(v) => v; None => panic("trim") }
+  debug_assert(bx == 103 && by == 202 && bw == 4 && bh == 4 && tr.width == 8 && tr.height == 8,"trim_to_box 2x")
+  let sub = codec::Image::new(20,20)
+  for y in 4..8 { for x in 6..14 { sub.set_rgba(x,y,0,0,0,255) } }
+  debug_assert(subtract_alpha(hi,sub,0).is_ok() && hi.get_a(8,5) == 0 && hi.get_a(8,10) == 255,"subtract")
+}
+
+test "eye and neck refinement completes flat iris, softens solid pupil, and extends neck" {
+  let iris = codec::Image::new(60,60)
+  for y in 26..44 { for x in 14..46 {
+    let dx = (x-30).to_double()/16.0; let dy = (y-30).to_double()/16.0
+    if dx*dx+dy*dy <= 1.0 {
+      let dark = dx*dx+dy*dy < 0.08
+      iris.set_rgba(x,y,if dark { 20 } else { 90 },if dark { 20 } else { 120 },if dark { 40 } else { 220 },255)
+    }
+  } }
+  let comp = complete_iris_circle(iris,26,44,30.0,30.0,16.0,1.0)
+  debug_assert(comp.get_a(30,18) > 200 && comp.get_b(30,36) == 220,"iris top completed, interior kept")
+  let pu = codec::Image::new(60,60)
+  for y in 14..46 { for x in 14..46 { pu.set_rgba(x,y,10,10,30,255) } }
+  let sp = sanitize_pupil(pu,comp,30.0,30.0,16.0,1.0)
+  debug_assert(sp.get_a(30,30) > 40 && sp.get_a(30,30) < 100 && sp.get_a(30,44) == 0,"pupil core translucent, rim cleared")
+  let pale = codec::Image::new(60,60)
+  for y in 14..46 { for x in 14..46 {
+    let dx = x-30; let dy = y-30
+    if dx*dx+dy*dy <= 256 { let d = (x-32)*(x-32)+(y-29)*(y-29) <= 9; pale.set_rgba(x,y,if d { 95 } else { 215 },if d { 90 } else { 215 },if d { 100 } else { 220 },255) }
+  } }
+  let (pcx,pcy) = rf_pupil_center(pale,0,0,60,60,30.0,30.0,16.0,1.0)
+  debug_assert(pcx > 31.0 && pcy < 29.5,"relative pupil threshold finds light-iris pupil > 60")
+  let neck = codec::Image::new(80,100); let face = codec::Image::new(80,100)
+  for y in 10..60 { for x in 20..60 { face.set_rgba(x,y,240,210,190,255) } }
+  for y in 60..95 { for x in 30..50 { neck.set_rgba(x,y,220,185,165,255) } }
+  let ext = extend_underlap(neck,face,8,4)
+  debug_assert(ext.get_a(40,54) == 255 && ext.get_a(40,50) > 0 && ext.get_a(40,50) < 255 && ext.get_a(40,20) == 0,"feathered underlap")
+  let base = codec::Image::new(20,20); let mask = codec::Image::new(20,20)
+  for y in 2..18 { for x in 2..18 { base.set_rgba(x,y,200,180,150,255); mask.set_rgba(x,y,0,0,0,255) } }
+  debug_assert(subtract_alpha(base,mask,-2).is_ok() && base.get_a(2,2) == 255 && base.get_a(10,10) == 0,"negative sub-dilate keeps underlap")
+  let arm = codec::Image::new(40,40)
+  for y in 4..36 { for x in 12..28 { arm.set_rgba(x,y,230,195,175,255) } }
+  for y in 18..23 { for x in 9..31 { arm.set_rgba(x,y,190,145,45,255) } }
+  let (fg,bg) = peel_band(arm,4,6,32,28,6)
+  debug_assert(fg.get_a(20,20) > 200 && fg.get_a(10,20) > 180 && fg.get_a(20,10) == 0,"peel extracts band and overhang")
+  debug_assert(bg.get_a(20,20) > 240 && bg.get_r(20,20) > 210 && bg.get_a(10,20) < 30,"peel inpaints wrist and clears overhang")
+}
+
+test "cut under, nearest resize, color key, skull mask, underlap, and 4-layer mouth" {
+  let a = codec::Image::new(4,4); let b = codec::Image::new(4,4)
+  a.set_rgba(1,1,200,10,10,255); b.set_rgba(1,1,10,200,10,255); b.set_rgba(2,2,10,200,10,255)
+  paint_behind_in_place(a,b)
+  debug_assert(a.get_r(1,1) == 200 && a.get_g(2,2) == 200,"paint behind preserves opaque core")
+  let nn = resize_nearest_rgba(b,8,8)
+  debug_assert(nn.get_g(2,2) == 200 && nn.get_a(0,0) == 0,"nearest resize keeps discrete pixels")
+  let seg = codec::Image::new(4,4)
+  seg.set_rgba(1,1,2,50,202,255); seg.set_rgba(2,2,200,20,20,255)
+  let km = color_key_mask(seg,0,51,204,16)
+  debug_assert(km.get_a(1,1) == 255 && km.get_a(2,2) == 0,"color key matches within tolerance")
+  let lay = codec::Image::new(24,24); let occ = codec::Image::new(24,24)
+  for y in 4..20 {
+    for x in 12..20 { lay.set_rgba(x,y,40,60,90,255) }
+    for x in 2..12 { occ.set_rgba(x,y,220,200,180,255) }
+  }
+  let ext = extend_underlap(lay,occ,4)
+  debug_assert(ext.get_a(9,10) == 255 && ext.get_b(9,10) == 90 && ext.get_a(3,10) == 0,"underlap extends only within px inside occluder")
+  let w = 220; let h = 220
+  let orig = codec::Image::new(w,h); let face = codec::Image::new(w,h)
+  let open = codec::Image::new(w,h); let cl = codec::Image::new(w,h)
+  for y in 10..210 {
+    for x in 20..200 {
+      orig.set_rgba(x,y,235,202,182,255); face.set_rgba(x,y,235,202,182,255); open.set_rgba(x,y,235,202,182,255)
+    }
+  }
+  for x in 85..135 {
+    for dy in -1..2 { orig.set_rgba(x,158+dy,90,45,45,255); cl.set_rgba(x,158+dy,90,45,45,255) }
+    for dy in 2..10 { orig.set_rgba(x,158+dy,215,140,140,255) }
+  }
+  for y in 154..172 { for x in 86..134 { open.set_rgba(x,y,85,35,45,255) } }
+  for y in 147..154 { for x in 86..134 { open.set_rgba(x,y,212,132,136,255) } }
+  for y in 172..182 { for x in 86..134 { open.set_rgba(x,y,216,138,142,255) } }
+  let (cm,om,ul,ll,_,_) = match build_painted_mouth(orig,face,cl,open,true,Some((70,140,80,50))) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(cm.bbox_alpha(24).is_some() && om.bbox_alpha(48).is_some() && ul.bbox_alpha(24).is_some() && ll.bbox_alpha(24).is_some(),"4 mouth layers emitted")
+  debug_assert(ll.get_r(110,176)-ll.get_g(110,176) > 50,"lower lip retains pink pigment")
+  let hr = codec::Image::new(16,16); let wm = cv::Mask::new(16,16); let km_h = cv::Mask::new(16,16); let all_m = cv::Mask::new(16,16)
+  for y in 0..16 {
+    for x in 0..16 {
+      let bright = x < 8
+      hr.set_rgba(x,y,if bright { 220 } else { 40 },if bright { 180 } else { 30 },if bright { 240 } else { 50 },255)
+      if x < 6 { wm.set(x,y,true) }
+      if x >= 12 { km_h.set(x,y,true) }
+      all_m.set(x,y,true)
+    }
+  }
+  debug_assert(pt_sample_fill(hr,wm,35.0) == Ok((40,30,50)),"fill derives unmasked dark median")
+  debug_assert(pt_sample_fill(hr,all_m,35.0).is_err(),"fill refuses sampling wiped zone")
+  let pt = codec::Image::new(8,8); let blank = codec::Image::new(8,8)
+  for i in 0..64 { let x = i%8; pt.set_rgba(x,i/8,70,50,80,if x < 4 { 255 } else { 0 }) }
+  let bl = match pt_blend_patch(hr,pt,wm,km_h,0,0,0.0,0) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(bl.get_r(2,2) == 70 && bl.get_r(5,2) == 220 && bl.get_r(14,2) == 40,"paste respects patch alpha")
+  let bi = match pt_blend_patch(hr,pt,wm,km_h,0,0,0.0,1) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(bi.get_a(2,2) == 255 && bi.get_a(5,2) == 0 && bi.get_r(5,2) == 0,"intersect-alpha clears bg rim")
+  debug_assert(pt_blend_patch(hr,blank,wm,km_h,0,0,0.0,0).is_err(),"reject zero-coverage patch")
+  let fb = pt_on_bg(codec::Image::new(20,20),158,171,173)
+  for y in 4..16 { for x in 4..16 { fb.set_rgba(x,y,35,28,42,255) } }
+  for y in 8..12 { for x in 8..12 { fb.set_rgba(x,y,158,171,173,255) } }
+  let keyed = pt_key_flat_bg(fb,None,24.0,16.0)
+  debug_assert(keyed.get_a(0,0) == 0 && keyed.get_a(6,6) == 255 && keyed.get_a(10,10) == 255,"flat-bg key preserves enclosed interior")
+  let kh = pt_key_flat_bg(fb,None,24.0,16.0,true)
+  debug_assert(kh.get_a(0,0) == 0 && kh.get_a(6,6) == 255 && kh.get_a(10,10) == 0,"key-holes punches enclosed flat-bg pocket")
+  let dr = codec::Image::new(64,64); let df = cv::Mask::new(64,64); let dk = cv::Mask::new(64,64)
+  for y in 12..56 { for x in 16..48 { dr.set_rgba(x,y,40,30,50,255); if y < 38 { df.set(x,y,true) } } }
+  for x in 4..16 { dr.set_rgba(x,24,40,30,50,255); df.set(x,24,true) }; dr.set_rgba(2,2,40,30,50,255)
+  for y in 42..56 { for x in 40..48 { dk.set(x,y,true) } }
+  let ds = pt_smooth_region(dr,df,dk,Some(dr),4,2,64,false)
+  debug_assert(ds.get_a(6,24) == 0 && ds.get_a(2,2) == 0 && ds.get_a(32,32) > 200 && ds.get_a(44,50) == 255,"smooth shaves hook and keeps rear")
+}
+
+test "restore locks visible RGB in logical pixels while keeping alpha, edge, and occluded pad" {
+  let lay = codec::Image::new(64,64); let orig = codec::Image::new(64,64); let occ = cv::Mask::new(64,64)
+  for y in 4..60 {
+    for x in 4..60 {
+      let rim = x == 4 || y == 4 || x == 59 || y == 59
+      let a = if rim { 180 } else { 255 }
+      lay.set_rgba(x,y,200,100,80,a)
+      orig.set_rgba(x,y,140,120,100,255)
+      if x < 20 { occ.set(x,y,true) }
+    }
+  }
+  let res = pt_restore_visible(lay,orig,occ,2.0,2.0,4.0,1.0,0.0)
+  for y in 0..64 { for x in 0..64 { debug_assert(res.get_a(x,y) == lay.get_a(x,y),"alpha invariant") } }
+  debug_assert(res.get_r(4,32) == 200 && res.get_r(5,32) == 200 && res.get_r(6,32) == 200,"outer 1 logical px kept")
+  debug_assert(res.get_r(22,32) == 200 && res.get_r(23,32) == 200,"d <= pad logical px kept")
+  debug_assert(res.get_r(28,32) > 140 && res.get_r(28,32) < 200,"smoothstep feather band")
+  debug_assert(res.get_r(36,32) == 140 && res.get_g(36,32) == 120 && res.get_b(36,32) == 100,"visible interior locked")
+  let aln = pt_restore_visible(lay,orig,occ,2.0,2.0,4.0,1.0,8.0)
+  debug_assert(aln.get_r(5,32) == 200 && aln.get_r(22,32) < 200 && aln.get_r(36,32) == 140,"bias aligns occluded interior without touching rim")
+  let sf = codec::Image::new(20,4); let sm = codec::Image::new(20,4)
+  for y in 0..4 { for x in 0..20 { sf.set_rgba(x,y,100,80,60,255); if x < 4 { sm.set_rgba(x,y,0,0,0,255) } } }
+  debug_assert(subtract_alpha(sf,sm,2,6).is_ok() && sf.get_a(5,2) == 0 && sf.get_a(8,2) > 0 && sf.get_a(8,2) < 255 && sf.get_a(14,2) == 255,"feathered subtract")
+}

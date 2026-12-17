@@ -30,3 +30,57 @@ test "manifest dependency paths resolve against their declaring package and stay
   debug_assert(check("../b") && !check("../.."),"allow siblings and reject escape")
   debug_assert(host::remove_tree(world,dir),"cleanup")
 }
+
+test "new modules share the source ceiling and large files can only shrink" {
+  debug_assert(line_count("") == 0 && line_count("a\nb") == 2 && line_count("a\nb\n") == 2,"line endings")
+  for file in ["new.mjs","a.js","b.pion","c.css"] {
+    debug_assert(source_file(file) && check_size(file,1000,0).is_ok(),"allowed")
+    debug_assert(check_size(file,1001,0).is_err(),"new oversized file")
+    debug_assert(check_size(file,1100,1100).is_ok() && check_size(file,1099,1100).is_ok(),"ratchet")
+    debug_assert(check_size(file,1101,1100).is_err(),"one more line")
+  }
+}
+
+test "stage graph resolves relative imports and rejects back edges" {
+  let a = "stage/sub/a.js"; let b = "stage/b.mjs"
+  let deps : Map[String,Array[String]] = Map::new()
+  deps.set(a,stage_imports(a,"import { x }\n from '.././b.mjs';"))
+  let fake = "/* import a from './sub/a.js' */\n// import './sub/a.js'\nconst s = \"import './sub/a.js'\"; import('./sub/a.js')"
+  deps.set(b,stage_imports(b,fake))
+  debug_assert(deps.get(b).unwrap_or([]).length() == 0 && visit(a,deps,Map::new()).is_ok(),"no static back edge")
+  deps.set(b,stage_imports(b,"import a from './sub/a.js';"))
+  debug_assert(visit(a,deps,Map::new()).is_err(),"cycle")
+}
+
+test "tracked text rejects local paths and credential patterns" {
+  for s in ["/"+"Users/"+"user/file","C:"+"\\Users\\"+"user","still"+"fail","still"+".fail","hisen"+"xpress","gh"+"p_"+"01234567890123456789"] {
+    debug_assert(private_text(s),"privacy")
+  }
+  debug_assert(!private_text("mask-image") && !text_file("asset.PNG") && text_file("config.json"),"ordinary content")
+}
+
+test "import maps contribute no executable lines" {
+  let html = "<script type=\"importmap\">\n{\"imports\":{}}\n</script><script type=\"module\" src=\"./main.js\"></script>"
+  debug_assert(inline_lines(html).unwrap_or(-1) == 0,"import map")
+  debug_assert(inline_lines("<script data-type=\"importmap\">run()</script>").unwrap_or(-1) == 1,"executable")
+}
+
+test "production token ratchet filters scope, ignores comments and whitespace, and rejects growth" {
+  for p in ["src/a.pion","packages/k2d/src/b.pion","packages/qa/src/c.pion","packages/cv/src/d.pion","stage/e.js","stage/f.mjs","stage/g.css"] {
+    debug_assert(is_prod_source(p),"prod: "+p)
+  }
+  for p in ["src/a_test.pion","packages/k2d/src/b_test.pion","packages/k2d/testdata/x.pion","stage/testdata/y.js","scripts/s.mjs","tools/architecture/src/check.pion","README.md","stage/manifest.json"] {
+    debug_assert(!is_prod_source(p),"non-prod: "+p)
+  }
+  debug_assert(token_bucket("src/a.pion") == "src" && token_bucket("packages/qa/src/a.pion") == "qa","src/qa")
+  debug_assert(token_bucket("packages/k2d/src/a.pion") == "k2d" && token_bucket("stage/a.js") == "stage" && token_bucket("packages/cv/src/a.pion") == "other","buckets")
+  debug_assert(is_test_source("src/a_test.pion") && is_test_source("scripts/stage.test.mjs") && !is_test_source("src/a.pion"),"tests")
+  let base = "fn f(x : Int) -> Int { x + 1 }"
+  let commented = "// note\nfn f(\n  x : Int,\n) -> Int {\n  // inner\n  x + 1\n}\n"
+  let n_base = token_count("src/a.pion",base)
+  debug_assert(token_count("src/a.pion","// note\nfn f(\n  x : Int\n) -> Int {\n  x + 1\n}\n") == n_base,"pion comments/newlines")
+  debug_assert(token_count("stage/a.js","const x = 1;") == token_count("stage/a.js","/* block */\nconst   x = 1; // tail\n"),"js comments/newlines")
+  debug_assert(token_count("src/a.pion",commented) == n_base+1,"extra token counted")
+  debug_assert(check_prod_tokens(100,100).is_ok() && check_prod_tokens(99,100).is_ok(),"flat or shrink")
+  debug_assert(check_prod_tokens(101,100).is_err(),"reject +1")
+}

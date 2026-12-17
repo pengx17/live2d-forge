@@ -1,7 +1,0 @@
-import "codec"
-
-fn paint_distance(a : codec::Image, i : Int, b : codec::Image, j : Int) -> Int {
-  let mut delta = 0
-  for k in 0..3 { delta = delta + (a.data[i+k].to_int()-b.data[j+k].to_int()).abs() }
-  delta
-}

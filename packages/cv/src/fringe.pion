@@ -1,0 +1,141 @@
+import "codec"
+
+pub fn median_doubles(arr : Array[Double]) -> Double {
+  median_f64(arr)
+}
+
+fn clamp_d(v : Double, lo : Double, hi : Double) -> Double {
+  if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn mask_to_f32(m : Mask) -> FixedArray[Float] {
+  let n = m.width * m.height
+  let out = FixedArray::make(n, 0.0f)
+  let d = m.data
+  let n4 = n - 3
+  let mut p = 0
+  while p < n4 {
+    if (d[p].to_int() | d[p + 1].to_int() | d[p + 2].to_int() | d[p + 3].to_int()) != 0 {
+      if d[p] != b'\x00' { out[p] = 1.0f }
+      if d[p + 1] != b'\x00' { out[p + 1] = 1.0f }
+      if d[p + 2] != b'\x00' { out[p + 2] = 1.0f }
+      if d[p + 3] != b'\x00' { out[p + 3] = 1.0f }
+    }
+    p = p + 4
+  }
+  while p < n {
+    if d[p] != b'\x00' { out[p] = 1.0f }
+    p = p + 1
+  }
+  out
+}
+
+pub fn clean_fringe_bleed(
+  arr : codec::Image,
+  alpha_cut : Int,
+  core_alpha : Int,
+) -> codec::Image {
+  let w = arr.width
+  let h = arr.height
+  let (bx0, by0, bx1, by1) = match arr.bbox_alpha(0) {
+    None => return codec::Image::new(w, h)
+    Some(b) => b
+  }
+  let rx0 = if bx0 - 4 < 0 { 0 } else { bx0 - 4 }
+  let ry0 = if by0 - 4 < 0 { 0 } else { by0 - 4 }
+  let rx1 = if bx1 + 4 > w { w } else { bx1 + 4 }
+  let ry1 = if by1 + 4 > h { h } else { by1 + 4 }
+  let rw = rx1 - rx0
+  let rh = ry1 - ry0
+  let rn = rw * rh
+  let sub = arr.crop(rx0, ry0, rx1, ry1)
+  let solid = Mask::new(rw, rh)
+  let mut p = 0
+  while p < rn {
+    let sp = p * 4
+    let a = sub.data[sp + 3].to_int()
+    if a < alpha_cut {
+      sub.data[sp] = b'\x00'; sub.data[sp + 1] = b'\x00'; sub.data[sp + 2] = b'\x00'; sub.data[sp + 3] = b'\x00'
+    } else if a >= core_alpha {
+      solid.data[p] = b'\x01'
+    }
+    p = p + 1
+  }
+  let eroded = erode_ellipse(solid, 3, 3)
+  let er_dil = dilate_ellipse(eroded, 5, 5)
+  let core = Mask::new(rw, rh)
+  let mut core_cnt = 0
+  p = 0
+  while p < rn {
+    let a = sub.data[p * 4 + 3].to_int()
+    if eroded.data[p] != b'\x00' || (a >= 210 && er_dil.data[p] == b'\x00') {
+      core.data[p] = b'\x01'
+      core_cnt = core_cnt + 1
+    }
+    p = p + 1
+  }
+  if core_cnt == 0 {
+    p = 0
+    while p < rn {
+      if sub.data[p * 4 + 3].to_int() >= 180 { core.data[p] = b'\x01'; core_cnt = core_cnt + 1 }
+      p = p + 1
+    }
+  }
+  if core_cnt == 0 {
+    let out = codec::Image::new(w, h)
+    out.blit_at(sub, rx0, ry0)
+    return out
+  }
+  let mut rim_cnt = 0
+  p = 0
+  while p < rn {
+    if sub.data[p * 4 + 3].to_int() >= alpha_cut && core.data[p] == b'\x00' { rim_cnt = rim_cnt + 1 }
+    p = p + 1
+  }
+  if rim_cnt == 0 {
+    let out = codec::Image::new(w, h)
+    out.blit_at(sub, rx0, ry0)
+    return out
+  }
+  let (nn_x, nn_y) = edt_nn_to_nonzero(core)
+  let denom_s = if 215 - alpha_cut > 1 { (215 - alpha_cut).to_double() } else { 1.0 }
+  p = 0
+  while p < rn {
+    let sp = p * 4
+    let a = sub.data[sp + 3].to_int()
+    if a >= alpha_cut && core.data[p] == b'\x00' {
+      let nx = nn_x[p]
+      let ny = nn_y[p]
+      let np = (ny * rw + nx) * 4
+      let or_ = sub.data[sp].to_int().to_double()
+      let og = sub.data[sp + 1].to_int().to_double()
+      let ob = sub.data[sp + 2].to_int().to_double()
+      let br = sub.data[np].to_int().to_double()
+      let bg = sub.data[np + 1].to_int().to_double()
+      let bb = sub.data[np + 2].to_int().to_double()
+      let lum_o = (or_ + og + ob) / 3.0
+      let lum_b = (br + bg + bb) / 3.0
+      let w_semi = if a < 215 && lum_o > lum_b + 2.0 {
+        let ts = clamp_d((215.0 - a.to_double()) / denom_s, 0.0, 1.0)
+        0.45 + 0.52 * ts.pow(0.70)
+      } else {
+        0.0
+      }
+      let w_halo = if a >= 215 && (lum_o - lum_b) > 14.0 {
+        clamp_d((lum_o - lum_b - 12.0) / 30.0, 0.0, 0.88)
+      } else {
+        0.0
+      }
+      let we = if w_semi > w_halo { w_semi } else { w_halo }
+      if we > 0.0 {
+        sub.data[sp] = codec::clamp_u8((or_ * (1.0 - we) + br * we).to_int())
+        sub.data[sp + 1] = codec::clamp_u8((og * (1.0 - we) + bg * we).to_int())
+        sub.data[sp + 2] = codec::clamp_u8((ob * (1.0 - we) + bb * we).to_int())
+      }
+    }
+    p = p + 1
+  }
+  let out = codec::Image::new(w, h)
+  out.blit_at(sub, rx0, ry0)
+  out
+}

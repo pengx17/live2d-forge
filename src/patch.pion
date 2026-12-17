@@ -1,0 +1,407 @@
+import "codec"
+import "cv"
+import "host"
+import "json"
+
+fn pt_opt_i(opts : Map[String,String], k : String, def : Int, lo : Int, hi : Int) -> Int {
+  opts.get(k).unwrap_or("").to_int().unwrap_or(def).max(lo).min(hi)
+}
+
+fn pt_on_bg(img : codec::Image, br : Int, bg : Int, bb : Int) -> codec::Image {
+  let out = codec::Image::new(img.width,img.height); let col = [br,bg,bb]
+  for p in 0..(img.width*img.height) {
+    let i = p*4; let a = img.data[i+3].to_int()
+    for c in 0..3 { out.data[i+c] = codec::clamp_u8((img.data[i+c].to_int()*a+(255-a)*col[c]+127)/255) }
+    out.data[i+3] = b'\xff'
+  }
+  out
+}
+
+fn pt_weight(mask : cv::Mask, keep : cv::Mask, feather : Double) -> FixedArray[Float] {
+  let w = mask.width; let h = mask.height
+  let bl = if feather > 0.1 { cv::gaussian_blur_f32(cv::mask_to_f32(mask),w,h,feather) } else { cv::mask_to_f32(mask) }
+  let kf = if feather > 0.1 { cv::gaussian_blur_f32(cv::mask_to_f32(keep),w,h,(feather*0.5).max(1.0)) } else { cv::mask_to_f32(keep) }
+  for p in 0..(w*h) {
+    let b = if mask.data[p] != b'\x00' { 1.0 } else { (bl[p].to_double()*2.0).min(1.0) }
+    let km = if keep.data[p] != b'\x00' { 0.0 } else { (1.0-kf[p].to_double()*2.0).max(0.0) }
+    bl[p] = rf_clamp(b*km,0.0,1.0).to_float()
+  }
+  bl
+}
+
+fn pt_blur_roi(m : cv::Mask, sigma : Double) -> FixedArray[Float] {
+  let out = FixedArray::make(m.width*m.height,0.0f)
+  let (bx0,by0,bx1,by1) = match m.bbox() { Some(v) => v; None => return out }
+  let pad = (sigma*3.0).ceil().to_int()+2; let pw = bx1-bx0+2*pad; let ph = by1-by0+2*pad
+  let tmp = FixedArray::make(pw*ph,0.0f)
+  for y in by0..by1 { for x in bx0..bx1 { if m.get(x,y) { tmp[(y-by0+pad)*pw+(x-bx0+pad)] = 1.0f } } }
+  let bl = cv::gaussian_blur_f32(tmp,pw,ph,sigma)
+  for y in (by0-pad).max(0)..(by1+pad).min(m.height) {
+    for x in (bx0-pad).max(0)..(bx1+pad).min(m.width) { out[y*m.width+x] = bl[(y-by0+pad)*pw+(x-bx0+pad)] }
+  }
+  out
+}
+
+fn pt_smooth_region(
+  src : codec::Image, region : cv::Mask, keep : cv::Mask, bound : Option[codec::Image],
+  radius : Int, inset_r : Int, min_area : Int, fill_hole : Bool,
+) -> codec::Image {
+  let w = src.width; let h = src.height
+  let bnd = match bound { Some(im) => Some(cv::Mask::from_alpha_gt(im,128)); None => None }
+  let m0 = if fill_hole { fill_holes(cv::Mask::from_alpha_gt(src,128)) } else { cv::Mask::from_alpha_gt(src,128) }
+  let raw_m = match bnd { Some(bm) => m0.and_mask(bm); None => m0 }
+  let fz = cv::dilate_ellipse(region,5,5).sub_mask(keep); let ki = (inset_r*2+1).max(3)
+  let inset = if inset_r > 0 { cv::erode_ellipse(raw_m,ki,ki) } else { raw_m }
+  let sm = pt_blur_roi(inset,radius.to_double())
+  let sf = pt_blur_roi(raw_m.sub_mask(fz),(radius.to_double()*0.5).max(2.0).min(16.0))
+  let fin = cv::Mask::new(w,h)
+  for p in 0..(w*h) {
+    let ok_b = match bnd { Some(bm) => bm.data[p] != b'\x00'; None => true }
+    let rv = if raw_m.data[p] != b'\x00' { 1.0 } else { 0.0 }; let t = (sf[p].to_double()*2.0).min(1.0)
+    if if fz.data[p] != b'\x00' { ok_b && sm[p].to_double()*(1.0-t)+rv*t >= 0.5 } else { raw_m.data[p] != b'\x00' } { fin.data[p] = b'\x01' }
+  }
+  let aa = cv::gaussian_blur_f32(cv::mask_to_f32(fin),w,h,1.2); let out = src.clone()
+  for p in 0..(w*h) {
+    let sp = p*4; let cap = match bound { Some(im) => im.data[sp+3].to_int(); None => 255 }
+    let na = if fz.data[p] != b'\x00' { (rf_clamp(aa[p].to_double(),0.0,1.0)*255.0).round().to_int().min(cap) } else { out.data[sp+3].to_int().min(cap) }
+    if na == 0 { for c in 0..4 { out.data[sp+c] = b'\x00' } } else { out.data[sp+3] = codec::clamp_u8(na) }
+  }
+  if min_area > 1 {
+    let main_m = keep_min_area(cv::Mask::from_alpha_gt(out,0),min_area)
+    for p in 0..(w*h) { if main_m.data[p] == b'\x00' { for c in 0..4 { out.data[p*4+c] = b'\x00' } } }
+  }
+  out
+}
+
+fn pt_sample_fill(img : codec::Image, mask : cv::Mask, pct : Double) -> Result[(Int,Int,Int),String] {
+  let lums : Array[Double] = []; let pts : Array[Int] = []
+  for p in 0..(img.width*img.height) {
+    let sp = p*4
+    if img.data[sp+3].to_int() >= 240 && mask.data[p] == b'\x00' { lums.push(rf_luma(img,sp)); pts.push(sp) }
+  }
+  if pts.length() < 16 { return Err("insufficient unmasked samples for fill") }
+  let cut = cv::percentile_f64(lums,pct); let sel : Array[Int] = []
+  for k in 0..pts.length() { if lums[k] <= cut { sel.push(pts[k]) } }
+  let (r,g,b) = rf_median_pts(img,sel)
+  Ok((r.round().to_int(),g.round().to_int(),b.round().to_int()))
+}
+
+fn pt_sample_bg(img : codec::Image) -> (Double,Double,Double) {
+  let w = img.width; let h = img.height; let pts : Array[Int] = []; let b = (w.min(h)/40).max(2).min(16)
+  for y in 0..h {
+    if y >= b && y < h-b { continue }
+    for x in 0..w { if (x < b || x >= w-b) && img.data[(y*w+x)*4+3].to_int() >= 240 { pts.push((y*w+x)*4) } }
+  }
+  if pts.length() > 0 { rf_median_pts(img,pts) } else { (158.0,171.0,173.0) }
+}
+
+fn pt_key_flat_bg(img : codec::Image, bg_opt : Option[(Int,Int,Int)], tol : Double, soft : Double, punch_holes : Bool = false) -> codec::Image {
+  let w = img.width; let h = img.height; let n = w*h
+  let (br,bg,bb) = match bg_opt { Some(c) => (c.0.to_double(),c.1.to_double(),c.2.to_double()); None => pt_sample_bg(img) }
+  let bgv = [br,bg,bb]; let near = cv::Mask::new(w,h); let dist = FixedArray::make(n,0.0f)
+  for p in 0..n {
+    let sp = p*4
+    let dr = img.data[sp].to_int().to_double()-br; let dg = img.data[sp+1].to_int().to_double()-bg; let db = img.data[sp+2].to_int().to_double()-bb
+    let d = (dr*dr+dg*dg+db*db).sqrt(); dist[p] = d.to_float()
+    if img.data[sp+3].to_int() < 8 || d <= tol { near.data[p] = b'\x01' }
+  }
+  let ext = cv::flood_fill_border(near)
+  if punch_holes {
+    let cc = cv::connected_components(near); let core = FixedArray::make(cc.comps.length()+1,false); let ctol = tol*0.5
+    for p in 0..n { let l = cc.labels[p]; if l > 0 && (img.data[p*4+3].to_int() < 8 || dist[p].to_double() <= ctol) { core[l] = true } }
+    for p in 0..n { let l = cc.labels[p]; if l > 0 && core[l] { ext.data[p] = b'\x01' } }
+  }
+  let bk = (w.max(h)/256).max(3).min(7)*2+1
+  let band = cv::dilate_ellipse(ext,bk,bk).sub_mask(ext)
+  let out = img.clone(); let den = soft.max(1.0)
+  for p in 0..n {
+    let sp = p*4
+    if ext.data[p] != b'\x00' { for c in 0..4 { out.data[sp+c] = b'\x00' } }
+    else if band.data[p] != b'\x00' {
+      let a = rf_clamp((dist[p].to_double()-tol)/den,0.0,1.0)
+      let na = (img.data[sp+3].to_int().to_double()*a).round().to_int()
+      if na < 8 { for c in 0..4 { out.data[sp+c] = b'\x00' } } else {
+        if a >= 0.15 && a < 0.99 {
+          for c in 0..3 { out.data[sp+c] = codec::clamp_u8(((img.data[sp+c].to_int().to_double()-(1.0-a)*bgv[c])/a).round().to_int()) }
+        }
+        out.data[sp+3] = codec::clamp_u8(na)
+      }
+    }
+  }
+  cv::clean_fringe_bleed(out,8,240)
+}
+
+fn pt_blend_patch(
+  base : codec::Image, patch : codec::Image, mask : cv::Mask, keep : cv::Mask,
+  x0 : Int, y0 : Int, feather : Double, alpha_mode : Int,
+) -> Result[codec::Image,String] {
+  let out = base.clone(); let wt = pt_weight(mask,keep,feather); let mut need = 0; let mut got = 0
+  for ry in 0..patch.height {
+    let gy = y0+ry
+    if gy < 0 || gy >= base.height { continue }
+    for rx in 0..patch.width {
+      let gx = x0+rx
+      if gx < 0 || gx >= base.width { continue }
+      let p = gy*base.width+gx; let t = wt[p].to_double()
+      if t <= 0.002 { continue }
+      let sp = p*4; let qp = (ry*patch.width+rx)*4
+      let ba = base.data[sp+3].to_int(); let pa = patch.data[qp+3].to_int()
+      if mask.data[p] != b'\x00' && (alpha_mode == 2 || ba > 0) { need = need+1; if pa > 0 { got = got+1 } }
+      let bf = ba.to_double()/255.0; let pf = pa.to_double()/255.0
+      let (wb,wp,na) = if alpha_mode == 0 {
+        if ba == 0 || pa == 0 { continue }
+        let e = t*pf; (1.0-e,e,ba)
+      } else {
+        let eb = bf*(1.0-t); let ep = (if alpha_mode == 1 { bf.min(pf) } else { pf })*t
+        (eb,ep,((eb+ep)*255.0).round().to_int())
+      }
+      let ws = wb+wp
+      if na == 0 || ws <= 1.0e-6 { for c in 0..4 { out.data[sp+c] = b'\x00' } } else {
+        for c in 0..3 { out.data[sp+c] = codec::clamp_u8(((base.data[sp+c].to_int().to_double()*wb+patch.data[qp+c].to_int().to_double()*wp)/ws).round().to_int()) }
+        out.data[sp+3] = codec::clamp_u8(na)
+      }
+    }
+  }
+  if need > 0 && got == 0 { return Err("patch has zero alpha coverage in masked region") }
+  Ok(out)
+}
+
+fn pt_save_out(world : World, dest : String, inputs : Array[String], img : codec::Image) -> Result[Int,String] {
+  distinct_output(world,dest,inputs)?; make_dirs(world,host::parent(dest))?; codec::write_png(world,dest,img)?; Ok(0)
+}
+
+fn cmd_cut_smooth(world : World, args : Array[String]) -> Result[Int,String] {
+  let opts = options(args,4,["--region","--keep","--orig","--radius","--inset","--min-area","-o"],["--fill-holes"])?
+  if args.length() < 4 { return Err("cut smooth requires <src.png> -o <out.png>") }
+  let inputs = [args[3]]; for k in ["--region","--keep","--orig"] { match opts.get(k) { Some(p) => inputs.push(p); None => () } }
+  let src = codec::read_image(world,args[3])?; let w = src.width; let h = src.height
+  let bound = match opts.get("--orig") { Some(p) => Some(rf_fit(codec::read_image(world,p)?,w,h)); None => None }
+  let res = pt_smooth_region(src,read_opt_mask(world,opts.get("--region"),w,h)?,read_opt_mask(world,opts.get("--keep"),w,h)?,
+    bound,pt_opt_i(opts,"--radius",40,2,128),pt_opt_i(opts,"--inset",10,0,64),pt_opt_i(opts,"--min-area",64,1,1000000),opts.contains("--fill-holes"))
+  pt_save_out(world,opts.get("-o").unwrap_or(""),inputs,res)
+}
+
+fn cmd_cut_fill(world : World, args : Array[String]) -> Result[Int,String] {
+  let opts = options(args,4,["--mask","--keep","--color","--bg","--feather","--pct","--crop-json","-o"],["--solid-alpha"])?
+  if args.length() < 4 { return Err("cut fill requires <src.png> -o <out.png>") }
+  let inputs = [args[3]]; for k in ["--mask","--keep"] { match opts.get(k) { Some(p) => inputs.push(p); None => () } }
+  let src = codec::read_image(world,args[3])?; let w = src.width; let h = src.height
+  let keep = read_opt_mask(world,opts.get("--keep"),w,h)?; let solid_a = opts.contains("--solid-alpha")
+  let rm = read_opt_mask(world,opts.get("--mask"),w,h)?.sub_mask(keep)
+  let mask = if solid_a { rm } else { rm.and_mask(cv::Mask::from_alpha_gt(src,0)) }
+  let (fr,fg,fb) = match opts.get("--color") { Some(hex) => parse_hex_rgb(hex)?; None => pt_sample_fill(src,mask,pt_opt_i(opts,"--pct",35,1,99).to_double())? }
+  let fill = [fr.to_double(),fg.to_double(),fb.to_double()]
+  let wt = pt_weight(mask,keep,pt_opt_i(opts,"--feather",8,0,64).to_double()); let out = src.clone()
+  for p in 0..(w*h) {
+    let t = wt[p].to_double(); let sp = p*4
+    if t <= 0.002 || (!solid_a && out.data[sp+3].to_int() == 0) { continue }
+    for c in 0..3 { out.data[sp+c] = codec::clamp_u8((out.data[sp+c].to_int().to_double()*(1.0-t)+fill[c]*t).round().to_int()) }
+    if solid_a { out.data[sp+3] = codec::clamp_u8((out.data[sp+3].to_int().to_double()*(1.0-t)+255.0*t).round().to_int()) }
+  }
+  let final_img = match opts.get("--bg") {
+    Some(hex) => {
+      let (br,bg,bb) = parse_hex_rgb(hex)?
+      let (l,t,r,b) = match out.bbox_alpha(15) { Some(v) => v; None => return Err("empty fill output") }
+      let pad = ((r-l).max(b-t).to_double()*0.06).round().to_int()
+      let x0 = (l-pad).max(0); let y0 = (t-pad).max(0); let cw = (r+pad).min(w)-x0; let ch = (b+pad).min(h)-y0
+      let sq_s = cw.max(ch); let dx = (sq_s-cw)/2; let dy = (sq_s-ch)/2
+      let sq = pt_on_bg(codec::Image::new(sq_s,sq_s),br,bg,bb); sq.blit_at(pt_on_bg(out.crop(x0,y0,x0+cw,y0+ch),br,bg,bb),dx,dy)
+      match opts.get("--crop-json") {
+        Some(cp) => {
+          let ji = fn(v : Int) -> json::Json { json::Json::int(v.to_int64()) }
+          ir_save(world,cp,json::Json::obj([("x0",ji(x0)),("y0",ji(y0)),("crop_w",ji(cw)),("crop_h",ji(ch)),("sq_size",ji(sq_s)),("dx",ji(dx)),("dy",ji(dy)),("fill_rgb",json::Json::arr([ji(fr),ji(fg),ji(fb)]))]))?
+        }
+        None => ()
+      }
+      sq
+    }
+    None => out
+  }
+  pt_save_out(world,opts.get("-o").unwrap_or(""),inputs,final_img)
+}
+
+fn cmd_cut_paste(world : World, args : Array[String]) -> Result[Int,String] {
+  let opts = options(args,4,["--patch","--crop-json","--rect","--mask","--keep","--feather","--key-bg","--key-tol","--key-soft","-o"],["--intersect-alpha","--over-alpha","--key-holes"])?
+  if args.length() < 4 { return Err("cut paste requires <base.png> --patch <png> -o <out.png>") }
+  let pp = opts.get("--patch").unwrap_or(""); let inputs = [args[3],pp]
+  for k in ["--mask","--keep"] { match opts.get(k) { Some(p) => inputs.push(p); None => () } }
+  let base = codec::read_image(world,args[3])?; let rp = codec::read_image(world,pp)?
+  let mode = if opts.contains("--intersect-alpha") { 1 } else if opts.contains("--over-alpha") { 2 } else { 0 }
+  let (x0,y0,patch0) = match opts.get("--crop-json") {
+    Some(cp) => {
+      let m = ir_read(world,cp)?; let gi = fn(k : String) -> Int { m.get_i64(k).unwrap_or(0L).to_int() }
+      let cw = gi("crop_w"); let ch = gi("crop_h"); let sq = gi("sq_size")
+      if cw <= 0 || ch <= 0 || sq < cw.max(ch) { return Err("invalid crop.json") }
+      (gi("x0"),gi("y0"),cv::resize_lanczos(rp,sq,sq).crop(gi("dx"),gi("dy"),gi("dx")+cw,gi("dy")+ch))
+    }
+    None => match opts.get("--rect") {
+      Some(rs) => { let (rx,ry,rw,rh) = parse_crop(rs)?; (rx,ry,cv::resize_lanczos(rp,rw,rh)) }
+      None => return Err("cut paste requires --crop-json or --rect")
+    }
+  }
+  let mut patch = patch0
+  match opts.get("--key-bg") {
+    Some(sp) => {
+      let bg_c = if sp == "auto" { let (r,g,b) = pt_sample_bg(rp); (r.round().to_int(),g.round().to_int(),b.round().to_int()) } else { parse_hex_rgb(sp)? }
+      if mode == 1 {
+        for ry in 0..patch.height {
+          for rx in 0..patch.width {
+            let gx = x0+rx; let gy = y0+ry
+            if gx < 0 || gy < 0 || gx >= base.width || gy >= base.height || base.data[(gy*base.width+gx)*4+3].to_int() < 8 { patch.data[(ry*patch.width+rx)*4+3] = b'\x00' }
+          }
+        }
+      }
+      patch = pt_key_flat_bg(patch,Some(bg_c),pt_opt_i(opts,"--key-tol",28,1,200).to_double(),pt_opt_i(opts,"--key-soft",24,1,200).to_double(),opts.contains("--key-holes"))
+    }
+    None => ()
+  }
+  let mask = match opts.get("--mask") {
+    Some(mp) => read_opt_mask(world,Some(mp),base.width,base.height)?
+    None => {
+      let m = cv::Mask::new(base.width,base.height)
+      for y in y0.max(0)..(y0+patch.height).min(base.height) { for x in x0.max(0)..(x0+patch.width).min(base.width) { m.set(x,y,true) } }
+      m
+    }
+  }
+  pt_save_out(world,opts.get("-o").unwrap_or(""),inputs,pt_blend_patch(base,patch,mask,read_opt_mask(world,opts.get("--keep"),base.width,base.height)?,x0,y0,pt_opt_i(opts,"--feather",8,0,64).to_double(),mode)?)
+}
+
+fn pt_opt_f(opts : Map[String,String], k : String, def : Double, lo : Double, hi : Double) -> Result[Double,String] {
+  match opts.get(k) {
+    None => Ok(def)
+    Some(s) => match json::parse(s) {
+      Ok(v) => match v.as_f64() { Some(f) if f >= lo && f <= hi => Ok(f); _ => Err("invalid "+k) }
+      Err(_) => Err("invalid "+k)
+    }
+  }
+}
+
+fn pt_smoothstep(e0 : Double, e1 : Double, x : Double) -> Double {
+  if e1 <= e0 { if x >= e0 { 1.0 } else { 0.0 } } else { let u = rf_unit((x-e0)/(e1-e0)); u*u*(3.0-2.0*u) }
+}
+
+fn pt_sample_f32(buf : FixedArray[Float], w : Int, h : Int, fx : Double, fy : Double) -> Double {
+  let x = rf_clamp(fx,0.0,(w-1).to_double()); let y = rf_clamp(fy,0.0,(h-1).to_double())
+  let x0 = x.floor().to_int(); let y0 = y.floor().to_int(); let x1 = (x0+1).min(w-1); let y1 = (y0+1).min(h-1)
+  let tx = x-x0.to_double(); let ty = y-y0.to_double()
+  buf[y0*w+x0].to_double()*(1.0-tx)*(1.0-ty)+buf[y0*w+x1].to_double()*tx*(1.0-ty)+
+  buf[y1*w+x0].to_double()*(1.0-tx)*ty+buf[y1*w+x1].to_double()*tx*ty
+}
+
+fn pt_restore_visible(
+  im : codec::Image, orig_fit : codec::Image, occ_mask : cv::Mask,
+  scale : Double, pad : Double, feather : Double, edge_margin : Double, align_sigma : Double,
+) -> codec::Image {
+  let w = im.width; let h = im.height; let n = w*h; let sc = scale.max(1.0e-3)
+  let out = im.clone(); if w == 0 || h == 0 { return out }
+  let d_occ = cv::edt_to_nonzero(occ_mask).dist
+  let solid = cv::Mask::from_alpha_gt(im,244).and_mask(cv::Mask::from_alpha_gt(orig_fit,244))
+  let d_edge = cv::edt(solid).dist
+  let e_fth = if feather > 0.0 { feather.min(1.5) } else { 0.0 }
+  let we_arr = FixedArray::make(n,0.0f); let t_arr = FixedArray::make(n,0.0f)
+  for p in 0..n {
+    if im.data[p*4+3] == b'\x00' { continue }
+    let dl_e = d_edge[p].to_double()/sc; if dl_e <= edge_margin { continue }
+    let we = pt_smoothstep(edge_margin,edge_margin+e_fth,dl_e)
+    let wo = pt_smoothstep(pad,pad+feather,d_occ[p].to_double()/sc)
+    we_arr[p] = we.to_float(); t_arr[p] = (we*wo).to_float()
+  }
+  let lim = 16.0
+  let mut has_bias = false
+  let bw = if sc > 1.25 { (w.to_double()/sc).round().to_int().max(1) } else { w }
+  let bh = if sc > 1.25 { (h.to_double()/sc).round().to_int().max(1) } else { h }
+  let bias : Array[FixedArray[Float]] = []
+  if align_sigma > 0.1 {
+    let bn = bw*bh; let wsum = FixedArray::make(bn,0.0f); let mut vcnt = 0
+    let acc = [FixedArray::make(bn,0.0f),FixedArray::make(bn,0.0f),FixedArray::make(bn,0.0f)]
+    for y in 0..h {
+      let by = ((y.to_double()+0.5)*bh.to_double()/h.to_double()).floor().to_int().max(0).min(bh-1)
+      for x in 0..w {
+        let p = y*w+x
+        if t_arr[p].to_double() >= 0.95 {
+          let bx = ((x.to_double()+0.5)*bw.to_double()/w.to_double()).floor().to_int().max(0).min(bw-1)
+          let q = by*bw+bx; let sp = p*4; wsum[q] = wsum[q]+1.0f; vcnt = vcnt+1
+          for c in 0..3 { acc[c][q] = acc[c][q]+rf_clamp((orig_fit.data[sp+c].to_int()-im.data[sp+c].to_int()).to_double(),-lim,lim).to_float() }
+        }
+      }
+    }
+    if vcnt >= 16 {
+      let sig = if sc > 1.25 { align_sigma } else { align_sigma*sc }
+      let den = cv::gaussian_blur_f32(wsum,bw,bh,sig); let dn_sc = bn.to_double()/n.to_double()
+      for c in 0..3 {
+        let bl = cv::gaussian_blur_f32(acc[c],bw,bh,sig)
+        for q in 0..bn {
+          let dr = den[q].to_double(); let d = dr*dn_sc
+          bl[q] = if d > 0.005 { (rf_clamp(bl[q].to_double()/dr,-lim,lim)*rf_unit((d-0.005)/0.04)).to_float() } else { 0.0f }
+        }
+        bias.push(bl)
+      }
+      has_bias = true
+    }
+  }
+  for y in 0..h {
+    let fy = (y.to_double()+0.5)*bh.to_double()/h.to_double()-0.5
+    for x in 0..w {
+      let p = y*w+x; let we = we_arr[p].to_double(); if we <= 0.0 { continue }
+      let t = t_arr[p].to_double(); let sp = p*4
+      let fx = (x.to_double()+0.5)*bw.to_double()/w.to_double()-0.5
+      for c in 0..3 {
+        let b = if has_bias { pt_sample_f32(bias[c],bw,bh,fx,fy)*we } else { 0.0 }
+        let cur = im.data[sp+c].to_int().to_double()+b
+        out.data[sp+c] = codec::clamp_u8((cur*(1.0-t)+orig_fit.data[sp+c].to_int().to_double()*t).round().to_int())
+      }
+    }
+  }
+  out
+}
+
+fn cmd_cut_restore(world : World, args : Array[String]) -> Result[Int,String] {
+  if args.length() < 5 { return Err("cut restore requires <layer.png> <orig.png> -o <out.png>") }
+  let occs : Array[String] = []; let rest : Array[String] = []; let mut idx = 5
+  while idx < args.length() {
+    if args[idx] == "--occluder" && idx+1 < args.length() { occs.push(args[idx+1]); idx = idx+2 }
+    else { rest.push(args[idx]); idx = idx+1 }
+  }
+  let opts = options(rest,0,["-o","--rect","--pad","--feather","--edge-margin","--occ-thresh","--align-sigma"],["--no-align"])?
+  let inputs = [args[3],args[4]]; for p in occs { inputs.push(p) }
+  let pad = pt_opt_f(opts,"--pad",2.0,0.0,256.0)?
+  let feather = pt_opt_f(opts,"--feather",5.0,0.0,256.0)?
+  let edge_m = pt_opt_f(opts,"--edge-margin",1.0,0.0,256.0)?
+  let occ_th = pt_opt_i(opts,"--occ-thresh",13,1,255)
+  let align_s = if opts.contains("--no-align") { 0.0 } else { pt_opt_f(opts,"--align-sigma",12.0,0.0,256.0)? }
+  let im = codec::read_image(world,args[3])?; let orig_raw = codec::read_image(world,args[4])?
+  let w = im.width; let h = im.height; let n = w*h
+  let rect = match opts.get("--rect") {
+    Some(s) => {
+      let (rx,ry,rw,rh) = parse_crop(s)?
+      if rx+rw > orig_raw.width || ry+rh > orig_raw.height { return Err("restore --rect out of bounds") }
+      (rx,ry,rw,rh)
+    }
+    None => (0,0,orig_raw.width,orig_raw.height)
+  }
+  let (rx,ry,rw,rh) = rect
+  let sc = 0.5*(w.to_double()/rw.max(1).to_double()+h.to_double()/rh.max(1).to_double())
+  let orig_crop = if rx == 0 && ry == 0 && rw == orig_raw.width && rh == orig_raw.height { orig_raw } else { orig_raw.crop(rx,ry,rx+rw,ry+rh) }
+  let orig_fit = rf_fit(orig_crop,w,h)
+  let occ_a = FixedArray::make(n,0.0f)
+  for op in occs {
+    let om = codec::read_image(world,op)?
+    let (osw,osh) = if om.width == w && om.height == h { (w.to_double(),h.to_double()) }
+    else if om.width == rw && om.height == rh { (rw.to_double(),rh.to_double()) }
+    else { return Err("occluder dimensions mismatch (expected layer or rect size): "+op) }
+    for y in 0..h {
+      let sy = (y.to_double()+0.5)*osh/h.to_double()-0.5
+      for x in 0..w {
+        let a = if om.width == w && om.height == h { om.data[(y*w+x)*4+3].to_int().to_double() }
+        else { rf_sample(om,(x.to_double()+0.5)*osw/w.to_double()-0.5,sy).3 }
+        if a > 0.0 {
+          let p = y*w+x; let da = occ_a[p].to_double()/255.0; let sa = rf_unit(a/255.0)
+          occ_a[p] = ((da+sa*(1.0-da))*255.0).to_float()
+        }
+      }
+    }
+  }
+  let occ_mask = cv::Mask::new(w,h); let th_f = occ_th.to_double()
+  for p in 0..n { if occ_a[p].to_double() >= th_f { occ_mask.data[p] = b'\x01' } }
+  pt_save_out(world,opts.get("-o").unwrap_or(""),inputs,pt_restore_visible(im,orig_fit,occ_mask,sc,pad,feather,edge_m,align_s))
+}

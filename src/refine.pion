@@ -1,0 +1,575 @@
+import "codec"
+import "cv"
+import "host"
+import "json"
+
+fn rf_clamp(v : Double, lo : Double, hi : Double) -> Double { if v < lo { lo } else if v > hi { hi } else { v } }
+fn rf_unit(v : Double) -> Double { rf_clamp(v,0.0,1.0) }
+fn rf_fit(img : codec::Image, w : Int, h : Int) -> codec::Image { if img.width == w && img.height == h { img } else { cv::resize_lanczos(img,w,h) } }
+fn rf_read_fit(world : World, opts : Map[String,String], k : String, w : Int, h : Int) -> Result[codec::Image,String] { Ok(rf_fit(codec::read_image(world,opts.get(k).unwrap_or(""))?,w,h)) }
+
+fn rf_save_trimmed(
+  world : World, out_dir : String, key : String, im : codec::Image, thresh : Int,
+  bx_opt : Option[(Int,Int,Int,Int)], meta : Array[(String,json::Json)],
+) -> Result[Bool,String] {
+  match trim_to_box(im,thresh,bx_opt) {
+    Some((tr,rx,ry,rw,rh)) => { codec::write_png(world,out_dir+"/"+key+".png",tr)?; meta.push((key,bbox_obj(rx,ry,rw,rh,tr.width,tr.height))); Ok(true) }
+    None => Ok(false)
+  }
+}
+
+fn rf_crop_rect(img : codec::Image, x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> codec::Image {
+  let out = codec::Image::new(img.width,img.height)
+  let ax0 = x0.max(0); let ay0 = y0.max(0)
+  let ax1 = x1.min(img.width); let ay1 = y1.min(img.height)
+  for y in ay0..ay1 {
+    for x in ax0..ax1 {
+      let p = (y*img.width+x)*4
+      for c in 0..4 { out.data[p+c] = img.data[p+c] }
+    }
+  }
+  out
+}
+
+fn rf_sample(img : codec::Image, fx : Double, fy : Double) -> (Double,Double,Double,Double) {
+  let w = img.width; let h = img.height
+  let x = rf_clamp(fx,0.0,(w-1).to_double())
+  let y = rf_clamp(fy,0.0,(h-1).to_double())
+  let x0 = x.floor().to_int(); let y0 = y.floor().to_int()
+  let x1 = (x0+1).min(w-1); let y1 = (y0+1).min(h-1)
+  let tx = x-x0.to_double(); let ty = y-y0.to_double()
+  let w00 = (1.0-tx)*(1.0-ty); let w10 = tx*(1.0-ty); let w01 = (1.0-tx)*ty; let w11 = tx*ty
+  let p00 = (y0*w+x0)*4; let p10 = (y0*w+x1)*4; let p01 = (y1*w+x0)*4; let p11 = (y1*w+x1)*4
+  let ch = fn(c : Int) -> Double {
+    img.data[p00+c].to_int().to_double()*w00+img.data[p10+c].to_int().to_double()*w10+
+    img.data[p01+c].to_int().to_double()*w01+img.data[p11+c].to_int().to_double()*w11
+  }
+  (ch(0),ch(1),ch(2),ch(3))
+}
+
+fn rf_smooth(xs : Array[Double], rad : Int) -> Array[Double] {
+  let n = xs.length(); let out = Array::make(n,0.0)
+  for i in 0..n {
+    let mut s = 0.0; let mut c = 0
+    for k in (i-rad).max(0)..(i+rad+1).min(n) { s = s+xs[k]; c = c+1 }
+    out[i] = if c > 0 { s/c.to_double() } else { xs[i] }
+  }
+  out
+}
+
+fn rf_interp(x : Double, xa : Int, ys : Array[Double]) -> Double {
+  let n = ys.length(); if n == 0 { return 0.0 }
+  let u = rf_clamp(x-xa.to_double(),0.0,(n-1).to_double()); let i = u.floor().to_int().min(n-2).max(0)
+  if n == 1 { ys[0] } else { ys[i]+(ys[i+1]-ys[i])*(u-i.to_double()) }
+}
+
+fn rf_norm_blur_diff(
+  dst : codec::Image, src : codec::Image, mask : cv::Mask, sigma : Double, lim : Double,
+) -> (FixedArray[Float],FixedArray[Float],FixedArray[Float]) {
+  let w = dst.width; let h = dst.height; let n = w*h
+  let den = cv::gaussian_blur_f32(cv::mask_to_f32(mask),w,h,sigma)
+  let out : Array[FixedArray[Float]] = []
+  for c in 0..3 {
+    let num = FixedArray::make(n,0.0f)
+    for i in 0..n {
+      if mask.data[i] != b'\x00' {
+        num[i] = rf_clamp((dst.data[i*4+c].to_int()-src.data[i*4+c].to_int()).to_double(),-lim,lim).to_float()
+      }
+    }
+    let bl = cv::gaussian_blur_f32(num,w,h,sigma)
+    for i in 0..n {
+      let d = den[i].to_double()
+      bl[i] = if d > 0.02 { rf_clamp(bl[i].to_double()/d,-lim,lim).to_float() } else { 0.0f }
+    }
+    out.push(bl)
+  }
+  (out[0],out[1],out[2])
+}
+
+fn rf_median_pts(img : codec::Image, pts : Array[Int]) -> (Double,Double,Double) {
+  let rs : Array[Double] = []; let gs : Array[Double] = []; let bs : Array[Double] = []
+  for sp in pts { rs.push(img.data[sp].to_int().to_double()); gs.push(img.data[sp+1].to_int().to_double()); bs.push(img.data[sp+2].to_int().to_double()) }
+  (cv::median_f64(rs),cv::median_f64(gs),cv::median_f64(bs))
+}
+
+fn rf_luma(img : codec::Image, p : Int) -> Double {
+  0.299*img.data[p].to_int().to_double()+0.587*img.data[p+1].to_int().to_double()+0.114*img.data[p+2].to_int().to_double()
+}
+
+fn rf_bin_add(buf : FixedArray[Double], b : Int, r : Double, g : Double, bl : Double, w : Double) -> Unit {
+  let k = b*4; buf[k] = buf[k]+r*w; buf[k+1] = buf[k+1]+g*w; buf[k+2] = buf[k+2]+bl*w; buf[k+3] = buf[k+3]+w
+}
+
+fn rf_bin_get(buf : FixedArray[Double], bins : Int, b : Int, def_rgb : (Double,Double,Double)) -> (Double,Double,Double) {
+  for d in 0..bins {
+    for idx in [b-d,b+d] {
+      if idx >= 0 && idx < bins && buf[idx*4+3] > 0.4 {
+        let k = idx*4; let w = buf[k+3]; return (buf[k]/w,buf[k+1]/w,buf[k+2]/w)
+      }
+    }
+  }
+  def_rgb
+}
+
+fn complete_iris_circle(
+  iris : codec::Image, sclera_y0 : Int, sclera_y1 : Int, cx : Double, cy : Double, rx : Double, scale : Double,
+) -> codec::Image {
+  let w = iris.width; let h = iris.height; let out = iris.clone()
+  let (ix0,iy0,ix1,iy1) = match cv::Mask::from_alpha_gt(iris,32).bbox() { Some(b) => b; None => return out }
+  let pad_s = (6.0*scale).round().to_int().max(2)
+  if iy0 > sclera_y0+pad_s && iy1 < sclera_y1-pad_s && (iy1-iy0).to_double() >= (ix1-ix0).to_double()*0.96 { return out }
+  let rx_u = rx.max(4.0*scale); let bins = 48
+  let ab = FixedArray::make(bins*4,0.0); let hb = FixedArray::make(bins*4,0.0); let lb = FixedArray::make(bins*4,0.0)
+  let x0 = (cx-rx_u-3.0*scale).to_int().max(0); let x1 = (cx+rx_u+4.0*scale).to_int().min(w)
+  let y0 = (cy-rx_u-3.0*scale).to_int().max(0); let y1 = (cy+rx_u+4.0*scale).to_int().min(h)
+  for y in y0..y1 {
+    for x in x0..x1 {
+      let sp = (y*w+x)*4; let a = iris.data[sp+3].to_int()
+      if a < 200 { continue }
+      let dx = (x.to_double()-cx)/rx_u; let dy = (y.to_double()-cy)/rx_u
+      let b = ((dx*dx+dy*dy).sqrt()*(bins-1).to_double()).to_int().max(0).min(bins-1)
+      let wt = a.to_double()/255.0
+      let r = iris.data[sp].to_int().to_double(); let g = iris.data[sp+1].to_int().to_double(); let bl = iris.data[sp+2].to_int().to_double()
+      rf_bin_add(ab,b,r,g,bl,wt)
+      if dy >= 0.05 { rf_bin_add(lb,b,r,g,bl,wt) } else if dy <= -0.05 { rf_bin_add(hb,b,r,g,bl,wt) }
+    }
+  }
+  let mut sr_all = 0.0; let mut sg_all = 0.0; let mut sb_all = 0.0; let mut sw_all = 0.0
+  for i in 0..bins { sr_all = sr_all+ab[i*4]; sg_all = sg_all+ab[i*4+1]; sb_all = sb_all+ab[i*4+2]; sw_all = sw_all+ab[i*4+3] }
+  let def_rgb = if sw_all > 0.0 { (sr_all/sw_all,sg_all/sw_all,sb_all/sw_all) } else { (128.0,128.0,128.0) }
+  let pi = 3.141592653589793
+  for y in y0..y1 {
+    for x in x0..x1 {
+      let dx = (x.to_double()-cx)/rx_u; let dy = (y.to_double()-cy)/rx_u
+      let rn = (dx*dx+dy*dy).sqrt()
+      if rn > 1.03 { continue }
+      let ca = if rn <= 0.93 { 1.0 } else { rf_clamp((1.03-rn)/0.10,0.0,1.0) }
+      let sp = (y*w+x)*4
+      let cur = iris.data[sp+3].to_int().to_double()/255.0
+      if cur >= 0.92*ca { continue }
+      let ang = dy.atan2(dx)
+      let ty = rf_clamp((dy+0.35)/0.70,0.0,1.0)
+      let tx = rf_clamp((dx+0.45)/0.90,0.0,1.0)
+      let scan = fn(tang : Double) -> Option[(Double,Double,Double)] {
+        let rs = rn.min(0.95)
+        for st in 1..15 {
+          let a_try = ang+(tang-ang)*(st.to_double()/14.0)
+          let (tr,tg,tb,ta) = rf_sample(iris,cx+a_try.cos()*rs*rx_u,cy+a_try.sin()*rs*rx_u)
+          if ta > 210.0 { return Some((tr,tg,tb)) }
+        }
+        None
+      }
+      let tr_a = if dy >= 0.0 { 0.18 } else { -0.18 }
+      let tl_a = if dy >= 0.0 { pi-0.18 } else { -pi+0.18 }
+      let (found,sr,sg,sb) = match (scan(tl_a),scan(tr_a)) {
+        (Some((lr0,lg0,lb0)),Some((rr0,rg0,rb0))) => (true,lr0*(1.0-tx)+rr0*tx,lg0*(1.0-tx)+rg0*tx,lb0*(1.0-tx)+rb0*tx)
+        (Some((lr0,lg0,lb0)),None) => (true,lr0,lg0,lb0)
+        (None,Some((rr0,rg0,rb0))) => (true,rr0,rg0,rb0)
+        (None,None) => (false,0.0,0.0,0.0)
+      }
+      let b = (rf_unit(rn)*(bins-1).to_double()).to_int().min(bins-1)
+      let (phr,phg,phb) = rf_bin_get(hb,bins,b,def_rgb); let (plr,plg,plb) = rf_bin_get(lb,bins,b,def_rgb); let (rr,rg,rb) = rf_bin_get(ab,bins,b,def_rgb)
+      let (ref_r,ref_g,ref_b) = ((phr*(1.0-ty)+plr*ty)*0.75+rr*0.25,(phg*(1.0-ty)+plg*ty)*0.75+rg*0.25,(phb*(1.0-ty)+plb*ty)*0.75+rb*0.25)
+      let mut or_v = if found { sr*0.60+ref_r*0.40 } else { ref_r }
+      let mut og_v = if found { sg*0.60+ref_g*0.40 } else { ref_g }
+      let mut ob_v = if found { sb*0.60+ref_b*0.40 } else { ref_b }
+      if rn > 0.80 { let dk = 1.0-(0.42*(1.0-ty)+0.24*ty)*rf_unit((rn-0.80)/0.20); or_v = or_v*dk; og_v = og_v*dk; ob_v = ob_v*dk*1.04 }
+      if dy < -0.25 { let ush = rf_unit((-dy-0.25)/0.75)*0.18; or_v = or_v*(1.0-ush); og_v = og_v*(1.0-ush*1.05); ob_v = ob_v*(1.0-ush*0.85) }
+      let oa = cur.max(ca); let bn = (oa-cur)/oa.max(1.0e-4); let ov = [or_v,og_v,ob_v]
+      for c in 0..3 { out.data[sp+c] = codec::clamp_u8((iris.data[sp+c].to_int().to_double()*(1.0-bn)+ov[c]*bn).round().to_int()) }
+      out.data[sp+3] = codec::clamp_u8((oa*255.0).round().to_int())
+    }
+  }
+  out
+}
+
+fn sanitize_pupil(pupil : codec::Image, iris : codec::Image, cx : Double, cy : Double, rx : Double, scale : Double) -> codec::Image {
+  let w = pupil.width; let h = pupil.height
+  let out = codec::Image::new(w,h)
+  let ru = rx.max(4.0*scale)
+  let x0 = (cx-ru*1.3).to_int().max(0); let x1 = (cx+ru*1.3+1.0).to_int().min(w)
+  let y0 = (cy-ru*1.3).to_int().max(0); let y1 = (cy+ru*1.3+1.0).to_int().min(h)
+  let mut cl = 0.0; let mut cn = 0; let mut ml = 0.0; let mut mn = 0
+  for y in y0..y1 {
+    for x in x0..x1 {
+      let sp = (y*w+x)*4
+      if iris.data[sp+3].to_int() <= 160 { continue }
+      let rn = (((x.to_double()-cx)/ru)*((x.to_double()-cx)/ru)+((y.to_double()-cy)/ru)*((y.to_double()-cy)/ru)).sqrt()
+      let lum = rf_luma(iris,sp)
+      if rn <= 0.30 { cl = cl+lum; cn = cn+1 } else if rn >= 0.45 && rn <= 0.80 { ml = ml+lum; mn = mn+1 }
+    }
+  }
+  let has_p = cn >= 8 && mn >= 16 && cl/cn.to_double() < ml/mn.to_double()*0.80
+  let asc = if has_p { 0.28 } else { 0.85 }
+  for y in y0..y1 {
+    for x in x0..x1 {
+      let sp = (y*w+x)*4
+      let pa = pupil.data[sp+3].to_int()
+      if pa <= 4 { continue }
+      let dx = (x.to_double()-cx)/ru; let dy = (y.to_double()-cy)/(ru*0.95)
+      let keep = rf_clamp((0.46-(dx*dx+dy*dy).sqrt())/0.14,0.0,1.0)
+      let na = (pa.to_double()*keep*asc).round().to_int()
+      if na >= 4 { out.set_rgba(x,y,pupil.data[sp].to_int(),pupil.data[sp+1].to_int(),pupil.data[sp+2].to_int(),na) }
+    }
+  }
+  out
+}
+
+fn fit_quad(xs : Array[Double], ys : Array[Double]) -> Option[(Double,Double,Double)] {
+  if xs.length() < 8 { return None }
+  let mut s0 = 0.0; let mut s1 = 0.0; let mut s2 = 0.0; let mut s3 = 0.0; let mut s4 = 0.0
+  let mut t0 = 0.0; let mut t1 = 0.0; let mut t2 = 0.0
+  for i in 0..xs.length() {
+    let u = xs[i]; let u2 = u*u; let y = ys[i]
+    s0 = s0+1.0; s1 = s1+u; s2 = s2+u2; s3 = s3+u2*u; s4 = s4+u2*u2
+    t0 = t0+y; t1 = t1+u*y; t2 = t2+u2*y
+  }
+  let det = s0*(s2*s4-s3*s3)-s1*(s1*s4-s2*s3)+s2*(s1*s3-s2*s2)
+  if det.abs() <= 1.0e-6 { return None }
+  Some((
+    (t0*(s2*s4-s3*s3)-s1*(t1*s4-s3*t2)+s2*(t1*s3-s2*t2))/det,
+    (s0*(t1*s4-s3*t2)-t0*(s1*s4-s2*s3)+s2*(s1*t2-t1*s2))/det,
+    (s0*(s2*t2-t1*s3)-s1*(s1*t2-t1*s2)+t0*(s1*s3-s2*s2))/det,
+  ))
+}
+
+fn split_upper_lower_lashes(
+  upper : codec::Image, lower : codec::Image, xa : Int, xb : Int, u_sm : Array[Double], l_sm : Array[Double], scale : Double,
+) -> (codec::Image,codec::Image) {
+  let w = upper.width; let h = upper.height
+  let up = upper.clone(); let lo = lower.clone()
+  let mut l_max = l_sm[0]
+  for v in l_sm { l_max = l_max.max(v) }
+  let (rx0,ry0,rx1,ry1) = match cv::Mask::from_alpha_gt(up,4).bbox() { Some(b) => b; None => return (up,lo) }
+  for y in ry0..ry1 {
+    let fy = y.to_double()
+    for x in rx0..rx1 {
+      let sp = (y*w+x)*4
+      let ua = up.data[sp+3].to_int()
+      if ua == 0 { continue }
+      let ue = rf_interp(x.to_double(),xa,u_sm); let le = rf_interp(x.to_double(),xa,l_sm)
+      let cd = if x < xa || x > xb { 0.0 } else { rf_clamp((x-xa).min(xb-x).to_double()/(6.0*scale),0.0,1.0) }
+      let mid = (0.62*ue+0.38*le).min(ue+9.0*scale)
+      let cor = 0.5*(ue+le)+2.5*scale
+      let cut_y = (cor*(1.0-cd)+mid*cd).min(l_max-2.0*scale)
+      let keep = rf_clamp((cut_y+0.8*scale-fy)/(1.8*scale),0.0,1.0)
+      if keep >= 0.999 { continue }
+      let rem = (ua.to_double()*(1.0-keep)).round().to_int()
+      if rem > lo.data[sp+3].to_int() && rem >= 4 {
+        lo.set_rgba(x,y,up.data[sp].to_int(),up.data[sp+1].to_int(),up.data[sp+2].to_int(),rem)
+      }
+      let na = (ua.to_double()*keep).round().to_int()
+      if na < 4 { up.set_rgba(x,y,0,0,0,0) } else { up.data[sp+3] = codec::clamp_u8(na) }
+    }
+  }
+  let rad = (3.0*scale).round().to_int().max(1)
+  let keep_m = cv::dilate_ellipse(cv::largest_component_mask(cv::Mask::from_alpha_gt(up,36)),2*rad+1,2*rad+1)
+  if keep_m.count() > 0 {
+    for y in ry0..ry1 {
+      for x in rx0..rx1 { if !keep_m.get(x,y) { up.set_rgba(x,y,0,0,0,0) } }
+    }
+  }
+  (up,lo)
+}
+
+fn rf_pupil_center(ir_c : codec::Image, rx0 : Int, ry0 : Int, rx1 : Int, ry1 : Int, icx : Double, icy : Double, irx : Double, scale : Double) -> (Double,Double) {
+  let w = ir_c.width; let i_lums : Array[Double] = []; let r_lim = 0.90*irx
+  for y in ry0..ry1 {
+    if (y.to_double()-icy).abs() > r_lim { continue }
+    for x in rx0..rx1 { if (x.to_double()-icx).abs() <= r_lim && ir_c.data[(y*w+x)*4+3].to_int() > 160 { i_lums.push(rf_luma(ir_c,(y*w+x)*4)) } }
+  }
+  let mut psx = 0.0; let mut psy = 0.0; let mut psw = 0.0
+  if i_lums.length() >= 8 {
+    let p_cut = (cv::percentile_f64(i_lums,50.0)*0.65).min(cv::percentile_f64(i_lums,20.0)); let pr0 = 0.40*irx
+    for y in ry0..ry1 {
+      if (y.to_double()-icy).abs() > pr0 { continue }
+      for x in rx0..rx1 {
+        let sp = (y*w+x)*4
+        if (x.to_double()-icx).abs() <= pr0 && ir_c.data[sp+3].to_int() > 160 && rf_luma(ir_c,sp) <= p_cut { psx = psx+x.to_double(); psy = psy+y.to_double(); psw = psw+1.0 }
+      }
+    }
+  }
+  if psw >= 8.0*scale*scale { (rf_clamp(psx/psw,icx-0.10*irx,icx+0.10*irx),rf_clamp(psy/psw,icy-0.14*irx,icy+0.10*irx)) } else { (icx,icy) }
+}
+
+fn cmd_cut_eyes(world : World, args : Array[String]) -> Result[Int,String] {
+  let opts = options(args,3,["--sclera","--iris","--pupil","--highlights","--lower-lash","--upper-lash","--closed","--face","--occluder","--box","--out-dir"])?
+  let out_dir = opts.get("--out-dir").unwrap_or(""); if out_dir == "" { return Err("cut eyes requires --out-dir") }
+  let bx_opt = match opts.get("--box") { Some(s) => Some(parse_crop(s)?); None => None }
+  let sc = codec::read_image(world,opts.get("--sclera").unwrap_or(""))?; let w = sc.width; let h = sc.height
+  let scale = match bx_opt { Some((_,_,bw,_)) => w.to_double()/bw.to_double(); None => 1.0 }
+  let ir = rf_read_fit(world,opts,"--iris",w,h)?; let pu = rf_read_fit(world,opts,"--pupil",w,h)?
+  let hl = rf_read_fit(world,opts,"--highlights",w,h)?; let ll = rf_read_fit(world,opts,"--lower-lash",w,h)?; let ul = rf_read_fit(world,opts,"--upper-lash",w,h)?
+  let closed_opt = match opts.get("--closed") { Some(_) => Some(rf_read_fit(world,opts,"--closed",w,h)?); None => None }
+  let face_opt = match opts.get("--face") { Some(_) => Some(rf_read_fit(world,opts,"--face",w,h)?); None => None }
+  let occ = match opts.get("--occluder") { Some(_) => rf_read_fit(world,opts,"--occluder",w,h)?; None => codec::Image::new(w,h) }
+  let (scc,comps0) = grouped_ccs(sc,24,(20.0*scale*scale).round().to_int().max(8),0)
+  if comps0.length() < 2 { return Err("cut eyes needs two sclera regions") }
+  let by_area : Array[cv::Component] = []; for c in comps0 { by_area.push(c) }
+  for i in 1..by_area.length() {
+    let cur = by_area[i]; let mut j = i-1
+    while j >= 0 && by_area[j].area < cur.area { by_area[j+1] = by_area[j]; j = j-1 }
+    by_area[j+1] = cur
+  }
+  let eyes = if by_area[0].cx <= by_area[1].cx { [(by_area[0],"R"),(by_area[1],"L")] } else { [(by_area[1],"R"),(by_area[0],"L")] }
+  let mid_x = (0.5*(eyes[0].0.cx+eyes[1].0.cx)).round().to_int()
+  make_dirs(world,out_dir)?; let meta : Array[(String,json::Json)] = []
+  let save_one = fn(key : String, im : codec::Image) -> Result[Unit,String] { let _ = rf_save_trimmed(world,out_dir,key,im,2,bx_opt,meta)?; Ok(()) }
+  for entry in eyes {
+    let (ec,side) = entry; let is_r = side == "R"; let sc_i = codec::Image::new(w,h); let sm = cv::Mask::new(w,h)
+    for y in ec.y0..ec.y1 { for x in ec.x0..ec.x1 { let p = y*w+x; if scc.labels[p] == ec.label { sm.data[p] = b'\x01'; for c in 0..4 { sc_i.data[p*4+c] = sc.data[p*4+c] } } } }
+    let xa = ec.x0; let xb = ec.x1-1; let cw = (xb-xa+1).max(1)
+    let u_raw = Array::make(cw,ec.y0.to_double()); let l_raw = Array::make(cw,(ec.y1-1).to_double())
+    for k in 0..cw {
+      let mut yt = -1; let mut yb = -1
+      for y in ec.y0..ec.y1 { if sm.get(xa+k,y) { if yt < 0 { yt = y }; yb = y } }
+      if yt >= 0 { u_raw[k] = yt.to_double(); l_raw[k] = yb.to_double() } else if k > 0 { u_raw[k] = u_raw[k-1]; l_raw[k] = l_raw[k-1] }
+    }
+    let srad = (3.0*scale).round().to_int().max(1); let u_sm = rf_smooth(u_raw,srad); let l_sm = rf_smooth(l_raw,srad); let ch = (ec.y1-ec.y0).max(1)
+    let plx = (24.0*scale).round().to_int(); let plu = (28.0*scale).round().to_int(); let pld = (24.0*scale).round().to_int()
+    let rx0 = if is_r { (ec.x0-plx).max(0) } else { (ec.x0-plx).max(mid_x) }
+    let rx1 = if is_r { (ec.x1+plx).min(mid_x) } else { (ec.x1+plx).min(w) }
+    let ry0 = (ec.y0-plu).max(0); let ry1 = (ec.y1+pld).min(h)
+    let ir_c = rf_crop_rect(ir,rx0,ry0,rx1,ry1); let pu_c = rf_crop_rect(pu,rx0,ry0,rx1,ry1); let hl_c = rf_crop_rect(hl,rx0,ry0,rx1,ry1)
+    let ll_c = rf_crop_rect(ll,rx0,ry0,rx1,ry1); let ul_c = rf_crop_rect(ul,rx0,ry0,rx1,ry1)
+    let mut icx = 0.5*(ec.x0+ec.x1-1).to_double(); let mut icy = 0.5*(ec.y0+ec.y1-1).to_double(); let mut irx = ch.to_double()*0.55
+    match cv::largest_component_mask(cv::Mask::from_alpha_gt(ir_c,32)).bbox() {
+      Some((ix0,iy0,ix1,iy1)) => { icx = 0.5*(ix0+ix1-1).to_double(); icy = 0.5*(iy0+iy1-1).to_double(); irx = (0.5*(ix1-1-ix0).to_double()+0.4*scale).max(4.0*scale) }
+      None => ()
+    }
+    let (ccx,ccy) = rf_pupil_center(ir_c,rx0,ry0,rx1,ry1,icx,icy,irx,scale)
+    let ir_out = complete_iris_circle(ir_c,ec.y0,ec.y1,ccx,ccy,irx,scale)
+    let pu_out = sanitize_pupil(pu_c,ir_out,ccx,ccy,irx,scale)
+    let (ul_out,ll_out) = split_upper_lower_lashes(ul_c,ll_c,xa,xb,u_sm,l_sm,scale)
+    save_one("sclera_"+side,sc_i)?; save_one("iris_"+side,ir_out)?; save_one("pupil_"+side,pu_out)?
+    save_one("hl_"+side,hl_c)?; save_one("llash_"+side,ll_out)?; save_one("ulash_"+side,ul_out)?
+    match (closed_opt,face_opt) {
+      (Some(cg),Some(fa)) => {
+        let orad = (5.0*scale).round().to_int().max(2)
+        let occ_d = cv::dilate_ellipse(cv::Mask::from_alpha_gt(occ,20),2*orad+1,2*orad+1)
+        let occ_w = cv::gaussian_blur_f32(cv::mask_to_f32(occ_d),w,h,2.5*scale)
+        let frad = (3.5*scale).round().to_int().max(1)
+        let fa_w = cv::gaussian_blur_f32(cv::mask_to_f32(cv::erode_ellipse(cv::Mask::from_alpha_gt(fa,200),2*frad+1,2*frad+1)),w,h,2.5*scale)
+        let s_pts : Array[Int] = []
+        for y in (ec.y0-(18.0*scale).to_int()).max(0)..(ec.y0-(6.0*scale).to_int()).max(0) {
+          for x in xa..(xb+1) {
+            let sp = (y*w+x)*4
+            if fa.data[sp+3].to_int() > 200 && !occ_d.get(x,y) && ul_out.data[sp+3].to_int() < 40 { s_pts.push(sp) }
+          }
+        }
+        if s_pts.length() < 8 {
+          s_pts.clear(); let step = (w.max(h)/128).max(1); let mut y = 0
+          while y < h { let mut x = 0; while x < w { let sp = (y*w+x)*4; if fa.data[sp+3].to_int() > 200 { s_pts.push(sp) }; x = x+step }; y = y+step }
+        }
+        let (mr,mg,mb) = if s_pts.length() > 0 { rf_median_pts(fa,s_pts) } else { (128.0,128.0,128.0) }
+        let cheek_lum = 0.299*mr+0.587*mg+0.114*mb
+        let dark_cut = 0.72*cheek_lum
+        let xm = 0.5*(xa+xb).to_double(); let xh = (0.5*cw.to_double()).max(1.0)
+        let cxs : Array[Double] = []; let cys : Array[Double] = []
+        for k in 0..cw {
+          let gx = xa+k
+          let ylo = (u_sm[k]+2.0*scale).to_int().max(0)
+          let yhi = (l_sm[k]+10.0*scale).to_int().min(h-1)
+          let mut ml = 1.0e9; let mut by_ = 0.28*u_sm[k]+0.72*l_sm[k]
+          for yy in ylo..(yhi+1) {
+            let sp = (yy*w+gx)*4
+            if !occ_d.get(gx,yy) && cg.data[sp+3].to_int() > 160 {
+              let lum = rf_luma(cg,sp)
+              if lum < ml { ml = lum; by_ = yy.to_double() }
+            }
+          }
+          if ml < dark_cut { cxs.push((gx.to_double()-xm)/xh); cys.push(by_) }
+        }
+        let c_sm = Array::make(cw,0.0)
+        match fit_quad(cxs,cys) {
+          Some((a0,a1,a2)) => {
+            for k in 0..cw {
+              let u = ((xa+k).to_double()-xm)/xh
+              c_sm[k] = rf_clamp(a0+a1*u+a2*u*u,u_sm[k]+2.0*scale,l_sm[k]+12.0*scale)
+            }
+          }
+          None => { for k in 0..cw { c_sm[k] = 0.28*u_sm[k]+0.72*l_sm[k] } }
+        }
+        let u_lid = rf_smooth(u_sm,(7.0*scale).round().to_int().max(1))
+        let c_pad = 18.0*scale; let c_top = (ch.to_double()*0.95).max(26.0*scale)
+        let lid_im = codec::Image::new(w,h); let cl_im = codec::Image::new(w,h)
+        let py0 = (ec.y0-c_top.ceil().to_int()-4).max(0)
+        let py1 = (ec.y1+(22.0*scale).ceil().to_int()).min(h)
+        for y in py0..py1 {
+          let fy = y.to_double()
+          for x in rx0..rx1 {
+            let fx = x.to_double(); let sp = (y*w+x)*4
+            let fw_a = rf_clamp(fa_w[y*w+x].to_double(),0.0,1.0)
+            if fw_a <= 0.008 || fx < xa.to_double()-c_pad || fx > xb.to_double()+c_pad { continue }
+            let tx = rf_clamp((fx-(xa.to_double()-c_pad))/(10.0*scale),0.0,1.0)*
+            rf_clamp(((xb.to_double()+c_pad)-fx)/(10.0*scale),0.0,1.0)*fw_a
+            let ue = rf_interp(fx,xa,u_lid); let ce = rf_interp(fx,xa,c_sm)
+            let yt = ue-c_top
+            if fy >= yt && fy <= ue+3.0*scale {
+              let la = rf_clamp((fy-yt)/(10.0*scale),0.0,1.0)*rf_clamp((ue+3.0*scale-fy)/(3.5*scale),0.0,1.0)*tx
+              if la > 0.008 {
+                let sh = 1.0-0.055*rf_clamp(1.0-(fy-ue).abs()/(5.0*scale),0.0,1.0)
+                let (fr,fg,fb,_) = rf_sample(fa,fx,ue-10.0*scale)
+                let fw = if 0.299*fr+0.587*fg+0.114*fb < dark_cut { 0.0 } else { 0.78 }
+                lid_im.set_rgba(x,y,((fr*fw+mr*(1.0-fw))*sh).round().to_int(),
+                  ((fg*fw+mg*(1.0-fw))*sh).round().to_int(),((fb*fw+mb*(1.0-fw))*sh).round().to_int(),(la*255.0).round().to_int())
+              }
+            }
+            if fy >= yt && fy <= ce+11.0*scale && cg.data[sp+3].to_int() > 32 {
+              let tt = rf_clamp((fy-yt)/(10.0*scale),0.0,1.0)
+              let tb = rf_clamp((ce+11.0*scale-fy)/(4.0*scale),0.0,1.0)
+              let stray_y = rf_clamp((ce-10.0*scale-fy)/(6.0*scale),0.0,1.0)
+              let stray = stray_y*rf_clamp((rf_luma(fa,sp)-rf_luma(cg,sp)-42.0)/20.0,0.0,1.0)
+              let bw_ = rf_clamp(occ_w[y*w+x].to_double(),0.0,1.0).max(stray)
+              let or_ = cg.data[sp].to_int().to_double()*(1.0-bw_)+fa.data[sp].to_int().to_double()*bw_
+              let og_ = cg.data[sp+1].to_int().to_double()*(1.0-bw_)+fa.data[sp+1].to_int().to_double()*bw_
+              let ob_ = cg.data[sp+2].to_int().to_double()*(1.0-bw_)+fa.data[sp+2].to_int().to_double()*bw_
+              let pl = 0.299*or_+0.587*og_+0.114*ob_
+              let lk = rf_clamp((cheek_lum-30.0-pl)/48.0,0.0,1.0)
+              let sk = rf_clamp((ce+1.8*scale-fy)/(2.8*scale),0.0,1.0)
+              let ca = tt*sk.max(lk*tb)*tx
+              if ca > 0.008 { cl_im.set_rgba(x,y,or_.round().to_int(),og_.round().to_int(),ob_.round().to_int(),(ca*255.0).round().to_int()) }
+            }
+          }
+        }
+        save_one("lid_"+side,lid_im)?
+        save_one("closed_"+side,cl_im)?
+      }
+      _ => ()
+    }
+  }
+  ir_save(world,out_dir+"/eyes.json",json::Json::obj(meta))?; Ok(0)
+}
+
+fn fill_holes(m : cv::Mask) -> cv::Mask { cv::flood_fill_border(m.invert()).invert() }
+
+fn keep_min_area(mask : cv::Mask, min_area : Int) -> cv::Mask {
+  let out = cv::Mask::new(mask.width,mask.height); let cc = cv::connected_components(mask)
+  let keep = FixedArray::make(cc.comps.length()+1,false)
+  for c in cc.comps { if c.area >= min_area { keep[c.label] = true } }
+  for p in 0..(mask.width*mask.height) { if cc.labels[p] > 0 && keep[cc.labels[p]] { out.data[p] = b'\x01' } }
+  out
+}
+
+fn read_opt_mask(world : World, path : Option[String], w : Int, h : Int) -> Result[cv::Mask,String] {
+  match path { Some(p) => Ok(cv::Mask::from_alpha_gt(resize_nearest_rgba(codec::read_image(world,p)?,w,h),128)); None => Ok(cv::Mask::new(w,h)) }
+}
+
+fn extend_underlap(layer : codec::Image, occ : codec::Image, px : Int, feather : Int = 1) -> codec::Image {
+  let out = layer.clone(); let w = layer.width; let h = layer.height
+  if px <= 0 || w != occ.width || h != occ.height { return out }
+  let solid = cv::Mask::from_alpha_gt(layer,240); if solid.count() == 0 { return out }
+  let edt = cv::edt_to_nonzero(solid); let lim = px.to_double(); let fth = feather.max(1).to_double()
+  for p in 0..(w*h) {
+    let sp = p*4; let d = edt.dist[p].to_double()
+    if occ.data[sp+3].to_int() < 128 || layer.data[sp+3].to_int() == 255 || d > lim+fth { continue }
+    let sx = edt.nn_x[p]; let sy = edt.nn_y[p]
+    if sx < 0 || sx >= w || sy < 0 || sy >= h { continue }
+    let na = (if d <= lim { 1.0 } else { rf_unit((lim+fth-d)/fth) }*255.0).round().to_int().max(layer.data[sp+3].to_int())
+    let ssp = (sy*w+sx)*4
+    for c in 0..3 { out.data[sp+c] = layer.data[ssp+c] }; out.data[sp+3] = codec::clamp_u8(na)
+  }
+  out
+}
+
+fn cmd_cut_underlap(world : World, args : Array[String]) -> Result[Int,String] {
+  if args.length() < 5 { return Err("cut underlap requires <layer.png> <occluder.png> -o <out.png> [--px 8] [--feather 1]") }
+  let opts = options(args,5,["-o","--px","--feather"])?
+  let px = match opts.get("--px").unwrap_or("8").to_int() { Some(v) if v >= 1 && v <= 512 => v; _ => return Err("invalid --px") }
+  let layer = codec::read_image(world,args[3])?; let occ = rf_fit(codec::read_image(world,args[4])?,layer.width,layer.height)
+  pt_save_out(world,opts.get("-o").unwrap_or(""),[args[3],args[4]],extend_underlap(layer,occ,px,pt_opt_i(opts,"--feather",1,1,256)))
+}
+
+fn peel_strip_span(img : codec::Image, rx : Int, y0 : Int, y1 : Int, rw : Int) -> (Double,Double,Array[(Double,Double,Double,Double)]) {
+  let mut lx = rw.to_double(); let mut rxx = -1.0
+  for y in y0..y1 { for i in 0..rw { if img.get_a(rx+i,y) >= 128 { lx = lx.min(i.to_double()); rxx = rxx.max(i.to_double()) } } }
+  if rxx <= lx { return (0.0,(rw-1).to_double(),[]) }
+  let bins = (rxx-lx).round().to_int().max(2); let prof : Array[(Double,Double,Double,Double)] = []; let span = (rxx-lx).max(1.0)
+  for k in 0..bins {
+    let gx = rx.to_double()+lx+k.to_double()/(bins-1).to_double()*span
+    let rs : Array[Double] = []; let gs : Array[Double] = []; let bs : Array[Double] = []; let as_ : Array[Double] = []
+    for y in y0..y1 { let (r,g,b,a) = rf_sample(img,gx,y.to_double()); if a > 32.0 { rs.push(r); gs.push(g); bs.push(b); as_.push(a) } }
+    prof.push(if rs.length() > 0 { (cv::median_f64(rs),cv::median_f64(gs),cv::median_f64(bs),cv::median_f64(as_)) } else { (128.0,128.0,128.0,255.0) })
+  }
+  (lx,rxx,prof)
+}
+
+fn peel_prof_at(prof : Array[(Double,Double,Double,Double)], u : Double) -> (Double,Double,Double,Double) {
+  let n = prof.length(); if n == 0 { return (128.0,128.0,128.0,0.0) }; if n == 1 { return prof[0] }
+  let f = rf_unit(u)*(n-1).to_double(); let i = f.floor().to_int().min(n-2); let t = f-i.to_double()
+  let (r0,g0,b0,a0) = prof[i]; let (r1,g1,b1,a1) = prof[i+1]
+  (r0*(1.0-t)+r1*t,g0*(1.0-t)+g1*t,b0*(1.0-t)+b1*t,a0*(1.0-t)+a1*t)
+}
+
+fn peel_band(src : codec::Image, rx : Int, ry : Int, rw : Int, rh : Int, margin : Int) -> (codec::Image,codec::Image) {
+  let w = src.width; let h = src.height; let fg = codec::Image::new(w,h); let bg = src.clone()
+  let m = margin.max(2).min((rh/4).max(2))
+  let (tl,tr,tp) = peel_strip_span(src,rx,ry,ry+m,rw); let (bl,br,bp) = peel_strip_span(src,rx,ry+rh-m,ry+rh,rw)
+  if tp.length() == 0 || bp.length() == 0 { return (fg,bg) }
+  let est = fn(i : Int, j : Int, pad : Double) -> (Bool,Double,Double,Double,Double) {
+    let ty = rf_unit((j-m).to_double()/(rh-2*m).max(1).to_double())
+    let lx = tl*(1.0-ty)+bl*ty; let rxx = tr*(1.0-ty)+br*ty; let fi = i.to_double()
+    if fi < lx-pad || fi > rxx+pad { return (false,0.0,0.0,0.0,0.0) }
+    let u = rf_unit((fi-lx)/(rxx-lx).max(1.0))
+    let (r0,g0,b0,a0) = peel_prof_at(tp,u); let (r1,g1,b1,a1) = peel_prof_at(bp,u)
+    (true,r0*(1.0-ty)+r1*ty,g0*(1.0-ty)+g1*ty,b0*(1.0-ty)+b1*ty,a0*(1.0-ty)+a1*ty)
+  }
+  let lab_d = fn(r0 : Double, g0 : Double, b0 : Double, r1 : Double, g1 : Double, b1 : Double) -> Double {
+    let (l0,a0,c0) = cv::rgb_to_lab(codec::clamp_u8(r0.round().to_int()).to_int(),codec::clamp_u8(g0.round().to_int()).to_int(),codec::clamp_u8(b0.round().to_int()).to_int())
+    let (l1,a1,c1) = cv::rgb_to_lab(codec::clamp_u8(r1.round().to_int()).to_int(),codec::clamp_u8(g1.round().to_int()).to_int(),codec::clamp_u8(b1.round().to_int()).to_int())
+    ((l0-l1)*(l0-l1)+(a0-a1)*(a0-a1)+(c0-c1)*(c0-c1)).sqrt()
+  }
+  let min_d = fn(i : Int, j : Int, sp : Int) -> Option[Double] {
+    let (ok,er,eg,eb,_) = est(i,j,1.5); if !ok { return None }
+    let r = src.data[sp].to_int().to_double(); let g = src.data[sp+1].to_int().to_double(); let b = src.data[sp+2].to_int().to_double()
+    let mut best = lab_d(r,g,b,er,eg,eb)
+    for di in [-4,-2,-1,1,2,4] { let (ok2,r2,g2,b2,_) = est(i+di,j,1.5); if ok2 { best = best.min(lab_d(r,g,b,r2,g2,b2)) } }
+    Some(best)
+  }
+  let bds : Array[Double] = []
+  for j in 0..rh {
+    if j >= m && j < rh-m { continue }
+    for i in 0..rw { let sp = ((ry+j)*w+rx+i)*4; if src.data[sp+3].to_int() >= 200 { match min_d(i,j,sp) { Some(d) => bds.push(d); None => () } } }
+  }
+  let thresh = (if bds.length() >= 8 { cv::percentile_f64(bds,95.0)+6.0 } else { 18.0 }).max(18.0)
+  let seed = cv::Mask::new(rw,rh); let soft = cv::Mask::new(rw,rh)
+  for j in m..(rh-m) {
+    for i in 0..rw {
+      let sp = ((ry+j)*w+rx+i)*4; if src.data[sp+3].to_int() < 16 { continue }
+      match min_d(i,j,sp) {
+        None => { seed.set(i,j,true); soft.set(i,j,true) }
+        Some(d) => { if d > thresh { seed.set(i,j,true) }; if d > thresh*0.72 { soft.set(i,j,true) } }
+      }
+    }
+  }
+  let kept = fill_holes(cv::largest_component_mask(cv::dilate_ellipse(seed,5,5)).and_mask(soft))
+  let fg_w = cv::gaussian_blur_f32(cv::mask_to_f32(kept),rw,rh,0.6)
+  let bg_w = cv::gaussian_blur_f32(cv::mask_to_f32(cv::dilate_ellipse(kept,3,3)),rw,rh,0.8)
+  for j in 0..rh {
+    for i in 0..rw {
+      let gx = rx+i; let gy = ry+j; let sp = (gy*w+gx)*4; let sa = src.data[sp+3].to_int(); if sa == 0 { continue }
+      let fa_ = (sa.to_double()*rf_unit(fg_w[j*rw+i].to_double())).round().to_int()
+      if fa_ >= 4 { fg.set_rgba(gx,gy,src.data[sp].to_int(),src.data[sp+1].to_int(),src.data[sp+2].to_int(),fa_) }
+      let bw = rf_unit(bg_w[j*rw+i].to_double())
+      if bw > 0.02 {
+        let (ok,er,eg,eb,ea) = est(i,j,0.5)
+        if ok {
+          let ev = [er,eg,eb,ea]
+          for c in 0..4 { bg.data[sp+c] = codec::clamp_u8((src.data[sp+c].to_int().to_double()*(1.0-bw)+ev[c]*bw).round().to_int()) }
+        } else { bg.data[sp+3] = codec::clamp_u8((sa.to_double()*(1.0-bw)).round().to_int()) }
+      }
+    }
+  }
+  (fg,bg)
+}
+
+fn cmd_cut_peel(world : World, args : Array[String]) -> Result[Int,String] {
+  if args.length() < 4 { return Err("cut peel requires <src.png> --roi x,y,w,h -o <fg.png> --bg-out <bg.png>") }
+  let opts = options(args,4,["--roi","-o","--bg-out","--margin"])?
+  let (rx,ry,rw,rh) = parse_crop(opts.get("--roi").unwrap_or(""))?
+  let fg_p = opts.get("-o").unwrap_or(""); let bg_p = opts.get("--bg-out").unwrap_or("")
+  let src = codec::read_image(world,args[3])?
+  if rx+rw > src.width || ry+rh > src.height || rw < 4 || rh < 8 { return Err("peel roi out of bounds") }
+  let (fg,bg) = peel_band(src,rx,ry,rw,rh,pt_opt_i(opts,"--margin",10,1,256))
+  let _ = pt_save_out(world,fg_p,[args[3],bg_p],fg)?; pt_save_out(world,bg_p,[args[3],fg_p],bg)
+}

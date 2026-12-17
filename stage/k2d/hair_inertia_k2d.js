@@ -1,6 +1,5 @@
-import { scalpForRig, constrainRearMesh } from './scalp_k2d.js?v=10.3.20';
-import { createBreathFollow } from './breath_follow.js';
-import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js?v=10.3.20';
+import { scalpForRig, constrainRearMesh } from './scalp_k2d.js';
+import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js';
 
 export function contactWeight(map, x, y) {
   const u = (x - map.x) / map.step, v = (y - map.y) / map.step;
@@ -42,7 +41,6 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
   const anchor = [0, 0];
   const pin = (x, y, weight, out) => {
     if (weight <= 0) return;
-    // Project the unperturbed root in the head frame, before any free strand displacement.
     surfMap(SHELL.clumpBack, x, y, anchor);
     headPose(anchor);
     out[0] = lerp(out[0], anchor[0], weight);
@@ -86,7 +84,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     return true;
   }
   const clumpResetters = [];
-  const lift = createBreathFollow();
+  let lead = 0, leadV = 0, trail = 0, trailV = 0;
   function liftAt(x, y, root, length, load = 0) {
     if (length <= 0 || y <= root) return 0;
     const t = clamp((y - root) / length, 0, 1);
@@ -94,7 +92,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     // Fanned ends lift together. Extending the quadratic ramp here stretches the outer curls.
     const free = sstep(R0, 4 * R0, Math.abs(x - HX));
     const weight = lerp(t * t, sstep(0, 0.75, t), free);
-    return 0.02 * span * weight * lift.sample(t) / (1 + load * sstep(0.7, 1, t));
+    return 0.02 * span * weight * (lead + (trail - lead) * t) / (1 + load * sstep(0.7, 1, t));
   }
 
   function swayInst(grp, clump = false, lenPx = 0, groupId = null) {
@@ -209,9 +207,12 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const { eyes, eyeRest, idle, exprName, dragAccX = 0, dragAccY = 0 } = state;
     const inertia = typeof tune.inertia === 'number' ? tune.inertia : 1;
     const swayGain = tune.sway * user.sway * inertia;
-    lift.step(h, idle && forcedSway === null ? kin.inhale * clamp(swayGain, 0, 1) * (user.body ?? 1) : 0);
+    const inhale = idle && forcedSway === null ? kin.inhale * clamp(swayGain, 0, 1) * (user.body ?? 1) : 0;
+    leadV += (64 * (inhale - lead) - 12 * leadV) * h;
+    lead += leadV * h;
+    trailV += (25 * (lead - trail) - 7 * trailV) * h;
+    trail += trailV * h;
 
-    // Normalize kinematic displacements to chiwa-scale reference coordinates so inertia gain is identical across canvas resolutions.
     const invS = 1 / Math.max(S, 1e-4);
     const hx = kin.hx;
     const hy = kin.hy;
@@ -349,7 +350,6 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       s.yv = yv;
       s.ys += (yv - s.ys) * (1 - Math.exp(-h * 12));
       const flow = clamp(s.ys * 0.00024 * g.drag * swayGain / 1.5, -0.20, 0.20);
-      // Strictly gated by breezeOn (windX/windY != 0) so breeze=false physics-law tests keep zero residual energy.
       const breezeOn = idle ? clamp(Math.hypot(windX, windY) / 2.2, 0, 1) : 0;
       const d2 = g.drag * g.drag;
       const idleWave = breezeOn * d2 * user.sway * (
@@ -483,7 +483,6 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       frameKinPrev = curK;
       return;
     }
-    // Interpolate frame-level head/body kinematics across 240Hz substeps so 30-240Hz head turns produce identical hair momentum.
     const kin = { hx: 0, hy: 0, yawS: 0, bx: 0, byy: 0, roll: 0 };
     for (let i = 1; i <= nSub; i++) {
       const f = i / nSub;
@@ -618,7 +617,6 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     const Sh = (k.shell && SHELL[k.shell]) || (back ? SHELL.clumpBack : SHELL.clumpFront);
     const wrap = back && !k.shared && !isTrue3D;
     function project(x, y, sx, sy, out) {
-      // Limit free travel in the resting nape ellipse, before projecting head motion.
       if (back && isTrue3D) {
         const u = (x - HX) / R0, v = ((y - CHIN_Y) / FACE_H - 0.15) / 0.32;
         const support = 1 - sstep(0.65, 2, Math.hypot(u, v));
@@ -1160,7 +1158,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
   }
 
   function reset(eyes = null) {
-    lift.reset();
+    lead = leadV = trail = trailV = 0;
     accum = 0;
     simTimeMs = 0;
     windX = 0; windY = 0;

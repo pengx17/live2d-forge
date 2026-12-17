@@ -1,16 +1,15 @@
-import { runtimeIR } from './layer_ir.js?v=10.3.20';
-import { bindSleeveTrim, garmentMotion, sleeveFreedom } from './cloth.js?v=10.3.16';
-import { ornamentVolume, bindOrnaments } from './ornament_volume.js?v=10.3.20';
-import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js?v=10.3.20';
-import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js?v=10.3.20';
-import { createHairInertiaPhysics } from './hair_inertia_k2d.js?v=10.3.20';
-import { createLimbPhysics, hemFreedom } from './limb_physics_k2d.js?v=10.3.20';
-import { createActingDirector } from './acting_director.js?v=10.3.20';
-import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js?v=10.3.20';
-import { setupKeyShapes } from './keyshape_k2d.js?v=10.3.20';
-import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle, SKELETON_JSON_LIMITS } from './skeleton.js?v=10.3.20';
+import { runtimeIR } from './layer_ir.js';
+import { bindSleeveTrim, garmentMotion } from './cloth.js';
+import { ornamentVolume, bindOrnaments } from './ornament_volume.js';
+import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js';
+import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js';
+import { createHairInertiaPhysics } from './hair_inertia_k2d.js';
+import { createActingDirector } from './acting_director.js';
+import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js';
+import { setupKeyShapes } from './keyshape_k2d.js';
+import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle } from './skeleton.js';
 
-export { parseK2D2Bundle, SKELETON_JSON_LIMITS };
+export { parseK2D2Bundle };
 
 const PARAMS = [
   { key: 'yaw', min: -30, max: 30, def: 0, k: 9 },
@@ -94,19 +93,8 @@ const BASE_EXPR = {
 const FACE = [1, 0, 0, 0];
 const EYE_R = [0, 1, 0, 0];
 const EYE_L = [0, 0, 1, 0];
-const MOUTH = [0, 0, 0, 1];
 const NONE = [0, 0, 0, 0];
 const ONE = () => 1;
-
-function loadImage(url) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Failed to load ' + url));
-    img.src = url;
-  });
-}
 
 export function parseK2DBundle(rawBytes) {
   const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
@@ -145,44 +133,9 @@ export function parseK2DBundle(rawBytes) {
   return { model, bytes, payloadBase };
 }
 
-export async function readK2DBundle(rawBytes, limits) {
-  if (isK2D2Magic(rawBytes)) return parseK2D2Bundle(rawBytes, limits);
+async function readK2DBundle(rawBytes) {
+  if (isK2D2Magic(rawBytes)) return parseK2D2Bundle(rawBytes);
   return { version: 1, ...parseK2DBundle(rawBytes) };
-}
-
-export function checkHairOrder(LAYERS, CHIN_Y, FACE_H) {
-  const hairStratumViolations = [];
-  const faceIdx = LAYERS.findIndex((L) => L.name === '輪郭ベース');
-  let upperBodyMaxIdx = -1;
-  for (let li = 0; li < LAYERS.length; li++) {
-    const pth = LAYERS[li].path || '';
-    if (pth.startsWith('上半身') || pth.startsWith('下装')) upperBodyMaxIdx = li;
-  }
-  const midHairIdx = LAYERS.findIndex((L) => L.path === '頭/中髪' || L.name === '中髪');
-  const frontHairIdx = LAYERS.findIndex((L) => L.path === '頭/前髪');
-  for (const L of LAYERS) {
-    if (L.path === '頭/前髪' && L.y + L.h > CHIN_Y + 0.18 * FACE_H) {
-      hairStratumViolations.push({
-        name: L.name,
-        reason: 'front_hair_below_chin_missing_mid_stratum',
-        y1: L.y + L.h,
-        chinLimit: +(CHIN_Y + 0.18 * FACE_H).toFixed(1),
-      });
-    }
-  }
-  if (midHairIdx >= 0) {
-    if (!(upperBodyMaxIdx < midHairIdx && (faceIdx < 0 || midHairIdx < faceIdx) && (frontHairIdx < 0 || faceIdx < frontHairIdx))) {
-      hairStratumViolations.push({
-        name: LAYERS[midHairIdx].name,
-        reason: 'mid_hair_zorder_broken',
-        upperBodyMaxIdx,
-        midHairIdx,
-        faceIdx,
-        frontHairIdx,
-      });
-    }
-  }
-  return hairStratumViolations;
 }
 
 export function inwardTravel(width, room, partnerTravel) {
@@ -201,7 +154,7 @@ export function irisOffset(e, partner) {
 
 // The painted iris often includes a pupil beneath the separate pupil sprite.
 // Match both at the corneal apex, using the same Snell ratio and depth as irisUV.
-export function irisLens(sinYaw, sinPitch, gazeX, gazeY, aperture) {
+function irisLens(sinYaw, sinPitch, gazeX, gazeY, aperture) {
   const gate = sstep(0.22, 0.62, aperture);
   const headX = 1.32 * sinYaw, headY = -1.20 * sinPitch;
   const x = clamp(headX + 0.32 * gazeX, -0.50, 0.50) * gate;
@@ -237,12 +190,12 @@ export function eyeProjection(e, pose, pixelsPerUnit) {
   return lens;
 }
 
-export function paintedScleraY(y, lid, close, u, height) {
+function paintedScleraY(y, lid, close, u, height) {
   const inset = sstep(0.60, 1, Math.abs(u)) * height * 0.14;
   return lerp(y, Math.max(y, lid + inset), sstep(0, 0.20, close));
 }
 
-export function lashHalfWidth(e, layer, pixels = garmentAlpha) {
+function lashHalfWidth(e, layer, pixels = garmentAlpha) {
   if (e.paintedLid || e.ke || e.hasClosed || e.hasFrames || !(e.H > 0)) return 0;
   const rgba = pixels(layer), widths = [];
   const margin = Math.floor(e.U.length / 4), end = e.U.length - margin;
@@ -265,18 +218,30 @@ export function lashHalfWidth(e, layer, pixels = garmentAlpha) {
   return Math.min(e.H / 6, (widths[mid] + widths[(widths.length - 1) >> 1]) / 4);
 }
 
-export function lashOffset(d, close, width) {
+function lashOffset(d, close, width) {
   const comp = 1 - (d > 0 ? 0.84 : 0.62) * close;
   if (!width || close <= 0.5) return d * comp;
   // Preserve the slope at the lid without unfolding the distant tips.
   return d * comp + (1 - comp) * sstep(0.5, 1, close) * d / (1 + Math.abs(d) / width);
 }
 
-export function resolveMotionPath(layer, grip) {
+export function hasHairClump(k) {
+  return !!(k && ((k.field && Array.isArray(k.strands)) || (Array.isArray(k.root) && Array.isArray(k.tip))));
+}
+
+export function usesPaintedBlink(paintedBlink, paintedLid, hasLidSkin) {
+  return !!(paintedBlink && (paintedLid || hasLidSkin));
+}
+
+export function isEarPath(path) {
+  return path === '頭/耳' || path === '頭/耳飾';
+}
+
+function resolveMotionPath(layer, grip) {
   return grip && (layer.runtime?.attach?.frame === 'prop' || layer.name === 'held_object') ? 'held' : layer.path;
 }
 
-export function heldTransform(grip, body, bodyT) {
+function heldTransform(grip, body, bodyT) {
   const anchor = [0, 0];
   return (x, y, out) => {
     bodyT(grip[0], grip[1], anchor);
@@ -286,20 +251,7 @@ export function heldTransform(grip, body, bodyT) {
   };
 }
 
-// Crossing arms can enclose a belt ornament in their bounding rectangle
-// without touching its ink. Require positive support from the belt itself.
-export function beltSupportsTrim(trim, belt, arms) {
-  let count = 0, onBelt = 0, onArm = 0;
-  for (let i = 3; i < trim.length; i += 4) {
-    if (trim[i] < 128) continue;
-    count++;
-    if (belt[i] >= 128) onBelt++;
-    if (arms[i] >= 128) onArm++;
-  }
-  return count > 0 && onBelt >= .75 * count && onArm < .1 * count;
-}
-
-export function isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) {
+function isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust) {
   if (L.runtime?.authored) return L.runtime.attach.frame === 'neck';
   const { path, name: n } = L;
   return path === '上半身'
@@ -326,52 +278,50 @@ export function shadowOrders(layers) {
   return ranks.map(value => value / rank);
 }
 
-export function isTorsoLayer(L) {
+function isTorsoLayer(L) {
   return /^(首|上衣2?)$/.test(L.name);
 }
 
-export function isFrontDetailLayer(L, hasDedicatedBowLayer) {
+function isFrontDetailLayer(L, hasDedicatedBowLayer) {
   return L.path === '上半身/リボン'
     || (!hasDedicatedBowLayer && (/front_detail|ribbon|bow|tie|cravat/i.test(L.name || '') || /リボン|ネクタイ|蝶結/.test(L.name || '')));
 }
 
-export { flexibleBow } from './ornament_volume.js?v=10.3.20';
-
-function garmentAlpha(layer) {
+export function garmentAlpha(layer) {
   const ctx = new OffscreenCanvas(layer.w, layer.h).getContext('2d');
-  ctx.drawImage(layer.img, 0, 0);
+  ctx.drawImage(layer.img, 0, 0, layer.w, layer.h);
   return ctx.getImageData(0, 0, layer.w, layer.h).data;
 }
 
-export function bindCloth(parts, waistY, bottom, faceHeight, pixels = garmentAlpha) {
-  const trims = new Set();
-  for (const p of parts) {
-    const { L, mesh, owner } = p;
-    if (L.hidden || !p.clothRole) continue;
-    if (p.clothRole === 1) {
-      p.freedom = new Float32Array(mesh.n);
-      for (let i = 0; i < mesh.n; i++) {
-        p.freedom[i] = hemFreedom(L, mesh.rest[2*i+1], waistY, bottom, faceHeight);
-      }
+export function bakeClip(L, base) {
+  if (!L || !base) return;
+  const w = L.img.naturalWidth || L.img.width, h = L.img.naturalHeight || L.img.height, sx = w / L.w, sy = h / L.h;
+  const c = Object.assign(document.createElement('canvas'), { width: w, height: h }), x = c.getContext('2d');
+  x.drawImage(L.img, 0, 0, w, h);
+  x.globalCompositeOperation = 'destination-in';
+  x.drawImage(base.img, (base.x - L.x) * sx, (base.y - L.y) * sy, base.w * sx, base.h * sy);
+  L.img = c;
+}
+
+function bindCloth(parts, waistY, bottom, faceHeight) {
+  const span = Math.max(1, bottom - waistY);
+  for (const part of parts) {
+    const { L, mesh, clothRole } = part;
+    if (L.hidden || clothRole !== 1) continue;
+    const root = Math.max(waistY, L.y), end = L.y + L.h;
+    const contact = sstep(2.5, 4, span / faceHeight) * (1 - sstep(0, 0.16, (bottom - end) / span));
+    const freedom = new Float32Array(mesh.n);
+    for (let i = 0; i < mesh.n; i++) {
+      const t = (mesh.rest[2*i+1] - root) / Math.max(1, end - root);
+      freedom[i] = 1 - contact * sstep(0.15, 1, t);
     }
-    if (p.clothRole !== 2 || (owner !== 'arm_l' && owner !== 'arm_r')) continue;
-    const hand = parts.find(q => q.owner === owner && !q.L.hidden && q.L.name.startsWith('forearm_hand_'));
-    if (hand) p.freedom = sleeveFreedom(mesh, L, hand.L, pixels, Math.max(1, Math.round(faceHeight * 0.015)));
-    for (const q of parts) {
-      const attach = q.ir?.attach;
-      if (q.owner !== owner || attach?.frame !== owner || attach.parent !== L.name) continue;
-      if (!attach.edges?.some(edge => edge.neighbor === L.name && edge.kind === 'fixed')) continue;
-      q.trimSupport = p;
-      q.deformMesh = bindSleeveTrim(q.mesh, p);
-      trims.add(q);
-    }
+    part.freedom = freedom;
   }
-  return trims.size ? parts.filter(p => !trims.has(p)).concat([...trims]) : parts;
 }
 
 // A fitted front and the cloth directly under it must share the skin's
 // transform. Test painted overlap at load time, not just the crop bounds.
-export function topwearMotion(layer, layers, torso, spring, pixels = garmentAlpha) {
+function topwearMotion(layer, layers, torso, spring, pixels = garmentAlpha) {
   if (layer.rigidity === 'rigid') return torso;
   if (layer.path !== '上半身' || !/^(topwear_base|topwear_front_detail|上衣|上衣2)$/.test(layer.name)) return spring;
   for (const panel of layers) {
@@ -393,7 +343,7 @@ export function topwearMotion(layer, layers, torso, spring, pixels = garmentAlph
   return spring;
 }
 
-export function rigidPinGroup(layer, layers, pins) {
+function rigidPinGroup(layer, layers, pins) {
   if (layer.path !== '頭/ピン留め') return false;
   const pin = pins?.[layer.name];
   if (pin?.surf !== 'clumpFront' || !pin.follow || !Array.isArray(pin.anchor) ||
@@ -412,7 +362,7 @@ export function rigidPinGroup(layer, layers, pins) {
   return hard(layer) || (shared && !layer.runtime?.authored);
 }
 
-export function applyPose(input, target, current, immediate) {
+function applyPose(input, target, current, immediate) {
   for (const { key, min, max } of PARAMS) {
     if (!Number.isFinite(input[key])) continue;
     target[key] = clamp(input[key], min, max);
@@ -567,7 +517,7 @@ export function mouthBoundary(curve, intent, u, out) {
   return out;
 }
 
-export function oralDepth(y, top, bottom, u, depth = 1) {
+function oralDepth(y, top, bottom, u, depth = 1) {
   const h = bottom - top;
   if (h <= 0 || y <= top || y >= bottom || u <= 0 || u >= 1) return 0;
   const v = (y - top) / h;
@@ -580,106 +530,11 @@ function assignDrive(target, values) {
   }
 }
 
-export function skeletonRecorder(device, project) {
-  const ids = new WeakMap(), views = new Map();
-  let seq = 0, commands, versions, draws, bytes, skipped = 0, last, textile, clothDebug = false, main;
-  function copy(x) {
-    if (ArrayBuffer.isView(x)) return x.slice();
-    if (Array.isArray(x)) return x.map(copy);
-    if (!x || typeof x !== 'object' || (Object.getPrototypeOf(x) && Object.getPrototypeOf(x) !== Object.prototype)) return x;
-    const out = { ...x };
-    for (const k in out) if (out[k] && typeof out[k] === 'object') out[k] = copy(out[k]);
-    return out;
-  }
-  function record(name, ...args) {
-    commands.push(() => device[name](...args));
-  }
-  const gpu = { ...device,
-    setClothGain(value, debug = false) {
-      clothDebug = debug && device.device.limits.maxColorAttachmentBytesPerSample >= 48;
-      device.setClothGain(value,debug);
-    },
-    beginFrame(view, lit) {
-      commands = []; versions = []; views.clear(); main = null;
-      draws = bytes = 0;
-      record('beginFrame', copy(view), lit);
-    },
-    uploadPos(mesh) {
-      if (!commands) return device.uploadPos(mesh);
-      const view = { ...mesh, pos:mesh.pos.slice(), dynOffset:-1, dynFrame:-1 };
-      if (!mesh.world) project?.(view.pos);
-      if (!ids.has(mesh)) ids.set(mesh, ++seq);
-      bytes += view.pos.byteLength;
-      versions.push({ id:ids.get(mesh), slice:mesh.slice, view, uses:[] });
-      view.version = versions.length-1;
-      views.set(mesh, view);
-      record('uploadPos', view);
-    },
-    makeLayer(fn, a, b, alpha = 1) {
-      if (!commands) return device.makeLayer(fn,a,b,alpha);
-      if (alpha <= 0.003) return;
-      const outer = commands, children = [];
-      commands = children;
-      try { fn(); } finally { commands = outer; }
-      draws++;
-      record('makeLayer', () => children.forEach(run => run()), copy(a), copy(b), alpha);
-    },
-    drawFaceOutline(ink, alpha, stroke, y0, y1, box) {
-      if (!commands) return device.drawFaceOutline(ink,alpha,stroke,y0,y1,box);
-      if (alpha <= 0.004 || stroke <= 0.1) return;
-      draws++;
-      if (box) bytes += 32;
-      record('drawFaceOutline',copy(ink),alpha,stroke,y0,y1,copy(box));
-    },
-  };
-  for (const name of ['drawMask','drawMesh','drawGbufMesh']) {
-    gpu[name] = (...args) => {
-      if (!commands) return device[name](...args);
-      const i = name === 'drawMask' ? 1 : 0, mesh = args[i];
-      if (!mesh?.count || (name !== 'drawGbufMesh' && args[i+2] <= 0.003)) return;
-      if (!views.has(mesh)) throw Error('Missing position version');
-      args[i] = views.get(mesh);
-      versions[args[i].version].uses.push(draws);
-      const opt = args[4];
-      if (name === 'drawGbufMesh' && textile && opt?.clothRole && !opt.piping && mesh.columns) bytes += 8*mesh.nv;
-      if (name === 'drawMesh' && args[3]?.eyeSurface)
-        args[3] = { ...args[3], eyeSurface:{ lens:args[3].eyeSurface.lens, side:args[3].eyeSurface.side } };
-      for (let j=i+2; j<args.length; j++) args[j] = copy(args[j]);
-      draws++;
-      record(name,...args);
-    };
-  }
-  for (const name of ['beginMaskPass','endMaskPass','beginGbufPass','endGbufPass','endFrame']) {
-    gpu[name] = (...args) => {
-      if (!commands) return device[name](...args);
-      if (name === 'beginGbufPass') {
-        textile = args[0] === MEDIUM.OPTICS && (clothDebug || device.garmentStrength?.() !== 0);
-        main = { batch:commands, medium:args[0] };
-        commands = [];
-      } else if (name === 'endGbufPass') {
-        const children = commands, { batch, medium } = main;
-        commands = batch; main = null;
-        commands.push(() => {
-          if (device.beginGbufPass(medium)) {
-            for (const run of children) run();
-            device.endGbufPass();
-          }
-        });
-      } else record(name,...args.map(copy));
-      return true;
-    };
-  }
-  function commit(skip) {
-    const batch = commands;
-    commands = null;
-    if (draws > 4096 || bytes > 16*1024*1024) throw RangeError('Skeleton frame capacity');
-    if (skip) skipped++;
-    else for (const run of batch) run();
-    last = { skipped, draws, bytes, versions:versions.map(({id,slice,view,uses},version) =>
-      ({ id,slice,version,uses,pos:view.pos,dynOffset:view.dynOffset })) };
-  }
-  return { gpu, commit, pos:mesh => views.get(mesh)?.pos ?? mesh.pos,
-    reset() { commands = last = null; views.clear(); skipped = 0; }, get frame() { return last; } };
+function prepareLayer(layer, height, grip) {
+  layer.path ??= '';
+  layer.runtime = runtimeIR(layer, height);
+  layer.path = resolveMotionPath(layer, grip);
+  if (layer.runtime.authored) layer.rigidity = layer.runtime.rigidity >= 0.90 ? 'rigid' : undefined;
 }
 
 export function skeletonStage(bundle, options = {}) {
@@ -690,10 +545,11 @@ export function skeletonStage(bundle, options = {}) {
     if (ids.has(layer.id)) throw Error('Duplicate K2D2 layer id');
     ids.add(layer.id);
     if (layer.w > 16384 || layer.h > 16384 || layer.w*layer.h > 268435456) throw RangeError('K2D2 layer dimensions');
-    layer.path ??= '';
-    const ir = layer.ir;
-    layer.runtime = { ...ir, authored:true, attach:ir?.attach ?? { frame:'' }, overrideMaterial:!!ir?.mat,
-      role:ir?.role ?? (layer.dressHem ? 1 : 0), finish:layer.surface?.finish };
+    prepareLayer(layer,h);
+    if (!layer.runtime.authored) {
+      const ir = layer.ir;
+      layer.runtime = { ...layer.runtime, ...ir, role:Number.isInteger(ir?.role) ? ir.role : layer.dressHem ? 1 : 0 };
+    }
   }
   const model = { ...stage, size:[w,h], layers, surfaceVersion };
   if (model.p2lMouth?.meshes?.length) {
@@ -719,11 +575,10 @@ export function skeletonStage(bundle, options = {}) {
   const [a,b,x,c,d,y] = skeleton.reg ?? [1,0,0,0,1,0], det = a*d-b*c;
   let held, state, chest, cos, sin, wind, gravity, inverted, pulse;
   function setFrame(frame) {
-    if (frame.contacts !== state?.contacts) held = new Set(frame.contacts.map(c => c.link));
+    if (frame.contacts !== state?.contacts) held = new Set(frame.contacts.filter(c => c.link !== rig.order[0].id).map(c => c.link));
     state = frame;
     chest = state.bones.get('chest') ?? state.bones.get('pelvis') ?? state.bones.values().next().value;
-    cos = Math.cos(chest.angle);
-    sin = Math.sin(chest.angle);
+    cos = Math.cos(chest.angle); sin = Math.sin(chest.angle);
   }
   function local(u,v) {
     const dx = cos*u+sin*v, dy = cos*v-sin*u;
@@ -791,10 +646,11 @@ export function skeletonStage(bundle, options = {}) {
   }
   function ordered(parts) {
     const parents = new Map(parts.filter(p => p.binding).map(p => [p.L.slice,p]));
+    const headPath = /^(頭|後ろ髪|結び髪)(\/|$)|^表情差分/;
     const first = [], children = [];
     for (const p of parts) {
       const attach = p.L.runtime?.attach, parent = !p.binding && parents.get(attach?.parent);
-      if (parent && (attach.mode === 'fitted' || attach.mode === 'rigid')) {
+      if (parent && attach.frame !== 'head' && !headPath.test(p.L.path || '') && (attach.mode === 'fitted' || attach.mode === 'rigid')) {
         p.deformMesh = bindSleeveTrim(p.mesh,parent);
         p.trimSupport = parent;
         parent.supportsTrim = true;
@@ -847,7 +703,89 @@ export function skeletonStage(bundle, options = {}) {
   }
   reset();
   return { model, solver, bindings, scale:Math.sqrt(Math.abs(det)), step, bind, finish, world, local, adapt, reset, ordered,
-    get state() { return state; }, get inverted() { return inverted; } };
+    get state() { return state; }, get inverted() { return inverted; },
+    get drive() { const b = state.bones.get('neck') ?? chest, [sx,sy] = rig.S, [ux,uy] = rig.U; return ((b.p[0]-b.rest[0])*uy-(b.p[1]-b.rest[1])*ux)/(sx*uy-sy*ux); } };
+}
+
+export function createBust(model, head = {}) {
+  const bc = model.bustCups;
+  if (!bc || !Array.isArray(bc.r) || !Array.isArray(bc.l)) return null;
+  const { S = 1, CHIN_Y = 0, FACE_H = 0 } = head;
+  const sc = ((model.size && model.size[0]) || 2048) / Math.max(256, bc.canvas || 2048);
+  const mapCup = c => ({ cx: c[0] * sc, cy: c[1] * sc, rx: Math.max(24 * S, c[2] * sc), ry: Math.max(24 * S, c[3] * sc) });
+  const r = mapCup(bc.r), l = mapCup(bc.l);
+  const shoulderY = typeof bc.shoulderY === 'number' ? bc.shoulderY * sc : CHIN_Y + 0.18 * FACE_H;
+  const chestCy = typeof bc.chestCy === 'number' ? bc.chestCy * sc : CHIN_Y + 0.52 * FACE_H;
+  const bust = { r, l, shoulderY, chestCy, rx: 0, ry: 0, rvx: 0, rvy: 0, lx: 0, ly: 0, lvx: 0, lvy: 0,
+    prevBounceY: 0, prevSway: 0, prevYaw: 0, prevPitch: 0 };
+  function reset(bounceY = 0, sway = 0, yaw = 0, pitch = 0) {
+    bust.rx = bust.ry = bust.rvx = bust.rvy = bust.lx = bust.ly = bust.lvx = bust.lvy = 0;
+    bust.prevBounceY = bounceY; bust.prevSway = sway; bust.prevYaw = yaw; bust.prevPitch = pitch;
+  }
+  function step(dt, { active, off, userBody, breath, bounceY, sway, roll, yaw, pitch, dragAccX, limbDrive }) {
+    if (off) { reset(bounceY, sway, yaw, pitch); return; }
+    const totalDt = Math.min(Math.max(dt, 0), 0.12);
+    if (totalDt <= 1e-6) return;
+    const kOn = active ? userBody : 0;
+    const dBounce = (bounceY - bust.prevBounceY) / totalDt;
+    const dSway = (sway - bust.prevSway) / totalDt;
+    const dYaw = clamp((yaw - bust.prevYaw) / totalDt, -180, 180);
+    const dPitch = clamp((pitch - bust.prevPitch) / totalDt, -160, 160);
+    bust.prevBounceY = bounceY; bust.prevSway = sway; bust.prevYaw = yaw; bust.prevPitch = pitch;
+    const isJ = limbDrive.active && limbDrive.isJelly;
+    // Scale bust displacement by anatomical cup radius (not faceH/1056) so half-body 2048px rigs remain responsive.
+    const cupScale = 0.5 * (r.ry + l.ry);
+    const maxPx = clamp(cupScale * (isJ ? 0.24 : 0.16), isJ ? 11.0 : 7.5, isJ ? 26.0 : 18.0);
+    const tapImpulse = limbDrive.active ? ((limbDrive.tapW || 0) * 0.10 + (limbDrive.patW || 0) * 0.06) * cupScale : 0;
+    const breathY = -breath * cupScale * 0.048;
+    const bounceDrive = clamp(dBounce * 0.085, -0.10 * cupScale, 0.10 * cupScale);
+    const pitchDrive = clamp(-dPitch * 0.0020 * cupScale, -0.07 * cupScale, 0.07 * cupScale);
+    const jellyY = isJ ? clamp(limbDrive.jellySqVel * 0.22 * cupScale, -0.18 * cupScale, 0.18 * cupScale) : 0;
+    const rollDiffY = clamp(roll * cupScale * 0.16, -0.045 * cupScale, 0.045 * cupScale);
+    const tgtYR = kOn * clamp(breathY + bounceDrive + pitchDrive + tapImpulse + jellyY + rollDiffY, -maxPx, maxPx);
+    const tgtYL = kOn * clamp(breathY + bounceDrive + pitchDrive + tapImpulse + jellyY - rollDiffY, -maxPx, maxPx);
+    const dragX = -clamp(dragAccX / 12000, -1, 1) * cupScale * 0.13;
+    const yawLagX = clamp(-dYaw * 0.0032 * cupScale, -0.11 * cupScale, 0.11 * cupScale);
+    const swayLagX = clamp(-dSway * 0.055, -0.09 * cupScale, 0.09 * cupScale);
+    const rollX = roll * cupScale * 0.34;
+    const jellyX = isJ ? clamp(-limbDrive.jellyBend * 0.18 * cupScale, -0.14 * cupScale, 0.14 * cupScale) : 0;
+    const tgtX = kOn * clamp(swayLagX + rollX + yawLagX + dragX + jellyX, -maxPx * 0.78, maxPx * 0.78);
+    const nSub = Math.max(1, Math.ceil(totalDt / (1 / 120))), h = totalDt / nSub;
+    const wR = TAU * (isJ ? 1.85 : 1.48), zR = isJ ? 0.30 : 0.40;
+    const wL = TAU * (isJ ? 1.94 : 1.56), zL = isJ ? 0.32 : 0.42;
+    for (let i = 0; i < nSub; i++) {
+      bust.rvx += (wR * wR * (tgtX - bust.rx) - 2 * zR * wR * bust.rvx) * h;
+      bust.rvy += (wR * wR * (tgtYR - bust.ry) - 2 * zR * wR * bust.rvy) * h;
+      bust.rx += bust.rvx * h; bust.ry += bust.rvy * h;
+      bust.lvx += (wL * wL * (tgtX - bust.lx) - 2 * zL * wL * bust.lvx) * h;
+      bust.lvy += (wL * wL * (tgtYL - bust.ly) - 2 * zL * wL * bust.lvy) * h;
+      bust.lx += bust.lvx * h; bust.ly += bust.lvy * h;
+    }
+    bust.rx = clamp(bust.rx, -maxPx, maxPx); bust.ry = clamp(bust.ry, -maxPx, maxPx);
+    bust.lx = clamp(bust.lx, -maxPx, maxPx); bust.ly = clamp(bust.ly, -maxPx, maxPx);
+  }
+  function cupOffset(out, x, y, w, cup, dx, dy) {
+    const u = (x - cup.cx) / (1.35 * cup.rx), v = (y - cup.cy) / (1.35 * cup.ry), r2 = u * u + v * v;
+    if (r2 >= 1) return;
+    const weight = Math.pow(1 - r2, 1.5) * w;
+    out[0] += dx * weight; out[1] += dy * weight;
+  }
+  function deform(out, x, y) {
+    const top = shoulderY + 0.18 * Math.max(20 * S, chestCy - shoulderY);
+    const w = sstep(top, chestCy - 0.15 * Math.max(r.ry, l.ry), y);
+    if (w <= 1e-4) return;
+    cupOffset(out, x, y, w, r, bust.rx, bust.ry);
+    cupOffset(out, x, y, w, l, bust.lx, bust.ly);
+  }
+  function apply(m) {
+    if (!(bust.rx || bust.ry || bust.lx || bust.ly)) return;
+    const [a, b, c, d] = m.materialBasis ?? [1, 0, 0, 1], off = [0, 0];
+    for (let k = 0; k < m.n; k++) {
+      off[0] = off[1] = 0; deform(off, m.rest[2 * k], m.rest[2 * k + 1]);
+      if (off[0] || off[1]) { m.pos[2 * k] += a * off[0] + b * off[1]; m.pos[2 * k + 1] += c * off[0] + d * off[1]; }
+    }
+  }
+  return Object.assign(bust, { step, deform, apply, reset });
 }
 
 export function initialView(model, stage, q, { HX, FACE_TOP, FACE_H, S }) {
@@ -867,57 +805,17 @@ export function initialView(model, stage, q, { HX, FACE_TOP, FACE_H, S }) {
 
 export async function createK2DEngine(canvas, opts = {}) {
   const q = opts.query || new URLSearchParams(location.search);
-  let modelName = (opts.modelName || q.get('model') || 'chiwa').replace(/[^A-Za-z0-9_\-]/g, '');
-  let model = null;
-  let bundle = null, stage = null;
-  if (opts.bundleBytes || opts.bundleUrl) {
-    let raw = opts.bundleBytes;
-    if (!raw) {
-      const resp = await fetch(opts.bundleUrl);
-      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' for ' + opts.bundleUrl);
-      raw = await resp.arrayBuffer();
-    }
-    if (isK2D2Magic(raw)) {
-      bundle = await parseK2D2Bundle(raw);
-      stage = skeletonStage(bundle, opts.skeleton);
-      model = stage.model;
-    } else {
-      bundle = parseK2DBundle(raw);
-      model = bundle.model;
-    }
-    if (model.name) modelName = model.name;
-  } else {
-    const modelDir = (opts.modelsRoot || 'models') + '/' + modelName;
-    model = await (await fetch(modelDir + '/model.json')).json();
-    if (model && typeof model === 'object' && (Object.hasOwn(model, 'skeleton') || model.magic === 'K2D2'))
-      throw new Error('Bare JSON model cannot carry K2D2 or skeleton');
-    bundle = { modelDir };
+  let raw = opts.bundleBytes;
+  if (!raw) {
+    if (!opts.bundleUrl) throw Error('K2D bundle required');
+    const response = await fetch(opts.bundleUrl);
+    if (!response.ok) throw Error('HTTP ' + response.status + ' for ' + opts.bundleUrl);
+    raw = await response.arrayBuffer();
   }
-
-  const LAYERS = model.layers;
-  if (!stage) for (const layer of LAYERS) {
-    layer.runtime = runtimeIR(layer, model.size?.[1] || 2048);
-    layer.path = resolveMotionPath(layer, model.heldGrip);
-    if (layer.runtime.authored) layer.rigidity = layer.runtime.rigidity >= 0.90 ? 'rigid' : undefined;
-  }
-  const beltSupport = new WeakMap();
-  function mountedOnBelt(layer) {
-    if (!layer.name.startsWith('accessory_')) return false;
-    if (beltSupport.has(layer)) return beltSupport.get(layer);
-    const belt = LAYERS.filter(l => !l.hidden && l.name === 'waist_belt');
-    if (!belt.length) return false;
-    const canvas = new OffscreenCanvas(layer.w, layer.h);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const pixels = layers => {
-      ctx.clearRect(0, 0, layer.w, layer.h);
-      for (const l of layers) ctx.drawImage(l.img, l.x - layer.x, l.y - layer.y);
-      return ctx.getImageData(0, 0, layer.w, layer.h).data;
-    };
-    const arms = LAYERS.filter(l => !l.hidden && typeof l.limbSide === 'number');
-    const supported = beltSupportsTrim(pixels([layer]), pixels(belt), pixels(arms));
-    beltSupport.set(layer, supported);
-    return supported;
-  }
+  const bundle = await readK2DBundle(raw);
+  const stage = bundle.version === 2 ? skeletonStage(bundle, opts.skeleton) : null;
+  const model = stage?.model ?? bundle.model, LAYERS = model.layers;
+  if (!stage) for (const layer of LAYERS) prepareLayer(layer, model.size?.[1] || 2048, model.heldGrip);
   const byName = Object.create(null);
   for (const L of LAYERS) byName[L.name] = L;
 
@@ -926,51 +824,53 @@ export async function createK2DEngine(canvas, opts = {}) {
     createWebGPURenderer(canvas),
     loadExpressionGuide(opts.expressionGuide, model, opts.signal),
     Promise.all(LAYERS.map(async (L) => {
-      if (bundle.bytes) {
-        const start = bundle.payloadBase + L.off;
-        const slice = bundle.bytes.subarray(start, start + L.len);
-        L.img = await createImageBitmap(new Blob([slice], { type: L.mime || 'image/webp' }));
-        bitmaps.push(L.img);
-        if (model.surfaceVersion === 1) {
-          const decode = async ({ off, len }, scale) => {
-            const pos = bundle.payloadBase + off;
-            const blob = new Blob([bundle.bytes.subarray(pos, pos + len)], { type: 'image/webp' });
-            const map = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-            const domain = stage ? L.runtime.domain : runtimeIR(L, model.size?.[1] || 2048).domain;
-            const steps = scale === 4 && (domain === 'metal' || domain === 'dielectric') ? [1, 2, 4] : [scale];
-            if (!steps.some(s => map.width === Math.ceil(L.w / s) && map.height === Math.ceil(L.h / s))) {
-              map.close();
-              throw new Error('K2D surface dimensions do not match layer');
-            }
-            bitmaps.push(map);
-            return map;
-          };
-          L.form = await decode(L.surface.form, 4);
-          if (L.surface.strand) L.strand = await decode(L.surface.strand, 1);
+      const blob = ({off,len,mime}) => {
+        const start = bundle.payloadBase + off;
+        return new Blob([bundle.bytes.subarray(start,start+len)], { type:mime || 'image/webp' });
+      };
+      L.img = await createImageBitmap(blob(L));
+      bitmaps.push(L.img);
+      if (model.surfaceVersion !== 1) return;
+      const decode = async (ref, scale) => {
+        const map = await createImageBitmap(blob(ref), { premultiplyAlpha:'none', colorSpaceConversion:'none' });
+        const steps = scale === 4 && ['metal','dielectric'].includes(L.runtime.domain) ? [1,2,4] : [scale];
+        if (!steps.some(s => map.width === Math.ceil(L.img.width/s) && map.height === Math.ceil(L.img.height/s))) {
+          map.close();
+          throw Error('K2D surface dimensions do not match layer');
         }
-      } else {
-        L.img = await loadImage(bundle.modelDir + '/parts/' + L.src);
-      }
+        bitmaps.push(map);
+        return map;
+      };
+      L.form = await decode(L.surface.form,4);
+      if (L.surface.strand) L.strand = await decode(L.surface.strand,1);
     })),
   ]);
 
-  const recorder = stage && skeletonRecorder(device, stage.world);
-  const gpu = recorder?.gpu ?? device;
+  let skipping = false;
+  const gpu = stage ? { ...device } : device;
+  if (stage) {
+    gpu.uploadPos = mesh => {
+      if (skipping) return;
+      if (mesh.world) return device.uploadPos(mesh);
+      const view = { ...mesh, pos:stage.world(mesh.pos.slice()) };
+      device.uploadPos(view);
+      mesh.dynFrame = view.dynFrame;
+      mesh.dynOffset = view.dynOffset;
+    };
+    gpu.makeLayer = (draw,a,b,alpha = 1) => {
+      if (!skipping) return device.makeLayer(draw,a,b,alpha);
+      if (alpha > 0.003) draw();
+    };
+    for (const name of ['beginMaskPass','endMaskPass','drawMask','drawMesh','drawFaceOutline',
+        'beginGbufPass','drawGbufMesh','endGbufPass','endFrame']) {
+      gpu[name] = (...args) => !skipping && device[name](...args);
+    }
+  }
   if (art) {
     LAYERS.push(art.layer);
     bitmaps.push(art.layer.img);
   }
 
-  function bakeClip(L, base) {
-    if (!L || !base) return;
-    const c = document.createElement('canvas');
-    c.width = L.w; c.height = L.h;
-    const x = c.getContext('2d');
-    x.drawImage(L.img, 0, 0);
-    x.globalCompositeOperation = 'destination-in';
-    x.drawImage(base.img, base.x - L.x, base.y - L.y);
-    L.img = c;
-  }
   bakeClip(byName['カーディガン影R'], byName['シャツ']);
   bakeClip(byName['カーディガン影L'], byName['シャツ']);
 
@@ -980,7 +880,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     const def = model.params && typeof model.params[p.key] === 'number'
       ? clamp(model.params[p.key], p.min, p.max)
       : p.def;
-    P_OF[p.key] = Object.assign({}, p, { def });
+    P_OF[p.key] = def;
     target[p.key] = cur[p.key] = F[p.key] = def;
   }
 
@@ -1002,125 +902,25 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const ex = { eyeMul: 1, mouthWidth: 1, eyeMulR: 1, eyeMulL: 1 };
   for (const k of EX_KEYS) ex[k] = 0;
-  const exV = {}, exFrom = {};
+  const exV = {};
   const diffW = {};
   let exprName = '通常';
   let exprT0 = -1e9;
   let nowT = 0;
 
   const head = createHead3D(model, LAYERS, tune, q);
-  const { HX, R0, S, PIV, BODY_BOTTOM, FACE_TOP, FACE_H, CHIN_Y, EYE_XZ, FIT_Z, MOUTH_ROUND, MOUTH_LEAD_FIT, SKIN, SHADE, SHELL, pose, body, surfMap, headPose, bodyT, dressHemT, makeGroup, earDeform, hairPose, clumpPose, updateHeadPose } = head;
+  const { HX, R0, S, PIV, BODY_BOTTOM, FACE_TOP, FACE_H, CHIN_Y, EYE_XZ, FIT_Z, MOUTH_ROUND, MOUTH_LEAD_FIT, SKIN, SHADE, SHELL, pose, body, surfMap, headPose, bodyT, makeGroup, earDeform, hairPose, clumpPose, updateHeadPose } = head;
 
   const phys = createHairInertiaPhysics(model, byName, head, tune, eyeTune, user, q);
   const { SWAY, CLUMP_DEF, PHYS, PHYS_BY_LAYER, swayByLayer, clumpPart, hairPart, physPart } = phys;
 
   const updateWind = stage?.adapt(phys);
-  const limbs = stage ? { limbDrive:{}, waistY:model.waistY ?? PIV[1], arms:[], wideSleeves:[], bySide:{}, legs:{theta:0,hemTheta:0}, reset() {} } : createLimbPhysics(model, LAYERS, byName, head, user);
-  const { limbDrive, waistY, armDeform, wideSleeveDeform, lowerLimbDeform, applyTopwearSeamFollow } = limbs;
+  const limbDrive = {};
+  const waistY = model.waistY ?? PIV[1];
 
-  const bust = (() => {
-    const bc = stage ? null : model.bustCups;
-    if (!bc || !Array.isArray(bc.r) || !Array.isArray(bc.l)) return null;
-    const sc = ((model.size && model.size[0]) || 2048) / Math.max(256, bc.canvas || 2048);
-    const mapCup = (c) => ({
-      cx: c[0] * sc, cy: c[1] * sc,
-      rx: Math.max(24 * S, c[2] * sc),
-      ry: Math.max(24 * S, c[3] * sc),
-    });
-    return {
-      r: mapCup(bc.r),
-      l: mapCup(bc.l),
-      shoulderY: (typeof bc.shoulderY === 'number' ? bc.shoulderY * sc : CHIN_Y + 0.18 * FACE_H),
-      chestCy: (typeof bc.chestCy === 'number' ? bc.chestCy * sc : CHIN_Y + 0.52 * FACE_H),
-      rx: 0, ry: 0, rvx: 0, rvy: 0,
-      lx: 0, ly: 0, lvx: 0, lvy: 0,
-      prevBounceY: 0, prevSway: 0, prevBreath: 0, prevYaw: 0, prevPitch: 0,
-    };
-  })();
-
+  const bust = createBust(model, head);
   const hasDedicatedBowLayer = model.layers.some(l => l.path === '上半身/リボン');
-  function stepBust(dt) {
-    if (!bust) return;
-    const totalDt = Math.min(Math.max(dt, 0), 0.12);
-    if (totalDt <= 1e-6) return;
-    const active = user.body > 0.01 && (idle || limbDrive.active);
-    const kOn = active ? user.body : 0;
-    const dBounce = (body.bounceY - bust.prevBounceY) / totalDt;
-    const dSway = (body.sway - bust.prevSway) / totalDt;
-    const dYaw = clamp((F.yaw - bust.prevYaw) / totalDt, -180, 180);
-    const dPitch = clamp((F.pitch - bust.prevPitch) / totalDt, -160, 160);
-    bust.prevBounceY = body.bounceY;
-    bust.prevSway = body.sway;
-    bust.prevBreath = body.breath;
-    bust.prevYaw = F.yaw;
-    bust.prevPitch = F.pitch;
-    const isJ = limbDrive.active && limbDrive.isJelly;
-    // Scale bust displacement by anatomical cup radius (not faceH/1056) so half-body 2048px rigs remain responsive.
-    const cupScale = 0.5 * (bust.r.ry + bust.l.ry);
-    const maxPx = clamp(cupScale * (isJ ? 0.24 : 0.16), isJ ? 11.0 : 7.5, isJ ? 26.0 : 18.0);
-    const tapImpulse = limbDrive.active ? ((limbDrive.tapW || 0) * 0.10 + (limbDrive.patW || 0) * 0.06) * cupScale : 0;
-    const breathY = -body.breath * cupScale * 0.048;
-    const bounceDrive = clamp(dBounce * 0.085, -0.10 * cupScale, 0.10 * cupScale);
-    const pitchDrive = clamp(-dPitch * 0.0020 * cupScale, -0.07 * cupScale, 0.07 * cupScale);
-    const jellyY = isJ ? clamp(limbDrive.jellySqVel * 0.22 * cupScale, -0.18 * cupScale, 0.18 * cupScale) : 0;
-    const rollDiffY = clamp(body.roll * cupScale * 0.16, -0.045 * cupScale, 0.045 * cupScale);
-    const tgtYR = kOn * clamp(breathY + bounceDrive + pitchDrive + tapImpulse + jellyY + rollDiffY, -maxPx, maxPx);
-    const tgtYL = kOn * clamp(breathY + bounceDrive + pitchDrive + tapImpulse + jellyY - rollDiffY, -maxPx, maxPx);
-    const dragX = -clamp(dragAccX / 12000, -1, 1) * cupScale * 0.13;
-    const yawLagX = clamp(-dYaw * 0.0032 * cupScale, -0.11 * cupScale, 0.11 * cupScale);
-    const swayLagX = clamp(-dSway * 0.055, -0.09 * cupScale, 0.09 * cupScale);
-    const rollX = body.roll * cupScale * 0.34;
-    const jellyX = isJ ? clamp(-limbDrive.jellyBend * 0.18 * cupScale, -0.14 * cupScale, 0.14 * cupScale) : 0;
-    const tgtX = kOn * clamp(swayLagX + rollX + yawLagX + dragX + jellyX, -maxPx * 0.78, maxPx * 0.78);
-    const nSub = Math.max(1, Math.ceil(totalDt / (1 / 120)));
-    const h = totalDt / nSub;
-    const wR = TAU * (isJ ? 1.85 : 1.48), zR = isJ ? 0.30 : 0.40;
-    const wL = TAU * (isJ ? 1.94 : 1.56), zL = isJ ? 0.32 : 0.42;
-    for (let i = 0; i < nSub; i++) {
-      bust.rvx += (wR * wR * (tgtX - bust.rx) - 2 * zR * wR * bust.rvx) * h;
-      bust.rvy += (wR * wR * (tgtYR - bust.ry) - 2 * zR * wR * bust.rvy) * h;
-      bust.rx += bust.rvx * h;
-      bust.ry += bust.rvy * h;
-      bust.lvx += (wL * wL * (tgtX - bust.lx) - 2 * zL * wL * bust.lvx) * h;
-      bust.lvy += (wL * wL * (tgtYL - bust.ly) - 2 * zL * wL * bust.lvy) * h;
-      bust.lx += bust.lvx * h;
-      bust.ly += bust.lvy * h;
-    }
-    bust.rx = clamp(bust.rx, -maxPx, maxPx);
-    bust.ry = clamp(bust.ry, -maxPx, maxPx);
-    bust.lx = clamp(bust.lx, -maxPx, maxPx);
-    bust.ly = clamp(bust.ly, -maxPx, maxPx);
-  }
-
-  function stepLimbs(dt, timeMs) {
-    limbs.step(dt, timeMs, { F, idle, dragAccX });
-  }
-
-  function topwearDeform(x, y, out) {
-    bodyT(x, y, out);
-    if (bust) {
-      const colTop = bust.shoulderY + 0.18 * Math.max(20 * S, bust.chestCy - bust.shoulderY);
-      const colW = sstep(colTop, bust.chestCy - 0.15 * Math.max(bust.r.ry, bust.l.ry), y);
-      if (colW > 1e-4) {
-        const drx = (x - bust.r.cx) / (1.35 * bust.r.rx);
-        const dry = (y - bust.r.cy) / (1.35 * bust.r.ry);
-        const r2R = drx * drx + dry * dry;
-        if (r2R < 1) {
-          const wR = Math.pow(1 - r2R, 1.5) * colW;
-          out[0] += bust.rx * wR;
-          out[1] += bust.ry * wR;
-        }
-        const dlx = (x - bust.l.cx) / (1.35 * bust.l.rx);
-        const dly = (y - bust.l.cy) / (1.35 * bust.l.ry);
-        const r2L = dlx * dlx + dly * dly;
-        if (r2L < 1) {
-          const wL = Math.pow(1 - r2L, 1.5) * colW;
-          out[0] += bust.lx * wL;
-          out[1] += bust.ly * wL;
-        }
-      }
-    }
-  }
+  function topwearDeform(x, y, out) { bodyT(x, y, out); bust?.deform(out, x, y); }
 
   const EYE_KEYS = [0.86, 0.68, 0.48, 0.22, 0];
   let expression = null;
@@ -1141,6 +941,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     const bc = byName[key === 'R' ? '閉じ目R' : '閉じ目L'];
     const bs = byName[key === 'R' ? '笑い目R' : '笑い目L'];
     const paintedLid = !!(bc && (c.paintedLid || model.paintedBlink) && Array.isArray(c.C) && c.C.length === n);
+    const paintedBlink = usesPaintedBlink(model.paintedBlink, paintedLid, !!byName[key === 'R' ? '上まぶた肌R' : '上まぶた肌L']);
     const closedY = (u, smile) => {
       const base = lerp(y0, y1, (u + 1) / 2), arch = 1 - u * u;
       if (paintedLid) {
@@ -1238,7 +1039,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       } else if (e.paintedLid) {
         e.ob = sstep(0.02, 0.16, open);
         if (expression?.wink && key === 'R') e.ob *= 1 - sstep(0.47, 0.685, expression.wink);
-      } else if (model.paintedBlink) {
+      } else if (paintedBlink) {
         e.cb = sstep(0.74, 0.92, e.close);
         e.ob = 1 - sstep(0.84, 0.96, e.close);
       } else {
@@ -1261,7 +1062,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     e.lidDy = (x, y) => {
       const i = clamp(Math.round(x - e.xa), 0, n - 1);
       const Uy = e.U[i], Ly = e.L[i];
-      if (e.paintedLid || model.paintedBlink) {
+      if (e.paintedLid || paintedBlink) {
         const t = sstep(0, 1, (y - Uy) / Math.max(Ly - Uy, 24 * S));
         const upper = expression ? e.upperShift[i] * e.open : 0;
         return (e.Lt[i] - Ly) * t + upper * (1 - t);
@@ -1699,6 +1500,8 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
   const getFrameState = () => ({ time: frameT, idle });
 
+  const CLUMPS = model.hairClumps || null;
+  const ANY_CLUMP = !!(CLUMPS && Object.values(CLUMPS).some(hasHairClump));
   const FRAME_H = 12 * S;
   function makeFrame(spec, ax0, ay0, standDef = false) {
     const ax = spec.anchor ? spec.anchor[0] : ax0;
@@ -1715,7 +1518,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       else if (spec.surf === 'side') {
         g = makeGroup(ax, ay, (typeof spec.z === 'number' ? spec.z : 0.3) * R0, typeof spec.zx === 'number' ? spec.zx : 1, 0);
         Ffn = (x, y, o) => g.apply(x, y, o);
-      } else if (model.hairClumps) Ffn = (x, y, o) => { surfMap(SHELL.clumpFront, x, y, o); clumpPose(x, y, o); };
+      } else if (ANY_CLUMP) Ffn = (x, y, o) => { surfMap(SHELL.clumpFront, x, y, o); clumpPose(x, y, o); };
       else Ffn = (x, y, o) => { surfMap(SHELL.bangs, x, y, o); hairPose(x, y, o); };
     };
     f.update = () => {
@@ -1760,9 +1563,16 @@ export async function createK2DEngine(canvas, opts = {}) {
   const NECK_COMPLETE = !!(model.neck && model.neck.complete);
   const BROW_AMP = typeof model.browAmp === 'number' ? model.browAmp : 16 * S;
   const HAT_SWAY = model.hat && typeof model.hat.sway === 'number' ? model.hat.sway : 0.25;
-  const CLUMPS = model.hairClumps || null;
   const bangsGroup = (name) => (/前髪[67]|エアインテーク/.test(name) ? 'side' : 'bangs');
-  const tmpNeck = [0, 0], tmpNeck2 = [0, 0];
+  const tmpNeck = [0, 0], neckStart = head.fy(1060), neckEnd = head.fy(1300);
+  function neckDeform(x, y, out) {
+    bodyT(x,y,out);
+    const w = (1 - sstep(neckStart, neckEnd, y)) * 0.55;
+    if (w <= 0) return;
+    const rx = x - PIV[0], ry = y - PIV[1];
+    out[0] = lerp(out[0], PIV[0] + rx * pose.neckCr - ry * pose.neckSr + pose.ox, w);
+    out[1] = lerp(out[1], PIV[1] + rx * pose.neckSr + ry * pose.neckCr + pose.oy, w);
+  }
 
   function eyeFollowPart(sel) {
     const gR = eyes.R.group, gL = eyes.L.group, oa = [0, 0], ob = [0, 0];
@@ -1975,7 +1785,7 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const held = model.heldGrip ? heldTransform(model.heldGrip, body, bodyT) : null;
   function classify(L) {
-    const n = L.name, path = L.path;
+    const n = L.name, path = L.path || '';
     if (path === 'held' && held) return { owner: 'prop', cell: 64, maxDiv: 8, deform: held };
     if (stage && PHYS_BY_LAYER[n]) {
       for (const s of PHYS) delete s.frameObj;
@@ -1999,108 +1809,48 @@ export async function createK2DEngine(canvas, opts = {}) {
         deform: curved ? (x, y, out) => head.projectPin(f, petals, x, y, out) : (x, y, out) => f.apply(x, y, out),
       };
     }
-    if (CLUMPS && CLUMPS[n]) return clumpPart(L, CLUMPS[n], getFrameState);
+    if (hasHairClump(CLUMPS?.[n])) return clumpPart(L, CLUMPS[n], getFrameState);
     if (path === '結び髪') {
       const grp = n === '下髪' ? 'tail' : n === 'アホ毛' ? 'ahoge' : null;
       return hairPart(L, grp, HAIR_SHELL[n] || SHELL.bun, L.y + (n === 'アホ毛' ? L.h : 0), n === 'アホ毛' ? -L.h : L.h);
     }
     if (path === '後ろ髪') {
-      const rigid = n === '後頭部' || !!CLUMPS || (model.hairRigid || []).includes(n);
+      const rigid = n === '後頭部' || ANY_CLUMP || (model.hairRigid || []).includes(n);
       const rootY = head.fy(560);
-      return hairPart(L, rigid ? null : 'back', (CLUMPS && n === '後頭部' ? SHELL.clumpBack : HAIR_SHELL[n]) || SHELL.back2, rootY, Math.max(40 * S, L.y + L.h - rootY));
+      return hairPart(L, rigid ? null : 'back', (ANY_CLUMP && n === '後頭部' ? SHELL.clumpBack : HAIR_SHELL[n]) || SHELL.back2, rootY, Math.max(40 * S, L.y + L.h - rootY));
     }
     if (n === '首') {
-      const y985 = head.fy(985), y1130 = head.fy(1130), y1060 = head.fy(1060), y1300 = head.fy(1300), y1045 = head.fy(1045);
+      const y985 = head.fy(985), y1130 = head.fy(1130), y1045 = head.fy(1045);
       return {
         cell: Math.max(14, Math.round(40 * S)),
         maxDiv: 28,
         deform: (x0, y, out) => {
           const x = NECK_COMPLETE ? x0 : HX + (x0 - HX) * lerp(0.3, 1, sstep(y985, y1130, y));
-          bodyT(x, y, out);
-          const w = (1 - sstep(y1060, y1300, y)) * 0.55;
-          if (w > 0) {
-            const ca = pose.neckCr, sa = pose.neckSr;
-            const rx = x - PIV[0], ry = y - PIV[1];
-            tmpNeck[0] = PIV[0] + rx * ca - ry * sa + pose.ox;
-            tmpNeck[1] = PIV[1] + rx * sa + ry * ca + pose.oy;
-            out[0] = lerp(out[0], tmpNeck[0], w); out[1] = lerp(out[1], tmpNeck[1], w);
-          }
+          neckDeform(x, y, out);
           const hide = NECK_COMPLETE ? 0 : 1 - sstep(y985, y1045, y);
           if (hide > 0) {
-            surfMap(SKIN, x, y, tmpNeck2); headPose(tmpNeck2);
-            out[0] = lerp(out[0], tmpNeck2[0], hide); out[1] = lerp(out[1], tmpNeck2[1], hide);
+            surfMap(SKIN, x, y, tmpNeck); headPose(tmpNeck);
+            out[0] = lerp(out[0], tmpNeck[0], hide); out[1] = lerp(out[1], tmpNeck[1], hide);
           }
         },
       };
     }
     if (stage && !path.startsWith('頭/') && !path.startsWith('表情差分')) return { cell:32, deform:bodyT };
-    if (!stage && (L.dressHem || path === '下装' || n === '下装')) {
-      return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: (x, y, out) => lowerLimbDeform(x, y, out, L) };
-    }
-    if ((path === '上半身/腕' || typeof L.limbSide === 'number') && limbs.bySide[L.limbSide]) {
-      const arm = limbs.bySide[L.limbSide];
-      return { owner: L.limbSide < 0 ? 'arm_l' : 'arm_r',
-        cell: Math.max(12, Math.round(24 * S)), maxDiv: 36, deform: (x, y, out) => armDeform(arm, x, y, out) };
-    }
+    if (L.dressHem || path === '下装' || n === '下装')
+      return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: bodyT };
     if (path.startsWith('カーディガン') || path.startsWith('上半身') || path === '体') {
-      if (limbs.looseHands.includes(L)) {
-        return { cell: Math.max(12, Math.round(24 * S)), maxDiv: 36, deform: limbs.palmLift };
-      }
-      if (limbs.wideSleeveByLayer[n]) {
-        const ws = limbs.wideSleeveByLayer[n];
-        return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: (x, y, out) => wideSleeveDeform(ws, x, y, out) };
-      }
       if (path === '上半身/リボン' || /^リボン[12]/.test(n)) {
-        const base = bust && L.bustTarget ? topwearMotion(L, LAYERS, bodyT, topwearDeform) : bodyT;
-        const seam = limbs.topwearSeamMeta[n];
-        return {
-          cell: Math.max(3, Math.round(5 * S)), maxDiv: 48,
-          deform: (x, y, out) => { base(x, y, out); if (seam) applyTopwearSeamFollow(n, x, y, out); },
-        };
+        const deform = bust && L.bustTarget ? topwearMotion(L, LAYERS, bodyT, topwearDeform) : bodyT;
+        return { cell: Math.max(3, Math.round(5 * S)), maxDiv: 48, deform };
       }
-      const hasSeam = Boolean(limbs.topwearSeamMeta[n]);
-      if (L.bustTarget || n === '上衣' || n === '上衣2' || n === '上衣_後' || n === '外套前襟') {
-        if (bust) {
-          const baseFn = topwearMotion(L, LAYERS, bodyT, topwearDeform);
-          return {
-            cell: Math.max(14, Math.round(28 * S)),
-            maxDiv: hasSeam ? 34 : 28,
-            deform: hasSeam
-              ? (x, y, out) => { baseFn(x, y, out); applyTopwearSeamFollow(n, x, y, out); }
-              : baseFn,
-          };
-        }
+      if (bust && (L.bustTarget || /^(上衣|上衣2|上衣_後|外套前襟)$/.test(n))) {
+        return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 28, deform: topwearMotion(L, LAYERS, bodyT, topwearDeform) };
       }
-      if (hasSeam) {
-        return {
-          cell: Math.max(16, Math.round(32 * S)),
-          maxDiv: 30,
-          deform: (x, y, out) => { bodyT(x, y, out); applyTopwearSeamFollow(n, x, y, out); },
-        };
-      }
-      if (isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust)) {
-        const y1060 = head.fy(1060), y1300 = head.fy(1300);
-        return {
-          owner: 'neck',
-          cell: Math.max(6, Math.round(9 * S)),
-          maxDiv: 36,
-          deform: (x, y, out) => {
-            bodyT(x, y, out);
-            const w = (1 - sstep(y1060, y1300, y)) * 0.55;
-            if (w > 0) {
-              const ca = pose.neckCr, sa = pose.neckSr;
-              const rx = x - PIV[0], ry = y - PIV[1];
-              tmpNeck[0] = PIV[0] + rx * ca - ry * sa + pose.ox;
-              tmpNeck[1] = PIV[1] + rx * sa + ry * ca + pose.oy;
-              out[0] = lerp(out[0], tmpNeck[0], w);
-              out[1] = lerp(out[1], tmpNeck[1], w);
-            }
-          },
-        };
-      }
+      if (isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust))
+        return { owner:'neck', cell:Math.max(6, Math.round(9 * S)), maxDiv:36, deform:neckDeform };
       return { cell: Math.max(20, Math.round(52 * S)), maxDiv: 20, deform: bodyT };
     }
-    if (path === '頭/耳') return { cell: Math.max(10, Math.round(24 * S)), deform: earDeform };
+    if (isEarPath(path)) return { cell: Math.max(10, Math.round(24 * S)), deform: earDeform };
     if (path === '頭/顔/顎裏' || n === '顎裏') {
       return {
         cell: Math.max(10, Math.round(20 * S)),
@@ -2258,7 +2008,6 @@ export async function createK2DEngine(canvas, opts = {}) {
     L: [gpu.makeMesh(new Float32Array(8), new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), new Uint16Array([0, 1, 2, 1, 3, 2])),
         gpu.makeMesh(new Float32Array(8), new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), new Uint16Array([0, 1, 2, 1, 3, 2]))],
   };
-  let lastGlossDraws = 0;
 
   function drawCornealGloss(key) {
     if (!enableCornealGloss) return;
@@ -2294,7 +2043,6 @@ export async function createK2DEngine(canvas, opts = {}) {
       }
       gpu.uploadPos(m);
       gpu.drawMesh(m, gpu.GLOSS_TEX, sp.a, { sel1: FACE, sel2: sel, clipIris: !!e.lens });
-      lastGlossDraws++;
     }
   }
 
@@ -2378,7 +2126,6 @@ export async function createK2DEngine(canvas, opts = {}) {
   const VIEW0 = Object.assign({}, VIEW);
 
   const kmT = {}, exMouth = {};
-  let kmDirect = null;
 
   function keyMouthStep(dt) {
     const km = keyMouth, names = km.names;
@@ -2386,7 +2133,6 @@ export async function createK2DEngine(canvas, opts = {}) {
       km.step({ closed: 1 }, 0, 0);
       return;
     }
-    if (kmDirect) { km.step(kmDirect, dt, 60); return; }
     const em = (EXPR[exprName] && EXPR[exprName].mouth) || { closed: 1 };
     const k = dt > 1e-5 ? 1 - Math.exp(-dt * 13) : 1;
     let se = 0;
@@ -2521,7 +2267,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     if (!EXPR[name]) return;
     exprName = name;
     exprT0 = nowT;
-    for (const k of EX_KEYS) { exFrom[k] = ex[k]; exV[k] = 0; }
+    for (const k of EX_KEYS) exV[k] = 0;
     if (immediate) stepExpr(0, true);
   }
 
@@ -2535,15 +2281,10 @@ export async function createK2DEngine(canvas, opts = {}) {
       const tg = activeDiffs.has(p.diff) ? 1 : 0;
       diffW[p.diff] = (diffW[p.diff] || 0) + (tg - (diffW[p.diff] || 0)) * kFade;
     }
-    const em = typeof E.eyeMul === 'number' ? E.eyeMul : 1;
-    const emR = typeof E.eyeMulR === 'number' ? E.eyeMulR : 1;
-    const emL = typeof E.eyeMulL === 'number' ? E.eyeMulL : 1;
-    const mw = typeof E.mouthWidth === 'number' ? E.mouthWidth : 1;
-    ex.eyeMul += (em - ex.eyeMul) * kFade;
-    ex.eyeMulR += (emR - ex.eyeMulR) * kFade;
-    ex.eyeMulL += (emL - ex.eyeMulL) * kFade;
-    ex.mouthWidth += (mw - ex.mouthWidth) * kFade;
-
+    for (const key of ['eyeMul','eyeMulR','eyeMulL','mouthWidth']) {
+      const value = typeof E[key] === 'number' ? E[key] : 1;
+      ex[key] += (value - ex[key]) * kFade;
+    }
     const elapsed = (nowT - exprT0) / 1000;
     for (const k of EX_KEYS) {
       const tg = typeof E[k] === 'number' ? E[k] : 0;
@@ -2604,7 +2345,6 @@ export async function createK2DEngine(canvas, opts = {}) {
   function stepParams(dt, timeMs) {
     nowT = timeMs;
     if (activeVoice && activeVoice.playing) {
-      kmDirect = null;
       const tSec = activeVoice.audioFailed ? (timeMs - activeVoice.startTimeMs) / 1000 : activeVoice.audio.currentTime;
       if (!sampleVoice(tSec) && activeVoice.audioFailed && tSec > (activeVoice.data.duration || 8)) {
         activeVoice.playing = false;
@@ -2625,7 +2365,10 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
 
     stepExpr(dt, false);
+    smoothPose(dt);
+  }
 
+  function smoothPose(dt) {
     for (const p of PARAMS) {
       if (p.key === 'gazeX' || p.key === 'gazeY') {
         gazeStep(GAZE_SPRING[p.key], p.key, dt);
@@ -2639,7 +2382,6 @@ export async function createK2DEngine(canvas, opts = {}) {
   const invCanvasW = 1 / ((model.size && model.size[0]) || 2048);
   const invCanvasH = 1 / ((model.size && model.size[1]) || 2048);
   let relightConfig = null;
-  const ZERO_ROT = [0, 0, 0];
 
   const faceCenterUV = (() => {
     if (Array.isArray(model.faceCenterUV) && model.faceCenterUV.length >= 2) return model.faceCenterUV;
@@ -2695,8 +2437,12 @@ export async function createK2DEngine(canvas, opts = {}) {
     p.clothRole = options.clothRole;
     gbufDraws.push({ d, rect, options, isHeadLayer });
   }
-  const clothOrder = stage ? parts : bindCloth(parts, waistY, BODY_BOTTOM, FACE_H);
-  const deformationOrder = stage ? stage.ordered(parts) : bindOrnaments(clothOrder, model.size, garmentAlpha);
+  if (!stage) bindCloth(parts, waistY, BODY_BOTTOM, FACE_H);
+  const deformationOrder = stage ? stage.ordered(parts) : bindOrnaments(parts, model.size, garmentAlpha);
+  if (stage && bust) {
+    const explicit = LAYERS.some(l => l.bustTarget);
+    for (const p of deformationOrder) p.bustTarget = !p.trimSupport && Boolean(p.L.bustTarget || (!explicit && p.clothRole === 3 && p.L.rigidity !== 'rigid'));
+  }
   const orders = shadowOrders(gbufDraws.map(({ d }) => d.p.L));
   gbufDraws.forEach(({ options }, i) => { options.shadowOrder = orders[i]; });
 
@@ -2811,13 +2557,15 @@ export async function createK2DEngine(canvas, opts = {}) {
     updateWind?.();
     const acc = stage?.local(dragAccX,dragAccY);
     phys.step(dt, { eyes: physicsEyes, eyeRest, idle, exprName, dragAccX:acc?.[0] ?? dragAccX, dragAccY:acc?.[1] ?? dragAccY, inhale, rebound });
-    if (!stage) stepLimbs(dt, timeMs);
-    const drive = stage ? (stage.state.q[0]+(input.clothPulse ?? 0))/FACE_H
+    const wind = phys.getWind();
+    const drive = stage ? (stage.drive+(input.clothPulse ?? 0))/FACE_H
       : F.bodyX + F.bodyZ*0.30 + F.yaw/110 + (limbDrive.active ? (limbDrive.dragNormX || 0)*0.35 : 0);
     drape.step(dt, timeMs, drive, gpu.garmentStrength() * user.body * (stage && input.secondary === false ? 0 : 1),
-      idle || limbDrive.active ? 1 : 0);
-    stepBust(dt);
-    const wind = phys.getWind();
+      stage ? stage.local(...wind) : (idle || limbDrive.active ? 1 : 0));
+    bust?.step(dt, { active: user.body > 0.01 && (idle || limbDrive.active), off: Boolean(stage && (input.secondary === false || user.body <= 0.01)),
+      userBody: user.body, breath: stage ? (Number(breath) * 0.5 + 0.5) * user.body : body.breath, bounceY: body.bounceY,
+      sway: stage ? stage.drive : body.sway, roll: stage ? (stage.state.bones.get('chest')?.angle ?? 0) * stage.solver.rig.handedness : body.roll,
+      yaw: F.yaw, pitch: F.pitch, dragAccX: acc?.[0] ?? dragAccX, limbDrive });
     dragAccX *= Math.exp(-dt * 18);
     dragAccY *= Math.exp(-dt * 18);
 
@@ -2891,6 +2639,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       deformPart(p, o);
       if (p.volume) p.volume();
       if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
+      if (p.bustTarget) bust.apply(p.mesh);
       p.constraint?.(dt, user.body, wind);
       if (stage) {
         stage.finish(p,dt);
@@ -2898,7 +2647,8 @@ export async function createK2DEngine(canvas, opts = {}) {
       } else if (!skipDraw) gpu.uploadPos(p.mesh);
     }
     if (skipDraw && !stage) return;
-    if (stage) {
+    skipping = skipDraw;
+    if (stage && !skipDraw) {
       gpu.beginFrame(view4,useRelight);
       for (const mesh of ready) gpu.uploadPos(mesh);
     }
@@ -2919,7 +2669,6 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
     gpu.endMaskPass();
 
-    lastGlossDraws = 0;
     for (const d of draws) {
       if (soloGroup) {
         if (d._grp === undefined) d._grp = drawGroupOf(d);
@@ -2982,7 +2731,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const yawRatio = clamp(Math.abs(pose.sinY) / 0.24, 0, 1);
         const outAlpha = model.faceOutlineless ? (0.28 + 0.26 * yawRatio) : (0.14 + 0.56 * yawRatio);
         const strokePx = Math.max(model.faceOutlineless ? 0.95 : 1.15, (model.faceOutlineless ? 1.15 : 1.50) * (canvas.height / 1080));
-        const fPos = recorder?.pos(p.mesh) ?? p.mesh.pos;
+        const fPos = p.mesh.pos;
         let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
         for (let i = 0; i < fPos.length; i += 2) {
           const fx = fPos[i], fy = fPos[i + 1];
@@ -3026,7 +2775,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       relightConfig.wind = wind;
       const eyeUvBox = (part) => {
         if (!part || !part.mesh || !part.mesh.n) return [0, 0, 0.01, 0.01];
-        const pos = recorder?.pos(part.mesh) ?? part.mesh.pos;
+        const pos = part.mesh.pos;
         let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
         for (let k = 0; k < part.mesh.n; k++) {
           const px = pos[k * 2], py = pos[k * 2 + 1];
@@ -3052,7 +2801,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     } else {
       gpu.endFrame();
     }
-    recorder?.commit(skipDraw);
+    skipping = false;
   }
 
   let rafId = 0, lastRaf = 0, running = false;
@@ -3104,50 +2853,18 @@ export async function createK2DEngine(canvas, opts = {}) {
     phys.injectImpulse(dxPx * 18, dyPx * 14, 0);
   }
 
-  function setPoseImmediate(p = {}) {
-    mode = 'manual';
-    if (typeof p.idle === 'boolean') idle = p.idle;
-    if (typeof p.expr === 'string') setExpr(p.expr, true);
-    applyPose(p, target, cur, true);
-    kmDirect = typeof p.mouthKey === 'string' ? { [p.mouthKey]: 1 } : p.mouthKey ?? null;
-    stepExpr(0, true);
-    renderFrame(nowT, 0, false, p.expression, p.p2lMouthParams ?? {});
-  }
-
-  function simulateSteps(totalSec, fps = 60, fn = null) {
-    stop();
-    const dt = 1 / fps;
-    const steps = Math.max(1, Math.round(totalSec * fps));
-    for (let i = 0; i < steps; i++) {
-      nowT += dt * 1000;
-      if (fn) fn(i * dt, i, steps);
-      stepParams(dt, nowT);
-      renderFrame(nowT, dt, i < steps - 1);
-    }
-    return phys.getTelemetry();
-  }
-
   function stepExternal(dt, timeMs, ext = {}, doDraw = true) {
     if (!Number.isFinite(dt) || dt < 0 || !Number.isFinite(timeMs)) return;
     nowT = timeMs;
     mode = 'manual';
     extActingOn = !!ext.acting;
     if (typeof ext.idle === 'boolean') idle = ext.idle;
-    kmDirect = null;
-    if (stage) Object.assign(limbDrive, { active:false, breathRaw:undefined });
+    Object.assign(limbDrive, { active:false, breathRaw:undefined });
     limbDrive.rebound = undefined;
     if (ext.limbDrive) assignDrive(limbDrive, ext.limbDrive);
     applyPose(ext, target, cur, ext.immediate);
-    if (!ext.immediate) {
-      for (const pr of PARAMS) {
-        if (pr.key === 'gazeX' || pr.key === 'gazeY') {
-          gazeStep(GAZE_SPRING[pr.key], pr.key, dt);
-          continue;
-        }
-        const alpha = dt > 1e-5 ? 1 - Math.exp(-dt * pr.k) : 1;
-        cur[pr.key] += (target[pr.key] - cur[pr.key]) * alpha;
-      }
-    } else {
+    if (!ext.immediate) smoothPose(dt);
+    else {
       cur.gazeX = target.gazeX;
       cur.gazeY = target.gazeY;
     }
@@ -3162,9 +2879,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     exprName = '通常';
     exprT0 = -1e9;
     ex.eyeMul = 1; ex.mouthWidth = 1; ex.eyeMulR = 1; ex.eyeMulL = 1;
-    for (const k of EX_KEYS) { ex[k] = 0; exV[k] = 0; exFrom[k] = 0; }
+    for (const k of EX_KEYS) { ex[k] = 0; exV[k] = 0; }
     for (const k in diffW) diffW[k] = 0;
-    for (const p of PARAMS) target[p.key] = cur[p.key] = F[p.key] = P_OF[p.key].def;
+    for (const p of PARAMS) target[p.key] = cur[p.key] = F[p.key] = P_OF[p.key];
     eyeRest = 1;
     browSp.x = null; browSp.v = 0;
     GAZE_SPRING.gazeX.v = 0; GAZE_SPRING.gazeX.pt = null;
@@ -3172,19 +2889,14 @@ export async function createK2DEngine(canvas, opts = {}) {
     blink.next = 1400; blink.steps = null; blink.i = 0; blink.t0 = 0;
     mouse.x = 0; mouse.y = 0;
     dragAccX = 0; dragAccY = 0;
-    limbs.reset();
+    for (const key in limbDrive) delete limbDrive[key];
     if (stage) {
-      stage.reset(); recorder.reset();
+      stage.reset();
       for (const part of parts) part.gravityAngle = 0;
     }
     drape.reset();
-    if (bust) {
-      bust.rx = bust.ry = bust.rvx = bust.rvy = 0;
-      bust.lx = bust.ly = bust.lvx = bust.lvy = 0;
-      bust.prevBounceY = bust.prevSway = bust.prevBreath = bust.prevYaw = bust.prevPitch = 0;
-    }
+    bust?.reset();
     stopVoice();
-    kmDirect = null;
     for (const k in exMouth) delete exMouth[k];
     keyMouth?.step({ closed: 1 }, 0, 0);
     for (const p of parts) p.constraint?.reset?.();
@@ -3206,116 +2918,55 @@ export async function createK2DEngine(canvas, opts = {}) {
     gpu.dispose();
   }
 
-  const physPartsById = {};
-  for (const p of parts) {
-    if (p.phys && p.phys.id) physPartsById[p.phys.id] = p;
+  function projectHead(x, y) {
+    const pt = [0,0];
+    surfMap(SKIN, x, y, pt);
+    headPose(pt);
+    return stage ? stage.world(pt) : pt;
   }
 
   function getSkeletonOverlay() {
-    const pt = [0, 0];
-    const evalBody = (x, y) => { bodyT(x, y, pt); return [pt[0], pt[1]]; };
-    const evalHead = (x, y) => { surfMap(SKIN, x, y, pt); headPose(pt); return [pt[0], pt[1]]; };
-
     const collarY = CHIN_Y + 0.24 * FACE_H;
-    const chestY = lerp(collarY, waistY, 0.48);
-    const pelvisY = Math.min(BODY_BOTTOM - 28 * S, waistY + 0.28 * (BODY_BOTTOM - waistY));
-    const spine = [
-      evalBody(HX, collarY),
-      evalBody(HX, chestY),
-      evalBody(HX, waistY),
-      evalBody(HX, pelvisY),
-    ];
-
+    const pelvisY = Math.min(BODY_BOTTOM - 28*S, waistY + 0.28*(BODY_BOTTOM - waistY));
+    const bones = stage?.state.bones;
+    const spine = bones ? ['neck','chest','spine','pelvis'].map(id =>
+      [...(bones.get(id) ?? bones.get('chest') ?? bones.values().next().value).p])
+      : [collarY,lerp(collarY,waistY,0.48),waistY,pelvisY].map(y => {
+        const p = [0,0];
+        bodyT(HX,y,p);
+        return p;
+      });
+    const piv = [PIV[0] + pose.ox, PIV[1] + pose.oy];
     const headRig = {
-      piv: [PIV[0] + pose.ox, PIV[1] + pose.oy],
-      collar: spine[0],
-      chin: evalHead(HX, CHIN_Y),
-      center: evalHead(HX, FACE_TOP + 0.52 * FACE_H),
-      crown: evalHead(HX, FACE_TOP + 0.04 * FACE_H),
-      sideL: evalHead(HX - R0 * 0.92, FACE_TOP + 0.50 * FACE_H),
-      sideR: evalHead(HX + R0 * 0.92, FACE_TOP + 0.50 * FACE_H),
+      piv:stage ? stage.world(piv) : piv, collar:spine[0], chin:projectHead(HX,CHIN_Y),
+      center:projectHead(HX,FACE_TOP+0.52*FACE_H), crown:projectHead(HX,FACE_TOP+0.04*FACE_H),
+      sideL:projectHead(HX-R0*0.92,FACE_TOP+0.5*FACE_H), sideR:projectHead(HX+R0*0.92,FACE_TOP+0.5*FACE_H),
     };
-
-    if (stage) {
-      const bones = stage.state.bones;
-      for (const [i,id] of ['neck','chest','spine','pelvis'].entries()) {
-        const point = bones.get(id) ?? bones.get('chest') ?? bones.values().next().value;
-        spine[i] = [...point.p];
-      }
-      for (const [key,pt] of Object.entries(headRig)) {
-        if (key === 'collar') headRig.collar = spine[0];
-        else if (Array.isArray(pt)) stage.world(pt);
-      }
-    }
-    const armBones = limbs.arms.map((a) => {
-      const pSh = [0, 0], pEl = [0, 0], pWr = [0, 0], pTip = [0, 0];
-      armDeform(a, a.shX, a.shY, pSh);
-      armDeform(a, a.elX, a.elY, pEl);
-      armDeform(a, a.wrX, a.wrY, pWr);
-      armDeform(a, a.tipX, a.tipY, pTip);
-      const restTip = [0, 0], restEl = [0, 0];
-      bodyT(a.tipX, a.tipY, restTip);
-      bodyT(a.elX, a.elY, restEl);
-      a.lastWristDx = +(pTip[0] - restTip[0]).toFixed(2);
-      a.lastWristDy = +(pTip[1] - restTip[1]).toFixed(2);
-      return {
-        side: a.side,
-        joints: [pSh, pEl, pWr, pTip],
-        theta1Deg: +(a.theta1 * 180 / Math.PI).toFixed(2),
-        theta2Deg: +(a.theta2 * 180 / Math.PI).toFixed(2),
-        theta3Deg: +(a.theta3 * 180 / Math.PI).toFixed(2),
-        elbowDispPx: +Math.hypot(pEl[0] - restEl[0], pEl[1] - restEl[1]).toFixed(2),
-        wristDx: a.lastWristDx,
-        wristDy: a.lastWristDy,
-      };
-    });
+    const armBones = [];
     if (stage) for (const side of [-1,1]) {
       const joints = ['shoulder','elbow','wrist','hand'].map(id =>
         stage.state.bones.get(id+(side < 0 ? '_L' : '_R'))?.p?.slice());
       if (joints.every(Boolean)) armBones.push({ side,joints });
     }
-    const wideSleeveBones = limbs.wideSleeves.map((ws) => {
-      const p0 = [0, 0], p1 = [0, 0], p2 = [0, 0];
-      const midX = ws.pivX + ws.side * 0.55 * R0;
-      const tipX = ws.side < 0 ? ws.x0 + 0.16 * ws.w : ws.x0 + 0.84 * ws.w;
-      wideSleeveDeform(ws, ws.pivX, ws.pivY, p0);
-      wideSleeveDeform(ws, midX, ws.y0 + 0.52 * ws.h, p1);
-      wideSleeveDeform(ws, tipX, ws.y0 + 0.88 * ws.h, p2);
-      return {
-        side: ws.side,
-        name: ws.name,
-        joints: [p0, p1, p2],
-        phi1Deg: +(ws.phi1 * 180 / Math.PI).toFixed(2),
-        phi2Deg: +(ws.phi2 * 180 / Math.PI).toFixed(2),
-      };
-    });
-
     const hairBones = [];
-    if (CLUMPS) {
-      for (const [nm, info] of Object.entries(CLUMPS)) {
-        const fn = CLUMP_DEF[nm];
-        if (!fn) continue;
-        const sts = info.field && Array.isArray(info.strands) ? info.strands : [info];
-        for (let si = 0; si < sts.length; si++) {
-          const st = sts[si];
-          if (!st.root || !st.tip) continue;
-          const r = st.root, tp = st.tip;
-          const joints = [];
-          for (let k = 0; k <= 4; k++) {
-            const u = k / 4;
-            const p = [0, 0];
-            fn(lerp(r[0], tp[0], u), lerp(r[1], tp[1], u), p);
-            joints.push(stage ? stage.world(p) : p);
-          }
-          hairBones.push({ name: `${nm}_${si}`, grp: st.g || info.g || 'front', joints });
-        }
+    for (const [nm,info] of Object.entries(CLUMPS ?? {})) {
+      const fn = CLUMP_DEF[nm];
+      if (!fn) continue;
+      const strands = info.field && Array.isArray(info.strands) ? info.strands : [info];
+      for (const [i,{root,tip,g}] of strands.entries()) {
+        if (!root || !tip) continue;
+        const joints = Array.from({length:5}, (_,k) => {
+          const p = [0,0];
+          fn(lerp(root[0],tip[0],k/4),lerp(root[1],tip[1],k/4),p);
+          return stage ? stage.world(p) : p;
+        });
+        hairBones.push({ name:nm+'_'+i, grp:g || info.g || 'front', joints });
       }
     }
-
     const pendulums = [];
-    for (const s of PHYS) {
-      const pp = physPartsById[s.id];
-      if (!pp) continue;
+    for (const pp of parts) {
+      const s = pp.phys;
+      if (!s?.id) continue;
       const p0 = [0, 0], p1 = [0, 0];
       pp.deform(s.px, s.py, p0);
       pp.deform(s.px, s.py + s.len * (s.type === 'sprout' ? -1 : 1), p1);
@@ -3323,143 +2974,35 @@ export async function createK2DEngine(canvas, opts = {}) {
       pendulums.push({ id: s.id, label: s.label || s.id, root: p0, tip: p1 });
     }
 
-    const env = head.getSafeEnvelope();
-    const cd = env && env.cardinalDeg;
-    const safeEnv = cd ? {
-      yawMinDeg: cd.left,
-      yawMaxDeg: cd.right,
-      pitchMinDeg: cd.down,
-      pitchMaxDeg: cd.up,
-    } : null;
-
-    const bustOverlay = bust ? (() => {
-      const pR = [0, 0], pL = [0, 0], pClavL = [0, 0], pClavR = [0, 0];
-      topwearDeform(bust.r.cx, bust.r.cy, pR);
-      topwearDeform(bust.l.cx, bust.l.cy, pL);
-      bodyT(bust.r.cx - bust.r.rx * 1.4, bust.shoulderY, pClavL);
-      bodyT(bust.l.cx + bust.l.rx * 1.4, bust.shoulderY, pClavR);
-      return {
-        clavL: pClavL,
-        clavR: pClavR,
-        r: [pR[0], pR[1], bust.r.rx, bust.r.ry],
-        l: [pL[0], pL[1], bust.l.rx, bust.l.ry],
-      };
-    })() : null;
+    const bustOverlay = null;
 
     return {
       spine,
       headRig,
       faceBounds: { hx: HX, r0: R0, top: FACE_TOP, chin: CHIN_Y, h: FACE_H },
       arms: armBones,
-      wideSleeves: wideSleeveBones,
       hair: hairBones,
       pendulums,
       bustOverlay,
-      legs: {
-        thetaDeg: +(limbs.legs.theta * 180 / Math.PI).toFixed(2),
-        hemThetaDeg: +(limbs.legs.hemTheta * 180 / Math.PI).toFixed(2),
-        waistY,
-      },
-      safeEnv,
-      clumpCount: phys.getTelemetry().clumpCount,
+      safeEnv:head.getSafeEnvelope(),
     };
-  }
-
-  function getSleeveSeamDiagnostics() {
-    const pTw = parts.find((p) => p.L.name === '上衣' || p.L.bustTarget || (p.L.path === '上半身' && p.L.name !== '首'));
-    const outA = [0, 0], outB = [0, 0], outC = [0, 0];
-    const items = [];
-    for (const a of limbs.arms) {
-      let maxSleeveGapPx = 0;
-      let shoulderTorsoDriftPx = 0;
-      if (pTw) {
-        pTw.deform(a.shX, a.shY, outA);
-        bodyT(a.shX, a.shY, outC);
-        shoulderTorsoDriftPx = Math.hypot(outA[0] - outC[0], outA[1] - outC[1]);
-        if (a.sleeveExitS > 0) {
-          const pts = [
-            [lerp(a.shX, a.pivX, 0.5), lerp(a.shY, a.pivY, 0.5)],
-            [a.pivX, a.pivY],
-          ];
-          for (const [px, py] of pts) {
-            bodyT(px, py, outA);
-            armDeform(a, px, py, outB);
-            const g = Math.hypot(outA[0] - outB[0], outA[1] - outB[1]);
-            if (g > maxSleeveGapPx) maxSleeveGapPx = g;
-          }
-        }
-      }
-      armDeform(a, a.tipX, a.tipY, outA);
-      bodyT(a.tipX, a.tipY, outC);
-      const handDriftPx = Math.hypot(outA[0] - outC[0], outA[1] - outC[1]);
-      items.push({
-        side: a.side,
-        handAnchored: a.handAnchored,
-        hasSleeveExit: a.sleeveExitS > 0,
-        maxSleeveGapPx: +maxSleeveGapPx.toFixed(2),
-        shoulderTorsoDriftPx: +shoulderTorsoDriftPx.toFixed(2),
-        handDriftPx: +handDriftPx.toFixed(2),
-      });
-    }
-    return items;
   }
 
   return {
     model,
-    modelName,
     ...(stage && { getSkeletonDebug: () => structuredClone({
-      state:stage.state, stats:stage.solver.stats, inverted:stage.inverted, frame:recorder.frame,
+      state:stage.state, stats:stage.solver.stats, inverted:stage.inverted,
     }) }),
-    gpu,
-    head,
-    phys,
-    limbs,
-    eyes,
-    keyMouth,
-    VIEW,
-    VIEW0,
-    tune,
-    eyeTune,
-    user,
-    target,
-    cur,
-    EXPR,
-    start,
-    stop,
+    gpu:device, head, phys, eyes, keyMouth, VIEW, VIEW0, tune, eyeTune, user, target, cur, EXPR,
+    start, stop,
     setMode: (m) => { mode = m; },
-    getMode: () => mode,
     setIdle: (v) => { idle = !!v; },
     setShowHair: (v) => { showHair = !!v; },
-    getShowHair: () => showHair,
     setLayerSolo: (g) => { soloGroup = ['hair', 'face', 'body', 'acc'].includes(g) ? g : null; },
-    getLayerSolo: () => soloGroup,
-    setExpr,
-    getExpr: () => exprName,
-    setPointer,
-    triggerBounce,
-    triggerActing,
-    getActingState: () => acting.getState(),
-    getExpressionState: () => expression,
+    setExpr, setPointer, triggerBounce, triggerActing,
     hasExpressionGuide: Boolean(painted),
-    getFlowFields: () => {
-      const out = {};
-      if (CLUMPS) {
-        for (const [nm, info] of Object.entries(CLUMPS)) {
-          if (info && info.flow) out[nm] = info.flow;
-        }
-      }
-      return out;
-    },
-    applyDragDelta,
-    setPoseImmediate,
-    stepExternal,
-    simulateSteps,
-    reset,
-    playVoice,
-    stopVoice,
-    dispose,
+    applyDragDelta, stepExternal, reset, playVoice, stopVoice, dispose,
     setRelightConfig: (cfg) => { relightConfig = cfg || null; },
-    getRelightConfig: () => relightConfig,
     getRelightLantern: () => {
       const l = relightConfig && relightConfig.enabled && relightConfig.lantern;
       return l && l.strength > 0.05 ? { active: true, x: l.x, y: l.y, strength: l.strength } : null;
@@ -3469,174 +3012,17 @@ export async function createK2DEngine(canvas, opts = {}) {
     hasRelightMaps: () => gpu.hasRelightMaps(),
     resetRelightParticles: () => { if (gpu.resetParticles) gpu.resetParticles(); },
     getFrameStats: () => (gpu.getFrameStats ? gpu.getFrameStats() : null),
-    renderNow: () => renderFrame(nowT, 0, false),
-    getClosedEyeGlossDraws: () => lastGlossDraws,
     getSkeletonOverlay,
-    getSleeveSeamDiagnostics,
-    getMotionParts: () => parts,
-    getTelemetry: () => {
-      const [rx, ry] = eyes.R.irisPx.map(v => +v.toFixed(2));
-      const [lx, ly] = eyes.L.irisPx.map(v => +v.toFixed(2));
-      let maxSkirtIdx = -1, minTopIdx = 1e9;
-      for (let i = 0; i < LAYERS.length; i++) {
-        const Lp = LAYERS[i].path || '';
-        if (Lp === '下装' || LAYERS[i].dressHem) maxSkirtIdx = Math.max(maxSkirtIdx, i);
-        if (Lp === '上半身') minTopIdx = Math.min(minTopIdx, i);
-      }
-      const armSandwich = [];
-      const armBboxBySide = {};
-      for (let i = 0; i < LAYERS.length; i++) {
-        const L = LAYERS[i];
-        if (L.path === '上半身/腕' && typeof L.limbSide === 'number') {
-          const arm = limbs.bySide[L.limbSide];
-          if (arm && !arm.handAnchored && maxSkirtIdx >= 0 && minTopIdx < 1e9 && i > maxSkirtIdx && i < minTopIdx) {
-            armSandwich.push({ name: L.name, idx: i, maxSkirtIdx, minTopIdx });
-          }
-          const b = armBboxBySide[L.limbSide] || [1e9, 1e9, -1e9, -1e9];
-          b[0] = Math.min(b[0], L.x);
-          b[1] = Math.min(b[1], L.y);
-          b[2] = Math.max(b[2], L.x + L.w);
-          b[3] = Math.max(b[3], L.y + L.h);
-          armBboxBySide[L.limbSide] = b;
-        }
-      }
-      const armCouplingViolations = [];
-      for (const a of limbs.arms) {
-        const ab = armBboxBySide[a.side];
-        if (!ab) continue;
-        const aArea = Math.max(1, (ab[2] - ab[0]) * (ab[3] - ab[1]));
-        for (let i = 0; i < LAYERS.length; i++) {
-          const L = LAYERS[i];
-          if (L.hidden || L.path !== '上半身' || typeof L.limbSide === 'number' || L.name === '首' || L.bustTarget) continue;
-          const straddlesCenter = L.x < HX - R0 * 0.25 && (L.x + L.w) > HX + R0 * 0.25;
-          if (straddlesCenter) continue;
-          const moveY = (a.handAnchored || a.sleeveExitS >= 0.40)
-            ? (a.elY + 0.35 * Math.max(80, a.tipY - a.elY))
-            : Math.max(a.elY, a.pivY || a.shY);
-          if ((L.y + L.h) <= moveY + 24) continue;
-          const ox0 = Math.max(L.x, ab[0]), oy0 = Math.max(L.y, ab[1]);
-          const ox1 = Math.min(L.x + L.w, ab[2]), oy1 = Math.min(L.y + L.h, ab[3]);
-          if (ox1 <= ox0 || oy1 <= oy0) continue;
-          const ovArea = (ox1 - ox0) * (oy1 - oy0);
-          const lArea = Math.max(1, L.w * L.h);
-          const selfRatio = ovArea / lArea;
-          const armRatio = ovArea / aArea;
-          const isSleeve = L.name.toLowerCase().includes('sleeve');
-          if (selfRatio >= 0.35 || isSleeve || armRatio >= 0.20) {
-            if (!stage && !isSleeve && mountedOnBelt(L)) continue;
-            armCouplingViolations.push({
-              name: L.name,
-              side: a.side,
-              reason: selfRatio >= 0.35 ? 'arm_accessory_unrigged' : 'sleeve_unrigged_over_arm',
-              overlapSelf: +selfRatio.toFixed(3),
-              overlapArm: +armRatio.toFixed(3),
-            });
-          }
-        }
-      }
-      const upperLashViolations = [];
-      for (const side of ['R', 'L']) {
-        const ec = model.curves && model.curves['eye' + side];
-        const ul = byName['上まつ毛' + side];
-        if (!ec || !ul || !Array.isArray(ec.L) || !ec.L.length) continue;
-        let lMax = -1e9;
-        for (let k = 0; k < ec.L.length; k++) if (ec.L[k] > lMax) lMax = ec.L[k];
-        const ulBot = ul.y + ul.h;
-        if (ulBot > lMax + 0.5) {
-          upperLashViolations.push({
-            side,
-            ulBot,
-            lowerMax: +lMax.toFixed(1),
-            overhangPx: +(ulBot - lMax).toFixed(1),
-          });
-        }
-      }
-      const hairStratumViolations = model.pipeline === 'nb3' ? checkHairOrder(LAYERS, CHIN_Y, FACE_H) : [];
-      const faceL = byName['輪郭ベース'];
-      const eRot = [0, 0], mRot = [0, 0], cRot = [0, 0];
-      surfMap(SKIN, 0.5 * (eyes.R.cx + eyes.L.cx), 0.5 * (eyes.R.cy + eyes.L.cy), eRot);
-      headPose(eRot);
-      surfMap(SKIN, mouthCx, mouthYc0, mRot);
-      headPose(mRot);
-      surfMap(SKIN, HX, CHIN_Y, cRot);
-      headPose(cRot);
-      if (stage) { stage.world(eRot); stage.world(mRot); stage.world(cRot); }
-      const jointModelPts = {
-        ...(stage && { wrists:[-1,1].flatMap(side => {
-          const wrist = stage.state.bones.get(side < 0 ? 'wrist_L' : 'wrist_R');
-          return wrist ? [{ side,point:[...wrist.p] }] : [];
-        }) }),
-        size: [model.size[0], model.size[1]],
-        hx: +cRot[0].toFixed(1),
-        r0: +R0.toFixed(1),
-        eyeCenter: [+eRot[0].toFixed(1), +eRot[1].toFixed(1)],
-        mouthCenter: [+mRot[0].toFixed(1), +mRot[1].toFixed(1)],
-        chinY: +cRot[1].toFixed(1),
-        faceBox: faceL ? [faceL.x, faceL.y, faceL.w, faceL.h] : null,
-        arms: limbs.arms.map((a) => ({
-          side: a.side,
-          sh: [+a.shX.toFixed(1), +a.shY.toFixed(1)],
-          el: [+a.elX.toFixed(1), +a.elY.toFixed(1)],
-          tip: [+a.tipX.toFixed(1), +a.tipY.toFixed(1)],
-          box: armBboxBySide[a.side] || null,
-        })),
-      };
-      const motion = {};
-      const probe = (name, x, y) => {
-        const p = parts.find(p => p.L.name === name);
-        const xy = [x, y];
-        p.deform(x, y, xy);
-        return xy;
-      };
-      if (held && byName.held_back && byName.held_grip) {
-        const a = byName.held_back, b = byName.held_grip;
-        const top = probe(a.name, a.x, a.y);
-        const tip = probe(b.name, b.x, b.y + b.h);
-        const dist = Math.hypot(a.x - b.x, a.y - b.y - b.h);
-        motion.spanError = Math.abs(Math.hypot(top[0] - tip[0], top[1] - tip[1]) - dist);
-        motion.grip = probe(b.name, ...model.heldGrip);
-      }
-      return Object.assign(phys.getTelemetry(), {
-        motion,
-        model: modelName,
-        expr: exprName,
-        apertR: +(eyes.R.ke ? eyes.R.ke.apert : eyes.R.open).toFixed(3),
-        apertL: +(eyes.L.ke ? eyes.L.ke.apert : eyes.L.open).toFixed(3),
-        irisOffsetPx: { rx, ry, lx, ly },
-        eyeSizePx: { rw: eyes.R.apertureWidth, rh: eyes.R.H, lw: eyes.L.apertureWidth, lh: eyes.L.H },
-        armAngles: limbs.arms.map((a) => ({
-          side: a.side,
-          handAnchored: !!a.handAnchored,
-          theta1: +a.theta1.toFixed(4),
-          theta2: +a.theta2.toFixed(4),
-          theta3: +a.theta3.toFixed(4),
-        })),
-        wideSleeveAngles: limbs.wideSleeves.map((ws) => ({
-          name: ws.name,
-          side: ws.side,
-          phi1: +ws.phi1.toFixed(4),
-          phi2: +ws.phi2.toFixed(4),
-        })),
-        legAngles: {
-          theta: +limbs.legs.theta.toFixed(4),
-          hemTheta: +limbs.legs.hemTheta.toFixed(4),
-        },
-        armSandwich,
-        armCouplingViolations,
-        upperLashViolations,
-        hairStratumViolations,
-        jointModelPts,
-        glossDraws: lastGlossDraws,
-        layers: parts.length,
-        armCount: limbs.arms.length,
-        bustActive: !!bust,
-        bustDisp: bust ? {
-          rx: +bust.rx.toFixed(3), ry: +bust.ry.toFixed(3),
-          lx: +bust.lx.toFixed(3), ly: +bust.ly.toFixed(3),
-        } : null,
-        clamp: head.getLastClamp(),
-        safeEnv: head.getSafeEnvelope(),
+    getTelemetry() {
+      const [hx,chinY] = projectHead(HX,CHIN_Y);
+      const wrists = [-1,1].flatMap(side => {
+        const wrist = stage?.state.bones.get(side < 0 ? 'wrist_L' : 'wrist_R');
+        return wrist ? [{ side,point:[...wrist.p] }] : [];
       });
+      return { ...phys.getTelemetry(), jointModelPts:{
+        hx, chinY, r0:R0, wrists, mouthCenter:projectHead(mouthCx,mouthYc0),
+        eyeCenter:projectHead((eyes.R.cx+eyes.L.cx)/2,(eyes.R.cy+eyes.L.cy)/2),
+      } };
     },
   };
 }
