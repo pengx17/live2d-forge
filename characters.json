@@ -14,24 +14,10 @@
       "label": "塞莱斯特",
       "pipeline": "nb3",
       "orig": "work/oc_celeste/nb3_work/stage0/orig_2k.png",
-      "zoom": 1.12,
-      "offsetY": 44,
+      "zoom": 1.08,
+      "offsetY": 0,
       "voiceZh": true,
       "voiceEn": true
-    },
-    {
-      "id": "obsidian_lyra",
-      "label": "黑曜星仪师 · 莱拉",
-      "orig": "seethrough_v4/rgba/obsidian_lyra_rgba.png",
-      "seethrough_dir": "seethrough_v4/out/obsidian_lyra",
-      "seethrough_head_dir": "seethrough_v4/out_head/obsidian_lyra",
-      "mouth_mood": "warm",
-      "zoom": 1.08,
-      "offsetY": 42,
-      "voiceZh": true,
-      "voiceEn": true,
-      "back_hair_clean_png": "assets/guides/obsidian_lyra_backhair_clean.jpg",
-      "open_mouth_png": "assets/guides/obsidian_lyra_open_mouth.jpg"
     }
   ]
 }

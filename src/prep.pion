@@ -176,7 +176,7 @@ fn prep_run(world : World, args : Array[String]) -> Result[Int,String] {
     else if !a.starts_with("-") && input_p == "" { input_p = a; i = i+1 }
     else { return Err("invalid prep option: "+a) }
   }
-  if input_p == "" || out_rgba == "" { return Err("usage: live2d-forge prep <input_img> -o <out_rgba.png> [--full-body] [--matte <png>] [--out-json <path>]") }
+  if input_p == "" || out_rgba == "" { return Err("usage: live2d-forge prep <input_img> -o <out_rgba.png> [--full-body] [--matte <png>] [--size <px>] [--preview-dark <png>] [--out-json <path>]") }
   let src = codec::read_image(world,input_p)?
   let target = if size_opt > 0 { size_opt } else if size_opt < 0 { return Err("invalid --size") } else if src.width.max(src.height) > 1024 { 2048 } else { 1024 }
   let ji = fn(v : Int) -> json::Json { json::Json::int(v.to_int64()) }
