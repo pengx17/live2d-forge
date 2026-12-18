@@ -1,3 +1,5 @@
+import { stT } from "./stage_i18n.js";
+
 // Phone tilt as a gaze source: the stage behaves like a window into the room, so tilting the handset
 // left or down turns the character toward the viewer who is holding it. Angles arrive in the device
 // frame, so they are rotated into the screen frame and measured against a neutral captured on start.
@@ -132,4 +134,58 @@ export function createGyroGaze({ onGaze, onLost }) {
     // Reports whether readings ever arrived, so the UI can say so instead of looking broken.
     hasReadings: () => samples >= 12,
   };
+}
+
+export function mountGyroControl({ btn, isMobile, isEmbed, onGaze, onStop, onStatus, onError, onCloseMore }) {
+  let gyroGaze = null;
+  const wanted = () => { try { return localStorage.getItem("l2d_gyro") !== "0"; } catch (_) { return true; } };
+  const setWanted = (on) => { try { localStorage.setItem("l2d_gyro", on ? "1" : "0"); } catch (_) {} };
+  const syncBtn = () => {
+    if (!btn) return;
+    const on = Boolean(gyroGaze?.isRunning());
+    btn.classList.toggle("active", on);
+    btn.textContent = on ? (gyroGaze.hasReadings() ? stT("跟随手机", "Following") : stT("等待传感器", "Waiting…")) : stT("陀螺仪", "Gyro");
+  };
+  const ensure = () => (gyroGaze ||= createGyroGaze({
+    onGaze: (nx, ny, vx, vy) => {
+      if (btn && btn.textContent !== stT("跟随手机", "Following")) syncBtn();
+      onGaze(nx, ny, vx, vy);
+    },
+    onLost: () => onStatus(stT("没读到陀螺仪数据", "No gyroscope readings")),
+  }));
+  if (btn && gyroSupported() && isMobile) {
+    btn.hidden = false;
+    btn.onclick = async () => {
+      ensure();
+      if (gyroGaze.isRunning()) { gyroGaze.stop(); onStop(); setWanted(false); syncBtn(); return; }
+      setWanted(true);
+      const ok = await gyroGaze.start();
+      syncBtn();
+      if (!ok) {
+        onError(stT("陀螺仪没拿到权限：iOS 在「设置 → Safari → 动作与方向访问」里打开后再试",
+          "Motion access was declined: turn on Settings → Safari → Motion & Orientation Access, then try again"));
+        return;
+      }
+      onStatus(stT("举着手机转一转，她会跟着看你", "Tilt the phone and she follows you"));
+      onCloseMore();
+      setTimeout(() => {
+        if (gyroGaze?.isRunning() && !gyroGaze.hasReadings()) {
+          onError(stT("没收到陀螺仪数据：这台设备或浏览器可能不提供方向传感器",
+            "No motion readings: this device or browser is not reporting orientation"));
+        }
+      }, 2500);
+    };
+  }
+  if (isMobile && gyroSupported() && !isEmbed && wanted()) {
+    ensure();
+    if (gyroNeedsPermission()) {
+      document.addEventListener("pointerup", async () => {
+        if (!wanted() || gyroGaze.isRunning()) return;
+        await gyroGaze.start(); syncBtn();
+      }, { once: true });
+    } else {
+      gyroGaze.start().then(syncBtn);
+    }
+  }
+  return { isRunning: () => Boolean(gyroGaze?.isRunning()) };
 }

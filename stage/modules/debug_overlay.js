@@ -295,7 +295,6 @@ export function mountDebugOverlay(api) {
   };
   syncDbgBtn();
   if (dbgBtn) dbgBtn.onclick = () => window.__debugRig.set(!embedOverlayOn);
-  if (api.onRigReady) api.onRigReady();
 
   if (IS_EMBED) {
     window.addEventListener("message", (ev) => {

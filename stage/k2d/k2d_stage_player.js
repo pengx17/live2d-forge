@@ -15,16 +15,10 @@ export class K2DStagePlayer {
     this.maxDpr = opts.maxDpr || 2;
     this.baseOffsetY = typeof opts.baseOffsetY === 'number' ? opts.baseOffsetY : 18;
     this.view = { x: 0, y: this.baseOffsetY, zoom: 1.0 };
-    this.expressions = [];
-    this.hideExprUI = Boolean(k2d.model.hideExprUI);
-    this.advancedFeatures = 1;
-    this.meshes = [];
-    this.meshIds = [];
     this._params = {};
     this._limbDrive = null;
     this._baseSway = k2d.tune.sway;
     this._baseInertia = k2d.tune.inertia;
-    this._baseFluff = k2d.tune.fluff;
     this._pendingDt = 0;
     this._timeMs = 0;
     this._advOn = true;
@@ -42,8 +36,6 @@ export class K2DStagePlayer {
       this._ro.observe(canvas);
       if (this._topEl) this._ro.observe(this._topEl);
     }
-    k2d.stop();
-    k2d.setMode('manual');
   }
 
   static async fromBytes(canvas, bundleBytes, opts = {}) {
@@ -51,15 +43,13 @@ export class K2DStagePlayer {
     return new K2DStagePlayer(canvas, k2d, opts);
   }
 
-  behaviors() {}
-  play() {}
   expression(cue) { this._expression = cue; }
+  setExpr(name, immediate = false) { if (!this._disposed && this.k2d.setExpr) this.k2d.setExpr(name, immediate); }
   wind(vx, vy) {
     if (!this._disposed && this.k2d.phys && this.k2d.phys.setWind) {
       this.k2d.phys.setWind(vx, vy);
     }
   }
-  meshVertices() { return []; }
   _refreshLayout() {
     const rect = this.canvas.getBoundingClientRect();
     this._cssW = Math.max(2, rect.width || window.innerWidth || 800);
@@ -86,12 +76,6 @@ export class K2DStagePlayer {
       this.k2d.tune.sway = this._baseSway;
       this.k2d.tune.inertia = this._baseInertia;
     }
-  }
-  setHairMaterial(mode) {
-    if (this._disposed) return;
-    if (mode === 'silky_smooth') this.k2d.tune.fluff = this._baseFluff * 1.25;
-    else if (mode === 'heavy_curl') this.k2d.tune.fluff = this._baseFluff * 0.78;
-    else this.k2d.tune.fluff = this._baseFluff;
   }
   setAdvanced(v) {
     this._advOn = Boolean(v);
@@ -184,10 +168,6 @@ export class K2DStagePlayer {
 
   getSkeletonOverlay() {
     return this.k2d.getSkeletonOverlay ? this.k2d.getSkeletonOverlay() : null;
-  }
-
-  triggerBounce(strength = 1.0) {
-    if (!this._disposed) this.k2d.triggerBounce(strength);
   }
 
   applyDrag(dxPx, dyPx, dtSec = 1 / 60) {

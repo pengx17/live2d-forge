@@ -38,41 +38,6 @@ export function clothFlex(mesh, dst, offset) {
 const saturate = v => Math.max(0, Math.min(1, v));
 const ease = v => { const t = saturate(v); return t*t*(3 - 2*t); };
 
-export function sleeveFreedom(mesh, sleeve, hand, pixels, reach) {
-  const { columns, n } = mesh;
-  const rows = n / columns;
-  const left = Math.max(sleeve.x, hand.x - reach), top = Math.max(sleeve.y, hand.y - reach);
-  const right = Math.min(sleeve.x + sleeve.w, hand.x + hand.w + reach);
-  const bottom = Math.min(sleeve.y + sleeve.h, hand.y + hand.h + reach);
-  if (left >= right || top >= bottom) return;
-  const a = pixels(sleeve), b = pixels(hand);
-  const covered = (x, y) => x >= 0 && x < hand.w && y >= 0 && y < hand.h && b[(y*hand.w + x)*4 + 3] >= 128;
-  const freedom = new Float32Array(n).fill(1);
-  for (let y = top; y < bottom; y++) {
-    for (let x = left; x < right; x++) {
-      if (a[((y-sleeve.y)*sleeve.w + x-sleeve.x)*4 + 3] < 128) continue;
-      const u = x - hand.x, v = y - hand.y;
-      if (!(covered(u,v) || covered(u-reach,v) || covered(u+reach,v) || covered(u,v-reach) || covered(u,v+reach))) continue;
-      const i = Math.floor((x-sleeve.x)*(columns-1)/sleeve.w);
-      const j = Math.floor((y-sleeve.y)*(rows-1)/sleeve.h);
-      const k = i + j*columns;
-      freedom[k] = freedom[k+1] = freedom[k+columns] = freedom[k+columns+1] = 0;
-    }
-  }
-  // Lock the whole contact cell, then release across three mesh intervals.
-  for (let k = 0; k < n; k++) {
-    if (freedom[k] !== 0) continue;
-    const i = k % columns, j = Math.floor(k / columns);
-    for (let y = Math.max(0,j-2); y <= Math.min(rows-1,j+2); y++) {
-      for (let x = Math.max(0,i-2); x <= Math.min(columns-1,i+2); x++) {
-        const t = y*columns + x;
-        freedom[t] = Math.min(freedom[t], ease(Math.hypot(x-i, y-j)/3));
-      }
-    }
-  }
-  return freedom;
-}
-
 export function bindSleeveTrim(mesh, support) {
   const { L, mesh: base } = support;
   const nx = base.columns - 1, ny = base.n / base.columns - 1;

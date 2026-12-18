@@ -51,6 +51,12 @@
       </div>
     </div>
     <div id="error" role="alert"></div>
+    <div id="drop-hint" hidden>
+      <div class="drop-card">
+        <div class="drop-title" id="drop-title">松开载入本地 .k2d 模型</div>
+        <div class="drop-sub" id="drop-sub">纯浏览器本地解码，不会上传</div>
+      </div>
+    </div>
   </div>
 
   <footer class="dock">
@@ -131,6 +137,7 @@
         <span class="more-lbl" id="lbl-debug">调试</span>
         <div class="more-ctl">
           <button class="btn" id="btn-debug-rig" title="显示 21 骨骨架、4 节发丝行波链、3D 球颅枢轴、双杯钢圈与饰品支点">骨骼线</button>
+          <button class="btn" id="btn-advanced" aria-expanded="false" title="展开高级调试与直播控制台（表情、光学、物理、姿态、本地 .k2d 与 OBS）">高级控制台</button>
           <label class="ctrl"><input id="chk-adv" type="checkbox" checked> <span id="lbl-adv">物理</span></label>
           <label class="ctrl ctrl-range"><span id="lbl-mouth">口型</span> <input id="mouth" type="range" min="0" max="1" step="0.01" value="0"></label>
         </div>
