@@ -26,7 +26,7 @@ const PARAMS = [
   { key: 'gazeY', min: -1, max: 1, def: 0, k: 24 },
   { key: 'browY', min: -1, max: 1, def: 0, k: 16 },
   { key: 'browAngle', min: -1, max: 1, def: 0, k: 16 },
-  { key: 'browShow', min: 0, max: 1, def: 0, k: 12 },
+  { key: 'browShow', min: 0, max: 1, def: 0.25, k: 12 },
   { key: 'eyeTilt', min: -1, max: 1, def: 0, k: 18 },
   { key: 'eyeJito', min: 0, max: 1, def: 0, k: 18 },
   { key: 'eyeShut', min: 0, max: 1, def: 0, k: 18 },
@@ -877,7 +877,9 @@ export async function createK2DEngine(canvas, opts = {}) {
   const target = {}, cur = {}, F = {};
   const P_OF = {};
   for (const p of PARAMS) {
-    const def = model.params && typeof model.params[p.key] === 'number'
+    const qVal = p.key === 'browShow' && q.has('browShow') ? Number(q.get('browShow')) : NaN;
+    const def = Number.isFinite(qVal) ? clamp(qVal, p.min, p.max)
+      : model.params && typeof model.params[p.key] === 'number'
       ? clamp(model.params[p.key], p.min, p.max)
       : p.def;
     P_OF[p.key] = def;
@@ -895,7 +897,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   if (q.has('swayGain')) tune.sway = +q.get('swayGain');
   const eyeTune = Object.assign({}, EYE_TUNE_DEF, model.eyeTune || {});
   eyeTune.irisDepth = q.get('iris') !== 'off';
-  const user = { sway: 1, body: 1, puru: 1 };
+  const user = { sway: 1, body: 1, puru: 1, bust: 1 };
 
   const EXPR = Object.assign({}, BASE_EXPR);
   if (model.expr) Object.assign(EXPR, model.expr);
@@ -2046,12 +2048,13 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
   }
 
+  let lashOver = clamp(q.has('lashOver') ? Number(q.get('lashOver')) || 0 : (model.lashOver || 0), 0, 1);
   {
     const diffs = LAYERS.filter((L) => L.path.startsWith('表情差分')).map(addPart).filter(Boolean);
     const irisDiff = (key) => diffs.filter((p) => p.sel2 !== NONE && (key === 'R' ? p.sel2 === EYE_R : p.sel2 === EYE_L));
     const faceDiff = diffs.filter((p) => p.sel2 === NONE);
     let mouthDone = false, diffDone = false;
-    const browParts = [];
+    const browParts = [], lashParts = [];
     const keyDone = {};
     const glossDone = {};
     for (const L of LAYERS) {
@@ -2085,9 +2088,10 @@ export async function createK2DEngine(canvas, opts = {}) {
       if (L.name === 'ハイライト1R') for (const d of irisDiff('R')) draws.push({ p: d });
       if (L.name === 'ハイライト1L') for (const d of irisDiff('L')) draws.push({ p: d });
       if (L.path === '頭/顔/眉毛') browParts.push(p);
+      if (/^(上まつ毛|閉じ目)[RL]$/.test(L.name)) lashParts.push(p);
     }
-    const lashOver = q.has('lashOver') ? +q.get('lashOver') : (model.lashOver || 0);
-    if (lashOver > 0) for (const k of ['R', 'L']) if (eyes[k].ke) draws.push({ keyEye: k, over: lashOver });
+    for (const k of ['R', 'L']) if (eyes[k].ke) draws.push({ keyEye: k, over: true });
+    for (const p of lashParts) draws.push({ p, alpha: () => (showHair && lashOver > 0.003 ? lashOver * p.alpha() : 0) });
     for (const p of browParts) {
       draws.push({ p, alpha: () => F.browShow * 0.92, tint: Array.isArray(model.browTint) ? model.browTint : null });
     }
@@ -2219,44 +2223,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     g.pt = tg;
   }
 
-  const rnd = (a, b) => a + Math.random() * (b - a);
-  const blink = { next: 1400, steps: null, i: 0, t0: 0 };
-  function blinkSteps() {
-    const r = Math.random();
-    if (r < 0.18) return [[rnd(62, 86), rnd(32, 56), rnd(108, 146), rnd(86, 142)], [rnd(58, 82), rnd(30, 52), rnd(118, 158), 0]];
-    if (r < 0.27) return [[rnd(72, 98), rnd(120, 210), rnd(150, 210), 0]];
-    return [[rnd(62, 90), rnd(32, 66), rnd(122, 178), 0]];
-  }
-  const BLINK_ANT = 18, BLINK_POP = 95;
-  function autoBlink(time) {
-    if (!blink.steps) {
-      if (time < blink.next) return 1;
-      blink.steps = blinkSteps(); blink.i = 0; blink.t0 = time;
-    }
-    const s = blink.steps[blink.i], last = blink.i === blink.steps.length - 1;
-    let t = time - blink.t0;
-    if (t < s[0]) {
-      if (t < BLINK_ANT) return 1 + 0.05 * Math.sin(Math.PI * t / BLINK_ANT);
-      const u = (t - BLINK_ANT) / Math.max(1, s[0] - BLINK_ANT);
-      return 1 - u * u * u;
-    }
-    t -= s[0];
-    if (t < s[1]) return 0;
-    t -= s[1];
-    if (t < s[2]) return (1 - Math.pow(1 - t / s[2], 3)) * 1.04;
-    t -= s[2];
-    const tail = last ? BLINK_POP : s[3];
-    if (t < tail) return 1 + 0.04 * (1 - smoother(clamp(t / BLINK_POP, 0, 1)));
-    if (last) { blink.steps = null; blink.next = time + (Math.random() < 0.2 ? rnd(850, 1500) : rnd(1900, 4600)); return 1; }
-    blink.i++; blink.t0 = time;
-    return 1;
-  }
-
-  let mode = q.get('mode') || 'mouse';
-  const mouse = { x: 0, y: 0 };
-  let lastPointerMoveMs = -1e9;
   let dragAccX = 0, dragAccY = 0;
-  let activeVoice = null, voiceRequest = 0;
   const actingEnabled = q.get('acting') !== '0';
   const dynOutlineEnabled = q.get('dynOutline') !== '0';
   const faceInk = Array.isArray(model.faceInk) && model.faceInk.length >= 3 ? model.faceInk : [0.24, 0.19, 0.18];
@@ -2303,69 +2270,6 @@ export async function createK2DEngine(canvas, opts = {}) {
         }
       }
     }
-  }
-
-  function sampleVoice(tSec) {
-    if (!activeVoice || !activeVoice.data) return false;
-    const d = activeVoice.data;
-    const { get, valid, mouth } = sampleVoiceFrame(d, tSec + (d.lead_in || 0));
-    activeVoice.mouth = mouth;
-    if (!valid) return false;
-    target.yaw = clamp(get('yawX', 0) * 18, -30, 30);
-    target.pitch = clamp(get('nodY', 0) * 14, -25, 25);
-    target.roll = clamp(get('tiltZ', 0) * 12, -25, 25);
-    target.browY = clamp(get('browY', 0) * 0.7, -1, 1);
-    return true;
-  }
-
-  async function playVoice(urlJson, urlAudio) {
-    stopVoice();
-    const request = voiceRequest;
-    const data = await (await fetch(urlJson)).json();
-    if (request !== voiceRequest) return;
-    const audio = new Audio();
-    audio.crossOrigin = 'anonymous';
-    audio.src = urlAudio || data.audio;
-    const session = { data, audio, startTimeMs: nowT, playing: true };
-    activeVoice = session;
-    audio.onended = () => { if (activeVoice === session) stopVoice(); };
-    try { await audio.play(); } catch { session.audioFailed = true; }
-    return data;
-  }
-
-  function stopVoice() {
-    voiceRequest++;
-    if (activeVoice) {
-      try { activeVoice.audio.pause(); } catch (e) {}
-      activeVoice = null;
-      target.mouthOpen = cur.mouthOpen = 0;
-    }
-  }
-
-  function stepParams(dt, timeMs) {
-    nowT = timeMs;
-    if (activeVoice && activeVoice.playing) {
-      const tSec = activeVoice.audioFailed ? (timeMs - activeVoice.startTimeMs) / 1000 : activeVoice.audio.currentTime;
-      if (!sampleVoice(tSec) && activeVoice.audioFailed && tSec > (activeVoice.data.duration || 8)) {
-        activeVoice.playing = false;
-      }
-    } else if (mode === 'mouse') {
-      target.yaw = clamp(mouse.x * 26, -30, 30);
-      target.pitch = clamp(-mouse.y * 20, -25, 25);
-      target.roll = clamp(mouse.x * 8, -25, 25);
-      target.bodyX = clamp(mouse.x * 0.35, -1, 1);
-      target.gazeX = clamp(mouse.x * 0.85, -1, 1);
-      target.gazeY = clamp(mouse.y * 0.75, -1, 1);
-    }
-
-    if (idle && mode !== 'manual') {
-      const b = autoBlink(timeMs);
-      target.eyeR = b;
-      target.eyeL = b;
-    }
-
-    stepExpr(dt, false);
-    smoothPose(dt);
   }
 
   function smoothPose(dt) {
@@ -2465,24 +2369,19 @@ export async function createK2DEngine(canvas, opts = {}) {
   function renderFrame(timeMs, dt, skipDraw = false, cue = null, params, input = {}) {
     const breath = stage ? input.breath ?? (limbDrive.active && Number.isFinite(limbDrive.breathRaw)
       ? 2*limbDrive.breathRaw-1 : idle ? Math.sin(timeMs*TAU/4800) : 0) : undefined;
-    if (!params && activeVoice?.playing) {
-      params = activeVoice.mouth;
-      cue = { speech: true };
-    }
     frameT = timeMs;
     poseRevision++;
     for (const p of PARAMS) F[p.key] = cur[p.key];
     F._actingBreath = undefined;
     F._actingRebound = undefined;
     let act = null;
-    if (actingEnabled && (mode !== 'manual' || extActingOn)) {
+    if (actingEnabled && extActingOn) {
       const lanOnNow = Boolean(relightConfig && relightConfig.enabled && relightConfig.lantern && relightConfig.lantern.strength > 0.05);
-      const ptrActive = lanOnNow || ((timeMs - lastPointerMoveMs) < 2200 && Math.hypot(mouse.x, mouse.y) > 0.08);
       act = acting.step(dt, timeMs, {
         idle,
-        pointerActive: ptrActive,
+        pointerActive: lanOnNow,
         speaking: !!cue?.speech,
-        externalDirector: mode === 'manual',
+        externalDirector: true,
         breath,
       });
       F._actingBreath = act.breath;
@@ -2504,11 +2403,6 @@ export async function createK2DEngine(canvas, opts = {}) {
       F.cheek = clamp(F.cheek + act.cheek, 0, 1);
       F.mouthForm = clamp(F.mouthForm + act.mouthForm, -1.2, 1.2);
       F.mouthOpen = clamp(F.mouthOpen + act.mouthOpen, 0, 1);
-      if (act.blinkTrig && !blink.steps) {
-        blink.steps = blinkSteps();
-        blink.i = 0;
-        blink.t0 = timeMs;
-      }
     }
     const lookDown = 1 - 0.05 * clamp((-cur.pitch / 25) * tune.downMax / 31, 0, 1)
       - 0.07 * clamp(cur.gazeY, 0, 1)
@@ -2564,7 +2458,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       : F.bodyX + F.bodyZ*0.30 + F.yaw/110 + (limbDrive.active ? (limbDrive.dragNormX || 0)*0.35 : 0);
     drape.step(dt, timeMs, drive, gpu.garmentStrength() * user.body * (stage && input.secondary === false ? 0 : 1),
       stage ? stage.local(...wind) : (idle || limbDrive.active ? 1 : 0));
-    bust?.step(dt, { active: user.body > 0.01 && (idle || limbDrive.active), off: Boolean(stage && (input.secondary === false || user.body <= 0.01)),
+    bust?.step(dt, { active: user.bust > 0.01 && user.body > 0.01 && (idle || limbDrive.active), off: user.bust <= 0.01 || Boolean(stage && (input.secondary === false || user.body <= 0.01)),
       userBody: user.body, breath: stage ? (Number(breath) * 0.5 + 0.5) * user.body : body.breath, bounceY: body.bounceY,
       sway: stage ? stage.drive : body.sway, roll: stage ? (stage.state.bones.get('chest')?.angle ?? 0) * stage.solver.rig.handedness : body.roll,
       yaw: F.yaw, pitch: F.pitch, dragAccX: acc?.[0] ?? dragAccX, limbDrive });
@@ -2692,7 +2586,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const ke = eyes[d.keyEye].ke;
         const free = tune.lash > 0 ? NONE : FACE;
         if (d.over) {
-          if (showHair) gpu.makeLayer(() => ke.drawLash(0), free, NONE, d.over);
+          if (showHair && lashOver > 0.003) gpu.makeLayer(() => ke.drawLash(0), free, NONE, lashOver);
           continue;
         }
         ke.drawUnder(model.eyeLineClip ? FACE : free, NONE);
@@ -2806,45 +2700,11 @@ export async function createK2DEngine(canvas, opts = {}) {
     skipping = false;
   }
 
-  let rafId = 0, lastRaf = 0, running = false;
-  function loop(t) {
-    if (!running) return;
-    const dt = lastRaf ? Math.min((t - lastRaf) / 1000, 0.05) : 1 / 60;
-    lastRaf = t;
-    stepParams(dt, t);
-    renderFrame(t, dt, false);
-    rafId = requestAnimationFrame(loop);
-  }
-
-  function start() {
-    if (running) return;
-    running = true;
-    lastRaf = 0;
-    rafId = requestAnimationFrame(loop);
-  }
-
-  function stop() {
-    running = false;
-    if (rafId) cancelAnimationFrame(rafId);
-    rafId = 0;
-  }
-
-  function setPointer(nx, ny) {
-    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
-    if (Math.hypot(nx - mouse.x, ny - mouse.y) > 0.004) lastPointerMoveMs = nowT;
-    mouse.x = clamp(nx, -1, 1);
-    mouse.y = clamp(ny, -1, 1);
-  }
-
   function triggerActing(zone, side = 1) {
     acting.triggerReaction(zone, nowT, side);
     if (zone === 'pat') phys.injectImpulse(0, -140, 190);
     else if (zone === 'cheek') phys.injectImpulse(-side * 160, -60, 90);
     else if (zone === 'shoulder') phys.injectImpulse(side * 220, -180, 260);
-  }
-
-  function triggerBounce(strength = 1.0) {
-    phys.injectImpulse((Math.random() - 0.5) * 180 * strength, -340 * strength, 420 * strength);
   }
 
   function applyDragDelta(dxPx, dyPx, dtSec = 1 / 60) {
@@ -2858,7 +2718,6 @@ export async function createK2DEngine(canvas, opts = {}) {
   function stepExternal(dt, timeMs, ext = {}, doDraw = true) {
     if (!Number.isFinite(dt) || dt < 0 || !Number.isFinite(timeMs)) return;
     nowT = timeMs;
-    mode = 'manual';
     extActingOn = !!ext.acting;
     if (typeof ext.idle === 'boolean') idle = ext.idle;
     Object.assign(limbDrive, { active:false, breathRaw:undefined });
@@ -2870,14 +2729,13 @@ export async function createK2DEngine(canvas, opts = {}) {
       cur.gazeX = target.gazeX;
       cur.gazeY = target.gazeY;
     }
-    stepExpr(dt, !!ext.immediate);
+    stepExpr(dt, !!ext.exprImmediate);
     renderFrame(timeMs, dt, !doDraw, ext.expression, ext.p2lMouthParams ?? {}, ext.skeleton);
   }
 
   function reset() {
     nowT = 0;
     frameT = 0;
-    lastRaf = 0;
     exprName = '通常';
     exprT0 = -1e9;
     ex.eyeMul = 1; ex.mouthWidth = 1; ex.eyeMulR = 1; ex.eyeMulL = 1;
@@ -2888,8 +2746,6 @@ export async function createK2DEngine(canvas, opts = {}) {
     browSp.x = null; browSp.v = 0;
     GAZE_SPRING.gazeX.v = 0; GAZE_SPRING.gazeX.pt = null;
     GAZE_SPRING.gazeY.v = 0; GAZE_SPRING.gazeY.pt = null;
-    blink.next = 1400; blink.steps = null; blink.i = 0; blink.t0 = 0;
-    mouse.x = 0; mouse.y = 0;
     dragAccX = 0; dragAccY = 0;
     for (const key in limbDrive) delete limbDrive[key];
     if (stage) {
@@ -2898,7 +2754,6 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
     drape.reset();
     bust?.reset();
-    stopVoice();
     for (const k in exMouth) delete exMouth[k];
     keyMouth?.step({ closed: 1 }, 0, 0);
     for (const p of parts) p.constraint?.reset?.();
@@ -2913,8 +2768,6 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   function dispose() {
-    stop();
-    stopVoice();
     for (const bmp of bitmaps) { try { bmp.close(); } catch (_) {} }
     bitmaps.length = 0;
     gpu.dispose();
@@ -2994,14 +2847,17 @@ export async function createK2DEngine(canvas, opts = {}) {
       state:stage.state, stats:stage.solver.stats, inverted:stage.inverted,
     }) }),
     gpu:device, head, phys, eyes, keyMouth, VIEW, VIEW0, tune, eyeTune, user, target, cur, EXPR,
-    start, stop,
-    setMode: (m) => { mode = m; },
     setIdle: (v) => { idle = !!v; },
     setShowHair: (v) => { showHair = !!v; },
     setLayerSolo: (g) => { soloGroup = ['hair', 'face', 'body', 'acc'].includes(g) ? g : null; },
-    setExpr, setPointer, triggerBounce, triggerActing,
+    setExpr, getExpr: () => exprName,
+    setBrowShow: (v) => { target.browShow = cur.browShow = clamp(Number(v) || 0, 0, 1); },
+    getBrowShow: () => cur.browShow,
+    setLashOver: (v) => { lashOver = clamp(Number(v) || 0, 0, 1); },
+    getLashOver: () => lashOver,
+    triggerActing,
     hasExpressionGuide: Boolean(painted),
-    applyDragDelta, stepExternal, reset, playVoice, stopVoice, dispose,
+    applyDragDelta, stepExternal, reset, dispose,
     setRelightConfig: (cfg) => { relightConfig = cfg || null; },
     getRelightLantern: () => {
       const l = relightConfig && relightConfig.enabled && relightConfig.lantern;

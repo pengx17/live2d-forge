@@ -332,6 +332,7 @@ export function mountRelightStudio(opts) {
     }
     if (toggleBtn) toggleBtn.classList.toggle('active', mood !== 'off');
     document.body.classList.toggle('relit', liveCfg.enabled && liveCfg.bgMode !== 'trans');
+    document.body.classList.toggle('obs-trans', Boolean(isEmbed && effSceneId() === SCENE_NONE));
   }
 
   function effSceneId() {
@@ -586,7 +587,7 @@ export function mountRelightStudio(opts) {
   const qScene = qs.get('scene');
   if (qScene && (qScene === SCENE_NONE || SCENE_BY_ID.has(qScene))) {
     sceneSel = qScene;
-    if (mood === 'off' && qScene !== SCENE_NONE) {
+    if (mood === 'off' && (qScene !== SCENE_NONE || (isEmbed && !qMood))) {
       mood = 'golden';
       if (!isEmbed) { barOpen = true; bar.classList.add('open'); }
     }
@@ -625,8 +626,9 @@ export function mountRelightStudio(opts) {
         matfxState.particles = matfxState.enabled ? 1 : 0;
       } else if (val && typeof val === 'object') {
         if (typeof val.enabled === 'boolean') matfxState.enabled = val.enabled;
-        const eyes = getPlayer()?.eyeTune;
+        const eyes = getPlayer()?.k2d?.eyeTune;
         if (eyes && typeof val.irisDepth === 'boolean') eyes.irisDepth = val.irisDepth;
+        if (val.optics === 'studio' || val.optics === 'classic') matfxState.optics = val.optics;
         if (typeof val.windowLight === 'boolean') matfxState.windowLight = val.windowLight;
         if (HAIR_SHADERS.has(val.hairShader)) matfxState.hairShader = val.hairShader;
         for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles']) {
@@ -639,7 +641,7 @@ export function mountRelightStudio(opts) {
     },
     setStyle: (mode) => selectStyle(mode),
     getStyle: () => matfxState.style,
-    getMatFx: () => ({ ...matfxState, irisDepth: getPlayer()?.eyeTune?.irisDepth }),
+    getMatFx: () => ({ ...matfxState, irisDepth: getPlayer()?.k2d?.eyeTune?.irisDepth }),
     resetParticles: () => {
       const p = getPlayer();
       if (p && p.resetRelightParticles) p.resetRelightParticles();
@@ -688,6 +690,7 @@ export function mountRelightStudio(opts) {
   };
   window.__relight = api;
   window.__cinema = api;
+  document.body.classList.toggle('obs-trans', Boolean(isEmbed && effSceneId() === SCENE_NONE));
   syncToggleExpanded();
   renderBar();
   return api;

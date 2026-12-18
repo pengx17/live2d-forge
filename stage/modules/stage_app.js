@@ -2,11 +2,12 @@ import { K2DStagePlayer, sampleVoiceFrame } from "../k2d/k2d_stage_player.js";
 import { CHAR_PERSONAS } from "./char_personas.js";
 import { mountDebugOverlay } from "./debug_overlay.js";
 import { mountRelightStudio } from "./relight_studio.js";
-import { createGyroGaze, gyroSupported, gyroNeedsPermission } from "./gyro_gaze.js";
+import { mountGyroControl } from "./gyro_gaze.js";
 
 import { stageLang, stT, charLabel, EMOTION_LABELS, updateCharCredit, translateStage } from "./stage_i18n.js";
 import { drawMotes } from "./stage_motes.js";
 import { mountLiveVoice } from "./live_voice.js";
+import { ADV_EXPRS, createAdvState, validateLocalK2DBytes, mountAdvancedPanel } from "./advanced_panel.js";
 
 const damp = (cur, tgt, rate, dt) => cur + (tgt - cur) * (1 - Math.exp(-rate * Math.max(0, dt)));
 function sampleVoiceEmotion(vData, tSec) {
@@ -48,7 +49,6 @@ const voiceEnBtn = document.getElementById("btn-voice-en");
 const nodBtn = document.getElementById("btn-nod");
 const tiltBtn = document.getElementById("btn-tilt");
 const blinkBtn = document.getElementById("btn-blink");
-const breezeBtn = document.getElementById("btn-breeze");
 const statusEl = document.getElementById("status");
 const errEl = document.getElementById("error");
 const loaderEl = document.getElementById("stage-loader");
@@ -65,6 +65,9 @@ let manifest = [];
 let player = null;
 let currentId = "";
 let relightStudio = null;
+let advPanel = null;
+let localBlobUrl = null;
+let localModelName = "";
 let stageOverlayLangCb = null;
 let afterDrawHook = null;
 let loadSeq = 0;
@@ -73,6 +76,7 @@ const charBytesCache = new Map();
 
 let physicsStyle = "jelly";
 let breezeOn = true;
+const adv = createAdvState(INIT_QS);
 let talking = false;
 let manualMouth = 0;
 let baseUserZoom = 1.12;
@@ -110,7 +114,7 @@ const gW = { pat: 0, tap: 0, nod: 0, tilt: 0 };
 const sm = {
   headYaw: 0, headPitch: 0, headTilt: 0, yaw: 0, pitch: 0, tilt: 0,
   bodyX: 0, bodyY: 0, bodyZ: 0, lean: 0, depthZ: 0,
-  armSwing: 0, handLX: 0, handLY: 0, handRX: 0, handRY: 0,
+  handLX: 0, handLY: 0, handRX: 0, handRY: 0,
   gazeX: 0, gazeY: 0, browY: 0, browAng: 0, browForm: 0,
   eyeSmile: 0, squint: 0, cheek: 0,
   mouthForm: 0,
@@ -120,8 +124,7 @@ const dragPhys = {
   vx: 0, vy: 0, lagX: 0, lagVx: 0, lagY: 0, lagVy: 0,
   ptrVx: 0, ptrVy: 0, glideVx: 0, glideVy: 0,
 };
-let prevYaw = 0, smVelYaw = 0;
-const jellyBody = { sq: 0, vsq: 0, bend: 0, vbend: 0, happySmileHold: 0 };
+let prevYaw = 0, smVelYaw = 0, happySmileHold = 0;
 
 function applyStageLang(lang, persist = false) {
   translateStage(lang, persist, { faceTrack, liveState, gyroRunning: gyroGaze?.isRunning() });
@@ -136,6 +139,7 @@ function applyStageLang(lang, persist = false) {
   syncLiveUI();
   if (relightStudio) relightStudio.setLang(stageLang);
   if (stageOverlayLangCb) stageOverlayLangCb(stageLang);
+  advPanel?.sync();
 }
 
 let loaderDelayTimer = null;
@@ -182,12 +186,13 @@ function showError(msg) {
   errEl.style.display = msg ? "block" : "none";
   errEl.textContent = msg || "";
 }
-function setStatus(msg) { if (statusEl) statusEl.textContent = msg; }
+function setStatus(msg) { if (statusEl) statusEl.textContent = msg; advPanel?.syncMeta(msg); }
 function refreshPerfStatus() {
   const entry = manifest.find(m => m.id === currentId);
-  if (!entry || perfClumps < 0) return;
+  if ((!entry && !localModelName) || perfClumps < 0) return;
   perfRendererTag = perfSoftGl ? stT(" [WebGPU 软渲染]", " [WebGPU SW]") : " [WebGPU]";
-  perfStatusPrefix = `${charLabel(entry)} · ${stageLang === "en" ? `${perfClumps} hair chains` : `${perfClumps} 束发丝`}`;
+  const lbl = localModelName || charLabel(entry);
+  perfStatusPrefix = `${lbl} · ${stageLang === "en" ? `${perfClumps} hair chains` : `${perfClumps} 束发丝`}`;
   if (!voicePlaying) setStatus(`${perfStatusPrefix}${perfRendererTag}`);
 }
 function triggerBlink() { if (blinkPhase < 0) blinkPhase = 0; }
@@ -201,15 +206,14 @@ function resetPhysicsState() {
   Object.keys(sm).forEach((k) => { sm[k] = 0; });
   delete sm._gxInit; delete sm._prevInit; delete sm._prevLanX; sm._lanVxSm = 0;
   Object.keys(gHold).forEach((k) => { gHold[k] = 0; gW[k] = 0; });
-  curNx = curNy = headLagX = headLagY = mouseGainCur = prevYaw = smVelYaw = 0;
-  jellyBody.sq = jellyBody.vsq = jellyBody.bend = jellyBody.vbend = jellyBody.happySmileHold = 0;
+  curNx = curNy = headLagX = headLagY = mouseGainCur = prevYaw = smVelYaw = happySmileHold = 0;
   blinkPhase = -1; blinkClock = 2.6;
   liveState.emotionTime = 0;
 }
 function triggerGesture(kind, holdSec = 1.35, tapX = 0.5) {
   lastTapSide = tapX < 0.5 ? -1 : 1;
   if (kind in gHold) gHold[kind] = Math.max(gHold[kind], holdSec);
-  if (kind === "pat" || kind === "nod") jellyBody.happySmileHold = Math.max(jellyBody.happySmileHold, holdSec + 0.6);
+  if (kind === "pat" || kind === "nod") happySmileHold = Math.max(happySmileHold, holdSec + 0.6);
 }
 function setPhysicsStyle(style) {
   physicsStyle = style === "elegant" ? "elegant" : "jelly";
@@ -235,6 +239,7 @@ function closeOtherSheets(keep) {
   if (keep !== "more") setMoreDrawerOpen(false);
   if (keep !== "live") setLiveDrawerOpen(false);
   if (keep !== "light" && relightStudio) relightStudio.setBarOpen(false);
+  if (keep !== "adv" && advPanel) advPanel.setOpen(false);
 }
 
 const { liveState, syncLiveUI, stepLiveFormantBridge, setLiveDrawerOpen, setSpeechAvailable } = mountLiveVoice({
@@ -279,7 +284,7 @@ async function fetchK2DBytes(entry, onProgress, signal) {
   return { bytes, cached: false };
 }
 
-async function loadCharacter(entry) {
+async function loadCharacter(entry, localBytes = null) {
   const mySeq = ++loadSeq;
   if (activeLoadCtrl) { try { activeLoadCtrl.abort(); } catch (_) {} }
   const ctrl = new AbortController();
@@ -287,27 +292,39 @@ async function loadCharacter(entry) {
   const tLoad0 = performance.now();
   const isInitialLoad = !player;
   showError("");
-  manualMouth = 0;
+  manualMouth = 0; adv.vowel = null; adv.expr = "通常";
+  for (const k of Object.keys(adv.pose)) delete adv.pose[k];
   stopVoiceActing();
   resetPhysicsState();
   voiceData = null;
   perfClumps = -1;
+  localModelName = localBytes ? entry.label : "";
   setStatus(stT(`载入 ${charLabel(entry)}…`, `Loading ${charLabel(entry)}…`));
   showStageLoader(
     stT(`正在载入 ${charLabel(entry)}`, `Loading ${charLabel(entry)}`),
-    stT("下载角色模型与贴图…", "Downloading character bundle…"),
+    stT(localBytes ? "解码本地 .k2d 模型…" : "下载角色模型与贴图…", localBytes ? "Decoding local .k2d bundle…" : "Downloading character bundle…"),
     10,
     isInitialLoad ? 0 : 80
   );
   if (player) { player.dispose(); player = null; }
   currentId = entry.id;
-  updateCharCredit(entry);
+  updateCharCredit(localBytes ? null : entry);
   const modelDl = document.getElementById("model-dl");
-  if (modelDl) { modelDl.href = entry.k2d || `./${entry.id}.k2d`; modelDl.setAttribute("download", `${entry.id}.k2d`); }
-  for (const b of tabsEl.querySelectorAll("button.char-btn")) b.classList.toggle("active", b.dataset.id === entry.id);
+  if (localBlobUrl) { URL.revokeObjectURL(localBlobUrl); localBlobUrl = null; }
+  if (modelDl) {
+    if (localBytes) {
+      localBlobUrl = URL.createObjectURL(new Blob([localBytes], { type: "application/octet-stream" }));
+      modelDl.href = localBlobUrl;
+      modelDl.setAttribute("download", `${entry.label}.k2d`);
+    } else {
+      modelDl.href = entry.k2d || `./${entry.id}.k2d`;
+      modelDl.setAttribute("download", `${entry.id}.k2d`);
+    }
+  }
+  for (const b of tabsEl.querySelectorAll("button.char-btn")) b.classList.toggle("active", !localBytes && b.dataset.id === entry.id);
 
   try {
-    const rigRes = await fetchK2DBytes(entry, (loaded, total, cached) => {
+    const rigRes = localBytes ? { bytes: localBytes, cached: true } : await fetchK2DBytes(entry, (loaded, total, cached) => {
       if (mySeq !== loadSeq || cached) return;
       const mb = (loaded / 1048576).toFixed(2);
       if (total > 0) updateStageLoader(stT(`下载模型 · ${mb} / ${(total / 1048576).toFixed(2)} MB`, `Downloading · ${mb} / ${(total / 1048576).toFixed(2)} MB`), Math.round((loaded / total) * 78) + 8);
@@ -327,6 +344,8 @@ async function loadCharacter(entry) {
     nextPlayer.view.x = 0;
     nextPlayer.view.y = entry.offsetY ?? 18;
     nextPlayer.setAdvanced(advChk.checked ? 1 : 0);
+    nextPlayer.k2d.setIdle(adv.idle);
+    nextPlayer.k2d.setShowHair(adv.showHair);
     const gpuDesc = String(nextPlayer.adapterInfo?.description || nextPlayer.adapterInfo?.architecture || "");
     const isSoftGl = Boolean(nextPlayer.gpu?.adapter?.isFallbackAdapter) || /swiftshader|llvmpipe|basic render|software/i.test(gpuDesc);
     if (isSoftGl) { dprCap = 1.5; nextPlayer.maxDpr = 1.5; }
@@ -349,7 +368,7 @@ async function loadCharacter(entry) {
     setSpeechAvailable(!entry.noSpeech);
     if (entry.noSpeech) setLiveDrawerOpen(false);
     const voiceId = entry.voiceId || entry.id;
-    const loadVoices = !EMBED_PAGE || EMBED_VOICE;
+    const loadVoices = !localBytes && (!EMBED_PAGE || EMBED_VOICE);
     const voiceTasks = [];
     if (entry.voiceZh && loadVoices) {
       voiceTasks.push(
@@ -376,6 +395,7 @@ async function loadCharacter(entry) {
     perfClumps = player.k2d.phys.getTelemetry().clumpCount;
     perfSoftGl = isSoftGl;
     refreshPerfStatus();
+    advPanel?.sync();
     window.__loadedCharId = entry.id;
     window.__lastLoadStats = { id: entry.id, engine: "k2d", loadMs, cached: rigRes.cached, bytes: rigRes.bytes.length, maxDpr: player.maxDpr };
   } catch (e) {
@@ -384,7 +404,22 @@ async function loadCharacter(entry) {
     hideStageLoader();
     showError(stT("加载失败: ", "Load failed: ") + e);
     setStatus(stT("加载失败", "Load failed"));
+    advPanel?.sync();
   }
+}
+
+async function loadLocalK2D(fileName, rawBytes) {
+  const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+  try {
+    await validateLocalK2DBytes(bytes);
+  } catch (err) {
+    showError(stT(`无效的 .k2d 文件（${fileName}）：`, `Invalid .k2d file (${fileName}): `) + (err?.message || err));
+    setTimeout(() => showError(""), 5500);
+    return false;
+  }
+  const base = String(fileName || "local").replace(/\.k2d$/i, "") || "local";
+  await loadCharacter({ id: "local", label: base, labelEn: base, zoom: 1.08, offsetY: 0, noSpeech: true }, bytes);
+  return window.__loadedCharId === "local";
 }
 
 const layerCtl = document.getElementById("layer-ctl");
@@ -422,7 +457,7 @@ function startVoiceLang(lang) {
   if (!targetData) return;
   if (voicePlaying && voiceLangActive === lang) { stopVoiceActing(); setStatus(stT("已停止配音", "Voice stopped")); return; }
   stopVoiceActing();
-  talking = false; manualMouth = 0;
+  talking = false; manualMouth = 0; adv.vowel = null;
   voiceLangActive = lang; voiceData = targetData; voiceAudio = targetAudio;
   voicePlaying = true; voiceClock = targetData.lead_in || 0; voiceAudioStarted = false; lastVoiceEmoIdx = -1;
   if (targetAudio) {
@@ -435,8 +470,8 @@ function startVoiceLang(lang) {
   showSubtitle(targetData.voice, targetData.emotions?.[0]?.clause?.trim() || targetData.text);
   setStatus(`${targetData.voice}：${targetData.text.slice(0, 22)}…`);
 }
-mouthEl.oninput = (e) => { talking = false; manualMouth = Number(e.target.value); stopVoiceActing(); };
-advChk.onchange = () => { if (player) player.setAdvanced(advChk.checked ? 1 : 0); };
+mouthEl.oninput = (e) => { talking = false; adv.vowel = null; manualMouth = Number(e.target.value); stopVoiceActing(); };
+advChk.onchange = () => { if (player) player.setAdvanced(advChk.checked ? 1 : 0); advPanel?.sync(); };
 voiceBtn.onclick = () => startVoiceLang("zh");
 if (voiceEnBtn) voiceEnBtn.onclick = () => startVoiceLang("en");
 nodBtn.onclick = () => { triggerGesture("nod", 1.7); setStatus(stT("点头微笑", "Nod & smile")); };
@@ -444,10 +479,8 @@ tiltBtn.onclick = () => { triggerGesture("tilt", 2.1); setStatus(stT("歪头倾�
 blinkBtn.onclick = () => triggerBlink();
 function setBreeze(next) {
   breezeOn = Boolean(next);
-  if (breezeBtn) breezeBtn.classList.toggle("active", breezeOn);
   if (relightStudio && relightStudio.syncBreeze) relightStudio.syncBreeze();
 }
-if (breezeBtn) breezeBtn.onclick = () => setBreeze(!breezeOn);
 
 let simTime = 0, directorRunning = true;
 function stepDirector(dt, override = null, doDraw = true) {
@@ -463,7 +496,6 @@ function stepDirector(dt, override = null, doDraw = true) {
   const effBreezeOn = (override && typeof override.breeze === "boolean") ? override.breeze : breezeOn;
   const breathSoft = noBStep ? 0.0 : (0.16 + 0.34 * breathRaw);
   const breathLag = noBStep || skeletal ? 0.0 : Math.sin((t - 0.38) * (2 * Math.PI / 4.8));
-  const armLag = noBStep || skeletal ? 0.0 : Math.sin((t - 0.28) * (2 * Math.PI / 4.8));
 
   if (touchGazeClock > 0) {
     touchGazeClock = Math.max(0, touchGazeClock - dt);
@@ -563,7 +595,7 @@ function stepDirector(dt, override = null, doDraw = true) {
     }
   }
   sm._prevGx = gxTarget; sm._prevGy = gyTarget;
-  if (jellyBody.happySmileHold > 0) jellyBody.happySmileHold = Math.max(0, jellyBody.happySmileHold - dt);
+  if (happySmileHold > 0) happySmileHold = Math.max(0, happySmileHold - dt);
 
   const rad = Math.hypot(headLagX, headLagY);
   const cScale = rad > 1e-4 ? Math.tanh(rad * 1.12) / (Math.tanh(1.12) * rad) : 1.0;
@@ -591,7 +623,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   const gHandRX = 0.24 * wp - 0.24 * wt - 0.26 * wn - 0.18 * wl;
   const gHandRY = -0.30 * wp - 0.16 * wt - 0.28 * wn + 0.12 * wl;
 
-  const idleAlive = !override ? 1.0 : 0.0;
+  const idleAlive = !override && adv.idle ? 1.0 : 0.0;
   const idleSpeakAtten = speakingPreview ? 0.22 : 1.0;
   const idleGazeGain = idleAlive * (1.0 - mouseGainCur) * (speakingPreview ? 0.42 : 0.78);
   const swayWaveHead = Math.sin(t * (2 * Math.PI / 6.8));
@@ -604,8 +636,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   const bodyX = use25d ? (sx * (5.2 * mouseGainCur + 3.6 * idleGazeGain) + idleSpeakAtten * 0.95 * swayWaveBody) : 0.0;
   const bodyY = use25d ? (sy * (2.2 * mouseGainCur + 1.2 * idleGazeGain) + 0.55 * (breathRaw - 0.5)) : 0.0;
   const bodyZ = use25d ? (sx * (2.6 * mouseGainCur + 1.8 * idleGazeGain) + idleSpeakAtten * 0.75 * swayWaveBody) : 0.0;
-  const bodyLean = use25d ? (-sy * 0.22 * mouseGainCur + 0.09 * (breathRaw - 0.5)) : 0.0;
-  const armSwing = armLag * (use25d ? 0.075 : 0.03);
+  const bodyLean = use25d && adv.lean ? (-sy * 0.22 * mouseGainCur + 0.09 * (breathRaw - 0.5)) : 0.0;
   const poiseInward = use25d ? (0.14 * Math.abs(sx) * mouseGainCur + 0.07 * (breathRaw - 0.5)) : 0.0;
   const idleHandLX = 0.07 * swayWaveBody - poiseInward, idleHandLY = -0.12 * (breathRaw - 0.5);
   const idleHandRX = -0.06 * swayWaveBody + poiseInward * 0.85, idleHandRY = -0.10 * (breathRaw - 0.5);
@@ -641,8 +672,13 @@ function stepDirector(dt, override = null, doDraw = true) {
     }
   }
 
-  let mouth = { ParamMouthOpenY: manualMouth, ParamMouthForm: isStoic ? -0.10 : 0 };
-  let speech = manualMouth > 0.01;
+  const exprMouth = !override && adv.expr !== "通常" ? ADV_EXPRS.find(e => e.id === adv.expr)?.mouth : null;
+  let mouth = !override && adv.vowel
+    ? { ParamMouthOpenY: 0.65, ParamMouthForm: 0, ["Param" + adv.vowel]: 1 }
+    : exprMouth && manualMouth <= 0.01
+    ? { ParamMouthOpenY: exprMouth.open || 0, ParamMouthForm: exprMouth.form || 0, ...(exprMouth.O ? { ParamO: exprMouth.O } : {}) }
+    : { ParamMouthOpenY: manualMouth, ParamMouthForm: isStoic ? -0.10 : 0 };
+  let speech = !override && (Boolean(adv.vowel) || Boolean(exprMouth?.open && manualMouth <= 0.01)) || manualMouth > 0.01;
   let actNodY = 0, actTiltZ = 0, actYawX = 0, actBodyX = 0, actBodyY = 0, actBodyZ = 0, actLean = 0;
   let actGazeX = 0, actGazeY = 0, actBrowY = 0, actBrowAng = 0, actBrowForm = 0, actSquint = 0, actCheek = 0;
   let actHandLX = 0, actHandLY = 0, actHandRX = 0, actHandRY = 0;
@@ -786,7 +822,6 @@ function stepDirector(dt, override = null, doDraw = true) {
   sm.handLY = damp(sm.handLY, Math.max(-1, Math.min(1, idleHandLY + actHandLY + gHandLY - dragNormY * 0.22)), rateHand, dt);
   sm.handRX = damp(sm.handRX, Math.max(-1, Math.min(1, idleHandRX + actHandRX + gHandRX - dragNormX * 0.28)), rateHand, dt);
   sm.handRY = damp(sm.handRY, Math.max(-1, Math.min(1, idleHandRY + actHandRY + gHandRY - dragNormY * 0.22)), rateHand, dt);
-  sm.armSwing = damp(sm.armSwing, Math.max(-1, Math.min(1, armSwing)), rateHand, dt);
   sm.gazeX = damp(sm.gazeX, Math.max(-1, Math.min(1, ft ? ft.gazeX : eyeX + (lanTrack ? 0 : actGazeX))), override ? 60.0 : (lanTrack || touchGazeClock > 0 ? 18.0 : 12.0), dt);
   sm.gazeY = damp(sm.gazeY, Math.max(-0.95, Math.min(0.95, ft ? ft.gazeY : eyeY + (lanTrack ? 0 : actGazeY))), override ? 60.0 : (lanTrack || touchGazeClock > 0 ? 18.0 : 12.0), dt);
   sm.browY = damp(sm.browY, ft ? ft.brow : (idleBrowY + actBrowY + gBrowY), rateExpr, dt);
@@ -800,45 +835,40 @@ function stepDirector(dt, override = null, doDraw = true) {
   smVelYaw = damp(smVelYaw, Math.max(-55, Math.min(55, (sm.headYaw - prevYaw) / safeDt0)), 15.0, dt);
   prevYaw = sm.headYaw;
 
-  const outYaw = Math.max(-19.5, Math.min(19.5, sm.yaw));
-  const outPitch = Math.max(-13.0, Math.min(8.2, sm.pitch));
-  const outTilt = Math.max(-9.5, Math.min(9.5, sm.tilt));
+  const ov = !override ? adv.pose : null, pick = (k, v) => (ov && k in ov ? ov[k] : v);
+  const outYaw = Math.max(-19.5, Math.min(19.5, pick("yaw", sm.yaw)));
+  const outPitch = Math.max(-13.0, Math.min(8.2, pick("pitch", sm.pitch)));
+  const outTilt = Math.max(-9.5, Math.min(9.5, pick("roll", sm.tilt)));
   const outBodyX = Math.max(-9, Math.min(9, sm.bodyX));
   const outBodyY = Math.max(-7, Math.min(7, sm.bodyY));
   const outBodyZ = Math.max(-8, Math.min(8, sm.bodyZ));
 
-  player.setParameter("ParamAngleX", outYaw);
-  player.setParameter("ParamAngleY", outPitch);
-  player.setParameter("ParamAngleZ", outTilt);
-  player.setParameter("ParamBodyAngleX", outBodyX);
-  player.setParameter("ParamBodyAngleY", outBodyY);
-  player.setParameter("ParamBodyAngleZ", outBodyZ);
-  player.setParameter("ParamBodyLean", Math.max(-1, Math.min(1, sm.lean)));
-  player.setParameter("ParamBreath", breathSoft);
-  player.setParameter("ParamEyeBallX", sm.gazeX);
-  player.setParameter("ParamEyeBallY", sm.gazeY);
+  const outBrowY = Math.max(-1, Math.min(1, pick("browY", sm.browY))), outBrowAng = pick("browAng", sm.browAng);
   if (!override && faceTrack && faceTrack.seen) { eyeL = faceTrack.eyeL; eyeR = faceTrack.eyeR; }
-  const blinkBoost = isJelly && jellyBody.happySmileHold > 0 ? 0.52 : (isJelly ? 0.22 : 0.0);
-  player.setParameter("ParamEyeLOpen", eyeL);
-  player.setParameter("ParamEyeROpen", eyeR);
-  player.setParameter("ParamEyeLSmile", Math.min(1, sm.eyeSmile + Math.max(0, 1 - eyeL) * (0.28 + blinkBoost)));
-  player.setParameter("ParamEyeRSmile", Math.min(1, sm.eyeSmile + Math.max(0, 1 - eyeR) * (0.28 + blinkBoost)));
-  player.setParameter("ParamEyeLSquint", sm.squint);
-  player.setParameter("ParamEyeRSquint", sm.squint);
-  player.setParameter("ParamBrowLY", Math.max(-1, Math.min(1, sm.browY)));
-  player.setParameter("ParamBrowRY", Math.max(-1, Math.min(1, sm.browY)));
-  player.setParameter("ParamBrowLAngle", sm.browAng);
-  player.setParameter("ParamBrowRAngle", sm.browAng);
-  player.setParameter("ParamBrowLForm", sm.browForm);
-  player.setParameter("ParamBrowRForm", sm.browForm);
-  player.setParameter("ParamCheek", sm.cheek);
-  const mouthOpen = Math.max(0, Math.min(1, mouth.ParamMouthOpenY));
-  const form = speech || ft ? mouth.ParamMouthForm + gSmile * 0.45 : sm.mouthForm;
-  player.setParameter("ParamMouthOpenY", mouthOpen);
-  player.setParameter("ParamMouthForm", Math.max(-1, Math.min(1, form)));
+  eyeL = pick("eyeL", eyeL); eyeR = pick("eyeR", eyeR);
+  const blinkBoost = isJelly && happySmileHold > 0 ? 0.52 : (isJelly ? 0.22 : 0.0);
+  const hasMouthOv = Boolean(ov && ("mouthOpen" in ov || "mouthForm" in ov));
+  const mouthOpen = Math.max(0, Math.min(1, pick("mouthOpen", mouth.ParamMouthOpenY)));
+  const form = pick("mouthForm", speech || ft || exprMouth ? mouth.ParamMouthForm + gSmile * 0.45 : sm.mouthForm);
+  if (ov && "mouthOpen" in ov) speech = mouthOpen > 0.01;
+  for (const [k, v] of [
+    ["ParamAngleX", outYaw], ["ParamAngleY", outPitch], ["ParamAngleZ", outTilt],
+    ["ParamBodyAngleX", outBodyX], ["ParamBodyAngleY", outBodyY], ["ParamBodyAngleZ", outBodyZ],
+    ["ParamBodyLean", adv.lean ? Math.max(-1, Math.min(1, sm.lean)) : 0], ["ParamBreath", breathSoft],
+    ["ParamEyeBallX", pick("gazeX", sm.gazeX)], ["ParamEyeBallY", pick("gazeY", sm.gazeY)],
+    ["ParamEyeLOpen", eyeL], ["ParamEyeROpen", eyeR],
+    ["ParamEyeLSmile", Math.min(1, sm.eyeSmile + Math.max(0, 1 - eyeL) * (0.28 + blinkBoost))],
+    ["ParamEyeRSmile", Math.min(1, sm.eyeSmile + Math.max(0, 1 - eyeR) * (0.28 + blinkBoost))],
+    ["ParamEyeLSquint", sm.squint], ["ParamEyeRSquint", sm.squint],
+    ["ParamBrowLY", outBrowY], ["ParamBrowRY", outBrowY],
+    ["ParamBrowLAngle", outBrowAng], ["ParamBrowRAngle", outBrowAng],
+    ["ParamBrowLForm", sm.browForm], ["ParamBrowRForm", sm.browForm],
+    ["ParamCheek", pick("cheek", sm.cheek)],
+    ["ParamMouthOpenY", mouthOpen], ["ParamMouthForm", Math.max(-1, Math.min(1, form))],
+  ]) player.setParameter(k, v);
   for (const key of ["ParamA", "ParamI", "ParamU", "ParamE", "ParamO", "ParamJawOpen", "ParamMouthFunnel",
     "ParamMouthPuckerWiden", "ParamMouthPressLipOpen", "ParamMouthSeal", "ParamMouthBite", "ParamMouthX"]) {
-    player.setParameter(key, mouth[key] ?? 0);
+    player.setParameter(key, hasMouthOv ? 0 : (mouth[key] ?? 0));
   }
 
   const speakPres = (liveOut && liveOut.active) ? liveOut.presence : (useVoiceTime !== null ? Math.min(1, mouthOpen * 1.1) : 0);
@@ -856,7 +886,7 @@ function stepDirector(dt, override = null, doDraw = true) {
     player.setLimbDrive({
       active: advChk.checked && (!override || Boolean(override.limbs) || isJelly),
       ...(skeletal && { skeleton:{ breath:signed, w:override?.w, idleWave:idleAlive*swayWaveBody*idleSpeakAtten*(1-steering),
-        attention:steering, lean:steering*outYaw*0.0017,
+        attention:steering, lean:adv.lean ? steering*outYaw*0.0017 : 0,
         drag:[((outBodyX + 1.4*(outBodyX - 0.32*outYaw))*steering*0.017 - dragNormX*0.003)*player.k2d.head.FACE_H,
           -dragNormY*0.002*player.k2d.head.FACE_H],
         ...override?.skeleton } }),
@@ -865,19 +895,20 @@ function stepDirector(dt, override = null, doDraw = true) {
       headTilt: outTilt, mouthOpen,
       handLX: sm.handLX + (override?.armL || 0), handLY: sm.handLY,
       handRX: sm.handRX + (override?.armR || 0), handRY: sm.handRY,
-      isJelly, jellySqVel: jellyBody.vsq, jellyBend: jellyBody.bend,
+      isJelly, jellySqVel: 0, jellyBend: 0,
       tapW: wt, patW: wp, tapSide: lastTapSide, outYaw,
     });
   }
   liveState.emotionTime = Math.max(0, liveState.emotionTime - dt);
   const liveMood = !override && liveState.emotionTime > 0 ? liveState.emotion : null;
+  const manualExprOn = !override && (adv.expr !== "通常" || Boolean(adv.vowel) || Object.keys(adv.pose).length > 0);
   player.expression({
-    mood: voiceEmotion ?? liveMood,
+    mood: manualExprOn ? null : (voiceEmotion ?? liveMood),
     event: voiceEmotion ? lastVoiceEmoIdx : liveState.emotionEvent,
     speech,
-    weight: ft || (override && !override.acting && useVoiceTime === null) ? 0 : 1,
+    weight: ft || manualExprOn || (override && !override.acting && useVoiceTime === null) ? 0 : 1,
   });
-  if (player.setActingEnabled) player.setActingEnabled(!override || Boolean(override.acting));
+  if (player.setActingEnabled) player.setActingEnabled((!override && adv.idle && !manualExprOn) || Boolean(override?.acting));
   if (doDraw) { player.draw(); paintMotes(dt, t, true); afterDrawHook?.(); }
   else if (skeletal && doDraw === false) player.draw(false);
 }
@@ -899,10 +930,11 @@ function rafLoop(now) {
       dragPhys.frameDy = player.view.y - dragPhys.prevVY;
       dragPhys.prevVX = player.view.x; dragPhys.prevVY = player.view.y;
       dragPhys.useFrameDelta = true;
-      stepDirector(rawDt, null, null);
+      const effDt = rawDt * adv.speed;
+      stepDirector(effDt, null, null);
       dragPhys.useFrameDelta = false;
       player.draw();
-      paintMotes(rawDt, simTime, false);
+      paintMotes(effDt, simTime, false);
       if (afterDrawHook) afterDrawHook();
       perfCpuSum += performance.now() - tCpu0; perfFrames++;
       if (now - perfLastReport >= 1000) {
@@ -1192,96 +1224,22 @@ async function toggleFaceTrack() {
 }
 if (faceBtn) faceBtn.onclick = toggleFaceTrack;
 
-const gyroBtn = document.getElementById("btn-gyro");
-let gyroGaze = null;
-let gyroNx = 0, gyroNy = 0;
-function applyGyroGaze(nx, ny, degVx = 0, degVy = 0) {
-  gyroNx = nx; gyroNy = ny;
-  if (gyroBtn && gyroBtn.textContent !== stT("跟随手机", "Following")) syncGyroBtn();
-  if (touchGazeClock > 0 || drag || pinch) return;
-  pointerActive = true;
-  targetNx = nx;
-  targetNy = ny;
-  if (relightStudio && relightStudio.setPointerUV) {
-    relightStudio.setPointerUV(0.5 + nx * 0.34, 0.42 - ny * 0.22, true);
-  }
-  if (!player) return;
-  const now = performance.now();
-  const dt = gyroLastT ? Math.max(0.004, Math.min(0.08, (now - gyroLastT) / 1000)) : 1 / 60;
-  gyroLastT = now;
-  if (player.applyDrag && (Math.abs(degVx) > 6 || Math.abs(degVy) > 6)) {
-    player.applyDrag(degVx * 0.14, degVy * 0.06, dt);
-  }
-}
-function syncGyroBtn() {
-  if (!gyroBtn) return;
-  const on = Boolean(gyroGaze && gyroGaze.isRunning());
-  const live = on && gyroGaze.hasReadings();
-  gyroBtn.classList.toggle("active", on);
-  gyroBtn.textContent = on
-    ? (live ? stT("跟随手机", "Following") : stT("等待传感器", "Waiting…"))
-    : stT("陀螺仪", "Gyro");
-}
-function ensureGyro() {
-  if (!gyroGaze) {
-    gyroGaze = createGyroGaze({
-      onGaze: applyGyroGaze,
-      onLost: () => { setStatus(stT("没读到陀螺仪数据", "No gyroscope readings")); },
-    });
-  }
-  return gyroGaze;
-}
-const gyroWanted = () => { try { return localStorage.getItem("l2d_gyro") !== "0"; } catch (_) { return true; } };
-const setGyroWanted = (on) => { try { localStorage.setItem("l2d_gyro", on ? "1" : "0"); } catch (_) {} };
-async function autoStartGyro() {
-  if (!IS_MOBILE || !gyroSupported() || EMBED_PAGE || !gyroWanted()) return;
-  ensureGyro();
-  if (gyroNeedsPermission()) {
-    const arm = async () => {
-      document.removeEventListener("pointerup", arm);
-      if (!gyroWanted() || gyroGaze.isRunning()) return;
-      await gyroGaze.start();
-      syncGyroBtn();
-    };
-    document.addEventListener("pointerup", arm, { once: true });
-    return;
-  }
-  await gyroGaze.start();
-  syncGyroBtn();
-}
-async function toggleGyro() {
-  ensureGyro();
-  if (gyroGaze.isRunning()) {
-    gyroGaze.stop();
-    pointerActive = false; targetNx = 0; targetNy = 0;
-    setGyroWanted(false);
-    syncGyroBtn();
-    return;
-  }
-  setGyroWanted(true);
-  const ok = await gyroGaze.start();
-  syncGyroBtn();
-  if (!ok) {
-    showError(stT("陀螺仪没拿到权限：iOS 在「设置 → Safari → 动作与方向访问」里打开后再试",
-                  "Motion access was declined: turn on Settings → Safari → Motion & Orientation Access, then try again"));
-    setTimeout(() => showError(""), 6000);
-    return;
-  }
-  setStatus(stT("举着手机转一转，她会跟着看你", "Tilt the phone and she follows you"));
-  setMoreDrawerOpen(false);
-  setTimeout(() => {
-    if (gyroGaze && gyroGaze.isRunning() && !gyroGaze.hasReadings()) {
-      showError(stT("没收到陀螺仪数据：这台设备或浏览器可能不提供方向传感器",
-                    "No motion readings: this device or browser is not reporting orientation"));
-      setTimeout(() => showError(""), 6000);
-    }
-  }, 2500);
-}
-if (gyroBtn && gyroSupported() && IS_MOBILE) {
-  gyroBtn.hidden = false;
-  gyroBtn.onclick = toggleGyro;
-}
-autoStartGyro();
+const gyroGaze = mountGyroControl({
+  btn: document.getElementById("btn-gyro"), isMobile: IS_MOBILE, isEmbed: EMBED_PAGE,
+  onGaze: (nx, ny, degVx = 0, degVy = 0) => {
+    if (touchGazeClock > 0 || drag || pinch) return;
+    pointerActive = true; targetNx = nx; targetNy = ny;
+    relightStudio?.setPointerUV?.(0.5 + nx * 0.34, 0.42 - ny * 0.22, true);
+    if (!player) return;
+    const now = performance.now(), dt = gyroLastT ? Math.max(0.004, Math.min(0.08, (now - gyroLastT) / 1000)) : 1 / 60;
+    gyroLastT = now;
+    if (player.applyDrag && (Math.abs(degVx) > 6 || Math.abs(degVy) > 6)) player.applyDrag(degVx * 0.14, degVy * 0.06, dt);
+  },
+  onStop: () => { pointerActive = false; targetNx = 0; targetNy = 0; },
+  onStatus: setStatus,
+  onError: (msg) => { showError(msg); setTimeout(() => showError(""), 6000); },
+  onCloseMore: () => setMoreDrawerOpen(false),
+});
 facePip.onclick = () => { if (faceTrack) { faceTrack.calib = 0; faceTrack.neutral = { yaw: 0, pitch: 0, roll: 0, brow: 0 }; } };
 
 const moreDrawer = document.getElementById("more-drawer"), moreBtn = document.getElementById("btn-more-toggle");
@@ -1313,9 +1271,8 @@ try {
     b.onclick = () => loadCharacter(entry);
     tabsEl.appendChild(b);
   }
-  const IS_EMBED = EMBED_PAGE;
   let embedMode = INIT_QS.get("mode") || "hair";
-  if (IS_EMBED) { document.body.classList.add("embed-mode"); breezeOn = true; }
+  if (EMBED_PAGE) { document.body.classList.add("embed-mode"); breezeOn = true; }
   setPhysicsStyle(INIT_QS.get("style") === "elegant" || INIT_QS.get("jelly") === "0" ? "elegant" : "jelly");
 
   relightStudio = mountRelightStudio({
@@ -1325,22 +1282,48 @@ try {
     getLang: () => stageLang,
     isEmbed: EMBED_PAGE,
     onBarOpen: () => closeOtherSheets("light"),
-    onLayerSolo: (id) => syncLayerButtons(id),
+    onLayerSolo: (id) => { syncLayerButtons(id); advPanel?.sync(); },
     getBackdrop: () => backdropId,
     setBackdrop,
     getBreeze: () => breezeOn,
-    toggleBreeze: () => setBreeze(!breezeOn),
+    toggleBreeze: () => { setBreeze(!breezeOn); advPanel?.sync(); },
   });
   relightStudio.setLang(stageLang);
   renderLayerButtons();
 
+  const defaultEntry = visibleEntries[0] || manifest[0];
+  advPanel = mountAdvancedPanel({
+    adv, isEmbed: EMBED_PAGE,
+    getLang: () => stageLang, getPlayer: () => player, getRelight: () => relightStudio,
+    getCurrentId: () => currentId, getDefaultId: () => defaultEntry?.id || "oc_celeste",
+    isLocalModel: () => Boolean(localModelName), getStatusText: () => statusEl?.textContent || "",
+    onOpen: () => closeOtherSheets("adv"), stopVoice: stopVoiceActing,
+    getPhysicsStyle: () => physicsStyle, setPhysicsStyle,
+    getBreeze: () => breezeOn, setBreeze,
+    getAdv: () => Boolean(advChk.checked), setAdv: (v) => { advChk.checked = Boolean(v); player?.setAdvanced(advChk.checked ? 1 : 0); },
+    onResetAll: () => {
+      manualMouth = 0; mouthEl.value = "0";
+      setPhysicsStyle("jelly"); setBreeze(true);
+      advChk.checked = true; player?.setAdvanced(1);
+      player?.setExpr("通常", false);
+      if (player?.k2d) {
+        player.k2d.setIdle(true); player.k2d.setShowHair(true); player.k2d.user.bust = 1;
+        player.k2d.setBrowShow(player.k2d.model?.params?.browShow ?? 0.25);
+        player.k2d.setLashOver(player.k2d.model?.lashOver ?? 0);
+      }
+    },
+    loadLocal: loadLocalK2D,
+    restoreDefault: () => defaultEntry && loadCharacter(defaultEntry),
+  });
+
   const reqChar = INIT_QS.get("char");
-  const init = (reqChar && manifest.find(m => m.id === reqChar)) || visibleEntries[0] || manifest[0];
+  const init = (reqChar && manifest.find(m => m.id === reqChar)) || defaultEntry;
   if (init) await loadCharacter(init);
   else hideStageLoader();
+  if (INIT_QS.get("advanced") === "1" && !EMBED_PAGE) advPanel.setOpen(true);
 
   mountDebugOverlay({
-    IS_EMBED, qs: INIT_QS,
+    IS_EMBED: EMBED_PAGE, qs: INIT_QS,
     getLang: () => stageLang,
     onLangChange: (cb) => { stageOverlayLangCb = cb; },
     getEmbedMode: () => embedMode, setEmbedMode: (m) => { embedMode = m; },
@@ -1357,7 +1340,6 @@ try {
     setAfterDrawHook: (fn) => { afterDrawHook = fn; },
     triggerGesture,
     controlVoice: (lang) => startVoiceLang(lang),
-    onRigReady: () => {},
     setEmbedPaused: (paused) => {
       embedPaused = paused;
       if (embedPaused) { if (rafId) { cancelAnimationFrame(rafId); rafId = 0; } }

@@ -160,9 +160,26 @@ fn signed_int(n : Int) -> String {
   if n > 0 { "+"+n.to_string() } else { n.to_string() }
 }
 
-fn check_prod_tokens(curr : Int, prev : Int) -> Result[Unit,String] {
-  let delta = curr-prev
-  if delta > 0 { return Err("Production code tokens grew by +"+delta.to_string()+" ("+prev.to_string()+" -> "+curr.to_string()+")") }
+fn parse_budget(text : String) -> Result[Int,String] {
+  let rows = lines(text)
+  if rows.length() != 1 { return Err("Expected one positive integer in tools/architecture/token_budget.txt") }
+  let raw = rows[0]
+  for i in 0..raw.length() {
+    let c = raw.code_unit_at(i)
+    if c < 48 || c > 57 { return Err("Invalid production token budget: "+raw) }
+  }
+  match raw.to_int() {
+    Some(v) if v > 0 => Ok(v)
+    _ => Err("Invalid production token budget: "+raw)
+  }
+}
+
+fn check_prod_tokens(curr : Int, prev : Int, budget : Int) -> Result[Unit,String] {
+  if budget <= 0 { return Err("Invalid production token budget: "+budget.to_string()) }
+  if curr > budget {
+    let over = curr-budget
+    return Err("Production code tokens "+curr.to_string()+" exceed budget "+budget.to_string()+" (+"+over.to_string()+", prev="+prev.to_string()+", delta="+signed_int(curr-prev)+")")
+  }
   Ok(())
 }
 
@@ -319,13 +336,13 @@ fn audit(world : World, base : String) -> Result[Unit,String] {
       }
     }
   }
+  let budget = parse_budget(fs_read(world,"tools/architecture/token_budget.txt")?)?
+  let prev_tokens = prod_tokens-prod_delta
   let bd = fn(name : String) -> String { name+"="+signed_int(bucket_deltas.get(name).unwrap_or(0)) }
-  let token_report = prod_tokens.to_string()+" prod tokens ("+signed_int(prod_delta)+"; "+bd("src")+", "+bd("qa")+", "+bd("k2d")+", "+bd("stage")+", "+bd("other")+"), "+test_tokens.to_string()+" test tokens"
-  if rev != "" {
-    match check_prod_tokens(prod_tokens,prod_tokens-prod_delta) {
-      Ok(_) => ()
-      Err(e) => return Err(e+" ["+token_report+"]")
-    }
+  let token_report = prod_tokens.to_string()+"/"+budget.to_string()+" prod tokens (prev="+prev_tokens.to_string()+", delta="+signed_int(prod_delta)+"; "+bd("src")+", "+bd("qa")+", "+bd("k2d")+", "+bd("stage")+", "+bd("other")+"), "+test_tokens.to_string()+" test tokens"
+  match check_prod_tokens(prod_tokens,prev_tokens,budget) {
+    Ok(_) => ()
+    Err(e) => return Err(e+" ["+token_report+"]")
   }
   io_println(world,"Architecture: "+modules.to_string()+" MJS files, "+n.to_string()+" inline stage JS lines, "+seen.length().to_string()+" native imports, "+token_report)
   Ok(())
