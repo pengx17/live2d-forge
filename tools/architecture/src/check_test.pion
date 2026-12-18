@@ -65,7 +65,7 @@ test "import maps contribute no executable lines" {
   debug_assert(inline_lines("<script data-type=\"importmap\">run()</script>").unwrap_or(-1) == 1,"executable")
 }
 
-test "production token ratchet filters scope, ignores comments and whitespace, and rejects growth" {
+test "production token ratchet enforces explicit budget, filters scope, and ignores comments and whitespace" {
   for p in ["src/a.pion","packages/k2d/src/b.pion","packages/qa/src/c.pion","packages/cv/src/d.pion","stage/e.js","stage/f.mjs","stage/g.css"] {
     debug_assert(is_prod_source(p),"prod: "+p)
   }
@@ -81,6 +81,16 @@ test "production token ratchet filters scope, ignores comments and whitespace, a
   debug_assert(token_count("src/a.pion","// note\nfn f(\n  x : Int\n) -> Int {\n  x + 1\n}\n") == n_base,"pion comments/newlines")
   debug_assert(token_count("stage/a.js","const x = 1;") == token_count("stage/a.js","/* block */\nconst   x = 1; // tail\n"),"js comments/newlines")
   debug_assert(token_count("src/a.pion",commented) == n_base+1,"extra token counted")
-  debug_assert(check_prod_tokens(100,100).is_ok() && check_prod_tokens(99,100).is_ok(),"flat or shrink")
-  debug_assert(check_prod_tokens(101,100).is_err(),"reject +1")
+  debug_assert(parse_budget("347062\n").unwrap_or(-1) == 347062 && parse_budget("100").unwrap_or(-1) == 100,"valid budget")
+  for bad in [""," \n","0\n","-5\n","+10\n","10a\n","100\n200\n"] {
+    debug_assert(parse_budget(bad).is_err(),"invalid budget: "+bad)
+  }
+  debug_assert(check_prod_tokens(100,100,100).is_ok() && check_prod_tokens(99,100,100).is_ok() && check_prod_tokens(105,100,105).is_ok(),"within budget")
+  let over = check_prod_tokens(101,100,100)
+  debug_assert(over.is_err(),"reject over budget")
+  match over {
+    Err(msg) => debug_assert(msg.contains("101") && msg.contains("100") && msg.contains("+1"),"error details")
+    Ok(_) => debug_assert(false,"unreachable")
+  }
+  debug_assert(check_prod_tokens(100,100,0).is_err() && check_prod_tokens(100,100,-1).is_err(),"reject non-positive budget")
 }
