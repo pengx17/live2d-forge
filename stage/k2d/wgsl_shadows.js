@@ -1,4 +1,7 @@
-export const SHADOWS_WGSL = `
+export function shadowsWgsl(mobile = false) {
+  const taps = mobile ? 8 : 24, tapsF = mobile ? '8.0' : '24.0';
+  const edgeDiv = mobile ? '' : ' / 3.0', softDiv = mobile ? '4.0' : '12.0';
+  return `
 fn marchSelfShadow(uv: vec2f, D: f32, L3: vec3f, aspect: f32) -> f32 {
   let dirUV = vec2f(L3.x / max(0.5, aspect), -L3.y);
   let zSlope = max(L3.z, 0.16) * 1.32;
@@ -65,14 +68,14 @@ fn layerShadow(uv: vec2f, order: f32, depth: f32, body: vec3f, L: vec3f, aspect:
   // visible bands on flat cloth, while per-frame noise shimmers in motion.
   var edge = 0.0;
   var soft = 0.0;
-  for (var i = 0; i < 24; i++) {
-    let t = (f32(i) + jitter.x) / 24.0;
+  for (var i = 0; i < ${taps}; i++) {
+    let t = (f32(i) + jitter.x) / ${tapsF};
     let spread = fract(f32(i) * 0.618034 + jitter.y) - 0.5;
     let p = uv + (ray + side * (0.42 * spread)) * (0.00035 + t * 0.020);
     let hit = castTap(p, order, depth, body, t * contactScale);
-    let midpoint = (f32(i) + 0.5) / 24.0;
-    edge += hit * max(0.0, 1.0 - midpoint * 4.0) / 3.0;
-    soft += hit * (1.0 - midpoint) / 12.0;
+    let midpoint = (f32(i) + 0.5) / ${tapsF};
+    edge += hit * max(0.0, 1.0 - midpoint * 4.0)${edgeDiv};
+    soft += hit * (1.0 - midpoint) / ${softDiv};
   }
   return vec2f(edge, soft);
 }
@@ -87,3 +90,6 @@ fn lidShadow(uv: vec2f, L: vec3f, aspect: f32, zoom: f32) -> f32 {
   return shadow * smoothstep(0.0, 0.42, L.y) / 3.0;
 }
 `;
+}
+
+export const SHADOWS_WGSL = shadowsWgsl(false);
