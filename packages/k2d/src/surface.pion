@@ -289,7 +289,7 @@ fn surface_field(doc : json::Json, key : String, value : json::Json) -> Result[j
 }
 
 fn surface_ref(off : Int, len : Int) -> json::Json {
-  json::Json::obj([("off",json::Json::int(off.to_int64())),("len",json::Json::int(len.to_int64()))])
+  jobj([("off",jint(off.to_int64())),("len",jint(len.to_int64()))])
 }
 
 pub fn valid_texture_size(tw : Int, th : Int, lw : Int, lh : Int) -> Bool {
@@ -308,8 +308,8 @@ fn bake_chunks(model : json::Json, layers : Array[json::Json], chunks : Array[By
   for i in 0..layers.length() {
     let mut l = layers[i]
     let img = codec::decode_image(chunks[i])?
-    if l.get("w").is_none() { l = surface_field(l,"w",json::Json::int(img.width.to_int64()))? }
-    if l.get("h").is_none() { l = surface_field(l,"h",json::Json::int(img.height.to_int64()))? }
+    if l.get("w").is_none() { l = surface_field(l,"w",jint(img.width.to_int64()))? }
+    if l.get("h").is_none() { l = surface_field(l,"h",jint(img.height.to_int64()))? }
     let lw = l.get_i64("w").unwrap_or(-1L).to_int()
     let lh = l.get_i64("h").unwrap_or(-1L).to_int()
     if img.width > 8192 || img.height > 8192 { return Err("Layer texture exceeds 8192px at index "+i.to_string()) }
@@ -333,11 +333,11 @@ fn bake_chunks(model : json::Json, layers : Array[json::Json], chunks : Array[By
       off = off + strand.length()
     }
     let finish = surface_finish(l)
-    if finish != "" { fields.push(("finish",json::Json::str(finish))) }
-    baked.push(surface_field(l,"surface",json::Json::obj(fields))?)
+    if finish != "" { fields.push(("finish",jstr(finish))) }
+    baked.push(surface_field(l,"surface",jobj(fields))?)
   }
-  let header = surface_field(model.without_keys(["payloadSize"]).unwrap_or(model),"layers",json::Json::arr(baked))?
-  build_k2d_bytes(surface_field(header,"surfaceVersion",json::Json::int(1L))?,chunks)
+  let header = surface_field(model.without_keys(["payloadSize"]).unwrap_or(model),"layers",jarr(baked))?
+  build_k2d_bytes(surface_field(header,"surfaceVersion",jint(1L))?,chunks)
 }
 
 pub fn bake_surface(data : Bytes) -> Result[Bytes,String] {
@@ -358,7 +358,7 @@ pub fn bake_surface(data : Bytes) -> Result[Bytes,String] {
     }
     let start = base+off.to_int()
     textures.push(data.slice(start,start+len.to_int()))
-    normalized.push(surface_field(layer,"off",json::Json::int(offset.to_int64()))?)
+    normalized.push(surface_field(layer,"off",jint(offset.to_int64()))?)
     offset = offset+len.to_int()
   }
   bake_chunks(model,normalized,textures)

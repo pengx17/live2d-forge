@@ -45,7 +45,7 @@ fn sk_unit(v : json::Json) -> Result[(Double, Double), String] {
   let x = a[0] / scale
   let y = a[1] / scale
   let length = scale * (x * x + y * y).sqrt()
-  if json::Json::float(length).as_f64().is_none() { return Err("direction") }
+  if jflt(length).as_f64().is_none() { return Err("direction") }
   Ok((a[0] / length, a[1] / length))
 }
 
@@ -111,14 +111,14 @@ fn check_skeleton(s : json::Json) -> Result[Array[String],String] {
   let canvas = sk_get(s,"canvas")
   let _ = sk_object(canvas,["w","h"])?
   for k in ["w","h"] { let _ = sk_int(canvas,k,1L,9007199254740991L)? }
-  let zero = json::Json::int(0L)
-  let one = json::Json::int(1L)
-  let reg = s.get("reg").unwrap_or(json::Json::arr([one,zero,zero,zero,one,zero]))
-  let gravity = s.get("gravity").unwrap_or(json::Json::arr([zero,zero]))
+  let zero = jint(0L)
+  let one = jint(1L)
+  let reg = s.get("reg").unwrap_or(jarr([one,zero,zero,zero,one,zero]))
+  let gravity = s.get("gravity").unwrap_or(jarr([zero,zero]))
   let _ = sk_vec(gravity,2)?
   let m = sk_vec(reg,6)?
   let det = m[0]*m[4]-m[1]*m[3]
-  if det == 0.0 || json::Json::float(det).as_f64().is_none() { return Err("registration") }
+  if det == 0.0 || jflt(det).as_f64().is_none() { return Err("registration") }
   match s.get("axes") {
     Some(axes) => {
       if sk_object(axes, ["u","s"]).is_err() { return Err("axes") }

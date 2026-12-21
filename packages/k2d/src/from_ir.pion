@@ -27,9 +27,9 @@ fn rot_pt_json(
     (Some(x),Some(y)) => {
       let dx = x*sx-px
       let dy = y*sy-py
-      let out = [json::Json::float((px+dx*ca-dy*sa)/sx),json::Json::float((py+dx*sa+dy*ca)/sy)]
+      let out = [jflt((px+dx*ca-dy*sa)/sx),jflt((py+dx*sa+dy*ca)/sy)]
       for i in 2..a.length() { out.push(a[i]) }
-      json::Json::arr(out)
+      jarr(out)
     }
     _ => v
   }
@@ -62,7 +62,7 @@ fn rot_head_clumps(
           s = rot_opt_pt(s,"tip",px,py,ca,sa,1.0,1.0)?
           next.push(s)
         }
-        grp = surface_field(grp,"strands",json::Json::arr(next))?
+        grp = surface_field(grp,"strands",jarr(next))?
       }
       None => ()
     }
@@ -112,7 +112,7 @@ fn rot_head_stage(
         }
         next.push(item)
       }
-      stage = surface_field(stage,"physics",json::Json::arr(next))?
+      stage = surface_field(stage,"physics",jarr(next))?
     }
     None => ()
   }
@@ -155,7 +155,7 @@ pub fn layer_metadata(row : json::Json) -> json::Json {
     Some(o) => { for e in o.entries() { if BP_IR_KEYS.contains(e.0) { out.push(e) } } }
     None => return src
   }
-  json::Json::obj(out)
+  jobj(out)
 }
 
 fn logical_size(row : json::Json, img : codec::Image) -> (Int,Int) {
@@ -180,19 +180,19 @@ fn ir_row(
     metadata = surface_field(metadata,"id",sk_get(layer,"id"))?
   }
   let fields = [
-    ("id",json::Json::int(id.to_int64())),("name",json::Json::str(name)),
-    ("w",json::Json::int(lw.to_int64())),("h",json::Json::int(lh.to_int64())),
-    ("off",json::Json::int(offset.to_int64())),("len",json::Json::int(raw.length().to_int64())),
-    ("mime",json::Json::str(mime)),("ir",metadata),
+    ("id",jint(id.to_int64())),("name",jstr(name)),
+    ("w",jint(lw.to_int64())),("h",jint(lh.to_int64())),
+    ("off",jint(offset.to_int64())),("len",jint(raw.length().to_int64())),
+    ("mime",jstr(mime)),("ir",metadata),
   ]
   for k in ["x","y"] {
     let v = if layer.get(k).is_none() { 0L } else { sk_int(layer,k,-16384L,16384L)? }
-    fields.push((k,json::Json::int(v)))
+    fields.push((k,jint(v)))
   }
   for k in ["path","opacity","blend","clip","hidden","bustTarget","dressHem","surface"] {
     match layer.get(k) { Some(v) => fields.push((k,v)); None => () }
   }
-  Ok(json::Json::obj(fields))
+  Ok(jobj(fields))
 }
 
 pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool = false) -> Result[Bytes,String] {
@@ -202,8 +202,8 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
   let h = sk_int(canvas,if canvas.get("height").is_some() { "height" } else { "h" },1L,16384L)?.to_int()
   let layers = doc.get_array("layers").unwrap_or([])
   if layers.length() == 0 || layers.length() != images.length() { return Err("layer count") }
-  let mut stage = doc.get("stage").unwrap_or(json::Json::obj([]))
-  stage = surface_field(stage,"size",json::Json::arr([json::Json::int(w.to_int64()),json::Json::int(h.to_int64())]))?
+  let mut stage = doc.get("stage").unwrap_or(jobj([]))
+  stage = surface_field(stage,"size",jarr([jint(w.to_int64()),jint(h.to_int64())]))?
   let names : Map[String,Bool] = Map::new()
   let head_names : Map[String,Bool] = Map::new()
   let layer_names : Array[String] = []
@@ -238,7 +238,7 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
     raws.push(raw)
     is_head.push(head)
   }
-  let mut flows = stage.get("hairClumps").unwrap_or(json::Json::obj([]))
+  let mut flows = stage.get("hairClumps").unwrap_or(jobj([]))
   if stage.get("headRestRoll").is_none() && face_i >= 0 && sr_i >= 0 && sl_i >= 0 {
     let fx = inputs[face_i].get_i64("x").unwrap_or(0L).to_int()
     let fy = inputs[face_i].get_i64("y").unwrap_or(0L).to_int()
@@ -300,11 +300,11 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
         boxes.set(layer_names[i],(ox.to_double(),oy.to_double(),ow.to_double(),oh.to_double(),
           nx.to_double(),ny.to_double(),nw.to_double(),nh.to_double()))
         let nraw = encode_matching(nimg,raws[i])?
-        let mut row = surface_field(inputs[i],"x",json::Json::int(nx.to_int64()))?
-        row = surface_field(row,"y",json::Json::int(ny.to_int64()))?
-        row = surface_field(row,"w",json::Json::int(nw.to_int64()))?
-        row = surface_field(row,"h",json::Json::int(nh.to_int64()))?
-        row = surface_field(row,"len",json::Json::int(nraw.length().to_int64()))?
+        let mut row = surface_field(inputs[i],"x",jint(nx.to_int64()))?
+        row = surface_field(row,"y",jint(ny.to_int64()))?
+        row = surface_field(row,"w",jint(nw.to_int64()))?
+        row = surface_field(row,"h",jint(nh.to_int64()))?
+        row = surface_field(row,"len",jint(nraw.length().to_int64()))?
         let ir = sk_get(row,"ir")
         match ir.get("attach") {
           Some(att) => {
@@ -319,7 +319,7 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
       }
       flows = rot_head_clumps(flows,head_names,px,py,ca,sa)?
       stage = rot_head_stage(stage,head_names,boxes,px,py,ca,sa)?
-      stage = surface_field(stage,"headRestRoll",json::Json::float((rest_roll*10000.0).round()/10000.0))?
+      stage = surface_field(stage,"headRestRoll",jflt((rest_roll*10000.0).round()/10000.0))?
     }
   }
   let masks : Map[String,codec::Image] = Map::new()
@@ -348,7 +348,7 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
       if hair {
         match extract_hair_flow_field(full,w.to_double()/2.0) {
           Some((flow,_,_)) => {
-            let group = flows.get(name).unwrap_or(json::Json::obj([]))
+            let group = flows.get(name).unwrap_or(jobj([]))
             flows = surface_field(flows,name,surface_field(group,"flow",flow)?)?
           }
           None => ()
@@ -376,7 +376,7 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
     let craw = encode_matching(cleaned,raws[face_i])?
     imgs[face_i] = cleaned
     raws[face_i] = craw
-    inputs[face_i] = surface_field(inputs[face_i],"len",json::Json::int(craw.length().to_int64()))?
+    inputs[face_i] = surface_field(inputs[face_i],"len",jint(craw.length().to_int64()))?
   }
   if stage.get("faceCenterUV").is_none() && face_i >= 0 && sr_i >= 0 && sl_i >= 0 {
     let fl = inputs[face_i]
@@ -407,7 +407,7 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
   if stage.get("waistY").is_none() {
     let face = sk_get(sk_get(stage,"curves"),"face")
     let chin = face.get_f64("y0").unwrap_or(0.0)+face.get_array("R").unwrap_or([]).length().to_double()
-    stage = surface_field(stage,"waistY",json::Json::float((chin+h.to_double())/2.0))?
+    stage = surface_field(stage,"waistY",jflt((chin+h.to_double())/2.0))?
   }
   let rigid_set : Map[String,Bool] = Map::new()
   for it in stage.get_array("hairRigid").unwrap_or([]) {
@@ -464,20 +464,20 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
           let sraw = encode_matching(simg,raws[i])?
           let au = clamp_d(face_hx/w.to_double(),0.0,1.0)
           let av = clamp_d((face_y0.to_double()+0.2*face_h_d)/h.to_double(),0.0,1.0)
-          let att = json::Json::obj([
-            ("frame",json::Json::str("head")),("mode",json::Json::str("rigid")),
-            ("parent",json::Json::str(layer_names[face_i])),("anchor",ir_numbers([au,av])),
-            ("occluded",json::Json::bool(false)),("edges",json::Json::arr([])),
+          let att = jobj([
+            ("frame",jstr("head")),("mode",jstr("rigid")),
+            ("parent",jstr(layer_names[face_i])),("anchor",ir_numbers([au,av])),
+            ("occluded",json::Json::bool(false)),("edges",jarr([])),
           ])
-          let sir = json::Json::obj([
-            ("domain",json::Json::str("hair")),("kind",json::Json::str("default")),
-            ("mat",ir_material("hair","")),("role",json::Json::int(0L)),
-            ("rigidity",json::Json::float(1.0)),("weight",json::Json::float(0.35)),
-            ("seamGroup",json::Json::int(2L)),("occluder",json::Json::bool(true)),("attach",att),
+          let sir = jobj([
+            ("domain",jstr("hair")),("kind",jstr("default")),
+            ("mat",ir_material("hair","")),("role",jint(0L)),
+            ("rigidity",jflt(1.0)),("weight",jflt(0.35)),
+            ("seamGroup",jint(2L)),("occluder",json::Json::bool(true)),("attach",att),
           ])
-          let ssrc = json::Json::obj([
-            ("path",json::Json::str("後ろ髪")),("x",json::Json::int(sx.to_int64())),
-            ("y",json::Json::int(sy.to_int64())),("ir",sir),
+          let ssrc = jobj([
+            ("path",jstr("後ろ髪")),("x",jint(sx.to_int64())),
+            ("y",jint(sy.to_int64())),("ir",sir),
           ])
           rows.push(ir_row(ssrc,"後頭部",simg,sraw,payload.length(),rows.length())?)
           payload.write_bytes(sraw)
@@ -493,18 +493,18 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
           if names.contains(name) { return Err("duplicate mouth texture") }
           let raw = codec::encode_webp_lossless(img,true)?
           let mut tir = sk_get(inputs[i],"ir")
-          for k in ["id","sourceId"] { if tir.get(k).is_some() { tir = surface_field(tir,k,json::Json::str(name))? } }
-          let src = json::Json::obj([("ir",tir),("path",json::Json::str("頭/顔/口P2L"))])
+          for k in ["id","sourceId"] { if tir.get(k).is_some() { tir = surface_field(tir,k,jstr(name))? } }
+          let src = jobj([("ir",tir),("path",jstr("頭/顔/口P2L"))])
           rows.push(ir_row(src,name,img,raw,payload.length(),rows.length())?)
           payload.write_bytes(raw)
         }
         continue
       }
     }
-    let row = surface_field(inputs[i],"id",json::Json::int(rows.length().to_int64()))?
-    rows.push(surface_field(row,"off",json::Json::int(payload.length().to_int64()))?)
+    let row = surface_field(inputs[i],"id",jint(rows.length().to_int64()))?
+    rows.push(surface_field(row,"off",jint(payload.length().to_int64()))?)
     payload.write_bytes(raws[i])
   }
-  let model = surface_field(stage,"layers",json::Json::arr(rows))?
+  let model = surface_field(stage,"layers",jarr(rows))?
   build_k2d2_from_k2d1(build_k2d_bytes(model,[payload.take_bytes()])?,Map::new(),bake,true)
 }
