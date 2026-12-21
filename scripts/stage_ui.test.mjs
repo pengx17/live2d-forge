@@ -5,10 +5,13 @@ import fs from 'node:fs';
 import {
   ADV_EXPRS, ADV_VOWELS, parseSlowMo, createAdvState, buildObsUrl, validateLocalK2DBytes,
 } from '../stage/modules/advanced_panel.js';
-import { usesWindowLight, stageLook, resolveStyle, resolveHairShader } from '../stage/modules/relight_studio.js';
+import { usesWindowLight, stageLook, resolveStyle, resolveHairShader, resolveLanternTrack } from '../stage/modules/relight_studio.js';
 import {
   validGuide, fitsModel, loadExpressionGuide, createPaintedExpression,
 } from '../stage/k2d/painted_expression.js';
+import { RELIGHT_POST_WGSL } from '../stage/k2d/wgsl_relight.js';
+import { MATERIALS_WGSL } from '../stage/k2d/wgsl_materials.js';
+import { BLOOM_WGSL } from '../stage/k2d/wgsl_bloom.js';
 
 function framed(header, payload = [], magic = 'K2D2') {
   const meta = Buffer.from(header);
@@ -104,6 +107,27 @@ test('relight_studio optics helpers gate window light and hair shader cleanly', 
   assert.equal(usesWindowLight('conservatory', 'golden', fx), true);
   assert.equal(usesWindowLight('conservatory', 'golden', { ...fx, windowLight: false }), false);
   assert.equal(usesWindowLight('none', 'golden', fx), false);
+});
+
+test('resolveLanternTrack ignores resting idle lantern and warm gold shaders avoid cold chrome collapse', () => {
+  const resting = { active: true, ptrInside: false, x: 0.5, y: 0.45 };
+  const inside = { active: true, ptrInside: true, x: 0.4, y: 0.3 };
+  const ext = { active: true, x: 0.5, y: 0.45 };
+  assert.equal(resolveLanternTrack(resting, ext, false), null);
+  assert.equal(resolveLanternTrack(resting, ext, true), null);
+  assert.equal(resolveLanternTrack(inside, ext, false), null);
+  assert.equal(resolveLanternTrack(inside, ext, true), inside);
+  assert.equal(resolveLanternTrack({ active: false, ptrInside: false }, ext, false), ext);
+  assert.equal(resolveLanternTrack(null, ext, false), ext);
+  assert.equal(resolveLanternTrack(null, { active: false }, false), null);
+
+  assert.match(RELIGHT_POST_WGSL, /let warmth = clamp\(\(tint\.r - tint\.b\) \* 1\.8, 0\.0, 1\.0\);/);
+  assert.match(RELIGHT_POST_WGSL, /let cool = \(1\.0 - smoothstep\(0\.04, 0\.24, warmth\)\)/);
+  assert.match(RELIGHT_POST_WGSL, /diffuse \* 0\.62/);
+  assert.match(RELIGHT_POST_WGSL, /starEmit = 1\.65 \* polish/);
+  assert.match(MATERIALS_WGSL, /0\.165 \* 0\.165/);
+  assert.match(BLOOM_WGSL, /for \(var i = 1; i <= 10; i\+\+\)/);
+  assert.match(BLOOM_WGSL, /bloom \+= star \* 0\.16;/);
 });
 
 test('expression guide rejects coordinate mismatch and matches tracked oc_celeste assets', async () => {
