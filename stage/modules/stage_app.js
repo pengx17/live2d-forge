@@ -1,4 +1,5 @@
 import { K2DStagePlayer, sampleVoiceFrame } from "../k2d/k2d_stage_player.js";
+import { IS_MOBILE, mobileDprConfig } from "../k2d/mobile_tier.js";
 import { CHAR_PERSONAS } from "./char_personas.js";
 import { mountDebugOverlay } from "./debug_overlay.js";
 import { mountRelightStudio, resolveLanternTrack } from "./relight_studio.js";
@@ -38,7 +39,6 @@ const assetQuery = new URL(import.meta.url).search;
 const INIT_QS = new URLSearchParams(location.search);
 const EMBED_PAGE = INIT_QS.get("embed") === "1";
 const EMBED_VOICE = INIT_QS.get("voice") === "1";
-const IS_MOBILE = typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android|Mobile/i.test(navigator.userAgent || "");
 
 const canvas = document.getElementById("stage");
 const tabsEl = document.getElementById("char-tabs");
@@ -84,12 +84,12 @@ let perfStatusPrefix = "";
 let perfRendererTag = " [WebGPU]";
 let perfClumps = -1, perfSoftGl = false;
 let perfFrames = 0, perfCpuSum = 0, perfLastReport = performance.now();
-const DPR_FLOOR = 1.5;
+const DPR_CFG = mobileDprConfig(IS_MOBILE), DPR_FLOOR = DPR_CFG.floor;
 const DPR_PINNED = (() => {
   const v = Number(INIT_QS.get("dpr"));
   return Number.isFinite(v) && v >= 0.5 && v <= 4 ? v : 0;
 })();
-let dprCap = DPR_PINNED || Math.min(window.devicePixelRatio || 1, 2);
+let dprCap = DPR_PINNED || Math.min(window.devicePixelRatio || 1, DPR_CFG.cap);
 let dprGoodSec = 0;
 
 let voiceData = null, voiceAudio = null;
@@ -941,9 +941,9 @@ function rafLoop(now) {
         const cpuMs = (perfCpuSum / Math.max(1, perfFrames)).toFixed(2);
         if (player && !DPR_PINNED) {
           const want = player.maxDpr;
-          if (fps < 42 && want > DPR_FLOOR) { player.maxDpr = DPR_FLOOR; dprGoodSec = 0; }
+          if (fps < DPR_CFG.dropFps && want > DPR_FLOOR) { player.maxDpr = Math.max(DPR_FLOOR, +(want - DPR_CFG.step).toFixed(2)); dprGoodSec = 0; }
           else if (fps >= 56 && want < dprCap) {
-            if (++dprGoodSec >= 3) { player.maxDpr = Math.min(dprCap, want + 0.5); dprGoodSec = 0; }
+            if (++dprGoodSec >= 3) { player.maxDpr = Math.min(dprCap, +(want + DPR_CFG.step).toFixed(2)); dprGoodSec = 0; }
           } else dprGoodSec = 0;
         }
         const dprTag = player ? ` ${Math.min(window.devicePixelRatio || 1, player.maxDpr).toFixed(2)}x` : "";

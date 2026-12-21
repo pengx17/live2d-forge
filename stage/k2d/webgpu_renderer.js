@@ -3,7 +3,8 @@ import { createPaintCache } from './acrylic.js';
 import { MEDIUM } from './wgsl_surface.js';
 import { SHADER_WGSL, MIP_WGSL } from './wgsl_sprite.js';
 import { GBUF_WGSL } from './wgsl_gbuffer.js';
-import { RELIGHT_POST_WGSL } from './wgsl_relight.js';
+import { relightPostWgsl } from './wgsl_relight.js';
+import { IS_MOBILE } from './mobile_tier.js';
 import { BLOOM_WGSL } from './wgsl_bloom.js';
 import { PARTICLES_WGSL, PARTICLES_DRAW_WGSL } from './wgsl_particles.js';
 
@@ -60,10 +61,14 @@ export async function createWebGPURenderer(canvas) {
   const trackedTextures = [];
   const trackedBuffers = [];
 
+  const MSAA_SAMPLES = IS_MOBILE ? 1 : 4;
+  const msaaAtt = (msaaView, view, loadOp = 'clear', storeOp = 'discard') => MSAA_SAMPLES > 1
+    ? { view: msaaView, resolveTarget: view, loadOp, storeOp, clearValue: { r: 0, g: 0, b: 0, a: 0 } }
+    : { view, loadOp, storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } };
   const shaderMod = device.createShaderModule({ code: SHADER_WGSL });
   const mipMod = device.createShaderModule({ code: MIP_WGSL });
   const gbufMod = device.createShaderModule({ code: GBUF_WGSL });
-  const relightMod = device.createShaderModule({ code: RELIGHT_POST_WGSL });
+  const relightMod = device.createShaderModule({ code: relightPostWgsl(IS_MOBILE) });
   const bloomMod = device.createShaderModule({ code: BLOOM_WGSL });
   const particleCsMod = device.createShaderModule({ code: PARTICLES_WGSL });
   const particleDrawMod = device.createShaderModule({ code: PARTICLES_DRAW_WGSL });
@@ -86,8 +91,6 @@ export async function createWebGPURenderer(canvas) {
     { arrayStride: 8, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] },
     { arrayStride: 8, attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x2' }] },
   ];
-
-  const MSAA_SAMPLES = 4;
 
   const makePipeline = (format, blend, writeMask = GPUColorWrite.ALL) =>
     device.createRenderPipeline({
@@ -180,7 +183,7 @@ export async function createWebGPURenderer(canvas) {
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-      { binding: 10, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', multisampled: true } },
+      { binding: 10, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', multisampled: MSAA_SAMPLES > 1 } },
       { binding: 9, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   });
@@ -243,7 +246,7 @@ export async function createWebGPURenderer(canvas) {
   });
   const bloomUniformStage = new Float32Array((UNIFORM_STRIDE / 4) * 6);
 
-  const PARTICLE_COUNT = 220;
+  const PARTICLE_COUNT = IS_MOBILE ? 90 : 220;
   const particleBuf = device.createBuffer({
     size: PARTICLE_COUNT * 32,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
@@ -481,7 +484,7 @@ export async function createWebGPURenderer(canvas) {
           { binding: 7, resource: gbufMatView },
           { binding: 8, resource: gbufAuxView },
           { binding: 9, resource: gbufFxView },
-          { binding: 10, resource: sceneColorMsaaView },
+          { binding: 10, resource: sceneColorMsaaView || dummyDepthTex.createView() },
         ],
       });
     }
@@ -519,53 +522,42 @@ export async function createWebGPURenderer(canvas) {
     bloomBGs = null;
   }
 
+  const mkRT = (size, format, usage, sampleCount = 1) => {
+    const t = device.createTexture({ size, format, usage, sampleCount });
+    return [t, t.createView()];
+  };
+
   function ensureRelightTargets() {
     if (sceneColorTex && sceneColorTex.width === rtW && sceneColorTex.height === rtH) return;
     destroyRelightTargets();
-    const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
-    const msaaUsage = GPUTextureUsage.RENDER_ATTACHMENT;
-    sceneColorTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
-    sceneColorView = sceneColorTex.createView();
-    sceneColorMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage | GPUTextureUsage.TEXTURE_BINDING });
-    sceneColorMsaaView = sceneColorMsaaTex.createView();
-    gbufNormTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
-    gbufNormView = gbufNormTex.createView();
-    gbufNormMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
-    gbufNormMsaaView = gbufNormMsaaTex.createView();
-    gbufDepthTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
-    gbufDepthView = gbufDepthTex.createView();
-    gbufDepthMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
-    gbufDepthMsaaView = gbufDepthMsaaTex.createView();
-    gbufMatTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
-    gbufMatView = gbufMatTex.createView();
-    gbufMatMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
-    gbufMatMsaaView = gbufMatMsaaTex.createView();
-    gbufAuxTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
-    gbufAuxView = gbufAuxTex.createView();
-    gbufAuxMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
-    gbufAuxMsaaView = gbufAuxMsaaTex.createView();
-    gbufFxTex = device.createTexture({ size: [rtW, rtH], format: 'rgba8unorm', usage });
-    gbufFxView = gbufFxTex.createView();
-    gbufFxMsaaTex = device.createTexture({ size: [rtW, rtH], sampleCount: MSAA_SAMPLES, format: 'rgba8unorm', usage: msaaUsage });
-    gbufFxMsaaView = gbufFxMsaaTex.createView();
-    const w1 = Math.max(2, rtW >> 1), h1 = Math.max(2, rtH >> 1);
-    const w2 = Math.max(2, w1 >> 1), h2 = Math.max(2, h1 >> 1);
-    const w3 = Math.max(2, w2 >> 1), h3 = Math.max(2, h2 >> 1);
-    hdrBaseTex = device.createTexture({ size: [rtW, rtH], format: 'rgba16float', usage });
-    hdrBaseView = hdrBaseTex.createView();
-    bloomSeedTex = device.createTexture({ size: [rtW, rtH], format: 'rgba16float', usage });
-    bloomSeedView = bloomSeedTex.createView();
-    bloomDown1Tex = device.createTexture({ size: [w1, h1], format: 'rgba16float', usage });
-    bloomDown1View = bloomDown1Tex.createView();
-    bloomDown2Tex = device.createTexture({ size: [w2, h2], format: 'rgba16float', usage });
-    bloomDown2View = bloomDown2Tex.createView();
-    bloomDown3Tex = device.createTexture({ size: [w3, h3], format: 'rgba16float', usage });
-    bloomDown3View = bloomDown3Tex.createView();
-    bloomUp2Tex = device.createTexture({ size: [w2, h2], format: 'rgba16float', usage });
-    bloomUp2View = bloomUp2Tex.createView();
-    bloomUp1Tex = device.createTexture({ size: [w1, h1], format: 'rgba16float', usage });
-    bloomUp1View = bloomUp1Tex.createView();
-    bloomDims = { w0: rtW, h0: rtH, w1, h1, w2, h2, w3, h3 };
+    const sz = [rtW, rtH], u = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING, mu = GPUTextureUsage.RENDER_ATTACHMENT;
+    [sceneColorTex, sceneColorView] = mkRT(sz, 'rgba8unorm', u);
+    [gbufNormTex, gbufNormView] = mkRT(sz, 'rgba8unorm', u);
+    [gbufDepthTex, gbufDepthView] = mkRT(sz, 'rgba8unorm', u);
+    [gbufMatTex, gbufMatView] = mkRT(sz, 'rgba8unorm', u);
+    [gbufAuxTex, gbufAuxView] = mkRT(sz, 'rgba8unorm', u);
+    [gbufFxTex, gbufFxView] = mkRT(sz, 'rgba8unorm', u);
+    if (MSAA_SAMPLES > 1) {
+      [sceneColorMsaaTex, sceneColorMsaaView] = mkRT(sz, 'rgba8unorm', u, MSAA_SAMPLES);
+      [gbufNormMsaaTex, gbufNormMsaaView] = mkRT(sz, 'rgba8unorm', mu, MSAA_SAMPLES);
+      [gbufDepthMsaaTex, gbufDepthMsaaView] = mkRT(sz, 'rgba8unorm', mu, MSAA_SAMPLES);
+      [gbufMatMsaaTex, gbufMatMsaaView] = mkRT(sz, 'rgba8unorm', mu, MSAA_SAMPLES);
+      [gbufAuxMsaaTex, gbufAuxMsaaView] = mkRT(sz, 'rgba8unorm', mu, MSAA_SAMPLES);
+      [gbufFxMsaaTex, gbufFxMsaaView] = mkRT(sz, 'rgba8unorm', mu, MSAA_SAMPLES);
+    }
+    if (!IS_MOBILE) {
+      const w1 = Math.max(2, rtW >> 1), h1 = Math.max(2, rtH >> 1);
+      const w2 = Math.max(2, w1 >> 1), h2 = Math.max(2, h1 >> 1);
+      const w3 = Math.max(2, w2 >> 1), h3 = Math.max(2, h2 >> 1);
+      [hdrBaseTex, hdrBaseView] = mkRT(sz, 'rgba16float', u);
+      [bloomSeedTex, bloomSeedView] = mkRT(sz, 'rgba16float', u);
+      [bloomDown1Tex, bloomDown1View] = mkRT([w1, h1], 'rgba16float', u);
+      [bloomDown2Tex, bloomDown2View] = mkRT([w2, h2], 'rgba16float', u);
+      [bloomDown3Tex, bloomDown3View] = mkRT([w3, h3], 'rgba16float', u);
+      [bloomUp2Tex, bloomUp2View] = mkRT([w2, h2], 'rgba16float', u);
+      [bloomUp1Tex, bloomUp1View] = mkRT([w1, h1], 'rgba16float', u);
+      bloomDims = { w0: rtW, h0: rtH, w1, h1, w2, h2, w3, h3 };
+    }
     rebuildRelightBindGroups();
   }
 
@@ -631,31 +623,18 @@ export async function createWebGPURenderer(canvas) {
     if (maskTex && rtW === w && rtH === h) return;
     rtW = w;
     rtH = h;
-    if (swapMsaaTex) swapMsaaTex.destroy();
+    if (swapMsaaTex) { swapMsaaTex.destroy(); swapMsaaTex = swapMsaaView = null; }
     if (maskTex) maskTex.destroy();
-    if (maskMsaaTex) maskMsaaTex.destroy();
+    if (maskMsaaTex) { maskMsaaTex.destroy(); maskMsaaTex = maskMsaaView = null; }
     if (layerTex) layerTex.destroy();
-    if (layerMsaaTex) layerMsaaTex.destroy();
-    swapMsaaTex = device.createTexture({
-      size: [w, h],
-      sampleCount: MSAA_SAMPLES,
-      format: swapFormat,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT,
-    });
-    swapMsaaView = swapMsaaTex.createView();
-    maskTex = device.createTexture({
-      size: [w, h],
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    maskView = maskTex.createView();
-    maskMsaaTex = device.createTexture({
-      size: [w, h],
-      sampleCount: MSAA_SAMPLES,
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT,
-    });
-    maskMsaaView = maskMsaaTex.createView();
+    if (layerMsaaTex) { layerMsaaTex.destroy(); layerMsaaTex = layerMsaaView = null; }
+    if (MSAA_SAMPLES > 1) {
+      [swapMsaaTex, swapMsaaView] = mkRT([w, h], swapFormat, GPUTextureUsage.RENDER_ATTACHMENT, MSAA_SAMPLES);
+      [maskMsaaTex, maskMsaaView] = mkRT([w, h], 'rgba8unorm', GPUTextureUsage.RENDER_ATTACHMENT, MSAA_SAMPLES);
+      [layerMsaaTex, layerMsaaView] = mkRT([w, h], 'rgba8unorm', GPUTextureUsage.RENDER_ATTACHMENT, MSAA_SAMPLES);
+    }
+    const rtU = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+    [maskTex, maskView] = mkRT([w, h], 'rgba8unorm', rtU);
     maskBG0 = device.createBindGroup({
       layout: group0Layout,
       entries: [
@@ -664,19 +643,7 @@ export async function createWebGPURenderer(canvas) {
         { binding: 2, resource: maskView },
       ],
     });
-    layerTex = device.createTexture({
-      size: [w, h],
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    layerView = layerTex.createView();
-    layerMsaaTex = device.createTexture({
-      size: [w, h],
-      sampleCount: MSAA_SAMPLES,
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT,
-    });
-    layerMsaaView = layerMsaaTex.createView();
+    [layerTex, layerView] = mkRT([w, h], 'rgba8unorm', rtU);
     layerTexBind = makeTexBind(layerTex);
     if (sceneColorTex) {
       destroyRelightTargets();
@@ -913,15 +880,7 @@ export async function createWebGPURenderer(canvas) {
 
   function beginMaskPass() {
     if (mainPass) { mainPass.end(); mainPass = null; }
-    activePass = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: maskMsaaView,
-        resolveTarget: maskView,
-        loadOp: 'clear',
-        storeOp: 'discard',
-        clearValue: { r: 0, g: 0, b: 0, a: 0 },
-      }],
-    });
+    activePass = encoder.beginRenderPass({ colorAttachments: [msaaAtt(maskMsaaView, maskView)] });
     activePipe = null;
   }
 
@@ -962,13 +921,12 @@ export async function createWebGPURenderer(canvas) {
   function ensureMainPass() {
     if (mainPass) return;
     mainPass = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: relightActive ? sceneColorMsaaView : swapMsaaView,
-        resolveTarget: relightActive ? sceneColorView : swapView,
-        loadOp: mainCleared ? 'load' : 'clear',
-        storeOp: 'store',
-        clearValue: { r: 0, g: 0, b: 0, a: 0 },
-      }],
+      colorAttachments: [msaaAtt(
+        relightActive ? sceneColorMsaaView : swapMsaaView,
+        relightActive ? sceneColorView : swapView,
+        mainCleared ? 'load' : 'clear',
+        'store',
+      )],
     });
     mainCleared = true;
     activePass = mainPass;
@@ -1047,15 +1005,7 @@ export async function createWebGPURenderer(canvas) {
   function makeLayer(drawFn, sel1, sel2, alpha = 1) {
     if (alpha <= 0.003) return;
     if (mainPass) { mainPass.end(); mainPass = null; }
-    activePass = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: layerMsaaView,
-        resolveTarget: layerView,
-        loadOp: 'clear',
-        storeOp: 'discard',
-        clearValue: { r: 0, g: 0, b: 0, a: 0 },
-      }],
-    });
+    activePass = encoder.beginRenderPass({ colorAttachments: [msaaAtt(layerMsaaView, layerView)] });
     inLayerPass = true;
     activePipe = null;
     drawFn();
@@ -1076,15 +1026,15 @@ export async function createWebGPURenderer(canvas) {
     if (mainPass) { mainPass.end(); mainPass = null; }
     // Scene color has resolved. Reuse its MSAA surface for fabric slopes,
     // keeping alpha-blended hair tangents independent at garment boundaries.
-    const cloth = (clothGain > 0 || clothDebug) && medium === MEDIUM.OPTICS;
+    const cloth = !IS_MOBILE && (clothGain > 0 || clothDebug) && medium === MEDIUM.OPTICS;
     if (cloth) clothPipeline ??= makeGbuf(true);
     activePass = encoder.beginRenderPass({
       colorAttachments: [
-        { view: gbufNormMsaaView, resolveTarget: gbufNormView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
-        { view: gbufDepthMsaaView, resolveTarget: gbufDepthView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
-        { view: gbufMatMsaaView, resolveTarget: gbufMatView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
-        { view: gbufAuxMsaaView, resolveTarget: gbufAuxView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
-        { view: gbufFxMsaaView, resolveTarget: gbufFxView, loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+        msaaAtt(gbufNormMsaaView, gbufNormView),
+        msaaAtt(gbufDepthMsaaView, gbufDepthView),
+        msaaAtt(gbufMatMsaaView, gbufMatView),
+        msaaAtt(gbufAuxMsaaView, gbufAuxView),
+        msaaAtt(gbufFxMsaaView, gbufFxView),
         ...(cloth ? [{ view: sceneColorMsaaView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] : []),
       ],
     });
@@ -1120,7 +1070,7 @@ export async function createWebGPURenderer(canvas) {
     s[off + 36] = opts.shadowOrder ?? 0;
     s[off + 37] = opts.opacity ?? 1;
     s[off + 38] = opts.torso ? 1 : 0;
-    const textile = (clothGain || clothDebug) && medium === MEDIUM.OPTICS;
+    const textile = !IS_MOBILE && (clothGain || clothDebug) && medium === MEDIUM.OPTICS;
     if (textile) {
       // Painted piping follows the cloth below. Its sparse cutout would
       // otherwise erase the underlying slope along each stroke.
@@ -1244,8 +1194,8 @@ export async function createWebGPURenderer(canvas) {
       u[64] = ec[0] || 0; u[65] = ec[1] || 0; u[66] = ec[2] || 0; u[67] = ec[3] || 0;
       u[68] = er[0] || 0.001; u[69] = er[1] || 0.001; u[70] = er[2] || 0.001; u[71] = er[3] || 0.001;
       u[72] = 0;
-      u[81] = medium === MEDIUM.OPTICS && clothDebug ? 1 : 0;
-      u[80] = medium === MEDIUM.OPTICS ? clothGain : 0;
+      u[81] = !IS_MOBILE && medium === MEDIUM.OPTICS && clothDebug ? 1 : 0;
+      u[80] = !IS_MOBILE && medium === MEDIUM.OPTICS ? clothGain : 0;
       u[75] = relightCfg.layeredEyes ?? 0;
       if (relightCfg.irisLens) {
         u[73] = relightCfg.leftSlope?.[0] ?? 0;
@@ -1278,7 +1228,7 @@ export async function createWebGPURenderer(canvas) {
         cPass.end();
       }
 
-      const useBloom = fxMaster && bloomGain > 0.01 && bloomBGs && bloomDims;
+      const useBloom = !IS_MOBILE && fxMaster && bloomGain > 0.01 && bloomBGs && bloomDims;
       if (useBloom) {
         const postPass = encoder.beginRenderPass({
           colorAttachments: [
@@ -1372,6 +1322,8 @@ export async function createWebGPURenderer(canvas) {
       emaCpuMs: +frameMsEma.toFixed(3),
       rtW,
       rtH,
+      mobile: IS_MOBILE,
+      msaa: MSAA_SAMPLES,
     };
   }
 

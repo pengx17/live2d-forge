@@ -1,6 +1,6 @@
 import { scalpForRig, constrainRearMesh } from './scalp_k2d.js';
 import { clamp, lerp, sstep, DEG, TAU, smoother } from './head3d_k2d.js';
-
+import { IS_MOBILE } from './mobile_tier.js';
 export function contactWeight(map, x, y) {
   const u = (x - map.x) / map.step, v = (y - map.y) / map.step;
   if (!(u >= 0 && v >= 0 && u < map.w - 1 && v < map.h - 1)) return 0;
@@ -835,7 +835,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
       };
       const part = {
         cell: Math.max(12, Math.round(22 * S)),
-        maxDiv: 40,
+        maxDiv: IS_MOBILE ? 22 : 40,
         scalpWeight,
         clump: strands[0].s,
         getTipDeg: () => Math.max(...strands.map((st) => st.getTipDeg())),
@@ -990,7 +990,7 @@ export function createHairInertiaPhysics(model, byName, head, tune, eyeTune, use
     clumpResetters.push(() => { stamp = -1; });
     const part = {
       cell: Math.max(12, Math.round(24 * S)),
-      maxDiv: 32,
+      maxDiv: IS_MOBILE ? 20 : 32,
       clump: sc.s,
       getTipDeg: () => sc.getTipDeg(),
       deform: (x, y, out) => {

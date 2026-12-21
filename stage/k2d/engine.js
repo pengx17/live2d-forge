@@ -8,6 +8,7 @@ import { createActingDirector } from './acting_director.js';
 import { createPaintedExpression, loadExpressionGuide } from './painted_expression.js';
 import { setupKeyShapes } from './keyshape_k2d.js';
 import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle } from './skeleton.js';
+import { IS_MOBILE, sampleBindingGrid } from './mobile_tier.js';
 
 export { parseK2D2Bundle };
 
@@ -603,24 +604,9 @@ export function skeletonStage(bundle, options = {}) {
     return { offset, angle:(head.angle-chest.angle)*rig.handedness };
   }
   function bind(gpu, L, binding) {
-    const { grid:{nx,ny}, palette } = binding;
-    if (![nx,ny].every(n => Number.isSafeInteger(n) && n > 0 && n <= 65535) ||
-        nx+1 > Math.floor(65536/(ny+1))) throw RangeError('Skeleton mesh dimensions');
-    const n = (nx+1)*(ny+1);
-    const rest = new Float64Array(n*2), registered = new Float64Array(n*2);
-    const uv = new Float32Array(n*2), idx = new Uint16Array(nx*ny*6);
-    for (let j=0,k=0,t=0; j<=ny; j++) for (let i=0; i<=nx; i++,k++) {
-      const px = L.x+L.w*i/nx, py = L.y+L.h*j/ny;
-      rest.set([px,py],2*k);
-      registered.set([a*px+b*py+x,c*px+d*py+y],2*k);
-      uv.set([i/nx,j/ny],2*k);
-      if (i<nx && j<ny) {
-        idx.set([k,k+1,k+nx+1,k+1,k+nx+2,k+nx+1],t);
-        t += 6;
-      }
-    }
+    const { palette } = binding;
+    const { nx, n, rest, registered, uv, idx, weights } = sampleBindingGrid(L, binding, blocks.get(binding.weights.id), [a, b, x, c, d, y], IS_MOBILE);
     const mesh = Object.assign(gpu.makeMesh(new Float32Array(n*2),uv,idx), { rest,n,columns:nx+1 });
-    const weights = blocks.get(binding.weights.id);
     const freedom = [1,2].includes(L.runtime.role) ? new Float32Array(n) : null;
     const cache = new Float64Array(palette.length*8);
     skinMeshVertices(registered,weights,palette,state.bones,mesh.pos);

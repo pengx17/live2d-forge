@@ -9,11 +9,12 @@ import { usesWindowLight, stageLook, resolveStyle, resolveHairShader, resolveLan
 import {
   validGuide, fitsModel, loadExpressionGuide, createPaintedExpression,
 } from '../stage/k2d/painted_expression.js';
-import { RELIGHT_POST_WGSL } from '../stage/k2d/wgsl_relight.js';
+import { RELIGHT_POST_WGSL, relightPostWgsl } from '../stage/k2d/wgsl_relight.js';
 import { MATERIALS_WGSL } from '../stage/k2d/wgsl_materials.js';
 import { BLOOM_WGSL } from '../stage/k2d/wgsl_bloom.js';
 import { bindK2D2Ornaments } from '../stage/k2d/ornament_volume.js';
 import { checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js';
+import { isMobileTier, mobileDprConfig, mobileGridDims, sampleBindingGrid } from '../stage/k2d/mobile_tier.js';
 
 function framed(header, payload = [], magic = 'K2D2') {
   const meta = Buffer.from(header);
@@ -326,4 +327,84 @@ test('bindK2D2Ornaments stays bounded with zero triangle inversion under extreme
   for (let i = 0; i < wideTassel.mesh.pos.length; i++) {
     assert.ok(Math.abs(wideTassel.mesh.pos[i] - wideTassel.mesh.rest[i]) < 1e-3);
   }
+});
+
+test('isMobileTier detects mobile/iPadOS UAs and honors explicit ?mobile query overrides', () => {
+  const mac = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 0 };
+  const ipadDesktop = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 5 };
+  const iphone = { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', maxTouchPoints: 5 };
+  const android = { userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) Mobile', maxTouchPoints: 5 };
+
+  assert.equal(isMobileTier(mac, ''), false);
+  assert.equal(isMobileTier(ipadDesktop, ''), true);
+  assert.equal(isMobileTier(iphone, ''), true);
+  assert.equal(isMobileTier(android, ''), true);
+  assert.equal(isMobileTier(mac, '?mobile=1'), true);
+  assert.equal(isMobileTier(mac, '?mobile=true'), true);
+  assert.equal(isMobileTier(iphone, '?mobile=0'), false);
+  assert.equal(isMobileTier(ipadDesktop, '?mobile=false'), false);
+
+  assert.deepEqual(mobileDprConfig(true), { cap: 1.5, floor: 1.0, step: 0.25, dropFps: 44 });
+  assert.deepEqual(mobileDprConfig(false), { cap: 2, floor: 1.5, step: 0.5, dropFps: 42 });
+});
+
+test('mobileGridDims and sampleBindingGrid coarsen oversized K2D2 meshes without inversion or boundary drift', () => {
+  assert.deepEqual(mobileGridDims(62, 82, false), { nx: 62, ny: 82, coarsen: false });
+  assert.deepEqual(mobileGridDims(16, 20, true), { nx: 16, ny: 20, coarsen: false });
+  assert.deepEqual(mobileGridDims(62, 82, true), { nx: 22, ny: 24, coarsen: true });
+
+  const srcNx = 60, srcNy = 80, srcN = (srcNx + 1) * (srcNy + 1);
+  const rawWeights = new Uint8Array(srcN * 8);
+  for (let j = 0; j <= srcNy; j++) {
+    for (let i = 0; i <= srcNx; i++) {
+      const k = j * (srcNx + 1) + i;
+      rawWeights[8 * k] = i & 3;
+      rawWeights[8 * k + 4] = 200;
+      rawWeights[8 * k + 1] = (j & 3);
+      rawWeights[8 * k + 5] = 55;
+    }
+  }
+  const L = { x: 100, y: 200, w: 600, h: 800 };
+  const binding = { grid: { nx: srcNx, ny: srcNy } };
+  const reg = [1, 0, 0, 0, 1, 0];
+
+  const desk = sampleBindingGrid(L, binding, rawWeights, reg, false);
+  assert.equal(desk.coarsen, false);
+  assert.equal(desk.weights, rawWeights);
+  assert.equal(desk.n, srcN);
+
+  const mob = sampleBindingGrid(L, binding, rawWeights, reg, true);
+  assert.equal(mob.coarsen, true);
+  assert.equal(mob.nx, 22);
+  assert.equal(mob.ny, 24);
+  assert.equal(mob.n, 23 * 25);
+  assert.equal(mob.rest[0], L.x);
+  assert.equal(mob.rest[1], L.y);
+  assert.equal(mob.rest[mob.rest.length - 2], L.x + L.w);
+  assert.equal(mob.rest[mob.rest.length - 1], L.y + L.h);
+  const pos = new Float32Array(mob.rest);
+  assert.equal(checkSignedAreaFloat32(mob.rest, pos, mob.idx, 1), true);
+  // Corner weights match exact source nodes (0,0) and (srcNx,srcNy).
+  assert.equal(mob.weights[0], rawWeights[0]);
+  assert.equal(mob.weights[4], rawWeights[4]);
+  const lastMob = (mob.n - 1) * 8, lastSrc = (srcN - 1) * 8;
+  assert.deepEqual(Array.from(mob.weights.subarray(lastMob, lastMob + 8)), Array.from(rawWeights.subarray(lastSrc, lastSrc + 8)));
+});
+
+test('relightPostWgsl preserves desktop shader and downsamples mobile relight taps cleanly', () => {
+  const desk = relightPostWgsl(false);
+  const mob = relightPostWgsl(true);
+  assert.equal(desk, RELIGHT_POST_WGSL);
+  assert.ok(desk.includes('var uTextile: texture_multisampled_2d<f32>;'));
+  assert.ok(desk.includes('s <= 56'));
+  assert.ok(desk.includes('i < 24'));
+  assert.ok(desk.includes('k = k + 1'));
+
+  assert.ok(mob.includes('var uTextile: texture_2d<f32>;'));
+  assert.ok(!mob.includes('texture_multisampled_2d'));
+  assert.ok(mob.includes('s <= 14'));
+  assert.ok(!mob.includes('s <= 56'));
+  assert.ok(mob.includes('i < 8'));
+  assert.ok(!mob.includes('i < 24'));
+  assert.ok(mob.includes('k = k + 2'));
 });

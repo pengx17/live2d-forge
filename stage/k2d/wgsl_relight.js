@@ -1,9 +1,13 @@
 import { SURFACE_WGSL } from './wgsl_surface.js';
 import { BRDF_WGSL } from './wgsl_brdf.js';
-import { SHADOWS_WGSL } from './wgsl_shadows.js';
+import { shadowsWgsl } from './wgsl_shadows.js';
 import { MATERIALS_WGSL } from './wgsl_materials.js';
 
-export const RELIGHT_POST_WGSL = `
+export function relightPostWgsl(mobile = false) {
+  const vStep = mobile ? '0.046' : '0.0115', vN = mobile ? 14 : 56;
+  const imgOcc = mobile ? 'let occ = smoothstep(0.20, 0.85, aC);' : 'let aL = textureSampleLevel(uSceneColor, rSampler, clamp(p - perp * 0.018, vec2f(0.0), vec2f(1.0)), 0.0).a;\n        let aR = textureSampleLevel(uSceneColor, rSampler, clamp(p + perp * 0.018, vec2f(0.0), vec2f(1.0)), 0.0).a;\n        let occ = smoothstep(0.20, 0.85, aC * 0.50 + (aL + aR) * 0.25);';
+  const darkOcc = mobile ? 'let occ = smoothstep(0.20, 0.85, aC);' : 'let aL = textureSampleLevel(uSceneColor, rSampler, clamp(p - perp * 0.026, vec2f(0.0), vec2f(1.0)), 0.0).a;\n        let aR = textureSampleLevel(uSceneColor, rSampler, clamp(p + perp * 0.026, vec2f(0.0), vec2f(1.0)), 0.0).a;\n        let occ = smoothstep(0.20, 0.85, aC * 0.44 + (aL + aR) * 0.28);';
+  return `
 struct RelightUniforms {
   flags: vec4f,      // x=timeSec, y=hasMaps, z=aspect, w=bgMode(0=trans,1=img,2=candle,3=moon)
   skyAmb: vec4f,     // rgb=sky/upper ambient, w=aoStrength
@@ -39,7 +43,7 @@ struct RelightUniforms {
 @group(0) @binding(8) var uGbufAux: texture_2d<f32>;
 @group(0) @binding(9) var uGbufFx: texture_2d<f32>;
 
-@group(0) @binding(10) var uTextile: texture_multisampled_2d<f32>;
+@group(0) @binding(10) var uTextile: ${mobile ? 'texture_2d<f32>' : 'texture_multisampled_2d<f32>'};
 
 struct POut {
   @builtin(position) pos: vec4f,
@@ -135,7 +139,7 @@ fn decodeNorm(gn: vec4f) -> vec3f {
   let nl = length(nDec);
   return select(vec3f(0.0, 0.0, 1.0), nDec / nl, nl > 0.05);
 }
-${BRDF_WGSL}${SHADOWS_WGSL}${MATERIALS_WGSL}
+${BRDF_WGSL}${shadowsWgsl(mobile)}${MATERIALS_WGSL}
 fn computePost(uv: vec2f) -> PostResult {
   let tSec = r.flags.x;
   let hasMaps = r.flags.y > 0.5;
@@ -253,31 +257,29 @@ fn computePost(uv: vec2f) -> PostResult {
   if (rayStr > 0.005 || rayShad > 0.005) {
     let perp = vec2f(-lightDirUV.y / max(0.5, aspect), lightDirUV.x);
     if (bgMode < 1.5) {
-      let stepLen = 0.0115;
+      let stepLen = ${vStep};
       var scatter = 0.0;
       var od = 0.0;
       var odSoft = 0.0;
       var decay = 1.0;
       var wNorm = 0.0;
-      for (var s: i32 = 1; s <= 56; s = s + 1) {
+      for (var s: i32 = 1; s <= ${vN}; s = s + 1) {
         let fi = f32(s) - 0.5;
         let p = uv + lightDirUV * (stepLen * fi);
         if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) {
           break;
         }
         let aC = textureSampleLevel(uSceneColor, rSampler, p, 0.0).a;
-        let aL = textureSampleLevel(uSceneColor, rSampler, clamp(p - perp * 0.018, vec2f(0.0), vec2f(1.0)), 0.0).a;
-        let aR = textureSampleLevel(uSceneColor, rSampler, clamp(p + perp * 0.018, vec2f(0.0), vec2f(1.0)), 0.0).a;
-        let occ = smoothstep(0.20, 0.85, aC * 0.50 + (aL + aR) * 0.25);
-        od += occ * 0.105;
-        odSoft += occ * 0.048;
+        ${imgOcc}
+        od += occ * ${mobile ? '0.42' : '0.105'};
+        odSoft += occ * ${mobile ? '0.192' : '0.048'};
 
         let pBgUV = coverUV(p, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w);
         let bl = dot(textureSampleLevel(uBgTex, rSampler, pBgUV, 0.0).rgb, vec3f(0.299, 0.587, 0.114));
         let winEmit = smoothstep(0.46, 0.84, bl) * smoothstep(0.68, 0.42, p.y);
         scatter += decay * winEmit * exp(-od);
         wNorm += decay;
-        decay *= 0.980;
+        decay *= ${mobile ? '0.922' : '0.980'};
       }
       let normS = scatter / max(0.001, wNorm);
       let diagReach = smoothstep(1.30, 0.18, uv.x * 0.92 + uv.y * 0.32);
@@ -285,21 +287,19 @@ fn computePost(uv: vec2f) -> PostResult {
       volShadow = (1.0 - exp(-od * 0.65)) * diagReach * smoothstep(0.18, 0.55, uv.x);
       volWrap = clamp(exp(-odSoft) * diagReach, 0.0, 1.0);
     } else if (bgMode >= 2.5) {
-      let stepLen = 0.0115;
+      let stepLen = ${vStep};
       var od = 0.0;
       var odSoft = 0.0;
-      for (var s: i32 = 1; s <= 56; s = s + 1) {
+      for (var s: i32 = 1; s <= ${vN}; s = s + 1) {
         let fi = f32(s) - 0.5;
         let p = uv + lightDirUV * (stepLen * fi);
         if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) {
           break;
         }
         let aC = textureSampleLevel(uSceneColor, rSampler, p, 0.0).a;
-        let aL = textureSampleLevel(uSceneColor, rSampler, clamp(p - perp * 0.026, vec2f(0.0), vec2f(1.0)), 0.0).a;
-        let aR = textureSampleLevel(uSceneColor, rSampler, clamp(p + perp * 0.026, vec2f(0.0), vec2f(1.0)), 0.0).a;
-        let occ = smoothstep(0.20, 0.85, aC * 0.44 + (aL + aR) * 0.28);
-        od += occ * 0.070;
-        odSoft += occ * 0.0325;
+        ${darkOcc}
+        od += occ * ${mobile ? '0.28' : '0.070'};
+        odSoft += occ * ${mobile ? '0.13' : '0.0325'};
       }
       let shaftCoord = dot(uv * vec2f(aspect, 1.0), vec2f(0.62, 0.78));
       let cBand1 = fbm3(vec2f(shaftCoord * 3.2 - tSec * 0.028, 1.7));
@@ -483,8 +483,8 @@ fn computePost(uv: vec2f) -> PostResult {
         vec2f(0.707, 0.707), vec2f(-0.707, 0.707), vec2f(0.707, -0.707), vec2f(-0.707, -0.707)
       );
       var aoOcc = 0.0;
-      for (var k: i32 = 0; k < 8; k = k + 1) {
-        let rad = select(0.015, 0.008, (k & 1) == 0);
+      for (var k: i32 = 0; k < 8; k = k + ${mobile ? 2 : 1}) {
+        let rad = ${mobile ? '0.011' : 'select(0.015, 0.008, (k & 1) == 0)'};
         let p = clamp(uv + vec2f(aoDirs[k].x / max(0.5, aspect), aoDirs[k].y) * rad, vec2f(0.001), vec2f(0.999));
         let gdk = textureSampleLevel(uGbufDepth, rSampler, p, 0.0);
         if (gdk.a > 0.55) {
@@ -493,7 +493,7 @@ fn computePost(uv: vec2f) -> PostResult {
         }
       }
       let aoScale = (1.0 - eyeLayer * 0.90) * (1.0 - skinMask * 0.28) * solidAlpha;
-      ao = 1.0 - clamp((aoOcc * 0.125) * r.skyAmb.w * aoScale, 0.0, 0.30);
+      ao = 1.0 - clamp((aoOcc * ${mobile ? '0.25' : '0.125'}) * r.skyAmb.w * aoScale, 0.0, 0.30);
     }
     ao *= mix(1.0, bakedAO, 0.75 * solidAlpha * (1.0 - eyeLayer));
 
@@ -1119,7 +1119,7 @@ fn fs_post(in: POut) -> @location(0) vec4f {
 }
 
 @fragment
-fn fs_post_hdr(in: POut) -> PostResult {
-  return computePost(in.uv);
-}
+fn fs_post_hdr(in: POut) -> PostResult { return computePost(in.uv); }
 `;
+}
+export const RELIGHT_POST_WGSL = relightPostWgsl(false);
