@@ -37,12 +37,12 @@ export function resolveLanternTrack(lanStudio, lanExt, interactive) {
 }
 
 const SCENES = [
-  { id: 'atelier',      zh: '画室',     en: 'Atelier',      mood: 'golden', sw: '#b98a4e', url: './relight_maps/bg_atelier.webp',      thumb: './relight_maps/thumb_atelier.webp' },
-  { id: 'rain_study',   zh: '雨夜书房', en: 'Rainy Study',  mood: 'candle', sw: '#5a8794', url: './relight_maps/bg_rain_study.webp',   thumb: './relight_maps/thumb_rain_study.webp' },
-  { id: 'observatory',  zh: '观星台',   en: 'Observatory',  mood: 'moon',   sw: '#6d88bf', url: './relight_maps/bg_observatory.webp',  thumb: './relight_maps/thumb_observatory.webp' },
-  { id: 'conservatory', zh: '花房',     en: 'Greenhouse', mood: 'golden', sw: '#7ea66a', url: './relight_maps/bg_conservatory.webp', thumb: './relight_maps/thumb_conservatory.webp' },
-  { id: 'balcony',      zh: '露台',     en: 'Balcony',      mood: 'golden', sw: '#e5c893', url: './relight_maps/bg_balcony.webp',      thumb: './relight_maps/thumb_balcony.webp' },
-];
+  ['atelier', '画室', 'Atelier', 'golden'],
+  ['rain_study', '雨夜书房', 'Rainy Study', 'candle'],
+  ['observatory', '观星台', 'Observatory', 'moon'],
+  ['conservatory', '花房', 'Greenhouse', 'golden'],
+  ['balcony', '露台', 'Balcony', 'golden'],
+].map(([id, zh, en, mood]) => ({ id, zh, en, mood, url: `./relight_maps/bg_${id}.webp`, thumb: `./relight_maps/thumb_${id}.webp` }));
 // The three plain stages live in the same row as the painted ones: "what is behind her" is one choice.
 const PLAINS = [
   { id: 'studio', zh: '暖酒馆', en: 'Tavern', tone: 'linear-gradient(160deg, #3a2730, #0b0a0e)' },
@@ -56,9 +56,18 @@ const LAYER_GROUPS = [
   { id: 'body', zh: '身体', en: 'Body' },
   { id: 'acc',  zh: '饰品', en: 'Trinkets' },
 ];
-const SCENE_BY_ID = new Map(SCENES.map((s) => [s.id, s]));
 const SCENE_NONE = 'none';
 const autoSceneId = (charId) => (/^oc_|^obsidian_|^guofeng_/.test(charId || '') ? 'atelier' : 'balcony');
+
+export function resolveCharScenes(entry, base = SCENES) {
+  const byId = new Map(base.map((s) => [s.id, s]));
+  if (Array.isArray(entry?.scenes)) {
+    for (const sc of entry.scenes) if (sc?.id && sc.url) byId.set(sc.id, sc);
+  }
+  const bar = Array.isArray(entry?.sceneBar) ? entry.sceneBar.map((id) => byId.get(id)).filter(Boolean) : [];
+  const defaultScene = entry?.defaultScene && byId.has(entry.defaultScene) ? entry.defaultScene : autoSceneId(entry?.id);
+  return { byId, bar: bar.length ? bar : base, defaultScene };
+}
 
 const MOODS = {
   off: null,
@@ -148,7 +157,7 @@ function norm3(x, y, z) {
 export function mountRelightStudio(opts) {
   const { stageWrap, toggleBtn, getPlayer, getLang, isEmbed, onBarOpen, getBreeze, toggleBreeze, onLayerSolo, getBackdrop, setBackdrop } = opts;
   const bgCache = new Map();
-  let currentCharId = null;
+  let currentCharId = null, charScenes = resolveCharScenes(null);
   let bgSeq = 0;
   let loadedScene = null;
 
@@ -168,12 +177,9 @@ export function mountRelightStudio(opts) {
     hairShader: resolveHairShader(currentCharId, requestedHairShader),
     enabled: matfxDefault,
     windowLight: initQs.get('window') !== '0',
-    jewel: parseFxNum('matfxJewel', 1),
-    hairShadow: parseFxNum('matfxHairShadow', 1),
-    hairAniso: parseFxNum('matfxHairAniso', 1),
-    eye: parseFxNum('matfxEye', 1),
-    impasto: parseFxNum('matfxImpasto', 1),
-    bloom: parseFxNum('matfxBloom', 1),
+    ...Object.fromEntries(['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom'].map(
+      (k) => [k, parseFxNum(`matfx${k[0].toUpperCase()}${k.slice(1)}`, 1)]
+    )),
     particles: initQs.has('particles') ? parseFxNum('particles', 1) : (matfxDefault ? 1 : 0),
     ...stageLook(initQs),
   };
@@ -200,25 +206,8 @@ export function mountRelightStudio(opts) {
   }
 
   const liveCfg = {
+    ...MOODS.golden,
     enabled: false,
-    bgMode: 'img',
-    skyAmb: [0.34, 0.40, 0.54],
-    gndAmb: [0.30, 0.25, 0.24],
-    aoStrength: 0.68,
-    sssStrength: 0.78,
-    keyDir: [-0.82, 0.44, 0.36],
-    keyCol: [1.34, 1.08, 0.72],
-    keyWrap: 0.16,
-    selfShadowStrength: 0.80,
-    rimDir: [-0.48, 0.92, -0.52],
-    rimStrength: 0.76,
-    rimCol: [1.0, 0.84, 0.48],
-    rimPower: 2.4,
-    rayStrength: 1.06,
-    rayShadow: 0.82,
-    metalGain: 1.35,
-    hairGain: 0.72,
-    bgExposure: 0.68,
     parallaxX: 0,
     parallaxY: 0,
     timeSec: 0,
@@ -274,13 +263,9 @@ export function mountRelightStudio(opts) {
       const vAlpha = 1 - Math.exp(-step * 9.0);
       lanVx += (((smX - prevX) / step) - lanVx) * vAlpha;
       lanVy += (((smY - prevY) / step) - lanVy) * vAlpha;
-      liveCfg.lantern.x = smX;
-      liveCfg.lantern.y = smY;
-      liveCfg.lantern.vx = lanVx;
-      liveCfg.lantern.vy = lanVy;
-      liveCfg.lantern.z = 1.18;
-      liveCfg.lantern.strength = lanternFade * 0.94;
-      liveCfg.lantern.color = m.lanternColor;
+      Object.assign(liveCfg.lantern, {
+        x: smX, y: smY, vx: lanVx, vy: lanVy, z: 1.18, strength: lanternFade * 0.94, color: m.lanternColor,
+      });
     },
   };
 
@@ -310,25 +295,14 @@ export function mountRelightStudio(opts) {
     const m = MOODS[mood];
     liveCfg.enabled = Boolean(m);
     if (m) {
-      liveCfg.bgMode = sceneActive() ? 'img' : (effSceneId() === SCENE_NONE ? 'trans' : m.bgMode);
-      liveCfg.skyAmb = m.skyAmb.slice();
-      liveCfg.gndAmb = m.gndAmb.slice();
-      liveCfg.aoStrength = m.aoStrength;
-      liveCfg.sssStrength = m.sssStrength;
-      liveCfg.keyDir = m.keyDir.slice();
-      liveCfg.keyCol = m.keyCol.slice();
-      liveCfg.keyWrap = m.keyWrap;
-      liveCfg.selfShadowStrength = m.selfShadowStrength;
-      liveCfg.rimDir = m.rimDir.slice();
-      liveCfg.rimStrength = m.rimStrength;
-      liveCfg.rimCol = m.rimCol.slice();
-      liveCfg.rimPower = m.rimPower;
+      const { lanternColor, flicker, ...rest } = m;
+      Object.assign(liveCfg, rest, {
+        bgMode: sceneActive() ? 'img' : (effSceneId() === SCENE_NONE ? 'trans' : m.bgMode),
+        skyAmb: m.skyAmb.slice(), gndAmb: m.gndAmb.slice(), keyDir: m.keyDir.slice(),
+        keyCol: m.keyCol.slice(), rimDir: m.rimDir.slice(), rimCol: m.rimCol.slice(),
+      });
       liveCfg.rayStrength = liveCfg.bgMode === 'trans' ? 0 : m.rayStrength;
-      liveCfg.rayShadow = m.rayShadow;
-      liveCfg.metalGain = m.metalGain;
-      liveCfg.hairGain = m.hairGain;
-      liveCfg.bgExposure = m.bgExposure;
-      liveCfg.lantern.color = m.lanternColor.slice();
+      liveCfg.lantern.color = lanternColor.slice();
     }
     const p = getPlayer();
     if (p && p.isK2D && p.setRelightConfig) {
@@ -341,8 +315,8 @@ export function mountRelightStudio(opts) {
 
   function effSceneId() {
     if (sceneSel === SCENE_NONE) return SCENE_NONE;
-    const id = sceneSel === 'auto' ? autoSceneId(currentCharId) : sceneSel;
-    return SCENE_BY_ID.has(id) ? id : autoSceneId(currentCharId);
+    const id = sceneSel === 'auto' ? charScenes.defaultScene : sceneSel;
+    return charScenes.byId.has(id) ? id : charScenes.defaultScene;
   }
   const sceneActive = () => mood !== 'off' && effSceneId() !== SCENE_NONE;
 
@@ -355,7 +329,7 @@ export function mountRelightStudio(opts) {
     loadedScene = null;
     if (key === SCENE_NONE) return;
     try {
-      const im = bgCache.get(key) || await loadImg(SCENE_BY_ID.get(key).url);
+      const im = bgCache.get(key) || await loadImg(charScenes.byId.get(key).url);
       bgCache.set(key, im);
       if (seq !== bgSeq) return;
       const pNow = getPlayer();
@@ -373,73 +347,52 @@ export function mountRelightStudio(opts) {
     bar.setAttribute('aria-label', t('环境、画风与氛围', 'Place, style and mood'));
     const lit = mood !== 'off';
 
-    const addRow = (cls) => {
-      const row = document.createElement('div');
-      row.className = `cm-row ${cls}`;
-      bar.appendChild(row);
-      return row;
+    const el = (tag, cls, parent) => {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (parent) parent.appendChild(n);
+      return n;
     };
+    const addRow = (cls) => el('div', `cm-row ${cls}`, bar);
     const addGroup = (parent, labelZh, labelEn, cls, showLabel = true) => {
-      const grp = document.createElement('div');
-      grp.className = `cm-grp ${cls}`;
+      const grp = el('div', `cm-grp ${cls}`, parent);
       grp.setAttribute('role', 'group');
       grp.setAttribute('aria-label', t(labelZh, labelEn));
-      if (showLabel) {
-        const lbl = document.createElement('span');
-        lbl.className = 'cm-lbl';
-        lbl.textContent = t(labelZh, labelEn);
-        grp.appendChild(lbl);
-      }
-      const items = document.createElement('div');
-      items.className = 'cm-items';
-      grp.appendChild(items);
-      parent.appendChild(grp);
-      return items;
+      if (showLabel) el('span', 'cm-lbl', grp).textContent = t(labelZh, labelEn);
+      return el('div', 'cm-items', grp);
     };
     const addBtn = (parent, { kind, label, title, on, off, swatch, data, id, onClick }) => {
-      const b = document.createElement('button');
+      const b = el('button', `cm-${kind}${on ? ' active' : ''}`, parent);
       b.type = 'button';
       if (id) b.id = id;
-      if (data) for (const [k, v] of Object.entries(data)) b.dataset[k] = v;
-      b.className = `cm-${kind}${on ? ' active' : ''}`;
-      const txt = document.createElement('span');
-      txt.className = 'cm-t';
-      txt.textContent = label;
-      b.appendChild(txt);
+      if (data) Object.assign(b.dataset, data);
+      el('span', 'cm-t', b).textContent = label;
       if (title) b.title = title;
       if (swatch) b.style.setProperty('--sw', swatch);
       b.setAttribute(kind === 'switch' ? 'aria-pressed' : 'aria-checked', on ? 'true' : 'false');
       if (kind !== 'switch') b.setAttribute('role', 'radio');
       if (off) { b.disabled = true; b.setAttribute('aria-disabled', 'true'); }
       else b.onclick = onClick;
-      parent.appendChild(b);
       return b;
     };
 
     const sceneRow = addGroup(addRow('cm-cards'), '环境', 'Place', 'cm-strip', false);
     const activeScene = effSceneId();
     const addCard = ({ label, thumb, tone, light, plain, on, title, onClick, data }) => {
-      const b = document.createElement('button');
+      const b = el('button', `cm-card${plain ? ' cm-plain' : ''}${light ? ' cm-light' : ''}${on ? ' active' : ''}`, sceneRow);
       b.type = 'button';
-      b.className = `cm-card${plain ? ' cm-plain' : ''}${light ? ' cm-light' : ''}${on ? ' active' : ''}`;
       b.setAttribute('role', 'radio');
       b.setAttribute('aria-checked', on ? 'true' : 'false');
       if (title) b.title = title;
-      if (data) for (const [k, v] of Object.entries(data)) b.dataset[k] = v;
-      const im = document.createElement('span');
-      im.className = 'cm-thumb';
+      if (data) Object.assign(b.dataset, data);
+      const im = el('span', 'cm-thumb', b);
       if (thumb) im.style.backgroundImage = `url("${thumb}")`;
       if (tone) im.style.background = tone;
-      b.appendChild(im);
-      const txt = document.createElement('span');
-      txt.className = 'cm-t';
-      txt.textContent = label;
-      b.appendChild(txt);
+      el('span', 'cm-t', b).textContent = label;
       b.onclick = onClick;
-      sceneRow.appendChild(b);
       return b;
     };
-    for (const sc of SCENES) {
+    for (const sc of charScenes.bar) {
       addCard({
         label: getLang() === 'en' ? sc.en : sc.zh,
         thumb: sc.thumb,
@@ -516,8 +469,8 @@ export function mountRelightStudio(opts) {
   }
 
   function setScene(id) {
-    sceneSel = (id === SCENE_NONE || SCENE_BY_ID.has(id)) ? id : 'auto';
-    const sc = SCENE_BY_ID.get(sceneSel);
+    sceneSel = (id === SCENE_NONE || charScenes.byId.has(id)) ? id : 'auto';
+    const sc = charScenes.byId.get(sceneSel);
     if (sc && mood !== sc.mood) { setMood(sc.mood); return; }
     applyMoodPreset();
     if (currentCharId) ensureCharBg(currentCharId);
@@ -556,11 +509,19 @@ export function mountRelightStudio(opts) {
     toggleBtn.onclick = () => setBarOpen(!barOpen);
   }
 
-  function onCharacterLoaded(charId) {
+  function onCharacterLoaded(charId, entry) {
     if (currentCharId !== charId) {
       matfxState.hairShader = resolveHairShader(charId, requestedHairShader);
     }
     currentCharId = charId;
+    charScenes = resolveCharScenes(entry || { id: charId });
+    if (sceneSel !== SCENE_NONE && sceneSel !== 'auto' && !charScenes.byId.has(sceneSel)) sceneSel = 'auto';
+    if (qScene && sceneSel === 'auto' && charScenes.byId.has(qScene)) {
+      sceneSel = qScene;
+      if (mood === 'off' && !qMood) mood = charScenes.byId.get(qScene)?.mood || 'golden';
+    }
+    const sc = charScenes.byId.get(effSceneId());
+    if (mood !== 'off' && !qMood && sc?.mood && (sceneSel === 'auto' || sceneSel === qScene)) mood = sc.mood;
     const pNew = getPlayer();
     if (pNew && pNew.setLayerSolo) pNew.setLayerSolo(layerSolo === 'all' ? null : layerSolo);
     applyMoodPreset();
@@ -575,34 +536,27 @@ export function mountRelightStudio(opts) {
     renderBar();
   }
 
-  const qs = new URLSearchParams(location.search);
-  const qMood = qs.get('mood') || (qs.get('relight') === '1' ? 'golden' : '');
+  const openBarIfDesk = () => { if (!isEmbed) { barOpen = true; bar.classList.add('open'); } };
+  const qMood = initQs.get('mood') || (initQs.get('relight') === '1' ? 'golden' : '');
   if (qMood && MOODS[qMood] !== undefined) {
     mood = qMood;
-    if (!isEmbed && mood !== 'off') {
-      barOpen = true;
-      bar.classList.add('open');
-    }
+    if (mood !== 'off') openBarIfDesk();
   } else if (!isEmbed) {
     mood = 'golden';
-    barOpen = true;
-    bar.classList.add('open');
+    openBarIfDesk();
   }
-  const qScene = qs.get('scene');
-  if (qScene && (qScene === SCENE_NONE || SCENE_BY_ID.has(qScene))) {
+  const qScene = initQs.get('scene');
+  if (qScene && (qScene === SCENE_NONE || charScenes.byId.has(qScene))) {
     sceneSel = qScene;
     if (mood === 'off' && (qScene !== SCENE_NONE || (isEmbed && !qMood))) {
-      mood = 'golden';
-      if (!isEmbed) { barOpen = true; bar.classList.add('open'); }
+      mood = charScenes.byId.get(qScene)?.mood || 'golden';
+      openBarIfDesk();
     }
   }
-  const qLantern = qs.get('lantern');
+  const qLantern = initQs.get('lantern');
   if (qLantern === '1') {
     lanternOn = true;
-    if (mood === 'off') {
-      mood = 'candle';
-      if (!isEmbed) { barOpen = true; bar.classList.add('open'); }
-    }
+    if (mood === 'off') { mood = 'candle'; openBarIfDesk(); }
   } else if (qLantern === '0') {
     lanternOn = false;
   } else if (!isEmbed && mood !== 'off') {
@@ -621,7 +575,7 @@ export function mountRelightStudio(opts) {
     getLayerSolo: () => layerSolo,
     refresh: () => renderBar(),
     getBgMode: () => (liveCfg.enabled ? liveCfg.bgMode : 'off'),
-    listScenes: () => SCENES.map((sc) => sc.id),
+    listScenes: () => charScenes.bar.map((sc) => sc.id),
     listLayerGroups: () => LAYER_GROUPS.map((g) => ({ id: g.id, zh: g.zh, en: g.en })),
     getMapSource: () => getPlayer()?.hasRelightMaps?.() ? 'embedded' : 'geometry',
     setMatFx: (val) => {

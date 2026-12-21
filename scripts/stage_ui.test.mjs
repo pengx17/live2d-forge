@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import {
   ADV_EXPRS, ADV_VOWELS, parseSlowMo, createAdvState, buildObsUrl, validateLocalK2DBytes,
 } from '../stage/modules/advanced_panel.js';
-import { usesWindowLight, stageLook, resolveStyle, resolveHairShader, resolveLanternTrack } from '../stage/modules/relight_studio.js';
+import { usesWindowLight, stageLook, resolveStyle, resolveHairShader, resolveLanternTrack, resolveCharScenes } from '../stage/modules/relight_studio.js';
+import { createBust } from '../stage/k2d/engine.js';
 import {
   validGuide, fitsModel, loadExpressionGuide, createPaintedExpression,
 } from '../stage/k2d/painted_expression.js';
@@ -407,4 +408,40 @@ test('relightPostWgsl preserves desktop shader and downsamples mobile relight ta
   assert.ok(mob.includes('i < 8'));
   assert.ok(!mob.includes('i < 24'));
   assert.ok(mob.includes('k = k + 2'));
+});
+
+test('createBust scales proportionally for small cups and honors optional gain/damp without changing default large cups', () => {
+  const drive = { active: true, off: false, userBody: 1, breath: 0, bounceY: 0, sway: 0, roll: 0, yaw: 0, pitch: 0, dragAccX: 0, limbDrive: { active: true, isJelly: true, tapW: 1, patW: 0, jellySqVel: 1.5, jellyBend: 0 } };
+  const smallDefault = createBust({ size: [2048, 2048], bustCups: { r: [976, 530, 34, 34], l: [1076, 528, 32, 33] } });
+  const smallFitted = createBust({ size: [2048, 2048], bustCups: { r: [976, 530, 34, 34], l: [1076, 528, 32, 33], gain: 0.42, damp: 1.65 } });
+  const large = createBust({ size: [2048, 2048], bustCups: { r: [992, 533, 59, 68], l: [1125, 540, 53, 66] } });
+  let peakSmall = 0, peakFitted = 0, peakLarge = 0;
+  for (let i = 0; i < 60; i++) {
+    smallDefault.step(1 / 60, drive);
+    smallFitted.step(1 / 60, drive);
+    large.step(1 / 60, drive);
+    peakSmall = Math.max(peakSmall, Math.abs(smallDefault.ry));
+    peakFitted = Math.max(peakFitted, Math.abs(smallFitted.ry));
+    peakLarge = Math.max(peakLarge, Math.abs(large.ry));
+  }
+  assert.ok(peakSmall <= 33.5 * 0.24 + 1e-6, `small cup should not be floored up to 11px (got ${peakSmall})`);
+  assert.ok(peakFitted <= 33.5 * 0.24 * 0.42 + 1e-6, `fitted gain=0.42 cap exceeded (got ${peakFitted})`);
+  assert.ok(peakFitted < peakSmall * 0.5, `fitted garment should dampen bounce (fitted=${peakFitted}, default=${peakSmall})`);
+  assert.ok(peakLarge > 11 && peakLarge <= 67 * 0.24 + 1e-6, `large cup default behavior preserved (got ${peakLarge})`);
+});
+
+test('resolveCharScenes preserves built-in defaults and supports declarative per-character scenes', () => {
+  const def = resolveCharScenes({ id: 'oc_sample' });
+  assert.equal(def.defaultScene, 'atelier');
+  assert.equal(def.bar.length, 5);
+
+  const custom = resolveCharScenes({
+    id: 'demo_char',
+    defaultScene: 'courtyard',
+    sceneBar: ['courtyard', 'conservatory', 'missing_id'],
+    scenes: [{ id: 'courtyard', zh: '庭院', en: 'Courtyard', mood: 'moon', sw: '#5577aa', url: './relight_maps/bg_c.webp', thumb: './relight_maps/t_c.webp' }],
+  });
+  assert.equal(custom.defaultScene, 'courtyard');
+  assert.equal(custom.byId.get('courtyard').mood, 'moon');
+  assert.deepEqual(custom.bar.map((s) => s.id), ['courtyard', 'conservatory']);
 });
