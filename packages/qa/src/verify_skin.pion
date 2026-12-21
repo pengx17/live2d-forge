@@ -1,0 +1,274 @@
+import "json"
+import "k2d"
+
+struct SkinBind {
+  slice : String
+  mode : String
+  lx : Double
+  ly : Double
+  lw : Double
+  lh : Double
+  nx : Int
+  ny : Int
+  off : Int
+  pal : Array[String]
+  first_w : Map[String,Int]
+  max_var : Int
+  anc : Option[(Double,Double)]
+}
+
+fn qa_resolve_anchor(
+  layers : Array[json::Json], by_slice : Map[String,Int], i : Int, frame : String,
+) -> Option[(Double,Double)] {
+  let mut cur = i
+  for _ in 0..layers.length() {
+    let att = value(value(layers[cur],"ir"),"attach")
+    if att.get_str("frame").unwrap_or("") != frame || att.get_str("mode").unwrap_or("") == "fitted" { return None }
+    match xy(att,"anchor") { Ok(p) => return Some(p); Err(_) => () }
+    match by_slice.get(att.get_str("parent").unwrap_or("")) { Some(pi) if pi != cur => cur = pi; _ => return None }
+  }
+  None
+}
+
+fn qa_dist(ax : Double, ay : Double, bx : Double, by : Double) -> Double {
+  ((ax-bx)*(ax-bx)+(ay-by)*(ay-by)).sqrt()
+}
+
+fn qa_weight_diff(a : Map[String,Int], b : Map[String,Int]) -> Int {
+  let mut d = 0
+  for k in a.keys() { d = d.max((a.get(k).unwrap_or(0)-b.get(k).unwrap_or(0)).abs()) }
+  for k in b.keys() { if !a.contains(k) { d = d.max(b.get(k).unwrap_or(0)) } }
+  d
+}
+
+fn qa_eval_fk(
+  order : Array[String], bones : Map[String,json::Json], pose : Map[String,(Double,Double,Double)],
+  dq : Map[String,Double],
+) -> Map[String,(Double,Double,Double)] {
+  let fk : Map[String,(Double,Double,Double)] = Map::new()
+  let z3 = (0.0,0.0,0.0)
+  for id in order {
+    let (rx,ry,_) = pose.get(id).unwrap_or(z3)
+    let da = dq.get(id).unwrap_or(0.0)
+    let par = bones.get(id).unwrap_or(json::Json::null()).get_str("parent").unwrap_or("")
+    if par == "" {
+      fk.set(id,(rx,ry,da))
+    } else {
+      let (ppx,ppy,pa) = fk.get(par).unwrap_or(z3)
+      let (prx,pry,_) = pose.get(par).unwrap_or(z3)
+      let ang = pa+da
+      let dx = rx-prx; let dy = ry-pry; let c = ang.cos(); let sn = ang.sin()
+      fk.set(id,(ppx+dx*c-dy*sn,ppy+dx*sn+dy*c,ang))
+    }
+  }
+  fk
+}
+
+fn audit_skinning(
+  doc : json::Json, payload : Bytes, layers : Array[json::Json], by_slice : Map[String,Int],
+  bones : Map[String,json::Json], order : Array[String], pose : Map[String,(Double,Double,Double)],
+  w : Double, h : Double, scale : Double,
+) -> Result[Unit,String] {
+  let skel = value(doc,"skeleton")
+  let bindings = skel.get_array("bindings").unwrap_or([])
+  if bindings.length() == 0 || order.length() == 0 { return Ok(()) }
+  let errs : Array[String] = []; let z3 = (0.0,0.0,0.0)
+  let legs : Array[String] = []; let pts : Map[String,Array[Double]] = Map::new()
+  for k in ["spine","pelvis","hip_L","knee_L","hip_R","knee_R"] {
+    match pose.get(k) { Some((x,y,_)) => pts.set(k,[x,y]); None => () }
+  }
+  for side in ["L","R"] { if pose.contains("hip_"+side) { legs.push(side) } }
+  let (sx,sy) = match xy(value(skel,"axes"),"s") {
+    Ok((ax,ay)) => { let n = (ax*ax+ay*ay).sqrt(); if n > 1.0e-9 { (ax/n,ay/n) } else { (1.0,0.0) } }
+    Err(_) => (1.0,0.0)
+  }
+  let planted : Map[String,Double] = Map::new()
+  for side in legs {
+    let mut is_p = false; let mut near = 0.0
+    let (fx,fy,_) = pose.get("foot_"+side).unwrap_or(z3)
+    let (kx,ky,_) = pose.get("knee_"+side).unwrap_or((fx,fy,0.0))
+    let ul = qa_dist(fx,fy,kx,ky)
+    let (ux,uy) = if ul > 1.0e-9 { ((fx-kx)/ul,(fy-ky)/ul) } else { (0.0,0.0) }
+    for c in skel.get_array("contacts").unwrap_or([]) {
+      if c.get_str("state") != Some("anchored") { continue }
+      let lk = c.get_str("link").unwrap_or("")
+      if lk == "foot_"+side || lk == "sole_"+side { is_p = true }
+      if lk == "sole_"+side {
+        match xy(c,"local") {
+          Ok((cx,cy)) => { let d = (cx*ux+cy*uy)*scale; if d > 0.0 && (near == 0.0 || d < near) { near = d } }
+          Err(_) => ()
+        }
+      }
+    }
+    if is_p { planted.set(side,near) }
+  }
+  let binds : Array[SkinBind] = []
+  let groups : Map[String,Array[Int]] = Map::new()
+  for b in bindings {
+    let slice = b.get_str("slice").unwrap_or("")
+    let li = match by_slice.get(slice) { Some(i) => i; None => { errs.push("unknown binding slice: "+slice); continue } }
+    let row = layers[li]; let gr = value(b,"grid"); let wb = value(b,"weights")
+    let nx = gr.get_i64("nx").unwrap_or(0L).to_int()
+    let ny = gr.get_i64("ny").unwrap_or(0L).to_int()
+    let nv = (nx+1)*(ny+1)
+    let off = wb.get_i64("off").unwrap_or(-1L).to_int()
+    if nx < 1 || ny < 1 || nv > 65536 || off < 0 || wb.get_i64("len").unwrap_or(-1L).to_int() != nv*8 || off+nv*8 > payload.length() {
+      errs.push("invalid binding grid: "+slice); continue
+    }
+    let pal : Array[String] = []; let mut ok_p = true
+    for it in b.get_array("palette").unwrap_or([]) {
+      let bid = it.as_str().unwrap_or("")
+      if bid == "" || !pose.contains(bid) { ok_p = false; errs.push("unknown binding bone: "+slice+"->"+bid) }
+      pal.push(bid)
+    }
+    if !ok_p || pal.length() == 0 { continue }
+    let lx = row.get_f64("x").unwrap_or(0.0); let ly = row.get_f64("y").unwrap_or(0.0)
+    let lw = row.get_f64("w").unwrap_or(1.0); let lh = row.get_f64("h").unwrap_or(1.0)
+    let att = value(value(row,"ir"),"attach")
+    let frame = att.get_str("frame").unwrap_or("")
+    let mode = att.get_str("mode").unwrap_or("")
+    let side = if frame.ends_with("_l") { "L" } else { "R" }
+    let mut lim = 40
+    if (frame == "leg_l" || frame == "leg_r") && planted.contains(side) {
+      let nr = planted.get(side).unwrap_or(0.0)
+      if nr > 0.0 { lim = lim.max((lw/(nr*0.3)).ceil().max((lh/(nr*0.3)).ceil()).to_int()) }
+    }
+    if nx > lim || ny > lim { errs.push("oversized skin grid: "+slice) }
+    let bmax : Map[String,Int] = Map::new(); let first_w : Map[String,Int] = Map::new()
+    let mut max_var = 0; let mut bad = false
+    for v in 0..nv {
+      let base = off+v*8; let vw : Map[String,Int] = Map::new(); let mut sw = 0
+      for s in 0..4 {
+        let wt = payload[base+4+s].to_int(); if wt == 0 { break }
+        let pi = payload[base+s].to_int(); if pi >= pal.length() { bad = true; break }
+        let bid = pal[pi]; sw = sw+wt
+        let cw = vw.get(bid).unwrap_or(0)+wt; vw.set(bid,cw)
+        if cw > bmax.get(bid).unwrap_or(0) { bmax.set(bid,cw) }
+      }
+      if bad || sw != 255 { bad = true; break }
+      if v == 0 { for bid in vw.keys() { first_w.set(bid,vw.get(bid).unwrap_or(0)) } }
+      else { max_var = max_var.max(qa_weight_diff(vw,first_w)) }
+    }
+    if bad { errs.push("invalid binding weights: "+slice); continue }
+    if k2d::skin_arm_pinned(layers,by_slice,li,frame) {
+      for bid in bmax.keys() {
+        if bmax.get(bid).unwrap_or(0) > 0 && !["shoulder_"+side,"elbow_"+side,"wrist_"+side,"hand_"+side].contains(bid) {
+          errs.push("arm cross-frame weight leak: "+slice+"->"+bid)
+        }
+      }
+    }
+    if (frame == "body" || frame == "neck") && !(frame == "body" && mode == "free" && xy(att,"anchor").is_err() && k2d::skin_in_skirt_box(pts,sx,sy,legs,lx,ly,lw,lh)) {
+      for bid in bmax.keys() {
+        if bmax.get(bid).unwrap_or(0) > 0 && (bid.starts_with("knee_") || bid.starts_with("foot_") || bid.starts_with("sole_") || bid.starts_with("hip_")) {
+          errs.push("non-skirt knee weight leak: "+slice+"->"+bid)
+        }
+      }
+    }
+    let anc = qa_resolve_anchor(layers,by_slice,li,frame); let idx = binds.length()
+    binds.push(SkinBind::{ slice:slice,mode:mode,lx:lx,ly:ly,lw:lw,lh:lh,nx:nx,ny:ny,off:off,pal:pal,first_w:first_w,max_var:max_var,anc:anc })
+    match anc {
+      Some((ax,ay)) => {
+        let gk = frame+"|"+(ax*10000.0).round().to_int64().to_string()+"|"+(ay*10000.0).round().to_int64().to_string()
+        match groups.get(gk) { Some(a) => a.push(idx); None => groups.set(gk,[idx]) }
+      }
+      None => ()
+    }
+  }
+  for gk in groups.keys() {
+    let arr = groups.get(gk).unwrap_or([])
+    for k in 1..arr.length() {
+      let a = binds[arr[0]]; let b = binds[arr[k]]
+      if a.max_var.max(b.max_var).max(qa_weight_diff(a.first_w,b.first_w)) > 1 {
+        errs.push("shared-anchor weight mismatch: "+a.slice+","+b.slice)
+      }
+    }
+  }
+  let p_ids = ["spine","chest","elbow_L","wrist_L","elbow_R","wrist_R","knee_L","foot_L","knee_R","foot_R"]
+  let poses : Array[(String,Array[Int])] = [
+    ("arms_raise",[0,0,45,30,-45,-30,0,0,0,0]),
+    ("arms_swing",[0,0,-25,-20,25,20,0,0,0,0]),
+    ("torso_left",[-10,-8,20,0,-20,0,0,0,0,0]),
+    ("torso_right",[10,8,20,0,-20,0,0,0,0,0]),
+    ("hip_sway_L",[-10,8,0,0,0,0,14,-12,10,-8]),
+    ("hip_sway_R",[10,-8,0,0,0,0,-10,8,-14,12]),
+  ]
+  for spec in poses {
+    let (pname,vals) = spec
+    let dq : Map[String,Double] = Map::new()
+    for i in 0..p_ids.length() { if vals[i] != 0 { dq.set(p_ids[i],vals[i].to_double()/100.0) } }
+    let fk = qa_eval_fk(order,bones,pose,dq)
+    let anc_pos : Map[Int,(Double,Double)] = Map::new()
+    let prev_e = errs.length()
+    for bi in 0..binds.length() {
+      let info = binds[bi]
+      let nv = (info.nx+1)*(info.ny+1)
+      let xs = FixedArray::make(nv,0.0); let ys = FixedArray::make(nv,0.0)
+      let np = info.pal.length(); let m = FixedArray::make(np*6,0.0)
+      for k in 0..np {
+        let (prx,pry,_) = pose.get(info.pal[k]).unwrap_or(z3)
+        let (ppx,ppy,ang) = fk.get(info.pal[k]).unwrap_or((prx,pry,0.0))
+        let o = k*6; m[o] = ppx; m[o+1] = ppy; m[o+2] = prx; m[o+3] = pry; m[o+4] = ang.cos(); m[o+5] = ang.sin()
+      }
+      let skin = fn(rx : Double, ry : Double, base : Int) -> (Double,Double) {
+        let mut sxp = 0.0; let mut syp = 0.0
+        for s in 0..4 {
+          let wt = payload[base+4+s].to_int(); if wt == 0 { break }
+          let o = payload[base+s].to_int()*6; let u = rx-m[o+2]; let vv = ry-m[o+3]; let wf = wt.to_double()
+          sxp = sxp+wf*(m[o]+m[o+4]*u-m[o+5]*vv)
+          syp = syp+wf*(m[o+1]+m[o+5]*u+m[o+4]*vv)
+        }
+        (sxp/255.0,syp/255.0)
+      }
+      for v in 0..nv {
+        let rx = info.lx+info.lw*(v%(info.nx+1)).to_double()/info.nx.to_double()
+        let ry = info.ly+info.lh*(v/(info.nx+1)).to_double()/info.ny.to_double()
+        let (px,py) = skin(rx,ry,info.off+v*8)
+        xs[v] = px; ys[v] = py
+      }
+      let area = fn(a : Int, b : Int, c : Int) -> Double { (xs[b]-xs[a])*(ys[c]-ys[a])-(ys[b]-ys[a])*(xs[c]-xs[a]) }
+      let mut flipped = false
+      for j in 0..info.ny {
+        for i in 0..info.nx {
+          let v0 = j*(info.nx+1)+i; let v1 = v0+1; let v2 = v0+info.nx+1
+          if area(v0,v1,v2) <= 0.0 || area(v1,v2+1,v2) <= 0.0 { flipped = true; break }
+        }
+        if flipped { break }
+      }
+      if flipped { errs.push("extreme pose flip ("+pname+"): "+info.slice) }
+      if info.mode == "rigid" || info.mode == "hinged" {
+        let vlen = fn(a : Int, b : Int) -> Double { qa_dist(xs[a],ys[a],xs[b],ys[b]) }
+        let c1 = info.nx; let c2 = info.ny*(info.nx+1); let c3 = c2+info.nx
+        let dg = (info.lw*info.lw+info.lh*info.lh).sqrt()
+        let w1 = vlen(c1,0)/info.lw; let w2 = vlen(c3,c2)/info.lw
+        let h1 = vlen(c2,0)/info.lh; let h2 = vlen(c3,c1)/info.lh
+        let d1 = vlen(c3,0); let d2 = vlen(c1,c2)
+        let side = (w1-1.0).abs().max((w2-1.0).abs()).max((h1-1.0).abs()).max((h2-1.0).abs())
+        .max((d1/dg-1.0).abs()).max((d2/dg-1.0).abs())
+        let asp = (w1/h1.max(1.0e-9)-1.0).abs().max((w2/h2.max(1.0e-9)-1.0).abs()).max((d1/d2.max(1.0e-9)-1.0).abs())
+        if asp > 0.02 || side > 0.03 { errs.push("rigid pose distortion ("+pname+"): "+info.slice) }
+      }
+      match info.anc {
+        Some((ax,ay)) => {
+          let px = ax*w; let py = ay*h
+          let ci = ((px-info.lx)/info.lw*info.nx.to_double()).round().to_int().max(0).min(info.nx)
+          let cj = ((py-info.ly)/info.lh*info.ny.to_double()).round().to_int().max(0).min(info.ny)
+          anc_pos.set(bi,skin(px,py,info.off+(cj*(info.nx+1)+ci)*8))
+        }
+        None => ()
+      }
+    }
+    for gk in groups.keys() {
+      let arr = groups.get(gk).unwrap_or([])
+      if arr.length() < 2 { continue }
+      let (x0,y0) = anc_pos.get(arr[0]).unwrap_or((0.0,0.0))
+      for k in 1..arr.length() {
+        let (xk,yk) = anc_pos.get(arr[k]).unwrap_or((0.0,0.0))
+        if qa_dist(xk,yk,x0,y0) > 0.5 {
+          errs.push("shared-anchor pose drift ("+pname+"): "+binds[arr[0]].slice+","+binds[arr[k]].slice)
+        }
+      }
+    }
+    if errs.length() > prev_e { break }
+  }
+  finish_errs(errs)
+}
