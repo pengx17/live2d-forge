@@ -12,6 +12,8 @@ import {
 import { RELIGHT_POST_WGSL } from '../stage/k2d/wgsl_relight.js';
 import { MATERIALS_WGSL } from '../stage/k2d/wgsl_materials.js';
 import { BLOOM_WGSL } from '../stage/k2d/wgsl_bloom.js';
+import { bindK2D2Ornaments } from '../stage/k2d/ornament_volume.js';
+import { checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js';
 
 function framed(header, payload = [], magic = 'K2D2') {
   const meta = Buffer.from(header);
@@ -199,4 +201,129 @@ test('expression guide rejects coordinate mismatch and matches tracked oc_celest
   goodExpr.step(0.5, { mood: 'smile', weight: 1 }, null, { ...face }, 1, {});
   assert.ok(Math.max(...Array.from(eyesGood.R.closedShift, Math.abs)) <= 1.0);
   assert.ok(Math.max(...Array.from(eyesGood.L.closedShift, Math.abs)) <= 1.0);
+});
+
+function makeK2D2Part({ slice, x, y, w, h, nx = 4, ny = 6, mode = 'fitted', frame = 'body', parent = null, anchor, domain = 'fabric', role = 0, rigidity = 0.15, weight = 0.4, dressHem = false }) {
+  const n = (nx + 1) * (ny + 1);
+  const rest = new Float64Array(n * 2), pos = new Float32Array(n * 2), idx = new Uint16Array(nx * ny * 6);
+  for (let j = 0, k = 0, t = 0; j <= ny; j++) {
+    for (let i = 0; i <= nx; i++, k++) {
+      const px = x + w * i / nx, py = y + h * j / ny;
+      rest[2 * k] = pos[2 * k] = px;
+      rest[2 * k + 1] = pos[2 * k + 1] = py;
+      if (i < nx && j < ny) { idx.set([k, k + 1, k + nx + 1, k + 1, k + nx + 2, k + nx + 1], t); t += 6; }
+    }
+  }
+  const attach = { frame, mode, ...(parent ? { parent } : {}), ...(anchor ? { anchor } : {}) };
+  const ir = { authored: true, domain, role, rigidity, weight, attach };
+  const L = { slice, name: slice, x, y, w, h, hidden: false, dressHem, runtime: ir };
+  return { L, ir, binding: { slice }, clothRole: role, mesh: { rest, pos, idx, n, columns: nx + 1 } };
+}
+
+function shiftMesh(part, dx, dy) {
+  const { rest, pos } = part.mesh;
+  for (let i = 0; i < pos.length; i += 2) { pos[i] = rest[i] + dx; pos[i + 1] = rest[i + 1] + dy; }
+}
+
+test('bindK2D2Ornaments classifies declaratively by IR/geometry and topologically orders chains', () => {
+  const body = makeK2D2Part({ slice: 's0', x: 800, y: 400, w: 400, h: 600, mode: 'fitted' });
+  const bow = makeK2D2Part({ slice: 's1', x: 960, y: 600, w: 120, h: 180, mode: 'free', parent: 's0', anchor: [1020 / 2048, 630 / 2048], rigidity: 0.08, weight: 0.22 });
+  const tasselOnBow = makeK2D2Part({ slice: 's2', x: 1000, y: 740, w: 48, h: 160, mode: 'hinged', role: 1, parent: 's1', anchor: [1024 / 2048, 750 / 2048], rigidity: 0.1, weight: 0.44 });
+  const pend = makeK2D2Part({ slice: 's3', x: 1060, y: 760, w: 160, h: 150, mode: 'hinged', role: 0, parent: 's0', anchor: [1140 / 2048, 740 / 2048], rigidity: 0.2, weight: 0.72 });
+  const skirt = makeK2D2Part({ slice: 's4', x: 750, y: 700, w: 500, h: 600, mode: 'free', parent: 's0', dressHem: true });
+  const fitted = makeK2D2Part({ slice: 's5', x: 920, y: 500, w: 100, h: 80, mode: 'fitted', parent: 's0' });
+  const rigid = makeK2D2Part({ slice: 's6', x: 950, y: 500, w: 40, h: 40, mode: 'rigid', parent: 's0', anchor: [970 / 2048, 520 / 2048], rigidity: 0.98 });
+  const head = makeK2D2Part({ slice: 's7', x: 950, y: 150, w: 40, h: 80, mode: 'free', frame: 'head', parent: 's0', anchor: [970 / 2048, 160 / 2048] });
+
+  // Place child before parent in input to verify topological sorting.
+  const ordered = bindK2D2Ornaments([tasselOnBow, body, bow, pend, skirt, fitted, rigid, head], [2048, 2048]);
+  assert.ok(bow.constraint && tasselOnBow.constraint && pend.constraint);
+  assert.equal(bow.clothRole, 0);
+  assert.equal(tasselOnBow.clothRole, 0);
+  assert.equal(pend.clothRole, 0);
+  assert.equal(skirt.constraint, undefined);
+  assert.equal(fitted.constraint, undefined);
+  assert.equal(rigid.constraint, undefined);
+  assert.equal(head.constraint, undefined);
+  assert.ok(ordered.indexOf(body) < ordered.indexOf(bow));
+  assert.ok(ordered.indexOf(bow) < ordered.indexOf(tasselOnBow));
+  assert.ok(ordered.indexOf(body) < ordered.indexOf(pend));
+});
+
+test('bindK2D2Ornaments keeps shared-anchor composite layers at 0.00 px relative drift', () => {
+  const cuff = makeK2D2Part({ slice: 's_cuff', x: 1200, y: 700, w: 200, h: 240, mode: 'rigid', frame: 'arm_r' });
+  const anc = [1300 / 2048, 860 / 2048];
+  const bag = makeK2D2Part({ slice: 's_bag', x: 1210, y: 980, w: 180, h: 150, mode: 'hinged', frame: 'arm_r', parent: 's_cuff', anchor: anc, domain: 'fabric', role: 0, rigidity: 0.18, weight: 0.72 });
+  const strap = makeK2D2Part({ slice: 's_strap', x: 1235, y: 850, w: 130, h: 290, mode: 'hinged', frame: 'arm_r', parent: 's_cuff', anchor: anc, domain: 'metal', role: 0, rigidity: 0.9, weight: 0.95 });
+  const gem = makeK2D2Part({ slice: 's_gem', x: 1288, y: 970, w: 24, h: 20, mode: 'hinged', frame: 'arm_r', parent: 's_cuff', anchor: anc, domain: 'dielectric', role: 0, rigidity: 0.95, weight: 0.85 });
+
+  const tAnc = [1250 / 2048, 760 / 2048];
+  const tFab = makeK2D2Part({ slice: 's_tf', x: 1225, y: 755, w: 50, h: 190, mode: 'hinged', role: 1, parent: 's_cuff', anchor: tAnc, domain: 'fabric', rigidity: 0.1, weight: 0.4 });
+  const tMet = makeK2D2Part({ slice: 's_tm', x: 1225, y: 755, w: 50, h: 190, mode: 'hinged', role: 1, parent: 's_cuff', anchor: tAnc, domain: 'metal', rigidity: 0.85, weight: 0.8 });
+
+  const ordered = bindK2D2Ornaments([cuff, bag, strap, gem, tFab, tMet], [2048, 2048]);
+  const dBagStrap0 = Math.hypot(bag.mesh.rest[0] - strap.mesh.rest[0], bag.mesh.rest[1] - strap.mesh.rest[1]);
+  const dBagGem0 = Math.hypot(bag.mesh.rest[0] - gem.mesh.rest[0], bag.mesh.rest[1] - gem.mesh.rest[1]);
+
+  let maxSwing = 0, maxPendDrift = 0, maxTasselDrift = 0;
+  for (let f = 0; f < 90; f++) {
+    const t = f / 60;
+    const dx = 95 * Math.sin(t * 7), dy = 35 * Math.cos(t * 5);
+    const wind = [8 * Math.sin(t * 4), 2 * Math.cos(t * 3)];
+    shiftMesh(cuff, dx, dy);
+    for (const p of ordered) {
+      if (p !== cuff) shiftMesh(p, dx, dy);
+      p.constraint?.(1 / 60, 1, wind);
+      assert.equal(checkSignedAreaFloat32(p.mesh.rest, p.mesh.pos, p.mesh.idx, 1), true);
+    }
+    const swing = Math.abs((bag.mesh.pos[bag.mesh.pos.length - 2] - bag.mesh.rest[bag.mesh.rest.length - 2]) - dx);
+    if (swing > maxSwing) maxSwing = swing;
+    maxPendDrift = Math.max(
+      maxPendDrift,
+      Math.abs(Math.hypot(bag.mesh.pos[0] - strap.mesh.pos[0], bag.mesh.pos[1] - strap.mesh.pos[1]) - dBagStrap0),
+      Math.abs(Math.hypot(bag.mesh.pos[0] - gem.mesh.pos[0], bag.mesh.pos[1] - gem.mesh.pos[1]) - dBagGem0),
+    );
+    for (let i = 0; i < tFab.mesh.pos.length; i += 2) {
+      maxTasselDrift = Math.max(maxTasselDrift, Math.hypot(tFab.mesh.pos[i] - tMet.mesh.pos[i], tFab.mesh.pos[i + 1] - tMet.mesh.pos[i + 1]));
+    }
+  }
+  assert.ok(maxSwing > 6, `expected active pendulum swing, got ${maxSwing}`);
+  assert.ok(maxPendDrift < 1e-3, `expected 0.00 px pendulum relative drift, got ${maxPendDrift}`);
+  assert.ok(maxTasselDrift < 1e-4, `expected 0.00 px tassel relative drift, got ${maxTasselDrift}`);
+});
+
+test('bindK2D2Ornaments stays bounded with zero triangle inversion under extreme force and breaks cycles', () => {
+  const parent = makeK2D2Part({ slice: 'p', x: 700, y: 400, w: 500, h: 600, mode: 'fitted' });
+  const wideTassel = makeK2D2Part({ slice: 'wt', x: 860, y: 600, w: 120, h: 140, nx: 6, ny: 8, mode: 'hinged', role: 1, parent: 'p', anchor: [920 / 2048, 604 / 2048], rigidity: 0.05, weight: 0.2 });
+  const tallBow = makeK2D2Part({ slice: 'tb', x: 880, y: 580, w: 90, h: 240, nx: 6, ny: 12, mode: 'free', role: 0, parent: 'p', anchor: [925 / 2048, 610 / 2048], rigidity: 0.05, weight: 0.18 });
+  const cycA = makeK2D2Part({ slice: 'ca', x: 800, y: 500, w: 60, h: 80, mode: 'free', parent: 'cb', anchor: [830 / 2048, 520 / 2048] });
+  const cycB = makeK2D2Part({ slice: 'cb', x: 800, y: 500, w: 60, h: 80, mode: 'free', parent: 'ca', anchor: [830 / 2048, 520 / 2048] });
+
+  const ordered = bindK2D2Ornaments([parent, wideTassel, tallBow, cycA, cycB], [2048, 2048]);
+  assert.equal(cycA.constraint, undefined);
+  assert.equal(cycB.constraint, undefined);
+
+  for (let f = 0; f < 120; f++) {
+    const dx = (f % 2 === 0 ? 1 : -1) * 240, dy = (f % 3 === 0 ? -160 : 140);
+    const wind = [f < 60 ? 60 : -60, f % 2 === 0 ? 35 : -35];
+    shiftMesh(parent, dx, dy);
+    for (const p of ordered) {
+      if (p !== parent) shiftMesh(p, dx, dy);
+      p.constraint?.(1 / 60, 1, wind);
+      assert.equal(checkSignedAreaFloat32(p.mesh.rest, p.mesh.pos, p.mesh.idx, 1), true, `inverted ${p.L.slice} at frame ${f}`);
+      for (let i = 0; i < p.mesh.pos.length; i++) {
+        assert.ok(Number.isFinite(p.mesh.pos[i]) && Math.abs(p.mesh.pos[i] - p.mesh.rest[i]) < 900);
+      }
+    }
+  }
+  wideTassel.constraint.reset();
+  tallBow.constraint.reset();
+  shiftMesh(parent, 0, 0);
+  shiftMesh(wideTassel, 0, 0);
+  shiftMesh(tallBow, 0, 0);
+  wideTassel.constraint(1 / 60, 1, [0, 0]);
+  tallBow.constraint(1 / 60, 1, [0, 0]);
+  for (let i = 0; i < wideTassel.mesh.pos.length; i++) {
+    assert.ok(Math.abs(wideTassel.mesh.pos[i] - wideTassel.mesh.rest[i]) < 1e-3);
+  }
 });
