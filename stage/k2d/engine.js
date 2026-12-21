@@ -1,6 +1,6 @@
 import { runtimeIR } from './layer_ir.js';
 import { bindSleeveTrim, bustOutline, garmentMotion } from './cloth.js';
-import { ornamentVolume, bindOrnaments } from './ornament_volume.js';
+import { ornamentVolume, bindOrnaments, bindK2D2Ornaments } from './ornament_volume.js';
 import { createWebGPURenderer, resolveMedium, MEDIUM } from './webgpu_renderer.js';
 import { clamp, lerp, sstep, TAU, smoother, createHead3D } from './head3d_k2d.js';
 import { createHairInertiaPhysics } from './hair_inertia_k2d.js';
@@ -2342,7 +2342,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     gbufDraws.push({ d, rect, options, isHeadLayer });
   }
   if (!stage) bindCloth(parts, waistY, BODY_BOTTOM, FACE_H);
-  const deformationOrder = stage ? stage.ordered(parts) : bindOrnaments(parts, model.size, garmentAlpha);
+  const deformationOrder = stage ? bindK2D2Ornaments(stage.ordered(parts), model.size) : bindOrnaments(parts, model.size, garmentAlpha);
   if (stage && bust) {
     const explicit = LAYERS.some(l => l.bustTarget);
     for (const p of deformationOrder) p.bustTarget = !p.trimSupport && Boolean(p.L.bustTarget || (!explicit && p.clothRole === 3 && p.L.rigidity !== 'rigid'));
