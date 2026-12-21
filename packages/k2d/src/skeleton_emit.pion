@@ -393,7 +393,7 @@ fn skin_quantize(names : Array[String], weights : Array[Double]) -> Array[Int] {
   values
 }
 
-fn arm_pinned(rows : Array[json::Json], by_slice : Map[String,Int], i : Int, frame : String) -> Bool {
+pub fn skin_arm_pinned(rows : Array[json::Json], by_slice : Map[String,Int], i : Int, frame : String) -> Bool {
   if !frame.starts_with("arm") { return false }
   let mut cur = i
   for _ in 0..rows.length() {
@@ -409,23 +409,25 @@ fn arm_pinned(rows : Array[json::Json], by_slice : Map[String,Int], i : Int, fra
   false
 }
 
-fn in_skirt_zone(
-  rig : EmitRig, left : Double, top : Double, w : Double, h : Double,
-  spine : Array[Double], dx : Double, dy : Double, len_sq : Double,
+pub fn skin_in_skirt_box(
+  points : Map[String,Array[Double]], sx : Double, sy : Double, legs : Array[String],
+  left : Double, top : Double, w : Double, h : Double,
 ) -> Bool {
-  if rig.legs.length() == 0 || len_sq <= 1.0e-18 { return false }
-  let len = len_sq.sqrt()
-  let ux = dx/len; let uy = dy/len; let (sx,sy) = rig.side_axis
+  if legs.length() == 0 { return false }
+  let spine = match points.get("spine") { Some(v) => v; None => return false }
+  let pel = match points.get("pelvis") { Some(v) => v; None => return false }
+  let dx = pel[0]-spine[0]; let dy = pel[1]-spine[1]; let len = (dx*dx+dy*dy).sqrt()
+  if len <= 1.0e-9 { return false }
+  let ux = dx/len; let uy = dy/len
   let mx = left+w*0.5; let my = top+h*0.5
   let sc = mx*sx+my*sy; let hs = (w*sx.abs()+h*sy.abs())*0.5
   let u_max = (mx-spine[0])*ux+(my-spine[1])*uy+(w*ux.abs()+h*uy.abs())*0.5
-  let pel = rig.points.get("pelvis").unwrap_or([0.0,0.0])
   if (pel[0]*sx+pel[1]*sy-sc).abs() > hs { return false }
   let mut u_knee = 1.0e30
-  for side in rig.legs {
-    let hip = rig.points.get("hip_"+side).unwrap_or([0.0,0.0])
+  for side in legs {
+    let hip = match points.get("hip_"+side) { Some(v) => v; None => return false }
     if (hip[0]*sx+hip[1]*sy-sc).abs() > hs { return false }
-    let knee = rig.points.get("knee_"+side).unwrap_or(pel)
+    let knee = points.get("knee_"+side).unwrap_or(pel)
     u_knee = u_knee.min((knee[0]-spine[0])*ux+(knee[1]-spine[1])*uy)
   }
   u_max > len+0.25*(u_knee-len).max(0.0)
@@ -442,7 +444,7 @@ fn emit_binding(
   let mode = att.get_str("mode").unwrap_or("")
   let anc = sk_vec(sk_get(att,"anchor"),2)
   let free = frame == "body" && mode == "free"
-  let pin_arm = arm_pinned(rows,by_slice,i,frame)
+  let pin_arm = skin_arm_pinned(rows,by_slice,i,frame)
   let pin_anc = (frame == "body" || frame == "neck") && mode != "fitted" && anc.is_ok()
   let side = if frame.ends_with("_l") { "L" } else { "R" }
   let p = fn(id : String) -> Array[Double] { rig.points.get(id).unwrap_or([]) }
@@ -455,7 +457,8 @@ fn emit_binding(
   let dx = p("pelvis")[0]-spine[0]
   let dy = p("pelvis")[1]-spine[1]
   let len_sq = dx*dx+dy*dy
-  let use_skirt = free && anc.is_err() && in_skirt_zone(rig,left,top,w.to_double(),h.to_double(),spine,dx,dy,len_sq)
+  let (sx,sy) = rig.side_axis
+  let use_skirt = free && anc.is_err() && skin_in_skirt_box(rig.points,sx,sy,rig.legs,left,top,w.to_double(),h.to_double())
   let names = if use_skirt {
     let cloth = ["pelvis","spine","chest"]
     for s in rig.legs { cloth.push("knee_"+s) }

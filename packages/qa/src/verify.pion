@@ -161,12 +161,13 @@ fn expects_image(row : json::Json) -> Bool {
 
 fn seams(doc : json::Json, payload : Bytes, cache : Map[Int,Result[codec::Image,String]]) -> Result[Unit,String] {
   let s = value(doc,"skeleton"); let modern = is_modern(doc,stage_of(doc))
-  let slots : Map[String,json::Json] = Map::new(); let names : Map[String,Bool] = Map::new()
+  let slots : Map[String,json::Json] = Map::new(); let by_slice : Map[String,Int] = Map::new(); let names : Map[String,Bool] = Map::new()
   let layers = doc.get_array("layers").unwrap_or([])
-  for row in layers {
+  for i in 0..layers.length() {
+    let row = layers[i]
     let key = row.get_str("slice").unwrap_or(k2d::skeleton_slice_alias(slots.length()))
     if slots.contains(key) { return Err("duplicate slice") }
-    slots.set(key,row)
+    slots.set(key,row); by_slice.set(key,i)
     let nm = row.get_str("name").unwrap_or(""); if nm != "" { names.set(nm,true) }
   }
   for li in 0..layers.length() {
@@ -215,6 +216,7 @@ fn seams(doc : json::Json, payload : Bytes, cache : Map[Int,Result[codec::Image,
   let bones : Map[String,json::Json] = Map::new()
   for b in s.get_array("bones").unwrap_or([]) { bones.set(b.get_str("id").unwrap_or(""),b) }
   let pose : Map[String,(Double,Double,Double)] = Map::new()
+  let order : Array[String] = []
   pose.set("",(0.0,0.0,0.0))
   let scale = w.max(h)
   for id in bones.keys() {
@@ -241,6 +243,7 @@ fn seams(doc : json::Json, payload : Bytes, cache : Map[Int,Result[codec::Image,
       let error = ((x-u*w)*(x-u*w)+(y-v*h)*(y-v*h)).sqrt()
       if !(error <= 1.0e-4*scale) || json::Json::float(angle).as_f64().is_none() { return Err("inconsistent rest") }
       pose.set(key,(x,y,angle))
+      order.push(key)
     }
   }
   for contact in s.get_array("contacts").unwrap_or([]) {
@@ -264,7 +267,7 @@ fn seams(doc : json::Json, payload : Bytes, cache : Map[Int,Result[codec::Image,
       }
     }
   }
-  Ok(())
+  audit_skinning(doc,payload,layers,by_slice,bones,order,pose,w,h,scale)
 }
 
 fn stage_of(doc : json::Json) -> json::Json { doc.get("stage").unwrap_or(doc) }

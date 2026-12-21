@@ -312,3 +312,125 @@ test "verify rig_head and pixels catch tilt, axis offset, dark rim, jagged jaw, 
   let arm_r = verify_bundle_full(pack_ir(arm_ir,[fc_b,fc_b]),None,Some(arm_d))
   debug_assert(json::stringify(arm_r).unwrap_or("").contains("stage.limbs.arms"),"warns on missing limbs")
 }
+
+fn full_rig_k2d2(layers_json : String, count : Int) -> Bytes {
+  let raw = "{'size':[1024,1024],'waistY':460,'curves':{'face':{'cx':512,'y0':80,'R':[20,24,20]}}," +
+  "'limbs':{'arms':[{'side':-1,'sh':[400,320],'el':[340,480],'wr':[300,620],'tip':[280,680]}," +
+  "{'side':1,'sh':[624,320],'el':[684,480],'wr':[724,620],'tip':[744,680]}]}," +
+  "'lowerRig':{'legs':[{'frame':'leg_l','hip':[0.43,0.52],'knee':[0.43,0.72],'ankle':[0.43,0.90],'heel':[0.40,0.95],'toe':[0.46,0.95],'stance':'planted'}," +
+  "{'frame':'leg_r','hip':[0.57,0.52],'knee':[0.57,0.72],'ankle':[0.57,0.90],'heel':[0.54,0.95],'toe':[0.60,0.95],'stance':'planted'}]}," +
+  "'layers':["+layers_json+"]}"
+  let chunks : Array[Bytes] = []
+  for _ in 0..count { chunks.push("ab".to_bytes()) }
+  let j = json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null())
+  let k1 = k2d::build_k2d_bytes(j,chunks).unwrap_or(Bytes::new(0))
+  match k2d::build_k2d2_from_k2d1(k1) { Ok(b) => b; Err(e) => panic(e) }
+}
+
+fn err_msg(res : Result[Unit,String]) -> String {
+  match res { Ok(_) => ""; Err(e) => e }
+}
+
+test "skinning audit catches arm chest leak, shared-anchor mismatch, non-skirt knee leak, and oversized grid" {
+  let layers = "{'id':0,'name':'prop_a','x':260,'y':580,'w':80,'h':120,'off':0,'len':2,'ir':{'attach':{'frame':'arm_l','mode':'rigid','anchor':[0.3,0.58]}}}," +
+  "{'id':1,'name':'prop_b','x':270,'y':600,'w':60,'h':80,'off':2,'len':2,'ir':{'attach':{'frame':'arm_l','mode':'hinged','anchor':[0.3,0.58]}}}," +
+  "{'id':2,'name':'cape','x':590,'y':380,'w':120,'h':420,'off':4,'len':2,'ir':{'attach':{'frame':'body','mode':'free'}}}," +
+  "{'id':3,'name':'skirt','x':340,'y':460,'w':340,'h':380,'off':6,'len':2,'ir':{'attach':{'frame':'body','mode':'free'}}}"
+  let bytes = full_rig_k2d2(layers,4)
+  let (doc,base) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let pay = bytes.slice(base,bytes.length())
+  debug_assert(seams(doc,pay,Map::new()) == Ok(()),"clean full rig passes")
+  let sk = value(doc,"skeleton")
+  let patch_bind = fn(bi : Int, new_pal : Array[String], set_fn : (Bytes,Int,Int) -> Unit) -> String {
+    let p2 = Bytes::new(pay.length())
+    for i in 0..pay.length() { p2[i] = pay[i] }
+    let bs = sk.get_array("bindings").unwrap_or([])
+    let b = bs[bi]
+    let gr = value(b,"grid"); let nv = (gr.get_i64("nx").unwrap_or(0L).to_int()+1)*(gr.get_i64("ny").unwrap_or(0L).to_int()+1)
+    let off = value(b,"weights").get_i64("off").unwrap_or(0L).to_int()
+    set_fn(p2,off,nv)
+    let pj : Array[json::Json] = []; for nm in new_pal { pj.push(json::Json::str(nm)) }
+    bs[bi] = b.set_field("palette",json::Json::arr(pj)).unwrap_or(b)
+    let d2 = doc.set_field("skeleton",sk.set_field("bindings",json::Json::arr(bs)).unwrap_or(sk)).unwrap_or(doc)
+    err_msg(seams(d2,p2,Map::new()))
+  }
+  let m_chest = patch_bind(0,["wrist_L","chest"],fn(p,off,_) {
+    p[off] = 0.to_byte(); p[off+1] = 1.to_byte(); p[off+4] = 155.to_byte(); p[off+5] = 100.to_byte()
+  })
+  debug_assert(m_chest.contains("arm cross-frame weight leak"),"catches arm chest leak")
+  let m_anc = patch_bind(1,["wrist_L","elbow_L"],fn(p,off,nv) {
+    for v in 0..nv {
+      let o = off+v*8
+      p[o] = 0.to_byte(); p[o+1] = 1.to_byte(); p[o+4] = 155.to_byte(); p[o+5] = 100.to_byte()
+    }
+  })
+  debug_assert(m_anc.contains("shared-anchor weight mismatch") && m_anc.contains("shared-anchor pose drift"),"catches shared-anchor mismatch and drift")
+  let m_knee = patch_bind(2,["pelvis","spine","chest","knee_R"],fn(p,off,_) {
+    p[off] = 0.to_byte(); p[off+1] = 3.to_byte(); p[off+2] = 0.to_byte(); p[off+3] = 0.to_byte()
+    p[off+4] = 155.to_byte(); p[off+5] = 100.to_byte(); p[off+6] = 0.to_byte(); p[off+7] = 0.to_byte()
+  })
+  debug_assert(m_knee.contains("non-skirt knee weight leak"),"catches non-skirt knee leak")
+  let extra = (41+1)*(2+1)*8
+  let p_big = Bytes::new(pay.length()+extra)
+  for i in 0..pay.length() { p_big[i] = pay[i] }
+  for v in 0..((41+1)*(2+1)) { p_big[pay.length()+v*8+4] = 255.to_byte() }
+  let bs_big = sk.get_array("bindings").unwrap_or([])
+  let b3 = bs_big[3]
+  let g_big = json::Json::obj([("nx",json::Json::int(41L)),("ny",json::Json::int(2L))])
+  let w_big = value(b3,"weights").set_field("off",json::Json::int(pay.length().to_int64())).unwrap_or(json::Json::null())
+  .set_field("len",json::Json::int(extra.to_int64())).unwrap_or(json::Json::null())
+  bs_big[3] = b3.set_field("grid",g_big).unwrap_or(b3).set_field("weights",w_big).unwrap_or(b3)
+  let d_big = doc.set_field("skeleton",sk.set_field("bindings",json::Json::arr(bs_big)).unwrap_or(sk)).unwrap_or(doc)
+  debug_assert(err_msg(seams(d_big,p_big,Map::new())).contains("oversized skin grid"),"catches oversized grid")
+}
+
+test "extreme pose kinematic gate catches rigid distortion and triangle flips" {
+  let layers = "{'id':0,'name':'prop','x':260,'y':520,'w':80,'h':120,'off':0,'len':2,'ir':{'attach':{'frame':'arm_l','mode':'rigid'}}}," +
+  "{'id':1,'name':'sleeve','x':300,'y':380,'w':100,'h':220,'off':2,'len':2,'ir':{'attach':{'frame':'arm_l','mode':'fitted'}}}"
+  let bytes = full_rig_k2d2(layers,2)
+  let (doc,base) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let pay = bytes.slice(base,bytes.length())
+  debug_assert(seams(doc,pay,Map::new()) == Ok(()),"clean arm rig passes")
+  let sk = value(doc,"skeleton")
+  let p_dist = Bytes::new(pay.length())
+  for i in 0..pay.length() { p_dist[i] = pay[i] }
+  let bs1 = sk.get_array("bindings").unwrap_or([])
+  let b0 = bs1[0]
+  let nx0 = value(b0,"grid").get_i64("nx").unwrap_or(0L).to_int()
+  let ny0 = value(b0,"grid").get_i64("ny").unwrap_or(0L).to_int()
+  let off0 = value(b0,"weights").get_i64("off").unwrap_or(0L).to_int()
+  for j in 0..(ny0+1) {
+    let idx = if j*2 < ny0 { 1 } else { 0 }
+    for i in 0..(nx0+1) {
+      let o = off0+(j*(nx0+1)+i)*8
+      p_dist[o] = idx.to_byte(); p_dist[o+4] = 255.to_byte()
+      for k in 1..4 { p_dist[o+k] = 0.to_byte(); p_dist[o+4+k] = 0.to_byte() }
+    }
+  }
+  bs1[0] = b0.set_field("palette",json::Json::arr([json::Json::str("wrist_L"),json::Json::str("elbow_L")])).unwrap_or(b0)
+  let d1 = doc.set_field("skeleton",sk.set_field("bindings",json::Json::arr(bs1)).unwrap_or(sk)).unwrap_or(doc)
+  let m_dist = err_msg(seams(d1,p_dist,Map::new()))
+  debug_assert(m_dist.contains("rigid pose distortion") && !m_dist.contains("arm cross-frame weight leak"),"catches pure rigid distortion")
+  let p_flip = Bytes::new(pay.length())
+  for i in 0..pay.length() { p_flip[i] = pay[i] }
+  let bs2 = sk.get_array("bindings").unwrap_or([])
+  let b1 = bs2[1]
+  let nx1 = value(b1,"grid").get_i64("nx").unwrap_or(0L).to_int()
+  let ny1 = value(b1,"grid").get_i64("ny").unwrap_or(0L).to_int()
+  let off1 = value(b1,"weights").get_i64("off").unwrap_or(0L).to_int()
+  let pal1 = b1.get_array("palette").unwrap_or([])
+  let mut i_ch = 0; let mut i_wr = 0
+  for k in 0..pal1.length() {
+    if pal1[k].as_str() == Some("chest") { i_ch = k }
+    if pal1[k].as_str() == Some("wrist_L") { i_wr = k }
+  }
+  for j in 0..(ny1+1) {
+    let idx = if j%2 == 0 { i_wr } else { i_ch }
+    for i in 0..(nx1+1) {
+      let o = off1+(j*(nx1+1)+i)*8
+      p_flip[o] = idx.to_byte(); p_flip[o+4] = 255.to_byte()
+      for k in 1..4 { p_flip[o+k] = 0.to_byte(); p_flip[o+4+k] = 0.to_byte() }
+    }
+  }
+  debug_assert(err_msg(seams(doc,p_flip,Map::new())).contains("extreme pose flip"),"catches extreme pose triangle flip")
+}
