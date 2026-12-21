@@ -108,19 +108,19 @@ fn fs_composite(in: VOut) -> @location(0) vec4f {
     let dA = vec2f(0.966, 0.259) * b.texel.xy;
     let dB = vec2f(-0.259, 0.966) * b.texel.xy;
     let core = textureSampleLevel(uSpark, bSampler, in.uv, 0.0).a;
-    var star = vec3f(core * 0.55);
-    for (var i = 1; i <= 24; i++) {
+    var star = vec3f(core * 0.42);
+    for (var i = 1; i <= 10; i++) {
       let radius = f32(i);
-      let fi = radius / 24.0;
-      let fade = (1.0 - smoothstep(0.04, 1.0, fi)) / (1.0 + radius * 0.12);
+      let fi = radius / 10.0;
+      let fade = (1.0 - smoothstep(0.05, 1.0, fi)) / (1.0 + radius * 0.26);
       let a = textureSampleLevel(uSpark, bSampler, in.uv + dA * radius, 0.0).a
             + textureSampleLevel(uSpark, bSampler, in.uv - dA * radius, 0.0).a;
       let c = textureSampleLevel(uSpark, bSampler, in.uv + dB * radius, 0.0).a
             + textureSampleLevel(uSpark, bSampler, in.uv - dB * radius, 0.0).a;
-      let dispersion = mix(vec3f(1.0, 0.97, 0.90), vec3f(0.82, 0.96, 1.14), fi);
+      let dispersion = mix(vec3f(1.0, 0.95, 0.86), vec3f(0.92, 0.95, 1.04), fi);
       star = max(star, dispersion * max(a, 0.85 * c) * fade);
     }
-    bloom += star * 0.39;
+    bloom += star * 0.16;
   }
   let bMax = max(bloom.r, max(bloom.g, bloom.b));
   if (bMax <= 0.0005) {

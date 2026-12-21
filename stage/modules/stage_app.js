@@ -1,7 +1,7 @@
 import { K2DStagePlayer, sampleVoiceFrame } from "../k2d/k2d_stage_player.js";
 import { CHAR_PERSONAS } from "./char_personas.js";
 import { mountDebugOverlay } from "./debug_overlay.js";
-import { mountRelightStudio } from "./relight_studio.js";
+import { mountRelightStudio, resolveLanternTrack } from "./relight_studio.js";
 import { mountGyroControl } from "./gyro_gaze.js";
 
 import { stageLang, stT, charLabel, EMOTION_LABELS, updateCharCredit, translateStage } from "./stage_i18n.js";
@@ -510,9 +510,8 @@ function stepDirector(dt, override = null, doDraw = true) {
     }
   }
   const speakingPreview = Boolean(voicePlaying || talking || liveState.connected || liveState.demoActive);
-  const lanStudio = relightStudio?.getLanternState ? relightStudio.getLanternState() : null;
-  const lanExt = player.getRelightLantern ? player.getRelightLantern() : null;
-  const lanTrack = !override && ((lanExt && lanExt.active) ? lanExt : (lanStudio && lanStudio.active ? lanStudio : null));
+  const lanStudio = relightStudio?.getLanternState?.(), lanExt = player.getRelightLantern?.();
+  const lanTrack = override ? null : resolveLanternTrack(lanStudio, lanExt, pointerActive || Boolean(drag));
   let lanWindX = 0;
   if (lanTrack) {
     const safeDtLan = Math.max(0.004, Math.min(0.05, dt || 1 / 60));
@@ -1229,7 +1228,7 @@ const gyroGaze = mountGyroControl({
   onGaze: (nx, ny, degVx = 0, degVy = 0) => {
     if (touchGazeClock > 0 || drag || pinch) return;
     pointerActive = true; targetNx = nx; targetNy = ny;
-    relightStudio?.setPointerUV?.(0.5 + nx * 0.34, 0.42 - ny * 0.22, true);
+    relightStudio?.setPointerUV?.(0.5 + nx * 0.34, (player?.getEyeScreenUV?.()?.[1] ?? 0.30) - ny * 0.22, true);
     if (!player) return;
     const now = performance.now(), dt = gyroLastT ? Math.max(0.004, Math.min(0.08, (now - gyroLastT) / 1000)) : 1 / 60;
     gyroLastT = now;

@@ -743,23 +743,23 @@ fn computePost(uv: vec2f) -> PostResult {
     var tolerance = 0.0014;
     if (conductor > 0.01 && fxJewel > 0.01) {
       let coverage = min(1.0, conductor * fxJewel) * solidAlpha;
-      let cool = 1.0 - smoothstep(0.0,0.08,flowCurv);
       let N = N_sharp;
       let axis = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(N.y) > 0.98);
       let T = normalize(axis - N * dot(axis, N));
       let tint = baseLin / max(0.04, max(baseLin.r, max(baseLin.g, baseLin.b)));
-      let f0 = mix(mix(vec3f(0.92), tint, 0.52), vec3f(0.88, 0.94, 0.99), cool);
-      let env = conductorProbe(N, V_live, L_key, f0, cool);
+      let warmth = clamp((tint.r - tint.b) * 1.8, 0.0, 1.0);
+      let cool = (1.0 - smoothstep(0.04, 0.24, warmth)) * (1.0 - smoothstep(0.0, 0.08, flowCurv));
+      let f0 = mix(mix(vec3f(0.94, 0.80, 0.52), tint, 0.55), vec3f(0.86, 0.90, 0.96), cool);
+      let env = conductorProbe(N, V_live, L_key, f0, cool) * 0.72;
       var direct = conductorLight(N, V_live, L_key, T, f0) * r.keyCol.rgb * keyAtt * selfShad;
       if (lanActive) {
         direct += conductorLight(N, V_live, Ll_save, T, f0) * r.lanternCol.rgb * lAtt_save * lShad_save;
       }
-      let level = smoothstep(0.13, 0.59, luma);
-      let diffuse = mix(litLin, vec3f(dot(litLin, vec3f(0.28, 0.56, 0.16))) * f0, cool);
-      litLin = mix(litLin, diffuse * 0.29, coverage);
-      let shine = (env + direct * r.matCfg.x) * coverage * level;
-      specLin += shine;
-      polish = coverage * level * smoothstep(0.14, 0.46, length(N.xy));
+      let level = smoothstep(0.14, 0.62, luma);
+      let diffuse = mix(litLin, vec3f(dot(litLin, vec3f(0.28, 0.56, 0.16))) * f0, cool * 0.45);
+      litLin = mix(litLin, diffuse * 0.62, coverage);
+      specLin += (env + direct * (r.matCfg.x * 0.58)) * coverage * level;
+      polish = coverage * level * smoothstep(0.34, 0.72, length(N.xy)) * 0.14;
     }
     if (dielectric > 0.01 && fxJewel > 0.01) {
       let gem = smoothstep(0.28,0.65,flowCurv) * (1.0 - smoothstep(0.32,0.70,roughVal));
@@ -802,8 +802,8 @@ fn computePost(uv: vec2f) -> PostResult {
       if (lanActive) {
         pin = max(pin, glint(N_sharp, V_live, Ll_save, r.lanternCol.rgb * lCast_save * lAtt_save * lShad_save, tolerance));
       }
-      starEmit = 5.6 * polish * lineProtect * pin * smoothstep(0.65, 0.96, accMask);
-      bloomEmit += vec3f(0.30 * starEmit);
+      starEmit = 1.65 * polish * lineProtect * pin * smoothstep(0.72, 0.98, accMask);
+      bloomEmit += vec3f(0.22 * starEmit);
     }
 
     if (fxHairAniso > 0.01 && hairMask > 0.02) {

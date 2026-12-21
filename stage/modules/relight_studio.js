@@ -32,6 +32,10 @@ export function resolveHairShader(charId, requested) {
   return 'matte';
 }
 
+export function resolveLanternTrack(lanStudio, lanExt, interactive) {
+  return lanStudio?.active ? (lanStudio.ptrInside && interactive ? lanStudio : null) : (lanExt?.active ? lanExt : null);
+}
+
 const SCENES = [
   { id: 'atelier',      zh: '画室',     en: 'Atelier',      mood: 'golden', sw: '#b98a4e', url: './relight_maps/bg_atelier.webp',      thumb: './relight_maps/thumb_atelier.webp' },
   { id: 'rain_study',   zh: '雨夜书房', en: 'Rainy Study',  mood: 'candle', sw: '#5a8794', url: './relight_maps/bg_rain_study.webp',   thumb: './relight_maps/thumb_rain_study.webp' },

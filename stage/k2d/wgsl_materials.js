@@ -20,10 +20,9 @@ fn conductorLight(N: vec3f, V: vec3f, L: vec3f, T: vec3f, f0: vec3f) -> vec3f {
   let nh = clamp(dot(N, H), 0.0, 1.0);
   let nl = max(0.0, dot(N, L));
   let fresnel = schlickFresnel(f0, clamp(dot(V, H), 0.0, 1.0));
-  // Finite emitter footprint, separate from the much wider brushed lobe.
-  let mirror = exp((nh * nh - 1.0) / (0.09 * 0.09));
-  let brushed = ggxAniso(N, V, L, T, cross(N, T), 0.38, 0.079);
-  return fresnel * nl * (mirror * 2.4 + brushed * 0.32);
+  let mirror = exp((nh * nh - 1.0) / (0.165 * 0.165));
+  let brushed = ggxAniso(N, V, L, T, cross(N, T), 0.42, 0.14);
+  return fresnel * nl * (mirror * 0.88 + brushed * 0.36);
 }
 
 fn conductorProbe(N: vec3f, V: vec3f, L: vec3f, f0: vec3f, silver: f32) -> vec3f {
