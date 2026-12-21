@@ -11,7 +11,7 @@
     "voiceZh": true,
     "voiceEn": true,
     "k2d": "./oc_celeste.k2d",
-    "expressionGuide": "./expressions/oc_celeste.json?v=1",
+    "expressionGuide": "./expressions/oc_celeste.json?v=2",
     "k2dHash": "c2c703bfe7",
     "creditZh": "Live2D Forge 原创角色 · 塞莱斯特（NB3 49 层 21 骨全身 + WebGPU PBR 3D 实时打光）",
     "creditEn": "Live2D Forge Original · Celeste (NB3 49L 21-bone full-body + WebGPU PBR 3D relighting)"

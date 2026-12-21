@@ -1,10 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 import {
   ADV_EXPRS, ADV_VOWELS, parseSlowMo, createAdvState, buildObsUrl, validateLocalK2DBytes,
 } from '../stage/modules/advanced_panel.js';
 import { usesWindowLight, stageLook, resolveStyle, resolveHairShader } from '../stage/modules/relight_studio.js';
+import {
+  validGuide, fitsModel, loadExpressionGuide, createPaintedExpression,
+} from '../stage/k2d/painted_expression.js';
 
 function framed(header, payload = [], magic = 'K2D2') {
   const meta = Buffer.from(header);
@@ -100,4 +104,75 @@ test('relight_studio optics helpers gate window light and hair shader cleanly', 
   assert.equal(usesWindowLight('conservatory', 'golden', fx), true);
   assert.equal(usesWindowLight('conservatory', 'golden', { ...fx, windowLight: false }), false);
   assert.equal(usesWindowLight('none', 'golden', fx), false);
+});
+
+test('expression guide rejects coordinate mismatch and matches tracked oc_celeste assets', async () => {
+  const guide = JSON.parse(fs.readFileSync(new URL('../stage/expressions/oc_celeste.json', import.meta.url), 'utf8'));
+  const png = fs.readFileSync(new URL('../stage/expressions/oc_celeste.png', import.meta.url));
+  const manifest = JSON.parse(fs.readFileSync(new URL('../stage/manifest.json', import.meta.url), 'utf8'));
+  assert.equal(validGuide(guide), true);
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(png.readUInt32BE(16), guide.cheek.w);
+  assert.equal(png.readUInt32BE(20), guide.cheek.h);
+  assert.equal(manifest.find((e) => e.id === 'oc_celeste')?.expressionGuide, './expressions/oc_celeste.json?v=2');
+
+  const eyeCurve = (u, l, c, n = 9) => ({
+    U: Array.from({ length: n }, () => u),
+    L: Array.from({ length: n }, () => l),
+    C: Array.from({ length: n }, (_, i) => c[Math.round((i / (n - 1)) * 4)]),
+  });
+  const fullModel = {
+    name: 'oc_celeste', paintedBlink: true, p2lMouth: true,
+    layers: [{ name: '輪郭ベース', path: '頭/顔/輪郭', x: 957, y: 70, w: 184, h: 236 }],
+    curves: {
+      eyeR: eyeCurve(202, 220, [213.0, 214.3, 214.6, 214.0, 212.3]),
+      eyeL: eyeCurve(202, 221, [211.5, 214.7, 216.0, 215.7, 213.6]),
+    },
+  };
+  const oldHalfModel = {
+    name: 'oc_celeste', paintedBlink: true, p2lMouth: true,
+    layers: [{ name: '輪郭ベース', path: '頭/顔/輪郭', x: 903, y: 111, w: 338, h: 435 }],
+    curves: {
+      eyeR: eyeCurve(362, 390, [380.8, 383.1, 383.4, 381.9, 380.3]),
+      eyeL: eyeCurve(361, 390, [376.5, 381.1, 382.9, 381.6, 377.5]),
+    },
+  };
+  const oldHalfGuide = { ...guide, cheek: { x: 890, y: 390, w: 300, h: 86 }, closed: [382, 380, 377, 377, 382] };
+
+  assert.equal(fitsModel(guide, fullModel), true);
+  assert.equal(fitsModel(oldHalfGuide, fullModel), false);
+  assert.equal(fitsModel(guide, oldHalfModel), false);
+  assert.equal(fitsModel(oldHalfGuide, oldHalfModel), true);
+  assert.equal(fitsModel({ ...guide, cheek: { x: 890, y: 390, w: 300, h: 86 } }, fullModel), false);
+
+  const origFetch = globalThis.fetch;
+  const origWarn = console.warn;
+  const warns = [];
+  console.warn = (...args) => warns.push(args.join(' '));
+  globalThis.fetch = async (url) => ({ ok: true, url: String(url), json: async () => oldHalfGuide });
+  try {
+    const res = await loadExpressionGuide('https://example.test/stage/expressions/oc_celeste.json?v=1', fullModel);
+    assert.equal(res, null);
+    assert.ok(warns.some((w) => w.includes('mismatch')));
+  } finally {
+    globalThis.fetch = origFetch;
+    console.warn = origWarn;
+  }
+
+  const mkEye = (key, c) => ({
+    key, n: c.U.length, H: c.L[0] - c.U[0], xa: 974, visW: 35, cx: 995, cy: 210,
+    U: Float32Array.from(c.U), L: Float32Array.from(c.L), Cc: Float32Array.from(c.C),
+  });
+  const eyesSafe = { R: mkEye('R', fullModel.curves.eyeR), L: mkEye('L', fullModel.curves.eyeL) };
+  const badExpr = createPaintedExpression({ ...guide, closed: [382, 380, 377, 377, 382] }, eyesSafe);
+  const face = { eyeR: 1, eyeL: 1, eyeSmile: 0, cheek: 0, browY: 0, browAngle: 0, browForm: 0, gazeX: 0, gazeY: 0, mouthOpen: 0, mouthForm: 0 };
+  badExpr.step(0.5, { mood: 'smile', weight: 1 }, null, { ...face }, 1, {});
+  assert.ok(Math.max(...Array.from(eyesSafe.R.closedShift, Math.abs)) <= 0.19 * 0.5 * eyesSafe.R.H + 1e-6);
+  assert.ok(Math.max(...Array.from(eyesSafe.L.closedShift, Math.abs)) <= 0.19 * 0.5 * eyesSafe.L.H + 1e-6);
+
+  const eyesGood = { R: mkEye('R', fullModel.curves.eyeR), L: mkEye('L', fullModel.curves.eyeL) };
+  const goodExpr = createPaintedExpression(guide, eyesGood);
+  goodExpr.step(0.5, { mood: 'smile', weight: 1 }, null, { ...face }, 1, {});
+  assert.ok(Math.max(...Array.from(eyesGood.R.closedShift, Math.abs)) <= 1.0);
+  assert.ok(Math.max(...Array.from(eyesGood.L.closedShift, Math.abs)) <= 1.0);
 });

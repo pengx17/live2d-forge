@@ -23,6 +23,29 @@ export function validGuide(guide) {
     });
 }
 
+export function fitsModel(guide, model) {
+  const f = model?.layers?.find(l => l.name === '輪郭ベース' || l.path === '頭/顔/輪郭');
+  if (!f || !(f.w > 0 && f.h > 0)) return false;
+  for (const e of [model?.curves?.eyeR, model?.curves?.eyeL]) {
+    const n = e?.U?.length;
+    if (!n || e.L?.length !== n) return false;
+    const h = Math.max(...e.L) - Math.min(...e.U);
+    if (!(h > 0)) return false;
+    for (let i = 0; i < 5; i++) {
+      const k = Math.round(i * (n - 1) / 4);
+      const ref = e.C?.length === n ? e.C[k] : lerp(e.U[k], e.L[k], 0.72);
+      if (Math.abs(guide.closed[i] - ref) > 0.75 * h) return false;
+    }
+  }
+  const { x, y, w, h } = guide.cheek;
+  const ox = Math.min(x + w, f.x + f.w) - Math.max(x, f.x);
+  const oy = Math.min(y + h, f.y + f.h) - Math.max(y, f.y);
+  return w > 0 && h > 0 && ox > 0.5 * w && oy > 0.5 * h
+    && Math.abs(x + w / 2 - f.x - f.w / 2) <= 0.35 * f.w
+    && y + h / 2 >= f.y && y + h / 2 <= f.y + f.h
+    && w <= 1.5 * f.w && h <= 0.6 * f.h;
+}
+
 export async function loadExpressionGuide(url, model, signal) {
   if (!url) return null;
   try {
@@ -30,6 +53,10 @@ export async function loadExpressionGuide(url, model, signal) {
     if (!res.ok) throw new Error('Missing expression guide');
     const guide = await res.json();
     if (guide.model !== model.name || !model.paintedBlink || !model.p2lMouth || !validGuide(guide)) return null;
+    if (!fitsModel(guide, model)) {
+      console.warn('Skipping mismatched expression guide coordinates', url);
+      return null;
+    }
     const image = new URL(res.url);
     image.pathname = image.pathname.replace(/\.json$/, '.png');
     const texture = await fetch(image, { signal });
@@ -129,7 +156,7 @@ export function createPaintedExpression(guide, eyes) {
           du += weights[j] * upper[j][i];
           dl += weights[j] * lower[j][i];
         }
-        const dc = closed[i] - e.Cc[i];
+        const dc = clamp(closed[i] - e.Cc[i], -0.5 * e.H, 0.5 * e.H);
         let shift = 0.19 * weights[0] * dc;
         e.squintShift[i] = 0;
         if (e === right && wink > 0) {
