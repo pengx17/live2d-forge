@@ -142,7 +142,7 @@ fn trace_center(img : codec::Image) -> (Double,Double) {
 }
 
 fn trace_span(t : Trace) -> Array[(String,json::Json)] {
-  [("xa",json::Json::int(t.start.to_int64())),("xb",json::Json::int((t.start+t.mid.length()-1).to_int64()))]
+  [("xa",jint(t.start.to_int64())),("xb",jint((t.start+t.mid.length()-1).to_int64()))]
 }
 
 fn pixel_luma(img : codec::Image, x : Int, y : Int) -> Double {
@@ -257,7 +257,7 @@ fn face_curves(
         ex = ex+ix
         ey = ey+iy
         parts.extend([
-          ("visXa",json::Json::int(t.start.to_int64())),("visXb",json::Json::int(xb)),
+          ("visXa",jint(t.start.to_int64())),("visXb",jint(xb)),
           ("U",ir_numbers(t.lo)),("L",ir_numbers(t.hi)),("iris",lower_xy(center)),
         ])
         match masks.get("eye_closed_"+side) {
@@ -270,9 +270,9 @@ fn face_curves(
           }
           None => ()
         }
-        json::Json::obj(parts)
+        jobj(parts)
       }
-      None => json::Json::obj([("xa",json::Json::int(0L)),("xb",json::Json::int(1L)),
+      None => jobj([("xa",jint(0L)),("xb",jint(1L)),
         ("U",ir_numbers([0.0,0.0])),("L",ir_numbers([1.0,1.0])),("iris",lower_xy((raw_cx,cy)))])
     }
     let brow = match masks.get("brow_"+side) {
@@ -314,9 +314,9 @@ fn face_curves(
     rl.push((cx-f.lo[i]).max(0.0))
     rr.push((f.hi[i]-cx).max(0.0))
   }
-  let profile = json::Json::obj([
-    ("cx",json::Json::float(cx)),("chinX",json::Json::float(chin_x)),
-    ("y0",json::Json::int(y0_f.to_int64())),("R",ir_numbers(radii)),
+  let profile = jobj([
+    ("cx",jflt(cx)),("chinX",jflt(chin_x)),
+    ("y0",jint(y0_f.to_int64())),("R",ir_numbers(radii)),
     ("RL",ir_numbers(rl)),("RR",ir_numbers(rr)),
   ])
   let fields = [("face",profile)]
@@ -332,9 +332,9 @@ fn face_curves(
     match masks.get("nose") {
       Some(nm) => match mask_centroid(cv::Mask::from_alpha_gt(nm,24)) {
         Some((nx,_)) => {
-          let spec = json::Json::obj([
-            ("ax",json::Json::float((nx*100.0).round()/100.0)),
-            ("z",json::Json::float(0.88)),("asym",json::Json::float(0.16)),("lead",json::Json::float(0.02)),
+          let spec = jobj([
+            ("ax",jflt((nx*100.0).round()/100.0)),
+            ("z",jflt(0.88)),("asym",jflt(0.16)),("lead",jflt(0.02)),
           ])
           out = surface_field(out,"noseSpec",spec)?
         }
@@ -351,7 +351,7 @@ fn face_curves(
       let c = match trace_alpha_gt(closed,true,24) { Ok(v) => v; Err(_) => trace_alpha(closed,true)? }
       let span = trace_span(c)
       span.push(("Y",ir_numbers(c.mid)))
-      fields.push(("mouth",json::Json::obj(span)))
+      fields.push(("mouth",jobj(span)))
       let has_open = masks.contains("mouth_open")
       let mut cavity = masks.get("mouth_open").unwrap_or(closed)
       let mut upper = masks.get("upper_lip").unwrap_or(closed)
@@ -380,7 +380,7 @@ fn face_curves(
       }
       let open = trace_span(o)
       open.extend([("U0",ir_numbers(o.lo)),("L0",ir_numbers(o.hi)),("C0",ir_numbers(centers))])
-      fields.push(("mouthOpen",json::Json::obj(open)))
+      fields.push(("mouthOpen",jobj(open)))
       if has_open {
         let curves = MouthCurves::{ xa:o.start,xb:o.start+o.mid.length()-1,u0:o.lo,l0:o.hi,c0:centers,
           close_w_ratio:c.mid.length().to_double()/o.mid.length().to_double() }
@@ -390,9 +390,9 @@ fn face_curves(
         out = surface_field(out,"p2lMouth",mesh)?
       }
     }
-    None => fields.push(("mouth",json::Json::obj([("xa",json::Json::int(0L)),("xb",json::Json::int(1L)),("Y",ir_numbers([cy,cy]))])))
+    None => fields.push(("mouth",jobj([("xa",jint(0L)),("xb",jint(1L)),("Y",ir_numbers([cy,cy]))])))
   }
-  surface_field(out,"curves",json::Json::obj(fields))
+  surface_field(out,"curves",jobj(fields))
 }
 
 fn odd_clamp(v : Int, lo : Int, hi : Int) -> Int {
@@ -604,13 +604,13 @@ fn build_hair_contact(
         let t = clamp_d(dist.dist[(r*step)*rw+(c*step)].to_double()/reach,0.0,1.0)
         1.0-t*t*(3.0-2.0*t)
       }
-      vals.push(json::Json::int((wt*255.0).round().to_int64()))
+      vals.push(jint((wt*255.0).round().to_int64()))
     }
   }
-  Some(json::Json::obj([
-    ("target",json::Json::str(target)),("x",json::Json::int(rx0.to_int64())),("y",json::Json::int(ry0.to_int64())),
-    ("step",json::Json::int(step.to_int64())),("w",json::Json::int(cols.to_int64())),("h",json::Json::int(rows.to_int64())),
-    ("weights",json::Json::arr(vals)),
+  Some(jobj([
+    ("target",jstr(target)),("x",jint(rx0.to_int64())),("y",jint(ry0.to_int64())),
+    ("step",jint(step.to_int64())),("w",jint(cols.to_int64())),("h",jint(rows.to_int64())),
+    ("weights",jarr(vals)),
   ]))
 }
 

@@ -151,18 +151,23 @@ fn skin_samples(raw : String, frame : String) -> Array[Map[String,Int]] {
   vertices
 }
 
-test "neck and arm layers share fields across modes and roles" {
-  for frame in ["neck","arm_l"] {
-    let raw = if frame == "arm_l" { emit_fixture().replace("'y':0","'y':96") } else { emit_fixture() }
-    let v = skin_samples(raw,frame)
-    for mode in ["rigid","hinged"] {
-      let other = skin_samples(raw.replace("fitted",mode).replace("'attach'","'role':2,'attach'"),frame)
-      for i in 0..v.length() {
-        for key in v[i].keys() { debug_assert(other[i].get(key) == v[i].get(key),frame) }
-      }
+test "neck shares fields across modes while arm rigid and hinged pin to wrist" {
+  let neck = skin_samples(emit_fixture(),"neck")
+  for mode in ["rigid","hinged"] {
+    let other = skin_samples(emit_fixture().replace("fitted",mode).replace("'attach'","'role':2,'attach'"),"neck")
+    for i in 0..neck.length() {
+      for key in neck[i].keys() { debug_assert(other[i].get(key) == neck[i].get(key),"neck") }
     }
-    if frame == "neck" { debug_assert(v[4].get("neck") == Some(255),"neck pin") }
-    else { debug_assert(v[1].get("elbow_L") == Some(255),"elbow pin") }
+  }
+  debug_assert(neck[4].get("neck") == Some(255),"neck pin")
+  let arm_raw = emit_fixture().replace("'y':0","'y':96")
+  let fitted = skin_samples(arm_raw,"arm_l")
+  debug_assert(fitted[1].get("elbow_L") == Some(255),"elbow pin")
+  for mode in ["rigid","hinged"] {
+    let pinned = skin_samples(arm_raw.replace("fitted",mode).replace("'attach'","'role':2,'attach'"),"arm_l")
+    for w in pinned {
+      debug_assert(w.get("wrist_L") == Some(255) && !w.contains("chest") && !w.contains("elbow_L"),mode)
+    }
   }
 }
 
@@ -268,4 +273,117 @@ test "a fully folded two-segment limb uses the joint as its pole" {
     return
   }
   panic("missing arm")
+}
+
+fn binding_samples(doc : json::Json, data : Bytes, index : Int) -> Array[Map[String,Int]] {
+  let binding = sk_get(doc,"skeleton").get_array("bindings").unwrap_or([])[index]
+  let palette = binding.get_array("palette").unwrap_or([])
+  let block = sk_get(binding,"weights")
+  let start = block.get_i64("off").unwrap_or(-1L).to_int()
+  let out : Array[Map[String,Int]] = []
+  for i in 0..(block.get_i64("len").unwrap_or(0L).to_int()/8) {
+    let weights : Map[String,Int] = Map::new()
+    let mut sum = 0
+    for j in 0..4 {
+      let pos = start+i*8+j
+      let w = data[pos+4].to_int()
+      if w > 0 { weights.set(palette[data[pos].to_int()].as_str().unwrap_or(""),w) }
+      sum = sum+w
+    }
+    debug_assert(sum == 255 && weights.length() <= 4,"invalid skin weights")
+    out.push(weights)
+  }
+  out
+}
+
+fn emitted_multi(raw : String) -> (json::Json,Bytes) {
+  let data = match build_k2d2_from_k2d1(framed_header("K2D1",raw.replace("'","\"").to_bytes(),"0123456789".to_bytes())) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  let base = 8+read_u32_le(data,4)
+  let doc = match json::parse_bytes(data.slice(8,base)) { Ok(v) => v; Err(e) => panic(e.message) }
+  (doc,data.slice(base,data.length()))
+}
+
+test "arm rigid, hinged, and attached-free sub-layers bind 100% to wrist without chest leak" {
+  let layers = "[" +
+  "{'id':1,'name':'prop','x':10,'y':40,'w':60,'h':90,'off':0,'len':1,'ir':{'attach':{'frame':'arm_l','mode':'rigid'}}}," +
+  "{'id':2,'name':'bag_body','x':10,'y':110,'w':40,'h':50,'off':1,'len':1,'ir':{'attach':{'frame':'arm_l','mode':'hinged','parent':'s0','anchor':[0.2,0.47]}}}," +
+  "{'id':3,'name':'bag_metal','x':18,'y':95,'w':24,'h':70,'off':2,'len':1,'ir':{'attach':{'frame':'arm_l','mode':'hinged','parent':'s0','anchor':[0.2,0.47]}}}," +
+  "{'id':4,'name':'bag_gem','x':24,'y':128,'w':12,'h':12,'off':3,'len':1,'ir':{'attach':{'frame':'arm_l','mode':'hinged','parent':'s0','anchor':[0.2,0.47]}}}," +
+  "{'id':5,'name':'tassel','x':20,'y':150,'w':16,'h':40,'off':4,'len':1,'ir':{'attach':{'frame':'arm_l','mode':'free','parent':'s1'}}}," +
+  "{'id':6,'name':'sleeve_loose','x':15,'y':55,'w':35,'h':85,'off':5,'len':1,'ir':{'attach':{'frame':'arm_l','mode':'free'}}}]"
+  let raw = emit_fixture().replace("[{'id':7,'name':'裾','x':0,'y':0,'w':128,'h':256,'off':0,'len':1,'src':'old','ir':{'attach':{'frame':'leg_l','mode':'fitted'}}}]",layers)
+  let (doc,data) = emitted_multi(raw)
+  let bindings = sk_get(doc,"skeleton").get_array("bindings").unwrap_or([])
+  debug_assert(bindings.length() == 6,"binding count")
+  for bi in 0..5 {
+    let pal = bindings[bi].get_array("palette").unwrap_or([])
+    debug_assert(pal.length() == 1 && pal[0].as_str() == Some("wrist_L"),"wrist only")
+    for w in binding_samples(doc,data,bi) {
+      debug_assert(w.get("wrist_L") == Some(255) && !w.contains("chest"),"zero chest leak")
+    }
+  }
+  let loose = bindings[5].get_array("palette").unwrap_or([])
+  debug_assert(loose.length() >= 2 && loose[0].as_str() == Some("chest"),"unanchored free sleeve keeps harmonic")
+}
+
+fn same_weights(a : Map[String,Int], b : Map[String,Int]) -> Bool {
+  if a.length() != b.length() { return false }
+  for k in a.keys() { if a.get(k) != b.get(k) { return false } }
+  true
+}
+
+test "body anchored non-fitted sub-layers with distinct boxes share identical anchor weights" {
+  let layers = "[" +
+  "{'id':1,'name':'pendant_a','x':48,'y':80,'w':32,'h':80,'off':0,'len':1,'ir':{'attach':{'frame':'body','mode':'hinged','anchor':[0.5,0.38]}}}," +
+  "{'id':2,'name':'pendant_b','x':56,'y':130,'w':16,'h':24,'off':1,'len':1,'ir':{'attach':{'frame':'body','mode':'hinged','anchor':[0.5,0.38]}}}]"
+  let raw = emit_fixture().replace("[{'id':7,'name':'裾','x':0,'y':0,'w':128,'h':256,'off':0,'len':1,'src':'old','ir':{'attach':{'frame':'leg_l','mode':'fitted'}}}]",layers)
+  let (doc,data) = emitted_multi(raw)
+  let a = binding_samples(doc,data,0)
+  let b = binding_samples(doc,data,1)
+  for w in a {
+    debug_assert(same_weights(w,a[0]) && !w.contains("knee_L") && !w.contains("knee_R"),"uniform a")
+  }
+  for w in b { debug_assert(same_weights(w,a[0]),"sub-layer weights identical") }
+}
+
+test "non-skirt free body drapes never leak knee weights while real skirts still split" {
+  let layers = "[" +
+  "{'id':1,'name':'side_cape','x':82,'y':48,'w':44,'h':160,'off':0,'len':1,'ir':{'attach':{'frame':'body','mode':'free'}}}," +
+  "{'id':2,'name':'cape_tassel','x':90,'y':132,'w':16,'h':60,'off':1,'len':1,'ir':{'attach':{'frame':'body','mode':'free','anchor':[0.76,0.52]}}}," +
+  "{'id':3,'name':'center_tie','x':58,'y':60,'w':12,'h':140,'off':2,'len':1,'ir':{'attach':{'frame':'body','mode':'free'}}}," +
+  "{'id':4,'name':'waist_peplum','x':32,'y':84,'w':64,'h':50,'off':3,'len':1,'ir':{'attach':{'frame':'body','mode':'free'}}}," +
+  "{'id':5,'name':'real_skirt','x':28,'y':92,'w':72,'h':110,'off':4,'len':1,'ir':{'attach':{'frame':'body','mode':'free'}}}]"
+  let raw = emit_fixture().replace("[{'id':7,'name':'裾','x':0,'y':0,'w':128,'h':256,'off':0,'len':1,'src':'old','ir':{'attach':{'frame':'leg_l','mode':'fitted'}}}]",layers)
+  let (doc,data) = emitted_multi(raw)
+  for bi in 0..4 {
+    for w in binding_samples(doc,data,bi) {
+      debug_assert(!w.contains("knee_L") && !w.contains("knee_R"),"non-skirt knee leak")
+    }
+  }
+  let mut has_l = false
+  let mut has_r = false
+  for w in binding_samples(doc,data,4) {
+    if w.get("knee_L").unwrap_or(0) > 0 { has_l = true }
+    if w.get("knee_R").unwrap_or(0) > 0 { has_r = true }
+  }
+  debug_assert(has_l && has_r,"real skirt knee split")
+}
+
+test "large cloth meshes cap grid axes at 36 while realistic planted legs stay capped and pure" {
+  let cloth = emit_fixture().replace("128,256","2048,2048").replace("'w':128,'h':256","'w':1024,'h':1536").replace("'leg_l','mode':'fitted'","'body','mode':'free'")
+  let cgrid = sk_get(emitted_binding(cloth),"grid")
+  debug_assert(cgrid.get_i64("nx") == Some(36L) && cgrid.get_i64("ny") == Some(36L),"cloth cap 36")
+  let leg = emit_fixture().replace("128,256","2048,2048").replace("'w':128,'h':256","'x':700,'y':960,'w':232,'h':1056").replace("'x':0,'y':0,","")
+  let (doc,data) = emitted(leg)
+  let lb = sk_get(doc,"skeleton").get_array("bindings").unwrap_or([])[0]
+  let lgrid = sk_get(lb,"grid")
+  debug_assert(lgrid.get_i64("nx") == Some(15L) && lgrid.get_i64("ny") == Some(36L),"planted leg cap 36")
+  let v = binding_samples(doc,data,0)
+  let nx = 15
+  let ax = ((0.4*2048.0-700.0)/232.0*15.0).to_int()
+  let ay = ((0.9*2048.0-960.0)/1056.0*36.0).to_int()
+  for delta in [0,1,nx+1,nx+2] { debug_assert(v[ay*(nx+1)+ax+delta].get("foot_L") == Some(255),"ankle cell") }
 }

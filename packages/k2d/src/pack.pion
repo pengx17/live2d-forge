@@ -115,7 +115,7 @@ fn layer_images(
   for k in ["clip","hidden","bustTarget","dressHem"] {
     if fields.contains_key(k) && row.get_bool(k).is_none() { return Err("boolean") }
   }
-  let opacity = match row.get("opacity").unwrap_or(json::Json::int(1L)).as_f64() {
+  let opacity = match row.get("opacity").unwrap_or(jint(1L)).as_f64() {
     Some(v) => v
     None => return Err("number")
   }

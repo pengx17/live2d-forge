@@ -10,15 +10,21 @@ fn ascii_lower(s : String) -> String {
   out.to_string()
 }
 
+fn jstr(s : String) -> json::Json { json::Json::str(s) }
+fn jint(v : Int64) -> json::Json { json::Json::int(v) }
+fn jflt(v : Double) -> json::Json { json::Json::float(v) }
+fn jarr(v : Array[json::Json]) -> json::Json { json::Json::arr(v) }
+fn jobj(v : Array[(String,json::Json)]) -> json::Json { json::Json::obj(v) }
+
 fn lower_xy(pt : (Double, Double)) -> json::Json {
   let (x, y) = pt
-  json::Json::arr([json::Json::float(x), json::Json::float(y)])
+  jarr([jflt(x), jflt(y)])
 }
 
 fn ir_numbers(values : Array[Double]) -> json::Json {
   let out : Array[json::Json] = []
-  for v in values { out.push(json::Json::float(v)) }
-  json::Json::arr(out)
+  for v in values { out.push(jflt(v)) }
+  jarr(out)
 }
 
 pub fn interp_1d_sorted(xs : Array[Double], xp : Array[Double], yp : Array[Double]) -> Array[Double] {
@@ -80,18 +86,18 @@ fn normalize_ir(layer : json::Json, ir : json::Json) -> Result[json::Json,String
   if ir.as_obj().is_none() { return Err("invalid layer IR") }
   let domain = ir.get_str("domain").unwrap_or(baked_domain(layer))
   let kind = ir.get_str("kind").unwrap_or(surface_finish(layer))
-  let mut out = surface_field(ir,"domain",json::Json::str(domain))?
+  let mut out = surface_field(ir,"domain",jstr(domain))?
   let mat = ir.get("mat").unwrap_or(ir_material(domain,kind))
   for v in sk_vec(mat,4)? { if v < 0.0 || v > 1.0 { return Err("material") } }
   out = surface_field(out,"mat",mat)?
-  out = surface_field(out,"role",json::Json::int(cloth_role(layer,ir,domain)))?
+  out = surface_field(out,"role",jint(cloth_role(layer,ir,domain)))?
   let group = ir.get_i64("seamGroup").unwrap_or(ir.get_i64("seam_group").unwrap_or(0L))
-  out = surface_field(out,"seamGroup",json::Json::int(group))?
+  out = surface_field(out,"seamGroup",jint(group))?
   let mut fixed = 0L
   for edge in sk_get(ir,"attach").get_array("edges").unwrap_or([]) {
     if group > 0L && edge.get_str("kind") == Some("fixed") { fixed = group }
   }
-  surface_field(out,"fixedGroup",json::Json::int(fixed))
+  surface_field(out,"fixedGroup",jint(fixed))
 }
 
 fn normalized_layers(layers : Array[json::Json], overlay : Map[String,json::Json], strict : Bool = false) -> Result[Array[json::Json],String] {
@@ -108,7 +114,7 @@ fn normalized_layers(layers : Array[json::Json], overlay : Map[String,json::Json
     let mut ir = sk_get(layer,"ir")
     match overlay.get(name) {
       Some(extra) => {
-        if ir.is_null() { ir = json::Json::obj([]) }
+        if ir.is_null() { ir = jobj([]) }
         let fields = match extra.as_obj() { Some(o) => o; None => return Err("overlay") }
         for entry in fields.entries() {
           let (key,value) = entry
@@ -164,7 +170,7 @@ fn normalized_layers(layers : Array[json::Json], overlay : Map[String,json::Json
     let p = attach.get_str("parent").unwrap_or("")
     if p != "" {
       let rp = resolve_ref(p)?
-      if rp != p { attach = surface_field(attach,"parent",json::Json::str(rp))?; changed = true }
+      if rp != p { attach = surface_field(attach,"parent",jstr(rp))?; changed = true }
     }
     match attach.get_array("edges") {
       Some(edges) => {
@@ -174,11 +180,11 @@ fn normalized_layers(layers : Array[json::Json], overlay : Map[String,json::Json
           let nb = e.get_str("neighbor").unwrap_or("")
           if nb != "" {
             let rn = resolve_ref(nb)?
-            if rn != nb { next.push(surface_field(e,"neighbor",json::Json::str(rn))?); ech = true }
+            if rn != nb { next.push(surface_field(e,"neighbor",jstr(rn))?); ech = true }
             else { next.push(e) }
           } else { next.push(e) }
         }
-        if ech { attach = surface_field(attach,"edges",json::Json::arr(next))?; changed = true }
+        if ech { attach = surface_field(attach,"edges",jarr(next))?; changed = true }
       }
       None => ()
     }

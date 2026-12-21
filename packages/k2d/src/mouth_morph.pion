@@ -1323,17 +1323,19 @@ pub fn build_direct_p2l_mouth(
     while fi < form_keys.length() {
       let fv = form_keys[fi]
       let (up_c, lo_c, cl_c, or_c) = eval_morph_pose(ov, fv, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-      let coord = json::Json::arr([json::Json::int(oi.to_int64()), json::Json::int(fi.to_int64())])
-      cells_or.push(json::Json::obj([("c", coord), ("d", json::Json::str(b64_i16_q20(diff_pts(or_c, rest_or))))]))
-      cells_lo.push(json::Json::obj([("c", coord), ("d", json::Json::str(b64_i16_q20(diff_pts(lo_c, rest_lo))))]))
-      cells_up.push(json::Json::obj([("c", coord), ("d", json::Json::str(b64_i16_q20(diff_pts(up_c, rest_up))))]))
-      cells_cl.push(json::Json::obj([("c", coord), ("d", json::Json::str(b64_i16_q20(diff_pts(cl_c, rest_cl))))]))
+      let coord = jarr([jint(oi.to_int64()), jint(fi.to_int64())])
+      let push_cell = fn(dst : Array[json::Json], cur : Array[Double], rest : Array[Double]) -> Unit {
+        dst.push(jobj([("c", coord), ("d", jstr(b64_i16_q20(diff_pts(cur, rest))))]))
+      }
+      push_cell(cells_or, or_c, rest_or)
+      push_cell(cells_lo, lo_c, rest_lo)
+      push_cell(cells_up, up_c, rest_up)
+      push_cell(cells_cl, cl_c, rest_cl)
       fi = fi + 1
     }
     oi = oi + 1
   }
 
-  // Evaluate 9 additive vowel/expression bindings strictly as pure deltas around OPEN_REF (0.62).
   let binds_or : Array[json::Json] = []
   let binds_lo : Array[json::Json] = []
   let binds_up : Array[json::Json] = []
@@ -1344,11 +1346,14 @@ pub fn build_direct_p2l_mouth(
     a_v : Double, i_v : Double, u_v : Double, e_v : Double, o_v : Double, funnel : Double,
   ) -> Unit {
     let (up_p, lo_p, cl_p, or_p) = eval_morph_pose(open_ref, 0.0, a_v, i_v, u_v, e_v, o_v, funnel, 0.0, 0.0, 0.0)
-    let ks = json::Json::arr([json::Json::float(0.0), json::Json::float(1.0)])
-    binds_or.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(0L)), ("d", json::Json::arr([json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(or_p, base_or)))]))]))
-    binds_lo.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(0L)), ("d", json::Json::arr([json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(lo_p, base_lo)))]))]))
-    binds_up.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(0L)), ("d", json::Json::arr([json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(up_p, base_up)))]))]))
-    binds_cl.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(0L)), ("d", json::Json::arr([json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(cl_p, base_cl)))]))]))
+    let ks = ir_numbers([0.0, 1.0])
+    let push_b = fn(dst : Array[json::Json], cur : Array[Double], base : Array[Double]) -> Unit {
+      dst.push(jobj([("p", jstr(pname)), ("k", ks), ("n", jint(0L)), ("d", jarr([json::Json::null(), jstr(b64_i16_q20(diff_pts(cur, base)))]))]))
+    }
+    push_b(binds_or, or_p, base_or)
+    push_b(binds_lo, lo_p, base_lo)
+    push_b(binds_up, up_p, base_up)
+    push_b(binds_cl, cl_p, base_cl)
   }
   add_bind_2("ParamA", 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   add_bind_2("ParamI", 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
@@ -1372,91 +1377,35 @@ pub fn build_direct_p2l_mouth(
     } else {
       eval_morph_pose(open_ref, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
     }
-    let ks = json::Json::arr([json::Json::float(-1.0), json::Json::float(0.0), json::Json::float(1.0)])
-    binds_or.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(1L)), ("d", json::Json::arr([json::Json::str(b64_i16_q20(diff_pts(or_n, base_or))), json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(or_p, base_or)))]))]))
-    binds_lo.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(1L)), ("d", json::Json::arr([json::Json::str(b64_i16_q20(diff_pts(lo_n, base_lo))), json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(lo_p, base_lo)))]))]))
-    binds_up.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(1L)), ("d", json::Json::arr([json::Json::str(b64_i16_q20(diff_pts(up_n, base_up))), json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(up_p, base_up)))]))]))
-    binds_cl.push(json::Json::obj([("p", json::Json::str(pname)), ("k", ks), ("n", json::Json::int(1L)), ("d", json::Json::arr([json::Json::str(b64_i16_q20(diff_pts(cl_n, base_cl))), json::Json::null(), json::Json::str(b64_i16_q20(diff_pts(cl_p, base_cl)))]))]))
+    let ks = ir_numbers([-1.0, 0.0, 1.0])
+    let push_b = fn(dst : Array[json::Json], neg : Array[Double], pos : Array[Double], base : Array[Double]) -> Unit {
+      dst.push(jobj([("p", jstr(pname)), ("k", ks), ("n", jint(1L)), ("d", jarr([jstr(b64_i16_q20(diff_pts(neg, base))), json::Json::null(), jstr(b64_i16_q20(diff_pts(pos, base)))]))]))
+    }
+    push_b(binds_or, or_n, or_p, base_or)
+    push_b(binds_lo, lo_n, lo_p, base_lo)
+    push_b(binds_up, up_n, up_p, base_up)
+    push_b(binds_cl, cl_n, cl_p, base_cl)
   }
   add_bind_3("ParamMouthPuckerWiden", 0)
   add_bind_3("ParamMouthX", 1)
   add_bind_3("ParamMouthPressLipOpen", 2)
 
-  let axes_j = json::Json::arr([
-    json::Json::obj([
-      ("p", json::Json::str("ParamMouthOpenY")),
-      ("k", json::Json::arr([
-        json::Json::float(0.0), json::Json::float(0.05), json::Json::float(0.12),
-        json::Json::float(0.24), json::Json::float(0.42), json::Json::float(0.62), json::Json::float(1.0),
-      ])),
-    ]),
-    json::Json::obj([
-      ("p", json::Json::str("ParamMouthForm")),
-      ("k", json::Json::arr([json::Json::float(-1.0), json::Json::float(0.0), json::Json::float(1.0)])),
-    ]),
+  let axes_j = jarr([
+    jobj([("p", jstr("ParamMouthOpenY")), ("k", ir_numbers([0.0, 0.05, 0.12, 0.24, 0.42, 0.62, 1.0]))]),
+    jobj([("p", jstr("ParamMouthForm")), ("k", ir_numbers([-1.0, 0.0, 1.0]))]),
   ])
 
-  let (op_cl, op_lip, op_or, mul_or) = if is_cel_lineart {
-    (
-      json::Json::obj([
-        ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.008), json::Json::float(0.035), json::Json::float(0.08), json::Json::float(0.14), json::Json::float(1.0)])),
-        ("v", json::Json::arr([json::Json::float(1.0), json::Json::float(0.95), json::Json::float(0.38), json::Json::float(0.10), json::Json::float(0.0), json::Json::float(0.0)])),
-      ]),
-      json::Json::obj([
-        ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.008), json::Json::float(1.0)])),
-        ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
-      ]),
-      json::Json::obj([
-        ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.003), json::Json::float(0.015), json::Json::float(1.0)])),
-        ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)])),
-      ]),
-      json::Json::obj([
-        ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.04), json::Json::float(0.085), json::Json::float(0.15), json::Json::float(0.24), json::Json::float(1.0)])),
-        ("v", json::Json::arr([
-          json::Json::arr([json::Json::float(0.54), json::Json::float(0.36), json::Json::float(0.34)]),
-          json::Json::arr([json::Json::float(0.58), json::Json::float(0.42), json::Json::float(0.40)]),
-          json::Json::arr([json::Json::float(0.76), json::Json::float(0.68), json::Json::float(0.69)]),
-          json::Json::arr([json::Json::float(0.92), json::Json::float(0.90), json::Json::float(0.91)]),
-          json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
-          json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
-        ])),
-      ]),
-    )
-  } else {
-    (
-      json::Json::obj([
-        ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.008), json::Json::float(0.035), json::Json::float(0.08), json::Json::float(0.14), json::Json::float(1.0)])),
-        ("v", json::Json::arr([json::Json::float(1.0), json::Json::float(0.95), json::Json::float(0.38), json::Json::float(0.10), json::Json::float(0.0), json::Json::float(0.0)])),
-      ]),
-      json::Json::obj([
-        ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.008), json::Json::float(1.0)])),
-        ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0)])),
-      ]),
-      json::Json::obj([
-        ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.003), json::Json::float(0.015), json::Json::float(1.0)])),
-        ("v", json::Json::arr([json::Json::float(0.0), json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)])),
-      ]),
-      json::Json::obj([
-        ("p", json::Json::str("ParamMouthOpenY")),
-        ("k", json::Json::arr([json::Json::float(0.0), json::Json::float(0.04), json::Json::float(0.085), json::Json::float(0.15), json::Json::float(0.24), json::Json::float(1.0)])),
-        ("v", json::Json::arr([
-          json::Json::arr([json::Json::float(0.54), json::Json::float(0.36), json::Json::float(0.34)]),
-          json::Json::arr([json::Json::float(0.58), json::Json::float(0.42), json::Json::float(0.40)]),
-          json::Json::arr([json::Json::float(0.76), json::Json::float(0.68), json::Json::float(0.69)]),
-          json::Json::arr([json::Json::float(0.92), json::Json::float(0.90), json::Json::float(0.91)]),
-          json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
-          json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)]),
-        ])),
-      ]),
-    )
+  let ch = fn(k : Array[Double], v : json::Json) -> json::Json {
+    jobj([("p", jstr("ParamMouthOpenY")), ("k", ir_numbers(k)), ("v", v)])
   }
+  let op_cl = ch([0.0, 0.008, 0.035, 0.08, 0.14, 1.0], ir_numbers([1.0, 0.95, 0.38, 0.10, 0.0, 0.0]))
+  let op_lip = ch([0.0, 0.008, 1.0], ir_numbers([0.0, 1.0, 1.0]))
+  let op_or = ch([0.0, 0.003, 0.015, 1.0], ir_numbers([0.0, 1.0, 1.0, 1.0]))
+  let mul_or = ch([0.0, 0.04, 0.085, 0.15, 0.24, 1.0], jarr([
+    ir_numbers([0.54, 0.36, 0.34]), ir_numbers([0.58, 0.42, 0.40]),
+    ir_numbers([0.76, 0.68, 0.69]), ir_numbers([0.92, 0.90, 0.91]),
+    ir_numbers([1.0, 1.0, 1.0]), ir_numbers([1.0, 1.0, 1.0]),
+  ]))
 
   let up_tris = build_grid_tris(n_cols, n_rows, true, 0)
   let lo_tris = build_grid_tris(n_cols, n_rows, false, 0)
@@ -1478,19 +1427,13 @@ pub fn build_direct_p2l_mouth(
     op_p : json::Json,
     mul_p : json::Json,
   ) -> json::Json {
-    json::Json::obj([
-      ("id", json::Json::str(mid)),
-      ("tex", json::Json::str(tnm)),
-      ("nv", json::Json::int((rest_p.length() / 2).to_int64())),
-      ("rest", json::Json::str(b64_f32_le(rest_p))),
-      ("uv", json::Json::str(b64_f32_le(uv_p))),
-      ("idx", json::Json::str(b64_u16_le(tris_p))),
-      ("grid", json::Json::obj([("axes", axes_j), ("cells", json::Json::arr(cells_p))])),
-      ("bindings", json::Json::arr(binds_p)),
-      ("opacity", json::Json::float(1.0)),
-      ("opCh", op_p),
-      ("mulCh", mul_p),
-      ("mul", json::Json::arr([json::Json::float(1.0), json::Json::float(1.0), json::Json::float(1.0)])),
+    jobj([
+      ("id", jstr(mid)), ("tex", jstr(tnm)),
+      ("nv", jint((rest_p.length() / 2).to_int64())),
+      ("rest", jstr(b64_f32_le(rest_p))), ("uv", jstr(b64_f32_le(uv_p))), ("idx", jstr(b64_u16_le(tris_p))),
+      ("grid", jobj([("axes", axes_j), ("cells", jarr(cells_p))])),
+      ("bindings", jarr(binds_p)), ("opacity", jflt(1.0)),
+      ("opCh", op_p), ("mulCh", mul_p), ("mul", ir_numbers([1.0, 1.0, 1.0])),
     ])
   }
 
@@ -1506,9 +1449,6 @@ pub fn build_direct_p2l_mouth(
     mk_mesh("ArtMeshMouth", "口P2L_2", rest_up, ou_uv, up_tris, cells_up, binds_up, op_lip, json::Json::null()),
     mk_mesh("ArtMeshMouthClose", "口P2L_3", rest_cl, closed_uv, cl_tris, cells_cl, binds_cl, op_cl, json::Json::null()),
   ]
-  let p2l_j = json::Json::obj([
-    ("qScale", json::Json::float(0.05)),
-    ("meshes", json::Json::arr(meshes)),
-  ])
+  let p2l_j = jobj([("qScale", jflt(0.05)), ("meshes", jarr(meshes))])
   (texs, p2l_j)
 }

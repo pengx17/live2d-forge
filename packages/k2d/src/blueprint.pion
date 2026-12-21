@@ -149,7 +149,7 @@ pub fn expand_blueprint_layers(doc : json::Json) -> Result[json::Json,String] {
         for k in BP_PART_KEYS { if k != "attach" && ir.get(k).is_none() { match p.get(k) { Some(v) => ir = surface_field(ir,k,v)?; None => () } } }
         match p.get_obj("attach") {
           Some(pa) => {
-            let mut att = match ir.get("attach") { Some(v) if v.as_obj().is_some() => v; _ => json::Json::obj([]) }
+            let mut att = match ir.get("attach") { Some(v) if v.as_obj().is_some() => v; _ => jobj([]) }
             for ae in pa.entries() { if att.get(ae.0).is_none() { att = surface_field(att,ae.0,ae.1)? } }
             ir = surface_field(ir,"attach",att)?
           }
@@ -161,5 +161,5 @@ pub fn expand_blueprint_layers(doc : json::Json) -> Result[json::Json,String] {
     }
     next.push(l)
   }
-  if changed { surface_field(doc,"layers",json::Json::arr(next)) } else { Ok(doc) }
+  if changed { surface_field(doc,"layers",jarr(next)) } else { Ok(doc) }
 }

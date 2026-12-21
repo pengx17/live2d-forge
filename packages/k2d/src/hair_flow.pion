@@ -190,9 +190,9 @@ pub fn extract_hair_flow_field(
         sum_abs_tx = sum_abs_tx + tx.abs()
         active_cnt = active_cnt + 1
       }
-      tx_arr.push(json::Json::int((tx * 100.0).round().to_int().to_int64()))
-      ty_arr.push(json::Json::int((ty * 100.0).round().to_int().to_int64()))
-      k_arr.push(json::Json::int((k * 100.0).round().to_int().to_int64()))
+      tx_arr.push(jint((tx * 100.0).round().to_int().to_int64()))
+      ty_arr.push(jint((ty * 100.0).round().to_int().to_int64()))
+      k_arr.push(jint((k * 100.0).round().to_int().to_int64()))
     }
     gy = gy + 1
   }
@@ -200,16 +200,16 @@ pub fn extract_hair_flow_field(
   let mean_curl = if active_cnt > 0 { sum_abs_k / active_cnt.to_double() } else { 0.0 }
   let mean_tilt = if active_cnt > 0 { sum_abs_tx / active_cnt.to_double() } else { 0.0 }
 
-  let flow_json = json::Json::obj([
-    ("w", json::Json::int(gw.to_int64())),
-    ("h", json::Json::int(gh.to_int64())),
-    ("x", json::Json::int(bx0.to_int64())),
-    ("y", json::Json::int(by0.to_int64())),
-    ("bw", json::Json::int(bw.to_int64())),
-    ("bh", json::Json::int(bh.to_int64())),
-    ("tx", json::Json::arr(tx_arr)),
-    ("ty", json::Json::arr(ty_arr)),
-    ("k", json::Json::arr(k_arr)),
+  let flow_json = jobj([
+    ("w", jint(gw.to_int64())),
+    ("h", jint(gh.to_int64())),
+    ("x", jint(bx0.to_int64())),
+    ("y", jint(by0.to_int64())),
+    ("bw", jint(bw.to_int64())),
+    ("bh", jint(bh.to_int64())),
+    ("tx", jarr(tx_arr)),
+    ("ty", jarr(ty_arr)),
+    ("k", jarr(k_arr)),
   ])
   Some((flow_json, mean_curl, mean_tilt))
 }
