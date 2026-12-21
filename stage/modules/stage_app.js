@@ -356,7 +356,7 @@ async function loadCharacter(entry, localBytes = null) {
     window.__p2l = player;
     window.__stageEngine = "k2d";
     if (player.setPhysicsStyle) player.setPhysicsStyle(physicsStyle);
-    if (relightStudio) relightStudio.onCharacterLoaded(entry.id);
+    if (relightStudio) relightStudio.onCharacterLoaded(entry.id, entry);
     syncDragAnchor();
     if (!document.hidden && !rafId) { lastNow = performance.now(); rafId = requestAnimationFrame(rafLoop); }
 

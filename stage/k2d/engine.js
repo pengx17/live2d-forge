@@ -719,26 +719,26 @@ export function createBust(model, head = {}) {
     const dPitch = clamp((pitch - bust.prevPitch) / totalDt, -160, 160);
     bust.prevBounceY = bounceY; bust.prevSway = sway; bust.prevYaw = yaw; bust.prevPitch = pitch;
     const isJ = limbDrive.active && limbDrive.isJelly;
-    // Scale bust displacement by anatomical cup radius (not faceH/1056) so half-body 2048px rigs remain responsive.
+    const gain = typeof bc.gain === 'number' ? clamp(bc.gain, 0, 1.5) : 1, damp = typeof bc.damp === 'number' ? clamp(bc.damp, 0.5, 2.5) : 1;
     const cupScale = 0.5 * (r.ry + l.ry);
-    const maxPx = clamp(cupScale * (isJ ? 0.24 : 0.16), isJ ? 11.0 : 7.5, isJ ? 26.0 : 18.0);
+    const maxPx = Math.min(cupScale * (isJ ? 0.24 : 0.16), isJ ? 26.0 : 18.0) * gain;
     const tapImpulse = limbDrive.active ? ((limbDrive.tapW || 0) * 0.10 + (limbDrive.patW || 0) * 0.06) * cupScale : 0;
     const breathY = -breath * cupScale * 0.048;
     const bounceDrive = clamp(dBounce * 0.085, -0.10 * cupScale, 0.10 * cupScale);
     const pitchDrive = clamp(-dPitch * 0.0020 * cupScale, -0.07 * cupScale, 0.07 * cupScale);
     const jellyY = isJ ? clamp(limbDrive.jellySqVel * 0.22 * cupScale, -0.18 * cupScale, 0.18 * cupScale) : 0;
     const rollDiffY = clamp(roll * cupScale * 0.16, -0.045 * cupScale, 0.045 * cupScale);
-    const tgtYR = kOn * clamp(breathY + bounceDrive + pitchDrive + tapImpulse + jellyY + rollDiffY, -maxPx, maxPx);
-    const tgtYL = kOn * clamp(breathY + bounceDrive + pitchDrive + tapImpulse + jellyY - rollDiffY, -maxPx, maxPx);
+    const tgtYR = kOn * clamp((breathY + bounceDrive + pitchDrive + tapImpulse + jellyY + rollDiffY) * gain, -maxPx, maxPx);
+    const tgtYL = kOn * clamp((breathY + bounceDrive + pitchDrive + tapImpulse + jellyY - rollDiffY) * gain, -maxPx, maxPx);
     const dragX = -clamp(dragAccX / 12000, -1, 1) * cupScale * 0.13;
     const yawLagX = clamp(-dYaw * 0.0032 * cupScale, -0.11 * cupScale, 0.11 * cupScale);
     const swayLagX = clamp(-dSway * 0.055, -0.09 * cupScale, 0.09 * cupScale);
     const rollX = roll * cupScale * 0.34;
     const jellyX = isJ ? clamp(-limbDrive.jellyBend * 0.18 * cupScale, -0.14 * cupScale, 0.14 * cupScale) : 0;
-    const tgtX = kOn * clamp(swayLagX + rollX + yawLagX + dragX + jellyX, -maxPx * 0.78, maxPx * 0.78);
+    const tgtX = kOn * clamp((swayLagX + rollX + yawLagX + dragX + jellyX) * gain, -maxPx * 0.78, maxPx * 0.78);
     const nSub = Math.max(1, Math.ceil(totalDt / (1 / 120))), h = totalDt / nSub;
-    const wR = TAU * (isJ ? 1.85 : 1.48), zR = isJ ? 0.30 : 0.40;
-    const wL = TAU * (isJ ? 1.94 : 1.56), zL = isJ ? 0.32 : 0.42;
+    const wR = TAU * (isJ ? 1.85 : 1.48), zR = Math.min(0.95, (isJ ? 0.30 : 0.40) * damp);
+    const wL = TAU * (isJ ? 1.94 : 1.56), zL = Math.min(0.95, (isJ ? 0.32 : 0.42) * damp);
     for (let i = 0; i < nSub; i++) {
       bust.rvx += (wR * wR * (tgtX - bust.rx) - 2 * zR * wR * bust.rvx) * h;
       bust.rvy += (wR * wR * (tgtYR - bust.ry) - 2 * zR * wR * bust.rvy) * h;
