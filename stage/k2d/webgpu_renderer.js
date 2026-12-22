@@ -1195,7 +1195,7 @@ export async function createWebGPURenderer(canvas) {
       u[68] = er[0] || 0.001; u[69] = er[1] || 0.001; u[70] = er[2] || 0.001; u[71] = er[3] || 0.001;
       u[72] = 0;
       u[81] = !IS_MOBILE && medium === MEDIUM.OPTICS && clothDebug ? 1 : 0;
-      u[80] = !IS_MOBILE && medium === MEDIUM.OPTICS ? clothGain : 0;
+      u[80] = !IS_MOBILE && medium === MEDIUM.OPTICS ? clothGain : 0; u.set(relightCfg.cornea || [1, 1], 82);
       u[75] = relightCfg.layeredEyes ?? 0;
       if (relightCfg.irisLens) {
         u[73] = relightCfg.leftSlope?.[0] ?? 0;

@@ -57,7 +57,7 @@ const TUNE_DEF = {
   browBounce: 1, bodyMove: 1, lash: 0.8,
 };
 
-const EYE_TUNE_DEF = { puru: 1, lens: 1, shimmer: 1, gazeBounce: 1 };
+const EYE_TUNE_DEF = { puru: 1, lens: 1, shimmer: 1, gazeBounce: 1, limbusRim: 1, lowerTear: 1 };
 
 const EX_KEYS = [
   'eyeSmile', 'eyeNarrow', 'browY', 'browAngle', 'browShow',
@@ -2508,7 +2508,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       const lit = useRelight && medium === MEDIUM.OPTICS && fx?.enabled && (fx.eye ?? 1) > 0.01;
       relightConfig.irisLens = lit && (r || l) ? [r?.x ?? 0, r?.y ?? 0, r?.detail ?? 0, l?.detail ?? 0] : null;
       relightConfig.leftSlope = relightConfig.irisLens && l ? [l.x, l.y] : null;
-      relightConfig.layeredEyes = (r ? 1 : 0) + (l ? 2 : 0);
+      relightConfig.layeredEyes = (r ? 1 : 0) + (l ? 2 : 0); relightConfig.cornea = [eyeTune.limbusRim, eyeTune.lowerTear];
     }
     if (!stage && !skipDraw) gpu.beginFrame(view4, useRelight);
     const ready = stage && [];
