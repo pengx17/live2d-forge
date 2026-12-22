@@ -390,7 +390,16 @@ fn face_curves(
         out = surface_field(out,"p2lMouth",mesh)?
       }
     }
-    None => fields.push(("mouth",jobj([("xa",jint(0L)),("xb",jint(1L)),("Y",ir_numbers([cy,cy]))])))
+    None => {
+      let prev = sk_get(stage,"curves")
+      match prev.get("mouth") {
+        Some(m) => {
+          fields.push(("mouth",m))
+          match prev.get("mouthOpen") { Some(mo) => fields.push(("mouthOpen",mo)); None => () }
+        }
+        None => fields.push(("mouth",jobj([("xa",jint(0L)),("xb",jint(1L)),("Y",ir_numbers([cy,cy]))])))
+      }
+    }
   }
   surface_field(out,"curves",jobj(fields))
 }

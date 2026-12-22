@@ -195,7 +195,9 @@ fn ir_row(
   Ok(jobj(fields))
 }
 
-pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool = false) -> Result[Bytes,String] {
+pub fn build_k2d2_from_ir(
+  doc0 : json::Json, images : Array[Bytes], bake : Bool = false, ext_depth : Option[Bytes] = None,
+) -> Result[Bytes,String] {
   let doc = expand_blueprint_layers(doc0)?
   let canvas = if doc.get("canvas").is_some() { sk_get(doc,"canvas") } else { sk_get(sk_get(doc,"stage"),"canvas") }
   let w = sk_int(canvas,if canvas.get("width").is_some() { "width" } else { "w" },1L,16384L)?.to_int()
@@ -239,6 +241,7 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
     is_head.push(head)
   }
   let mut flows = stage.get("hairClumps").unwrap_or(jobj([]))
+  let mut up_rot : Option[(Double,Double,Double)] = None
   if stage.get("headRestRoll").is_none() && face_i >= 0 && sr_i >= 0 && sl_i >= 0 {
     let fx = inputs[face_i].get_i64("x").unwrap_or(0L).to_int()
     let fy = inputs[face_i].get_i64("y").unwrap_or(0L).to_int()
@@ -320,6 +323,7 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
       flows = rot_head_clumps(flows,head_names,px,py,ca,sa)?
       stage = rot_head_stage(stage,head_names,boxes,px,py,ca,sa)?
       stage = surface_field(stage,"headRestRoll",jflt((rest_roll*10000.0).round()/10000.0))?
+      up_rot = Some((px,py,up_deg))
     }
   }
   let masks : Map[String,codec::Image] = Map::new()
@@ -328,10 +332,13 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
     let row = inputs[i]
     let img = imgs[i]
     let name = layer_names[i]
+    let ir = sk_get(row,"ir")
     let is_mask = ["face_complete","nose","sclera_R","sclera_L","iris_base_R","iris_base_L","brow_R","brow_L",
       "eye_closed_R","eye_closed_L","mouth_closed","mouth_open","upper_lip","lower_lip"].contains(key)
-    let hair = sk_get(row,"ir").get_str("domain") == Some("hair")
-    if is_mask || hair {
+    let is_neck = !masks.contains("neck") && (name == "首" || key == "neck_chest_skin" ||
+      (ir.get_str("domain") == Some("skin") && sk_get(ir,"attach").get_str("frame") == Some("neck")))
+    let hair = ir.get_str("domain") == Some("hair")
+    if is_mask || is_neck || hair {
       let lx = row.get_i64("x").unwrap_or(0L).to_int()
       let ly = row.get_i64("y").unwrap_or(0L).to_int()
       let (lw,lh) = logical_size(row,img)
@@ -345,6 +352,7 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
         if masks.contains(key) { return Err("duplicate curve source") }
         masks.set(key,full)
       }
+      if is_neck { masks.set("neck",full) }
       if hair {
         match extract_hair_flow_field(full,w.to_double()/2.0) {
           Some((flow,_,_)) => {
@@ -358,6 +366,28 @@ pub fn build_k2d2_from_ir(doc0 : json::Json, images : Array[Bytes], bake : Bool 
   }
   let tiles : Array[(String,codec::Image)] = []
   stage = face_curves(stage,masks,tiles)?
+  let ext_img = match ext_depth {
+    Some(raw) => {
+      let mut dim = to_logical(codec::decode_image(raw)?,w,h)
+      match up_rot {
+        Some((px,py,up_deg)) => {
+          let (rx0,ry0,part) = cv::rotate_premul_crop(dim,0,0,w,h,px,py,up_deg)
+          let aligned = codec::Image::new(w,h)
+          aligned.blit_at(part,rx0,ry0)
+          dim = aligned
+        }
+        None => ()
+      }
+      Some(dim)
+    }
+    None => None
+  }
+  if stage.get("faceDepthGrid").is_none() || ext_img.is_some() {
+    match bake_face_depth_grid(stage,masks,ext_img)? {
+      Some(grid) => stage = surface_field(stage,"faceDepthGrid",grid)?
+      None => ()
+    }
+  }
   let face_curve = sk_get(sk_get(stage,"curves"),"face")
   let face_r = face_curve.get_array("R").unwrap_or([])
   let face_y0 = face_curve.get_i64("y0").unwrap_or(0L).to_int()

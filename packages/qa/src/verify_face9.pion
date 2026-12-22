@@ -1,0 +1,196 @@
+import "json"
+import "k2d"
+
+fn f9_sample_r(arr : Array[json::Json], y0 : Double, y : Double, fallback : Double) -> Double {
+  if arr.length() == 0 { return fallback }
+  let f = (y-y0).max(0.0).min((arr.length()-1).to_double())
+  let i = f.floor().to_int().min(arr.length()-2).max(0)
+  let a = arr[i].as_f64().unwrap_or(fallback)
+  let b = arr[(i+1).min(arr.length()-1)].as_f64().unwrap_or(a)
+  a+(b-a)*(f-i.to_double())
+}
+
+fn verify_face9(stage : json::Json, metrics : Array[(String,json::Json)]) -> Result[Unit,String] {
+  let grid = match stage.get("faceDepthGrid") { Some(g) => g; None => return Ok(()) }
+  let fd = k2d::decode_face_depth(grid)?
+  let curves = value(stage,"curves")
+  let face = value(curves,"face")
+  let r_arr = face.get_array("R").unwrap_or([])
+  let mut r0 = 0.0
+  for rv in r_arr { r0 = r0.max(rv.as_f64().unwrap_or(0.0)) }
+  if r_arr.length() < 4 || r0 < 4.0 { return Err("faceDepthGrid without face curve") }
+  let hx = match face.get_f64("cx") { Some(v) => v; None => return Err("faceDepthGrid without face cx") }
+  let face_top = match face.get_f64("y0") { Some(v) => v; None => return Err("faceDepthGrid without face y0") }
+  let face_h = r_arr.length().to_double()
+  let chin_y = face_top+face_h-1.0
+  let chin_x = face.get_f64("chinX").unwrap_or(hx)
+  let rl_arr = face.get_array("RL").unwrap_or(r_arr)
+  let rr_arr = face.get_array("RR").unwrap_or(r_arr)
+  let slope = k2d::max_face_depth_slope(fd,r0)
+  metrics.push(("faceDepthZPivot",json::Json::float(fd.z_pivot)))
+  metrics.push(("faceDepthMaxSlope",json::Json::float((slope*10000.0).round()/10000.0)))
+  if slope > 1.25 { return Err("faceDepthGrid slope exceeds bound") }
+  let parse_eye = fn(k : String) -> Option[(Double,Double,Double,Double)] {
+    let e = value(curves,k)
+    let xa = e.get_f64("xa").unwrap_or(0.0)
+    let xb = e.get_f64("xb").unwrap_or(0.0)
+    let ir = e.get_array("iris").unwrap_or([])
+    if xb > xa+1.0 && ir.length() >= 2 {
+      Some((xa,xb,ir[0].as_f64().unwrap_or(0.5*(xa+xb)),ir[1].as_f64().unwrap_or(face_top+0.5*face_h)))
+    } else { None }
+  }
+  let er = parse_eye("eyeR")
+  let el = parse_eye("eyeL")
+  let eye_mid_y = match (er,el) {
+    (Some((_,_,_,ry)),Some((_,_,_,ly))) => 0.5*(ry+ly)
+    _ => face_top+((778.0-111.0)/1056.0)*face_h
+  }
+  let mouth = value(curves,"mouth")
+  let m_xa = mouth.get_f64("xa").unwrap_or(0.0)
+  let m_xb = mouth.get_f64("xb").unwrap_or(0.0)
+  let m_ys = mouth.get_array("Y").unwrap_or([])
+  let mouth_opt = if m_xb > m_xa+1.0 && m_ys.length() >= 2 {
+    let mut sy = 0.0
+    for mv in m_ys { sy = sy+mv.as_f64().unwrap_or(eye_mid_y) }
+    Some((0.5*(m_xa+m_xb),sy/m_ys.length().to_double()))
+  } else { None }
+  let nose_opt = match value(stage,"noseSpec").get_f64("ax") {
+    Some(nx) => {
+      let ny = match mouth_opt { Some((_,my)) => eye_mid_y+0.52*(my-eye_mid_y); None => eye_mid_y+0.16*face_h }
+      Some((nx,ny))
+    }
+    None => None
+  }
+  let py = eye_mid_y+0.04*face_h
+  let piv_x = chin_x
+  let piv_y = chin_y-0.025*face_h
+  let depth = value(stage,"tune").get_f64("depth").unwrap_or(1.0)
+  let f_lens = 8.8*r0
+  let z_p = fd.z_pivot*r0*depth
+  let deg = 3.141592653589793/180.0
+  let gx_n = 12
+  let gy_n = 16
+  let v_n = (gx_n+1)*(gy_n+1)
+  let gx_pts = FixedArray::make(v_n,0.0)
+  let gy_pts = FixedArray::make(v_n,0.0)
+  let g_in = FixedArray::make(v_n,false)
+  let x_lo = hx-0.85*r0
+  let x_hi = hx+0.85*r0
+  let y_lo = face_top+0.12*face_h
+  let y_hi = chin_y-0.10*face_h
+  for iy in 0..(gy_n+1) {
+    let wy = y_lo+(y_hi-y_lo)*iy.to_double()/gy_n.to_double()
+    let r_l = f9_sample_r(rl_arr,face_top,wy,r0)
+    let r_r = f9_sample_r(rr_arr,face_top,wy,r0)
+    for ix in 0..(gx_n+1) {
+      let wx = x_lo+(x_hi-x_lo)*ix.to_double()/gx_n.to_double()
+      let idx = iy*(gx_n+1)+ix
+      gx_pts[idx] = wx
+      gy_pts[idx] = wy
+      let lim = if wx < hx { r_l } else { r_r }
+      g_in[idx] = (wx-hx).abs() <= lim*0.94
+    }
+  }
+  let mut flips = 0
+  let px_pts = FixedArray::make(v_n,0.0)
+  let py_pts = FixedArray::make(v_n,0.0)
+  for yaw_deg in [-24.0,0.0,24.0] {
+    let cos_y = (yaw_deg*deg).cos()
+    let sin_y = (yaw_deg*deg).sin()
+    for pitch_deg in [-18.0,0.0,14.0] {
+      let cos_p = (pitch_deg*deg).cos()
+      let sin_p = (pitch_deg*deg).sin()
+      let ax1 = (piv_x-hx)*cos_y
+      let az1 = -(piv_x-hx)*sin_y
+      let ay2 = (piv_y-py)*cos_p-az1*sin_p
+      let az2 = (piv_y-py)*sin_p+az1*cos_p
+      let ap = f_lens/(f_lens*0.4).max(f_lens-az2)
+      let adx = hx+ax1*ap-piv_x
+      let ady = py+ay2*ap-piv_y
+      let proj = fn(x : Double, y : Double, z0 : Double) -> (Double,Double) {
+        let dz0 = z0-z_p
+        let x1 = (x-hx)*cos_y+dz0*sin_y
+        let z1 = -(x-hx)*sin_y+dz0*cos_y
+        let y2 = (y-py)*cos_p-z1*sin_p
+        let z2 = (y-py)*sin_p+z1*cos_p
+        let ps = f_lens/(f_lens*0.4).max(f_lens-(z2-dz0))
+        (hx+x1*ps-adx,py+y2*ps-ady)
+      }
+      let proj_skin = fn(x : Double, y : Double) -> (Double,Double) {
+        proj(x,y,k2d::sample_face_depth(fd,x,y)*r0*depth)
+      }
+      let proj_feat = fn(x : Double, y : Double, dz_off : Double) -> (Double,Double) {
+        proj(x,y,(k2d::sample_face_depth(fd,x,y)+dz_off)*r0*depth)
+      }
+      let glue_ok = fn(x : Double, y : Double, dz_off : Double) -> Bool {
+        let (sx,sy) = proj_skin(x,y)
+        let (fx,fy) = proj_feat(x,y,dz_off)
+        ((fx-sx)*(fx-sx)+(fy-sy)*(fy-sy)).sqrt() <= 0.08*r0
+      }
+      let cheek_x = fn(y : Double) -> (Double,Double) {
+        let lx = proj_skin(hx-f9_sample_r(rl_arr,face_top,y,r0),y).0
+        let rx = proj_skin(hx+f9_sample_r(rr_arr,face_top,y,r0),y).0
+        (lx.min(rx),lx.max(rx))
+      }
+      for i in 0..v_n {
+        if !g_in[i] { continue }
+        let (sx,sy) = proj_skin(gx_pts[i],gy_pts[i])
+        px_pts[i] = sx
+        py_pts[i] = sy
+      }
+      for iy in 0..gy_n {
+        for ix in 0..gx_n {
+          let i00 = iy*(gx_n+1)+ix
+          let i10 = i00+1
+          let i01 = i00+gx_n+1
+          let i11 = i01+1
+          if !(g_in[i00] && g_in[i10] && g_in[i01] && g_in[i11]) { continue }
+          let a1 = (px_pts[i10]-px_pts[i00])*(py_pts[i11]-py_pts[i00])-(py_pts[i10]-py_pts[i00])*(px_pts[i11]-px_pts[i00])
+          let a2 = (px_pts[i11]-px_pts[i00])*(py_pts[i01]-py_pts[i00])-(py_pts[i11]-py_pts[i00])*(px_pts[i01]-px_pts[i00])
+          if a1 <= 0.0 { flips = flips+1 }
+          if a2 <= 0.0 { flips = flips+1 }
+        }
+      }
+      for e_opt in [er,el] {
+        match e_opt {
+          Some((xa,xb,ix,iy)) => {
+            if !glue_ok(ix,iy,0.015) { return Err("9-axis eye surface detachment") }
+            let pa = proj_feat(xa,iy,0.015).0
+            let pb = proj_feat(xb,iy,0.015).0
+            if pb-pa < 0.45*(xb-xa) { return Err("9-axis eye collapse") }
+            let (c_lo,c_hi) = cheek_x(iy)
+            if pa < c_lo-0.08*r0 || pb > c_hi+0.08*r0 { return Err("9-axis eye cheek breach") }
+          }
+          None => ()
+        }
+      }
+      match nose_opt {
+        Some((nx,ny)) => {
+          if !glue_ok(nx,ny,0.025) { return Err("9-axis nose surface detachment") }
+          let pnx = proj_feat(nx,ny,0.025).0
+          let (c_lo,c_hi) = cheek_x(ny)
+          if pnx < c_lo || pnx > c_hi { return Err("9-axis nose cheek breach") }
+        }
+        None => ()
+      }
+      match mouth_opt {
+        Some((mx,my)) => {
+          if !glue_ok(mx,my,0.015) { return Err("9-axis mouth surface detachment") }
+          match (er,el) {
+            (Some((_,_,erx,_)),Some((_,_,elx,_))) => {
+              let ey_p = proj_feat(0.5*(erx+elx),eye_mid_y,0.015).1
+              let my_p = proj_feat(mx,my,0.015).1
+              let cy_p = proj_skin(chin_x,chin_y).1
+              if !(ey_p < my_p && my_p < cy_p) { return Err("9-axis vertical feature order") }
+            }
+            _ => ()
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  metrics.push(("face9AxisFlips",json::Json::int(flips.to_int64())))
+  if flips > 0 { return Err("9-axis face mesh flip ("+flips.to_string()+")") }
+  Ok(())
+}

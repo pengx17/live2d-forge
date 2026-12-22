@@ -403,5 +403,53 @@ test "blueprint expands parts across split slices, enforces refs/covers DAG, and
   let ir0 = ls[0].get("ir").unwrap_or(h); let ir2 = ls[2].get("ir").unwrap_or(h)
   debug_assert(ir0.get_str("domain") == Some("fabric") && ir0.get("prompt").is_none(),"expanded & whitelisted")
   debug_assert(ls[1].get_bool("hidden") == Some(true),"visible false -> hidden true")
-  debug_assert(ir2.get("attach").unwrap_or(h).get_str("parent") == Some("s1"),"parent id resolved")
+  debug_assert(ls[2].get("ir").unwrap_or(h).get("attach").unwrap_or(h).get_str("parent") == Some("s1"),"parent id resolved")
+}
+
+test "pack --layers accepts --face-depth and stage.faceDepthInput, aligns on upright, and passes verify" (world : World) {
+  let root = match fs::create_temp_dir(world,host::temp_root(world),"pack-fd-") { Ok(d) => d; Err(e) => panic(e.to_string()) }
+  let enc = fn(im : codec::Image) -> Bytes { match codec::encode_png(im) { Ok(b) => b; Err(e) => panic(e) } }
+  let face = codec::Image::new(100,120)
+  for y in 0..120 {
+    for x in 0..100 {
+      let ux = (x.to_double()-50.0)/46.0
+      let uy = (y.to_double()-60.0)/56.0
+      if ux*ux+uy*uy <= 1.0 { face.set_rgba(x,y,236,200,178,255) }
+    }
+  }
+  let ext = codec::Image::new(200,200)
+  for y in 0..200 {
+    for x in 0..200 {
+      let v = ((x*255)/199).min(255)
+      ext.set_rgba(x,y,v,v,v,255)
+    }
+  }
+  let _ = fs_write_bytes(world,root+"/face.png",enc(face))
+  let _ = fs_write_bytes(world,root+"/eye_r.png",solid_rgba(16,10,248,248,248))
+  let _ = fs_write_bytes(world,root+"/eye_l.png",solid_rgba(16,10,248,248,248))
+  let _ = fs_write_bytes(world,root+"/mouth.png",solid_rgba(20,5,200,120,120))
+  let _ = fs_write_bytes(world,root+"/depth.png",enc(ext))
+  let ir_s = "{'canvas':{'w':200,'h':200},'stage':{'faceDepthInput':'depth.png'}," +
+  "'layers':[{'id':'face','name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':50,'y':40,'file':'face.png'}," +
+  "{'id':'er','name':'白目R','path':'頭/目','domain':'eye','x':72,'y':84,'file':'eye_r.png'}," +
+  "{'id':'el','name':'白目L','path':'頭/目','domain':'eye','x':112,'y':92,'file':'eye_l.png'}," +
+  "{'id':'m','name':'閉口','path':'頭/顔','domain':'skin','x':90,'y':124,'file':'mouth.png'}]}"
+  let _ = fs_write_bytes(world,root+"/ir.json",ir_s.replace("'","\"").to_bytes())
+  let out1 = root+"/out1.k2d"
+  let r1 = cmd_pack(world,["live2d-forge","pack",root+"/ir.json","--layers",root,"-o",out1,"--bake-surface"])
+  debug_assert(r1 == Ok(0),"pack with stage.faceDepthInput ok")
+  let b1 = match fs_read_bytes(world,out1) { Ok(b) => b; Err(e) => panic(e) }
+  let (h1,_) = match k2d::parse_k2d_any_header(b1) { Ok(v) => v; Err(e) => panic(e) }
+  let st1 = h1.get("stage").unwrap_or(h1)
+  debug_assert(st1.get("faceDepthInput").is_none(),"faceDepthInput stripped")
+  let fd1 = match k2d::decode_face_depth(st1.get("faceDepthGrid").unwrap_or(h1)) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(fd1.source == "external" && st1.get("headRestRoll").is_some(),"external depth aligned on uprighted head")
+  let rep1 = qa::verify_bundle(b1)
+  debug_assert(rep1.get_bool("ok") == Some(true),"verify external depth bundle")
+  let out2 = root+"/out2.k2d"
+  let r2 = cmd_pack(world,["live2d-forge","pack",root+"/ir.json","--layers",root,"--face-depth",root+"/depth.png","-o",out2])
+  debug_assert(r2 == Ok(0),"pack with --face-depth flag ok")
+  let bad = cmd_pack(world,["live2d-forge","pack",out2,"--face-depth",root+"/depth.png","-o",root+"/bad.k2d"])
+  debug_assert(bad.is_err(),"--face-depth requires --layers")
+  let _ = host::remove_tree(world,root)
 }

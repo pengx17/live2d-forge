@@ -23,13 +23,14 @@ fn write_bundle(world : World, path : String, data : Bytes, force : Bool) -> Res
 
 fn cmd_pack(world : World, args : Array[String]) -> Result[Int,String] {
   if args.length() < 3 { return Err("pack requires an input") }
-  let opts = options(args,3,["-o","--ir","--layers"],["--force","--bake-surface"])?
+  let opts = options(args,3,["-o","--ir","--layers","--face-depth"],["--force","--bake-surface"])?
   let input = args[2]
   let dest = opts.get("-o").unwrap_or("")
   let sidecar = opts.get("--ir").unwrap_or("")
+  let depth_opt = opts.get("--face-depth").unwrap_or("")
   let bake = opts.contains("--bake-surface")
   let force = opts.contains("--force")
-  distinct_output(world,dest,[input,sidecar])?
+  distinct_output(world,dest,[input,sidecar,depth_opt])?
   if !force && fs_exists(world,dest) { return Err("output exists, use --force") }
   let bundle = match opts.get("--layers") {
     Some(dir) => {
@@ -49,9 +50,23 @@ fn cmd_pack(world : World, args : Array[String]) -> Result[Int,String] {
         }
         images.push(raw)
       }
-      k2d::build_k2d2_from_ir(doc,images,bake)?
+      let ext_depth = if depth_opt != "" {
+        Some(fs_read_bytes(world,depth_opt)?)
+      } else {
+        match doc.get("stage").unwrap_or(json::Json::null()).get_str("faceDepthInput") {
+          Some(rel) if rel != "" => {
+            if host::rooted(rel) || rel.contains("\\") || rel.split("/").contains("..") { return Err("invalid faceDepthInput path") }
+            let path = dir+"/"+rel
+            distinct_output(world,dest,[path])?
+            Some(fs_read_bytes(world,path)?)
+          }
+          _ => None
+        }
+      }
+      k2d::build_k2d2_from_ir(doc,images,bake,ext_depth)?
     }
     None => {
+      if depth_opt != "" { return Err("--face-depth requires --layers") }
       let overlay : Map[String,json::Json] = Map::new()
       if sidecar != "" {
         let rows = match ir_read(world,sidecar)?.get_array("layers") { Some(a) => a; None => return Err("missing layers") }

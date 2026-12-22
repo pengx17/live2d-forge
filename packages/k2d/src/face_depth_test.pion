@@ -1,0 +1,99 @@
+import "base64"
+import "codec"
+import "json"
+
+fn fd_oval_face(w : Int, h : Int, cx : Double, cy : Double, rx : Double, ry : Double) -> codec::Image {
+  let im = codec::Image::new(w,h)
+  for y in 0..h {
+    for x in 0..w {
+      let ux = (x.to_double()-cx)/rx
+      let uy = (y.to_double()-cy)/ry
+      if ux*ux+uy*uy <= 1.0 { im.set_rgba(x,y,238,204,182,255) }
+    }
+  }
+  im
+}
+
+fn fd_rect(w : Int, h : Int, x0 : Int, y0 : Int, x1 : Int, y1 : Int, r : Int, g : Int, b : Int) -> codec::Image {
+  let im = codec::Image::new(w,h)
+  for y in y0..y1 { for x in x0..x1 { im.set_rgba(x,y,r,g,b,255) } }
+  im
+}
+
+test "faceDepthGrid bakes geometric relief, neck-aware zPivot, and Lipschitz slope bound" {
+  let cw = 256; let ch = 256
+  let face = fd_oval_face(cw,ch,128.0,112.0,52.0,68.0)
+  let sr = fd_rect(cw,ch,96,100,116,112,248,248,248)
+  let sl = fd_rect(cw,ch,140,100,160,112,248,248,248)
+  let nose = fd_rect(cw,ch,126,120,130,126,210,170,150)
+  let mouth = fd_rect(cw,ch,116,144,140,148,200,120,120)
+  let masks : Map[String,codec::Image] = Map::new()
+  masks.set("face_complete",face)
+  masks.set("sclera_R",sr)
+  masks.set("sclera_L",sl)
+  masks.set("nose",nose)
+  masks.set("mouth_closed",mouth)
+  let tiles : Array[(String,codec::Image)] = []
+  let st0 = match face_curves(jobj([]),masks,tiles) { Ok(v) => v; Err(e) => panic(e) }
+  let g_none = match bake_face_depth_grid(st0,masks,None) { Ok(Some(v)) => v; _ => panic("expected geom grid") }
+  let fd0 = match decode_face_depth(g_none) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(fd0.w == 24 && fd0.h == 32 && fd0.source == "geom","geom schema")
+  debug_assert(fd0.z_pivot <= -0.30 && fd0.z_pivot >= -0.50,"fallback zPivot")
+  debug_assert(max_face_depth_slope(fd0,52.0) <= 1.06,"geom Lipschitz bound")
+  let z_nose = sample_face_depth(fd0,128.0,123.0)
+  let z_eye = sample_face_depth(fd0,106.0,106.0)
+  let z_cheek = sample_face_depth(fd0,94.0,132.0)
+  debug_assert(z_nose > z_eye+0.10 && z_nose > z_cheek,"nose protrudes above eye socket and cheek")
+  let narrow = fd_rect(cw,ch,114,176,142,230,235,198,176)
+  let wide = fd_rect(cw,ch,98,176,158,230,235,198,176)
+  masks.set("neck",narrow)
+  let fd_n = match decode_face_depth(match bake_face_depth_grid(st0,masks,None) { Ok(Some(v)) => v; _ => panic("narrow") }) {
+    Ok(v) => v; Err(e) => panic(e)
+  }
+  masks.set("neck",wide)
+  let fd_w = match decode_face_depth(match bake_face_depth_grid(st0,masks,None) { Ok(Some(v)) => v; _ => panic("wide") }) {
+    Ok(v) => v; Err(e) => panic(e)
+  }
+  debug_assert(fd_w.z_pivot < fd_n.z_pivot,"wider neck shifts zPivot deeper")
+  let cliff = codec::Image::new(cw,ch)
+  for y in 0..ch {
+    for x in 0..cw {
+      let v = if x < 128 { 10 } else { 250 }
+      cliff.set_rgba(x,y,v,v,v,255)
+    }
+  }
+  let g_ext = match bake_face_depth_grid(st0,masks,Some(cliff)) { Ok(Some(v)) => v; _ => panic("expected ext grid") }
+  let fd_ext = match decode_face_depth(g_ext) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(fd_ext.source == "external","external source tag")
+  debug_assert(max_face_depth_slope(fd_ext,52.0) <= 1.06,"external cliff clamped to Lipschitz bound")
+  debug_assert(sample_face_depth(fd_ext,150.0,112.0) > sample_face_depth(fd_ext,106.0,112.0),"external orientation preserved")
+  debug_assert(decode_face_depth(surface_field(g_none,"version",jint(2L)).unwrap_or(g_none)).is_err(),"reject bad version")
+  debug_assert(decode_face_depth(surface_field(g_none,"zPivot",jflt(0.1)).unwrap_or(g_none)).is_err(),"reject positive zPivot")
+  debug_assert(decode_face_depth(surface_field(g_none,"source",jstr("other")).unwrap_or(g_none)).is_err(),"reject bad source")
+  debug_assert(decode_face_depth(surface_field(g_none,"data",jstr(base64::encode(Bytes::new(8)))).unwrap_or(g_none)).is_err(),"reject short payload")
+  let raw_face = match codec::encode_webp_lossless(face,true) { Ok(v) => v; Err(e) => panic(e) }
+  let layer = jobj([
+    ("name",jstr("輪郭ベース")),("x",jint(0L)),("y",jint(0L)),("w",jint(cw.to_int64())),("h",jint(ch.to_int64())),
+    ("off",jint(0L)),("len",jint(raw_face.length().to_int64())),
+  ])
+  let m0 = surface_field(st0,"layers",jarr([layer])).unwrap_or(st0)
+  let m1 = surface_field(m0,"faceDepthGrid",g_none).unwrap_or(m0)
+  let b0 = match bake_surface(build_k2d_bytes(m0,[raw_face]).unwrap_or(Bytes::new(0))) { Ok(v) => v; Err(e) => panic(e) }
+  let b1 = match bake_surface(build_k2d_bytes(m1,[raw_face]).unwrap_or(Bytes::new(0))) { Ok(v) => v; Err(e) => panic(e) }
+  let b2 = match bake_surface(b1) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(b1.length() == b2.length(),"surface bake with faceDepthGrid is idempotent")
+  let (h0,o0) = match parse_k2d_header(b0) { Ok(v) => v; Err(e) => panic(e) }
+  let (h1,o1) = match parse_k2d_header(b1) { Ok(v) => v; Err(e) => panic(e) }
+  let f0s = sk_get(sk_get(h0.get_array("layers").unwrap_or([])[0],"surface"),"form")
+  let f1s = sk_get(sk_get(h1.get_array("layers").unwrap_or([])[0],"surface"),"form")
+  let im0 = match codec::decode_webp(b0.slice(o0+f0s.get_i64("off").unwrap_or(0L).to_int(),o0+f0s.get_i64("off").unwrap_or(0L).to_int()+f0s.get_i64("len").unwrap_or(0L).to_int())) {
+    Ok(v) => v; Err(e) => panic(e)
+  }
+  let im1 = match codec::decode_webp(b1.slice(o1+f1s.get_i64("off").unwrap_or(0L).to_int(),o1+f1s.get_i64("off").unwrap_or(0L).to_int()+f1s.get_i64("len").unwrap_or(0L).to_int())) {
+    Ok(v) => v; Err(e) => panic(e)
+  }
+  debug_assert(im1.get_r(30,30) < im1.get_r(34,30),"nose ridge normal tilts outward")
+  let mut diff = 0
+  for i in 0..im0.data.length() { if im0.data[i] != im1.data[i] { diff = diff+1 } }
+  debug_assert(diff > 100,"faceDepthGrid enriches face form normal map")
+}

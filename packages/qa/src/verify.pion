@@ -569,6 +569,7 @@ fn rig_head(
     for tn in ["口P2L_0","口P2L_1","口P2L_2","口P2L_3"] { if names.contains(tn) { p2l_n = p2l_n+1 } }
     if p2l_n > 0 && p2l_n < 4 && (layers.length() >= 4 || p2l_n > 1) { errs.push("incomplete p2lMouth tiles") }
   }
+  match verify_face9(stage,metrics) { Ok(_) => (); Err(msg) => errs.push(msg) }
   finish_errs(errs)
 }
 

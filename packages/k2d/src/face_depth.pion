@@ -1,0 +1,344 @@
+import "base64"
+import "codec"
+import "cv"
+import "json"
+
+let FDG_W : Int = 24
+let FDG_H : Int = 32
+let FDG_QSCALE : Double = 0.000244140625
+let FDG_MAX_SLOPE : Double = 1.05
+let FDG_PI : Double = 3.141592653589793
+
+pub struct FaceDepth {
+  pub w : Int
+  pub h : Int
+  pub x0 : Double
+  pub y0 : Double
+  pub x1 : Double
+  pub y1 : Double
+  pub z_pivot : Double
+  pub q_scale : Double
+  pub source : String
+  pub vals : FixedArray[Double]
+}
+
+pub fn decode_face_depth(grid : json::Json) -> Result[FaceDepth,String] {
+  if grid.get_i64("version") != Some(1L) { return Err("faceDepthGrid version") }
+  let w = sk_int(grid,"w",16L,64L)?.to_int()
+  let h = sk_int(grid,"h",16L,64L)?.to_int()
+  let bounds = sk_vec(sk_get(grid,"bounds"),4)?
+  if bounds[2] <= bounds[0] || bounds[3] <= bounds[1] { return Err("faceDepthGrid bounds") }
+  let z_pivot = match grid.get_f64("zPivot") {
+    Some(v) if v >= -0.65 && v <= 0.0 => v
+    _ => return Err("faceDepthGrid zPivot")
+  }
+  let q_scale = match grid.get_f64("qScale") {
+    Some(v) if v > 0.0 && v <= 0.1 => v
+    _ => return Err("faceDepthGrid qScale")
+  }
+  let source = match grid.get_str("source") {
+    Some(s) if s == "geom" || s == "external" => s
+    _ => return Err("faceDepthGrid source")
+  }
+  let raw = match base64::decode(grid.get_str("data").unwrap_or("")) {
+    Ok(b) => b
+    Err(_) => return Err("faceDepthGrid data")
+  }
+  if raw.length() != w*h*2 { return Err("faceDepthGrid length") }
+  let vals = FixedArray::make(w*h,0.0)
+  for i in 0..(w*h) {
+    let u16 = raw[i*2].to_int() | (raw[i*2+1].to_int() << 8)
+    let s16 = if u16 >= 32768 { u16-65536 } else { u16 }
+    let z = s16.to_double()*q_scale
+    if z < -2.0 || z > 2.0 { return Err("faceDepthGrid value") }
+    vals[i] = z
+  }
+  Ok(FaceDepth::{ w:w,h:h,x0:bounds[0],y0:bounds[1],x1:bounds[2],y1:bounds[3],z_pivot:z_pivot,q_scale:q_scale,source:source,vals:vals })
+}
+
+pub fn sample_face_depth(fd : FaceDepth, x : Double, y : Double) -> Double {
+  let u = clamp_d((x-fd.x0)/(fd.x1-fd.x0),0.0,1.0)*(fd.w-1).to_double()
+  let v = clamp_d((y-fd.y0)/(fd.y1-fd.y0),0.0,1.0)*(fd.h-1).to_double()
+  let ix = u.floor().to_int().min(fd.w-2).max(0)
+  let iy = v.floor().to_int().min(fd.h-2).max(0)
+  let fx = u-ix.to_double()
+  let fy = v-iy.to_double()
+  let r0 = iy*fd.w
+  let r1 = (iy+1)*fd.w
+  let a = fd.vals[r0+ix]*(1.0-fx)+fd.vals[r0+ix+1]*fx
+  let b = fd.vals[r1+ix]*(1.0-fx)+fd.vals[r1+ix+1]*fx
+  a*(1.0-fy)+b*fy
+}
+
+pub fn max_face_depth_slope(fd : FaceDepth, r0 : Double) -> Double {
+  if r0 <= 0.0 || fd.w < 2 || fd.h < 2 { return 0.0 }
+  let dx = (fd.x1-fd.x0)/((fd.w-1).to_double()*r0)
+  let dy = (fd.y1-fd.y0)/((fd.h-1).to_double()*r0)
+  let mut best = 0.0
+  for y in 0..fd.h {
+    let row = y*fd.w
+    for x in 0..fd.w {
+      let cur = fd.vals[row+x]
+      if x+1 < fd.w && dx > 1.0e-9 { best = best.max((fd.vals[row+x+1]-cur).abs()/dx) }
+      if y+1 < fd.h && dy > 1.0e-9 { best = best.max((fd.vals[row+fd.w+x]-cur).abs()/dy) }
+    }
+  }
+  best
+}
+
+fn gauss2d(dx : Double, dy : Double, sx : Double, sy : Double) -> Double {
+  let ux = dx/sx.max(1.0e-6)
+  let uy = dy/sy.max(1.0e-6)
+  (-0.5*(ux*ux+uy*uy)).exp()
+}
+
+fn derive_z_pivot(r0 : Double, face_h : Double, chin_y : Int, neck : Option[codec::Image]) -> Double {
+  let aspect = face_h/(2.0*r0)
+  let d_r0 = clamp_d(0.75*aspect,0.72,1.05)
+  let mut zp = -clamp_d(0.45*d_r0,0.30,0.50)
+  match neck {
+    Some(nm) => {
+      let y0 = clamp_d(chin_y.to_double(),0.0,(nm.height-1).to_double()).to_int()
+      let y1 = clamp_d(chin_y.to_double()+0.15*face_h,0.0,(nm.height-1).to_double()).to_int()
+      let half_ws : Array[Double] = []
+      for y in y0..(y1+1) {
+        let mut lo = nm.width
+        let mut hi = -1
+        for x in 0..nm.width {
+          if nm.get_a(x,y) > 24 {
+            lo = lo.min(x)
+            hi = hi.max(x)
+          }
+        }
+        if hi-lo >= 2 { half_ws.push(0.5*(hi-lo+1).to_double()) }
+      }
+      if half_ws.length() > 0 {
+        let r_neck = cv::median_f64(half_ws)
+        if r_neck > 0.05*r0 && r_neck < 1.2*r0 {
+          zp = -clamp_d(0.5*(0.45*d_r0+r_neck/r0),0.30,0.55)
+        }
+      }
+    }
+    None => ()
+  }
+  (zp*10000.0).round()/10000.0
+}
+
+fn relax_lipschitz(vals : FixedArray[Double], w : Int, h : Int, max_dx : Double, max_dy : Double) -> Unit {
+  for _ in 0..16 {
+    for y in 0..h {
+      let row = y*w
+      for x in 0..(w-1) {
+        let d = vals[row+x+1]-vals[row+x]
+        let ex = d-clamp_d(d,-max_dx,max_dx)
+        if ex != 0.0 {
+          vals[row+x] = vals[row+x]+0.5*ex
+          vals[row+x+1] = vals[row+x+1]-0.5*ex
+        }
+      }
+    }
+    for y in 0..(h-1) {
+      let r0 = y*w
+      let r1 = (y+1)*w
+      for x in 0..w {
+        let d = vals[r1+x]-vals[r0+x]
+        let ex = d-clamp_d(d,-max_dy,max_dy)
+        if ex != 0.0 {
+          vals[r0+x] = vals[r0+x]+0.5*ex
+          vals[r1+x] = vals[r1+x]-0.5*ex
+        }
+      }
+    }
+  }
+}
+
+fn eye_box(eye : json::Json) -> Option[(Double,Double,Double,Double)] {
+  let xa = eye.get_f64("xa").unwrap_or(0.0)
+  let xb = eye.get_f64("xb").unwrap_or(0.0)
+  let iris = eye.get_array("iris").unwrap_or([])
+  if xb <= xa+1.0 || iris.length() < 2 { return None }
+  let ix = iris[0].as_f64().unwrap_or(0.5*(xa+xb))
+  let iy = iris[1].as_f64().unwrap_or(0.0)
+  let us = eye.get_array("U").unwrap_or([])
+  let ls = eye.get_array("L").unwrap_or([])
+  let mut h_sum = 0.0
+  let n = us.length().min(ls.length())
+  for i in 0..n { h_sum = h_sum+(ls[i].as_f64().unwrap_or(0.0)-us[i].as_f64().unwrap_or(0.0)).max(0.0) }
+  let eh = if n > 0 { h_sum/n.to_double() } else { 0.35*(xb-xa) }
+  Some((ix,iy,xb-xa,eh.max(1.0)))
+}
+
+pub fn bake_face_depth_grid(
+  stage : json::Json, masks : Map[String,codec::Image], ext_depth : Option[codec::Image],
+) -> Result[Option[json::Json],String] {
+  let curves = sk_get(stage,"curves")
+  let face = sk_get(curves,"face")
+  let r_arr = face.get_array("R").unwrap_or([])
+  if r_arr.length() < 8 { return Ok(None) }
+  let mut r0 = 0.0
+  for rv in r_arr { r0 = r0.max(rv.as_f64().unwrap_or(0.0)) }
+  if r0 < 4.0 { return Ok(None) }
+  let hx = match face.get_f64("cx") { Some(v) => v; None => return Ok(None) }
+  let face_top = match face.get_f64("y0") { Some(v) => v; None => return Ok(None) }
+  let face_h = r_arr.length().to_double()
+  let chin_y = face_top+face_h-1.0
+  let chin_x = face.get_f64("chinX").unwrap_or(hx)
+  let x0 = ((hx-1.35*r0)*100.0).round()/100.0
+  let y0 = ((face_top-0.20*face_h)*100.0).round()/100.0
+  let x1 = ((hx+1.35*r0)*100.0).round()/100.0
+  let y1 = ((chin_y+0.10*face_h)*100.0).round()/100.0
+  let er = eye_box(sk_get(curves,"eyeR"))
+  let el = eye_box(sk_get(curves,"eyeL"))
+  let eye_mid_y = match (er,el) {
+    (Some((_,ry,_,_)),Some((_,ly,_,_))) => 0.5*(ry+ly)
+    _ => face_top+((778.0-111.0)/1056.0)*face_h
+  }
+  let mouth = sk_get(curves,"mouth")
+  let m_xa = mouth.get_f64("xa").unwrap_or(0.0)
+  let m_xb = mouth.get_f64("xb").unwrap_or(0.0)
+  let m_ys = mouth.get_array("Y").unwrap_or([])
+  let (mx,my) = if m_xb > m_xa+1.0 && m_ys.length() >= 2 {
+    let mut sy = 0.0
+    for mv in m_ys { sy = sy+mv.as_f64().unwrap_or(eye_mid_y) }
+    (0.5*(m_xa+m_xb),sy/m_ys.length().to_double())
+  } else {
+    (hx,eye_mid_y+0.34*face_h)
+  }
+  let nx = match sk_get(stage,"noseSpec").get_f64("ax") {
+    Some(v) if (v-hx).abs() <= 0.5*r0 => v
+    _ => hx
+  }
+  let ny_tip = match masks.get("nose") {
+    Some(nm) => match mask_centroid(cv::Mask::from_alpha_gt(nm,24)) {
+      Some((_,ny)) if ny > eye_mid_y && ny < my => ny
+      _ => eye_mid_y+0.52*(my-eye_mid_y)
+    }
+    None => eye_mid_y+0.52*(my-eye_mid_y)
+  }
+  let brow_y = match (sk_get(curves,"browR").as_array(),sk_get(curves,"browL").as_array()) {
+    (Some(br),Some(bl)) if br.length() >= 2 && bl.length() >= 2 => {
+      let by = 0.5*(br[1].as_f64().unwrap_or(eye_mid_y)+bl[1].as_f64().unwrap_or(eye_mid_y))
+      if by < eye_mid_y-0.02*face_h { by } else { eye_mid_y-0.16*face_h }
+    }
+    _ => eye_mid_y-0.16*face_h
+  }
+  let y_mid = eye_mid_y+0.08*face_h
+  let r_skull = 1.22*(r0+44.0*face_h/1056.0)
+  let base_z = fn(x : Double, y : Double) -> Double {
+    let u = clamp_d((x-hx)/r_skull.max(4.0),-1.0,1.0)
+    let v = clamp_d((y-y_mid)/(0.78*face_h).max(1.0),-1.0,1.0)
+    0.62*(0.5*FDG_PI*u).cos()*(0.72+0.28*(0.5*FDG_PI*v).cos())
+  }
+  let grid = FixedArray::make(FDG_W*FDG_H,0.0)
+  let source = match ext_depth {
+    Some(dim) => {
+      let samples : Array[Double] = []
+      let fmask_opt = match masks.get("face_complete") {
+        Some(fm) if fm.width == dim.width && fm.height == dim.height => Some(cv::Mask::from_alpha_gt(fm,128))
+        _ => None
+      }
+      let fedt_opt = match fmask_opt {
+        Some(fm) => Some(cv::edt_to_nonzero(fm))
+        None => None
+      }
+      for iy in 0..FDG_H {
+        let py = y0+(y1-y0)*iy.to_double()/(FDG_H-1).to_double()
+        let qy = clamp_d(py.round(),0.0,(dim.height-1).to_double()).to_int()
+        for ix in 0..FDG_W {
+          let px = x0+(x1-x0)*ix.to_double()/(FDG_W-1).to_double()
+          let qx = clamp_d(px.round(),0.0,(dim.width-1).to_double()).to_int()
+          if dim.get_a(qx,qy) <= 128 { continue }
+          let inside = match fmask_opt {
+            Some(fm) => fm.get(qx,qy)
+            None => (px-hx).abs() <= r0 && py >= face_top && py <= chin_y
+          }
+          if inside { samples.push(pixel_luma(dim,qx,qy)/255.0) }
+        }
+      }
+      let (lo,hi) = if samples.length() >= 8 {
+        let a = cv::percentile_f64(samples,0.05)
+        let b = cv::percentile_f64(samples,0.98)
+        if b-a > 1.0e-4 { (a,b) } else { (0.0,1.0) }
+      } else { (0.0,1.0) }
+      let reach = (0.28*r0).max(2.0)
+      for iy in 0..FDG_H {
+        let py = y0+(y1-y0)*iy.to_double()/(FDG_H-1).to_double()
+        let qy = clamp_d(py.round(),0.0,(dim.height-1).to_double()).to_int()
+        for ix in 0..FDG_W {
+          let px = x0+(x1-x0)*ix.to_double()/(FDG_W-1).to_double()
+          let qx = clamp_d(px.round(),0.0,(dim.width-1).to_double()).to_int()
+          let zb = base_z(px,py)
+          let zv = if dim.get_a(qx,qy) > 128 {
+            0.04+0.74*clamp_d((pixel_luma(dim,qx,qy)/255.0-lo)/(hi-lo),0.0,1.0)
+          } else { zb }
+          let w_ext = match fedt_opt {
+            Some(edt) => {
+              let d = edt.dist[qy*dim.width+qx].to_double()
+              if d <= 0.0 { 1.0 } else { (-0.5*(d/reach)*(d/reach)).exp() }
+            }
+            None => {
+              let d = ((px-hx).abs()-r0).max(0.0).max((face_top-py).max(py-chin_y))
+              if d <= 0.0 { 1.0 } else { (-0.5*(d/reach)*(d/reach)).exp() }
+            }
+          }
+          grid[iy*FDG_W+ix] = zb*(1.0-w_ext)+zv*w_ext
+        }
+      }
+      "external"
+    }
+    None => {
+      let (er_x,er_y,er_w,er_h) = er.unwrap_or((hx-0.42*r0,eye_mid_y,0.34*r0,0.16*face_h))
+      let (el_x,el_y,el_w,el_h) = el.unwrap_or((hx+0.42*r0,eye_mid_y,0.34*r0,0.16*face_h))
+      let c_y = eye_mid_y+0.16*face_h
+      let c_rx = (er_x-0.10*r0).min(hx-0.46*r0)
+      let c_lx = (el_x+0.10*r0).max(hx+0.46*r0)
+      let n_span = (ny_tip-eye_mid_y).max(0.08*face_h)
+      for iy in 0..FDG_H {
+        let py = y0+(y1-y0)*iy.to_double()/(FDG_H-1).to_double()
+        for ix in 0..FDG_W {
+          let px = x0+(x1-x0)*ix.to_double()/(FDG_W-1).to_double()
+          let mut z = base_z(px,py)
+          z = z-0.085*gauss2d(px-er_x,py-er_y,(0.52*er_w).max(0.18*r0),(0.62*er_h).max(0.10*face_h))
+          z = z-0.085*gauss2d(px-el_x,py-el_y,(0.52*el_w).max(0.18*r0),(0.62*el_h).max(0.10*face_h))
+          z = z+0.045*gauss2d(px-hx,py-brow_y,0.66*r0,0.11*face_h)
+          z = z+0.055*gauss2d(px-c_rx,py-c_y,0.28*r0,0.13*face_h)
+          z = z+0.055*gauss2d(px-c_lx,py-c_y,0.28*r0,0.13*face_h)
+          let nt = clamp_d((py-eye_mid_y)/n_span,0.0,1.0)
+          let nv = if py < eye_mid_y {
+            gauss2d(0.0,py-eye_mid_y,1.0,0.08*face_h)
+          } else if py <= ny_tip {
+            1.0
+          } else {
+            gauss2d(0.0,py-ny_tip,1.0,0.045*face_h)
+          }
+          z = z+(0.055+0.090*nt*nt)*nv*gauss2d(px-nx,0.0,0.16*r0,1.0)
+          z = z+0.045*gauss2d(px-mx,py-my,0.24*r0,0.055*face_h)
+          z = z-0.025*gauss2d(px-chin_x,py-(my+0.42*(chin_y-my)),0.22*r0,0.045*face_h)
+          z = z+0.035*gauss2d(px-chin_x,py-(chin_y-0.07*face_h),0.22*r0,0.065*face_h)
+          grid[iy*FDG_W+ix] = z
+        }
+      }
+      "geom"
+    }
+  }
+  let f32 = FixedArray::make(FDG_W*FDG_H,0.0f)
+  for i in 0..(FDG_W*FDG_H) { f32[i] = Float::from_double(grid[i]) }
+  let sm = cv::gaussian_blur_f32(f32,FDG_W,FDG_H,0.85)
+  for i in 0..(FDG_W*FDG_H) { grid[i] = sm[i].to_double() }
+  let max_dx = FDG_MAX_SLOPE*((x1-x0)/((FDG_W-1).to_double()*r0))
+  let max_dy = FDG_MAX_SLOPE*((y1-y0)/((FDG_H-1).to_double()*r0))
+  relax_lipschitz(grid,FDG_W,FDG_H,max_dx,max_dy)
+  let raw = Bytes::new(FDG_W*FDG_H*2)
+  for i in 0..(FDG_W*FDG_H) {
+    let q = clamp_d((grid[i]/FDG_QSCALE).round(),-32767.0,32767.0).to_int()
+    let u16 = if q < 0 { q+65536 } else { q }
+    raw[i*2] = (u16 & 255).to_byte()
+    raw[i*2+1] = ((u16 >> 8) & 255).to_byte()
+  }
+  let zp = derive_z_pivot(r0,face_h,chin_y.round().to_int(),masks.get("neck"))
+  Ok(Some(jobj([
+    ("version",jint(1L)),("w",jint(FDG_W.to_int64())),("h",jint(FDG_H.to_int64())),
+    ("bounds",ir_numbers([x0,y0,x1,y1])),("zPivot",jflt(zp)),("qScale",jflt(FDG_QSCALE)),
+    ("source",jstr(source)),("data",jstr(base64::encode(raw))),
+  ])))
+}

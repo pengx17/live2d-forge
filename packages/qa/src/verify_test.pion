@@ -434,3 +434,55 @@ test "extreme pose kinematic gate catches rigid distortion and triangle flips" {
   }
   debug_assert(err_msg(seams(doc,p_flip,Map::new())).contains("extreme pose flip"),"catches extreme pose triangle flip")
 }
+
+test "rig_head 9-axis gate passes clean faceDepthGrid and catches bad zPivot, steep spike, and cheek breach" {
+  let enc = fn(im : codec::Image) -> Bytes { match codec::encode_png(im) { Ok(v) => v; Err(e) => panic(e) } }
+  let face = codec::Image::new(112,140)
+  for y in 0..140 {
+    for x in 0..112 {
+      let ux = (x.to_double()-56.0)/52.0
+      let uy = (y.to_double()-70.0)/66.0
+      if ux*ux+uy*uy <= 1.0 { face.set_rgba(x,y,236,202,180,255) }
+    }
+  }
+  let eye = solid_png(20,12,248,248,248,255)
+  let nose = solid_png(6,8,210,165,148,255)
+  let mouth = solid_png(24,6,200,120,120,255)
+  let neck = solid_png(36,60,232,196,174,255)
+  let ir_s = "{'canvas':{'w':256,'h':256},'stage':{'tune':{'depth':1.0},'eyeTune':{}}," +
+  "'layers':[{'name':'首','path':'上半身','domain':'skin','x':110,'y':176,'attach':{'frame':'neck','mode':'fitted'}}," +
+  "{'name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':72,'y':42,'attach':{'frame':'head','mode':'rigid'}}," +
+  "{'name':'白目R','path':'頭/目','domain':'eye','x':96,'y':100,'attach':{'frame':'head','mode':'rigid'}}," +
+  "{'name':'白目L','path':'頭/目','domain':'eye','x':140,'y':100,'attach':{'frame':'head','mode':'rigid'}}," +
+  "{'name':'鼻','path':'頭/顔','domain':'skin','x':125,'y':122,'attach':{'frame':'head','mode':'rigid'}}," +
+  "{'name':'閉口','path':'頭/顔','domain':'skin','x':116,'y':146,'attach':{'frame':'head','mode':'rigid'}}]}"
+  let bytes = pack_ir(ir_s,[neck,enc(face),eye,eye,nose,mouth])
+  let rep = verify_bundle(bytes)
+  debug_assert(rep.get_bool("ok") == Some(true),"clean 9-axis bundle passes")
+  let sum = value(rep,"summary")
+  debug_assert(sum.get_i64("face9AxisFlips") == Some(0L),"zero 9-axis flips")
+  debug_assert(sum.get_f64("faceDepthMaxSlope").unwrap_or(9.0) <= 1.06,"baked slope within Lipschitz bound")
+  let (doc,_) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let st = value(doc,"stage")
+  let fg = value(st,"faceDepthGrid")
+  let bad_zp = st.set_field("faceDepthGrid",fg.set_field("zPivot",json::Json::float(0.2)).unwrap_or(fg)).unwrap_or(st)
+  debug_assert(err_msg(verify_face9(bad_zp,[])).contains("zPivot"),"rejects invalid zPivot")
+  let bad_val = st.set_field("faceDepthGrid",fg.set_field("qScale",json::Json::float(0.002)).unwrap_or(fg)).unwrap_or(st)
+  debug_assert(err_msg(verify_face9(bad_val,[])).contains("value"),"rejects out-of-range value")
+  let bad_sl = st.set_field("faceDepthGrid",fg.set_field("qScale",json::Json::float(0.0006)).unwrap_or(fg)).unwrap_or(st)
+  debug_assert(err_msg(verify_face9(bad_sl,[])).contains("slope exceeds bound"),"rejects steep slope")
+  let tune_hi = st.set_field("tune",json::Json::obj([("depth",json::Json::float(12.0))])).unwrap_or(st)
+  let m_hi = err_msg(verify_face9(tune_hi,[]))
+  debug_assert(m_hi.contains("collapse") || m_hi.contains("detachment") || m_hi.contains("flip") || m_hi.contains("breach"),"rejects extreme depth amplification: "+m_hi)
+  let face_only = tune_hi.set_field("curves",json::Json::obj([("face",value(value(st,"curves"),"face"))])).unwrap_or(tune_hi)
+  let face_only_no_nose = face_only.without_keys(["noseSpec"]).unwrap_or(face_only)
+  debug_assert(err_msg(verify_face9(face_only_no_nose,[])).contains("9-axis face mesh flip"),"rejects 9-axis mesh flip")
+  let bad_eye_c = value(st,"curves").set_field("eyeL",json::Json::obj([
+    ("xa",json::Json::int(165L)),("xb",json::Json::int(196L)),
+    ("iris",json::Json::arr([json::Json::float(180.0),json::Json::float(106.0)])),
+  ])).unwrap_or(value(st,"curves"))
+  let st_breach = st.set_field("curves",bad_eye_c).unwrap_or(st)
+  debug_assert(err_msg(verify_face9(st_breach,[])).contains("cheek breach"),"rejects out-of-cheek eye")
+  let bad_nose = st.set_field("noseSpec",json::Json::obj([("ax",json::Json::float(215.0))])).unwrap_or(st)
+  debug_assert(err_msg(verify_face9(bad_nose,[])).contains("nose cheek breach"),"rejects out-of-cheek nose")
+}
