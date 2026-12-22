@@ -14,7 +14,8 @@ import { RELIGHT_POST_WGSL, relightPostWgsl } from '../stage/k2d/wgsl_relight.js
 import { MATERIALS_WGSL } from '../stage/k2d/wgsl_materials.js';
 import { BLOOM_WGSL } from '../stage/k2d/wgsl_bloom.js';
 import { bindK2D2Ornaments } from '../stage/k2d/ornament_volume.js';
-import { checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js';
+import { checkSignedAreaFloat32, createSkeletonSolver } from '../stage/k2d/skeleton.js';
+import { createBodyMotion } from '../stage/k2d/body_motion.js';
 import { isMobileTier, mobileDprConfig, mobileGridDims, sampleBindingGrid } from '../stage/k2d/mobile_tier.js';
 import { decodeFaceDepthGrid, sampleFaceDepth, buildAnalyticalFaceDepth, resolveFaceDepth } from '../stage/k2d/face_depth.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
@@ -565,4 +566,104 @@ test('createHead3D 9-axis faceDepthGrid + zPivot keeps rest identity, cervical p
   const legacy = createHead3D({ ...baseModel, head3dMode: undefined }, [], { ...tune, yawMax: 14, upMax: 9, downMax: 13 });
   assert.equal(legacy.hasFaceDepth, false);
   assert.equal(resolveFaceDepth({ head3dMode: undefined }, { HX: 1030, FACE_TOP: 110, FACE_H: 196, CHIN_Y: 305, CHIN_X: 1030, R0: 92, S: 196 / 1056, eyeMidY: 210 }), null);
+});
+
+test('createBodyMotion drives phased torso/arm cascade with SO(2) equivariance, 0/1/2-leg support, zero anchor error, and clean zero when off', () => {
+  function makeRig(angleDeg = 0, legs = 2) {
+    const rad = angleDeg * Math.PI / 180, ca = Math.cos(rad), sa = Math.sin(rad);
+    const rot = (x, y) => [0.5 + (x - 0.5) * ca - (y - 0.5) * sa, 0.5 + (x - 0.5) * sa + (y - 0.5) * ca];
+    const vec = (x, y) => [x * ca - y * sa, x * sa + y * ca];
+    const bones = [
+      { id: 'pelvis', parent: null, rest: rot(0.5, 0.50), local: [...rot(0.5, 0.50), 0] },
+      { id: 'spine', parent: 'pelvis', rest: rot(0.5, 0.36), local: [...vec(0, -0.14), 0] },
+      { id: 'chest', parent: 'spine', rest: rot(0.5, 0.24), local: [...vec(0, -0.12), 0] },
+      { id: 'neck', parent: 'chest', rest: rot(0.5, 0.16), local: [...vec(0, -0.08), 0] },
+      { id: 'head', parent: 'neck', rest: rot(0.5, 0.11), local: [...vec(0, -0.05), 0] },
+      { id: 'shoulder_L', parent: 'chest', rest: rot(0.41, 0.24), local: [...vec(-0.09, 0), 0] },
+      { id: 'elbow_L', parent: 'shoulder_L', rest: rot(0.39, 0.365), local: [...vec(-0.02, 0.125), 0] },
+      { id: 'wrist_L', parent: 'elbow_L', rest: rot(0.37, 0.49), local: [...vec(-0.02, 0.125), 0] },
+      { id: 'hand_L', parent: 'wrist_L', rest: rot(0.36, 0.53), local: [...vec(-0.01, 0.04), 0] },
+      { id: 'shoulder_R', parent: 'chest', rest: rot(0.59, 0.24), local: [...vec(0.09, 0), 0] },
+      { id: 'elbow_R', parent: 'shoulder_R', rest: rot(0.61, 0.365), local: [...vec(0.02, 0.125), 0] },
+      { id: 'wrist_R', parent: 'elbow_R', rest: rot(0.63, 0.49), local: [...vec(0.02, 0.125), 0] },
+      { id: 'hand_R', parent: 'wrist_R', rest: rot(0.64, 0.53), local: [...vec(0.01, 0.04), 0] },
+    ];
+    const chains = [
+      { id: 'arm_L', root: 'shoulder_L', mid: 'elbow_L', end: 'wrist_L', foldPole: vec(-1, 0), sigma: 1, z0: 0.02 },
+      { id: 'arm_R', root: 'shoulder_R', mid: 'elbow_R', end: 'wrist_R', foldPole: vec(-1, 0), sigma: 1, z0: 0.02 },
+    ];
+    const contacts = [];
+    if (legs >= 1) {
+      bones.push(
+        { id: 'hip_L', parent: 'pelvis', rest: rot(0.45, 0.52), local: [...vec(-0.05, 0.02), 0] },
+        { id: 'knee_L', parent: 'hip_L', rest: rot(0.46, 0.71), local: [...vec(0.01, 0.19), 0] },
+        { id: 'foot_L', parent: 'knee_L', rest: rot(0.47, 0.90), local: [...vec(0.01, 0.19), 0] },
+      );
+      chains.push({ id: 'leg_L', root: 'hip_L', mid: 'knee_L', end: 'foot_L', foldPole: vec(-1, 0), sigma: 1, z0: 0.03 });
+      contacts.push({ id: 'anchor_L', state: 'anchored', link: 'foot_L', local: [0, 0] });
+    }
+    if (legs >= 2) {
+      bones.push(
+        { id: 'hip_R', parent: 'pelvis', rest: rot(0.55, 0.52), local: [...vec(0.05, 0.02), 0] },
+        { id: 'knee_R', parent: 'hip_R', rest: rot(0.54, 0.71), local: [...vec(-0.01, 0.19), 0] },
+        { id: 'foot_R', parent: 'knee_R', rest: rot(0.53, 0.90), local: [...vec(-0.01, 0.19), 0] },
+      );
+      chains.push({ id: 'leg_R', root: 'hip_R', mid: 'knee_R', end: 'foot_R', foldPole: vec(-1, 0), sigma: 1, z0: 0.03 });
+      contacts.push({ id: 'anchor_R', state: 'anchored', link: 'foot_R', local: [0, 0] });
+    }
+    return { version: 1, canvas: { w: 1000, h: 1000 }, axes: { u: vec(0, -1), s: vec(1, 0) }, bones, chains, contacts };
+  }
+
+  function runRig(angleDeg, legs) {
+    const solver = createSkeletonSolver(makeRig(angleDeg, legs), { motion: { speed: 145, acceleration: 1300 } });
+    const bm = createBodyMotion(solver.rig);
+    let st, drive;
+    for (let i = 0; i < 60; i++) {
+      const t = i / 60;
+      drive = bm.step(1 / 60, t * 1000, {
+        idle: true, yaw: 20, pitch: -8, roll: 5, breath: Math.sin(t * 1.5),
+        speaking: true, mouthOpen: 0.55, act: { activeBeat: 'curious_tilt', roll: 4 },
+        limbDrive: { patW: 0, tapW: 0.3, tapSide: 1, voiceAmp: 0.5 }, userBody: 1, secondary: true,
+      });
+      st = solver.step(1 / 60, { breath: Math.sin(t * 1.5), w: drive.w, lean: drive.lean, armRad: drive.armRad });
+      assert.equal(st.anchorError, 0);
+    }
+    return { solver, bm, st, drive };
+  }
+
+  const r0 = runRig(0, 2);
+  const r37 = runRig(37, 2);
+  const r90 = runRig(90, 2);
+  assert.ok(Math.abs(r0.drive.w) > 0.2 && Math.abs(r0.drive.lean) > 0.01);
+  assert.ok(Math.abs(r0.drive.armRad.elbow_L) > 0.05 && Math.abs(r0.drive.armRad.hand_R) > 0.05);
+  assert.ok(r0.drive.armRad.elbow_L !== r0.drive.armRad.elbow_R, 'L/R arms carry natural asymmetry');
+
+  // Exact SO(2) rotation equivariance across 0°, 37°, 90°
+  for (const [deg, rotRun] of [[37, r37], [90, r90]]) {
+    assert.ok(Math.abs(rotRun.drive.w - r0.drive.w) < 1e-9);
+    assert.ok(Math.abs(rotRun.drive.lean - r0.drive.lean) < 1e-9);
+    for (const k of ['shoulder_L', 'shoulder_R', 'elbow_L', 'elbow_R', 'wrist_L', 'wrist_R', 'hand_L', 'hand_R']) {
+      assert.ok(Math.abs(rotRun.drive.armRad[k] - r0.drive.armRad[k]) < 1e-9, `SO(2) armRad ${k} at ${deg}°`);
+    }
+    const rad = deg * Math.PI / 180, ca = Math.cos(rad), sa = Math.sin(rad);
+    for (const id of ['chest', 'elbow_L', 'wrist_R', 'hand_L']) {
+      const b0 = r0.st.bones.get(id), br = rotRun.st.bones.get(id);
+      const dx0 = b0.p[0] - b0.rest[0], dy0 = b0.p[1] - b0.rest[1];
+      const rx = dx0 * ca - dy0 * sa, ry = dx0 * sa + dy0 * ca;
+      assert.ok(Math.hypot((br.p[0] - br.rest[0]) - rx, (br.p[1] - br.rest[1]) - ry) < 1e-3, `SO(2) bone ${id} at ${deg}°`);
+    }
+  }
+
+  // 0-leg and 1-leg rigs work identically with zero anchor error
+  for (const legs of [0, 1]) {
+    const rl = runRig(0, legs);
+    assert.equal(rl.st.anchorError, 0);
+    assert.ok(Math.abs(rl.drive.armRad.elbow_L) > 0.05);
+  }
+
+  // Turning off userBody zeroes all drive outputs cleanly
+  const offOut = r0.bm.step(1 / 60, 1000, { yaw: 20, speaking: true, mouthOpen: 0.8, userBody: 0 });
+  assert.equal(offOut.w, 0);
+  assert.equal(offOut.lean, 0);
+  for (const v of Object.values(offOut.armRad)) assert.equal(v, 0);
 });

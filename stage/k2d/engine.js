@@ -9,6 +9,7 @@ import { createPaintedExpression, loadExpressionGuide } from './painted_expressi
 import { setupKeyShapes } from './keyshape_k2d.js';
 import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle } from './skeleton.js';
 import { IS_MOBILE, sampleBindingGrid } from './mobile_tier.js';
+import { createBodyMotion } from './body_motion.js';
 
 export { parseK2D2Bundle };
 
@@ -901,7 +902,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   const phys = createHairInertiaPhysics(model, byName, head, tune, eyeTune, user, q);
   const { SWAY, CLUMP_DEF, PHYS, PHYS_BY_LAYER, swayByLayer, clumpPart, hairPart, physPart } = phys;
 
-  const updateWind = stage?.adapt(phys);
+  const updateWind = stage?.adapt(phys), bodyMotion = stage ? createBodyMotion(stage.solver.rig) : null;
   const limbDrive = {};
   const waistY = model.waistY ?? PIV[1];
 
@@ -2430,8 +2431,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     F.mouthForm = clamp(F.mouthForm + ex.mouthForm, -1.2, 1.2);
     F.mouthWidth = F.mouthWidth * ex.mouthWidth;
 
-    const root = stage?.step(dt, { ...input, breath, user,
-      w:input.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)/2 });
+    const bm = bodyMotion?.step(dt, timeMs, { idle, yaw: F.yaw, pitch: F.pitch, roll: F.roll, breath: Number(breath), speaking: !!cue?.speech, mouthOpen: F.mouthOpen, act, limbDrive, userBody: user.body, secondary: input.secondary !== false, idleWave: input.idleWave });
+    const root = stage?.step(dt, { ...input, breath, user, w: input.w ?? bm?.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)/2, lean: input.lean ?? bm?.lean, armRad: input.armRad ?? bm?.armRad });
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body, root);
     const inhale = stage ? Number(breath)*user.body : limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
     const rebound = stage ? 0 : limbDrive.active ? limbDrive.rebound : F._actingRebound;
@@ -2719,10 +2720,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   function reset() {
-    nowT = 0;
-    frameT = 0;
-    exprName = '通常';
-    exprT0 = -1e9;
+    nowT = frameT = 0; exprName = '通常'; exprT0 = -1e9;
     ex.eyeMul = 1; ex.mouthWidth = 1; ex.eyeMulR = 1; ex.eyeMulL = 1;
     for (const k of EX_KEYS) { ex[k] = 0; exV[k] = 0; }
     for (const k in diffW) diffW[k] = 0;
@@ -2734,7 +2732,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     dragAccX = 0; dragAccY = 0;
     for (const key in limbDrive) delete limbDrive[key];
     if (stage) {
-      stage.reset();
+      stage.reset(); bodyMotion?.reset();
       for (const part of parts) part.gravityAngle = 0;
     }
     drape.reset();

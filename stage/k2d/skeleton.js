@@ -616,16 +616,19 @@ export function createSkeletonSolver(skeleton, options = {}) {
     const rotations = new Map([['pelvis',kp*weight.x],['chest',chest.x],['shoulder',shoulder.x],['neck',neck.x]]);
     if (Math.abs(spine) > 1e-5*L)
       rotations.set('spine',lean.x+(chestX.x-current.q[0]-kp*weight.x*waist)/spine);
-    const ax = (chestX.v-prev.chestX.v)/h;
+    const ax = (chestX.v-prev.chestX.v)/h, armRad = input.armRad;
     const dynamics = { weight,dy,lift,lean,chestX,chest,shoulder,neck,arms:{} };
-    for (const [id,{omega,axis,leff}] of arms)
-      dynamics.arms[id] = stepOsc(prev.arms[id],0,omega,0.5,-ax*axis/leff);
+    for (const [id,{omega,axis,leff}] of arms) {
+      const t = armRad && Object.hasOwn(armRad,id) ? armRad[id] : 0;
+      dynamics.arms[id] = stepOsc(prev.arms[id],t,omega,t ? 0.68 : 0.5,-ax*axis/leff);
+    }
     const world = new Map(), roles = options.roles ?? {}, localRad = input.localRad ?? {};
     for (const {id,parent} of order) {
       const angle = world.get(parent) ?? 0;
       const role = Object.hasOwn(roles,id) ? roles[id] : id.replace(/_[LR]$/, '');
       const swing = dynamics.arms[id]?.x ?? 0;
-      const local = Object.hasOwn(localRad,id) ? localRad[id] : (rotations.has(role) ? rotations.get(role)-angle+swing : 0);
+      const extra = armRad && Object.hasOwn(armRad,id) ? armRad[id] : 0;
+      const local = Object.hasOwn(localRad,id) ? localRad[id] : (rotations.has(role) ? rotations.get(role)-angle+swing : extra);
       q.push(local);
       world.set(id,angle+local);
     }
