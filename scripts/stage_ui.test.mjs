@@ -408,6 +408,16 @@ test('relightPostWgsl preserves desktop shader and downsamples mobile relight ta
   assert.ok(mob.includes('i < 8'));
   assert.ok(!mob.includes('i < 24'));
   assert.ok(mob.includes('k = k + 2'));
+
+  for (const wgsl of [desk, mob]) {
+    assert.ok(wgsl.includes('limbusBand'));
+    assert.ok(wgsl.includes('farBias'));
+    assert.ok(wgsl.includes('r.cloth.z'));
+    assert.ok(wgsl.includes('r.cloth.w'));
+    assert.ok(wgsl.includes('smoothstep(0.56, 0.88, r2)'));
+    assert.ok(!wgsl.includes('smoothstep(0.42, 0.64, dot(p, p))'));
+    assert.ok(wgsl.includes('depthEyes && lowerTear > 0.04 && eyeGate > 0.0'));
+  }
 });
 
 test('createBust scales proportionally for small cups and honors optional gain/damp without changing default large cups', () => {

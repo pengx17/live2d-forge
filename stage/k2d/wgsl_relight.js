@@ -678,18 +678,30 @@ fn computePost(uv: vec2f) -> PostResult {
       let slope = select(r.materialCfg.yz, r.irisLens.xy, useR);
       let V = normalize(vec3f(slope * vec2f(1.0, -1.0), 1.0));
       let p = eyeLocal * vec2f(1.0, -1.0);
-      let N = normalize(vec3f(p * vec2f(0.95, 1.16), sqrt(max(0.14, 1.0 - dot(p, p)))));
+      let r2 = dot(p, p);
+      let N = normalize(vec3f(p * vec2f(0.95, 1.16), sqrt(max(0.14, 1.0 - r2))));
       let pigment = baseLin / max(0.075, max(baseLin.r, max(baseLin.g, baseLin.b)));
       let coverage = smoothstep(0.12, 0.94, irisMask) * eyeGate * (1.0 - lidOcc) * min(1.0, fxEye);
       let wall = p + V.xy * (0.20 * eyeGate);
       var shine = crystalEyeLight(wall, N, L_key, r.keyCol.rgb, pigment) * keyAtt;
-      if (lanActive) {
-        shine += crystalEyeLight(wall, N, Ll_save, r.lanternCol.rgb, pigment) * lAtt_save;
-      }
+      if (lanActive) { shine += crystalEyeLight(wall, N, Ll_save, r.lanternCol.rgb, pigment) * lAtt_save; }
       let env = studioReflection(reflect(-V, N), 0.14, L_key, rimColor);
       let NoV = clamp(dot(N, V), 0.0, 1.0);
-      let F = schlickFresnel(vec3f(0.0255), NoV) * smoothstep(0.23, 0.58, NoV) * (1.0 - smoothstep(0.42, 0.64, dot(p, p)));
-      litLin += (shine + F * env - 0.12 * litLin) * coverage;
+      let F = schlickFresnel(vec3f(0.0255), NoV) * smoothstep(0.18, 0.50, NoV) * (1.0 - smoothstep(0.56, 0.88, r2));
+      let limbusBand = smoothstep(0.54, 0.82, r2) * (1.0 - smoothstep(0.86, 1.08, r2));
+      let farBias = mix(0.22, 1.0, smoothstep(-0.14, 0.60, -dot(p, V.xy) / max(0.06, sqrt(max(1e-5, r2)) * max(0.12, length(V.xy)))));
+      let rimLight = clamp(0.52 + 0.36 * keyAtt + select(0.0, 0.28 * min(1.0, lAtt_save), lanActive), 0.38, 1.15);
+      let limbusW = limbusBand * pow(1.0 - NoV, 2.35) * farBias * smoothstep(0.06, 0.62, irisMask) * eyeGate * (1.0 - lidOcc) * min(1.0, fxEye) * max(0.0, r.cloth.z);
+      let limbusCol = mix(vec3f(0.78, 0.91, 1.08), env, 0.18) * mix(vec3f(1.0), pigment * 0.72 + vec3f(0.28), 0.38);
+      litLin += (shine + F * env - 0.12 * litLin) * coverage + min(vec3f(0.36), limbusCol * (limbusW * rimLight * 0.62));
+    }
+    if (depthEyes && lowerTear > 0.04 && eyeGate > 0.0 && r.cloth.w > 0.0) {
+      let tearOpen = eyeGate * (1.0 - lidOcc) * smoothstep(0.04, 0.55, lowerTear) * min(1.0, fxEye) * min(2.0, r.cloth.w);
+      let tearFocus = (0.28 + 0.72 * smoothstep(0.0, 0.85, irisMask)) * (1.0 - smoothstep(0.65, 1.15, abs(eyeLocal.x)));
+      let tearK = smoothstep(-0.25, 0.65, L_key.y * 0.45 + L_key.z * 0.75) * keyAtt;
+      let tearLan = select(vec3f(0.0), mix(vec3f(0.97, 0.97, 1.0), r.lanternCol.rgb, 0.42) * min(0.16, lAtt_save * 0.13), lanActive);
+      let tearCol = mix(vec3f(0.94, 0.97, 1.0), r.keyCol.rgb, 0.18) * (0.05 + 0.09 * tearK) + tearLan;
+      litLin += min(vec3f(0.18), tearCol) * (tearOpen * tearFocus);
     }
     if (!layered && fxEye > 0.01 && eyeLayer > 0.05) {
       let pE = select(vec2f(0.0, 0.45), eyeLocal, hasEyeDome);
@@ -697,27 +709,17 @@ fn computePost(uv: vec2f) -> PostResult {
       let outDir = select(vec2f(0.0, 1.0), pE / max(rE, 0.001), rE > 0.05);
       let nCornea = normalize(vec3f(pE.x * 0.78, -pE.y * 0.78, sqrt(max(0.28, 1.0 - min(rE * rE, 0.92) * 0.58))));
       let irisRing = irisMask * smoothstep(0.10, 0.42, luma) * smoothstep(0.90, 0.58, luma) * smoothstep(0.16, 0.74, rE) * smoothstep(1.12, 0.84, rE);
-      let openGate = smoothstep(0.18, 0.52, r.headState.w) * (1.0 - lidOcc * 0.72)
-                   * select(0.31, 1.0, mode == CLASSIC);
-
+      let openGate = smoothstep(0.18, 0.52, r.headState.w) * (1.0 - lidOcc * 0.72) * select(0.31, 1.0, mode == CLASSIC);
       let cDirK = normalize(vec2f(-L_key.x, L_key.y) + vec2f(0.0, 0.30));
       let caustK = pow(clamp(dot(outDir, cDirK), 0.0, 1.0), 2.1) * irisRing * openGate * keyAtt;
       let irisGlowCol = pow(max(baseLin, vec3f(0.06, 0.09, 0.20)), vec3f(0.76)) * mix(vec3f(0.92, 0.98, 1.22), r.keyCol.rgb, 0.36);
       litLin += irisGlowCol * caustK * 1.65 * fxEye;
-
       let hEyeK = normalize(L_key + V_live);
       let catchK = (pow(max(dot(nCornea, hEyeK), 0.0), 105.0) * 1.55 + pow(max(dot(nCornea, hEyeK), 0.0), 26.0) * 0.24) * irisMask * openGate * keyAtt * fxEye;
       let catchColK = mix(vec3f(1.0, 0.99, 1.0), r.keyCol.rgb, 0.32) * catchK;
       litLin += catchColK;
-      if (fxBloom > 0.01) {
-        bloomEmit += max(catchColK - vec3f(0.50), vec3f(0.0)) * 0.42;
-      }
-
-      if (lowerTear > 0.05) {
-        let tearGlint = lowerTear * smoothstep(-0.15, 0.55, dot(nCornea, L_key)) * openGate * keyAtt * 0.42;
-        litLin += mix(vec3f(0.92, 0.96, 1.05), r.keyCol.rgb, 0.35) * tearGlint;
-      }
-
+      if (fxBloom > 0.01) { bloomEmit += max(catchColK - vec3f(0.50), vec3f(0.0)) * 0.42; }
+      if (lowerTear > 0.05) { litLin += mix(vec3f(0.92, 0.96, 1.05), r.keyCol.rgb, 0.35) * lowerTear * smoothstep(-0.15, 0.55, dot(nCornea, L_key)) * openGate * keyAtt * 0.42; }
       if (lanActive) {
         let cDirL = normalize(vec2f(-Ll_save.x, Ll_save.y) + vec2f(0.0, 0.24));
         let caustL = pow(clamp(dot(outDir, cDirL), 0.0, 1.0), 2.0) * irisRing * openGate * lAtt_save;
@@ -726,12 +728,8 @@ fn computePost(uv: vec2f) -> PostResult {
         let catchL = (pow(max(dot(nCornea, hEyeL), 0.0), 125.0) * 1.35 + pow(max(dot(nCornea, hEyeL), 0.0), 32.0) * 0.22) * irisMask * openGate * lAtt_save * fxEye;
         let catchColL = mix(vec3f(1.0), r.lanternCol.rgb, 0.42) * catchL;
         litLin += catchColL;
-        if (fxBloom > 0.01) {
-          bloomEmit += max(catchColL - vec3f(0.50), vec3f(0.0)) * 0.52;
-        }
-        if (lowerTear > 0.05) {
-          litLin += mix(vec3f(0.96, 0.98, 1.04), r.lanternCol.rgb, 0.50) * lowerTear * openGate * lAtt_save * 0.50;
-        }
+        if (fxBloom > 0.01) { bloomEmit += max(catchColL - vec3f(0.50), vec3f(0.0)) * 0.52; }
+        if (lowerTear > 0.05) { litLin += mix(vec3f(0.96, 0.98, 1.04), r.lanternCol.rgb, 0.50) * lowerTear * openGate * lAtt_save * 0.50; }
       }
     }
 
