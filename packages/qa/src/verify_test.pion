@@ -486,3 +486,72 @@ test "rig_head 9-axis gate passes clean faceDepthGrid and catches bad zPivot, st
   let bad_nose = st.set_field("noseSpec",json::Json::obj([("ax",json::Json::float(215.0))])).unwrap_or(st)
   debug_assert(err_msg(verify_face9(bad_nose,[])).contains("nose cheek breach"),"rejects out-of-cheek nose")
 }
+
+test "verify_bundle passes non-standing poses: seated, crouched bent-ankle, 37/90 deg rotated, overhead arm, and kneeling via IR" {
+  let check_k2 = fn(label : String, raw : String, dims : Array[(Int,Int)]) -> Unit {
+    let chunks : Array[Bytes] = []
+    let mut off = 0
+    let mut s = raw
+    for i in 0..dims.length() {
+      let p = solid_png(dims[i].0,dims[i].1,180,180,180,255)
+      s = s.replace("__OFF"+i.to_string()+"__",off.to_string()).replace("__LEN"+i.to_string()+"__",p.length().to_string())
+      off = off+p.length()
+      chunks.push(p)
+    }
+    let j = json::parse(s.replace("'","\"")).unwrap_or(json::Json::null())
+    let k1 = k2d::build_k2d_bytes(j,chunks).unwrap_or(Bytes::new(0))
+    let b = match k2d::build_k2d2_from_k2d1(k1) { Ok(v) => v; Err(e) => panic(label+": "+e) }
+    let rep = verify_bundle(b)
+    if rep.get_bool("ok") != Some(true) { panic(label+": "+json::stringify(rep).unwrap_or("")) }
+  }
+  let seated = "{'size':[256,256],'waistY':110,'curves':{'face':{'cx':128,'y0':20,'R':[8,10,8]}}," +
+  "'pose':{'gravity':[0,1],'contacts':[{'id':'seat_pelvis','link':'pelvis','state':'anchored'}]}," +
+  "'lowerRig':{'legs':[{'frame':'leg_l','hip':[0.44,0.52],'knee':[0.32,0.58],'ankle':[0.36,0.82],'stance':'lifted'}," +
+  "{'frame':'leg_r','hip':[0.56,0.52],'knee':[0.68,0.58],'ankle':[0.64,0.82],'stance':'lifted'}]}," +
+  "'layers':[{'id':0,'name':'skirt','x':70,'y':105,'w':116,'h':75,'off':__OFF0__,'len':__LEN0__,'ir':{'attach':{'frame':'body','mode':'free'}}}]}"
+  check_k2("seated",seated,[(116,75)])
+
+  let crouched = "{'size':[1024,1024],'waistY':460,'curves':{'face':{'cx':512,'y0':80,'R':[20,24,20]}}," +
+  "'lowerRig':{'legs':[{'frame':'leg_l','hip':[0.38,0.52],'knee':[0.28,0.72],'ankle':[0.46,0.86],'heel':[0.40,0.92],'toe':[0.54,0.92],'stance':'planted'}," +
+  "{'frame':'leg_r','hip':[0.58,0.52],'knee':[0.66,0.72],'ankle':[0.58,0.86],'heel':[0.52,0.92],'toe':[0.66,0.92],'stance':'planted'}]}," +
+  "'layers':[{'id':0,'name':'leg_l','x':240,'y':500,'w':360,'h':480,'off':__OFF0__,'len':__LEN0__,'ir':{'attach':{'frame':'leg_l','mode':'fitted'}}}," +
+  "{'id':1,'name':'leg_r','x':480,'y':500,'w':240,'h':480,'off':__OFF1__,'len':__LEN1__,'ir':{'attach':{'frame':'leg_r','mode':'fitted'}}}]}"
+  check_k2("crouched",crouched,[(360,480),(240,480)])
+
+  let deg37 = 37.0*3.141592653589793/180.0
+  let c37 = deg37.cos(); let s37 = deg37.sin()
+  let rp = fn(u : Double, v : Double) -> String {
+    let du = u-0.5; let dv = v-0.5
+    let nu = ((0.5+du*c37-dv*s37)*10000.0).round()/10000.0
+    let nv = ((0.5+du*s37+dv*c37)*10000.0).round()/10000.0
+    "["+nu.to_string()+","+nv.to_string()+"]"
+  }
+  let up37 = "["+(s37*10000.0).round().to_string()+","+(-c37*10000.0).round().to_string()+"]"
+  let rot37 = "{'size':[1024,1024],'pose':{'axes':{'up':"+up37+"},'neck':"+rp(0.5,0.22)+",'head':"+rp(0.5,0.14)+",'waist':"+rp(0.5,0.44)+"}," +
+  "'lowerRig':{'legs':[{'frame':'leg_l','hip':"+rp(0.44,0.52)+",'knee':"+rp(0.44,0.72)+",'ankle':"+rp(0.44,0.88)+",'heel':"+rp(0.39,0.93)+",'toe':"+rp(0.49,0.93)+",'stance':'planted'}," +
+  "{'frame':'leg_r','hip':"+rp(0.56,0.52)+",'knee':"+rp(0.56,0.72)+",'ankle':"+rp(0.56,0.88)+",'heel':"+rp(0.51,0.93)+",'toe':"+rp(0.61,0.93)+",'stance':'planted'}]}," +
+  "'layers':[{'id':0,'name':'leg','x':150,'y':420,'w':420,'h':500,'off':__OFF0__,'len':__LEN0__,'ir':{'attach':{'frame':'leg_l','mode':'fitted'}}}," +
+  "{'id':1,'name':'skirt','x':200,'y':250,'w':480,'h':520,'off':__OFF1__,'len':__LEN1__,'ir':{'attach':{'frame':'body','mode':'free'}}}]}"
+  check_k2("rot37",rot37,[(420,500),(480,520)])
+
+  let rot90 = "{'size':[256,256],'pose':{'axes':{'up':[-1,0]},'neck':[0.28,0.50],'head':[0.18,0.50],'waist':[0.56,0.50]," +
+  "'contacts':[{'id':'recline_pelvis','link':'pelvis','state':'anchored'}]}," +
+  "'layers':[{'id':0,'name':'torso','x':60,'y':90,'w':140,'h':70,'off':__OFF0__,'len':__LEN0__,'ir':{'attach':{'frame':'body','mode':'fitted'}}}]}"
+  check_k2("rot90",rot90,[(140,70)])
+
+  let overhead = "{'size':[256,256],'waistY':140,'curves':{'face':{'cx':128,'y0':70,'R':[8,10,8]}}," +
+  "'limbs':{'arms':[{'side':-1,'sh':[105,105],'el':[90,65],'wr':[100,30],'tip':[105,15]}," +
+  "{'side':1,'sh':[151,105],'el':[165,135],'wr':[160,165],'tip':[158,180]}]}," +
+  "'layers':[{'id':0,'name':'prop','x':95,'y':10,'w':20,'h':30,'off':__OFF0__,'len':__LEN0__,'ir':{'attach':{'frame':'arm_l','mode':'rigid'}}}," +
+  "{'id':1,'name':'sleeve','x':85,'y':25,'w':30,'h':85,'off':__OFF1__,'len':__LEN1__,'ir':{'attach':{'frame':'arm_l','mode':'fitted'}}}]}"
+  check_k2("overhead",overhead,[(20,30),(30,85)])
+
+  let img = solid_png(32,32,220,190,170,255)
+  let kneel_ir = "{'canvas':{'w':256,'h':256},'stage':{'lowerRig':{'legs':[{'frame':'leg_l','hip':[0.44,0.50],'knee':[0.38,0.74],'ankle':[0.54,0.82],'stance':'lifted'}]}}," +
+  "'pose':{'contacts':[{'id':'kneel_l','link':'knee_L','state':'anchored'}]}," +
+  "'layers':[{'name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':112,'y':30,'w':32,'h':32,'attach':{'frame':'head','mode':'rigid'}}," +
+  "{'name':'thigh','domain':'fabric','x':85,'y':120,'w':60,'h':100,'attach':{'frame':'leg_l','mode':'fitted'}}]}"
+  let kb = pack_ir(kneel_ir,[img,solid_png(60,100,90,90,120,255)])
+  let krep = verify_bundle(kb)
+  if krep.get_bool("ok") != Some(true) { panic("kneel: "+json::stringify(krep).unwrap_or("")) }
+}

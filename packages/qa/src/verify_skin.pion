@@ -74,7 +74,7 @@ fn audit_skinning(
   if bindings.length() == 0 || order.length() == 0 { return Ok(()) }
   let errs : Array[String] = []; let z3 = (0.0,0.0,0.0)
   let legs : Array[String] = []; let pts : Map[String,Array[Double]] = Map::new()
-  for k in ["spine","pelvis","hip_L","knee_L","hip_R","knee_R"] {
+  for k in ["spine","pelvis","hip_L","knee_L","foot_L","hip_R","knee_R","foot_R"] {
     match pose.get(k) { Some((x,y,_)) => pts.set(k,[x,y]); None => () }
   }
   for side in ["L","R"] { if pose.contains("hip_"+side) { legs.push(side) } }
@@ -84,23 +84,35 @@ fn audit_skinning(
   }
   let planted : Map[String,Double] = Map::new()
   for side in legs {
-    let mut is_p = false; let mut near = 0.0
+    let mut is_p = false
     let (fx,fy,_) = pose.get("foot_"+side).unwrap_or(z3)
-    let (kx,ky,_) = pose.get("knee_"+side).unwrap_or((fx,fy,0.0))
-    let ul = qa_dist(fx,fy,kx,ky)
-    let (ux,uy) = if ul > 1.0e-9 { ((fx-kx)/ul,(fy-ky)/ul) } else { (0.0,0.0) }
+    let sole_pts : Array[(Double,Double)] = []
     for c in skel.get_array("contacts").unwrap_or([]) {
       if c.get_str("state") != Some("anchored") { continue }
       let lk = c.get_str("link").unwrap_or("")
       if lk == "foot_"+side || lk == "sole_"+side { is_p = true }
       if lk == "sole_"+side {
         match xy(c,"local") {
-          Ok((cx,cy)) => { let d = (cx*ux+cy*uy)*scale; if d > 0.0 && (near == 0.0 || d < near) { near = d } }
+          Ok((cx,cy)) => {
+            let ox = cx*scale; let oy = cy*scale
+            sole_pts.push((ox,oy))
+            let cid = c.get_str("id").unwrap_or("")
+            if cid.ends_with("_heel") { pts.set("heel_"+side,[fx+ox,fy+oy]) }
+            if cid.ends_with("_toe") { pts.set("toe_"+side,[fx+ox,fy+oy]) }
+          }
           Err(_) => ()
         }
       }
     }
-    if is_p { planted.set(side,near) }
+    if is_p {
+      let (ux,uy) = match k2d::skin_planted_axis(pts,side) { Ok(v) => v; Err(_) => (0.0,0.0) }
+      let mut near = 0.0
+      for sp in sole_pts {
+        let d = sp.0*ux+sp.1*uy
+        if d > 0.0 && (near == 0.0 || d < near) { near = d }
+      }
+      planted.set(side,near)
+    }
   }
   let binds : Array[SkinBind] = []
   let groups : Map[String,Array[Int]] = Map::new()

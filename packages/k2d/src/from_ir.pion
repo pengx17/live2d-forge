@@ -535,6 +535,10 @@ pub fn build_k2d2_from_ir(
     rows.push(surface_field(row,"off",jint(payload.length().to_int64()))?)
     payload.write_bytes(raws[i])
   }
-  let model = surface_field(stage,"layers",jarr(rows))?
+  let mut model = surface_field(stage,"layers",jarr(rows))?
+  match doc.get("pose") {
+    Some(pv) if model.get("pose").is_none() => model = surface_field(model,"pose",pv)?
+    _ => ()
+  }
   build_k2d2_from_k2d1(build_k2d_bytes(model,[payload.take_bytes()])?,Map::new(),bake,true)
 }
