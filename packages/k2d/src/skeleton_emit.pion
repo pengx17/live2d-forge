@@ -72,43 +72,102 @@ fn emit_rig(model : json::Json) -> Result[EmitRig, String] {
     let b = points.get(prefix+"R").unwrap_or([])
     [(a[0]+b[0])*0.5,(a[1]+b[1])*0.5]
   }
+  let pose = sk_get(model,"pose")
+  let (up_x,up_y) = match sk_get(pose,"axes").get("up") {
+    Some(v) => sk_unit(v)?
+    None => (0.0,-1.0)
+  }
+  let dn_x = -up_x
+  let dn_y = -up_y
+  let lat_x = -up_y
+  let lat_y = up_x
+  let s_dn = fn(p : Array[Double]) -> Double { p[0]*dn_x+p[1]*dn_y }
+  let s_lat = fn(p : Array[Double]) -> Double { p[0]*lat_x+p[1]*lat_y }
+  let from_ld = fn(l : Double, d : Double) -> Array[Double] { [l*lat_x+d*dn_x,l*lat_y+d*dn_y] }
+  let pose_pt = fn(v : json::Json) -> Result[Array[Double],String] {
+    let p = sk_vec(v,2)?
+    Ok([p[0]*w,p[1]*h])
+  }
+  let extra_contacts = if pose.get("contacts").is_some() {
+    pose.get_array("contacts").unwrap_or([])
+  } else {
+    model.get_array("contacts").unwrap_or([])
+  }
   let face = sk_get(sk_get(model,"curves"),"face")
   let n = face.get_array("R").unwrap_or([]).length().to_double()
-  let cx = match face.get_f64("cx") { Some(v) => v; None => return Err("face") }
-  let y = match face.get_f64("y0") { Some(v) => v; None => return Err("face") }
-  let waist = match model.get_f64("waistY") { Some(v) => v; None => return Err("waistY") }
-  if n == 0.0 { return Err("face") }
-  let neck = [face.get_f64("chinX").unwrap_or(cx),y+n-1.0-0.025*n]
+  let has_pose_head = pose.get("neck").is_some() && pose.get("head").is_some()
+  if !has_pose_head && n == 0.0 { return Err("face") }
+  let (neck,head) = if has_pose_head {
+    (pose_pt(sk_get(pose,"neck"))?,pose_pt(sk_get(pose,"head"))?)
+  } else {
+    let cx = match face.get_f64("cx") { Some(v) => v; None => return Err("face") }
+    let y = match face.get_f64("y0") { Some(v) => v; None => return Err("face") }
+    ([face.get_f64("chinX").unwrap_or(cx),y+n-1.0-0.025*n],[cx,y+0.5*n])
+  }
+  let waist_pt_opt = match pose.get("waist") {
+    Some(v) => Some(pose_pt(v)?)
+    None => None
+  }
+  let waist_t_opt = pose.get_f64("waistT")
+  let waist_d = match waist_pt_opt {
+    Some(wp) => s_dn(wp)
+    None => match model.get_f64("waistY") {
+      Some(wy) => wy
+      None => match waist_t_opt {
+        Some(wt) if sides.length() == 2 => {
+          let hm = midpoint("hip_")
+          s_dn(neck)+(s_dn(hm)-s_dn(neck))*clamp_d(wt,0.0,1.0)
+        }
+        _ => return Err("waistY")
+      }
+    }
+  }
   sides.sort()
   let both = sides.length() == 2
   let hips = if both { midpoint("hip_") } else { [] }
   let chest = if arms.length() == 2 { midpoint("shoulder_") } else {
-    let mid = (neck[1]+waist)*0.5
+    let mid_d = (s_dn(neck)+waist_d)*0.5
     if both {
-      let mirrored = 2.0*waist-hips[1]
-      if mirrored == hips[1] { [(neck[0]+hips[0])*0.5,mid] }
-      else { [hips[0],if mirrored == neck[1] { mid } else { mirrored }] }
-    } else { [neck[0],mid] }
+      let hd = s_dn(hips)
+      let mirrored = 2.0*waist_d-hd
+      if (mirrored-hd).abs() <= 1.0e-12 { from_ld((s_lat(neck)+s_lat(hips))*0.5,mid_d) }
+      else { from_ld(s_lat(hips),if (mirrored-s_dn(neck)).abs() <= 1.0e-12 { mid_d } else { mirrored }) }
+    } else { from_ld(s_lat(neck),mid_d) }
   }
   let pelvis = if both { hips } else if sides.length() == 1 {
     let hip = points.get("hip_"+sides[0]).unwrap_or([])
-    if hip[1] == chest[1] { hip } else { [chest[0],hip[1]] }
+    if (s_dn(hip)-s_dn(chest)).abs() <= 1.0e-12 { hip } else { from_ld(s_lat(chest),s_dn(hip)) }
   } else {
-    let mirrored = 2.0*waist-chest[1]
-    let py = if mirrored == chest[1] { h } else { mirrored }
-    contacts.push(jobj([("id",jstr("anchor_pelvis_0")),("state",jstr("anchored")),
-      ("link",jstr("pelvis")),("local",lower_xy((0.0,0.0)))]))
-    [chest[0],py]
+    let cd = s_dn(chest)
+    let mirrored = 2.0*waist_d-cd
+    let pd = if (mirrored-cd).abs() <= 1.0e-12 {
+      if up_x == 0.0 && up_y == -1.0 { h } else { cd+0.25*length }
+    } else { mirrored }
+    if extra_contacts.length() == 0 {
+      contacts.push(jobj([("id",jstr("anchor_pelvis_0")),("state",jstr("anchored")),
+        ("link",jstr("pelvis")),("local",lower_xy((0.0,0.0)))]))
+    }
+    from_ld(s_lat(chest),pd)
   }
   let dx = chest[0]-pelvis[0]
   let dy = chest[1]-pelvis[1]
   let side_axis = sk_unit(lower_xy((-dy,dx)))?
-  let t = if dy == 0.0 { 0.5 } else { clamp_d((waist-pelvis[1])/dy,0.0,1.0) }
+  let seg_sq = dx*dx+dy*dy
+  let t = match waist_t_opt {
+    Some(wt) => clamp_d(wt,0.0,1.0)
+    None => match waist_pt_opt {
+      Some(wp) => if seg_sq <= 1.0e-12 { 0.5 } else { clamp_d(((wp[0]-pelvis[0])*dx+(wp[1]-pelvis[1])*dy)/seg_sq,0.0,1.0) }
+      None => {
+        let d_dn = s_dn(chest)-s_dn(pelvis)
+        if d_dn.abs() <= 1.0e-12 { 0.5 } else { clamp_d((waist_d-s_dn(pelvis))/d_dn,0.0,1.0) }
+      }
+    }
+  }
   bone("pelvis","",pelvis)
   bone("spine","pelvis",[pelvis[0]+dx*t,pelvis[1]+dy*t])
   bone("chest","spine",chest)
   bone("neck","chest",neck)
-  bone("head","neck",[cx,y+0.5*n])
+  bone("head","neck",head)
   for side in ["L","R"] {
     for arm in [false,true] {
       let ids = if arm { ["shoulder_","elbow_","wrist_","hand_"] } else { ["hip_","knee_","foot_","sole_"] }
@@ -131,9 +190,34 @@ fn emit_rig(model : json::Json) -> Result[EmitRig, String] {
         ("z0",jflt(if arm { 0.0185 } else { 0.035 }))]))
     }
   }
+  for ci in 0..extra_contacts.length() {
+    let c = extra_contacts[ci]
+    let link = c.get_str("link").unwrap_or("")
+    let bp = match points.get(link) { Some(v) => v; None => return Err("contact bone: "+link) }
+    let state = c.get_str("state").unwrap_or("anchored")
+    if state != "anchored" && state != "free" { return Err("contact state") }
+    let cid = c.get_str("id").unwrap_or("contact_"+ci.to_string())
+    let loc = if c.get("local").is_some() {
+      sk_vec(sk_get(c,"local"),2)?
+    } else if c.get("point").is_some() {
+      let pt = pose_pt(sk_get(c,"point"))?
+      [(pt[0]-bp[0])/length,(pt[1]-bp[1])/length]
+    } else {
+      [0.0,0.0]
+    }
+    contacts.push(jobj([("id",jstr(cid)),("state",jstr(state)),("link",jstr(link)),("local",lower_xy((loc[0],loc[1])))]))
+  }
   let fields = [("version",jint(1L)),("canvas",canvas),
     ("axes",jobj([("u",lower_xy((dx,dy))),("s",lower_xy((-dy,dx)))])),
     ("bones",jarr(bones)),("chains",jarr(chains)),("contacts",jarr(contacts))]
+  let grav = if pose.get("gravity").is_some() { pose.get("gravity") } else { model.get("gravity") }
+  match grav {
+    Some(gv) => {
+      let g2 = sk_vec(gv,2)?
+      fields.push(("gravity",lower_xy((g2[0],g2[1]))))
+    }
+    None => ()
+  }
   Ok(EmitRig::{ w:w,h:h,points:points,planted:planted,legs:sides,side_axis:side_axis,fields:fields })
 }
 
@@ -296,6 +380,37 @@ fn skin_sample(g : SkinGrid, field : Array[FixedArray[Double]], x : Double, y : 
   result
 }
 
+pub fn skin_planted_axis(points : Map[String,Array[Double]], side : String) -> Result[(Double,Double),String] {
+  let foot = match points.get("foot_"+side) { Some(v) => v; None => return Err("missing foot_"+side) }
+  match (points.get("heel_"+side),points.get("toe_"+side)) {
+    (Some(heel),Some(toe)) => {
+      let sx = toe[0]-heel[0]
+      let sy = toe[1]-heel[1]
+      let slen = (sx*sx+sy*sy).sqrt()
+      if slen > 1.0e-6 {
+        let nx = -sy/slen
+        let ny = sx/slen
+        let dot = (0.5*(heel[0]+toe[0])-foot[0])*nx+(0.5*(heel[1]+toe[1])-foot[1])*ny
+        if dot.abs() > 1.0e-6 { return Ok(if dot > 0.0 { (nx,ny) } else { (-nx,-ny) }) }
+      }
+    }
+    _ => ()
+  }
+  let knee = match points.get("knee_"+side) { Some(v) => v; None => return Err("missing knee_"+side) }
+  let (ux,uy) = sk_unit(lower_xy((foot[0]-knee[0],foot[1]-knee[1])))?
+  for key in ["heel_","toe_"] {
+    match points.get(key+side) {
+      Some(pt) => {
+        let dx = pt[0]-foot[0]
+        let dy = pt[1]-foot[1]
+        if dx*dx+dy*dy > 1.0e-12 && dx*ux+dy*uy <= 0.0 { return sk_unit(lower_xy((dx,dy))) }
+      }
+      None => ()
+    }
+  }
+  Ok((ux,uy))
+}
+
 fn skin_handles(g : SkinGrid, rig : EmitRig, key : String) -> Array[Array[SkinSegment]] {
   let p = fn(id : String) -> Array[Double] { rig.points.get(id).unwrap_or([]) }
   let seg = fn(a : String, b : String) -> SkinSegment { SkinSegment::{ a:p(a),b:p(b) } }
@@ -311,11 +426,15 @@ fn skin_handles(g : SkinGrid, rig : EmitRig, key : String) -> Array[Array[SkinSe
     }
     if rig.planted.contains(side) {
       let a = p(foot)
-      let k = p("knee_"+side)
-      let dx = a[0]-k[0]
-      let dy = a[1]-k[1]
-      let scale = diagonal/(dx*dx+dy*dy).sqrt()
-      sole.push(SkinSegment::{ a:[a[0]-dy*scale,a[1]+dx*scale], b:[a[0]+dy*scale,a[1]-dx*scale] })
+      let (ux,uy) = match skin_planted_axis(rig.points,side) {
+        Ok(v) => v
+        Err(_) => {
+          let k = p("knee_"+side)
+          let dx = a[0]-k[0]; let dy = a[1]-k[1]; let dl = (dx*dx+dy*dy).sqrt().max(1.0e-9)
+          (dx/dl,dy/dl)
+        }
+      }
+      sole.push(SkinSegment::{ a:[a[0]-uy*diagonal,a[1]+ux*diagonal], b:[a[0]+uy*diagonal,a[1]-ux*diagonal] })
     }
     if sole.length() == 0 { sole.push(seg(foot,foot)) }
     return [[seg("hip_"+side,"knee_"+side)],sole]
@@ -478,10 +597,7 @@ fn emit_binding(
   let field = if pin_arm { [] } else { skin_field(g,rig,frame) }
   let skirt = if use_skirt { skin_field(g,rig,"skirt") } else { [] }
   let foot = p("foot_"+side)
-  let (ux,uy) = if planted {
-    let knee = p(names[0])
-    sk_unit(lower_xy((foot[0]-knee[0],foot[1]-knee[1])))?
-  } else { (0.0,0.0) }
+  let (ux,uy) = if planted { skin_planted_axis(rig.points,side)? } else { (0.0,0.0) }
   let mut nearest = 0.0
   if planted {
     for key in ["heel_","toe_"] {
@@ -642,7 +758,7 @@ pub fn build_k2d2_from_k2d1(
   for i in 0..rows.length() { emit_binding(rig,grid,rows,by_slice,i,payload,bindings)? }
   rig.fields.extend([("slices",jarr(order)),("drawOrder",jarr(order)),("bindings",jarr(bindings))])
   let mut stage = model.without_keys(["layers","surfaceVersion","lowerRig","limbs","heldGrip","lower_sha256",
-    "bodyProfile","axes","off","admission","receipts","payloadSize","magic","faceDepthInput"]).unwrap_or(model)
+    "bodyProfile","axes","off","admission","receipts","payloadSize","magic","faceDepthInput","pose","contacts","gravity"]).unwrap_or(model)
   match stage.get_obj("hairClumps") {
     Some(obj) => {
       let kept : Array[(String,json::Json)] = []

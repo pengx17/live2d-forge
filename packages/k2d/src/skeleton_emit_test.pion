@@ -387,3 +387,71 @@ test "large cloth meshes cap grid axes at 36 while realistic planted legs stay c
   let ay = ((0.9*2048.0-960.0)/1056.0*36.0).to_int()
   for delta in [0,1,nx+1,nx+2] { debug_assert(v[ay*(nx+1)+ax+delta].get("foot_L") == Some(255),"ankle cell") }
 }
+
+test "pose-agnostic rig supports seated pelvis contact, bent-ankle planted sole, rotated SO(2) axes, overhead arm, and kneeling/hand contacts" {
+  let seat_raw = "{'size':[1024,1024],'waistY':440,'curves':{'face':{'cx':512,'y0':80,'R':[20,24,20]}}," +
+  "'pose':{'gravity':[0,1],'contacts':[{'id':'seat_pelvis','link':'pelvis','state':'anchored'}]}," +
+  "'lowerRig':{'legs':[{'frame':'leg_l','hip':[0.44,0.52],'knee':[0.32,0.58],'ankle':[0.36,0.82],'stance':'lifted'}," +
+  "{'frame':'leg_r','hip':[0.56,0.52],'knee':[0.68,0.58],'ankle':[0.64,0.82],'stance':'lifted'}]}," +
+  "'layers':[{'id':1,'name':'skirt','x':280,'y':420,'w':460,'h':300,'off':0,'len':1,'ir':{'attach':{'frame':'body','mode':'free'}}}]}"
+  let (sdoc,sdata) = emitted_multi(seat_raw)
+  let ssk = sk_get(sdoc,"skeleton")
+  let sc = ssk.get_array("contacts").unwrap_or([])
+  debug_assert(sc.length() == 1 && sc[0].get_str("link") == Some("pelvis"),"seated pelvis anchor")
+  debug_assert(sk_vec(sk_get(ssk,"gravity"),2).unwrap_or([]) == [0.0,1.0],"gravity emitted")
+  for k in ["pose","contacts","gravity"] { debug_assert(sk_get(sdoc,"stage").get(k).is_none(),"stripped "+k) }
+  let mut s_kl = false; let mut s_kr = false
+  for w in binding_samples(sdoc,sdata,0) {
+    if w.get("knee_L").unwrap_or(0) > 0 { s_kl = true }
+    if w.get("knee_R").unwrap_or(0) > 0 { s_kr = true }
+  }
+  debug_assert(s_kl && s_kr,"seated skirt still splits across bent knees")
+
+  let crouch_raw = "{'size':[1024,1024],'waistY':460,'curves':{'face':{'cx':512,'y0':80,'R':[20,24,20]}}," +
+  "'lowerRig':{'legs':[{'frame':'leg_l','hip':[0.38,0.52],'knee':[0.28,0.72],'ankle':[0.46,0.86],'heel':[0.40,0.92],'toe':[0.54,0.92],'stance':'planted'}]}," +
+  "'layers':[{'id':1,'name':'leg','x':240,'y':500,'w':360,'h':480,'off':0,'len':1,'ir':{'attach':{'frame':'leg_l','mode':'fitted'}}}]}"
+  let (cdoc,cdata) = emitted_multi(crouch_raw)
+  let cb = sk_get(cdoc,"skeleton").get_array("bindings").unwrap_or([])[0]
+  let cnx = sk_get(cb,"grid").get_i64("nx").unwrap_or(0L).to_int()
+  let cny = sk_get(cb,"grid").get_i64("ny").unwrap_or(0L).to_int()
+  let cv = binding_samples(cdoc,cdata,0)
+  for pt in [(0.46*1024.0,0.86*1024.0,"foot_L"),(0.40*1024.0,0.92*1024.0,"sole_L"),(0.54*1024.0,0.92*1024.0,"sole_L")] {
+    let (px,py,bone) = pt
+    let col = ((px-240.0)/360.0*cnx.to_double()).to_int().min(cnx-1)
+    let line = ((py-500.0)/480.0*cny.to_double()).to_int().min(cny-1)
+    for d in [0,1,cnx+1,cnx+2] { debug_assert(cv[line*(cnx+1)+col+d].get(bone) == Some(255),"bent ankle "+bone) }
+  }
+
+  let rot90_raw = "{'size':[1024,1024],'pose':{'axes':{'up':[-1,0]},'neck':[0.30,0.50],'head':[0.20,0.50],'waist':[0.62,0.50]," +
+  "'contacts':[{'id':'recline_pelvis','link':'pelvis','state':'anchored'}]}," +
+  "'layers':[{'id':1,'name':'torso','x':280,'y':360,'w':560,'h':280,'off':0,'len':1,'ir':{'attach':{'frame':'body','mode':'fitted'}}}]}"
+  let (rdoc,_) = emitted_multi(rot90_raw)
+  let rsk = sk_get(rdoc,"skeleton")
+  let rbones = rsk.get_array("bones").unwrap_or([])
+  let mut sp_x = 0.0; let mut ch_x = 0.0; let mut pl_x = 0.0
+  for b in rbones {
+    let rest = sk_vec(sk_get(b,"rest"),2).unwrap_or([0.0,0.0])
+    debug_assert((rest[1]-0.5).abs() < 1.0e-9,"90 deg horizontal spine alignment")
+    match b.get_str("id") {
+      Some("spine") => sp_x = rest[0]
+      Some("chest") => ch_x = rest[0]
+      Some("pelvis") => pl_x = rest[0]
+      _ => ()
+    }
+  }
+  debug_assert((sp_x-0.62).abs() < 1.0e-9 && ch_x < sp_x && sp_x < pl_x,"90 deg spine respects pose.waist")
+  let ru = sk_vec(sk_get(sk_get(rsk,"axes"),"u"),2).unwrap_or([0.0,0.0])
+  debug_assert(ru[0] < 0.0 && ru[1].abs() < 1.0e-9,"90 deg axis points left")
+
+  let over_raw = "{'size':[1024,1024],'waistY':460,'curves':{'face':{'cx':512,'y0':260,'R':[20,24,20]}}," +
+  "'limbs':{'arms':[{'side':-1,'sh':[420,380],'el':[380,220],'wr':[400,90],'tip':[420,40]}]}," +
+  "'pose':{'contacts':[{'id':'kneel_c','link':'pelvis','state':'anchored'},{'id':'hand_c','link':'hand_L','point':[0.41,0.04],'state':'anchored'}]}," +
+  "'layers':[{'id':1,'name':'wand','x':380,'y':20,'w':80,'h':120,'off':0,'len':1,'ir':{'attach':{'frame':'arm_l','mode':'rigid'}}}]}"
+  let (odoc,odata) = emitted_multi(over_raw)
+  let ocs = sk_get(odoc,"skeleton").get_array("contacts").unwrap_or([])
+  debug_assert(ocs.length() == 2 && ocs[1].get_str("link") == Some("hand_L"),"hand contact via point")
+  for w in binding_samples(odoc,odata,0) {
+    debug_assert(w.get("wrist_L") == Some(255) && !w.contains("chest"),"overhead arm prop 100% wrist")
+  }
+  debug_assert(emit_fixture_bytes(seat_raw.replace("'pelvis'","'missing_bone'")).is_err(),"reject unknown contact bone")
+}
