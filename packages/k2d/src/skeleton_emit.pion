@@ -575,7 +575,13 @@ pub fn build_k2d2_from_k2d1(
       }
     }
   }
-  let model = surface_field(source,"layers",jarr(layers))?
+  let mut model = surface_field(source,"layers",jarr(layers))?
+  if model.get("faceDepthGrid").is_none() {
+    match bake_face_depth_grid(model,Map::new(),None)? {
+      Some(grid) => model = surface_field(model,"faceDepthGrid",grid)?
+      None => ()
+    }
+  }
   if bake {
     let raw = build_k2d_bytes(model,[data.slice(base,data.length())])?
     return build_k2d2_from_k2d1(bake_surface(raw)?,Map::new(),false,strict)
@@ -636,7 +642,7 @@ pub fn build_k2d2_from_k2d1(
   for i in 0..rows.length() { emit_binding(rig,grid,rows,by_slice,i,payload,bindings)? }
   rig.fields.extend([("slices",jarr(order)),("drawOrder",jarr(order)),("bindings",jarr(bindings))])
   let mut stage = model.without_keys(["layers","surfaceVersion","lowerRig","limbs","heldGrip","lower_sha256",
-    "bodyProfile","axes","off","admission","receipts","payloadSize","magic"]).unwrap_or(model)
+    "bodyProfile","axes","off","admission","receipts","payloadSize","magic","faceDepthInput"]).unwrap_or(model)
   match stage.get_obj("hairClumps") {
     Some(obj) => {
       let kept : Array[(String,json::Json)] = []

@@ -300,8 +300,45 @@ pub fn valid_texture_size(tw : Int, th : Int, lw : Int, lh : Int) -> Bool {
   (a-b).abs() <= lw.max(lh).to_int64()+(hi*2L+99L)/100L
 }
 
+fn blend_face_depth_form(
+  form : codec::Image, fd : FaceDepth, r0 : Double, lx : Double, ly : Double, lw : Double, lh : Double,
+) -> codec::Image {
+  let w = form.width
+  let h = form.height
+  if w < 2 || h < 2 || lw <= 0.0 || lh <= 0.0 || r0 <= 4.0 { return form }
+  let step = (r0*0.04).max(1.0)
+  for y in 0..h {
+    let wy = ly+((y.to_double()+0.5)/h.to_double())*lh
+    for x in 0..w {
+      let wx = lx+((x.to_double()+0.5)/w.to_double())*lw
+      let rx = form.get_r(x,y).to_double()/127.5-1.0
+      let ry = form.get_g(x,y).to_double()/127.5-1.0
+      let rz = (1.0-rx*rx-ry*ry).max(0.04).sqrt()
+      let ox = rx/rz
+      let oy = ry/rz
+      let dz_dx = (sample_face_depth(fd,wx+step,wy)-sample_face_depth(fd,wx-step,wy))*r0/(2.0*step)
+      let dz_dy = (sample_face_depth(fd,wx,wy+step)-sample_face_depth(fd,wx,wy-step))*r0/(2.0*step)
+      let dx = 0.65*ox+0.35*(-dz_dx*1.4)
+      let dy = 0.65*oy+0.35*(dz_dy*1.4)
+      let len = (1.0+dx*dx+dy*dy).sqrt()
+      let ob = form.get_b(x,y).to_double()/255.0
+      let zh = clamp_flow(0.20+0.65*sample_face_depth(fd,wx,wy),0.0,1.0)
+      form.set_rgba(x,y,surface_byte(0.5+0.5*dx/len),surface_byte(0.5+0.5*dy/len),surface_byte(0.70*ob+0.30*zh),form.get_a(x,y))
+    }
+  }
+  form
+}
+
 fn bake_chunks(model : json::Json, layers : Array[json::Json], chunks : Array[Bytes]) -> Result[Bytes,String] {
   let clumps = model.get("hairClumps").unwrap_or(json::Json::null())
+  let fd_opt = match model.get("faceDepthGrid") {
+    Some(g) => match decode_face_depth(g) { Ok(v) => Some(v); Err(_) => None }
+    None => None
+  }
+  let mut face_r0 = 0.0
+  for rv in sk_get(sk_get(model,"curves"),"face").get_array("R").unwrap_or([]) {
+    face_r0 = face_r0.max(rv.as_f64().unwrap_or(0.0))
+  }
   let mut off = 0
   for raw in chunks { off = off+raw.length() }
   let baked : Array[json::Json] = []
@@ -320,7 +357,14 @@ fn bake_chunks(model : json::Json, layers : Array[json::Json], chunks : Array[By
       return Err("Layer texture aspect mismatch at index "+i.to_string())
     }
     let domain = baked_domain(l)
-    let form = codec::encode_webp_lossless(bake_form(img,domain),true)?
+    let mut form_im = bake_form(img,domain)
+    if domain == "skin" && curve_key(l.get_str("name").unwrap_or("")) == "face_complete" && face_r0 > 4.0 {
+      match fd_opt {
+        Some(fd) => form_im = blend_face_depth_form(form_im,fd,face_r0,l.get_f64("x").unwrap_or(0.0),l.get_f64("y").unwrap_or(0.0),lw.to_double(),lh.to_double())
+        None => ()
+      }
+    }
+    let form = codec::encode_webp_lossless(form_im,true)?
     let fields = [("form",surface_ref(off,form.length()))]
     off = off + form.length()
     chunks.push(form)
