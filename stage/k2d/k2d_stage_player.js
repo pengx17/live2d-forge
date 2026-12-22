@@ -155,13 +155,15 @@ export class K2DStagePlayer {
       ParamMouthX: num(p.ParamMouthX), ParamMouthPressLipOpen: num(p.ParamMouthPressLipOpen), ParamJawOpen: num(p.ParamJawOpen),
     };
 
+    const t = this.k2d.tune, f9 = this.k2d.head?.hasFaceDepth;
+    const yawIn = num(p.ParamAngleX), pitchIn = num(p.ParamAngleY), rollIn = num(p.ParamAngleZ);
     this.k2d.stepExternal(dt, this._timeMs, {
       immediate: true,
       idle: this._advOn,
       acting: this._advOn && this._actingOn,
-      yaw: clamp(num(p.ParamAngleX) * 1.45, -30, 30),
-      pitch: clamp(num(p.ParamAngleY) * 1.85, -25, 25),
-      roll: clamp(num(p.ParamAngleZ) * 1.15, -25, 25),
+      yaw: clamp(f9 ? yawIn * 30 / Math.max(1, t.yawMax) : yawIn * 1.45, -30, 30),
+      pitch: clamp(f9 ? pitchIn * 25 / Math.max(1, pitchIn >= 0 ? t.upMax : t.downMax) : pitchIn * 1.85, -25, 25),
+      roll: clamp(f9 ? rollIn * 25 / Math.max(1, t.rollMax) : rollIn * 1.15, -25, 25),
       bodyX: clamp(num(p.ParamBodyAngleX) / 11, -1, 1),
       bodyY: clamp(num(p.ParamBodyAngleY) / 7, -1, 1),
       bodyZ: clamp(num(p.ParamBodyAngleZ) / 8, -1, 1),

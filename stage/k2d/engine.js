@@ -873,11 +873,10 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   const tune = Object.assign({}, TUNE_DEF, model.tune || {});
-  if (!model.headMorph && !q.has('fullHead')) {
-    tune.yawMax = Math.min(tune.yawMax, 14);
-    tune.upMax = Math.min(tune.upMax, 9);
-    tune.downMax = Math.min(tune.downMax, 13);
-    tune.rollMax = Math.min(tune.rollMax, 10);
+  if (model.faceDepthGrid || model.head3dMode === 'true3d') {
+    tune.yawMax = Math.max(tune.yawMax, 28); tune.upMax = Math.max(tune.upMax, 17); tune.downMax = Math.max(tune.downMax, 21); tune.rollMax = Math.max(tune.rollMax, 12);
+  } else if (!model.headMorph && !q.has('fullHead')) {
+    tune.yawMax = Math.min(tune.yawMax, 14); tune.upMax = Math.min(tune.upMax, 9); tune.downMax = Math.min(tune.downMax, 13); tune.rollMax = Math.min(tune.rollMax, 10);
   }
   if (q.has('inertia')) tune.inertia = +q.get('inertia');
   if (q.has('swayGain')) tune.sway = +q.get('swayGain');
