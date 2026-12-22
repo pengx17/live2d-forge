@@ -250,7 +250,10 @@ export function mountAdvancedPanel(api) {
     sPhy.append(soloRow);
 
     const sPose = addSec(body, "姿态手测", "Pose Overrides", mkHeadBtn("重置姿态", "Reset", () => { for (const k of Object.keys(adv.pose)) delete adv.pose[k]; render(); }));
-    for (const [k, zh, en, min, max, step, def] of POSE_SPECS) {
+    const f9 = Boolean(k2d?.head?.hasFaceDepth);
+    for (const [k, zh, en, min0, max0, step, def] of POSE_SPECS) {
+      const min = f9 && k === "yaw" ? -28 : f9 && k === "pitch" ? -20 : f9 && k === "roll" ? -12 : min0;
+      const max = f9 && k === "yaw" ? 28 : f9 && k === "pitch" ? 16 : f9 && k === "roll" ? 12 : max0;
       addRange(sPose, zh, en, min, max, step, k in adv.pose ? adv.pose[k] : def, k in adv.pose, (v) => { adv.pose[k] = v; });
     }
 

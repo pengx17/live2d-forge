@@ -16,6 +16,8 @@ import { BLOOM_WGSL } from '../stage/k2d/wgsl_bloom.js';
 import { bindK2D2Ornaments } from '../stage/k2d/ornament_volume.js';
 import { checkSignedAreaFloat32 } from '../stage/k2d/skeleton.js';
 import { isMobileTier, mobileDprConfig, mobileGridDims, sampleBindingGrid } from '../stage/k2d/mobile_tier.js';
+import { decodeFaceDepthGrid, sampleFaceDepth, buildAnalyticalFaceDepth, resolveFaceDepth } from '../stage/k2d/face_depth.js';
+import { createHead3D } from '../stage/k2d/head3d_k2d.js';
 
 function framed(header, payload = [], magic = 'K2D2') {
   const meta = Buffer.from(header);
@@ -454,4 +456,113 @@ test('resolveCharScenes preserves built-in defaults and supports declarative per
   assert.equal(custom.defaultScene, 'courtyard');
   assert.equal(custom.byId.get('courtyard').mood, 'moon');
   assert.deepEqual(custom.bar.map((s) => s.id), ['courtyard', 'conservatory']);
+});
+
+test('decodeFaceDepthGrid validates contract and roundtrips LE int16 bilinear samples', () => {
+  const w = 16, h = 16, qScale = 0.000244140625;
+  const raw = Buffer.alloc(w * h * 2);
+  for (let iy = 0; iy < h; iy++) for (let ix = 0; ix < w; ix++) {
+    const val = (ix / (w - 1)) * 0.6 + (iy / (h - 1)) * 0.2;
+    raw.writeInt16LE(Math.round(val / qScale), (iy * w + ix) * 2);
+  }
+  const grid = { version: 1, w, h, bounds: [100, 50, 300, 350], zPivot: -0.38, qScale, source: 'geom', data: raw.toString('base64') };
+  const fd = decodeFaceDepthGrid(grid);
+  assert.ok(fd);
+  assert.equal(fd.zPivot, -0.38);
+  assert.ok(Math.abs(sampleFaceDepth(fd, 200, 200) - 0.4) < 1e-3);
+  assert.ok(Math.abs(sampleFaceDepth(fd, 0, 0) - 0) < 1e-3);
+  assert.ok(Math.abs(sampleFaceDepth(fd, 999, 999) - 0.8) < 1e-3);
+  assert.equal(decodeFaceDepthGrid({ ...grid, version: 2 }), null);
+  assert.equal(decodeFaceDepthGrid({ ...grid, zPivot: 0.1 }), null);
+  assert.equal(decodeFaceDepthGrid({ ...grid, source: 'invalid' }), null);
+  assert.equal(decodeFaceDepthGrid({ ...grid, data: 'AAAA' }), null);
+});
+
+test('createHead3D 9-axis faceDepthGrid + zPivot keeps rest identity, cervical pivot anchor, and zero flips across 3x3 extremes', () => {
+  const R = Array.from({ length: 196 }, (_, i) => {
+    const t = i / 195;
+    return Math.max(18, 92 * Math.sin(Math.PI * Math.min(1, 0.14 + 0.86 * t)));
+  });
+  const baseModel = {
+    size: [2048, 2048],
+    head3dMode: 'true3d',
+    noseSpec: { ax: 1030 },
+    curves: {
+      face: { cx: 1030, y0: 110, R, RL: R, RR: R, chinX: 1030 },
+      eyeR: { xa: 974, xb: 1010, iris: [992, 210], U: Array(36).fill(201), L: Array(36).fill(219) },
+      eyeL: { xa: 1050, xb: 1086, iris: [1068, 210], U: Array(36).fill(201), L: Array(36).fill(219) },
+      browR: [992, 184], browL: [1068, 184],
+      mouth: { xa: 1012, xb: 1048, Y: [266, 267, 266] },
+    },
+  };
+  const analytic = buildAnalyticalFaceDepth(baseModel, { HX: 1030, FACE_TOP: 110, FACE_H: 196, CHIN_Y: 305, CHIN_X: 1030, R0: 92, S: 196 / 1056, eyeMidY: 210 });
+  assert.ok(analytic);
+  assert.ok(sampleFaceDepth(analytic, 1030, 238) > sampleFaceDepth(analytic, 992, 210) + 0.08, 'nose bridge/tip stands proud of eye socket');
+  assert.ok(analytic.zPivot <= -0.30 && analytic.zPivot >= -0.50);
+
+  const qScale = 0.000244140625;
+  const raw = Buffer.alloc(analytic.w * analytic.h * 2);
+  for (let iy = 0; iy < analytic.h; iy++) {
+    const py = analytic.y0 + (analytic.y1 - analytic.y0) * iy / (analytic.h - 1);
+    for (let ix = 0; ix < analytic.w; ix++) {
+      const px = analytic.x0 + (analytic.x1 - analytic.x0) * ix / (analytic.w - 1);
+      raw.writeInt16LE(Math.round(sampleFaceDepth(analytic, px, py) / qScale), (iy * analytic.w + ix) * 2);
+    }
+  }
+  const gridModel = {
+    ...baseModel,
+    faceDepthGrid: { version: 1, w: analytic.w, h: analytic.h, bounds: [analytic.x0, analytic.y0, analytic.x1, analytic.y1], zPivot: -0.38, qScale, source: 'geom', data: raw.toString('base64') },
+  };
+  const tune = { yawMax: 26, upMax: 16, downMax: 20, rollMax: 12, depth: 0.92, headTilt: 0.8, bodyMove: 0 };
+  const head = createHead3D(gridModel, [], tune);
+  assert.equal(head.hasFaceDepth, true);
+  assert.equal(head.faceDepthSource, 'geom');
+  assert.equal(head.zPivot, -0.38);
+
+  const env = head.getSafeEnvelope();
+  assert.ok(env.cardinalDeg.right >= 24 && env.cardinalDeg.left <= -24, `expected >= ±24° yaw, got ${JSON.stringify(env.cardinalDeg)}`);
+  assert.ok(env.cardinalDeg.up >= 14 && env.cardinalDeg.down <= -18, `expected +14°/-18° pitch, got ${JSON.stringify(env.cardinalDeg)}`);
+
+  const out = [0, 0], out2 = [0, 0];
+  head.updateHeadPose(0, 0, 0, false, 0, 1 / 60, { bodyX: 0, roll: 0 }, 0, { offset: [0, 0], angle: 0 });
+  head.surfMap(head.SKIN, 1030, 238, out);
+  assert.ok(Math.hypot(out[0] - 1030, out[1] - 238) < 1e-6, 'rest pose is exact identity');
+
+  const noseG = head.makeGroup(1030, 238, 1.0 * head.R0, 0, 0, { isNose: true });
+  const zP = head.zPivot * head.R0 * tune.depth;
+  const zAnchor = zP + 0.72 * (head.faceDepth3D(head.PIV[0], head.PIV[1]) - zP);
+  for (const yawDeg of [-24, 0, 24]) {
+    for (const pitchDeg of [-18, 0, 14]) {
+      const yIn = yawDeg * 30 / tune.yawMax;
+      const pIn = pitchDeg * 25 / (pitchDeg >= 0 ? tune.upMax : tune.downMax);
+      head.updateHeadPose(yIn, pIn, 0, false, 0, 1 / 60, { bodyX: 0, roll: 0 }, 0, { offset: [0, 0], angle: 0 });
+      head.project3DPoint(head.PIV[0], head.PIV[1], zAnchor, out);
+      assert.ok(Math.hypot(out[0] - head.PIV[0], out[1] - head.PIV[1]) < 1e-5, `neck hinge anchored at (${yawDeg},${pitchDeg})`);
+      noseG.update();
+      noseG.apply(1030, 238, out);
+      head.surfMap(head.SKIN, 1030, 238, out2);
+      head.headPose(out2);
+      assert.ok(Math.hypot(out[0] - out2[0], out[1] - out2[1]) < 0.08 * head.R0, 'nose stays glued to face depth surface');
+      const cols = 13, rows = 17, pts = [];
+      for (let iy = 0; iy < rows; iy++) {
+        const y = 110 + 196 * (0.12 + 0.78 * iy / (rows - 1));
+        for (let ix = 0; ix < cols; ix++) {
+          const x = 1030 + 92 * (-0.84 + 1.68 * ix / (cols - 1));
+          const p = [0, 0];
+          head.surfMap(head.SKIN, x, y, p);
+          pts.push(p);
+        }
+      }
+      for (let iy = 0; iy < rows - 1; iy++) for (let ix = 0; ix < cols - 1; ix++) {
+        const p00 = pts[iy * cols + ix], p10 = pts[iy * cols + ix + 1], p01 = pts[(iy + 1) * cols + ix], p11 = pts[(iy + 1) * cols + ix + 1];
+        const a1 = (p10[0] - p00[0]) * (p11[1] - p00[1]) - (p10[1] - p00[1]) * (p11[0] - p00[0]);
+        const a2 = (p11[0] - p00[0]) * (p01[1] - p00[1]) - (p11[1] - p00[1]) * (p01[0] - p00[0]);
+        assert.ok(a1 > 0 && a2 > 0, `face mesh flip at (${yawDeg},${pitchDeg}) cell (${ix},${iy})`);
+      }
+    }
+  }
+
+  const legacy = createHead3D({ ...baseModel, head3dMode: undefined }, [], { ...tune, yawMax: 14, upMax: 9, downMax: 13 });
+  assert.equal(legacy.hasFaceDepth, false);
+  assert.equal(resolveFaceDepth({ head3dMode: undefined }, { HX: 1030, FACE_TOP: 110, FACE_H: 196, CHIN_Y: 305, CHIN_X: 1030, R0: 92, S: 196 / 1056, eyeMidY: 210 }), null);
 });

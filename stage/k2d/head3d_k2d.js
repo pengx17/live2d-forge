@@ -1,3 +1,5 @@
+import { resolveFaceDepth, sampleFaceDepth } from './face_depth.js';
+
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 export const lerp = (a, b, t) => a + (b - a) * t;
 export const sstep = (a, b, v) => {
@@ -193,32 +195,30 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     return PY + (y - PY) * pose.cosP - z1 * pose.sinP + topDrop;
   }
 
-  const isTrue3D = model.head3dMode === 'true3d';
+  const faceDepth = resolveFaceDepth(model, { HX, FACE_TOP, FACE_H, CHIN_Y, CHIN_X, R0, S, eyeMidY });
+  const hasDepthGrid = Boolean(faceDepth);
+  const zPivotNorm = hasDepthGrid ? clamp(faceDepth.zPivot, -0.60, 0) : 0;
+  const isTrue3D = model.head3dMode === 'true3d' || hasDepthGrid;
   const yMid3D = eyeMidY + 0.08 * FACE_H;
   const fLens = 8.8 * R0;
   const zMaxFace = 0.62 * R0;
-  const tmp3D = [0, 0, 0];
+  const zPivotPx = () => zPivotNorm * R0 * tune.depth;
+  const zAnchorPx = () => lerp(zPivotPx(), faceDepth3D(PIV[0], PIV[1]), 0.72);
 
   function faceDepth3D(x, y) {
-    const dx = x - HX;
-    // Smooth rigid convex skull ellipsoid: never divide by V-chin silhouette Rloc(y) or ramp lowerJawT,
-    // so the mandible jawline remains geometrically rigid and never forms a rubber S-curve on yaw.
-    const Rskull = 1.22 * (R0 + EDGE_BAND);
-    const u = clamp(dx / Math.max(Rskull, 8 * S), -1, 1);
+    if (hasDepthGrid) return sampleFaceDepth(faceDepth, x, y) * R0 * tune.depth;
+    const u = clamp((x - HX) / Math.max(1.22 * (R0 + EDGE_BAND), 8 * S), -1, 1);
     const v = clamp((y - yMid3D) / Math.max(1, 0.78 * FACE_H), -1, 1);
-    const horiz = Math.cos(Math.PI * 0.5 * u);
-    const vert = 0.72 + 0.28 * Math.cos(Math.PI * 0.5 * v);
-    return zMaxFace * tune.depth * horiz * vert;
+    return zMaxFace * tune.depth * Math.cos(Math.PI * 0.5 * u) * (0.72 + 0.28 * Math.cos(Math.PI * 0.5 * v));
   }
 
   function project3DPoint(x, y, z0, out) {
-    const x0 = x - HX;
-    const y0 = y - PY;
-    const x1 = x0 * pose.cosY + z0 * pose.sinY;
-    const z1 = -x0 * pose.sinY + z0 * pose.cosY;
+    const x0 = x - HX, y0 = y - PY, dz0 = z0 - zPivotPx();
+    const x1 = x0 * pose.cosY + dz0 * pose.sinY;
+    const z1 = -x0 * pose.sinY + dz0 * pose.cosY;
     const y2 = y0 * pose.cosP - z1 * pose.sinP;
     const z2 = y0 * pose.sinP + z1 * pose.cosP;
-    const persp = fLens / Math.max(fLens * 0.4, fLens - (z2 - z0));
+    const persp = fLens / Math.max(fLens * 0.4, fLens - (z2 - dz0));
     out[0] = HX + x1 * persp - pose.anchorDx;
     out[1] = PY + y2 * persp - pose.anchorDy;
   }
@@ -471,28 +471,22 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
       const g = { ax, ay, p: [0, 0], J: [1, 0, 0, 1], sx: 1, sy: 1 };
       const p0 = [0, 0], px1 = [0, 0], py1 = [0, 0];
       const eps = 6 * S;
-      const sampleZ = (x, y) => {
-        const base = faceDepth3D(x, y);
-        const extra = opt && opt.isNose ? 0.18 * R0 * tune.depth : 0.03 * R0 * tune.depth * clamp(zRel - 0.65, -0.2, 0.35);
-        return base + extra;
-      };
+      const sampleZ = (x, y) => faceDepth3D(x, y) + (hasDepthGrid
+        ? (opt && opt.isNose ? 0.025 : 0.015) * R0 * tune.depth
+        : (opt && opt.isNose ? 0.18 * R0 * tune.depth : 0.03 * R0 * tune.depth * clamp(zRel - 0.65, -0.2, 0.35)));
       g.update = () => {
         const zc = sampleZ(ax, ay);
         project3DPoint(ax, ay, zc, p0);
         project3DPoint(ax + eps, ay, sampleZ(ax + eps, ay), px1);
         project3DPoint(ax, ay + eps, sampleZ(ax, ay + eps), py1);
         g.p[0] = p0[0]; g.p[1] = p0[1];
-        // Blend exact tangent Jacobian slightly toward uniform scale so rigid features (eyes/mouth/nose) stay clean & un-sheared.
-        const j00 = (px1[0] - p0[0]) / eps;
-        const j10 = (px1[1] - p0[1]) / eps;
-        const j01 = (py1[0] - p0[0]) / eps;
-        const j11 = (py1[1] - p0[1]) / eps;
-        g.J[0] = clamp(j00, 0.55, 1.25);
-        g.J[1] = j01 * 0.45;
-        g.J[2] = j10 * 0.45;
-        g.J[3] = clamp(j11, 0.65, 1.2);
-        g.sx = g.J[0];
-        g.sy = g.J[3];
+        const j00 = (px1[0] - p0[0]) / eps, j10 = (px1[1] - p0[1]) / eps;
+        const j01 = (py1[0] - p0[0]) / eps, j11 = (py1[1] - p0[1]) / eps;
+        g.J[0] = clamp(j00, hasDepthGrid ? 0.45 : 0.55, hasDepthGrid ? 1.28 : 1.25);
+        g.J[1] = j01 * (hasDepthGrid ? 0.55 : 0.45);
+        g.J[2] = j10 * (hasDepthGrid ? 0.55 : 0.45);
+        g.J[3] = clamp(j11, hasDepthGrid ? 0.55 : 0.65, hasDepthGrid ? 1.24 : 1.2);
+        g.sx = g.J[0]; g.sy = g.J[3];
       };
       g.apply = (x, y, out) => {
         const lx = x - ax, ly = y - ay;
@@ -660,18 +654,19 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     pose.down = clamp((-pitchDeg / 25) * tune.downMax / 31, 0, 1);
     pose.anchorDx = 0; pose.anchorDy = 0;
     if (isTrue3D) {
-      const zN = faceDepth3D(PIV[0], PIV[1]) * 0.45;
+      const zN = hasDepthGrid ? zAnchorPx() : faceDepth3D(PIV[0], PIV[1]) * 0.45;
+      const aMul = hasDepthGrid ? 1 : 0.42;
       project3DPoint(PIV[0], PIV[1], zN, tmpPose);
-      pose.anchorDx = (tmpPose[0] - PIV[0]) * 0.42;
-      pose.anchorDy = (tmpPose[1] - PIV[1]) * 0.42;
+      pose.anchorDx = (tmpPose[0] - PIV[0]) * aMul;
+      pose.anchorDy = (tmpPose[1] - PIV[1]) * aMul;
     }
 
     const pA = [0, 0], pB = [0, 0], pMid = [0, 0];
     const mapSkin = (x, y, o) => surfMap(SKIN, x, y, o);
     const mapFeat = (x, y, zMul, o, isNose = false) => {
       if (isTrue3D) {
-        const z = faceDepth3D(x, y) + (isNose ? 0.18 * R0 * tune.depth : 0.02 * R0 * tune.depth);
-        project3DPoint(x, y, z, o);
+        const extra = hasDepthGrid ? (isNose ? 0.025 : 0.015) : (isNose ? 0.18 : 0.02);
+        project3DPoint(x, y, faceDepth3D(x, y) + extra * R0 * tune.depth, o);
       } else {
         rotMap(x, y, zMul * R0 * tune.depth, o);
       }
@@ -693,15 +688,13 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const mapEyeCorner = (ec, side, xCorner, out) => {
       const ax = ec.iris[0], ay = ec.iris[1];
       if (isTrue3D) {
-        const zc = faceDepth3D(ax, ay) + 0.03 * R0 * tune.depth * 0.25;
-        const p0 = [0, 0], px1 = [0, 0];
-        const h = 6 * S;
-        project3DPoint(ax, ay, zc, p0);
-        project3DPoint(ax + h, ay, faceDepth3D(ax + h, ay) + 0.03 * R0 * tune.depth * 0.25, px1);
-        const j00 = clamp((px1[0] - p0[0]) / h, 0.55, 1.25);
-        const j10 = ((px1[1] - p0[1]) / h) * 0.45;
-        out[0] = p0[0] + j00 * (xCorner - ax);
-        out[1] = p0[1] + j10 * (xCorner - ax);
+        const eOff = (hasDepthGrid ? 0.015 : 0.0075) * R0 * tune.depth;
+        const p0 = [0, 0], px1 = [0, 0], h = 6 * S;
+        project3DPoint(ax, ay, faceDepth3D(ax, ay) + eOff, p0);
+        project3DPoint(ax + h, ay, faceDepth3D(ax + h, ay) + eOff, px1);
+        const j00 = clamp((px1[0] - p0[0]) / h, hasDepthGrid ? 0.45 : 0.55, hasDepthGrid ? 1.28 : 1.25);
+        const j10 = ((px1[1] - p0[1]) / h) * (hasDepthGrid ? 0.55 : 0.45);
+        out[0] = p0[0] + j00 * (xCorner - ax); out[1] = p0[1] + j10 * (xCorner - ax);
       } else {
         const p0 = [0, 0];
         rotMap(ax, ay, 0.90 * R0 * tune.depth, p0);
@@ -725,14 +718,11 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const eyeLW = (eyeLOut[0] - eyeLIn[0]) / restEyeLW;
     const eyeWMinRatio = Math.min(eyeRW, eyeLW);
     const eyeWMaxRatio = Math.max(eyeRW, eyeLW);
-    const eyeMarginOk = isTrue3D
-      ? (curMarginL >= Math.max(restMarginL * 0.56, 0.040 * R0)
-        && curMarginR >= Math.max(restMarginR * 0.56, 0.040 * R0)
-        && eyeWMinRatio >= 0.76
-        && eyeWMaxRatio <= 1.15)
-      : ((irisR[0] - pA[0]) >= 0.14 * R0
-        && (pB[0] - irisL[0]) >= 0.14 * R0
-        && eyeWMinRatio >= 0.52);
+    const eyeMarginOk = hasDepthGrid
+      ? (curMarginL >= -0.04 * R0 && curMarginR >= -0.04 * R0 && eyeWMinRatio >= 0.45 && eyeWMaxRatio <= 1.28)
+      : isTrue3D
+      ? (curMarginL >= Math.max(restMarginL * 0.56, 0.040 * R0) && curMarginR >= Math.max(restMarginR * 0.56, 0.040 * R0) && eyeWMinRatio >= 0.76 && eyeWMaxRatio <= 1.15)
+      : ((irisR[0] - pA[0]) >= 0.14 * R0 && (pB[0] - irisL[0]) >= 0.14 * R0 && eyeWMinRatio >= 0.52);
 
     const noseX = model.noseSpec && typeof model.noseSpec.ax === 'number' ? model.noseSpec.ax : HX;
     const noseY = eyeY + 0.14 * FACE_H;
@@ -763,7 +753,9 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const curEyeY = 0.5 * (eyeRIn[1] + eyeLIn[1]);
     const eyeMouthRatio = (pMouth[1] - curEyeY) / restEyeMouth;
     const mouthChinRatio = (pChin[1] - pMouth[1]) / restMouthChin;
-    const spacingOk = eyeMouthRatio >= 0.78 && eyeMouthRatio <= 1.22 && mouthChinRatio >= 0.72;
+    const spacingOk = hasDepthGrid
+      ? (eyeMouthRatio >= 0.62 && eyeMouthRatio <= 1.35 && mouthChinRatio >= 0.52)
+      : (eyeMouthRatio >= 0.78 && eyeMouthRatio <= 1.22 && mouthChinRatio >= 0.72);
 
     const restChinDrop = Math.max(1, CHIN_Y - jawY);
     const curChinDrop = pChin[1] - Math.max(pJawL[1], pJawR[1]);
@@ -777,22 +769,21 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const chinSkewDeg = Math.abs(curMcAng - restMcAng) / DEG;
     const restMouthMarginL = (mC ? mC.xa : HX - 0.18 * R0) - (HX - rlMouth);
     const restMouthMarginR = (HX + rrMouth) - (mC ? mC.xb : HX + 0.18 * R0);
-    const mouthMarginOk = !isTrue3D || (
-      (pMouthL[0] - pCheekML[0]) >= Math.max(restMouthMarginL * 0.66, 0.08 * R0)
-      && (pCheekMR[0] - pMouthR[0]) >= Math.max(restMouthMarginR * 0.66, 0.08 * R0)
-    );
+    const mouthMarginOk = !isTrue3D || hasDepthGrid
+      ? (!hasDepthGrid || ((pMouthL[0] - pCheekML[0]) >= 0 && (pCheekMR[0] - pMouthR[0]) >= 0))
+      : ((pMouthL[0] - pCheekML[0]) >= Math.max(restMouthMarginL * 0.66, 0.08 * R0) && (pCheekMR[0] - pMouthR[0]) >= Math.max(restMouthMarginR * 0.66, 0.08 * R0));
     const restChinPos = (CHIN_X - (HX - rlJaw)) / Math.max(1, restJawW);
     const curChinPos = (pChin[0] - pJawL[0]) / Math.max(1, curJawW);
-    const chinAlignOk = !isTrue3D || (chinSkewDeg <= 5.2 && Math.abs(curChinPos - restChinPos) <= 0.080 && mouthMarginOk);
-    const chinOk = (curChinDrop / restChinDrop) >= (isTrue3D ? 0.60 : 0.45)
-      && aspectRatio >= 0.82 && aspectRatio <= (isTrue3D ? 1.16 : 1.22)
-      && chinAlignOk;
+    const chinAlignOk = !isTrue3D || (chinSkewDeg <= (hasDepthGrid ? 14 : 5.2) && Math.abs(curChinPos - restChinPos) <= (hasDepthGrid ? 0.18 : 0.080) && mouthMarginOk);
+    const chinOk = (curChinDrop / restChinDrop) >= (hasDepthGrid ? 0.42 : isTrue3D ? 0.60 : 0.45)
+      && aspectRatio >= (hasDepthGrid ? 0.72 : 0.82) && aspectRatio <= (hasDepthGrid ? 1.28 : isTrue3D ? 1.16 : 1.22) && chinAlignOk;
 
-    // Projected midline-to-cheek symmetry: catches over-turning a 3/4 portrait's narrow side automatically.
     const restSym = rlEye / Math.max(rrEye, 1);
     const curSym = Math.max(1, pMid[0] - pA[0]) / Math.max(1, pB[0] - pMid[0]);
     const symRatio = curSym / Math.max(0.25, restSym);
-    const symOk = isTrue3D
+    const symOk = hasDepthGrid
+      ? (curSym >= 0.24 && curSym <= 4.1 && symRatio >= 0.30 && symRatio <= 3.3)
+      : isTrue3D
       ? (curSym >= 0.48 && curSym <= 2.08 && symRatio >= 0.66 && symRatio <= 1.72)
       : (curSym >= 0.34 && curSym <= 2.95 && symRatio >= 0.40 && symRatio <= 2.50);
 
@@ -824,23 +815,19 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
         }
       }
     }
-    // Rotation-invariant singular-value bounds (maxSigma catches cheek inflation/texture stretch on 3/4 narrow side;
-    // minSigma & minJac catch compression/folding; kappa guards interior shear).
-    const minJacLim = isTrue3D ? 0.62 : 0.34;
-    const maxKappaLim = isTrue3D ? 1.38 : 1.95;
-    const jacOk = isTrue3D
+    const minJacLim = hasDepthGrid ? 0.14 : isTrue3D ? 0.62 : 0.34;
+    const maxKappaLim = hasDepthGrid ? 2.65 : isTrue3D ? 1.38 : 1.95;
+    const jacOk = hasDepthGrid
+      ? (minJac >= minJacLim && maxKappa <= maxKappaLim && maxSigma <= 1.42 && minSigma >= 0.30)
+      : isTrue3D
       ? (minJac >= minJacLim && maxKappa <= maxKappaLim && maxSigma <= 1.19 && minSigma >= 0.72)
       : (minJac >= minJacLim && maxKappa <= maxKappaLim);
 
     const baseYawEst = Math.atan2(rlEye - rrEye, rlEye + rrEye) / DEG * 1.45;
-    const dYaw = yaw / DEG;
-    const effYaw = baseYawEst + dYaw;
-    const effPitch = pitch / DEG;
-    const pitchBudget = effPitch < 0 ? 19.5 : 13.5;
-    const budgetOk = !isTrue3D || (
-      Math.hypot(effYaw / 26.5, effPitch / pitchBudget) <= 1.0
-      && Math.hypot(dYaw / 17.5, effPitch / pitchBudget) <= 1.0
-    );
+    const dYaw = yaw / DEG, effYaw = baseYawEst + dYaw, effPitch = pitch / DEG;
+    const budgetOk = !isTrue3D || (hasDepthGrid
+      ? (Math.abs(dYaw) <= 28.5 && Math.abs(effYaw) <= 39.5 && effPitch >= -21.5 && effPitch <= 17.5)
+      : (Math.hypot(effYaw / 26.5, effPitch / (effPitch < 0 ? 19.5 : 13.5)) <= 1.0 && Math.hypot(dYaw / 17.5, effPitch / (effPitch < 0 ? 19.5 : 13.5)) <= 1.0));
 
     Object.assign(pose, saved);
     return {
@@ -1042,21 +1029,23 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     pose.neckCr = Math.cos(neckRoll); pose.neckSr = Math.sin(neckRoll);
     pose.down = clamp((-safePitchDeg / 25) * tune.downMax / 31, 0, 1);
 
-    pose.anchorDx = 0;
-    pose.anchorDy = 0;
+    pose.anchorDx = 0; pose.anchorDy = 0;
+    if (isTrue3D && hasDepthGrid) {
+      project3DPoint(PIV[0], PIV[1], zAnchorPx(), tmpPose);
+      pose.anchorDx = tmpPose[0] - PIV[0]; pose.anchorDy = tmpPose[1] - PIV[1];
+    }
     if (frame) {
-      if (isTrue3D) project3DPoint(PIV[0], PIV[1], faceDepth3D(...PIV)*0.45, tmpPose);
+      if (isTrue3D && !hasDepthGrid) project3DPoint(PIV[0], PIV[1], faceDepth3D(...PIV) * 0.45, tmpPose);
+      else if (isTrue3D) { tmpPose[0] = PIV[0]; tmpPose[1] = PIV[1]; }
       else rotMap(PIV[0], PIV[1], 0, tmpPose);
-      const x = tmpPose[0]-PIV[0], y = tmpPose[1]-PIV[1];
-      pose.ox = frame.offset[0]-pose.cr*x+pose.sr*y;
-      pose.oy = frame.offset[1]-pose.sr*x-pose.cr*y;
+      const x = tmpPose[0] - PIV[0], y = tmpPose[1] - PIV[1];
+      pose.ox = frame.offset[0] - pose.cr * x + pose.sr * y;
+      pose.oy = frame.offset[1] - pose.sr * x - pose.cr * y;
       return;
     }
-    if (isTrue3D) {
-      const zNeck = faceDepth3D(PIV[0], PIV[1]) * 0.45;
-      project3DPoint(PIV[0], PIV[1], zNeck, tmpPose);
-      pose.anchorDx = (tmpPose[0] - PIV[0]) * 0.42;
-      pose.anchorDy = (tmpPose[1] - PIV[1]) * 0.42;
+    if (isTrue3D && !hasDepthGrid) {
+      project3DPoint(PIV[0], PIV[1], faceDepth3D(PIV[0], PIV[1]) * 0.45, tmpPose);
+      pose.anchorDx = (tmpPose[0] - PIV[0]) * 0.42; pose.anchorDy = (tmpPose[1] - PIV[1]) * 0.42;
     }
 
     bodyT(PIV[0], PIV[1], tmpPose);
@@ -1118,8 +1107,9 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
 
   return {
     HX, PY, FACE_TOP, FACE_H, CHIN_Y, R0, S, PIV, BODY_BOTTOM, EDGE_BAND, TILT_Y0, isTrue3D,
+    hasFaceDepth: hasDepthGrid, zPivot: zPivotNorm, faceDepthSource: faceDepth?.source || null,
     FIT_Z, MOUTH_ROUND, EYE_XZ, MOUTH_LEAD_FIT, fy,
-    SKIN, SHADE, SHELL, pose, body, hairShell, projectPin,
+    SKIN, SHADE, SHELL, pose, body, hairShell, projectPin, faceDepth3D, project3DPoint,
     surfMap, pitchY, rotMap, headPose, bodyT, dressHemT, makeGroup, earDeform, dropChin, jawUndersideDeform, hairPose, clumpPose, updateHeadPose,
     reset,
     solveSafeEnvelope, clampPoseToSafeEnvelope, evaluatePoseInvariants,
