@@ -2521,7 +2521,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       if (p.volume) p.volume();
       if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
       if (p.bustTarget) bust.apply(p.mesh);
-      if (neural && p.binding && !p.trimSupport) neural.applyBody(p.mesh);
+      if (neural && p.binding && !p.trimSupport) neural.applyBody(p.mesh, p.L.name === '首');
       p.constraint?.(dt, user.body, wind);
       if (stage) {
         stage.finish(p,dt);

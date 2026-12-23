@@ -915,4 +915,29 @@ test('createNeuralRig decodes 2-pass grids with exact signs, rest identity, wais
   const foldedRig = createNeuralRig(foldedCfg, fakeHead);
   foldedRig.update(28, 0, 0, 0, 0);
   assert.ok(neuralGridMinDet(foldedRig.gridBase, G) > 0, 'untangle restores positive Jacobian');
+
+  const isoCfg = {
+    ...cfg,
+    headBaseB64: make5x5((hy) => [-hy * 24, 0]),
+    rollBaseB64: make9((nz) => [-nz * 16, 0]),
+    bodyB64: make5x5((by, bz) => [-by * 8, -bz * 20]),
+  };
+  const isoRig = createNeuralRig(isoCfg, fakeHead);
+  isoRig.stepPose({ yaw: 28, pitch: 0, roll: 0, bodyX: 0, bodyZ: 0 }, null, 1);
+  const bodyM = { rest: new Float32Array([1024, 500]), pos: new Float32Array([1024, 500]), n: 1 };
+  const neckM = { rest: new Float32Array([1024, 500]), pos: new Float32Array([1024, 500]), n: 1 };
+  isoRig.applyBody(bodyM, false);
+  isoRig.applyBody(neckM, true);
+  assert.ok(Math.abs((bodyM.pos[0] - 1024) - 13.6) < 0.2 && Math.abs(bodyM.pos[1] - 500) < 1e-4,
+    `body layer must sample only uBody without headBase/rollBase or bz drift: dx=${bodyM.pos[0] - 1024} dy=${bodyM.pos[1] - 500}`);
+  assert.ok(neckM.pos[0] - bodyM.pos[0] > 40, 'neck layer keeps full gridBase continuity with head');
+  isoRig.stepPose({ yaw: 28, pitch: 0, roll: 20, bodyX: 0, bodyZ: 20 }, null, 1);
+  const clampM = { rest: new Float32Array([1024, 500]), pos: new Float32Array([1024, 500]), n: 1 };
+  isoRig.applyBody(clampM, false);
+  assert.ok(Math.abs(clampM.pos[1] - 500) <= 0.18 * 20 / 0.5 + 0.05,
+    `bz must stay strictly bounded <= 0.18 to prevent waist S-kink: dy=${clampM.pos[1] - 500}`);
+  isoRig.reset();
+  const zeroM = { rest: new Float32Array([1024, 500]), pos: new Float32Array([1024, 500]), n: 1 };
+  isoRig.applyBody(zeroM, false);
+  assert.deepEqual([...zeroM.pos], [1024, 500], 'reset clears uBody to zero');
 });

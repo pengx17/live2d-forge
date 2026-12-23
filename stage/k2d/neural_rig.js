@@ -156,7 +156,7 @@ export function createNeuralRig(cfg, head = null) {
     if (key === lastKey) return;
     lastKey = key;
     if (Math.max(Math.abs(hy), Math.abs(hx), Math.abs(nz), Math.abs(by), Math.abs(bz)) < 1e-6) {
-      gridBase.fill(0); gridFg.fill(0); return;
+      gridBase.fill(0); gridFg.fill(0); uBody.fill(0); return;
     }
     interp2D(body, by, bz, uBody);
     solvePass(headBase, rollBase, hy, hx, nz, gridBase);
@@ -182,10 +182,10 @@ export function createNeuralRig(cfg, head = null) {
   const mapHeadFg = (xl, yl, o) => { headToWorld(xl, yl, tmpW); mapFg(tmpW[0], tmpW[1], o); };
   const mapHead = (fg, xl, yl, o) => (fg ? mapHeadFg : mapHeadBase)(xl, yl, o);
 
-  function applyBody(mesh) {
-    const r = mesh.rest, p = mesh.pos;
+  function applyBody(mesh, isNeck = false) {
+    const grid = isNeck ? gridBase : uBody, r = mesh.rest, p = mesh.pos;
     for (let k = 0; k < mesh.n; k++) {
-      sampleDisp(gridBase, r[k * 2], r[k * 2 + 1], tmpD);
+      sampleDisp(grid, r[k * 2], r[k * 2 + 1], tmpD);
       p[k * 2] += tmpD[0]; p[k * 2 + 1] += tmpD[1];
     }
   }
@@ -210,10 +210,10 @@ export function createNeuralRig(cfg, head = null) {
   function stepPose(F, _tune, userBody = 1) {
     const yDeg = clamp(F.yaw || 0, -axisScale.yawDeg, axisScale.yawDeg);
     const pDeg = clamp(F.pitch || 0, -axisScale.pitchDeg, axisScale.pitchDeg);
-    const rDeg = clamp(F.roll || 0, -axisScale.rollDeg, axisScale.rollDeg);
+    const rDeg = clamp(F.roll || 0, -axisScale.rollDeg * 0.45, axisScale.rollDeg * 0.45);
     const bGain = clamp(userBody, 0, 1);
-    const byDeg = clamp(((F.bodyX || 0) * 9 + yDeg * 0.65) * bGain, -axisScale.bodyYawDeg, axisScale.bodyYawDeg);
-    const bzDeg = clamp(((F.bodyZ || 0) * 5 + rDeg * 0.45 + yDeg * 0.28) * bGain, -axisScale.bodyLeanDeg, axisScale.bodyLeanDeg);
+    const byDeg = clamp(((F.bodyX || 0) * 6 + yDeg * 0.50) * bGain, -axisScale.bodyYawDeg * 0.85, axisScale.bodyYawDeg * 0.85);
+    const bzDeg = clamp(((F.bodyZ || 0) * 0.9 + rDeg * 0.14) * bGain, -axisScale.bodyLeanDeg * 0.18, axisScale.bodyLeanDeg * 0.18);
     update(yDeg, pDeg, rDeg, byDeg, bzDeg);
     if (head?.pose) {
       const yaw = yDeg * DEG, pitch = pDeg * DEG, dr = rDeg * DEG, roll = head.pose.restRoll + dr;
@@ -227,10 +227,10 @@ export function createNeuralRig(cfg, head = null) {
     }
   }
 
-  function reset() { lastKey = ''; gridBase.fill(0); gridFg.fill(0); }
+  function reset() { lastKey = ''; gridBase.fill(0); gridFg.fill(0); uBody.fill(0); }
 
   return {
-    grid: G, axisScale, waistFade: [wf0, wf1], gridBase, gridFg,
+    grid: G, axisScale, waistFade: [wf0, wf1], gridBase, gridFg, uBody,
     update, stepPose, sampleDisp, mapBase, mapFg, headToWorld, mapHeadBase, mapHeadFg, mapHead,
     applyBody, applyHeadMesh, makeGroup, reset,
     minDetBase: () => neuralGridMinDet(gridBase, G),
