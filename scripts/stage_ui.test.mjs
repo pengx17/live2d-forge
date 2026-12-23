@@ -514,15 +514,15 @@ test('createHead3D 9-axis faceDepthGrid + zPivot keeps rest identity, cervical p
     ...baseModel,
     faceDepthGrid: { version: 1, w: analytic.w, h: analytic.h, bounds: [analytic.x0, analytic.y0, analytic.x1, analytic.y1], zPivot: -0.38, qScale, source: 'geom', data: raw.toString('base64') },
   };
-  const tune = { yawMax: 26, upMax: 16, downMax: 20, rollMax: 12, depth: 0.92, headTilt: 0.8, bodyMove: 0 };
+  const tune = { yawMax: 20, upMax: 11, downMax: 14, rollMax: 11, depth: 0.92, headTilt: 0.8, bodyMove: 0 };
   const head = createHead3D(gridModel, [], tune);
   assert.equal(head.hasFaceDepth, true);
   assert.equal(head.faceDepthSource, 'geom');
   assert.equal(head.zPivot, -0.38);
 
   const env = head.getSafeEnvelope();
-  assert.ok(env.cardinalDeg.right >= 24 && env.cardinalDeg.left <= -24, `expected >= ±24° yaw, got ${JSON.stringify(env.cardinalDeg)}`);
-  assert.ok(env.cardinalDeg.up >= 14 && env.cardinalDeg.down <= -18, `expected +14°/-18° pitch, got ${JSON.stringify(env.cardinalDeg)}`);
+  assert.ok(env.cardinalDeg.right >= 18 && env.cardinalDeg.left <= -18, `expected >= ±18° yaw, got ${JSON.stringify(env.cardinalDeg)}`);
+  assert.ok(env.cardinalDeg.up >= 10 && env.cardinalDeg.down <= -12.5, `expected +10°/-12.5° pitch, got ${JSON.stringify(env.cardinalDeg)}`);
 
   const out = [0, 0], out2 = [0, 0];
   head.updateHeadPose(0, 0, 0, false, 0, 1 / 60, { bodyX: 0, roll: 0 }, 0, { offset: [0, 0], angle: 0 });
@@ -530,10 +530,12 @@ test('createHead3D 9-axis faceDepthGrid + zPivot keeps rest identity, cervical p
   assert.ok(Math.hypot(out[0] - 1030, out[1] - 238) < 1e-6, 'rest pose is exact identity');
 
   const noseG = head.makeGroup(1030, 238, 1.0 * head.R0, 0, 0, { isNose: true });
+  const eyeRG = head.makeGroup(992, 210, 0.65 * head.R0, 0.55, 0.75 * head.R0, { isEye: true });
+  const eyeLG = head.makeGroup(1068, 210, 0.65 * head.R0, 0.55, 0.75 * head.R0, { isEye: true });
   const zP = head.zPivot * head.R0 * tune.depth;
-  const zAnchor = zP + 0.72 * (head.faceDepth3D(head.PIV[0], head.PIV[1]) - zP);
-  for (const yawDeg of [-24, 0, 24]) {
-    for (const pitchDeg of [-18, 0, 14]) {
+  const zAnchor = zP + 0.40 * (head.faceDepth3D(head.PIV[0], head.PIV[1]) - zP);
+  for (const yawDeg of [-18, 0, 18]) {
+    for (const pitchDeg of [-12.5, 0, 10]) {
       const yIn = yawDeg * 30 / tune.yawMax;
       const pIn = pitchDeg * 25 / (pitchDeg >= 0 ? tune.upMax : tune.downMax);
       head.updateHeadPose(yIn, pIn, 0, false, 0, 1 / 60, { bodyX: 0, roll: 0 }, 0, { offset: [0, 0], angle: 0 });
@@ -543,7 +545,7 @@ test('createHead3D 9-axis faceDepthGrid + zPivot keeps rest identity, cervical p
       noseG.apply(1030, 238, out);
       head.surfMap(head.SKIN, 1030, 238, out2);
       head.headPose(out2);
-      assert.ok(Math.hypot(out[0] - out2[0], out[1] - out2[1]) < 0.08 * head.R0, 'nose stays glued to face depth surface');
+      assert.ok(Math.hypot(out[0] - out2[0], out[1] - out2[1]) < 0.14 * head.R0, 'nose stays bounded to face depth surface');
       const cols = 13, rows = 17, pts = [];
       for (let iy = 0; iy < rows; iy++) {
         const y = 110 + 196 * (0.12 + 0.78 * iy / (rows - 1));
@@ -562,6 +564,43 @@ test('createHead3D 9-axis faceDepthGrid + zPivot keeps rest identity, cervical p
       }
     }
   }
+
+  // 5-layer volumetric parallax invariants (matching .moc3 direction ground truth)
+  const sample5 = (yIn, pIn) => {
+    head.updateHeadPose(yIn, pIn, 0, false, 0, 1 / 60, { bodyX: 0, roll: 0 }, 0, { offset: [0, 0], angle: 0 });
+    noseG.update(); eyeRG.update(); eyeLG.update();
+    const s = (sh, x, y) => { const p = [0, 0]; head.surfMap(sh, x, y, p); head.headPose(p); return p; };
+    const ear = (x, y) => { const p = [0, 0]; head.earDeform(x, y, p); return p; };
+    const noseP = [0, 0]; noseG.apply(1030, 238, noseP);
+    return {
+      bangs: s(head.SHELL.clumpFront, 1030, 185), nose: noseP, face: s(head.SKIN, 1030, 210),
+      earR: ear(930, 224), earL: ear(1130, 224),
+      backTop: s(head.SHELL.clumpBack, 1030, 96), backMid: s(head.SHELL.clumpBack, 1030, 210),
+      eyeRsx: eyeRG.sx, eyeLsx: eyeLG.sx,
+    };
+  };
+  const p0 = sample5(0, 0);
+  for (const sgn of [-1, 1]) {
+    const py = sample5(sgn * 28, 0);
+    const fdx = py.face[0] - p0.face[0], ndx = py.nose[0] - p0.nose[0], bdx = py.bangs[0] - p0.bangs[0];
+    const btDx = py.backTop[0] - p0.backTop[0], bmDx = py.backMid[0] - p0.backMid[0];
+    assert.ok(fdx * sgn > 8, 'face moves along yaw');
+    assert.ok(ndx * sgn > fdx * sgn * 1.15, 'nose leads face center on yaw');
+    assert.ok(bdx * sgn > fdx * sgn * 1.05, 'front bangs float proud of face on yaw');
+    assert.ok(btDx * fdx < 0 && bmDx * fdx < 0, 'back hair (top & mid) moves strictly opposite face on yaw');
+    const farSx = sgn > 0 ? py.eyeLsx : py.eyeRsx, nearSx = sgn > 0 ? py.eyeRsx : py.eyeLsx;
+    assert.ok(farSx < nearSx && farSx >= 0.72 && nearSx <= 1.16, `far/near eye perspective ratio (${farSx}/${nearSx})`);
+  }
+  for (const sgn of [-1, 1]) {
+    const pp = sample5(0, sgn * 24);
+    const fdy = pp.face[1] - p0.face[1];
+    const erDy = pp.earR[1] - p0.earR[1], elDy = pp.earL[1] - p0.earL[1];
+    const btDy = pp.backTop[1] - p0.backTop[1], bmDy = pp.backMid[1] - p0.backMid[1];
+    assert.ok(Math.abs(fdy) > 5, 'face moves vertically on pitch');
+    assert.ok(erDy * fdy < 0 && elDy * fdy < 0, 'both ears move strictly opposite face on pitch');
+    assert.ok(btDy * fdy < 0 && bmDy * fdy < 0, 'back hair moves strictly opposite face on pitch');
+  }
+  assert.ok(RELIGHT_POST_WGSL.includes('hTurn > 1e-4') && RELIGHT_POST_WGSL.includes('chinShad'), 'relight shader rotates head normals with zero-angle guard and chin shadow');
 
   const legacy = createHead3D({ ...baseModel, head3dMode: undefined }, [], { ...tune, yawMax: 14, upMax: 9, downMax: 13 });
   assert.equal(legacy.hasFaceDepth, false);
@@ -635,7 +674,9 @@ test('createBodyMotion drives phased torso/arm cascade with SO(2) equivariance, 
   const r37 = runRig(37, 2);
   const r90 = runRig(90, 2);
   assert.ok(Math.abs(r0.drive.w) > 0.2 && Math.abs(r0.drive.lean) > 0.01);
-  assert.ok(Math.abs(r0.drive.armRad.elbow_L) > 0.05 && Math.abs(r0.drive.armRad.hand_R) > 0.05);
+  assert.ok(Math.abs(r0.drive.armRad.shoulder_L) <= 0.06 && Math.abs(r0.drive.armRad.elbow_L) <= 0.055);
+  assert.equal(r0.drive.armRad.wrist_L, 0);
+  assert.equal(r0.drive.armRad.hand_R, 0);
   assert.ok(r0.drive.armRad.elbow_L !== r0.drive.armRad.elbow_R, 'L/R arms carry natural asymmetry');
 
   // Exact SO(2) rotation equivariance across 0°, 37°, 90°
@@ -654,11 +695,59 @@ test('createBodyMotion drives phased torso/arm cascade with SO(2) equivariance, 
     }
   }
 
+  // 4s critical-damping convergence & zero-overshoot (< 5%) gate after impulse
+  const convSolver = createSkeletonSolver(makeRig(0, 2), { motion: { speed: 145, acceleration: 1300 } });
+  const convBm = createBodyMotion(convSolver.rig);
+  let peakW = 0, peakSh = 0, peakEl = 0;
+  let lastD = null;
+  for (let i = 0; i < 60; i++) {
+    lastD = convBm.step(1 / 60, i * 1000 / 60, {
+      idle: false, yaw: 20, pitch: 8, roll: 5, breath: 1, speaking: true, mouthOpen: 0.85,
+      limbDrive: { patW: 1, tapW: 1, tapSide: 1, voiceAmp: 0.9 }, userBody: 1, secondary: true,
+    });
+    convSolver.step(1 / 60, { breath: 1, w: lastD.w, lean: lastD.lean, armRad: lastD.armRad });
+    peakW = Math.max(peakW, Math.abs(lastD.w));
+    peakSh = Math.max(peakSh, Math.abs(lastD.armRad.shoulder_L), Math.abs(lastD.armRad.shoulder_R));
+    peakEl = Math.max(peakEl, Math.abs(lastD.armRad.elbow_L), Math.abs(lastD.armRad.elbow_R));
+  }
+  const relW0 = lastD.w, relShL0 = lastD.armRad.shoulder_L, relShR0 = lastD.armRad.shoulder_R, relElL0 = lastD.armRad.elbow_L;
+  let maxOverW = 0, maxOverSh = 0, maxOverEl = 0;
+  for (let i = 0; i < 240; i++) {
+    lastD = convBm.step(1 / 60, (60 + i) * 1000 / 60, {
+      idle: false, yaw: 0, pitch: 0, roll: 0, breath: 0, speaking: false, mouthOpen: 0,
+      limbDrive: { patW: 0, tapW: 0, voiceAmp: 0 }, userBody: 1, secondary: true,
+    });
+    const st = convSolver.step(1 / 60, { breath: 0, w: lastD.w, lean: lastD.lean, armRad: lastD.armRad });
+    assert.equal(st.anchorError, 0);
+    if (relW0 * lastD.w < 0) maxOverW = Math.max(maxOverW, Math.abs(lastD.w));
+    if (relShL0 * lastD.armRad.shoulder_L < 0) maxOverSh = Math.max(maxOverSh, Math.abs(lastD.armRad.shoulder_L));
+    if (relShR0 * lastD.armRad.shoulder_R < 0) maxOverSh = Math.max(maxOverSh, Math.abs(lastD.armRad.shoulder_R));
+    if (relElL0 * lastD.armRad.elbow_L < 0) maxOverEl = Math.max(maxOverEl, Math.abs(lastD.armRad.elbow_L));
+  }
+  assert.ok(maxOverW / Math.max(peakW, 1e-6) < 0.05, `w overshoot ${(maxOverW / peakW * 100).toFixed(2)}%`);
+  assert.ok(maxOverSh / Math.max(peakSh, 1e-6) < 0.05, `shoulder overshoot ${(maxOverSh / peakSh * 100).toFixed(2)}%`);
+  assert.ok(maxOverEl / Math.max(peakEl, 1e-6) < 0.05, `elbow overshoot ${(maxOverEl / peakEl * 100).toFixed(2)}%`);
+  assert.ok(Math.abs(lastD.w) < 0.01 * peakW && Math.abs(lastD.armRad.shoulder_L) < 0.01 * peakSh && Math.abs(lastD.armRad.elbow_L) < 0.01 * peakEl, 'settled within 4s');
+
+  // Calm idle breathing stays within official .moc3 bounds (shoulder <= 2.2°, elbow <= 1.6°, wrist/hand 0)
+  convBm.reset();
+  let idleMaxSh = 0, idleMaxEl = 0;
+  for (let i = 0; i < 240; i++) {
+    const t = i / 60;
+    const d = convBm.step(1 / 60, t * 1000, { idle: true, breath: Math.sin(t * 1.5), userBody: 1, secondary: true });
+    idleMaxSh = Math.max(idleMaxSh, Math.abs(d.armRad.shoulder_L), Math.abs(d.armRad.shoulder_R));
+    idleMaxEl = Math.max(idleMaxEl, Math.abs(d.armRad.elbow_L), Math.abs(d.armRad.elbow_R));
+    assert.equal(d.armRad.wrist_L, 0);
+    assert.equal(d.armRad.hand_L, 0);
+  }
+  assert.ok(idleMaxSh <= 2.2 * Math.PI / 180, `idle shoulder ${(idleMaxSh * 180 / Math.PI).toFixed(2)}° <= 2.2°`);
+  assert.ok(idleMaxEl <= 1.6 * Math.PI / 180, `idle elbow ${(idleMaxEl * 180 / Math.PI).toFixed(2)}° <= 1.6°`);
+
   // 0-leg and 1-leg rigs work identically with zero anchor error
   for (const legs of [0, 1]) {
     const rl = runRig(0, legs);
     assert.equal(rl.st.anchorError, 0);
-    assert.ok(Math.abs(rl.drive.armRad.elbow_L) > 0.05);
+    assert.ok(Math.abs(rl.drive.armRad.shoulder_L) > 0.002);
   }
 
   // Turning off userBody zeroes all drive outputs cleanly

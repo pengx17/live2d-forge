@@ -875,7 +875,7 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const tune = Object.assign({}, TUNE_DEF, model.tune || {});
   if (model.faceDepthGrid || model.head3dMode === 'true3d') {
-    tune.yawMax = Math.max(tune.yawMax, 28); tune.upMax = Math.max(tune.upMax, 17); tune.downMax = Math.max(tune.downMax, 21); tune.rollMax = Math.max(tune.rollMax, 12);
+    tune.yawMax = 20; tune.upMax = 11; tune.downMax = 14; tune.rollMax = 11;
   } else if (!model.headMorph && !q.has('fullHead')) {
     tune.yawMax = Math.min(tune.yawMax, 14); tune.upMax = Math.min(tune.upMax, 9); tune.downMax = Math.min(tune.downMax, 13); tune.rollMax = Math.min(tune.rollMax, 10);
   }
@@ -971,7 +971,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     e.hasSmile = !!bs;
     e.hasFrames = e.hasClosed && [2, 3, 4].every((k) => !!byName['目コマ' + k + key]);
     e.hasNarrow = e.hasFrames && !!byName['目コマ6' + key];
-    e.group = makeGroup(c.iris[0], c.iris[1], 0.65 * R0, 0.55, 0.75 * R0, { xz: EYE_XZ });
+    e.group = makeGroup(c.iris[0], c.iris[1], 0.65 * R0, 0.55, 0.75 * R0, { xz: EYE_XZ, isEye: true });
     e.cx = c.iris[0]; e.cy = c.iris[1];
     e.side = c.iris[0] < HX ? -1 : 1;
     e.lashX = (x) => {
@@ -1093,8 +1093,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     eyes.R.gyDown = eyes.L.gyDown = Math.min(eyes.R.gyDown, eyes.L.gyDown);
   }
   const brows = {
-    R: makeGroup(model.curves.browR[0], model.curves.browR[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ }),
-    L: makeGroup(model.curves.browL[0], model.curves.browL[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ }),
+    R: makeGroup(model.curves.browR[0], model.curves.browR[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ, isBrow: true }),
+    L: makeGroup(model.curves.browL[0], model.curves.browL[1], 0.94 * R0, 0.5, 0, { xz: EYE_XZ, isBrow: true }),
   };
 
   const noseL = LAYERS.find((L) => L.path === '頭/顔/鼻');
@@ -2635,8 +2635,8 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
 
     if (useRelight && gpu.beginGbufPass(medium)) {
-      const hYaw = clamp(pose.sinY || 0, -0.5, 0.5) * 0.72;
-      const hPitch = clamp(pose.sinP || 0, -0.45, 0.45) * 0.65;
+      const hYaw = clamp(pose.sinY || 0, -0.5, 0.5) * 0.92;
+      const hPitch = clamp(pose.sinP || 0, -0.45, 0.45) * 0.85;
       const hRoll = clamp(pose.neckSr || 0, -0.4, 0.4) * 0.65;
       const headRot = [hYaw, hPitch, hRoll];
       const bodyRot = [hYaw * 0.18, hPitch * 0.12, hRoll * 0.15];

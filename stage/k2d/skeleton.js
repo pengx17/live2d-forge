@@ -619,8 +619,9 @@ export function createSkeletonSolver(skeleton, options = {}) {
     const ax = (chestX.v-prev.chestX.v)/h, armRad = input.armRad;
     const dynamics = { weight,dy,lift,lean,chestX,chest,shoulder,neck,arms:{} };
     for (const [id,{omega,axis,leff}] of arms) {
-      const t = armRad && Object.hasOwn(armRad,id) ? armRad[id] : 0;
-      dynamics.arms[id] = stepOsc(prev.arms[id],t,omega,t ? 0.68 : 0.5,-ax*axis/leff);
+      const hasArm = Boolean(armRad && Object.hasOwn(armRad,id));
+      const t = hasArm ? armRad[id] : 0;
+      dynamics.arms[id] = stepOsc(prev.arms[id],t,omega,hasArm ? 0.96 : 0.5,-ax*axis/leff*(hasArm ? 0.18 : 1));
     }
     const world = new Map(), roles = options.roles ?? {}, localRad = input.localRad ?? {};
     for (const {id,parent} of order) {

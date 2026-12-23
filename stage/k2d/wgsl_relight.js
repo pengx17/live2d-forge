@@ -164,17 +164,10 @@ fn computePost(uv: vec2f) -> PostResult {
   let a = clamp(sc.a, 0.0, 1.0);
 
   var N_sharp = vec3f(0.0, 0.0, 1.0);
-  var D = 0.55;
-  var metalRaw = 0.0;
-  var matEnc = 0.0;
-  var roughVal = 0.65;
-  var sheenVal = 0.55;
-  var bakedAO = 1.0;
-  var tang2 = vec2f(0.0, -1.0);
-  var hairMask = 0.0;
-  var accMask = 0.0;
-  var surfaceOrder = 0.0;
-  var flowCurv = 0.5;
+  var D = 0.55; var metalRaw = 0.0; var matEnc = 0.0;
+  var roughVal = 0.65; var sheenVal = 0.55; var bakedAO = 1.0;
+  var tang2 = vec2f(0.0, -1.0); var hairMask = 0.0; var accMask = 0.0;
+  var surfaceOrder = 0.0; var flowCurv = 0.5;
 
   if (hasMaps || mode != CLASSIC) {
     let gn = textureSampleLevel(uGbufNorm, rSampler, uv, 0.0);
@@ -219,9 +212,7 @@ fn computePost(uv: vec2f) -> PostResult {
   }
 
   let hasBgOpaque = bgMode > 0.5;
-  var bgRgb = vec3f(0.0);
-  var bloomEmit = vec3f(0.0);
-  var starEmit = 0.0;
+  var bgRgb = vec3f(0.0); var bloomEmit = vec3f(0.0); var starEmit = 0.0;
   let bgUV = coverUV(uv, aspect, r.matCfg.z, r.volCfg.z, r.volCfg.w);
   let vig = 1.0 - 0.34 * smoothstep(0.32, 0.98, length((uv - vec2f(0.5, 0.45)) * vec2f(aspect * 0.72, 1.0)));
   let lanOn = r.lanternPos.w > 0.005;
@@ -460,6 +451,33 @@ fn computePost(uv: vec2f) -> PostResult {
     let adaptWhite = optics;
 
     var N_use = N_sharp;
+    var chinShad = 0.0;
+    let hTurn = abs(r.headState.x) + abs(r.headState.y);
+    if (hTurn > 1e-4 && (skinMask > 0.02 || hairMask > 0.02)) {
+      let hasEyeRef = r.eyeRadii.x > 0.002 && r.eyeRadii.z > 0.002;
+      let eyeMid = 0.5 * (r.eyeCenters.xy + r.eyeCenters.zw);
+      let eyeSpan = max(0.015, length((r.eyeCenters.zw - r.eyeCenters.xy) * vec2f(aspect, 1.0)));
+      let fx = (uv.x - eyeMid.x) * aspect / eyeSpan; let fy = (uv.y - eyeMid.y) / eyeSpan;
+      let headY = select(smoothstep(0.62, 0.34, uv.y), 1.0 - smoothstep(1.30, 2.10, fy), hasEyeRef);
+      let headW = max(faceLayer, hairMask * headY) * (1.0 - eyeLayer);
+      if (headW > 0.01) {
+        let sy = clamp(r.headState.x, -0.5, 0.5) * 0.65 * headW; let sp = clamp(r.headState.y, -0.45, 0.45) * 0.65 * headW;
+        let cy = sqrt(max(0.25, 1.0 - sy * sy)); let cp = sqrt(max(0.25, 1.0 - sp * sp));
+        var nR = vec3f(N_use.x * cy + N_use.z * sy, N_use.y, -N_use.x * sy + N_use.z * cy);
+        nR = vec3f(nR.x, nR.y * cp + nR.z * sp, -nR.y * sp + nR.z * cp);
+        if (hasEyeRef && faceLayer > 0.05) {
+          let tG = smoothstep(0.0, 0.24, hTurn) * faceLayer * (1.0 - eyeLayer);
+          let noseSide = fx * exp(-pow(fx / 0.30, 2.0)) * smoothstep(-0.08, 0.48, fy) * (1.0 - smoothstep(0.54, 0.86, fy));
+          let jawU = clamp(r.headState.y, 0.0, 0.45) * smoothstep(0.92, 1.32, fy) * (1.0 - smoothstep(0.45, 1.15, abs(fx)));
+          nR += vec3f((clamp(fx, -1.2, 1.2) * 0.16 + noseSide * 0.42) * tG, -jawU * 0.42, 0.0);
+        }
+        N_use = normalize(vec3f(nR.xy, max(0.18, nR.z)));
+      }
+      if (hasEyeRef && r.headState.y < -0.02) {
+        let dn = clamp(-r.headState.y, 0.0, 0.45);
+        chinShad = skinMask * (1.0 - faceLayer) * (1.0 - eyeLayer) * smoothstep(0.02, 0.26, dn) * exp(-pow((fx - r.headState.x * 0.30) / 0.54, 2.0)) * smoothstep(1.02, 1.24, fy) * (1.0 - smoothstep(1.42 + dn * 0.9, 1.98 + dn * 0.9, fy));
+      }
+    }
     let matteW = smoothstep(0.68, 0.90, roughVal);
     let clothBase = (1.0 - skinMask) * (1.0 - eyeLayer) * (1.0 - hairMask) * (1.0 - accMask) * (1.0 - smoothstep(0.55, 0.82, metalRaw)) * solidAlpha;
     var weave = vec4f(0.0);
@@ -502,24 +520,18 @@ fn computePost(uv: vec2f) -> PostResult {
     var keyAtt = 1.0;
     if (isCandlePoint) {
       let cPos = select(r.keyDir.xyz, r.lanternPos.xyz, lanOn);
-      let dxy = (cPos.xy - uv) * vec2f(aspect, 1.0);
-      let dz = clamp((cPos.z - D) * 0.28, 0.16, 0.28);
-      let toC = vec3f(dxy.x, -dxy.y, dz);
-      let d2 = dot(toC, toC);
-      L_key = toC / sqrt(max(d2, 0.0008));
-      keyAtt = 1.0 / (1.0 + d2 * 3.4);
+      let dxy = (cPos.xy - uv) * vec2f(aspect, 1.0); let dz = clamp((cPos.z - D) * 0.28, 0.16, 0.28);
+      let toC = vec3f(dxy.x, -dxy.y, dz); let d2 = dot(toC, toC);
+      L_key = toC / sqrt(max(d2, 0.0008)); keyAtt = 1.0 / (1.0 + d2 * 3.4);
     } else {
       L_key = normalize(r.keyDir.xyz);
-      if (lanOn) {
-        keyAtt = mix(1.0, 0.40, clamp(r.lanternPos.w, 0.0, 1.0));
-      }
+      if (lanOn) { keyAtt = mix(1.0, 0.40, clamp(r.lanternPos.w, 0.0, 1.0)); }
     }
 
     var selfShad = 1.0;
     if (hasMaps && r.keyDir.w > 0.01) {
       let rawShad = marchSelfShadow(uv, D, L_key, aspect);
-      let faceSoftShad = mix(1.0, 0.56, faceLayer);
-      let shadGain = r.keyDir.w * mix(mix(0.90, 0.74, matteW), 0.62 * faceSoftShad, skinMask) * solidAlpha;
+      let shadGain = r.keyDir.w * mix(mix(0.90, 0.74, matteW), 0.62 * mix(1.0, 0.56, faceLayer), skinMask) * solidAlpha;
       selfShad = mix(1.0, rawShad, shadGain);
     }
 
@@ -533,25 +545,15 @@ fn computePost(uv: vec2f) -> PostResult {
     let seed = vec2f(0.06711056, 0.00583715);
     let jitter = fract(52.9829189 * fract(vec2f(dot(pixel, seed), dot(pixel.yx, seed))));
     var castKey = vec2f(0.0);
-    if (canCast) {
-      castKey = layerShadow(uv, surfaceOrder, D, body, L_key, aspect, zoomScale, jitter) * receive;
-    }
+    if (canCast) { castKey = layerShadow(uv, surfaceOrder, D, body, L_key, aspect, zoomScale, jitter) * receive; }
     let lanActive = lanOn && !isCandlePoint;
-    var Ll_save = vec3f(0.0, 0.0, 1.0);
-    var lAtt_save = 0.0;
-    var castLamp = vec2f(0.0);
+    var Ll_save = vec3f(0.0, 0.0, 1.0); var lAtt_save = 0.0; var castLamp = vec2f(0.0);
     if (lanActive) {
-      let dxy = (r.lanternPos.xy - uv) * vec2f(aspect, 1.0);
-      let dz = clamp((r.lanternPos.z - D) * 0.22, 0.11, 0.24);
-      let toL = vec3f(dxy.x, -dxy.y, dz);
-      let d2 = dot(toL, toL);
-      let Ll = toL / sqrt(max(d2, 0.0008));
-      let lAtt = r.lanternPos.w / (1.0 + d2 * 4.2);
-      Ll_save = Ll;
-      lAtt_save = lAtt;
-      if (canCast) {
-        castLamp = layerShadow(uv, surfaceOrder, D, body, Ll, aspect, zoomScale, jitter) * receive;
-      }
+      let dxy = (r.lanternPos.xy - uv) * vec2f(aspect, 1.0); let dz = clamp((r.lanternPos.z - D) * 0.22, 0.11, 0.24);
+      let toL = vec3f(dxy.x, -dxy.y, dz); let d2 = dot(toL, toL);
+      let Ll = toL / sqrt(max(d2, 0.0008)); let lAtt = r.lanternPos.w / (1.0 + d2 * 4.2);
+      Ll_save = Ll; lAtt_save = lAtt;
+      if (canCast) { castLamp = layerShadow(uv, surfaceOrder, D, body, Ll, aspect, zoomScale, jitter) * receive; }
     }
 
     let lampShare = lAtt_save / (keyAtt + lAtt_save);
@@ -568,11 +570,10 @@ fn computePost(uv: vec2f) -> PostResult {
     let oppBounce = max(dot(N_use, -L_key), 0.0) * 0.16;
     let isMoon = bgMode >= 2.5;
     var ambLin = (mix(r.gndAmb.rgb, r.skyAmb.rgb, hemi) + r.gndAmb.rgb * oppBounce) * ao * ambContact;
-    if (isMoon && faceLayer > 0.1) {
-      let moonFaceWarm = mix(vec3f(1.0), vec3f(1.09, 1.01, 0.90), faceLayer * 0.72);
-      ambLin *= moonFaceWarm;
-    }
+    if (isMoon && faceLayer > 0.1) { ambLin *= mix(vec3f(1.0), vec3f(1.09, 1.01, 0.90), faceLayer * 0.72); }
     ambLin = mix(ambLin, max(ambLin, vec3f(0.32, 0.34, 0.42)), eyeLayer * 0.72);
+    let chinTint = mix(vec3f(1.0), vec3f(0.70, 0.60, 0.66), chinShad * 0.52);
+    ambLin *= chinTint;
 
     let ndotl = dot(N_use, L_key);
     let nEye = normalize(vec3f(N_use.x * 0.45, N_use.y * 0.55, max(N_use.z, 0.68)));
@@ -593,10 +594,8 @@ fn computePost(uv: vec2f) -> PostResult {
     let sssHue = select(vec3f(0.24, 0.115, 0.115), vec3f(0.22, 0.125, 0.155), isMoon);
     let sssLin = sssHue * sssBand * r.gndAmb.w * keyAtt * keyCastCol;
 
-    var keySkinCol = r.keyCol.rgb;
-    if (isMoon && faceLayer > 0.1) {
-      keySkinCol *= mix(vec3f(1.0), vec3f(1.07, 1.00, 0.90), faceLayer * 0.70);
-    }
+    var keySkinCol = r.keyCol.rgb * chinTint;
+    if (isMoon && faceLayer > 0.1) { keySkinCol *= mix(vec3f(1.0), vec3f(1.07, 1.00, 0.90), faceLayer * 0.70); }
     var totalIrrad = ambLin + keySkinCol * (diff * keyAtt) * keyCastCol + sssLin;
 
     // Live view vector (gently shifted by head yaw/pitch & pointer parallax for gem/pearl/eye optical shift)
