@@ -210,8 +210,8 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
     let nx1 = n.x * cy + n.z * sy;
     let nz1 = -n.x * sy + n.z * cy;
     let cp = cos(pitch); let sp = sin(pitch);
-    let ny2 = n.y * cp - nz1 * sp;
-    let nz2 = n.y * sp + nz1 * cp;
+    let ny2 = n.y * cp + nz1 * sp;
+    let nz2 = -n.y * sp + nz1 * cp;
     let cr = cos(roll); let sr = sin(roll);
     n = normalize(vec3f(nx1 * cr - ny2 * sr, nx1 * sr + ny2 * cr, nz2));
   }
@@ -260,7 +260,7 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
       t2 = vec2f(0.866, 0.5);
     }
   }
-  let dVal = clamp(ds + yaw * (cuv.x - 0.5) * 0.14 - pitch * (cuv.y - 0.5) * 0.10, 0.0, 1.0);
+  let dVal = clamp(ds - yaw * (cuv.x - 0.5) * 0.14 + pitch * (cuv.y - 0.5) * 0.12, 0.0, 1.0);
   var out: GbufOut;
   let nEnc = n * 0.5 + vec3f(0.5);
   out.textile = vec4f(0.0);

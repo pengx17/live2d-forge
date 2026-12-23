@@ -627,8 +627,8 @@ function stepDirector(dt, override = null, doDraw = true) {
   const idleGazeGain = idleAlive * (1.0 - mouseGainCur) * (speakingPreview ? 0.42 : 0.78);
   const swayWaveHead = Math.sin(t * (2 * Math.PI / 6.8));
   const swayWaveBody = Math.sin(t * (2 * Math.PI / 6.8) - 0.18);
-  const f9 = Boolean(player.k2d?.head?.hasFaceDepth), angX = sx * ((f9 ? 25 : 16.5) * mouseGainCur + (f9 ? 14 : 12.5) * idleGazeGain) + idleAlive * idleSpeakAtten * (1.8 * swayWaveHead);
-  const angY = (sy >= 0 ? sy * ((f9 ? 15.5 : 6.2) * mouseGainCur + (f9 ? 6.5 : 4.8) * idleGazeGain) : sy * ((f9 ? 19.5 : 10.5) * mouseGainCur + (f9 ? 9.5 : 7.5) * idleGazeGain)) + breathLag * 0.10 + idleAlive * idleSpeakAtten * (breathRaw - 0.5);
+  const f9 = Boolean(player.k2d?.head?.hasFaceDepth), angX = sx * ((f9 ? 20 : 16.5) * mouseGainCur + (f9 ? 13 : 12.5) * idleGazeGain) + idleAlive * idleSpeakAtten * (1.8 * swayWaveHead);
+  const angY = (sy >= 0 ? sy * ((f9 ? 10.5 : 6.2) * mouseGainCur + (f9 ? 5.5 : 4.8) * idleGazeGain) : sy * ((f9 ? 13.5 : 10.5) * mouseGainCur + (f9 ? 8.2 : 7.5) * idleGazeGain)) + breathLag * 0.10 + idleAlive * idleSpeakAtten * (breathRaw - 0.5);
   const angZ = sx * (2.6 * mouseGainCur + 1.8 * idleGazeGain) + idleAlive * idleSpeakAtten * (1.15 * swayWaveHead);
 
   const use25d = !override || typeof override.voiceTime === "number";
@@ -835,8 +835,8 @@ function stepDirector(dt, override = null, doDraw = true) {
   prevYaw = sm.headYaw;
 
   const ov = override?.pose || (!override ? adv.pose : null), pick = (k, v) => (ov && k in ov ? ov[k] : v);
-  const outYaw = Math.max(f9 ? -28 : -19.5, Math.min(f9 ? 28 : 19.5, pick("yaw", sm.yaw)));
-  const outPitch = Math.max(f9 ? -20 : -13.0, Math.min(f9 ? 16 : 8.2, pick("pitch", sm.pitch)));
+  const outYaw = Math.max(f9 ? -20 : -19.5, Math.min(f9 ? 20 : 19.5, pick("yaw", sm.yaw)));
+  const outPitch = Math.max(f9 ? -13.5 : -13.0, Math.min(f9 ? 10.5 : 8.2, pick("pitch", sm.pitch)));
   const outTilt = Math.max(f9 ? -12 : -9.5, Math.min(f9 ? 12 : 9.5, pick("roll", sm.tilt)));
   const outBodyX = Math.max(-9, Math.min(9, sm.bodyX));
   const outBodyY = Math.max(-7, Math.min(7, sm.bodyY));
