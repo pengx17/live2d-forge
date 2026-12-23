@@ -628,7 +628,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   const swayWaveHead = Math.sin(t * (2 * Math.PI / 6.8));
   const swayWaveBody = Math.sin(t * (2 * Math.PI / 6.8) - 0.18);
   const nr = player.k2d?.neural, f9 = Boolean(player.k2d?.head?.hasFaceDepth), nrYaw = nr ? (sx < 0 ? -nr.limits.yawMin : nr.limits.yawMax) : (f9 ? 20 : 16.5), angX = sx * (nrYaw * mouseGainCur + Math.min(16, nrYaw * 0.65) * idleGazeGain) + idleAlive * idleSpeakAtten * (1.8 * swayWaveHead);
-  const angY = (sy >= 0 ? sy * ((nr ? 16 : f9 ? 10.5 : 6.2) * mouseGainCur + (nr ? 8 : f9 ? 5.5 : 4.8) * idleGazeGain) : sy * ((nr ? 15 : f9 ? 13.5 : 10.5) * mouseGainCur + (nr ? 9 : f9 ? 8.2 : 7.5) * idleGazeGain)) + breathLag * 0.10 + idleAlive * idleSpeakAtten * (breathRaw - 0.5);
+  const angY = (sy >= 0 ? sy * ((nr ? nr.limits.pitchMax : f9 ? 10.5 : 6.2) * mouseGainCur + (nr ? Math.min(8, nr.limits.pitchMax * 0.5) : f9 ? 5.5 : 4.8) * idleGazeGain) : sy * ((nr ? -nr.limits.pitchMin : f9 ? 13.5 : 10.5) * mouseGainCur + (nr ? Math.min(9, -nr.limits.pitchMin * 0.6) : f9 ? 8.2 : 7.5) * idleGazeGain)) + breathLag * 0.10 + idleAlive * idleSpeakAtten * (breathRaw - 0.5);
   const angZ = sx * ((nr ? 3.0 : 2.6) * mouseGainCur + 1.8 * idleGazeGain) + idleAlive * idleSpeakAtten * (1.15 * swayWaveHead);
 
   const use25d = !override || typeof override.voiceTime === "number";
@@ -836,7 +836,7 @@ function stepDirector(dt, override = null, doDraw = true) {
 
   const ov = override?.pose || (!override ? adv.pose : null), pick = (k, v) => (ov && k in ov ? ov[k] : v);
   const outYaw = Math.max(nr ? nr.limits.yawMin : f9 ? -20 : -19.5, Math.min(nr ? nr.limits.yawMax : f9 ? 20 : 19.5, pick("yaw", sm.yaw)));
-  const outPitch = Math.max(nr ? -22 : f9 ? -13.5 : -13.0, Math.min(nr ? 22 : f9 ? 10.5 : 8.2, pick("pitch", sm.pitch)));
+  const outPitch = Math.max(nr ? nr.limits.pitchMin : f9 ? -13.5 : -13.0, Math.min(nr ? nr.limits.pitchMax : f9 ? 10.5 : 8.2, pick("pitch", sm.pitch)));
   const outTilt = Math.max(nr ? nr.limits.rollMin : f9 ? -12 : -9.5, Math.min(nr ? nr.limits.rollMax : f9 ? 12 : 9.5, pick("roll", sm.tilt)));
   const outBodyX = Math.max(-9, Math.min(9, sm.bodyX));
   const outBodyY = Math.max(-7, Math.min(7, sm.bodyY));

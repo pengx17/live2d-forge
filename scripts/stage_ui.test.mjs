@@ -804,7 +804,7 @@ test('validIR accepts optional rigidity/weight/occluder and resolveTextileKind d
 });
 
 test('createNeuralRig decodes 3-plane headBox grids, generic IR planes, asymmetric yaw/roll limits, pure uBody isolation, and Jacobian untangle', async () => {
-  const { createNeuralRig, isNeuralFg, isNeuralBack, deriveNeuralPoseLimits, neuralGridMinDet } = await import('../stage/k2d/neural_rig.js');
+  const { createNeuralRig, isNeuralFg, isNeuralBack, deriveNeuralPoseLimits, clampNeuralPose, neuralGridMinDet } = await import('../stage/k2d/neural_rig.js');
   assert.equal(isNeuralFg({ path: '頭/前髪', name: 'bangs_a' }), true);
   assert.equal(isNeuralFg({ path: '頭/ピン留め', name: 'pin_a' }), true);
   assert.equal(isNeuralFg({ path: '頭/帽子', name: 'hat_a' }), true);
@@ -820,13 +820,15 @@ test('createNeuralRig decodes 3-plane headBox grids, generic IR planes, asymmetr
   assert.equal(isNeuralBack({ path: '頭/中髪' }), true);
   assert.equal(isNeuralBack({ path: '頭/前髪' }), false);
 
-  const tiltedModel = { headRestRoll: -9.02, curves: { face: { RL: Array(20).fill(74), RR: Array(20).fill(97.5) } } };
-  const limT = deriveNeuralPoseLimits(tiltedModel, { yawDeg: 28, rollDeg: 20 });
-  assert.ok(limT.yawMin > -17 && limT.yawMin < -15.5 && limT.yawMax === 28, `asymmetric yaw: ${JSON.stringify(limT)}`);
+  const tiltedModel = { headRestRoll: -9.02, curves: { face: { R: Array(196).fill(85), RL: Array(20).fill(74), RR: Array(20).fill(97.5) }, eyeR: { U: [204], L: [220] }, eyeL: { U: [204], L: [220] } }, layers: [{ path: '頭/耳', y: 206, h: 52 }] };
+  const limT = deriveNeuralPoseLimits(tiltedModel, { yawDeg: 28, pitchDeg: 22, rollDeg: 20 });
+  assert.ok(limT.yawMin > -17 && limT.yawMin < -15.5 && limT.yawMax === 26 && limT.basePitchDeg < -2 && limT.pitchMin > -16 && limT.pitchMax > 20, `3-axis tilted limits: ${JSON.stringify(limT)}`);
   assert.ok(Math.abs(limT.rollMin - (-4.98)) < 0.05 && limT.rollMax === 9, `roll comfort cap: ${JSON.stringify(limT)}`);
-  const straightModel = { headRestRoll: -2.9, curves: { face: { RL: Array(20).fill(85), RR: Array(20).fill(94) } } };
-  const limS = deriveNeuralPoseLimits(straightModel, { yawDeg: 28, rollDeg: 20 });
-  assert.deepEqual([limS.yawMin, limS.yawMax, limS.rollMin, limS.rollMax], [-28, 28, -9, 9]);
+  const brClamp = clampNeuralPose(limT, 26, -15, 0), brMax = clampNeuralPose(limT, 28, -22, 0);
+  assert.ok(brClamp.yaw < 21 && brClamp.pitch > -12.5 && brMax.yaw < 18 && brMax.pitch > -14, `tilted ellipse tightens bottom-right: ${JSON.stringify({ brClamp, brMax })}`);
+  const straightModel = { headRestRoll: -2.9, curves: { face: { R: Array(417).fill(150), RL: Array(20).fill(85), RR: Array(20).fill(94) }, eyeR: { U: [500], L: [533] }, eyeL: { U: [500], L: [533] } }, layers: [{ path: '頭/耳', y: 484, h: 120 }] };
+  const limS = deriveNeuralPoseLimits(straightModel, { yawDeg: 28, pitchDeg: 22, rollDeg: 20 });
+  assert.ok(limS.yawMin < -20 && limS.yawMax === 26 && limS.basePitchDeg < -5.5 && limS.pitchMin > -13 && limS.rollMin === -9 && limS.rollMax === 9, `char2 3-axis limits: ${JSON.stringify(limS)}`);
 
   assert.equal(createNeuralRig(null), null);
   assert.equal(createNeuralRig({ version: 2, grid: 4 }), null);
@@ -912,10 +914,11 @@ test('createNeuralRig decodes 3-plane headBox grids, generic IR planes, asymmetr
   assert.ok(out[0] > 1024 + 12, `positive bodyYaw turns torso right (+x): ${out[0]}`);
 
   rig.stepPose({ yaw: 28, pitch: 22, roll: 0, bodyX: 0, bodyZ: 0 }, { yawMax: 28, upMax: 22, downMax: 22, rollMax: 20 }, 1);
-  assert.ok(Math.abs(fakeHead.pose.sinY - Math.sin(28 * Math.PI / 180)) < 1e-6 && Math.abs(fakeHead.pose.sinP - Math.sin(22 * Math.PI / 180)) < 1e-6);
+  assert.ok(rig.lastPose.yaw < 20 && rig.lastPose.pitch < 16 && Math.abs(fakeHead.pose.sinY - Math.sin(rig.lastPose.yaw * Math.PI / 180)) < 1e-6 && Math.abs(fakeHead.pose.sinP - Math.sin(rig.lastPose.pitch * Math.PI / 180)) < 1e-6);
+  rig.stepPose({ yaw: 24, pitch: 0, roll: 0, bodyX: 0, bodyZ: 0 }, null, 1);
   const bFull = [0, 0];
   rig.sampleDisp(rig.gridBase, 1024, 500, bFull);
-  assert.ok(bFull[0] > 20, `full-scale 5-axis body_y + body_z displacement on chest: ${bFull[0]}`);
+  assert.ok(bFull[0] > 18, `full-scale 5-axis body_y + body_z displacement on chest: ${bFull[0]}`);
   const grp = rig.makeGroup(1024, 220);
   grp.update();
   assert.ok(grp.sx >= 0.45 && grp.sx <= 1.35 && grp.sy >= 0.45 && grp.sy <= 1.35);
@@ -943,21 +946,17 @@ test('createNeuralRig decodes 3-plane headBox grids, generic IR planes, asymmetr
   const isoRig = createNeuralRig(isoCfg, isoHead, tiltedModel);
   assert.equal(isoRig.hasBack, true);
   isoRig.stepPose({ yaw: -28, pitch: 0, roll: -10, bodyX: 0, bodyZ: 0 }, null, 1);
-  assert.ok(Math.abs(Math.asin(isoHead.pose.sinY) * 180 / Math.PI - isoRig.limits.yawMin) < 0.05,
-    'stepPose writes clamped asymmetric yaw to head.pose for relight normals');
-  assert.ok(Math.abs(Math.asin(isoHead.pose.neckSr) * 180 / Math.PI - isoRig.limits.rollMin) < 0.05,
-    'stepPose writes clamped comfort roll to head.pose');
+  assert.ok(Math.abs(Math.asin(isoHead.pose.sinY) * 180 / Math.PI - isoRig.lastPose.yaw) < 0.05 && isoRig.lastPose.yaw >= isoRig.limits.yawMin - 0.01 && isoRig.lastPose.yaw < -15);
+  assert.ok(Math.abs(Math.asin(isoHead.pose.neckSr) * 180 / Math.PI - isoRig.limits.rollMin) < 0.05);
 
   isoRig.stepPose({ yaw: 28, pitch: 0, roll: 0, bodyX: 0, bodyZ: 0 }, null, 1);
   const bodyM = { rest: new Float32Array([1024, 500]), pos: new Float32Array([1024, 500]), n: 1 };
   isoRig.applyBody(bodyM);
-  assert.ok(Math.abs((bodyM.pos[0] - 1024) - 13.6) < 0.2 && Math.abs(bodyM.pos[1] - 500) < 1e-4,
-    `body and neck layers sample only uBody without headBase/rollBase or bz drift: dx=${bodyM.pos[0] - 1024} dy=${bodyM.pos[1] - 500}`);
+  assert.ok(bodyM.pos[0] > 1024 + 12 && Math.abs(bodyM.pos[1] - 500) < 1e-4, `body samples only uBody: dx=${bodyM.pos[0] - 1024}`);
   const facePt = [0, 0], backPt = [0, 0];
   isoRig.mapHead('base', 1024, 240, facePt);
   isoRig.mapHead('back', 1024, 240, backPt);
-  assert.ok(facePt[0] > 1024 + 45 && backPt[0] < facePt[0] - 40,
-    `3-plane isolation separates faceBase from reverse-parallax backHair: face=${facePt[0]} back=${backPt[0]}`);
+  assert.ok(facePt[0] > 1024 + 40 && backPt[0] < facePt[0] - 35);
   assert.ok(isoRig.minDetBase() > 0.20 && isoRig.minDetBack() > 0.20);
   isoRig.stepPose({ yaw: 28, pitch: 0, roll: 20, bodyX: 0, bodyZ: 20 }, null, 1);
   const clampM = { rest: new Float32Array([1024, 500]), pos: new Float32Array([1024, 500]), n: 1 };

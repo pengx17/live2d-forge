@@ -19,25 +19,48 @@ export function neuralPlane(L) {
 
 export function deriveNeuralPoseLimits(model, axisScale = {}) {
   const yawDef = axisScale.yawDeg > 0 ? axisScale.yawDeg : 28;
+  const pitchDef = axisScale.pitchDeg > 0 ? axisScale.pitchDeg : 22;
   const rollCap = (axisScale.rollDeg > 0 ? axisScale.rollDeg : 20) * 0.45;
   const restRollDeg = Number(model?.headRestRoll || 0);
   const RL = model?.curves?.face?.RL, RR = model?.curves?.face?.RR;
   const n = Array.isArray(RL) && Array.isArray(RR) ? Math.min(RL.length, RR.length) : 0;
-  let baseYawDeg = 0;
+  let baseYawDeg = 0, basePitchDeg = 0;
   if (n >= 4) {
     const lo = Math.floor(n * 0.35), hi = Math.min(n, Math.max(lo + 1, Math.floor(n * 0.75)));
     let sl = 0, sr = 0;
     for (let k = lo; k < hi; k++) { sl += RL[k] || 0; sr += RR[k] || 0; }
     if (sl + sr > 1e-6) baseYawDeg = Math.asin(clamp((sl - sr) / (sl + sr), -0.98, 0.98)) * 180 / Math.PI;
   }
-  const tilted = Math.abs(baseYawDeg) >= 6 || Math.abs(restRollDeg) >= 5;
-  const r1 = v => Math.min(yawDef, Math.max(8, Math.round(v * 10) / 10));
+  const layers = Array.isArray(model?.layers) ? model.layers : [];
+  const ears = layers.filter(l => !l.hidden && l.path === '頭/耳' && l.h > 0);
+  const faceH = model?.curves?.face?.R?.length || 0;
+  if (ears.length && faceH > 10) {
+    const earY = ears.reduce((s, l) => s + l.y + 0.5 * l.h, 0) / ears.length;
+    const midY = c => c?.U?.length && c?.L?.length ? 0.5 * (c.U[c.U.length >> 1] + c.L[c.L.length >> 1]) : null;
+    const ey = [midY(model?.curves?.eyeR), midY(model?.curves?.eyeL)].filter(v => v != null);
+    const es = ey.length ? null : layers.filter(l => !l.hidden && (l.path || '').startsWith('頭/顔/瞳') && l.h > 0);
+    const eyeY = ey.length ? ey.reduce((a, b) => a + b, 0) / ey.length : es?.length ? es.reduce((s, l) => s + l.y + 0.5 * l.h, 0) / es.length : null;
+    if (eyeY != null) basePitchDeg = clamp(((earY - eyeY) / faceH - 0.13) * 110, -12, 12);
+  }
+  const r1 = (v, cap) => Math.min(cap, Math.max(8, Math.round(v * 10) / 10));
   return {
-    baseYawDeg, restRollDeg,
-    yawMin: tilted ? -r1(24 + baseYawDeg) : -yawDef,
-    yawMax: tilted ? r1(24 - baseYawDeg) : yawDef,
+    baseYawDeg, basePitchDeg, restRollDeg,
+    yawMin: -r1(24 + baseYawDeg, yawDef), yawMax: r1(24 - baseYawDeg, Math.min(26, yawDef)),
+    pitchMin: -r1(18 + basePitchDeg, pitchDef), pitchMax: r1(18 - basePitchDeg, pitchDef),
     rollMin: Math.min(0, Math.max(-rollCap, -(14 + restRollDeg))),
     rollMax: Math.max(0, Math.min(rollCap, 14 - restRollDeg)),
+  };
+}
+
+export function clampNeuralPose(limits, yawDeg = 0, pitchDeg = 0, rollDeg = 0) {
+  const a = -(limits.restRollDeg || 0) * DEG, ca = Math.cos(a), sa = Math.sin(a);
+  let ly = yawDeg * ca - pitchDeg * sa, lp = yawDeg * sa + pitchDeg * ca;
+  const r = Math.hypot(ly / Math.max(1, ly < 0 ? -limits.yawMin : limits.yawMax), lp / Math.max(1, lp < 0 ? -limits.pitchMin : limits.pitchMax));
+  if (r > 1) { ly /= r; lp /= r; }
+  return {
+    yaw: clamp(ly * ca + lp * sa, limits.yawMin, limits.yawMax),
+    pitch: clamp(-ly * sa + lp * ca, limits.pitchMin, limits.pitchMax),
+    roll: clamp(rollDeg, limits.rollMin, limits.rollMax),
   };
 }
 
@@ -142,7 +165,7 @@ export function createNeuralRig(cfg, head = null, model = null) {
   const gridBase = new Float32Array(stride), gridFg = new Float32Array(stride);
   const gridBack = hasBack ? new Float32Array(stride) : gridBase;
   const badMask = new Uint8Array(GG), blurTmp = new Float32Array(GG);
-  const tmpD = [0, 0], tmpW = [0, 0], tmpC = [0, 0];
+  const tmpD = [0, 0], tmpW = [0, 0], tmpC = [0, 0], lastPose = { yaw: 0, pitch: 0, roll: 0 };
   let lastKey = '';
 
   function interp2D(src, vx, vy, dst) {
@@ -268,10 +291,12 @@ export function createNeuralRig(cfg, head = null, model = null) {
     return g;
   }
 
+  const clampPose = (y = 0, p = 0, r = 0) => clampNeuralPose(limits, y, p, r);
+
   function stepPose(F, _tune, userBody = 1) {
-    const yDeg = clamp(F.yaw || 0, limits.yawMin, limits.yawMax);
-    const pDeg = clamp(F.pitch || 0, -axisScale.pitchDeg, axisScale.pitchDeg);
-    const rDeg = clamp(F.roll || 0, limits.rollMin, limits.rollMax);
+    const cp = clampPose(F.yaw || 0, F.pitch || 0, F.roll || 0);
+    const yDeg = cp.yaw, pDeg = cp.pitch, rDeg = cp.roll;
+    lastPose.yaw = yDeg; lastPose.pitch = pDeg; lastPose.roll = rDeg;
     const bGain = clamp(userBody, 0, 1);
     const byDeg = clamp(((F.bodyX || 0) * 6 + yDeg * 0.50) * bGain, -axisScale.bodyYawDeg * 0.85, axisScale.bodyYawDeg * 0.85);
     const bzDeg = clamp(((F.bodyZ || 0) * 0.9 + rDeg * 0.14) * bGain, -axisScale.bodyLeanDeg * 0.18, axisScale.bodyLeanDeg * 0.18);
@@ -288,10 +313,10 @@ export function createNeuralRig(cfg, head = null, model = null) {
     }
   }
 
-  function reset() { lastKey = ''; gridBase.fill(0); gridFg.fill(0); if (hasBack) gridBack.fill(0); uBody.fill(0); }
+  function reset() { lastKey = ''; lastPose.yaw = lastPose.pitch = lastPose.roll = 0; gridBase.fill(0); gridFg.fill(0); if (hasBack) gridBack.fill(0); uBody.fill(0); }
 
   return {
-    grid: G, headBox: hb, hasBack, axisScale, limits, waistFade: [wf0, wf1], gridBase, gridFg, gridBack, uBody,
+    grid: G, headBox: hb, hasBack, axisScale, limits, lastPose, clampPose, waistFade: [wf0, wf1], gridBase, gridFg, gridBack, uBody,
     update, stepPose, sampleDisp, mapBase, mapFg, headToWorld, mapHeadBase, mapHead,
     applyBody, applyNeck, applyHeadMesh, makeGroup, reset,
     minDetBase: () => neuralGridMinDet(gridBase, G, null, 0, hb[2]),

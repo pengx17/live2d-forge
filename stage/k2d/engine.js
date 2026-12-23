@@ -2806,7 +2806,12 @@ export async function createK2DEngine(canvas, opts = {}) {
       hair: hairBones,
       pendulums,
       bustOverlay: bustOverlay?.(),
-      safeEnv:head.getSafeEnvelope(),
+      safeEnv: neural ? {
+        ...neural.limits,
+        liveYaw: neural.lastPose.yaw, livePitch: neural.lastPose.pitch, liveRoll: neural.lastPose.roll,
+        ellipse: true,
+        cardinalDeg: { left: neural.limits.yawMin, right: neural.limits.yawMax, down: neural.limits.pitchMin, up: neural.limits.pitchMax },
+      } : head.getSafeEnvelope(),
     };
   }
 

@@ -251,7 +251,7 @@ export function mountAdvancedPanel(api) {
 
     const sPose = addSec(body, "姿态手测", "Pose Overrides", mkHeadBtn("重置姿态", "Reset", () => { for (const k of Object.keys(adv.pose)) delete adv.pose[k]; render(); }));
     const lim = k2d?.neural?.limits, f9 = Boolean(k2d?.head?.hasFaceDepth);
-    const rng = lim ? { yaw: [Math.round(lim.yawMin), Math.round(lim.yawMax)], pitch: [-22, 22], roll: [Math.round(lim.rollMin), Math.round(lim.rollMax)] }
+    const rng = lim ? { yaw: [Math.round(lim.yawMin), Math.round(lim.yawMax)], pitch: [Math.round(lim.pitchMin), Math.round(lim.pitchMax)], roll: [Math.round(lim.rollMin), Math.round(lim.rollMax)] }
       : f9 ? { yaw: [-20, 20], pitch: [-13.5, 10.5], roll: [-11, 11] } : null;
     for (const [k, zh, en, min0, max0, step, def] of POSE_SPECS) {
       const [min, max] = rng?.[k] || [min0, max0];
