@@ -177,7 +177,7 @@ export function mountAdvancedPanel(api) {
     const rl = api.getRelight();
     rl?.setLayerSolo?.("all");
     rl?.setMatFx?.({
-      enabled: true, optics: "studio", hairShader: "matte", windowLight: true,
+      enabled: true, hairShader: "matte", windowLight: true,
       hairShadow: 1, hairAniso: 1, irisDepth: true, eye: 1, jewel: 1, impasto: 1, bloom: 1, particles: 1,
     });
     if (rl?.getMood?.() === "off") rl.setMood(lastMood);
@@ -224,7 +224,6 @@ export function mountAdvancedPanel(api) {
     const oChips = el("div", "adv-chips");
     oChips.style.marginTop = "8px";
     addChip(oChips, "打光", "Relight", mood !== "off", () => rl?.setMood?.(mood === "off" ? lastMood : "off"));
-    addChip(oChips, "清透光学", "Clean Optics", mfx.optics !== "classic", () => rl?.setMatFx?.({ optics: mfx.optics === "classic" ? "studio" : "classic" }));
     addChip(oChips, "丝光发", "Silk Hair", mfx.hairShader === "silk", () => rl?.setMatFx?.({ hairShader: mfx.hairShader === "silk" ? "matte" : "silk" }));
     for (const [key, zh, en, bool] of MAT_CHIPS) {
       const on = bool ? mfx[key] !== false : Number(mfx[key] ?? 1) > 0.01;

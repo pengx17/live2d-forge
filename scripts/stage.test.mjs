@@ -640,7 +640,7 @@ test('iris projection preserves the frontal pose and separates surface and pupil
   }
   const tiny = eyeProjection(eye, pose, 0.18);
   assert.ok(tiny.detail > 0 && tiny.detail < 1 && tiny.glintX < near.glintX);
-  const closed = eyeProjection({ ...eye, ke: { apert: 0 } }, pose, 1);
+  const closed = eyeProjection({ ...eye, open: 0 }, pose, 1);
   assert.equal(Math.hypot(closed.detail, closed.far, closed.glintX, closed.pupilY), 0);
 });
 
