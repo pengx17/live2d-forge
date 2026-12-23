@@ -800,3 +800,114 @@ test('validIR accepts optional rigidity/weight/occluder and resolveTextileKind d
   assert.match(MATERIALS_WGSL, /twillAxis/);
   assert.ok(relightPostWgsl(true).includes('shadeTint') && relightPostWgsl(false).includes('shadeTint'));
 });
+
+test('createNeuralRig decodes 2-pass grids with exact signs, rest identity, waistFade foot-lock, fg/base parallax, and Jacobian untangle', async () => {
+  const { createNeuralRig, isNeuralFg, neuralGridMinDet } = await import('../stage/k2d/neural_rig.js');
+  assert.equal(isNeuralFg({ path: '頭/前髪', name: '前髪' }), true);
+  assert.equal(isNeuralFg({ path: '頭/ピン留め', name: 'headwear_base' }), true);
+  assert.equal(isNeuralFg({ path: '頭/ピン留め', name: 'headwear_detail_front' }), true);
+  assert.equal(isNeuralFg({ path: '頭/耳飾', name: 'accessory_1' }), true);
+  assert.equal(isNeuralFg({ path: '頭/中髪', name: '中髪' }), false);
+  assert.equal(isNeuralFg({ path: '頭/顔/輪郭', name: '輪郭ベース' }), false);
+  assert.equal(isNeuralFg({ path: '後ろ髪', name: '後ろ髪' }), false);
+  assert.equal(isNeuralFg({ path: '上半身/リボン', name: 'topwear_front_detail' }), false);
+
+  assert.equal(createNeuralRig(null), null);
+  assert.equal(createNeuralRig({ version: 2, grid: 4 }), null);
+
+  const G = 4, GG = G * G, qScale = 0.03125;
+  const enc = (arr) => {
+    const u8 = new Uint8Array(arr.length * 2);
+    for (let i = 0; i < arr.length; i++) {
+      const q = Math.max(-32767, Math.min(32767, Math.round(arr[i] / qScale)));
+      u8[i * 2] = q & 255;
+      u8[i * 2 + 1] = (q >> 8) & 255;
+    }
+    return Buffer.from(u8).toString('base64');
+  };
+  const make5x5 = (fn) => {
+    const out = new Float32Array(25 * 2 * GG);
+    for (let iy = 0; iy < 5; iy++) {
+      const vy = (iy - 2) * 0.5;
+      for (let ix = 0; ix < 5; ix++) {
+        const vx = (ix - 2) * 0.5;
+        const off = (iy * 5 + ix) * 2 * GG;
+        for (let r = 0; r < G; r++) for (let c = 0; c < G; c++) {
+          const [dx, dy] = fn(vx, vy, c, r);
+          out[off + r * G + c] = dx;
+          out[off + GG + r * G + c] = dy;
+        }
+      }
+    }
+    return enc(out);
+  };
+  const make9 = (fn) => {
+    const out = new Float32Array(9 * 2 * GG);
+    for (let ir = 0; ir < 9; ir++) {
+      const v = (ir - 4) * 0.25, off = ir * 2 * GG;
+      for (let r = 0; r < G; r++) for (let c = 0; c < G; c++) {
+        const [dx, dy] = fn(v, c, r);
+        out[off + r * G + c] = dx;
+        out[off + GG + r * G + c] = dy;
+      }
+    }
+    return enc(out);
+  };
+  const cfg = {
+    version: 1, grid: G, framing: { S: 0.5, TX: -256, TY: 0 }, qScale,
+    waistFade: [720, 900],
+    axisScale: { yawDeg: 28, pitchDeg: 22, rollDeg: 20, bodyYawDeg: 16, bodyLeanDeg: 10 },
+    headBaseB64: make5x5((hy, hx) => [-hy * 12, -hx * 10]),
+    headFgB64: make5x5((hy, hx) => [-hy * 18, -hx * 14]),
+    rollBaseB64: make9((nz, c, r) => [-nz * (2 - r) * 4, -nz * (c - 1.5) * 4]),
+    rollFgB64: make9((nz, c, r) => [-nz * (2 - r) * 5, -nz * (c - 1.5) * 5]),
+    bodyB64: make5x5((by, bz) => [-by * 8 - bz * 6, 0]),
+  };
+  const fakeHead = { PIV: [1024, 300], R0: 90, pose: { restRoll: -9 * Math.PI / 180 } };
+  const rig = createNeuralRig(cfg, fakeHead);
+  assert.ok(rig);
+
+  rig.update(0, 0, 0, 0, 0);
+  const out = [0, 0];
+  rig.mapBase(1024, 240, out);
+  assert.deepEqual(out, [1024, 240]);
+  rig.mapFg(1024, 240, out);
+  assert.deepEqual(out, [1024, 240]);
+
+  rig.update(28, 0, 0, 0, 0);
+  const bY = [0, 0], fY = [0, 0];
+  rig.mapBase(1024, 240, bY);
+  rig.mapFg(1024, 240, fY);
+  assert.ok(bY[0] > 1024 + 20 && fY[0] > bY[0] + 8, `yaw right + fg parallax: base=${bY[0]} fg=${fY[0]}`);
+  const foot = [0, 0];
+  rig.sampleDisp(rig.gridBase, 1024, 905, foot);
+  assert.deepEqual(foot, [0, 0], 'below waistFade[1] is strictly 0.00 px');
+
+  rig.update(0, 22, 0, 0, 0);
+  rig.mapBase(1024, 240, out);
+  assert.ok(out[1] < 240 - 15, `pitch up moves face upward (-y): ${out[1]}`);
+
+  rig.update(0, 0, 20, 0, 0);
+  rig.mapBase(1024, 128, out);
+  assert.ok(out[0] > 1024 + 5, `clockwise right roll moves forehead right (+x): ${out[0]}`);
+
+  rig.update(0, 0, 0, 16, 0);
+  rig.mapBase(1024, 500, out);
+  assert.ok(out[0] > 1024 + 12, `positive bodyYaw turns torso right (+x): ${out[0]}`);
+
+  rig.stepPose({ yaw: 24, pitch: 12, roll: 0, bodyX: 0, bodyZ: 0 }, { yawMax: 28, upMax: 22, downMax: 22, rollMax: 20 }, 1);
+  assert.ok(fakeHead.pose.sinY > 0.35 && fakeHead.pose.sinP > 0.15);
+  const grp = rig.makeGroup(1024, 220);
+  grp.update();
+  assert.ok(grp.sx >= 0.45 && grp.sx <= 1.35 && grp.sy >= 0.45 && grp.sy <= 1.35);
+  const gOut = [0, 0], mOut = [0, 0];
+  grp.apply(1010, 215, gOut);
+  rig.mapHeadBase(1010, 215, mOut);
+  assert.deepEqual(gOut, mOut);
+
+  assert.ok(rig.minDetBase() > 0.20 && rig.minDetFg() > 0.20);
+  const foldedCfg = { ...cfg, headBaseB64: make5x5((hy, _hx, c) => [hy < 0 && c === 1 ? 150 : 0, 0]) };
+  const foldedRig = createNeuralRig(foldedCfg, fakeHead);
+  foldedRig.update(28, 0, 0, 0, 0);
+  assert.ok(neuralGridMinDet(foldedRig.gridBase, G) > 0, 'untangle restores positive Jacobian');
+});

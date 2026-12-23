@@ -155,7 +155,7 @@ export class K2DStagePlayer {
       ParamMouthX: num(p.ParamMouthX), ParamMouthPressLipOpen: num(p.ParamMouthPressLipOpen), ParamJawOpen: num(p.ParamJawOpen),
     };
 
-    const t = this.k2d.tune, f9 = this.k2d.head?.hasFaceDepth;
+    const t = this.k2d.tune, f9 = this.k2d.head?.hasFaceDepth || this.k2d.hasNeuralRig;
     const yawIn = num(p.ParamAngleX), pitchIn = num(p.ParamAngleY), rollIn = num(p.ParamAngleZ);
     this.k2d.stepExternal(dt, this._timeMs, {
       immediate: true,

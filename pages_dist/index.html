@@ -1357,6 +1357,24 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
 
     <div class="credit-item">
       <div class="credit-head">
+        <a href="https://github.com/pkhungurn/talking-head-anime-4-demo" target="_blank" rel="noopener">Talking Head Anime 4 · @pkhungurn ↗</a>
+        <span class="credit-lic" data-i18n="crThaLic">代码 MIT · 权重 CC BY-NC 4.0</span>
+      </div>
+      <div class="credit-role" data-i18n="crThaRole">可选离线神经教师 · 纯 2D 网格烘焙（零权重入库）</div>
+      <p data-i18n-html="crThaP"><code>tools/tha4/bake_neural_rig.py</code> 可选调用 THA4 离线烘焙 3D 头身形变并蒸馏为通用 <code>stage.neuralRig</code> 32×32 纯 2D 位移网格；主仓保持 MIT 且零捆绑权重，THA4 预训练权重为 CC BY-NC 4.0 仅限非商用/研究。</p>
+    </div>
+
+    <div class="credit-item">
+      <div class="credit-head">
+        <a href="https://github.com/yuyuyzl/EasyVtuberLive2D" target="_blank" rel="noopener">EasyVtuberLive2D · @yuyuyzl ↗</a>
+        <span class="credit-lic" data-i18n="crRefLicC">参考作品</span>
+      </div>
+      <div class="credit-role" data-i18n="crEasyRole">双遍离线分层流蒸馏 · 净室独立实现</div>
+      <p data-i18n-html="crEasyP">参考将裸脸/躯干基通道与前发/发饰前景通道分离的离线双遍蒸馏思路，在 <code>stage/k2d/neural_rig.js</code> 中 100% 净室独立实现，完整保留实时眼动、口型、发丝与饰品物理。</p>
+    </div>
+
+    <div class="credit-item">
+      <div class="credit-head">
         <a href="https://x.com/vv_sredu" target="_blank" rel="noopener">Sreda · @vv_sredu ↗</a>
         <span class="credit-lic" data-i18n="crRefLicC">参考作品</span>
       </div>
@@ -1847,6 +1865,11 @@ const EN = {
   crGuide: "Smiling lid arcs and blink blending",
   crFmsRole: "Facial depth grid & cervical 3D pivot for 9-axis head turns",
   crFmsP: "Reference to Live2D FaceMeshStudio (BV15FULzuE5F) for pairing a regular facial depth grid with a recessed cervical rotation pivot to achieve wide 9-axis head turns.",
+  crThaLic: "CODE MIT · WEIGHTS CC BY-NC 4.0",
+  crThaRole: "Optional offline neural teacher · Pure 2D grid baking (zero weights bundled)",
+  crThaP: "<code>tools/tha4/bake_neural_rig.py</code> optionally uses THA4 offline to distill 3D head/body deformation into teacher-agnostic <code>stage.neuralRig</code> 32×32 2D displacement grids; main repo is MIT with zero bundled weights, and THA4 pretrained weights are CC BY-NC 4.0 (non-commercial / research only).",
+  crEasyRole: "2-pass offline layered flow distillation · Clean-room implementation",
+  crEasyP: "Inspired by separating a bare-face/body base pass from a foreground bangs/headwear pass; implemented 100% clean-room in <code>stage/k2d/neural_rig.js</code> while preserving real-time eyes, lips, hair inertia and ornament physics.",
   crSredaRole: "Three layers of parallax on a spherical eye",
   crSredaP: "Visual reference for how the corneal reflection, iris and pupil move relative to each other during head turns and shifts in gaze.",
   crJetRole: "Concave-iris interior parallax and corneal refraction",

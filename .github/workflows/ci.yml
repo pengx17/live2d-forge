@@ -142,7 +142,7 @@ jobs:
           const binExt = /\.(wasm|png|jpg|jpeg|webp|woff2|mp3|mp4|k2d|p2lrt|zip|psd)$/i;
 
           for (const f of files) {
-            if (f.endsWith(".py")) {
+            if (f.endsWith(".py") && !f.startsWith("tools/tha4/")) {
               bad.push(`Forbidden Python file tracked: ${f}`);
             }
             if (f.startsWith("pages_dist/stage/") || f.startsWith("engine_k2d/")) {
@@ -160,7 +160,7 @@ jobs:
             for (const b of bad) console.error("FAIL:", b);
             process.exit(1);
           }
-          console.log(`Hygiene PASS across ${files.length} tracked files (zero local Python).`);
+          console.log(`Hygiene PASS across ${files.length} tracked files (no local Python outside optional tools/tha4/).`);
           EOF
           ) &
           pid_node=$!
