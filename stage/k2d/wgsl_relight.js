@@ -829,10 +829,10 @@ fn computePost(uv: vec2f) -> PostResult {
       let fiber = select(dyed, mix(vec3f(1.0),dyed,select(0.52,0.82,kind == 1)), kind == 1 || kind == 2);
       let shadowHue = mix(vec3f(0.89,0.92,1.07), vec3f(1.07,0.97,0.87), select(0.16, 0.88, kind == 1));
       let shadeTint = mix(vec3f(1.0), shadowHue, clamp(-relief * 0.48, 0.0, 0.42));
-      var reflectance = 0.048 + 0.48*lum;
-      if (kind == 1) { reflectance = 0.14 + 0.46*lum; spec *= vec3f(1.09,0.99,0.89); }
-      if (kind == 2) { reflectance = 0.11 + 0.60*sqrt(lum); }
-      if (kind == 3) { reflectance = 0.085 + 0.46*sqrt(lum); }
+      var reflectance = 0.032 + 0.22*lum;
+      if (kind == 1) { reflectance = 0.075 + 0.28*lum; spec *= vec3f(1.08,0.99,0.90); }
+      if (kind == 2) { reflectance = 0.085 + 0.42*sqrt(lum); }
+      if (kind == 3) { reflectance = 0.025 + 0.14*lum; }
       litLin = litLin * (foldLight * shadeTint) + fiber * spec * (reflectance * weight);
     }
     let lampMix = select(0.0, clamp(lAtt_save * 1.35,0.0,0.93),lanActive);

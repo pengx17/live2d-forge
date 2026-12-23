@@ -207,13 +207,13 @@ export function createNeuralRig(cfg, head = null) {
     return g;
   }
 
-  function stepPose(F, tune, userBody = 1) {
-    const yDeg = clamp((F.yaw / 30) * tune.yawMax, -axisScale.yawDeg, axisScale.yawDeg);
-    const pDeg = clamp((F.pitch / 25) * (F.pitch >= 0 ? tune.upMax : tune.downMax), -axisScale.pitchDeg, axisScale.pitchDeg);
-    const rDeg = clamp((F.roll / 25) * tune.rollMax, -axisScale.rollDeg, axisScale.rollDeg);
+  function stepPose(F, _tune, userBody = 1) {
+    const yDeg = clamp(F.yaw || 0, -axisScale.yawDeg, axisScale.yawDeg);
+    const pDeg = clamp(F.pitch || 0, -axisScale.pitchDeg, axisScale.pitchDeg);
+    const rDeg = clamp(F.roll || 0, -axisScale.rollDeg, axisScale.rollDeg);
     const bGain = clamp(userBody, 0, 1);
-    const byDeg = clamp((F.bodyX * 9 + yDeg * 0.45) * bGain, -axisScale.bodyYawDeg, axisScale.bodyYawDeg);
-    const bzDeg = clamp((F.bodyZ * 6 + rDeg * 0.35 + yDeg * 0.10) * bGain, -axisScale.bodyLeanDeg, axisScale.bodyLeanDeg);
+    const byDeg = clamp(((F.bodyX || 0) * 9 + yDeg * 0.65) * bGain, -axisScale.bodyYawDeg, axisScale.bodyYawDeg);
+    const bzDeg = clamp(((F.bodyZ || 0) * 5 + rDeg * 0.45 + yDeg * 0.28) * bGain, -axisScale.bodyLeanDeg, axisScale.bodyLeanDeg);
     update(yDeg, pDeg, rDeg, byDeg, bzDeg);
     if (head?.pose) {
       const yaw = yDeg * DEG, pitch = pDeg * DEG, dr = rDeg * DEG, roll = head.pose.restRoll + dr;

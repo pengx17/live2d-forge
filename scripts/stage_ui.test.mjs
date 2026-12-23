@@ -797,7 +797,9 @@ test('validIR accepts optional rigidity/weight/occluder and resolveTextileKind d
     assert.equal(resolveTextileKind({ domain, mat: [0.5, 0, 0.5, 0] }, 2), 0);
   }
   assert.match(GBUF_WGSL, /u\.info\.w\s*>\s*0\.5/);
-  assert.match(MATERIALS_WGSL, /twillAxis/);
+  assert.doesNotMatch(GBUF_WGSL, /microTilt/);
+  assert.match(MATERIALS_WGSL, /vNeubelt/);
+  assert.doesNotMatch(MATERIALS_WGSL, /twillAxis/);
   assert.ok(relightPostWgsl(true).includes('shadeTint') && relightPostWgsl(false).includes('shadeTint'));
 });
 
@@ -895,8 +897,11 @@ test('createNeuralRig decodes 2-pass grids with exact signs, rest identity, wais
   rig.mapBase(1024, 500, out);
   assert.ok(out[0] > 1024 + 12, `positive bodyYaw turns torso right (+x): ${out[0]}`);
 
-  rig.stepPose({ yaw: 24, pitch: 12, roll: 0, bodyX: 0, bodyZ: 0 }, { yawMax: 28, upMax: 22, downMax: 22, rollMax: 20 }, 1);
-  assert.ok(fakeHead.pose.sinY > 0.35 && fakeHead.pose.sinP > 0.15);
+  rig.stepPose({ yaw: 28, pitch: 22, roll: 0, bodyX: 0, bodyZ: 0 }, { yawMax: 28, upMax: 22, downMax: 22, rollMax: 20 }, 1);
+  assert.ok(Math.abs(fakeHead.pose.sinY - Math.sin(28 * Math.PI / 180)) < 1e-6 && Math.abs(fakeHead.pose.sinP - Math.sin(22 * Math.PI / 180)) < 1e-6);
+  const bFull = [0, 0];
+  rig.sampleDisp(rig.gridBase, 1024, 500, bFull);
+  assert.ok(bFull[0] > 20, `full-scale 5-axis body_y + body_z displacement on chest: ${bFull[0]}`);
   const grp = rig.makeGroup(1024, 220);
   grp.update();
   assert.ok(grp.sx >= 0.45 && grp.sx <= 1.35 && grp.sy >= 0.45 && grp.sy <= 1.35);
