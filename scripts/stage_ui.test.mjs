@@ -16,6 +16,8 @@ import { BLOOM_WGSL } from '../stage/k2d/wgsl_bloom.js';
 import { bindK2D2Ornaments } from '../stage/k2d/ornament_volume.js';
 import { checkSignedAreaFloat32, createSkeletonSolver } from '../stage/k2d/skeleton.js';
 import { createBodyMotion } from '../stage/k2d/body_motion.js';
+import { validIR, runtimeIR, resolveTextileKind } from '../stage/k2d/layer_ir.js';
+import { GBUF_WGSL } from '../stage/k2d/wgsl_gbuffer.js';
 import { isMobileTier, mobileDprConfig, mobileGridDims, sampleBindingGrid } from '../stage/k2d/mobile_tier.js';
 import { decodeFaceDepthGrid, sampleFaceDepth, buildAnalyticalFaceDepth, resolveFaceDepth } from '../stage/k2d/face_depth.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
@@ -770,4 +772,31 @@ test('eye gaze projection keeps pupil centered, avoids excessive iris shear, and
   const appSrc = fs.readFileSync(new URL('../stage/modules/stage_app.js', import.meta.url), 'utf8');
   assert.match(appSrc, /maxEyeUp\s*=\s*override\s*\?\s*0\.46/);
   assert.doesNotMatch(RELIGHT_POST_WGSL, /headW\s*\*\s*0\.65/);
+});
+
+test('validIR accepts optional rigidity/weight/occluder and resolveTextileKind decouples fabric shading from clothRole', () => {
+  const base = { domain: 'fabric', kind: 'pleated', mat: [0.64, 0, 0.48, 0], attach: { frame: 'body', mode: 'free' } };
+  assert.equal(validIR(base), true);
+  assert.equal(validIR({ ...base, rigidity: 1.5 }), false);
+  assert.equal(validIR({ ...base, weight: -0.1 }), false);
+  assert.equal(validIR({ ...base, occluder: 'yes' }), false);
+  assert.equal(validIR({ ...base, seamGroup: 300 }), false);
+
+  const rtPleat = runtimeIR({ name: 'skirt_front', y: 600, h: 400, ir: { ...base, role: 0 } }, 2048);
+  assert.equal(rtPleat.authored, true);
+  assert.deepEqual(rtPleat.mat, [0.64, 0, 0.48, 0]);
+  assert.equal(rtPleat.occluder, true);
+  assert.equal(resolveTextileKind(rtPleat, 0), 3);
+
+  assert.equal(resolveTextileKind({ domain: 'fabric', kind: 'satin', mat: [0.3, 0, 0.85, 0] }, 0), 2);
+  assert.equal(resolveTextileKind({ domain: 'fabric', kind: 'silk', mat: [0.3, 0, 0.85, 0] }, 0), 2);
+  assert.equal(resolveTextileKind({ domain: 'fabric', kind: 'default', mat: [0.88, 0, 0.65, 0] }, 0), 1);
+  assert.equal(resolveTextileKind({ domain: 'fabric', kind: 'velvet', mat: [0.78, 0, 0.82, 0] }, 0), 4);
+  assert.equal(resolveTextileKind({ domain: 'fabric', kind: 'matte', mat: [0.8, 0, 0.12, 0] }, 0), 4);
+  for (const domain of ['skin', 'hair', 'metal', 'dielectric', 'eye']) {
+    assert.equal(resolveTextileKind({ domain, mat: [0.5, 0, 0.5, 0] }, 2), 0);
+  }
+  assert.match(GBUF_WGSL, /u\.info\.w\s*>\s*0\.5/);
+  assert.match(MATERIALS_WGSL, /twillAxis/);
+  assert.ok(relightPostWgsl(true).includes('shadeTint') && relightPostWgsl(false).includes('shadeTint'));
 });

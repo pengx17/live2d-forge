@@ -1,4 +1,5 @@
 import { clothFlex } from './cloth.js';
+import { resolveTextileKind } from './layer_ir.js';
 import { createPaintCache } from './acrylic.js';
 import { MEDIUM } from './wgsl_surface.js';
 import { SHADER_WGSL, MIP_WGSL } from './wgsl_sprite.js';
@@ -1081,22 +1082,19 @@ export async function createWebGPURenderer(canvas) {
         activePipe = pipe;
       }
     }
-    const cloth = textile && !opts.piping && opts.clothRole &&
-      mesh.columns && dynFloatOffset + mesh.nv * 2 <= dynVBStage.length;
-    s[off + 39] = cloth ? opts.clothRole : 0;
+    const fabricKind = textile && !opts.piping && matType === 0 && !opts.isAccessory ? resolveTextileKind(opts.ir, opts.clothRole) : 0;
+    const cloth = fabricKind > 0 && opts.clothRole && mesh.columns && dynFloatOffset + mesh.nv * 2 <= dynVBStage.length;
+    s[off + 39] = fabricKind;
     if (cloth) {
       clothFlex(mesh, dynVBStage, dynFloatOffset);
       activePass.setVertexBuffer(2, dynVB, dynFloatOffset * 4, mesh.nv * 8);
       dynFloatOffset += mesh.nv * 2;
-    } else {
-      activePass.setVertexBuffer(2, mesh.uvBuf);
-    }
+    } else { activePass.setVertexBuffer(2, mesh.uvBuf); }
     s[off + 40] = medium;
     if (opts.portraitFrame) s.set(opts.portraitFrame, off + 41);
     s.set(opts.ir?.mat ?? [0.65, 0, 0.55, 0], off + 44);
-    s[off + 48] = opts.ir?.overrideMaterial ? 1 : 0;
-    s[off + 49] = opts.ir?.domain === 'metal' ? 1 : 0;
-    s[off + 50] = opts.ir?.occluder === false ? 0 : 1;
+    s[off + 48] = opts.ir?.overrideMaterial ? 1 : 0; s[off + 49] = opts.ir?.domain === 'metal' ? 1 : 0;
+    s[off + 50] = opts.ir?.occluder === false ? 0 : 1; s[off + 51] = cloth ? 1 : 0;
     if (matType === 1) s[off + 39] = opts.frontRelief ? -1 : -2;
     const uOff = drawCount * UNIFORM_STRIDE;
     drawCount++;

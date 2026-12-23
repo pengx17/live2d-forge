@@ -117,32 +117,36 @@ fn textileLight(rest: vec3f, n: vec3f, l: vec3f, v: vec3f, kind: i32, cavity: f3
   if (kind == 1) {
     let wrap = smoothstep(-0.91,0.91,nl);
     let restWrap = smoothstep(-0.91,0.91,dot(rest,l));
-    let pile = 1.0-smoothstep(-0.36,0.22,cavity);
-    let nap = evalCharlieSheen(0.94,nh)*(0.20+1.10*grazing+0.40*pile);
-    let velvet = smoothstep(-0.78,0.30,nl)*(nap + 0.27*grazing + 0.06*pile);
-    return vec2f(1.23*(wrap-restWrap) - 0.40*cavity - 0.09, velvet*(1.0-smoothstep(0.02,0.55,cavity)));
+    let pile = 1.0-smoothstep(-0.36,0.28,cavity);
+    let nap = evalCharlieSheen(0.86,nh)*(0.28+1.40*grazing+0.55*pile);
+    let fuzzy = smoothstep(-0.78,0.34,nl)*(nap + 0.34*pow(grazing, 1.40) + 0.08*pile);
+    return vec2f(1.52*(wrap-restWrap) - 0.54*cavity - 0.05, fuzzy*(1.0-smoothstep(0.05,0.62,cavity)));
   }
   if (kind == 2) {
-    let warp = vec3f(1.0,-slope.x*0.7,0.0);
+    let warp = vec3f(1.0,-slope.x*0.75,0.0);
     let axis = normalize(warp - n*dot(n,warp));
-    let silk = satinLobe(n, v, l, axis, 0.15, 0.52);
+    let silk = satinLobe(n, v, l, axis, 0.15, 0.54);
     let along = dot(h,axis);
-    let ribbon = exp(-31.0*along*along) * nh*nh;
-    return vec2f(1.68*change - 0.55*cavity - 0.36, facing*(ribbon + 0.46*silk/(0.66+silk)));
+    let ribbon = exp(-24.0*along*along) * pow(nh, 2.2) * 1.15;
+    let broad = 0.54 * silk / (0.64 + silk);
+    let grazSilk = pow(grazing, 2.5) * smoothstep(-0.35, 0.45, nl) * 0.20;
+    return vec2f(1.85*change - 0.62*cavity - 0.22, facing*(ribbon + broad) + grazSilk);
   }
   let nap = evalCharlieSheen(rough,nh);
   // The material buffer stores 8-bit UNORM. Compare the rounded bin.
   let pile = select(0.0, 0.76 + 0.24*sheen, min(rough,sheen) >= 184.0/255.0);
-  let rim = grazing*grazing * smoothstep(-0.74,0.36,nl);
-  let fuzz = nap * (0.14 + 0.86*sheen) * (0.10*facing + 0.62*rim);
+  let rim = pow(grazing, 1.85) * smoothstep(-0.74,0.36,nl);
+  let fuzz = nap * (0.20 + 0.80*sheen) * (0.14*facing + 0.72*rim) + 0.18*rim*(0.40+0.60*sheen);
   let side = smoothstep(0.04,0.58,grazing) * smoothstep(-0.56,0.42,nl);
-  let velvet = (nap + 0.19)*side*4.4;
-  let fiber = mix(fuzz, velvet, pile) * (1.0-smoothstep(0.05,0.64,cavity));
+  let velvet = (nap + 0.20)*side*4.5;
+  let fiber = mix(fuzz, velvet, pile) * (1.0-smoothstep(0.05,0.66,cavity));
   if (kind == 3) {
     let face = dot(n.xy,l.xy);
-    return vec2f(change*1.86 + 1.14*face - 1.20*cavity - 0.06 - 0.32*pile, fiber);
+    let twillAxis = normalize(vec3f(0.707, 0.707, 0.0) - n * (0.707 * (n.x + n.y)));
+    let twill = satinLobe(n, v, l, twillAxis, 0.34, 0.66) * facing * 0.28 + 0.22*pow(grazing,1.9)*smoothstep(-0.55,0.45,nl);
+    return vec2f(change*2.05 + 1.35*face - 1.30*cavity - 0.04 - 0.32*pile, fiber + twill);
   }
-  return vec2f(change*1.25 - 0.48*cavity - 0.32*pile, fiber);
+  return vec2f(change*1.62 - 0.56*cavity - 0.36*pile, fiber);
 }
 
 fn crystalEyeLight(p: vec2f, N: vec3f, L: vec3f, color: vec3f, pigment: vec3f) -> vec3f {
