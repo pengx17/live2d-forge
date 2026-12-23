@@ -761,25 +761,33 @@ test('createBodyMotion drives phased torso/arm cascade with SO(2) equivariance, 
 test('createBodyTurn enforces 3D cylindrical chest lead, shoulder elevation, anchor lock, and SO(2) equivariance', () => {
   const makeRig = (deg = 0) => {
     const rad = deg * Math.PI / 180, ca = Math.cos(rad), sa = Math.sin(rad);
-    const rot = (x, y) => [500 + (x - 500) * ca - (y - 600) * sa, 600 + (x - 500) * sa + (y - 600) * ca];
-    const bones = [
-      { id: 'pelvis', parent: null, p: rot(500, 620), radius: 42 },
-      { id: 'chest', parent: 'pelvis', p: rot(500, 440), radius: 38 },
-      { id: 'neck', parent: 'chest', p: rot(500, 320), radius: 22 },
-      { id: 'shoulder_L', parent: 'chest', p: rot(390, 410), radius: 22 },
-      { id: 'shoulder_R', parent: 'chest', p: rot(610, 410), radius: 22 },
-      { id: 'hip_L', parent: 'pelvis', p: rot(460, 645), radius: 26 },
-      { id: 'hip_R', parent: 'pelvis', p: rot(540, 645), radius: 26 },
-      { id: 'foot_L', parent: 'hip_L', p: rot(455, 920), radius: 20 },
-      { id: 'foot_R', parent: 'hip_R', p: rot(545, 920), radius: 20 },
-    ];
+    const rot = (x, y) => [0.5 + (x - 0.5) * ca - (y - 0.5) * sa, 0.5 + (x - 0.5) * sa + (y - 0.5) * ca];
+    const vec = (x, y) => [x * ca - y * sa, x * sa + y * ca];
     return {
-      canvas: { w: 1000, h: 1200 },
-      bones,
-      chains: [],
+      version: 1,
+      canvas: { w: 1000, h: 1000 },
+      axes: { u: vec(0, -1), s: vec(1, 0) },
+      bones: [
+        { id: 'pelvis', parent: null, rest: rot(0.5, 0.50), local: [...rot(0.5, 0.50), 0] },
+        { id: 'spine', parent: 'pelvis', rest: rot(0.5, 0.36), local: [...vec(0, -0.14), 0] },
+        { id: 'chest', parent: 'spine', rest: rot(0.5, 0.24), local: [...vec(0, -0.12), 0] },
+        { id: 'neck', parent: 'chest', rest: rot(0.5, 0.16), local: [...vec(0, -0.08), 0] },
+        { id: 'shoulder_L', parent: 'chest', rest: rot(0.40, 0.24), local: [...vec(-0.10, 0), 0] },
+        { id: 'shoulder_R', parent: 'chest', rest: rot(0.60, 0.24), local: [...vec(0.10, 0), 0] },
+        { id: 'hip_L', parent: 'pelvis', rest: rot(0.45, 0.52), local: [...vec(-0.05, 0.02), 0] },
+        { id: 'knee_L', parent: 'hip_L', rest: rot(0.46, 0.71), local: [...vec(0.01, 0.19), 0] },
+        { id: 'foot_L', parent: 'knee_L', rest: rot(0.47, 0.90), local: [...vec(0.01, 0.19), 0] },
+        { id: 'hip_R', parent: 'pelvis', rest: rot(0.55, 0.52), local: [...vec(0.05, 0.02), 0] },
+        { id: 'knee_R', parent: 'hip_R', rest: rot(0.54, 0.71), local: [...vec(-0.01, 0.19), 0] },
+        { id: 'foot_R', parent: 'knee_R', rest: rot(0.53, 0.90), local: [...vec(-0.01, 0.19), 0] },
+      ],
+      chains: [
+        { id: 'leg_L', root: 'hip_L', mid: 'knee_L', end: 'foot_L', foldPole: vec(-1, 0), sigma: 1, z0: 0.03 },
+        { id: 'leg_R', root: 'hip_R', mid: 'knee_R', end: 'foot_R', foldPole: vec(-1, 0), sigma: 1, z0: 0.03 },
+      ],
       contacts: [
-        { link: 'foot_L', target: rot(455, 920), kind: 'pin' },
-        { link: 'foot_R', target: rot(545, 920), kind: 'pin' },
+        { id: 'anchor_L', state: 'anchored', link: 'foot_L', local: [0, 0] },
+        { id: 'anchor_R', state: 'anchored', link: 'foot_R', local: [0, 0] },
       ],
     };
   };
@@ -788,14 +796,14 @@ test('createBodyTurn enforces 3D cylindrical chest lead, shoulder elevation, anc
     const solver = createSkeletonSolver(makeRig(deg), { motion: { speed: 145, acceleration: 1300 } });
     const bt = createBodyTurn(solver.rig);
     const rad = deg * Math.PI / 180, ca = Math.cos(rad), sa = Math.sin(rad);
-    const rot = (x, y) => [500 + (x - 500) * ca - (y - 600) * sa, 600 + (x - 500) * sa + (y - 600) * ca];
+    const rotPx = (x, y) => [500 + (x - 500) * ca - (y - 500) * sa, 500 + (x - 500) * sa + (y - 500) * ca];
     let st;
     for (let i = 0; i < 30; i++) {
       bt.step(1 / 60, { turn: 0.8, pitch: 0.25, breath: 0.3, gain: 1 });
       st = solver.step(1 / 60, { w: 0.15, lean: 0.04, breath: 0.3 });
       assert.equal(st.anchorError, 0);
     }
-    const pts = [rot(500, 450), rot(380, 430), rot(620, 430), rot(500, 270)];
+    const pts = [rotPx(500, 260), rotPx(390, 240), rotPx(610, 240), rotPx(500, 50)];
     const loc = pts.map(([x, y]) => { const o = [0, 0]; bt.evalLocal(x, y, o); return o; });
     const reg = new Float32Array(pts.flat());
     const pos = new Float32Array(reg);
