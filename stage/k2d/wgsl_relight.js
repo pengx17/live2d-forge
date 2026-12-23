@@ -823,17 +823,17 @@ fn computePost(uv: vec2f) -> PostResult {
       }
       let weight = weaveGain * fxImpasto;
       let relief = response.x * weight;
-      let foldLight = 1.0 + relief / (1.0 + abs(relief)*1.25);
+      let foldLight = 1.0 + relief / (1.0 + abs(relief)*1.35);
       let lum = dot(baseLin,vec3f(0.2126,0.7152,0.0722));
       let dyed = baseLin / (lum+0.035);
-      let fiber = select(dyed, mix(vec3f(1.0),dyed,select(0.58,0.84,kind == 1)), kind == 1 || kind == 2);
-      var reflectance = 0.025 + 0.55*lum;
-      if (kind == 1) {
-        reflectance = 0.11 + 0.42*lum;
-        spec *= vec3f(1.06,0.98,0.90);
-      }
-      if (kind == 2) { reflectance = 0.082 + 0.59*sqrt(lum); }
-      litLin = litLin * foldLight + fiber * spec * (reflectance * weight);
+      let fiber = select(dyed, mix(vec3f(1.0),dyed,select(0.52,0.82,kind == 1)), kind == 1 || kind == 2);
+      let shadowHue = mix(vec3f(0.89,0.92,1.07), vec3f(1.07,0.97,0.87), select(0.16, 0.88, kind == 1));
+      let shadeTint = mix(vec3f(1.0), shadowHue, clamp(-relief * 0.48, 0.0, 0.42));
+      var reflectance = 0.048 + 0.48*lum;
+      if (kind == 1) { reflectance = 0.14 + 0.46*lum; spec *= vec3f(1.09,0.99,0.89); }
+      if (kind == 2) { reflectance = 0.11 + 0.60*sqrt(lum); }
+      if (kind == 3) { reflectance = 0.085 + 0.46*sqrt(lum); }
+      litLin = litLin * (foldLight * shadeTint) + fiber * spec * (reflectance * weight);
     }
     let lampMix = select(0.0, clamp(lAtt_save * 1.35,0.0,0.93),lanActive);
     if (mode == OPTICS && fxOn) {
@@ -869,7 +869,7 @@ fn computePost(uv: vec2f) -> PostResult {
       if (nxyL > 0.08 && lxyL > 0.04) {
         rimAlign = smoothstep(0.12, 0.84, dot(N_use.xy / nxyL, L_rim.xy / lxyL));
       }
-      let matRimScale = mix(1.0, 0.34, matteW);
+      let matRimScale = mix(1.0, 0.62, matteW);
       var rimBand = fres * mix(0.85 * matRimScale, 0.38, skinMask) * (1.0 - eyeLayer * 0.90) * solidAlpha;
       let rimTintLin = mix(vec3f(1.0), toLinear(rimColor), 0.60);
       if (fxHairAniso > 0.01) { rimBand *= mix(1.0, 0.095*smoothstep(0.0,0.59,sheenVal), hairMask*(1.0-accMask)); }

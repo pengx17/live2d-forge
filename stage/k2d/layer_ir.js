@@ -14,8 +14,11 @@ export function validIR(ir) {
   return !!a && frames.has(a.frame) && domains.includes(ir.domain) && vector(ir.mat, 4)
     && (ir.amodal === undefined || ['seam', 'continue', 'absent'].includes(ir.amodal))
     && (a.mode === undefined || ['rigid', 'hinged', 'fitted', 'free'].includes(a.mode))
-    && unit(ir.rigidity) && unit(ir.weight) && Number.isInteger(ir.seamGroup) && ir.seamGroup >= 0 && ir.seamGroup <= 255
-    && typeof ir.occluder === 'boolean' && (a.anchor === undefined || vector(a.anchor, 2))
+    && (ir.rigidity === undefined || unit(ir.rigidity))
+    && (ir.weight === undefined || unit(ir.weight))
+    && (ir.seamGroup === undefined || (Number.isInteger(ir.seamGroup) && ir.seamGroup >= 0 && ir.seamGroup <= 255))
+    && (ir.occluder === undefined || typeof ir.occluder === 'boolean')
+    && (a.anchor === undefined || vector(a.anchor, 2))
     && (a.occluded === undefined || typeof a.occluded === 'boolean')
     && (a.parent == null || typeof a.parent === 'string')
     && (a.edges === undefined || (Array.isArray(a.edges) && a.edges.every(edge)));
@@ -51,7 +54,7 @@ export function runtimeIR(layer, height) {
   const attach = ir?.attach ?? { frame: domain === 'hair' ? 'head' : 'body' };
   const root = attach.anchor && Number.isFinite(layer.y + layer.h + height) ? Math.max(0, Math.min(1, (attach.anchor[1]*height - layer.y)/Math.max(1,layer.h))) : 0;
   return {
-    authored, domain, mat, attach, root, finish, amodal: ir?.amodal ?? null,
+    authored, domain, kind: ir?.kind ?? finish ?? null, mat, attach, root, finish, amodal: ir?.amodal ?? null,
     overrideMaterial: authored || silk || finish === 'matte',
     fixedGroup: ir?.seamGroup && attach.edges?.some(e => e.kind === 'fixed') ? ir.seamGroup : 0,
     seamGroup: ir?.seamGroup ?? 0, occluder: ir?.occluder ?? true,
@@ -59,4 +62,18 @@ export function runtimeIR(layer, height) {
     rigidity: ir?.rigidity ?? (layer.rigidity === 'rigid' ? 1 : role === 2 ? 0.31 : 0.18),
     role,
   };
+}
+
+export function resolveTextileKind(ir, clothRole = 0) {
+  if (!ir || ir.domain !== 'fabric') return 0;
+  const k = ir.kind || ir.finish || '';
+  if (k === 'satin' || k === 'silk') return 2;
+  if (k === 'pleated' || k === 'twill') return 3;
+  if (k === 'velvet' || k === 'matte') return 4;
+  if (k === 'knit' || k === 'default') return 1;
+  const [rough = 0.65, , sheen = 0.55] = ir.mat || [];
+  if (rough < 0.60) return 2;
+  if (rough >= 0.72 && sheen >= 0.72) return 4;
+  if (rough >= 0.82) return 1;
+  return (clothRole === 1 || rough < 0.72) ? 3 : 4;
 }

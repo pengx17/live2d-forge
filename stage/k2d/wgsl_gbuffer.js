@@ -265,21 +265,39 @@ fn fs_gbuf(in: VSOut) -> GbufOut {
   let nEnc = n * 0.5 + vec3f(0.5);
   out.textile = vec4f(0.0);
   if (u.layer.w > 0.5 && isSkinOut < 0.02 && ms < 0.16 && a > 0.985) {
-    let velvet = roughOut >= 0.72 && sheenOut >= 0.72;
-    let knit = !velvet && roughOut >= 0.82;
-    let satin = roughOut < 0.64;
-    let pleat = u.layer.w == 1.0 && !knit && !satin;
-    let kind = select(select(select(0.0,3.0,pleat),1.0,knit),2.0,satin);
-    let cavity = clamp(5.0*(1.0-aoOut),0.0,1.0);
-    let flex = in.flex * (1.0 + 0.60*cavity) + vec2f(n.y,-n.x)*in.flex.x;
-    var tilt = xy*0.72 + flex*select(1.14,3.25,satin);
+    let kind = select(floor(u.layer.w + 0.1), 0.0, u.layer.w > 3.5);
+    let satin = kind == 2.0;
+    let pleat = kind == 3.0;
+    let pStep = select(clamp(scale * 1.85, 1.5, 3.4), clamp(scale * 2.8, 2.4, 4.8), satin);
+    let tapLod = select(0.5, 1.35, satin);
+    let dxUV = vec2f(dux, dvx) * pStep;
+    let dyUV = vec2f(duy, dvy) * pStep;
+    let lC = dot(c.rgb / max(0.02, c.a), LUMA);
+    let sL = textureSampleLevel(uTex, uSampler, in.uv - dxUV, tapLod);
+    let sR = textureSampleLevel(uTex, uSampler, in.uv + dxUV, tapLod);
+    let sT = textureSampleLevel(uTex, uSampler, in.uv - dyUV, tapLod);
+    let sB = textureSampleLevel(uTex, uSampler, in.uv + dyUV, tapLod);
+    let validTap = smoothstep(0.82, 0.98, min(min(sL.a, sR.a), min(sT.a, sB.a)));
+    let lL = dot(sL.rgb / max(0.02, sL.a), LUMA);
+    let lR = dot(sR.rgb / max(0.02, sR.a), LUMA);
+    let lT = dot(sT.rgb / max(0.02, sT.a), LUMA);
+    let lB = dot(sB.rgb / max(0.02, sB.a), LUMA);
+    let reliefW = validTap * smoothstep(0.04, 0.20, lC) * smoothstep(0.03, 0.16, min(min(lL, lR), min(lT, lB)));
+    let microScale = select(select(select(1.45, 2.25, pleat), 2.00, kind == 1.0), 1.15, satin);
+    let microAmp = select(0.46, 0.30, satin);
+    let microTilt = tanh(vec2f(lL - lR, lB - lT) * microScale) * (microAmp * reliefW);
+    let microCav = clamp((0.25 * (lL + lR + lT + lB) - lC) * select(2.6, 4.0, kind == 1.0 || pleat), 0.0, 0.70) * reliefW;
+    let cavity = clamp(5.0 * (1.0 - aoOut) + microCav * select(0.76, 0.45, satin), 0.0, 1.0);
+    let flexIn = select(vec2f(0.0), in.flex, u.info.w > 0.5);
+    let flex = flexIn * (1.0 + 0.60 * cavity) + vec2f(n.y, -n.x) * flexIn.x;
+    var tilt = n.xy * 0.72 + microTilt + flex * select(1.14, 3.25, satin);
     if (pleat) {
-      let turn = flex.x + 0.52*flex.y;
-      tilt = vec2f(xy.x*1.3 + turn*(1.35+2.5*cavity+2.0*xy.x), xy.y*0.72 + flex.y*1.2);
+      let turn = flex.x + 0.52 * flex.y;
+      tilt = vec2f(n.x * 1.28 + microTilt.x * 1.35 + turn * (1.35 + 2.5 * cavity + 2.0 * n.x), n.y * 0.72 + microTilt.y * 0.80 + flex.y * 1.2);
     }
-    let slope = tilt / sqrt(1.0 + dot(tilt,tilt));
-    let finish = (kind + 0.5 + cavity*0.46)*0.25;
-    out.textile = vec4f(0.5 + 0.5*slope, finish, 1.0);
+    let slope = tilt / sqrt(1.0 + dot(tilt, tilt));
+    let finish = (kind + 0.5 + cavity * 0.46) * 0.25;
+    out.textile = vec4f(0.5 + 0.5 * slope, finish, 1.0);
   }
   let tEnc = clamp(t2 * 0.5 + vec2f(0.5), vec2f(0.0), vec2f(1.0));
   let hairOut = select(0.0, 1.0, isHairLayer);
