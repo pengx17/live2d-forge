@@ -1369,8 +1369,17 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
         <a href="https://github.com/yuyuyzl/EasyVtuberLive2D" target="_blank" rel="noopener">EasyVtuberLive2D · @yuyuyzl ↗</a>
         <span class="credit-lic" data-i18n="crRefLicC">参考作品</span>
       </div>
-      <div class="credit-role" data-i18n="crEasyRole">双遍离线分层流蒸馏 · 净室独立实现</div>
-      <p data-i18n-html="crEasyP">参考将裸脸/躯干基通道与前发/发饰前景通道分离的离线双遍蒸馏思路，在 <code>stage/k2d/neural_rig.js</code> 中 100% 净室独立实现，完整保留实时眼动、口型、发丝与饰品物理。</p>
+      <div class="credit-role" data-i18n="crEasyRole">离线分层神经流蒸馏 · 净室独立实现</div>
+      <p data-i18n-html="crEasyP">参考将裸脸/躯干基通道、前发/发饰前景通道与后发通道分离的离线蒸馏思路，在 <code>stage/k2d/neural_rig.js</code> 与 <code>tools/tha4/bake_neural_rig.py</code> 中 100% 净室独立实现，完整保留实时眼动、口型、发丝与饰品物理。</p>
+    </div>
+
+    <div class="credit-item">
+      <div class="credit-head">
+        <a href="https://github.com/InariNGT-Ofiicial/Live2D-AutoRig" target="_blank" rel="noopener">Live2D-AutoRig · @InariNGT-Ofiicial ↗</a>
+        <span class="credit-lic" data-i18n="crRefLicC">参考作品</span>
+      </div>
+      <div class="credit-role" data-i18n="crAutoRigRole">神经流蒸馏与掩码隔离位移网格 · 净室独立实现</div>
+      <p data-i18n-html="crAutoRigP">参考离线神经头身流蒸馏与掩码隔离位移场烘焙思路，在 <code>stage/k2d/neural_rig.js</code> 与 <code>tools/tha4/bake_neural_rig.py</code> 中以纯 MIT 代码净室独立实现。</p>
     </div>
 
     <div class="credit-item">
@@ -1538,11 +1547,11 @@ html[lang="en"] .hero h1{font-size:clamp(32px,3.3vw,48px)}
 
     <div class="credit-item">
       <div class="credit-head">
-        <a href="https://github.com/prs-eth/Marigold" target="_blank" rel="noopener">Marigold · prs-eth ↗</a>
+        <a href="https://huggingface.co/prs-eth/marigold-normals-v1-1" target="_blank" rel="noopener">Marigold-Normals v1.1 · prs-eth ↗</a>
         <span class="credit-lic">APACHE-2.0</span>
       </div>
-      <div class="credit-role" data-i18n="crMarRole">单目深度估计底座</div>
-      <p data-i18n="crMarP">早期 See-through 深度排序分支所基于的扩散单目深度估计模型，用于拆层后自动判定前后发与服饰叠层顺序。</p>
+      <div class="credit-role" data-i18n="crMarRole">离线平滑 3D 织物法线烘焙与单目深度估计</div>
+      <p data-i18n-html="crMarP">用于离线烘焙平滑 3D 百褶/织物 <code>surface.form</code> 法线贴图（零运行时 AI，配合 Google Filament Cloth BRDF），同时亦为早期 See-through <a href="https://github.com/prs-eth/Marigold" target="_blank" rel="noopener">Marigold</a> 深度排序底座。</p>
     </div>
 
     <div class="credit-item">
@@ -1852,8 +1861,8 @@ const EN = {
   crBrP: "Earlier optional high-resolution alpha-matting reference for opaque illustrations, preserving wispy hair strands and light fabrics.",
   crEsrRole: "2× face-pass super-resolution · RealESRGAN_x4plus_anime_6B",
   crEsrP: "Used in the earlier See-through route's 2× face pass to keep lashes, eye highlights and earrings crisp.",
-  crMarRole: "Monocular depth estimation backbone",
-  crMarP: "Diffusion monocular depth backbone underlying the earlier See-through depth branch for automatic Z-order sorting.",
+  crMarRole: "Offline 3D fabric normal baking & monocular depth backbone",
+  crMarP: "Used offline to bake smooth 3D pleated/garment <code>surface.form</code> normal maps (zero runtime AI, paired with Google Filament Cloth BRDF), alongside the earlier <a href=\"https://github.com/prs-eth/Marigold\" target=\"_blank\" rel=\"noopener\">Marigold</a> depth ordering pass.",
   crMpRole: "In-browser webcam face tracking · @mediapipe/tasks-vision",
   crMpP: "Local WASM facial landmarks and 52-D blendshapes driving real-time blinking, head turns and mouth motion.",
   crP2lRole: "Early prototype reference · 21-cell mouth mesh spec",
@@ -1868,8 +1877,10 @@ const EN = {
   crThaLic: "CODE MIT · WEIGHTS CC BY-NC 4.0",
   crThaRole: "Optional offline neural teacher · Pure 2D grid baking (zero weights bundled)",
   crThaP: "<code>tools/tha4/bake_neural_rig.py</code> optionally uses THA4 offline to distill 3D head/body deformation into teacher-agnostic <code>stage.neuralRig</code> 32×32 2D displacement grids; main repo is MIT with zero bundled weights, and THA4 pretrained weights are CC BY-NC 4.0 (non-commercial / research only).",
-  crEasyRole: "2-pass offline layered flow distillation · Clean-room implementation",
-  crEasyP: "Inspired by separating a bare-face/body base pass from a foreground bangs/headwear pass; implemented 100% clean-room in <code>stage/k2d/neural_rig.js</code> while preserving real-time eyes, lips, hair inertia and ornament physics.",
+  crEasyRole: "Offline layered neural flow distillation · Clean-room implementation",
+  crEasyP: "Inspired by separating bare-face/body base, foreground bangs/headwear, and back-hair depth planes; implemented 100% clean-room in <code>stage/k2d/neural_rig.js</code> and <code>tools/tha4/bake_neural_rig.py</code> while preserving real-time eyes, lips, hair inertia and ornament physics.",
+  crAutoRigRole: "Neural flow distillation & mask-isolated displacement grids · Clean-room implementation",
+  crAutoRigP: "Reference for offline neural head/body flow distillation and mask-isolated displacement baking; implemented independently from scratch in MIT clean-room code (<code>stage/k2d/neural_rig.js</code>, <code>tools/tha4/bake_neural_rig.py</code>).",
   crSredaRole: "Three layers of parallax on a spherical eye",
   crSredaP: "Visual reference for how the corneal reflection, iris and pupil move relative to each other during head turns and shifts in gaze.",
   crJetRole: "Concave-iris interior parallax and corneal refraction",

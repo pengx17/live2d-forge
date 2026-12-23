@@ -969,7 +969,7 @@ test('createNeuralRig decodes 3-plane headBox grids, generic IR planes, asymmetr
   assert.deepEqual([...zeroM.pos], [1024, 500], 'reset clears uBody to zero');
 
   const { checkSignedAreaFloat32 } = await import('../stage/k2d/skeleton.js');
-  const engineSrc = fs.readFileSync(path.join(ROOT, 'stage/k2d/engine.js'), 'utf8');
+  const engineSrc = fs.readFileSync(new URL('../stage/k2d/engine.js', import.meta.url), 'utf8');
   assert.match(engineSrc, /function neckDeform\(x, y, out\) \{\s*bodyT\(x,y,out\);\s*if \(neural\) return;/);
   assert.match(engineSrc, /if \(n === '首'\) \{\s*if \(neural\) return \{ owner: 'neck',[^}]+deform: bodyT, neuralBody: true \};/);
   assert.match(engineSrc, /if \(stage && !path\.startsWith\('頭\/'\) && !path\.startsWith\('表情差分'\) && L\.ir\?\.attach\?\.frame !== 'head'\) return \{ cell:32, deform:bodyT, neuralBody:true \};/);
