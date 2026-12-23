@@ -111,8 +111,8 @@ test('relight_studio optics helpers gate window light and hair shader cleanly', 
   assert.equal(resolveStyle('unknown'), 'off');
   assert.equal(resolveHairShader('oc_celeste', 'silk'), 'silk');
   assert.equal(resolveHairShader('oc_celeste', 'bad'), 'matte');
-  assert.deepEqual(stageLook(new URLSearchParams('style=cel&optics=classic')), { style: 'cel', optics: 'classic' });
-  const fx = { style: 'off', optics: 'studio', enabled: true, windowLight: true };
+  assert.deepEqual(stageLook(new URLSearchParams('style=cel')), { style: 'cel' });
+  const fx = { style: 'off', enabled: true, windowLight: true };
   assert.equal(usesWindowLight('conservatory', 'golden', fx), true);
   assert.equal(usesWindowLight('conservatory', 'golden', { ...fx, windowLight: false }), false);
   assert.equal(usesWindowLight('none', 'golden', fx), false);

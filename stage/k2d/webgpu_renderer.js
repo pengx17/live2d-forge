@@ -19,7 +19,7 @@ export function resolveMedium(fx) {
     case 'holo': return MEDIUM.HOLO;
     case 'cel': return MEDIUM.CEL;
     case 'wash': return MEDIUM.WASH;
-    default: return fx?.optics === 'classic' || fx?.enabled === false ? MEDIUM.CLASSIC : MEDIUM.OPTICS;
+    default: return fx?.enabled === false ? MEDIUM.CLASSIC : MEDIUM.OPTICS;
   }
 }
 

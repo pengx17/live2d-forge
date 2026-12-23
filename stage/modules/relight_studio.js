@@ -16,15 +16,11 @@ export function resolveStyle(requested) {
 }
 
 export function usesWindowLight(scene, mood, fx) {
-  return scene === 'conservatory' && mood === 'golden' && fx.style === 'off' &&
-    fx.optics === 'studio' && fx.enabled && fx.windowLight;
+  return scene === 'conservatory' && mood === 'golden' && fx.style === 'off' && fx.enabled && fx.windowLight;
 }
 
 export function stageLook(query) {
-  return {
-    style: resolveStyle(query.get('style')),
-    optics: query.get('optics') === 'classic' ? 'classic' : 'studio',
-  };
+  return { style: resolveStyle(query.get('style')) };
 }
 
 export function resolveHairShader(charId, requested) {
@@ -586,7 +582,6 @@ export function mountRelightStudio(opts) {
         if (typeof val.enabled === 'boolean') matfxState.enabled = val.enabled;
         const eyes = getPlayer()?.k2d?.eyeTune;
         if (eyes && typeof val.irisDepth === 'boolean') eyes.irisDepth = val.irisDepth;
-        if (val.optics === 'studio' || val.optics === 'classic') matfxState.optics = val.optics;
         if (typeof val.windowLight === 'boolean') matfxState.windowLight = val.windowLight;
         if (HAIR_SHADERS.has(val.hairShader)) matfxState.hairShader = val.hairShader;
         for (const k of ['jewel', 'hairShadow', 'hairAniso', 'eye', 'impasto', 'bloom', 'particles']) {
