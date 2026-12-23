@@ -103,8 +103,9 @@ test "offline domains agree with runtime IR before and after wrapping finishes" 
   }
 }
 
-test "dark fabric pleats preserve normalized valley depth and fold relief without boosting bright cloth" {
+test "dark fabric pleats stay smooth without 4x luma-gradient amplification" {
   let dark = codec::Image::new(96,96)
+  let flat = codec::Image::new(96,96)
   let light = codec::Image::new(96,96)
   for y in 0..96 {
     for x in 0..96 {
@@ -112,25 +113,30 @@ test "dark fabric pleats preserve normalized valley depth and fold relief withou
       let dv = if crease { 16 } else { 48 }
       let lv = if crease { 148 } else { 208 }
       dark.set_rgba(x,y,dv,dv,dv+8,255)
+      flat.set_rgba(x,y,36,36,44,255)
       light.set_rgba(x,y,lv,lv,lv,255)
     }
   }
   let fd = bake_volume(dark,"fabric")
+  let ff = bake_volume(flat,"fabric")
   let fl = bake_volume(light,"fabric")
   let mut dark_valley_max = 0
-  let mut dark_slope_max = 0
   let mut light_valley_max = 0
+  let mut dark_relief_max = 0
+  let mut light_relief_max = 0
   for y in 4..(fd.height-4) {
     for x in 4..(fd.width-4) {
       let dv = 255-fd.get_a(x,y)
       let lv = 255-fl.get_a(x,y)
       if dv > dark_valley_max { dark_valley_max = dv }
       if lv > light_valley_max { light_valley_max = lv }
-      let ds = (fd.get_r(x,y)-128).abs()
-      if ds > dark_slope_max { dark_slope_max = ds }
+      let dr = (fd.get_r(x,y)-ff.get_r(x,y)).abs()
+      let lr = (fl.get_r(x,y)-ff.get_r(x,y)).abs()
+      if dr > dark_relief_max { dark_relief_max = dr }
+      if lr > light_relief_max { light_relief_max = lr }
     }
   }
-  debug_assert(dark_valley_max >= 8,"dark fabric crease valley preserved")
-  debug_assert(dark_valley_max*3 >= light_valley_max*2,"dark fabric valley tracks bright fabric contrast")
-  debug_assert(dark_slope_max >= 20,"dark fabric fold normal relief preserved")
+  debug_assert(dark_valley_max > 0 && dark_valley_max <= 4,"dark fabric valley remains gentle and bounded")
+  debug_assert(dark_valley_max <= light_valley_max,"dark fabric valley is not artificially over-amplified")
+  debug_assert(dark_relief_max > 0 && dark_relief_max < light_relief_max && dark_relief_max <= 22,"dark fabric slope avoids 4x foil embossing")
 }
