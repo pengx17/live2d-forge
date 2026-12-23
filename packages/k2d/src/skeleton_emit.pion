@@ -692,6 +692,7 @@ pub fn build_k2d2_from_k2d1(
     }
   }
   let mut model = surface_field(source,"layers",jarr(layers))?
+  match model.get("neuralRig") { Some(nr) => { let _ = validate_neural_rig(nr)? }; None => () }
   if model.get("faceDepthGrid").is_none() {
     match bake_face_depth_grid(model,Map::new(),None)? {
       Some(grid) => model = surface_field(model,"faceDepthGrid",grid)?

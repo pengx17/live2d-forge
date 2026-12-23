@@ -23,16 +23,28 @@ fn write_bundle(world : World, path : String, data : Bytes, force : Bool) -> Res
 
 fn cmd_pack(world : World, args : Array[String]) -> Result[Int,String] {
   if args.length() < 3 { return Err("pack requires an input") }
-  let opts = options(args,3,["-o","--ir","--layers","--face-depth"],["--force","--bake-surface"])?
+  if args[2] == "inject-neural-rig" {
+    if args.length() < 6 { return Err("pack inject-neural-rig requires <in.k2d> <rig.json> <out.k2d> [--force]") }
+    let opts = options(args,6,[],["--force"])?
+    let input = args[3]; let rig_path = args[4]; let dest = args[5]
+    let force = opts.contains("--force")
+    distinct_output(world,dest,[input,rig_path])?
+    if !force && fs_exists(world,dest) { return Err("output exists, use --force") }
+    let out = k2d::inject_neural_rig(fs_read_bytes(world,input)?,ir_read(world,rig_path)?)?
+    write_bundle(world,dest,out,force)?
+    return Ok(0)
+  }
+  let opts = options(args,3,["-o","--ir","--layers","--face-depth","--neural-rig"],["--force","--bake-surface"])?
   let input = args[2]
   let dest = opts.get("-o").unwrap_or("")
   let sidecar = opts.get("--ir").unwrap_or("")
   let depth_opt = opts.get("--face-depth").unwrap_or("")
+  let rig_opt = opts.get("--neural-rig").unwrap_or("")
   let bake = opts.contains("--bake-surface")
   let force = opts.contains("--force")
-  distinct_output(world,dest,[input,sidecar,depth_opt])?
+  distinct_output(world,dest,[input,sidecar,depth_opt,rig_opt])?
   if !force && fs_exists(world,dest) { return Err("output exists, use --force") }
-  let bundle = match opts.get("--layers") {
+  let mut bundle = match opts.get("--layers") {
     Some(dir) => {
       if sidecar != "" { return Err("--ir and --layers are mutually exclusive") }
       let doc = k2d::expand_blueprint_layers(ir_read(world,input)?)?
@@ -67,18 +79,24 @@ fn cmd_pack(world : World, args : Array[String]) -> Result[Int,String] {
     }
     None => {
       if depth_opt != "" { return Err("--face-depth requires --layers") }
-      let overlay : Map[String,json::Json] = Map::new()
-      if sidecar != "" {
-        let rows = match ir_read(world,sidecar)?.get_array("layers") { Some(a) => a; None => return Err("missing layers") }
-        for row in rows {
-          let name = k2d::layer_name(row)
-          if name == "" || overlay.contains(name) { return Err("invalid overlay layer") }
-          overlay.set(name,k2d::layer_metadata(row))
+      let raw = fs_read_bytes(world,input)?
+      if rig_opt != "" && sidecar == "" && !bake && raw.length() >= 4 && raw.slice(0,4).to_string() == "K2D2" {
+        raw
+      } else {
+        let overlay : Map[String,json::Json] = Map::new()
+        if sidecar != "" {
+          let rows = match ir_read(world,sidecar)?.get_array("layers") { Some(a) => a; None => return Err("missing layers") }
+          for row in rows {
+            let name = k2d::layer_name(row)
+            if name == "" || overlay.contains(name) { return Err("invalid overlay layer") }
+            overlay.set(name,k2d::layer_metadata(row))
+          }
         }
+        k2d::build_k2d2_from_k2d1(raw,overlay,bake)?
       }
-      k2d::build_k2d2_from_k2d1(fs_read_bytes(world,input)?,overlay,bake)?
     }
   }
+  if rig_opt != "" { bundle = k2d::inject_neural_rig(bundle,ir_read(world,rig_opt)?)? }
   write_bundle(world,dest,bundle,force)?
   Ok(0)
 }

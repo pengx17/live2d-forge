@@ -1,0 +1,73 @@
+import "base64"
+import "json"
+
+fn nr_make_grid_b64(slices : Int, g : Int, fold_dx : Int) -> String {
+  let stride = g*g
+  let raw = Bytes::new(slices*2*stride*2)
+  if fold_dx != 0 {
+    let u = if fold_dx < 0 { fold_dx+65536 } else { fold_dx }
+    let idx = 1
+    raw[idx*2] = (u & 0xFF).to_byte()
+    raw[idx*2+1] = ((u >> 8) & 0xFF).to_byte()
+  }
+  base64::encode(raw)
+}
+
+fn nr_fixture(g : Int, fold_dx : Int) -> json::Json {
+  let g25 = nr_make_grid_b64(25,g,fold_dx)
+  let g25_ok = nr_make_grid_b64(25,g,0)
+  let g9 = nr_make_grid_b64(9,g,0)
+  jobj([
+    ("version",jint(1L)),("grid",jint(g.to_int64())),
+    ("framing",jobj([("S",jflt(0.5)),("TX",jflt(-250.0)),("TY",jflt(45.0))])),
+    ("qScale",jflt(0.03125)),("waistFade",ir_numbers([720.0,910.0])),
+    ("axisScale",jobj([
+      ("yawDeg",jflt(28.0)),("pitchDeg",jflt(22.0)),("rollDeg",jflt(20.0)),
+      ("bodyYawDeg",jflt(16.0)),("bodyLeanDeg",jflt(10.0)),
+    ])),
+    ("headBaseB64",jstr(g25)),("headFgB64",jstr(g25_ok)),
+    ("rollBaseB64",jstr(g9)),("rollFgB64",jstr(g9)),("bodyB64",jstr(g25_ok)),
+  ])
+}
+
+test "neuralRig validates schema, B64 sizes, waistFade, forbidden keys, and minDetJ >= 0.20" {
+  let ok_rig = nr_fixture(4,0)
+  let rep = match validate_neural_rig(ok_rig) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(rep.grid == 4 && (rep.min_det_j-1.0).abs() < 1.0e-6,"identity grid has minDetJ=1")
+  let mild = nr_fixture(4,-2048)
+  let rep_mild = match validate_neural_rig(mild) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert((rep_mild.min_det_j-0.5).abs() < 1.0e-6,"mild compression detJ=0.5 passes")
+  let folded = nr_fixture(4,-3584)
+  let p_fold = match parse_neural_rig(folded) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(p_fold.min_det_j < 0.20 && p_fold.min_det_j > 0.10,"measures low detJ")
+  debug_assert(validate_neural_rig(folded).is_err(),"rejects detJ < 0.20")
+  let flipped = nr_fixture(4,-5000)
+  debug_assert(validate_neural_rig(flipped).is_err(),"rejects inverted triangle")
+  let bad_wf = surface_field(ok_rig,"waistFade",ir_numbers([910.0,720.0])).unwrap_or(ok_rig)
+  debug_assert(validate_neural_rig(bad_wf).is_err(),"rejects inverted waistFade")
+  let bad_len = surface_field(ok_rig,"rollBaseB64",jstr("AAAA")).unwrap_or(ok_rig)
+  debug_assert(validate_neural_rig(bad_len).is_err(),"rejects wrong B64 byte length")
+  let bad_key = surface_field(ok_rig,"off",jint(0L)).unwrap_or(ok_rig)
+  debug_assert(validate_neural_rig(bad_key).is_err(),"rejects forbidden off key")
+  let bad_s = surface_field(ok_rig,"framing",jobj([("S",jflt(0.0)),("TX",jflt(0.0)),("TY",jflt(0.0))])).unwrap_or(ok_rig)
+  debug_assert(validate_neural_rig(bad_s).is_err(),"rejects non-positive framing.S")
+}
+
+test "inject_neural_rig injects stage.neuralRig into K2D2 without altering payload bytes" {
+  let raw_k1 = "{'size':[64,96],'curves':{'face':{'cx':32,'y0':3,'R':[2,3,2]}},'waistY':64,"+
+  "'layers':[{'id':0,'name':'cloth','x':0,'y':0,'w':32,'h':48,'off':0,'len':4,'ir':{'domain':'fabric','attach':{'frame':'body','mode':'fitted'}}}]}"
+  let k1 = build_k2d_bytes(json::parse(raw_k1.replace("'","\"")).unwrap_or(json::Json::null()),["abcd".to_bytes()]).unwrap_or(Bytes::new(0))
+  let k2 = match build_k2d2_from_k2d1(k1) { Ok(b) => b; Err(e) => panic(e) }
+  let (_,base0) = match parse_k2d_any_header(k2) { Ok(v) => v; Err(e) => panic(e) }
+  let rig = nr_fixture(4,0)
+  let out = match inject_neural_rig(k2,rig) { Ok(b) => b; Err(e) => panic(e) }
+  let (doc,base1) = match parse_k2d_any_header(out) { Ok(v) => v; Err(e) => panic(e) }
+  let pay0 = k2.slice(base0,k2.length())
+  let pay1 = out.slice(base1,out.length())
+  debug_assert(pay0.length() == pay1.length(),"payload length preserved")
+  for i in 0..pay0.length() { debug_assert(pay0[i] == pay1[i],"payload byte identical") }
+  let nr = sk_get(sk_get(doc,"stage"),"neuralRig")
+  debug_assert(validate_neural_rig(nr).is_ok(),"injected neuralRig valid")
+  debug_assert(inject_neural_rig(k1,rig).is_err(),"rejects K2D1 input")
+  debug_assert(inject_neural_rig(k2,nr_fixture(4,-5000)).is_err(),"rejects folded rig on inject")
+}
