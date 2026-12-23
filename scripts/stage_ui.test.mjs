@@ -809,7 +809,8 @@ test('createNeuralRig decodes 3-plane headBox grids, generic IR planes, asymmetr
   assert.equal(isNeuralFg({ path: '頭/ピン留め', name: 'pin_a' }), true);
   assert.equal(isNeuralFg({ path: '頭/帽子', name: 'hat_a' }), true);
   assert.equal(isNeuralFg({ path: '', name: 'orn_a', ir: { domain: 'dielectric', attach: { frame: 'head' } } }), true);
-  assert.equal(isNeuralFg({ path: '頭/耳飾', name: 'earring_a', ir: { domain: 'dielectric', attach: { frame: 'head' } } }), false);
+  assert.equal(isNeuralFg({ path: '頭/耳', name: 'ear_r' }), true);
+  assert.equal(isNeuralFg({ path: '頭/耳飾', name: 'earring_a', ir: { domain: 'dielectric', attach: { frame: 'head' } } }), true);
   assert.equal(isNeuralFg({ path: '頭/中髪', name: 'mid_a' }), false);
   assert.equal(isNeuralFg({ path: '頭/顔/輪郭', name: 'face_a' }), false);
   assert.equal(isNeuralFg({ path: '後ろ髪', name: 'back_a' }), false);
@@ -973,22 +974,23 @@ test('createNeuralRig decodes 3-plane headBox grids, generic IR planes, asymmetr
   assert.match(engineSrc, /function neckDeform\(x, y, out\) \{\s*bodyT\(x,y,out\);\s*if \(neural\) return;/);
   assert.match(engineSrc, /if \(n === '首'\) \{\s*if \(neural\) return \{ owner: 'neck',[^}]+deform: bodyT, neuralBody: true \};/);
   assert.match(engineSrc, /if \(stage && !path\.startsWith\('頭\/'\) && !path\.startsWith\('表情差分'\) && L\.ir\?\.attach\?\.frame !== 'head'\) return \{ cell:32, deform:bodyT, neuralBody:true \};/);
-  assert.match(engineSrc, /if \(neural && \(p\.binding \|\| p\.neuralBody\) && !p\.trimSupport\) neural\.applyBody\(p\.mesh\);/);
+  assert.match(engineSrc, /if \(neural && \(p\.binding \|\| p\.neuralBody\) && !p\.trimSupport\) \{[\s\S]*neural\.applyNeck\(p\.mesh,/);
   const unboundRig = createNeuralRig(isoCfg, isoHead, straightModel);
   const quad = (x0, y0, w, h) => ({ rest: new Float32Array([x0, y0, x0 + w, y0, x0, y0 + h, x0 + w, y0 + h]), pos: new Float32Array(8), idx: new Uint16Array([0, 1, 2, 1, 3, 2]), n: 4 });
   for (const yaw of [-28, 28]) {
     const neckM = quad(940, 320, 160, 140), torsoM = quad(800, 440, 440, 260);
-    let nx0 = null, tx0 = null;
+    let nxTop0 = null, nxBot0 = null, tx0 = null;
     for (let f = 0; f < 30; f++) {
       unboundRig.stepPose({ yaw, pitch: 0, roll: 0, bodyX: 0, bodyZ: 0 }, null, 1);
       neckM.pos.set(neckM.rest); torsoM.pos.set(torsoM.rest);
-      unboundRig.applyBody(neckM); unboundRig.applyBody(torsoM);
-      if (f === 0) { nx0 = neckM.pos[0]; tx0 = torsoM.pos[0]; }
-      assert.ok(Math.abs(neckM.pos[0] - nx0) < 1e-6 && Math.abs(torsoM.pos[0] - tx0) < 1e-6, `0 drift frame ${f}`);
+      unboundRig.applyNeck(neckM, 320, 460); unboundRig.applyBody(torsoM);
+      if (f === 0) { nxTop0 = neckM.pos[0]; nxBot0 = neckM.pos[4]; tx0 = torsoM.pos[0]; }
+      assert.ok(Math.abs(neckM.pos[0] - nxTop0) < 1e-6 && Math.abs(neckM.pos[4] - nxBot0) < 1e-6 && Math.abs(torsoM.pos[0] - tx0) < 1e-6, `0 drift frame ${f}`);
       assert.equal(checkSignedAreaFloat32(neckM.rest, neckM.pos, neckM.idx, 1), true);
       assert.equal(checkSignedAreaFloat32(torsoM.rest, torsoM.pos, torsoM.idx, 1), true);
     }
-    assert.ok(Math.sign(nx0 - 940) === Math.sign(yaw) && Math.abs(nx0 - 940) > 8 && Math.abs(tx0 - 800) > 8);
+    assert.ok(Math.sign(nxTop0 - 940) === Math.sign(yaw) && Math.abs(nxTop0 - 940) > Math.abs(nxBot0 - 940) + 10, 'neck top tracks gridBase while collar locks to uBody');
+    assert.ok(Math.sign(nxBot0 - 940) === Math.sign(yaw) && Math.abs(tx0 - 800) > 8 && Math.abs(nxBot0 - 940 - (tx0 - 800)) < 1.5);
     assert.ok(neuralGridMinDet(unboundRig.uBody, G) > 0.20);
   }
 });

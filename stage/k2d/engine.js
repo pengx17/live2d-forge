@@ -1500,7 +1500,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     let Ffn = null, g = null;
     const resolve = () => {
       if (neural) {
-        const plane = spec.surf === 'skin' || spec.surf === 'ear' ? 'base' : spec.surf === 'back' || spec.surf === 'clumpBack' ? 'back' : 'fg';
+        const plane = spec.surf === 'skin' ? 'base' : spec.surf === 'back' || spec.surf === 'clumpBack' ? 'back' : 'fg';
         Ffn = spec.follow && CLUMP_DEF[spec.follow] ? (x, y, o) => { CLUMP_DEF[spec.follow](x, y, o); neural.mapHead(plane, o[0], o[1], o); }
           : (x, y, o) => neural.mapHead(plane, x, y, o);
         return;
@@ -1842,7 +1842,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         return { owner:'neck', cell:Math.max(6, Math.round(9 * S)), maxDiv:36, deform:neckDeform, neuralBody:true };
       return { cell: Math.max(20, Math.round(52 * S)), maxDiv: 20, deform: bodyT, neuralBody: true };
     }
-    if (isEarPath(path)) return { cell: Math.max(10, Math.round(24 * S)), deform: neural ? (x, y, out) => neural.mapHeadBase(x, y, out) : earDeform };
+    if (isEarPath(path)) return { cell: Math.max(10, Math.round(24 * S)), deform: neural ? (x, y, out) => neural.mapHead('fg', x, y, out) : earDeform };
     if (path === '頭/顔/顎裏' || n === '顎裏') {
       return {
         cell: Math.max(10, Math.round(20 * S)),
@@ -2521,7 +2521,11 @@ export async function createK2DEngine(canvas, opts = {}) {
       if (p.volume) p.volume();
       if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
       if (p.bustTarget) bust.apply(p.mesh);
-      if (neural && (p.binding || p.neuralBody) && !p.trimSupport) neural.applyBody(p.mesh);
+      if (neural && (p.binding || p.neuralBody) && !p.trimSupport) {
+        if (p.L.name === '首' || (p.ir?.domain === 'skin' && (p.owner === 'neck' || p.ir?.attach?.frame === 'neck')))
+          neural.applyNeck(p.mesh, p.L.y, Math.min(p.L.y + p.L.h, CHIN_Y + 0.36 * FACE_H));
+        else neural.applyBody(p.mesh);
+      }
       p.constraint?.(dt, user.body, wind);
       if (stage) {
         stage.finish(p,dt);

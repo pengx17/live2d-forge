@@ -203,17 +203,19 @@ def rotate_layer_around_piv(tile_pm: np.ndarray, lx: int, ly: int, piv: tuple[fl
 def classify_layer_plane(layer: dict) -> tuple[bool, str]:
     """Generic path + IR plane classifier matching stage/k2d/neural_rig.js (zero layer-name hardcoding)."""
     pt = layer.get("path", "") or ""
+    nm = layer.get("name", "") or ""
     ir = layer.get("ir") if isinstance(layer.get("ir"), dict) else {}
     attach = ir.get("attach") if isinstance(ir.get("attach"), dict) else {}
     frame = attach.get("frame", "") or ""
     domain = ir.get("domain", "") or ""
 
     is_fg = (
-        pt.startswith(("頭/前髪", "頭/ピン留め", "頭/帽子"))
-        or (not pt.startswith(("頭/耳", "頭/顔")) and frame == "head" and domain in ("dielectric", "metal"))
+        pt.startswith(("頭/前髪", "頭/ピン留め", "頭/帽子", "頭/耳"))
+        or (not pt.startswith("頭/顔") and frame == "head" and domain in ("dielectric", "metal"))
     )
     is_back = pt in ("後ろ髪", "結び髪", "頭/中髪")
-    is_face = pt.startswith(("頭/顔", "頭/耳")) and not is_fg
+    is_face = pt.startswith("頭/顔") and not is_fg
+    is_neck = nm == "首" or (domain == "skin" and frame == "neck")
     is_head = pt.startswith("頭/") or pt in ("後ろ髪", "結び髪") or frame == "head"
     if is_fg:
         return is_head, "fg"
@@ -221,6 +223,8 @@ def classify_layer_plane(layer: dict) -> tuple[bool, str]:
         return is_head, "back"
     if is_face:
         return is_head, "face"
+    if is_neck:
+        return False, "neck"
     return is_head, "body"
 
 
@@ -269,8 +273,15 @@ def render_k2d_world_planes(k2d_path: Path):
     world_fg = np.zeros((H, W, 4), np.float32)
     world_back = np.zeros((H, W, 4), np.float32)
     world_body = np.zeros((H, W, 4), np.float32)
-    plane_bufs = {"face": world_face, "fg": world_fg, "back": world_back, "body": world_body}
+    plane_bufs = {"face": world_face, "fg": world_fg, "back": world_back, "body": world_body, "neck": world_body}
+    z_batches: list[list] = []  # [[plane, pm_buffer], ...] in native K2D2 z-order
+    neck_y_range: list[float] | None = None
     mouth_drawn = False
+
+    def append_z_batch(plane_name: str, tile: np.ndarray, ox: int = 0, oy: int = 0) -> None:
+        if not z_batches or z_batches[-1][0] != plane_name:
+            z_batches.append([plane_name, np.zeros((H, W, 4), np.float32)])
+        alpha_over(z_batches[-1][1], tile, ox, oy)
 
     for l, tile_pm in layer_tiles:
         if l.get("hidden"):
@@ -286,6 +297,7 @@ def render_k2d_world_planes(k2d_path: Path):
             if not mouth_drawn:
                 alpha_over(world_full, p2l_neutral_world)
                 alpha_over(world_face, p2l_neutral_world)
+                append_z_batch("face", p2l_neutral_world)
                 mouth_drawn = True
             continue
 
@@ -294,13 +306,23 @@ def render_k2d_world_planes(k2d_path: Path):
 
         is_head, plane = classify_layer_plane(l)
         x, y = int(l["x"]), int(l["y"])
+        if plane == "neck":
+            y0_n = float(y)
+            y1_n = min(float(y + int(l["h"])), CHIN_Y + 0.36 * FACE_H)
+            if neck_y_range is None:
+                neck_y_range = [y0_n, max(y0_n + 8.0, y1_n)]
+            else:
+                neck_y_range[0] = min(neck_y_range[0], y0_n)
+                neck_y_range[1] = max(neck_y_range[1], y1_n)
         if is_head and abs(rest_roll_rad) > 1e-6:
             placed = rotate_layer_around_piv(tile_pm, x, y, PIV, rest_roll_rad, W, H)
             alpha_over(world_full, placed)
             alpha_over(plane_bufs[plane], placed)
+            append_z_batch(plane, placed)
         else:
             alpha_over(world_full, tile_pm, x, y)
             alpha_over(plane_bufs[plane], tile_pm, x, y)
+            append_z_batch(plane, tile_pm, x, y)
 
     ys_a = np.nonzero(world_full[..., 3] > 0.15)[0]
     hair_top_y = float(ys_a.min()) if len(ys_a) else max(0.0, FACE_TOP - 0.35 * FACE_H)
@@ -332,9 +354,10 @@ def render_k2d_world_planes(k2d_path: Path):
         "hair_top_y": round(hair_top_y, 2), "chin_y_w": round(chin_y_w, 2),
         "face_cx_w": round(face_cx_w, 2), "head_h": round(head_h, 2),
         "y_crop_bot": round(y_crop_bot, 2), "waistFade": waist_fade,
+        "neck_y_range": neck_y_range, "z_batch_count": len(z_batches),
     }
     print("[info] K2D2 world-rest framing:", json.dumps(framing), "meta:", json.dumps(info), flush=True)
-    return world_full, world_face, world_fg, world_back, world_body, framing, waist_fade, info
+    return world_full, world_face, world_fg, world_back, world_body, z_batches, framing, waist_fade, info
 
 
 def warp_to_size(pm: np.ndarray, framing: dict, out_sz: int) -> np.ndarray:
@@ -395,16 +418,27 @@ def smooth_fill(field_2hw: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:
     return out
 
 
+def prefilter_backward_flow(disp_b_2hw: np.ndarray, sigma_pre: float) -> np.ndarray:
+    if sigma_pre <= 0:
+        return disp_b_2hw.astype(np.float32)
+    return np.stack([
+        gaussian_filter(disp_b_2hw[0].astype(np.float32), sigma=sigma_pre, mode="nearest"),
+        gaussian_filter(disp_b_2hw[1].astype(np.float32), sigma=sigma_pre, mode="nearest"),
+    ], axis=0).astype(np.float32)
+
+
 def backward_flow_to_forward_masked(
     disp_b_2hw: np.ndarray,
     out_alpha: np.ndarray,
     src_alpha: np.ndarray,
     seed_mask: np.ndarray | None = None,
     sigma: float = 1.2,
-    jac_thresh: float = 0.28,
+    jac_thresh: float = 0.08,
+    jac_power: float = 1.4,
     min_valid: int = 200,
-    return_have: bool = False,
-) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+    sigma_below: float = 0.0,
+    below_blend_mask: np.ndarray | None = None,
+) -> np.ndarray:
     H, W = 512, 512
     yt, xt = np.mgrid[0:H, 0:W].astype(np.float64) + 0.5
     xs = xt + disp_b_2hw[0]
@@ -436,11 +470,9 @@ def backward_flow_to_forward_masked(
     dys_dy = np.gradient(ys, axis=0)
     jac = dxs_dx * dys_dy - dxs_dy * dys_dx
     valid_j = valid & (jac > jac_thresh)
-    if int(valid_j.sum()) < min_valid and jac_thresh > 0.10:
-        valid_j = valid & (jac > 0.10)
-    if int(valid_j.sum()) < 64:
+    if int(valid_j.sum()) < min_valid and jac_thresh > 0.05:
         valid_j = valid & (jac > 0.05)
-    w = np.where(valid_j, np.clip(jac, 0.10, 3.0) ** 1.1, 0.0)
+    w = np.where(valid_j, np.clip(jac, 0.05, 4.0) ** jac_power, 0.0)
     fx, fy = (xt - xs) * w, (yt - ys) * w
     gx = np.clip(xs - 0.5, 0.0, W - 1.0001)
     gy = np.clip(ys - 0.5, 0.0, H - 1.0001)
@@ -461,43 +493,20 @@ def backward_flow_to_forward_masked(
     uf[1, have] = (acc_y[have] / acc_w[have]).astype(np.float32)
     uf = smooth_fill(uf, have)
     if sigma > 0:
-        uf[0] = gaussian_filter(uf[0], sigma=sigma, mode="nearest")
-        uf[1] = gaussian_filter(uf[1], sigma=sigma, mode="nearest")
-    return (uf, have) if return_have else uf
-
-
-def build_clean_fg_field(
-    disp_b: np.ndarray,
-    out_alpha: np.ndarray,
-    src_alpha: np.ndarray,
-    uf_face: np.ndarray,
-    fg_interior: np.ndarray,
-    cap_px: float,
-    jac_thresh: float = 0.28,
-    delta_sigma: float = 2.5,
-) -> np.ndarray:
-    uf_fg_raw, have_fg = backward_flow_to_forward_masked(
-        disp_b,
-        out_alpha,
-        src_alpha,
-        seed_mask=fg_interior,
-        sigma=0.0,
-        jac_thresh=jac_thresh,
-        min_valid=160,
-        return_have=True,
-    )
-    delta_mask = have_fg & fg_interior
-    if int(delta_mask.sum()) < 64:
-        return uf_face.copy()
-    delta_raw = uf_fg_raw - uf_face
-    mag = np.hypot(delta_raw[0], delta_raw[1])
-    scale = np.where(mag > 1e-6, (cap_px * np.tanh(mag / cap_px)) / np.maximum(mag, 1e-6), 1.0)
-    delta_clamped = np.stack([delta_raw[0] * scale, delta_raw[1] * scale], axis=0).astype(np.float32)
-    delta_clean = smooth_fill(delta_clamped, delta_mask)
-    if delta_sigma > 0:
-        delta_clean[0] = gaussian_filter(delta_clean[0], sigma=delta_sigma, mode="nearest")
-        delta_clean[1] = gaussian_filter(delta_clean[1], sigma=delta_sigma, mode="nearest")
-    return (uf_face + delta_clean).astype(np.float32)
+        u_main = np.stack([
+            gaussian_filter(uf[0], sigma=sigma, mode="nearest"),
+            gaussian_filter(uf[1], sigma=sigma, mode="nearest"),
+        ], axis=0).astype(np.float32)
+        if sigma_below > sigma and below_blend_mask is not None:
+            u_wide = np.stack([
+                gaussian_filter(uf[0], sigma=sigma_below, mode="nearest"),
+                gaussian_filter(uf[1], sigma=sigma_below, mode="nearest"),
+            ], axis=0).astype(np.float32)
+            bm = below_blend_mask[None, :, :]
+            uf = (1.0 - bm) * u_main + bm * u_wide
+        else:
+            uf = u_main
+    return uf
 
 
 def grid_max_grad(uf_2gg: np.ndarray, box_span: float = 512.0) -> float:
@@ -662,7 +671,7 @@ def bake_one(
     if preview_png is not None:
         preview_png.parent.mkdir(parents=True, exist_ok=True)
 
-    world_full, world_face, world_fg, world_back, world_body, framing, waist_fade, info = render_k2d_world_planes(k2d_path)
+    world_full, world_face, world_fg, world_back, world_body, z_batches, framing, waist_fade, info = render_k2d_world_planes(k2d_path)
 
     pm512_full = warp_to_size(world_full, framing, 512)
     pm512_face = warp_to_size(world_face, framing, 512)
@@ -677,37 +686,6 @@ def bake_one(
     ker_erode_face = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
     ker_erode_1 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 
-    head_h_512 = max(80.0, float(info["head_h"]) * float(framing["S"]))
-    safe_margin = float(max(6, round(0.05 * head_h_512)))
-    fg_cap = max(5.0, 0.05 * head_h_512)
-    dist_full = distance_transform_edt(a_full > 0.50)
-    interior_safe = dist_full >= safe_margin
-
-    face_core = cv2.erode((a_face > 0.50).astype(np.uint8), ker_erode_face) > 0
-    mask_face_seed = face_core & (a_fg < 0.25) & interior_safe
-    if int(mask_face_seed.sum()) < 800:
-        mask_face_seed = face_core & (a_fg < 0.25)
-    if int(mask_face_seed.sum()) < 800:
-        mask_face_seed = face_core
-
-    fg_core = cv2.erode((a_fg > 0.35).astype(np.uint8), ker_erode_1) > 0
-    fg_interior = fg_core & interior_safe
-    if int(fg_interior.sum()) < 250:
-        fg_interior = fg_core & (dist_full >= max(3.0, safe_margin * 0.5))
-    if int(fg_interior.sum()) < 250:
-        fg_interior = fg_core
-
-    back_raw = (a_back > 0.30) & (a_face < 0.12) & (a_fg < 0.12)
-    mask_back_seed = back_raw & interior_safe
-    if int(mask_back_seed.sum()) < 300:
-        mask_back_seed = back_raw & (dist_full >= 3.0)
-    if int(mask_back_seed.sum()) < 200:
-        mask_back_seed = cv2.erode(back_raw.astype(np.uint8), ker_erode_1) > 0
-    if int(mask_back_seed.sum()) < 200:
-        mask_back_seed = back_raw
-    if int(mask_back_seed.sum()) < 100:
-        mask_back_seed = mask_face_seed
-
     head_union = (a_face > 0.10) | (a_fg > 0.10)
     ys_h, xs_h = np.nonzero(head_union)
     cx_h = 0.5 * (float(xs_h.min()) + float(xs_h.max()))
@@ -718,10 +696,57 @@ def bake_one(
     v0_h = int(round(max(0.0, min(512.0 - side_h, cy_h - side_h * 0.5))))
     head_box = (float(u0_h), float(v0_h), float(side_h))
 
+    # Grid-support bandwidth parameters derived strictly from headBox cell size
+    cell_512 = float(side_h) / float(G)
+    sigma_pre = 1.08 * cell_512
+    sigma_face = 1.04 * cell_512
+    sigma_shell = 1.20 * cell_512
+    sigma_back = 1.35 * cell_512
+    sigma_below = 1.75 * cell_512
+
+    yy512 = np.broadcast_to(np.arange(512, dtype=np.float32)[:, None] + 0.5, (512, 512))
+    S_f, TY_f = float(framing["S"]), float(framing["TY"])
+    head_h_w = float(info["head_h"])
+    chin_y_512 = S_f * float(info["chin_y_w"]) + TY_f
+    head_h_512 = S_f * head_h_w
+
+    # Smooth shoulder-isolation transition below jaw (prevents shoulder jumps bleeding into crown/hair)
+    y_sh_a = chin_y_512 - 0.18 * head_h_512
+    y_sh_b = chin_y_512 + 0.08 * head_h_512
+    t_sh = np.clip((yy512 - y_sh_a) / max(1.0, y_sh_b - y_sh_a), 0.0, 1.0)
+    below_jaw_blend = (3.0 * t_sh * t_sh - 2.0 * t_sh * t_sh * t_sh).astype(np.float32)
+
+    # Smooth crown phase-lock weight: gw=1 on upper skull cap -> 0 below temples/ears
+    y_lock_a = S_f * (float(info["hair_top_y"]) + 0.50 * head_h_w) + TY_f
+    y_lock_b = S_f * (float(info["hair_top_y"]) + 0.70 * head_h_w) + TY_f
+    t_lock = np.clip((yy512 - y_lock_a) / max(1.0, y_lock_b - y_lock_a), 0.0, 1.0)
+    gw_crown = (1.0 - (3.0 * t_lock * t_lock - 2.0 * t_lock * t_lock * t_lock)).astype(np.float32)
+
+    # Law C: clean bare-face seed (no bangs, no back hair, no ears)
+    face_core = cv2.erode((a_face > 0.50).astype(np.uint8), ker_erode_face) > 0
+    mask_face_seed = face_core & (a_fg < 0.25)
+    if int(mask_face_seed.sum()) < 800:
+        mask_face_seed = face_core
+
+    # Law A: full head+hair shell seed (retains entire crown + bangs + face + upper hair above chin, excludes torso)
+    shell_raw = ((a_face > 0.25) | (a_fg > 0.25) | ((a_back > 0.25) & (yy512 <= chin_y_512 + 0.05 * head_h_512)))
+    mask_shell_seed = shell_raw & (yy512 <= chin_y_512 + 0.12 * head_h_512)
+    if int(mask_shell_seed.sum()) < 1200:
+        mask_shell_seed = shell_raw
+
+    # Law B: visible back/mid hair outside face & bangs
+    back_raw = (a_back > 0.30) & (a_face < 0.12) & (a_fg < 0.12)
+    mask_back_seed = cv2.erode(back_raw.astype(np.uint8), ker_erode_1) > 0
+    if int(mask_back_seed.sum()) < 200:
+        mask_back_seed = back_raw
+    if int(mask_back_seed.sum()) < 100:
+        mask_back_seed = mask_shell_seed
+
     print(
-        f"[info] {k2d_path.name} masks px: face={int(mask_face_seed.sum())}, fg_interior={int(fg_interior.sum())}, "
-        f"back={int(mask_back_seed.sum())} | safe_margin={safe_margin:.1f}px fg_cap={fg_cap:.2f}px | headBox512={head_box} "
-        f"(cell={side_h/G:.2f}px512 = {side_h/G/framing['S']:.1f}pxCanvas)",
+        f"[info] {k2d_path.name} masks px: face={int(mask_face_seed.sum())}, shell={int(mask_shell_seed.sum())}, "
+        f"back={int(mask_back_seed.sum())} | cell512={cell_512:.2f} sigma_pre={sigma_pre:.2f} "
+        f"crownLock=[{y_lock_a:.1f},{y_lock_b:.1f}] | headBox512={head_box} "
+        f"(cellCanvas={cell_512/S_f:.1f}px)",
         flush=True,
     )
 
@@ -759,31 +784,48 @@ def bake_one(
                 continue
             r, db = eval_tha4_full({"head_y": hy, "head_x": hx})
             oa = r[..., 3]
-            uf_face = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_face_seed, sigma=1.5, jac_thresh=0.28)
-            uf_fg = build_clean_fg_field(db, oa, a_full, uf_face, fg_interior, cap_px=fg_cap, jac_thresh=0.28, delta_sigma=2.5)
-            uf_back = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_back_seed, sigma=1.6, jac_thresh=0.25, min_valid=200)
-            head_base[iy, ix], _ = crop_and_compress_uf(uf_face, G, box512=head_box, min_det=0.35)
-            head_fg[iy, ix], _ = crop_and_compress_uf(uf_fg, G, box512=head_box, min_det=0.35)
-            head_back[iy, ix], _ = crop_and_compress_uf(uf_back, G, box512=None, min_det=0.25)
+            db_s = prefilter_backward_flow(db, sigma_pre)
+            uf_face = backward_flow_to_forward_masked(db_s, oa, a_full, seed_mask=mask_face_seed, sigma=sigma_face, jac_thresh=0.08, jac_power=1.4)
+            uf_shell = backward_flow_to_forward_masked(
+                db_s, oa, a_full, seed_mask=mask_shell_seed, sigma=sigma_shell, jac_thresh=0.08, jac_power=1.4,
+                sigma_below=sigma_below, below_blend_mask=below_jaw_blend,
+            )
+            uf_back_raw = backward_flow_to_forward_masked(
+                db_s, oa, a_full, seed_mask=mask_back_seed, sigma=sigma_back, jac_thresh=0.08, jac_power=1.4,
+                sigma_below=sigma_below, below_blend_mask=below_jaw_blend,
+            )
+            uf_back = (1.0 - gw_crown[None, :, :]) * uf_back_raw + gw_crown[None, :, :] * uf_shell
+            head_base[iy, ix], _ = crop_and_compress_uf(uf_face, G, box512=head_box, min_det=0.30)
+            head_fg[iy, ix], _ = crop_and_compress_uf(uf_shell, G, box512=head_box, min_det=0.30)
+            head_back[iy, ix], _ = crop_and_compress_uf(uf_back, G, box512=None, min_det=0.30)
 
     for ir, nz in enumerate(keys9):
         if ir == 4:
             continue
         r, db = eval_tha4_full({"neck_z": nz})
         oa = r[..., 3]
-        uf_face = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_face_seed, sigma=1.4, jac_thresh=0.28)
-        uf_fg = build_clean_fg_field(db, oa, a_full, uf_face, fg_interior, cap_px=fg_cap, jac_thresh=0.28, delta_sigma=2.5)
-        uf_back = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_back_seed, sigma=1.5, jac_thresh=0.25, min_valid=200)
-        roll_base[ir], _ = crop_and_compress_uf(uf_face, G, box512=head_box, min_det=0.35)
-        roll_fg[ir], _ = crop_and_compress_uf(uf_fg, G, box512=head_box, min_det=0.35)
-        roll_back[ir], _ = crop_and_compress_uf(uf_back, G, box512=None, min_det=0.25)
+        db_s = prefilter_backward_flow(db, sigma_pre)
+        uf_face = backward_flow_to_forward_masked(db_s, oa, a_full, seed_mask=mask_face_seed, sigma=sigma_face, jac_thresh=0.08, jac_power=1.4)
+        uf_shell = backward_flow_to_forward_masked(
+            db_s, oa, a_full, seed_mask=mask_shell_seed, sigma=sigma_shell, jac_thresh=0.08, jac_power=1.4,
+            sigma_below=sigma_below, below_blend_mask=below_jaw_blend,
+        )
+        uf_back_raw = backward_flow_to_forward_masked(
+            db_s, oa, a_full, seed_mask=mask_back_seed, sigma=sigma_back, jac_thresh=0.08, jac_power=1.4,
+            sigma_below=sigma_below, below_blend_mask=below_jaw_blend,
+        )
+        uf_back = (1.0 - gw_crown[None, :, :]) * uf_back_raw + gw_crown[None, :, :] * uf_shell
+        roll_base[ir], _ = crop_and_compress_uf(uf_face, G, box512=head_box, min_det=0.30)
+        roll_fg[ir], _ = crop_and_compress_uf(uf_shell, G, box512=head_box, min_det=0.30)
+        roll_back[ir], _ = crop_and_compress_uf(uf_back, G, box512=None, min_det=0.30)
 
     for iz, bz in enumerate(keys5):
         for ib, by in enumerate(keys5):
             if ib == 2 and iz == 2:
                 continue
             rb, dbb = eval_tha4_full({"body_y": by, "body_z": bz})
-            uf_b = backward_flow_to_forward_masked(dbb, rb[..., 3], a_full, seed_mask=None, sigma=1.3, jac_thresh=0.22, min_valid=400)
+            dbb_s = prefilter_backward_flow(dbb, 1.0 * (512.0 / G) * 0.45)
+            uf_b = backward_flow_to_forward_masked(dbb_s, rb[..., 3], a_full, seed_mask=None, sigma=1.6, jac_thresh=0.08, jac_power=1.4, min_valid=400)
             body_grid[iz, ib], _ = crop_and_compress_uf(uf_b, G, box512=None, min_det=0.25)
 
     distill_sec = time.time() - t_d0
@@ -812,16 +854,29 @@ def bake_one(
         grad_report[g_name] = round(float(mg), 4)
     min_det_post_q = min(det_report.values())
 
-    fg_diff_head = np.hypot(hf_dq[:, :, 0] - hb_dq[:, :, 0], hf_dq[:, :, 1] - hb_dq[:, :, 1])
-    fg_diff_roll = np.hypot(rf_dq[:, 0] - rb_dq[:, 0], rf_dq[:, 1] - rb_dq[:, 1])
-    max_fg_base_diff = float(max(fg_diff_head.max(), fg_diff_roll.max()))
-    # Measure genuine bangs 3D parallax specifically on grid cells inside fg_interior
-    fg_box_mask = cv2.resize(
-        fg_interior[v0_h : v0_h + side_h, u0_h : u0_h + side_h].astype(np.uint8),
-        (G, G),
-        interpolation=cv2.INTER_AREA,
-    ) > 0
-    bangs_parallax_max = float(fg_diff_head[:, :, fg_box_mask].max()) if fg_box_mask.any() else 0.0
+    # Midline 3D crown-bloom & crown phase-lock audit on extreme Dn+YawR (iy=0, ix=0: head_x=-1, head_y=-1)
+    def sample_512(u_g: np.ndarray, box: tuple[float, float, float], u_pt: float, v_pt: float) -> tuple[float, float]:
+        ux_512 = expand_box_grid_to_512(u_g, box)
+        r = int(np.clip(round(v_pt), 0, 511))
+        c = int(np.clip(round(u_pt), 0, 511))
+        return round(float(ux_512[0, r, c]), 2), round(float(ux_512[1, r, c]), 2)
+
+    dn_base_v68 = sample_512(hb_dq[0, 0], head_box, 256.0, 68.0)
+    dn_fg_v68 = sample_512(hf_dq[0, 0], head_box, 256.0, 68.0)
+    dn_back_v68 = sample_512(hbk_dq[0, 0], (0.0, 0.0, 512.0), 256.0, 68.0)
+    dn_fg_v120 = sample_512(hf_dq[0, 0], head_box, 256.0, 120.0)
+    dn_base_v120 = sample_512(hb_dq[0, 0], head_box, 256.0, 120.0)
+    crown_bloom_dy = round(dn_fg_v120[1] - dn_fg_v68[1], 2)
+    crown_seam_px512 = round(math.hypot(dn_fg_v68[0] - dn_back_v68[0], dn_fg_v68[1] - dn_back_v68[1]), 2)
+    midline_audit = {
+        "dn_yawr_v68_base": list(dn_base_v68),
+        "dn_yawr_v68_fg": list(dn_fg_v68),
+        "dn_yawr_v68_back": list(dn_back_v68),
+        "dn_yawr_v120_base": list(dn_base_v120),
+        "dn_yawr_v120_fg": list(dn_fg_v120),
+        "crown_bloom_dy_px512": crown_bloom_dy,
+        "crown_seam_v68_px512": crown_seam_px512,
+    }
 
     rig_doc = {
         "version": 1,
@@ -848,23 +903,27 @@ def bake_one(
     out_json.write_text(json.dumps(rig_doc, separators=(",", ":")), encoding="utf-8")
     raw_bytes = (head_base.size + head_fg.size + head_back.size + roll_base.size + roll_fg.size + roll_back.size + body_grid.size) * 2
     print(
-        f"[info] {k2d_path.name} 3-Plane bake done in {distill_sec:.2f}s! raw={raw_bytes/1024:.1f} KB, "
+        f"[info] {k2d_path.name} 3-Plane v6 bake done in {distill_sec:.2f}s! raw={raw_bytes/1024:.1f} KB, "
         f"json={out_json.stat().st_size/1024:.1f} KB, minDetJ={det_report}, maxGrad={grad_report}, "
-        f"max|fg-base|={max_fg_base_diff:.2f}px512, bangsParallax={bangs_parallax_max:.2f}px512",
+        f"midline={json.dumps(midline_audit)}",
         flush=True,
     )
 
     if preview_png is not None:
         HI_SZ = 640
-        hi_body = warp_to_size(world_body, framing, HI_SZ)
-        hi_back = warp_to_size(world_back, framing, HI_SZ)
-        hi_face = warp_to_size(world_face, framing, HI_SZ)
-        hi_fg = warp_to_size(world_fg, framing, HI_SZ)
-
-        hi_body_t = torch.from_numpy(hi_body.transpose(2, 0, 1)).unsqueeze(0).to(device)
-        hi_back_t = torch.from_numpy(hi_back.transpose(2, 0, 1)).unsqueeze(0).to(device)
-        hi_face_t = torch.from_numpy(hi_face.transpose(2, 0, 1)).unsqueeze(0).to(device)
-        hi_fg_t = torch.from_numpy(hi_fg.transpose(2, 0, 1)).unsqueeze(0).to(device)
+        # Law D: preserve native K2D2 layer z-order so foreground braids/trims sit accurately above garments
+        hi_z_batches = [
+            (p_name, torch.from_numpy(warp_to_size(pm_buf, framing, HI_SZ).transpose(2, 0, 1)).unsqueeze(0).to(device))
+            for p_name, pm_buf in z_batches
+        ]
+        neck_rng = info.get("neck_y_range")
+        if neck_rng is not None:
+            ny0_512 = S_f * neck_rng[0] + TY_f
+            ny1_512 = max(ny0_512 + 4.0, S_f * neck_rng[1] + TY_f)
+            tn = np.clip((yy512 - ny0_512) / (ny1_512 - ny0_512), 0.0, 1.0)
+            w_neck_512 = (1.0 - (3.0 * tn * tn - 2.0 * tn * tn * tn)).astype(np.float32)
+        else:
+            w_neck_512 = np.zeros((512, 512), np.float32)
 
         ys512 = torch.arange(512, device=device, dtype=torch.float32) + 0.5
         xs512 = torch.arange(512, device=device, dtype=torch.float32) + 0.5
@@ -934,18 +993,37 @@ def bake_one(
             u_back_hr = compose_in_box(interp_2d(hbk_dq, p["head_y"], p["head_x"]), interp_1d(rbk_dq, p["neck_z"]), 512.0)
             u_back_tot, _ = untangle_grid(compose_in_box(u_back_hr, ub, 512.0), box_span=512.0, min_det=0.20)
 
-            w_back = warp_t_from_uf512(hi_back_t, expand_box_grid_to_512(u_back_tot, (0.0, 0.0, 512.0)))
-            w_body = warp_t_from_uf512(hi_body_t, expand_box_grid_to_512(ub, (0.0, 0.0, 512.0)))
-            w_face = warp_t_from_uf512(hi_face_t, expand_box_grid_to_512(u_face_tot, head_box))
-            w_fg = warp_t_from_uf512(hi_fg_t, expand_box_grid_to_512(u_fg_tot, head_box))
+            uf512_back = expand_box_grid_to_512(u_back_tot, (0.0, 0.0, 512.0))
+            uf512_body = expand_box_grid_to_512(ub, (0.0, 0.0, 512.0))
+            uf512_face = expand_box_grid_to_512(u_face_tot, head_box)
+            uf512_fg = expand_box_grid_to_512(u_fg_tot, head_box)
+            uf512_neck = (1.0 - w_neck_512[None, :, :]) * uf512_body + w_neck_512[None, :, :] * uf512_face
+            plane_fields = {"back": uf512_back, "body": uf512_body, "neck": uf512_neck, "face": uf512_face, "fg": uf512_fg}
 
-            comp = pm_over(w_fg, pm_over(w_face, pm_over(w_body, w_back)))
+            comp = np.zeros((HI_SZ, HI_SZ, 4), np.float32)
+            for p_name, batch_t in hi_z_batches:
+                warped_batch = warp_t_from_uf512(batch_t, plane_fields[p_name])
+                comp = pm_over(warped_batch, comp)
             rgb_comp = composite_on_bg(comp)[y1_640:y2_640, x1_640:x2_640]
 
             board.paste(Image.fromarray(rgb_teacher).resize((cell, cell), Image.LANCZOS), (x0, hdr))
             board.paste(Image.fromarray(rgb_comp).resize((cell, cell), Image.LANCZOS), (x0, hdr + cell + pad))
 
         board.save(preview_png)
+
+        corner_poses = [
+            ("Dn+YawR (-22/+28)", dict(head_y=-1.0, head_x=-1.0, neck_z=0.0, body_y=-0.5, body_z=0.0)),
+            ("Dn+YawL (-22/-16.2)", dict(head_y=16.2 / 28.0, head_x=-1.0, neck_z=0.0, body_y=0.289, body_z=0.0)),
+            ("Up+YawR (+22/+28)", dict(head_y=-1.0, head_x=1.0, neck_z=0.0, body_y=-0.5, body_z=0.0)),
+            ("Up+YawL (+22/-16.2)", dict(head_y=16.2 / 28.0, head_x=1.0, neck_z=0.0, body_y=0.289, body_z=0.0)),
+            ("Dn+YawL (-22/-28)", dict(head_y=1.0, head_x=-1.0, neck_z=0.0, body_y=0.5, body_z=0.0)),
+        ]
+        strip = Image.new("RGB", (len(corner_poses) * 380, 380), (18, 22, 28))
+        for ci, (_, cp) in enumerate(corner_poses):
+            rt, _ = eval_tha4_full(cp)
+            rgb_t = composite_on_bg(rt)[y1_512:y2_512, x1_512:x2_512]
+            strip.paste(Image.fromarray(rgb_t).resize((380, 380), Image.LANCZOS), (ci * 380, 0))
+        strip.save(preview_png.with_name(f"{preview_png.stem}_teacher_corners.png"))
 
     return {
         "k2d": k2d_path.name,
@@ -956,8 +1034,7 @@ def bake_one(
         "headBox": [u0_h, v0_h, side_h],
         "min_det_j_by_plane": det_report,
         "max_grad_by_plane": grad_report,
-        "max_fg_base_diff_px512": round(max_fg_base_diff, 3),
-        "bangs_parallax_max_px512": round(bangs_parallax_max, 3),
+        "midline_audit": midline_audit,
         "min_det_j_post_i16": round(float(min_det_post_q), 4),
         "framing": framing,
         "waistFade": waist_fade,

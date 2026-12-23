@@ -2,9 +2,9 @@ import { clamp, lerp, sstep, DEG } from './head3d_k2d.js';
 
 export function isNeuralFg(L) {
   const p = L?.path || '';
-  if (p.startsWith('頭/前髪') || p.startsWith('頭/ピン留め') || p.startsWith('頭/帽子')) return true;
+  if (p.startsWith('頭/前髪') || p.startsWith('頭/ピン留め') || p.startsWith('頭/帽子') || p.startsWith('頭/耳')) return true;
   const ir = L?.runtime || L?.ir;
-  return !p.startsWith('頭/耳') && !p.startsWith('頭/顔') && ir?.attach?.frame === 'head'
+  return !p.startsWith('頭/顔') && ir?.attach?.frame === 'head'
     && (ir.domain === 'dielectric' || ir.domain === 'metal');
 }
 
@@ -240,13 +240,16 @@ export function createNeuralRig(cfg, head = null, model = null) {
   };
   const mapHeadBase = (xl, yl, o) => mapHead('base', xl, yl, o);
 
-  function applyBody(mesh) {
-    const r = mesh.rest, p = mesh.pos;
+  function applyBody(mesh, yTop = 0, yBot = 0) {
+    const r = mesh.rest, p = mesh.pos, neck = yBot > yTop;
     for (let k = 0; k < mesh.n; k++) {
-      sampleDisp(uBody, r[k * 2], r[k * 2 + 1], tmpD, fullBox);
-      p[k * 2] += tmpD[0]; p[k * 2 + 1] += tmpD[1];
+      const x = r[k * 2], y = r[k * 2 + 1], w = neck ? 1 - sstep(yTop, yBot, y) : 0;
+      sampleDisp(uBody, x, y, tmpD, fullBox);
+      if (w > 1e-4) { sampleDisp(gridBase, x, y, tmpW, hb); p[k * 2] += lerp(tmpD[0], tmpW[0], w); p[k * 2 + 1] += lerp(tmpD[1], tmpW[1], w); }
+      else { p[k * 2] += tmpD[0]; p[k * 2 + 1] += tmpD[1]; }
     }
   }
+  const applyNeck = (mesh, yTop, yBot) => applyBody(mesh, yTop, Math.max(yTop + 8, yBot));
 
   function applyHeadMesh(mesh, plane) {
     const p = mesh.pos;
@@ -290,7 +293,7 @@ export function createNeuralRig(cfg, head = null, model = null) {
   return {
     grid: G, headBox: hb, hasBack, axisScale, limits, waistFade: [wf0, wf1], gridBase, gridFg, gridBack, uBody,
     update, stepPose, sampleDisp, mapBase, mapFg, headToWorld, mapHeadBase, mapHead,
-    applyBody, applyHeadMesh, makeGroup, reset,
+    applyBody, applyNeck, applyHeadMesh, makeGroup, reset,
     minDetBase: () => neuralGridMinDet(gridBase, G, null, 0, hb[2]),
     minDetFg: () => neuralGridMinDet(gridFg, G, null, 0, hb[2]),
     minDetBack: () => neuralGridMinDet(gridBack, G, null, 0, backBox[2]),
