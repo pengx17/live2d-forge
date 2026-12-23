@@ -631,26 +631,26 @@ function stepDirector(dt, override = null, doDraw = true) {
   const angY = (sy >= 0 ? sy * ((f9 ? 10.5 : 6.2) * mouseGainCur + (f9 ? 5.5 : 4.8) * idleGazeGain) : sy * ((f9 ? 13.5 : 10.5) * mouseGainCur + (f9 ? 8.2 : 7.5) * idleGazeGain)) + breathLag * 0.10 + idleAlive * idleSpeakAtten * (breathRaw - 0.5);
   const angZ = sx * (2.6 * mouseGainCur + 1.8 * idleGazeGain) + idleAlive * idleSpeakAtten * (1.15 * swayWaveHead);
 
-  const use25d = !override || typeof override.voiceTime === "number" || Boolean(override.limbs);
-  const bodyX = use25d ? (angX * 0.44 + (idleAlive ? idleSpeakAtten * 0.95 * swayWaveBody : 0)) : 0.0;
-  const bodyY = use25d ? (angY * 0.40 + (idleAlive ? 0.55 * (breathRaw - 0.5) : 0)) : 0.0;
-  const bodyZ = use25d ? (angZ * 0.42 + sx * (2.2 * mouseGainCur + 1.4 * idleGazeGain) + (idleAlive ? idleSpeakAtten * 0.75 * swayWaveBody : 0)) : 0.0;
+  const use25d = !override || typeof override.voiceTime === "number";
+  const bodyX = use25d ? (sx * (5.2 * mouseGainCur + 3.6 * idleGazeGain) + idleSpeakAtten * 0.95 * swayWaveBody) : 0.0;
+  const bodyY = use25d ? (sy * (2.2 * mouseGainCur + 1.2 * idleGazeGain) + 0.55 * (breathRaw - 0.5)) : 0.0;
+  const bodyZ = use25d ? (sx * (2.6 * mouseGainCur + 1.8 * idleGazeGain) + idleSpeakAtten * 0.75 * swayWaveBody) : 0.0;
   const bodyLean = use25d && adv.lean ? (-sy * 0.22 * mouseGainCur + 0.09 * (breathRaw - 0.5)) : 0.0;
   const poiseInward = use25d ? (0.14 * Math.abs(sx) * mouseGainCur + 0.07 * (breathRaw - 0.5)) : 0.0;
   const idleHandLX = 0.07 * swayWaveBody - poiseInward, idleHandLY = -0.12 * (breathRaw - 0.5);
   const idleHandRX = -0.06 * swayWaveBody + poiseInward * 0.85, idleHandRY = -0.10 * (breathRaw - 0.5);
   const idleBrowY = idleAlive * (0.08 * (breathRaw - 0.5) + sy * 0.22 * (mouseGainCur + idleGazeGain));
 
-  const vorX = -Math.max(-1, Math.min(1, sm.yaw / 20.0)) * 0.78 * eyeContactWeight;
-  const vorY = -Math.max(-1, Math.min(1, sm.pitch / 16.0)) * 0.56 * eyeContactWeight;
-  const eyeGainX = (override || lanTrack || touchGazeClock > 0) ? 0.92 : (pointerActive ? 0.90 : 0.72);
-  const eyeGainY = (override || lanTrack || touchGazeClock > 0) ? 0.86 : (pointerActive ? 0.86 : 0.56);
-  const maxEyeUp = override ? 0.94 : (pointerActive || lanTrack ? 0.94 : 0.44);
-  const maxEyeDn = override ? 0.94 : (pointerActive || lanTrack ? 0.94 : 0.64);
-  let eyeX = Math.max(-1, Math.min(1, curNx * eyeGainX + vorX + (idleAlive ? 0.022 * Math.sin(t * 1.7 + 0.4) * eyeContactWeight : 0)));
+  const vorX = -Math.max(-1, Math.min(1, sm.yaw / 20.0)) * 0.68 * eyeContactWeight;
+  const vorY = Math.max(-0.28, Math.min(0.24, -(sm.pitch / 16.0) * 0.22 * eyeContactWeight));
+  const eyeGainX = (override || lanTrack || touchGazeClock > 0) ? 0.78 : (pointerActive ? 0.78 : 0.65);
+  const eyeGainY = (override || lanTrack || touchGazeClock > 0) ? 0.62 : (pointerActive ? 0.62 : 0.48);
+  const maxEyeUp = override ? 0.46 : (pointerActive || lanTrack ? 0.46 : 0.32);
+  const maxEyeDn = override ? 0.64 : (pointerActive || lanTrack ? 0.64 : 0.48);
+  let eyeX = Math.max(-0.82, Math.min(0.82, curNx * eyeGainX + vorX + (idleAlive ? 0.022 * Math.sin(t * 1.7 + 0.4) * eyeContactWeight : 0)));
   let eyeY = Math.max(-maxEyeDn, Math.min(maxEyeUp, curNy * eyeGainY + vorY + (idleAlive ? 0.014 * Math.cos(t * 1.3) * eyeContactWeight : 0)));
 
-  const lidGazeDelta = eyeY < 0 ? eyeY * 0.11 : eyeY * 0.045;
+  const lidGazeDelta = eyeY < 0 ? eyeY * 0.06 : eyeY * 0.035;
   const idleLidBase = idleAlive ? Math.max(0.92, Math.min(1.0, 0.99 + 0.01 * Math.sin(t * 0.55) + lidGazeDelta * 0.55)) : 1.0;
   let eyeL = idleLidBase, eyeR = idleLidBase;
   if (override && typeof override.eyeOpen === "number") { eyeL = eyeR = override.eyeOpen; }
@@ -798,9 +798,9 @@ function stepDirector(dt, override = null, doDraw = true) {
   const tgtHY = ft ? ft.yaw : (angX + actYawX + gYaw);
   const tgtHP = ft ? ft.pitch : (angY + actNodY + gPitch);
   const tgtHT = ft ? ft.roll : (angZ + actTiltZ + gTilt);
-  const tgtBX = ft ? ft.yaw * 0.44 : (bodyX + actBodyX + actYawX * 0.26 + gBodyX - dragNormX * 0.22);
-  const tgtBY = ft ? ft.pitch * 0.38 : (bodyY + actBodyY + actNodY * 0.24 + gBodyY);
-  const tgtBZ = ft ? ft.roll * 0.42 : (bodyZ + actBodyZ + actTiltZ * 0.28 + gBodyZ - dragNormX * 0.16);
+  const tgtBX = ft ? ft.yaw * 0.28 : (bodyX + actBodyX + actYawX * 0.18 + gBodyX - dragNormX * 0.22);
+  const tgtBY = bodyY + actBodyY + actNodY * 0.18 + gBodyY;
+  const tgtBZ = ft ? ft.roll * 0.35 : (bodyZ + actBodyZ + actTiltZ * 0.22 + gBodyZ - dragNormX * 0.16);
   const tgtLn = Math.max(-1, Math.min(1, bodyLean + actLean + gLean - dragNormY * 0.12));
   if (!sm._prevInit) { sm._prevInit = true; sm._pHY = tgtHY; sm._pHP = tgtHP; sm._pHT = tgtHT; sm._pBX = tgtBX; sm._pBY = tgtBY; sm._pBZ = tgtBZ; sm._pLn = tgtLn; }
   for (let ps = 0; ps < poseSub; ps++) {
@@ -821,8 +821,8 @@ function stepDirector(dt, override = null, doDraw = true) {
   sm.handLY = damp(sm.handLY, Math.max(-1, Math.min(1, idleHandLY + actHandLY + gHandLY - dragNormY * 0.22)), rateHand, dt);
   sm.handRX = damp(sm.handRX, Math.max(-1, Math.min(1, idleHandRX + actHandRX + gHandRX - dragNormX * 0.28)), rateHand, dt);
   sm.handRY = damp(sm.handRY, Math.max(-1, Math.min(1, idleHandRY + actHandRY + gHandRY - dragNormY * 0.22)), rateHand, dt);
-  sm.gazeX = damp(sm.gazeX, Math.max(-1, Math.min(1, ft ? ft.gazeX : eyeX + (lanTrack ? 0 : actGazeX))), override ? 60.0 : (lanTrack || touchGazeClock > 0 ? 18.0 : 12.0), dt);
-  sm.gazeY = damp(sm.gazeY, Math.max(-0.95, Math.min(0.95, ft ? ft.gazeY : eyeY + (lanTrack ? 0 : actGazeY))), override ? 60.0 : (lanTrack || touchGazeClock > 0 ? 18.0 : 12.0), dt);
+  sm.gazeX = damp(sm.gazeX, Math.max(-0.85, Math.min(0.85, ft ? ft.gazeX : eyeX + (lanTrack ? 0 : actGazeX))), override ? 60.0 : (lanTrack || touchGazeClock > 0 ? 18.0 : 12.0), dt);
+  sm.gazeY = damp(sm.gazeY, Math.max(-0.68, Math.min(0.50, ft ? ft.gazeY : eyeY + (lanTrack ? 0 : actGazeY))), override ? 60.0 : (lanTrack || touchGazeClock > 0 ? 18.0 : 12.0), dt);
   sm.browY = damp(sm.browY, ft ? ft.brow : (idleBrowY + actBrowY + gBrowY), rateExpr, dt);
   sm.browAng = damp(sm.browAng, actBrowAng + gBrowAng, rateExpr, dt);
   sm.browForm = damp(sm.browForm, actBrowForm, rateExpr, dt);
@@ -838,9 +838,9 @@ function stepDirector(dt, override = null, doDraw = true) {
   const outYaw = Math.max(f9 ? -20 : -19.5, Math.min(f9 ? 20 : 19.5, pick("yaw", sm.yaw)));
   const outPitch = Math.max(f9 ? -13.5 : -13.0, Math.min(f9 ? 10.5 : 8.2, pick("pitch", sm.pitch)));
   const outTilt = Math.max(f9 ? -12 : -9.5, Math.min(f9 ? 12 : 9.5, pick("roll", sm.tilt)));
-  const outBodyX = Math.max(-11, Math.min(11, pick("bodyX", sm.bodyX)));
-  const outBodyY = Math.max(-7, Math.min(7, pick("bodyY", sm.bodyY)));
-  const outBodyZ = Math.max(-8, Math.min(8, pick("bodyZ", sm.bodyZ)));
+  const outBodyX = Math.max(-9, Math.min(9, sm.bodyX));
+  const outBodyY = Math.max(-7, Math.min(7, sm.bodyY));
+  const outBodyZ = Math.max(-8, Math.min(8, sm.bodyZ));
 
   const outBrowY = Math.max(-1, Math.min(1, pick("browY", sm.browY))), outBrowAng = pick("browAng", sm.browAng);
   if (!override && faceTrack && faceTrack.seen) { eyeL = faceTrack.eyeL; eyeR = faceTrack.eyeR; }
@@ -854,7 +854,7 @@ function stepDirector(dt, override = null, doDraw = true) {
     ["ParamAngleX", outYaw], ["ParamAngleY", outPitch], ["ParamAngleZ", outTilt],
     ["ParamBodyAngleX", outBodyX], ["ParamBodyAngleY", outBodyY], ["ParamBodyAngleZ", outBodyZ],
     ["ParamBodyLean", adv.lean ? Math.max(-1, Math.min(1, sm.lean)) : 0], ["ParamBreath", breathSoft],
-    ["ParamEyeBallX", pick("gazeX", sm.gazeX)], ["ParamEyeBallY", pick("gazeY", sm.gazeY)],
+    ["ParamEyeBallX", Math.max(-0.85, Math.min(0.85, pick("gazeX", sm.gazeX)))], ["ParamEyeBallY", Math.max(-0.68, Math.min(0.50, pick("gazeY", sm.gazeY)))],
     ["ParamEyeLOpen", eyeL], ["ParamEyeROpen", eyeR],
     ["ParamEyeLSmile", Math.min(1, sm.eyeSmile + Math.max(0, 1 - eyeL) * (0.28 + blinkBoost))],
     ["ParamEyeRSmile", Math.min(1, sm.eyeSmile + Math.max(0, 1 - eyeR) * (0.28 + blinkBoost))],

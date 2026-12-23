@@ -450,28 +450,20 @@ fn computePost(uv: vec2f) -> PostResult {
     let optics = mode == OPTICS && fxOn;
     let adaptWhite = optics;
 
-    var N_use = N_sharp; var chinShad = 0.0;
+    var N_use = N_sharp;
+    var chinShad = 0.0;
     let hTurn = abs(r.headState.x) + abs(r.headState.y);
-    if (hTurn > 1e-4) {
+    if (hTurn > 1e-4 && (skinMask > 0.02 || hairMask > 0.02)) {
       let hasEyeRef = r.eyeRadii.x > 0.002 && r.eyeRadii.z > 0.002;
       let eyeMid = 0.5 * (r.eyeCenters.xy + r.eyeCenters.zw);
       let eyeSpan = max(0.015, length((r.eyeCenters.zw - r.eyeCenters.xy) * vec2f(aspect, 1.0)));
       let fx = (uv.x - eyeMid.x) * aspect / eyeSpan; let fy = (uv.y - eyeMid.y) / eyeSpan;
-      let headY = select(smoothstep(0.62, 0.34, uv.y), 1.0 - smoothstep(1.30, 2.10, fy), hasEyeRef);
-      let headW = max(faceLayer, hairMask * headY) * (1.0 - eyeLayer);
-      let torsoW = (1.0 - headW) * (1.0 - eyeLayer) * select(smoothstep(0.92, 0.38, uv.y), smoothstep(4.2, 1.5, fy), hasEyeRef) * solidAlpha;
-      let rotW = headW * 0.65 + torsoW * 0.28; if (rotW > 0.01) {
-        let sy = clamp(r.headState.x, -0.5, 0.5) * rotW; let sp = clamp(r.headState.y, -0.45, 0.45) * rotW;
-        let cy = sqrt(max(0.25, 1.0 - sy * sy)); let cp = sqrt(max(0.25, 1.0 - sp * sp));
-        var nR = vec3f(N_use.x * cy + N_use.z * sy, N_use.y, -N_use.x * sy + N_use.z * cy);
-        nR = vec3f(nR.x, nR.y * cp + nR.z * sp, -nR.y * sp + nR.z * cp);
-        if (hasEyeRef && faceLayer > 0.05) {
-          let tG = smoothstep(0.0, 0.24, hTurn) * faceLayer * (1.0 - eyeLayer);
-          let noseSide = fx * exp(-pow(fx / 0.30, 2.0)) * smoothstep(-0.08, 0.48, fy) * (1.0 - smoothstep(0.54, 0.86, fy));
-          let jawU = clamp(r.headState.y, 0.0, 0.45) * smoothstep(0.92, 1.32, fy) * (1.0 - smoothstep(0.45, 1.15, abs(fx)));
-          nR += vec3f((clamp(fx, -1.2, 1.2) * 0.16 + noseSide * 0.42) * tG, -jawU * 0.42, 0.0);
-        }
-        N_use = normalize(vec3f(nR.xy, max(0.18, nR.z)));
+      if (hasEyeRef && faceLayer > 0.05) {
+        let tG = smoothstep(0.0, 0.24, hTurn) * faceLayer * (1.0 - eyeLayer);
+        let noseSide = fx * exp(-pow(fx / 0.30, 2.0)) * smoothstep(-0.08, 0.48, fy) * (1.0 - smoothstep(0.54, 0.86, fy));
+        let jawU = clamp(r.headState.y, 0.0, 0.45) * smoothstep(0.92, 1.32, fy) * (1.0 - smoothstep(0.45, 1.15, abs(fx)));
+        let nR = N_use + vec3f((clamp(fx, -1.2, 1.2) * 0.10 + noseSide * 0.32) * tG, -jawU * 0.30, 0.0);
+        N_use = normalize(vec3f(nR.xy, max(0.32, nR.z)));
       }
       if (hasEyeRef && r.headState.y < -0.02) {
         let dn = clamp(-r.headState.y, 0.0, 0.45);
