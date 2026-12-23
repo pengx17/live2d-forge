@@ -10,7 +10,7 @@ import { setupKeyShapes } from './keyshape_k2d.js';
 import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle } from './skeleton.js';
 import { IS_MOBILE, sampleBindingGrid } from './mobile_tier.js';
 import { createBodyMotion } from './body_motion.js';
-import { createNeuralRig, isNeuralFg, wrapPhysHead, wrapNeuralHairPart } from './neural_rig.js';
+import { createNeuralRig, neuralPlane, wrapPhysHead, wrapNeuralHairPart } from './neural_rig.js';
 
 export { parseK2D2Bundle };
 
@@ -897,7 +897,7 @@ export async function createK2DEngine(canvas, opts = {}) {
 
   const head = createHead3D(model, LAYERS, tune, q);
   const { HX, R0, S, PIV, BODY_BOTTOM, FACE_TOP, FACE_H, CHIN_Y, EYE_XZ, FIT_Z, MOUTH_ROUND, MOUTH_LEAD_FIT, SKIN, SHADE, SHELL, pose, body, surfMap, headPose, bodyT, makeGroup: rawMakeGroup, earDeform, hairPose, clumpPose, updateHeadPose } = head;
-  const neural = model.neuralRig ? createNeuralRig(model.neuralRig, head) : null;
+  const neural = model.neuralRig ? createNeuralRig(model.neuralRig, head, model) : null;
   const makeGroup = neural ? (ax, ay) => neural.makeGroup(ax, ay) : rawMakeGroup;
   const phys = createHairInertiaPhysics(model, byName, neural ? wrapPhysHead(head) : head, tune, eyeTune, user, q);
   const { SWAY, CLUMP_DEF, PHYS, PHYS_BY_LAYER, swayByLayer, clumpPart, hairPart, physPart } = phys;
@@ -1500,8 +1500,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     let Ffn = null, g = null;
     const resolve = () => {
       if (neural) {
-        Ffn = spec.follow && CLUMP_DEF[spec.follow] ? (x, y, o) => { CLUMP_DEF[spec.follow](x, y, o); neural.mapHeadFg(o[0], o[1], o); }
-          : (x, y, o) => neural.mapHead(spec.surf !== 'skin', x, y, o);
+        const plane = spec.surf === 'skin' || spec.surf === 'ear' ? 'base' : spec.surf === 'back' || spec.surf === 'clumpBack' ? 'back' : 'fg';
+        Ffn = spec.follow && CLUMP_DEF[spec.follow] ? (x, y, o) => { CLUMP_DEF[spec.follow](x, y, o); neural.mapHead(plane, o[0], o[1], o); }
+          : (x, y, o) => neural.mapHead(plane, x, y, o);
         return;
       }
       if (spec.follow && CLUMP_DEF[spec.follow]) Ffn = CLUMP_DEF[spec.follow];
@@ -1774,6 +1775,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   }
 
   const held = model.heldGrip ? heldTransform(model.heldGrip, body, bodyT) : null;
+  const wrapHair = (p, L) => neural ? wrapNeuralHairPart(p, L, neural) : p;
   function classify(L) {
     const n = L.name, path = L.path || '';
     if (path === 'held' && held) return { owner: 'prop', cell: 64, maxDiv: 8, deform: held };
@@ -1799,17 +1801,13 @@ export async function createK2DEngine(canvas, opts = {}) {
       };
     }
     if (hasHairClump(CLUMPS?.[n])) {
-      const k = CLUMPS[n], p = clumpPart(L, neural && k.field && k.g !== 'back' && (k.g === 'side' || k.shell === 'midHair') ? { ...k, g: 'neuralSide', shell: undefined } : k, getFrameState);
-      return neural ? wrapNeuralHairPart(p, L, neural) : p;
+      const k = CLUMPS[n];
+      return wrapHair(clumpPart(L, neural && k.field && k.g !== 'back' && (k.g === 'side' || k.shell === 'midHair') ? { ...k, g: 'neuralSide', shell: undefined } : k, getFrameState), L);
     }
-    if (path === '結び髪') {
-      const p = hairPart(L, n === '下髪' ? 'tail' : n === 'アホ毛' ? 'ahoge' : null, HAIR_SHELL[n] || SHELL.bun, L.y + (n === 'アホ毛' ? L.h : 0), n === 'アホ毛' ? -L.h : L.h);
-      return neural ? wrapNeuralHairPart(p, L, neural) : p;
-    }
+    if (path === '結び髪') return wrapHair(hairPart(L, n === '下髪' ? 'tail' : n === 'アホ毛' ? 'ahoge' : null, HAIR_SHELL[n] || SHELL.bun, L.y + (n === 'アホ毛' ? L.h : 0), n === 'アホ毛' ? -L.h : L.h), L);
     if (path === '後ろ髪') {
       const rigid = n === '後頭部' || ANY_CLUMP || (model.hairRigid || []).includes(n), rootY = head.fy(560);
-      const p = hairPart(L, rigid ? null : 'back', (ANY_CLUMP && n === '後頭部' ? SHELL.clumpBack : HAIR_SHELL[n]) || SHELL.back2, rootY, Math.max(40 * S, L.y + L.h - rootY));
-      return neural ? wrapNeuralHairPart(p, L, neural) : p;
+      return wrapHair(hairPart(L, rigid ? null : 'back', (ANY_CLUMP && n === '後頭部' ? SHELL.clumpBack : HAIR_SHELL[n]) || SHELL.back2, rootY, Math.max(40 * S, L.y + L.h - rootY)), L);
     }
     if (n === '首') {
       const y985 = head.fy(985), y1130 = head.fy(1130), y1045 = head.fy(1045);
@@ -1898,16 +1896,16 @@ export async function createK2DEngine(canvas, opts = {}) {
         },
       };
     }
-    if (path === '頭/中髪') return (p => neural ? wrapNeuralHairPart(p, L, neural) : p)(hairPart(L, 'side', SHELL.midHair || SHELL.side, L.y, L.h));
-    if (path === '頭/前髪') return (p => neural ? wrapNeuralHairPart(p, L, neural) : p)(n === '頭頂発冠' ? hairPart(L, null, SHELL.crown, L.y, L.h) : hairPart(L, (model.hairRigid || []).includes(n) ? null : bangsGroup(n), CLUMPS ? SHELL.clumpFront : SHELL.bangs, L.y, L.h));
+    if (path === '頭/中髪') return wrapHair(hairPart(L, 'side', SHELL.midHair || SHELL.side, L.y, L.h), L);
+    if (path === '頭/前髪') return wrapHair(n === '頭頂発冠' ? hairPart(L, null, SHELL.crown, L.y, L.h) : hairPart(L, (model.hairRigid || []).includes(n) ? null : bangsGroup(n), CLUMPS ? SHELL.clumpFront : SHELL.bangs, L.y, L.h), L);
     if (path === '頭/ピン留め') {
-      if (neural) return { cell: Math.max(12, Math.round(28 * S)), deform: (x, y, out) => neural.mapHead(isNeuralFg(L), x, y, out) };
+      if (neural) return { cell: Math.max(12, Math.round(28 * S)), deform: (x, y, out) => neural.mapHead(neuralPlane(L), x, y, out) };
       if (n === '頭飾_後') return { cell: Math.max(12, Math.round(28 * S)), deform: (x, y, out) => { surfMap(SHELL.clumpBack, x, y, out); headPose(out); } };
       return model.pinAttach === 'skin'
         ? { cell: Math.max(12, Math.round(30 * S)), deform: (x, y, out) => { surfMap(SKIN, x, y, out); headPose(out); } }
         : { cell: Math.max(12, Math.round(28 * S)), deform: (x, y, out) => { surfMap(SHELL.accessory || SHELL.clumpFront, x, y, out); headPose(out); } };
     }
-    if (path === '頭/帽子') return (p => neural ? wrapNeuralHairPart(p, L, neural) : p)(hairPart(L, 'bangs', SHELL.hat, L.y, L.h, HAT_SWAY));
+    if (path === '頭/帽子') return wrapHair(hairPart(L, 'bangs', SHELL.hat, L.y, L.h, HAT_SWAY), L);
     if (path.startsWith('表情差分')) {
       const key = n.replace(/[RL]$/, '');
       let p;
@@ -2521,7 +2519,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       if (p.volume) p.volume();
       if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
       if (p.bustTarget) bust.apply(p.mesh);
-      if (neural && p.binding && !p.trimSupport) neural.applyBody(p.mesh, p.L.name === '首');
+      if (neural && p.binding && !p.trimSupport) neural.applyBody(p.mesh);
       p.constraint?.(dt, user.body, wind);
       if (stage) {
         stage.finish(p,dt);
@@ -2777,7 +2775,7 @@ export async function createK2DEngine(canvas, opts = {}) {
         const joints = Array.from({length:5}, (_,k) => {
           const p = [0,0];
           fn(lerp(root[0],tip[0],k/4),lerp(root[1],tip[1],k/4),p);
-          if (neural) neural.mapHead(isNeuralFg(byName[nm]), p[0], p[1], p);
+          if (neural) neural.mapHead(neuralPlane(byName[nm]), p[0], p[1], p);
           return stage ? stage.world(p) : p;
         });
         hairBones.push({ name:nm+'_'+i, grp:g || info.g || 'front', joints });

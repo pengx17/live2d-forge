@@ -770,7 +770,7 @@ test('eye gaze projection keeps pupil centered, avoids excessive iris shear, and
   }
   assert.ok(inwardTravel(35, 0, 8.8) <= 4.9, 'tight inner room caps inward shift to avoid white sclera gap');
   const appSrc = fs.readFileSync(new URL('../stage/modules/stage_app.js', import.meta.url), 'utf8');
-  assert.match(appSrc, /maxEyeUp\s*=\s*override\s*\?\s*0\.46/);
+  assert.match(appSrc, /maxEyeUp\s*=\s*\(override\s*\?\s*0\.46[\s\S]*sm\.pitch\s*\/\s*22/);
   assert.doesNotMatch(RELIGHT_POST_WGSL, /headW\s*\*\s*0\.65/);
 });
 
@@ -803,16 +803,29 @@ test('validIR accepts optional rigidity/weight/occluder and resolveTextileKind d
   assert.ok(relightPostWgsl(true).includes('shadeTint') && relightPostWgsl(false).includes('shadeTint'));
 });
 
-test('createNeuralRig decodes 2-pass grids with exact signs, rest identity, waistFade foot-lock, fg/base parallax, and Jacobian untangle', async () => {
-  const { createNeuralRig, isNeuralFg, neuralGridMinDet } = await import('../stage/k2d/neural_rig.js');
-  assert.equal(isNeuralFg({ path: '頭/前髪', name: '前髪' }), true);
-  assert.equal(isNeuralFg({ path: '頭/ピン留め', name: 'headwear_base' }), true);
-  assert.equal(isNeuralFg({ path: '頭/ピン留め', name: 'headwear_detail_front' }), true);
-  assert.equal(isNeuralFg({ path: '頭/耳飾', name: 'accessory_1' }), true);
-  assert.equal(isNeuralFg({ path: '頭/中髪', name: '中髪' }), false);
-  assert.equal(isNeuralFg({ path: '頭/顔/輪郭', name: '輪郭ベース' }), false);
-  assert.equal(isNeuralFg({ path: '後ろ髪', name: '後ろ髪' }), false);
-  assert.equal(isNeuralFg({ path: '上半身/リボン', name: 'topwear_front_detail' }), false);
+test('createNeuralRig decodes 3-plane headBox grids, generic IR planes, asymmetric yaw/roll limits, pure uBody isolation, and Jacobian untangle', async () => {
+  const { createNeuralRig, isNeuralFg, isNeuralBack, deriveNeuralPoseLimits, neuralGridMinDet } = await import('../stage/k2d/neural_rig.js');
+  assert.equal(isNeuralFg({ path: '頭/前髪', name: 'bangs_a' }), true);
+  assert.equal(isNeuralFg({ path: '頭/ピン留め', name: 'pin_a' }), true);
+  assert.equal(isNeuralFg({ path: '頭/帽子', name: 'hat_a' }), true);
+  assert.equal(isNeuralFg({ path: '', name: 'orn_a', ir: { domain: 'dielectric', attach: { frame: 'head' } } }), true);
+  assert.equal(isNeuralFg({ path: '頭/耳飾', name: 'earring_a', ir: { domain: 'dielectric', attach: { frame: 'head' } } }), false);
+  assert.equal(isNeuralFg({ path: '頭/中髪', name: 'mid_a' }), false);
+  assert.equal(isNeuralFg({ path: '頭/顔/輪郭', name: 'face_a' }), false);
+  assert.equal(isNeuralFg({ path: '後ろ髪', name: 'back_a' }), false);
+  assert.equal(isNeuralFg({ path: '上半身/リボン', name: 'bow_a' }), false);
+  assert.equal(isNeuralBack({ path: '後ろ髪' }), true);
+  assert.equal(isNeuralBack({ path: '結び髪' }), true);
+  assert.equal(isNeuralBack({ path: '頭/中髪' }), true);
+  assert.equal(isNeuralBack({ path: '頭/前髪' }), false);
+
+  const tiltedModel = { headRestRoll: -9.02, curves: { face: { RL: Array(20).fill(74), RR: Array(20).fill(97.5) } } };
+  const limT = deriveNeuralPoseLimits(tiltedModel, { yawDeg: 28, rollDeg: 20 });
+  assert.ok(limT.yawMin > -17 && limT.yawMin < -15.5 && limT.yawMax === 28, `asymmetric yaw: ${JSON.stringify(limT)}`);
+  assert.ok(Math.abs(limT.rollMin - (-4.98)) < 0.05 && limT.rollMax === 9, `roll comfort cap: ${JSON.stringify(limT)}`);
+  const straightModel = { headRestRoll: -2.9, curves: { face: { RL: Array(20).fill(85), RR: Array(20).fill(94) } } };
+  const limS = deriveNeuralPoseLimits(straightModel, { yawDeg: 28, rollDeg: 20 });
+  assert.deepEqual([limS.yawMin, limS.yawMax, limS.rollMin, limS.rollMax], [-28, 28, -9, 9]);
 
   assert.equal(createNeuralRig(null), null);
   assert.equal(createNeuralRig({ version: 2, grid: 4 }), null);
@@ -918,26 +931,40 @@ test('createNeuralRig decodes 2-pass grids with exact signs, rest identity, wais
 
   const isoCfg = {
     ...cfg,
+    headBox: [144, 48, 224],
     headBaseB64: make5x5((hy) => [-hy * 24, 0]),
+    headBackB64: make5x5((hy) => [hy * 6, 0]),
     rollBaseB64: make9((nz) => [-nz * 16, 0]),
+    rollBackB64: make9((nz) => [nz * 4, 0]),
     bodyB64: make5x5((by, bz) => [-by * 8, -bz * 20]),
   };
-  const isoRig = createNeuralRig(isoCfg, fakeHead);
+  const isoHead = { PIV: [1024, 300], R0: 90, pose: { restRoll: -9.02 * Math.PI / 180 } };
+  const isoRig = createNeuralRig(isoCfg, isoHead, tiltedModel);
+  assert.equal(isoRig.hasBack, true);
+  isoRig.stepPose({ yaw: -28, pitch: 0, roll: -10, bodyX: 0, bodyZ: 0 }, null, 1);
+  assert.ok(Math.abs(Math.asin(isoHead.pose.sinY) * 180 / Math.PI - isoRig.limits.yawMin) < 0.05,
+    'stepPose writes clamped asymmetric yaw to head.pose for relight normals');
+  assert.ok(Math.abs(Math.asin(isoHead.pose.neckSr) * 180 / Math.PI - isoRig.limits.rollMin) < 0.05,
+    'stepPose writes clamped comfort roll to head.pose');
+
   isoRig.stepPose({ yaw: 28, pitch: 0, roll: 0, bodyX: 0, bodyZ: 0 }, null, 1);
   const bodyM = { rest: new Float32Array([1024, 500]), pos: new Float32Array([1024, 500]), n: 1 };
-  const neckM = { rest: new Float32Array([1024, 500]), pos: new Float32Array([1024, 500]), n: 1 };
-  isoRig.applyBody(bodyM, false);
-  isoRig.applyBody(neckM, true);
+  isoRig.applyBody(bodyM);
   assert.ok(Math.abs((bodyM.pos[0] - 1024) - 13.6) < 0.2 && Math.abs(bodyM.pos[1] - 500) < 1e-4,
-    `body layer must sample only uBody without headBase/rollBase or bz drift: dx=${bodyM.pos[0] - 1024} dy=${bodyM.pos[1] - 500}`);
-  assert.ok(neckM.pos[0] - bodyM.pos[0] > 40, 'neck layer keeps full gridBase continuity with head');
+    `body and neck layers sample only uBody without headBase/rollBase or bz drift: dx=${bodyM.pos[0] - 1024} dy=${bodyM.pos[1] - 500}`);
+  const facePt = [0, 0], backPt = [0, 0];
+  isoRig.mapHead('base', 1024, 240, facePt);
+  isoRig.mapHead('back', 1024, 240, backPt);
+  assert.ok(facePt[0] > 1024 + 45 && backPt[0] < facePt[0] - 40,
+    `3-plane isolation separates faceBase from reverse-parallax backHair: face=${facePt[0]} back=${backPt[0]}`);
+  assert.ok(isoRig.minDetBase() > 0.20 && isoRig.minDetBack() > 0.20);
   isoRig.stepPose({ yaw: 28, pitch: 0, roll: 20, bodyX: 0, bodyZ: 20 }, null, 1);
   const clampM = { rest: new Float32Array([1024, 500]), pos: new Float32Array([1024, 500]), n: 1 };
-  isoRig.applyBody(clampM, false);
+  isoRig.applyBody(clampM);
   assert.ok(Math.abs(clampM.pos[1] - 500) <= 0.18 * 20 / 0.5 + 0.05,
     `bz must stay strictly bounded <= 0.18 to prevent waist S-kink: dy=${clampM.pos[1] - 500}`);
   isoRig.reset();
   const zeroM = { rest: new Float32Array([1024, 500]), pos: new Float32Array([1024, 500]), n: 1 };
-  isoRig.applyBody(zeroM, false);
+  isoRig.applyBody(zeroM);
   assert.deepEqual([...zeroM.pos], [1024, 500], 'reset clears uBody to zero');
 });

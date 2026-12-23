@@ -1,9 +1,44 @@
 import { clamp, lerp, sstep, DEG } from './head3d_k2d.js';
 
 export function isNeuralFg(L) {
-  const p = L?.path || '', n = L?.name || '';
-  return p.startsWith('頭/前髪') || p.startsWith('頭/ピン留め') || p.startsWith('頭/耳飾')
-    || n === '前髪' || n === 'headwear_base' || n === 'headwear_detail_front';
+  const p = L?.path || '';
+  if (p.startsWith('頭/前髪') || p.startsWith('頭/ピン留め') || p.startsWith('頭/帽子')) return true;
+  const ir = L?.runtime || L?.ir;
+  return !p.startsWith('頭/耳') && !p.startsWith('頭/顔') && ir?.attach?.frame === 'head'
+    && (ir.domain === 'dielectric' || ir.domain === 'metal');
+}
+
+export function isNeuralBack(L) {
+  const p = L?.path || '';
+  return p === '後ろ髪' || p === '結び髪' || p === '頭/中髪';
+}
+
+export function neuralPlane(L) {
+  return isNeuralFg(L) ? 'fg' : isNeuralBack(L) ? 'back' : 'base';
+}
+
+export function deriveNeuralPoseLimits(model, axisScale = {}) {
+  const yawDef = axisScale.yawDeg > 0 ? axisScale.yawDeg : 28;
+  const rollCap = (axisScale.rollDeg > 0 ? axisScale.rollDeg : 20) * 0.45;
+  const restRollDeg = Number(model?.headRestRoll || 0);
+  const RL = model?.curves?.face?.RL, RR = model?.curves?.face?.RR;
+  const n = Array.isArray(RL) && Array.isArray(RR) ? Math.min(RL.length, RR.length) : 0;
+  let baseYawDeg = 0;
+  if (n >= 4) {
+    const lo = Math.floor(n * 0.35), hi = Math.min(n, Math.max(lo + 1, Math.floor(n * 0.75)));
+    let sl = 0, sr = 0;
+    for (let k = lo; k < hi; k++) { sl += RL[k] || 0; sr += RR[k] || 0; }
+    if (sl + sr > 1e-6) baseYawDeg = Math.asin(clamp((sl - sr) / (sl + sr), -0.98, 0.98)) * 180 / Math.PI;
+  }
+  const tilted = Math.abs(baseYawDeg) >= 6 || Math.abs(restRollDeg) >= 5;
+  const r1 = v => Math.min(yawDef, Math.max(8, Math.round(v * 10) / 10));
+  return {
+    baseYawDeg, restRollDeg,
+    yawMin: tilted ? -r1(24 + baseYawDeg) : -yawDef,
+    yawMax: tilted ? r1(24 - baseYawDeg) : yawDef,
+    rollMin: Math.min(0, Math.max(-rollCap, -(14 + restRollDeg))),
+    rollMax: Math.max(0, Math.min(rollCap, 14 - restRollDeg)),
+  };
 }
 
 export function wrapPhysHead(head) {
@@ -12,9 +47,9 @@ export function wrapPhysHead(head) {
 }
 
 export function wrapNeuralHairPart(p, L, neural) {
-  const fg = isNeuralFg(L);
-  if (p.deformMesh) { const rawM = p.deformMesh; p.deformMesh = m => { rawM(m); neural.applyHeadMesh(m, fg); }; }
-  if (p.deform) { const rawD = p.deform; p.deform = (x, y, o) => { rawD(x, y, o); neural.mapHead(fg, o[0], o[1], o); }; }
+  const plane = neuralPlane(L);
+  if (p.deformMesh) { const rawM = p.deformMesh; p.deformMesh = m => { rawM(m); neural.applyHeadMesh(m, plane); }; }
+  if (p.deform) { const rawD = p.deform; p.deform = (x, y, o) => { rawD(x, y, o); neural.mapHead(plane, o[0], o[1], o); }; }
   return p;
 }
 
@@ -23,10 +58,7 @@ function decodeI16Grid(b64, expected, qScale) {
   const bin = atob(b64);
   if (bin.length !== expected * 2) return null;
   const out = new Float32Array(expected);
-  for (let i = 0; i < expected; i++) {
-    const raw = bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8);
-    out[i] = ((raw << 16) >> 16) * qScale;
-  }
+  for (let i = 0; i < expected; i++) out[i] = (((bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8)) << 16) >> 16) * qScale;
   return out;
 }
 
@@ -38,20 +70,33 @@ function bilerpGrid(grid, G, GG, gx, gy, scale, out) {
   out[1] = (w00 * grid[GG + i] + w10 * grid[GG + i + 1] + w01 * grid[GG + i + G] + w11 * grid[GG + i + G + 1]) * scale;
 }
 
-export function neuralGridMinDet(grid, G, badMask = null, minDet = 0) {
-  const GG = G * G, h = 512 / G, invH2 = 1 / (h * h);
+function cmW(t, w) {
+  const t2 = t * t, t3 = t2 * t;
+  w[0] = -0.5 * t + t2 - 0.5 * t3; w[1] = 1 - 2.5 * t2 + 1.5 * t3;
+  w[2] = 0.5 * t + 2 * t2 - 1.5 * t3; w[3] = -0.5 * t2 + 0.5 * t3;
+}
+const WX = [0, 0, 0, 0], WY = [0, 0, 0, 0];
+
+function bicubicGrid(grid, G, GG, gx, gy, scale, out) {
+  const G1 = G - 1, ix = Math.min(G - 2, Math.floor(gx)), iy = Math.min(G - 2, Math.floor(gy));
+  cmW(gx - ix, WX); cmW(gy - iy, WY);
+  const c0 = ix > 0 ? ix - 1 : 0, c2 = ix + 1, c3 = ix + 2 < G ? ix + 2 : G1;
+  const r0 = (iy > 0 ? iy - 1 : 0) * G, r1 = iy * G, r2 = (iy + 1) * G, r3 = (iy + 2 < G ? iy + 2 : G1) * G;
+  const row = (o, r) => WX[0] * grid[o + r + c0] + WX[1] * grid[o + r + ix] + WX[2] * grid[o + r + c2] + WX[3] * grid[o + r + c3];
+  out[0] = (WY[0] * row(0, r0) + WY[1] * row(0, r1) + WY[2] * row(0, r2) + WY[3] * row(0, r3)) * scale;
+  out[1] = (WY[0] * row(GG, r0) + WY[1] * row(GG, r1) + WY[2] * row(GG, r2) + WY[3] * row(GG, r3)) * scale;
+}
+
+export function neuralGridMinDet(grid, G, badMask = null, minDet = 0, boxSpan = 512) {
+  const GG = G * G, h = boxSpan / G, invH2 = 1 / (h * h);
   let best = Infinity;
   if (badMask) badMask.fill(0);
   for (let r = 0; r < G - 1; r++) {
     for (let c = 0; c < G - 1; c++) {
-      const i = r * G + c, j = i + G;
-      const x00 = c * h + grid[i], y00 = r * h + grid[GG + i];
-      const x10 = x00 + h + grid[i + 1] - grid[i], y10 = r * h + grid[GG + i + 1];
-      const x01 = c * h + grid[j], y01 = y00 + h + grid[GG + j] - grid[GG + i];
-      const x11 = x01 + h + grid[j + 1] - grid[j], y11 = y10 + h + grid[GG + j + 1] - grid[GG + i + 1];
+      const i = r * G + c, j = i + G, yi = GG + i, yj = GG + j;
       const d = Math.min(
-        (x10 - x00) * (y01 - y00) - (x01 - x00) * (y10 - y00),
-        (x11 - x01) * (y11 - y10) - (x11 - x10) * (y11 - y01),
+        (h + grid[i + 1] - grid[i]) * (h + grid[yj] - grid[yi]) - (grid[j] - grid[i]) * (grid[yi + 1] - grid[yi]),
+        (h + grid[j + 1] - grid[j]) * (h + grid[yj + 1] - grid[yi + 1]) - (grid[j + 1] - grid[i + 1]) * (grid[yj + 1] - grid[yj]),
       ) * invH2;
       if (d < best) best = d;
       if (badMask && d < minDet) badMask[i] = badMask[i + 1] = badMask[j] = badMask[j + 1] = 1;
@@ -60,7 +105,7 @@ export function neuralGridMinDet(grid, G, badMask = null, minDet = 0) {
   return best;
 }
 
-export function createNeuralRig(cfg, head = null) {
+export function createNeuralRig(cfg, head = null, model = null) {
   if (!cfg || cfg.version !== 1 || !Number.isInteger(cfg.grid) || cfg.grid < 4 || cfg.grid > 128) return null;
   const fr = cfg.framing;
   if (!fr || !(fr.S > 0) || !Number.isFinite(fr.TX) || !Number.isFinite(fr.TY)) return null;
@@ -72,8 +117,14 @@ export function createNeuralRig(cfg, head = null) {
   const rollFg = decodeI16Grid(cfg.rollFgB64, 9 * stride, qScale);
   const body = decodeI16Grid(cfg.bodyB64, 25 * stride, qScale);
   if (!headBase || !headFg || !rollBase || !rollFg || !body) return null;
+  const headBack = cfg.headBackB64 ? decodeI16Grid(cfg.headBackB64, 25 * stride, qScale) : null;
+  const rollBack = cfg.rollBackB64 ? decodeI16Grid(cfg.rollBackB64, 9 * stride, qScale) : null;
+  const hasBack = Boolean(headBack && rollBack);
 
-  const { S, TX, TY } = fr, invS = 1 / S, invH = G / 512;
+  const fullBox = [0, 0, 512];
+  const hb = Array.isArray(cfg.headBox) && cfg.headBox.length === 3 && cfg.headBox[2] > 0 && cfg.headBox[2] <= 512 ? cfg.headBox.slice() : fullBox;
+  const backBox = hasBack ? fullBox : hb;
+  const { S, TX, TY } = fr, invS = 1 / S;
   const wf0 = cfg.waistFade?.[0] ?? 1e9, wf1 = Math.max(wf0 + 1e-3, cfg.waistFade?.[1] ?? wf0 + 1);
   const ax = cfg.axisScale || {};
   const axisScale = {
@@ -81,6 +132,7 @@ export function createNeuralRig(cfg, head = null) {
     rollDeg: ax.rollDeg > 0 ? ax.rollDeg : 20, bodyYawDeg: ax.bodyYawDeg > 0 ? ax.bodyYawDeg : 16,
     bodyLeanDeg: ax.bodyLeanDeg > 0 ? ax.bodyLeanDeg : 10,
   };
+  const limits = deriveNeuralPoseLimits(model, axisScale);
   const PIV = head?.PIV || [0, 0], restRoll = head?.pose?.restRoll || 0;
   const hasRestRoll = Math.abs(restRoll) > 1e-6, rCos = Math.cos(restRoll), rSin = Math.sin(restRoll);
   const eps = Math.max(4, (head?.R0 || 90) * 0.08);
@@ -88,6 +140,7 @@ export function createNeuralRig(cfg, head = null) {
   const uHead = new Float32Array(stride), uRoll = new Float32Array(stride);
   const uBody = new Float32Array(stride), uComp = new Float32Array(stride);
   const gridBase = new Float32Array(stride), gridFg = new Float32Array(stride);
+  const gridBack = hasBack ? new Float32Array(stride) : gridBase;
   const badMask = new Uint8Array(GG), blurTmp = new Float32Array(GG);
   const tmpD = [0, 0], tmpW = [0, 0], tmpC = [0, 0];
   let lastKey = '';
@@ -95,12 +148,9 @@ export function createNeuralRig(cfg, head = null) {
   function interp2D(src, vx, vy, dst) {
     const fx = clamp((vx + 1) * 2, 0, 4), fy = clamp((vy + 1) * 2, 0, 4);
     const ix0 = Math.min(3, Math.floor(fx)), iy0 = Math.min(3, Math.floor(fy));
-    const tx = fx - ix0, ty = fy - iy0;
+    const tx = fx - ix0, ty = fy - iy0, o00 = (iy0 * 5 + ix0) * stride, o01 = o00 + 5 * stride;
     const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
-    const o00 = (iy0 * 5 + ix0) * stride, o01 = o00 + 5 * stride;
-    for (let i = 0; i < stride; i++) {
-      dst[i] = w00 * src[o00 + i] + w10 * src[o00 + stride + i] + w01 * src[o01 + i] + w11 * src[o01 + stride + i];
-    }
+    for (let i = 0; i < stride; i++) dst[i] = w00 * src[o00 + i] + w10 * src[o00 + stride + i] + w01 * src[o01 + i] + w11 * src[o01 + stride + i];
   }
 
   function interp1D(src, v, dst) {
@@ -108,29 +158,30 @@ export function createNeuralRig(cfg, head = null) {
     for (let i = 0; i < stride; i++) dst[i] = lerp(src[o + i], src[o + stride + i], t);
   }
 
-  function compose(uA, uB, dst) {
+  function composeGrid(uA, boxA, uB, boxB, dst) {
+    const hA = boxA[2] / G, invHB = G / boxB[2];
     for (let r = 0, idx = 0; r < G; r++) {
+      const vc = boxA[1] + (r + 0.5) * hA;
       for (let c = 0; c < G; c++, idx++) {
         const ax0 = uA[idx], ay0 = uA[GG + idx];
-        bilerpGrid(uB, G, GG, clamp(c + ax0 * invH, 0, G1), clamp(r + ay0 * invH, 0, G1), 1, tmpC);
-        dst[idx] = ax0 + tmpC[0];
-        dst[GG + idx] = ay0 + tmpC[1];
+        const gx = clamp((boxA[0] + (c + 0.5) * hA + ax0 - boxB[0]) * invHB - 0.5, 0, G1);
+        const gy = clamp((vc + ay0 - boxB[1]) * invHB - 0.5, 0, G1);
+        bilerpGrid(uB, G, GG, gx, gy, 1, tmpC);
+        dst[idx] = ax0 + tmpC[0]; dst[GG + idx] = ay0 + tmpC[1];
       }
     }
   }
 
-  function untangle(u, minDet = 0.20, maxIters = 4) {
-    for (let it = 0; it < maxIters && neuralGridMinDet(u, G, badMask, minDet) < minDet; it++) {
+  function untangle(u, boxSpan, minDet = 0.20, maxIters = 4) {
+    for (let it = 0; it < maxIters && neuralGridMinDet(u, G, badMask, minDet, boxSpan) < minDet; it++) {
       for (let ch = 0; ch < 2; ch++) {
         const off = ch * GG;
         for (let r = 0, idx = 0; r < G; r++) {
-          const r0 = r > 0 ? r - 1 : 0, r1 = r < G1 ? r + 1 : G1;
+          const ro0 = off + (r > 0 ? r - 1 : 0) * G, ro1 = off + r * G, ro2 = off + (r < G1 ? r + 1 : G1) * G;
           for (let c = 0; c < G; c++, idx++) {
             if (!badMask[idx]) continue;
             const c0 = c > 0 ? c - 1 : 0, c1 = c < G1 ? c + 1 : G1;
-            let sum = 0;
-            for (const rr of [r0, r, r1]) { const ro = off + rr * G; sum += u[ro + c0] + u[ro + c] + u[ro + c1]; }
-            blurTmp[idx] = sum / 9;
+            blurTmp[idx] = (u[ro0 + c0] + u[ro0 + c] + u[ro0 + c1] + u[ro1 + c0] + u[ro1 + c] + u[ro1 + c1] + u[ro2 + c0] + u[ro2 + c] + u[ro2 + c1]) / 9;
           }
         }
         for (let idx = 0; idx < GG; idx++) if (badMask[idx]) u[off + idx] = lerp(u[off + idx], blurTmp[idx], 0.35);
@@ -138,12 +189,12 @@ export function createNeuralRig(cfg, head = null) {
     }
   }
 
-  function solvePass(headG, rollG, hy, hx, nz, out) {
+  function solvePass(headG, rollG, box, hy, hx, nz, out) {
     interp2D(headG, hy, hx, uHead);
     interp1D(rollG, nz, uRoll);
-    compose(uHead, uRoll, uComp);
-    compose(uComp, uBody, out);
-    untangle(out);
+    composeGrid(uHead, box, uRoll, box, uComp);
+    composeGrid(uComp, box, uBody, fullBox, out);
+    untangle(out, box[2]);
   }
 
   function update(yawDeg = 0, pitchDeg = 0, rollDeltaDeg = 0, bodyYawDeg = 0, bodyLeanDeg = 0) {
@@ -156,17 +207,20 @@ export function createNeuralRig(cfg, head = null) {
     if (key === lastKey) return;
     lastKey = key;
     if (Math.max(Math.abs(hy), Math.abs(hx), Math.abs(nz), Math.abs(by), Math.abs(bz)) < 1e-6) {
-      gridBase.fill(0); gridFg.fill(0); uBody.fill(0); return;
+      gridBase.fill(0); gridFg.fill(0); if (hasBack) gridBack.fill(0); uBody.fill(0); return;
     }
     interp2D(body, by, bz, uBody);
-    solvePass(headBase, rollBase, hy, hx, nz, gridBase);
-    solvePass(headFg, rollFg, hy, hx, nz, gridFg);
+    solvePass(headBase, rollBase, hb, hy, hx, nz, gridBase);
+    solvePass(headFg, rollFg, hb, hy, hx, nz, gridFg);
+    if (hasBack) solvePass(headBack, rollBack, fullBox, hy, hx, nz, gridBack);
   }
 
-  function sampleDisp(grid, xw, yw, out) {
+  function sampleDisp(grid, xw, yw, out, box = null) {
     const w = 1 - sstep(wf0, wf1, yw);
     if (w <= 0) { out[0] = 0; out[1] = 0; return; }
-    bilerpGrid(grid, G, GG, clamp((S * xw + TX) * invH - 0.5, 0, G1), clamp((S * yw + TY) * invH - 0.5, 0, G1), invS * w, out);
+    const b = box || (grid === gridBase || grid === gridFg ? hb : fullBox);
+    const invH = G / b[2];
+    bicubicGrid(grid, G, GG, clamp((S * xw + TX - b[0]) * invH - 0.5, 0, G1), clamp((S * yw + TY - b[1]) * invH - 0.5, 0, G1), invS * w, out);
   }
 
   function headToWorld(xl, yl, out) {
@@ -176,23 +230,27 @@ export function createNeuralRig(cfg, head = null) {
     out[1] = PIV[1] + rx * rSin + ry * rCos;
   }
 
-  const mapBase = (xw, yw, o) => { sampleDisp(gridBase, xw, yw, tmpD); o[0] = xw + tmpD[0]; o[1] = yw + tmpD[1]; };
-  const mapFg = (xw, yw, o) => { sampleDisp(gridFg, xw, yw, tmpD); o[0] = xw + tmpD[0]; o[1] = yw + tmpD[1]; };
-  const mapHeadBase = (xl, yl, o) => { headToWorld(xl, yl, tmpW); mapBase(tmpW[0], tmpW[1], o); };
-  const mapHeadFg = (xl, yl, o) => { headToWorld(xl, yl, tmpW); mapFg(tmpW[0], tmpW[1], o); };
-  const mapHead = (fg, xl, yl, o) => (fg ? mapHeadFg : mapHeadBase)(xl, yl, o);
+  const mapPlane = (grid, box, xw, yw, o) => { sampleDisp(grid, xw, yw, tmpD, box); o[0] = xw + tmpD[0]; o[1] = yw + tmpD[1]; };
+  const mapBase = (xw, yw, o) => mapPlane(gridBase, hb, xw, yw, o);
+  const mapFg = (xw, yw, o) => mapPlane(gridFg, hb, xw, yw, o);
+  const mapHead = (plane, xl, yl, o) => {
+    headToWorld(xl, yl, tmpW);
+    const fg = plane === true || plane === 'fg', bk = plane === 'back';
+    mapPlane(fg ? gridFg : bk ? gridBack : gridBase, bk ? backBox : hb, tmpW[0], tmpW[1], o);
+  };
+  const mapHeadBase = (xl, yl, o) => mapHead('base', xl, yl, o);
 
-  function applyBody(mesh, isNeck = false) {
-    const grid = isNeck ? gridBase : uBody, r = mesh.rest, p = mesh.pos;
+  function applyBody(mesh) {
+    const r = mesh.rest, p = mesh.pos;
     for (let k = 0; k < mesh.n; k++) {
-      sampleDisp(grid, r[k * 2], r[k * 2 + 1], tmpD);
+      sampleDisp(uBody, r[k * 2], r[k * 2 + 1], tmpD, fullBox);
       p[k * 2] += tmpD[0]; p[k * 2 + 1] += tmpD[1];
     }
   }
 
-  function applyHeadMesh(mesh, fg) {
-    const p = mesh.pos, fn = fg ? mapHeadFg : mapHeadBase;
-    for (let k = 0; k < mesh.n; k++) { fn(p[k * 2], p[k * 2 + 1], tmpD); p[k * 2] = tmpD[0]; p[k * 2 + 1] = tmpD[1]; }
+  function applyHeadMesh(mesh, plane) {
+    const p = mesh.pos;
+    for (let k = 0; k < mesh.n; k++) { mapHead(plane, p[k * 2], p[k * 2 + 1], tmpD); p[k * 2] = tmpD[0]; p[k * 2 + 1] = tmpD[1]; }
   }
 
   function makeGroup(ax, ay) {
@@ -208,9 +266,9 @@ export function createNeuralRig(cfg, head = null) {
   }
 
   function stepPose(F, _tune, userBody = 1) {
-    const yDeg = clamp(F.yaw || 0, -axisScale.yawDeg, axisScale.yawDeg);
+    const yDeg = clamp(F.yaw || 0, limits.yawMin, limits.yawMax);
     const pDeg = clamp(F.pitch || 0, -axisScale.pitchDeg, axisScale.pitchDeg);
-    const rDeg = clamp(F.roll || 0, -axisScale.rollDeg * 0.45, axisScale.rollDeg * 0.45);
+    const rDeg = clamp(F.roll || 0, limits.rollMin, limits.rollMax);
     const bGain = clamp(userBody, 0, 1);
     const byDeg = clamp(((F.bodyX || 0) * 6 + yDeg * 0.50) * bGain, -axisScale.bodyYawDeg * 0.85, axisScale.bodyYawDeg * 0.85);
     const bzDeg = clamp(((F.bodyZ || 0) * 0.9 + rDeg * 0.14) * bGain, -axisScale.bodyLeanDeg * 0.18, axisScale.bodyLeanDeg * 0.18);
@@ -227,13 +285,14 @@ export function createNeuralRig(cfg, head = null) {
     }
   }
 
-  function reset() { lastKey = ''; gridBase.fill(0); gridFg.fill(0); uBody.fill(0); }
+  function reset() { lastKey = ''; gridBase.fill(0); gridFg.fill(0); if (hasBack) gridBack.fill(0); uBody.fill(0); }
 
   return {
-    grid: G, axisScale, waistFade: [wf0, wf1], gridBase, gridFg, uBody,
-    update, stepPose, sampleDisp, mapBase, mapFg, headToWorld, mapHeadBase, mapHeadFg, mapHead,
+    grid: G, headBox: hb, hasBack, axisScale, limits, waistFade: [wf0, wf1], gridBase, gridFg, gridBack, uBody,
+    update, stepPose, sampleDisp, mapBase, mapFg, headToWorld, mapHeadBase, mapHead,
     applyBody, applyHeadMesh, makeGroup, reset,
-    minDetBase: () => neuralGridMinDet(gridBase, G),
-    minDetFg: () => neuralGridMinDet(gridFg, G),
+    minDetBase: () => neuralGridMinDet(gridBase, G, null, 0, hb[2]),
+    minDetFg: () => neuralGridMinDet(gridFg, G, null, 0, hb[2]),
+    minDetBack: () => neuralGridMinDet(gridBack, G, null, 0, backBox[2]),
   };
 }

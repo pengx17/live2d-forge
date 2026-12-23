@@ -250,10 +250,11 @@ export function mountAdvancedPanel(api) {
     sPhy.append(soloRow);
 
     const sPose = addSec(body, "姿态手测", "Pose Overrides", mkHeadBtn("重置姿态", "Reset", () => { for (const k of Object.keys(adv.pose)) delete adv.pose[k]; render(); }));
-    const nr = Boolean(k2d?.hasNeuralRig), f9 = Boolean(k2d?.head?.hasFaceDepth);
+    const lim = k2d?.neural?.limits, f9 = Boolean(k2d?.head?.hasFaceDepth);
+    const rng = lim ? { yaw: [Math.round(lim.yawMin), Math.round(lim.yawMax)], pitch: [-22, 22], roll: [Math.round(lim.rollMin), Math.round(lim.rollMax)] }
+      : f9 ? { yaw: [-20, 20], pitch: [-13.5, 10.5], roll: [-11, 11] } : null;
     for (const [k, zh, en, min0, max0, step, def] of POSE_SPECS) {
-      const min = nr && k === "yaw" ? -28 : nr && k === "pitch" ? -22 : nr && k === "roll" ? -20 : f9 && k === "yaw" ? -20 : f9 && k === "pitch" ? -13.5 : f9 && k === "roll" ? -11 : min0;
-      const max = nr && k === "yaw" ? 28 : nr && k === "pitch" ? 22 : nr && k === "roll" ? 20 : f9 && k === "yaw" ? 20 : f9 && k === "pitch" ? 10.5 : f9 && k === "roll" ? 11 : max0;
+      const [min, max] = rng?.[k] || [min0, max0];
       addRange(sPose, zh, en, min, max, step, k in adv.pose ? adv.pose[k] : def, k in adv.pose, (v) => { adv.pose[k] = v; });
     }
 
