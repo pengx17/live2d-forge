@@ -624,3 +624,46 @@ test "verify reports native head roll/yaw advisory and ornament activation audit
   let k_anc = value(value(d_keep.get_array("layers").unwrap_or([])[2],"ir"),"attach").get_array("anchor").unwrap_or([])
   debug_assert(k_anc.length() == 2 && k_anc[0].as_f64() == Some(0.5) && k_anc[1].as_f64() == Some(0.52),"explicit anchor never overwritten")
 }
+
+fn repeat_str(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..n { sb.write_string(s) }
+  sb.to_string()
+}
+
+test "verify validates stage.neuralRig completeness, minDetJ >= 0.20 gate, and B64 privacy hygiene" {
+  let g25_zero = repeat_str("AAAA",533)+"AA=="
+  let g9_aiza = "AA+AIzaA"+repeat_str("AAAA",190)
+  let g25_fold = "AAB47AAA"+repeat_str("AAAA",531)+"AA=="
+  let mk_rig = fn(hb : String, rb : String, qs : String) -> json::Json {
+    let raw = "{'version':1,'grid':4,'framing':{'S':0.5,'TX':-250.0,'TY':45.0},'qScale':"+qs+","+
+    "'waistFade':[720.0,910.0],'axisScale':{'yawDeg':28.0,'pitchDeg':22.0,'rollDeg':20.0,'bodyYawDeg':16.0,'bodyLeanDeg':10.0},"+
+    "'headBaseB64':'"+hb+"','headFgB64':'"+g25_zero+"','rollBaseB64':'"+rb+"','rollFgB64':'"+g9_aiza+"','bodyB64':'"+g25_zero+"'}"
+    json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null())
+  }
+  let body = solid_png(64,64,120,120,160,255)
+  let raw_k1 = "{'size':[128,128],'waistY':90,'curves':{'face':{'cx':64,'y0':8,'R':[20,20,20,20]}}," +
+  "'layers':[{'id':0,'name':'cloth','x':32,'y':32,'w':64,'h':64,'off':0,'len':"+body.length().to_string()+",'ir':{'domain':'fabric','attach':{'frame':'body','mode':'fitted'}}}]}"
+  let k1 = k2d::build_k2d_bytes(json::parse(raw_k1.replace("'","\"")).unwrap_or(json::Json::null()),[body]).unwrap_or(Bytes::new(0))
+  let k2 = match k2d::build_k2d2_from_k2d1(k1) { Ok(b) => b; Err(e) => panic(e) }
+  let inj = match k2d::inject_neural_rig(k2,mk_rig(g25_zero,g9_aiza,"0.001")) { Ok(b) => b; Err(e) => panic(e) }
+  let rep_ok = verify_bundle(inj)
+  if rep_ok.get_bool("ok") != Some(true) { panic("neuralRig verify ok: "+json::stringify(rep_ok).unwrap_or("")) }
+  let nr_sum = value(value(rep_ok,"summary"),"neuralRig")
+  debug_assert(nr_sum.get_i64("grid") == Some(4L) && nr_sum.get_f64("minDetJ").unwrap_or(0.0) >= 0.20,"reports neuralRig diagnostics")
+  let (d_ok,base_ok) = match k2d::parse_k2d_any_header(inj) { Ok(v) => v; Err(e) => panic(e) }
+  let st_fold = d_ok.get("stage").unwrap_or(d_ok).set_field("neuralRig",mk_rig(g25_fold,g9_aiza,"0.03125")).unwrap_or(d_ok)
+  let bad_doc = d_ok.set_field("stage",st_fold).unwrap_or(d_ok)
+  let hdr_bytes = json::stringify(bad_doc).unwrap_or("").to_bytes()
+  let sb = StringBuilder::new()
+  sb.write_string("K2D2")
+  sb.write_byte((hdr_bytes.length() & 0xFF).to_byte())
+  sb.write_byte(((hdr_bytes.length() >> 8) & 0xFF).to_byte())
+  sb.write_byte(((hdr_bytes.length() >> 16) & 0xFF).to_byte())
+  sb.write_byte(((hdr_bytes.length() >> 24) & 0xFF).to_byte())
+  sb.write_bytes(hdr_bytes)
+  sb.write_bytes(inj.slice(base_ok,inj.length()))
+  let rep_fold = verify_bundle(sb.take_bytes())
+  debug_assert(rep_fold.get_bool("ok") == Some(false) && value(rep_fold,"checks").get_bool("rig_head") == Some(false),"rejects folded neuralRig")
+  debug_assert(value(value(rep_fold,"summary"),"neuralRig").get_f64("minDetJ").unwrap_or(1.0) < 0.20,"reports failing minDetJ")
+}

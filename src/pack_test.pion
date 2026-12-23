@@ -1,3 +1,4 @@
+import "base64"
 import "codec"
 import "host"
 import "json"
@@ -492,4 +493,36 @@ test "normalize_ir backfills validIR fields and derives fabric cloth role when r
   debug_assert(st.get_i64("role") == Some(0L) && st.get_f64("rigidity") == Some(1.0),"rigid mode fabric stays role=0")
   debug_assert(hr.get_f64("weight") == Some(0.35) && hr.get_f64("rigidity") == Some(0.18),"hair defaults match runtime inertia")
   debug_assert(gm.get_f64("rigidity") == Some(1.0) && gm.get_f64("weight") == Some(0.75),"dielectric defaults rigid")
+}
+
+test "pack --neural-rig and pack inject-neural-rig inject validated stage.neuralRig losslessly" (world : World) {
+  let root = match fs::create_temp_dir(world,host::temp_root(world),"pack-nr-") { Ok(d) => d; Err(e) => panic(e.to_string()) }
+  let g25 = base64::encode(Bytes::new(25*2*16*2))
+  let g9 = base64::encode(Bytes::new(9*2*16*2))
+  let rig_json = "{'version':1,'grid':4,'framing':{'S':0.5,'TX':-250.0,'TY':45.0},'qScale':0.03125,"+
+  "'waistFade':[720.0,910.0],'axisScale':{'yawDeg':28.0,'pitchDeg':22.0,'rollDeg':20.0,'bodyYawDeg':16.0,'bodyLeanDeg':10.0},"+
+  "'headBaseB64':'"+g25+"','headFgB64':'"+g25+"','rollBaseB64':'"+g9+"','rollFgB64':'"+g9+"','bodyB64':'"+g25+"'}"
+  let _ = fs_write(world,root+"/rig.json",rig_json.replace("'","\""))
+  let _ = fs_write_bytes(world,root+"/face.png",solid_rgba(48,48,236,200,178))
+  let ir_s = "{'canvas':{'w':96,'h':96},'layers':[{'id':'face','name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':24,'y':24,'file':'face.png'}]}"
+  let _ = fs_write(world,root+"/ir.json",ir_s.replace("'","\""))
+  let base_k2d = root+"/base.k2d"
+  let with_nr = root+"/with_nr.k2d"
+  let injected = root+"/injected.k2d"
+  debug_assert(cmd_pack(world,["live2d-forge","pack",root+"/ir.json","--layers",root,"-o",base_k2d]) == Ok(0),"base pack ok")
+  debug_assert(cmd_pack(world,["live2d-forge","pack",root+"/ir.json","--layers",root,"--neural-rig",root+"/rig.json","-o",with_nr]) == Ok(0),"pack --neural-rig ok")
+  debug_assert(cmd_pack(world,["live2d-forge","pack","inject-neural-rig",base_k2d,root+"/rig.json",injected]) == Ok(0),"pack inject-neural-rig ok")
+  let b0 = fs_read_bytes(world,base_k2d).unwrap_or(Bytes::new(0))
+  let b1 = fs_read_bytes(world,injected).unwrap_or(Bytes::new(0))
+  let (_,off0) = match k2d::parse_k2d_any_header(b0) { Ok(v) => v; Err(e) => panic(e) }
+  let (_,off1) = match k2d::parse_k2d_any_header(b1) { Ok(v) => v; Err(e) => panic(e) }
+  let p0 = b0.slice(off0,b0.length())
+  let p1 = b1.slice(off1,b1.length())
+  debug_assert(p0.length() == p1.length(),"inject-neural-rig preserves exact payload length")
+  for i in 0..p0.length() { debug_assert(p0[i] == p1[i],"inject-neural-rig preserves payload bytes") }
+  let rep1 = qa::verify_bundle(b1)
+  debug_assert(rep1.get_bool("ok") == Some(true) && rep1.get("summary").unwrap_or(json::Json::null()).get("neuralRig").is_some(),"verify injected bundle ok")
+  let rep2 = qa::verify_bundle(fs_read_bytes(world,with_nr).unwrap_or(Bytes::new(0)))
+  debug_assert(rep2.get_bool("ok") == Some(true) && rep2.get("summary").unwrap_or(json::Json::null()).get("neuralRig").is_some(),"verify --neural-rig bundle ok")
+  let _ = host::remove_tree(world,root)
 }

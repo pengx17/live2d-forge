@@ -1,0 +1,124 @@
+import "base64"
+import "json"
+
+pub let NEURAL_RIG_MIN_DET : Double = 0.20
+
+pub struct NeuralRigReport {
+  pub grid : Int
+  pub q_scale : Double
+  pub min_det_j : Double
+  pub head_base_min_det : Double
+  pub head_fg_min_det : Double
+  pub roll_base_min_det : Double
+  pub roll_fg_min_det : Double
+  pub body_min_det : Double
+}
+
+fn nr_num(obj : json::Json, k : String) -> Result[Double,String] {
+  match obj.get_f64(k) {
+    Some(v) if jflt(v).as_f64().is_some() => Ok(v)
+    _ => Err("neuralRig "+k)
+  }
+}
+
+fn nr_i16(raw : Bytes, idx : Int) -> Int {
+  let u16 = raw[idx*2].to_int() | (raw[idx*2+1].to_int() << 8)
+  if u16 >= 32768 { u16-65536 } else { u16 }
+}
+
+fn nr_grid_min_det(rig : json::Json, key : String, slices : Int, g : Int, q_scale : Double) -> Result[Double,String] {
+  let raw = match base64::decode(rig.get_str(key).unwrap_or("")) {
+    Ok(b) => b
+    Err(_) => return Err("neuralRig "+key+" base64")
+  }
+  let stride = g*g
+  if raw.length() != slices*2*stride*2 { return Err("neuralRig "+key+" length") }
+  let h = 512.0/g.to_double()
+  let inv_h2 = 1.0/(h*h)
+  let mut min_det = 1.0e9
+  for s in 0..slices {
+    let bx = s*2*stride
+    let by = bx+stride
+    for y in 0..(g-1) {
+      let r0 = y*g
+      let r1 = r0+g
+      for x in 0..(g-1) {
+        let i00 = r0+x
+        let i10 = i00+1
+        let i01 = r1+x
+        let i11 = i01+1
+        let dx00 = nr_i16(raw,bx+i00).to_double()*q_scale
+        let dy00 = nr_i16(raw,by+i00).to_double()*q_scale
+        let dx10 = nr_i16(raw,bx+i10).to_double()*q_scale
+        let dy10 = nr_i16(raw,by+i10).to_double()*q_scale
+        let dx01 = nr_i16(raw,bx+i01).to_double()*q_scale
+        let dy01 = nr_i16(raw,by+i01).to_double()*q_scale
+        let dx11 = nr_i16(raw,bx+i11).to_double()*q_scale
+        let dy11 = nr_i16(raw,by+i11).to_double()*q_scale
+        let det1 = ((h+dx10-dx00)*(h+dy01-dy00)-(dy10-dy00)*(dx01-dx00))*inv_h2
+        let det2 = ((h+dx11-dx01)*(h+dy11-dy10)-(dy11-dy01)*(dx11-dx10))*inv_h2
+        if jflt(det1).as_f64().is_none() || jflt(det2).as_f64().is_none() { return Err("neuralRig "+key+" detJ") }
+        if det1 < min_det { min_det = det1 }
+        if det2 < min_det { min_det = det2 }
+      }
+    }
+  }
+  Ok(min_det)
+}
+
+pub fn parse_neural_rig(rig : json::Json) -> Result[NeuralRigReport,String] {
+  let _ = sk_object(rig,[
+    "version","grid","framing","qScale","waistFade","axisScale",
+    "headBaseB64","headFgB64","rollBaseB64","rollFgB64","bodyB64",
+  ])?
+  if rig.get_i64("version") != Some(1L) { return Err("neuralRig version") }
+  let g = sk_int(rig,"grid",4L,64L)?.to_int()
+  let framing = sk_get(rig,"framing")
+  let _ = sk_object(framing,["S","TX","TY"])?
+  let s = nr_num(framing,"S")?
+  if s <= 0.0 { return Err("neuralRig framing.S") }
+  let _ = nr_num(framing,"TX")?
+  let _ = nr_num(framing,"TY")?
+  let q_scale = nr_num(rig,"qScale")?
+  if q_scale <= 0.0 || q_scale > 4.0 { return Err("neuralRig qScale") }
+  let wf = sk_vec(sk_get(rig,"waistFade"),2)?
+  if !(wf[1] > wf[0]) { return Err("neuralRig waistFade") }
+  let axis = sk_get(rig,"axisScale")
+  let _ = sk_object(axis,["yawDeg","pitchDeg","rollDeg","bodyYawDeg","bodyLeanDeg"])?
+  for k in ["yawDeg","pitchDeg","rollDeg","bodyYawDeg","bodyLeanDeg"] {
+    let v = nr_num(axis,k)?
+    if v <= 0.0 || v > 90.0 { return Err("neuralRig axisScale."+k) }
+  }
+  let hb = nr_grid_min_det(rig,"headBaseB64",25,g,q_scale)?
+  let hf = nr_grid_min_det(rig,"headFgB64",25,g,q_scale)?
+  let rb = nr_grid_min_det(rig,"rollBaseB64",9,g,q_scale)?
+  let rf = nr_grid_min_det(rig,"rollFgB64",9,g,q_scale)?
+  let bd = nr_grid_min_det(rig,"bodyB64",25,g,q_scale)?
+  let md = hb.min(hf).min(rb).min(rf).min(bd)
+  Ok(NeuralRigReport::{
+    grid:g,q_scale:q_scale,min_det_j:md,
+    head_base_min_det:hb,head_fg_min_det:hf,
+    roll_base_min_det:rb,roll_fg_min_det:rf,body_min_det:bd,
+  })
+}
+
+pub fn validate_neural_rig(rig : json::Json) -> Result[NeuralRigReport,String] {
+  let rep = parse_neural_rig(rig)?
+  if rep.min_det_j < NEURAL_RIG_MIN_DET {
+    let r4 = (rep.min_det_j*10000.0).round()/10000.0
+    return Err("neuralRig minDetJ "+r4.to_string()+" < 0.20")
+  }
+  Ok(rep)
+}
+
+pub fn inject_neural_rig(bundle : Bytes, rig_doc : json::Json) -> Result[Bytes,String] {
+  let rig = rig_doc.get("neuralRig").unwrap_or(rig_doc)
+  let _ = validate_neural_rig(rig)?
+  let (doc,base) = parse_k2d_any_header(bundle)?
+  if doc.get_str("magic") != Some("K2D2") { return Err("inject-neural-rig requires a K2D2 bundle") }
+  let stage = surface_field(doc.get("stage").unwrap_or(jobj([])),"neuralRig",rig)?
+  let updated = surface_field(doc,"stage",stage)?
+  let out = encode_bundle("K2D2",updated,[bundle.slice(base,bundle.length())])?
+  let _ = parse_k2d_any_header(out)?
+  Ok(out)
+}
