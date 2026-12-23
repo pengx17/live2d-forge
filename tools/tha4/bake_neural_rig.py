@@ -401,7 +401,10 @@ def backward_flow_to_forward_masked(
     src_alpha: np.ndarray,
     seed_mask: np.ndarray | None = None,
     sigma: float = 1.2,
-) -> np.ndarray:
+    jac_thresh: float = 0.28,
+    min_valid: int = 200,
+    return_have: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     H, W = 512, 512
     yt, xt = np.mgrid[0:H, 0:W].astype(np.float64) + 0.5
     xs = xt + disp_b_2hw[0]
@@ -432,8 +435,12 @@ def backward_flow_to_forward_masked(
     dys_dx = np.gradient(ys, axis=1)
     dys_dy = np.gradient(ys, axis=0)
     jac = dxs_dx * dys_dy - dxs_dy * dys_dx
-    valid &= jac > 0.05
-    w = np.where(valid, np.clip(jac, 0.05, 4.0) ** 1.1, 0.0)
+    valid_j = valid & (jac > jac_thresh)
+    if int(valid_j.sum()) < min_valid and jac_thresh > 0.10:
+        valid_j = valid & (jac > 0.10)
+    if int(valid_j.sum()) < 64:
+        valid_j = valid & (jac > 0.05)
+    w = np.where(valid_j, np.clip(jac, 0.10, 3.0) ** 1.1, 0.0)
     fx, fy = (xt - xs) * w, (yt - ys) * w
     gx = np.clip(xs - 0.5, 0.0, W - 1.0001)
     gy = np.clip(ys - 0.5, 0.0, H - 1.0001)
@@ -456,7 +463,52 @@ def backward_flow_to_forward_masked(
     if sigma > 0:
         uf[0] = gaussian_filter(uf[0], sigma=sigma, mode="nearest")
         uf[1] = gaussian_filter(uf[1], sigma=sigma, mode="nearest")
-    return uf
+    return (uf, have) if return_have else uf
+
+
+def build_clean_fg_field(
+    disp_b: np.ndarray,
+    out_alpha: np.ndarray,
+    src_alpha: np.ndarray,
+    uf_face: np.ndarray,
+    fg_interior: np.ndarray,
+    cap_px: float,
+    jac_thresh: float = 0.28,
+    delta_sigma: float = 2.5,
+) -> np.ndarray:
+    uf_fg_raw, have_fg = backward_flow_to_forward_masked(
+        disp_b,
+        out_alpha,
+        src_alpha,
+        seed_mask=fg_interior,
+        sigma=0.0,
+        jac_thresh=jac_thresh,
+        min_valid=160,
+        return_have=True,
+    )
+    delta_mask = have_fg & fg_interior
+    if int(delta_mask.sum()) < 64:
+        return uf_face.copy()
+    delta_raw = uf_fg_raw - uf_face
+    mag = np.hypot(delta_raw[0], delta_raw[1])
+    scale = np.where(mag > 1e-6, (cap_px * np.tanh(mag / cap_px)) / np.maximum(mag, 1e-6), 1.0)
+    delta_clamped = np.stack([delta_raw[0] * scale, delta_raw[1] * scale], axis=0).astype(np.float32)
+    delta_clean = smooth_fill(delta_clamped, delta_mask)
+    if delta_sigma > 0:
+        delta_clean[0] = gaussian_filter(delta_clean[0], sigma=delta_sigma, mode="nearest")
+        delta_clean[1] = gaussian_filter(delta_clean[1], sigma=delta_sigma, mode="nearest")
+    return (uf_face + delta_clean).astype(np.float32)
+
+
+def grid_max_grad(uf_2gg: np.ndarray, box_span: float = 512.0) -> float:
+    G = uf_2gg.shape[1]
+    h = box_span / G
+    dux_dx = (uf_2gg[0, :-1, 1:] - uf_2gg[0, :-1, :-1]) / h
+    dux_dy = (uf_2gg[0, 1:, :-1] - uf_2gg[0, :-1, :-1]) / h
+    duy_dx = (uf_2gg[1, :-1, 1:] - uf_2gg[1, :-1, :-1]) / h
+    duy_dy = (uf_2gg[1, 1:, :-1] - uf_2gg[1, :-1, :-1]) / h
+    frob = np.sqrt(dux_dx * dux_dx + dux_dy * dux_dy + duy_dx * duy_dx + duy_dy * duy_dy)
+    return float(frob.max())
 
 
 def grid_min_jacobian(uf_2gg: np.ndarray, box_span: float = 512.0) -> tuple[float, np.ndarray]:
@@ -625,16 +677,32 @@ def bake_one(
     ker_erode_face = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
     ker_erode_1 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 
+    head_h_512 = max(80.0, float(info["head_h"]) * float(framing["S"]))
+    safe_margin = float(max(6, round(0.05 * head_h_512)))
+    fg_cap = max(5.0, 0.05 * head_h_512)
+    dist_full = distance_transform_edt(a_full > 0.50)
+    interior_safe = dist_full >= safe_margin
+
     face_core = cv2.erode((a_face > 0.50).astype(np.uint8), ker_erode_face) > 0
-    mask_face_seed = face_core & (a_fg < 0.25)
+    mask_face_seed = face_core & (a_fg < 0.25) & interior_safe
+    if int(mask_face_seed.sum()) < 800:
+        mask_face_seed = face_core & (a_fg < 0.25)
     if int(mask_face_seed.sum()) < 800:
         mask_face_seed = face_core
 
     fg_core = cv2.erode((a_fg > 0.35).astype(np.uint8), ker_erode_1) > 0
-    mask_fg_seed = fg_core | mask_face_seed
+    fg_interior = fg_core & interior_safe
+    if int(fg_interior.sum()) < 250:
+        fg_interior = fg_core & (dist_full >= max(3.0, safe_margin * 0.5))
+    if int(fg_interior.sum()) < 250:
+        fg_interior = fg_core
 
     back_raw = (a_back > 0.30) & (a_face < 0.12) & (a_fg < 0.12)
-    mask_back_seed = cv2.erode(back_raw.astype(np.uint8), ker_erode_1) > 0
+    mask_back_seed = back_raw & interior_safe
+    if int(mask_back_seed.sum()) < 300:
+        mask_back_seed = back_raw & (dist_full >= 3.0)
+    if int(mask_back_seed.sum()) < 200:
+        mask_back_seed = cv2.erode(back_raw.astype(np.uint8), ker_erode_1) > 0
     if int(mask_back_seed.sum()) < 200:
         mask_back_seed = back_raw
     if int(mask_back_seed.sum()) < 100:
@@ -651,8 +719,8 @@ def bake_one(
     head_box = (float(u0_h), float(v0_h), float(side_h))
 
     print(
-        f"[info] {k2d_path.name} masks px: face={int(mask_face_seed.sum())}, fg={int(mask_fg_seed.sum())}, "
-        f"back={int(mask_back_seed.sum())} | headBox512={head_box} "
+        f"[info] {k2d_path.name} masks px: face={int(mask_face_seed.sum())}, fg_interior={int(fg_interior.sum())}, "
+        f"back={int(mask_back_seed.sum())} | safe_margin={safe_margin:.1f}px fg_cap={fg_cap:.2f}px | headBox512={head_box} "
         f"(cell={side_h/G:.2f}px512 = {side_h/G/framing['S']:.1f}pxCanvas)",
         flush=True,
     )
@@ -691,11 +759,11 @@ def bake_one(
                 continue
             r, db = eval_tha4_full({"head_y": hy, "head_x": hx})
             oa = r[..., 3]
-            uf_face = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_face_seed, sigma=1.5)
-            uf_fg = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_fg_seed, sigma=1.2)
-            uf_back = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_back_seed, sigma=1.5)
-            head_base[iy, ix], _ = crop_and_compress_uf(uf_face, G, box512=head_box, min_det=0.25)
-            head_fg[iy, ix], _ = crop_and_compress_uf(uf_fg, G, box512=head_box, min_det=0.25)
+            uf_face = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_face_seed, sigma=1.5, jac_thresh=0.28)
+            uf_fg = build_clean_fg_field(db, oa, a_full, uf_face, fg_interior, cap_px=fg_cap, jac_thresh=0.28, delta_sigma=2.5)
+            uf_back = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_back_seed, sigma=1.6, jac_thresh=0.25, min_valid=200)
+            head_base[iy, ix], _ = crop_and_compress_uf(uf_face, G, box512=head_box, min_det=0.35)
+            head_fg[iy, ix], _ = crop_and_compress_uf(uf_fg, G, box512=head_box, min_det=0.35)
             head_back[iy, ix], _ = crop_and_compress_uf(uf_back, G, box512=None, min_det=0.25)
 
     for ir, nz in enumerate(keys9):
@@ -703,11 +771,11 @@ def bake_one(
             continue
         r, db = eval_tha4_full({"neck_z": nz})
         oa = r[..., 3]
-        uf_face = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_face_seed, sigma=1.4)
-        uf_fg = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_fg_seed, sigma=1.2)
-        uf_back = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_back_seed, sigma=1.4)
-        roll_base[ir], _ = crop_and_compress_uf(uf_face, G, box512=head_box, min_det=0.25)
-        roll_fg[ir], _ = crop_and_compress_uf(uf_fg, G, box512=head_box, min_det=0.25)
+        uf_face = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_face_seed, sigma=1.4, jac_thresh=0.28)
+        uf_fg = build_clean_fg_field(db, oa, a_full, uf_face, fg_interior, cap_px=fg_cap, jac_thresh=0.28, delta_sigma=2.5)
+        uf_back = backward_flow_to_forward_masked(db, oa, a_full, seed_mask=mask_back_seed, sigma=1.5, jac_thresh=0.25, min_valid=200)
+        roll_base[ir], _ = crop_and_compress_uf(uf_face, G, box512=head_box, min_det=0.35)
+        roll_fg[ir], _ = crop_and_compress_uf(uf_fg, G, box512=head_box, min_det=0.35)
         roll_back[ir], _ = crop_and_compress_uf(uf_back, G, box512=None, min_det=0.25)
 
     for iz, bz in enumerate(keys5):
@@ -715,7 +783,7 @@ def bake_one(
             if ib == 2 and iz == 2:
                 continue
             rb, dbb = eval_tha4_full({"body_y": by, "body_z": bz})
-            uf_b = backward_flow_to_forward_masked(dbb, rb[..., 3], a_full, seed_mask=None, sigma=1.2)
+            uf_b = backward_flow_to_forward_masked(dbb, rb[..., 3], a_full, seed_mask=None, sigma=1.3, jac_thresh=0.22, min_valid=400)
             body_grid[iz, ib], _ = crop_and_compress_uf(uf_b, G, box512=None, min_det=0.25)
 
     distill_sec = time.time() - t_d0
@@ -728,6 +796,7 @@ def bake_one(
     bd_b64, bd_dq = quantize_i16_b64(body_grid, q_scale)
 
     det_report = {}
+    grad_report = {}
     for g_name, g_arr, bspan in (
         ("headBase", hb_dq.reshape(-1, 2, G, G), float(side_h)),
         ("headFg", hf_dq.reshape(-1, 2, G, G), float(side_h)),
@@ -738,8 +807,21 @@ def bake_one(
         ("body", bd_dq.reshape(-1, 2, G, G), 512.0),
     ):
         md = min(grid_min_jacobian(g_arr[i], box_span=bspan)[0] for i in range(g_arr.shape[0]))
+        mg = max(grid_max_grad(g_arr[i], box_span=bspan) for i in range(g_arr.shape[0]))
         det_report[g_name] = round(float(md), 4)
+        grad_report[g_name] = round(float(mg), 4)
     min_det_post_q = min(det_report.values())
+
+    fg_diff_head = np.hypot(hf_dq[:, :, 0] - hb_dq[:, :, 0], hf_dq[:, :, 1] - hb_dq[:, :, 1])
+    fg_diff_roll = np.hypot(rf_dq[:, 0] - rb_dq[:, 0], rf_dq[:, 1] - rb_dq[:, 1])
+    max_fg_base_diff = float(max(fg_diff_head.max(), fg_diff_roll.max()))
+    # Measure genuine bangs 3D parallax specifically on grid cells inside fg_interior
+    fg_box_mask = cv2.resize(
+        fg_interior[v0_h : v0_h + side_h, u0_h : u0_h + side_h].astype(np.uint8),
+        (G, G),
+        interpolation=cv2.INTER_AREA,
+    ) > 0
+    bangs_parallax_max = float(fg_diff_head[:, :, fg_box_mask].max()) if fg_box_mask.any() else 0.0
 
     rig_doc = {
         "version": 1,
@@ -767,7 +849,8 @@ def bake_one(
     raw_bytes = (head_base.size + head_fg.size + head_back.size + roll_base.size + roll_fg.size + roll_back.size + body_grid.size) * 2
     print(
         f"[info] {k2d_path.name} 3-Plane bake done in {distill_sec:.2f}s! raw={raw_bytes/1024:.1f} KB, "
-        f"json={out_json.stat().st_size/1024:.1f} KB, minDetJ={det_report}",
+        f"json={out_json.stat().st_size/1024:.1f} KB, minDetJ={det_report}, maxGrad={grad_report}, "
+        f"max|fg-base|={max_fg_base_diff:.2f}px512, bangsParallax={bangs_parallax_max:.2f}px512",
         flush=True,
     )
 
@@ -817,6 +900,7 @@ def bake_one(
             ("Yaw R (+28)", dict(head_y=-1.0, head_x=0.0, neck_z=0.0, body_y=-0.5, body_z=0.0)),
             ("Pitch Up (+22)", dict(head_y=0.0, head_x=1.0, neck_z=0.0, body_y=0.0, body_z=0.0)),
             ("Pitch Dn (-22)", dict(head_y=0.0, head_x=-1.0, neck_z=0.0, body_y=0.0, body_z=0.0)),
+            ("Dn+YawR (-22/+28)", dict(head_y=-1.0, head_x=-1.0, neck_z=0.0, body_y=-0.5, body_z=0.0)),
         ]
 
         cell, pad, hdr, lbl_w = 360, 10, 52, 165
@@ -871,6 +955,9 @@ def bake_one(
         "json_bytes": int(out_json.stat().st_size),
         "headBox": [u0_h, v0_h, side_h],
         "min_det_j_by_plane": det_report,
+        "max_grad_by_plane": grad_report,
+        "max_fg_base_diff_px512": round(max_fg_base_diff, 3),
+        "bangs_parallax_max_px512": round(bangs_parallax_max, 3),
         "min_det_j_post_i16": round(float(min_det_post_q), 4),
         "framing": framing,
         "waistFade": waist_fade,
