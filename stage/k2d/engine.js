@@ -10,6 +10,7 @@ import { setupKeyShapes } from './keyshape_k2d.js';
 import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle } from './skeleton.js';
 import { IS_MOBILE, sampleBindingGrid } from './mobile_tier.js';
 import { createBodyMotion } from './body_motion.js';
+import { createBodyTurn } from './body_turn.js';
 
 export { parseK2D2Bundle };
 
@@ -573,7 +574,7 @@ export function skeletonStage(bundle, options = {}) {
   const F = model.curves?.face?.R?.length > 2 ? model.curves.face.R.length : 196;
   const solver = createSkeletonSolver(skeleton, { ...options,stage,
     motion:{ speed:145*F/196, acceleration:1300*F/196, ...options.motion } }), { rig } = solver;
-  const bindings = new Map(skeleton.bindings.map(b => [b.slice,b]));
+  const bodyTurn = createBodyTurn(rig), bindings = new Map(skeleton.bindings.map(b => [b.slice,b]));
   const [a,b,x,c,d,y] = skeleton.reg ?? [1,0,0,0,1,0], det = a*d-b*c;
   let held, state, chest, cos, sin, wind, gravity, inverted, pulse;
   function setFrame(frame) {
@@ -597,6 +598,7 @@ export function skeletonStage(bundle, options = {}) {
   function step(dt, input) {
     if (inverted) throw Error('Skeleton reset required');
     setFrame(solver.step(dt,input));
+    bodyTurn.step(dt, input.turn || { gain: 0 });
     gravity = local(...(input.gravity ?? rig.gravity));
     pulse = input.clothPulse ?? 0;
     const neck = state.bones.get('neck') ?? chest, head = state.bones.get('head') ?? neck;
@@ -609,11 +611,12 @@ export function skeletonStage(bundle, options = {}) {
     const { nx, n, rest, registered, uv, idx, weights } = sampleBindingGrid(L, binding, blocks.get(binding.weights.id), [a, b, x, c, d, y], IS_MOBILE);
     const mesh = Object.assign(gpu.makeMesh(new Float32Array(n*2),uv,idx), { rest,n,columns:nx+1 });
     const freedom = [1,2].includes(L.runtime.role) ? new Float32Array(n) : null;
-    const cache = new Float64Array(palette.length*8);
+    const turnMask = bodyTurn.makeMask(weights, palette, state.contacts), cache = new Float64Array(palette.length*8);
     skinMeshVertices(registered,weights,palette,state.bones,mesh.pos);
     let previous;
     function deformMesh(m) {
       skinMeshVertices(registered,weights,palette,state.bones,m.pos,cache);
+      bodyTurn.applyMesh(m.pos, registered, state, turnMask);
       if (freedom && (pulse || previous !== held)) {
         previous = held;
         for (let k=0; k<n; k++) {
@@ -684,12 +687,10 @@ export function skeletonStage(bundle, options = {}) {
     return () => setWind(...local(...wind));
   }
   function reset() {
-    solver.reset();
-    setFrame(solver.state);
-    wind = [0,0]; inverted = null; pulse = 0;
+    solver.reset(); bodyTurn.reset(); setFrame(solver.state); wind = [0,0]; inverted = null; pulse = 0;
   }
   reset();
-  return { model, solver, bindings, scale:Math.sqrt(Math.abs(det)), step, bind, finish, world, local, adapt, reset, ordered,
+  return { model, solver, bodyTurn, bindings, scale:Math.sqrt(Math.abs(det)), step, bind, finish, world, local, adapt, reset, ordered,
     get state() { return state; }, get inverted() { return inverted; },
     get drive() { const b = state.bones.get('neck') ?? chest, [sx,sy] = rig.S, [ux,uy] = rig.U; return ((b.p[0]-b.rest[0])*uy-(b.p[1]-b.rest[1])*ux)/(sx*uy-sy*ux); } };
 }
@@ -2432,7 +2433,9 @@ export async function createK2DEngine(canvas, opts = {}) {
     F.mouthWidth = F.mouthWidth * ex.mouthWidth;
 
     const bm = bodyMotion?.step(dt, timeMs, { idle, yaw: F.yaw, pitch: F.pitch, roll: F.roll, breath: Number(breath), speaking: !!cue?.speech, mouthOpen: F.mouthOpen, act, limbDrive, userBody: user.body, secondary: input.secondary !== false, idleWave: input.idleWave });
-    const root = stage?.step(dt, { ...input, breath, user, w: input.w ?? bm?.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)/2, lean: input.lean ?? bm?.lean, armRad: input.armRad ?? bm?.armRad });
+    const bodyTurnX = clamp(F.bodyX + clamp((F.yaw || 0) / 28, -1, 1) * 0.55, -1, 1);
+    const bodyTurnY = clamp((F.bodyY || 0) + clamp((F.pitch || 0) / 18, -1, 1) * 0.45, -1, 1);
+    const root = stage?.step(dt, { ...input, breath, user, w: input.w ?? bm?.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)/2, lean: input.lean ?? bm?.lean, armRad: input.armRad ?? bm?.armRad, turn: { turn: bodyTurnX, pitch: bodyTurnY, breath: Number(breath), gain: user.body * (input.secondary === false ? 0 : 1) } });
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body, root);
     const inhale = stage ? Number(breath)*user.body : limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
     const rebound = stage ? 0 : limbDrive.active ? limbDrive.rebound : F._actingRebound;
@@ -2522,11 +2525,8 @@ export async function createK2DEngine(canvas, opts = {}) {
       if (p.volume) p.volume();
       if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
       if (p.bustTarget) bust.apply(p.mesh);
-      p.constraint?.(dt, user.body, wind);
-      if (stage) {
-        stage.finish(p,dt);
-        ready.push(p.mesh);
-      } else if (!skipDraw) gpu.uploadPos(p.mesh);
+      p.constraint?.(dt, user.body, wind, { turn: bodyTurnX, lean: F.bodyZ || 0, yaw: pose.sinY || 0 });
+      if (stage) { stage.finish(p,dt); ready.push(p.mesh); } else if (!skipDraw) gpu.uploadPos(p.mesh);
     }
     if (skipDraw && !stage) return;
     skipping = skipDraw;
@@ -2639,7 +2639,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       const hPitch = clamp(pose.sinP || 0, -0.45, 0.45) * 0.85;
       const hRoll = clamp(pose.neckSr || 0, -0.4, 0.4) * 0.65;
       const headRot = [hYaw, hPitch, hRoll];
-      const bodyRot = [hYaw * 0.18, hPitch * 0.12, hRoll * 0.15];
+      const bodyRot = [clamp(bodyTurnX * 0.56, -0.45, 0.45), clamp(bodyTurnY * 0.44, -0.35, 0.35), clamp(hRoll * 0.25 + (F.bodyZ || 0) * 0.22, -0.3, 0.3)];
       for (const { d, rect, options, isHeadLayer } of gbufDraws) {
         if (d.frameAlpha <= 0.004) continue;
         const p = d.p;

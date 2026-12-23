@@ -631,10 +631,10 @@ function stepDirector(dt, override = null, doDraw = true) {
   const angY = (sy >= 0 ? sy * ((f9 ? 10.5 : 6.2) * mouseGainCur + (f9 ? 5.5 : 4.8) * idleGazeGain) : sy * ((f9 ? 13.5 : 10.5) * mouseGainCur + (f9 ? 8.2 : 7.5) * idleGazeGain)) + breathLag * 0.10 + idleAlive * idleSpeakAtten * (breathRaw - 0.5);
   const angZ = sx * (2.6 * mouseGainCur + 1.8 * idleGazeGain) + idleAlive * idleSpeakAtten * (1.15 * swayWaveHead);
 
-  const use25d = !override || typeof override.voiceTime === "number";
-  const bodyX = use25d ? (sx * (5.2 * mouseGainCur + 3.6 * idleGazeGain) + idleSpeakAtten * 0.95 * swayWaveBody) : 0.0;
-  const bodyY = use25d ? (sy * (2.2 * mouseGainCur + 1.2 * idleGazeGain) + 0.55 * (breathRaw - 0.5)) : 0.0;
-  const bodyZ = use25d ? (sx * (2.6 * mouseGainCur + 1.8 * idleGazeGain) + idleSpeakAtten * 0.75 * swayWaveBody) : 0.0;
+  const use25d = !override || typeof override.voiceTime === "number" || Boolean(override.limbs);
+  const bodyX = use25d ? (angX * 0.44 + (idleAlive ? idleSpeakAtten * 0.95 * swayWaveBody : 0)) : 0.0;
+  const bodyY = use25d ? (angY * 0.40 + (idleAlive ? 0.55 * (breathRaw - 0.5) : 0)) : 0.0;
+  const bodyZ = use25d ? (angZ * 0.42 + sx * (2.2 * mouseGainCur + 1.4 * idleGazeGain) + (idleAlive ? idleSpeakAtten * 0.75 * swayWaveBody : 0)) : 0.0;
   const bodyLean = use25d && adv.lean ? (-sy * 0.22 * mouseGainCur + 0.09 * (breathRaw - 0.5)) : 0.0;
   const poiseInward = use25d ? (0.14 * Math.abs(sx) * mouseGainCur + 0.07 * (breathRaw - 0.5)) : 0.0;
   const idleHandLX = 0.07 * swayWaveBody - poiseInward, idleHandLY = -0.12 * (breathRaw - 0.5);
@@ -798,9 +798,9 @@ function stepDirector(dt, override = null, doDraw = true) {
   const tgtHY = ft ? ft.yaw : (angX + actYawX + gYaw);
   const tgtHP = ft ? ft.pitch : (angY + actNodY + gPitch);
   const tgtHT = ft ? ft.roll : (angZ + actTiltZ + gTilt);
-  const tgtBX = ft ? ft.yaw * 0.28 : (bodyX + actBodyX + actYawX * 0.18 + gBodyX - dragNormX * 0.22);
-  const tgtBY = bodyY + actBodyY + actNodY * 0.18 + gBodyY;
-  const tgtBZ = ft ? ft.roll * 0.35 : (bodyZ + actBodyZ + actTiltZ * 0.22 + gBodyZ - dragNormX * 0.16);
+  const tgtBX = ft ? ft.yaw * 0.44 : (bodyX + actBodyX + actYawX * 0.26 + gBodyX - dragNormX * 0.22);
+  const tgtBY = ft ? ft.pitch * 0.38 : (bodyY + actBodyY + actNodY * 0.24 + gBodyY);
+  const tgtBZ = ft ? ft.roll * 0.42 : (bodyZ + actBodyZ + actTiltZ * 0.28 + gBodyZ - dragNormX * 0.16);
   const tgtLn = Math.max(-1, Math.min(1, bodyLean + actLean + gLean - dragNormY * 0.12));
   if (!sm._prevInit) { sm._prevInit = true; sm._pHY = tgtHY; sm._pHP = tgtHP; sm._pHT = tgtHT; sm._pBX = tgtBX; sm._pBY = tgtBY; sm._pBZ = tgtBZ; sm._pLn = tgtLn; }
   for (let ps = 0; ps < poseSub; ps++) {
@@ -838,9 +838,9 @@ function stepDirector(dt, override = null, doDraw = true) {
   const outYaw = Math.max(f9 ? -20 : -19.5, Math.min(f9 ? 20 : 19.5, pick("yaw", sm.yaw)));
   const outPitch = Math.max(f9 ? -13.5 : -13.0, Math.min(f9 ? 10.5 : 8.2, pick("pitch", sm.pitch)));
   const outTilt = Math.max(f9 ? -12 : -9.5, Math.min(f9 ? 12 : 9.5, pick("roll", sm.tilt)));
-  const outBodyX = Math.max(-9, Math.min(9, sm.bodyX));
-  const outBodyY = Math.max(-7, Math.min(7, sm.bodyY));
-  const outBodyZ = Math.max(-8, Math.min(8, sm.bodyZ));
+  const outBodyX = Math.max(-11, Math.min(11, pick("bodyX", sm.bodyX)));
+  const outBodyY = Math.max(-7, Math.min(7, pick("bodyY", sm.bodyY)));
+  const outBodyZ = Math.max(-8, Math.min(8, pick("bodyZ", sm.bodyZ)));
 
   const outBrowY = Math.max(-1, Math.min(1, pick("browY", sm.browY))), outBrowAng = pick("browAng", sm.browAng);
   if (!override && faceTrack && faceTrack.seen) { eyeL = faceTrack.eyeL; eyeR = faceTrack.eyeR; }

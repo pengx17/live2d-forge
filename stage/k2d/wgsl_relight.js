@@ -450,18 +450,18 @@ fn computePost(uv: vec2f) -> PostResult {
     let optics = mode == OPTICS && fxOn;
     let adaptWhite = optics;
 
-    var N_use = N_sharp;
-    var chinShad = 0.0;
+    var N_use = N_sharp; var chinShad = 0.0;
     let hTurn = abs(r.headState.x) + abs(r.headState.y);
-    if (hTurn > 1e-4 && (skinMask > 0.02 || hairMask > 0.02)) {
+    if (hTurn > 1e-4) {
       let hasEyeRef = r.eyeRadii.x > 0.002 && r.eyeRadii.z > 0.002;
       let eyeMid = 0.5 * (r.eyeCenters.xy + r.eyeCenters.zw);
       let eyeSpan = max(0.015, length((r.eyeCenters.zw - r.eyeCenters.xy) * vec2f(aspect, 1.0)));
       let fx = (uv.x - eyeMid.x) * aspect / eyeSpan; let fy = (uv.y - eyeMid.y) / eyeSpan;
       let headY = select(smoothstep(0.62, 0.34, uv.y), 1.0 - smoothstep(1.30, 2.10, fy), hasEyeRef);
       let headW = max(faceLayer, hairMask * headY) * (1.0 - eyeLayer);
-      if (headW > 0.01) {
-        let sy = clamp(r.headState.x, -0.5, 0.5) * 0.65 * headW; let sp = clamp(r.headState.y, -0.45, 0.45) * 0.65 * headW;
+      let torsoW = (1.0 - headW) * (1.0 - eyeLayer) * select(smoothstep(0.92, 0.38, uv.y), smoothstep(4.2, 1.5, fy), hasEyeRef) * solidAlpha;
+      let rotW = headW * 0.65 + torsoW * 0.28; if (rotW > 0.01) {
+        let sy = clamp(r.headState.x, -0.5, 0.5) * rotW; let sp = clamp(r.headState.y, -0.45, 0.45) * rotW;
         let cy = sqrt(max(0.25, 1.0 - sy * sy)); let cp = sqrt(max(0.25, 1.0 - sp * sp));
         var nR = vec3f(N_use.x * cy + N_use.z * sy, N_use.y, -N_use.x * sy + N_use.z * cy);
         nR = vec3f(nR.x, nR.y * cp + nR.z * sp, -nR.y * sp + nR.z * cp);
