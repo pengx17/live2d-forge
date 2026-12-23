@@ -6,11 +6,14 @@ pub let NEURAL_RIG_MIN_DET : Double = 0.20
 pub struct NeuralRigReport {
   pub grid : Int
   pub q_scale : Double
+  pub head_box_side : Double
   pub min_det_j : Double
   pub head_base_min_det : Double
   pub head_fg_min_det : Double
   pub roll_base_min_det : Double
   pub roll_fg_min_det : Double
+  pub head_back_min_det : Option[Double]
+  pub roll_back_min_det : Option[Double]
   pub body_min_det : Double
 }
 
@@ -21,19 +24,19 @@ fn nr_num(obj : json::Json, k : String) -> Result[Double,String] {
   }
 }
 
-fn nr_i16(raw : Bytes, idx : Int) -> Int {
+fn nr_val(raw : Bytes, idx : Int, q : Double) -> Double {
   let u16 = raw[idx*2].to_int() | (raw[idx*2+1].to_int() << 8)
-  if u16 >= 32768 { u16-65536 } else { u16 }
+  (if u16 >= 32768 { u16-65536 } else { u16 }).to_double()*q
 }
 
-fn nr_grid_min_det(rig : json::Json, key : String, slices : Int, g : Int, q_scale : Double) -> Result[Double,String] {
+fn nr_grid_min_det(rig : json::Json, key : String, slices : Int, g : Int, q_scale : Double, span : Double) -> Result[Double,String] {
   let raw = match base64::decode(rig.get_str(key).unwrap_or("")) {
     Ok(b) => b
     Err(_) => return Err("neuralRig "+key+" base64")
   }
   let stride = g*g
   if raw.length() != slices*2*stride*2 { return Err("neuralRig "+key+" length") }
-  let h = 512.0/g.to_double()
+  let h = span/g.to_double()
   let inv_h2 = 1.0/(h*h)
   let mut min_det = 1.0e9
   for s in 0..slices {
@@ -47,14 +50,14 @@ fn nr_grid_min_det(rig : json::Json, key : String, slices : Int, g : Int, q_scal
         let i10 = i00+1
         let i01 = r1+x
         let i11 = i01+1
-        let dx00 = nr_i16(raw,bx+i00).to_double()*q_scale
-        let dy00 = nr_i16(raw,by+i00).to_double()*q_scale
-        let dx10 = nr_i16(raw,bx+i10).to_double()*q_scale
-        let dy10 = nr_i16(raw,by+i10).to_double()*q_scale
-        let dx01 = nr_i16(raw,bx+i01).to_double()*q_scale
-        let dy01 = nr_i16(raw,by+i01).to_double()*q_scale
-        let dx11 = nr_i16(raw,bx+i11).to_double()*q_scale
-        let dy11 = nr_i16(raw,by+i11).to_double()*q_scale
+        let dx00 = nr_val(raw,bx+i00,q_scale)
+        let dy00 = nr_val(raw,by+i00,q_scale)
+        let dx10 = nr_val(raw,bx+i10,q_scale)
+        let dy10 = nr_val(raw,by+i10,q_scale)
+        let dx01 = nr_val(raw,bx+i01,q_scale)
+        let dy01 = nr_val(raw,by+i01,q_scale)
+        let dx11 = nr_val(raw,bx+i11,q_scale)
+        let dy11 = nr_val(raw,by+i11,q_scale)
         let det1 = ((h+dx10-dx00)*(h+dy01-dy00)-(dy10-dy00)*(dx01-dx00))*inv_h2
         let det2 = ((h+dx11-dx01)*(h+dy11-dy10)-(dy11-dy01)*(dx11-dx10))*inv_h2
         if jflt(det1).as_f64().is_none() || jflt(det2).as_f64().is_none() { return Err("neuralRig "+key+" detJ") }
@@ -70,7 +73,7 @@ pub fn parse_neural_rig(rig : json::Json) -> Result[NeuralRigReport,String] {
   let _ = sk_object(rig,[
     "version","grid","framing","qScale","waistFade","axisScale",
     "headBaseB64","headFgB64","rollBaseB64","rollFgB64","bodyB64",
-  ])?
+  ],["headBox","headBackB64","rollBackB64"])?
   if rig.get_i64("version") != Some(1L) { return Err("neuralRig version") }
   let g = sk_int(rig,"grid",4L,64L)?.to_int()
   let framing = sk_get(rig,"framing")
@@ -83,22 +86,41 @@ pub fn parse_neural_rig(rig : json::Json) -> Result[NeuralRigReport,String] {
   if q_scale <= 0.0 || q_scale > 4.0 { return Err("neuralRig qScale") }
   let wf = sk_vec(sk_get(rig,"waistFade"),2)?
   if !(wf[1] > wf[0]) { return Err("neuralRig waistFade") }
+  let head_span = match rig.get("headBox") {
+    Some(v) => {
+      let box = sk_vec(v,3)?
+      let u0 = box[0]; let v0 = box[1]; let side = box[2]
+      if !(side > 0.0 && side <= 512.0 && u0 >= 0.0 && u0 <= 512.0-side && v0 >= 0.0 && v0 <= 512.0-side) {
+        return Err("neuralRig headBox")
+      }
+      side
+    }
+    None => 512.0
+  }
   let axis = sk_get(rig,"axisScale")
   let _ = sk_object(axis,["yawDeg","pitchDeg","rollDeg","bodyYawDeg","bodyLeanDeg"])?
   for k in ["yawDeg","pitchDeg","rollDeg","bodyYawDeg","bodyLeanDeg"] {
     let v = nr_num(axis,k)?
     if v <= 0.0 || v > 90.0 { return Err("neuralRig axisScale."+k) }
   }
-  let hb = nr_grid_min_det(rig,"headBaseB64",25,g,q_scale)?
-  let hf = nr_grid_min_det(rig,"headFgB64",25,g,q_scale)?
-  let rb = nr_grid_min_det(rig,"rollBaseB64",9,g,q_scale)?
-  let rf = nr_grid_min_det(rig,"rollFgB64",9,g,q_scale)?
-  let bd = nr_grid_min_det(rig,"bodyB64",25,g,q_scale)?
-  let md = hb.min(hf).min(rb).min(rf).min(bd)
+  let has_hb = rig.get("headBackB64").is_some()
+  let has_rb = rig.get("rollBackB64").is_some()
+  if has_hb != has_rb { return Err("neuralRig headBackB64/rollBackB64 must be paired") }
+  let hb = nr_grid_min_det(rig,"headBaseB64",25,g,q_scale,head_span)?
+  let hf = nr_grid_min_det(rig,"headFgB64",25,g,q_scale,head_span)?
+  let rb = nr_grid_min_det(rig,"rollBaseB64",9,g,q_scale,head_span)?
+  let rf = nr_grid_min_det(rig,"rollFgB64",9,g,q_scale,head_span)?
+  let bd = nr_grid_min_det(rig,"bodyB64",25,g,q_scale,512.0)?
+  let h_back = if has_hb { Some(nr_grid_min_det(rig,"headBackB64",25,g,q_scale,512.0)?) } else { None }
+  let r_back = if has_rb { Some(nr_grid_min_det(rig,"rollBackB64",9,g,q_scale,512.0)?) } else { None }
+  let mut md = hb.min(hf).min(rb).min(rf).min(bd)
+  match h_back { Some(v) => md = md.min(v); None => () }
+  match r_back { Some(v) => md = md.min(v); None => () }
   Ok(NeuralRigReport::{
-    grid:g,q_scale:q_scale,min_det_j:md,
+    grid:g,q_scale:q_scale,head_box_side:head_span,min_det_j:md,
     head_base_min_det:hb,head_fg_min_det:hf,
-    roll_base_min_det:rb,roll_fg_min_det:rf,body_min_det:bd,
+    roll_base_min_det:rb,roll_fg_min_det:rf,
+    head_back_min_det:h_back,roll_back_min_det:r_back,body_min_det:bd,
   })
 }
 

@@ -658,17 +658,21 @@ fn rig_head(
     Some(nr) => match k2d::parse_neural_rig(nr) {
       Ok(rep) => {
         let r4 = fn(v : Double) -> json::Json { json::Json::float((v*10000.0).round()/10000.0) }
-        metrics.push(("neuralRig",json::Json::obj([
+        let nr_fields = [
           ("version",json::Json::int(1L)),
           ("grid",json::Json::int(rep.grid.to_int64())),
           ("qScale",json::Json::float(rep.q_scale)),
+          ("headBoxSide",r4(rep.head_box_side)),
           ("minDetJ",r4(rep.min_det_j)),
           ("headBaseMinDetJ",r4(rep.head_base_min_det)),
           ("headFgMinDetJ",r4(rep.head_fg_min_det)),
           ("rollBaseMinDetJ",r4(rep.roll_base_min_det)),
           ("rollFgMinDetJ",r4(rep.roll_fg_min_det)),
           ("bodyMinDetJ",r4(rep.body_min_det)),
-        ])))
+        ]
+        match rep.head_back_min_det { Some(v) => nr_fields.push(("headBackMinDetJ",r4(v))); None => () }
+        match rep.roll_back_min_det { Some(v) => nr_fields.push(("rollBackMinDetJ",r4(v))); None => () }
+        metrics.push(("neuralRig",json::Json::obj(nr_fields)))
         if rep.min_det_j < k2d::NEURAL_RIG_MIN_DET {
           errs.push("neuralRig minDetJ "+((rep.min_det_j*10000.0).round()/10000.0).to_string()+" < 0.20")
         }

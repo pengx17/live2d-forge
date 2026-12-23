@@ -71,3 +71,39 @@ test "inject_neural_rig injects stage.neuralRig into K2D2 without altering paylo
   debug_assert(inject_neural_rig(k1,rig).is_err(),"rejects K2D1 input")
   debug_assert(inject_neural_rig(k2,nr_fixture(4,-5000)).is_err(),"rejects folded rig on inject")
 }
+
+test "neuralRig supports optional headBox scaling and paired headBackB64/rollBackB64 planes" {
+  let base_rig = nr_fixture(4,-1792)
+  let rep_full = match validate_neural_rig(base_rig) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert((rep_full.head_box_side-512.0).abs() < 1.0e-6 && rep_full.head_back_min_det.is_none(),"default full-viewport headBox and omitted back planes")
+  debug_assert((rep_full.min_det_j-0.5625).abs() < 1.0e-4,"passes at full h=128")
+  let tight_fail = surface_field(base_rig,"headBox",ir_numbers([128.0,32.0,256.0])).unwrap_or(base_rig)
+  let p_tight = match parse_neural_rig(tight_fail) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert((p_tight.head_box_side-256.0).abs() < 1.0e-6 && (p_tight.min_det_j-0.125).abs() < 1.0e-4,"uses h=headBox[2]/G for head planes")
+  debug_assert(validate_neural_rig(tight_fail).is_err(),"rejects detJ < 0.20 under local headBox spacing")
+  let g25_back_ok = nr_make_grid_b64(25,4,-1792)
+  let g9_back_ok = nr_make_grid_b64(9,4,0)
+  let mut tri = surface_field(nr_fixture(4,0),"headBox",ir_numbers([128.0,32.0,256.0])).unwrap_or(base_rig)
+  tri = surface_field(tri,"headBackB64",jstr(g25_back_ok)).unwrap_or(tri)
+  debug_assert(validate_neural_rig(tri).is_err(),"rejects unpaired headBackB64 without rollBackB64")
+  let only_rb = surface_field(nr_fixture(4,0),"rollBackB64",jstr(g9_back_ok)).unwrap_or(base_rig)
+  debug_assert(validate_neural_rig(only_rb).is_err(),"rejects unpaired rollBackB64 without headBackB64")
+  tri = surface_field(tri,"rollBackB64",jstr(g9_back_ok)).unwrap_or(tri)
+  let rep_tri = match validate_neural_rig(tri) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert((rep_tri.head_box_side-256.0).abs() < 1.0e-6,"records headBox side")
+  debug_assert((rep_tri.head_back_min_det.unwrap_or(0.0)-0.5625).abs() < 1.0e-4 && (rep_tri.roll_back_min_det.unwrap_or(0.0)-1.0).abs() < 1.0e-6,"back planes use full 512/G spacing")
+  let folded_back = surface_field(tri,"headBackB64",jstr(nr_make_grid_b64(25,4,-3584))).unwrap_or(tri)
+  debug_assert(validate_neural_rig(folded_back).is_err(),"rejects folded headBackB64")
+  for bad_box in [ir_numbers([0.0,0.0,0.0]),ir_numbers([0.0,0.0,513.0]),ir_numbers([-1.0,0.0,256.0]),ir_numbers([300.0,0.0,256.0]),ir_numbers([0.0,300.0,256.0]),ir_numbers([0.0,0.0])] {
+    let b = surface_field(nr_fixture(4,0),"headBox",bad_box).unwrap_or(base_rig)
+    debug_assert(validate_neural_rig(b).is_err(),"rejects invalid headBox")
+  }
+  let raw_k1 = "{'size':[64,96],'curves':{'face':{'cx':32,'y0':3,'R':[2,3,2]}},'waistY':64,"+
+  "'layers':[{'id':0,'name':'cloth','x':0,'y':0,'w':32,'h':48,'off':0,'len':4,'ir':{'domain':'fabric','attach':{'frame':'body','mode':'fitted'}}}]}"
+  let k1 = build_k2d_bytes(json::parse(raw_k1.replace("'","\"")).unwrap_or(json::Json::null()),["abcd".to_bytes()]).unwrap_or(Bytes::new(0))
+  let k2 = match build_k2d2_from_k2d1(k1) { Ok(b) => b; Err(e) => panic(e) }
+  let out = match inject_neural_rig(k2,tri) { Ok(b) => b; Err(e) => panic(e) }
+  let (doc,_) = match parse_k2d_any_header(out) { Ok(v) => v; Err(e) => panic(e) }
+  let nr = sk_get(sk_get(doc,"stage"),"neuralRig")
+  debug_assert(nr.get("headBox").is_some() && nr.get("headBackB64").is_some() && nr.get("rollBackB64").is_some(),"inject preserves optional headBox and back planes")
+}
