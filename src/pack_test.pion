@@ -453,3 +453,43 @@ test "pack --layers accepts --face-depth and stage.faceDepthInput, aligns on upr
   debug_assert(bad.is_err(),"--face-depth requires --layers")
   let _ = host::remove_tree(world,root)
 }
+
+test "normalize_ir backfills validIR fields and derives fabric cloth role when rigidity is omitted" {
+  let px = solid_rgba(24,32,48,54,78)
+  let raw = "{'canvas':{'w':128,'h':128},'stage':{'limbs':{'arms':[" +
+  "{'side':-1,'sh':[36,44],'el':[26,64],'wr':[22,82],'tip':[20,90]}," +
+  "{'side':1,'sh':[92,44],'el':[102,64],'wr':[106,82],'tip':[108,90]}]}},'layers':[" +
+  "{'name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':48,'y':8,'attach':{'frame':'head','mode':'hinged'}}," +
+  "{'name':'top','domain':'fabric','kind':'silk','occluder':false,'x':32,'y':44,'attach':{'frame':'body','mode':'fitted'}}," +
+  "{'name':'skirt','domain':'fabric','kind':'pleated','dressHem':true,'x':28,'y':76,'attach':{'frame':'body','parent':'top','mode':'free'}}," +
+  "{'name':'sleeve_l','domain':'fabric','kind':'default','x':16,'y':48,'attach':{'frame':'arm_l','mode':'fitted'}}," +
+  "{'name':'stiff_prop','domain':'fabric','kind':'satin','x':80,'y':52,'attach':{'frame':'arm_r','mode':'rigid'}}," +
+  "{'name':'hair_back','domain':'hair','x':20,'y':4,'attach':{'frame':'head','mode':'free'}}," +
+  "{'name':'gem','domain':'dielectric','x':56,'y':40,'attach':{'frame':'neck','mode':'hinged'}}]}"
+  let doc = json::parse(raw.replace("'","\"")).unwrap_or(json::Json::null())
+  let bytes = match k2d::build_k2d2_from_ir(doc,[px,px,px,px,px,px,px],false) { Ok(b) => b; Err(e) => panic(e) }
+  let (h,_) = match k2d::parse_k2d_any_header(bytes) { Ok(v) => v; Err(e) => panic(e) }
+  let ls = h.get_array("layers").unwrap_or([])
+  for l in ls {
+    let ir = l.get("ir").unwrap_or(h)
+    let rig = ir.get_f64("rigidity").unwrap_or(-1.0)
+    let wt = ir.get_f64("weight").unwrap_or(-1.0)
+    debug_assert(rig >= 0.0 && rig <= 1.0,"valid rigidity")
+    debug_assert(wt >= 0.0 && wt <= 1.0,"valid weight")
+    debug_assert(ir.get_bool("occluder").is_some(),"valid occluder")
+  }
+  let skn = ls[0].get("ir").unwrap_or(h)
+  let top = ls[1].get("ir").unwrap_or(h)
+  let sk = ls[2].get("ir").unwrap_or(h)
+  let sl = ls[3].get("ir").unwrap_or(h)
+  let st = ls[4].get("ir").unwrap_or(h)
+  let hr = ls[5].get("ir").unwrap_or(h)
+  let gm = ls[6].get("ir").unwrap_or(h)
+  debug_assert(skn.get_f64("weight") == Some(0.75) && skn.get_bool("occluder") == Some(true),"skin defaults")
+  debug_assert(top.get_bool("occluder") == Some(false) && top.get_i64("role") == Some(4L) && top.get_f64("rigidity") == Some(0.25),"top preserves explicit occluder and defaults soft cloth")
+  debug_assert(sk.get_i64("role") == Some(1L) && sk.get_f64("weight") == Some(0.52) && sk.get_bool("occluder") == Some(true),"skirt derives role=1 without rigidity")
+  debug_assert(sl.get_i64("role") == Some(2L) && sl.get_f64("weight") == Some(0.65),"arm fabric sleeve derives role=2")
+  debug_assert(st.get_i64("role") == Some(0L) && st.get_f64("rigidity") == Some(1.0),"rigid mode fabric stays role=0")
+  debug_assert(hr.get_f64("weight") == Some(0.35) && hr.get_f64("rigidity") == Some(0.18),"hair defaults match runtime inertia")
+  debug_assert(gm.get_f64("rigidity") == Some(1.0) && gm.get_f64("weight") == Some(0.75),"dielectric defaults rigid")
+}

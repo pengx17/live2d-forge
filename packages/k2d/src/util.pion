@@ -64,12 +64,19 @@ pub fn ir_material(domain : String, kind : String) -> json::Json {
   ir_numbers(values)
 }
 
-fn cloth_role(layer : json::Json, ir : json::Json, domain : String) -> Int64 {
+fn default_rigidity(layer : json::Json, ir : json::Json, domain : String) -> Double {
+  if layer.get_str("rigidity") == Some("rigid") || sk_get(ir,"attach").get_str("mode") == Some("rigid") ||
+  domain == "metal" || domain == "dielectric" || domain == "eye" { 1.0 }
+  else if domain == "fabric" { 0.25 }
+  else { 0.18 }
+}
+
+fn cloth_role(layer : json::Json, ir : json::Json, domain : String, rigidity : Double) -> Int64 {
   match ir.get("role") {
     Some(json::Json::Int(n)) => if n >= 0L && n <= 4L { return n }
     _ => ()
   }
-  if domain != "fabric" || ir.get_f64("rigidity").unwrap_or(1.0) >= 0.90 { return 0L }
+  if domain != "fabric" || rigidity >= 0.90 { return 0L }
   match ir.get_str("role").unwrap_or("") {
     "lower_garment" => 1L
     "sleeves_outer" | "outerwear_back" | "outerwear_front" => 2L
@@ -90,8 +97,25 @@ fn normalize_ir(layer : json::Json, ir : json::Json) -> Result[json::Json,String
   let mat = ir.get("mat").unwrap_or(ir_material(domain,kind))
   for v in sk_vec(mat,4)? { if v < 0.0 || v > 1.0 { return Err("material") } }
   out = surface_field(out,"mat",mat)?
-  out = surface_field(out,"role",jint(cloth_role(layer,ir,domain)))?
+  let rig = match ir.get("rigidity") {
+    Some(_) => match ir.get_f64("rigidity") { Some(x) if x >= 0.0 && x <= 1.0 => x; _ => return Err("rigidity") }
+    None => default_rigidity(layer,ir,domain)
+  }
+  let role = cloth_role(layer,ir,domain,rig)
+  let wt = match ir.get("weight") {
+    Some(_) => match ir.get_f64("weight") { Some(x) if x >= 0.0 && x <= 1.0 => x; _ => return Err("weight") }
+    None => if domain == "hair" { 0.35 } else if domain == "fabric" { if role == 1L { 0.52 } else { 0.65 } } else { 0.75 }
+  }
+  let occ = match ir.get("occluder") {
+    Some(_) => match ir.get_bool("occluder") { Some(b) => b; None => return Err("occluder") }
+    None => true
+  }
+  out = surface_field(out,"role",jint(role))?
+  out = surface_field(out,"rigidity",jflt(rig))?
+  out = surface_field(out,"weight",jflt(wt))?
+  out = surface_field(out,"occluder",json::Json::bool(occ))?
   let group = ir.get_i64("seamGroup").unwrap_or(ir.get_i64("seam_group").unwrap_or(0L))
+  if group < 0L || group > 255L { return Err("seamGroup") }
   out = surface_field(out,"seamGroup",jint(group))?
   let mut fixed = 0L
   for edge in sk_get(ir,"attach").get_array("edges").unwrap_or([]) {
