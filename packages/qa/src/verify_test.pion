@@ -555,3 +555,72 @@ test "verify_bundle passes non-standing poses: seated, crouched bent-ankle, 37/9
   let krep = verify_bundle(kb)
   if krep.get_bool("ok") != Some(true) { panic("kneel: "+json::stringify(krep).unwrap_or("")) }
 }
+
+test "verify reports native head roll/yaw advisory and ornament activation audit" {
+  let enc = fn(im : codec::Image) -> Bytes { match codec::encode_png(im) { Ok(v) => v; Err(e) => panic(e) } }
+  let body = solid_png(160,220,200,200,220,255)
+  let neck = solid_png(120,120,235,205,185,255)
+  let bow = codec::Image::new(40,40)
+  for y in 2..10 { for x in 4..36 { bow.set_rgba(x,y,40,50,110,255) } }
+  for y in 10..38 {
+    for x in 8..16 { bow.set_rgba(x,y,40,50,110,255) }
+    for x in 24..32 { bow.set_rgba(x,y,40,50,110,255) }
+  }
+  let vchain = codec::Image::new(60,50)
+  for y in 2..32 {
+    let lx = (y*28/32).min(28); let rx = 59-(y*28/32).min(28)
+    for dx in 0..3 {
+      vchain.set_rgba((lx+dx).min(59),y,210,175,90,255)
+      vchain.set_rgba((rx-dx).max(0),y,210,175,90,255)
+    }
+  }
+  for y in 32..37 { for x in 29..32 { vchain.set_rgba(x,y,210,175,90,255) } }
+  for y in 37..48 { for x in 25..36 { vchain.set_rgba(x,y,40,80,200,255) } }
+  let skirt = solid_png(220,240,90,90,130,255)
+  let face = codec::Image::new(90,110)
+  for y in 5..105 { for x in 5..85 { face.set_rgba(x,y,238,205,185,255) } }
+  let ir_s = "{'canvas':{'w':512,'h':512},'stage':{'headRestRoll':-9.0," +
+  "'curves':{'face':{'cx':248,'y0':40,'R':[40,40,40,40,40,40,40,40],'RL':[32,32,32,32,32,32,32,32],'RR':[48,48,48,48,48,48,48,48]}}}," +
+  "'layers':[{'id':'nk','name':'首','domain':'skin','x':196,'y':150,'w':120,'h':120,'attach':{'frame':'neck','mode':'fitted'}}," +
+  "{'id':'tp','name':'top','domain':'fabric','x':176,'y':220,'w':160,'h':220,'attach':{'frame':'body','mode':'fitted'}}," +
+  "{'id':'bw','name':'bow','domain':'fabric','rigidity':0.12,'x':236,'y':260,'w':40,'h':40,'attach':{'frame':'body','parent':'tp','mode':'free'}}," +
+  "{'id':'nl','name':'neckl','domain':'dielectric','rigidity':0.9,'x':226,'y':170,'w':60,'h':50,'attach':{'frame':'neck','parent':'nk','mode':'hinged'}}," +
+  "{'id':'sk','name':'skirt','domain':'fabric','dressHem':true,'x':146,'y':260,'w':220,'h':240,'attach':{'frame':'body','parent':'tp','mode':'free'}}," +
+  "{'id':'fc','name':'輪郭ベース','path':'頭/顔/輪郭','domain':'skin','x':211,'y':40,'w':90,'h':110,'attach':{'frame':'head','mode':'rigid'}}]}"
+  let b_auto = pack_ir(ir_s,[neck,body,enc(bow),enc(vchain),skirt,enc(face)])
+  let (d_auto,_) = match k2d::parse_k2d_any_header(b_auto) { Ok(v) => v; Err(e) => panic(e) }
+  let ls = d_auto.get_array("layers").unwrap_or([])
+  let bw_anc = value(value(ls[2],"ir"),"attach").get_array("anchor").unwrap_or([])
+  let nl_anc = value(value(ls[3],"ir"),"attach").get_array("anchor").unwrap_or([])
+  let sk_anc = value(value(ls[4],"ir"),"attach").get("anchor")
+  debug_assert(bw_anc.length() == 2 && nl_anc.length() == 2 && sk_anc.is_none(),"auto-anchor bow and necklace while keeping skirt free")
+  let bw_y = bw_anc[1].as_f64().unwrap_or(0.0)*512.0
+  let nl_y = nl_anc[1].as_f64().unwrap_or(0.0)*512.0
+  debug_assert(bw_y >= 262.0 && bw_y <= 272.0,"bow anchor lands on upper knot")
+  debug_assert(nl_y >= 200.0 && nl_y <= 210.0,"necklace anchor lands on narrow bail")
+  let rep_auto = verify_bundle(b_auto)
+  debug_assert(rep_auto.get_bool("ok") == Some(true) && rep_auto.get_array("warnings").unwrap_or([]).length() == 0,"auto-anchored bundle clean")
+  let sum_auto = value(rep_auto,"summary")
+  let oa = value(sum_auto,"ornamentAudit")
+  debug_assert(oa.get_array("active").unwrap_or([]).length() == 2 && oa.get_array("missingAnchor").unwrap_or([]).length() == 0,"both ornaments active")
+  debug_assert(sum_auto.get_f64("headRestRollDeg") == Some(-9.0) && sum_auto.get("poseAdvisory").is_some(),"roll advisory reported")
+  let raw_k1 = "{'size':[512,512],'waistY':300,'headRestRoll':-9.0," +
+  "'curves':{'face':{'cx':248,'y0':40,'R':[40,40,40,40,40,40,40,40],'RL':[32,32,32,32,32,32,32,32],'RR':[48,48,48,48,48,48,48,48]}}," +
+  "'layers':[{'id':0,'name':'首','x':196,'y':150,'w':120,'h':120,'off':0,'len':"+neck.length().to_string()+",'ir':{'domain':'skin','attach':{'frame':'neck','mode':'fitted'}}}," +
+  "{'id':1,'name':'top','x':176,'y':220,'w':160,'h':220,'off':"+neck.length().to_string()+",'len':"+body.length().to_string()+",'ir':{'domain':'fabric','attach':{'frame':'body','mode':'fitted'}}}," +
+  "{'id':2,'name':'bow','x':236,'y':260,'w':40,'h':40,'off':"+(neck.length()+body.length()).to_string()+",'len':"+enc(bow).length().to_string()+",'ir':{'domain':'fabric','rigidity':0.12,'attach':{'frame':'body','parent':'s1','mode':'fitted'}}}," +
+  "{'id':3,'name':'neckl','x':226,'y':170,'w':60,'h':50,'off':"+(neck.length()+body.length()+enc(bow).length()).to_string()+",'len':"+enc(vchain).length().to_string()+",'ir':{'domain':'dielectric','rigidity':0.9,'attach':{'frame':'neck','parent':'s0','mode':'hinged'}}}]}"
+  let k1 = k2d::build_k2d_bytes(json::parse(raw_k1.replace("'","\"")).unwrap_or(json::Json::null()),[neck,body,enc(bow),enc(vchain)]).unwrap_or(Bytes::new(0))
+  let k2 = match k2d::build_k2d2_from_k2d1(k1) { Ok(b) => b; Err(e) => panic(e) }
+  let rep_dead = verify_bundle(k2)
+  let sum_dead = value(rep_dead,"summary")
+  let od = value(sum_dead,"ornamentAudit")
+  debug_assert(rep_dead.get_array("warnings").unwrap_or([]).length() == 1,"warns on missing anchor")
+  debug_assert(od.get_array("missingAnchor").unwrap_or([]).length() == 1 && od.get_array("fittedCandidates").unwrap_or([]).length() == 1,"flags dead missingAnchor and fitted candidate")
+  debug_assert(sum_dead.get_f64("baseYawEstDeg").unwrap_or(0.0) < -10.0 && sum_dead.get_array("safeYawRangeDeg").unwrap_or([]).length() == 2,"asymmetric yaw advisory")
+  let keep_s = ir_s.replace("'mode':'free'}","'mode':'free','anchor':[0.5,0.52]}")
+  let b_keep = pack_ir(keep_s,[neck,body,enc(bow),enc(vchain),skirt,enc(face)])
+  let (d_keep,_) = match k2d::parse_k2d_any_header(b_keep) { Ok(v) => v; Err(e) => panic(e) }
+  let k_anc = value(value(d_keep.get_array("layers").unwrap_or([])[2],"ir"),"attach").get_array("anchor").unwrap_or([])
+  debug_assert(k_anc.length() == 2 && k_anc[0].as_f64() == Some(0.5) && k_anc[1].as_f64() == Some(0.52),"explicit anchor never overwritten")
+}
