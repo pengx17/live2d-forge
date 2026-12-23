@@ -651,12 +651,12 @@ test('iris offsets use the drawn directional travel and inward foreshortening', 
   assert.deepEqual(irisOffset({ ...eye, gx: -1, gy: 0.5 }, partner), [-8, 3]);
 });
 
-test('narrow eyes keep enough inward travel without crossing the other eye', () => {
-  for (const width of [35, 38]) assert.ok(inwardTravel(width, 0, 7) * 0.78 > 5);
+test('narrow eyes keep natural inward travel without burying tight inner corners or crossing the other eye', () => {
+  for (const width of [35, 38]) assert.ok(inwardTravel(width, 0, 7) >= width * 0.11 && inwardTravel(width, 0, 7) <= width * 0.14);
   for (let width = 8; width <= 160; width++) {
     const travel = inwardTravel(width, 15, 12);
-    assert.ok(travel <= width * 0.22 && travel < 12);
-    if (width >= 64) assert.equal(travel, Math.min(width * 0.22, Math.max(width * 0.17, 15 * 0.62), 12 * 0.86));
+    assert.ok(travel <= width * 0.19 && travel < 12);
+    if (width >= 64) assert.equal(travel, Math.min(width * 0.19, Math.max(width * 0.11, 15 * 0.65), 12 * 0.84));
   }
 });
 

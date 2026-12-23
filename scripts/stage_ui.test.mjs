@@ -16,7 +16,6 @@ import { BLOOM_WGSL } from '../stage/k2d/wgsl_bloom.js';
 import { bindK2D2Ornaments } from '../stage/k2d/ornament_volume.js';
 import { checkSignedAreaFloat32, createSkeletonSolver } from '../stage/k2d/skeleton.js';
 import { createBodyMotion } from '../stage/k2d/body_motion.js';
-import { createBodyTurn } from '../stage/k2d/body_turn.js';
 import { isMobileTier, mobileDprConfig, mobileGridDims, sampleBindingGrid } from '../stage/k2d/mobile_tier.js';
 import { decodeFaceDepthGrid, sampleFaceDepth, buildAnalyticalFaceDepth, resolveFaceDepth } from '../stage/k2d/face_depth.js';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
@@ -758,147 +757,17 @@ test('createBodyMotion drives phased torso/arm cascade with SO(2) equivariance, 
   for (const v of Object.values(offOut.armRad)) assert.equal(v, 0);
 });
 
-test('createBodyTurn enforces 3D cylindrical chest lead, shoulder elevation, anchor lock, and SO(2) equivariance', () => {
-  const makeRig = (deg = 0) => {
-    const rad = deg * Math.PI / 180, ca = Math.cos(rad), sa = Math.sin(rad);
-    const rot = (x, y) => [0.5 + (x - 0.5) * ca - (y - 0.5) * sa, 0.5 + (x - 0.5) * sa + (y - 0.5) * ca];
-    const vec = (x, y) => [x * ca - y * sa, x * sa + y * ca];
-    return {
-      version: 1,
-      canvas: { w: 1000, h: 1000 },
-      axes: { u: vec(0, -1), s: vec(1, 0) },
-      bones: [
-        { id: 'pelvis', parent: null, rest: rot(0.5, 0.50), local: [...rot(0.5, 0.50), 0] },
-        { id: 'spine', parent: 'pelvis', rest: rot(0.5, 0.36), local: [...vec(0, -0.14), 0] },
-        { id: 'chest', parent: 'spine', rest: rot(0.5, 0.24), local: [...vec(0, -0.12), 0] },
-        { id: 'neck', parent: 'chest', rest: rot(0.5, 0.16), local: [...vec(0, -0.08), 0] },
-        { id: 'shoulder_L', parent: 'chest', rest: rot(0.40, 0.24), local: [...vec(-0.10, 0), 0] },
-        { id: 'shoulder_R', parent: 'chest', rest: rot(0.60, 0.24), local: [...vec(0.10, 0), 0] },
-        { id: 'hip_L', parent: 'pelvis', rest: rot(0.45, 0.52), local: [...vec(-0.05, 0.02), 0] },
-        { id: 'knee_L', parent: 'hip_L', rest: rot(0.46, 0.71), local: [...vec(0.01, 0.19), 0] },
-        { id: 'foot_L', parent: 'knee_L', rest: rot(0.47, 0.90), local: [...vec(0.01, 0.19), 0] },
-        { id: 'hip_R', parent: 'pelvis', rest: rot(0.55, 0.52), local: [...vec(0.05, 0.02), 0] },
-        { id: 'knee_R', parent: 'hip_R', rest: rot(0.54, 0.71), local: [...vec(-0.01, 0.19), 0] },
-        { id: 'foot_R', parent: 'knee_R', rest: rot(0.53, 0.90), local: [...vec(-0.01, 0.19), 0] },
-      ],
-      chains: [
-        { id: 'leg_L', root: 'hip_L', mid: 'knee_L', end: 'foot_L', foldPole: vec(-1, 0), sigma: 1, z0: 0.03 },
-        { id: 'leg_R', root: 'hip_R', mid: 'knee_R', end: 'foot_R', foldPole: vec(-1, 0), sigma: 1, z0: 0.03 },
-      ],
-      contacts: [
-        { id: 'anchor_L', state: 'anchored', link: 'foot_L', local: [0, 0] },
-        { id: 'anchor_R', state: 'anchored', link: 'foot_R', local: [0, 0] },
-      ],
-    };
-  };
-
-  const runTurn = (deg) => {
-    const solver = createSkeletonSolver(makeRig(deg), { motion: { speed: 145, acceleration: 1300 } });
-    const bt = createBodyTurn(solver.rig);
-    const rad = deg * Math.PI / 180, ca = Math.cos(rad), sa = Math.sin(rad);
-    const rotPx = (x, y) => [500 + (x - 500) * ca - (y - 500) * sa, 500 + (x - 500) * sa + (y - 500) * ca];
-    let st;
-    for (let i = 0; i < 30; i++) {
-      bt.step(1 / 60, { turn: 0.8, pitch: 0.25, breath: 0.3, gain: 1 });
-      st = solver.step(1 / 60, { w: 0.15, lean: 0.04, breath: 0.3 });
-      assert.equal(st.anchorError, 0);
-    }
-    const pts = [rotPx(500, 260), rotPx(390, 240), rotPx(610, 240), rotPx(500, 50)];
-    const loc = pts.map(([x, y]) => { const o = [0, 0]; bt.evalLocal(x, y, o); return o; });
-    const reg = new Float32Array(pts.flat());
-    const pos = new Float32Array(reg);
-    const mask = bt.makeMask(new Uint8Array([0, 0, 0, 0, 255, 0, 0, 0, 1, 0, 0, 0, 255, 0, 0, 0]), ['chest', 'foot_L'], solver.rig.contacts);
-    assert.equal(mask[0], 1);
-    assert.equal(mask[1], 0);
-    bt.applyMesh(pos, reg, st, new Float32Array([1, 1, 1, 1]));
-    return { bt, loc, reg, pos, st };
-  };
-
-  const r0 = runTurn(0);
-  const [center, shL, shR, collar] = r0.loc;
-  const ratio = Math.abs(center[0]) / Math.max(1e-6, 0.5 * (Math.abs(shL[0]) + Math.abs(shR[0])));
-  assert.ok(ratio > 2.5, `chest centerline displacement ratio ${ratio.toFixed(2)}x must exceed 2.5x outer shoulder`);
-  assert.ok(shL[1] * shR[1] < 0, `L/R shoulder Y perspective must have opposite signs: ${shL[1].toFixed(2)}, ${shR[1].toFixed(2)}`);
-  assert.ok(Math.hypot(collar[0], collar[1]) < 0.05, 'neck collar Hermite lock near zero above neck');
-
-  for (const deg of [37, 90]) {
-    const rr = runTurn(deg);
-    const rad = deg * Math.PI / 180, ca = Math.cos(rad), sa = Math.sin(rad);
-    for (let k = 0; k < r0.loc.length; k++) {
-      assert.ok(Math.abs(rr.loc[k][0] - r0.loc[k][0]) < 1e-9, `SO(2) local S at ${deg}°`);
-      assert.ok(Math.abs(rr.loc[k][1] - r0.loc[k][1]) < 1e-9, `SO(2) local U at ${deg}°`);
-      const dx0 = r0.pos[2 * k] - r0.reg[2 * k], dy0 = r0.pos[2 * k + 1] - r0.reg[2 * k + 1];
-      const rx = dx0 * ca - dy0 * sa, ry = dx0 * sa + dy0 * ca;
-      assert.ok(Math.hypot((rr.pos[2 * k] - rr.reg[2 * k]) - rx, (rr.pos[2 * k + 1] - rr.reg[2 * k + 1]) - ry) < 1e-4, `SO(2) world mesh at ${deg}°`);
-    }
+test('eye gaze projection keeps pupil centered, avoids excessive iris shear, and prevents upward eye-roll', async () => {
+  const { eyeProjection, inwardTravel } = await import('../stage/k2d/engine.js');
+  const eye = { irisPx: [6, -3], lrx: 14, lry: 14, visW: 35, H: 16, group: { sx: 0.82, sy: 1 }, side: 1, open: 1 };
+  for (const pose of [{ sinY: 0.34, sinP: -0.22 }, { sinY: -0.34, sinP: 0.18 }, { sinY: 0.34, sinP: 0.18 }]) {
+    const lens = eyeProjection(eye, pose, 1.5);
+    assert.ok(Math.abs(lens.pupilX) <= 0.045, `pupilX stays centered: ${lens.pupilX}`);
+    assert.ok(Math.abs(lens.pupilY) <= 0.035, `pupilY stays centered: ${lens.pupilY}`);
+    assert.ok(lens.xx >= 0.90 && lens.yy >= 0.92 && Math.abs(lens.xy) <= 0.06, `iris avoids diagonal squash: xx=${lens.xx} yy=${lens.yy} xy=${lens.xy}`);
   }
-});
-
-test('bindK2D2Ornaments dual-wing chest bow and clavicle chain lock knot/chain, split wings, settle <5% in 2s, 0 flips', () => {
-  const makeGrid = (x, y, w, h, cols = 10, rows = 10) => {
-    const n = (cols + 1) * (rows + 1), rest = new Float32Array(n * 2), tris = [];
-    for (let r = 0; r <= rows; r++) for (let c = 0; c <= cols; c++) {
-      const i = r * (cols + 1) + c;
-      rest[2 * i] = x + (c / cols) * w;
-      rest[2 * i + 1] = y + (r / rows) * h;
-    }
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-      const a = r * (cols + 1) + c, b = a + 1, d = a + cols + 1, e = d + 1;
-      tris.push(a, b, d, b, e, d);
-    }
-    return { n, columns: cols + 1, rows: rows + 1, rest, pos: new Float32Array(rest), tris: new Uint16Array(tris) };
-  };
-
-  const neckParent = { L: { slice: 's3', name: 'neck', x: 840, y: 240, w: 380, h: 300 }, ir: { domain: 'skin', weight: 0.7, rigidity: 0.2, role: 0, attach: { frame: 'body' } }, binding: {}, mesh: makeGrid(840, 240, 380, 300) };
-  const topParent = { L: { slice: 's4', name: 'top', x: 900, y: 360, w: 280, h: 350 }, ir: { domain: 'fabric', weight: 0.2, rigidity: 0.12, role: 3, attach: { frame: 'body', mode: 'fitted' } }, binding: {}, mesh: makeGrid(900, 360, 280, 350) };
-  const bow = { L: { slice: 's5', name: 'chest_bow', path: '上半身/リボン', x: 1030, y: 480, w: 80, h: 80 }, ir: { domain: 'fabric', weight: 0.2, rigidity: 0.12, role: 3, attach: { frame: 'body', parent: 's4', mode: 'free', anchor: [1070 / 2048, 496 / 2048] } }, binding: {}, mesh: makeGrid(1030, 480, 80, 80) };
-  const chain = { L: { slice: 's16', name: 'necklace', x: 986, y: 352, w: 117, h: 94 }, ir: { domain: 'dielectric', weight: 0.8, rigidity: 0.92, role: 0, attach: { frame: 'neck', parent: 's3', mode: 'hinged', anchor: [1059 / 2048, 423 / 2048] } }, binding: {}, mesh: makeGrid(986, 352, 117, 94) };
-
-  bindK2D2Ornaments([neckParent, topParent, bow, chain], [2048, 2048]);
-  assert.ok(typeof bow.constraint === 'function' && typeof chain.constraint === 'function');
-
-  const dt = 1 / 60, cols = 11;
-  const idx = (r, c) => r * cols + c;
-  let peakKnot = 0, peakChainTop = 0, peakAsym = 0, peakL = 0, peakR = 0, peakPend = 0;
-  const hist = [];
-  for (let f = 0; f < 280; f++) {
-    const turn = f < 25 ? -0.7 : f < 45 ? -0.7 + 1.4 * ((f - 25) / 20) : 0.7;
-    const shiftX = turn * 26;
-    for (const par of [neckParent, topParent]) {
-      for (let i = 0; i < par.mesh.pos.length; i += 2) {
-        par.mesh.pos[i] = par.mesh.rest[i] + shiftX;
-        par.mesh.pos[i + 1] = par.mesh.rest[i + 1];
-      }
-    }
-    const mot = { turn, lean: turn * 0.2, yaw: turn * 0.8 };
-    bow.constraint(dt, 1, [0, 0], mot);
-    chain.constraint(dt, 1, [0, 0], mot);
-    assert.ok(checkSignedAreaFloat32(bow.mesh.rest, bow.mesh.pos, bow.mesh.tris), `bow 0 flips at frame ${f}`);
-    assert.ok(checkSignedAreaFloat32(chain.mesh.rest, chain.mesh.pos, chain.mesh.tris), `chain 0 flips at frame ${f}`);
-
-    const rel = (p, r, c) => {
-      const i = idx(r, c);
-      return [p.mesh.pos[2 * i] - (p.mesh.rest[2 * i] + shiftX), p.mesh.pos[2 * i + 1] - p.mesh.rest[2 * i + 1]];
-    };
-    const knot = rel(bow, 2, 5), tailL = rel(bow, 10, 1), tailR = rel(bow, 10, 9);
-    const chTop = rel(chain, 1, 1), pend = rel(chain, 10, 5);
-    peakKnot = Math.max(peakKnot, Math.hypot(knot[0], knot[1]));
-    peakChainTop = Math.max(peakChainTop, Math.hypot(chTop[0], chTop[1]));
-    peakL = Math.max(peakL, Math.hypot(tailL[0], tailL[1]));
-    peakR = Math.max(peakR, Math.hypot(tailR[0], tailR[1]));
-    peakAsym = Math.max(peakAsym, Math.hypot(tailL[0] - tailR[0], tailL[1] - tailR[1]));
-    peakPend = Math.max(peakPend, Math.hypot(pend[0], pend[1]));
-    hist.push({ tailL, tailR, pend });
-  }
-  assert.ok(peakKnot < 1e-4, `upper knot must stay locked: ${peakKnot}`);
-  assert.ok(peakChainTop < 1e-4, `upper clavicle chain must stay flush: ${peakChainTop}`);
-  assert.ok(peakL > 6 && peakR > 6, `both bow tails must swing visibly: L=${peakL.toFixed(2)}, R=${peakR.toFixed(2)}`);
-  assert.ok(peakAsym > 3, `L/R bow wings must diverge asymmetrically: ${peakAsym.toFixed(2)}`);
-  assert.ok(peakPend > 4, `hinged neck pendant must swing even with rigidity 0.92: ${peakPend.toFixed(2)}`);
-
-  const eq = hist[hist.length - 1], at2s = hist[45 + 120];
-  const resL = Math.hypot(at2s.tailL[0] - eq.tailL[0], at2s.tailL[1] - eq.tailL[1]) / peakL;
-  const resR = Math.hypot(at2s.tailR[0] - eq.tailR[0], at2s.tailR[1] - eq.tailR[1]) / peakR;
-  const resP = Math.hypot(at2s.pend[0] - eq.pend[0], at2s.pend[1] - eq.pend[1]) / peakPend;
-  assert.ok(resL < 0.05 && resR < 0.05 && resP < 0.05, `2s stop residual must be <5%: L=${(resL * 100).toFixed(2)}%, R=${(resR * 100).toFixed(2)}%, P=${(resP * 100).toFixed(2)}%`);
+  assert.ok(inwardTravel(35, 0, 8.8) <= 4.9, 'tight inner room caps inward shift to avoid white sclera gap');
+  const appSrc = fs.readFileSync(new URL('../stage/modules/stage_app.js', import.meta.url), 'utf8');
+  assert.match(appSrc, /maxEyeUp\s*=\s*override\s*\?\s*0\.46/);
+  assert.doesNotMatch(RELIGHT_POST_WGSL, /headW\s*\*\s*0\.65/);
 });

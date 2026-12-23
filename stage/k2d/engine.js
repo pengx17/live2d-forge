@@ -10,7 +10,6 @@ import { setupKeyShapes } from './keyshape_k2d.js';
 import { createSkeletonSolver, skinMeshVertices, checkSignedAreaFloat32, isK2D2Magic, parseK2D2Bundle } from './skeleton.js';
 import { IS_MOBILE, sampleBindingGrid } from './mobile_tier.js';
 import { createBodyMotion } from './body_motion.js';
-import { createBodyTurn } from './body_turn.js';
 
 export { parseK2D2Bundle };
 
@@ -143,8 +142,8 @@ async function readK2DBundle(rawBytes) {
 
 export function inwardTravel(width, room, partnerTravel) {
   const narrow = 1 - sstep(36, 64, width);
-  const minTravel = width * lerp(0.17, 0.20, narrow);
-  return Math.min(width * 0.22, Math.max(minTravel, room * 0.62), partnerTravel * lerp(0.86, 0.95, narrow));
+  const minTravel = width * lerp(0.11, 0.13, narrow);
+  return Math.min(width * 0.19, Math.max(minTravel, room * 0.65), partnerTravel * lerp(0.84, 0.90, narrow));
 }
 
 export function irisOffset(e, partner) {
@@ -159,14 +158,14 @@ export function irisOffset(e, partner) {
 // Match both at the corneal apex, using the same Snell ratio and depth as irisUV.
 function irisLens(sinYaw, sinPitch, gazeX, gazeY, aperture) {
   const gate = sstep(0.22, 0.62, aperture);
-  const headX = 1.32 * sinYaw, headY = -1.20 * sinPitch;
-  const x = clamp(headX + 0.32 * gazeX, -0.50, 0.50) * gate;
-  const y = clamp(headY + 0.25 * gazeY, -0.36, 0.36) * gate;
+  const headX = 0.82 * sinYaw, headY = -0.72 * sinPitch;
+  const x = clamp(headX + 0.18 * gazeX, -0.34, 0.34) * gate;
+  const y = clamp(headY + 0.14 * gazeY, -0.24, 0.24) * gate;
   // Under a fixed light the corneal reflection lags the iris during a saccade.
-  const glintX = 0.16 * clamp(headX - 0.16 * gazeX, -0.50, 0.50) * gate;
-  const glintY = 0.10 * clamp(headY - 0.22 * gazeY, -0.36, 0.36) * gate;
+  const glintX = 0.14 * clamp(headX - 0.16 * gazeX, -0.36, 0.36) * gate;
+  const glintY = 0.09 * clamp(headY - 0.22 * gazeY, -0.26, 0.26) * gate;
   const n2 = 1.38 ** 2;
-  const scale = -0.44 / Math.sqrt(n2 + (n2 - 1) * (x*x + y*y));
+  const scale = -0.14 / Math.sqrt(n2 + (n2 - 1) * (x*x + y*y));
   return { x, y, gate, pupilX: x * scale, pupilY: y * scale, glintX, glintY };
 }
 
@@ -180,10 +179,10 @@ export function eyeProjection(e, pose, pixelsPerUnit) {
   const strength = 0.32 + 0.68 * detail;
   const yaw = pose.sinY / Math.max(0.65, e.group.sx);
   const pitch = pose.sinP / Math.max(0.65, e.group.sy);
-  const lens = irisLens(yaw * strength, pitch * strength, gx * 5 * strength, gy * 3.6 * strength, aperture);
+  const lens = irisLens(yaw * strength, pitch * strength, gx * 3.2 * strength, gy * 2.4 * strength, aperture);
   const far = sstep(0, 0.30, e.side * pose.sinY);
-  const tx = clamp(gx * 1.9 + pose.sinY * 0.46, -0.68, 0.68);
-  const ty = clamp(gy * 1.1 - pose.sinP * 0.45, -0.52, 0.52);
+  const tx = clamp(gx * 0.85 + pose.sinY * 0.28, -0.34, 0.34);
+  const ty = clamp(gy * 0.55 - pose.sinP * 0.25, -0.26, 0.26);
   const k = lens.gate * strength / (1 + Math.sqrt(1 - tx * tx - ty * ty));
   lens.xx = 1 - k * tx * tx;
   lens.xy = -k * tx * ty;
@@ -574,7 +573,7 @@ export function skeletonStage(bundle, options = {}) {
   const F = model.curves?.face?.R?.length > 2 ? model.curves.face.R.length : 196;
   const solver = createSkeletonSolver(skeleton, { ...options,stage,
     motion:{ speed:145*F/196, acceleration:1300*F/196, ...options.motion } }), { rig } = solver;
-  const bodyTurn = createBodyTurn(rig), bindings = new Map(skeleton.bindings.map(b => [b.slice,b]));
+  const bindings = new Map(skeleton.bindings.map(b => [b.slice,b]));
   const [a,b,x,c,d,y] = skeleton.reg ?? [1,0,0,0,1,0], det = a*d-b*c;
   let held, state, chest, cos, sin, wind, gravity, inverted, pulse;
   function setFrame(frame) {
@@ -598,7 +597,6 @@ export function skeletonStage(bundle, options = {}) {
   function step(dt, input) {
     if (inverted) throw Error('Skeleton reset required');
     setFrame(solver.step(dt,input));
-    bodyTurn.step(dt, input.turn || { gain: 0 });
     gravity = local(...(input.gravity ?? rig.gravity));
     pulse = input.clothPulse ?? 0;
     const neck = state.bones.get('neck') ?? chest, head = state.bones.get('head') ?? neck;
@@ -611,12 +609,11 @@ export function skeletonStage(bundle, options = {}) {
     const { nx, n, rest, registered, uv, idx, weights } = sampleBindingGrid(L, binding, blocks.get(binding.weights.id), [a, b, x, c, d, y], IS_MOBILE);
     const mesh = Object.assign(gpu.makeMesh(new Float32Array(n*2),uv,idx), { rest,n,columns:nx+1 });
     const freedom = [1,2].includes(L.runtime.role) ? new Float32Array(n) : null;
-    const turnMask = bodyTurn.makeMask(weights, palette, state.contacts), cache = new Float64Array(palette.length*8);
+    const cache = new Float64Array(palette.length*8);
     skinMeshVertices(registered,weights,palette,state.bones,mesh.pos);
     let previous;
     function deformMesh(m) {
       skinMeshVertices(registered,weights,palette,state.bones,m.pos,cache);
-      bodyTurn.applyMesh(m.pos, registered, state, turnMask);
       if (freedom && (pulse || previous !== held)) {
         previous = held;
         for (let k=0; k<n; k++) {
@@ -687,10 +684,12 @@ export function skeletonStage(bundle, options = {}) {
     return () => setWind(...local(...wind));
   }
   function reset() {
-    solver.reset(); bodyTurn.reset(); setFrame(solver.state); wind = [0,0]; inverted = null; pulse = 0;
+    solver.reset();
+    setFrame(solver.state);
+    wind = [0,0]; inverted = null; pulse = 0;
   }
   reset();
-  return { model, solver, bodyTurn, bindings, scale:Math.sqrt(Math.abs(det)), step, bind, finish, world, local, adapt, reset, ordered,
+  return { model, solver, bindings, scale:Math.sqrt(Math.abs(det)), step, bind, finish, world, local, adapt, reset, ordered,
     get state() { return state; }, get inverted() { return inverted; },
     get drive() { const b = state.bones.get('neck') ?? chest, [sx,sy] = rig.S, [ux,uy] = rig.U; return ((b.p[0]-b.rest[0])*uy-(b.p[1]-b.rest[1])*ux)/(sx*uy-sy*ux); } };
 }
@@ -1004,8 +1003,8 @@ export async function createK2DEngine(canvas, opts = {}) {
       e.inwardRoom = roomL - S;
       e.gxPos = Math.min(visW * 0.26, Math.max(visW * 0.20, roomR * 0.72));
     }
-    e.gyUp = Math.min(e.H * 0.22, Math.max(e.H * 0.16, 4.2 * S));
-    e.gyDown = Math.min(e.H * 0.32, Math.max(e.H * 0.24, 5.8 * S));
+    e.gyUp = Math.min(e.H * 0.12, Math.max(e.H * 0.085, 2.0 * S));
+    e.gyDown = Math.min(e.H * 0.20, Math.max(e.H * 0.145, 3.4 * S));
     e.irisPx = [0, 0];
     e.update = (open, smile, gx, gy) => {
       e.open = open; e.smile = smile; e.gx = gx; e.gy = gy;
@@ -1087,9 +1086,9 @@ export async function createK2DEngine(canvas, opts = {}) {
   let physicsEyes = eyes;
   {
     eyes.L.gxNeg = inwardTravel(eyes.L.visW, eyes.L.inwardRoom, eyes.R.gxNeg);
-    eyes.R.gxNeg = Math.min(eyes.R.gxNeg, eyes.L.gxNeg + eyes.R.visW * 0.085);
+    eyes.R.gxNeg = Math.min(eyes.R.gxNeg, eyes.L.gxNeg + eyes.R.visW * 0.055);
     eyes.R.gxPos = inwardTravel(eyes.R.visW, eyes.R.inwardRoom, eyes.L.gxPos);
-    eyes.L.gxPos = Math.min(eyes.L.gxPos, eyes.R.gxPos + eyes.L.visW * 0.085);
+    eyes.L.gxPos = Math.min(eyes.L.gxPos, eyes.R.gxPos + eyes.L.visW * 0.055);
     eyes.R.gyUp = eyes.L.gyUp = Math.min(eyes.R.gyUp, eyes.L.gyUp);
     eyes.R.gyDown = eyes.L.gyDown = Math.min(eyes.R.gyDown, eyes.L.gyDown);
   }
@@ -2391,9 +2390,9 @@ export async function createK2DEngine(canvas, opts = {}) {
       F.mouthForm = clamp(F.mouthForm + act.mouthForm, -1.2, 1.2);
       F.mouthOpen = clamp(F.mouthOpen + act.mouthOpen, 0, 1);
     }
-    const lookDown = 1 - 0.05 * clamp((-cur.pitch / 25) * tune.downMax / 31, 0, 1)
-      - 0.07 * clamp(cur.gazeY, 0, 1)
-      - 0.045 * Math.abs(clamp(cur.gazeX, -1, 1));
+    const lookDown = 1 - 0.03 * clamp((-cur.pitch / 25) * tune.downMax / 31, 0, 1)
+      - 0.045 * clamp(cur.gazeY, 0, 1)
+      - 0.02 * Math.abs(clamp(cur.gazeX, -1, 1));
     F.eyeR *= ex.eyeMul * ex.eyeMulR * lookDown;
     F.eyeL *= ex.eyeMul * ex.eyeMulL * lookDown;
     eyeRest = ex.eyeMul * lookDown;
@@ -2433,9 +2432,7 @@ export async function createK2DEngine(canvas, opts = {}) {
     F.mouthWidth = F.mouthWidth * ex.mouthWidth;
 
     const bm = bodyMotion?.step(dt, timeMs, { idle, yaw: F.yaw, pitch: F.pitch, roll: F.roll, breath: Number(breath), speaking: !!cue?.speech, mouthOpen: F.mouthOpen, act, limbDrive, userBody: user.body, secondary: input.secondary !== false, idleWave: input.idleWave });
-    const bodyTurnX = clamp(F.bodyX + clamp((F.yaw || 0) / 28, -1, 1) * 0.55, -1, 1);
-    const bodyTurnY = clamp((F.bodyY || 0) + clamp((F.pitch || 0) / 18, -1, 1) * 0.45, -1, 1);
-    const root = stage?.step(dt, { ...input, breath, user, w: input.w ?? bm?.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)/2, lean: input.lean ?? bm?.lean, armRad: input.armRad ?? bm?.armRad, turn: { turn: bodyTurnX, pitch: bodyTurnY, breath: Number(breath), gain: user.body * (input.secondary === false ? 0 : 1) } });
+    const root = stage?.step(dt, { ...input, breath, user, w: input.w ?? bm?.w ?? (input.idleWave ?? 0)*(input.idleGain ?? 1)/2, lean: input.lean ?? bm?.lean, armRad: input.armRad ?? bm?.armRad });
     updateHeadPose(F.yaw, F.pitch, F.roll, idle, timeMs, dt, F, user.body, root);
     const inhale = stage ? Number(breath)*user.body : limbDrive.active ? 2 * limbDrive.breathRaw - 1 : F._actingBreath;
     const rebound = stage ? 0 : limbDrive.active ? limbDrive.rebound : F._actingRebound;
@@ -2525,8 +2522,11 @@ export async function createK2DEngine(canvas, opts = {}) {
       if (p.volume) p.volume();
       if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
       if (p.bustTarget) bust.apply(p.mesh);
-      p.constraint?.(dt, user.body, wind, { turn: bodyTurnX, lean: F.bodyZ || 0, yaw: pose.sinY || 0 });
-      if (stage) { stage.finish(p,dt); ready.push(p.mesh); } else if (!skipDraw) gpu.uploadPos(p.mesh);
+      p.constraint?.(dt, user.body, wind);
+      if (stage) {
+        stage.finish(p,dt);
+        ready.push(p.mesh);
+      } else if (!skipDraw) gpu.uploadPos(p.mesh);
     }
     if (skipDraw && !stage) return;
     skipping = skipDraw;
@@ -2635,11 +2635,11 @@ export async function createK2DEngine(canvas, opts = {}) {
     }
 
     if (useRelight && gpu.beginGbufPass(medium)) {
-      const hYaw = clamp(pose.sinY || 0, -0.5, 0.5) * 0.92;
-      const hPitch = clamp(pose.sinP || 0, -0.45, 0.45) * 0.85;
+      const hYaw = clamp(pose.sinY || 0, -0.5, 0.5) * 0.55;
+      const hPitch = clamp(pose.sinP || 0, -0.45, 0.45) * 0.55;
       const hRoll = clamp(pose.neckSr || 0, -0.4, 0.4) * 0.65;
       const headRot = [hYaw, hPitch, hRoll];
-      const bodyRot = [clamp(bodyTurnX * 0.56, -0.45, 0.45), clamp(bodyTurnY * 0.44, -0.35, 0.35), clamp(hRoll * 0.25 + (F.bodyZ || 0) * 0.22, -0.3, 0.3)];
+      const bodyRot = [hYaw * 0.18, hPitch * 0.12, hRoll * 0.15];
       for (const { d, rect, options, isHeadLayer } of gbufDraws) {
         if (d.frameAlpha <= 0.004) continue;
         const p = d.p;
