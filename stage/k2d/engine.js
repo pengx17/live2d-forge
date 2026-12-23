@@ -1561,6 +1561,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   const tmpNeck = [0, 0], neckStart = head.fy(1060), neckEnd = head.fy(1300);
   function neckDeform(x, y, out) {
     bodyT(x,y,out);
+    if (neural) return;
     const w = (1 - sstep(neckStart, neckEnd, y)) * 0.55;
     if (w <= 0) return;
     const rx = x - PIV[0], ry = y - PIV[1];
@@ -1778,7 +1779,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   const wrapHair = (p, L) => neural ? wrapNeuralHairPart(p, L, neural) : p;
   function classify(L) {
     const n = L.name, path = L.path || '';
-    if (path === 'held' && held) return { owner: 'prop', cell: 64, maxDiv: 8, deform: held };
+    if (path === 'held' && held) return { owner: 'prop', cell: 64, maxDiv: 8, deform: held, neuralBody: true };
     if (stage && PHYS_BY_LAYER[n]) {
       for (const s of PHYS) delete s.frameObj;
       return physPart(L,PHYS_BY_LAYER[n],makeFrame,key => {
@@ -1810,6 +1811,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       return wrapHair(hairPart(L, rigid ? null : 'back', (ANY_CLUMP && n === '後頭部' ? SHELL.clumpBack : HAIR_SHELL[n]) || SHELL.back2, rootY, Math.max(40 * S, L.y + L.h - rootY)), L);
     }
     if (n === '首') {
+      if (neural) return { owner: 'neck', cell: Math.max(14, Math.round(40 * S)), maxDiv: 28, deform: bodyT, neuralBody: true };
       const y985 = head.fy(985), y1130 = head.fy(1130), y1045 = head.fy(1045);
       return {
         cell: Math.max(14, Math.round(40 * S)),
@@ -1825,20 +1827,20 @@ export async function createK2DEngine(canvas, opts = {}) {
         },
       };
     }
-    if (stage && !path.startsWith('頭/') && !path.startsWith('表情差分')) return { cell:32, deform:bodyT };
+    if (stage && !path.startsWith('頭/') && !path.startsWith('表情差分') && L.ir?.attach?.frame !== 'head') return { cell:32, deform:bodyT, neuralBody:true };
     if (L.dressHem || path === '下装' || n === '下装')
-      return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: bodyT };
+      return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 34, deform: bodyT, neuralBody: true };
     if (path.startsWith('カーディガン') || path.startsWith('上半身') || path === '体') {
       if (path === '上半身/リボン' || /^リボン[12]/.test(n)) {
         const deform = bust && L.bustTarget ? topwearMotion(L, LAYERS, bodyT, topwearDeform) : bodyT;
-        return { cell: Math.max(3, Math.round(5 * S)), maxDiv: 48, deform };
+        return { cell: Math.max(3, Math.round(5 * S)), maxDiv: 48, deform, neuralBody: true };
       }
       if (bust && (L.bustTarget || /^(上衣|上衣2|上衣_後|外套前襟)$/.test(n))) {
-        return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 28, deform: topwearMotion(L, LAYERS, bodyT, topwearDeform) };
+        return { cell: Math.max(14, Math.round(28 * S)), maxDiv: 28, deform: topwearMotion(L, LAYERS, bodyT, topwearDeform), neuralBody: true };
       }
       if (isCollarAccessory(L, HX, R0, CHIN_Y, FACE_H, bust))
-        return { owner:'neck', cell:Math.max(6, Math.round(9 * S)), maxDiv:36, deform:neckDeform };
-      return { cell: Math.max(20, Math.round(52 * S)), maxDiv: 20, deform: bodyT };
+        return { owner:'neck', cell:Math.max(6, Math.round(9 * S)), maxDiv:36, deform:neckDeform, neuralBody:true };
+      return { cell: Math.max(20, Math.round(52 * S)), maxDiv: 20, deform: bodyT, neuralBody: true };
     }
     if (isEarPath(path)) return { cell: Math.max(10, Math.round(24 * S)), deform: neural ? (x, y, out) => neural.mapHeadBase(x, y, out) : earDeform };
     if (path === '頭/顔/顎裏' || n === '顎裏') {
@@ -2519,7 +2521,7 @@ export async function createK2DEngine(canvas, opts = {}) {
       if (p.volume) p.volume();
       if (p.clothRole) drape.apply(p.mesh, p.L, p.clothRole, p.ir, p.freedom);
       if (p.bustTarget) bust.apply(p.mesh);
-      if (neural && p.binding && !p.trimSupport) neural.applyBody(p.mesh);
+      if (neural && (p.binding || p.neuralBody) && !p.trimSupport) neural.applyBody(p.mesh);
       p.constraint?.(dt, user.body, wind);
       if (stage) {
         stage.finish(p,dt);

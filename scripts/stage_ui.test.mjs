@@ -967,4 +967,28 @@ test('createNeuralRig decodes 3-plane headBox grids, generic IR planes, asymmetr
   const zeroM = { rest: new Float32Array([1024, 500]), pos: new Float32Array([1024, 500]), n: 1 };
   isoRig.applyBody(zeroM);
   assert.deepEqual([...zeroM.pos], [1024, 500], 'reset clears uBody to zero');
+
+  const { checkSignedAreaFloat32 } = await import('../stage/k2d/skeleton.js');
+  const engineSrc = fs.readFileSync(path.join(ROOT, 'stage/k2d/engine.js'), 'utf8');
+  assert.match(engineSrc, /function neckDeform\(x, y, out\) \{\s*bodyT\(x,y,out\);\s*if \(neural\) return;/);
+  assert.match(engineSrc, /if \(n === '首'\) \{\s*if \(neural\) return \{ owner: 'neck',[^}]+deform: bodyT, neuralBody: true \};/);
+  assert.match(engineSrc, /if \(stage && !path\.startsWith\('頭\/'\) && !path\.startsWith\('表情差分'\) && L\.ir\?\.attach\?\.frame !== 'head'\) return \{ cell:32, deform:bodyT, neuralBody:true \};/);
+  assert.match(engineSrc, /if \(neural && \(p\.binding \|\| p\.neuralBody\) && !p\.trimSupport\) neural\.applyBody\(p\.mesh\);/);
+  const unboundRig = createNeuralRig(isoCfg, isoHead, straightModel);
+  const quad = (x0, y0, w, h) => ({ rest: new Float32Array([x0, y0, x0 + w, y0, x0, y0 + h, x0 + w, y0 + h]), pos: new Float32Array(8), idx: new Uint16Array([0, 1, 2, 1, 3, 2]), n: 4 });
+  for (const yaw of [-28, 28]) {
+    const neckM = quad(940, 320, 160, 140), torsoM = quad(800, 440, 440, 260);
+    let nx0 = null, tx0 = null;
+    for (let f = 0; f < 30; f++) {
+      unboundRig.stepPose({ yaw, pitch: 0, roll: 0, bodyX: 0, bodyZ: 0 }, null, 1);
+      neckM.pos.set(neckM.rest); torsoM.pos.set(torsoM.rest);
+      unboundRig.applyBody(neckM); unboundRig.applyBody(torsoM);
+      if (f === 0) { nx0 = neckM.pos[0]; tx0 = torsoM.pos[0]; }
+      assert.ok(Math.abs(neckM.pos[0] - nx0) < 1e-6 && Math.abs(torsoM.pos[0] - tx0) < 1e-6, `0 drift frame ${f}`);
+      assert.equal(checkSignedAreaFloat32(neckM.rest, neckM.pos, neckM.idx, 1), true);
+      assert.equal(checkSignedAreaFloat32(torsoM.rest, torsoM.pos, torsoM.idx, 1), true);
+    }
+    assert.ok(Math.sign(nx0 - 940) === Math.sign(yaw) && Math.abs(nx0 - 940) > 8 && Math.abs(tx0 - 800) > 8);
+    assert.ok(neuralGridMinDet(unboundRig.uBody, G) > 0.20);
+  }
 });
