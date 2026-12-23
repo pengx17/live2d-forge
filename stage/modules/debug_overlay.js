@@ -1,6 +1,7 @@
 export function mountDebugOverlay(api) {
   const { IS_EMBED, qs } = api;
   let embedOverlayOn = (IS_EMBED && qs.get("overlay") !== "0") || qs.get("debug") === "1";
+  let axesOn = qs.get("axes") === "1";
   let embedMode = IS_EMBED ? (api.getEmbedMode() || "hair") : "all";
   let embedLang = ((api.getLang && api.getLang()) || qs.get("lang") || "").toLowerCase() === "en" ? "en" : "zh";
   const ovT = (zh, en) => (embedLang === "en" ? en : zh);
@@ -39,7 +40,7 @@ export function mountDebugOverlay(api) {
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
     octx.clearRect(0, 0, cw, ch);
     const player = api.getPlayer();
-    if (!embedOverlayOn || !player || !player.isK2D || !player.k2d) return;
+    if ((!embedOverlayOn && !axesOn) || !player || !player.isK2D || !player.k2d) return;
     const k2d = player.k2d;
     const sk = k2d.getSkeletonOverlay ? k2d.getSkeletonOverlay() : null;
     if (!sk) return;
@@ -52,7 +53,7 @@ export function mountDebugOverlay(api) {
       cr.top + ((my - k2d.VIEW.cy) / (2 * halfY) + 0.5) * cr.height,
     ];
 
-    if (showsMode("hair")) {
+    if (embedOverlayOn && showsMode("hair")) {
       let topRoot = null;
       const fb = sk.faceBounds || { hx: sk.headRig.center[0], r0: 150, top: sk.headRig.crown[1], chin: sk.headRig.chin[1], h: 300 };
       const isOccludedBack = (mx, my) => {
@@ -92,7 +93,7 @@ export function mountDebugOverlay(api) {
       if (topRoot) drawOvLabel(topRoot[0] + 10, topRoot[1] - 8, ovT("发根固定 · 4 节行波链", "Pinned roots · 4-node S-wave"));
     }
 
-    if (showsMode("body") || (showsMode("hair") && embedMode === "all")) {
+    if (embedOverlayOn && (showsMode("body") || (showsMode("hair") && embedMode === "all"))) {
       let armLabel = null;
       for (const arm of sk.arms) {
         const pts = arm.joints.map(([x, y]) => toK2D(x, y));
@@ -113,7 +114,7 @@ export function mountDebugOverlay(api) {
       if (armLabel) drawOvLabel(armLabel[0] + 10, armLabel[1] + 4, ovT("手臂三段链（肩·肘·腕）", "3-Stage Arm Chain"), "#78c8ff");
     }
 
-    if (showsMode("body")) {
+    if (embedOverlayOn && showsMode("body")) {
       const spPts = sk.spine.map(([x, y]) => toK2D(x, y));
       const collarPt = spPts[0];
       if (sk.arms.length && collarPt) {
@@ -168,7 +169,7 @@ export function mountDebugOverlay(api) {
       drawOvLabel(pChin[0] + 14, pChin[1] + 5, ovT("颈椎联动（3D 球颅枢轴）", "Cervical neck · 3D spherical pivot"), "#6ee7c8");
     }
 
-    if (showsMode("bust") && sk.bustOverlay) {
+    if (embedOverlayOn && showsMode("bust") && sk.bustOverlay) {
       const [pCL, pCR] = sk.bustOverlay.clavicle.map((p) => toK2D(...p));
       const trace = (pts, width, color) => {
         octx.beginPath();
@@ -194,7 +195,7 @@ export function mountDebugOverlay(api) {
       drawOvLabel(wire[0] + 8, wire[1], ovT("双杯钢圈 · 弹簧位移", "Cup underwires · spring offset"), "#ffd67a");
     }
 
-    if (showsMode("acc")) {
+    if (embedOverlayOn && showsMode("acc")) {
       let firstPiv = null;
       for (const pd of sk.pendulums) {
         const p0 = toK2D(pd.root[0], pd.root[1]);
@@ -217,7 +218,71 @@ export function mountDebugOverlay(api) {
       }
     }
 
-    if (sk.safeEnv && sk.safeEnv.cardinalDeg) {
+    if ((axesOn || embedOverlayOn) && sk.safeEnv && sk.headRig) {
+      const se = sk.safeEnv, hr = sk.headRig, d2r = Math.PI / 180;
+      const bY = Number(se.baseYawDeg || 0), bP = Number(se.basePitchDeg || 0), rR = Number(se.restRollDeg || 0);
+      const dY = Number(se.liveYaw || 0), dP = Number(se.livePitch || 0);
+      const [cx, cy] = toK2D(hr.center[0], hr.center[1]);
+      const pTop = toK2D(hr.crown[0], hr.crown[1]), pBot = toK2D(hr.chin[0], hr.chin[1]);
+      const fLen = Math.max(36, Math.min(140, Math.hypot(pBot[0] - pTop[0], pBot[1] - pTop[1]) * 0.52));
+      const a = -rR * d2r, ca = Math.cos(a), sa = Math.sin(a), vLen = fLen * 1.35;
+      const arrow = (x1, y1, col, lw, dash = []) => {
+        octx.strokeStyle = col; octx.fillStyle = col; octx.lineWidth = lw; octx.setLineDash(dash);
+        octx.beginPath(); octx.moveTo(cx, cy); octx.lineTo(x1, y1); octx.stroke(); octx.setLineDash([]);
+        const len = Math.hypot(x1 - cx, y1 - cy);
+        if (len > 4) {
+          const ux = (x1 - cx) / len, uy = (y1 - cy) / len, hs = 6.5;
+          octx.beginPath(); octx.moveTo(x1, y1);
+          octx.lineTo(x1 - ux * hs - uy * hs * 0.55, y1 - uy * hs + ux * hs * 0.55);
+          octx.lineTo(x1 - ux * hs + uy * hs * 0.55, y1 - uy * hs - ux * hs * 0.55);
+          octx.closePath(); octx.fill();
+        }
+      };
+      octx.save();
+      octx.strokeStyle = "rgba(245,158,11,.78)"; octx.lineWidth = 1.4; octx.setLineDash([5, 4]);
+      octx.beginPath();
+      octx.moveTo(cx - sa * fLen * 1.15, cy + ca * fLen * 1.15); octx.lineTo(cx + sa * fLen * 1.15, cy - ca * fLen * 1.15);
+      octx.moveTo(cx - ca * fLen * 0.85, cy - sa * fLen * 0.85); octx.lineTo(cx + ca * fLen * 0.85, cy + sa * fLen * 0.85);
+      octx.stroke();
+      arrow(cx + Math.sin(bY * d2r) * vLen, cy - Math.sin(bP * d2r) * vLen, "rgba(245,158,11,.92)", 2, [4, 3]);
+      arrow(cx + Math.sin((bY + dY) * d2r) * vLen, cy - Math.sin((bP + dP) * d2r) * vLen, "rgba(56,189,248,.96)", 2.3);
+      octx.beginPath(); octx.arc(cx, cy, 3.2, 0, Math.PI * 2); octx.fillStyle = "#f59e0b"; octx.fill();
+
+      const rw = 188, rh = 192, rx = Math.max(10, cw - rw - 14), ry = 62;
+      const pCx = rx + rw * 0.5, pCy = ry + 78, rad = 58, maxDeg = 32;
+      const pt = (yaw, pitch) => [pCx + (yaw / maxDeg) * rad, pCy - (pitch / maxDeg) * rad];
+      octx.fillStyle = "rgba(13,16,23,.80)"; octx.strokeStyle = "rgba(255,255,255,.14)"; octx.lineWidth = 1;
+      octx.beginPath(); octx.roundRect(rx, ry, rw, rh, 10); octx.fill(); octx.stroke();
+      octx.fillStyle = "#e2e8f0"; octx.font = '600 10.5px "PingFang SC","Microsoft YaHei UI",sans-serif';
+      octx.fillText(ovT("默认角度 · 安全椭圆雷达", "Rest Axes · Safe Cone"), rx + 10, ry + 15);
+      octx.strokeStyle = "rgba(148,163,184,.30)"; octx.setLineDash([3, 3]);
+      octx.beginPath(); octx.moveTo(pCx - rad, pCy); octx.lineTo(pCx + rad, pCy); octx.moveTo(pCx, pCy - rad); octx.lineTo(pCx, pCy + rad); octx.stroke();
+      octx.setLineDash([]);
+      const yMin = Number(se.yawMin ?? se.cardinalDeg?.left ?? -16), yMax = Number(se.yawMax ?? se.cardinalDeg?.right ?? 16);
+      const pMin = Number(se.pitchMin ?? se.cardinalDeg?.down ?? -14), pMax = Number(se.pitchMax ?? se.cardinalDeg?.up ?? 12);
+      octx.beginPath();
+      for (let i = 0; i <= 72; i++) {
+        const th = (i / 72) * Math.PI * 2, c = Math.cos(th), s = Math.sin(th);
+        const ly = c * (c < 0 ? -yMin : yMax), lp = s * (s < 0 ? -pMin : pMax);
+        const [px, py] = pt(bY + ly * ca + lp * sa, bP - ly * sa + lp * ca);
+        i ? octx.lineTo(px, py) : octx.moveTo(px, py);
+      }
+      octx.closePath(); octx.fillStyle = "rgba(56,189,248,.10)"; octx.fill();
+      octx.strokeStyle = "rgba(56,189,248,.78)"; octx.lineWidth = 1.5; octx.stroke();
+      const [ax, ay] = pt(bY, bP), [lx, ly2] = pt(bY + dY, bP + dP);
+      octx.strokeStyle = "rgba(56,189,248,.55)"; octx.lineWidth = 1.2;
+      octx.beginPath(); octx.moveTo(ax, ay); octx.lineTo(lx, ly2); octx.stroke();
+      octx.beginPath(); octx.arc(ax, ay, 3.6, 0, Math.PI * 2); octx.fillStyle = "#f59e0b"; octx.fill();
+      octx.beginPath(); octx.arc(lx, ly2, 4.2, 0, Math.PI * 2); octx.fillStyle = "#38bdf8"; octx.fill();
+      octx.strokeStyle = "#0b1120"; octx.lineWidth = 1.2; octx.stroke();
+      const fmt = v => (v >= 0 ? "+" : "") + v.toFixed(1) + "°";
+      octx.font = '600 10px "PingFang SC","Microsoft YaHei UI",monospace';
+      octx.fillStyle = "#fbbf24";
+      octx.fillText(ovT(`默认 Y${fmt(bY)} P${fmt(bP)} R${fmt(rR)}`, `Rest Y${fmt(bY)} P${fmt(bP)} R${fmt(rR)}`), rx + 10, ry + 158);
+      octx.fillStyle = "#38bdf8";
+      octx.fillText(ovT(`当前 ΔY${fmt(dY)} ΔP${fmt(dP)} (椭圆)`, `Live ΔY${fmt(dY)} ΔP${fmt(dP)} (Cone)`), rx + 10, ry + 176);
+      octx.restore();
+    } else if (embedOverlayOn && sk.safeEnv && sk.safeEnv.cardinalDeg) {
       const cd = sk.safeEnv.cardinalDeg;
       const yMin = Math.round(cd.left ?? -16), yMax = Math.round(cd.right ?? 16);
       const pMin = Math.round(cd.down ?? -14), pMax = Math.round(cd.up ?? 12);
@@ -276,7 +341,7 @@ export function mountDebugOverlay(api) {
   if (IS_EMBED) requestAnimationFrame(embedStepLoop);
 
   api.setAfterDrawHook(() => {
-    if (!embedOverlayOn) {
+    if (!embedOverlayOn && !axesOn) {
       if (ovCanvas.width) { ovCanvas.width = 0; ovCanvas.height = 0; }
       return;
     }
@@ -290,7 +355,14 @@ export function mountDebugOverlay(api) {
     set: (v) => {
       embedOverlayOn = Boolean(v);
       syncDbgBtn();
-      if (!embedOverlayOn) drawEmbedOverlay();
+      drawEmbedOverlay();
+    },
+  };
+  window.__debugAxes = {
+    get: () => axesOn,
+    set: (v) => {
+      axesOn = Boolean(v);
+      drawEmbedOverlay();
     },
   };
   syncDbgBtn();

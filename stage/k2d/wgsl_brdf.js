@@ -53,6 +53,11 @@ fn evalCharlieSheen(roughness: f32, ndoth: f32) -> f32 {
   return min((2.0 + invR) * pow(sin2h, invR * 0.5) / 6.2831853, 4.5);
 }
 
+// Neubelt & Pettineo (2013) cloth visibility term used in Google Filament.
+fn vNeubelt(ndotv: f32, ndotl: f32) -> f32 {
+  return min(1.0 / max(4.0 * (ndotl + ndotv - ndotl * ndotv), 0.04), 2.5);
+}
+
 fn evalIridescence(cosTheta: f32, thicknessNm: f32) -> vec3f {
   let opd = 2.0 * 1.33 * thicknessNm * sqrt(max(0.05, 1.0 - (1.0 - cosTheta * cosTheta) / 1.7689));
   let phase = opd * vec3f(0.0101, 0.0116, 0.0136);

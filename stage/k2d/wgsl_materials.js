@@ -106,47 +106,47 @@ fn satinLobe(n: vec3f, v: vec3f, l: vec3f, axis: vec3f, warp: f32, weft: f32) ->
   return ggxAniso(n, v, l, axis, normalize(cross(n, axis)), widthT, widthB);
 }
 
+// Google Filament Cloth BRDF: energy-conserving wrapped diffuse + D_Charlie * V_Neubelt sheen.
+fn clothWrap(nl: f32, w: f32) -> f32 {
+  let d = 1.0 + w;
+  return clamp((nl + w) / (d * d), 0.0, 1.0);
+}
+
 // x is the change in diffuse exposure, y is the directional fiber lobe.
 fn textileLight(rest: vec3f, n: vec3f, l: vec3f, v: vec3f, kind: i32, cavity: f32, slope: vec2f, rough: f32, sheen: f32) -> vec2f {
-  let h = normalize(v+l);
-  let nl = dot(n,l);
-  let nh = clamp(dot(n,h),0.0,1.0);
-  let grazing = 1.0 - clamp(dot(n,v),0.0,1.0);
-  let facing = smoothstep(-0.39,0.55,nl);
-  let change = nl - dot(rest,l);
+  let h = normalize(v + l);
+  let nl = dot(n, l);
+  let nlPos = max(nl, 0.0);
+  let nv = clamp(dot(n, v), 0.001, 1.0);
+  let nh = clamp(dot(n, h), 0.0, 1.0);
+  let facing = smoothstep(-0.35, 0.55, nl);
+  let vis = vNeubelt(nv, nlPos);
+  let cavMask = 1.0 - smoothstep(0.05, 0.65, cavity);
   if (kind == 1) {
-    let wrap = smoothstep(-0.91,0.91,nl);
-    let restWrap = smoothstep(-0.91,0.91,dot(rest,l));
-    let pile = 1.0-smoothstep(-0.36,0.28,cavity);
-    let nap = evalCharlieSheen(0.86,nh)*(0.28+1.40*grazing+0.55*pile);
-    let fuzzy = smoothstep(-0.78,0.34,nl)*(nap + 0.34*pow(grazing, 1.40) + 0.08*pile);
-    return vec2f(1.52*(wrap-restWrap) - 0.54*cavity - 0.05, fuzzy*(1.0-smoothstep(0.05,0.62,cavity)));
+    let diff = clothWrap(nl, 0.50) - clothWrap(dot(rest, l), 0.50);
+    let fuzz = evalCharlieSheen(max(rough, 0.72), nh) * vis * facing * (0.45 + 0.55 * sheen);
+    return vec2f(1.25 * diff - 0.48 * cavity, fuzz * cavMask);
   }
   if (kind == 2) {
-    let warp = vec3f(1.0,-slope.x*0.75,0.0);
-    let axis = normalize(warp - n*dot(n,warp));
-    let silk = satinLobe(n, v, l, axis, 0.15, 0.54);
-    let along = dot(h,axis);
-    let ribbon = exp(-24.0*along*along) * pow(nh, 2.2) * 1.15;
-    let broad = 0.54 * silk / (0.64 + silk);
-    let grazSilk = pow(grazing, 2.5) * smoothstep(-0.35, 0.45, nl) * 0.20;
-    return vec2f(1.85*change - 0.62*cavity - 0.22, facing*(ribbon + broad) + grazSilk);
+    let warp = vec3f(1.0, -slope.x * 0.75, 0.0);
+    let axis = normalize(warp - n * dot(n, warp));
+    let silk = satinLobe(n, v, l, axis, 0.18, 0.56);
+    let along = dot(h, axis);
+    let ribbon = exp(-20.0 * along * along) * pow(nh, 2.2) * 0.85;
+    let broad = 0.44 * silk / (0.68 + silk);
+    let edge = evalCharlieSheen(max(rough, 0.42), nh) * vis * facing * 0.25;
+    return vec2f(1.35 * (nl - dot(rest, l)) - 0.45 * cavity - 0.10, facing * (ribbon + broad) + edge);
   }
-  let nap = evalCharlieSheen(rough,nh);
-  // The material buffer stores 8-bit UNORM. Compare the rounded bin.
-  let pile = select(0.0, 0.76 + 0.24*sheen, min(rough,sheen) >= 184.0/255.0);
-  let rim = pow(grazing, 1.85) * smoothstep(-0.74,0.36,nl);
-  let fuzz = nap * (0.20 + 0.80*sheen) * (0.14*facing + 0.72*rim) + 0.18*rim*(0.40+0.60*sheen);
-  let side = smoothstep(0.04,0.58,grazing) * smoothstep(-0.56,0.42,nl);
-  let velvet = (nap + 0.20)*side*4.5;
-  let fiber = mix(fuzz, velvet, pile) * (1.0-smoothstep(0.05,0.66,cavity));
+  let rSheen = select(max(rough, 0.58), max(rough, 0.68), kind == 3);
+  let charlie = evalCharlieSheen(rSheen, nh) * vis * facing * cavMask;
   if (kind == 3) {
-    let face = dot(n.xy,l.xy);
-    let twillAxis = normalize(vec3f(0.707, 0.707, 0.0) - n * (0.707 * (n.x + n.y)));
-    let twill = satinLobe(n, v, l, twillAxis, 0.34, 0.66) * facing * 0.28 + 0.22*pow(grazing,1.9)*smoothstep(-0.55,0.45,nl);
-    return vec2f(change*2.05 + 1.35*face - 1.30*cavity - 0.04 - 0.32*pile, fiber + twill);
+    let diff = clothWrap(nl, 0.35) - clothWrap(dot(rest, l), 0.35);
+    return vec2f(1.15 * diff - 0.58 * cavity, charlie * sheen * 0.32);
   }
-  return vec2f(change*1.62 - 0.56*cavity - 0.36*pile, fiber);
+  let pile = select(0.0, 0.76 + 0.24 * sheen, min(rough, sheen) >= 184.0 / 255.0);
+  let diff = clothWrap(nl, 0.40) - clothWrap(dot(rest, l), 0.40);
+  let fiber = charlie * mix(0.24 + 0.46 * sheen, 2.2, pile);
+  return vec2f(1.20 * diff - 0.48 * cavity - 0.28 * pile, fiber);
 }
 
 fn crystalEyeLight(p: vec2f, N: vec3f, L: vec3f, color: vec3f, pigment: vec3f) -> vec3f {

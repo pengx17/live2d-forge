@@ -529,7 +529,7 @@ function stepDirector(dt, override = null, doDraw = true) {
     saccCx = curNx; saccCy = curNy; saccTx = curNx; saccTy = curNy;
     const eyeUV = player.getEyeScreenUV ? player.getEyeScreenUV() : [0.5, 0.30, canvas.clientWidth || 720, canvas.clientHeight || 960];
     const cssW = Math.max(1, eyeUV[2] || canvas.clientWidth || 720), cssH = Math.max(1, eyeUV[3] || canvas.clientHeight || 960);
-    const refX = Math.max(60, Math.min(cssW * 0.34, cssH * 0.22)), upRefY = Math.max(50, eyeUV[1] * cssH * 0.65), downRefY = Math.max(70, Math.min(cssW * 0.48, cssH * 0.24));
+    const refX = Math.max(60, Math.min(cssW * 0.34, cssH * 0.22)), upRefY = Math.max(50, eyeUV[1] * cssH * 0.72), downRefY = Math.max(110, (1 - eyeUV[1]) * cssH * 0.78);
     const dxPx = (lanTrack.x - eyeUV[0]) * cssW, dyPx = (eyeUV[1] - lanTrack.y) * cssH;
     gxTarget = Math.max(-1, Math.min(1, dxPx / refX));
     gyTarget = Math.max(-1, Math.min(1, dyPx / (dyPx > 0 ? upRefY : downRefY)));
@@ -627,9 +627,9 @@ function stepDirector(dt, override = null, doDraw = true) {
   const idleGazeGain = idleAlive * (1.0 - mouseGainCur) * (speakingPreview ? 0.42 : 0.78);
   const swayWaveHead = Math.sin(t * (2 * Math.PI / 6.8));
   const swayWaveBody = Math.sin(t * (2 * Math.PI / 6.8) - 0.18);
-  const f9 = Boolean(player.k2d?.head?.hasFaceDepth), angX = sx * ((f9 ? 20 : 16.5) * mouseGainCur + (f9 ? 13 : 12.5) * idleGazeGain) + idleAlive * idleSpeakAtten * (1.8 * swayWaveHead);
-  const angY = (sy >= 0 ? sy * ((f9 ? 10.5 : 6.2) * mouseGainCur + (f9 ? 5.5 : 4.8) * idleGazeGain) : sy * ((f9 ? 13.5 : 10.5) * mouseGainCur + (f9 ? 8.2 : 7.5) * idleGazeGain)) + breathLag * 0.10 + idleAlive * idleSpeakAtten * (breathRaw - 0.5);
-  const angZ = sx * (2.6 * mouseGainCur + 1.8 * idleGazeGain) + idleAlive * idleSpeakAtten * (1.15 * swayWaveHead);
+  const nr = player.k2d?.neural, f9 = Boolean(player.k2d?.head?.hasFaceDepth), nrYaw = nr ? (sx < 0 ? -nr.limits.yawMin : nr.limits.yawMax) : (f9 ? 20 : 16.5), angX = sx * (nrYaw * mouseGainCur + Math.min(16, nrYaw * 0.65) * idleGazeGain) + idleAlive * idleSpeakAtten * (1.8 * swayWaveHead);
+  const angY = (sy >= 0 ? sy * ((nr ? nr.limits.pitchMax : f9 ? 10.5 : 6.2) * mouseGainCur + (nr ? Math.min(8, nr.limits.pitchMax * 0.5) : f9 ? 5.5 : 4.8) * idleGazeGain) : sy * ((nr ? -nr.limits.pitchMin : f9 ? 13.5 : 10.5) * mouseGainCur + (nr ? Math.min(9, -nr.limits.pitchMin * 0.6) : f9 ? 8.2 : 7.5) * idleGazeGain)) + breathLag * 0.10 + idleAlive * idleSpeakAtten * (breathRaw - 0.5);
+  const angZ = sx * ((nr ? 3.0 : 2.6) * mouseGainCur + 1.8 * idleGazeGain) + idleAlive * idleSpeakAtten * (1.15 * swayWaveHead);
 
   const use25d = !override || typeof override.voiceTime === "number";
   const bodyX = use25d ? (sx * (5.2 * mouseGainCur + 3.6 * idleGazeGain) + idleSpeakAtten * 0.95 * swayWaveBody) : 0.0;
@@ -645,7 +645,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   const vorY = Math.max(-0.28, Math.min(0.24, -(sm.pitch / 16.0) * 0.22 * eyeContactWeight));
   const eyeGainX = (override || lanTrack || touchGazeClock > 0) ? 0.78 : (pointerActive ? 0.78 : 0.65);
   const eyeGainY = (override || lanTrack || touchGazeClock > 0) ? 0.62 : (pointerActive ? 0.62 : 0.48);
-  const maxEyeUp = override ? 0.46 : (pointerActive || lanTrack ? 0.46 : 0.32);
+  const maxEyeUp = (override ? 0.46 : (pointerActive || lanTrack ? 0.42 : 0.32)) * (1 - Math.max(0, Math.min(1, sm.pitch / 22)) * 0.52);
   const maxEyeDn = override ? 0.64 : (pointerActive || lanTrack ? 0.64 : 0.48);
   let eyeX = Math.max(-0.82, Math.min(0.82, curNx * eyeGainX + vorX + (idleAlive ? 0.022 * Math.sin(t * 1.7 + 0.4) * eyeContactWeight : 0)));
   let eyeY = Math.max(-maxEyeDn, Math.min(maxEyeUp, curNy * eyeGainY + vorY + (idleAlive ? 0.014 * Math.cos(t * 1.3) * eyeContactWeight : 0)));
@@ -835,9 +835,9 @@ function stepDirector(dt, override = null, doDraw = true) {
   prevYaw = sm.headYaw;
 
   const ov = override?.pose || (!override ? adv.pose : null), pick = (k, v) => (ov && k in ov ? ov[k] : v);
-  const outYaw = Math.max(f9 ? -20 : -19.5, Math.min(f9 ? 20 : 19.5, pick("yaw", sm.yaw)));
-  const outPitch = Math.max(f9 ? -13.5 : -13.0, Math.min(f9 ? 10.5 : 8.2, pick("pitch", sm.pitch)));
-  const outTilt = Math.max(f9 ? -12 : -9.5, Math.min(f9 ? 12 : 9.5, pick("roll", sm.tilt)));
+  const outYaw = Math.max(nr ? nr.limits.yawMin : f9 ? -20 : -19.5, Math.min(nr ? nr.limits.yawMax : f9 ? 20 : 19.5, pick("yaw", sm.yaw)));
+  const outPitch = Math.max(nr ? nr.limits.pitchMin : f9 ? -13.5 : -13.0, Math.min(nr ? nr.limits.pitchMax : f9 ? 10.5 : 8.2, pick("pitch", sm.pitch)));
+  const outTilt = Math.max(nr ? nr.limits.rollMin : f9 ? -12 : -9.5, Math.min(nr ? nr.limits.rollMax : f9 ? 12 : 9.5, pick("roll", sm.tilt)));
   const outBodyX = Math.max(-9, Math.min(9, sm.bodyX));
   const outBodyY = Math.max(-7, Math.min(7, sm.bodyY));
   const outBodyZ = Math.max(-8, Math.min(8, sm.bodyZ));
@@ -974,7 +974,7 @@ window.__reset1999 = () => {
 window.__getStageStatus = () => ({
   currentId, hasPlayer: Boolean(player), rafActive: Boolean(rafId),
   loaderHidden: loaderEl ? loaderEl.classList.contains("hidden") : true,
-  isMobile: IS_MOBILE, engine: "k2d",
+  isMobile: IS_MOBILE, engine: "k2d", hasNeuralRig: Boolean(player?.k2d?.hasNeuralRig), inverted: player?.k2d?.getSkeletonDebug?.()?.inverted ?? null, anchorError: player?.k2d?.getSkeletonDebug?.()?.state?.anchorError ?? 0, minDetBase: player?.k2d?.neural?.minDetBase?.() ?? null, minDetFg: player?.k2d?.neural?.minDetFg?.() ?? null,
 });
 
 const activePointers = new Map();
@@ -1013,7 +1013,7 @@ function updatePointerGaze(e, isTouchHold = false) {
   const cssW = Math.max(1, eyeUV[2] || r.width), cssH = Math.max(1, eyeUV[3] || r.height);
   const refX = Math.max(60, Math.min(cssW * 0.36, cssH * 0.24));
   const upRefY = Math.max(50, eyeUV[1] * cssH * 0.72);
-  const downRefY = Math.max(80, Math.min(cssW * 0.56, cssH * 0.30));
+  const downRefY = Math.max(110, (1 - eyeUV[1]) * cssH * 0.78);
   const dxPx = (u - eyeUV[0]) * cssW;
   const dyPx = (eyeUV[1] - v) * cssH;
   targetNx = Math.max(-1, Math.min(1, dxPx / refX));
