@@ -308,7 +308,7 @@ fn finish_errs(errs : Array[String]) -> Result[Unit,String] {
 
 fn structure(
   doc : json::Json, payload : Bytes, cache : Map[Int,Result[codec::Image,String]],
-  ir_opt : Option[json::Json], warnings : Array[json::Json],
+  ir_opt : Option[json::Json], warnings : Array[json::Json], metrics : Array[(String,json::Json)],
 ) -> Result[Unit,String] {
   let errs : Array[String] = []
   let stage = stage_of(doc)
@@ -484,6 +484,66 @@ fn structure(
     }
     None => ()
   }
+  let (cw,ch) = match xy(stage,"size") {
+    Ok(v) => v
+    Err(_) => {
+      let c = value(value(doc,"skeleton"),"canvas")
+      (c.get_f64("w").unwrap_or(0.0),c.get_f64("h").unwrap_or(0.0))
+    }
+  }
+  if cw > 0.0 && ch > 0.0 {
+    let has_child : Map[String,Bool] = Map::new()
+    for row in layers {
+      let p = value(value(row,"ir"),"attach").get_str("parent").unwrap_or("")
+      if p != "" { has_child.set(p,true) }
+    }
+    let orn_active : Array[json::Json] = []
+    let orn_missing : Array[json::Json] = []
+    let orn_fitted : Array[json::Json] = []
+    let c_area = cw*ch
+    for i in 0..layers.length() {
+      let row = layers[i]
+      if row.get_bool("hidden") == Some(true) || row.get_bool("dressHem") == Some(true) { continue }
+      let ir = value(row,"ir"); let dom = ir.get_str("domain").unwrap_or("")
+      if dom == "" || ["hair","skin","eye"].contains(dom) { continue }
+      let att = value(ir,"attach")
+      let fr = att.get_str("frame").unwrap_or(""); let par = att.get_str("parent").unwrap_or("")
+      if fr == "head" || par == "" { continue }
+      let pi = match by_slice.get(par) { Some(v) => v; None => match by_name.get(par) { Some(v) => v; None => continue } }
+      if pi == i { continue }
+      let slice = row.get_str("slice").unwrap_or(k2d::skeleton_slice_alias(i))
+      let nm = row.get_str("name").unwrap_or(slice)
+      let prow = layers[pi]
+      let lw = row.get_f64("w").unwrap_or(0.0); let lh = row.get_f64("h").unwrap_or(0.0)
+      let px = prow.get_f64("x").unwrap_or(0.0); let py = prow.get_f64("y").unwrap_or(0.0)
+      let pw = prow.get_f64("w").unwrap_or(0.0); let ph = prow.get_f64("h").unwrap_or(0.0)
+      let l_area = lw*lh; let p_area = (pw*ph).max(1.0)
+      let mode = att.get_str("mode").unwrap_or("")
+      if fr == "body" && mode == "free" && l_area*25.0 > c_area && l_area > p_area { continue }
+      if mode == "free" || mode == "hinged" {
+        let valid_anc = match xy(att,"anchor") {
+          Ok((u,v)) => u*cw >= px && u*cw <= px+pw && v*ch >= py && v*ch <= py+ph
+          Err(_) => false
+        }
+        if valid_anc {
+          orn_active.push(json::Json::str(slice))
+        } else {
+          orn_missing.push(json::Json::str(slice))
+          warnings.push(json::Json::str("structure: ornament missing valid attach.anchor: "+slice+" ("+nm+")"))
+        }
+      } else if mode == "fitted" && cw >= 64.0 && ch >= 64.0 && !has_child.contains(slice) && !has_child.contains(nm) &&
+      l_area*66.0 <= c_area && l_area*4.0 <= p_area && (dom == "metal" || dom == "dielectric" || ir.get_f64("rigidity").unwrap_or(1.0) < 0.5) {
+        orn_fitted.push(json::Json::str(slice))
+      }
+    }
+    if orn_active.length()+orn_missing.length()+orn_fitted.length() > 0 {
+      metrics.push(("ornamentAudit",json::Json::obj([
+        ("active",json::Json::arr(orn_active)),
+        ("missingAnchor",json::Json::arr(orn_missing)),
+        ("fittedCandidates",json::Json::arr(orn_fitted)),
+      ])))
+    }
+  }
   finish_errs(errs)
 }
 
@@ -569,6 +629,28 @@ fn rig_head(
     for tn in ["口P2L_0","口P2L_1","口P2L_2","口P2L_3"] { if names.contains(tn) { p2l_n = p2l_n+1 } }
     if p2l_n > 0 && p2l_n < 4 && (layers.length() >= 4 || p2l_n > 1) { errs.push("incomplete p2lMouth tiles") }
   }
+  let rl_arr = face.get_array("RL").unwrap_or([])
+  let rr_arr = face.get_array("RR").unwrap_or([])
+  let f_len = rl_arr.length().min(rr_arr.length())
+  if f_len >= 4 {
+    let roll = (stage.get_f64("headRestRoll").unwrap_or(0.0)*100.0).round()/100.0
+    let lo = f_len*35/100; let hi = (f_len*75/100).max(lo+1).min(f_len)
+    let mut sl = 0.0; let mut sr = 0.0
+    for k in lo..hi {
+      sl = sl+rl_arr[k].as_f64().unwrap_or(0.0)
+      sr = sr+rr_arr[k].as_f64().unwrap_or(0.0)
+    }
+    let asym = if sl+sr > 1.0e-6 { ((sl-sr)/(sl+sr)).max(-0.98).min(0.98) } else { 0.0 }
+    let base_yaw = (asym.asin()*180.0/3.141592653589793*100.0).round()/100.0
+    metrics.push(("headRestRollDeg",json::Json::float(roll)))
+    metrics.push(("baseYawEstDeg",json::Json::float(base_yaw)))
+    if base_yaw.abs() >= 6.0 || roll.abs() >= 5.0 {
+      let neg = -(((24.0+base_yaw).max(8.0).min(28.0)*10.0).round()/10.0)
+      let pos = ((24.0-base_yaw).max(8.0).min(28.0)*10.0).round()/10.0
+      metrics.push(("safeYawRangeDeg",json::Json::arr([json::Json::float(neg),json::Json::float(pos)])))
+      metrics.push(("poseAdvisory",json::Json::str("tilted/turned source art (roll="+roll.to_string()+"deg, baseYaw="+base_yaw.to_string()+"deg); recommended yaw ["+neg.to_string()+", "+pos.to_string()+"]deg")))
+    }
+  }
   match verify_face9(stage,metrics) { Ok(_) => (); Err(msg) => errs.push(msg) }
   finish_errs(errs)
 }
@@ -605,7 +687,7 @@ pub fn verify_bundle_full(data : Bytes, orig : Option[codec::Image], ir_opt : Op
       record("contacts",seams(doc,payload,cache))
       let priv_ir = match ir_opt { Some(d) => private_data(d); None => false }
       record("privacy",if private_data(doc) || priv_ir { Err("restricted metadata") } else { Ok(()) })
-      record("structure",structure(doc,payload,cache,ir_opt,warnings))
+      record("structure",structure(doc,payload,cache,ir_opt,warnings,metrics))
       record("rig_head",rig_head(doc,payload,cache,warnings,metrics))
       record("pixels",pixels(doc,payload,cache,orig,ir_opt,warnings,metrics))
     }
