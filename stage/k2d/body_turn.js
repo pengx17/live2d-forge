@@ -74,27 +74,27 @@ export function createBodyTurn(rig) {
     const xRel = dotS(xRest, yRest), h = dotU(xRest, yRest);
     const tY = (h - waistH) / torsoSpan;
     const waistFade = sstep(-0.78, 0.14, tY);
-    const neckLock = 1 - sstep(0.92, 1.24, tY);
+    const neckLock = 1 - sstep(0.90, 1.06, tY);
     const vEnv = waistFade * neckLock;
     if (vEnv < 1e-5) { out[0] = 0; out[1] = 0; return; }
 
     const u = xRel / cylR, au = Math.abs(u);
-    const gauss = Math.exp(-0.5 * (u / 0.56) ** 2);
+    const gauss = Math.exp(-0.5 * (u / 0.52) ** 2);
     const edgeFade = 1 - sstep(0.95, 1.85, au);
-    const arcProfile = 0.18 * edgeFade + 0.82 * gauss;
+    const arcProfile = 0.12 * edgeFade + 0.88 * gauss;
     const chestBell = Math.exp(-(((tY - 0.58) / 0.44) ** 2));
     const freeCloth = sstep(0.10, 0.38, tY) * (1 - sstep(0.68, 0.88, tY)) * Math.exp(-0.5 * (u / 0.64) ** 2);
-    const shBand = sstep(0.20, 0.72, tY) * (1 - sstep(1.12, 1.38, tY));
+    const shBand = sstep(0.20, 0.72, tY) * (1 - sstep(1.06, 1.28, tY));
 
     const perspW = 1 - sstep(1.15, 2.10, au);
-    const dxArc = 0.22 * cylR * tx * arcProfile;
-    const dxPersp = (-0.075 * tx * tx - 0.052 * tx * Math.tanh(u)) * xRel * perspW;
-    const dxBreath = 0.015 * br * xRel * chestBell * (1 - sstep(1.05, 1.75, au));
-    const duS = (dxArc + dxPersp + dxBreath) * vEnv + 0.032 * cylR * lx * freeCloth;
+    const dxArc = 0.125 * cylR * tx * arcProfile;
+    const dxPersp = (-0.068 * tx * tx - 0.048 * tx * Math.tanh(u)) * xRel * perspW;
+    const dxBreath = 0.014 * br * xRel * chestBell * (1 - sstep(1.05, 1.75, au));
+    const duS = (dxArc + dxPersp + dxBreath) * vEnv + 0.026 * cylR * lx * freeCloth;
 
-    const dySh = -0.058 * cylR * tx * Math.tanh(xRel / shHalf) * shBand;
-    const dyPitch = (0.068 * cylR * ty * (0.45 + 0.55 * gauss) + 0.018 * cylR * br * chestBell) * vEnv;
-    const duU = dySh + dyPitch + 0.024 * cylR * ly * freeCloth;
+    const dySh = -0.044 * cylR * tx * Math.tanh(xRel / shHalf) * shBand;
+    const dyPitch = (0.056 * cylR * ty * (0.45 + 0.55 * gauss) + 0.016 * cylR * br * chestBell) * vEnv;
+    const duU = dySh + dyPitch + 0.020 * cylR * ly * freeCloth;
 
     out[0] = duS;
     out[1] = duU;

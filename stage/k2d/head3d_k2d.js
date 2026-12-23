@@ -727,7 +727,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const eyeWMinRatio = Math.min(eyeRW, eyeLW);
     const eyeWMaxRatio = Math.max(eyeRW, eyeLW);
     const eyeMarginOk = hasDepthGrid
-      ? (curMarginL >= -0.04 * R0 && curMarginR >= -0.04 * R0 && eyeWMinRatio >= 0.45 && eyeWMaxRatio <= 1.28)
+      ? (curMarginL >= 0.02 * R0 && curMarginR >= 0.02 * R0 && eyeWMinRatio >= 0.55 && eyeWMaxRatio <= 1.25)
       : isTrue3D
       ? (curMarginL >= Math.max(restMarginL * 0.56, 0.040 * R0) && curMarginR >= Math.max(restMarginR * 0.56, 0.040 * R0) && eyeWMinRatio >= 0.76 && eyeWMaxRatio <= 1.15)
       : ((irisR[0] - pA[0]) >= 0.14 * R0 && (pB[0] - irisL[0]) >= 0.14 * R0 && eyeWMinRatio >= 0.52);
@@ -790,7 +790,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const curSym = Math.max(1, pMid[0] - pA[0]) / Math.max(1, pB[0] - pMid[0]);
     const symRatio = curSym / Math.max(0.25, restSym);
     const symOk = hasDepthGrid
-      ? (curSym >= 0.24 && curSym <= 4.1 && symRatio >= 0.30 && symRatio <= 3.3)
+      ? (curSym >= 0.34 && curSym <= 2.95 && symRatio >= 0.42 && symRatio <= 2.38)
       : isTrue3D
       ? (curSym >= 0.48 && curSym <= 2.08 && symRatio >= 0.66 && symRatio <= 1.72)
       : (curSym >= 0.34 && curSym <= 2.95 && symRatio >= 0.40 && symRatio <= 2.50);
@@ -834,7 +834,7 @@ export function createHead3D(model, layers, tune, q = new URLSearchParams()) {
     const baseYawEst = Math.atan2(rlEye - rrEye, rlEye + rrEye) / DEG * 1.45;
     const dYaw = yaw / DEG, effYaw = baseYawEst + dYaw, effPitch = pitch / DEG;
     const budgetOk = !isTrue3D || (hasDepthGrid
-      ? (Math.abs(dYaw) <= 21.0 && Math.abs(effYaw) <= 32.0 && effPitch >= -14.5 && effPitch <= 11.5)
+      ? (Math.abs(dYaw) <= 21.0 && Math.abs(effYaw) <= 24.0 && effPitch >= -14.5 && effPitch <= 11.5)
       : (Math.hypot(effYaw / 26.5, effPitch / (effPitch < 0 ? 19.5 : 13.5)) <= 1.0 && Math.hypot(dYaw / 17.5, effPitch / (effPitch < 0 ? 19.5 : 13.5)) <= 1.0));
 
     Object.assign(pose, saved);
