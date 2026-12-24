@@ -524,5 +524,29 @@ test "pack --neural-rig and pack inject-neural-rig inject validated stage.neural
   debug_assert(rep1.get_bool("ok") == Some(true) && rep1.get("summary").unwrap_or(json::Json::null()).get("neuralRig").is_some(),"verify injected bundle ok")
   let rep2 = qa::verify_bundle(fs_read_bytes(world,with_nr).unwrap_or(Bytes::new(0)))
   debug_assert(rep2.get_bool("ok") == Some(true) && rep2.get("summary").unwrap_or(json::Json::null()).get("neuralRig").is_some(),"verify --neural-rig bundle ok")
+  let pl1 = "{'yawMin':-16.0,'yawMax':26.0,'pitchMin':-15.5,'pitchMax':20.0,'rollMin':-9.0,'rollMax':9.0}"
+  let pl2 = "{'poseLimits':{'yawMin':-12.0,'yawMax':22.0,'pitchMin':-14.0,'pitchMax':18.0,'rollMin':-8.0,'rollMax':8.0,'cornerPower':3.0}}"
+  let pl_bad = "{'yawMin':-30.0,'yawMax':26.0,'pitchMin':-15.5,'pitchMax':20.0,'rollMin':-9.0,'rollMax':9.0}"
+  let _ = fs_write(world,root+"/pl1.json",pl1.replace("'","\""))
+  let _ = fs_write(world,root+"/pl2.json",pl2.replace("'","\""))
+  let _ = fs_write(world,root+"/pl_bad.json",pl_bad.replace("'","\""))
+  let rig_with_pl = rig_json.replace("'bodyB64':","'poseLimits':"+pl1+",'bodyB64':")
+  let _ = fs_write(world,root+"/rig_pl.json",rig_with_pl.replace("'","\""))
+  let inj_pl = root+"/inj_pl.k2d"
+  let ov_pl = root+"/ov_pl.k2d"
+  let patch0s = root+"/patch0s.k2d"
+  let pack0s = root+"/pack0s.k2d"
+  debug_assert(cmd_pack(world,["live2d-forge","pack","inject-neural-rig",base_k2d,root+"/rig_pl.json",inj_pl]) == Ok(0),"inject rig with embedded poseLimits ok")
+  debug_assert(cmd_pack(world,["live2d-forge","pack","inject-neural-rig",base_k2d,root+"/rig_pl.json",ov_pl,"--pose-limits",root+"/pl2.json"]) == Ok(0),"--pose-limits overrides embedded poseLimits")
+  debug_assert(cmd_pack(world,["live2d-forge","pack","inject-neural-rig",injected,patch0s,"--pose-limits",root+"/pl1.json"]) == Ok(0),"0s inject-neural-rig --pose-limits ok")
+  debug_assert(cmd_pack(world,["live2d-forge","pack",injected,"--pose-limits",root+"/pl2.json","-o",pack0s]) == Ok(0),"0s pack --pose-limits ok")
+  debug_assert(cmd_pack(world,["live2d-forge","pack","inject-neural-rig",base_k2d,root+"/no_nr.k2d","--pose-limits",root+"/pl1.json"]).is_err(),"rejects 0s patch on bundle without neuralRig")
+  debug_assert(cmd_pack(world,["live2d-forge","pack","inject-neural-rig",injected,root+"/bad_pl.k2d","--pose-limits",root+"/pl_bad.json"]).is_err(),"rejects poseLimits > axisScale")
+  let rep_p = qa::verify_bundle(fs_read_bytes(world,patch0s).unwrap_or(Bytes::new(0)))
+  let nr_p = rep_p.get("summary").unwrap_or(json::Json::null()).get("neuralRig").unwrap_or(json::Json::null())
+  debug_assert(rep_p.get_bool("ok") == Some(true) && nr_p.get("poseLimits").unwrap_or(json::Json::null()).get_f64("cornerPower") == Some(2.0),"verify surfaces normalized poseLimits")
+  let rep_ov = qa::verify_bundle(fs_read_bytes(world,ov_pl).unwrap_or(Bytes::new(0)))
+  let nr_ov = rep_ov.get("summary").unwrap_or(json::Json::null()).get("neuralRig").unwrap_or(json::Json::null())
+  debug_assert(rep_ov.get_bool("ok") == Some(true) && nr_ov.get("poseLimits").unwrap_or(json::Json::null()).get_f64("yawMin") == Some(-12.0),"override applied in verify summary")
   let _ = host::remove_tree(world,root)
 }

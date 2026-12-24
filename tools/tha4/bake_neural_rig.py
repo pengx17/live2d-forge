@@ -41,10 +41,21 @@ import time
 import zipfile
 from pathlib import Path
 
-import cv2
-import numpy as np
-from PIL import Image, ImageDraw
-from scipy.ndimage import distance_transform_edt, gaussian_filter
+try:
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from scipy.ndimage import distance_transform_edt, gaussian_filter
+except ImportError:
+    cv2 = np = Image = ImageDraw = distance_transform_edt = gaussian_filter = None  # type: ignore[assignment]
+
+DEFAULT_AXIS_SCALE = {
+    "yawDeg": 28.0,
+    "pitchDeg": 22.0,
+    "rollDeg": 20.0,
+    "bodyYawDeg": 16.0,
+    "bodyLeanDeg": 10.0,
+}
 
 THA_DIR = Path("/content/talking-head-anime-4-demo")
 THA_WEIGHTS_URL = (
@@ -200,10 +211,103 @@ def rotate_layer_around_piv(tile_pm: np.ndarray, lx: int, ly: int, piv: tuple[fl
     )
 
 
-def classify_layer_plane(layer: dict) -> tuple[bool, str]:
+def load_bake_hint(
+    hint_path: Path | None,
+    base_yaw: float | None = None,
+    base_pitch: float | None = None,
+    rest_roll: float | None = None,
+) -> dict | None:
+    raw: dict = {}
+    if hint_path is not None:
+        loaded = json.loads(hint_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ValueError(f"Hint file must contain a JSON object: {hint_path}")
+        raw = loaded
+    has_cli = base_yaw is not None or base_pitch is not None or rest_roll is not None
+    if not raw and not has_cli:
+        return None
+
+    axis_scale = dict(DEFAULT_AXIS_SCALE)
+    if "axisScale" in raw:
+        ov = raw["axisScale"]
+        if not isinstance(ov, dict):
+            raise ValueError("hint.axisScale must be an object")
+        for k, v in ov.items():
+            if k not in DEFAULT_AXIS_SCALE:
+                raise ValueError(f"Unknown hint.axisScale key: {k}")
+            fv = float(v)
+            if not (math.isfinite(fv) and 0.0 < fv <= 90.0):
+                raise ValueError(f"Invalid hint.axisScale.{k}: {v}")
+            axis_scale[k] = round(fv, 4)
+
+    plane_overrides: dict[str, str] = {}
+    for key, plane in (("fgLayers", "fg"), ("backLayers", "back"), ("baseLayers", "face")):
+        items = raw.get(key)
+        if items is None:
+            continue
+        if not isinstance(items, list) or not all(isinstance(x, str) and x for x in items):
+            raise ValueError(f"hint.{key} must be a list of non-empty layer names")
+        for name in items:
+            if name in plane_overrides and plane_overrides[name] != plane:
+                raise ValueError(f"Layer '{name}' assigned to conflicting planes in hint")
+            plane_overrides[name] = plane
+
+    by = float(base_yaw) if base_yaw is not None else float(raw["baseYawDeg"]) if "baseYawDeg" in raw else None
+    bp = float(base_pitch) if base_pitch is not None else float(raw["basePitchDeg"]) if "basePitchDeg" in raw else None
+    rr = float(rest_roll) if rest_roll is not None else float(raw["restRollDeg"]) if "restRollDeg" in raw else None
+    for tag, val in (("baseYawDeg", by), ("basePitchDeg", bp), ("restRollDeg", rr)):
+        if val is not None and not (math.isfinite(val) and abs(val) <= 90.0):
+            raise ValueError(f"Invalid hint.{tag}: {val}")
+
+    has_pose_cfg = by is not None or bp is not None or rr is not None or "poseLimits" in raw
+    pose_limits = None
+    if has_pose_cfg:
+        y_bias = by or 0.0
+        p_bias = bp or 0.0
+        r_bias = rr or 0.0
+        derived = {
+            "yawMin": -round(min(axis_scale["yawDeg"], max(8.0, 24.0 + y_bias)), 2),
+            "yawMax": round(min(axis_scale["yawDeg"], max(8.0, 24.0 - y_bias)), 2),
+            "pitchMin": -round(min(axis_scale["pitchDeg"], max(6.0, 20.0 + p_bias)), 2),
+            "pitchMax": round(min(axis_scale["pitchDeg"], max(6.0, 20.0 - p_bias)), 2),
+            "rollMin": -round(min(axis_scale["rollDeg"], max(6.0, 20.0 - 0.5 * abs(r_bias))), 2),
+            "rollMax": round(min(axis_scale["rollDeg"], max(6.0, 20.0 - 0.5 * abs(r_bias))), 2),
+            "cornerPower": 2.0,
+        }
+        if "poseLimits" in raw:
+            pl_raw = raw["poseLimits"]
+            if not isinstance(pl_raw, dict):
+                raise ValueError("hint.poseLimits must be an object")
+            allowed_pl = set(derived.keys())
+            for k, v in pl_raw.items():
+                if k not in allowed_pl:
+                    raise ValueError(f"Unknown hint.poseLimits key: {k}")
+                derived[k] = round(float(v), 4)
+        for lo_k, hi_k, cap_k in (("yawMin", "yawMax", "yawDeg"), ("pitchMin", "pitchMax", "pitchDeg"), ("rollMin", "rollMax", "rollDeg")):
+            lo, hi, cap = derived[lo_k], derived[hi_k], axis_scale[cap_k]
+            if not (math.isfinite(lo) and math.isfinite(hi) and lo <= 0.0 <= hi and abs(lo) <= cap and abs(hi) <= cap):
+                raise ValueError(f"Invalid poseLimits {lo_k}={lo}, {hi_k}={hi} for axisScale.{cap_k}={cap}")
+        cp = derived["cornerPower"]
+        if not (math.isfinite(cp) and 2.0 <= cp <= 8.0):
+            raise ValueError(f"Invalid poseLimits cornerPower={cp} (expected [2.0, 8.0])")
+        pose_limits = derived
+
+    return {
+        "axisScale": axis_scale,
+        "poseLimits": pose_limits,
+        "planeOverrides": plane_overrides,
+        "bias": {"baseYawDeg": by, "basePitchDeg": bp, "restRollDeg": rr},
+    }
+
+
+def classify_layer_plane(layer: dict, plane_overrides: dict[str, str] | None = None) -> tuple[bool, str]:
     """Generic path + IR plane classifier matching stage/k2d/neural_rig.js (zero layer-name hardcoding)."""
     pt = layer.get("path", "") or ""
     nm = layer.get("name", "") or ""
+    if plane_overrides:
+        for key in (nm, layer.get("slice", "") or "", layer.get("id", "") or ""):
+            if key and key in plane_overrides:
+                return True, plane_overrides[key]
     ir = layer.get("ir") if isinstance(layer.get("ir"), dict) else {}
     attach = ir.get("attach") if isinstance(ir.get("attach"), dict) else {}
     frame = attach.get("frame", "") or ""
@@ -228,7 +332,7 @@ def classify_layer_plane(layer: dict) -> tuple[bool, str]:
     return is_head, "body"
 
 
-def render_k2d_world_planes(k2d_path: Path):
+def render_k2d_world_planes(k2d_path: Path, plane_overrides: dict[str, str] | None = None):
     with open(k2d_path, "rb") as f:
         magic = f.read(4)
         assert magic == b"K2D2", f"Expected K2D2, got {magic}"
@@ -304,7 +408,7 @@ def render_k2d_world_planes(k2d_path: Path):
         if op < 0.999:
             tile_pm = tile_pm * op
 
-        is_head, plane = classify_layer_plane(l)
+        is_head, plane = classify_layer_plane(l, plane_overrides)
         x, y = int(l["x"]), int(l["y"])
         if plane == "neck":
             y0_n = float(y)
@@ -662,6 +766,7 @@ def bake_one(
     device,
     G: int = 32,
     q_scale: float = 1.0 / 32.0,
+    hint: dict | None = None,
 ) -> dict:
     import torch
     import torch.nn.functional as F
@@ -671,7 +776,15 @@ def bake_one(
     if preview_png is not None:
         preview_png.parent.mkdir(parents=True, exist_ok=True)
 
-    world_full, world_face, world_fg, world_back, world_body, z_batches, framing, waist_fade, info = render_k2d_world_planes(k2d_path)
+    axis_scale = dict(hint["axisScale"]) if hint else dict(DEFAULT_AXIS_SCALE)
+    plane_overrides = hint["planeOverrides"] if hint else None
+    pose_limits = hint["poseLimits"] if hint else None
+    if hint:
+        print("[info] Applied pre-bake hint:", json.dumps(hint), flush=True)
+
+    world_full, world_face, world_fg, world_back, world_body, z_batches, framing, waist_fade, info = render_k2d_world_planes(
+        k2d_path, plane_overrides=plane_overrides
+    )
 
     pm512_full = warp_to_size(world_full, framing, 512)
     pm512_face = warp_to_size(world_face, framing, 512)
@@ -778,11 +891,17 @@ def bake_one(
     roll_back = np.zeros((9, 2, G, G), np.float32)
     body_grid = np.zeros((5, 5, 2, G, G), np.float32)
 
+    s_yaw = max(0.25, min(1.25, axis_scale["yawDeg"] / DEFAULT_AXIS_SCALE["yawDeg"]))
+    s_pitch = max(0.25, min(1.25, axis_scale["pitchDeg"] / DEFAULT_AXIS_SCALE["pitchDeg"]))
+    s_roll = max(0.25, min(1.25, axis_scale["rollDeg"] / DEFAULT_AXIS_SCALE["rollDeg"]))
+    s_byaw = max(0.25, min(1.25, axis_scale["bodyYawDeg"] / DEFAULT_AXIS_SCALE["bodyYawDeg"]))
+    s_blean = max(0.25, min(1.25, axis_scale["bodyLeanDeg"] / DEFAULT_AXIS_SCALE["bodyLeanDeg"]))
+
     for iy, hx in enumerate(keys5):
         for ix, hy in enumerate(keys5):
             if ix == 2 and iy == 2:
                 continue
-            r, db = eval_tha4_full({"head_y": hy, "head_x": hx})
+            r, db = eval_tha4_full({"head_y": hy * s_yaw, "head_x": hx * s_pitch})
             oa = r[..., 3]
             db_s = prefilter_backward_flow(db, sigma_pre)
             uf_face = backward_flow_to_forward_masked(db_s, oa, a_full, seed_mask=mask_face_seed, sigma=sigma_face, jac_thresh=0.08, jac_power=1.4)
@@ -802,7 +921,7 @@ def bake_one(
     for ir, nz in enumerate(keys9):
         if ir == 4:
             continue
-        r, db = eval_tha4_full({"neck_z": nz})
+        r, db = eval_tha4_full({"neck_z": nz * s_roll})
         oa = r[..., 3]
         db_s = prefilter_backward_flow(db, sigma_pre)
         uf_face = backward_flow_to_forward_masked(db_s, oa, a_full, seed_mask=mask_face_seed, sigma=sigma_face, jac_thresh=0.08, jac_power=1.4)
@@ -823,7 +942,7 @@ def bake_one(
         for ib, by in enumerate(keys5):
             if ib == 2 and iz == 2:
                 continue
-            rb, dbb = eval_tha4_full({"body_y": by, "body_z": bz})
+            rb, dbb = eval_tha4_full({"body_y": by * s_byaw, "body_z": bz * s_blean})
             dbb_s = prefilter_backward_flow(dbb, 1.0 * (512.0 / G) * 0.45)
             uf_b = backward_flow_to_forward_masked(dbb_s, rb[..., 3], a_full, seed_mask=None, sigma=1.6, jac_thresh=0.08, jac_power=1.4, min_valid=400)
             body_grid[iz, ib], _ = crop_and_compress_uf(uf_b, G, box512=None, min_det=0.25)
@@ -885,13 +1004,7 @@ def bake_one(
         "headBox": [u0_h, v0_h, side_h],
         "qScale": q_scale,
         "waistFade": waist_fade,
-        "axisScale": {
-            "yawDeg": 28.0,
-            "pitchDeg": 22.0,
-            "rollDeg": 20.0,
-            "bodyYawDeg": 16.0,
-            "bodyLeanDeg": 10.0,
-        },
+        "axisScale": axis_scale,
         "headBaseB64": hb_b64,
         "headFgB64": hf_b64,
         "headBackB64": hbk_b64,
@@ -900,6 +1013,8 @@ def bake_one(
         "rollBackB64": rbk_b64,
         "bodyB64": bd_b64,
     }
+    if pose_limits is not None:
+        rig_doc["poseLimits"] = pose_limits
     out_json.write_text(json.dumps(rig_doc, separators=(",", ":")), encoding="utf-8")
     raw_bytes = (head_base.size + head_fg.size + head_back.size + roll_base.size + roll_fg.size + roll_back.size + body_grid.size) * 2
     print(
@@ -1038,6 +1153,9 @@ def bake_one(
         "min_det_j_post_i16": round(float(min_det_post_q), 4),
         "framing": framing,
         "waistFade": waist_fade,
+        "axisScale": axis_scale,
+        "poseLimits": pose_limits,
+        "hint": hint,
         "meta": info,
     }
 
@@ -1049,9 +1167,18 @@ def main() -> None:
     ap.add_argument("--preview", type=Path, default=Path("out_neural_rig/bake_verify_board.png"))
     ap.add_argument("--extra", nargs=3, action="append", metavar=("K2D", "OUT_JSON", "PREVIEW_PNG"),
                     help="Additional character(s) to bake on the same warm GPU session")
+    ap.add_argument("--hint", type=Path, default=None,
+                    help="Optional pre-bake hint JSON (baseYawDeg/basePitchDeg/restRollDeg, axisScale, poseLimits, fgLayers/backLayers/baseLayers)")
+    ap.add_argument("--base-yaw", type=float, default=None, help="Initial artwork yaw bias in degrees (negative = facing viewer-left)")
+    ap.add_argument("--base-pitch", type=float, default=None, help="Initial artwork pitch bias in degrees (positive = looking up)")
+    ap.add_argument("--rest-roll", type=float, default=None, help="Initial artwork head roll bias in degrees")
     ap.add_argument("--grid", type=int, default=32)
     ap.add_argument("--q-scale", type=float, default=1.0 / 32.0)
     args = ap.parse_args()
+
+    hint = load_bake_hint(args.hint, base_yaw=args.base_yaw, base_pitch=args.base_pitch, rest_roll=args.rest_roll)
+    if cv2 is None or np is None or Image is None or distance_transform_edt is None:
+        raise RuntimeError("Missing vision dependencies (cv2, numpy, pillow, scipy)")
 
     setup_tha4()
     sys.path.insert(0, str(THA_DIR / "src"))
@@ -1067,13 +1194,13 @@ def main() -> None:
     pp = get_pose_parameters()
     n_params = pp.get_parameter_count()
 
-    jobs = [(args.k2d, args.out, args.preview)]
+    jobs = [(args.k2d, args.out, args.preview, hint)]
     for ek, eo, ep in (args.extra or []):
-        jobs.append((Path(ek), Path(eo), Path(ep)))
+        jobs.append((Path(ek), Path(eo), Path(ep), None))
 
     all_metrics = []
-    for k2d_p, out_p, prev_p in jobs:
-        m = bake_one(k2d_p, out_p, prev_p, poser, pp, n_params, device, G=args.grid, q_scale=args.q_scale)
+    for k2d_p, out_p, prev_p, job_hint in jobs:
+        m = bake_one(k2d_p, out_p, prev_p, poser, pp, n_params, device, G=args.grid, q_scale=args.q_scale, hint=job_hint)
         all_metrics.append(m)
         (out_p.parent / f"{out_p.stem}_metrics.json").write_text(json.dumps(m, indent=2), encoding="utf-8")
 

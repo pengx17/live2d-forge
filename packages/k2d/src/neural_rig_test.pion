@@ -107,3 +107,54 @@ test "neuralRig supports optional headBox scaling and paired headBackB64/rollBac
   let nr = sk_get(sk_get(doc,"stage"),"neuralRig")
   debug_assert(nr.get("headBox").is_some() && nr.get("headBackB64").is_some() && nr.get("rollBackB64").is_some(),"inject preserves optional headBox and back planes")
 }
+
+test "neuralRig validates optional poseLimits bounds, defaults cornerPower, and supports 0s patch" {
+  let base_rig = nr_fixture(4,0)
+  let rep0 = match validate_neural_rig(base_rig) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(rep0.pose_limits.is_none(),"omitted poseLimits stays compatible")
+  let pl_no_cp = jobj([
+    ("yawMin",jflt(-16.0)),("yawMax",jflt(26.0)),
+    ("pitchMin",jflt(-15.5)),("pitchMax",jflt(20.0)),
+    ("rollMin",jflt(-9.0)),("rollMax",jflt(9.0)),
+  ])
+  let with_pl = surface_field(base_rig,"poseLimits",pl_no_cp).unwrap_or(base_rig)
+  let rep1 = match validate_neural_rig(with_pl) { Ok(r) => r; Err(e) => panic(e) }
+  let norm = rep1.pose_limits.unwrap_or(json::Json::null())
+  debug_assert(norm.get_f64("yawMin") == Some(-16.0) && norm.get_f64("yawMax") == Some(26.0) && norm.get_f64("cornerPower") == Some(2.0),"normalizes default cornerPower")
+  let with_cp = surface_field(pl_no_cp,"cornerPower",jflt(4.5)).unwrap_or(pl_no_cp)
+  let rep_cp = match validate_neural_rig(surface_field(base_rig,"poseLimits",with_cp).unwrap_or(base_rig)) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(rep_cp.pose_limits.unwrap_or(json::Json::null()).get_f64("cornerPower") == Some(4.5),"accepts cornerPower in [2,8]")
+  let bad_cases = [
+    surface_field(pl_no_cp,"yawMin",jflt(-29.0)).unwrap_or(pl_no_cp),
+    surface_field(pl_no_cp,"yawMax",jflt(28.5)).unwrap_or(pl_no_cp),
+    surface_field(pl_no_cp,"pitchMin",jflt(-23.0)).unwrap_or(pl_no_cp),
+    surface_field(pl_no_cp,"rollMax",jflt(21.0)).unwrap_or(pl_no_cp),
+    surface_field(pl_no_cp,"yawMin",jflt(1.0)).unwrap_or(pl_no_cp),
+    surface_field(pl_no_cp,"yawMax",jflt(-1.0)).unwrap_or(pl_no_cp),
+    surface_field(pl_no_cp,"pitchMax",jflt(-0.5)).unwrap_or(pl_no_cp),
+    surface_field(pl_no_cp,"rollMin",jflt(0.5)).unwrap_or(pl_no_cp),
+    surface_field(pl_no_cp,"cornerPower",jflt(1.9)).unwrap_or(pl_no_cp),
+    surface_field(pl_no_cp,"cornerPower",jflt(8.1)).unwrap_or(pl_no_cp),
+    surface_field(pl_no_cp,"extra",jflt(1.0)).unwrap_or(pl_no_cp),
+    jobj([("yawMin",jflt(-10.0)),("yawMax",jflt(10.0))]),
+  ]
+  for bad in bad_cases {
+    let r = surface_field(base_rig,"poseLimits",bad).unwrap_or(base_rig)
+    debug_assert(validate_neural_rig(r).is_err(),"rejects invalid poseLimits")
+  }
+  let raw_k1 = "{'size':[64,96],'curves':{'face':{'cx':32,'y0':3,'R':[2,3,2]}},'waistY':64,"+
+  "'layers':[{'id':0,'name':'cloth','x':0,'y':0,'w':32,'h':48,'off':0,'len':4,'ir':{'domain':'fabric','attach':{'frame':'body','mode':'fitted'}}}]}"
+  let k1 = build_k2d_bytes(json::parse(raw_k1.replace("'","\"")).unwrap_or(json::Json::null()),["abcd".to_bytes()]).unwrap_or(Bytes::new(0))
+  let k2 = match build_k2d2_from_k2d1(k1) { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(patch_neural_rig(k2,None,Some(pl_no_cp)).is_err(),"rejects 0s poseLimits patch without neuralRig")
+  let with_nr = match inject_neural_rig(k2,base_rig) { Ok(b) => b; Err(e) => panic(e) }
+  let (_,base0) = match parse_k2d_any_header(with_nr) { Ok(v) => v; Err(e) => panic(e) }
+  let patched = match patch_neural_rig(with_nr,None,Some(jobj([("poseLimits",with_cp)]))) { Ok(b) => b; Err(e) => panic(e) }
+  let (doc,base1) = match parse_k2d_any_header(patched) { Ok(v) => v; Err(e) => panic(e) }
+  let pay0 = with_nr.slice(base0,with_nr.length())
+  let pay1 = patched.slice(base1,patched.length())
+  debug_assert(pay0.length() == pay1.length(),"0s patch preserves payload length")
+  for i in 0..pay0.length() { debug_assert(pay0[i] == pay1[i],"0s patch preserves payload bytes") }
+  let patched_pl = sk_get(sk_get(sk_get(doc,"stage"),"neuralRig"),"poseLimits")
+  debug_assert(patched_pl.get_f64("yawMin") == Some(-16.0) && patched_pl.get_f64("cornerPower") == Some(4.5),"0s patch wrote wrapped poseLimits")
+}
