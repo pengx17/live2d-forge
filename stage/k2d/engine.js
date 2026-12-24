@@ -882,7 +882,7 @@ export async function createK2DEngine(canvas, opts = {}) {
   const head = createHead3D(model, LAYERS, tune, q);
   const { HX, R0, S, PIV, BODY_BOTTOM, FACE_TOP, FACE_H, CHIN_Y, EYE_XZ, FIT_Z, MOUTH_ROUND, MOUTH_LEAD_FIT, SKIN, SHADE, SHELL, pose, body, surfMap, headPose, bodyT, makeGroup: rawMakeGroup, earDeform, hairPose, clumpPose, updateHeadPose } = head;
   const neural = model.neuralRig ? createNeuralRig(model.neuralRig, head, model) : null;
-  const makeGroup = neural ? (ax, ay) => neural.makeGroup(ax, ay) : rawMakeGroup;
+  const makeGroup = neural ? (ax, ay, _z, _k, _z2, opt) => neural.makeGroup(ax, ay, opt) : rawMakeGroup;
   const phys = createHairInertiaPhysics(model, byName, neural ? wrapPhysHead(head) : head, tune, eyeTune, user, q);
   const { SWAY, CLUMP_DEF, PHYS, PHYS_BY_LAYER, swayByLayer, clumpPart, hairPart, physPart } = phys;
 

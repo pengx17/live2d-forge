@@ -1,4 +1,5 @@
 import { clamp, lerp, sstep, DEG } from './head3d_k2d.js';
+import { buildAnalyticalFaceDepth, sampleFaceDepth } from './face_depth.js';
 
 export function isNeuralFg(L) {
   const p = L?.path || '';
@@ -159,6 +160,16 @@ export function createNeuralRig(cfg, head = null, model = null) {
   const PIV = head?.PIV || [0, 0], restRoll = head?.pose?.restRoll || 0;
   const hasRestRoll = Math.abs(restRoll) > 1e-6, rCos = Math.cos(restRoll), rSin = Math.sin(restRoll);
   const eps = Math.max(4, (head?.R0 || 90) * 0.08);
+  const hasGeom = Boolean(head && head.FACE_H > 8 && head.R0 > 4 && head.SKIN && typeof head.faceDepth3D === 'function');
+  const HX = hasGeom ? head.HX : 0, PY = hasGeom ? head.PY : 0;
+  const FACE_TOP = hasGeom ? head.FACE_TOP : 0, FACE_H = hasGeom ? head.FACE_H : 1;
+  const R0 = hasGeom ? head.R0 : 1, SKIN = hasGeom ? head.SKIN : null, EDGE_BAND = hasGeom ? (head.EDGE_BAND || 0) : 0;
+  const depthGrid = hasGeom && !head.hasFaceDepth && model
+    ? buildAnalyticalFaceDepth(model, { HX, FACE_TOP, FACE_H, CHIN_Y: head.CHIN_Y, CHIN_X: PIV[0], R0, S: head.S, eyeMidY: PY - 0.04 * FACE_H })
+    : null;
+  const zNorm = hasGeom
+    ? (head.hasFaceDepth ? (x, y) => head.faceDepth3D(x, y) / R0 : depthGrid ? (x, y) => sampleFaceDepth(depthGrid, x, y) : (x, y) => head.faceDepth3D(x, y) / R0)
+    : null;
 
   const uHead = new Float32Array(stride), uRoll = new Float32Array(stride);
   const uBody = new Float32Array(stride), uComp = new Float32Array(stride);
@@ -166,7 +177,7 @@ export function createNeuralRig(cfg, head = null, model = null) {
   const gridBack = hasBack ? new Float32Array(stride) : gridBase;
   const badMask = new Uint8Array(GG), blurTmp = new Float32Array(GG);
   const tmpD = [0, 0], tmpW = [0, 0], tmpC = [0, 0], lastPose = { yaw: 0, pitch: 0, roll: 0 };
-  let lastKey = '';
+  let lastKey = '', pSy = 0, pCy = 1, pSp = 0, pCp = 1, pCr = rCos, pSr = rSin, pActive = false;
 
   function interp2D(src, vx, vy, dst) {
     const fx = clamp((vx + 1) * 2, 0, 4), fy = clamp((vy + 1) * 2, 0, 4);
@@ -230,8 +241,13 @@ export function createNeuralRig(cfg, head = null, model = null) {
     if (key === lastKey) return;
     lastKey = key;
     if (Math.max(Math.abs(hy), Math.abs(hx), Math.abs(nz), Math.abs(by), Math.abs(bz)) < 1e-6) {
-      gridBase.fill(0); gridFg.fill(0); if (hasBack) gridBack.fill(0); uBody.fill(0); return;
+      gridBase.fill(0); gridFg.fill(0); if (hasBack) gridBack.fill(0); uBody.fill(0);
+      pSy = 0; pCy = 1; pSp = 0; pCp = 1; pCr = rCos; pSr = rSin; pActive = false; return;
     }
+    const yRad = yawDeg * DEG, pRad = pitchDeg * DEG, rRad = restRoll + rollDeltaDeg * DEG;
+    pSy = Math.sin(yRad); pCy = Math.cos(yRad); pSp = Math.sin(pRad); pCp = Math.cos(pRad);
+    pCr = Math.cos(rRad); pSr = Math.sin(rRad);
+    pActive = hasGeom && (Math.abs(pSy) + Math.abs(pSp) > 1e-5);
     interp2D(body, by, bz, uBody);
     solvePass(headBase, rollBase, hb, hy, hx, nz, gridBase);
     solvePass(headFg, rollFg, hb, hy, hx, nz, gridFg);
@@ -253,15 +269,46 @@ export function createNeuralRig(cfg, head = null, model = null) {
     out[1] = PIV[1] + rx * rSin + ry * rCos;
   }
 
+  function faceRadius(x0, y) {
+    return ((x0 < 0 && SKIN.RL) ? SKIN.RL(y) : (x0 > 0 && SKIN.RR) ? SKIN.RR(y) : SKIN.R(y)) + EDGE_BAND;
+  }
+
+  function addFaceRelief(xl, yl, out, extraZ = 0) {
+    if (!pActive) return;
+    const x0 = xl - HX, y0 = yl - PY;
+    const u = x0 / Math.max(faceRadius(x0, yl), 12), v = (yl - FACE_TOP) / FACE_H;
+    const env = (1 - sstep(0.45, 1.02, Math.abs(u))) * sstep(0.24, 0.45, v) * (1 - sstep(0.76, 0.99, v));
+    if (env <= 1e-5) return;
+    const zRel = Math.max(0, zNorm(xl, yl) - 0.22) + extraZ;
+    const persp = 1 / Math.max(0.75, 1 + (x0 * pSy) / (5.6 * R0)) - 1;
+    const rx = ((0.52 * zRel * R0) * pSy + x0 * (pCy - 1) * 0.72 + x0 * persp * 0.52) * env;
+    const ry = ((-0.28 * zRel * R0) * pSp + y0 * (pCp - 1) * 0.48 + y0 * persp * 0.28) * env;
+    out[0] += rx * pCr - ry * pSr;
+    out[1] += rx * pSr + ry * pCr;
+  }
+
+  function addFgRelief(xl, yl, out) {
+    if (!pActive) return;
+    const x0 = xl - HX;
+    const u = x0 / Math.max(faceRadius(x0, yl), 12), v = (yl - FACE_TOP) / FACE_H;
+    const env = (1 - sstep(0.45, 0.90, Math.abs(u))) * sstep(0.02, 0.22, v) * (1 - sstep(0.42, 0.66, v));
+    if (env <= 1e-5) return;
+    const rx = (0.20 * R0 * pSy) * env, ry = (-0.14 * R0 * pSp) * env;
+    out[0] += rx * pCr - ry * pSr;
+    out[1] += rx * pSr + ry * pCr;
+  }
+
   const mapPlane = (grid, box, xw, yw, o) => { sampleDisp(grid, xw, yw, tmpD, box); o[0] = xw + tmpD[0]; o[1] = yw + tmpD[1]; };
   const mapBase = (xw, yw, o) => mapPlane(gridBase, hb, xw, yw, o);
   const mapFg = (xw, yw, o) => mapPlane(gridFg, hb, xw, yw, o);
-  const mapHead = (plane, xl, yl, o) => {
+  const mapHead = (plane, xl, yl, o, extraZ = 0) => {
     headToWorld(xl, yl, tmpW);
     const fg = plane === true || plane === 'fg', bk = plane === 'back';
     mapPlane(fg ? gridFg : bk ? gridBack : gridBase, bk ? backBox : hb, tmpW[0], tmpW[1], o);
+    if (fg) addFgRelief(xl, yl, o);
+    else if (!bk) addFaceRelief(xl, yl, o, extraZ);
   };
-  const mapHeadBase = (xl, yl, o) => mapHead('base', xl, yl, o);
+  const mapHeadBase = (xl, yl, o, extraZ = 0) => mapHead('base', xl, yl, o, extraZ);
 
   function applyBody(mesh, yTop = 0, yBot = 0) {
     const r = mesh.rest, p = mesh.pos, neck = yBot > yTop;
@@ -279,15 +326,16 @@ export function createNeuralRig(cfg, head = null, model = null) {
     for (let k = 0; k < mesh.n; k++) { mapHead(plane, p[k * 2], p[k * 2 + 1], tmpD); p[k * 2] = tmpD[0]; p[k * 2 + 1] = tmpD[1]; }
   }
 
-  function makeGroup(ax, ay) {
+  function makeGroup(ax, ay, opt = null) {
+    const extraZ = opt?.isNose ? 0.16 : opt?.isBrow ? 0.03 : 0;
     const g = { ax, ay, p: [ax, ay], sx: 1, sy: 1 }, p0 = [0, 0], px = [0, 0], py = [0, 0];
     g.update = () => {
-      mapHeadBase(ax, ay, p0); mapHeadBase(ax + eps, ay, px); mapHeadBase(ax, ay + eps, py);
+      mapHeadBase(ax, ay, p0, extraZ); mapHeadBase(ax + eps, ay, px, extraZ); mapHeadBase(ax, ay + eps, py, extraZ);
       g.p[0] = p0[0]; g.p[1] = p0[1];
       g.sx = clamp(Math.hypot(px[0] - p0[0], px[1] - p0[1]) / eps, 0.45, 1.35);
       g.sy = clamp(Math.hypot(py[0] - p0[0], py[1] - p0[1]) / eps, 0.45, 1.35);
     };
-    g.apply = (x, y, o) => mapHeadBase(x, y, o);
+    g.apply = (x, y, o) => mapHeadBase(x, y, o, extraZ);
     return g;
   }
 
@@ -313,7 +361,7 @@ export function createNeuralRig(cfg, head = null, model = null) {
     }
   }
 
-  function reset() { lastKey = ''; lastPose.yaw = lastPose.pitch = lastPose.roll = 0; gridBase.fill(0); gridFg.fill(0); if (hasBack) gridBack.fill(0); uBody.fill(0); }
+  function reset() { lastKey = ''; lastPose.yaw = lastPose.pitch = lastPose.roll = 0; pSy = 0; pCy = 1; pSp = 0; pCp = 1; pCr = rCos; pSr = rSin; pActive = false; gridBase.fill(0); gridFg.fill(0); if (hasBack) gridBack.fill(0); uBody.fill(0); }
 
   return {
     grid: G, headBox: hb, hasBack, axisScale, limits, lastPose, clampPose, waistFade: [wf0, wf1], gridBase, gridFg, gridBack, uBody,
