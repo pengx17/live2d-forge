@@ -430,9 +430,8 @@ export function createSkeletonSolver(skeleton, options = {}) {
     const role = options.roles?.[parent] ?? parent.replace(/_[LR]$/, '');
     if (root.chain || root.tip || role !== 'shoulder') continue;
     const len = chain.a+chain.b, leff = 2*len/3;
-    const axis = lever(chain.tip.id,parent)/Math.max(norm(sub(chain.tip.p,root.p)),1e-6*L);
     if (options.motion) limits[root.i].armAccel = limits[i].armAccel = acceleration/len;
-    arms.set(parent,{ len, leff, axis, omega:Math.sqrt(G/Math.max(leff,1e-6*L)) });
+    arms.set(parent,{ len, leff, omega:Math.sqrt(G/Math.max(leff,1e-6*L)) });
   }
   const spine = ['chest','spine','pelvis'].every(k => rig.rest.has(k)) && lever('chest','spine');
   const waist = spine && lever('spine','pelvis');
@@ -616,12 +615,11 @@ export function createSkeletonSolver(skeleton, options = {}) {
     const rotations = new Map([['pelvis',kp*weight.x],['chest',chest.x],['shoulder',shoulder.x],['neck',neck.x]]);
     if (Math.abs(spine) > 1e-5*L)
       rotations.set('spine',lean.x+(chestX.x-current.q[0]-kp*weight.x*waist)/spine);
-    const ax = (chestX.v-prev.chestX.v)/h, armRad = input.armRad;
+    const armRad = input.armRad;
     const dynamics = { weight,dy,lift,lean,chestX,chest,shoulder,neck,arms:{} };
-    for (const [id,{omega,axis,leff}] of arms) {
-      const hasArm = Boolean(armRad && Object.hasOwn(armRad,id));
-      const t = hasArm ? armRad[id] : 0;
-      dynamics.arms[id] = stepOsc(prev.arms[id],t,omega,hasArm ? 0.96 : 0.5,-ax*axis/leff*(hasArm ? 0.18 : 1));
+    for (const [id,{omega}] of arms) {
+      const t = armRad && Object.hasOwn(armRad,id) ? armRad[id] : 0;
+      dynamics.arms[id] = stepOsc(prev.arms[id],t,omega,1,0);
     }
     const world = new Map(), roles = options.roles ?? {}, localRad = input.localRad ?? {};
     for (const {id,parent} of order) {
