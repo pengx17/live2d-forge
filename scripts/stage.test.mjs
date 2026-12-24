@@ -456,42 +456,33 @@ test('compact trunks, long legs and inverted rigs settle in their own spine fram
   }
 });
 
-test('a longer hanging arm reaches its first swing later and rings at a lower frequency', () => {
+test('a longer hanging arm settles slower under critical damping with zero ringing or step rebound', () => {
   const measure = length => {
-    const solver = armSolver(undefined,[],length), samples = [], crossings = [];
-    for (let i=0;i<1200;i++) {
-      const {dynamics} = solver.step(tick120,{drag:[1,0],breath:0});
-      const x = dynamics.arms.shoulder_L.x;
-      assert.ok(Number.isFinite(x));
-      if (x < 0 && samples.at(-1) >= 0) crossings.push(i);
-      samples.push(x);
+    const solver = armSolver(undefined,[],length);
+    for (let i=0;i<120;i++) assert.equal(solver.step(tick120,{drag:[1,0],breath:0}).dynamics.arms.shoulder_L.x,0);
+    let halfAt = -1, ang = 0;
+    for (let i=0;i<180;i++) {
+      ang = solver.step(1/60,{armRad:{shoulder_L:0.03},breath:0}).bones.get('shoulder_L').angle;
+      assert.ok(Number.isFinite(ang) && ang <= 0.03+1e-9); if (halfAt < 0 && ang >= 0.015) halfAt = i;
     }
-    assert.equal(solver.stats.fallbacks,0);
-    nearValue(samples.at(-1),0,1e-7);
-    return { peak:samples.indexOf(Math.max(...samples)), period:crossings[1]-crossings[0] };
+    nearValue(ang,0.03,1e-4);
+    for (let i=0;i<360;i++) {
+      ang = solver.step(1/60,{armRad:{shoulder_L:0},breath:0}).bones.get('shoulder_L').angle;
+      assert.ok(Number.isFinite(ang) && ang >= -1e-9, `negative rebound ${ang} at f=${i}`);
+    }
+    assert.equal(solver.stats.fallbacks,0); nearValue(ang,0,1e-6); return halfAt;
   };
-  const short = measure(80), long = measure(240);
-  assert.ok(long.peak > short.peak && long.period > short.period);
+  assert.ok(measure(240) > measure(80));
 });
 
-test('only the shoulder with a hanging chain trails travel in the registered lateral direction', () => {
+test('only the shoulder with a hanging chain tracks armRad equivariantly with zero drag whip', () => {
   for (const reg of [undefined,[-1,0,400,0,1,0],[0,-1,400,1,0,0]]) {
-    const solver = armSolver(reg), [x,y] = solver.rig.S, restDynamics = structuredClone(solver.state.dynamics);
-    for (let i=0;i<960;i++) {
-      const d = Math.min(i/60,1)*8;
-      const {bones} = solver.step(tick120,{drag:[x*d,y*d],breath:0});
-      const arm = bones.get('shoulder_L'), wrist = bones.get('wrist_L');
-      assert.equal(bones.get('shoulder_R').angle,0);
-      if (i===50) {
-        assert.ok((wrist.p[0]-arm.p[0])*x+(wrist.p[1]-arm.p[1])*y < -1);
-        nearValue(wrist.angle,arm.angle);
-      }
-      if (i===959) nearValue(arm.angle,0,1e-6);
-    }
-    assert.equal(solver.stats.rejected,0);
-    solver.step(tick120,{user:{body:0}});
-    assert.deepEqual(solver.state.dynamics,restDynamics);
-    assert.deepEqual(solver.reset().dynamics,restDynamics);
+    const solver = armSolver(reg), [x,y] = solver.rig.S, sgn = solver.rig.handedness, restDynamics = structuredClone(solver.state.dynamics);
+    for (let i=0;i<180;i++) { const d = Math.min(i/60,1)*8, {bones} = solver.step(tick120,{drag:[x*d,y*d],breath:0}); assert.equal(bones.get('shoulder_L').angle,0); assert.equal(bones.get('shoulder_R').angle,0); }
+    for (let i=0;i<180;i++) { const {bones} = solver.step(1/60,{armRad:{shoulder_L:0.03},breath:0}); assert.equal(bones.get('shoulder_R').angle,0); nearValue(bones.get('wrist_L').angle,bones.get('shoulder_L').angle); }
+    for (let i=0;i<240;i++) { const ang = sgn*solver.step(1/60,{armRad:{shoulder_L:0},breath:0}).bones.get('shoulder_L').angle; assert.ok(ang >= -1e-9); if (i===239) nearValue(ang,0,1e-5); }
+    assert.equal(solver.stats.rejected,0); solver.step(tick120,{user:{body:0}});
+    assert.deepEqual(solver.state.dynamics,restDynamics); assert.deepEqual(solver.reset().dynamics,restDynamics);
   }
 });
 
