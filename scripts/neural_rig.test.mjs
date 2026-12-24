@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHead3D } from '../stage/k2d/head3d_k2d.js';
-import { createNeuralRig } from '../stage/k2d/neural_rig.js';
+import { createNeuralRig, deriveNeuralPoseLimits, sanitizeNeuralPoseLimits, clampNeuralPose } from '../stage/k2d/neural_rig.js';
+import { formatPoseLimitsJson } from '../stage/modules/advanced_panel.js';
 
 test('createNeuralRig 3D face Z-parallax preserves 0-deg identity, spherical nose-lead & eye foreshortening, boundary decay, co-variance, and Jacobian', () => {
   const G = 4, GG = G * G, qScale = 0.03125;
@@ -113,4 +114,88 @@ test('createNeuralRig 3D face Z-parallax preserves 0-deg identity, spherical nos
     }
     assert.ok(minDet >= 0.45, `dense face Jacobian >= 0.45 at (${yd},${pd}): ${minDet.toFixed(3)}`);
   }
+});
+
+test('neuralRig poseLimits contract: legacy fallback, bounds clamping, superellipse cornerPower, and live set/reset', () => {
+  const G = 4, GG = G * G, qScale = 0.03125;
+  const zeroGrid = (n) => Buffer.from(new Uint8Array(n * 2 * GG * 2)).toString('base64');
+  const axisScale = { yawDeg: 28, pitchDeg: 22, rollDeg: 20, bodyYawDeg: 16, bodyLeanDeg: 10 };
+  const model = {
+    headRestRoll: -9,
+    curves: {
+      face: { R: Array(196).fill(85), RL: Array(20).fill(74), RR: Array(20).fill(97.5) },
+      eyeR: { U: [204], L: [220] }, eyeL: { U: [204], L: [220] },
+    },
+    layers: [{ path: '頭/耳', y: 206, h: 52 }],
+  };
+  const baseCfg = {
+    version: 1, grid: G, qScale,
+    framing: { S: 0.5, TX: -256, TY: 45 }, headBox: [148, 20, 220], waistFade: [720, 910],
+    axisScale,
+    headBaseB64: zeroGrid(25), headFgB64: zeroGrid(25),
+    rollBaseB64: zeroGrid(9), rollFgB64: zeroGrid(9), bodyB64: zeroGrid(25),
+  };
+
+  const legacyRig = createNeuralRig(baseCfg, null, model);
+  const auto = deriveNeuralPoseLimits(model, axisScale);
+  assert.equal(auto.cornerPower, 2);
+  assert.deepEqual(legacyRig.getPoseLimits(), legacyRig.getAutoLimits());
+  assert.equal(legacyRig.limits.yawMin, auto.yawMin);
+  assert.equal(legacyRig.limits.yawMax, auto.yawMax);
+  assert.equal(legacyRig.limits.cornerPower, 2);
+
+  const customCfg = {
+    ...baseCfg,
+    poseLimits: { yawMin: -21.5, yawMax: 27, pitchMin: -17, pitchMax: 19.5, rollMin: -12, rollMax: 11, cornerPower: 4.5 },
+  };
+  const customRig = createNeuralRig(customCfg, null, model);
+  assert.deepEqual(customRig.getPoseLimits(), customCfg.poseLimits);
+  assert.equal(customRig.getAutoLimits().yawMin, auto.yawMin);
+  assert.equal(customRig.getAutoLimits().cornerPower, 2);
+
+  const badRig = createNeuralRig({
+    ...baseCfg,
+    poseLimits: { yawMin: -99, yawMax: 99, pitchMin: 8, pitchMax: -4, rollMin: -50, rollMax: 50, cornerPower: 99 },
+  }, null, model);
+  assert.deepEqual(badRig.getPoseLimits(), {
+    yawMin: -28, yawMax: 28, pitchMin: 0, pitchMax: 0, rollMin: -20, rollMax: 20, cornerPower: 8,
+  });
+  const lowCp = sanitizeNeuralPoseLimits({ yawMin: 5, yawMax: -5, cornerPower: 1.1 }, auto, axisScale);
+  assert.equal(lowCp.yawMin, 0);
+  assert.equal(lowCp.yawMax, 0);
+  assert.equal(lowCp.cornerPower, 2);
+
+  const boxLim = { restRollDeg: 0, yawMin: -20, yawMax: 26, pitchMin: -15, pitchMax: 18, rollMin: -9, rollMax: 9, cornerPower: 2 };
+  const p2 = clampNeuralPose(boxLim, 26, -15, 0, 2);
+  const p4 = clampNeuralPose(boxLim, 26, -15, 0, 4);
+  const p6 = clampNeuralPose(boxLim, 26, -15, 0, 6);
+  const p8 = clampNeuralPose(boxLim, 26, -15, 0, 8);
+  assert.ok(Math.abs(p2.yaw - 26 / Math.SQRT2) < 1e-6 && Math.abs(p2.pitch - (-15 / Math.SQRT2)) < 1e-6);
+  assert.ok(p2.yaw < p4.yaw && p4.yaw < p6.yaw && p6.yaw < p8.yaw && p8.yaw <= 26);
+  assert.ok(p2.pitch > p4.pitch && p4.pitch > p6.pitch && p6.pitch > p8.pitch && p8.pitch >= -15);
+  assert.ok(Math.abs(p6.yaw - 26 * Math.pow(2, -1 / 6)) < 1e-6);
+  assert.deepEqual(clampNeuralPose(boxLim, 26, 0, 0, 6), { yaw: 26, pitch: 0, roll: 0 });
+  assert.deepEqual(clampNeuralPose(boxLim, 0, -15, 0, 6), { yaw: 0, pitch: -15, roll: 0 });
+
+  const limRef = customRig.limits;
+  const updated = customRig.setPoseLimits({ yawMax: 14, cornerPower: 6 });
+  assert.equal(customRig.limits, limRef, 'limits object updates in place');
+  assert.equal(updated.yawMax, 14);
+  assert.equal(updated.yawMin, -21.5);
+  assert.equal(updated.cornerPower, 6);
+  customRig.stepPose({ yaw: 25, pitch: 0, roll: 0 }, null, 0);
+  assert.ok(customRig.lastPose.yaw <= 14 + 1e-6);
+
+  const restored = customRig.resetPoseLimits();
+  assert.deepEqual(restored, customRig.getAutoLimits());
+  assert.equal(customRig.limits.cornerPower, 2);
+
+  const plDoc = JSON.parse(formatPoseLimitsJson({
+    baseYawDeg: -7.8, restRollDeg: -9,
+    yawMin: -16.200001, yawMax: 26, pitchMin: -15, pitchMax: 21, rollMin: -4.98, rollMax: 9, cornerPower: 3.6,
+  }));
+  assert.deepEqual(Object.keys(plDoc), ['poseLimits']);
+  assert.deepEqual(plDoc.poseLimits, {
+    yawMin: -16.2, yawMax: 26, pitchMin: -15, pitchMax: 21, rollMin: -4.98, rollMax: 9, cornerPower: 3.6,
+  });
 });

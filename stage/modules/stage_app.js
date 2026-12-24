@@ -596,7 +596,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   sm._prevGx = gxTarget; sm._prevGy = gyTarget;
   if (happySmileHold > 0) happySmileHold = Math.max(0, happySmileHold - dt);
 
-  const rad = Math.hypot(headLagX, headLagY);
+  const nr = player.k2d?.neural, nrP = nr ? Math.max(2, Math.min(8, Number(nr.limits.cornerPower || 2))) : 2, rad = nrP > 2.01 ? Math.pow(Math.pow(Math.abs(headLagX), nrP) + Math.pow(Math.abs(headLagY), nrP), 1 / nrP) : Math.hypot(headLagX, headLagY);
   const cScale = rad > 1e-4 ? Math.tanh(rad * 1.12) / (Math.tanh(1.12) * rad) : 1.0;
   const sx = headLagX * cScale, sy = headLagY * cScale;
   const wp = runLiveGestures ? gW.pat : 0, wt = runLiveGestures ? gW.tap : 0;
@@ -627,7 +627,7 @@ function stepDirector(dt, override = null, doDraw = true) {
   const idleGazeGain = idleAlive * (1.0 - mouseGainCur) * (speakingPreview ? 0.42 : 0.78);
   const swayWaveHead = Math.sin(t * (2 * Math.PI / 6.8));
   const swayWaveBody = Math.sin(t * (2 * Math.PI / 6.8) - 0.18);
-  const nr = player.k2d?.neural, f9 = Boolean(player.k2d?.head?.hasFaceDepth), nrYaw = nr ? (sx < 0 ? -nr.limits.yawMin : nr.limits.yawMax) : (f9 ? 20 : 16.5), angX = sx * (nrYaw * mouseGainCur + Math.min(16, nrYaw * 0.65) * idleGazeGain) + idleAlive * idleSpeakAtten * (1.8 * swayWaveHead);
+  const f9 = Boolean(player.k2d?.head?.hasFaceDepth), nrYaw = nr ? (sx < 0 ? -nr.limits.yawMin : nr.limits.yawMax) : (f9 ? 20 : 16.5), angX = sx * (nrYaw * mouseGainCur + Math.min(16, nrYaw * 0.65) * idleGazeGain) + idleAlive * idleSpeakAtten * (1.8 * swayWaveHead);
   const angY = (sy >= 0 ? sy * ((nr ? nr.limits.pitchMax : f9 ? 10.5 : 6.2) * mouseGainCur + (nr ? Math.min(8, nr.limits.pitchMax * 0.5) : f9 ? 5.5 : 4.8) * idleGazeGain) : sy * ((nr ? -nr.limits.pitchMin : f9 ? 13.5 : 10.5) * mouseGainCur + (nr ? Math.min(9, -nr.limits.pitchMin * 0.6) : f9 ? 8.2 : 7.5) * idleGazeGain)) + breathLag * 0.10 + idleAlive * idleSpeakAtten * (breathRaw - 0.5);
   const angZ = sx * ((nr ? 3.0 : 2.6) * mouseGainCur + 1.8 * idleGazeGain) + idleAlive * idleSpeakAtten * (1.15 * swayWaveHead);
 
