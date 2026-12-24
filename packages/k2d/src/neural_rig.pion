@@ -15,6 +15,37 @@ pub struct NeuralRigReport {
   pub head_back_min_det : Option[Double]
   pub roll_back_min_det : Option[Double]
   pub body_min_det : Double
+  pub pose_limits : Option[json::Json]
+}
+
+fn nr_axis_bounds(pl : json::Json, lo_k : String, hi_k : String, max_deg : Double, tag : String) -> Result[(Double,Double),String] {
+  let lo = nr_num(pl,lo_k)?
+  let hi = nr_num(pl,hi_k)?
+  if !(lo <= 0.0 && hi >= 0.0 && lo.abs() <= max_deg && hi.abs() <= max_deg) {
+    return Err("neuralRig poseLimits."+tag)
+  }
+  Ok((lo,hi))
+}
+
+pub fn validate_pose_limits(pl : json::Json, yaw_max : Double, pitch_max : Double, roll_max : Double) -> Result[json::Json,String] {
+  let _ = sk_object(pl,["yawMin","yawMax","pitchMin","pitchMax","rollMin","rollMax"],["cornerPower"])?
+  let (yn,yx) = nr_axis_bounds(pl,"yawMin","yawMax",yaw_max,"yaw")?
+  let (pn,px) = nr_axis_bounds(pl,"pitchMin","pitchMax",pitch_max,"pitch")?
+  let (rn,rx) = nr_axis_bounds(pl,"rollMin","rollMax",roll_max,"roll")?
+  let cp = match pl.get("cornerPower") {
+    Some(_) => {
+      let v = nr_num(pl,"cornerPower")?
+      if !(v >= 2.0 && v <= 8.0) { return Err("neuralRig poseLimits.cornerPower") }
+      v
+    }
+    None => 2.0
+  }
+  Ok(jobj([
+    ("yawMin",jflt(yn)),("yawMax",jflt(yx)),
+    ("pitchMin",jflt(pn)),("pitchMax",jflt(px)),
+    ("rollMin",jflt(rn)),("rollMax",jflt(rx)),
+    ("cornerPower",jflt(cp)),
+  ]))
 }
 
 fn nr_num(obj : json::Json, k : String) -> Result[Double,String] {
@@ -73,7 +104,7 @@ pub fn parse_neural_rig(rig : json::Json) -> Result[NeuralRigReport,String] {
   let _ = sk_object(rig,[
     "version","grid","framing","qScale","waistFade","axisScale",
     "headBaseB64","headFgB64","rollBaseB64","rollFgB64","bodyB64",
-  ],["headBox","headBackB64","rollBackB64"])?
+  ],["headBox","headBackB64","rollBackB64","poseLimits"])?
   if rig.get_i64("version") != Some(1L) { return Err("neuralRig version") }
   let g = sk_int(rig,"grid",4L,64L)?.to_int()
   let framing = sk_get(rig,"framing")
@@ -99,9 +130,15 @@ pub fn parse_neural_rig(rig : json::Json) -> Result[NeuralRigReport,String] {
   }
   let axis = sk_get(rig,"axisScale")
   let _ = sk_object(axis,["yawDeg","pitchDeg","rollDeg","bodyYawDeg","bodyLeanDeg"])?
+  let axis_vals : Array[Double] = []
   for k in ["yawDeg","pitchDeg","rollDeg","bodyYawDeg","bodyLeanDeg"] {
     let v = nr_num(axis,k)?
     if v <= 0.0 || v > 90.0 { return Err("neuralRig axisScale."+k) }
+    axis_vals.push(v)
+  }
+  let pose_limits = match rig.get("poseLimits") {
+    Some(pl) => Some(validate_pose_limits(pl,axis_vals[0],axis_vals[1],axis_vals[2])?)
+    None => None
   }
   let has_hb = rig.get("headBackB64").is_some()
   let has_rb = rig.get("rollBackB64").is_some()
@@ -120,7 +157,7 @@ pub fn parse_neural_rig(rig : json::Json) -> Result[NeuralRigReport,String] {
     grid:g,q_scale:q_scale,head_box_side:head_span,min_det_j:md,
     head_base_min_det:hb,head_fg_min_det:hf,
     roll_base_min_det:rb,roll_fg_min_det:rf,
-    head_back_min_det:h_back,roll_back_min_det:r_back,body_min_det:bd,
+    head_back_min_det:h_back,roll_back_min_det:r_back,body_min_det:bd,pose_limits:pose_limits,
   })
 }
 
@@ -133,14 +170,38 @@ pub fn validate_neural_rig(rig : json::Json) -> Result[NeuralRigReport,String] {
   Ok(rep)
 }
 
-pub fn inject_neural_rig(bundle : Bytes, rig_doc : json::Json) -> Result[Bytes,String] {
-  let rig = rig_doc.get("neuralRig").unwrap_or(rig_doc)
-  let _ = validate_neural_rig(rig)?
+pub fn patch_neural_rig(
+  bundle : Bytes, rig_opt : Option[json::Json], limits_opt : Option[json::Json],
+) -> Result[Bytes,String] {
   let (doc,base) = parse_k2d_any_header(bundle)?
   if doc.get_str("magic") != Some("K2D2") { return Err("inject-neural-rig requires a K2D2 bundle") }
-  let stage = surface_field(doc.get("stage").unwrap_or(jobj([])),"neuralRig",rig)?
+  let stage0 = doc.get("stage").unwrap_or(jobj([]))
+  let mut rig = match rig_opt {
+    Some(r) => r.get("neuralRig").unwrap_or(r)
+    None => match stage0.get("neuralRig") {
+      Some(existing) => existing
+      None => return Err("bundle has no stage.neuralRig to update")
+    }
+  }
+  match limits_opt {
+    Some(pl_doc) => {
+      let pl = pl_doc.get("poseLimits").unwrap_or(pl_doc)
+      rig = surface_field(rig,"poseLimits",pl)?
+    }
+    None => ()
+  }
+  let rep = validate_neural_rig(rig)?
+  match rep.pose_limits {
+    Some(norm_pl) => rig = surface_field(rig,"poseLimits",norm_pl)?
+    None => ()
+  }
+  let stage = surface_field(stage0,"neuralRig",rig)?
   let updated = surface_field(doc,"stage",stage)?
   let out = encode_bundle("K2D2",updated,[bundle.slice(base,bundle.length())])?
   let _ = parse_k2d_any_header(out)?
   Ok(out)
+}
+
+pub fn inject_neural_rig(bundle : Bytes, rig_doc : json::Json) -> Result[Bytes,String] {
+  patch_neural_rig(bundle,Some(rig_doc),None)
 }

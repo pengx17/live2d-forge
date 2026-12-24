@@ -672,6 +672,7 @@ fn rig_head(
         ]
         match rep.head_back_min_det { Some(v) => nr_fields.push(("headBackMinDetJ",r4(v))); None => () }
         match rep.roll_back_min_det { Some(v) => nr_fields.push(("rollBackMinDetJ",r4(v))); None => () }
+        match rep.pose_limits { Some(v) => nr_fields.push(("poseLimits",v)); None => () }
         metrics.push(("neuralRig",json::Json::obj(nr_fields)))
         if rep.min_det_j < k2d::NEURAL_RIG_MIN_DET {
           errs.push("neuralRig minDetJ "+((rep.min_det_j*10000.0).round()/10000.0).to_string()+" < 0.20")
