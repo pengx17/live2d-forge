@@ -34,11 +34,9 @@ stage/_gate_cand_*
 pages_dist/stage/
 *.zip
 *.jpg
-!assets/guides/*.jpg
 !pages_dist/assets/*.jpg
 *.png
 !stage/expressions/*.png
-!assets/guides/*.png
 workflow_site/
 *.pt
 *.tar.gz
