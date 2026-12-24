@@ -68,6 +68,18 @@ export function buildObsUrl(href, lang = "zh", charId = "", defaultCharId = "oc_
   return u.toString();
 }
 
+export function formatPoseLimitsJson(pl) {
+  const r = (v) => Math.round(Number(v || 0) * 100) / 100;
+  return JSON.stringify({
+    poseLimits: {
+      yawMin: r(pl.yawMin), yawMax: r(pl.yawMax),
+      pitchMin: r(pl.pitchMin), pitchMax: r(pl.pitchMax),
+      rollMin: r(pl.rollMin), rollMax: r(pl.rollMax),
+      cornerPower: r(pl.cornerPower ?? 2),
+    },
+  }, null, 2);
+}
+
 export async function validateLocalK2DBytes(raw) {
   const b = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
   if (b.length < 8) throw new Error("Empty or truncated .k2d file");
@@ -126,7 +138,7 @@ export function mountAdvancedPanel(api) {
   }
 
   const toggleBtn = document.getElementById("btn-advanced");
-  let open = false, copiedTimer = 0, copied = false, lastMood = "golden";
+  let open = false, copiedTimer = 0, copied = false, limCopiedTimer = 0, limCopied = false, limitsOpen = false, lastMood = "golden";
 
   function setOpen(next) {
     if (api.isEmbed) return;
@@ -148,19 +160,21 @@ export function mountAdvancedPanel(api) {
     body.append(sec);
     return sec;
   };
-  const addRange = (parent, zh, en, min, max, step, val, active, onInput) => {
-    const row = el("label", `adv-rng ctrl${active ? " ov" : ""}`);
+  const addRange = (parent, zh, en, min, max, step, val, active, onInput, extraCls = "", dataKey = "") => {
+    const row = el("label", `adv-rng ctrl${extraCls ? ` ${extraCls}` : ""}${active ? " ov" : ""}`);
     const inp = Object.assign(el("input"), { type: "range", min, max, step, value: String(val) });
-    const prec = step >= 0.2 ? 1 : 2;
+    if (dataKey) inp.dataset.limitKey = dataKey;
+    const prec = step >= 0.1 ? 1 : 2;
     const out = el("span", "adv-val", Number(val).toFixed(prec));
     inp.oninput = () => {
       const v = Number(inp.value);
       out.textContent = v.toFixed(prec);
       row.classList.add("ov");
-      onInput(v);
+      onInput(v, row);
     };
     row.append(el("span", "", t(zh, en)), inp, out);
     parent.append(row);
+    return row;
   };
   const addChip = (parent, zh, en, active, onClick, id) => {
     const b = el("button", `btn${active ? " active" : ""}`, t(zh, en));
@@ -182,6 +196,8 @@ export function mountAdvancedPanel(api) {
     });
     if (rl?.getMood?.() === "off") rl.setMood(lastMood);
     window.__debugRig?.set?.(false);
+    window.__debugAxes?.set?.(false);
+    api.getPlayer()?.k2d?.neural?.resetPoseLimits?.();
     api.onResetAll();
   }
 
@@ -257,6 +273,51 @@ export function mountAdvancedPanel(api) {
       addRange(sPose, zh, en, min, max, step, k in adv.pose ? adv.pose[k] : def, k in adv.pose, (v) => { adv.pose[k] = v; });
     }
 
+    const nr = k2d?.neural;
+    if (nr?.getPoseLimits) {
+      const det = Object.assign(el("details", "adv-sec adv-det"), { id: "adv-pose-limits", open: limitsOpen });
+      det.ontoggle = () => { limitsOpen = det.open; };
+      det.append(el("summary", "", t("安全范围", "Pose Limits")));
+      const curL = nr.getPoseLimits(), autoL = nr.getAutoLimits(), ax = nr.axisScale || {};
+      const yCap = Math.round((ax.yawDeg || 28) * 10) / 10;
+      const pCap = Math.round((ax.pitchDeg || 22) * 10) / 10;
+      const rCap = Math.round((ax.rollDeg || 20) * 10) / 10;
+      const cpMax = curL.cornerPower > 6 ? 8 : 6;
+      for (const [k, zh, en, min, max] of [
+        ["yawMin", "左转 YawMin", "Yaw Min", -yCap, 0],
+        ["yawMax", "右转 YawMax", "Yaw Max", 0, yCap],
+        ["pitchMin", "低头 PitchMin", "Pitch Min", -pCap, 0],
+        ["pitchMax", "抬头 PitchMax", "Pitch Max", 0, pCap],
+        ["rollMin", "左倾 RollMin", "Roll Min", -rCap, 0],
+        ["rollMax", "右倾 RollMax", "Roll Max", 0, rCap],
+        ["cornerPower", "对角饱满度", "Corner", 2, cpMax],
+      ]) {
+        addRange(det, zh, en, min, max, 0.1, curL[k], Math.abs(curL[k] - autoL[k]) > 0.05, (v, row) => {
+          nr.setPoseLimits({ [k]: v });
+          row.classList.toggle("ov", Math.abs(v - autoL[k]) > 0.05);
+          if (window.__debugAxes?.get?.()) window.__debugAxes.set(true);
+        }, "adv-lim-rng", k);
+      }
+      const lChips = el("div", "adv-chips");
+      lChips.style.marginTop = "8px";
+      addChip(lChips, "显示安全框雷达", "Safe Cone Radar", Boolean(window.__debugAxes?.get?.()), () => window.__debugAxes?.set?.(!window.__debugAxes?.get?.()), "adv-limits-radar");
+      const cpBtn = el("button", `btn${limCopied ? " active" : ""}`, limCopied ? t("已复制 ✓", "Copied ✓") : t("复制 JSON", "Copy JSON"));
+      cpBtn.type = "button"; cpBtn.id = "adv-copy-limits";
+      cpBtn.onclick = async () => {
+        await copyText(formatPoseLimitsJson(nr.getPoseLimits()));
+        limCopied = true; clearTimeout(limCopiedTimer);
+        limCopiedTimer = setTimeout(() => { limCopied = false; render(); }, 2000);
+        render();
+      };
+      lChips.append(cpBtn);
+      addChip(lChips, "恢复自动", "Restore Auto", false, () => {
+        nr.resetPoseLimits();
+        if (window.__debugAxes?.get?.()) window.__debugAxes.set(true);
+      }, "adv-reset-limits");
+      det.append(lChips);
+      body.append(det);
+    }
+
     const sMod = addSec(body, "模型与直播", "Model & Stream");
     const mChips = el("div", "adv-chips");
     addChip(mChips, "打开本地 .k2d", "Open .k2d", false, () => fileInp.click(), "adv-open-k2d");
@@ -284,6 +345,10 @@ export function mountAdvancedPanel(api) {
     getSpeed: () => adv.speed,
     loadLocalBytes: (name, bytes) => api.loadLocal(name, bytes),
     buildObsUrl: () => buildObsUrl(location.href, api.getLang(), api.isLocalModel() ? "" : api.getCurrentId(), api.getDefaultId()),
+    getPoseLimits: () => api.getPlayer()?.k2d?.neural?.getPoseLimits?.() ?? null,
+    setPoseLimits: (next) => { const out = api.getPlayer()?.k2d?.neural?.setPoseLimits?.(next) ?? null; if (window.__debugAxes?.get?.()) window.__debugAxes.set(true); render(); return out; },
+    resetPoseLimits: () => { const out = api.getPlayer()?.k2d?.neural?.resetPoseLimits?.() ?? null; if (window.__debugAxes?.get?.()) window.__debugAxes.set(true); render(); return out; },
+    formatPoseLimitsJson: () => { const pl = api.getPlayer()?.k2d?.neural?.getPoseLimits?.(); return pl ? formatPoseLimitsJson(pl) : ""; },
   };
 
   return {

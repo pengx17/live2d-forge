@@ -655,6 +655,12 @@
   .adv-rng input[type=range] { width: 100%; min-width: 0; height: 16px; }
   .adv-val { text-align: right; font: 10px/1 var(--mono); color: var(--ink-3); font-variant-numeric: tabular-nums; }
   .adv-rng.ov .adv-val { color: var(--gold); }
+  .adv-det > summary { list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; font: 600 9.5px/1 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--ink-3); }
+  .adv-det > summary::-webkit-details-marker { display: none; }
+  .adv-det > summary::after { content: "▸"; font-size: 11px; color: var(--ink-3); transition: transform .16s var(--ease); }
+  .adv-det[open] > summary::after { transform: rotate(90deg); color: var(--gold); }
+  .adv-det[open] > summary { color: var(--gold); margin-bottom: 6px; }
+  .adv-lim-rng { grid-template-columns: 88px 1fr 36px; }
   .adv-meta { margin-top: 7px; font: 10px/1.5 var(--mono); color: var(--ink-3); word-break: break-all; }
   @media (max-width: 720px) {
     #adv-panel { left: 12px; right: 12px; top: auto; bottom: calc(68px + var(--safe-b)); width: auto; max-height: 54dvh; }

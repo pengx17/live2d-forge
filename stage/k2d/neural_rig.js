@@ -50,13 +50,39 @@ export function deriveNeuralPoseLimits(model, axisScale = {}) {
     pitchMin: -r1(18 + basePitchDeg, pitchDef), pitchMax: r1(18 - basePitchDeg, pitchDef),
     rollMin: Math.min(0, Math.max(-rollCap, -(14 + restRollDeg))),
     rollMax: Math.max(0, Math.min(rollCap, 14 - restRollDeg)),
+    cornerPower: 2,
   };
 }
 
-export function clampNeuralPose(limits, yawDeg = 0, pitchDeg = 0, rollDeg = 0) {
+export function sanitizeNeuralPoseLimits(raw, fallback, axisScale = {}) {
+  const yCap = axisScale.yawDeg > 0 ? axisScale.yawDeg : 28;
+  const pCap = axisScale.pitchDeg > 0 ? axisScale.pitchDeg : 22;
+  const rCap = axisScale.rollDeg > 0 ? axisScale.rollDeg : 20;
+  const pick = (k, lo, hi, def) => {
+    const v = raw && typeof raw === 'object' ? Number(raw[k]) : NaN;
+    return Number.isFinite(v) ? clamp(v, lo, hi) : clamp(def, lo, hi);
+  };
+  return {
+    baseYawDeg: fallback.baseYawDeg || 0,
+    basePitchDeg: fallback.basePitchDeg || 0,
+    restRollDeg: fallback.restRollDeg || 0,
+    yawMin: pick('yawMin', -yCap, 0, fallback.yawMin),
+    yawMax: pick('yawMax', 0, yCap, fallback.yawMax),
+    pitchMin: pick('pitchMin', -pCap, 0, fallback.pitchMin),
+    pitchMax: pick('pitchMax', 0, pCap, fallback.pitchMax),
+    rollMin: pick('rollMin', -rCap, 0, fallback.rollMin),
+    rollMax: pick('rollMax', 0, rCap, fallback.rollMax),
+    cornerPower: pick('cornerPower', 2, 8, fallback.cornerPower ?? 2),
+  };
+}
+
+export function clampNeuralPose(limits, yawDeg = 0, pitchDeg = 0, rollDeg = 0, cornerPower = null) {
   const a = -(limits.restRollDeg || 0) * DEG, ca = Math.cos(a), sa = Math.sin(a);
   let ly = yawDeg * ca - pitchDeg * sa, lp = yawDeg * sa + pitchDeg * ca;
-  const r = Math.hypot(ly / Math.max(1, ly < 0 ? -limits.yawMin : limits.yawMax), lp / Math.max(1, lp < 0 ? -limits.pitchMin : limits.pitchMax));
+  const ny = ly / Math.max(1, ly < 0 ? -limits.yawMin : limits.yawMax);
+  const np = lp / Math.max(1, lp < 0 ? -limits.pitchMin : limits.pitchMax);
+  const cp = clamp(Number.isFinite(cornerPower) ? cornerPower : Number(limits.cornerPower || 2), 2, 8);
+  const r = cp > 2.01 ? Math.pow(Math.pow(Math.abs(ny), cp) + Math.pow(Math.abs(np), cp), 1 / cp) : Math.hypot(ny, np);
   if (r > 1) { ly /= r; lp /= r; }
   return {
     yaw: clamp(ly * ca + lp * sa, limits.yawMin, limits.yawMax),
@@ -156,7 +182,16 @@ export function createNeuralRig(cfg, head = null, model = null) {
     rollDeg: ax.rollDeg > 0 ? ax.rollDeg : 20, bodyYawDeg: ax.bodyYawDeg > 0 ? ax.bodyYawDeg : 16,
     bodyLeanDeg: ax.bodyLeanDeg > 0 ? ax.bodyLeanDeg : 10,
   };
-  const limits = deriveNeuralPoseLimits(model, axisScale);
+  const autoLimits = deriveNeuralPoseLimits(model, axisScale);
+  const limits = sanitizeNeuralPoseLimits(cfg.poseLimits, autoLimits, axisScale);
+  const packLimits = (l) => ({
+    yawMin: l.yawMin, yawMax: l.yawMax, pitchMin: l.pitchMin, pitchMax: l.pitchMax,
+    rollMin: l.rollMin, rollMax: l.rollMax, cornerPower: l.cornerPower,
+  });
+  const getAutoLimits = () => packLimits(autoLimits);
+  const getPoseLimits = () => packLimits(limits);
+  const setPoseLimits = (next) => { Object.assign(limits, sanitizeNeuralPoseLimits(next, limits, axisScale)); return getPoseLimits(); };
+  const resetPoseLimits = () => { Object.assign(limits, autoLimits); return getPoseLimits(); };
   const PIV = head?.PIV || [0, 0], restRoll = head?.pose?.restRoll || 0;
   const hasRestRoll = Math.abs(restRoll) > 1e-6, rCos = Math.cos(restRoll), rSin = Math.sin(restRoll);
   const eps = Math.max(4, (head?.R0 || 90) * 0.08);
@@ -339,7 +374,7 @@ export function createNeuralRig(cfg, head = null, model = null) {
     return g;
   }
 
-  const clampPose = (y = 0, p = 0, r = 0) => clampNeuralPose(limits, y, p, r);
+  const clampPose = (y = 0, p = 0, r = 0, cp = null) => clampNeuralPose(limits, y, p, r, cp);
 
   function stepPose(F, _tune, userBody = 1) {
     const cp = clampPose(F.yaw || 0, F.pitch || 0, F.roll || 0);
@@ -364,7 +399,8 @@ export function createNeuralRig(cfg, head = null, model = null) {
   function reset() { lastKey = ''; lastPose.yaw = lastPose.pitch = lastPose.roll = 0; pSy = 0; pCy = 1; pSp = 0; pCp = 1; pCr = rCos; pSr = rSin; pActive = false; gridBase.fill(0); gridFg.fill(0); if (hasBack) gridBack.fill(0); uBody.fill(0); }
 
   return {
-    grid: G, headBox: hb, hasBack, axisScale, limits, lastPose, clampPose, waistFade: [wf0, wf1], gridBase, gridFg, gridBack, uBody,
+    grid: G, headBox: hb, hasBack, axisScale, limits, lastPose, clampPose,
+    getAutoLimits, getPoseLimits, setPoseLimits, resetPoseLimits, waistFade: [wf0, wf1], gridBase, gridFg, gridBack, uBody,
     update, stepPose, sampleDisp, mapBase, mapFg, headToWorld, mapHeadBase, mapHead,
     applyBody, applyNeck, applyHeadMesh, makeGroup, reset,
     minDetBase: () => neuralGridMinDet(gridBase, G, null, 0, hb[2]),

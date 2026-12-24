@@ -248,8 +248,16 @@ export function mountDebugOverlay(api) {
       arrow(cx + Math.sin((bY + dY) * d2r) * vLen, cy - Math.sin((bP + dP) * d2r) * vLen, "rgba(56,189,248,.96)", 2.3);
       octx.beginPath(); octx.arc(cx, cy, 3.2, 0, Math.PI * 2); octx.fillStyle = "#f59e0b"; octx.fill();
 
-      const rw = 188, rh = 192, rx = Math.max(10, cw - rw - 14), ry = 62;
-      const pCx = rx + rw * 0.5, pCy = ry + 78, rad = 58, maxDeg = 32;
+      const rw = 188, rh = 192, ry = 62;
+      const advEl = document.getElementById("adv-panel");
+      const advRect = advEl?.classList.contains("open") ? advEl.getBoundingClientRect() : null;
+      const shiftR = advRect && advRect.width > 0 && advRect.left > cw * 0.45 ? (cw - advRect.left + 12) : 14;
+      const rx = Math.max(10, cw - rw - shiftR);
+      const yMin = Number(se.yawMin ?? se.cardinalDeg?.left ?? -16), yMax = Number(se.yawMax ?? se.cardinalDeg?.right ?? 16);
+      const pMin = Number(se.pitchMin ?? se.cardinalDeg?.down ?? -14), pMax = Number(se.pitchMax ?? se.cardinalDeg?.up ?? 12);
+      const cp = Math.max(2, Math.min(8, Number(se.cornerPower || 2)));
+      const pCx = rx + rw * 0.5, pCy = ry + 78, rad = 58;
+      const maxDeg = Math.max(32, Math.abs(bY) + Math.max(-yMin, yMax) + 4, Math.abs(bP) + Math.max(-pMin, pMax) + 4);
       const pt = (yaw, pitch) => [pCx + (yaw / maxDeg) * rad, pCy - (pitch / maxDeg) * rad];
       octx.fillStyle = "rgba(13,16,23,.80)"; octx.strokeStyle = "rgba(255,255,255,.14)"; octx.lineWidth = 1;
       octx.beginPath(); octx.roundRect(rx, ry, rw, rh, 10); octx.fill(); octx.stroke();
@@ -258,12 +266,11 @@ export function mountDebugOverlay(api) {
       octx.strokeStyle = "rgba(148,163,184,.30)"; octx.setLineDash([3, 3]);
       octx.beginPath(); octx.moveTo(pCx - rad, pCy); octx.lineTo(pCx + rad, pCy); octx.moveTo(pCx, pCy - rad); octx.lineTo(pCx, pCy + rad); octx.stroke();
       octx.setLineDash([]);
-      const yMin = Number(se.yawMin ?? se.cardinalDeg?.left ?? -16), yMax = Number(se.yawMax ?? se.cardinalDeg?.right ?? 16);
-      const pMin = Number(se.pitchMin ?? se.cardinalDeg?.down ?? -14), pMax = Number(se.pitchMax ?? se.cardinalDeg?.up ?? 12);
       octx.beginPath();
       for (let i = 0; i <= 72; i++) {
         const th = (i / 72) * Math.PI * 2, c = Math.cos(th), s = Math.sin(th);
-        const ly = c * (c < 0 ? -yMin : yMax), lp = s * (s < 0 ? -pMin : pMax);
+        const sc = cp > 2.01 ? 1 / Math.pow(Math.pow(Math.abs(c), cp) + Math.pow(Math.abs(s), cp), 1 / cp) : 1;
+        const ly = c * sc * (c < 0 ? -yMin : yMax), lp = s * sc * (s < 0 ? -pMin : pMax);
         const [px, py] = pt(bY + ly * ca + lp * sa, bP - ly * sa + lp * ca);
         i ? octx.lineTo(px, py) : octx.moveTo(px, py);
       }
@@ -276,11 +283,12 @@ export function mountDebugOverlay(api) {
       octx.beginPath(); octx.arc(lx, ly2, 4.2, 0, Math.PI * 2); octx.fillStyle = "#38bdf8"; octx.fill();
       octx.strokeStyle = "#0b1120"; octx.lineWidth = 1.2; octx.stroke();
       const fmt = v => (v >= 0 ? "+" : "") + v.toFixed(1) + "°";
+      const tag = cp > 2.01 ? `p=${cp.toFixed(1)}` : ovT("椭圆", "Cone");
       octx.font = '600 10px "PingFang SC","Microsoft YaHei UI",monospace';
       octx.fillStyle = "#fbbf24";
       octx.fillText(ovT(`默认 Y${fmt(bY)} P${fmt(bP)} R${fmt(rR)}`, `Rest Y${fmt(bY)} P${fmt(bP)} R${fmt(rR)}`), rx + 10, ry + 158);
       octx.fillStyle = "#38bdf8";
-      octx.fillText(ovT(`当前 ΔY${fmt(dY)} ΔP${fmt(dP)} (椭圆)`, `Live ΔY${fmt(dY)} ΔP${fmt(dP)} (Cone)`), rx + 10, ry + 176);
+      octx.fillText(ovT(`当前 ΔY${fmt(dY)} ΔP${fmt(dP)} (${tag})`, `Live ΔY${fmt(dY)} ΔP${fmt(dP)} (${tag})`), rx + 10, ry + 176);
       octx.restore();
     } else if (embedOverlayOn && sk.safeEnv && sk.safeEnv.cardinalDeg) {
       const cd = sk.safeEnv.cardinalDeg;
